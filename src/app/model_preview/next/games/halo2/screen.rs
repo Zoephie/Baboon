@@ -111,7 +111,8 @@ impl ScreenVertex {
     /// holding the depth.
     pub const BYTES: usize = (SCREEN_COORDS * 3 + 1) * 16;
 
-    fn bytes(&self) -> Vec<u8> {
+    /// The block's vertex-side bytes ([`Self::BYTES`]).
+    pub fn bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(Self::BYTES);
         let mut row = |values: [f32; 3], w: f32| {
             for value in values.into_iter().chain([w]) {

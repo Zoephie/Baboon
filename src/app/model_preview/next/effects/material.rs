@@ -17,12 +17,18 @@
 //!   draw's view (the GL preview builds its quads from the view each frame).
 //! - **Sort**: the system's layer, and its sort bias as the offset
 //!   (`add_element`'s), from the point the part sorts by.
+//! - **Distortion** (W3): a gen3 distortion look answers
+//!   [`DISTORTION_ENTRY`] instead of the particle entry, added into the
+//!   distortion target ([`super::distortion`]); Halo 2's frame distortion
+//!   answers the particle entry once the frame gives it a copy of the frame
+//!   to read ([`ParticleMaterial::reading_frame`]).
 
 use std::sync::Arc;
 
 use blam_tags::bitmap::SubresourceOrder;
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 
+use super::distortion::{DISTORTION_ENTRY, distortion_state, frame_copy_sampler};
 use super::shader::{PARTICLE_ENTRY, fragment_stage, particle_block, particle_layout, stage_ids, vertex_stage};
 use crate::app::model_preview::common::image::{Image, ImageTexels, Sampler};
 use crate::app::model_preview::common::sprites::GlobalSortLayer;
@@ -38,12 +44,18 @@ use crate::app::model_preview::next::scene::{EntryName, MaterialPasses, PassRef,
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::particles::{ParticleAlbedo, SpriteShader};
 
-/// Why a look is not drawn by the particle stage, or `None` where it is.
-pub(in crate::app::model_preview) fn left_out(look: &SpriteShader) -> Option<&'static str> {
-    if look.albedo == ParticleAlbedo::FrameDistortion {
-        return Some("Halo 2 frame distortion (reads a copy of the frame)");
-    }
-    look.distortion.is_some().then_some("distortion (drawn to a distortion target the renderer does not have)")
+/// Why a look is drawn by neither the particle stage nor the distortion
+/// stage, or `None` where one draws it: Halo 2's frame distortion reads a
+/// copy of the frame, which a frame that gives none (`frame_copy` false)
+/// does not have.
+pub(in crate::app::model_preview) fn left_out(look: &SpriteShader, frame_copy: bool) -> Option<&'static str> {
+    (look.albedo == ParticleAlbedo::FrameDistortion && !frame_copy).then_some("Halo 2 frame distortion (reads a copy of the frame; the frame gave none)")
+}
+
+/// Whether `look` bends the scene (a gen3 distortion, drawn by the
+/// distortion stage) rather than covering it.
+pub(in crate::app::model_preview) fn distorts(look: &SpriteShader) -> bool {
+    look.distortion.is_some() && look.albedo != ParticleAlbedo::FrameDistortion
 }
 
 /// Where a material's corners come from: per part (a system of a set, a
@@ -64,6 +76,9 @@ pub struct ParticleMaterial {
     /// The frame target the soft fade reads, `None` where the game keeps no
     /// depth copy (Halo 2, whose particles have no fade).
     depth: Option<TargetRef>,
+    /// The copy of the frame Halo 2's frame distortion reads (`GLOBAL
+    /// particle distortion`), when the frame gives one.
+    frame_copy: Option<TargetRef>,
     textures: Vec<MaterialTexture>,
     state: PassState,
     stages: (ShaderId, ShaderId),
@@ -96,7 +111,18 @@ impl ParticleMaterial {
         });
         let state = particle_state(&look);
         let MaterialFeed { feed, part, sort_offset } = feed;
-        Self { look, lighting, stops, depth, textures, state, stages: stage_ids(), feed, part, sort_offset }
+        Self { look, lighting, stops, depth, frame_copy: None, textures, state, stages: stage_ids(), feed, part, sort_offset }
+    }
+
+    /// The material reading `copy` as the copy of the frame a Halo 2 frame
+    /// distortion samples (its palette slot, linear and clamped as the GL
+    /// preview's `copy_frame` target); any other look is as it was.
+    pub(in crate::app::model_preview) fn reading_frame(mut self, copy: TargetRef) -> Self {
+        if self.look.albedo == ParticleAlbedo::FrameDistortion {
+            self.textures[2] = MaterialTexture::frame(copy, frame_copy_sampler());
+            self.frame_copy = Some(copy);
+        }
+        self
     }
 
     /// The look it draws.
@@ -128,14 +154,18 @@ fn sort_layer_of(layer: GlobalSortLayer) -> SortLayer {
 impl MaterialPasses for ParticleMaterial {
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         let _ = vertex;
-        if entry != PARTICLE_ENTRY || left_out(&self.look).is_some() {
+        let state = if entry == PARTICLE_ENTRY && !distorts(&self.look) && left_out(&self.look, self.frame_copy.is_some()).is_none() {
+            self.state.clone()
+        } else if entry == DISTORTION_ENTRY && distorts(&self.look) {
+            distortion_state()
+        } else {
             return None;
-        }
-        Some(PassRef { vertex: self.stages.0, fragment: Some(self.stages.1), layout: particle_layout().id(), interface: None, state: self.state.clone() })
+        };
+        Some(PassRef { vertex: self.stages.0, fragment: Some(self.stages.1), layout: particle_layout().id(), interface: None, state })
     }
 
     fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
-        if entry == PARTICLE_ENTRY { self.textures.clone() } else { Vec::new() }
+        if entry == PARTICLE_ENTRY || entry == DISTORTION_ENTRY { self.textures.clone() } else { Vec::new() }
     }
 
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
@@ -144,7 +174,7 @@ impl MaterialPasses for ParticleMaterial {
     }
 
     fn draw_storage(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<StorageData> {
-        if entry != PARTICLE_ENTRY {
+        if entry != PARTICLE_ENTRY && entry != DISTORTION_ENTRY {
             return Vec::new();
         }
         vec![self.feed.corners(self.part, draw.view)]
@@ -382,8 +412,53 @@ mod tests {
         bends.distortion = Some(1.0);
         let bends = ParticleMaterial::new(Arc::new(bends), [[0.0; 4]; 10], 0.0, Some(TargetRef::Depth), fed());
         assert!(bends.pass(PARTICLE_ENTRY, VertexKind::World).is_none(), "a distortion is not drawn as colour");
+        assert!(material.pass(DISTORTION_ENTRY, VertexKind::World).is_none(), "colour is not drawn as a distortion");
         let (vertex, fragment) = stage_ids();
         assert!(material.stage(vertex).is_some() && material.stage(fragment).is_some());
+    }
+
+    /// A distortion answers the distortion entry with the distortion
+    /// stage's state (added, never depth tested, both faces), the same maps
+    /// and the same corners; its soft fade still reads the depth.
+    #[test]
+    fn a_distortion_draws_into_the_distortion_entry() {
+        let mut look = SpriteShader::plain(Gen3Blend::AlphaBlend);
+        look.distortion = Some(2.0);
+        let material = ParticleMaterial::new(Arc::new(look), [[0.0; 4]; 10], 0.0, Some(TargetRef::Depth), fed());
+        let pass = material.pass(DISTORTION_ENTRY, VertexKind::World).expect("a distortion pass");
+        assert_eq!(pass.state, distortion_state());
+        assert_ne!(pass.state.blend, particle_state(&SpriteShader::plain(Gen3Blend::AlphaBlend)).blend, "added, whatever the look's blend");
+        assert!(!pass.state.depth_write);
+        assert_eq!(pass.state.depth_compare.function(), wgpu::CompareFunction::Always);
+        assert_eq!(pass.state.cull, CullKey::NONE);
+        let textures = material.textures(DISTORTION_ENTRY);
+        assert_eq!(textures.len(), 5);
+        assert_eq!(textures[4].frame_target(), Some(TargetRef::Depth));
+        assert!(material.textures(EntryName("albedo")).is_empty());
+        assert!(left_out(&SpriteShader::plain(Gen3Blend::AlphaBlend), false).is_none());
+    }
+
+    /// Halo 2's frame distortion is left out until the frame gives it a copy
+    /// of the frame; then it draws as colour, reading the copy in its
+    /// palette slot. It never draws as a gen3 distortion. Another look given
+    /// a copy keeps its own maps (the control).
+    #[test]
+    fn halo2_frame_distortion_reads_the_frame_copy() {
+        let mut look = SpriteShader::plain(Gen3Blend::AlphaBlend);
+        look.albedo = ParticleAlbedo::FrameDistortion;
+        look.distortion = Some(1.0);
+        let look = Arc::new(look);
+        assert!(left_out(&look, false).is_some());
+        assert!(left_out(&look, true).is_none());
+        let bare = ParticleMaterial::new(Arc::clone(&look), [[0.0; 4]; 10], 0.0, None, fed());
+        assert!(bare.pass(PARTICLE_ENTRY, VertexKind::World).is_none(), "no copy, no pass");
+        let copy = TargetRef::Frame(5);
+        let reading = ParticleMaterial::new(Arc::clone(&look), [[0.0; 4]; 10], 0.0, None, fed()).reading_frame(copy);
+        assert!(reading.pass(PARTICLE_ENTRY, VertexKind::World).is_some());
+        assert!(reading.pass(DISTORTION_ENTRY, VertexKind::World).is_none());
+        assert_eq!(reading.textures(PARTICLE_ENTRY)[2].frame_target(), Some(copy));
+        let plain = ParticleMaterial::new(Arc::new(SpriteShader::plain(Gen3Blend::AlphaBlend)), [[0.0; 4]; 10], 0.0, None, fed()).reading_frame(copy);
+        assert_eq!(plain.textures(PARTICLE_ENTRY)[2].frame_target(), None, "only a frame distortion reads the copy");
     }
 
     /// A generated chain runs to 1×1 and a stored one is taken as stored.

@@ -818,7 +818,7 @@ pub fn run_frame(
         .targets
         .iter()
         .zip(&ordinals)
-        .map(|(t, &nth)| caches.meshes.frame.target_nth(gpu, t.format, t.size.unwrap_or(out.size), nth))
+        .map(|(t, &nth)| caches.meshes.frame.target_nth(gpu, t.format, t.size_at(out.size), nth))
         .collect();
     let depth_views: Vec<Option<wgpu::TextureView>> = [&out.hdr, &out.ldr, &out.depth]
         .into_iter()

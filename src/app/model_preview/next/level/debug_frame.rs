@@ -8,10 +8,32 @@
 //!   camera (`starting_cluster`, then `visibility_build_region`) handed to
 //!   B-2's `cull` as a [`VisibilityRegionView`], or every cluster (the
 //!   frustum alone) when asked.
+//!
+//! The walk (W12) reads the level's door state and its object partition
+//! ([`LevelWalk`], kept on the scene):
+//! - Doors: the portals the placed machines leave open at rest
+//!   (`visibility_doors_level::level_doors`, read at load). A level loaded
+//!   without it walks every portal open.
+//! - Objects: an object belongs to every cluster its bounding sphere reaches
+//!   from the cluster holding its centre (`object_reconnect_to_map` →
+//!   `cluster_partition_reconnect` → `structure_clusters_in_sphere`, Ares
+//!   `objects.cpp:8462`, `cluster_partitions.cpp:118`), at most 256
+//!   (`MAXIMUM_CLUSTERS_PER_DATUM`); one outside the map is in none and is
+//!   not drawn by the walk. A visible cluster lists its objects' instances
+//!   beside its instance buckets, so B-2's `cull` tests them against that
+//!   cluster's volumes.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use blam_sim::physics::collisions::LeafLocator;
+use blam_sim::scenario::scenario_constants::BspIndex;
 use blam_sim::scenario::scenario_zone_state::Level;
+use blam_sim::structures::cluster_partitions::structure_clusters_in_sphere;
 use blam_sim::structures::structure_bsp_constants::ClusterReference;
-use blam_sim::visibility::visibility_collection::{CameraClusterState, VisibilityRules, starting_cluster};
+use blam_sim::visibility::visibility_collection::{CameraClusterState, PortalGraph, VisibilityRegion, VisibilityRules, starting_cluster};
+use blam_sim::visibility::visibility_doors_level::LevelDoors;
 use blam_sim::visibility::visibility_portal_activation::PortalActivity;
 use blam_sim::visibility::visibility_portal_traversal::visibility_build_region;
 use blam_sim::visibility::visibility_projections_and_volumes::VisibilityProjection;
@@ -20,8 +42,10 @@ use blam_tags::math::{RealPoint3d, RealVector3d};
 use super::scene_build::LevelScene;
 use crate::app::model_preview::next::camera::FreeCamera;
 use crate::app::model_preview::next::camera::free::{FREE_CAMERA_FOV_Y, FREE_CAMERA_NEAR};
-use crate::app::model_preview::next::scene::cull::{ClusterVolume, RegionCluster};
-use crate::app::model_preview::next::scene::{VisibilityRegionView, VisibleSet, cull};
+use crate::app::model_preview::next::scene::bounds::BoundingSphere;
+use crate::app::model_preview::next::scene::cull::{ClusterVolume, RegionCluster, instance_sphere};
+use crate::app::model_preview::next::scene::instance::Picked as PickedKind;
+use crate::app::model_preview::next::scene::{DrawableTags, Scene, VisibilityRegionView, VisibleSet, cull};
 use crate::app::model_preview::next::stages::FrameDesc;
 use crate::app::model_preview::next::stages::plain::{PlainColour, plain_frame};
 
@@ -148,8 +172,9 @@ impl VisibleLevel {
 /// What `camera` sees of `level` in a `size` pixel view: the clusters the
 /// portal walk reaches, each with the volumes it is seen through (outward
 /// planes, `visibility_volume_test_sphere`'s) and the placed instances its
-/// buckets list, culled and faded by B-2's `cull`; with `all_clusters`, the
-/// frustum alone.
+/// buckets list and the objects its partition holds, culled and faded by
+/// B-2's `cull`; the walk crosses only the portals the level's doors leave
+/// open ([`LevelWalk`]). With `all_clusters`, the frustum alone.
 pub fn visible_level(
     level: &Level,
     scene: &LevelScene,
@@ -172,6 +197,7 @@ pub fn visible_level(
     }
     if let Some(reach) = &scene.reach {
         reach.set_frame_view(camera.view(size));
+        reach.set_frame_cluster(visible.start);
     }
     if let Some(halo4) = &scene.halo4 {
         halo4.set_frame_view(camera.view(size));
@@ -222,33 +248,201 @@ fn walk_level(
         return VisibleLevel::default();
     };
     let rules = VisibilityRules::for_family(level.scenario.family);
-    let activity = PortalActivity::all_open(&level.portals);
+    let activity = scene.walk.activity(&level.portals);
     let region = visibility_build_region(&level.portals, &rules, &walk_projection(camera, size), start, &activity);
-    let region_view = VisibilityRegionView {
-        clusters: region
-            .clusters
-            .iter()
-            .map(|reached| {
-                let c = reached.cluster;
-                RegionCluster {
-                    cluster: (c.bsp, c.cluster),
-                    volumes: region
-                        .cluster_volumes(reached)
-                        .iter()
-                        .map(|volume| ClusterVolume { planes: volume.planes.iter().map(|p| [p.i, p.j, p.k, p.d]).collect() })
-                        .collect(),
-                    instances: scene.bucket_instances.get(&(c.bsp, c.cluster)).cloned().unwrap_or_default(),
-                    objects: Vec::new(),
-                }
-            })
-            .collect(),
-    };
+    let region_view = region_view(&region, scene, scene.walk.objects(level, &scene.scene));
     VisibleLevel {
         visible: cull(&scene.scene, &view, Some(&region_view)),
         clusters: region.clusters.iter().map(|c| c.cluster).collect(),
         start: Some(start),
         overflowed: region.overflowed,
     }
+}
+
+/// The walk's region as B-2's `cull` reads it: each reached cluster with
+/// the volumes it is seen through (outward planes,
+/// `visibility_volume_test_sphere`'s), the placed instances its buckets
+/// list, and the object instances its partition holds.
+pub fn region_view(region: &VisibilityRegion, scene: &LevelScene, objects: &ObjectPartition) -> VisibilityRegionView {
+    VisibilityRegionView {
+        clusters: region
+            .clusters
+            .iter()
+            .map(|reached| {
+                let key = (reached.cluster.bsp, reached.cluster.cluster);
+                let mut instances = scene.bucket_instances.get(&key).cloned().unwrap_or_default();
+                if let Some(listed) = objects.clusters.get(&key) {
+                    instances.extend_from_slice(listed);
+                }
+                RegionCluster {
+                    cluster: key,
+                    volumes: region
+                        .cluster_volumes(reached)
+                        .iter()
+                        .map(|volume| ClusterVolume { planes: volume.planes.iter().map(|p| [p.i, p.j, p.k, p.d]).collect() })
+                        .collect(),
+                    instances,
+                    // The scene's own object list is unused: objects are
+                    // drawn as instances tagged `OBJECT` (above).
+                    objects: Vec::new(),
+                }
+            })
+            .collect(),
+    }
+}
+
+/// The most clusters one object joins (`MAXIMUM_CLUSTERS_PER_DATUM`, Ares
+/// `cluster_partitions.cpp:42`).
+pub const MAXIMUM_CLUSTERS_PER_OBJECT: usize = 256;
+
+/// How far an object's centre is raised when it lies in no cluster
+/// (`k_soft_surface_maximum_sink`, Ares `objects.cpp:636`; the retry in
+/// `object_reconnect_to_map`).
+pub const SOFT_SURFACE_MAXIMUM_SINK: f32 = 0.2;
+
+/// What the portal walk keeps per level beside the scene.
+#[derive(Debug, Default)]
+pub struct LevelWalk {
+    /// The doors' state at rest, read at load (`level_doors`); `None`: every
+    /// portal open (Halo 2's `no-way` ones closed).
+    pub doors: Option<LevelDoors>,
+    /// The object partition, built at the first walk (the scene's objects
+    /// do not move in the still view).
+    objects: OnceLock<ObjectPartition>,
+}
+
+impl LevelWalk {
+    /// A walk with the level's door state.
+    pub fn with_doors(doors: LevelDoors) -> Self {
+        LevelWalk { doors: Some(doors), objects: OnceLock::new() }
+    }
+
+    /// A walk with its object partition already built.
+    pub fn with_objects(doors: Option<LevelDoors>, objects: ObjectPartition) -> Self {
+        LevelWalk { doors, objects: OnceLock::from(objects) }
+    }
+
+    /// The portals the walk may cross.
+    pub fn activity<'a>(&'a self, g: &PortalGraph) -> Cow<'a, PortalActivity> {
+        match &self.doors {
+            Some(doors) => Cow::Borrowed(&doors.activity),
+            None => Cow::Owned(PortalActivity::all_open(g)),
+        }
+    }
+
+    /// The object partition of `scene` in `level`, built once.
+    pub fn objects(&self, level: &Level, scene: &Scene) -> &ObjectPartition {
+        self.objects.get_or_init(|| level_object_partition(level, scene))
+    }
+
+    /// An object instance's location cluster, once the partition is built.
+    pub fn object_location(&self, instance: u32) -> Option<ClusterReference> {
+        self.objects.get()?.location.get(&instance).copied()
+    }
+}
+
+/// Which clusters list each object's instances.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ObjectPartition {
+    /// Per cluster, the object instances it lists (scene instance indices,
+    /// in scene order).
+    pub clusters: HashMap<(BspIndex, u16), Vec<u32>>,
+    /// Each placed object instance's location cluster.
+    pub location: HashMap<u32, ClusterReference>,
+    /// Objects partitioned (instances sharing an object pick id are one).
+    pub objects: usize,
+    /// Objects whose centre is in no cluster: listed nowhere.
+    pub outside: usize,
+    /// Objects that reached more than [`MAXIMUM_CLUSTERS_PER_OBJECT`]
+    /// clusters (the engine's "touched too many clusters").
+    pub overflowed: usize,
+}
+
+/// A sphere holding both.
+fn merge_spheres(a: BoundingSphere, b: BoundingSphere) -> BoundingSphere {
+    let d: [f32; 3] = std::array::from_fn(|k| b.center[k] - a.center[k]);
+    let distance = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if distance + b.radius <= a.radius {
+        return a;
+    }
+    if distance + a.radius <= b.radius {
+        return b;
+    }
+    let radius = (distance + a.radius + b.radius) * 0.5;
+    let t = (radius - a.radius) / distance.max(f32::MIN_POSITIVE);
+    BoundingSphere { center: std::array::from_fn(|k| a.center[k] + d[k] * t), radius }
+}
+
+/// [`partition_objects`] over the level's leaves and portals.
+pub fn level_object_partition(level: &Level, scene: &Scene) -> ObjectPartition {
+    partition_objects(
+        scene,
+        &|p| level.collision.cluster_at(level.active, engine_point(p)),
+        &|start, centre, radius, max| structure_clusters_in_sphere(&level.portals, start, engine_point(centre), radius, max),
+    )
+}
+
+/// The object partition of `scene`: every instance tagged `OBJECT` with no
+/// cluster of its own (not the rig's, not the sky's), grouped by its object
+/// pick id (an instance without one stands alone). A group's sphere holds
+/// its instances' spheres; `locate` gives the cluster holding a point
+/// (retried [`SOFT_SURFACE_MAXIMUM_SINK`] higher), and `reach(start,
+/// centre, radius, max)` the clusters the sphere reaches from there.
+pub fn partition_objects(
+    scene: &Scene,
+    locate: &dyn Fn([f32; 3]) -> Option<ClusterReference>,
+    reach: &dyn Fn(ClusterReference, [f32; 3], f32, usize) -> Vec<ClusterReference>,
+) -> ObjectPartition {
+    let mut groups: Vec<(BoundingSphere, Vec<u32>)> = Vec::new();
+    let mut by_object: HashMap<u32, usize> = HashMap::new();
+    for (index, instance) in scene.instances.iter().enumerate() {
+        if !instance.tags.intersects(DrawableTags::OBJECT)
+            || instance.tags.intersects(DrawableTags::RIG.union(DrawableTags::SKY))
+            || instance.cluster.is_some()
+        {
+            continue;
+        }
+        let Some(sphere) = instance_sphere(scene, index as u32) else { continue };
+        let group = match instance.pick.decode() {
+            PickedKind::Object(object) => by_object.get(&object).copied(),
+            _ => None,
+        };
+        match group {
+            Some(g) => {
+                groups[g].0 = merge_spheres(groups[g].0, sphere);
+                groups[g].1.push(index as u32);
+            }
+            None => {
+                if let PickedKind::Object(object) = instance.pick.decode() {
+                    by_object.insert(object, groups.len());
+                }
+                groups.push((sphere, vec![index as u32]));
+            }
+        }
+    }
+    let mut out = ObjectPartition { objects: groups.len(), ..ObjectPartition::default() };
+    for (sphere, instances) in groups {
+        let [x, y, z] = sphere.center;
+        let Some(start) = locate(sphere.center).or_else(|| locate([x, y, z + SOFT_SURFACE_MAXIMUM_SINK])) else {
+            out.outside += 1;
+            continue;
+        };
+        let mut clusters = reach(start, sphere.center, sphere.radius, MAXIMUM_CLUSTERS_PER_OBJECT + 1);
+        if clusters.len() > MAXIMUM_CLUSTERS_PER_OBJECT {
+            out.overflowed += 1;
+            clusters.truncate(MAXIMUM_CLUSTERS_PER_OBJECT);
+        }
+        for &i in &instances {
+            out.location.insert(i, start);
+        }
+        for c in clusters {
+            out.clusters.entry((c.bsp, c.cluster)).or_default().extend_from_slice(&instances);
+        }
+    }
+    for list in out.clusters.values_mut() {
+        list.sort_unstable();
+    }
+    out
 }
 
 /// `p` as the engine's point.
@@ -291,5 +485,205 @@ mod tests {
         let r = camera.right();
         assert!((dot(edge, r) / dot(edge, camera.forward()) - tan_half(&camera, size)[0]).abs() < 1e-4);
         assert!((tan_half(&camera, size)[0] / tan_half(&camera, size)[1] - 1.5).abs() < 1e-5);
+    }
+
+    /// A unit box mesh (sphere radius √3).
+    fn unit_mesh() -> crate::app::model_preview::next::scene::MeshEntry {
+        use crate::app::model_preview::next::scene::{Aabb, MeshDesc, MeshEntry, VertexLayout};
+        MeshEntry {
+            desc: MeshDesc {
+                layout: VertexLayout::plain(),
+                vertices: std::sync::Arc::from(vec![0u8; 32]),
+                indices: std::sync::Arc::from(vec![0u32; 3]),
+                parts: Vec::new(),
+                streams: Vec::new(),
+                bounds: Aabb { min: [-1.0; 3], max: [1.0; 3] },
+            },
+        }
+    }
+
+    fn placed(at: [f32; 3], tags: DrawableTags, pick: crate::app::model_preview::next::scene::PickId, cluster: Option<(u8, u16)>) -> crate::app::model_preview::next::scene::Instance {
+        use crate::app::model_preview::next::scene::{FadeRange, Instance, InstanceLighting, MeshId};
+        Instance {
+            mesh: MeshId(0),
+            transform: crate::app::model_preview::next::scene::bounds::translation(at),
+            lighting: InstanceLighting::None,
+            cubemap: None,
+            fade: FadeRange::default(),
+            cluster,
+            tags,
+            pick,
+        }
+    }
+
+    /// Cluster `floor(x)` of BSP 0 within |y| < 10 and z ≥ 0.
+    fn strip_locate(p: [f32; 3]) -> Option<ClusterReference> {
+        (p[1].abs() < 10.0 && p[2] >= 0.0 && p[0] >= 0.0).then(|| ClusterReference { bsp: 0, cluster: p[0].floor() as u16 })
+    }
+
+    /// The clusters `floor(c − r) ..= floor(c + r)` along x.
+    fn strip_reach(_start: ClusterReference, c: [f32; 3], r: f32, max: usize) -> Vec<ClusterReference> {
+        let (lo, hi) = ((c[0] - r).floor().max(0.0) as u16, (c[0] + r).floor() as u16);
+        (lo..=hi).map(|cluster| ClusterReference { bsp: 0, cluster }).take(max).collect()
+    }
+
+    fn listed(p: &ObjectPartition, cluster: u16) -> Vec<u32> {
+        p.clusters.get(&(0, cluster)).cloned().unwrap_or_default()
+    }
+
+    /// An object's instances share one sphere and its clusters; a lone
+    /// object instance stands alone; one outside the map is listed nowhere;
+    /// one a little under the floor is found by the sink retry; the rig's,
+    /// the sky's and clustered instances are not objects.
+    #[test]
+    fn objects_join_every_cluster_their_sphere_reaches() {
+        use crate::app::model_preview::next::scene::PickId;
+        let object = DrawableTags::OBJECT;
+        let build = |second: PickId| Scene {
+            meshes: vec![unit_mesh()],
+            instances: vec![
+                placed([2.5, 0.0, 0.0], object, PickId::object(1), None),   // 0: object 1
+                placed([6.5, 0.0, 0.0], object, second, None),              // 1: object 1
+                placed([20.5, 0.0, 0.0], object, PickId::NONE, None),       // 2: alone
+                placed([2.5, 50.0, 0.0], object, PickId::object(2), None),  // 3: outside
+                placed([30.5, 0.0, -0.1], object, PickId::object(3), None), // 4: under the floor
+                placed([2.5, 0.0, 0.0], DrawableTags::SHADOW_CASTER, PickId::object(1), None),
+                placed([2.5, 0.0, 0.0], object, PickId::object(4), Some((0, 2))),
+                placed([2.5, 0.0, 0.0], object.union(DrawableTags::SKY), PickId::object(5), None),
+            ],
+            ..Scene::default()
+        };
+        let p = partition_objects(&build(PickId::object(1)), &strip_locate, &strip_reach);
+        assert_eq!((p.objects, p.outside, p.overflowed), (4, 1, 0));
+        // Object 1's sphere holds both boxes: centre 4.5, radius 2 + √3.
+        for cluster in 0..=8 {
+            assert_eq!(listed(&p, cluster), vec![0, 1], "cluster {cluster}");
+        }
+        assert!(listed(&p, 9).is_empty());
+        assert_eq!(p.location.get(&0), Some(&ClusterReference { bsp: 0, cluster: 4 }));
+        assert_eq!(listed(&p, 20), vec![2]);
+        assert!(listed(&p, 17).is_empty() && listed(&p, 23).is_empty());
+        assert!(strip_locate([30.5, 0.0, -0.1]).is_none(), "the centre itself is in no cluster");
+        assert_eq!(listed(&p, 30), vec![4], "found 0.2 higher");
+        assert!(!p.clusters.values().flatten().any(|i| [3, 5, 6, 7].contains(i)));
+        // Disagreeing twin: as two objects, the first box no longer reaches
+        // cluster 8.
+        let q = partition_objects(&build(PickId::object(9)), &strip_locate, &strip_reach);
+        assert_eq!(q.objects, 5);
+        assert_eq!(listed(&q, 8), vec![1]);
+        assert_eq!(listed(&q, 0), vec![0]);
+    }
+
+    #[test]
+    fn an_object_touching_too_many_clusters_keeps_the_first_256() {
+        use crate::app::model_preview::next::scene::PickId;
+        let scene = Scene { meshes: vec![unit_mesh()], instances: vec![placed([0.5, 0.0, 0.0], DrawableTags::OBJECT, PickId::object(0), None)], ..Scene::default() };
+        let wide = |_: ClusterReference, _: [f32; 3], _: f32, max: usize| -> Vec<ClusterReference> {
+            (0..1000u16).map(|cluster| ClusterReference { bsp: 0, cluster }).take(max).collect()
+        };
+        let p = partition_objects(&scene, &strip_locate, &wide);
+        assert_eq!(p.overflowed, 1);
+        assert_eq!(p.clusters.len(), MAXIMUM_CLUSTERS_PER_OBJECT);
+        let narrow = partition_objects(&scene, &strip_locate, &strip_reach);
+        assert_eq!(narrow.overflowed, 0, "control");
+    }
+
+    /// A six-cluster tunnel along +x (Halo 3's portal facing: the normal
+    /// points into the front, higher cluster), portal 2 a door of device 77.
+    fn door_tunnel() -> PortalGraph {
+        use blam_sim::scenario::scenario_constants::LevelFamily;
+        use blam_sim::visibility::visibility_collection::{BspPortals, ClusterPortals, Portal, PortalFlags};
+        use blam_sim::visibility::visibility_portal_activation::DoorPortals;
+        let mut b = BspPortals { index: 0, ..BspPortals::default() };
+        for _ in 0..6 {
+            b.clusters.push(ClusterPortals { attached_sky: None, visible_sky: None, ..ClusterPortals::default() });
+        }
+        for i in 0..5usize {
+            let x0 = i as f32 + 1.0;
+            let v = |y: f32, z: f32| RealPoint3d { x: x0, y, z };
+            b.portals.push(Portal {
+                back: i as u16,
+                front: i as u16 + 1,
+                plane: blam_tags::math::RealPlane3d { i: 1.0, j: 0.0, k: 0.0, d: x0 },
+                vertices: vec![v(-1.0, -1.0), v(1.0, -1.0), v(1.0, 1.0), v(-1.0, 1.0)],
+                flags: PortalFlags { door: i == 2, ..PortalFlags::default() },
+                centroid: v(0.0, 0.0),
+                radius: 2f32.sqrt(),
+            });
+            b.clusters[i].portals.push(i as u16);
+            b.clusters[i + 1].portals.push(i as u16);
+        }
+        let mut g = PortalGraph { family: Some(LevelFamily::Halo3), bsps: vec![b], ..PortalGraph::default() };
+        g.doors.push(DoorPortals { bsp: 0, portals: vec![2], device_id: Some(77) });
+        g
+    }
+
+    fn door_scene(scene: Scene) -> LevelScene {
+        LevelScene {
+            scene,
+            meshes: Vec::new(),
+            origins: Vec::new(),
+            material_base: Vec::new(),
+            cluster_counts: vec![(0, 6)],
+            bucket_instances: Default::default(),
+            halo3: None,
+            reach: None,
+            halo4: None,
+            halo2: None,
+            ce: None,
+            walk: LevelWalk::default(),
+        }
+    }
+
+    /// The walk from cluster 0 crosses only the portals the door state
+    /// leaves open, and draws an object through its partition: behind a
+    /// door at rest closed it is hidden, behind the same door open it is
+    /// drawn, and without the partition (the old empty object list) it is
+    /// not drawn even with the door open.
+    #[test]
+    fn a_closed_door_hides_the_object_behind_it() {
+        use blam_sim::scenario::scenario_constants::LevelFamily;
+        use blam_sim::visibility::visibility_doors_level::{LevelMachine, level_doors_from};
+        use crate::app::model_preview::next::scene::PickId;
+        let g = door_tunnel();
+        let scene = door_scene(Scene {
+            meshes: vec![unit_mesh()],
+            instances: vec![placed([5.5, 0.0, 0.0], DrawableTags::OBJECT, PickId::object(0), None)],
+            ..Scene::default()
+        });
+        let locate = |p: [f32; 3]| (p[0] >= 0.0 && p[0] < 6.0).then(|| ClusterReference { bsp: 0, cluster: p[0].floor() as u16 });
+        let partition = partition_objects(&scene.scene, &locate, &|start, c, r, max| structure_clusters_in_sphere(&g, start, engine_point(c), r, max));
+        assert!(!listed(&partition, 5).is_empty() && listed(&partition, 2).is_empty(), "{:?}", partition.clusters);
+        let camera = FreeCamera { position: engine_point([0.5, 0.0, 0.0]), yaw: 0.0, pitch: 0.0, fov_y: std::f32::consts::FRAC_PI_2, speed: 1.0 };
+        let size = [1280, 720];
+        let machine = |position: f32| LevelMachine {
+            created: 0,
+            placement: 0,
+            unique_id: 77,
+            position,
+            center: engine_point([3.0, 0.0, 0.0]),
+            radius: 1.0,
+            door: true,
+            cluster: Some(ClusterReference { bsp: 0, cluster: 2 }),
+        };
+        let draws = |walk: &LevelWalk, partition: &ObjectPartition| {
+            let activity = walk.activity(&g);
+            let region = visibility_build_region(&g, &VisibilityRules::for_family(LevelFamily::Halo3), &walk_projection(&camera, size), ClusterReference { bsp: 0, cluster: 0 }, &activity);
+            let seen = cull(&scene.scene, &camera.view(size), Some(&region_view(&region, &scene, partition)));
+            (region.clusters.len(), seen.instances.iter().any(|(i, _)| *i == 0))
+        };
+        let closed = LevelWalk::with_doors(level_doors_from(&g, vec![machine(0.0)], Vec::new()));
+        let open = LevelWalk::with_doors(level_doors_from(&g, vec![machine(1.0)], Vec::new()));
+        assert_eq!(draws(&closed, &partition), (3, false), "the door at rest closed stops the walk at cluster 2");
+        assert_eq!(draws(&open, &partition), (6, true), "open, the object is drawn through its cluster");
+        assert_eq!(draws(&open, &ObjectPartition::default()), (6, false), "control: no partition, no object");
+        // Without door state every portal is open.
+        assert_eq!(draws(&LevelWalk::default(), &partition), (6, true));
+        assert_eq!(*LevelWalk::default().activity(&g), PortalActivity::all_open(&g));
+        assert_ne!(*closed.activity(&g), PortalActivity::all_open(&g));
+        // The partition built once answers the object's location.
+        let built = LevelWalk::with_objects(None, partition.clone());
+        assert_eq!(built.object_location(0), partition.location.get(&0).copied());
+        assert!(built.object_location(0).is_some() && LevelWalk::default().object_location(0).is_none());
     }
 }

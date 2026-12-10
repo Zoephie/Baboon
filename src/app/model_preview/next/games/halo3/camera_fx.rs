@@ -35,12 +35,51 @@
 //! the level's 4×4 box read about each pixel [inferred: equal in extent, not
 //! in sampling]. Each level is one 2D pass (no separable scratch target:
 //! B-2's frame targets are shared by format, so a frame has one of each).
+//!
+//! W4 adds the three parameter structs MCC's tag carries past self-illum
+//! (the kit's HLSL under `tags/shaders/*_hlsl.hlsl_include` is the source of
+//! each pass; Ares `render/screen_postprocess.cpp`, `render/color_grading.cpp`;
+//! MCC `halo3.dll` read where it differs):
+//!
+//! - **SSAO** (`c_screen_postprocess::render_ssao`, MCC `sub_18029B650`):
+//!   after the albedo pass, `ssao` (depth + normal) → `ssao_blur` → `ssao_blur`
+//!   multiplied into the albedo target. MCC gates it on the console global
+//!   `ssao_enable` (`dword_1846BBA18`), which starts at 0 (zero-filled
+//!   `.data`; only the `ssao_enable` script function writes it), so the tag's
+//!   `enable` bit is read only after `ssao_enable -1`: [`SsaoConsole`]
+//!   defaults to [`SsaoConsole::Off`]. MCC writes all three normal rows to
+//!   the one register `k_ps_ssao_mv_1` (5177346), so only the last row (the
+//!   negated camera up) survives; the other two are taken as zero
+//!   [inferred: never written]. This frame's lit passes compute their own
+//!   albedo, so the multiplied albedo target is not read back (module doc of
+//!   `level_frame`): the pass runs, the picture does not change.
+//! - **Colour grading** (`update_color_grading`, Ares `color_grading.cpp:681`):
+//!   a 16³ LUT built on the CPU from the chosen struct (curves, brightness and
+//!   contrast, colour balance, HSL + vibrance, colorize, selective colour),
+//!   stored as truncated bytes, sampled trilinearly by the composite at
+//!   `c·15/16 + 1/32` ([`grading_lut`], [`grade`]). A still view's blend
+//!   factor has reached 1, so the new LUT alone is read. MCC leaves
+//!   `color_grading_enable` on (`byte_1808AD092` = 1).
+//! - **Lightshafts** (`render_lightshafts`, MCC `sub_18029BA94`): after the
+//!   composite (which then writes the albedo target instead of the screen),
+//!   `lightshafts` (colour + depth) → `downsample_4x4_gaussian` → two
+//!   `radial_blur`s → added to the composite. MCC leaves
+//!   `lightshafts_enable` on (`byte_1808AD02C` = 1). The pass reads the
+//!   depth target itself (surface 3, `depth_stencil`, as `render_water`
+//!   binds it): the device depth, at most 1, against `depth clamp`, so its
+//!   mask `saturate(2·depth/clamp − 2)` is zero for every clamp of at least
+//!   1, which every kit tag has. That is the game's arithmetic, ported as is.
+//!   The frame's targets are full size, so the quarter-resolution steps run at
+//!   full resolution [inferred: equal in extent, not in sampling].
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use blam_sim::render::camera_fx_settings::{CameraFxSettings, parameter_flag};
 
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use crate::app::model_preview::next::camera::View;
+use crate::app::model_preview::next::camera::projection::{DepthConvention, mat_vec};
 use crate::app::model_preview::next::gpu::ShaderId;
 
 /// `tone_curve_white_point / 1.4938016` with the white point at 1: the
@@ -53,6 +92,7 @@ pub const HDR_TARGET_STOPS: f32 = 7.0;
 
 const USE_DEFAULT: &str = "use default (ignore these values)";
 const AUTO: &str = "auto-adjust target";
+const ENABLE: &str = "enable";
 
 /// One parameter struct as a level states it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -81,6 +121,110 @@ pub struct Exposure {
     pub brightness: f32,
 }
 
+/// `s_ssao_parameter` (Ares `camera_fx_settings.h:58`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ssao {
+    /// Flag bit 1, `enable`.
+    pub enabled: bool,
+    pub intensity: f32,
+    pub radius: f32,
+    pub sample_z_threshold: f32,
+}
+
+impl Ssao {
+    /// `s_ssao_parameter::set(1, 0.75, 0.5, …)`: the values both the engine
+    /// defaults and tool's fill give, with `enabled` as the caller says.
+    pub const fn filled(enabled: bool) -> Self {
+        Self { enabled, intensity: 1.0, radius: 0.75, sample_z_threshold: 0.5 }
+    }
+}
+
+/// `s_lightshafts` (Ares `camera_fx_settings.h:156`); angles in degrees, as
+/// the tag stores them and `render_lightshafts` converts them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lightshafts {
+    /// Flag bit 1, `enable`.
+    pub enabled: bool,
+    pub pitch: f32,
+    pub heading: f32,
+    pub tint: [f32; 3],
+    pub depth_clamp: f32,
+    pub intensity_clamp: f32,
+    pub falloff_radius: f32,
+    pub intensity: f32,
+    pub blur_radius: f32,
+}
+
+impl Lightshafts {
+    /// `s_lightshafts::set_defaults` (Ares `camera_fx_settings.cpp:272`),
+    /// which tool's fill repeats; `enabled` as the caller says.
+    pub const fn defaults(enabled: bool) -> Self {
+        Self {
+            enabled,
+            pitch: 45.0,
+            heading: 0.0,
+            tint: [1.0; 3],
+            depth_clamp: 5000.0,
+            intensity_clamp: 0.0,
+            falloff_radius: 0.5,
+            intensity: 2.0,
+            blur_radius: 1.0,
+        }
+    }
+}
+
+/// A curves editor element, its curves sampled where the LUT reads them:
+/// the engine evaluates each curve only at a lattice input `i/16` (curves
+/// come first in `update_color_grading`, so their input is the lattice).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GradingCurves {
+    /// Per channel (R, G, B), `curve.evaluate_scalar(i/16, 1)` for `i` in
+    /// 0..16; in `Brightness` mode (`m_mode == 1`) the brightness curve
+    /// stands in all three.
+    pub samples: [[f32; 16]; 3],
+}
+
+/// `s_color_grading_parameter` as the LUT reads it: each block's first
+/// element when the block has one and its flags are not zero (the engine's
+/// `p != nullptr && p->m_flags != 0`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColorGrading {
+    /// Flag bit 1, `enable`.
+    pub enabled: bool,
+    pub curves: Option<GradingCurves>,
+    /// Brightness, contrast.
+    pub brightness_contrast: Option<[f32; 2]>,
+    /// Hue (degrees), saturation, lightness, vibrance.
+    pub hslv: Option<[f32; 4]>,
+    /// Blend factor, hue, saturation, lightness.
+    pub colorize: Option<[f32; 4]>,
+    /// Reds, yellows, greens, cyans, blues, magentas, whites, neutrals,
+    /// blacks: each (cyan, magenta, yellow, black).
+    pub selective: Option<[[f32; 4]; 9]>,
+    /// Shadows, midtones, highlights: each (cyan-red, magenta-green,
+    /// yellow-blue).
+    pub balance: Option<[[f32; 3]; 3]>,
+}
+
+impl ColorGrading {
+    /// `set_defaults(flags, 0.5)` with no blocks: grading off.
+    pub const OFF: Self = Self { enabled: false, curves: None, brightness_contrast: None, hslv: None, colorize: None, selective: None, balance: None };
+}
+
+/// The console global `ssao_enable` (`s_nUseSSAO`, MCC `dword_1846BBA18`):
+/// `-1` reads the tag's `enable` bit, `0` forces SSAO off, `1` on. MCC
+/// starts it at 0.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SsaoConsole {
+    /// `-1`: the tag decides.
+    Tag,
+    /// `0`, the game's starting value.
+    #[default]
+    Off,
+    /// `1`.
+    On,
+}
+
 /// One level's `camera_fx_settings`, the parameters a still view reads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CameraFxLayer {
@@ -93,6 +237,64 @@ pub struct CameraFxLayer {
     pub bloom_colors: [Param<[f32; 3]>; 3],
     pub self_illum_preferred: Param<f32>,
     pub self_illum_scale: Param<f32>,
+    /// A tag without the struct (ODST's, Reach's) says `use default` with
+    /// the pass off.
+    pub ssao: Param<Ssao>,
+    pub grading: Param<ColorGrading>,
+    pub lightshafts: Param<Lightshafts>,
+}
+
+/// The curves of a curves editor element, sampled at the lattice
+/// (`c_function_definition::evaluate_scalar(x, 1)`); a curve that does not
+/// parse leaves its channel the identity.
+fn sample_curve(data: &[u8]) -> [f32; 16] {
+    let identity: [f32; 16] = std::array::from_fn(|i| i as f32 / 16.0);
+    match blam_tags::BlobFunction::parse(data) {
+        Ok(curve) => identity.map(|x| curve.evaluate(x, 1.0)),
+        Err(_) => identity,
+    }
+}
+
+/// The colour grading struct of a decoded tag (module doc).
+fn grading_from_tag(cfxs: &CameraFxSettings) -> Param<ColorGrading> {
+    let Some(g) = &cfxs.color_grading else { return Param::new(true, ColorGrading::OFF) };
+    fn first<T>(block: &Option<Vec<T>>, on: impl Fn(&T) -> bool) -> Option<&T> {
+        block.as_ref().and_then(|b| b.first()).filter(|e| on(e))
+    }
+    let curves = first(&g.m_curves_editor, |e| e.flags.bits != 0).map(|e| {
+        let brightness = e.mode.name().is_some_and(|m| m.eq_ignore_ascii_case("brightness"));
+        let samples = if brightness {
+            [sample_curve(&e.brightness_curve.mapping.data.0); 3]
+        } else {
+            [sample_curve(&e.red_curve.mapping.data.0), sample_curve(&e.green_curve.mapping.data.0), sample_curve(&e.blue_curve.mapping.data.0)]
+        };
+        GradingCurves { samples }
+    });
+    let cmyb = |c: &blam_tags_definitions::render::color_grading::ColorGradingCmybStruct| [c.cyan, c.magenta, c.yellow, c.black];
+    let cmy = |c: &blam_tags_definitions::render::color_grading::ColorGradingCmyStruct| [c.cyan_red, c.magenta_green, c.yellow_blue];
+    let grading = ColorGrading {
+        enabled: parameter_flag(&g.m_flags, ENABLE),
+        curves,
+        brightness_contrast: first(&g.m_brightness_contrast, |e| e.flags.bits != 0).map(|e| [e.brightness, e.contrast]),
+        hslv: first(&g.hue_saturation_lightness_vibrance, |e| e.flags.bits != 0)
+            .map(|e| [e.hue, e.saturation, e.lightness, e.vibrance]),
+        colorize: first(&g.m_colorize_effect, |e| e.flags.bits != 0).map(|e| [e.blendfactor, e.hue, e.saturation, e.lightness]),
+        selective: first(&g.m_selective_color, |e| e.flags.bits != 0).map(|e| {
+            [
+                cmyb(&e.reds),
+                cmyb(&e.yellows),
+                cmyb(&e.greens),
+                cmyb(&e.cyans),
+                cmyb(&e.blues),
+                cmyb(&e.magentas),
+                cmyb(&e.whites),
+                cmyb(&e.neutrals),
+                cmyb(&e.blacks),
+            ]
+        }),
+        balance: first(&g.m_color_balance, |e| e.flags.bits != 0).map(|e| [cmy(&e.shadows), cmy(&e.midtones), cmy(&e.highlights)]),
+    };
+    Param::new(parameter_flag(&g.m_flags, USE_DEFAULT), grading)
 }
 
 impl CameraFxLayer {
@@ -139,6 +341,29 @@ impl CameraFxLayer {
                 parameter_flag(&cfxs.self_illum_scale.flags, USE_DEFAULT),
                 cfxs.self_illum_scale.exposure_change,
             ),
+            ssao: cfxs.ssao.as_ref().map_or(Param::new(true, Ssao::filled(false)), |a| {
+                Param::new(
+                    parameter_flag(&a.m_flags, USE_DEFAULT),
+                    Ssao { enabled: parameter_flag(&a.m_flags, ENABLE), intensity: a.m_intensity, radius: a.m_radius, sample_z_threshold: a.m_sample_z_threshold },
+                )
+            }),
+            grading: grading_from_tag(cfxs),
+            lightshafts: cfxs.lightshafts.as_ref().map_or(Param::new(true, Lightshafts::defaults(false)), |l| {
+                Param::new(
+                    parameter_flag(&l.m_flags, USE_DEFAULT),
+                    Lightshafts {
+                        enabled: parameter_flag(&l.m_flags, ENABLE),
+                        pitch: l.m_pitch,
+                        heading: l.m_heading,
+                        tint: color(&l.m_tint),
+                        depth_clamp: l.m_depth_clamp,
+                        intensity_clamp: l.m_intensity_clamp,
+                        falloff_radius: l.m_falloff_radius,
+                        intensity: l.m_intensity,
+                        blur_radius: l.m_blur_radius,
+                    },
+                )
+            }),
         }
     }
 
@@ -158,6 +383,12 @@ impl CameraFxLayer {
             bloom_colors: [p([1.0; 3]); 3],
             self_illum_preferred: p(0.0),
             self_illum_scale: p(1.0),
+            // `m_ssao.set(1, 0.75, 0.5, 3)`: use default | enable;
+            // `m_color_grading.set_defaults(1, 0.5)`, `m_lightshafts.set_defaults(1)`:
+            // use default alone (Ares `camera_fx_settings.cpp:313-315`).
+            ssao: p(Ssao::filled(true)),
+            grading: p(ColorGrading::OFF),
+            lightshafts: p(Lightshafts::defaults(false)),
         }
     }
 }
@@ -222,6 +453,14 @@ pub struct CameraFxValues {
     pub bloom_colors: [[f32; 3]; 3],
     pub self_illum_preferred: f32,
     pub self_illum_scale: f32,
+    pub ssao: Ssao,
+    pub grading: ColorGrading,
+    pub lightshafts: Lightshafts,
+    /// The console's `ssao_enable` (MCC starts it at 0).
+    pub ssao_console: SsaoConsole,
+    /// What the SSAO and lightshaft passes read of the view
+    /// ([`Self::with_view`]); without it neither pass is made.
+    pub view: Option<PostView>,
 }
 
 impl Default for CameraFxValues {
@@ -238,6 +477,14 @@ impl Default for CameraFxValues {
             bloom_colors: [[1.0; 3]; 3],
             self_illum_preferred: 0.0,
             self_illum_scale: 0.3,
+            // The kit's default tag is saved without the three structs, so
+            // tool fills them: SSAO `use default | enable | fixed`, the
+            // other two `use default | fixed` (off).
+            ssao: Ssao::filled(true),
+            grading: ColorGrading::OFF,
+            lightshafts: Lightshafts::defaults(false),
+            ssao_console: SsaoConsole::Off,
+            view: None,
         }
     }
 }
@@ -285,6 +532,12 @@ pub fn camera_fx_values(
         bloom_colors: [color(0), color(1), color(2)],
         self_illum_preferred: pick(|l| l.self_illum_preferred),
         self_illum_scale: pick(|l| l.self_illum_scale),
+        // Each struct whole, by the same chooser (Ares `:749`, `:754`, `:781`).
+        ssao: choose(&levels, |l| l.ssao).map_or(engine.ssao.value, |p| p.value),
+        grading: choose(&levels, |l| l.grading).map_or(ColorGrading::OFF, |p| p.value),
+        lightshafts: choose(&levels, |l| l.lightshafts).map_or(engine.lightshafts.value, |p| p.value),
+        ssao_console: SsaoConsole::Off,
+        view: None,
     }
 }
 
@@ -327,9 +580,44 @@ impl CameraFxValues {
     }
 
     /// The post chain's shaders for these values: the threshold, the six
-    /// blurs and the composite, constants written into the source.
+    /// blurs and the composite, constants written into the source; the SSAO
+    /// and lightshaft passes when they run ([`Self::runs_ssao`],
+    /// [`Self::runs_lightshafts`]).
     pub fn post_chain(&self) -> PostChain {
         PostChain::new(self)
+    }
+
+    /// These values with what the post passes read of `view`.
+    pub fn with_view(mut self, view: &View) -> Self {
+        self.view = Some(PostView::new(&self, view));
+        self
+    }
+
+    /// These values without Halo 3's SSAO, colour grading and lightshafts
+    /// (ODST's engine has none of the three: its tag lacks the structs and
+    /// its `c_camera_fx_values::update` stops at self-illum).
+    pub fn without_halo3_post(mut self) -> Self {
+        self.ssao.enabled = false;
+        self.grading = ColorGrading::OFF;
+        self.lightshafts.enabled = false;
+        self
+    }
+
+    /// `render_ssao`'s test: the console's `ssao_enable`, else (at −1) the
+    /// tag's `enable` bit; and a view to read.
+    pub fn runs_ssao(&self) -> bool {
+        let on = match self.ssao_console {
+            SsaoConsole::Tag => self.ssao.enabled,
+            SsaoConsole::Off => false,
+            SsaoConsole::On => true,
+        };
+        on && self.view.is_some()
+    }
+
+    /// `postprocess_player_view`'s test: the tag's `enable` bit and
+    /// `lightshafts_enable` (on in MCC); and a view to read.
+    pub fn runs_lightshafts(&self) -> bool {
+        self.lightshafts.enabled && self.view.is_some()
     }
 }
 
@@ -374,11 +662,18 @@ impl PostShader {
 /// levels (small, medium, large: each the 11×11 binomial at once, taps 4,
 /// 16 and 64 pixels apart, the coarser adding the finer below it), the
 /// composite.
+///
+/// With colour grading on, the composite reads the tag's LUT instead of the
+/// identity; with lightshafts on, it writes the albedo target (linear) and
+/// [`LightshaftChain`] ends the frame on the screen. [`SsaoChain`] runs
+/// after the albedo pass.
 #[derive(Debug, Clone)]
 pub struct PostChain {
     pub threshold: PostShader,
     pub blurs: [PostShader; 3],
     pub composite: PostShader,
+    pub ssao: Option<SsaoChain>,
+    pub lightshafts: Option<LightshaftChain>,
 }
 
 /// `x` as a WGSL float literal.
@@ -479,24 +774,11 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
             blur("halo3 bloom medium", 16, tint(medium), true),
             blur("halo3 bloom large", 64, tint(large), true),
         ];
-        let composite = post_stage(
-            "halo3 composite",
-            &format!(
-                r#"{SECOND_INPUT}
-@fragment
-fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
-    let p = vec2<i32>(frag.xy);
-    let ldr = clamp(load0(p).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-    let c = min(ldr + max(load1(p).rgb, vec3<f32>(0.0)), vec3<f32>(1.0));
-    let toned = (1.5 * c - 0.5 * c * c * c) * (15.0 / 16.0);
-    let lo = toned * 12.92;
-    let hi = 1.055 * pow(toned, vec3<f32>(1.0 / 2.4)) - 0.055;
-    return vec4<f32>(select(hi, lo, toned <= vec3<f32>(0.0031308)), 1.0);
-}}
-"#
-            ),
-        );
-        Self { threshold, blurs, composite }
+        let shafts = values.view.as_ref().filter(|_| values.runs_lightshafts()).map(|v| LightshaftChain::new(&v.lightshafts));
+        let ssao = values.view.as_ref().filter(|_| values.runs_ssao()).map(|v| SsaoChain::new(&v.ssao));
+        let graded = values.grading.enabled.then(|| grading_lut(&values.grading));
+        let composite = composite_stage(graded.as_deref(), shafts.is_none());
+        Self { threshold, blurs, composite, ssao, lightshafts: shafts }
     }
 
     /// Every stage, for the frame's shader list.
@@ -504,7 +786,764 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
         let mut out = vec![self.threshold.stage.clone()];
         out.extend(self.blurs.iter().map(|b| b.stage.clone()));
         out.push(self.composite.stage.clone());
+        if let Some(ssao) = &self.ssao {
+            out.extend([ssao.ssao.stage.clone(), ssao.blur.stage.clone()]);
+        }
+        if let Some(shafts) = &self.lightshafts {
+            out.extend(shafts.shaders().iter().map(|s| s.stage.clone()));
+        }
         out
+    }
+}
+
+/// sRGB encode of `toned`, the composite's last step (WGSL).
+const ENCODE: &str = r#"
+fn encode(toned: vec3<f32>) -> vec3<f32> {
+    let lo = toned * 12.92;
+    let hi = 1.055 * pow(toned, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(hi, lo, toned <= vec3<f32>(0.0031308));
+}
+"#;
+
+/// The composite (`final_composite_base`): `c = min(LDR + bloom, 1)`, the
+/// tone curve, then the grading LUT (`lut`, else the identity's 15/16), then
+/// the sRGB encode when `encode` (the screen), else linear (the albedo
+/// target the lightshafts read).
+fn composite_stage(lut: Option<&[[u8; 3]]>, encode: bool) -> PostShader {
+    let (lut_source, grade_call) = match lut {
+        Some(lut) => {
+            let mut words = String::with_capacity(lut.len() * 9);
+            for (i, e) in lut.iter().enumerate() {
+                if i > 0 {
+                    words.push(',');
+                }
+                let packed = u32::from(e[0]) | u32::from(e[1]) << 8 | u32::from(e[2]) << 16;
+                let _ = write!(words, "{packed}u");
+            }
+            (
+                format!(
+                    r#"
+var<private> lut: array<u32, 4096> = array<u32, 4096>({words});
+fn lut_at(i: vec3<i32>) -> vec3<f32> {{
+    let v = lut[i.x + i.y * 16 + i.z * 256];
+    return vec3<f32>(f32(v & 255u), f32((v >> 8u) & 255u), f32((v >> 16u) & 255u)) / 255.0;
+}}
+// The 16^3 texture read bilinearly at c*15/16 + 1/32: lattice coordinate c*15.
+fn grade(c: vec3<f32>) -> vec3<f32> {{
+    let t = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)) * 15.0;
+    let i0 = vec3<i32>(floor(t));
+    let i1 = min(i0 + vec3<i32>(1), vec3<i32>(15));
+    let f = t - floor(t);
+    let x00 = mix(lut_at(vec3<i32>(i0.x, i0.y, i0.z)), lut_at(vec3<i32>(i1.x, i0.y, i0.z)), f.x);
+    let x10 = mix(lut_at(vec3<i32>(i0.x, i1.y, i0.z)), lut_at(vec3<i32>(i1.x, i1.y, i0.z)), f.x);
+    let x01 = mix(lut_at(vec3<i32>(i0.x, i0.y, i1.z)), lut_at(vec3<i32>(i1.x, i0.y, i1.z)), f.x);
+    let x11 = mix(lut_at(vec3<i32>(i0.x, i1.y, i1.z)), lut_at(vec3<i32>(i1.x, i1.y, i1.z)), f.x);
+    return mix(mix(x00, x10, f.y), mix(x01, x11, f.y), f.z);
+}}
+"#
+                ),
+                "grade(curve)",
+            )
+        }
+        None => (String::new(), "curve * (15.0 / 16.0)"),
+    };
+    let out = if encode { "encode(toned)" } else { "toned" };
+    post_stage(
+        if encode { "halo3 composite" } else { "halo3 composite (linear)" },
+        &format!(
+            r#"{SECOND_INPUT}{ENCODE}{lut_source}
+@fragment
+fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
+    let p = vec2<i32>(frag.xy);
+    let ldr = clamp(load0(p).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let c = min(ldr + max(load1(p).rgb, vec3<f32>(0.0)), vec3<f32>(1.0));
+    let curve = 1.5 * c - 0.5 * c * c * c;
+    let toned = {grade_call};
+    return vec4<f32>({out}, 1.0);
+}}
+"#
+        ),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Colour grading (Ares `render/color_grading.cpp`)
+
+/// `M3D_EPSILON`.
+const M3D_EPSILON: f32 = 1.0e-6;
+
+/// `FromRGBToHSL`: hue in degrees.
+fn rgb_to_hsl(r: f32, g: f32, b: f32) -> [f32; 3] {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let diff = max - min;
+    let l = (min + max) / 2.0;
+    if diff.abs() < M3D_EPSILON {
+        return [0.0, 0.0, l];
+    }
+    let s = if l <= 0.5 { diff / (min + max) } else { diff / (2.0 - max - min) };
+    let (rd, gd, bd) = ((max - r) / diff, (max - g) / diff, (max - b) / diff);
+    #[allow(clippy::float_cmp)]
+    let mut h = if r == max {
+        bd - gd
+    } else if g == max {
+        2.0 + rd - bd
+    } else {
+        4.0 + gd - rd
+    };
+    h *= 60.0;
+    if h < 0.0 {
+        h += 360.0;
+    }
+    [h, s, l]
+}
+
+/// `QqhToRgb`.
+fn qqh_to_rgb(q1: f32, q2: f32, hue: f32) -> f32 {
+    let hue = if hue > 360.0 {
+        hue - 360.0
+    } else if hue < 0.0 {
+        hue + 360.0
+    } else {
+        hue
+    };
+    if hue < 60.0 {
+        (q2 - q1) * hue / 60.0 + q1
+    } else if hue < 180.0 {
+        q2
+    } else if hue < 240.0 {
+        (q2 - q1) * (240.0 - hue) / 60.0 + q1
+    } else {
+        q1
+    }
+}
+
+/// `FromHSLtoRGB`.
+fn hsl_to_rgb([h, s, l]: [f32; 3]) -> [f32; 3] {
+    let p2 = if l <= 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    let p1 = 2.0 * l - p2;
+    if s.abs() < M3D_EPSILON {
+        [l; 3]
+    } else {
+        [qqh_to_rgb(p1, p2, h + 120.0), qqh_to_rgb(p1, p2, h), qqh_to_rgb(p1, p2, h - 120.0)]
+    }
+}
+
+/// `FromRGBToCMYK` (pull-out 0.5).
+fn rgb_to_cmyk(r: f32, g: f32, b: f32) -> [f32; 4] {
+    let (c, m, y) = (1.0 - r, 1.0 - g, 1.0 - b);
+    let k = 1.0f32.min(c).min(m).min(y) * 0.5;
+    if k < 1.0 { [(c - k) / (1.0 - k), (m - k) / (1.0 - k), (y - k) / (1.0 - k), k] } else { [0.0, 0.0, 0.0, k] }
+}
+
+/// `FromCMYKToRGB`.
+fn cmyk_to_rgb([c, m, y, k]: [f32; 4]) -> [f32; 3] {
+    if k < 1.0 {
+        [1.0 - ((1.0 - k) * c + k), 1.0 - ((1.0 - k) * m + k), 1.0 - ((1.0 - k) * y + k)]
+    } else {
+        [0.0; 3]
+    }
+}
+
+/// `ProcessSelectiveColor`: `cmyk` moved by each range's weight at `rgb`.
+fn selective_color(cmyk: &mut [f32; 4], r: f32, g: f32, b: f32, colors: &[[f32; 4]; 9]) {
+    let mut d = [0.0f32; 9];
+    if r > g && g > b {
+        d[0] = r - g;
+        d[1] = g - b;
+    } else if g > r && r > b {
+        d[2] = g - r;
+        d[1] = r - b;
+    } else if g > b && b > r {
+        d[2] = g - b;
+        d[3] = b - r;
+    } else if b > g && g > r {
+        d[4] = b - g;
+        d[3] = g - r;
+    } else if b > r && r > g {
+        d[4] = b - r;
+        d[5] = r - g;
+    } else if r > b && b > g {
+        d[0] = r - b;
+        d[5] = b - g;
+    }
+    let l = (r * 0.24 + g * 0.686 + b * 0.075) * 0.94117;
+    let lum_scaled = l * 0.3 * 2.5;
+    let lum = ((1.0 - lum_scaled) * lum_scaled / (1.09 * 1.09) - 0.15).max(0.0);
+    let black_scaled = (0.94117 - l).abs() * 0.175;
+    let black = (black_scaled / 0.567 / (0.99 * 0.99) - 0.225).max(0.0);
+    let gray_scaled = (1.0 - (0.470585 - l).abs() / 0.94117) * 0.19;
+    let gray = (gray_scaled / 0.567 / 0.49 - 0.115).max(0.0);
+    d[6] = lum * 3.6 / (lum + 1.0);
+    d[7] = gray * 2.0 / (gray + 1.0);
+    d[8] = black * 1.8 / (black + 1.0);
+    for (factor, color) in d.iter().zip(colors) {
+        let scale_k = if color[3] < 0.0 { 2.0 } else { 1.0 };
+        cmyk[0] += factor * color[0];
+        cmyk[1] += factor * color[1];
+        cmyk[2] += factor * color[2];
+        cmyk[3] += factor * scale_k * color[3] * 2.0;
+    }
+    for v in cmyk.iter_mut() {
+        *v = v.clamp(0.0, 1.0);
+    }
+}
+
+/// `VibranceBias`.
+fn vibrance_bias(sat: f32, hue: f32) -> f32 {
+    let threshold = if hue > 127.5 || hue < 25.5 { 0.55 } else { 0.9 };
+    if sat > threshold { 0.1 } else { 0.48 }
+}
+
+/// `SetColorBalanceParams`: per channel (R, G, B) its (low, gamma, high).
+fn color_balance_tones(balance: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
+    const MAIN: f32 = 0.8;
+    const OTHER: f32 = 0.7;
+    const HL_SCALE: f32 = 0.333;
+    let [shadows, midtones, highlights] = *balance;
+    // Gamma from the midtones.
+    let mut gamma = [0.0f32; 3];
+    for (channel, &tone) in midtones.iter().enumerate() {
+        let (own, others) = if tone >= 0.0 { (MAIN, OTHER) } else { (OTHER, MAIN) };
+        for (k, g) in gamma.iter_mut().enumerate() {
+            if k == channel {
+                *g += tone * own;
+            } else {
+                *g -= tone * others;
+            }
+        }
+    }
+    let gamma = gamma.map(|g| g + 1.0);
+    // Lows from the shadows, turned to the opposite hue.
+    let mut low = [0.0f32; 3];
+    for (channel, &tone) in shadows.iter().enumerate() {
+        if tone > 0.0 {
+            low[channel] += tone;
+        } else {
+            for (k, l) in low.iter_mut().enumerate() {
+                if k != channel {
+                    *l -= tone;
+                }
+            }
+        }
+    }
+    let mut hsl = rgb_to_hsl(low[0], low[1], low[2]);
+    hsl[0] = if hsl[0] > 180.0 { hsl[0] - 180.0 } else { hsl[0] + 180.0 };
+    let low = hsl_to_rgb(hsl);
+    // Highs from the highlights.
+    let mut high = [0.0f32; 3];
+    for (channel, &tone) in highlights.iter().enumerate() {
+        if tone > 0.0 {
+            high[channel] += tone * 1.2;
+        } else {
+            for (k, h) in high.iter_mut().enumerate() {
+                if k != channel {
+                    *h -= tone;
+                }
+            }
+        }
+    }
+    let high = high.map(|h| (1.0 - h).max(0.001));
+    std::array::from_fn(|c| [low[c] * HL_SCALE, gamma[c], high[c]])
+}
+
+/// `SetColorBalance`.
+fn color_balance(tones: &[[f32; 3]; 3], rgb: &mut [f32; 3]) {
+    for (v, t) in rgb.iter_mut().zip(tones) {
+        let span = t[2] - t[0];
+        let mut inten = if span.abs() >= M3D_EPSILON { (*v - t[0]) / span } else { *v - t[0] };
+        inten = inten.clamp(0.0, 1.0);
+        if t[1].abs() >= M3D_EPSILON {
+            inten = inten.powf(1.0 / t[1]);
+        }
+        *v = inten;
+    }
+}
+
+/// One LUT entry of `update_color_grading` (Ares `color_grading.cpp:727`):
+/// lattice point `(r, g, b)`, each in `0..16`, before the byte store.
+pub fn grade_entry(grading: &ColorGrading, r: usize, g: usize, b: usize) -> [f32; 3] {
+    let mut c = [r as f32 / 16.0, g as f32 / 16.0, b as f32 / 16.0];
+    if grading.enabled {
+        if let Some(curves) = &grading.curves {
+            c = [curves.samples[0][r & 15], curves.samples[1][g & 15], curves.samples[2][b & 15]];
+        }
+        if let Some([brightness, contrast]) = grading.brightness_contrast {
+            for v in &mut c {
+                *v = if brightness < 0.0 { *v * (1.0 + brightness) } else { *v + (1.0 - *v) * brightness };
+                *v = (1.0 + contrast) * (*v - 0.5) + 0.5;
+            }
+        }
+        if let Some(balance) = &grading.balance {
+            color_balance(&color_balance_tones(balance), &mut c);
+        }
+        let mut hsl = rgb_to_hsl(c[0], c[1], c[2]);
+        if let Some([hue, sat, light, vibrance]) = grading.hslv {
+            hsl[0] += hue;
+            hsl[1] = (hsl[1] + sat).max(0.0);
+            hsl[1] *= vibrance_bias(hsl[1], hsl[0]) * vibrance + 1.0;
+            hsl[2] += light;
+        }
+        if let Some([blend, hue, sat, light]) = grading.colorize {
+            let orig = hsl;
+            hsl[0] = (orig[0] - hue) * (1.0 - blend) + hue;
+            hsl[1] = (orig[1] - sat) * (1.0 - blend) + sat;
+            let mut lum = (c[0] + c[1] + c[2]) * 0.333;
+            if light > 0.0 {
+                lum = (1.0 - light) * lum + light;
+            } else if light < 0.0 {
+                lum *= light + 1.0;
+            }
+            hsl[2] = (orig[2] - lum) * (1.0 - blend) + lum;
+        }
+        c = hsl_to_rgb(hsl);
+        if let Some(colors) = &grading.selective {
+            let mut cmyk = rgb_to_cmyk(c[0], c[1], c[2]);
+            selective_color(&mut cmyk, c[0], c[1], c[2], colors);
+            c = cmyk_to_rgb(cmyk);
+        }
+    }
+    c.map(|v| v.clamp(0.0, 1.0))
+}
+
+/// The 16³ LUT `update_color_grading` writes: index `r + 16·g + 256·b`,
+/// each channel `(v·255)` truncated to a byte.
+pub fn grading_lut(grading: &ColorGrading) -> Vec<[u8; 3]> {
+    let mut out = Vec::with_capacity(4096);
+    for b in 0..16 {
+        for g in 0..16 {
+            for r in 0..16 {
+                out.push(grade_entry(grading, r, g, b).map(|v| (v * 255.0) as u8));
+            }
+        }
+    }
+    out
+}
+
+/// The CPU twin of the composite's LUT read: the 16³ texture filtered
+/// trilinearly at `c·15/16 + 1/32` (`final_composite_base`), so lattice
+/// coordinate `c·15`.
+pub fn grade(lut: &[[u8; 3]], c: [f32; 3]) -> [f32; 3] {
+    let t = c.map(|v| v.clamp(0.0, 1.0) * 15.0);
+    let i0 = t.map(|v| (v.floor() as usize).min(15));
+    let i1 = i0.map(|i| (i + 1).min(15));
+    let f: [f32; 3] = std::array::from_fn(|k| t[k] - t[k].floor());
+    let at = |r: usize, g: usize, b: usize| lut.get(r + g * 16 + b * 256).map_or([0.0; 3], |e| e.map(|v| f32::from(v) / 255.0));
+    let mix = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] { std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t) };
+    let x00 = mix(at(i0[0], i0[1], i0[2]), at(i1[0], i0[1], i0[2]), f[0]);
+    let x10 = mix(at(i0[0], i1[1], i0[2]), at(i1[0], i1[1], i0[2]), f[0]);
+    let x01 = mix(at(i0[0], i0[1], i1[2]), at(i1[0], i0[1], i1[2]), f[0]);
+    let x11 = mix(at(i0[0], i1[1], i1[2]), at(i1[0], i1[1], i1[2]), f[0]);
+    mix(mix(x00, x10, f[1]), mix(x01, x11, f[1]), f[2])
+}
+
+// ---------------------------------------------------------------------------
+// What the SSAO and lightshaft passes read of the view
+
+/// `tan(fov_y/2)`, `tan(fov_x/2)` (the vertical scaled by the surface's
+/// aspect, as both passes compute it) and the near plane of `view`.
+fn view_frustum(view: &View) -> (f32, f32, f32) {
+    let f = view.projection[1][1];
+    let tan_v = if f.abs() > 1e-12 { 1.0 / f } else { 1.0 };
+    let aspect = view.size[0].max(1) as f32 / view.size[1].max(1) as f32;
+    // The free camera's reversed infinite projection holds its near plane
+    // at [3][2]; another projection's near is not read [inferred: 0.05].
+    let near = match view.depth {
+        DepthConvention::Direct if view.projection[3][2] > 0.0 => view.projection[3][2],
+        _ => 0.05,
+    };
+    (tan_v, tan_v * aspect, near)
+}
+
+/// `render_lightshafts`' constants (MCC `sub_18029BA94`; Ares
+/// `screen_postprocess.cpp:1589`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LightshaftConstants {
+    /// `g_sun_pos`: the sun's texture position, then `tan(half fov)/falloff`.
+    pub sun_pos: [f32; 4],
+    /// `g_inner_size`: `tan(half fov)/0.001`, then the depth clamp's
+    /// `2/clamp`, `−2`.
+    pub inner_size: [f32; 4],
+    /// The `lightshafts` copy's scale: (1, 1, 1, intensity clamp).
+    pub intensity_clamp: f32,
+    /// The first radial blur's scale: `clamp(w/near, 0, 1)·intensity·tint`.
+    pub tint: [f32; 3],
+    /// `g_center_scale` of the first blur: the centre, then the blur radius.
+    pub blur_center_scale: [f32; 4],
+    /// The second blur's scale: `(1 + radius)^(1/16) − 1`.
+    pub second_scale: f32,
+}
+
+impl LightshaftConstants {
+    pub fn new(l: &Lightshafts, view: &View) -> Self {
+        let (tan_v, tan_h, near) = view_frustum(view);
+        let k = 1.0f32.to_radians();
+        let (pitch, heading) = (l.pitch * k, l.heading * k);
+        let dir = [pitch.sin() * heading.cos(), pitch.sin() * heading.sin(), pitch.cos()];
+        let clip = mat_vec(&view.view_projection(), [dir[0], dir[1], dir[2], 0.0]);
+        let w = clip[3];
+        let (x, y) = (clip[0] / w, clip[1] / w);
+        let tint_k = (w / near).clamp(0.0, 1.0) * l.intensity;
+        let center = if w > near {
+            [(x + 1.0) * 0.5, (1.0 - y) * 0.5]
+        } else if w < -near {
+            [(1.0 - x) * 0.5, (y + 1.0) * 0.5]
+        } else {
+            [0.5, 0.5]
+        };
+        let two_over = 2.0 / l.depth_clamp;
+        Self {
+            sun_pos: [x * 0.5 + 0.5, 0.5 - y * 0.5, tan_h / l.falloff_radius, tan_v / l.falloff_radius],
+            inner_size: [tan_h * 999.999_94, tan_v * 999.999_94, two_over, -(l.depth_clamp * two_over)],
+            intensity_clamp: l.intensity_clamp,
+            tint: l.tint.map(|c| c * tint_k),
+            blur_center_scale: [center[0], center[1], l.blur_radius, l.blur_radius],
+            second_scale: (1.0 + l.blur_radius).powf(1.0 / 16.0) - 1.0,
+        }
+    }
+}
+
+/// The CPU twin of `lightshafts.hlsl` at texture position `uv` with colour
+/// `color` and depth-buffer value `depth`.
+pub fn lightshaft_mask(c: &LightshaftConstants, color: [f32; 3], depth: f32, uv: [f32; 2]) -> [f32; 3] {
+    let offs = [uv[0] - c.sun_pos[0], uv[1] - c.sun_pos[1]];
+    let inner = [offs[0] * c.inner_size[0], offs[1] * c.inner_size[1]];
+    let offs = [offs[0] * c.sun_pos[2], offs[1] * c.sun_pos[3]];
+    let falloff = (1.0 - (offs[0] * offs[0] + offs[1] * offs[1])).clamp(0.0, 1.0).powi(2);
+    let inner_falloff = (inner[0] * inner[0] + inner[1] * inner[1]).clamp(0.0, 1.0).powi(2).clamp(0.0, 1.0);
+    let lum = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2];
+    let scale = ((lum - c.intensity_clamp) * 10.0).clamp(0.0, 1.0) * (depth * c.inner_size[2] + c.inner_size[3]).clamp(0.0, 1.0) * falloff * inner_falloff;
+    color.map(|v| v * scale)
+}
+
+/// `render_ssao`'s constants (MCC `sub_18029B650`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SsaoConstants {
+    /// `TEXCOORD_SCALE`: the surface's size / 4 (the noise repeats every 4
+    /// pixels).
+    pub texcoord_scale: [f32; 2],
+    /// `SSAO_PARAMS`: radius, 16, `1/sample z threshold`, intensity.
+    pub params: [f32; 4],
+    /// `FRUSTUM_SCALE`: `2·tan(fov_x/2)`, `2·tan(fov_y/2)`, their inverses.
+    pub frustum: [f32; 4],
+    /// `PS_REG_SSAO_MV_1`, the last of the three rows MCC writes to it: the
+    /// world-to-view matrix's third components negated (the camera's up,
+    /// negated). `MV_2`, `MV_3` are never written (zero).
+    pub mv1: [f32; 3],
+}
+
+impl SsaoConstants {
+    pub fn new(s: &Ssao, view: &View) -> Self {
+        let (tan_v, tan_h, _) = view_frustum(view);
+        let m = &view.view;
+        let up = [m[0][1], m[1][1], m[2][1]];
+        let length = (up[0] * up[0] + up[1] * up[1] + up[2] * up[2]).sqrt().max(1e-12);
+        Self {
+            texcoord_scale: [view.size[0] as f32 * 0.25, view.size[1] as f32 * 0.25],
+            params: [s.radius, 16.0, 1.0 / s.sample_z_threshold, s.intensity],
+            frustum: [tan_h * 2.0, tan_v * 2.0, 1.0 / (tan_h * 2.0), 1.0 / (tan_v * 2.0)],
+            mv1: up.map(|v| -v / length),
+        }
+    }
+}
+
+/// What the post passes read of the view: both passes' constants.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PostView {
+    pub lightshafts: LightshaftConstants,
+    pub ssao: SsaoConstants,
+}
+
+impl PostView {
+    pub fn new(values: &CameraFxValues, view: &View) -> Self {
+        Self { lightshafts: LightshaftConstants::new(&values.lightshafts, view), ssao: SsaoConstants::new(&values.ssao, view) }
+    }
+}
+
+/// `InitTextureSSAONoise` (Ares `screen_postprocess.cpp:2004`): the 4×4
+/// rotation texture, RGBA8 as the game stores it (B, G, R, A bytes of
+/// `(cos, sin, −sin, cos)·0.5 + 0.5`, truncated).
+pub fn ssao_noise() -> [[f32; 4]; 16] {
+    const TABLE: [u8; 16] = [0, 8, 1, 9, 4, 12, 5, 13, 11, 3, 15, 7, 6, 14, 10, 2];
+    std::array::from_fn(|i| {
+        let v = f32::from(TABLE[i]) / 16.0 * std::f32::consts::TAU - std::f32::consts::PI;
+        let (s, c) = v.sin_cos();
+        let byte = |x: f32| ((x * 255.0) as i32) as f32 / 255.0;
+        let (v0, v1, v2) = (byte(c * 0.5 + 0.5), byte(s * 0.5 + 0.5), byte(0.5 - s * 0.5));
+        [v2, v1, v0, v0]
+    })
+}
+
+fn vec4_lit(v: [f32; 4]) -> String {
+    format!("vec4<f32>({}, {}, {}, {})", lit(v[0]), lit(v[1]), lit(v[2]), lit(v[3]))
+}
+
+fn vec3_lit(v: [f32; 3]) -> String {
+    format!("vec3<f32>({}, {}, {})", lit(v[0]), lit(v[1]), lit(v[2]))
+}
+
+/// A bilinear, clamped read of input 0 at texture position `uv`.
+const BILINEAR0: &str = r#"
+fn bilinear0(uv: vec2<f32>) -> vec4<f32> {
+    let size = vec2<f32>(textureDimensions(input0));
+    let t = uv * size - vec2<f32>(0.5);
+    let i = vec2<i32>(floor(t));
+    let f = t - floor(t);
+    let a = mix(load0(i), load0(i + vec2<i32>(1, 0)), f.x);
+    let b = mix(load0(i + vec2<i32>(0, 1)), load0(i + vec2<i32>(1, 1)), f.x);
+    return mix(a, b, f.y);
+}
+"#;
+
+/// The lightshaft passes (module doc), in order: `lightshafts` (albedo
+/// colour, depth → bloom source), `downsample_4x4_gaussian` (→ bloom a), the
+/// tinted radial blur (→ the scene copy), the plain one (→ bloom source),
+/// then the screen: `min(composite + shafts, 1)` (the additive copy into the
+/// 8-bit albedo target), encoded.
+#[derive(Debug, Clone)]
+pub struct LightshaftChain {
+    pub mask: PostShader,
+    pub downsample: PostShader,
+    pub blurs: [PostShader; 2],
+    pub add: PostShader,
+}
+
+impl LightshaftChain {
+    pub fn new(c: &LightshaftConstants) -> Self {
+        let mask = post_stage(
+            "halo3 lightshafts",
+            &format!(
+                r#"{SECOND_INPUT}
+@fragment
+fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
+    let p = vec2<i32>(frag.xy);
+    let size = vec2<f32>(textureDimensions(input0));
+    let uv = frag.xy / size;
+    let sun = {sun};
+    let inner_size = {inner};
+    var color = load0(p).rgb;
+    let depth = load1(p).r;
+    var offs = uv - sun.xy;
+    let inner = offs * inner_size.xy;
+    offs = offs * sun.zw;
+    let f = clamp(1.0 - dot(offs, offs), 0.0, 1.0);
+    let falloff = f * f;
+    let g = clamp(dot(inner, inner), 0.0, 1.0);
+    let inner_falloff = clamp(g * g, 0.0, 1.0);
+    let lum = dot(color, vec3<f32>(0.299, 0.587, 0.114));
+    color = color * clamp((lum - {clamp}) * 10.0, 0.0, 1.0);
+    color = color * clamp(depth * inner_size.z + inner_size.w, 0.0, 1.0);
+    color = color * falloff * inner_falloff;
+    return vec4<f32>(color, 0.0);
+}}
+"#,
+                sun = vec4_lit(c.sun_pos),
+                inner = vec4_lit(c.inner_size),
+                clamp = lit(c.intensity_clamp),
+            ),
+        );
+        let downsample = post_stage(
+            "halo3 lightshafts downsample",
+            r#"
+@fragment
+fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = vec2<i32>(frag.xy);
+    var c = vec4<f32>(0.00000001);
+    c += 0.0625 * load0(p + vec2<i32>(-2, -2));
+    c += 0.125 * load0(p + vec2<i32>(0, -2));
+    c += 0.0625 * load0(p + vec2<i32>(2, -2));
+    c += 0.125 * load0(p + vec2<i32>(-2, 0));
+    c += 0.25 * load0(p);
+    c += 0.125 * load0(p + vec2<i32>(2, 0));
+    c += 0.0625 * load0(p + vec2<i32>(-2, 2));
+    c += 0.125 * load0(p + vec2<i32>(0, 2));
+    c += 0.0625 * load0(p + vec2<i32>(2, 2));
+    return c;
+}
+"#,
+        );
+        let sum: f32 = (1..=16).map(|i| (i * i) as f32).sum();
+        let squares: [f32; 16] = std::array::from_fn(|i| ((i + 1) * (i + 1)) as f32 / sum);
+        let radial = |name: &'static str, scale: f32, weights: [f32; 16], tint: [f32; 3]| {
+            let weights = weights.map(lit).join(", ");
+            let center = [c.blur_center_scale[0], c.blur_center_scale[1], scale, scale];
+            post_stage(
+                name,
+                &format!(
+                    r#"{BILINEAR0}
+@fragment
+fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
+    let size = vec2<f32>(textureDimensions(input0));
+    let uv = frag.xy / size;
+    let center_scale = {center};
+    let center = center_scale.xy;
+    let scale = center_scale.zw;
+    var weights = array<f32, 16>({weights});
+    let v = uv - center;
+    var blurred = vec3<f32>(0.0);
+    for (var i = 0; i < 16; i++) {{
+        let e = (f32(i) - 15.0) / 16.0;
+        let at = center + v * pow(vec2<f32>(1.0) + scale, vec2<f32>(e));
+        let mask = clamp(12.0 * at.x * (1.0 - at.x) + 1.0, 0.0, 1.0) * clamp(12.0 * at.y * (1.0 - at.y) + 1.0, 0.0, 1.0);
+        blurred += bilinear0(at).rgb * weights[i] * mask;
+    }}
+    return vec4<f32>(blurred * {tint}, 0.0);
+}}
+"#,
+                    center = vec4_lit(center),
+                    tint = vec3_lit(tint),
+                ),
+            )
+        };
+        let blurs = [
+            radial("halo3 lightshafts radial blur", c.blur_center_scale[2], squares, c.tint),
+            radial("halo3 lightshafts radial blur 2", c.second_scale, [1.0 / 16.0; 16], [1.0; 3]),
+        ];
+        let add = post_stage(
+            "halo3 lightshafts add",
+            &format!(
+                r#"{SECOND_INPUT}{ENCODE}
+@fragment
+fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
+    let p = vec2<i32>(frag.xy);
+    let c = min(clamp(load0(p).rgb, vec3<f32>(0.0), vec3<f32>(1.0)) + max(load1(p).rgb, vec3<f32>(0.0)), vec3<f32>(1.0));
+    return vec4<f32>(encode(c), 1.0);
+}}
+"#
+            ),
+        );
+        Self { mask, downsample, blurs, add }
+    }
+
+    /// The five shaders, in order.
+    pub fn shaders(&self) -> [&PostShader; 5] {
+        [&self.mask, &self.downsample, &self.blurs[0], &self.blurs[1], &self.add]
+    }
+}
+
+/// The SSAO passes (module doc): `ssao` (depth, normal) and `ssao_blur`
+/// (depth, ssao), the blur run twice, the second multiplied into the
+/// albedo target.
+#[derive(Debug, Clone)]
+pub struct SsaoChain {
+    pub ssao: PostShader,
+    pub blur: PostShader,
+}
+
+impl SsaoChain {
+    pub fn new(c: &SsaoConstants) -> Self {
+        let kernel: [[f32; 3]; 8] = {
+            let k = |v: [f32; 3], s: f32| {
+                let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                v.map(|x| x / l * s)
+            };
+            [
+                k([1.0, -1.0, 0.5], 0.1),
+                k([-1.0, -1.0, 0.5], 0.09),
+                k([1.0, 1.0, 0.5], 0.08),
+                k([-1.0, 1.0, 0.5], 0.07),
+                k([-1.0, 0.0, 1.0], 0.06),
+                k([1.0, 0.0, 1.0], 0.05),
+                k([0.0, -1.0, 1.0], 0.045),
+                k([0.0, 1.0, 1.0], 0.04),
+            ]
+        };
+        let kernel = kernel.map(vec3_lit).join(", ");
+        let noise = ssao_noise().map(vec4_lit).join(", ");
+        let ssao = post_stage(
+            "halo3 ssao",
+            &format!(
+                r#"{SECOND_INPUT}
+fn depth_at(uv: vec2<f32>) -> f32 {{
+    let size = vec2<f32>(textureDimensions(input0));
+    return load0(vec2<i32>(floor(uv * size))).r;
+}}
+
+@fragment
+fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
+    let p = vec2<i32>(frag.xy);
+    let size = vec2<f32>(textureDimensions(input0));
+    let uv = frag.xy / size;
+    let params = {params};
+    let frustum = {frustum};
+    // The depth surface read as the shader reads it (module doc).
+    let lin_depth = load0(p).r;
+    if (lin_depth > 2000.0) {{
+        return vec4<f32>(1.0);
+    }}
+    var kernel_const = array<vec3<f32>, 8>({kernel});
+    var noise = array<vec4<f32>, 16>({noise});
+    let n2 = load1(p).rgb * 2.0 - 1.0;
+    let n = vec3<f32>(dot(n2, {mv1}), 0.0, 0.0);
+    let rot = noise[(p.x & 3) + (p.y & 3) * 4];
+    var kernel: array<vec3<f32>, 8>;
+    let axis = normalize(n + vec3<f32>(0.0, 0.0, -1.0));
+    for (var i = 0; i < 8; i++) {{
+        let k = kernel_const[i];
+        kernel[i] = reflect(vec3<f32>(dot(k.xy, rot.xy), dot(k.xy, rot.zw), k.z), axis);
+    }}
+    var sample_scale = vec3<f32>(params.x);
+    sample_scale = sample_scale * (1.4 + lin_depth / 10.0);
+    sample_scale = sample_scale * clamp(lin_depth * 0.5, 0.0, 1.0);
+    let range_scale = params.z / sample_scale.z;
+    let softness = 64.0 / sample_scale.z;
+    let view_vec = (vec3<f32>(uv, 1.0) - vec3<f32>(0.5, 0.5, 0.0)) * vec3<f32>(frustum.xy, 1.0);
+    let eye = lin_depth * view_vec / view_vec.z;
+    var sky = vec4<f32>(0.0);
+    var sum = 0.0;
+    for (var i = 0; i < 2; i++) {{
+        var d = vec4<f32>(0.0);
+        for (var j = 0; j < 4; j++) {{
+            let s = kernel[i * 4 + j] * sample_scale + eye;
+            let st = s.xy / s.z * frustum.zw + vec2<f32>(0.5);
+            d[j] = depth_at(st) - s.z;
+        }}
+        let scaled = d * range_scale;
+        let valid = vec4<f32>(1.0) - (clamp(-scaled, vec4<f32>(0.0), vec4<f32>(1.0)) + clamp(abs(scaled), vec4<f32>(0.0), vec4<f32>(1.0))) * 0.5;
+        let w = max(valid, vec4<f32>(0.5));
+        sky += mix(vec4<f32>(1.0), clamp(d * softness + 1.0, vec4<f32>(0.0), vec4<f32>(1.0)), clamp(valid * 2.0, vec4<f32>(0.0), vec4<f32>(1.0))) * w;
+        sum += dot(w, vec4<f32>(1.0));
+    }}
+    let color = clamp(dot(sky, vec4<f32>(1.0 / sum)), 0.0, 1.0);
+    let intensity = params.w * clamp(2.0 - lin_depth / 1000.0, 0.0, 1.0);
+    return vec4<f32>(mix(1.0, color * color, intensity));
+}}
+"#,
+                params = vec4_lit(c.params),
+                frustum = vec4_lit(c.frustum),
+                mv1 = vec3_lit(c.mv1),
+            ),
+        );
+        let blur = post_stage(
+            "halo3 ssao blur",
+            &format!(
+                r#"{SECOND_INPUT}
+fn sample_diag(sm: f32, depth: f32, p: vec2<i32>, o0: vec2<i32>, o1: vec2<i32>) -> f32 {{
+    let dx0 = load0(p + o0).r - depth;
+    let dx1 = depth - load0(p + o1).r;
+    let s0 = load1(p + o0).r;
+    let s1 = load1(p + o1).r;
+    if (abs(1.0 - dx1 / dx0) < 0.5) {{
+        return (s0 + s1 + sm * 0.5) / 2.5;
+    }} else if (abs(dx0) < abs(dx1)) {{
+        return (s0 + sm) / 2.0;
+    }}
+    return (s1 + sm) / 2.0;
+}}
+
+@fragment
+fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
+    let p = vec2<i32>(frag.xy);
+    let ssao = load1(p).r;
+    let depth = load0(p).r;
+    let a = sample_diag(ssao, depth, p, vec2<i32>(-1, -1), vec2<i32>(1, 1));
+    let b = sample_diag(ssao, depth, p, vec2<i32>(-1, 1), vec2<i32>(1, -1));
+    return vec4<f32>((a + b) * 0.5);
+}}
+"#
+            ),
+        );
+        Self { ssao, blur }
     }
 }
 
@@ -616,5 +1655,173 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{}: {e:?}", stage.label));
         }
         assert_eq!(a.stages().len(), 5);
+    }
+
+    fn validate(stage: &ShaderStage) {
+        let StageSource::Wgsl(source) = &stage.source else { panic!("wgsl") };
+        let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}: {e}", stage.label));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}: {e:?}", stage.label));
+    }
+
+    /// A free camera at the origin looking along +x, 640×360.
+    fn view_along_x() -> View {
+        let camera = crate::app::model_preview::next::camera::FreeCamera {
+            position: blam_tags::math::RealPoint3d { x: 0.0, y: 0.0, z: 0.0 },
+            yaw: 0.0,
+            pitch: 0.0,
+            fov_y: 1.2,
+            speed: 1.0,
+        };
+        camera.view([640, 360])
+    }
+
+    /// The HSL conversions are each other's inverse on a hue wheel, and the
+    /// engine's hue convention holds (red 0°, green 120°, blue 240°).
+    #[test]
+    fn hsl_round_trips_with_the_engines_hues() {
+        assert_eq!(rgb_to_hsl(1.0, 0.0, 0.0), [0.0, 1.0, 0.5]);
+        assert!((rgb_to_hsl(0.0, 1.0, 0.0)[0] - 120.0).abs() < 1e-4);
+        assert!((rgb_to_hsl(0.0, 0.0, 1.0)[0] - 240.0).abs() < 1e-4);
+        for c in [[0.2, 0.5, 0.9], [0.7, 0.1, 0.3], [0.4, 0.4, 0.4]] {
+            let back = hsl_to_rgb(rgb_to_hsl(c[0], c[1], c[2]));
+            assert!((0..3).all(|k| (back[k] - c[k]).abs() < 1e-4), "{c:?} → {back:?}");
+        }
+    }
+
+    /// The LUT `update_color_grading` stores: grading off is the lattice
+    /// `i/16` truncated (entry 15 is 239, not 255); enabled with no block is
+    /// the same through the HSL round trip; brightness 0.5 lifts the middle
+    /// grey (8/16) to 0.75 (byte 191), contrast 0.5 spreads it; the control,
+    /// the same struct with `enable` clear, stays at 127.
+    #[test]
+    fn the_grading_lut_follows_update_color_grading() {
+        let off = grading_lut(&ColorGrading::OFF);
+        assert_eq!(off.len(), 4096);
+        assert_eq!(off[15], [239, 0, 0], "r = 15/16, truncated");
+        assert_eq!(off[8 + 8 * 16 + 8 * 256], [127; 3]);
+        let plain = grading_lut(&ColorGrading { enabled: true, ..ColorGrading::OFF });
+        assert!(plain.iter().zip(&off).all(|(a, b)| (0..3).all(|k| a[k].abs_diff(b[k]) <= 1)), "the round trip changes at most a byte");
+        let bright = ColorGrading { enabled: true, brightness_contrast: Some([0.5, 0.0]), ..ColorGrading::OFF };
+        let grey = 8 + 8 * 16 + 8 * 256;
+        assert_eq!(grading_lut(&bright)[grey], [191; 3]);
+        let contrast = ColorGrading { enabled: true, brightness_contrast: Some([0.5, 0.5]), ..ColorGrading::OFF };
+        assert_eq!(grading_lut(&contrast)[grey], [223; 3], "(1 + 0.5)·(0.75 − 0.5) + 0.5 = 0.875");
+        assert_eq!(grading_lut(&ColorGrading { enabled: false, ..bright })[grey], [127; 3], "the control: enable clear");
+        // Desaturation by HSLV: a red lattice point loses chroma.
+        let grey_out = ColorGrading { enabled: true, hslv: Some([0.0, -1.0, 0.0, 0.0]), ..ColorGrading::OFF };
+        let e = grade_entry(&grey_out, 12, 0, 0);
+        assert!((e[0] - e[1]).abs() < 1e-5 && (e[1] - e[2]).abs() < 1e-5, "{e:?}");
+        // Selective colour's whites push cyan into a bright pixel (less red).
+        let mut colors = [[0.0; 4]; 9];
+        colors[6] = [0.5, 0.0, 0.0, 0.0];
+        let sel = ColorGrading { enabled: true, selective: Some(colors), ..ColorGrading::OFF };
+        assert!(grade_entry(&sel, 15, 15, 15)[0] < grade_entry(&ColorGrading { enabled: true, ..ColorGrading::OFF }, 15, 15, 15)[0]);
+    }
+
+    /// The CPU twin of the LUT read: the identity LUT gives about `c·15/16`
+    /// (the old composite's factor), a graded LUT moves it.
+    #[test]
+    fn the_lut_read_is_trilinear_at_c_times_15() {
+        let off = grading_lut(&ColorGrading::OFF);
+        for c in [0.0, 0.3, 0.5, 1.0] {
+            let g = grade(&off, [c; 3]);
+            assert!((g[0] - c * 15.0 / 16.0).abs() < 2.0 / 255.0, "{c}: {g:?}");
+        }
+        let bright = grading_lut(&ColorGrading { enabled: true, brightness_contrast: Some([0.5, 0.0]), ..ColorGrading::OFF });
+        assert!(grade(&bright, [0.5; 3])[0] > grade(&off, [0.5; 3])[0] + 0.1);
+    }
+
+    /// `render_lightshafts`' constants: a sun straight ahead (pitch 90°,
+    /// heading 0 = +x) sits mid-screen with the full tint; the control, the
+    /// sun behind (heading 180°), has no tint.
+    #[test]
+    fn lightshaft_constants_follow_render_lightshafts() {
+        let view = view_along_x();
+        let ahead = Lightshafts { enabled: true, pitch: 90.0, heading: 0.0, tint: [1.0, 0.5, 0.25], intensity: 2.0, ..Lightshafts::defaults(true) };
+        let c = LightshaftConstants::new(&ahead, &view);
+        assert!((c.sun_pos[0] - 0.5).abs() < 1e-4 && (c.sun_pos[1] - 0.5).abs() < 1e-4, "{:?}", c.sun_pos);
+        assert!((c.tint[0] - 2.0).abs() < 1e-4 && (c.tint[2] - 0.5).abs() < 1e-4, "{:?}", c.tint);
+        assert!((c.inner_size[3] + 2.0).abs() < 1e-5);
+        assert!((c.second_scale - ((2.0f32).powf(1.0 / 16.0) - 1.0)).abs() < 1e-6);
+        let behind = LightshaftConstants::new(&Lightshafts { heading: 180.0, ..ahead }, &view);
+        assert_eq!(behind.tint, [0.0; 3]);
+        // A sun up and to the left lands left of centre and above it.
+        let left = LightshaftConstants::new(&Lightshafts { pitch: 80.0, heading: 20.0, ..ahead }, &view);
+        assert!(left.sun_pos[0] < 0.5 && left.sun_pos[1] < 0.5, "{:?}", left.sun_pos);
+    }
+
+    /// The game's mask against the device depth (module doc): with every kit
+    /// clamp (at least 1) no pixel passes, whatever its colour; the control,
+    /// a clamp under 1 and a near pixel at the sun, passes colour through.
+    #[test]
+    fn the_lightshaft_mask_reads_the_device_depth() {
+        let view = view_along_x();
+        let sun = Lightshafts { enabled: true, pitch: 90.0, heading: 0.0, falloff_radius: 1.0, intensity_clamp: 0.0, ..Lightshafts::defaults(true) };
+        // Just off centre (the inner falloff is zero at the sun itself).
+        let uv = [0.52, 0.5];
+        for clamp in [1.0, 20.0, 900.0, 5000.0] {
+            let c = LightshaftConstants::new(&Lightshafts { depth_clamp: clamp, ..sun }, &view);
+            for depth in [0.0, 0.5, 1.0] {
+                assert_eq!(lightshaft_mask(&c, [1.0; 3], depth, uv), [0.0; 3], "clamp {clamp}, depth {depth}");
+            }
+        }
+        let c = LightshaftConstants::new(&Lightshafts { depth_clamp: 0.5, ..sun }, &view);
+        assert!(lightshaft_mask(&c, [1.0; 3], 1.0, uv)[0] > 0.1, "{:?}", lightshaft_mask(&c, [1.0; 3], 1.0, uv));
+        assert_eq!(lightshaft_mask(&c, [1.0; 3], 0.2, uv), [0.0; 3], "under the clamp");
+    }
+
+    /// The passes are made only when they run: lightshafts with the tag's
+    /// `enable` and a view; SSAO only when the console says so (MCC: never
+    /// by default), even with the tag's `enable` set (the default tag's
+    /// fill). Every new shader is valid WGSL, the graded composite included,
+    /// and the linear composite differs from the screen one.
+    #[test]
+    fn the_extra_passes_are_made_only_when_they_run() {
+        let view = view_along_x();
+        let base = CameraFxValues::default().with_view(&view);
+        assert!(base.ssao.enabled, "the default tag's fill enables SSAO");
+        let chain = base.post_chain();
+        assert!(chain.ssao.is_none(), "the console's 0 keeps it off");
+        assert!(chain.lightshafts.is_none());
+        let tag = CameraFxValues { ssao_console: SsaoConsole::Tag, ..base };
+        assert!(tag.post_chain().ssao.is_some());
+        let off = CameraFxValues { ssao_console: SsaoConsole::Tag, ssao: Ssao::filled(false), ..base };
+        assert!(off.post_chain().ssao.is_none(), "−1 reads the tag's bit");
+        let shafts = CameraFxValues { lightshafts: Lightshafts::defaults(true), ..base };
+        let with = shafts.post_chain();
+        let lightshafts = with.lightshafts.as_ref().expect("enabled with a view");
+        assert!(CameraFxValues { view: None, ..shafts }.post_chain().lightshafts.is_none(), "no view, no pass");
+        assert_ne!(with.composite.id(), chain.composite.id(), "the composite then writes linear colour");
+        let graded = CameraFxValues { grading: ColorGrading { enabled: true, brightness_contrast: Some([0.3, 0.2]), ..ColorGrading::OFF }, ..base };
+        let graded_chain = graded.post_chain();
+        assert_ne!(graded_chain.composite.id(), chain.composite.id());
+        validate(&graded_chain.composite.stage);
+        for shader in lightshafts.shaders() {
+            validate(&shader.stage);
+        }
+        let ssao = tag.post_chain().ssao.expect("on");
+        validate(&ssao.ssao.stage);
+        validate(&ssao.blur.stage);
+        assert_eq!(with.stages().len(), 10);
+        assert_eq!(tag.post_chain().stages().len(), 7);
+    }
+
+    /// `render_ssao`'s constants, with MCC's single normal row (the camera's
+    /// up, negated) and the noise texture's truncated bytes.
+    #[test]
+    fn ssao_constants_follow_render_ssao() {
+        let view = view_along_x();
+        let c = SsaoConstants::new(&Ssao::filled(true), &view);
+        assert_eq!(c.texcoord_scale, [160.0, 90.0]);
+        assert_eq!(c.params, [0.75, 16.0, 2.0, 1.0]);
+        assert!((c.frustum[1] - 2.0 * (0.6f32).tan()).abs() < 1e-4, "{:?}", c.frustum);
+        assert!((c.frustum[0] - c.frustum[1] * 640.0 / 360.0).abs() < 1e-4);
+        assert!((c.mv1[2] + 1.0).abs() < 1e-5 && c.mv1[0].abs() < 1e-5, "−up: {:?}", c.mv1);
+        let noise = ssao_noise();
+        // Entry 0: rndTab 0 → angle −π: cos −1, sin 0 → (0.5, 0.5, 0, 0) bytes 127, 127, 0, 0.
+        assert_eq!(noise[0].map(|v| (v * 255.0).round() as u8), [127, 127, 0, 0]);
+        assert_ne!(noise[0], noise[1]);
     }
 }

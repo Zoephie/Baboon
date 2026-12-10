@@ -23,7 +23,7 @@
 //! H4-A's `screen_space_technique()` (gobo·1 + shadow·2 + spot·4 +
 //! specular·8, the same function) with the gobo and shadow bits dropped
 //! ([`drawn_technique`]): gobos and light shadows are not drawn here
-//! [deviation, named]. Forward (non-screen-space) lights are not drawn.
+//! [deviation, named]. Forward spots are `super::forward_lights`'.
 //!
 //! The pixel stage rebuilds the world point from the pixel and the depth
 //! through the matrix in the constants' first four registers. The GL
@@ -35,11 +35,11 @@ use std::sync::Arc;
 
 use blam_sim::structures::structure_lighting_info_halo4::{Halo4DynamicLight, Halo4LightType};
 
+use super::level_frame::{H4Exposure, h4_level_frame_value};
 use super::materials::{normal_axis, write_mat3, ALBEDO_TARGET, NORMAL_TARGET};
 use super::shaders::H4Shaders;
 use crate::app::model_preview::common::math::{Rows, rows4_inverse, rows_product};
 use crate::app::model_preview::gen3::shaders::Gen3Value;
-use crate::app::model_preview::h4::lighting::h4_frame_value;
 use crate::app::model_preview::h4::lights::H4LitLight;
 use crate::app::model_preview::h4::materials::shaders::{ExplicitStage, h4_explicit_path};
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
@@ -68,9 +68,12 @@ pub const POINT_PHYSICALLY_CORRECT: usize = 204;
 const SMALLEST: f32 = 1e-4;
 
 /// H4-A's Dynamic light as the GL preview's lit light (see the module
-/// doc); `None` for a forward light or one too dark to draw.
+/// doc); `None` for a forward light or one too dark to draw. A spot takes
+/// this pass unless it draws forward (`RenderSpotlight` X `0x83ADEC20`:
+/// screen-space or not artistic; `super::forward_lights::draws_forward`).
 pub fn dynamic_lit_light(light: &Halo4DynamicLight) -> Option<H4LitLight> {
-    if !light.screen_space || light.colour.iter().map(|c| c.abs()).sum::<f32>() <= SMALLEST {
+    let screen = light.screen_space || (light.light_type == Halo4LightType::Spot && !super::forward_lights::draws_forward(light));
+    if !screen || light.colour.iter().map(|c| c.abs()).sum::<f32>() <= SMALLEST {
         return None;
     }
     let definition = &light.definition;
@@ -170,6 +173,8 @@ pub struct H4ScreenLight {
     fragment: ShaderStage,
     pass: PassRef,
     interface: Arc<WgpuInterface>,
+    /// The level's view exposure (the colour's scale).
+    exposure: Arc<H4Exposure>,
 }
 
 impl H4ScreenLight {
@@ -181,7 +186,14 @@ impl H4ScreenLight {
         let vertex = light_vertex_stage();
         let subtract = !light.color.iter().any(|channel| *channel > 0.0);
         let pass = PassRef { vertex: vertex.id(), fragment: Some(fragment.id()), layout: screen_layout().id(), interface: Some(interface.clone()), state: light_state(subtract) };
-        Ok(Self { light, vertex, fragment, pass, interface })
+        Ok(Self { light, vertex, fragment, pass, interface, exposure: Arc::new(H4Exposure::preview()) })
+    }
+
+    /// The light reading the level's shared view exposure.
+    #[must_use]
+    pub fn with_exposure(mut self, exposure: Arc<H4Exposure>) -> Self {
+        self.exposure = exposure;
+        self
     }
 
     /// Whether it takes light away (drawn after those that add).
@@ -196,10 +208,7 @@ impl H4ScreenLight {
         let vp = view.view_projection();
         let row = |r: usize| [view.view[0][r], view.view[1][r], view.view[2][r]];
         let (_, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
-        let exposure = match h4_frame_value("ps_view_exposure") {
-            Some(Gen3Value::Floats(exposure)) => exposure[0],
-            _ => 1.0,
-        };
+        let exposure = self.exposure.dark_exposure();
         let constants = wgpu_pixel_to_relative_world(&vp, view.size, self.light.position).map(|matrix| self.light.constants(&matrix, view.position, exposure));
         for member in &block.members {
             match member.name.as_str() {
@@ -220,7 +229,7 @@ impl H4ScreenLight {
                     &MemberValue::Value(Gen3Value::Floats(crate::app::model_preview::h4::materials::submit::blend_constant(blam_tags::material::MaterialAlphaBlendMode::Additive))),
                 ),
                 name => {
-                    if let Some(value) = h4_frame_value(name) {
+                    if let Some(value) = h4_level_frame_value(&self.exposure, name) {
                         write_member(&mut bytes, member, &MemberValue::Value(value));
                     }
                 }

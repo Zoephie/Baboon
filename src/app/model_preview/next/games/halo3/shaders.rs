@@ -83,6 +83,10 @@ pub const DECORATOR_LAYOUT: VertexLayoutId = VertexLayoutId(0x0312);
 pub const SCREEN_LAYOUT: VertexLayoutId = VertexLayoutId(0x0313);
 /// `patchy_fog`'s own vertex.
 pub const PATCHY_FOG_LAYOUT: VertexLayoutId = VertexLayoutId(0x0314);
+/// `water_ripple`'s vertex type (`s_ripple_vertex`, 19): no attributes, the
+/// corners come from `SV_VertexID` (`water_ripple_hlsl`'s
+/// `s_ripple_vertex_input` under DX11).
+pub const RIPPLE_LAYOUT: VertexLayoutId = VertexLayoutId(0x0315);
 
 /// `shadow_apply`'s variants, by the quality the engine picks
 /// (2-h3-placed.md section 3: explicit shaders 76–79).
@@ -110,6 +114,23 @@ pub enum Halo3Decorator {
     Shaded,
 }
 
+/// The `water_ripple` explicit shader's entries the water renderer draws
+/// (`water_ripple_hlsl`'s renames; Ares `render_water.cpp`): each names
+/// the render-method entry the engine passes to `set_explicit_shaders`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WaterRippleEntry {
+    /// `ripple_apply` (`albedo`, MCC `0x180281F78`): the particles into the
+    /// height buffer, `DrawInstanced(strip, 4, 8192)` reading the ripple
+    /// structured buffer.
+    Apply,
+    /// `ripple_slope` (`dynamic_light`): the height buffer's slope, one
+    /// full-screen strip.
+    Slope,
+    /// `underwater` (`shadow_apply`, `render_underwater_fog`): the
+    /// full-screen fog while the camera is under water.
+    Underwater,
+}
+
 /// An explicit shader a level draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Halo3Explicit {
@@ -118,6 +139,7 @@ pub enum Halo3Explicit {
     ShadowGeometry,
     Decorator(Halo3Decorator),
     LensFlare,
+    WaterRipple(WaterRippleEntry),
 }
 
 impl Halo3Explicit {
@@ -137,6 +159,18 @@ impl Halo3Explicit {
             Self::Decorator(Halo3Decorator::Wavy) => "decorator_wavy",
             Self::Decorator(Halo3Decorator::Shaded) => "decorator_shaded",
             Self::LensFlare => "lens_flare",
+            Self::WaterRipple(_) => "water_ripple",
+        }
+    }
+
+    /// Its vertex and pixel entry functions: `default_vs`/`default_ps`, or
+    /// for `water_ripple` the entry its rename maps the stage to.
+    fn entries(self) -> (&'static str, &'static str) {
+        match self {
+            Self::WaterRipple(WaterRippleEntry::Apply) => ("albedo_vs", "albedo_ps"),
+            Self::WaterRipple(WaterRippleEntry::Slope) => ("dynamic_light_vs", "dynamic_light_ps"),
+            Self::WaterRipple(WaterRippleEntry::Underwater) => ("shadow_apply_vs", "shadow_apply_ps"),
+            _ => ("default_vs", "default_ps"),
         }
     }
 
@@ -152,6 +186,7 @@ impl Halo3Explicit {
             Self::Decorator(_) => ("s_decorator_vertex", "deform_decorator", DECORATOR_LAYOUT),
             Self::LensFlare => ("s_screen_vertex", "deform_world", SCREEN_LAYOUT),
             Self::PatchyFog => ("s_patchy_fog_vertex", "deform_world", PATCHY_FOG_LAYOUT),
+            Self::WaterRipple(_) => ("s_ripple_vertex", "deform_world", RIPPLE_LAYOUT),
         }
     }
 }
@@ -268,8 +303,9 @@ impl Halo3Shaders {
     }
 
     /// An explicit shader's pass, on the vertex type its source generates
-    /// for: `default_vs` and `default_ps` of `shaders\<file>.hlsl`, under
-    /// `sub_140C587A0`'s defines with that vertex type.
+    /// for: `default_vs` and `default_ps` of `shaders\<file>.hlsl` (for
+    /// `water_ripple`, the entry's renamed pair), under `sub_140C587A0`'s
+    /// defines with that vertex type.
     pub fn explicit(&mut self, shader: Halo3Explicit, states: &[(&str, u32)]) -> Result<PassRef, String> {
         let key = PassKey::Explicit { shader, states: states.iter().map(|(name, id)| ((*name).to_owned(), *id)).collect() };
         if let Some(known) = self.passes.get(&key) {
@@ -290,8 +326,9 @@ impl Halo3Shaders {
             }
             self.sources.compile_for(target, &defines, &main, entry, stage)
         };
-        let made = compile(Stage::Vertex, "default_vs")
-            .and_then(|vertex| Ok((vertex, compile(Stage::Pixel, "default_ps")?)))
+        let (vertex_entry, pixel_entry) = shader.entries();
+        let made = compile(Stage::Vertex, vertex_entry)
+            .and_then(|vertex| Ok((vertex, compile(Stage::Pixel, pixel_entry)?)))
             .and_then(|(vertex, pixel)| link(&vertex, &pixel, states))
             .map(|linked| self.keep(linked, layout, PassState::default()))
             .map_err(|error| Arc::<str>::from(format!("{}: {error}", shader.file())));
@@ -500,6 +537,72 @@ mod tests {
         }
         assert!(bsps > 0 && !methods.is_empty(), "040_voi's BSPs or materials did not read");
         assert!(failures.is_empty(), "{} level passes failed; the NOTE lines say which", failures.len());
+    }
+
+    /// `water_ripple`'s entries (W5): the underwater fog (`shadow_apply`)
+    /// and the ripple slope (`dynamic_light`) translate, link and validate
+    /// in naga on `s_ripple_vertex`; the fog's interface names the two
+    /// frame textures and the constants `render_underwater_fog` sets, which
+    /// `water.rs` binds by name. `ripple_apply` (`albedo`) reads the ripple
+    /// structured buffer by `SV_InstanceID`, which nothing draws yet: its
+    /// result is printed, not gated.
+    #[test]
+    fn halo3_water_ripple_entries_validate_in_naga() {
+        let Some(root) = kit_root(GameId::Halo3) else {
+            return;
+        };
+        let source = kit_source_at(&root, GameId::Halo3);
+        let mut shaders = Halo3Shaders::new(&source);
+        for entry in [WaterRippleEntry::Underwater, WaterRippleEntry::Slope] {
+            let pass = shaders.explicit(Halo3Explicit::WaterRipple(entry), &[]).unwrap_or_else(|error| panic!("{entry:?}: {error}"));
+            validate(&shaders, &pass).unwrap_or_else(|error| panic!("{entry:?}: {error}"));
+            assert_eq!(pass.layout, RIPPLE_LAYOUT);
+        }
+        let fog = shaders.explicit(Halo3Explicit::WaterRipple(WaterRippleEntry::Underwater), &[]).unwrap();
+        let interface = fog.interface.as_deref().unwrap();
+        let textures: Vec<&str> = interface.textures.iter().map(|t| t.name.as_str()).collect();
+        let members: Vec<&str> = interface.block.iter().flat_map(|b| b.members.iter().map(|m| m.name.as_str())).collect();
+        eprintln!("NOTE underwater fog: textures {textures:?}; members {members:?}; attributes {}", interface.attributes.len());
+        assert!(textures.contains(&"tex_ldr_buffer") && textures.contains(&"tex_depth_buffer"), "{textures:?}");
+        for name in ["k_water_view_xform_inverse", "k_ps_camera_position", "k_ps_underwater_murkiness", "k_ps_underwater_fog_color"] {
+            assert!(members.contains(&name), "{name} not in {members:?}");
+        }
+        assert!(interface.attributes.is_empty(), "the corners come from SV_VertexID: {:?}", interface.attributes);
+        match shaders.explicit(Halo3Explicit::WaterRipple(WaterRippleEntry::Apply), &[]) {
+            Ok(pass) => eprintln!("NOTE ripple_apply translates: {:?}", validate(&shaders, &pass)),
+            Err(error) => eprintln!("NOTE ripple_apply does not translate (not drawn): {}", error.lines().next().unwrap_or("")),
+        }
+    }
+
+    /// Water's shading pass carries the engine's tessellation switch
+    /// (`k_is_water_tessellated`, `WaterPS`) and samples the wave
+    /// displacement in its vertex stage, so `water.rs` draws the 15-level
+    /// patch for it (W5). The control: a `shader` pass has neither.
+    #[test]
+    fn halo3_water_pass_declares_the_tessellation_switch() {
+        let Some(root) = kit_root(GameId::Halo3) else {
+            return;
+        };
+        let source = kit_source_at(&root, GameId::Halo3);
+        let reader = TagReader::new(&source);
+        let path = "levels\\multi\\riverworld\\shaders\\riverworld_water_rough";
+        let Some(found) = method(&reader, u32::from_be_bytes(*b"rmw "), path) else {
+            eprintln!("kit skipped: no {path}.shader_water");
+            return;
+        };
+        let mut shaders = Halo3Shaders::new(&source);
+        let definition = shaders.definition(&found.definition_path).expect("water's definition reads");
+        let pass = shaders.method_pass(&definition, &options_of(&found), "static_per_vertex", Halo3Vertex::World, &[]).unwrap();
+        assert_eq!(pass.layout, WATER_LAYOUT);
+        let switch = |pass: &PassRef| {
+            pass.interface.as_deref().and_then(|i| i.block.as_ref()).is_some_and(|b| b.members.iter().any(|m| m.name == "k_is_water_tessellated"))
+        };
+        assert!(switch(&pass), "water's block lacks k_is_water_tessellated");
+        let vertex = shaders.stage(pass.vertex).unwrap();
+        assert!(vertex.source.contains("wave_displacement_array"), "the vertex stage does not sample the displacement");
+        let plain = shaders.definition("shaders\\shader").expect("shader's definition reads");
+        let albedo = shaders.method_pass(&plain, &[0; 32], "albedo", Halo3Vertex::World, &[]).unwrap();
+        assert!(!switch(&albedo), "a shader pass must not read as tessellated water");
     }
 
     /// Off the kit: `stipple` and an entry the definition lacks are refused,

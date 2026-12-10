@@ -11,12 +11,15 @@
 pub mod decorators;
 pub mod flares;
 pub mod level;
+pub mod imposters;
 pub mod level_frame;
 pub mod lightmaps;
 pub mod lights;
 pub mod materials;
 pub mod object_frame;
 pub mod objects;
+pub mod patchy;
+pub mod patchy_fog;
 pub mod screen_fog;
 pub mod shaders;
 pub mod shadows;

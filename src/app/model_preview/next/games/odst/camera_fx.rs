@@ -51,7 +51,8 @@ pub fn odst_camera_fx_values(
     let palette = palette.map(odst_palette);
     // Halo 3's selection over the three levels and its palette rules: what
     // the overlay does not decide.
-    let Some(overlay) = overlay else { return camera_fx_values(cluster, scenario, default, palette.as_ref()) };
+    // ODST's engine has no SSAO, colour grading or lightshafts (module doc).
+    let Some(overlay) = overlay else { return camera_fx_values(cluster, scenario, default, palette.as_ref()).without_halo3_post() };
     let engine = CameraFxLayer::engine_defaults();
     let levels = [Some(overlay), cluster, scenario, default.or(Some(&engine))];
     let pick = |get: fn(&CameraFxLayer) -> Param<f32>| choose(&levels, get).map_or(0.0, |p| p.value);
@@ -80,12 +81,30 @@ pub fn odst_camera_fx_values(
         bloom_colors: [color(0), color(1), color(2)],
         self_illum_preferred: pick(|l| l.self_illum_preferred),
         self_illum_scale: pick(|l| l.self_illum_scale),
+        ..CameraFxValues::default().without_halo3_post()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ODST has none of Halo 3's three later passes, whatever its levels
+    /// say: the engine defaults (SSAO `enable`) and a Halo 3-style layer with
+    /// grading and lightshafts on both come out off; the control is Halo 3's
+    /// own selection, which keeps them.
+    #[test]
+    fn odst_turns_off_halo3_post() {
+        use crate::app::model_preview::next::games::halo3::camera_fx::{ColorGrading, Lightshafts};
+        let mut l = CameraFxLayer::engine_defaults();
+        l.grading = Param::new(false, ColorGrading { enabled: true, ..ColorGrading::OFF });
+        l.lightshafts = Param::new(false, Lightshafts::defaults(true));
+        let halo3 = camera_fx_values(Some(&l), None, None, None);
+        assert!(halo3.grading.enabled && halo3.lightshafts.enabled && halo3.ssao.enabled, "the control");
+        for v in [odst_camera_fx_values(None, Some(&l), None, None, None), odst_camera_fx_values(Some(&l), None, None, None, None)] {
+            assert!(!v.grading.enabled && !v.lightshafts.enabled && !v.ssao.enabled);
+        }
+    }
     use crate::app::model_preview::next::games::halo3::camera_fx::Exposure;
 
     fn layer(stops: f32, bloom_point: f32) -> CameraFxLayer {

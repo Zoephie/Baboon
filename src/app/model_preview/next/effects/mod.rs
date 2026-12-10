@@ -18,6 +18,7 @@
 //! - [`weather`]: Halo 3 and ODST weather effects (started at the camera for
 //!   the active clusters' atmosphere settings) and Halo CE's weather
 //!   particles.
+//! - [`distortion`]: the distortion target, the stage that adds distortion particles into it and the stages that bend the picture by it (W3).
 //! - [`flocks`]: B-8's settled boids as creatures to place.
 //!
 //! A still view holds one moment: every set is stepped once, from a fresh
@@ -25,6 +26,7 @@
 //! (`fixed random seed`, else the GL preview's play seed of its path), so the
 //! same level shows the same particles every load.
 
+pub mod distortion;
 pub mod flocks;
 pub mod halo4_material;
 pub mod layer;

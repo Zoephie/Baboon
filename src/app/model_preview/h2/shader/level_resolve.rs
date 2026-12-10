@@ -110,6 +110,7 @@ impl H2LevelUse {
                 Dx9Layer::Environment,
                 Dx9Layer::SelfIllumination,
                 Dx9Layer::Overlay,
+                Dx9Layer::Bloom,
                 Dx9Layer::Transparent,
             ],
             Self::Object => &[
@@ -119,6 +120,7 @@ impl H2LevelUse {
                 Dx9Layer::Environment,
                 Dx9Layer::SelfIllumination,
                 Dx9Layer::Overlay,
+                Dx9Layer::Bloom,
                 Dx9Layer::Transparent,
             ],
             Self::Sky => &[Dx9Layer::Transparent],

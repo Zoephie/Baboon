@@ -26,16 +26,35 @@
 //!   the objects' per-object fog constants under the "ComplexFog" technique
 //!   (3-ce §A.2.5).
 //!
+//! - the reflection lightmap mask, the cube-map reflections and, with a
+//!   mirror in view, the mirror reflections (13) and type-2 glass's mirror
+//!   sampling;
+//! - the fog screen (22, `games::halo_ce::fog_screen`) when the camera's
+//!   eye is inside a planar fog with screen layers, and the lens flares
+//!   (23, `games::halo_ce::flares`) of the visible sky's lights and the
+//!   structure's markers, both last and both only in the main view (the
+//!   game draws neither into the mirror target).
+//!
+//! - object shadows (7, `games::halo_ce::shadows`): per caster seen this
+//!   frame, its 128² map from a mirror of its object, the blur, then the
+//!   structure triangles in its box darkened; and the dynamic lights'
+//!   diffuse pass (8, `games::halo_ce::dynamic_lights`): the structure
+//!   triangles in each object-attached dynamic light's sphere, added; both
+//!   between the lightmaps (5) and the decal layers 2–3 (9), in the main
+//!   view and the mirror's (W10b). Objects run their functions on the scene
+//!   clock, draw their `modifier shader` over every part and take the two
+//!   dynamic lights that reach them (`games::halo_ce::level_objects`).
+//!
 //! The colour-correction blit (`_rasterizer_windows_end` MCC `0x83F9B0`,
 //! 1-ce §7) is the identity unless `scenario.flags` sets `color correction`,
 //! which no kit scenario does: it is left out, and a level that sets it is
 //! noted. A mirror in view renders the frame again from the mirrored camera
 //! into the mirror target, sampled by `dynamic mirror` environments' pass
-//! 13. Not composed yet: the cube-map reflection and reflection-lightmap
-//! mask passes (13), type-2 glass's mirror sampling (and its skip without a
-//! mirror), the fog screen (22), lens flares (23), dynamic lights and
-//! shadows (7, 8, 12), objects' per-vertex planar fog, glass/water/plasma
-//! vertex fog.
+//! 13. Not composed yet: the dynamic lights' specular pass (12, see
+//! `games::halo_ce::dynamic_lights`), the sun glow after the flares
+//! (`rasterizer_lens_flares_draw` → `sub_850360`), the animated sky's node
+//! overlay, and attachments other than lights (effects and particle systems
+//! come through W11's effect scenery).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -71,6 +90,10 @@ use crate::app::model_preview::next::effects::layer::particle_stage;
 use crate::app::model_preview::next::effects::weather::CeWeatherLayer;
 use crate::app::model_preview::next::games::halo_ce::detail_objects::{CeDetailObjects, ce_detail_stage, ce_place_detail_objects};
 use crate::app::model_preview::next::games::halo_ce::level_view::CeViewValues;
+use crate::app::model_preview::next::games::halo_ce::flares::{CeFlares, ce_flare_stage, ce_place_flares};
+use crate::app::model_preview::next::games::halo_ce::fog_screen::{PlacedFogScreen, ce_fog_screen_stage, ce_place_fog_screen};
+use crate::app::model_preview::next::games::halo_ce::dynamic_lights::{CeLightReceivers, LIGHT_DIFFUSE, LIGHT_RECEIVER, ce_place_light_receivers};
+use crate::app::model_preview::next::games::halo_ce::shadows::{CeShadows, casts_in, ce_place_shadows, ce_shadow_stages};
 use crate::app::model_preview::next::scene::VisibleSet;
 use crate::app::model_preview::load::TagReader;
 use blam_sim::structures::structure_bsp_constants::ClusterReference;
@@ -79,7 +102,7 @@ use blam_sim::structures::structure_bsp_constants::ClusterReference;
 pub const DECAL_PICK_KIND: u8 = 8;
 
 /// Layer names, by `InstanceOrigin::Layer::layer`.
-pub const CE_LAYERS: [&str; 4] = ["objects and skies", "decals", "weather", "detail objects"];
+pub const CE_LAYERS: [&str; 9] = ["objects and skies", "decals", "weather", "detail objects", "fog screen", "lens flares", "effect scenery", "object shadows", "dynamic lights"];
 
 /// What the Halo CE frame adds to a level's scene.
 pub struct CePart {
@@ -97,6 +120,16 @@ pub struct CePart {
     /// One weather layer per (BSP slot, weather palette entry) with a
     /// system, each with its own population (FX's `CeWeatherLayer`).
     pub weather: Vec<CeWeatherLayer>,
+    /// Effect scenery's particle parts (W11), drawn by their own stage.
+    pub effect_scenery: Vec<(u32, f32)>,
+    /// The fog screen's material and quad (pass 22); `None` without a kit.
+    pub fog_screen: Option<PlacedFogScreen>,
+    /// The sky lights' and structure markers' lens flares (pass 23).
+    pub flares: CeFlares,
+    /// The object shadows' casters (pass 7).
+    pub shadows: CeShadows,
+    /// The dynamic lights' structure receivers (pass 8).
+    pub(in crate::app::model_preview) lights: CeLightReceivers,
     /// The scene's instance count (a mirror view draws every one).
     pub instance_count: u32,
     /// The opaque environments as built (the mirror gate's probes read
@@ -139,6 +172,38 @@ impl CePart {
             let at = frame.stages.iter().position(|s| s.name == "transparents").map_or(frame.stages.len(), |t| t + 1);
             frame.stages.insert(at, stage);
         }
+        // Effect scenery (W11): its sprites sort among the transparents (pass
+        // 21), drawn as a stage of their own right after them, as the
+        // weather is; its own visible set (the weather's parts carry the
+        // particle tag too).
+        if !self.effect_scenery.is_empty() {
+            let mut stage = particle_stage(TargetRef::Ldr, TargetRef::Depth);
+            stage.name = "effect scenery";
+            stage.view = Some(Arc::new(StageView { view: values.view, visible: Some(VisibleSet { instances: self.effect_scenery.clone(), objects: Vec::new() }), viewport: None }));
+            let at = frame.stages.iter().position(|s| s.name == "transparents").map_or(frame.stages.len(), |t| t + 1);
+            frame.stages.insert(at, stage);
+        }
+        // Object shadows (7) and the dynamic lights' diffuse pass (8), after
+        // the structure's lightmaps: per caster seen this frame its map, the
+        // blur and its receivers; then every light's receivers, added.
+        let mut lit = Vec::new();
+        if let Some(blur) = &self.shadows.blur {
+            for caster in self.shadows.casters.iter().filter(|caster| casts_in(caster, &values.view)) {
+                lit.extend(ce_shadow_stages(caster, &values.view, blur));
+            }
+            if !lit.is_empty() {
+                frame.shaders.push(blur.clone());
+            }
+        }
+        if !self.lights.instances.is_empty() {
+            lit.push(ce_light_stage(values.view, &self.lights.instances));
+        }
+        if !lit.is_empty() {
+            let at = frame.stages.iter().position(|s| s.name == "structure lightmaps").map_or(frame.stages.len(), |t| t + 1);
+            for (k, stage) in lit.into_iter().enumerate() {
+                frame.stages.insert(at + k, stage);
+            }
+        }
         // A mirror in view (`render_player_frame` MCC `0x826C30`, 3-ce
         // §D.5): the whole frame first from the mirrored camera into the
         // mirror target pair (no weather, no frame copy, no mirror pass of
@@ -172,6 +237,17 @@ impl CePart {
             let main = std::mem::take(&mut frame.stages);
             frame.stages = mirror_stages.into_iter().chain(main).collect();
         }
+        // The fog screen (22) and the lens flares (23), last, in the main
+        // view only (`render_target == 1`).
+        if let Some(fog_screen) = &self.fog_screen
+            && fog_screen.material.active(&values.view)
+        {
+            frame.stages.push(ce_fog_screen_stage(values.view, fog_screen.instance));
+        }
+        let flares = self.flares.visible(&values.view, self.view.visible_sky());
+        if !flares.is_empty() {
+            frame.stages.push(ce_flare_stage(values.view, flares));
+        }
         frame
     }
 
@@ -188,6 +264,22 @@ impl CePart {
     /// The camera of this frame (the level view calls it each frame).
     pub fn update(&self, level: &Level, view: &View) {
         self.view.update(level, view);
+    }
+}
+
+/// The dynamic lights' diffuse stage (pass 8): every light's receivers from
+/// `view`, each through its (light, environment) material, added.
+pub fn ce_light_stage(view: View, instances: &[u32]) -> StageDesc {
+    use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, TargetSet};
+    StageDesc {
+        name: "dynamic lights",
+        kind: StageKind::Draw,
+        targets: TargetSet { color: vec![TargetRef::Ldr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+        select: Select { tags: LIGHT_RECEIVER, pass: PassFilter::All },
+        entry: LIGHT_DIFFUSE,
+        order: DrawOrder::StateSorted,
+        view: Some(Arc::new(StageView { view, visible: Some(VisibleSet { instances: instances.iter().map(|&i| (i, 1.0)).collect(), objects: Vec::new() }), viewport: None })),
+        ..StageDesc::default()
     }
 }
 
@@ -377,6 +469,15 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
     let mut details = CeDetailObjects::default();
     let mut weather: Vec<CeWeatherLayer> = Vec::new();
     let mut weather_instances = 0u32..0;
+    let mut fog_screen = None;
+    let mut effect_scenery: Vec<(u32, f32)> = Vec::new();
+    let mut effect_instances = 0u32..0;
+    let mut fog_screen_instances = 0u32..0;
+    let mut flares = CeFlares::default();
+    let mut shadows = CeShadows::default();
+    let mut lights = CeLightReceivers::default();
+    let mut shadow_instances = 0u32..0;
+    let mut light_instances = 0u32..0;
     let mut structure_instances = 0;
     match CeStructureBuilder::new(&tag_source) {
         None => notes.push("the structure's passes read the kit's shader source, and this source has no kit".to_owned()),
@@ -393,6 +494,15 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
             object_builder.fog = Some(Arc::clone(&view));
             objects = ce_place_level_objects(level, &assembly, &mut object_builder, &mut provider, &mut part.scene);
             timings.step("ce objects and skies");
+            // Object shadows' mirrors and receivers, then the dynamic lights'
+            // receivers (W10b).
+            let first_shadow = part.scene.instances.len() as u32;
+            shadows = ce_place_shadows(&mut builder, &mut part.scene, structure_instances, std::mem::take(&mut objects.casters));
+            shadow_instances = first_shadow..part.scene.instances.len() as u32;
+            let first_light = part.scene.instances.len() as u32;
+            lights = ce_place_light_receivers(&mut builder, &mut part.scene, &part.structure_ids, &part.structure, structure_instances, &objects.lights);
+            light_instances = first_light..part.scene.instances.len() as u32;
+            timings.step("ce object shadows and dynamic lights");
             decals = ce_place_decals(&mut builder, &assembly.decals.meshes, &mut part.scene, |i| PickId::new(DECAL_PICK_KIND, i));
             timings.step("ce decals");
             details = ce_place_detail_objects(&mut builder, &assembly, &mut part.scene);
@@ -402,6 +512,25 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
             weather = build_weather(&assembly, &reader, &mut part, structure_instances, &mut notes);
             weather_instances = first_weather..part.scene.instances.len() as u32;
             timings.step("ce weather");
+            // Effect scenery (W11): every created object's attached effects
+            // and particle systems that start at rest, run to the still by
+            // the GL preview's CE simulations.
+            let first_effects = part.scene.instances.len() as u32;
+            let mut loader = crate::app::model_preview::next::effects::scenery::EffectSceneryLoader::new(&tag_source, source.game);
+            let sets = loader.ce_sets(level, crate::app::model_preview::next::effects::systems::STILL_TIME);
+            notes.extend(loader.notes.iter().map(|n| format!("effect scenery: {n}")));
+            let start = super::scene_build::starting_camera(&part.scene).view([1280, 720]);
+            let layer = crate::app::model_preview::next::effects::scenery::CeSceneryLayer::attach(sets, &mut part.scene, &start);
+            notes.extend(layer.notes.iter().map(|n| format!("effect scenery: {n}")));
+            notes.push(format!("effect scenery: {:?}", layer.counts));
+            effect_scenery = layer.instances();
+            effect_instances = first_effects..part.scene.instances.len() as u32;
+            timings.step("ce effect scenery");
+            let placed = ce_place_fog_screen(&reader, Arc::clone(&view), &mut part.scene, &mut notes);
+            fog_screen_instances = placed.instance..placed.instance + 1;
+            fog_screen = Some(placed);
+            flares = ce_place_flares(&reader, &assembly, &mut part.scene);
+            timings.step("ce fog screen and lens flares");
             notes.append(&mut builder.notes);
         }
     }
@@ -409,6 +538,19 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
     notes.extend(decals.notes.iter().cloned());
     notes.extend(details.notes.iter().cloned());
     notes.extend(weather.iter().flat_map(|layer| layer.notes.iter().cloned()));
+    notes.extend(flares.notes.iter().cloned());
+    notes.extend(shadows.notes.iter().cloned());
+    notes.extend(lights.notes.iter().cloned());
+    notes.push(format!(
+        "objects: {} with functions, {} under a modifier shader, {} dynamic lights ({} reach structure, {} triangles), {} shadow casters (object, triangles: {:?})",
+        objects.values.iter().filter(|v| v.object_functions.is_some()).count(),
+        objects.modified,
+        objects.lights.len(),
+        lights.per_light.iter().filter(|instances| !instances.is_empty()).count(),
+        lights.triangles.iter().sum::<usize>(),
+        shadows.casters.len(),
+        shadows.casters.iter().take(8).map(|c| (c.object, c.triangles)).collect::<Vec<_>>()
+    ));
     if assembly.color_correction {
         notes.push("scenario flag `color correction (ntsc->srgb)` is set: the colour-correction blit is not composed".to_owned());
     }
@@ -423,6 +565,16 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
             2
         } else if details.instances.contains(&index) {
             3
+        } else if fog_screen_instances.contains(&index) {
+            4
+        } else if flares.instances.contains(&index) {
+            5
+        } else if effect_instances.contains(&index) {
+            6
+        } else if shadow_instances.contains(&index) {
+            7
+        } else if light_instances.contains(&index) {
+            8
         } else {
             0
         }
@@ -483,6 +635,11 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
         decals,
         details,
         weather,
+        effect_scenery,
+        fog_screen,
+        flares,
+        shadows,
+        lights,
         instance_count: part.scene.instances.len() as u32,
         structure_materials: part.structure.clone(),
         notes,
@@ -628,6 +785,12 @@ mod tests {
             }
             if instance.tags.intersects(DrawableTags::DECAL) {
                 assert!(matches!(scene.origins[i], InstanceOrigin::Layer { layer: 1, .. }));
+            }
+            if instance.tags.intersects(DrawableTags::SHADOW_CASTER.union(DrawableTags::SHADOW_VOLUME)) {
+                assert!(matches!(scene.origins[i], InstanceOrigin::Layer { layer: 7, .. }), "object shadows");
+            }
+            if instance.tags.intersects(DrawableTags::LIGHT_VOLUME) {
+                assert!(matches!(scene.origins[i], InstanceOrigin::Layer { layer: 8, .. }), "dynamic lights");
             }
         }
     }
@@ -1187,7 +1350,7 @@ mod tests {
                 }
                 // The level frame's own targets (water samples the frame
                 // copy, type-2 glass the mirror), here never drawn to.
-                let mut frame_targets = vec![crate::app::model_preview::next::stages::desc::TargetDesc { name: "frame copy", format: wgpu::TextureFormat::Rgba8Unorm, size: None }];
+                let mut frame_targets = crate::app::model_preview::next::games::halo_ce::structure::ce_frame_targets();
                 frame_targets.extend(mirror_targets());
                 FrameDesc { targets: frame_targets, stages, shaders: Vec::new() }
             };
@@ -1512,5 +1675,474 @@ mod tests {
             failures.push(format!("{detail_placed} detail objects placed, and none changed a level's pixels"));
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// One settled frame of `scene` from `view`, every instance visible.
+    fn settled_frame(
+        gpu: &crate::app::model_preview::next::gpu::Gpu,
+        caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
+        targets: &crate::app::model_preview::next::gpu::SceneTargets,
+        scene: &LevelScene,
+        frame: &FrameDesc,
+        view: &View,
+    ) -> (Vec<u8>, crate::app::model_preview::next::stages::FrameStats) {
+        use crate::app::model_preview::next::harness::shot::shoot_into;
+        use crate::app::model_preview::next::stages::run_frame;
+        let all = VisibleSet { instances: (0..scene.scene.instances.len() as u32).map(|i| (i, 1.0)).collect(), objects: Vec::new() };
+        let mut last = None;
+        for _ in 0..8 {
+            let shot = shoot_into(gpu, targets, |encoder| run_frame(gpu, frame, &scene.scene, &all, caches, view, encoder, targets));
+            let settled = shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0;
+            last = Some((shot.ldr, shot.stats));
+            if settled {
+                break;
+            }
+            caches.pipelines.wait_idle();
+        }
+        last.expect("a round")
+    }
+
+    fn differing_pixels(a: &[u8], b: &[u8]) -> usize {
+        a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).filter(|(x, y)| x[..3].iter().zip(&y[..3]).any(|(p, q)| p.abs_diff(*q) > 2)).count()
+    }
+
+    /// The fog screen gate (CE kit and a GPU): on the first kit level with
+    /// a cluster whose planar fog has screen layers, a camera inside that
+    /// fog (below the plane by half its opaque depth, or anywhere in a fog
+    /// region) gets the fog screen stage, and the frame without it differs;
+    /// the control, the same cluster's camera far above a fog plane (eye
+    /// density 0), gets no stage. Prints each level's fog screens.
+    #[test]
+    fn ce_fog_screen_draws_inside_the_fog() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::gpu::SceneTargets;
+        use crate::app::model_preview::next::harness::device;
+        use blam_sim::render::render_fog_halo1::PlanarFogSource;
+        let Some(gpu) = device::gpu_for("ce_fog_screen_draws_inside_the_fog") else { return };
+        let mut levels = 0;
+        for (scenario, name) in LEVELS {
+            let Some((_, scene)) = compose(scenario) else { continue };
+            levels += 1;
+            let ce = scene.ce.as_ref().expect("a CE part");
+            let assembly = Arc::clone(&ce.view.assembly);
+            let screens = assembly.fogs.iter().filter(|fog| fog.screen.layer_count > 0).map(|fog| fog.tag.path.as_str()).collect::<Vec<_>>();
+            eprintln!("NOTE {name}: fog tags with screen layers: {screens:?}");
+            // The first structure instance whose cluster's planar fog has a
+            // screen with layers.
+            let found = (0..ce.structure_instances as usize).find_map(|index| {
+                let InstanceOrigin::Cluster { bsp, cluster } = scene.origins[index] else { return None };
+                let reference = ClusterReference { bsp, cluster };
+                let (source, fog) = assembly.planar_fog(reference)?;
+                (fog.screen.layer_count > 0 && fog.screen.map.is_some()).then_some((index, reference, source, fog.opaque_depth, fog.tag.path.clone()))
+            });
+            let Some((index, reference, source, depth, path)) = found else { continue };
+            let instance = &scene.scene.instances[index];
+            let centre = scene.scene.meshes[instance.mesh.0 as usize].desc.bounds.center();
+            let (inside, above) = match source {
+                PlanarFogSource::Plane { plane, .. } => {
+                    let n = [plane.i, plane.j, plane.k];
+                    let h = dot(n, centre) - plane.d;
+                    let to = |height: f32| [0, 1, 2].map(|k| centre[k] - n[k] * (h - height));
+                    (to(-0.5 * depth), Some(to(500.0)))
+                }
+                PlanarFogSource::Region { .. } => (centre, None),
+            };
+            let look = |eye: [f32; 3]| {
+                let camera = camera_at([eye[0] + 4.0, eye[1] + 1.0, eye[2] - 0.5], [-0.97, -0.24, 0.12], 4.0);
+                camera.view(SIZE)
+            };
+            let view = look(inside);
+            ce.view.set(Some(reference), &view);
+            let frame = ce.frame();
+            let names: Vec<&str> = frame.stages.iter().map(|s| s.name).collect();
+            eprintln!("NOTE {name}: fog {path} ({source:?}) in cluster {reference:?}; eye {:?}; stages {names:?}", view.position);
+            assert!(names.contains(&"fog screen"), "{name}: a camera inside {path} draws its fog screen");
+            let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+            let targets = SceneTargets::new(gpu, SIZE);
+            let (with, stats) = settled_frame(gpu, &mut caches, &targets, &scene, &frame, &view);
+            assert!(stats.pipelines_failed == 0 && stats.errors.is_empty() && stats.layout_mismatches == 0, "{:?}", stats.errors);
+            let mut clear = frame.clone();
+            clear.stages.retain(|s| s.name != "fog screen");
+            let (without, _) = settled_frame(gpu, &mut caches, &targets, &scene, &clear, &view);
+            let changed = differing_pixels(&with, &without);
+            eprintln!("NOTE {name}: the fog screen changes {changed} pixels");
+            if let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") {
+                let dir = std::path::PathBuf::from(dir);
+                let _ = std::fs::create_dir_all(&dir);
+                if let Some(picture) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with) {
+                    let _ = picture.save(dir.join(format!("level_ce_{name}_fog_screen.png")));
+                }
+            }
+            assert!(changed > 100, "{name}: the fog screen changed only {changed} pixels");
+            if let Some(above) = above {
+                let high = look(above);
+                ce.view.set(Some(reference), &high);
+                let frame = ce.frame();
+                assert!(!frame.stages.iter().any(|s| s.name == "fog screen"), "{name}: far above the fog plane the eye density is 0: no fog screen");
+            }
+            return;
+        }
+        if levels > 0 {
+            panic!("no kit level had a cluster in a fog with screen layers (3-ce §A.1.1 lists b30, a30, b40)");
+        }
+        eprintln!("ce_fog_screen_draws_inside_the_fog: kit skipped");
+    }
+
+    /// The lens flare gate (CE kit and a GPU): on each kit level with flare
+    /// sources, a camera in front of a structure marker looking at it (or,
+    /// for a sky light, inside a cluster that sees its sky, looking along
+    /// the light), the flare stage changes the frame; the control, the same
+    /// camera turned away (the flare behind the eye), changes nothing.
+    #[test]
+    fn ce_lens_flares_draw() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::games::halo_ce::flares::{FlarePlace, FlareSource};
+        use crate::app::model_preview::next::gpu::SceneTargets;
+        use crate::app::model_preview::next::harness::device;
+        let Some(gpu) = device::gpu_for("ce_lens_flares_draw") else { return };
+        let (mut levels, mut sources, mut drawn) = (0, 0usize, false);
+        for (scenario, name) in LEVELS {
+            let Some((level, scene)) = compose(scenario) else { continue };
+            levels += 1;
+            let ce = scene.ce.as_ref().expect("a CE part");
+            let Some(table) = ce.flares.table.as_ref() else {
+                eprintln!("NOTE {name}: no lens flare sources");
+                continue;
+            };
+            sources += table.sources.len();
+            eprintln!("NOTE {name}: {} flare sources of {} tags; notes {:?}", table.sources.len(), table.tags.len(), ce.flares.notes.iter().take(4).collect::<Vec<_>>());
+            // A camera for a source: 3 units in front of a marker looking
+            // back at it, or a sky light's direction from inside a cluster
+            // that sees its sky.
+            let pick = |source: &FlareSource| -> Option<(ClusterReference, [f32; 3], [f32; 3])> {
+                match source.place {
+                    FlarePlace::Marker { position, forward } => {
+                        let eye = [0, 1, 2].map(|k| position[k] + forward[k] * 3.0);
+                        let cluster = blam_sim::scenario::scenario_level_assembly_halo1::halo1_camera_cluster(&level, eye)?;
+                        Some((cluster, eye, forward.map(|c| -c)))
+                    }
+                    FlarePlace::Sky { direction } => {
+                        let sky = source.sky?;
+                        let index = (0..ce.structure_instances as usize).find(|&i| {
+                            let InstanceOrigin::Cluster { bsp, cluster } = scene.origins[i] else { return false };
+                            ce.view.assembly.bsp(bsp).and_then(|b| b.clusters.get(usize::from(cluster))).is_some_and(|c| c.sky == Some(sky))
+                        })?;
+                        let InstanceOrigin::Cluster { bsp, cluster } = scene.origins[index] else { return None };
+                        let instance = &scene.scene.instances[index];
+                        let bounds = scene.scene.meshes[instance.mesh.0 as usize].desc.bounds;
+                        let centre = bounds.center();
+                        Some((ClusterReference { bsp, cluster }, [centre[0], centre[1], bounds.max[2] + 2.0], direction))
+                    }
+                }
+            };
+            let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+            let targets = SceneTargets::new(gpu, SIZE);
+            // Sky lights first, then up to 8 markers.
+            let mut order: Vec<&FlareSource> = table.sources.iter().filter(|s| matches!(s.place, FlarePlace::Sky { .. })).collect();
+            order.extend(table.sources.iter().filter(|s| matches!(s.place, FlarePlace::Marker { .. })).take(8));
+            for source in order {
+                let Some((cluster, eye, toward)) = pick(source) else { continue };
+                let flat = (toward[0] * toward[0] + toward[1] * toward[1]).sqrt();
+                let camera = crate::app::model_preview::next::camera::FreeCamera {
+                    position: blam_tags::math::RealPoint3d { x: eye[0], y: eye[1], z: eye[2] },
+                    yaw: toward[1].atan2(toward[0]),
+                    pitch: toward[2].atan2(flat.max(1e-6)),
+                    fov_y: 0.0,
+                    speed: 1.0,
+                };
+                let view = camera.view(SIZE);
+                ce.view.set(Some(cluster), &view);
+                let frame = ce.frame();
+                if !frame.stages.iter().any(|s| s.name == "lens flares") {
+                    continue;
+                }
+                let (with, stats) = settled_frame(gpu, &mut caches, &targets, &scene, &frame, &view);
+                assert!(stats.pipelines_failed == 0 && stats.errors.is_empty() && stats.layout_mismatches == 0, "{name}: {:?}", stats.errors);
+                let mut bare = frame.clone();
+                bare.stages.retain(|s| s.name != "lens flares");
+                let (without, _) = settled_frame(gpu, &mut caches, &targets, &scene, &bare, &view);
+                let changed = differing_pixels(&with, &without);
+                eprintln!("NOTE {name}: flare {} ({:?}) from {eye:?}: {changed} pixels", table.tags[source.tag].path, source.place);
+                if changed <= 20 {
+                    continue;
+                }
+                // The control: turned round, the flare is behind the eye.
+                let away = crate::app::model_preview::next::camera::FreeCamera { yaw: camera.yaw + std::f32::consts::PI, pitch: -camera.pitch, ..camera };
+                let away_view = away.view(SIZE);
+                ce.view.set(Some(cluster), &away_view);
+                let frame = ce.frame();
+                let mut only_this = frame.clone();
+                for stage in &mut only_this.stages {
+                    if stage.name == "lens flares"
+                        && let Some(view) = stage.view.as_mut()
+                    {
+                        let index = table.sources.iter().position(|s| std::ptr::eq(s, source)).expect("a table source") as u32;
+                        *view = Arc::new(StageView { view: away_view, visible: Some(VisibleSet { instances: vec![(table.first_instance + index, 1.0)], objects: Vec::new() }), viewport: None });
+                    }
+                }
+                let (turned, _) = settled_frame(gpu, &mut caches, &targets, &scene, &only_this, &away_view);
+                let mut bare = only_this.clone();
+                bare.stages.retain(|s| s.name != "lens flares");
+                let (turned_bare, _) = settled_frame(gpu, &mut caches, &targets, &scene, &bare, &away_view);
+                let behind = differing_pixels(&turned, &turned_bare);
+                eprintln!("NOTE {name}: turned away, the same flare changes {behind} pixels");
+                assert_eq!(behind, 0, "{name}: a flare behind the eye draws nothing");
+                if let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") {
+                    let dir = std::path::PathBuf::from(dir);
+                    let _ = std::fs::create_dir_all(&dir);
+                    if let Some(picture) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with) {
+                        let _ = picture.save(dir.join(format!("level_ce_{name}_flare.png")));
+                    }
+                }
+                drawn = true;
+                break;
+            }
+        }
+        if levels == 0 {
+            eprintln!("ce_lens_flares_draw: kit skipped");
+            return;
+        }
+        assert!(sources > 0, "no kit level submitted a lens flare (bloodgulch's sky has a sun light)");
+        assert!(drawn, "{sources} flare sources, and none changed a level's pixels");
+    }
+
+    /// W10b's object gate (CE kit, no GPU), over the kit levels: an object's
+    /// function inputs are its type's resting ones, except a device's
+    /// `power` and `position` as the scenario places it (the must-disagree
+    /// case: some `initially off` device with a `power` input reads 0 where
+    /// the resting value is 1); every dynamic light sits near its object
+    /// (within four radii and a unit of its bounding sphere); every caster
+    /// in the shadow table belongs to an object that casts. Prints the
+    /// counts.
+    #[test]
+    fn ce_objects_take_functions_lights_and_shadows() {
+        use crate::app::model_preview::next::games::halo_ce::level_objects::input_names;
+        use blam_sim::render::render_objects_static_lighting::placement_bounding_sphere;
+        use blam_sim::tag_files::TagProvider as _;
+        let (mut levels, mut switched_off) = (0, 0usize);
+        for (scenario, name) in LEVELS {
+            let Some((level, scene)) = compose(scenario) else { continue };
+            levels += 1;
+            let ce = scene.ce.as_ref().expect("a CE part");
+            let source = LevelSource { tags_root: crate::core::test_kits::kit_tags(blam_tags::game::GameId::HaloCe), game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root() };
+            let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+            let mut with_functions = 0;
+            for (index, object) in level.objects.iter().enumerate() {
+                let Some(state) = ce.objects.values.get(index).and_then(|v| v.object_functions.clone()) else { continue };
+                with_functions += 1;
+                let placement = &level.scenario.placements[object.placement as usize];
+                let rest = state.functions.inputs_for(&HashMap::new(), (0, 0));
+                if !placement.kind.is_device() {
+                    assert_eq!(state.inputs, rest, "{name}: object {index} is no device: its inputs rest");
+                    continue;
+                }
+                let Some(definition) = placement.definition.as_ref() else { continue };
+                let Ok(tag) = provider.read_tag(&definition.group, &definition.path) else { continue };
+                let names = input_names(&tag);
+                let device = placement.device.as_ref();
+                for (slot, input) in names.iter().enumerate() {
+                    if input.as_deref() == Some("power") && device.is_some_and(|d| d.power_group.is_none()) {
+                        let off = device.is_some_and(|d| d.initially_off);
+                        assert_eq!(state.inputs[slot], if off { 0.0 } else { 1.0 }, "{name}: object {index} power");
+                        if off && rest[slot] != state.inputs[slot] {
+                            switched_off += 1;
+                        }
+                    }
+                }
+            }
+            for light in &ce.objects.lights {
+                let placement = &level.scenario.placements[level.objects[light.object].placement as usize];
+                let (c, r) = placement_bounding_sphere(placement);
+                let d = [light.position[0] - c.x, light.position[1] - c.y, light.position[2] - c.z];
+                let distance = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                assert!(distance <= 4.0 * r + 1.0, "{name}: light of object {} is {distance} from its sphere (r {r})", light.object);
+            }
+            let lit = ce.objects.values.iter().filter(|v| v.points.iter().any(|row| row != &[0.0; 4])).count();
+            for caster in &ce.shadows.casters {
+                assert!(ce.view.assembly.object_lights[caster.object].casts_shadow, "{name}: caster {} does not cast", caster.object);
+            }
+            eprintln!(
+                "NOTE {name}: {with_functions} objects with functions, {} modified, {} dynamic lights ({:?} triangles), {lit} objects lit by them, {} casters ({:?} triangles)",
+                ce.objects.modified,
+                ce.objects.lights.len(),
+                ce.lights.triangles,
+                ce.shadows.casters.len(),
+                ce.shadows.casters.iter().map(|c| c.triangles).collect::<Vec<_>>()
+            );
+        }
+        if levels == 0 {
+            eprintln!("ce_objects_take_functions_lights_and_shadows: kit skipped");
+            return;
+        }
+        assert!(switched_off > 0, "no initially-off device read power 0: the device inputs never disagree with the resting ones");
+    }
+
+    /// The object shadow gate (CE kit and a GPU): on the first kit level
+    /// with a caster that darkens its ground, a camera above it looking down
+    /// its shadow vector gets the caster's three stages, and the frame
+    /// without them is lighter (more than 30 pixels differ, the summed
+    /// colour falls); the control, the same frame with the map's mirror left
+    /// out (the map stays clear), changes nothing.
+    #[test]
+    fn ce_object_shadows_darken_the_structure() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::gpu::SceneTargets;
+        use crate::app::model_preview::next::harness::device;
+        let Some(gpu) = device::gpu_for("ce_object_shadows_darken_the_structure") else { return };
+        let shadow_stages = ["shadow map", "shadow blur", "shadows"];
+        let sum = |pixels: &[u8]| pixels.as_chunks::<4>().0.iter().map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2])).sum::<u64>();
+        let (mut levels, mut casters, mut drawn) = (0, 0usize, false);
+        'levels: for (scenario, name) in LEVELS {
+            let Some((level, scene)) = compose(scenario) else { continue };
+            levels += 1;
+            let ce = scene.ce.as_ref().expect("a CE part");
+            casters += ce.shadows.casters.len();
+            let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+            let targets = SceneTargets::new(gpu, SIZE);
+            for caster in ce.shadows.casters.iter().take(8) {
+                let m = caster.material.matrix;
+                let target = [0, 1, 2].map(|k| m.position[k] + m.up[k] * m.radius);
+                let camera = camera_at(target, m.up.map(|c| -c), (4.0 * m.radius).max(1.5));
+                let view = camera.view(SIZE);
+                let eye = [camera.position.x, camera.position.y, camera.position.z];
+                let cluster = blam_sim::scenario::scenario_level_assembly_halo1::halo1_camera_cluster(&level, eye);
+                ce.view.set(cluster, &view);
+                let frame = ce.frame();
+                if !frame.stages.iter().any(|s| s.name == "shadows") {
+                    eprintln!("NOTE {name}: caster {} casts nothing from above ({} px)", caster.object, crate::app::model_preview::next::games::halo_ce::shadows::caster_pixels(&m, &view));
+                    continue;
+                }
+                let (with, stats) = settled_frame(gpu, &mut caches, &targets, &scene, &frame, &view);
+                assert!(stats.pipelines_failed == 0 && stats.errors.is_empty() && stats.layout_mismatches == 0, "{name}: {:?}", stats.errors);
+                let mut bare = frame.clone();
+                bare.stages.retain(|s| !shadow_stages.contains(&s.name));
+                let (without, _) = settled_frame(gpu, &mut caches, &targets, &scene, &bare, &view);
+                let changed = differing_pixels(&with, &without);
+                eprintln!("NOTE {name}: caster {} ({} receiver triangles): {changed} pixels, sum {} → {}", caster.object, caster.triangles, sum(&without), sum(&with));
+                if changed <= 30 {
+                    continue;
+                }
+                assert!(sum(&with) < sum(&without), "{name}: a shadow darkens");
+                // The control: the map's mirror left out, the map stays 0.
+                let mut empty = frame.clone();
+                for stage in &mut empty.stages {
+                    if stage.name == "shadow map"
+                        && let Some(own) = stage.view.as_mut()
+                    {
+                        *own = Arc::new(StageView { view: own.view, visible: Some(VisibleSet::default()), viewport: None });
+                    }
+                }
+                let (unmapped, _) = settled_frame(gpu, &mut caches, &targets, &scene, &empty, &view);
+                let control = differing_pixels(&unmapped, &without);
+                eprintln!("NOTE {name}: with an empty map: {control} pixels");
+                assert_eq!(control, 0, "{name}: an empty shadow map darkens nothing");
+                if let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") {
+                    let dir = std::path::PathBuf::from(dir);
+                    let _ = std::fs::create_dir_all(&dir);
+                    if let Some(picture) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with) {
+                        let _ = picture.save(dir.join(format!("level_ce_{name}_shadow.png")));
+                    }
+                }
+                drawn = true;
+                break 'levels;
+            }
+        }
+        if levels == 0 {
+            eprintln!("ce_object_shadows_darken_the_structure: kit skipped");
+            return;
+        }
+        assert!(casters > 0, "no kit level has a shadow caster (bloodgulch's vehicles cast)");
+        assert!(drawn, "{casters} casters, and none darkened a level's pixels");
+    }
+
+    /// The dynamic light gate (CE kit and a GPU): on the first kit level
+    /// with a dynamic light that reaches structure, a camera on the light's
+    /// side of one of its receivers, looking at it (objects left out of
+    /// both frames), gets the light stage, and the frame without it is
+    /// darker (more than 20 pixels differ, the summed colour rises); the
+    /// control, the stage cut to that receiver and the camera turned away,
+    /// changes nothing.
+    #[test]
+    fn ce_dynamic_lights_add_to_the_structure() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::gpu::SceneTargets;
+        use crate::app::model_preview::next::harness::device;
+        let Some(gpu) = device::gpu_for("ce_dynamic_lights_add_to_the_structure") else { return };
+        let sum = |pixels: &[u8]| pixels.as_chunks::<4>().0.iter().map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2])).sum::<u64>();
+        let (mut levels, mut lights, mut drawn) = (0, 0usize, false);
+        'levels: for (scenario, name) in LEVELS {
+            let Some((level, scene)) = compose(scenario) else { continue };
+            levels += 1;
+            let ce = scene.ce.as_ref().expect("a CE part");
+            lights += ce.objects.lights.len();
+            let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+            let targets = SceneTargets::new(gpu, SIZE);
+            let mut tried = 0;
+            for (light, receivers) in ce.objects.lights.iter().zip(&ce.lights.per_light) {
+                let Some(&receiver) = receivers.first() else { continue };
+                if tried >= 8 {
+                    break;
+                }
+                tried += 1;
+                let bounds = scene.scene.meshes[scene.scene.instances[receiver as usize].mesh.0 as usize].desc.bounds;
+                let centre = bounds.center();
+                let toward = sub(light.position, centre);
+                let distance = dot(toward, toward).sqrt();
+                let from = if distance > 1e-3 { normalize(toward) } else { [0.0, 0.0, 1.0] };
+                let camera = camera_at(centre, from, distance.max(1.5));
+                let view = camera.view(SIZE);
+                let eye = [camera.position.x, camera.position.y, camera.position.z];
+                ce.view.set(blam_sim::scenario::scenario_level_assembly_halo1::halo1_camera_cluster(&level, eye), &view);
+                let mut frame = ce.frame();
+                frame.stages.retain(|s| s.name != "objects" && s.name != "object decals");
+                let (with, stats) = settled_frame(gpu, &mut caches, &targets, &scene, &frame, &view);
+                assert!(stats.pipelines_failed == 0 && stats.errors.is_empty() && stats.layout_mismatches == 0, "{name}: {:?}", stats.errors);
+                let mut bare = frame.clone();
+                bare.stages.retain(|s| s.name != "dynamic lights");
+                let (without, _) = settled_frame(gpu, &mut caches, &targets, &scene, &bare, &view);
+                let changed = differing_pixels(&with, &without);
+                eprintln!("NOTE {name}: light {} of object {} (radius {}, colour {:?}): {changed} pixels", light.definition.tag.path, light.object, light.radius(0.0), light.color(0.0));
+                if changed <= 20 {
+                    continue;
+                }
+                assert!(sum(&with) > sum(&without), "{name}: a light adds");
+                // The control: only this receiver, the camera turned away.
+                let away = crate::app::model_preview::next::camera::FreeCamera { yaw: camera.yaw + std::f32::consts::PI, pitch: -camera.pitch, ..camera };
+                let away_view = away.view(SIZE);
+                ce.view.set(blam_sim::scenario::scenario_level_assembly_halo1::halo1_camera_cluster(&level, eye), &away_view);
+                let mut turned = ce.frame();
+                turned.stages.retain(|s| s.name != "objects" && s.name != "object decals");
+                for stage in &mut turned.stages {
+                    if stage.name == "dynamic lights" {
+                        *stage = ce_light_stage(away_view, &[receiver]);
+                    }
+                }
+                let (lit, _) = settled_frame(gpu, &mut caches, &targets, &scene, &turned, &away_view);
+                let mut turned_bare = turned.clone();
+                turned_bare.stages.retain(|s| s.name != "dynamic lights");
+                let (unlit, _) = settled_frame(gpu, &mut caches, &targets, &scene, &turned_bare, &away_view);
+                let behind = differing_pixels(&lit, &unlit);
+                eprintln!("NOTE {name}: turned away, the receiver changes {behind} pixels");
+                assert_eq!(behind, 0, "{name}: a receiver behind the eye draws nothing");
+                if let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") {
+                    let dir = std::path::PathBuf::from(dir);
+                    let _ = std::fs::create_dir_all(&dir);
+                    if let Some(picture) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with) {
+                        let _ = picture.save(dir.join(format!("level_ce_{name}_light.png")));
+                    }
+                }
+                drawn = true;
+                break 'levels;
+            }
+        }
+        if levels == 0 {
+            eprintln!("ce_dynamic_lights_add_to_the_structure: kit skipped");
+            return;
+        }
+        if lights == 0 {
+            eprintln!("NOTE ce_dynamic_lights_add_to_the_structure: no kit level has a dynamic light on a placed object");
+            return;
+        }
+        assert!(drawn, "{lights} dynamic lights, and none lit a level's pixels");
     }
 }

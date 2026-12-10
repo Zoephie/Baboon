@@ -115,6 +115,8 @@ pub struct LevelScene {
     pub halo2: Option<super::halo2_compose::Halo2Part>,
     /// A Halo CE level's game frame (LV-C).
     pub ce: Option<super::ce_compose::CePart>,
+    /// The portal walk's door state and object partition (W12).
+    pub walk: super::debug_frame::LevelWalk,
 }
 
 /// What the Halo 3 frame adds to a level's scene.
@@ -415,7 +417,7 @@ pub fn build_level_scene(level: &Level) -> LevelScene {
         }
     }
     scene.bounds = bounds;
-    LevelScene { scene, meshes, origins, material_base, cluster_counts, bucket_instances, halo3: None, reach: None, halo4: None, halo2: None, ce: None }
+    LevelScene { scene, meshes, origins, material_base, cluster_counts, bucket_instances, halo3: None, reach: None, halo4: None, halo2: None, ce: None, walk: Default::default() }
 }
 
 /// The scene of `level`, with Halo 3's game frame when it is a Halo 3 level

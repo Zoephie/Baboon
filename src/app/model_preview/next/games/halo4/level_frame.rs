@@ -29,20 +29,23 @@
 //! textures (`SetLightmapCompressionConstants`, `SetPerBspLightmapConstants`,
 //! `MaterialSubmitSetLightmapBSP`: 1-h4 §3.3–3.4, H4-A's
 //! `halo4_bsp_lighting`), per instance its probe, its per-vertex offset and
-//! its sun flag (`SetAnalyticLightConstants`), the exposure
-//! (`setup_render_target_globals_with_exposure`: `(E/8, 8, E, 1)`), and the
-//! default lighting where a BSP has no lightmap.
+//! its sun flag and its analytic `stli` light (`SetAnalyticLightConstants`),
+//! the exposure (`setup_render_target_globals_with_exposure`: `(E/8, 8, E,
+//! 1)`, [`H4Exposure`], per view from the camera cluster's camera fx), and
+//! the default lighting where a BSP has no lightmap.
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use blam_sim::scenario::scenario_lightmap_halo4::{Halo4BspLighting, Halo4Entry, Halo4InstanceLighting};
+use blam_sim::structures::structure_lighting_info_halo4::Halo4AnalyticLight;
 use blam_sim::geometry::geometry_definitions::LevelMesh;
 
 use super::materials::{H4_LEVEL_STRIDE, H4LevelGlobals, lit_bsp, tangent_sign};
 use super::object_frame::COMPOSITE;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
-use crate::app::model_preview::h4::lighting::{H4_DEFAULT_VMF, h4_frame_value};
+use crate::app::model_preview::h4::lighting::{H4_DARK_MULTIPLIER, H4_DEFAULT_VMF, H4_PREVIEW_STOPS, h4_exposure, h4_frame_value, h4_illum_scale};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, SamplerState};
 use crate::app::model_preview::next::scene::material::MaterialTexture;
@@ -243,6 +246,95 @@ pub fn level_vertices(mesh: &LevelMesh, uvs: Option<&[blam_tags::math::RealPoint
     bytes
 }
 
+/// The exposure a level's passes hold, set per view
+/// (`c_camera_fx_values::update`, M `0x140875C40`, over the camera
+/// cluster's camera fx: `Halo4Part::set_frame_cluster`). Every Halo 4 level
+/// pass reads its view exposure through [`Self::value`]; one is shared by
+/// the structure, objects, fog, lights and flares of a level.
+#[derive(Debug)]
+pub struct H4Exposure {
+    stops: AtomicU32,
+    illum: AtomicU32,
+}
+
+impl H4Exposure {
+    /// At `stops`, self-illumination scaled by `illum`
+    /// (`get_illum_render_scale`, X360 `0x829A1D50`).
+    pub fn new(stops: f32, illum: f32) -> Self {
+        Self { stops: AtomicU32::new(stops.to_bits()), illum: AtomicU32::new(illum.to_bits()) }
+    }
+
+    /// The object preview's camera fx (`H4_PREVIEW_STOPS`): where a level
+    /// has no camera fx at all.
+    pub fn preview() -> Self {
+        Self::new(H4_PREVIEW_STOPS, h4_illum_scale(H4_PREVIEW_STOPS))
+    }
+
+    /// This view's exposure.
+    pub fn set(&self, stops: f32, illum: f32) {
+        self.stops.store(stops.to_bits(), Ordering::Relaxed);
+        self.illum.store(illum.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn stops(&self) -> f32 {
+        f32::from_bits(self.stops.load(Ordering::Relaxed))
+    }
+
+    pub fn illum(&self) -> f32 {
+        f32::from_bits(self.illum.load(Ordering::Relaxed))
+    }
+
+    /// `E/8`: what the HDR target holds per unit of light (`ps_view_exposure.x`).
+    pub fn dark_exposure(&self) -> f32 {
+        h4_exposure(self.stops()) / H4_DARK_MULTIPLIER
+    }
+
+    /// The exposure constants by name (`setup_render_target_globals_with_
+    /// exposure`; `restore_render_target_globals_with_exposure`, X360
+    /// `0x82A23838`, for the self-illumination one), as the GL preview's
+    /// `h4_frame_value` writes them at its fixed stops; `None` for any other.
+    pub fn value(&self, name: &str) -> Option<Gen3Value> {
+        let exposure = h4_exposure(self.stops());
+        match name {
+            "ps_view_exposure" | "vs_view_exposure" => Some(Gen3Value::Floats([exposure / H4_DARK_MULTIPLIER, H4_DARK_MULTIPLIER, exposure, 1.0])),
+            "ps_view_self_illum_exposure" | "vs_view_self_illum_exposure" => {
+                let illum = self.illum();
+                Some(Gen3Value::Floats([illum, illum * exposure / H4_DARK_MULTIPLIER, 0.0, 1.0]))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Default for H4Exposure {
+    fn default() -> Self {
+        Self::preview()
+    }
+}
+
+/// An engine constant of a level pass: the view exposure from `exposure`,
+/// the rest as the object preview's (`h4_frame_value`).
+pub fn h4_level_frame_value(exposure: &H4Exposure, name: &str) -> Option<Gen3Value> {
+    exposure.value(name).or_else(|| h4_frame_value(name))
+}
+
+/// Any level [`H4LevelGlobals`] (the objects' and sky's) with the view
+/// exposure of `exposure` in place of its own.
+pub struct H4ExposedGlobals {
+    pub inner: Arc<dyn H4LevelGlobals>,
+    pub exposure: Arc<H4Exposure>,
+}
+
+impl H4LevelGlobals for H4ExposedGlobals {
+    fn global(&self, name: &str, view: &View, instance: Option<&Instance>) -> Option<Gen3Value> {
+        self.exposure.value(name).or_else(|| self.inner.global(name, view, instance))
+    }
+
+    fn texture(&self, name: &str, instance: Option<&Instance>) -> Option<MaterialTexture> {
+        self.inner.texture(name, instance)
+    }
+}
+
 /// One BSP's lightmap as draws bind it: H4-A's constants and its textures by
 /// the shader's names.
 pub struct H4BspBindings {
@@ -278,6 +370,13 @@ pub struct H4LevelLighting {
     /// `ps_lightmap_sharpen_falloff` (`rasterizer_globals.material
     /// textures[0]`).
     pub sharpen_falloff: Option<MaterialTexture>,
+    /// By scene instance: its analytic `stli` light
+    /// (`c_lighting_interface::GetAnalyticLightData`, M `0x1408C2550`, from
+    /// the record's `analytical light index`; the sun index is the floating
+    /// shadow's and never here).
+    pub analytic: Vec<Option<Halo4AnalyticLight>>,
+    /// The view's exposure.
+    pub exposure: Arc<H4Exposure>,
 }
 
 impl H4LevelLighting {
@@ -292,6 +391,30 @@ impl H4LevelLighting {
     fn record(&self, instance: Option<&Instance>) -> Option<&Halo4InstanceLighting> {
         let index = instance.map(|i| i.pick.0 as usize)?;
         self.instances.get(index).and_then(|record| record.as_ref()).map(|(_, record)| record)
+    }
+
+    fn analytic_of(&self, instance: Option<&Instance>) -> Option<&Halo4AnalyticLight> {
+        let index = instance.map(|i| i.pick.0 as usize)?;
+        self.analytic.get(index).and_then(Option::as_ref).filter(|light| !light.is_sun)
+    }
+}
+
+/// `c_structure_renderer::SetAnalyticLightConstants` (M `0x14088AD70`) for
+/// one instance's light: the five vectors at id `0x22000F`
+/// (`GetAnalyticLightData`): `ps_analytic_light_position` the `stli`
+/// instance's origin (w 0), `ps_analytic_light_intensity` its colour ×
+/// intensity (w 0, de-gammaed for Analytic instances), the gobo rows (zero:
+/// no gobo, so `ps_boolean_using_analytic_light_gobo` stays 0); and
+/// `ps_boolean_using_analytic_light` (boolean 1) set. No light: none of it
+/// (the booleans 0, the vectors zero, so `add_analytic_light_to_light_data`
+/// adds nothing).
+pub fn analytic_light_value(light: Option<&Halo4AnalyticLight>, name: &str) -> Option<Gen3Value> {
+    match (name, light) {
+        ("ps_boolean_using_analytic_light", light) => Some(Gen3Value::Integer(i32::from(light.is_some()))),
+        ("ps_analytic_light_position", Some(l)) => Some(Gen3Value::Floats([l.vector[0], l.vector[1], l.vector[2], 0.0])),
+        ("ps_analytic_light_intensity", Some(l)) => Some(Gen3Value::Floats([l.colour[0], l.colour[1], l.colour[2], 0.0])),
+        ("ps_analytic_light_position" | "ps_analytic_light_intensity", None) => Some(Gen3Value::Floats([0.0; 4])),
+        _ => None,
     }
 }
 
@@ -326,14 +449,15 @@ impl H4LevelGlobals for H4LevelLighting {
                 let sun = record.is_some_and(|r| r.analytical_light_index == blam_sim::scenario::scenario_lightmap_halo4::SUN_ANALYTICAL_LIGHT);
                 Some(Gen3Value::Integer(i32::from(sun)))
             }
-            // `stli` analytic lights are not read yet: no analytic light.
-            "ps_boolean_using_analytic_light" | "ps_boolean_using_analytic_light_gobo" | "ps_boolean_using_static_lightmap_only" => Some(Gen3Value::Integer(0)),
+            // The record's analytic `stli` light (no gobo cube is bound).
+            "ps_boolean_using_analytic_light" | "ps_analytic_light_position" | "ps_analytic_light_intensity" => analytic_light_value(self.analytic_of(instance), name),
+            "ps_boolean_using_analytic_light_gobo" | "ps_boolean_using_static_lightmap_only" => Some(Gen3Value::Integer(0)),
             "vs_mesh_lightmap_compress_constant" => floats([0.0, 0.0, record.map_or(0.0, |r| r.pervertex_offset as f32), 0.0]),
             "ps_debug_ambient_intensity" => {
                 let ambient = lighting.map_or(blam_sim::scenario::scenario_lightmap_halo4::DEBUG_AMBIENT_WITHOUT_LIGHTMAP, |l| l.debug_ambient);
                 floats([ambient[0], ambient[1], ambient[2], 0.0])
             }
-            _ => h4_frame_value(name),
+            _ => h4_level_frame_value(&self.exposure, name),
         }
     }
 
@@ -432,6 +556,8 @@ mod tests {
             bsps: HashMap::from([(0, H4BspBindings { lighting, textures: HashMap::new() })]),
             instances: vec![Some((0, record)), None],
             sharpen_falloff: None,
+            analytic: vec![Some(Halo4AnalyticLight { vector: [1.0, 2.0, 3.0], colour: [4.0, 5.0, 6.0], is_sun: false, index: 2 }), None],
+            exposure: Arc::new(H4Exposure::new(2.0, 1.0)),
         };
         let instance = |pick: u32, cluster| Instance {
             mesh: crate::app::model_preview::next::scene::MeshId(0),
@@ -459,5 +585,47 @@ mod tests {
         assert_eq!(level.global("ps_boolean_using_floating_sun", &view, Some(&unlit)), Some(Gen3Value::Integer(0)));
         assert_eq!(level.global("ps_bsp_lightmap_compress_constant_1", &view, Some(&unlit)), None);
         assert!(level.texture("ps_view_shadow_mask", Some(&unlit)).is_some_and(|t| t.frame_target() == Some(SHADOW_MASK_TARGET)));
+        // The analytic `stli` light of instance 0; none (the control) for 1.
+        assert_eq!(level.global("ps_boolean_using_analytic_light", &view, Some(&lit)), Some(Gen3Value::Integer(1)));
+        assert_eq!(level.global("ps_analytic_light_position", &view, Some(&lit)), Some(Gen3Value::Floats([1.0, 2.0, 3.0, 0.0])));
+        assert_eq!(level.global("ps_analytic_light_intensity", &view, Some(&lit)), Some(Gen3Value::Floats([4.0, 5.0, 6.0, 0.0])));
+        assert_eq!(level.global("ps_boolean_using_analytic_light", &view, Some(&unlit)), Some(Gen3Value::Integer(0)));
+        assert_eq!(level.global("ps_analytic_light_intensity", &view, Some(&unlit)), Some(Gen3Value::Floats([0.0; 4])));
+        // The view's exposure, not the preview's (the control: 2 stops is
+        // not the preview's 1).
+        let Some(Gen3Value::Floats(exposure)) = level.global("ps_view_exposure", &view, Some(&lit)) else { panic!("no exposure") };
+        assert!((exposure[2] - 4.0 / 1.493_801_6).abs() < 1e-5 && exposure[1] == 8.0);
+        assert_ne!(level.global("ps_view_exposure", &view, Some(&lit)), h4_frame_value("ps_view_exposure"));
+    }
+
+    /// The exposure follows its last `set`; the sun's analytic record
+    /// is the floating shadow's, never an analytic light (the control).
+    #[test]
+    fn the_exposure_follows_the_view() {
+        let exposure = H4Exposure::new(0.0, 1.0);
+        let at = |e: &H4Exposure| match e.value("ps_view_exposure") {
+            Some(Gen3Value::Floats(v)) => v[0],
+            _ => f32::NAN,
+        };
+        let dark = at(&exposure);
+        exposure.set(1.0, 0.5);
+        assert!((at(&exposure) - 2.0 * dark).abs() < 1e-6, "one stop doubles it");
+        let Some(Gen3Value::Floats(illum)) = exposure.value("ps_view_self_illum_exposure") else { panic!("no self-illumination exposure") };
+        assert!(illum[0] == 0.5 && (illum[1] - 0.5 * 2.0 * dark).abs() < 1e-6 && illum[3] == 1.0);
+        assert_eq!(exposure.value("ps_lighting_constants"), None);
+        assert!((exposure.dark_exposure() - at(&exposure)).abs() < 1e-7);
+        let sun = Halo4AnalyticLight { vector: [0.0, 0.0, 1.0], colour: [1.0; 3], is_sun: true, index: 0xFFFF };
+        let level = H4LevelLighting { bsps: HashMap::new(), instances: vec![None], sharpen_falloff: None, analytic: vec![Some(sun)], exposure: Arc::new(exposure) };
+        let instance = Instance {
+            mesh: crate::app::model_preview::next::scene::MeshId(0),
+            transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+            lighting: crate::app::model_preview::next::scene::InstanceLighting::None,
+            cubemap: None,
+            fade: Default::default(),
+            cluster: None,
+            tags: DrawableTags::INSTANCE,
+            pick: crate::app::model_preview::next::scene::PickId(0),
+        };
+        assert_eq!(level.global("ps_boolean_using_analytic_light", &View::default(), Some(&instance)), Some(Gen3Value::Integer(0)));
     }
 }

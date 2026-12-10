@@ -15,6 +15,10 @@
 //!   sets' passes and translated classifications (H2-D);
 //! - [`water`]: the water grid, its per-view matrix and constants, and its
 //!   pass, from `render_water.cpp` (LV-2, H2-D);
+//! - [`patchy_fog`]: patchy fog's layer and composite passes through the
+//!   kit's fog blobs, fed by the engine's animation (W9);
+//! - [`weather`]: the weather particles through the kit's weather blobs,
+//!   fed by the engine's still field (W9b);
 //! - [`level`]: a level's structure and sky as drawables (LV-2): their
 //!   vertices, and one material per resolved level pass with its values
 //!   from the level view (`next::level::halo2_compose` builds the scene).
@@ -25,6 +29,8 @@ pub mod level;
 pub mod level_frame;
 pub mod materials;
 pub mod object_frame;
+pub mod patchy_fog;
 pub mod screen;
 pub mod shaders;
 pub mod water;
+pub mod weather;

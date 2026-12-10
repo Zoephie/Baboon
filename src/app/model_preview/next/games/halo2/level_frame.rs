@@ -21,12 +21,15 @@
 //! | 14b | `z as target` | depth as three colour digits ([`z_target_stage`]) |
 //! | 15 | `h2 atmospheric fog`, `h2 sky fog` | full-screen, premultiplied over |
 //! | 16 | frame copy, `h2 water` | the refraction copy, then water |
-//! | 20–22 | `h2 transparent` | far to near |
+//! | 20–22 | `h2 transparent`, `fx frame copy`, `particles` | far to near; effect scenery's particles when [`H2LevelOptions::particles`] |
+//! | 17 / 24 | `h2 patchy fog layers`, `h2 patchy fog` | added by `halo2_compose` ([`super::patchy_fog`]) |
+//! | 19 | `h2 weather` | added by `halo2_compose` ([`super::weather`]), before the transparents |
+//! | 25 | `h2 selfibloomination clear`, `h2 selfibloomination` | added by `halo2_compose`: alpha cleared to 0, render layer 17 |
 //! | 29 | bloom, gamma | `rasterizer_postprocess_scene` (`M 0x90CCA0`) |
 //!
-//! Lights (step 9), lightmap shadows (7), lens flares, weather, patchy fog,
-//! the self-illumination bloom layer and first-person models are not in the
-//! table yet (notes-h2-b-halo2.md). Halo 2 draws nothing of the world while
+//! Weather (step 19, `h2 weather`) is added by `halo2_compose`
+//! ([`super::weather`]). Lights (step 9), lightmap shadows (7), lens flares
+//! and first-person models are not in the table yet (notes-w9b.md). Halo 2 draws nothing of the world while
 //! the camera is outside every cluster ([`h2_world_visible`]); the level
 //! view's all-clusters toggle draws it anyway.
 
@@ -272,6 +275,9 @@ pub mod entries {
     pub const BLOOM_BLUR: [EntryName; 4] = [EntryName("h2 bloom blur 0"), EntryName("h2 bloom blur 1"), EntryName("h2 bloom blur 2"), EntryName("h2 bloom blur 3")];
     pub const BLOOM_COMPOSITE: EntryName = EntryName("h2 bloom composite");
     pub const GAMMA: EntryName = EntryName("h2 gamma");
+    /// Render layer 17, `selfibloomination` (template layer `bloom`): the
+    /// passes that write the frame's alpha the bloom blooms (`F`).
+    pub const SELFIBLOOMINATION: EntryName = EntryName("h2 selfibloomination");
 }
 
 /// What the level frame draws beyond its fixed passes.
@@ -291,11 +297,16 @@ pub struct H2LevelOptions {
     /// is placed per draw around the camera, so its own bounds mean
     /// nothing to the cull). `None` draws the frame's `SKY` instances.
     pub sky_instance: Option<u32>,
+    /// Effect scenery's particles draw (W11): a frame copy for frame
+    /// distortion (W3) and the particle stage right after `h2 transparent`
+    /// (`[inferred]`: with the transparents, steps 20–22; their order inside
+    /// them is not traced).
+    pub particles: bool,
 }
 
 impl Default for H2LevelOptions {
     fn default() -> Self {
-        Self { world: true, sky: true, atmospheric_fog: false, sky_fog: false, bloom: true, sky_instance: None }
+        Self { world: true, sky: true, atmospheric_fog: false, sky_fog: false, bloom: true, sky_instance: None, particles: false }
     }
 }
 
@@ -403,6 +414,13 @@ pub fn h2_level_frame(view: &View, screen: u32, clear: [f32; 3], options: H2Leve
             ..world("h2 water", entries::WATER, TargetRef::Ldr, PassFilter::All, DrawOrder::BackToFront)
         });
         stages.push(world("h2 transparent", shared("transparent"), TargetRef::Ldr, PassFilter::Transparent, DrawOrder::BackToFront));
+        if options.particles {
+            // The particles read the frame copy for frame distortion (W3; the
+            // game copies before each such system, `sub_915630`: one copy is
+            // the deviation).
+            stages.push(crate::app::model_preview::next::effects::distortion::frame_copy_stage(TargetRef::Ldr, FRAME_COPY_TARGET));
+            stages.push(crate::app::model_preview::next::effects::layer::particle_stage(TargetRef::Ldr, TargetRef::Depth));
+        }
     }
     let resolve = || StageDesc { name: "resolve", kind: StageKind::Copy { from: TargetRef::Ldr.index(), to: RESOLVED_TARGET.index() }, ..StageDesc::default() };
     if options.bloom {
@@ -447,7 +465,7 @@ pub struct H2LevelScreens {
 
 /// Premultiplied over with the blend factor (`SRCBLEND = BLENDFACTOR`,
 /// `DESTBLEND = INVSRCALPHA`, factor `0x00FFFFFF`): the fog passes' blend.
-fn fog_blend() -> (BlendKey, [f64; 4]) {
+pub fn fog_blend() -> (BlendKey, [f64; 4]) {
     let component = |src| wgpu::BlendComponent { src_factor: src, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
     let blend = wgpu::BlendState { color: component(wgpu::BlendFactor::Constant), alpha: component(wgpu::BlendFactor::Constant) };
     (BlendKey::new(Some(blend)), [1.0, 1.0, 1.0, 0.0])
@@ -631,6 +649,20 @@ mod tests {
 
     /// With the sky's instance named, the sky stage draws it alone from the
     /// frame's view; without, it draws the frame's culled set (the control).
+    /// Effect scenery's particles (W11) draw right after the transparents,
+    /// reading a copy of the frame made just before them; the control: off
+    /// by default, neither stage is in the frame.
+    #[test]
+    fn the_particles_follow_the_transparents() {
+        let desc = frame(H2LevelOptions { particles: true, ..H2LevelOptions::default() });
+        let at = |name: &str| desc.stages.iter().position(|stage| stage.name == name);
+        let transparent = at("h2 transparent").expect("transparent stage");
+        assert_eq!(at("fx frame copy"), Some(transparent + 1));
+        assert_eq!(at("particles"), Some(transparent + 2));
+        let plain = frame(H2LevelOptions::default());
+        assert!(!plain.stages.iter().any(|stage| stage.name == "particles" || stage.name == "fx frame copy"));
+    }
+
     #[test]
     fn the_sky_stage_draws_the_chosen_sky() {
         let desc = frame(H2LevelOptions { sky_instance: Some(42), ..H2LevelOptions::default() });
@@ -759,7 +791,7 @@ mod tests {
             ..Scene::default()
         };
         let view = FreeCamera::default().view(size);
-        let options = H2LevelOptions { world: false, sky: false, atmospheric_fog: false, sky_fog: false, bloom: false, sky_instance: None };
+        let options = H2LevelOptions { world: false, sky: false, atmospheric_fog: false, sky_fog: false, bloom: false, sky_instance: None, particles: false };
         let grey = 0.5f32;
         let desc = h2_level_frame(&view, 0, [grey; 3], options, z_target_stage(0.01, 1024.0, 0.01));
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });

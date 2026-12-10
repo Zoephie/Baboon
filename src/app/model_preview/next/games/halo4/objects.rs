@@ -178,6 +178,10 @@ pub struct H4ObjectMeshes<'a> {
     materials: HashMap<String, Option<Built>>,
     maps: NodeMaps,
     pub notes: Vec<String>,
+    /// Opaque materials also build the forward spots' `midnight_spotlight`
+    /// entry ([`super::materials::SPOTLIGHT`]): set when the level has
+    /// forward spots (`super::forward_lights`).
+    pub spotlight: bool,
     resolve_reader: TagReader,
     resolve_caches: crate::app::model_preview::materials::ResolveCaches,
 }
@@ -192,6 +196,7 @@ impl<'a> H4ObjectMeshes<'a> {
             materials: HashMap::new(),
             maps: NodeMaps::new(),
             notes: Vec::new(),
+            spotlight: false,
             resolve_reader: TagReader::with_game_shaders(source, true),
             resolve_caches: crate::app::model_preview::materials::resolve_caches(source),
         }
@@ -275,7 +280,10 @@ impl<'a> H4ObjectMeshes<'a> {
                 let tag = self.resolve_reader.load(&material.shader_path, "material", *b"mat ").map_err(|error| error.to_string())?;
                 let shader = blam_tags::material::Material::from_tag(&tag).shader;
                 let shaders = &mut *self.shaders;
-                let wanted = object_level_entries(gen3.blend, &mut |technique| shaders.has_technique(&shader, technique));
+                let mut wanted = object_level_entries(gen3.blend, &mut |technique| shaders.has_technique(&shader, technique));
+                if self.spotlight && gen3.blend == Gen3Blend::Opaque && shaders.has_technique(&shader, "midnight_spotlight") {
+                    wanted.push((super::materials::SPOTLIGHT, "midnight_spotlight"));
+                }
                 H4Material::with_entries(shaders, &shader, gen3, &wanted, &[H4Vertex::Skinned], DepthConvention::Direct, false)
             });
             let built = match made {

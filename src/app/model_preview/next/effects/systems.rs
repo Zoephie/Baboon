@@ -36,6 +36,19 @@ pub const STILL_TIME: f32 = 2.0;
 /// is not traced: `[inferred]` whole.)
 pub const STILL_EYE_OFFSET: [f32; 3] = [0.0, 0.0, 5.0];
 
+/// The ten lighting constants of the default light probe
+/// (`c_geometry_sampler::m_default_lightprobe_sample` through
+/// `calculate_and_set_ravi_constants_internal`): what the GL preview lights
+/// every particle with (`gen3_lighting_constants`, the probe of an object
+/// with no level around it). A level whose particle lighting is not traced
+/// (Reach's, Halo 2's) takes it: `[inferred]` the GL preview's reading.
+pub fn default_probe_lighting() -> [[f32; 4]; 10] {
+    use blam_sim::geometry::geometry_sampling::{DEFAULT_LIGHTPROBE, Sh9Light};
+    use blam_sim::geometry::lightprobe_definitions::Sh9Rgb;
+    let probe = Sh9Light { sh: Sh9Rgb(DEFAULT_LIGHTPROBE), ..Sh9Light::default() };
+    blam_sim::render::render_objects_static_lighting::ravi_constants(&probe, 1.0)
+}
+
 /// The world-space frame of `view`, as `camera_view_frame` gives the GL
 /// preview's: the eye, the forward axis, right (the view's first row) and up
 /// (right × forward), each unit length. Both the level's free camera (rows
@@ -343,6 +356,24 @@ mod tests {
         set.transform = scale_translation(2.0, [-1.0, 0.0, 0.0]);
         assert!(close(set.sort_place(0).0, [-1.0, 0.0, 0.0]));
         assert_eq!(set.sort_place(9).0, set.origin(), "no such system sorts from the origin");
+    }
+
+    /// The default lighting is the GL preview's probe packed as the engine
+    /// packs it: the engine's default probe is the preview's, term for
+    /// term; the ambient row is its first terms and row 1 is (r3, r1, −r2);
+    /// control: a probe of zeros packs to zeros, not to these.
+    #[test]
+    fn default_lighting_is_the_preview_probe_packed() {
+        use crate::app::model_preview::gen3::pipeline::DEFAULT_PROBE;
+        let engine = blam_sim::geometry::geometry_sampling::DEFAULT_LIGHTPROBE;
+        assert_eq!(engine, DEFAULT_PROBE, "the engine's default probe is the GL preview's");
+        let lighting = default_probe_lighting();
+        let [r, g, b] = DEFAULT_PROBE;
+        assert_eq!(lighting[0], [r[0], g[0], b[0], 0.0]);
+        assert_eq!(lighting[1], [r[3], r[1], -r[2], 0.0]);
+        assert_eq!(lighting[9][3], b[6] * 3f32.sqrt());
+        let zeros = blam_sim::render::render_objects_static_lighting::ravi_constants(&blam_sim::geometry::geometry_sampling::Sh9Light::default(), 1.0);
+        assert_ne!(zeros, lighting, "another probe packs otherwise");
     }
 
     /// A corner carried out keeps its distortion sides at the placement's

@@ -243,6 +243,7 @@ impl CeObjectScene {
                 points: frame.ce.points.get(usize::from(object)).copied().unwrap_or_default(),
                 lighting: None,
                 sky: false,
+                object_functions: None,
             });
         }
     }

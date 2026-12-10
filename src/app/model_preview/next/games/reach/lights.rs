@@ -42,8 +42,15 @@
 //! geometry not read]`). The throttle's priority fade is not ported: the
 //! nearest lights up to `max screenspace dynamic lights` draw. Gels and the
 //! rebuilt `shader reference` (combo +4, +8) are not drawn.
+//!
+//! **Inlined lights** (type 2, [`ReachInlineLights`]) and **re-render
+//! lights** (type 4, [`ReachRerenderLights`]) are in the second half of
+//! this file. No kit `stli` has either (census of every
+//! `levels\**\*.scenario_structure_lighting_info`: 0 of each), so both are
+//! gated by synthetic tests only.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use blam_sim::scenario::scenario_level_assembly_reach::ReachLevelAssembly;
 use blam_sim::structures::structure_lighting_info_reach::{BungieLightType, GenericLightShape, GenericLightType, MaxLight, MaxLightKind};
@@ -141,12 +148,19 @@ pub fn light_frustum(shape: GenericLightShape, bungie: BungieLightType, aspect: 
 
 /// The light's fade for an eye at `eye`, `None` past its fade out distance.
 pub fn light_fade(light: &ReachScreenLight, eye: [f32; 3]) -> Option<f32> {
-    let d = (0..3).map(|i| (light.position[i] - eye[i]).powi(2)).sum::<f32>().sqrt();
-    if d >= light.fade_out {
+    instance_fade(light.position, eye, light.fade_out, light.fade_start)
+}
+
+/// An `stli` instance's fade by its `fade start` / `fade out` distances
+/// (`render_screenspace_light` X `0x826A1270`; a max light is dropped past
+/// its fade out distance for every kind, X `0x82B75BB0`).
+pub fn instance_fade(position: [f32; 3], eye: [f32; 3], fade_out: f32, fade_start: f32) -> Option<f32> {
+    let d = (0..3).map(|i| (position[i] - eye[i]).powi(2)).sum::<f32>().sqrt();
+    if d >= fade_out {
         return None;
     }
-    let span = light.fade_out - light.fade_start;
-    Some(if span > 0.0 { ((light.fade_out - d) / span).min(1.0) } else { 1.0 })
+    let span = fade_out - fade_start;
+    Some(if span > 0.0 { ((fade_out - d) / span).min(1.0) } else { 1.0 })
 }
 
 /// Every screen-space light of `assembly`'s BSPs, and the counts by kind.
@@ -348,8 +362,9 @@ pub struct LightTargets {
 /// One light's pass.
 pub struct ReachLightMaterial {
     light: ReachScreenLight,
-    /// The colour's exposure (`g_exposure.r` at the level's stops).
-    exposure: f32,
+    /// The colour's exposure (`g_exposure.r` at the view's stops, `f32`
+    /// bits), shared by every light ([`ReachLights::set_exposure`]).
+    exposure: Arc<AtomicU32>,
     targets: LightTargets,
     layout: VertexLayoutId,
     vertex: ShaderStage,
@@ -363,7 +378,8 @@ impl ReachLightMaterial {
         let l = &self.light;
         let mut values: Vec<f32> = mat4_floats(inverse).collect();
         let v4 = |v: [f32; 3], w: f32| [v[0], v[1], v[2], w];
-        let colour = l.color.map(|c| c * self.exposure);
+        let exposure = f32::from_bits(self.exposure.load(Ordering::Relaxed));
+        let colour = l.color.map(|c| c * exposure);
         let (tan, aspect, frustum) = l.frustum.map_or((1.0, 1.0, 0.0), |[t, a]| (t, a, 1.0));
         for row in [
             v4(l.position, l.attenuation[0]),
@@ -410,20 +426,34 @@ pub struct ReachLights {
     /// Per light, its scene instance.
     pub instances: Vec<u32>,
     pub max: usize,
+    /// Every light's colour exposure (`g_exposure.r`, `f32` bits).
+    pub exposure: Arc<AtomicU32>,
 }
 
 impl ReachLights {
+    /// The exposure (`g_exposure.r`) every light's colour takes from the
+    /// next draw on (the level sets it per view).
+    pub fn set_exposure(&self, exposure: f32) {
+        self.exposure.store(exposure.to_bits(), Ordering::Relaxed);
+    }
+
+    /// The exposure the lights' colours take.
+    pub fn exposure(&self) -> f32 {
+        f32::from_bits(self.exposure.load(Ordering::Relaxed))
+    }
+
     /// A triangle and material per light in `scene`, the colour exposed at
     /// `exposure`.
     pub fn build(scene: &mut Scene, lights: Vec<ReachScreenLight>, counts: ReachLightCounts, targets: LightTargets, exposure: f32, max: usize) -> Self {
         let source: Arc<str> = Arc::from(light_apply_source());
         let layout = position_layout().id();
         let mut instances = Vec::with_capacity(lights.len());
+        let exposure = Arc::new(AtomicU32::new(exposure.to_bits()));
         for (index, light) in lights.iter().enumerate() {
             scene.materials.push(MaterialEntry {
                 passes: Arc::new(ReachLightMaterial {
                     light: light.clone(),
-                    exposure,
+                    exposure: Arc::clone(&exposure),
                     targets,
                     layout,
                     vertex: wgsl_stage("reach screen light", &source, "vs_light"),
@@ -443,7 +473,7 @@ impl ReachLights {
             });
             instances.push((scene.instances.len() - 1) as u32);
         }
-        Self { lights, counts, instances, max }
+        Self { lights, counts, instances, max, exposure }
     }
 
     /// This view's lights stage (stage 10), or none with no light in range.
@@ -466,6 +496,385 @@ pub fn lights_stage(view: &View, visible: Vec<(u32, f32)>) -> StageDesc {
         entry: LIGHT,
         order: DrawOrder::StateSorted,
         view: Some(Arc::new(StageView { view: *view, visible: Some(VisibleSet { instances: visible, objects: Vec::new() }), viewport: None })),
+        ..StageDesc::default()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Inlined lights (type 2): the static shaders' `simple_lights` constants.
+//
+// Read in X: `add_simple_light_callback` (`0x826A4C90`) per visible max
+// light of kind `inlined`, `c_lights_view::add_simple_light_to_draw_list`
+// (`0x826A4040`: at most 8; a far bound of 0 or less takes 5) and
+// `initialize_simple_light` (`0x826A3ED0`) for the 80-byte record the
+// kit's `lights\simple_lights.hlsl` reads as five float4 per light
+// (`simple_lights[k_max_inline_lights][5]`, `k_max_inline_lights` 8):
+//
+// | Row | xyz | w |
+// |---|---|---|
+// | 0 | position | 0 |
+// | 1 | −forward (the shader dots it with fragment→light) | 0 (`sphere`, unused) |
+// | 2 | colour × the light's fade | 0 (`smooth`, unused) |
+// | 3 | cosine cutoff, angle falloff ratio, angle falloff power | 0 |
+// | 4 | far end², far end, 1 / max(end − start, 1e-4) | 0 |
+//
+// The colour is the max light's (definition colour × intensity) with no
+// exposure: the static shaders apply `g_exposure` to everything they sum.
+// Not the game's: `fade_and_process_highest_priority_visible_lights`'
+// priority fade is not ported (the nearest lights in range, up to the
+// throttle's `max gpu dynamic lights` and 8, as the screen-space lights);
+// the light's own visibility collection is not run (a light outside the
+// view adds nothing a fragment in view can see past its far bound).
+
+/// `k_max_inline_lights`.
+pub const MAX_SIMPLE_LIGHTS: usize = 8;
+/// Float4 rows per light.
+pub const SIMPLE_LIGHT_ROWS: usize = 5;
+/// The far bound `add_simple_light_to_draw_list` puts in place of one at or
+/// under 0.
+pub const DEFAULT_SIMPLE_LIGHT_RANGE: f32 = 5.0;
+
+/// One inlined or re-render `stli` light.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReachSimpleLight {
+    pub bsp: u8,
+    pub instance: u32,
+    pub position: [f32; 3],
+    pub forward: [f32; 3],
+    pub up: [f32; 3],
+    /// Definition colour × intensity.
+    pub color: [f32; 3],
+    /// Cosine cutoff, angle falloff ratio, angle falloff power.
+    pub cone: [f32; 3],
+    /// `far attenuation bounds` (lower, upper).
+    pub far: [f32; 2],
+    pub fade_out: f32,
+    pub fade_start: f32,
+    /// Whether the definition is a spot (it has a cone).
+    pub spot: bool,
+}
+
+/// The cone the callback writes: R-E's inline parameters (non-omni:
+/// `cos(cutoff / 2)` and the ratio; X `0x826A4C90` tests only the type, not
+/// the shape, unlike the screen-space light's [`light_cone`]); an omni the
+/// screen light's `−2, 1` `[inferred: the omni branch is not in the
+/// decompile]`; the power is `hotspot falloff speed`.
+pub fn inline_cone(cone: Option<(f32, f32)>, falloff: f32) -> [f32; 3] {
+    match cone {
+        Some((cutoff, ratio)) => [cutoff, ratio, falloff],
+        None => [-2.0, 1.0, falloff],
+    }
+}
+
+/// Every light of `kind` (inlined or re-render) of `assembly`'s BSPs.
+pub fn reach_simple_lights(assembly: &ReachLevelAssembly, kind: MaxLightKind) -> Vec<ReachSimpleLight> {
+    assembly
+        .bsps
+        .iter()
+        .flat_map(|bsp| bsp.lights.iter())
+        .filter(|light| light.kind == kind)
+        .filter_map(|light| {
+            let inline = light.inline?;
+            let color = [light.color.red, light.color.green, light.color.blue];
+            (color.iter().map(|c| c.abs()).sum::<f32>() > 1e-4).then(|| ReachSimpleLight {
+                bsp: light.bsp,
+                instance: light.instance,
+                position: [light.origin.x, light.origin.y, light.origin.z],
+                forward: normalize([light.forward.i, light.forward.j, light.forward.k]),
+                up: normalize([light.up.i, light.up.j, light.up.k]),
+                color,
+                cone: inline_cone(inline.cone, inline.falloff),
+                far: [inline.range.lower, inline.range.upper],
+                fade_out: light.fade_out_distance,
+                fade_start: light.fade_start_distance,
+                spot: inline.cone.is_some(),
+            })
+        })
+        .collect()
+}
+
+/// `initialize_simple_light`'s record for `light` at `fade` (table above).
+pub fn simple_light_rows(light: &ReachSimpleLight, fade: f32) -> [[f32; 4]; SIMPLE_LIGHT_ROWS] {
+    let end = if light.far[1] > 0.0 { light.far[1] } else { DEFAULT_SIMPLE_LIGHT_RANGE };
+    let p = light.position;
+    let f = light.forward;
+    let c = light.color.map(|v| v * fade);
+    [
+        [p[0], p[1], p[2], 0.0],
+        [-f[0], -f[1], -f[2], 0.0],
+        [c[0], c[1], c[2], 0.0],
+        [light.cone[0], light.cone[1], light.cone[2], 0.0],
+        [end * end, end, 1.0 / (end - light.far[0]).max(1e-4), 0.0],
+    ]
+}
+
+/// The kit's `calculate_simple_light` on one record, behind its bounding
+/// test (`dist² >= row 4.x` skips the light): `(radiance, fragment→light)`.
+/// The CPU reference the shaders' reading is checked against.
+pub fn simple_light_radiance(rows: &[[f32; 4]; SIMPLE_LIGHT_ROWS], world: [f32; 3]) -> Option<([f32; 3], [f32; 3])> {
+    let to_light: [f32; 3] = std::array::from_fn(|i| rows[0][i] - world[i]);
+    let d2: f32 = to_light.iter().map(|v| v * v).sum();
+    if d2 >= rows[4][0] {
+        return None;
+    }
+    let d = d2.sqrt();
+    let l = to_light.map(|v| v / d);
+    let distance = ((rows[4][1] - d) * rows[4][2]).clamp(0.0, 1.0).powi(2);
+    let cosine = l[0] * rows[1][0] + l[1] * rows[1][1] + l[2] * rows[1][2];
+    let angle = ((cosine - rows[3][0]) * rows[3][1]).clamp(0.0, 1.0);
+    // `safe_pow`: 0 stays 0.
+    let angle = if angle > 0.0 { angle.powf(rows[3][2]).abs() } else { 0.0 };
+    Some((std::array::from_fn(|i| rows[2][i] * distance * angle), l))
+}
+
+/// What the static shaders read: `simple_light_count` and the 40 rows of
+/// `simple_lights` (unused lights zero).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SimpleLightConstants {
+    pub count: u32,
+    pub rows: Vec<[f32; 4]>,
+}
+
+impl SimpleLightConstants {
+    /// No light: count 0, every row zero.
+    pub fn none() -> Self {
+        Self { count: 0, rows: vec![[0.0; 4]; MAX_SIMPLE_LIGHTS * SIMPLE_LIGHT_ROWS] }
+    }
+
+    /// `lights` at their fades, in order, at most 8.
+    pub fn of(lights: &[(&ReachSimpleLight, f32)]) -> Self {
+        let mut out = Self::none();
+        for (k, (light, fade)) in lights.iter().take(MAX_SIMPLE_LIGHTS).enumerate() {
+            out.rows[k * SIMPLE_LIGHT_ROWS..(k + 1) * SIMPLE_LIGHT_ROWS].copy_from_slice(&simple_light_rows(light, *fade));
+            out.count = k as u32 + 1;
+        }
+        out
+    }
+}
+
+/// The lights a view takes: in range of their fade, nearest first, at most
+/// `cap` (itself at most 8).
+pub fn simple_lights_for_view(lights: &[ReachSimpleLight], eye: [f32; 3], cap: usize) -> Vec<(usize, f32)> {
+    let mut near: Vec<(usize, f32, f32)> = lights
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| instance_fade(l.position, eye, l.fade_out, l.fade_start).map(|fade| (i, fade, (0..3).map(|k| (l.position[k] - eye[k]).powi(2)).sum::<f32>())))
+        .collect();
+    near.sort_by(|a, b| a.2.total_cmp(&b.2));
+    near.into_iter().take(cap.min(MAX_SIMPLE_LIGHTS)).map(|(i, fade, _)| (i, fade)).collect()
+}
+
+/// The level's inlined lights and the constants of the last view.
+pub struct ReachInlineLights {
+    pub lights: Vec<ReachSimpleLight>,
+    /// `min(max gpu dynamic lights, 8)`.
+    pub cap: usize,
+    current: std::sync::Mutex<Arc<SimpleLightConstants>>,
+}
+
+impl ReachInlineLights {
+    pub fn new(lights: Vec<ReachSimpleLight>, max_gpu_lights: usize) -> Self {
+        Self { lights, cap: max_gpu_lights.min(MAX_SIMPLE_LIGHTS), current: std::sync::Mutex::new(Arc::new(SimpleLightConstants::none())) }
+    }
+
+    /// The constants for `view` (`build_simple_light_draw_list` once per
+    /// view), kept for [`Self::constants`].
+    pub fn set_view(&self, view: &View) -> Arc<SimpleLightConstants> {
+        let chosen: Vec<(&ReachSimpleLight, f32)> = simple_lights_for_view(&self.lights, view.position, self.cap).into_iter().map(|(i, fade)| (&self.lights[i], fade)).collect();
+        let made = Arc::new(SimpleLightConstants::of(&chosen));
+        *self.current.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::clone(&made);
+        made
+    }
+
+    /// The last view's constants (none before any view).
+    pub fn constants(&self) -> Arc<SimpleLightConstants> {
+        Arc::clone(&self.current.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Re-render lights (type 4): `render_cpu_light_with_shadow`.
+//
+// Each light redraws what it reaches with the `dynamic_light` entry (pass
+// 5; MCC picks `dynamic_light_hq_shadows`, 24, with its `high_quality_
+// shadows` globals, both 1 by default, 1-reach §1.3), added into the
+// accumulation in stage 10. The kit's `templated\entry_points.hlsl`
+// `default_dynamic_light_ps` reads the light as **simple light 0**
+// (`calculate_simple_light(0, …)`: the record above, count 1), projects the
+// fragment by `Shadow_Projection`, compares in the light's map when
+// `dynamic_light_shadowing` is set (PCF 3×3, or 5×5 at high resolution; the
+// bias is forced to 0), and outputs `radiance · g_exposure.r · unshadowed`.
+// `p_vmf_lighting_constant_1` carries the light's forward (and a half pixel
+// the forced-0 bias never reads).
+//
+// Not read (open in 5-reach §C5): `c_lights_view::render` and
+// `render_cpu_light_with_shadow`'s camera, so the shadow map here is
+// `[inferred]`: a spot's own frustum (its cutoff angle, aspect 1) from 0.05
+// wu to its far end into a 512² depth map, standard (not reversed) depth so
+// the kit's `step(z, stored)` compare reads it as the game's; omni lights
+// draw unshadowed. The light's own visibility collection is not run: each
+// light draws over the frame's visible set (its attenuation is zero past its
+// far end). The cap is `max cpu dynamic lights` (nearest first).
+
+/// Re-render lights a view can draw (one entry per light slot).
+pub const MAX_RERENDER_LIGHTS: usize = 8;
+/// The entries a re-render light's draw asks materials for, one per slot:
+/// a material answers entry `k` with its `dynamic_light` pass and the
+/// constants of [`ReachRerenderLights::constants`] for that entry.
+pub const DYNAMIC_LIGHT_ENTRIES: [EntryName; MAX_RERENDER_LIGHTS] = [
+    EntryName("reach_dynamic_light_0"),
+    EntryName("reach_dynamic_light_1"),
+    EntryName("reach_dynamic_light_2"),
+    EntryName("reach_dynamic_light_3"),
+    EntryName("reach_dynamic_light_4"),
+    EntryName("reach_dynamic_light_5"),
+    EntryName("reach_dynamic_light_6"),
+    EntryName("reach_dynamic_light_7"),
+];
+/// The re-render shadow map's side `[inferred]`.
+pub const RERENDER_SHADOW_SIDE: u32 = 512;
+/// The shadow frustum's near plane `[inferred]`.
+pub const RERENDER_SHADOW_NEAR: f32 = 0.05;
+
+/// What a material's `dynamic_light` draw for one light reads.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RerenderLightConstants {
+    /// The light as simple light 0 (count 1).
+    pub simple: SimpleLightConstants,
+    /// `Shadow_Projection` as `S = T·P·V` (world → map texture u, v and
+    /// depth, before the divide), column major as every `Mat4` here: the
+    /// HLSL's `mul(float4(p, 1), Shadow_Projection)` takes HLSL row `i` =
+    /// column `i` of `S` (the translator stores HLSL rows as columns).
+    pub shadow_projection: crate::app::model_preview::next::camera::projection::Mat4,
+    /// `p_vmf_lighting_constant_1`: forward, half a map texel.
+    pub shadow_forward: [f32; 4],
+    /// `dynamic_light_shadowing`.
+    pub shadowing: bool,
+}
+
+/// A standard-depth (near 0, far 1) perspective for a map of `side`,
+/// `Direct` convention: `depth = f/(f−n) − f·n / ((f−n)·distance)`.
+pub fn standard_perspective(fov: f32, near: f32, far: f32) -> crate::app::model_preview::next::camera::projection::Mat4 {
+    let f = 1.0 / (fov * 0.5).tan();
+    let span = (far - near).max(1e-4);
+    [[f, 0.0, 0.0, 0.0], [0.0, f, 0.0, 0.0], [0.0, 0.0, -far / span, -1.0], [0.0, 0.0, -far * near / span, 0.0]]
+}
+
+/// A spot's shadow view `[inferred]`; `None` for an omni light.
+pub fn rerender_shadow_view(light: &ReachSimpleLight) -> Option<View> {
+    if !light.spot {
+        return None;
+    }
+    use crate::app::model_preview::next::camera::projection::{DepthConvention, look_along};
+    let cutoff = light.cone[0].clamp(-1.0, 1.0).acos() * 2.0;
+    let fov = cutoff.clamp(0.01, 3.1);
+    let far = if light.far[1] > 0.0 { light.far[1] } else { DEFAULT_SIMPLE_LIGHT_RANGE };
+    Some(View {
+        position: light.position,
+        view: look_along(light.position, light.forward, light.up),
+        projection: standard_perspective(fov, RERENDER_SHADOW_NEAR, far.max(RERENDER_SHADOW_NEAR * 2.0)),
+        size: [RERENDER_SHADOW_SIDE; 2],
+        forward: light.forward,
+        depth: DepthConvention::Direct,
+    })
+}
+
+/// `Shadow_Projection` for `view`: clip x, y to texture `0.5·x + 0.5` (the
+/// renderer's `y = −y` puts clip y up at map row `(1 + y)/2`, so v needs no
+/// flip), depth kept.
+pub fn shadow_projection(view: &View) -> crate::app::model_preview::next::camera::projection::Mat4 {
+    use crate::app::model_preview::next::camera::projection::mat_mul;
+    let texture = [[0.5, 0.0, 0.0, 0.0], [0.0, 0.5, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.5, 0.5, 0.0, 1.0]];
+    mat_mul(&texture, &view.view_projection())
+}
+
+/// One light's constants.
+pub fn rerender_constants(light: &ReachSimpleLight, fade: f32, shadows_allowed: bool) -> RerenderLightConstants {
+    let shadow = rerender_shadow_view(light).filter(|_| shadows_allowed);
+    let f = light.forward;
+    RerenderLightConstants {
+        simple: SimpleLightConstants::of(&[(light, fade)]),
+        shadow_projection: shadow.as_ref().map_or(MAT4_IDENTITY, shadow_projection),
+        shadow_forward: [f[0], f[1], f[2], 0.5 / RERENDER_SHADOW_SIDE as f32],
+        shadowing: shadow.is_some(),
+    }
+}
+
+/// The level's re-render lights and the last view's slots.
+pub struct ReachRerenderLights {
+    pub lights: Vec<ReachSimpleLight>,
+    /// `min(max cpu dynamic lights, 8)`.
+    pub cap: usize,
+    /// Throttle `disable dynamic lights shadow` clear.
+    pub shadows: bool,
+    current: std::sync::Mutex<Vec<RerenderLightConstants>>,
+}
+
+impl ReachRerenderLights {
+    pub fn new(lights: Vec<ReachSimpleLight>, max_cpu_lights: usize, disable_shadows: bool) -> Self {
+        Self { lights, cap: max_cpu_lights.min(MAX_RERENDER_LIGHTS), shadows: !disable_shadows, current: std::sync::Mutex::new(Vec::new()) }
+    }
+
+    /// The constants a material's draw for `entry` reads (the last view's).
+    pub fn constants(&self, entry: EntryName) -> Option<RerenderLightConstants> {
+        let slot = DYNAMIC_LIGHT_ENTRIES.iter().position(|e| *e == entry)?;
+        self.current.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(slot).cloned()
+    }
+
+    /// The map target's description (appended to the frame by the caller).
+    pub fn map_desc() -> crate::app::model_preview::next::stages::TargetDesc {
+        crate::app::model_preview::next::stages::TargetDesc { name: "reach rerender light shadow", format: wgpu::TextureFormat::Depth32Float, size: Some([RERENDER_SHADOW_SIDE; 2]) }
+    }
+
+    /// `view`'s stage-10 stages: per light in range (nearest first, at the
+    /// cap), its map (spots, shadows allowed) from the level's opaque depth
+    /// pass ([`super::level_frame::Z_PREPASS`]), then its draw.
+    pub fn stages(&self, view: &View, map: TargetRef) -> Vec<(ReachSlot, StageDesc)> {
+        let chosen = simple_lights_for_view(&self.lights, view.position, self.cap);
+        let constants: Vec<RerenderLightConstants> = chosen.iter().map(|&(i, fade)| rerender_constants(&self.lights[i], fade, self.shadows)).collect();
+        let mut out = Vec::new();
+        for (slot, &(i, _)) in chosen.iter().enumerate() {
+            if let Some(shadow) = rerender_shadow_view(&self.lights[i]).filter(|_| self.shadows) {
+                out.push((ReachSlot::Lights, rerender_shadow_stage(map, shadow)));
+            }
+            out.push((ReachSlot::Lights, rerender_light_stage(DYNAMIC_LIGHT_ENTRIES[slot])));
+        }
+        *self.current.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = constants;
+        out
+    }
+}
+
+/// The opaque level's depth from a light into `map`, standard depth (cleared
+/// to 1, less-equal).
+pub fn rerender_shadow_stage(map: TargetRef, view: View) -> StageDesc {
+    use crate::app::model_preview::next::gpu::CompareKey;
+    use crate::app::model_preview::next::stages::ClearValues;
+    let side = view.size;
+    StageDesc {
+        name: "reach rerender light shadow",
+        kind: StageKind::Draw,
+        targets: TargetSet { color: Vec::new(), depth: Some(map), inputs: Vec::new() },
+        clear: Some(ClearValues { color: None, depth: Some(1.0), stencil: None }),
+        select: Select { tags: super::level_frame::LEVEL_TAGS, pass: PassFilter::Opaque },
+        entry: super::level_frame::Z_PREPASS,
+        order: DrawOrder::StateSorted,
+        state_override: Some(PassState { depth_write: true, depth_compare: CompareKey::new(wgpu::CompareFunction::LessEqual), cull: CullKey::BACK, ..PassState::default() }),
+        view: Some(Arc::new(StageView { view, visible: None, viewport: Some([0, 0, side[0], side[1]]) })),
+        ..StageDesc::default()
+    }
+}
+
+/// One light's redraw of the opaque level into the accumulation, depth
+/// tested read-only (the material's `dynamic_light` pass carries its blend).
+pub fn rerender_light_stage(entry: EntryName) -> StageDesc {
+    StageDesc {
+        name: "reach rerender light",
+        kind: StageKind::Draw,
+        targets: TargetSet { color: vec![TargetRef::Hdr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+        select: Select { tags: super::level_frame::LEVEL_TAGS, pass: PassFilter::Opaque },
+        entry,
+        order: DrawOrder::StateSorted,
+        depth_read_only: true,
         ..StageDesc::default()
     }
 }
@@ -533,7 +942,7 @@ mod tests {
         l.frustum = Some([0.5, 2.0]);
         let material = ReachLightMaterial {
             light: l,
-            exposure: 0.125,
+            exposure: Arc::new(AtomicU32::new(0.125f32.to_bits())),
             targets: LightTargets { depth: TargetRef::Depth, albedo: TargetRef::Frame(0), normal: TargetRef::Frame(1) },
             layout: position_layout().id(),
             vertex: wgsl_stage("t", &source, "vs_light"),
@@ -544,8 +953,103 @@ mod tests {
         assert_eq!(&v[16..20], &[0.0, 0.0, 0.0, 10.0], "position, end");
         assert_eq!(v[23], 0.1, "ratio");
         assert_eq!(&v[32..36], &[0.125, 0.125, 0.125, 1.0], "the colour is exposed");
+        // Per view: the shared exposure moves every light's colour (the
+        // control: the value read before the change).
+        material.exposure.store(0.5f32.to_bits(), Ordering::Relaxed);
+        assert_eq!(&material.values(&MAT4_IDENTITY, [1.0, 2.0, 3.0])[32..36], &[0.5, 0.5, 0.5, 1.0], "the view's exposure");
         assert_eq!(&v[36..40], &[0.5, 2.0, 1.0, 1.0], "frustum and specular");
         assert_eq!(&v[40..43], &[1.0, 2.0, 3.0]);
         assert_eq!(light_state().write_mask[0], 7, "RGB only");
+    }
+
+    fn simple(position: [f32; 3]) -> ReachSimpleLight {
+        ReachSimpleLight {
+            bsp: 0,
+            instance: 0,
+            position,
+            forward: [0.0, 0.0, -1.0],
+            up: [1.0, 0.0, 0.0],
+            color: [2.0, 1.0, 0.5],
+            cone: inline_cone(Some((0.5f32.cos(), 4.0)), 2.0),
+            far: [1.0, 5.0],
+            fade_out: 100.0,
+            fade_start: 50.0,
+            spot: true,
+        }
+    }
+
+    /// The record as `initialize_simple_light` lays it, read back through
+    /// the kit's `calculate_simple_light`: a spot lights what is under it and
+    /// nothing past its far end or outside its cone. The control: the
+    /// forward stored un-negated lights nothing in the beam.
+    #[test]
+    fn a_simple_light_record_lights_its_beam() {
+        let light = simple([0.0, 0.0, 3.0]);
+        let rows = simple_light_rows(&light, 0.5);
+        assert_eq!(rows[1], [0.0, 0.0, 1.0, 0.0], "−forward");
+        assert_eq!(rows[2], [1.0, 0.5, 0.25, 0.0], "colour × fade");
+        assert_eq!(rows[4], [25.0, 5.0, 0.25, 0.0], "end², end, 1/(end − start)");
+        let (lit, to_light) = simple_light_radiance(&rows, [0.0, 0.0, 0.0]).expect("in range");
+        assert!(lit[0] > 0.0 && (to_light[2] - 1.0).abs() < 1e-6, "{lit:?}");
+        assert!(simple_light_radiance(&rows, [0.0, 0.0, -2.5]).is_none(), "past the bounding radius");
+        let (side, _) = simple_light_radiance(&rows, [2.5, 0.0, 2.9]).expect("in range");
+        assert_eq!(side, [0.0; 3], "outside the cone");
+        let mut flipped = rows;
+        flipped[1] = [0.0, 0.0, -1.0, 0.0];
+        assert_eq!(simple_light_radiance(&flipped, [0.0, 0.0, 0.0]).map(|r| r.0), Some([0.0; 3]), "un-negated forward: the control");
+        let mut unset = light.clone();
+        unset.far = [0.0, 0.0];
+        assert_eq!(simple_light_rows(&unset, 1.0)[4][1], DEFAULT_SIMPLE_LIGHT_RANGE);
+    }
+
+    /// The inline cone ignores the shape (the control: the screen-space rule
+    /// gives a rectangular spot no cone); an omni gets none.
+    #[test]
+    fn the_inline_cone_follows_the_type_only() {
+        assert_eq!(inline_cone(Some((0.8, 3.0)), 2.0), [0.8, 3.0, 2.0]);
+        assert_eq!(inline_cone(None, 2.0), [-2.0, 1.0, 2.0]);
+        assert_eq!(light_cone(GenericLightType::Spot, GenericLightShape::Rectangle, 1.0, 2.0, 2.0), [-2.0, 1.0, 1.0], "screen-space rule: the control");
+    }
+
+    /// At most `min(cap, 8)` lights, nearest first, zero rows after them;
+    /// the view's constants are kept (control: before a view, none).
+    #[test]
+    fn a_view_takes_the_nearest_eight_or_the_cap() {
+        let lights: Vec<ReachSimpleLight> = (0..12).map(|i| simple([i as f32 * 3.0, 0.0, 0.0])).collect();
+        assert_eq!(simple_lights_for_view(&lights, [0.0; 3], 20).len(), MAX_SIMPLE_LIGHTS);
+        assert_eq!(simple_lights_for_view(&lights, [0.0; 3], 6).iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
+        let inline = ReachInlineLights::new(lights, 6);
+        assert_eq!(inline.constants().count, 0, "no view yet: the control");
+        let view = View { position: [33.0, 0.0, 0.0], ..View::default() };
+        let made = inline.set_view(&view);
+        assert_eq!(made.count, 6);
+        assert_eq!(made.rows.len(), MAX_SIMPLE_LIGHTS * SIMPLE_LIGHT_ROWS);
+        assert_eq!(made.rows[0][0], 33.0, "the nearest first");
+        assert_eq!(made.rows[6 * SIMPLE_LIGHT_ROWS], [0.0; 4], "unused lights are zero");
+        assert_eq!(*inline.constants(), *made);
+    }
+
+    /// A re-render light is simple light 0 with its shadow projection: the
+    /// light's beam centre lands mid-map at a depth in (0, 1); an omni light
+    /// is unshadowed (the control), as is any light under the throttle flag.
+    #[test]
+    fn a_rerender_light_projects_into_its_map() {
+        let light = simple([0.0, 0.0, 3.0]);
+        let c = rerender_constants(&light, 1.0, true);
+        assert!(c.shadowing && c.simple.count == 1);
+        let p = crate::app::model_preview::next::camera::projection::mat_vec(&c.shadow_projection, [0.0, 0.0, 1.0, 1.0]);
+        let (u, v, z) = (p[0] / p[3], p[1] / p[3], p[2] / p[3]);
+        assert!((u - 0.5).abs() < 1e-4 && (v - 0.5).abs() < 1e-4 && z > 0.0 && z < 1.0, "{u} {v} {z}");
+        let near = crate::app::model_preview::next::camera::projection::mat_vec(&c.shadow_projection, [0.0, 0.0, 2.0, 1.0]);
+        assert!(near[2] / near[3] < z, "standard depth grows away from the light");
+        let omni = ReachSimpleLight { spot: false, cone: inline_cone(None, 1.0), ..light.clone() };
+        assert!(!rerender_constants(&omni, 1.0, true).shadowing, "omni: the control");
+        assert!(!rerender_constants(&light, 1.0, false).shadowing);
+        let lights = ReachRerenderLights::new(vec![light, omni], 2, false);
+        let stages = lights.stages(&View::default(), TargetRef::Frame(20));
+        assert_eq!(stages.iter().map(|(_, s)| s.name).collect::<Vec<_>>(), ["reach rerender light shadow", "reach rerender light", "reach rerender light"]);
+        assert_eq!(stages[1].1.entry, DYNAMIC_LIGHT_ENTRIES[0]);
+        assert!(lights.constants(DYNAMIC_LIGHT_ENTRIES[1]).is_some_and(|c| !c.shadowing));
+        assert!(lights.constants(DYNAMIC_LIGHT_ENTRIES[2]).is_none());
     }
 }

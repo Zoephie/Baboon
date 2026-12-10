@@ -1,0 +1,697 @@
+//! Reach's instance imposters on the wgpu renderer (package W8): the BSP
+//! connect's build (`blam_sim::structures::structure_instance_imposters_reach`,
+//! `s_instance_imposter_builder::build` X `0x833BFAE8`) drawn as
+//! `c_imposter_renderer::render_instances` (X `0x8278B7E8`) draws it, in the
+//! single-pass lighting stage (stage 4: decorators, then imposters, M
+//! `0x1408137D0` order), past each instance's transition distance.
+//!
+//! # The draw
+//!
+//! Explicit 117 (`explicit\render_instance_imposter`) on vertex type 26:
+//! entry `default` (the polygon: `rgb · 2^(a · 63.75 − 31.75) · wetness`,
+//! the normal from the position's derivatives) for every imposter but the
+//! cards, entry `albedo` (the card: the atlas at `k_ps_texture_imposter_atlas`
+//! through `k_vs_atlas_tile_texcoord_scalar`, clipped at alpha 0.95) for
+//! the cards. Z test and write, colour writes on the accumulation and the
+//! normal (`set_color_write_enable(0 | 1, 15)`), stencil mode 9 (stamps
+//! 0xA0), no cull (the function sets none; strips keep their windings).
+//!
+//! # The vertex
+//!
+//! The game feeds `(UHenDN3 position, ARGB dword)` (`build_group_buffers` X
+//! `0x833BDF90`) under the group's compression. Here the position is the
+//! build's world position as four floats (w 1) with the compression the
+//! identity (`Position_Compression_Scale` 1, `_Offset` 0), and the dword as
+//! four bytes R, G, B, A, so `COLOR0` reads as D3DCOLOR does (the exponent,
+//! or the card's HDR scale, in `.a`; the card's tile in `.z`, the dword's
+//! low byte). Strips become triangle lists with their windings
+//! (`strip_to_list`).
+//!
+//! # Which imposters a view draws
+//!
+//! The imposters are scene instances tagged [`IMPOSTER_TAGS`] (a rig bit,
+//! so the frame's cull leaves them out); [`ReachImposters::stages`] gives
+//! the stage its own visible set per view: each imposter whose fade
+//! ([`imposter_alpha`]: 1 − its instance's fade, 1 past its group's
+//! distance) is above 0 and whose sphere meets the view's frustum.
+//!
+//! Deviations named: the game stipples the cross-fade (`set_fade_byte(fade,
+//! 160, inverted)`, mode 20); Reach's frame has no stipple pattern, so an
+//! imposter inside its instance's band (at most 3 wu) draws whole beside the
+//! instance. The game reaches imposters through the visible clusters' MOPP
+//! queries; here every imposter is tested against the frustum (the depth
+//! the z prepass lays still hides those behind structure). The LOD scale
+//! is 1.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use blam_sim::scenario::scenario_zone_state::Level;
+use blam_sim::structures::structure_instance_groups_halo4::InstanceGroup;
+use blam_sim::structures::structure_instance_imposters_reach::{
+    ImposterRules, ImposterVertex, InstanceImposter, InstanceImposterKind, LevelInstanceImposters, POLICY_NEVER_OR_RAINBOW, imposter_alpha,
+};
+
+use super::level_frame::{NORMAL_TARGET, ReachSlot, reach_stencil_mode};
+use super::shaders::{ReachExplicit, ReachShaders};
+use crate::app::model_preview::gen3::shaders::Gen3Value;
+use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use crate::app::model_preview::next::camera::View;
+use crate::app::model_preview::next::camera::projection::DepthConvention;
+use crate::app::model_preview::next::games::halo3::level_frame::{BitmapSource, constant_texture};
+use crate::app::model_preview::next::games::halo3::materials::{MemberValue, patch_stage, write_member};
+use crate::app::model_preview::next::gpu::{CullKey, Filter, PassState, SamplerState, ShaderId};
+use crate::app::model_preview::next::level::scene_build::InstanceOrigin;
+use crate::app::model_preview::next::scene::bounds::{BoundingSphere, SphereTest, sphere_test};
+use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
+use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
+use crate::app::model_preview::next::scene::{
+    Aabb, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart,
+    PartKind, PassRef, PickId, Scene, VertexKind, VisibleSet,
+};
+use crate::app::model_preview::next::stages::desc::TargetRef;
+use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, StageView, TargetSet};
+use crate::core::hlsl::emit::Stage;
+use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, WgpuInterface};
+use crate::core::source::TagSource;
+
+/// The imposter stage's entry.
+pub const IMPOSTER: EntryName = EntryName("reach_instance_imposter");
+
+/// What the imposter stage selects: a bit no other stage names
+/// (`DrawableTags` holds 0–13, 16, 18 and 20).
+pub const IMPOSTER_SELECT: DrawableTags = DrawableTags(1 << 21);
+
+/// An imposter's tags: [`IMPOSTER_SELECT`] and a rig bit, so the frame's
+/// cull (`scene::cull`) and picking leave imposters to their own stage's
+/// visible set. The shadow boxes' stages draw only their own visible sets.
+pub const IMPOSTER_TAGS: DrawableTags = IMPOSTER_SELECT.union(DrawableTags::SHADOW_VOLUME);
+
+/// Stencil mode 9's reference: imposters stamp bits 7 and 5, as decorators.
+pub const IMPOSTER_STENCIL_REFERENCE: u32 = 0xA0;
+
+/// Bytes of one vertex: four floats of position, four colour bytes.
+pub const IMPOSTER_STRIDE: u32 = 20;
+
+/// The vertex's attributes by DX11 semantic (`s_imposter_vertex`: `float4
+/// position : POSITION`, `float4 color : COLOR0`), as fed.
+const IMPOSTER_ATTRIBUTES: [(&str, VertexFormat, u32); 2] = [("POSITION0", VertexFormat::Float32x4, 0), ("COLOR0", VertexFormat::Unorm8x4, 16)];
+
+/// The imposter vertex, or the semantics the translator's attribute table
+/// does not place.
+pub fn try_imposter_layout() -> Result<VertexLayout, String> {
+    let missing: Vec<&str> = IMPOSTER_ATTRIBUTES.iter().filter(|(semantic, _, _)| crate::core::hlsl::wgpu::attribute_location(semantic).is_none()).map(|(semantic, _, _)| *semantic).collect();
+    if missing.is_empty() {
+        Ok(imposter_layout())
+    } else {
+        Err(format!("the imposter vertex's {} not in the translator's attribute table", missing.join(", ")))
+    }
+}
+
+/// The imposter vertex (module doc).
+pub fn imposter_layout() -> VertexLayout {
+    VertexLayout {
+        stride: IMPOSTER_STRIDE,
+        attributes: IMPOSTER_ATTRIBUTES
+            .iter()
+            .filter_map(|&(semantic, format, offset)| crate::core::hlsl::wgpu::attribute_location(semantic).map(|location| VertexAttribute { location, format, offset }))
+            .collect(),
+    }
+}
+
+/// An ARGB dword as the bytes `Unorm8x4` reads as D3DCOLOR's `.rgba`.
+pub fn argb_bytes(color: u32) -> [u8; 4] {
+    let [a, r, g, b] = color.to_be_bytes();
+    [r, g, b, a]
+}
+
+/// `vertices` in the imposter layout.
+pub fn imposter_vertices(vertices: &[ImposterVertex]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(vertices.len() * IMPOSTER_STRIDE as usize);
+    for v in vertices {
+        for x in [v.position[0], v.position[1], v.position[2], 1.0] {
+            bytes.extend_from_slice(&x.to_le_bytes());
+        }
+        bytes.extend_from_slice(&argb_bytes(v.color));
+    }
+    bytes
+}
+
+/// The polygon's colour as the vertex stage makes it: `rgb · 2^(a · 63.75 −
+/// 31.75)` (the gate's reading of a dword).
+pub fn polygon_colour(color: u32) -> [f32; 3] {
+    let [r, g, b, a] = argb_bytes(color).map(|x| f32::from(x) / 255.0);
+    let scale = (a * 63.75 - 31.75).exp2();
+    [r * scale, g * scale, b * scale]
+}
+
+/// The state imposters draw in (module doc).
+pub fn imposter_state() -> PassState {
+    PassState {
+        depth_write: true,
+        cull: CullKey::NONE,
+        stencil: reach_stencil_mode(9),
+        write_mask: [wgpu::ColorWrites::ALL.bits() as u8, wgpu::ColorWrites::ALL.bits() as u8, 0, 0],
+        ..PassState::default()
+    }
+}
+
+/// The imposter stage from `view` over `visible` (scene instance, fade):
+/// onto the accumulation and the normal with the depth, mode 9's reference.
+pub fn imposter_stage(view: &View, visible: Vec<(u32, f32)>) -> StageDesc {
+    StageDesc {
+        name: "instance imposters",
+        kind: StageKind::Draw,
+        targets: TargetSet { color: vec![TargetRef::Hdr, NORMAL_TARGET], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+        select: Select { tags: IMPOSTER_SELECT, pass: PassFilter::All },
+        entry: IMPOSTER,
+        stencil_reference: IMPOSTER_STENCIL_REFERENCE,
+        view: Some(Arc::new(StageView { view: *view, visible: Some(VisibleSet { instances: visible, objects: Vec::new() }), viewport: None })),
+        ..StageDesc::default()
+    }
+}
+
+/// One placed imposter as the per-view selection reads it.
+#[derive(Debug, Clone)]
+pub struct ImposterEntry {
+    /// Its scene instance.
+    pub scene: u32,
+    pub bsp: u8,
+    /// The build's record without its geometry.
+    pub imposter: InstanceImposter,
+    /// Its mesh's sphere.
+    pub sphere: BoundingSphere,
+}
+
+/// Every placed imposter and its BSP's groups: which a view draws.
+#[derive(Debug, Clone, Default)]
+pub struct ImposterSelection {
+    pub entries: Vec<ImposterEntry>,
+    /// Per BSP, the build's groups (their distances taken again).
+    pub groups: Vec<(u8, Vec<InstanceGroup>)>,
+}
+
+impl ImposterSelection {
+    /// The imposters `view` draws, with their fades: fade above 0, sphere
+    /// not outside the frustum.
+    pub fn visible(&self, view: &View) -> Vec<(u32, f32)> {
+        let frustum = view.frustum();
+        self.entries
+            .iter()
+            .filter_map(|e| {
+                let group = self.groups.iter().find(|(b, _)| *b == e.bsp).and_then(|(_, g)| g.get(usize::from(e.imposter.group)));
+                let alpha = imposter_alpha(&e.imposter, group, view.position, 1.0);
+                (alpha > 0.0 && sphere_test(&frustum, &e.sphere) != SphereTest::Outside).then_some((e.scene, alpha))
+            })
+            .collect()
+    }
+}
+
+/// An imposter's material in its BSP: made or found by the game's layer.
+pub type MaterialFor<'a> = dyn FnMut(&mut Scene, u8, &InstanceImposter) -> Result<MaterialId, String> + 'a;
+
+/// What [`place_imposters`] added.
+#[derive(Debug, Clone, Default)]
+pub struct ImpostersPlaced {
+    pub imposters: usize,
+    pub polygons: usize,
+    pub cards: usize,
+    pub rainbow_boxes: usize,
+    pub bytes: u64,
+    /// Imposters left without a material, and why.
+    pub notes: Vec<String>,
+}
+
+/// Every built imposter of `found` into `scene`: a mesh and instance each
+/// (tagged [`IMPOSTER_TAGS`], no cluster: the stage's own visible set
+/// places them), its material from `material_for` (`None`: left out).
+pub fn place_imposters(
+    scene: &mut Scene,
+    found: &LevelInstanceImposters,
+    material_for: &mut MaterialFor<'_>,
+) -> (ImposterSelection, ImpostersPlaced) {
+    let mut selection = ImposterSelection::default();
+    let mut placed = ImpostersPlaced::default();
+    let layout = imposter_layout();
+    let mut failed: HashMap<String, usize> = HashMap::new();
+    for bsp in &found.bsps {
+        selection.groups.push((bsp.bsp, bsp.build.groups.clone()));
+        for imposter in &bsp.build.imposters {
+            let material = match material_for(scene, bsp.bsp, imposter) {
+                Ok(m) => m,
+                Err(why) => {
+                    *failed.entry(why).or_default() += 1;
+                    continue;
+                }
+            };
+            let vertices = imposter_vertices(&imposter.vertices);
+            let indices: Vec<u32> = imposter.triangles.iter().flatten().copied().collect();
+            let bounds = Aabb::from_points(imposter.vertices.iter().map(|v| v.position));
+            placed.bytes += vertices.len() as u64;
+            scene.meshes.push(MeshEntry {
+                desc: MeshDesc {
+                    layout: layout.clone(),
+                    vertices: Arc::from(vertices),
+                    parts: vec![MeshPart { index_start: 0, index_count: indices.len() as u32, material, kind: PartKind::Opaque, sort: None }],
+                    indices: Arc::from(indices),
+                    streams: Vec::new(),
+                    bounds,
+                },
+            });
+            let scene_index = scene.instances.len() as u32;
+            scene.instances.push(Instance {
+                mesh: MeshId(scene.meshes.len() as u32 - 1),
+                transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                lighting: InstanceLighting::None,
+                cubemap: None,
+                fade: FadeRange::default(),
+                cluster: None,
+                tags: IMPOSTER_TAGS,
+                pick: PickId::NONE,
+            });
+            match imposter.kind {
+                InstanceImposterKind::Polygon => placed.polygons += 1,
+                InstanceImposterKind::Card => placed.cards += 1,
+                InstanceImposterKind::RainbowBox => placed.rainbow_boxes += 1,
+            }
+            placed.imposters += 1;
+            selection.entries.push(ImposterEntry {
+                scene: scene_index,
+                bsp: bsp.bsp,
+                imposter: InstanceImposter { vertices: Vec::new(), triangles: Vec::new(), ..imposter.clone() },
+                sphere: bounds.sphere(),
+            });
+        }
+    }
+    let mut failed: Vec<_> = failed.into_iter().collect();
+    failed.sort();
+    placed.notes.extend(failed.into_iter().map(|(why, n)| format!("{n} imposters left out: {why}")));
+    (selection, placed)
+}
+
+/// A placed instance's fade once the imposter build has run (the BSP
+/// connect writes the build's distance and policy onto the sbsp instance):
+///
+/// - Reach: faded over the build's distance (the stored one for an instance
+///   no group names) when above 0, as `scene_build` fades it; the
+///   visibility fades every instance (5-reach-visibility-sapien §A4).
+/// - Halo 4: only in a BSP with an `instance imposters` tag, and not for
+///   policy 5 (`rainbow box`), which keeps its geometry; elsewhere whole
+///   (`visibility_instance_fade_or_imposter_r4` M `0x14077E0F0`,
+///   5-h4-visibility-sapien §A.4).
+pub fn imposter_instance_fade(rules: ImposterRules, has_tag: bool, built: Option<(f32, i8)>, stored: f32) -> FadeRange {
+    let distance = built.map_or(stored, |(d, _)| d);
+    let policy = built.map(|(_, p)| p);
+    let faded = match rules {
+        ImposterRules::Reach => distance > 0.0,
+        ImposterRules::Halo4 => has_tag && policy != Some(POLICY_NEVER_OR_RAINBOW) && distance > 0.0,
+    };
+    if faded { FadeRange::transition(distance) } else { FadeRange::default() }
+}
+
+/// Every placed instance of `scene` (by `origins`) given its fade after the
+/// build ([`imposter_instance_fade`]); how many changed.
+pub fn apply_instance_fades(scene: &mut Scene, origins: &[InstanceOrigin], level: &Level, found: &LevelInstanceImposters) -> usize {
+    let Some(rules) = found.rules else { return 0 };
+    let mut changed = 0;
+    for (instance, origin) in scene.instances.iter_mut().zip(origins) {
+        let InstanceOrigin::Instance { bsp, index } = *origin else { continue };
+        let Some(loaded) = level.bsps.iter().find(|b| b.index == bsp) else { continue };
+        let Some(info) = loaded.structure.instances.get(usize::from(index)) else { continue };
+        let build = found.bsp(bsp).map(|b| &b.build);
+        let built = build.and_then(|b| Some((b.transition_distances.get(usize::from(index)).copied().flatten()?, b.policies.get(usize::from(index)).copied().flatten()?)));
+        let fade = imposter_instance_fade(rules, found.with_tag.contains(&bsp), built, info.imposter_transition_distance);
+        if fade != instance.fade {
+            instance.fade = fade;
+            changed += 1;
+        }
+    }
+    changed
+}
+
+/// One imposter material: entry 117's pass, the atlas for a card.
+pub struct ReachImposterMaterial {
+    pass: PassRef,
+    interface: Arc<WgpuInterface>,
+    stages: Arc<[ShaderStage]>,
+    atlas: Option<MaterialTexture>,
+    /// `k_vs_atlas_tile_texcoord_scalar` (x, y).
+    atlas_scale: [f32; 2],
+}
+
+impl ReachImposterMaterial {
+    fn value(&self, name: &str, view: &View) -> Option<MemberValue> {
+        let floats = |v: [f32; 4]| Some(MemberValue::Value(Gen3Value::Floats(v)));
+        match name {
+            "View_Projection" => {
+                let vp = view.view_projection();
+                Some(MemberValue::Matrix(std::array::from_fn(|i| vp[i / 4][i % 4])))
+            }
+            "Camera_Position" | "Camera_Position_PS" => {
+                let [x, y, z] = view.position;
+                floats([x, y, z, 0.0])
+            }
+            "Camera_Backward" => {
+                let [x, y, z] = view.forward;
+                floats([-x, -y, -z, 0.0])
+            }
+            "Position_Compression_Scale" => floats([1.0; 4]),
+            "Position_Compression_Offset" => floats([0.0; 4]),
+            // `setup_wetness_constants_special_objects(view, 1)` before the
+            // decorators holds for the imposters after them.
+            "k_ps_wetness_coefficients" => floats([1.0; 4]),
+            name if name.contains("atlas_tile_texcoord_scalar") => floats([self.atlas_scale[0], self.atlas_scale[1], 0.0, 0.0]),
+            _ => None,
+        }
+    }
+}
+
+impl MaterialPasses for ReachImposterMaterial {
+    fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+        let _ = vertex;
+        (entry == IMPOSTER).then(|| self.pass.clone())
+    }
+
+    fn merges_instances(&self, entry: EntryName) -> bool {
+        let _ = entry;
+        false
+    }
+
+    /// The atlas at `k_ps_texture_imposter_atlas` (white without one); the
+    /// vMF and cloud textures, which neither entry samples, white.
+    fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
+        let _ = (entry, draw);
+        let mut bindings: Vec<_> = self.interface.textures.iter().collect();
+        bindings.sort_by_key(|binding| binding.binding);
+        bindings
+            .iter()
+            .map(|binding| match (&self.atlas, binding.name.contains("imposter_atlas")) {
+                (Some(atlas), true) => atlas.clone(),
+                _ => constant_texture(binding.kind, [255; 4]),
+            })
+            .collect()
+    }
+
+    fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+        let _ = entry;
+        let Some(block) = self.interface.block.as_ref() else { return Vec::new() };
+        let mut bytes = vec![0u8; block.size as usize];
+        for member in &block.members {
+            if let Some(value) = self.value(&member.name, draw.view) {
+                write_member(&mut bytes, member, &value);
+            }
+        }
+        bytes
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        self.stages.iter().find(|stage| stage.id() == id).cloned()
+    }
+}
+
+/// Entry `entry` of explicit 117, its stages patched for the renderer
+/// (header first, vertex y turned), on the imposter layout in the imposter
+/// state.
+fn imposter_pass(shaders: &mut ReachShaders, entry: &'static str) -> Result<(PassRef, Arc<WgpuInterface>, Vec<ShaderStage>), String> {
+    let made = shaders.explicit(ReachExplicit::InstanceImposter(entry), &[])?;
+    let interface = made.interface.clone().ok_or("an imposter pass without an interface")?;
+    let mut stages = Vec::new();
+    let mut keep = |id: ShaderId, kind: Stage| -> Result<ShaderId, String> {
+        let kept = shaders.stage(id).ok_or("an imposter stage not kept")?;
+        let text = patch_stage(&kept.source, kind, DepthConvention::Direct)?;
+        let stage = ShaderStage { label: "reach instance imposter", source: StageSource::Glsl { source: Arc::from(text), fragment: kind == Stage::Pixel }, entry: "main".to_owned() };
+        let id = stage.id();
+        stages.push(stage);
+        Ok(id)
+    };
+    let vertex = keep(made.vertex, Stage::Vertex)?;
+    let fragment = made.fragment.map(|id| keep(id, Stage::Pixel)).transpose()?;
+    let pass = PassRef { vertex, fragment, layout: imposter_layout().id(), interface: Some(interface.clone()), state: imposter_state() };
+    Ok((pass, interface, stages))
+}
+
+/// The level's imposters (module doc), made per view.
+#[derive(Debug, Clone, Default)]
+pub struct ReachImposters {
+    pub selection: ImposterSelection,
+}
+
+impl ReachImposters {
+    /// `view`'s imposter stage at the single-pass slot (after the
+    /// decorators), none when no imposter shows.
+    pub fn stages(&self, view: &View) -> Vec<(ReachSlot, StageDesc)> {
+        let visible = self.selection.visible(view);
+        if visible.is_empty() {
+            return Vec::new();
+        }
+        vec![(ReachSlot::SinglePass, imposter_stage(view, visible))]
+    }
+}
+
+/// An entry's pass, its interface and stages, made once.
+type MadePass = Result<(PassRef, Arc<WgpuInterface>, Arc<[ShaderStage]>), String>;
+
+/// What [`reach_imposters_layer`] added.
+#[derive(Debug, Clone, Default)]
+pub struct ReachImpostersBuilt {
+    pub placed: ImpostersPlaced,
+    pub notes: Vec<String>,
+    /// Stages the materials name (registered with the frame).
+    pub stages: Vec<ShaderStage>,
+}
+
+/// Every Reach BSP's imposters into `scene` (module doc): one material per
+/// BSP and entry (the atlas is the BSP's tag's), a mesh and instance each.
+pub fn reach_imposters_layer(scene: &mut Scene, found: &LevelInstanceImposters, source: &TagSource, shaders: &mut ReachShaders) -> (ReachImposters, ReachImpostersBuilt) {
+    let mut built = ReachImpostersBuilt::default();
+    if let Err(why) = try_imposter_layout() {
+        built.notes.push(format!("imposters left out: {why}"));
+        return (ReachImposters::default(), built);
+    }
+    let mut passes: HashMap<&'static str, MadePass> = HashMap::new();
+    let mut materials: HashMap<(u8, bool), MaterialId> = HashMap::new();
+    let mut new_stages: Vec<ShaderStage> = Vec::new();
+    let atlas_of: HashMap<u8, (Option<String>, [f32; 2])> = found.bsps.iter().map(|b| (b.bsp, (b.atlas.as_ref().map(|a| a.path.clone()), b.atlas_tile_scale))).collect();
+    let mut material_for = |scene: &mut Scene, bsp: u8, imposter: &InstanceImposter| -> Result<MaterialId, String> {
+        let card = imposter.kind == InstanceImposterKind::Card;
+        if let Some(&known) = materials.get(&(bsp, card)) {
+            return Ok(known);
+        }
+        let entry = if card { "albedo" } else { "default" };
+        let made = passes.entry(entry).or_insert_with(|| {
+            imposter_pass(shaders, entry).map(|(pass, interface, stages)| {
+                new_stages.extend(stages.iter().cloned());
+                (pass, interface, Arc::from(stages))
+            })
+        });
+        let (pass, interface, stages) = made.as_ref().map_err(Clone::clone)?;
+        let (atlas_path, atlas_scale) = atlas_of.get(&bsp).cloned().unwrap_or((None, [0.0; 2]));
+        if card && atlas_path.is_none() {
+            return Err("a card in a BSP whose imposter tag names no atlas".to_owned());
+        }
+        let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
+        let atlas = atlas_path.filter(|_| card).map(|path| BitmapSource { source: source.clone(), path, image: 0, kind: InterfaceTextureKind::D2 }.texture(sampler));
+        let id = MaterialId(scene.materials.len() as u32);
+        scene.materials.push(MaterialEntry {
+            passes: Arc::new(ReachImposterMaterial { pass: pass.clone(), interface: Arc::clone(interface), stages: Arc::clone(stages), atlas, atlas_scale }),
+        });
+        materials.insert((bsp, card), id);
+        Ok(id)
+    };
+    let (selection, placed) = place_imposters(scene, found, &mut material_for);
+    built.stages = new_stages;
+    built.placed = placed;
+    built.notes.extend(found.warnings.iter().map(|w| format!("imposters: {w}")));
+    (ReachImposters { selection }, built)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_tags::math::RealPoint3d;
+
+    /// The dword's bytes in D3DCOLOR order and the polygon's colour: 0x77F46740
+    /// is exponent 0x77 (2^−2) over (0xF4, 0x67, 0x40); read in memory order
+    /// (the control) the blue byte would lead. The layout covers the stride.
+    #[test]
+    fn the_colour_reads_as_d3dcolor() {
+        assert_eq!(argb_bytes(0x77F4_6740), [0xF4, 0x67, 0x40, 0x77]);
+        assert_ne!(argb_bytes(0x77F4_6740), 0x77F4_6740u32.to_le_bytes());
+        let [r, g, b] = polygon_colour(0x77F4_6740);
+        let scale = (f32::from(0x77u8) / 255.0 * 63.75 - 31.75).exp2();
+        assert!((scale - 0.25).abs() < 1e-3, "{scale}");
+        assert!((r - 0xF4 as f32 / 255.0 * scale).abs() < 1e-6 && g < r && b < g);
+        // Exponent byte 0 (the rainbow box): black.
+        assert!(polygon_colour(0x0080_8080).iter().all(|c| *c < 1e-9));
+        let layout = try_imposter_layout().expect("both semantics have locations");
+        assert_eq!(layout.attributes.len(), 2);
+        let bytes = imposter_vertices(&[ImposterVertex { position: [1.0, 2.0, 3.0], color: 0x7F01_0203 }]);
+        assert_eq!(bytes.len(), IMPOSTER_STRIDE as usize);
+        assert_eq!(f32::from_le_bytes(bytes[12..16].try_into().unwrap()), 1.0);
+        assert_eq!(&bytes[16..20], &[1, 2, 3, 0x7F]);
+    }
+
+    /// The state: mode 9 stamping 0xA0, both targets written, no cull; the
+    /// stage selects only the imposter bit, which is a rig bit's partner so
+    /// the frame's cull leaves imposters out (the control: the level's own
+    /// tags do not reach them).
+    #[test]
+    fn imposters_draw_in_mode_nine_on_their_own_bit() {
+        let state = imposter_state();
+        assert_eq!(state.stencil, reach_stencil_mode(9));
+        assert_eq!(state.cull, CullKey::NONE);
+        assert_eq!((state.write_mask[1], state.write_mask[2]), (wgpu::ColorWrites::ALL.bits() as u8, 0));
+        assert!(IMPOSTER_TAGS.intersects(DrawableTags::RIG));
+        for named in DrawableTags::NAMED {
+            assert!(!IMPOSTER_SELECT.intersects(named), "{named:?} shares the imposter bit");
+        }
+        assert!(!super::super::level_frame::LEVEL_TAGS.intersects(IMPOSTER_SELECT));
+        let view = View::default();
+        let stage = imposter_stage(&view, vec![(4, 0.5)]);
+        assert_eq!(stage.stencil_reference, IMPOSTER_STENCIL_REFERENCE);
+        assert_eq!(stage.targets.color, vec![TargetRef::Hdr, NORMAL_TARGET]);
+        assert_eq!(stage.view.as_ref().and_then(|v| v.visible.as_ref()).map(|v| v.instances.clone()), Some(vec![(4, 0.5)]));
+    }
+
+    /// A view 200 wu from an imposter whose instance completes at 100 draws
+    /// it whole; 50 wu away it draws none; a view looking away draws none
+    /// (the frustum control).
+    #[test]
+    fn a_view_draws_the_imposters_past_their_distance() {
+        let imposter = InstanceImposter { transition_distance: 100.0, world_center: [0.0; 3], world_radius: 1.0, ..InstanceImposter::default() };
+        let selection = ImposterSelection {
+            entries: vec![ImposterEntry { scene: 7, bsp: 0, imposter, sphere: BoundingSphere { center: [0.0; 3], radius: 1.0 } }],
+            groups: Vec::new(),
+        };
+        let at = |x: f32, yaw: f32| {
+            FreeCamera { position: RealPoint3d { x, y: 0.0, z: 0.0 }, yaw, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([640, 360])
+        };
+        // Yaw π looks down −x, back at the origin.
+        assert_eq!(selection.visible(&at(200.0, std::f32::consts::PI)), vec![(7, 1.0)]);
+        assert!(selection.visible(&at(50.0, std::f32::consts::PI)).is_empty());
+        assert!(selection.visible(&at(200.0, 0.0)).is_empty(), "looking away");
+        assert!(ReachImposters { selection }.stages(&at(50.0, std::f32::consts::PI)).is_empty());
+    }
+
+    /// With `BLAM_TEST_HREK` and a GPU, `20_sword_slayer` from outside, past
+    /// every instance's transition distance: picture A draws every instance whole without imposters (what
+    /// the imposters stand for), B the game's way (instances faded out,
+    /// imposters in), C the instances faded out and no imposters. The
+    /// imposters change the picture (B ≠ C), and B is nearer A than C is:
+    /// they stand where the geometry stood (the control: misplaced or empty
+    /// imposters leave B no nearer A than C).
+    #[test]
+    fn sword_slayer_imposters_stand_in_for_far_instances() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
+        use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
+        use crate::app::model_preview::next::harness::shot::shoot_into;
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use crate::app::model_preview::next::level::reach_compose::build_reach_level_scene;
+        use crate::app::model_preview::next::stages::run_frame;
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::scenario::scenario_level_assembly_reach::reach_level_assembly;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        use blam_sim::structures::structure_instance_imposters_reach::instance_imposters_load;
+        use blam_tags::game::GameId;
+        const SIZE: [u32; 2] = [640, 360];
+        let scenario = "levels\\multi\\20_sword_slayer\\20_sword_slayer";
+        let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);
+        let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &file);
+            return;
+        }
+        let source = LevelSource { tags_root: tags, game: GameId::HaloReach, definitions_root: crate::core::bundled::locate_definitions_root() };
+        let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
+        let assembly = reach_level_assembly(&level, &mut provider);
+        let mut scene = build_reach_level_scene(&level, &source, &assembly);
+        let found = instance_imposters_load(&mut provider, &level);
+        let changed = apply_instance_fades(&mut scene.scene, &scene.origins, &level, &found);
+        let mut shaders = ReachShaders::new(&source.tag_source());
+        let (imposters, built) = reach_imposters_layer(&mut scene.scene, &found, &source.tag_source(), &mut shaders);
+        println!("sword_slayer imposters: {:?}; fades changed {changed}; notes {:?}", built.placed, built.notes);
+        assert!(built.placed.polygons > 100 && built.placed.notes.is_empty(), "{:?}", built.placed);
+        let Ok(gpu) = Gpu::windowless() else {
+            eprintln!("{scenario}: skip the frame: no wgpu adapter");
+            return;
+        };
+        let bounds = scene.scene.bounds;
+        let (centre, radius) = (bounds.center(), bounds.radius());
+        // Past every transition distance from anywhere in the level.
+        let farthest = imposters.selection.entries.iter().map(|e| e.imposter.transition_distance).fold(0.0f32, f32::max);
+        let off = (2.0 * radius).max(farthest + 1.5 * radius);
+        let at = [centre[0] + off * 0.8, centre[1] + off * 0.4, centre[2] + off * 0.45];
+        let d: [f32; 3] = std::array::from_fn(|k| centre[k] - at[k]);
+        let camera = FreeCamera {
+            position: RealPoint3d { x: at[0], y: at[1], z: at[2] },
+            yaw: d[1].atan2(d[0]),
+            pitch: (d[2] / (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()).asin(),
+            fov_y: 0.9,
+            speed: 1.0,
+        };
+        let view = camera.view(SIZE);
+        let part = scene.reach.as_ref().expect("a Reach part");
+        part.set_frame_view(view);
+        let mut caches = ResourceCaches::new(&gpu, Budget { limit_bytes: u64::MAX });
+        let mut draw = |scene: &Scene, with_imposters: bool| -> Vec<u8> {
+            let visible = crate::app::model_preview::next::scene::cull::cull(scene, &view, None);
+            let mut frame = part.frame();
+            if with_imposters {
+                let at = frame.stages.iter().position(|s| s.name == "clear albedo first").unwrap_or(frame.stages.len());
+                for (k, (_, stage)) in imposters.stages(&view).into_iter().enumerate() {
+                    frame.stages.insert(at + k, stage);
+                }
+                frame.shaders.extend(built.stages.iter().cloned());
+            }
+            let targets = SceneTargets::new(&gpu, SIZE);
+            let mut last = Vec::new();
+            for _ in 0..40 {
+                let shot = shoot_into(&gpu, &targets, |encoder| run_frame(&gpu, &frame, scene, &visible, &mut caches, &view, encoder, &targets));
+                let settled = shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0;
+                last = shot.ldr;
+                if settled {
+                    break;
+                }
+                caches.pipelines.wait_idle();
+            }
+            last
+        };
+        let differing = |a: &[u8], b: &[u8]| a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).filter(|(x, y)| x[..3] != y[..3]).count();
+        let shown = imposters.selection.visible(&view).len();
+        let game = draw(&scene.scene, true);
+        let holes = draw(&scene.scene, false);
+        let faded: Vec<FadeRange> = scene.scene.instances.iter().map(|i| i.fade).collect();
+        for (instance, origin) in scene.scene.instances.iter_mut().zip(&scene.origins) {
+            if matches!(origin, InstanceOrigin::Instance { .. }) {
+                instance.fade = FadeRange::default();
+            }
+        }
+        let whole = draw(&scene.scene, false);
+        for (instance, fade) in scene.scene.instances.iter_mut().zip(faded) {
+            instance.fade = fade;
+        }
+        let (b_c, a_b, a_c) = (differing(&game, &holes), differing(&whole, &game), differing(&whole, &holes));
+        println!("sword_slayer from outside: {shown} imposters shown; imposters change {b_c} px; whole vs imposters {a_b} px, whole vs holes {a_c} px");
+        assert!(shown > 100, "the far view shows {shown} imposters");
+        assert!(b_c > 0, "the imposters changed nothing");
+        assert!(a_b < a_c, "the imposters stand no nearer the geometry than holes do ({a_b} vs {a_c} px)");
+    }
+
+    /// Reach fades every instance over its build distance; Halo 4 only in a
+    /// BSP with the tag and not at policy 5 (the controls: the same inputs
+    /// under the other rule).
+    #[test]
+    fn the_instance_fade_follows_each_games_visibility() {
+        let built = Some((120.0, 0i8));
+        assert_eq!(imposter_instance_fade(ImposterRules::Reach, true, built, 30.0), FadeRange::transition(120.0));
+        assert_eq!(imposter_instance_fade(ImposterRules::Reach, false, None, 30.0), FadeRange::transition(30.0));
+        assert_eq!(imposter_instance_fade(ImposterRules::Reach, false, None, 0.0), FadeRange::default());
+        assert_eq!(imposter_instance_fade(ImposterRules::Halo4, true, built, 30.0), FadeRange::transition(120.0));
+        assert_eq!(imposter_instance_fade(ImposterRules::Halo4, false, None, 30.0), FadeRange::default(), "no tag: the geometry stays");
+        assert_eq!(imposter_instance_fade(ImposterRules::Halo4, true, Some((400.0, POLICY_NEVER_OR_RAINBOW)), 30.0), FadeRange::default());
+        assert_eq!(imposter_instance_fade(ImposterRules::Reach, true, Some((400.0, POLICY_NEVER_OR_RAINBOW)), 30.0), FadeRange::transition(400.0));
+    }
+}

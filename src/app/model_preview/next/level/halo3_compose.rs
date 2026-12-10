@@ -26,6 +26,10 @@
 //!    (1) × scripted (1)` (Ares `render_view.inl:143`, set from
 //!    `get_illum_render_scale` in `render_player_view.cpp:1109`).
 //!
+//!    W4: the flocks' settled boids join the placed objects before they are
+//!    meshed (`effects::flocks`, [`Halo3Frame::flocks`]), so they mesh, light,
+//!    cast shadows and fade as objects do.
+//!
 //! 4. FX's particles ([`compose_effects`]): every created effect scenery
 //!    object's attached systems (as the object preview loads them, lit by
 //!    the object's `Sh9Light` through `ravi_constants`) and the skya's
@@ -35,6 +39,15 @@
 //!    always, a weather effect while the camera's cluster names its setting
 //!    (`change_pvs` takes every PVS cluster's; the view globals keep only
 //!    the camera's cluster, so the camera's alone is read).
+//!
+//!    W3's distortion: when the particles hold distortion systems, the
+//!    per-view closure adds the half-size accumulate before the particle
+//!    stage and the copy + apply after the transparents; the distortion
+//!    target sits after the rig's three.
+//!
+//! W4's level gates (tests `w4::*`): decals, decorators, water, patchy fog
+//! and the lighting rig each change a kit level's pixels, flocks are placed
+//! and drawn on guardian, colour grading changes s3d_reactor.
 //!
 //! The host draws an immutable `Arc<LevelScene>`, so what changes each
 //! frame changes through interior mutability: the level state's view
@@ -77,7 +90,7 @@ use crate::app::model_preview::next::games::halo3::sky;
 use crate::app::model_preview::next::games::halo3::transparents::{
     Layer, PatchyFog, PatchyFogGlobals, PatchyFogSetting, PatchyFogWeighted, patchy_fog_constants, patchy_fog_layer,
 };
-use crate::app::model_preview::next::games::halo3::water::{halo3_water_layer, water_inputs_load};
+use crate::app::model_preview::next::games::halo3::water::{WaterSetup, halo3_water_layer_with, water_inputs_load, water_volumes_load};
 use crate::app::model_preview::next::gpu::ShaderId;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::{DrawableTags, EntryName, MaterialPasses, PassRef, RegionMask, Scene, VertexKind};
@@ -90,7 +103,16 @@ use crate::app::model_preview::next::effects::systems::{ParticleSet, STILL_TIME}
 use crate::app::model_preview::next::effects::weather::{halo3_weather, weather_set};
 use crate::app::model_preview::next::games::halo3::effects::skya_weather_effects;
 use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::next::effects::distortion::{
+    DistortionResolution, DistortionTargets, apply_stages, distortion_shaders, distortion_target, half_distortion_stage,
+};
+use crate::app::model_preview::next::effects::flocks::{FlockPlacement, append_flock_creatures, flock_instances_read, level_flock_creatures};
+use crate::app::model_preview::next::games::halo3::level_frame::SCENE_COPY;
+use crate::app::model_preview::next::stages::TargetRef;
 use blam_sim::render::render_objects_static_lighting::ravi_constants;
+
+/// The flocks' generator seed: the same level shows the same flocks.
+pub const FLOCK_SEED: u64 = 0x0F10_C4B0_1D5E_ED00;
 
 /// Drawables of each kind in a scene (instances by tag).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -212,6 +234,8 @@ pub struct Halo3Frame {
     pub targets: Option<(u32, Vec<TargetDesc>)>,
     /// FX's particles, also captured by `per_view`.
     pub effects: Option<Arc<Halo3Effects>>,
+    /// The flocks' boids placed as creatures with the objects (W4).
+    pub flocks: Option<FlockPlacement>,
 }
 
 /// The level's particles (module doc, step 4).
@@ -345,8 +369,23 @@ pub fn compose_halo3_layers(
     // 1. Objects (B-7 placed, B-5 meshed and shaded).
     let lighting: Vec<Sh9Light> = assembly.object_lights.iter().map(|l| l.light).collect();
     let cubemaps: Vec<Option<ClusterCubemaps>> = assembly.bsps.iter().map(|b| b.cubemaps.clone()).collect();
-    let objects = halo3_level_objects(level, &Halo3ObjectInputs { lighting: &lighting, cubemaps: &cubemaps }, &mut provider);
+    let mut objects = halo3_level_objects(level, &Halo3ObjectInputs { lighting: &lighting, cubemaps: &cubemaps }, &mut provider);
     out.notes.extend(objects.warnings.iter().cloned());
+    // The flocks' settled boids, creatures beside the placed objects
+    // (`effects::flocks`), so they mesh, light, cast and fade as objects do.
+    match provider.read_tag("scenario", &level.scenario.path) {
+        Ok(tag) => {
+            let instances = flock_instances_read(&tag.root());
+            drop(tag);
+            let mut warnings = Vec::new();
+            let creatures = level_flock_creatures(level, &instances, &mut provider, FLOCK_SEED, &mut warnings);
+            let mut placed = append_flock_creatures(&mut objects, &creatures, level, &cubemaps, &mut provider);
+            placed.warnings.extend(warnings);
+            out.notes.extend(placed.warnings.iter().cloned());
+            out.frame.flocks = Some(placed);
+        }
+        Err(error) => out.notes.push(format!("flocks: {}: {error:?}", level.scenario.path)),
+    }
     let first_material = scene.scene.materials.len();
     let (first_instance, first_mesh) = (scene.scene.instances.len() as u32, scene.scene.meshes.len() as u32);
     {
@@ -368,13 +407,15 @@ pub fn compose_halo3_layers(
     // 2. B-8's layers.
     let targets = layer_targets();
     let mut materials = Halo3LayerMaterials::new(&tag_source, &source.definitions_root, Arc::clone(state));
+    let mut explicit = Halo3Shaders::new(&tag_source);
     let water = water_inputs_load(&mut provider, level);
-    add(scene, halo3_water_layer(level, &water, &mut materials, &targets), &mut out.notes);
+    // W5: the tessellated patch, under-water fog and the cull flip.
+    let water_setup = WaterSetup { volumes: water_volumes_load(&mut provider, level), state: Some(Arc::clone(state)), ..WaterSetup::default() };
+    add(scene, halo3_water_layer_with(level, &water, &mut materials, &targets, water_setup, Some(&mut explicit)), &mut out.notes);
     timings.step("water");
     let systems = runtime_decal_inputs_load(&mut provider, level);
     add(scene, halo3_decals_layer(&assembly.decals, &systems, &mut materials, &targets), &mut out.notes);
     timings.step("decals");
-    let mut explicit = Halo3Shaders::new(&tag_source);
     let decorator_inputs = decorator_bake_inputs_load(&mut provider, level);
     let models = decorator_models_load(&mut provider, &decorator_inputs);
     out.notes.extend(models.warnings.iter().cloned());
@@ -416,17 +457,36 @@ pub fn compose_halo3_layers(
     let first_fx = (scene.scene.instances.len() as u32, scene.scene.meshes.len() as u32);
     let effects = compose_effects(level, assembly, source, &mut provider, &mut scene.scene, &mut out.notes);
     scene.record_span("effects", first_fx.0, first_fx.1);
+    // W3's distortion target sits after the rig's targets.
+    let distortion = TargetRef::Frame(RigTargets::halo3().base + RigTargets::descs().len() as u32);
     if let Some(effects) = effects {
         let effects = Arc::new(effects);
+        let bends = effects.counts.distortions > 0;
+        if bends {
+            scene.shaders.extend(distortion_shaders());
+        }
         let (lit, depth, fx_state, made) = (targets.lit[0], targets.depth, Arc::clone(state), Arc::clone(&effects));
         out.frame.per_view.push(Box::new(move |view: &View| {
             let instances = made.drawn(camera_setting(&fx_state));
             if instances.is_empty() {
                 return Vec::new();
             }
+            let visible = VisibleSet { instances, objects: Vec::new() };
+            let mut stages = Vec::new();
+            if bends {
+                // W3: `submit_distortions` at the game's half size, before the particles.
+                stages.push((Halo3Slot::Transparents, half_distortion_stage(distortion, view, Some(visible.clone()))));
+            }
             let mut stage = particle_stage(lit, depth);
-            stage.view = Some(Arc::new(StageView { view: *view, visible: Some(VisibleSet { instances, objects: Vec::new() }), viewport: None }));
-            vec![(Halo3Slot::Transparents, stage)]
+            stage.view = Some(Arc::new(StageView { view: *view, visible: Some(visible), viewport: None }));
+            stages.push((Halo3Slot::Transparents, stage));
+            if bends {
+                // `apply_distortions`: after the transparents and patchy fog,
+                // before the rig's flares (this closure is pushed before the rig's).
+                let targets = DistortionTargets { color: lit, copy: SCENE_COPY, distortion };
+                stages.extend(apply_stages(&targets, DistortionResolution::Half).into_iter().map(|s| (Halo3Slot::AfterTransparents, s)));
+            }
+            stages
         }));
         out.frame.effects = Some(effects);
     }
@@ -445,7 +505,9 @@ pub fn compose_halo3_layers(
     let base = scene.scene.instances.len() as u32;
     scene.add_layer(rig.take_layer());
     let rig = Arc::new(LevelRig { rig, objects, lights, flares, base });
-    out.frame.targets = Some((base_targets, RigTargets::descs()));
+    let mut descs = RigTargets::descs();
+    descs.push(distortion_target());
+    out.frame.targets = Some((base_targets, descs));
     let (made, state) = (Arc::clone(&rig), Arc::clone(state));
     out.frame.per_view.push(Box::new(move |view: &View| made.stages(view, &state)));
     out.rig = Some(rig);
@@ -642,5 +704,312 @@ mod tests {
             best = best.max(changed);
         }
         assert!(best >= 200, "no camera saw the particles change the picture (best {best} px)");
+    }
+
+    // -----------------------------------------------------------------
+    // W4's level gates: each layer's pixels, the lighting rig, flocks and
+    // colour grading on kit levels, each with a control that must disagree.
+
+    mod w4 {
+        use super::*;
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::camera::View;
+        use crate::app::model_preview::next::effects::flocks::flock_instances_read;
+        use crate::app::model_preview::next::games::halo3::camera_fx::{CameraFxValues, ColorGrading, camera_fx_values};
+        use crate::app::model_preview::next::level::halo3_compose::LayerCounts;
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use crate::app::model_preview::next::scene::DrawableTags;
+        use blam_sim::tag_files::TagProvider;
+        use std::sync::Arc;
+        use crate::app::model_preview::next::games::halo3::level_frame::halo3_frame;
+        use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
+        use crate::app::model_preview::next::harness::device;
+        use crate::app::model_preview::next::harness::shot::shoot_into;
+        use crate::app::model_preview::next::level::debug_frame::{DebugColour, engine_point, visible_level};
+        use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
+        use crate::app::model_preview::next::scene::PickId;
+        use crate::app::model_preview::next::stages::{FrameDesc, run_frame};
+        use crate::core::game::GameId;
+
+        const SIZE: [u32; 2] = [480, 270];
+
+        /// The Halo 3 kit level `scenario` and a GPU, or `None` (printed) when either is missing.
+        fn kit_level(scenario: &str, test: &str) -> Option<(Arc<LoadedLevel>, &'static Gpu)> {
+            let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+            let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+            if !file.exists() {
+                crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+                return None;
+            }
+            let gpu = device::gpu_for(test)?;
+            let request = LevelRequest {
+                tags_root: tags,
+                game: GameId::Halo3,
+                definitions_root: crate::core::bundled::locate_definitions_root(),
+                scenario: scenario.to_owned(),
+                document: None,
+                selection: None,
+            };
+            Some((load_level(request).unwrap_or_else(|e| panic!("{scenario} loads: {e}")), gpu))
+        }
+
+        /// The level's frame from `camera` (after the view update), drawn with
+        /// the visible instances `keep` keeps; `frame_of` builds the frame
+        /// (the level's own when `None`).
+        fn shoot(
+            loaded: &LoadedLevel,
+            gpu: &'static Gpu,
+            caches: &mut ResourceCaches,
+            camera: FreeCamera,
+            frame_of: Option<&dyn Fn(&View) -> FrameDesc>,
+            keep: &dyn Fn(u32) -> bool,
+        ) -> Vec<u8> {
+            let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
+            let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, true, &mut walk);
+            let view = camera.view(SIZE);
+            let frame = match frame_of {
+                Some(make) => make(&view),
+                None => loaded.scene.frame(DebugColour::Game),
+            };
+            let mut set = visible.visible.clone();
+            set.instances.retain(|(i, _)| keep(*i));
+            let targets = SceneTargets::new(gpu, SIZE);
+            let mut last = Vec::new();
+            for _ in 0..12 {
+                let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, &frame, &loaded.scene.scene, &set, caches, &view, encoder, &targets));
+                if !shot.stats.errors.is_empty() {
+                    println!("  errors {:?}", shot.stats.errors);
+                }
+                let settled = shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0;
+                last = shot.ldr;
+                if settled {
+                    break;
+                }
+                caches.pipelines.wait_idle();
+            }
+            last
+        }
+
+        fn differing(a: &[u8], b: &[u8]) -> usize {
+            a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()).filter(|(x, y)| x != y).count()
+        }
+
+        /// Pixels differing by more than `tolerance` in some channel.
+        fn differing_by(a: &[u8], b: &[u8], tolerance: u8) -> usize {
+            a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()).filter(|(x, y)| (0..3).any(|k| x[k].abs_diff(y[k]) > tolerance)).count()
+        }
+
+        /// A camera `back` units behind `at` (along −x), `up` above, looking at it.
+        fn camera_at(at: [f32; 3], back: f32, up: f32) -> FreeCamera {
+            let pitch = -(up / back).atan();
+            FreeCamera { position: engine_point([at[0] - back, at[1], at[2] + up]), yaw: 0.0, pitch, fov_y: 1.2, speed: 1.0 }
+        }
+
+        /// Up to `n` scene instances tagged `tags`, and where each stands.
+        fn tagged(loaded: &LoadedLevel, tags: DrawableTags, n: usize) -> Vec<(u32, [f32; 3])> {
+            let scene = &loaded.scene.scene;
+            scene
+                .instances
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| i.tags.intersects(tags))
+                .map(|(k, i)| (k as u32, [i.transform[9], i.transform[10], i.transform[11]]))
+                .step_by(7)
+                .take(n)
+                .collect()
+        }
+
+        /// One layer's pixel control: from cameras at some of its instances,
+        /// the frame with the layer's instances drawn changes at least `bar`
+        /// pixels against the frame without them; the control, the same
+        /// frame drawn twice, changes at most 4. Prints what it saw.
+        fn layer_changes_the_picture(levels: &[&str], tags: DrawableTags, what: &str, bar: usize, test: &str) {
+            let mut seen = None::<usize>;
+            for scenario in levels {
+                let Some((loaded, gpu)) = kit_level(scenario, test) else { return };
+                let counts = LayerCounts::of(&loaded.scene.scene, None);
+                println!("{scenario}: {counts:?}");
+                let layer: Vec<u32> = (0..loaded.scene.scene.instances.len() as u32).filter(|&i| loaded.scene.scene.instances[i as usize].tags.intersects(tags)).collect();
+                if layer.is_empty() {
+                    continue;
+                }
+                let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+                let mut cameras: Vec<FreeCamera> = tagged(&loaded, tags, 5).iter().map(|(_, at)| camera_at(*at, 6.0, 1.5)).collect();
+                cameras.push(crate::app::next::level::scene_build::starting_camera(&loaded.scene.scene));
+                let mut best = 0;
+                for camera in cameras {
+                    let with = shoot(&loaded, gpu, &mut caches, camera, None, &|_| true);
+                    let again = shoot(&loaded, gpu, &mut caches, camera, None, &|_| true);
+                    let without = shoot(&loaded, gpu, &mut caches, camera, None, &|i| !layer.contains(&i));
+                    let (changed, control) = (differing(&with, &without), differing(&with, &again));
+                    println!("  {what} at {:?}: {changed} px; the redrawn control {control} px", camera.position);
+                    assert!(control <= 4, "the same frame twice must agree ({control} px)");
+                    best = best.max(changed);
+                }
+                seen = Some(seen.unwrap_or(0).max(best));
+                if best >= bar {
+                    break;
+                }
+            }
+            let Some(best) = seen else { panic!("no level of {levels:?} draws any {what}") };
+            assert!(best >= bar, "{what}: no camera saw them change the picture (best {best} px, bar {bar})");
+        }
+
+        #[test]
+        fn halo3_decals_change_the_level_picture() {
+            let tags = DrawableTags::DECAL.union(DrawableTags::DECAL_LIT);
+            layer_changes_the_picture(&["levels\\multi\\guardian\\guardian", "levels\\multi\\riverworld\\riverworld"], tags, "decals", 30, "halo3_decals_change_the_level_picture");
+        }
+
+        #[test]
+        fn halo3_decorators_change_the_level_picture() {
+            layer_changes_the_picture(
+                &["levels\\multi\\guardian\\guardian", "levels\\multi\\riverworld\\riverworld"],
+                DrawableTags::DECORATOR,
+                "decorators",
+                100,
+                "halo3_decorators_change_the_level_picture",
+            );
+        }
+
+        #[test]
+        fn halo3_water_changes_the_level_picture() {
+            layer_changes_the_picture(&["levels\\multi\\riverworld\\riverworld", "levels\\multi\\zanzibar\\zanzibar"], DrawableTags::WATER, "water", 200, "halo3_water_changes_the_level_picture");
+        }
+
+        #[test]
+        fn halo3_patchy_fog_changes_the_level_picture() {
+            layer_changes_the_picture(
+                &[
+                    "levels\\multi\\guardian\\guardian",
+                    "levels\\multi\\snowbound\\snowbound",
+                    "levels\\multi\\isolation\\isolation",
+                    "levels\\multi\\construct\\construct",
+                    "levels\\multi\\deadlock\\deadlock",
+                    "levels\\solo\\010_jungle\\010_jungle",
+                ],
+                DrawableTags::PATCHY_FOG,
+                "patchy fog",
+                200,
+                "halo3_patchy_fog_changes_the_level_picture",
+            );
+        }
+
+        /// The level's frame built by hand: its per-view stages but the last
+        /// `drop_last` closures (the rig is pushed last), with `post`.
+        fn frame_with(loaded: &LoadedLevel, view: &View, post: &crate::app::model_preview::next::games::halo3::camera_fx::PostChain, drop_last: usize) -> FrameDesc {
+            let halo3 = loaded.scene.halo3.as_ref().expect("a Halo 3 frame");
+            let mut stages = halo3.stages.clone();
+            let keep = halo3.frame.per_view.len().saturating_sub(drop_last);
+            for made in &halo3.frame.per_view[..keep] {
+                stages.extend(made(view));
+            }
+            let mut frame = halo3_frame(post, &stages, &halo3.shaders);
+            if let Some((base, targets)) = &halo3.frame.targets
+                && frame.targets.len() == *base as usize
+            {
+                frame.targets.extend(targets.iter().cloned());
+            }
+            frame
+        }
+
+        /// The lighting rig (object shadows, expensive lights, flares) on
+        /// guardian changes the picture: the frame with the rig's per-view
+        /// stages and layer against the frame without them; the control, the
+        /// hand-built frame with the rig kept, draws exactly the level's own.
+        #[test]
+        fn halo3_lighting_rig_changes_the_level_picture() {
+            let Some((loaded, gpu)) = kit_level("levels\\multi\\guardian\\guardian", "halo3_lighting_rig_changes_the_level_picture") else { return };
+            let halo3 = loaded.scene.halo3.as_ref().expect("a Halo 3 frame");
+            let rig = halo3.rig.as_ref().expect("guardian composes its rig");
+            println!("guardian rig: {} objects, rig layer from instance {}", rig.objects.objects.len(), rig.base);
+            let base = rig.base;
+            let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+            let casters: Vec<[f32; 3]> = rig.objects.objects.iter().filter(|o| o.casts_shadow).map(|o| o.sphere.center).step_by(5).take(5).collect();
+            let mut cameras: Vec<FreeCamera> = casters.iter().map(|at| camera_at(*at, 5.0, 3.0)).collect();
+            cameras.push(crate::app::next::level::scene_build::starting_camera(&loaded.scene.scene));
+            let mut best = 0;
+            for camera in cameras {
+                let own = shoot(&loaded, gpu, &mut caches, camera, None, &|_| true);
+                let kept = shoot(&loaded, gpu, &mut caches, camera, Some(&|v: &View| frame_with(&loaded, v, &halo3.state.view().camera_fx.post_chain(), 0)), &|_| true);
+                let without = shoot(&loaded, gpu, &mut caches, camera, Some(&|v: &View| frame_with(&loaded, v, &halo3.state.view().camera_fx.post_chain(), 1)), &|i| i < base);
+                let (changed, control) = (differing(&own, &without), differing(&own, &kept));
+                println!("  rig at {:?}: {changed} px; the hand-built control {control} px", camera.position);
+                assert!(control <= 4, "the hand-built frame must be the level's own ({control} px)");
+                best = best.max(changed);
+            }
+            assert!(best >= 50, "the rig changed no camera's picture (best {best} px)");
+        }
+
+        /// Guardian's flocks are placed as creatures: as many boids as the
+        /// engine's rules give (every placed flock's `boid count` maximum,
+        /// computed here from the tag), each drawn; from a camera at a boid,
+        /// the picture with them against without them changes; the control,
+        /// removing no instance, changes nothing.
+        #[test]
+        fn guardian_flocks_are_placed_and_drawn() {
+            let Some((loaded, gpu)) = kit_level("levels\\multi\\guardian\\guardian", "guardian_flocks_are_placed_and_drawn") else { return };
+            let halo3 = loaded.scene.halo3.as_ref().expect("a Halo 3 frame");
+            let flocks = halo3.frame.flocks.as_ref().expect("composing reads the flocks");
+            let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+            let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &crate::core::bundled::locate_definitions_root());
+            let tag = provider.read_tag("scenario", &loaded.level.scenario.path).expect("the scenario reads");
+            let instances = flock_instances_read(&tag.root());
+            let expected: usize = instances
+                .iter()
+                .filter(|f| f.has_definition && f.creature.is_some() && !f.not_initially_created && !f.sources.is_empty() && f.bsp.is_some_and(|b| loaded.level.active.contains(b)))
+                .map(|f| usize::try_from(f.boid_count.1).unwrap_or(0))
+                .sum();
+            println!("guardian flocks: {} read, placement {flocks:?}, expected {expected} boids", instances.len());
+            assert!(expected > 0, "guardian places flocks");
+            assert_eq!(flocks.objects as usize, expected);
+            assert_eq!(flocks.drawn, flocks.objects, "every boid creature has a model");
+            let rig = halo3.rig.as_ref().expect("rig");
+            let boids: Vec<PickId> = (flocks.first_object..flocks.first_object + flocks.objects).map(PickId::object).collect();
+            let drawn: Vec<u32> = (0..loaded.scene.scene.instances.len() as u32).filter(|&i| boids.contains(&loaded.scene.scene.instances[i as usize].pick)).collect();
+            assert!(!drawn.is_empty(), "the boids' meshes are in the scene");
+            let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+            let mut best = 0;
+            for object in rig.objects.objects[flocks.first_object as usize..].iter().step_by(4).take(5) {
+                let camera = camera_at(object.sphere.center, 2.5, 0.5);
+                let with = shoot(&loaded, gpu, &mut caches, camera, None, &|_| true);
+                let without = shoot(&loaded, gpu, &mut caches, camera, None, &|i| !drawn.contains(&i));
+                let control = shoot(&loaded, gpu, &mut caches, camera, None, &|_| true);
+                let (changed, same) = (differing(&with, &without), differing(&with, &control));
+                println!("  boid at {:?}: {changed} px; control {same} px", object.sphere.center);
+                assert!(same <= 4);
+                best = best.max(changed);
+            }
+            assert!(best >= 20, "no camera saw a boid (best {best} px)");
+        }
+
+        /// Colour grading on s3d_reactor (the kit's grading tags are MCC's
+        /// s3d levels): the level's grading layer through the composite
+        /// changes the picture against the identity LUT; the control, grading
+        /// enabled with no block, differs by at most a byte or two per channel.
+        #[test]
+        fn s3d_reactor_color_grading_changes_the_picture() {
+            let Some((loaded, gpu)) = kit_level("levels\\multi\\s3d_reactor\\s3d_reactor", "s3d_reactor_color_grading_changes_the_picture") else { return };
+            let halo3 = loaded.scene.halo3.as_ref().expect("a Halo 3 frame");
+            let state = &halo3.state;
+            let layers: Vec<_> = state.camera_fx.scenario.iter().chain(state.camera_fx.palette.iter().filter_map(|(_, l)| l.as_ref())).collect();
+            let graded = layers.iter().find(|l| l.grading.value.enabled).copied().copied().expect("s3d_reactor names a grading tag");
+            println!("s3d_reactor grading: {:?}", graded.grading.value);
+            let values = camera_fx_values(Some(&graded), state.camera_fx.scenario.as_ref(), state.camera_fx.default.as_ref(), None);
+            assert!(values.grading.enabled);
+            let identity = CameraFxValues { grading: ColorGrading::OFF, ..values };
+            let plain = CameraFxValues { grading: ColorGrading { enabled: true, ..ColorGrading::OFF }, ..values };
+            let camera = crate::app::next::level::scene_build::starting_camera(&loaded.scene.scene);
+            let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+            let level: &LoadedLevel = &loaded;
+            let mut draw = |v: CameraFxValues| shoot(level, gpu, &mut caches, camera, Some(&move |view: &View| frame_with(level, view, &v.post_chain(), 0)), &|_| true);
+            let (with, without, control) = (draw(values), draw(identity), draw(plain));
+            let changed = differing_by(&with, &without, 2);
+            let same = differing_by(&control, &without, 2);
+            println!("  grading changes {changed} px; the no-block control {same} px");
+            assert!(same <= (SIZE[0] * SIZE[1] / 100) as usize, "an enabled grading with no block is about the identity ({same} px)");
+            assert!(changed >= 1000, "grading changed {changed} px");
+        }
     }
 }

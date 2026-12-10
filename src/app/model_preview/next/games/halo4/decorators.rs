@@ -700,6 +700,8 @@ pub struct H4DecoratorMaterial {
     /// The current throttle's `decorator fade dist scale`.
     throttle: f32,
     wind: Arc<H4DecoratorWind>,
+    /// The view's exposure (the level's camera fx per cluster).
+    exposure: Arc<super::level_frame::H4Exposure>,
 }
 
 impl H4DecoratorMaterial {
@@ -744,7 +746,7 @@ impl H4DecoratorMaterial {
         if let Some((_, v)) = self.values.iter().find(|(known, _)| known == name) {
             return Some(MemberValue::Value(Gen3Value::Floats(*v)));
         }
-        h4_frame_value(name).map(MemberValue::Value)
+        super::level_frame::h4_level_frame_value(&self.exposure, name).map(MemberValue::Value)
     }
 }
 
@@ -951,7 +953,8 @@ fn set_draw(p: &mut dyn TagProvider, source: &TagSource, shaders: &mut H4Shaders
 /// view whether it shows ([`H4DecoratorMaterial::drawn`]). `definitions` are
 /// by input set (`halo4_decorator_inputs_load`'s order, which
 /// `Halo4BspDecorators::sets` indexes); `sun_of` gives a BSP's baked sun;
-/// `throttle` the current `decorator fade dist scale`; `wind` the level's.
+/// `throttle` the current `decorator fade dist scale`; `wind` the level's;
+/// `exposure` the view's (every draw's `ps_view_exposure`).
 #[allow(clippy::too_many_arguments)]
 pub fn h4_decorators_layer(
     scene: &mut Scene,
@@ -963,6 +966,7 @@ pub fn h4_decorators_layer(
     sun_of: &dyn Fn(u8) -> Option<([f32; 3], [f32; 3])>,
     throttle: f32,
     wind: &Arc<H4DecoratorWind>,
+    exposure: &Arc<super::level_frame::H4Exposure>,
 ) -> H4DecoratorsBuilt {
     let mut out = H4DecoratorsBuilt::default();
     let mut sets: Vec<Option<Option<SetDraw>>> = (0..definitions.len()).map(|_| None).collect();
@@ -1023,6 +1027,7 @@ pub fn h4_decorators_layer(
                             radius: block.radius,
                             throttle,
                             wind: Arc::clone(wind),
+                            exposure: Arc::clone(exposure),
                         }),
                     });
                     // The block's bounds hold every placement's model box.

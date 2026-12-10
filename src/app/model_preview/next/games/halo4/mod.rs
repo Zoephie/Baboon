@@ -6,12 +6,22 @@
 //! placed objects and sky ([`objects`]), its decorators and the single-pass
 //! composite ([`decorators`]) and its light cones ([`light_cones`]).
 
+pub mod bloom;
+pub mod decals;
 pub mod decorators;
+pub mod effects;
+pub mod flares;
 pub mod fog;
+pub mod forward_lights;
+pub mod imposters;
 pub mod level_frame;
 pub mod light_cones;
+pub mod light_shafts;
 pub mod lights;
 pub mod materials;
 pub mod object_frame;
 pub mod objects;
+pub mod patchy_fog;
 pub mod shaders;
+pub mod shadows;
+pub mod water;

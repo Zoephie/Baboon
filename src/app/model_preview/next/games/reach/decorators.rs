@@ -36,6 +36,7 @@
 //! the wind texture binds black.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use blam_sim::decorators::decorator_bake_reach::{ReachDecoratorBlock, ReachDecoratorSetDefinition, ReachDecorators};
 use blam_sim::tag_files::TagProvider;
@@ -203,7 +204,9 @@ pub struct ReachDecoratorMaterial {
     texture: Option<MaterialTexture>,
     /// Constants by member name.
     values: Vec<(String, [f32; 4])>,
-    stops: f32,
+    /// The view's exposure in stops (`f32` bits), shared by every block
+    /// ([`ReachDecoratorsBuilt::stops`]).
+    stops: Arc<AtomicU32>,
 }
 
 impl ReachDecoratorMaterial {
@@ -223,7 +226,7 @@ impl ReachDecoratorMaterial {
                 let [x, y, z] = view.position;
                 return Some(MemberValue::Value(Gen3Value::Floats([x, y, z, 0.0])));
             }
-            "g_exposure" => return Some(MemberValue::Value(Gen3Value::Floats(stops_exposure(self.stops)))),
+            "g_exposure" => return Some(MemberValue::Value(Gen3Value::Floats(stops_exposure(f32::from_bits(self.stops.load(Ordering::Relaxed)))))),
             _ => {}
         }
         self.values.iter().find(|(known, _)| known == name).map(|(_, v)| MemberValue::Value(Gen3Value::Floats(*v)))
@@ -298,6 +301,16 @@ pub struct ReachDecoratorsBuilt {
     pub notes: Vec<String>,
     /// Stages the materials name.
     pub stages: Vec<ShaderStage>,
+    /// The exposure every block reads, in stops (`f32` bits): the level sets
+    /// it per view ([`Self::set_exposure_stops`]).
+    pub stops: Arc<AtomicU32>,
+}
+
+impl ReachDecoratorsBuilt {
+    /// The exposure every block's `g_exposure` takes from the next draw on.
+    pub fn set_exposure_stops(&self, stops: f32) {
+        self.stops.store(stops.to_bits(), Ordering::Relaxed);
+    }
 }
 
 /// The set `definition`'s draw: its model's subparts, its shader translated
@@ -348,7 +361,7 @@ pub fn reach_decorators_layer(
     sun: ([f32; 3], [f32; 3]),
     stops: f32,
 ) -> ReachDecoratorsBuilt {
-    let mut out = ReachDecoratorsBuilt::default();
+    let mut out = ReachDecoratorsBuilt { stops: Arc::new(AtomicU32::new(stops.to_bits())), ..ReachDecoratorsBuilt::default() };
     let mut sets: Vec<Option<Option<SetDraw>>> = (0..decorators.definitions.len()).map(|_| None).collect();
     let layout = match try_decorator_layout() {
         Ok(layout) => layout,
@@ -403,7 +416,7 @@ pub fn reach_decorators_layer(
                         stages: Arc::clone(&draw.stages),
                         texture: draw.texture.clone(),
                         values,
-                        stops,
+                        stops: Arc::clone(&out.stops),
                     }),
                 });
                 let lo = [x, y, z];

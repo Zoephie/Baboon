@@ -19,11 +19,18 @@
 //! after the transparents, into the lit target, before the composite), and
 //! adds [`EffectsLayer::instances`] to its visible set (a set that follows
 //! the camera has no fixed bounds to cull by).
+//!
+//! Distortion systems (W3) are attached like the rest: their materials
+//! answer only the distortion entry, so the particle stage skips them and
+//! the distortion stage ([`super::distortion`]) draws them
+//! ([`LayerCounts::distortions`] says whether a frame needs that stage).
+//! Halo 2's frame distortion draws through the particle stage when the frame
+//! gives the layer a copy of the frame ([`EffectsLayer::attach_reading`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::material::{CornerFeed, MaterialFeed, ParticleMaterial, left_out};
+use super::material::{CornerFeed, MaterialFeed, ParticleMaterial, distorts, left_out};
 use super::shader::{PARTICLE_ENTRY, pack_corners, particle_layout};
 use super::systems::{ParticleSet, SystemQuads, view_frame_of};
 use crate::app::model_preview::next::camera::View;
@@ -137,6 +144,13 @@ fn probe_frames(origin: [f32; 3]) -> Vec<ViewFrame> {
         .collect()
 }
 
+/// Whether `a` and `b` look from the same place the same way: a set's quads
+/// follow the view's frame alone, not its size (the distortion stage draws
+/// from the frame's view at half its size, which builds nothing again).
+fn same_frame(a: &View, b: &View) -> bool {
+    View { size: [0, 0], ..*a } == View { size: [0, 0], ..*b }
+}
+
 /// A set's corners for the views it is drawn from (module doc).
 pub struct SetFeed {
     state: Mutex<FeedState>,
@@ -157,7 +171,7 @@ impl SetFeed {
 
     /// The set's quads for `view`, kept for the next ask from the same view.
     fn refresh(state: &mut FeedState, view: &View) {
-        if state.view.as_ref() == Some(view) {
+        if state.view.as_ref().is_some_and(|last| same_frame(last, view)) {
             return;
         }
         let frame = view_frame_of(view);
@@ -199,6 +213,9 @@ pub struct LayerCounts {
     pub drawn: usize,
     /// Triangles when attached.
     pub triangles: usize,
+    /// Drawn systems that bend the scene (gen3 distortion): a frame with
+    /// any adds the distortion stages.
+    pub distortions: usize,
 }
 
 /// Particle sets in a scene (module doc).
@@ -218,6 +235,13 @@ impl EffectsLayer {
     /// camera), their soft fade reading `depth` (`None` for a game with no
     /// depth copy: Halo 2).
     pub fn attach(sets: Vec<ParticleSet>, scene: &mut Scene, view: &View, depth: Option<TargetRef>) -> Self {
+        Self::attach_reading(sets, scene, view, depth, None)
+    }
+
+    /// [`Self::attach`], Halo 2's frame distortions reading `frame_copy`
+    /// (a copy of the frame the frame makes before its particle stage:
+    /// `GLOBAL particle distortion`); without one they are left out.
+    pub fn attach_reading(sets: Vec<ParticleSet>, scene: &mut Scene, view: &View, depth: Option<TargetRef>, frame_copy: Option<TargetRef>) -> Self {
         let frame = view_frame_of(view);
         let mut layer = Self { feeds: Vec::with_capacity(sets.len()), instances: Vec::new(), set_instances: Vec::new(), notes: Vec::new(), counts: LayerCounts::default() };
         let mut left: HashMap<&'static str, usize> = HashMap::new();
@@ -251,7 +275,7 @@ impl EffectsLayer {
                     own += 1;
                     continue;
                 }
-                if let Some(why) = left_out(&look) {
+                if let Some(why) = left_out(&look, frame_copy.is_some()) {
                     *left.entry(why).or_default() += 1;
                     continue;
                 }
@@ -261,8 +285,15 @@ impl EffectsLayer {
                 }
                 layer.counts.drawn += 1;
                 layer.counts.triangles += most.get(quad.system).copied().unwrap_or(0) / 3;
+                if distorts(&look) {
+                    layer.counts.distortions += 1;
+                }
                 let fed = MaterialFeed { feed: Arc::clone(&feed) as Arc<dyn CornerFeed>, part: quad.system, sort_offset: offset };
-                scene.materials.push(MaterialEntry { passes: Arc::new(ParticleMaterial::new(look, lighting, stops, depth, fed)) });
+                let mut material = ParticleMaterial::new(look, lighting, stops, depth, fed);
+                if let Some(copy) = frame_copy {
+                    material = material.reading_frame(copy);
+                }
+                scene.materials.push(MaterialEntry { passes: Arc::new(material) });
                 let material = MaterialId(scene.materials.len() as u32 - 1);
                 let mesh = placeholder_mesh(capacity, material, place, reach_of(&quad.corners, origin));
                 let instance = add_part(scene, mesh, None);
@@ -273,7 +304,7 @@ impl EffectsLayer {
             layer.set_instances.push(own_instances);
         }
         if own > 0 {
-            layer.notes.push(format!("{own} particle systems draw through a material of their own (Halo 4), not drawn"));
+            layer.notes.push(format!("{own} particle systems draw through a material of their own (Halo 4: halo4_material)"));
         }
         for (why, count) in left {
             layer.notes.push(format!("{count} particle systems left out: {why}"));
@@ -338,6 +369,19 @@ mod tests {
         assert!((reach.min[0] - (5.0 - longest)).abs() < 1e-5 && (reach.max[1] - (1.0 + longest)).abs() < 1e-5);
         let rest = reach_of(&[], [7.0, 8.0, 9.0]);
         assert_eq!((rest.min, rest.max), ([7.0, 8.0, 9.0], [7.0, 8.0, 9.0]));
+    }
+
+    /// A view at another size is the same frame (the quads are kept); a
+    /// view moved or turned is not (the control).
+    #[test]
+    fn a_view_at_another_size_keeps_the_quads() {
+        let camera = FreeCamera { position: RealPoint3d { x: 1.0, y: 2.0, z: 3.0 }, yaw: 0.4, pitch: 0.1, fov_y: 1.0, speed: 1.0 };
+        let view = camera.view([640, 360]);
+        assert!(same_frame(&view, &View { size: [320, 180], ..view }));
+        assert!(!same_frame(&view, &FreeCamera { yaw: 0.5, ..camera }.view([640, 360])));
+        let mut moved = view;
+        moved.position[0] += 1.0;
+        assert!(!same_frame(&view, &moved));
     }
 
     struct Fixed;

@@ -28,6 +28,17 @@
 //!   `simple_light_count` 0 ahead of them (`ReachPassHooks::light_value`
 //!   with no inline lights). A level draw takes its instance's
 //!   [`ReachObjectLighting`] through [`reach_level_global`].
+//! - **Inlined and re-render lights** (W6's [`super::lights`], wired here by
+//!   W7b): a level draw's static passes read the view's inline lights as
+//!   `simple_light_count` / `simple_lights` (`add_simple_light_callback`,
+//!   X `0x826A4C90`); a re-render light's draw (one of
+//!   [`super::lights::DYNAMIC_LIGHT_ENTRIES`]) takes the method's
+//!   `dynamic_light_hq_shadows` pass (else `dynamic_light`), additive, with
+//!   that light as simple light 0, `Shadow_Projection`,
+//!   `p_vmf_lighting_constant_1`, `dynamic_light_shadowing` and the light's
+//!   map at `shadow_depth_map_1` (kit `templated\entry_points.hlsl`
+//!   `default_dynamic_light_ps`; `shadows\shadow_generate.hlsl` names the
+//!   sampler); the gel reads white.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -65,6 +76,10 @@ pub const LIT: EntryName = EntryName("reach_object_lit");
 /// A decal whose `render_pass` is `post_lighting` answers [`LIT`] instead and
 /// sorts with the transparents.
 pub const DECAL: EntryName = EntryName("reach_albedo_decal");
+
+/// A re-render light's draw: the method's `dynamic_light` pass, whichever of
+/// [`super::lights::DYNAMIC_LIGHT_ENTRIES`] the stage asks for.
+pub const DYNAMIC_LIGHT: EntryName = EntryName("reach_dynamic_light");
 
 /// `_z_buffer_mode_decals`' bias as the GL preview sets it
 /// (`polygon_offset(DECAL_SLOPE_BIAS = -0.5, DECAL_DEPTH_BIAS (-0.000005) ×
@@ -104,7 +119,61 @@ pub fn post_lighting_decal_state(blend: Gen3Blend, two_sided: bool) -> PassState
 /// transparents (the part's kind picks the stage).
 fn canonical(entry: EntryName) -> EntryName {
     use super::level_frame::{STATIC_LIGHTING, TRANSPARENT};
-    if entry == STATIC_LIGHTING || entry == TRANSPARENT { LIT } else { entry }
+    if entry == STATIC_LIGHTING || entry == TRANSPARENT {
+        LIT
+    } else if super::lights::DYNAMIC_LIGHT_ENTRIES.contains(&entry) {
+        DYNAMIC_LIGHT
+    } else {
+        entry
+    }
+}
+
+/// The rmdf entry a re-render light's draw takes: `dynamic_light_hq_shadows`
+/// where the definition has it (MCC's `high_quality_shadows` globals, 1 by
+/// default, 1-reach §1.3), else `dynamic_light`; `None` with neither.
+pub fn dynamic_light_entry(entry_points: &[String]) -> Option<&'static str> {
+    ["dynamic_light_hq_shadows", "dynamic_light"].into_iter().find(|entry| entry_points.iter().any(|known| known == entry))
+}
+
+/// Whether uniform `name` is the static passes' `simple_lights` rows.
+fn is_simple_lights(name: &str) -> bool {
+    name == "simple_lights" || name.ends_with(".simple_lights") || name.ends_with("_simple_lights")
+}
+
+/// The level's inline and re-render lights a material reads, and the
+/// re-render lights' shadow map.
+#[derive(Default, Clone)]
+pub struct SimpleLightBindings {
+    pub inline: Option<Arc<super::lights::ReachInlineLights>>,
+    pub rerender: Option<Arc<super::lights::ReachRerenderLights>>,
+    pub map: Option<crate::app::model_preview::next::stages::desc::TargetRef>,
+}
+
+/// What a draw's simple-light globals are, by name, for `entry` (the stage's
+/// own entry): a re-render light's draw reads its light (simple light 0) and
+/// shadow constants, every other draw the view's inline lights; `None` for
+/// a name that is not theirs, or with no lights set.
+pub fn simple_light_global(name: &str, entry: EntryName, lights: &SimpleLightBindings) -> Option<Gen3Value> {
+    let dynamic = lights.rerender.as_ref().and_then(|r| r.constants(entry));
+    if let Some(d) = &dynamic {
+        match name {
+            // HLSL row i of `mul(p, Shadow_Projection)` is column i of the
+            // column-major matrix (as `View_Projection`'s bytes).
+            "Shadow_Projection" => return Some(Gen3Value::FloatArray(d.shadow_projection.to_vec())),
+            "p_vmf_lighting_constant_1" => return Some(Gen3Value::Floats(d.shadow_forward)),
+            "dynamic_light_shadowing" => return Some(Gen3Value::Integer(i32::from(d.shadowing))),
+            _ => {}
+        }
+    }
+    let inline = lights.inline.as_ref().map(|i| i.constants());
+    let simple = dynamic.as_ref().map(|d| &d.simple).or(inline.as_deref())?;
+    if name == "simple_light_count" {
+        Some(Gen3Value::Integer(simple.count as i32))
+    } else if is_simple_lights(name) {
+        Some(Gen3Value::FloatArray(simple.rows.clone()))
+    } else {
+        None
+    }
 }
 
 /// The shader group `c_render_method::get_culling_mode` draws with no face
@@ -486,12 +555,44 @@ pub struct ReachMaterial {
     /// cube, as the object view does).
     cubemaps: Mutex<Option<Arc<ReachCubemapTable>>>,
     shadow_mask: Mutex<Option<crate::app::model_preview::next::stages::desc::TargetRef>>,
+    /// The level's inline and re-render lights ([`Self::set_simple_lights`]).
+    simple_lights: Mutex<SimpleLightBindings>,
 }
 
 impl std::fmt::Debug for ReachMaterial {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReachMaterial").field("entries", &self.entries).field("blend", &self.gen3.blend).finish()
     }
+}
+
+/// One rmdf entry's pass translated on `spec`'s vertex and patched for
+/// `depth`: its vertex and fragment ids, its interface, and the stages to
+/// keep.
+#[allow(clippy::type_complexity)]
+fn translate_entry(
+    shaders: &mut ReachShaders,
+    definition: &crate::app::model_preview::gen3::shaders::Gen3Definition,
+    options: &[usize],
+    name: &str,
+    spec: &ReachVertexSpec,
+    depth: DepthConvention,
+    states: &[(&str, u32)],
+) -> Result<(ShaderId, Option<ShaderId>, Arc<WgpuInterface>, Vec<ShaderStage>), String> {
+    let translated = shaders.method_pass(definition, options, name, spec.vertex, states)?;
+    let interface = translated.interface.clone().ok_or_else(|| format!("{name}: a pass without an interface"))?;
+    attributes_fed_by(&interface, spec.semantics).map_err(|why| format!("{} {name}: {why}", definition.path))?;
+    let mut stages = Vec::new();
+    let mut stage_of = |id, kind: Stage| -> Result<_, String> {
+        let kept = shaders.stage(id).ok_or_else(|| format!("{name}: a stage the translator did not keep"))?;
+        let text = patch_stage(&kept.source, kind, depth).map_err(|why| format!("{} {name}: {why}", definition.path))?;
+        let stage = ShaderStage { label: "reach object", source: StageSource::Glsl { source: Arc::from(text), fragment: kind == Stage::Pixel }, entry: "main".to_owned() };
+        let id = stage.id();
+        stages.push(stage);
+        Ok(id)
+    };
+    let vertex = stage_of(translated.vertex, Stage::Vertex)?;
+    let fragment = translated.fragment.map(|id| stage_of(id, Stage::Pixel)).transpose()?;
+    Ok((vertex, fragment, interface, stages))
 }
 
 /// The entries a decal family draws: its `default` at [`DECAL`] before the
@@ -505,6 +606,35 @@ impl ReachMaterial {
     /// The level frame's shadow mask the lit passes read (`shadow_mask.fx`); `None` reads none.
     pub fn set_shadow_mask(&self, mask: Option<crate::app::model_preview::next::stages::desc::TargetRef>) {
         *self.shadow_mask.lock().unwrap_or_else(PoisonError::into_inner) = mask;
+    }
+
+    /// The level's inline lights (the static passes' `simple_lights`), its
+    /// re-render lights (the [`DYNAMIC_LIGHT`] draws) and their shadow map.
+    pub fn set_simple_lights(&self, inline: Option<Arc<super::lights::ReachInlineLights>>, rerender: Option<Arc<super::lights::ReachRerenderLights>>, map: Option<crate::app::model_preview::next::stages::desc::TargetRef>) {
+        *self.simple_lights.lock().unwrap_or_else(PoisonError::into_inner) = SimpleLightBindings { inline, rerender, map };
+    }
+
+    /// Whether it draws re-render lights ([`Self::add_dynamic_light`]).
+    pub fn has_dynamic_light(&self) -> bool {
+        self.entry_pass(DYNAMIC_LIGHT).is_some()
+    }
+
+    /// Add `method`'s re-render light pass ([`dynamic_light_entry`]) on
+    /// `spec`'s vertex: additive (`pass_state` of an additive blend: depth
+    /// tested, not written, RGB). An error leaves the material as it was.
+    pub fn add_dynamic_light(&mut self, shaders: &mut ReachShaders, method: &RenderMethod, spec: &ReachVertexSpec, depth: DepthConvention, two_sided: bool) -> Result<(), String> {
+        let definition = shaders.definition(&method.definition_path).ok_or_else(|| format!("{} did not read", method.definition_path))?;
+        let name = dynamic_light_entry(&definition.entry_points).ok_or_else(|| format!("{} has no dynamic_light entry", definition.path))?;
+        let options: Vec<usize> = method.options.iter().map(|option| (*option).max(0) as usize).collect();
+        let groups = sampler_groups(&self.gen3);
+        let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
+        let (vertex, fragment, interface, stages) = translate_entry(shaders, &definition, &options, name, spec, depth, &states)?;
+        let state = pass_state(LIT, Gen3Blend::Additive, two_sided);
+        let pass = PassRef { vertex, fragment, layout: spec.layout.id(), interface: Some(interface.clone()), state };
+        self.stages.extend(stages);
+        self.passes.push(EntryPass { entry: DYNAMIC_LIGHT, pass, interface });
+        self.entries.push((DYNAMIC_LIGHT, name.to_owned()));
+        Ok(())
     }
 
     /// `method` with `gen3`, the GL preview's material for it: its passes
@@ -548,19 +678,8 @@ impl ReachMaterial {
         let layout = spec.layout.id();
         let (mut passes, mut stages, mut entries) = (Vec::new(), Vec::new(), Vec::new());
         for &(entry, name) in wanted {
-            let translated = shaders.method_pass(&definition, &options, name, spec.vertex, &states)?;
-            let interface = translated.interface.clone().ok_or_else(|| format!("{name}: a pass without an interface"))?;
-            attributes_fed_by(&interface, spec.semantics).map_err(|why| format!("{} {name}: {why}", definition.path))?;
-            let mut stage_of = |id, kind: Stage| -> Result<_, String> {
-                let kept = shaders.stage(id).ok_or_else(|| format!("{name}: a stage the translator did not keep"))?;
-                let text = patch_stage(&kept.source, kind, depth).map_err(|why| format!("{} {name}: {why}", definition.path))?;
-                let stage = ShaderStage { label: "reach object", source: StageSource::Glsl { source: Arc::from(text), fragment: kind == Stage::Pixel }, entry: "main".to_owned() };
-                let id = stage.id();
-                stages.push(stage);
-                Ok(id)
-            };
-            let vertex = stage_of(translated.vertex, Stage::Vertex)?;
-            let fragment = translated.fragment.map(|id| stage_of(id, Stage::Pixel)).transpose()?;
+            let (vertex, fragment, interface, made) = translate_entry(shaders, &definition, &options, name, spec, depth, &states)?;
+            stages.extend(made);
             let state = match (decal, entry == DECAL) {
                 (true, true) => decal_state(gen3.blend, two_sided, gen3.decal_modulates_specular),
                 (true, false) => post_lighting_decal_state(gen3.blend, two_sided),
@@ -581,7 +700,7 @@ impl ReachMaterial {
             entries.push((entry, name.to_owned()));
         }
         let albedo_decal = decal && !gen3.after_lighting;
-        Ok(Self { gen3, passes, stages, object: Mutex::new(None), node_maps: Mutex::new(None), lights: Mutex::new(None), entries, level, albedo_decal, stops: AtomicU32::new(0), dynamic: Vec::new(), cubemaps: Mutex::new(None), shadow_mask: Mutex::new(None) })
+        Ok(Self { gen3, passes, stages, object: Mutex::new(None), node_maps: Mutex::new(None), lights: Mutex::new(None), entries, level, albedo_decal, stops: AtomicU32::new(0), dynamic: Vec::new(), cubemaps: Mutex::new(None), shadow_mask: Mutex::new(None), simple_lights: Mutex::new(SimpleLightBindings::default()) })
     }
 
     pub fn register(&self, cache: &mut ShaderCache) {
@@ -671,6 +790,14 @@ impl ReachMaterial {
                 write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::FloatArray(rows)));
                 continue;
             }
+            // A matrix the globals carry as its four columns (`Shadow_Projection`).
+            if member.ty == ValueType::Mat4
+                && let Some(Gen3Value::FloatArray(columns)) = values.globals.get(&member.name)
+                && columns.len() == 4
+            {
+                write_member(&mut bytes, member, &MemberValue::Matrix(std::array::from_fn(|i| columns[i / 4][i % 4])));
+                continue;
+            }
             if let Some(value) = self.value(&member.name, values) {
                 write_member(&mut bytes, member, &value);
             }
@@ -736,7 +863,7 @@ impl ReachMaterial {
         *self.lights.lock().unwrap_or_else(PoisonError::into_inner) = Some(lights);
     }
 
-    fn draw_values(&self, draw: &DrawContext<'_>) -> Arc<ReachObjectValues> {
+    fn draw_values(&self, draw: &DrawContext<'_>, entry: EntryName) -> Arc<ReachObjectValues> {
         if let Some(object) = self.object.lock().unwrap_or_else(PoisonError::into_inner).clone() {
             return object;
         }
@@ -756,6 +883,7 @@ impl ReachMaterial {
         let level = self.level.as_deref();
         let stops = f32::from_bits(self.stops.load(Ordering::Relaxed));
         let shadow_mask = *self.shadow_mask.lock().unwrap_or_else(PoisonError::into_inner);
+        let simple_lights = self.simple_lights.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let globals = self
             .uniform_names()
             .into_iter()
@@ -764,7 +892,11 @@ impl ReachMaterial {
                     "g_exposure" => Some(Gen3Value::Floats(stops_exposure(stops))),
                     "g_alt_exposure" => Some(Gen3Value::Floats(stops_alt_exposure(stops))),
                     "shadow_mask_enabled" if shadow_mask.is_some() => Some(Gen3Value::Integer(1)),
-                    _ => level.and_then(|level| level_uniform(name, level, lighting)).or_else(|| reach_level_global(name, view, light)),
+                    // Ahead of `reach_level_global`, which answers
+                    // `simple_light_count` 0.
+                    _ => simple_light_global(name, entry, &simple_lights)
+                        .or_else(|| level.and_then(|level| level_uniform(name, level, lighting)))
+                        .or_else(|| reach_level_global(name, view, light)),
                 };
                 value.map(|value| (name.to_owned(), value))
             })
@@ -786,7 +918,8 @@ impl ReachMaterial {
 
     /// `interface`'s textures in binding order, each with the sampler of the
     /// slot its position names (B-5's rule).
-    fn pass_textures(&self, interface: &WgpuInterface, values: &ReachObjectValues, cubemap: Option<&MaterialTexture>) -> Vec<MaterialTexture> {
+    fn pass_textures(&self, interface: &WgpuInterface, values: &ReachObjectValues, cubemap: Option<&MaterialTexture>, dynamic_light: bool) -> Vec<MaterialTexture> {
+        let rerender_map = if dynamic_light { self.simple_lights.lock().unwrap_or_else(PoisonError::into_inner).map } else { None };
         let mut bindings: Vec<_> = interface.textures.iter().collect();
         bindings.sort_by_key(|binding| binding.binding);
         let resolved: Vec<_> = bindings
@@ -797,7 +930,18 @@ impl ReachMaterial {
                     .then(|| *self.shadow_mask.lock().unwrap_or_else(PoisonError::into_inner))
                     .flatten()
                     .map(|target| MaterialTexture::frame(target, crate::app::model_preview::next::gpu::SamplerState::point_clamp()));
-                let lightmap = dynamic.or(mask).or_else(|| self.level.as_deref().and_then(|level| level_texture(&binding.name, level)));
+                // A re-render light's draw: its map (point, clamped) and a
+                // white gel.
+                let light = if !dynamic_light {
+                    None
+                } else if engine_name(&binding.name).ends_with("shadow_depth_map_1") {
+                    rerender_map.map(|target| MaterialTexture::frame(target, crate::app::model_preview::next::gpu::SamplerState::point_clamp()))
+                } else if binding.name.ends_with("dynamic_light_gel_texture") {
+                    Some(crate::app::model_preview::next::games::halo3::level_frame::constant_texture(binding.kind, [255; 4]))
+                } else {
+                    None
+                };
+                let lightmap = dynamic.or(mask).or(light).or_else(|| self.level.as_deref().and_then(|level| level_texture(&binding.name, level)));
                 let bound = match lightmap {
                     Some(texture) => (texture.key, texture.source, texture.sampler),
                     None => bound_texture(&self.gen3, &binding.name, binding.kind, self.animated_frame(&binding.name, values)),
@@ -849,7 +993,7 @@ impl MaterialPasses for ReachMaterial {
 
     fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
         let Some(pass) = self.entry_pass(canonical(entry)) else { return Vec::new() };
-        self.pass_textures(&pass.interface, &self.draw_values(draw), self.draw_cubemap(draw).as_ref())
+        self.pass_textures(&pass.interface, &self.draw_values(draw, entry), self.draw_cubemap(draw).as_ref(), canonical(entry) == DYNAMIC_LIGHT)
     }
 
     /// A structure pass reading `per_vertex_lightprobe_buffer` binds its
@@ -867,7 +1011,7 @@ impl MaterialPasses for ReachMaterial {
         let Some(block) = self.entry_pass(canonical(entry)).and_then(|pass| pass.interface.block.as_ref()) else { return Vec::new() };
         let maps = self.node_maps.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let map = maps.as_deref().and_then(|maps| maps.get(&(draw.mesh.0, draw.part)));
-        self.block_bytes(block, &self.draw_values(draw), map.map(|map| &map[..]))
+        self.block_bytes(block, &self.draw_values(draw, entry), map.map(|map| &map[..]))
     }
 
     fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
@@ -1027,6 +1171,65 @@ mod tests {
         assert_eq!(level_uniform("g_exposure", &level, instance), None);
         assert!(level_texture("GlobalTexture_lightprobe_hdr_color_ps", &level).is_none(), "no map given");
         assert!(level_texture("base_map", &level).is_none());
+    }
+
+    fn simple_light(position: [f32; 3]) -> super::super::lights::ReachSimpleLight {
+        super::super::lights::ReachSimpleLight {
+            bsp: 0,
+            instance: 0,
+            position,
+            forward: [0.0, 0.0, -1.0],
+            up: [1.0, 0.0, 0.0],
+            color: [2.0, 1.0, 0.5],
+            cone: super::super::lights::inline_cone(Some((0.5f32.cos(), 4.0)), 2.0),
+            far: [1.0, 5.0],
+            fade_out: 100.0,
+            fade_start: 50.0,
+            spot: true,
+        }
+    }
+
+    /// The static passes read the view's inline lights (count and the 40
+    /// rows) ahead of `reach_level_global`'s 0; a re-render light's entry
+    /// reads its own light as light 0 with its shadow constants; the
+    /// controls: with no lights set nothing answers (the fallback's 0
+    /// stands), and a static draw never reads `Shadow_Projection`.
+    #[test]
+    fn simple_light_globals_follow_the_draw() {
+        use super::super::lights::{DYNAMIC_LIGHT_ENTRIES, ReachInlineLights, ReachRerenderLights};
+        use super::super::level_frame::STATIC_LIGHTING;
+        let view = View { size: [800, 600], position: [0.0, 0.0, 0.0], ..View::default() };
+        assert_eq!(simple_light_global("simple_light_count", STATIC_LIGHTING, &SimpleLightBindings::default()), None, "control: no lights set");
+        let inline = Arc::new(ReachInlineLights::new(vec![simple_light([0.0, 0.0, 3.0]), simple_light([0.0, 1.0, 3.0])], 8));
+        inline.set_view(&view);
+        let rerender = Arc::new(ReachRerenderLights::new(vec![simple_light([5.0, 0.0, 3.0])], 8, false));
+        let _ = rerender.stages(&view, crate::app::model_preview::next::stages::desc::TargetRef::Frame(30));
+        let bindings = SimpleLightBindings { inline: Some(inline), rerender: Some(rerender), map: None };
+        assert_eq!(simple_light_global("simple_light_count", STATIC_LIGHTING, &bindings), Some(Gen3Value::Integer(2)));
+        let Some(Gen3Value::FloatArray(rows)) = simple_light_global("simple_lights", STATIC_LIGHTING, &bindings) else { panic!("rows") };
+        assert_eq!(rows.len(), 40);
+        assert_eq!(simple_light_global("Shadow_Projection", STATIC_LIGHTING, &bindings), None, "control: a static draw");
+        let entry = DYNAMIC_LIGHT_ENTRIES[0];
+        assert_eq!(simple_light_global("simple_light_count", entry, &bindings), Some(Gen3Value::Integer(1)), "the re-render light alone, as light 0");
+        let Some(Gen3Value::FloatArray(columns)) = simple_light_global("Shadow_Projection", entry, &bindings) else { panic!("a projection") };
+        assert_eq!(columns.len(), 4);
+        assert_eq!(simple_light_global("dynamic_light_shadowing", entry, &bindings), Some(Gen3Value::Integer(1)), "a spot casts");
+        assert_eq!(simple_light_global("simple_light_count", DYNAMIC_LIGHT_ENTRIES[1], &bindings), Some(Gen3Value::Integer(2)), "an unused slot reads the inline lights");
+        assert_eq!(reach_level_global("simple_light_count", &view, None), Some(Gen3Value::Integer(0)), "the fallback these come ahead of");
+    }
+
+    /// Every re-render light slot reaches the material's `dynamic_light`
+    /// pass; the definition's `dynamic_light_hq_shadows` wins over
+    /// `dynamic_light`; neither, none.
+    #[test]
+    fn dynamic_light_entries_reach_the_pass() {
+        for entry in super::super::lights::DYNAMIC_LIGHT_ENTRIES {
+            assert_eq!(canonical(entry), DYNAMIC_LIGHT);
+        }
+        assert_eq!(dynamic_light_entry(&definition(&["dynamic_light", "dynamic_light_hq_shadows"])), Some("dynamic_light_hq_shadows"));
+        assert_eq!(dynamic_light_entry(&definition(&["albedo", "dynamic_light"])), Some("dynamic_light"));
+        assert_eq!(dynamic_light_entry(&definition(&["albedo"])), None);
+        assert!(is_simple_lights("simple_lights") && !is_simple_lights("simple_light_count"));
     }
 
     /// A draw takes its instance's own image, else its cluster's; another

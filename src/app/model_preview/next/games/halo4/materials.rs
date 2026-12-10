@@ -64,6 +64,25 @@ pub const LIT: EntryName = EntryName("halo4_lit");
 /// `opaque_alpha_blend`'s fringe: its opaque parts again among the
 /// transparents, under `alpha_blend`.
 pub const FRINGE: EntryName = EntryName("halo4_fringe");
+/// A forward spot's re-draw (`RenderSpotlightInternal`, pass 5: the
+/// `midnight_spotlight` technique; `super::forward_lights`).
+pub const SPOTLIGHT: EntryName = EntryName("halo4_spotlight");
+
+/// The forward spot's state (`RenderSpotlightInternal` X `0x83AE0488`): z
+/// tested, not written (z mode 5), colour added (`SetBlendReturnColor` for a
+/// light of positive colour), RGB written, back faces culled unless
+/// `two_sided`.
+pub fn spotlight_state(two_sided: bool) -> crate::app::model_preview::next::gpu::PassState {
+    use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
+    let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+    crate::app::model_preview::next::gpu::PassState {
+        blend: [BlendKey::new(Some(wgpu::BlendState { color: add, alpha: add })); 4],
+        depth_write: false,
+        cull: if two_sided { CullKey::NONE } else { CullKey::BACK },
+        write_mask: [wgpu::ColorWrites::COLOR.bits() as u8; 4],
+        ..crate::app::model_preview::next::gpu::PassState::opaque()
+    }
+}
 
 /// Bytes of one [`h4_skinned_layout`] vertex.
 pub const H4_SKINNED_STRIDE: u32 = 96;
@@ -356,7 +375,7 @@ impl H4Material {
                 let vertex_id = stage_of(translated.vertex, Stage::Vertex)?;
                 let fragment = translated.fragment.map(|id| stage_of(id, Stage::Pixel)).transpose()?;
                 let blend = if entry == FRINGE { Gen3Blend::AlphaBlend } else { gen3.blend };
-                let mut state = pass_state(if entry == ALBEDO { ALBEDO } else { LIT }, blend, two_sided);
+                let mut state = if entry == SPOTLIGHT { spotlight_state(two_sided) } else { pass_state(if entry == ALBEDO { ALBEDO } else { LIT }, blend, two_sided) };
                 // Structure and objects laid over decorator-stamped albedo
                 // clear the decorator bit, so stage 12 composites only
                 // decorators still in view (H4-C, notes-h4-b-halo4.md).

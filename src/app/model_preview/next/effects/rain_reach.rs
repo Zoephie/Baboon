@@ -36,6 +36,7 @@
 //! meet the scene through the depth test only (the game also kills a drop
 //! that touches the depth within half the collision range).
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use blam_sim::effects::rain_reach::{
@@ -142,11 +143,25 @@ pub struct RainFeed {
     occluders: Arc<[RainOccluder]>,
     /// The virtual offset state, from the load camera.
     state: [f32; 3],
-    exposure: f32,
-    cache: Mutex<(Option<View>, Option<StorageData>)>,
+    /// `g_exposure.x` at the view's stops (`f32` bits), set per view
+    /// ([`Self::set_exposure_stops`]).
+    exposure: AtomicU32,
+    /// The last view's corners, with the exposure (bits) they were made at.
+    cache: Mutex<(Option<(View, u32)>, Option<StorageData>)>,
 }
 
 impl RainFeed {
+    /// The drops' colour exposure from the next view on: `g_exposure.x` at
+    /// `stops` (the level's camera effects for the view's cluster).
+    pub fn set_exposure_stops(&self, stops: f32) {
+        self.exposure.store(stops_exposure(stops)[0].to_bits(), Ordering::Relaxed);
+    }
+
+    /// The drops' colour exposure (`g_exposure.x`).
+    pub fn exposure(&self) -> f32 {
+        f32::from_bits(self.exposure.load(Ordering::Relaxed))
+    }
+
     /// The live drops' quads seen from `view`.
     pub(in crate::app::model_preview) fn corners_for(&self, view: &ViewFrame) -> Vec<ParticleCorner> {
         let p = &self.params;
@@ -167,7 +182,7 @@ impl RainFeed {
         for (index, &noise) in self.noise.iter().enumerate() {
             let cube = drop_cube(index, noise, offset);
             if drop_alive_still(cube, cube_velocity, center, density, &occlusion) {
-                drop_corners(drop_world(cube, center, density), 1.0, view.eye, motion, p, self.exposure, &mut out);
+                drop_corners(drop_world(cube, center, density), 1.0, view.eye, motion, p, self.exposure(), &mut out);
             }
         }
         out
@@ -178,9 +193,10 @@ impl CornerFeed for RainFeed {
     fn corners(&self, part: usize, view: &View) -> StorageData {
         let _ = part;
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-        if cache.0.as_ref() != Some(view) || cache.1.is_none() {
+        let key = (*view, self.exposure.load(Ordering::Relaxed));
+        if cache.0 != Some(key) || cache.1.is_none() {
             let corners = self.corners_for(&view_frame_of(view));
-            *cache = (Some(*view), Some(StorageData::new(Arc::from(pack_corners(&corners)))));
+            *cache = (Some(key), Some(StorageData::new(Arc::from(pack_corners(&corners)))));
         }
         cache.1.clone().unwrap_or_else(|| StorageData::new(Arc::from(Vec::new())))
     }
@@ -279,7 +295,7 @@ impl ReachRainLayer {
         let look = SpriteShader { base_map: Some(image), samplers: [None; 4], ..SpriteShader::plain(Gen3Blend::PreMultiplied) };
         let frame = view_frame_of(camera);
         let state = still_virtual_state(frame.eye, frame.forward, p.density, p.velocity(), STILL_FRAME_SECONDS);
-        let feed = Arc::new(RainFeed { params: p.clone(), noise, occluders, state, exposure: stops_exposure(stops)[0], cache: Mutex::new((None, None)) });
+        let feed = Arc::new(RainFeed { params: p.clone(), noise, occluders, state, exposure: AtomicU32::new(stops_exposure(stops)[0].to_bits()), cache: Mutex::new((None, None)) });
         let fed = MaterialFeed { feed: Arc::clone(&feed) as Arc<dyn CornerFeed>, part: 0, sort_offset: 0.0 };
         let inner = ParticleMaterial::new(Arc::new(look), [[0.0; 4]; 10], stops, None, fed);
         scene.materials.push(MaterialEntry { passes: Arc::new(RainDropMaterial { inner }) });
@@ -373,7 +389,7 @@ mod tests {
         let p = params();
         let noise = (0..DROP_COUNT).map(|i| ((i * 37) % 256) as f32 / 256.0).collect();
         let state = still_virtual_state([0.0; 3], [1.0, 0.0, 0.0], p.density, p.velocity(), STILL_FRAME_SECONDS);
-        RainFeed { params: p, noise, occluders: Arc::from(occluders), state, exposure: 1.0, cache: Mutex::new((None, None)) }
+        RainFeed { params: p, noise, occluders: Arc::from(occluders), state, exposure: AtomicU32::new(1.0f32.to_bits()), cache: Mutex::new((None, None)) }
     }
 
     /// In the open the drops draw around the camera; under a roof 50 wu up
@@ -387,6 +403,23 @@ mod tests {
         assert!(open.len() > 600, "drops in the open");
         let roof = roof_over([0.0; 3], 100.0);
         assert!(feed(vec![roof]).corners_for(&view).is_empty(), "under the roof: none");
+    }
+
+    /// Per view: the drops' colour takes the exposure set for the view
+    /// (`g_exposure.x` at its stops); the control: the colour at the first
+    /// exposure differs.
+    #[test]
+    fn the_drops_take_the_views_exposure() {
+        let view = ViewFrame { eye: [0.0; 3], forward: [1.0, 0.0, 0.0], right: [0.0, -1.0, 0.0], up: [0.0, 0.0, 1.0] };
+        let rain = feed(Vec::new());
+        let before = rain.corners_for(&view);
+        rain.set_exposure_stops(3.0);
+        assert_eq!(rain.exposure(), stops_exposure(3.0)[0]);
+        let after = rain.corners_for(&view);
+        assert!(!before.is_empty() && before.len() == after.len());
+        let ratio = after[0].color[0] / before[0].color[0];
+        assert!((ratio - stops_exposure(3.0)[0]).abs() < 1e-4, "exposure 1 → {}: ratio {ratio}", stops_exposure(3.0)[0]);
+        assert_ne!(before[0].color, after[0].color, "control: the first exposure's colour");
     }
 
     /// Two triangles `half` wu about `camera`'s xy, 50 wu above it.

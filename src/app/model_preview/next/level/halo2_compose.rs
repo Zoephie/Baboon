@@ -47,17 +47,38 @@
 //! the `h2 water` stage draws on its own each view (the grid follows the
 //! camera; `render_water` is not cluster-gated).
 //!
-//! Not composed yet: patchy fog, lights and lightmap shadows, lens flares,
-//! weather; objects' change colours, poses and functions. The water's
-//! reflection target is cleared to the horizon colour and the view's sky
-//! drawn into it from the mirrored camera before the water stage.
+//! Patchy fog (W9, `games::halo2::patchy_fog`): the view's `render_fog`
+//! patchy values (with the planar fog's block folded in), the tag read at
+//! load, the layer and composite passes placed before or after the sorted
+//! transparents by the tag's `sort behind transparents`. The
+//! self-illumination bloom layer (render layer 17) is staged after them
+//! when any part draws it (`F` then 1).
+//!
+//! Objects' change colours and functions (W9b): each object chooses its
+//! four colours as `object_new` does (`object_choose_change_colors`, the
+//! engine's `object_change_colors_halo2`: the placement's overrides, else a
+//! pick hashed from its origin among the permutations of its variant), and
+//! each draw works them by the object's function values
+//! (`object_compute_change_colors`), which the passes' animations also
+//! read by name (the object preview's evaluator, idle inputs).
+//!
+//! Weather (W9b, `games::halo2::weather`): every weather palette entry a
+//! cluster names, its systems' still fields drawn by an `h2 weather` stage
+//! before the transparents for the entries the view's clusters name.
+//!
+//! Not composed yet: lights and lightmap shadows, lens flares, background
+//! weather plates, objects' poses (notes-w9b.md). The water's reflection
+//! target is cleared to the horizon colour and the view's sky drawn into it
+//! from the mirrored camera before the water stage.
 
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use blam_sim::objects::object_change_colors_halo2::{Halo2ChangeColors, choose_change_colors, halo2_change_colors_load};
 use blam_sim::physics::collisions::LeafLocator as _;
+use blam_sim::render::render_patchy_fog_halo2::{PatchyFogDefinition, halo2_patchy_fog_load, patchy_fog_draws, render_patchy_fog};
 use blam_sim::render::render_primitive_halo2::{SectionKind, SectionPartDraw};
 use blam_sim::scenario::scenario_constants::BspIndex;
 use blam_sim::scenario::scenario_fog_halo2::{FogMode, Halo2FogLevel, Halo2RenderFog, gamma as fog_gamma};
@@ -73,13 +94,14 @@ use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::free::FREE_CAMERA_NEAR;
 use crate::app::model_preview::next::games::halo2::level::{
-    DEFAULT_LIGHTMAP, H2FogShared, H2FogView, H2InstanceData, H2Instances, H2LevelPassMaterial, H2Placement, bitmap_texture, fog_rows, h2_level_layout, lightmap_texture, model_vertex_bytes,
+    DEFAULT_LIGHTMAP, H2FogShared, H2FogView, H2InstanceData, H2Instances, H2ObjectState, H2LevelPassMaterial, H2Placement, bitmap_texture, fog_rows, h2_level_layout, lightmap_texture, model_vertex_bytes,
     structure_vertex_bytes,
 };
 use crate::app::model_preview::next::games::halo2::level_frame::{
     H2AtmosphericFog, H2Bloom, H2LevelOptions, H2LevelScreens, entries, gamma_constants, h2_level_frame, h2_world_visible, z_target_stage,
 };
 use crate::app::model_preview::next::games::halo2::object_frame::layer_entry;
+use crate::app::model_preview::next::games::halo2::patchy_fog::{H2PatchyShared, H2PatchyView, PATCHY_LAYERS_INDEX, PATCHY_LAYERS_TARGET, layers_size, patchy_entries, patchy_materials};
 use crate::app::model_preview::next::games::halo2::screen::{LINEAR_CLAMP, screen_instance, screen_quad};
 use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
@@ -99,7 +121,7 @@ use crate::core::source::TagSource;
 pub const H2_Z_FAR: f32 = 1024.0;
 
 /// The composed layers' names, as [`InstanceOrigin::Layer`] numbers them.
-pub const LAYERS: [&str; 7] = ["halo2 structure", "halo2 skies", "halo2 screen", "halo2 objects", "halo2 decals", "halo2 decorators", "halo2 water"];
+pub const LAYERS: [&str; 9] = ["halo2 structure", "halo2 skies", "halo2 screen", "halo2 objects", "halo2 decals", "halo2 decorators", "halo2 water", "halo2 effect scenery", "halo2 weather"];
 const STRUCTURE_LAYER: u16 = 0;
 const SKY_LAYER: u16 = 1;
 const SCREEN_LAYER: u16 = 2;
@@ -107,6 +129,8 @@ const OBJECT_LAYER: u16 = 3;
 const DECAL_LAYER: u16 = 4;
 const DECORATOR_LAYER: u16 = 5;
 const WATER_LAYER: u16 = 6;
+const EFFECT_LAYER: u16 = 7;
+const WEATHER_LAYER: u16 = 8;
 
 /// The planar fog layer's two entries: implementation 0 (atmospheric and
 /// planar) is the level frame's `h2 fog layer` stage; implementation 1
@@ -128,6 +152,30 @@ pub struct H2FrameInputs {
     pub view: View,
     pub camera: Option<ClusterReference>,
     pub all_clusters: bool,
+}
+
+/// Which optional layers a frame draws (all by default): a gate's
+/// controls.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct H2FrameToggles {
+    /// The atmospheric, sky and patchy fog passes.
+    pub fog: bool,
+    pub water: bool,
+    pub decorators: bool,
+    pub patchy: bool,
+    pub bloom: bool,
+    /// The weather particles (W9b).
+    pub weather: bool,
+    /// The bloom's values in place of the view's.
+    pub bloom_override: Option<H2Bloom>,
+    /// The patchy fog's density bounds in place of the view's.
+    pub patchy_density: Option<(f32, f32)>,
+}
+
+impl Default for H2FrameToggles {
+    fn default() -> Self {
+        Self { fog: true, water: true, decorators: true, patchy: true, bloom: true, weather: true, bloom_override: None, patchy_density: None }
+    }
 }
 
 /// One view's frame values, from its fog (see [`h2_view_settings`]).
@@ -170,6 +218,7 @@ pub fn h2_view_settings(fog: &Halo2RenderFog, world: bool, sky_instance: Option<
         sky_fog: fog.draw_sky_fog && fog.sky_fog_alpha > 0.0,
         bloom: true,
         sky_instance,
+        particles: false,
     };
     let bloom = H2Bloom::overridden(fog.bloom.amount, fog.bloom.threshold, fog.bloom.brightness);
     H2ViewSettings { fog: atmospheric, options, bloom, gamma: gamma_constants(fog_gamma(&fog.bloom), 1.0, 0.0), clear: fog.clear_color }
@@ -202,6 +251,19 @@ pub struct Halo2Counts {
     pub water: usize,
     /// Structure parts given the planar fog pass (both implementations).
     pub fog_parts: usize,
+    /// Patchy fog passes built from the kit (of 4) and patchy fog tags read.
+    pub patchy_passes: usize,
+    pub patchy_definitions: usize,
+    /// Parts drawing render layer 17 (template layer `bloom`).
+    pub bloom_parts: usize,
+    /// Objects whose definition has change colours, and objects with
+    /// functions (W9b).
+    pub object_change_colors: usize,
+    pub object_functions: usize,
+    /// Weather palette entries the clusters name, their particle systems
+    /// built (one material and instance each) and the systems left out.
+    pub weather_entries: usize,
+    pub weather_systems: usize,
 }
 
 /// What the Halo 2 frame adds to a level's scene.
@@ -225,11 +287,31 @@ pub struct Halo2Part {
     /// The water grid's instance and its definition.
     pub water: Option<u32>,
     pub water_definition: Option<blam_sim::render::render_water_halo2::Halo2Water>,
-    /// Whether the water's alpha clear is on the screen quad.
+    /// Whether the alpha-only clear is on the screen quad (the water's and
+    /// render layer 17's).
     pub water_alpha_clear: bool,
     /// Whether render layer 6 (`water edge blend`) has parts: the game then
     /// draws them before the water instead of the alpha clear.
     pub water_edge: bool,
+    /// The patchy fog the passes draw this frame, and every patchy fog tag
+    /// the level's fog can name, by lowercase path.
+    pub patchy: Arc<H2PatchyShared>,
+    pub patchy_definitions: HashMap<String, Arc<PatchyFogDefinition>>,
+    /// Whether any part draws render layer 17 (the self-illumination bloom
+    /// layer).
+    pub selfibloomination: bool,
+    /// Effect scenery's particle parts (W11) and what the layer counted
+    /// (`distortions`: frame distortions, W3).
+    pub effects: Range<u32>,
+    pub effect_counts: crate::app::model_preview::next::effects::layer::LayerCounts,
+    /// Each weather particle system's palette entry and instance, each
+    /// cluster's weather palette entry (those with a weather system), the
+    /// weights the systems read this view, and the portal graph the weights
+    /// are measured on (W9b).
+    pub weather: Vec<(usize, u32)>,
+    pub cluster_weather: HashMap<(BspIndex, u16), usize>,
+    pub weather_shared: Arc<crate::app::model_preview::next::games::halo2::weather::H2WeatherShared>,
+    pub portals: Arc<blam_sim::visibility::visibility_collection::PortalGraph>,
     /// The decorators' octree, and each leaf's instances (the gather).
     pub decorator_octree: Option<blam_sim::decorators::decorators_halo2::Halo2Decorators>,
     pub decorator_cells: HashMap<u16, Vec<u32>>,
@@ -282,7 +364,15 @@ impl Halo2Part {
 
     fn settings_for(&self, inputs: &H2FrameInputs, fog: &Halo2RenderFog) -> H2ViewSettings {
         let sky = fog.sky.filter(|_| fog.draw_sky).and_then(|sky| self.skies.iter().find(|(index, _)| *index == sky).map(|&(_, instance)| instance));
-        h2_view_settings(fog, h2_world_visible(inputs.camera.map(|c| c.cluster), inputs.all_clusters), sky)
+        let mut settings = h2_view_settings(fog, h2_world_visible(inputs.camera.map(|c| c.cluster), inputs.all_clusters), sky);
+        settings.options.particles = self.particles_drawn();
+        settings
+    }
+
+    /// Whether effect scenery's particles have anything to draw (W11): the
+    /// level frame's `options.particles`.
+    pub fn particles_drawn(&self) -> bool {
+        !self.effects.is_empty() && self.effect_counts.drawn > 0
     }
 
     /// The Halo 2 frame for the last view set (module doc).
@@ -302,12 +392,30 @@ impl Halo2Part {
     /// stage draws the grid alone: it follows the camera and no cluster
     /// holds it.
     pub fn frame_options(&self, fog: bool, water: bool, decorators: bool) -> FrameDesc {
+        self.frame_toggled(H2FrameToggles { fog, water, decorators, ..H2FrameToggles::default() })
+    }
+
+    /// The frame with each optional layer on or off ([`H2FrameToggles`]): a
+    /// gate's controls.
+    pub fn frame_toggled(&self, toggles: H2FrameToggles) -> FrameDesc {
+        let H2FrameToggles { fog, water, decorators, .. } = toggles;
         let inputs = self.frame_inputs();
         let view_fog = self.view_fog(&inputs);
         let mut settings = self.settings_for(&inputs, &view_fog);
         if !fog {
             settings.options.atmospheric_fog = false;
             settings.options.sky_fog = false;
+        }
+        if !toggles.bloom {
+            settings.options.bloom = false;
+        }
+        // `F`: render layer 17 began (`render_layer_begin` M `0x6C5790` case
+        // 17: the layer has primitives and the quality's toggle is on). The
+        // layer's stage clears the alpha first, so an `F` with nothing of the
+        // layer in view blooms nothing, as the game's `F` = 0 would.
+        match toggles.bloom_override {
+            Some(bloom) => settings.bloom = bloom,
+            None => settings.bloom.selfibloomination = self.selfibloomination && settings.options.bloom && settings.options.world,
         }
         let failed = self.screens.as_ref().and_then(|screens| screens.update(inputs.view.size, &settings.fog, settings.bloom, settings.gamma).err());
         if let Ok(mut last) = self.last.lock() {
@@ -423,7 +531,105 @@ impl Halo2Part {
             let instances = self.water.filter(|_| water).map(|i| vec![(i, 1.0)]).unwrap_or_default();
             stage.view = Some(Arc::new(StageView { view: inputs.view, visible: Some(VisibleSet { instances, objects: Vec::new() }), viewport: None }));
         }
+        self.add_late_layers(&mut frame, &inputs, &view_fog, &settings, toggles);
+        if toggles.weather && settings.options.world {
+            self.add_weather(&mut frame, &inputs);
+        }
         frame
+    }
+
+    /// `render_weather` (step 19, W9b): the palette entries the view's
+    /// clusters name, weighted (`weather_cluster_weights`), their systems'
+    /// instances drawn by an `h2 weather` stage before the transparents. The
+    /// visible clusters are the camera cluster's stored PVS row
+    /// (`[deviation]`: the game walks collection 0's clusters, the portal
+    /// walk's; the level view's walk does not reach the frame).
+    pub fn add_weather(&self, frame: &mut FrameDesc, inputs: &H2FrameInputs) -> bool {
+        use blam_sim::render::render_weather_halo2::weather_cluster_weights;
+        use crate::app::model_preview::next::games::halo2::weather::weather_stage_at;
+        let Some(camera) = inputs.camera.filter(|_| !self.weather.is_empty()) else {
+            self.weather_shared.set(&[]);
+            return false;
+        };
+        let mut visible = self.portals.pvs_row(camera).unwrap_or_default();
+        if !visible.contains(&camera) {
+            visible.insert(0, camera);
+        }
+        let weather_of = |c: ClusterReference| self.cluster_weather.get(&(c.bsp, c.cluster)).copied();
+        let weights = weather_cluster_weights(&self.portals, camera, inputs.view.position, &visible, &weather_of);
+        self.weather_shared.set(&weights);
+        let instances: Vec<u32> = self.weather.iter().filter(|(palette, _)| weights.iter().any(|(p, _)| p == palette)).map(|&(_, i)| i).collect();
+        weather_stage_at(frame, inputs.view, instances)
+    }
+
+    /// The view's patchy fog: `render_fog`'s values with the planar fog's
+    /// block folded in, and its tag's definition, when it draws.
+    pub fn view_patchy(&self, view_fog: &Halo2RenderFog) -> Option<H2PatchyView> {
+        let patchy = render_patchy_fog(view_fog, &self.fog);
+        if !patchy_fog_draws(&patchy) {
+            return None;
+        }
+        let definition = patchy.tag.as_ref().and_then(|tag| self.patchy_definitions.get(&tag.path.to_ascii_lowercase()))?;
+        (definition.noise_images > 0).then(|| H2PatchyView { definition: Arc::clone(definition), fog: patchy, z_far: H2_Z_FAR })
+    }
+
+    /// `render_scene` steps 17, 24 and 25 around the sorted transparents:
+    /// patchy fog (before them when its tag sorts behind transparents, else
+    /// after) and the self-illumination bloom layer (render layer 17, when
+    /// bloom is on: an alpha-only clear to 0, then the layer's passes).
+    fn add_late_layers(&self, frame: &mut FrameDesc, inputs: &H2FrameInputs, view_fog: &Halo2RenderFog, settings: &H2ViewSettings, toggles: H2FrameToggles) {
+        use crate::app::model_preview::next::games::halo2::screen::H2_SCREEN;
+        use crate::app::model_preview::next::stages::TargetRef;
+        let patchy = self.view_patchy(view_fog).filter(|_| toggles.fog && toggles.patchy && settings.options.world && self.counts.patchy_passes > 0).map(|mut view| {
+            if let Some(density) = toggles.patchy_density {
+                view.fog.density = density;
+            }
+            view
+        });
+        self.patchy.set_view(patchy.clone());
+        let Some(transparent) = frame.stages.iter().position(|stage| stage.name == "h2 transparent") else { return };
+        // Effect scenery's particles follow the transparents (the level
+        // frame stages a frame copy and them when `options.particles`):
+        // what comes after the transparents goes after them.
+        let after = frame.stages.iter().position(|stage| stage.name == "particles").map_or(transparent + 1, |at| at + 1);
+        let screen = |view: View, viewport: Option<[u32; 4]>| Some(Arc::new(StageView { view, visible: Some(VisibleSet { instances: vec![(self.screen_instance, 1.0)], objects: Vec::new() }), viewport }));
+        let screen_stage = |name: &'static str, entry: EntryName, color: TargetRef, view| StageDesc {
+            name,
+            kind: StageKind::Draw,
+            targets: TargetSet { color: vec![color], depth: None, inputs: Vec::new() },
+            select: Select { tags: H2_SCREEN, pass: PassFilter::All },
+            entry,
+            order: DrawOrder::StateSorted,
+            view,
+            ..StageDesc::default()
+        };
+        if settings.options.bloom && self.selfibloomination && self.water_alpha_clear {
+            use crate::app::model_preview::next::games::halo2::water::ALPHA_CLEAR;
+            let layer = StageDesc {
+                name: "h2 selfibloomination",
+                kind: StageKind::Draw,
+                targets: TargetSet { color: vec![TargetRef::Ldr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+                select: Select { tags: crate::app::model_preview::next::games::halo2::level_frame::WORLD, pass: PassFilter::All },
+                entry: entries::SELFIBLOOMINATION,
+                order: DrawOrder::BackToFront,
+                ..StageDesc::default()
+            };
+            frame.stages.insert(after, layer);
+            frame.stages.insert(after, screen_stage("h2 selfibloomination clear", ALPHA_CLEAR, TargetRef::Ldr, screen(inputs.view, None)));
+        }
+        let Some(patchy) = patchy else { return };
+        while frame.targets.len() < PATCHY_LAYERS_INDEX {
+            frame.targets.push(TargetDesc { name: "unused", format: crate::app::model_preview::next::games::halo2::materials::H2_TARGET_FORMAT, size: Some([1, 1]) });
+        }
+        let (size, viewport) = layers_size(inputs.view.size);
+        if frame.targets.len() == PATCHY_LAYERS_INDEX {
+            frame.targets.push(TargetDesc { name: "patchy fog layers", format: crate::app::model_preview::next::games::halo2::materials::H2_TARGET_FORMAT, size: Some(size) });
+        }
+        let (layers_entry, composite_entry) = patchy_entries(patchy.definition.separate_layer_depths);
+        let at = if patchy.definition.sort_behind_transparents { transparent } else { after };
+        let layers_view = View { size: [viewport[2], viewport[3]], ..inputs.view };
+        frame.stages.insert(at, screen_stage("h2 patchy fog", composite_entry, TargetRef::Ldr, screen(inputs.view, None)));
+        frame.stages.insert(at, screen_stage("h2 patchy fog layers", layers_entry, PATCHY_LAYERS_TARGET, screen(layers_view, Some(viewport))));
     }
 
     /// The structure copies by planar fog implementation, from
@@ -536,6 +742,8 @@ struct Materials {
     failures: HashMap<String, usize>,
     instances: H2Instances,
     default_lightmap: MaterialTexture,
+    /// Parts given a render layer 17 pass.
+    bloom_parts: usize,
 }
 
 /// One mesh part per pass of `path`'s shader resolved for `level_use` in
@@ -560,9 +768,11 @@ impl Materials {
         }
         let mut out = Vec::with_capacity(shader.passes.len());
         for (k, level_pass) in shader.passes.iter().enumerate() {
-            let entry: Option<EntryName> = match request.level_use {
-                H2LevelUse::Sky => Some(entries::SKY),
-                _ => layer_entry(level_pass.layer, None),
+            let entry: Option<EntryName> = match (request.level_use, level_pass.layer) {
+                (H2LevelUse::Sky, _) => Some(entries::SKY),
+                // Template layer `bloom`: render layer 17.
+                (_, Dx9Layer::Bloom) => Some(entries::SELFIBLOOMINATION),
+                (_, layer) => layer_entry(layer, None),
             };
             let Some(entry) = entry else { continue };
             let key = (request.path.to_ascii_lowercase(), request.level_use, request.mode, k);
@@ -593,6 +803,7 @@ impl Materials {
                 }
             };
             let Some(material) = id else { continue };
+            self.bloom_parts += usize::from(entry == entries::SELFIBLOOMINATION);
             let transparent = level_pass.layer == Dx9Layer::Transparent;
             out.push((
                 MeshPart {
@@ -648,6 +859,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         failures: HashMap::new(),
         instances: Arc::clone(&instances),
         default_lightmap: lightmap_texture(&tag_source, DEFAULT_LIGHTMAP, 0),
+        bloom_parts: 0,
     };
     let mut scene_materials = std::mem::take(&mut out.scene.materials);
 
@@ -728,7 +940,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         // The section's page (`cluster/instance render info[i].bitmap index`).
         let page = lightmap_bitmap(loaded).zip(first.lightmap_image).filter(|_| mode == H2LightmapMode::PerPixel);
         let lightmap = page.map(|(path, image)| lightmap_texture(&tag_source, &path, usize::from(image)));
-        data.insert(copy, H2InstanceData { lightmap, lighting: None });
+        data.insert(copy, H2InstanceData { lightmap, lighting: None, object: None });
     }
     let structure = first_structure..out.scene.instances.len() as u32;
     timings.step("halo2 structure (shaders resolved, passes translated)");
@@ -738,15 +950,20 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     // through the level's `chocolate_mountain`), drawing layer 3's
     // implementation 2 (`lightmap_dynamic_*`, 1-h2-level §2.4).
     let first_object = out.scene.instances.len() as u32;
-    let mut object_meshes: HashMap<(String, Option<String>), Option<MeshId>> = HashMap::new();
+    type ObjectModel = Option<(MeshId, Option<crate::app::model_preview::functions::ObjectFunctions>, u64)>;
+    let mut object_meshes: HashMap<(String, Option<String>), ObjectModel> = HashMap::new();
     let mut object_failures: HashMap<String, usize> = HashMap::new();
+    // Each definition's change colours (`objects.cpp`, W9b), read once.
+    let mut change_definitions: HashMap<String, Option<Arc<Halo2ChangeColors>>> = HashMap::new();
+    let mut change_provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+    let mut change_warnings = Vec::new();
     for (i, object) in level.objects.iter().enumerate() {
         let Some(placement) = level.scenario.placements.get(object.placement as usize) else { continue };
         let Some(definition) = placement.definition.as_ref().filter(|d| !d.path.is_empty()) else { continue };
         let Some(group) = object_group_tag(&definition.group) else { continue };
         let key = (definition.path.to_ascii_lowercase(), placement.variant.clone());
-        let mesh = match object_meshes.get(&key) {
-            Some(mesh) => *mesh,
+        let model = match object_meshes.get(&key) {
+            Some(model) => model.clone(),
             None => {
                 let request = ModelRequest {
                     path: &definition.path,
@@ -757,22 +974,22 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
                     mode: H2LightmapMode::Dynamic,
                     placement: H2Placement::Instance,
                 };
-                let mesh = match model_mesh(&tag_source, &source.definitions_root, &request, &mut materials, &mut scene_materials, &mut notes) {
-                    Ok((desc, parts)) => {
-                        counts.object_parts += parts;
+                let model = match model_mesh(&tag_source, &source.definitions_root, &request, &mut materials, &mut scene_materials, &mut notes) {
+                    Ok(built) => {
+                        counts.object_parts += built.parts;
                         counts.object_models += 1;
-                        Some(push_mesh(out, OBJECT_LAYER, &mut local_mesh, desc))
+                        Some((push_mesh(out, OBJECT_LAYER, &mut local_mesh, built.desc), built.functions, built.geometry_id))
                     }
                     Err(why) => {
                         *object_failures.entry(why).or_default() += 1;
                         None
                     }
                 };
-                object_meshes.insert(key, mesh);
-                mesh
+                object_meshes.insert(key, model.clone());
+                model
             }
         };
-        let Some(mesh) = mesh else { continue };
+        let Some((mesh, functions, geometry_id)) = model else { continue };
         let p = placement.position;
         let cluster = level.collision.cluster_at(object.bsps, p).map(|c| (c.bsp, c.cluster));
         let instance = Instance {
@@ -787,9 +1004,23 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         };
         let at = push_instance(out, OBJECT_LAYER, instance);
         let lighting = assembly.object_lights.get(i).map(|light| light.lighting);
-        data.insert(at, H2InstanceData { lightmap: None, lighting });
+        let change = change_definitions
+            .entry(definition.path.to_ascii_lowercase())
+            .or_insert_with(|| halo2_change_colors_load(&mut change_provider, definition, &mut change_warnings).map(Arc::new))
+            .clone()
+            .map(|change| {
+                let (mask, overrides) = placement_change_colors(placement.change_colors.as_ref());
+                let variant = change.variant(placement.variant.as_deref());
+                let chosen = choose_change_colors(&change, [p.x, p.y, p.z], variant, mask, &overrides);
+                counts.object_change_colors += usize::from(!change.colors.is_empty());
+                (change, chosen)
+            });
+        let state = (change.is_some() || functions.is_some()).then(|| Arc::new(H2ObjectState::new(change, functions, geometry_id)));
+        counts.object_functions += usize::from(state.as_ref().is_some_and(|s| s.functions.is_some()));
+        data.insert(at, H2InstanceData { lightmap: None, lighting, object: state });
         counts.objects += 1;
     }
+    notes.extend(change_warnings.into_iter().map(|w| format!("change colours: {w}")));
     for (why, count) in &object_failures {
         notes.push(format!("{count} object models left out: {why}"));
     }
@@ -889,7 +1120,17 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     // Water: the first active BSP's drawn definition (`render_water` draws
     // the global structure BSP's), its grid one instance.
     let mut water_instance = None;
+    // An alpha-only clear to 0 on the screen quad: `render_water`'s (render
+    // layer 6 empty) and render layer 17's (`render_layer_begin` table
+    // M `0xCC8F34`, row 17: flags 0x10, colour 0).
     let mut alpha_clear: Option<MaterialId> = None;
+    match crate::app::model_preview::next::games::halo2::water::H2WaterAlphaClear::new() {
+        Ok(clear) => {
+            scene_materials.push(MaterialEntry { passes: Arc::new(clear) });
+            alpha_clear = Some(MaterialId(scene_materials.len() as u32 - 1));
+        }
+        Err(why) => notes.push(format!("alpha clear: {why}")),
+    }
     if let Some(water) = level.bsps.iter().find_map(|b| assembly.bsp(b.index).and_then(|a| a.water.clone())) {
         use crate::app::model_preview::next::games::halo2::decorators::{H2TranslatedMaterial, TranslatedUse};
         use crate::app::model_preview::next::games::halo2::water::{reflection_texture, water_mesh, water_pass};
@@ -917,15 +1158,6 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
                 };
                 water_instance = Some(push_instance(out, WATER_LAYER, instance));
                 counts.water = 1;
-                // `render_water`'s alpha clear (render layer 6, `water edge
-                // blend`, empty: the level draws none of that layer).
-                match crate::app::model_preview::next::games::halo2::water::H2WaterAlphaClear::new() {
-                    Ok(clear) => {
-                        scene_materials.push(MaterialEntry { passes: Arc::new(clear) });
-                        alpha_clear = Some(MaterialId(scene_materials.len() as u32 - 1));
-                    }
-                    Err(why) => notes.push(format!("water alpha clear: {why}")),
-                }
                 let edge_blend = assembly.shaders.iter().filter_map(|shader| shader.template.as_ref().map(|t| t.path.clone())).find(|template| crate::app::model_preview::next::games::halo2::water::template_has_water_edge_blend(materials.resolver.reader(), template));
                 if let Some(template) = edge_blend {
                     notes.push(format!("water: {template} fills render layer 6 (water edge blend), drawn before the water in place of the alpha clear"));
@@ -1051,7 +1283,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
             placement,
         };
         match model_mesh(&tag_source, &source.definitions_root, &request, &mut materials, &mut scene_materials, &mut notes) {
-            Ok((desc, parts)) => {
+            Ok(BuiltModel { desc, parts, .. }) => {
                 let mesh = push_mesh(out, SKY_LAYER, &mut local_mesh, desc);
                 let instance = Instance {
                     mesh,
@@ -1091,6 +1323,42 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         None => notes.push("no halo2_tag_test.exe beside the tags folder: no fog, bloom or gamma passes".to_owned()),
     }
     counts.screen_passes = screen_materials.len();
+    // Patchy fog: every tag the fog can name (palette entries, skies, the
+    // planar fogs' blocks), and the four passes sharing the view's state.
+    let patchy = Arc::new(H2PatchyShared::default());
+    let mut patchy_definitions: HashMap<String, Arc<PatchyFogDefinition>> = HashMap::new();
+    {
+        let fog = &assembly.fog;
+        let mut tags: Vec<blam_sim::tag_files::TagRef> = fog.palette.iter().filter_map(|entry| entry.patchy.tag.clone()).collect();
+        tags.extend(fog.skies.iter().flatten().filter_map(|sky| sky.patchy.as_ref().and_then(|p| p.tag.clone())));
+        tags.extend(fog.planar_palette.iter().flatten().filter_map(|planar| planar.patchy.as_ref().and_then(|(p, _)| p.tag.clone())));
+        if !tags.is_empty() {
+            let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+            for tag in tags {
+                let key = tag.path.to_ascii_lowercase();
+                if patchy_definitions.contains_key(&key) {
+                    continue;
+                }
+                match halo2_patchy_fog_load(&mut provider, &tag) {
+                    Ok(definition) => {
+                        patchy_definitions.insert(key, Arc::new(definition));
+                    }
+                    Err(why) => notes.push(why),
+                }
+            }
+            if let Some(library) = &library {
+                let (built, missing) = patchy_materials(library, &patchy, &tag_source);
+                notes.extend(missing.iter().map(|why| format!("patchy fog pass: {why}")));
+                counts.patchy_passes = built.len();
+                for material in built {
+                    let passes: Arc<dyn MaterialPasses> = material;
+                    scene_materials.push(MaterialEntry { passes });
+                    screen_materials.push(MaterialId(scene_materials.len() as u32 - 1));
+                }
+            }
+        }
+    }
+    counts.patchy_definitions = patchy_definitions.len();
     screen_materials.extend(alpha_clear);
     let quad = push_mesh(out, SCREEN_LAYER, &mut local_mesh, screen_quad(&screen_materials));
     let screen = push_instance(out, SCREEN_LAYER, screen_instance(quad));
@@ -1100,7 +1368,115 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         notes.push(format!("{count} level passes left out: {why}"));
     }
     counts.materials = scene_materials.len();
+    counts.bloom_parts = materials.bloom_parts;
     out.scene.materials = scene_materials;
+
+    // Effect scenery (W11): every created object's attached effects that
+    // start at rest (Halo 2 has no effect scenery group: scenery carries
+    // them), run to the still, each part in its object's cluster. No depth
+    // copy in Halo 2's frame: no soft fade. Frame distortion
+    // (`effect_shader_alphablend_distortion`, W3) reads the frame copy the
+    // level frame makes before the particles ([`FRAME_COPY_TARGET`],
+    // `H2LevelOptions::particles`).
+    let (effects, effect_counts) = {
+        use crate::app::model_preview::next::effects::layer::EffectsLayer;
+        use crate::app::model_preview::next::effects::scenery::{EffectSceneryLoader, name_layer_origins, object_cluster, place_in_cluster};
+        use crate::app::model_preview::next::effects::systems::{STILL_TIME, default_probe_lighting};
+        use crate::app::model_preview::next::games::halo2::materials::FRAME_COPY_TARGET;
+        let mut loader = EffectSceneryLoader::new(&tag_source, source.game);
+        let mut sets = loader.sets(level, STILL_TIME, None);
+        notes.extend(loader.notes.iter().map(|n| format!("effect scenery: {n}")));
+        let clusters: Vec<Option<(u8, u16)>> = sets.iter().map(|set| object_cluster(level, set.object)).collect();
+        for set in &mut sets {
+            set.lighting = default_probe_lighting();
+        }
+        let (first_instance, first_mesh) = (out.scene.instances.len() as u32, out.scene.meshes.len() as u32);
+        let view = starting_camera(&out.scene).view([1280, 720]);
+        let layer = EffectsLayer::attach_reading(sets, &mut out.scene, &view, None, Some(FRAME_COPY_TARGET));
+        for (set, cluster) in clusters.iter().enumerate() {
+            place_in_cluster(&mut out.scene, layer.instances_of(set), *cluster);
+        }
+        let effects = first_instance..out.scene.instances.len() as u32;
+        name_layer_origins(out, EFFECT_LAYER, effects.clone(), first_mesh);
+        notes.extend(layer.notes.iter().map(|n| format!("effect scenery: {n}")));
+        notes.push(format!("effect scenery: {:?}", layer.counts));
+        (effects, layer.counts)
+    };
+    timings.step("halo2 effect scenery");
+
+    // Weather (W9b): every palette entry a cluster names, its tag's particle
+    // systems each a material over the kit's weather blobs and a
+    // placeholder instance the `h2 weather` stage draws alone.
+    let weather_shared = Arc::new(crate::app::model_preview::next::games::halo2::weather::H2WeatherShared::default());
+    let mut weather = Vec::new();
+    let mut cluster_weather: HashMap<(BspIndex, u16), usize> = HashMap::new();
+    {
+        use blam_sim::render::render_weather_halo2::{halo2_cluster_weather, halo2_weather_system_load, weather_field};
+        use crate::app::model_preview::next::games::halo2::screen::H2_SCREEN;
+        use crate::app::model_preview::next::games::halo2::weather::H2WeatherMaterial;
+        let mut palette: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+        for b in &level.bsps {
+            for c in 0..b.structure.clusters.len() as u16 {
+                let entry = halo2_cluster_weather(level, b.index, c).filter(|&i| level.scenario.weather_palette.get(i).is_some_and(|r| !r.path.is_empty()));
+                if let Some(entry) = entry {
+                    cluster_weather.insert((b.index, c), entry);
+                    palette.insert(entry);
+                }
+            }
+        }
+        counts.weather_entries = palette.len();
+        if !palette.is_empty() {
+            let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+            for entry in palette {
+                let reference = &level.scenario.weather_palette[entry];
+                let system = match halo2_weather_system_load(&mut provider, reference) {
+                    Ok(system) => system,
+                    Err(why) => {
+                        notes.push(why);
+                        continue;
+                    }
+                };
+                if system.plates > 0 {
+                    notes.push(format!("weather {}: {} background plates not drawn", reference.path, system.plates));
+                }
+                let Some(library) = &library else {
+                    notes.push("weather: no kit executables, no weather blobs".to_owned());
+                    break;
+                };
+                for (k, particles) in system.systems.iter().enumerate() {
+                    let field: Arc<[_]> = Arc::from(weather_field(&system, particles, 0x5EED_0000 ^ ((entry as u32) << 8) ^ (k as u32)));
+                    match H2WeatherMaterial::new(library, &tag_source, entry, particles.clone(), field, system.fade_radius, Arc::clone(&weather_shared)) {
+                        Ok(material) => {
+                            let capacity = material.capacity();
+                            out.scene.materials.push(MaterialEntry { passes: Arc::new(material) });
+                            let id = MaterialId(out.scene.materials.len() as u32 - 1);
+                            let mut mesh = crate::app::model_preview::next::effects::layer::placeholder_mesh(capacity, id, [0.0; 3], Aabb { min: [-1.0e6; 3], max: [1.0e6; 3] });
+                            for part in &mut mesh.parts {
+                                part.kind = PartKind::Opaque;
+                                part.sort = None;
+                            }
+                            let mesh = push_mesh(out, WEATHER_LAYER, &mut local_mesh, mesh);
+                            let instance = Instance {
+                                mesh,
+                                transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                                lighting: InstanceLighting::None,
+                                cubemap: None,
+                                fade: FadeRange::default(),
+                                cluster: None,
+                                tags: H2_SCREEN,
+                                pick: PickId::NONE,
+                            };
+                            weather.push((entry, push_instance(out, WEATHER_LAYER, instance)));
+                            counts.weather_systems += 1;
+                        }
+                        Err(why) => notes.push(format!("weather {} system {k}: {why}", reference.path)),
+                    }
+                }
+            }
+        }
+    }
+    counts.materials = out.scene.materials.len();
+    timings.step("halo2 weather");
     let _ = instances.set(data);
     let default_inputs = H2FrameInputs { view: starting_camera(&out.scene).view([1280, 720]), camera: None, all_clusters: true };
     Halo2Part {
@@ -1116,6 +1492,15 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         water: water_instance,
         water_alpha_clear: alpha_clear.is_some(),
         water_edge,
+        patchy,
+        patchy_definitions,
+        selfibloomination: counts.bloom_parts > 0,
+        effects,
+        effect_counts,
+        weather,
+        cluster_weather,
+        weather_shared,
+        portals: Arc::new(level.portals.clone()),
         water_definition: level.bsps.iter().find_map(|b| assembly.bsp(b.index).and_then(|a| a.water.clone())).filter(|_| water_instance.is_some()),
         decorator_octree: assembly.decorators.clone().filter(|_| !decorator_cells.is_empty()),
         decorator_cells,
@@ -1224,7 +1609,7 @@ fn model_mesh(
     materials: &mut Materials,
     scene_materials: &mut Vec<MaterialEntry>,
     notes: &mut Vec<String>,
-) -> Result<(MeshDesc, usize), String> {
+) -> Result<BuiltModel, String> {
     use crate::app::model_preview::frame::visible_batch_indices;
     use crate::app::model_preview::load::{PreviewLoadSettings, load_model_preview};
     use crate::app::model_preview::selection::{default_variant_index, reset_model_preview_selection};
@@ -1270,8 +1655,8 @@ fn model_mesh(
         return Err(format!("no part has a {:?} pass that builds", request.level_use));
     }
     let count = parts.len();
-    Ok((
-        MeshDesc {
+    Ok(BuiltModel {
+        desc: MeshDesc {
             layout: h2_level_layout(),
             vertices: Arc::from(model_vertex_bytes(&preview.vertices)),
             indices: Arc::from(preview.indices.as_slice()),
@@ -1279,8 +1664,33 @@ fn model_mesh(
             streams: Vec::new(),
             bounds: Aabb { min: preview.bounds_min, max: preview.bounds_max },
         },
-        count,
-    ))
+        parts: count,
+        functions: data.object_functions.clone(),
+        geometry_id: data.geometry_id,
+    })
+}
+
+/// A model built for the level: its mesh, its part count, and an object's
+/// functions (the object preview's reading of the definition) with the
+/// identity they are evaluated under.
+struct BuiltModel {
+    desc: MeshDesc,
+    parts: usize,
+    functions: Option<crate::app::model_preview::functions::ObjectFunctions>,
+    geometry_id: u64,
+}
+
+/// A placement's change colour overrides as `object_new` hands them to
+/// `object_choose_change_colors`: the mask of `active change colors` and the
+/// colours. The scenario reader keeps the colours with white where a bit is
+/// clear and drops the mask, so a white slot is read as a clear bit
+/// (`[inferred]`: a placement that sets a bit and stores pure white then
+/// picks; the reader's mask is requested in notes-w9b.md).
+pub fn placement_change_colors(colors: Option<&[blam_tags::math::RealRgbColor; 4]>) -> (u8, [[f32; 3]; 4]) {
+    let Some(colors) = colors else { return (0, [[1.0; 3]; 4]) };
+    let overrides = colors.map(|c| [c.red, c.green, c.blue]);
+    let mask = overrides.iter().enumerate().filter(|(_, c)| **c != [1.0; 3]).fold(0u8, |m, (i, _)| m | (1 << i));
+    (mask, overrides)
 }
 
 /// A Halo 2 object definition group's tag (the definitions' group names
@@ -1410,6 +1820,39 @@ mod tests {
     fn without_drops_the_structure_copies() {
         let visible = crate::app::model_preview::next::scene::VisibleSet { instances: vec![(1, 1.0), (5, 1.0), (9, 0.5)], objects: Vec::new() };
         assert_eq!(without(&visible, &(4..8)).instances, [(1, 1.0), (9, 0.5)]);
+    }
+
+    /// A placement's colours become overrides where they are not white;
+    /// the control: no colours, no mask (every colour is picked).
+    #[test]
+    fn placement_overrides_read_white_as_clear() {
+        use blam_tags::math::RealRgbColor;
+        let c = |red, green, blue| RealRgbColor { red, green, blue };
+        let colors = [c(0.5, 0.1, 0.0), c(1.0, 1.0, 1.0), c(1.0, 1.0, 1.0), c(0.0, 0.0, 1.0)];
+        let (mask, overrides) = placement_change_colors(Some(&colors));
+        assert_eq!(mask, 0b1001);
+        assert_eq!(overrides[0], [0.5, 0.1, 0.0]);
+        assert_eq!(placement_change_colors(None).0, 0);
+    }
+
+    /// The weather stage (`render_scene` step 19) goes right before the
+    /// sorted transparents and draws only the view's weather instances; the
+    /// control: no instance, no stage.
+    #[test]
+    fn weather_stage_sits_before_the_transparents() {
+        use crate::app::model_preview::next::games::halo2::weather::{WEATHER_ENTRY, weather_stage_at};
+        let view = crate::app::model_preview::next::camera::FreeCamera::default().view([64, 64]);
+        let mut frame = h2_level_frame(&view, 0, [0.0; 3], H2LevelOptions::default(), z_target_stage(0.01, 1024.0, 0.01));
+        let transparent = frame.stages.iter().position(|s| s.name == "h2 transparent").expect("transparent");
+        assert!(weather_stage_at(&mut frame, view, vec![7, 9]));
+        let at = frame.stages.iter().position(|s| s.entry == WEATHER_ENTRY).expect("weather stage");
+        assert_eq!(at, transparent, "step 19, right before the transparents (20–22)");
+        let visible = frame.stages[at].view.as_ref().and_then(|v| v.visible.as_ref()).map(|v| v.instances.clone());
+        assert_eq!(visible, Some(vec![(7, 1.0), (9, 1.0)]));
+        // The control: nothing to draw stages nothing.
+        let mut empty = h2_level_frame(&view, 0, [0.0; 3], H2LevelOptions::default(), z_target_stage(0.01, 1024.0, 0.01));
+        assert!(!weather_stage_at(&mut empty, view, Vec::new()));
+        assert!(!empty.stages.iter().any(|s| s.entry == WEATHER_ENTRY));
     }
 
     #[cfg(target_os = "macos")]
@@ -1610,9 +2053,12 @@ mod tests {
             // it changes nothing when it does not run).
             let fog_changed = differing(&picture, &fogged);
             let planar = part.view_fog(&part.frame_inputs()).mode == FogMode::Planar;
-            let fog_on = planar || part.last.lock().ok().and_then(|last| last.as_ref().map(|(settings, _)| settings.options.atmospheric_fog || settings.options.sky_fog)).unwrap_or(false);
+            // Patchy fog rides the fog toggle too (its view is the last
+            // frame's, the fogged one).
+            let patchy_on = part.patchy.view().is_some();
+            let fog_on = planar || patchy_on || part.last.lock().ok().and_then(|last| last.as_ref().map(|(settings, _)| settings.options.atmospheric_fog || settings.options.sky_fog)).unwrap_or(false);
             println!("  planar fog: mode planar {planar}, {} fog parts", counts.fog_parts);
-            println!("  fog: {fog_changed} pixels change, fog passes on: {fog_on}");
+            println!("  fog: {fog_changed} pixels change, fog passes on: {fog_on} (patchy {patchy_on})");
             if fog_on && part.screens.is_some() {
                 assert!(fog_changed > 0, "{scenario}: the fog passes changed nothing");
             } else {
@@ -1623,6 +2069,7 @@ mod tests {
             let changed = differing(&picture, &bare);
             println!("  control: {changed} of {} pixels change without the structure", SIZE[0] * SIZE[1]);
             assert!(changed > (SIZE[0] * SIZE[1]) as usize / 20, "{scenario}: the structure barely shows ({changed} pixels)");
+            gate_bloom(scenario, part, gpu, &mut caches, &scene.scene, &visible.visible, &view);
             // Objects: how many the view keeps, and what leaving them out
             // changes (printed: the camera need not face one).
             let seen_objects = visible.visible.instances.iter().filter(|(i, _)| part.objects.contains(i)).count();
@@ -1669,6 +2116,204 @@ mod tests {
                 assert!(in_view && changed > 0, "{scenario}: the decal facing the camera changed nothing");
             }
             gate_decorators(scenario, &level, &scene, part, gpu, &mut caches);
+        }
+
+        /// Bloom (the kit's own chain, W9's picture gate): with every pixel
+        /// above a threshold of 0 and a brightness of 1 the chain must
+        /// brighten at least a hundredth of the picture against the frame
+        /// without bloom; the control, a brightness of 0 (`F` 0), must give
+        /// that frame back exactly (the composite adds `2·(blur·b)`, and
+        /// `dst + 0·(1 − dst)` is `dst`). The view's own bloom's change is
+        /// printed (a dark view need not bloom).
+        fn gate_bloom(scenario: &str, part: &Halo2Part, gpu: &crate::app::model_preview::next::gpu::Gpu, caches: &mut ResourceCaches, scene: &Scene, visible: &VisibleSet, view: &View) {
+            if part.screens.as_ref().is_none_or(|screens| screens.materials.iter().all(|m| m.role() != crate::core::dxbc::Role::BloomComposite)) {
+                println!("  bloom: skipped (no kit bloom passes)");
+                return;
+            }
+            let toggles = |bloom: bool, bloom_override: Option<H2Bloom>| H2FrameToggles { fog: false, patchy: false, bloom, bloom_override, ..H2FrameToggles::default() };
+            let (off, _) = draw_desc(gpu, caches, &part.frame_toggled(toggles(false, None)), scene, visible, view);
+            let (own, _) = draw_desc(gpu, caches, &part.frame_toggled(toggles(true, None)), scene, visible, view);
+            let strong = H2Bloom { threshold: 0.0, brightness: 1.0, selfibloomination: false };
+            let (bright, stats) = draw_desc(gpu, caches, &part.frame_toggled(toggles(true, Some(strong))), scene, visible, view);
+            let zero = H2Bloom { threshold: 0.0, brightness: 0.0, selfibloomination: false };
+            let (none, _) = draw_desc(gpu, caches, &part.frame_toggled(toggles(true, Some(zero))), scene, visible, view);
+            let (own_changed, bright_changed, none_changed) = (differing(&off, &own), differing(&off, &bright), differing(&off, &none));
+            println!("  bloom: the view's own bloom changes {own_changed} pixels, threshold 0 / brightness 1 {bright_changed}, brightness 0 {none_changed}; {} failed", stats.pipelines_failed);
+            assert_eq!(stats.pipelines_failed, 0, "{scenario}: bloom pipelines failed: {:?}", stats.errors);
+            assert!(bright_changed > (SIZE[0] * SIZE[1]) as usize / 100, "{scenario}: the bloom chain brightened nothing ({bright_changed} pixels)");
+            assert_eq!(none_changed, 0, "{scenario}: a bloom of brightness 0 changed the picture");
+        }
+
+        /// Patchy fog (W9): the level's patchy fog tags load and the kit's
+        /// four patchy passes build; from the first structure cluster centre
+        /// whose fog draws patchy fog, the frame stages the layer pass and
+        /// the composite on the transparents' side the tag names, draws with
+        /// no failed pipeline, and changes the picture against the frame
+        /// without patchy fog; the control, the same view with the patchy
+        /// density bounds 0, gives that frame back.
+        fn gate_patchy(scenario: &str) {
+            let tags = crate::core::test_kits::kit_tags(GameId::Halo2);
+            let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+            if !file.exists() {
+                crate::core::test_kits::skip_missing("BLAM_TEST_H2EK", &file);
+                return;
+            }
+            let Some(gpu) = device::gpu_for(scenario) else { return };
+            let definitions = crate::core::bundled::locate_definitions_root();
+            let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+            let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
+            let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
+            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions };
+            let scene = build_halo2_level_scene(&level, &source, &assembly);
+            let part = scene.halo2.as_ref().expect("a Halo 2 part");
+            println!("{scenario}: {} patchy fog tags, {} patchy passes", part.counts.patchy_definitions, part.counts.patchy_passes);
+            for (path, definition) in &part.patchy_definitions {
+                println!("  patchy {path}: {} noise images, separate {}, behind transparents {}, period {}", definition.noise_images, definition.separate_layer_depths, definition.sort_behind_transparents, definition.animation_period);
+            }
+            for note in part.notes.iter().filter(|note| note.contains("patchy")) {
+                println!("  note: {note}");
+            }
+            assert!(part.counts.patchy_definitions > 0, "{scenario}: no patchy fog tag read");
+            assert_eq!(part.counts.patchy_passes, 4, "{scenario}: the kit's patchy passes did not all build");
+            let mut chosen = None;
+            let mut tried = 0;
+            for (i, origin) in scene.origins.iter().enumerate() {
+                let InstanceOrigin::Cluster { bsp, .. } = origin else { continue };
+                let instance = &scene.scene.instances[i];
+                let point = point3d(scene.scene.meshes[instance.mesh.0 as usize].desc.bounds.center());
+                if level.collision.cluster_at(BspMask::single(*bsp), point).is_none() {
+                    continue;
+                }
+                tried += 1;
+                let camera = FreeCamera { position: point, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
+                let mut state = CameraClusterState::default();
+                let visible = visible_level(&level, &scene, &camera, SIZE, false, &mut state);
+                part.set_frame_view(camera.view(SIZE), visible.start, false);
+                if let Some(patchy) = part.view_patchy(&part.view_fog(&part.frame_inputs())) {
+                    chosen = Some((camera, visible, patchy));
+                    break;
+                }
+            }
+            let Some((camera, visible, patchy)) = chosen else { panic!("{scenario}: no cluster centre of {tried} sees patchy fog") };
+            let view = camera.view(SIZE);
+            println!("  patchy view at {:?}: {} colour {:?} density {:?} distance {:?}", camera.position, patchy.definition.tag.path, patchy.fog.color, patchy.fog.density, patchy.fog.distance);
+            let desc = part.frame_toggled(H2FrameToggles::default());
+            let at = |name: &str| desc.stages.iter().position(|stage| stage.name == name);
+            let (layers, composite, transparent) = (at("h2 patchy fog layers"), at("h2 patchy fog"), at("h2 transparent"));
+            println!("  stages: layers {layers:?}, composite {composite:?}, transparent {transparent:?}");
+            let (Some(layers), Some(composite), Some(transparent)) = (layers, composite, transparent) else { panic!("{scenario}: the patchy stages are not in the frame") };
+            assert_eq!(composite, layers + 1);
+            assert_eq!(composite < transparent, patchy.definition.sort_behind_transparents, "{scenario}: the patchy stages are on the wrong side of the transparents");
+            let mut caches = caches_for(gpu);
+            let (with, stats) = draw_desc(gpu, &mut caches, &desc, &scene.scene, &visible.visible, &view);
+            let (off, _) = draw_desc(gpu, &mut caches, &part.frame_toggled(H2FrameToggles { patchy: false, ..H2FrameToggles::default() }), &scene.scene, &visible.visible, &view);
+            let (zero, _) = draw_desc(gpu, &mut caches, &part.frame_toggled(H2FrameToggles { patchy_density: Some((0.0, 0.0)), ..H2FrameToggles::default() }), &scene.scene, &visible.visible, &view);
+            let (changed, zero_changed) = (differing(&with, &off), differing(&zero, &off));
+            println!("  patchy: {} draws, {} failed, errors {:?}; {changed} pixels change with it, {zero_changed} with density 0", stats.draws, stats.pipelines_failed, stats.errors.iter().take(4).collect::<Vec<_>>());
+            if let Ok(dir) = std::env::var("BABOON_APP_SHOTS") {
+                let name = scenario.rsplit('\\').next().unwrap_or("halo2");
+                if let Some(image) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with) {
+                    let _ = image.save(std::path::Path::new(&dir).join(format!("level_h2_{name}_patchy.png")));
+                }
+            }
+            assert_eq!(stats.pipelines_failed, 0, "{scenario}: patchy pipelines failed: {:?}", stats.errors);
+            assert_eq!(stats.layout_mismatches, 0, "{scenario}: patchy layouts");
+            assert!(changed > 0, "{scenario}: the patchy fog changed nothing");
+            assert_eq!(zero_changed, 0, "{scenario}: patchy fog of density 0 changed the picture");
+        }
+
+        fn caches_for(gpu: &crate::app::model_preview::next::gpu::Gpu) -> ResourceCaches {
+            ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX })
+        }
+
+        #[test]
+        fn oldmombasa_03a_draws_its_patchy_fog() {
+            gate_patchy("scenarios\\solo\\03a_oldmombasa\\03a_oldmombasa");
+        }
+
+        /// Weather (W9b): the level's clusters name weather and its systems
+        /// build; from a cluster centre whose cluster names weather the
+        /// `h2 weather` stage sits before the transparents, draws with no
+        /// failed pipeline and changes the picture against the frame
+        /// without weather. The control: the same stage with its instance
+        /// list emptied changes nothing.
+        fn gate_weather(scenario: &str) {
+            let tags = crate::core::test_kits::kit_tags(GameId::Halo2);
+            let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+            if !file.exists() {
+                crate::core::test_kits::skip_missing("BLAM_TEST_H2EK", &file);
+                return;
+            }
+            let Some(gpu) = device::gpu_for(scenario) else { return };
+            let definitions = crate::core::bundled::locate_definitions_root();
+            let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+            let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
+            let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
+            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions };
+            let scene = build_halo2_level_scene(&level, &source, &assembly);
+            let part = scene.halo2.as_ref().expect("a Halo 2 part");
+            println!("{scenario}: {} weather entries, {} systems, {} clusters with weather", part.counts.weather_entries, part.counts.weather_systems, part.cluster_weather.len());
+            for note in part.notes.iter().filter(|note| note.contains("weather")) {
+                println!("  note: {note}");
+            }
+            assert!(part.counts.weather_entries > 0, "{scenario}: no cluster names weather");
+            assert!(part.counts.weather_systems > 0, "{scenario}: no weather system built");
+            let mut chosen = None;
+            for (i, origin) in scene.origins.iter().enumerate() {
+                let InstanceOrigin::Cluster { bsp, cluster } = origin else { continue };
+                if !part.cluster_weather.contains_key(&(*bsp, *cluster)) {
+                    continue;
+                }
+                let instance = &scene.scene.instances[i];
+                let point = point3d(scene.scene.meshes[instance.mesh.0 as usize].desc.bounds.center());
+                if level.collision.cluster_at(BspMask::single(*bsp), point).is_none_or(|c| (c.bsp, c.cluster) != (*bsp, *cluster)) {
+                    continue;
+                }
+                let camera = FreeCamera { position: point, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
+                let mut state = CameraClusterState::default();
+                let visible = visible_level(&level, &scene, &camera, SIZE, false, &mut state);
+                part.set_frame_view(camera.view(SIZE), visible.start, false);
+                chosen = Some((camera, visible));
+                break;
+            }
+            let Some((camera, visible)) = chosen else { panic!("{scenario}: no cluster centre in a cluster that names weather") };
+            let view = camera.view(SIZE);
+            let desc = part.frame_toggled(H2FrameToggles::default());
+            let at = |name: &str| desc.stages.iter().position(|stage| stage.name == name);
+            let (weather, transparent) = (at("h2 weather"), at("h2 transparent"));
+            println!("  weather view at {:?}: stage {weather:?}, transparent {transparent:?}", camera.position);
+            let (Some(weather), Some(transparent)) = (weather, transparent) else { panic!("{scenario}: no weather stage") };
+            assert_eq!(weather + 1, transparent, "{scenario}: the weather draws right before the transparents");
+            let mut caches = caches_for(gpu);
+            let (with, stats) = draw_desc(gpu, &mut caches, &desc, &scene.scene, &visible.visible, &view);
+            let (off, _) = draw_desc(gpu, &mut caches, &part.frame_toggled(H2FrameToggles { weather: false, ..H2FrameToggles::default() }), &scene.scene, &visible.visible, &view);
+            let mut emptied = part.frame_toggled(H2FrameToggles::default());
+            if let Some(stage) = emptied.stages.iter_mut().find(|stage| stage.name == "h2 weather") {
+                stage.view = Some(Arc::new(StageView { view, visible: Some(VisibleSet { instances: Vec::new(), objects: Vec::new() }), viewport: None }));
+            }
+            let (empty, _) = draw_desc(gpu, &mut caches, &emptied, &scene.scene, &visible.visible, &view);
+            let (changed, empty_changed) = (differing(&with, &off), differing(&empty, &off));
+            println!("  weather: {} draws, {} failed, errors {:?}; {changed} pixels change with it, {empty_changed} with the stage emptied", stats.draws, stats.pipelines_failed, stats.errors.iter().take(4).collect::<Vec<_>>());
+            if let Ok(dir) = std::env::var("BABOON_APP_SHOTS") {
+                let name = scenario.rsplit('\\').next().unwrap_or("halo2");
+                if let Some(image) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with) {
+                    let _ = image.save(std::path::Path::new(&dir).join(format!("level_h2_{name}_weather.png")));
+                }
+            }
+            assert_eq!(stats.pipelines_failed, 0, "{scenario}: weather pipelines failed: {:?}", stats.errors);
+            assert_eq!(stats.layout_mismatches, 0, "{scenario}: weather layouts");
+            assert!(changed > 0, "{scenario}: the weather changed nothing");
+            assert_eq!(empty_changed, 0, "{scenario}: an empty weather stage changed the picture");
+        }
+
+        #[test]
+        fn sentinelwalls_06a_draws_its_snow() {
+            gate_weather("scenarios\\solo\\06a_sentinelwalls\\06a_sentinelwalls");
+        }
+
+        #[test]
+        fn deltacliffs_08a_draws_its_rain() {
+            gate_weather("scenarios\\solo\\08a_deltacliffs\\08a_deltacliffs");
         }
 
         /// Decorators (H2-D): a camera framing the first decorator instance

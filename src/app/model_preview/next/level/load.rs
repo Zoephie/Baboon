@@ -133,7 +133,7 @@ pub fn load_level_with(request: LevelRequest, options: LevelOptions) -> LevelLoa
     // decorators), materials and layers are read and translated here, on
     // the worker.
     let source = LevelSource { tags_root, game, definitions_root };
-    let (assembly, scene, odst) = if level.scenario.game == GameId::Halo3Odst {
+    let (assembly, mut scene, odst) = if level.scenario.game == GameId::Halo3Odst {
         // ODST (O-E): the scripts' placements first when asked (before the
         // assembly, which lights and places them), then ODST's assembly.
         let mut warnings = Vec::new();
@@ -178,6 +178,8 @@ pub fn load_level_with(request: LevelRequest, options: LevelOptions) -> LevelLoa
         timings.step("scene build and dressing");
         (assembly, scene, None)
     };
+    scene.walk = super::debug_frame::LevelWalk::with_doors(blam_sim::visibility::visibility_doors_level::level_doors(&level, &mut provider));
+    timings.step("door state");
     let scene = Arc::new(scene);
     let mut steps = timings.done();
     // The dressing's own steps, inside "scene build and dressing".

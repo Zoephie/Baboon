@@ -89,6 +89,29 @@ pub(in crate::app::model_preview) struct CeObjectValues {
     /// (`render_sky` MCC `0x831FC0`, 1-ce §4.3), instead of by its
     /// instance's transform.
     pub sky: bool,
+    /// A level object's functions: with them, `A out`…`D out` are worked
+    /// out each draw at the draw's time ([`CeObjectFunctionState`]) in place
+    /// of [`Self::outputs`].
+    pub object_functions: Option<Arc<CeObjectFunctionState>>,
+}
+
+/// A level object's functions at rest (`object_compute_function_values`,
+/// the GL preview's `CeObjectFunctions`): its inputs as the type's
+/// `*_export_function_values` leave them (a device's power and position as
+/// the scenario places it), and its clock offset (57 ticks per object, as
+/// the game offsets each datum).
+#[derive(Debug, Clone)]
+pub(in crate::app::model_preview) struct CeObjectFunctionState {
+    pub functions: crate::app::model_preview::ce::functions::CeObjectFunctions,
+    pub inputs: [f32; 4],
+    pub clock_offset: f32,
+}
+
+impl CeObjectFunctionState {
+    /// `A out`…`D out` at scene time `time`.
+    pub fn outputs(&self, time: f32) -> [f32; 4] {
+        self.functions.outputs(&self.inputs, time + self.clock_offset)
+    }
 }
 
 /// What `render_lighting` hands the lit model stages (`model.vsh`'s
@@ -153,6 +176,7 @@ impl Default for CeObjectValues {
             points: [[0.0; 4]; CE_POINT_LIGHT_ROWS],
             lighting: None,
             sky: false,
+            object_functions: None,
         }
     }
 }
@@ -737,7 +761,10 @@ impl CePassMaterial {
         }
         let time = values.time.unwrap_or(draw.scene.constants.view.time);
         let clock = Dx9Clock { time, values: values.functions.as_ref() };
-        let mut rows = self.draw.texture_rows_at(clock, &values.outputs);
+        // The object's outputs at this draw's time (its functions run on the
+        // scene clock), else the fixed ones.
+        let outputs = values.object_functions.as_ref().map_or(values.outputs, |state| state.outputs(time));
+        let mut rows = self.draw.texture_rows_at(clock, &outputs);
         if let Some(lighting) = &lighting {
             lighting.apply(&mut rows);
         }
@@ -751,7 +778,7 @@ impl CePassMaterial {
             let mut value = *value;
             self.draw.animate_constant(*register, &mut value, clock);
             if let Some(animation) = &self.draw.own_animation {
-                animation.constant(*register, &mut value, time, &values.change_colors, &values.outputs);
+                animation.constant(*register, &mut value, time, &values.change_colors, &outputs);
                 if animation.eye_register() == Some(*register) {
                     value = [back[0], back[1], back[2], 1.0];
                 }

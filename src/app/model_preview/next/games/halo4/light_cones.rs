@@ -44,7 +44,6 @@ use super::fog::fog_layout;
 use super::materials::LIT;
 use super::shaders::H4Shaders;
 use crate::app::model_preview::gen3::shaders::{Gen3Material, Gen3MaterialDialect, Gen3Value, Gen3Values};
-use crate::app::model_preview::h4::lighting::h4_frame_value;
 use crate::app::model_preview::h4::materials::{h4_blend, resolve_h4_effect_material};
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw, blend_constant};
 use crate::app::model_preview::load::TagReader;
@@ -192,6 +191,8 @@ pub struct H4LightConeMaterial {
     definition: Arc<ConeDefinition>,
     /// The `intensity curve`'s function.
     curve: Option<Arc<blam_tags::TagFunction>>,
+    /// The view's exposure (the level's camera fx per cluster).
+    exposure: Arc<super::level_frame::H4Exposure>,
 }
 
 impl H4LightConeMaterial {
@@ -229,13 +230,13 @@ impl H4LightConeMaterial {
                 "vs_view_camera_backward" => Some(floats([-view.forward[0], -view.forward[1], -view.forward[2], 0.0])),
                 // The GL preview's effect constants (`h4::effects::gl::shared_value`).
                 "vs_material_blend_constant" | "ps_material_blend_constant" => Some(floats(blend_constant(mode))),
-                "vs_bungie_exposure" => h4_frame_value("ps_view_exposure").map(MemberValue::Value),
-                "vs_bungie_additive_scale_and_exposure" => h4_frame_value("ps_view_self_illum_exposure").map(MemberValue::Value),
+                "vs_bungie_exposure" => self.exposure.value("ps_view_exposure").map(MemberValue::Value),
+                "vs_bungie_additive_scale_and_exposure" => self.exposure.value("ps_view_self_illum_exposure").map(MemberValue::Value),
                 "vs_alpha_blend_mode" | "ps_alpha_blend_mode" => Some(floats([f32::from(mode as u8), 0.0, 0.0, 0.0])),
                 "ps_tiling_vpos_offset" => Some(floats([0.0; 4])),
                 "psDepthConstants" => Some(floats(depth_constants(view))),
                 "s_atmosphere_fog_enable" | "s_atmosphere_fog_light_enable" => Some(MemberValue::Value(Gen3Value::Integer(0))),
-                name => drawn.get(name).or_else(|| self.definition.gen3.values.get(name)).cloned().or_else(|| h4_frame_value(name)).map(MemberValue::Value),
+                name => drawn.get(name).or_else(|| self.definition.gen3.values.get(name)).cloned().or_else(|| super::level_frame::h4_level_frame_value(&self.exposure, name)).map(MemberValue::Value),
             };
             if let Some(value) = value {
                 write_member(&mut bytes, member, &value);
@@ -322,7 +323,13 @@ pub struct H4LightConesBuilt {
 
 /// Every cone into `scene`: one material, quad and instance each, tagged
 /// `OBJECT` so the transparents stage sorts it with the rest.
-pub fn h4_light_cones_layer(scene: &mut Scene, cones: &[Halo4LightCone], source: &TagSource, shaders: &mut H4Shaders) -> H4LightConesBuilt {
+pub fn h4_light_cones_layer(
+    scene: &mut Scene,
+    cones: &[Halo4LightCone],
+    source: &TagSource,
+    shaders: &mut H4Shaders,
+    exposure: &Arc<super::level_frame::H4Exposure>,
+) -> H4LightConesBuilt {
     let mut out = H4LightConesBuilt::default();
     let mut definitions: Vec<(String, Option<Arc<ConeDefinition>>)> = Vec::new();
     let mut curves: Vec<(String, Option<Arc<blam_tags::TagFunction>>)> = Vec::new();
@@ -362,7 +369,7 @@ pub fn h4_light_cones_layer(scene: &mut Scene, cones: &[Halo4LightCone], source:
             made
         });
         let material = MaterialId(scene.materials.len() as u32);
-        scene.materials.push(MaterialEntry { passes: Arc::new(H4LightConeMaterial { cone: cone.clone(), definition, curve }) });
+        scene.materials.push(MaterialEntry { passes: Arc::new(H4LightConeMaterial { cone: cone.clone(), definition, curve, exposure: Arc::clone(exposure) }) });
         let radius = (cone.width * cone.width + cone.length * cone.length).sqrt();
         scene.meshes.push(MeshEntry { desc: cone_quad(material, cone.position, radius) });
         scene.instances.push(Instance {

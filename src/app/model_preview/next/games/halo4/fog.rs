@@ -36,12 +36,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use blam_sim::sky_atm::atmosphere_fog_halo4::{Halo4FogFunctionTables, Halo4ScreenFogConstants};
 
-use super::level_frame::{BILINEAR_CLAMP, FOG_TABLE_TARGET};
+use super::level_frame::{BILINEAR_CLAMP, FOG_TABLE_TARGET, H4Exposure, h4_level_frame_value};
 use super::materials::{normal_axis, write_mat3};
 use super::shaders::H4Shaders;
 use crate::app::model_preview::common::math::{Rows, rows4_inverse, rows_product};
 use crate::app::model_preview::gen3::shaders::Gen3Value;
-use crate::app::model_preview::h4::lighting::h4_frame_value;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::games::halo3::level_frame::constant_texture;
@@ -164,6 +163,8 @@ pub struct H4FogPass {
     interface: Arc<crate::core::shader_interface::WgpuInterface>,
     constants: Mutex<Halo4ScreenFogConstants>,
     functions: Mutex<Option<Halo4FogFunctionTables>>,
+    /// The level's view exposure (the apply's `ps_view_exposure`).
+    exposure: Arc<H4Exposure>,
 }
 
 impl H4FogPass {
@@ -228,11 +229,18 @@ impl H4FogPass {
             }
         };
         let pass = PassRef { vertex, fragment, layout: fog_layout().id(), interface: Some(interface.clone()), state };
-        Ok(Self { entry, table, stages, pass, interface, constants: Mutex::new(Halo4ScreenFogConstants::default()), functions: Mutex::new(None) })
+        Ok(Self { entry, table, stages, pass, interface, constants: Mutex::new(Halo4ScreenFogConstants::default()), functions: Mutex::new(None), exposure: Arc::new(H4Exposure::preview()) })
     }
 
     pub fn entry(&self) -> EntryName {
         self.entry
+    }
+
+    /// The pass reading the level's shared view exposure.
+    #[must_use]
+    pub fn with_exposure(mut self, exposure: Arc<H4Exposure>) -> Self {
+        self.exposure = exposure;
+        self
     }
 
     /// This view's constants.
@@ -282,7 +290,7 @@ impl H4FogPass {
                 "s_atmosphere_fog_enable" => write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::Integer(1))),
                 "s_atmosphere_fog_light_enable" => write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::Integer(i32::from(constants.fog_light.is_some())))),
                 name => {
-                    if let Some(value) = h4_frame_value(name) {
+                    if let Some(value) = h4_level_frame_value(&self.exposure, name) {
                         write_member(&mut bytes, member, &MemberValue::Value(value));
                     }
                 }

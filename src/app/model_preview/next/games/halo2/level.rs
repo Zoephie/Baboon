@@ -412,6 +412,72 @@ pub struct H2InstanceData {
     pub lightmap: Option<MaterialTexture>,
     /// An object's lighting record; `None` is structure's NULL record.
     pub lighting: Option<Halo2RenderLighting>,
+    /// An object's own state: its change colours and its functions (W9b).
+    /// `None` for structure, whose passes read neither.
+    pub object: Option<Arc<H2ObjectState>>,
+}
+
+/// What an object's passes read of the object itself (W9b): its change
+/// colours (`object_choose_change_colors` at creation, then
+/// `object_compute_change_colors` by its function values) and its function
+/// values, which the passes' animations read by name (`Dx9Clock::values`).
+pub struct H2ObjectState {
+    /// The definition's change colours and the four the object chose.
+    pub change: Option<(Arc<blam_sim::objects::object_change_colors_halo2::Halo2ChangeColors>, [[f32; 3]; 4])>,
+    /// The definition's functions (the object preview's evaluator).
+    pub functions: Option<crate::app::model_preview::functions::ObjectFunctions>,
+    /// Identity the evaluator keys its inputs by (none are set: at rest).
+    pub geometry_id: u64,
+    /// The names asked for so far, and the values at the last time asked.
+    cache: Mutex<H2FunctionCache>,
+}
+
+#[derive(Default)]
+struct H2FunctionCache {
+    names: Vec<String>,
+    last: Option<(u32, usize, Arc<crate::app::model_preview::functions::FunctionValues>)>,
+}
+
+impl H2ObjectState {
+    pub fn new(
+        change: Option<(Arc<blam_sim::objects::object_change_colors_halo2::Halo2ChangeColors>, [[f32; 3]; 4])>,
+        functions: Option<crate::app::model_preview::functions::ObjectFunctions>,
+        geometry_id: u64,
+    ) -> Self {
+        Self { change, functions, geometry_id, cache: Mutex::new(H2FunctionCache::default()) }
+    }
+
+    /// The object's function values at `time` (no input set: an idle
+    /// object, `object_type_export_function_values` giving each export's
+    /// rest value), with every name in `wanted` answered (an export the
+    /// object lacks reads its type's idle value). `None` without functions.
+    pub fn values(&self, time: f32, wanted: &[&str]) -> Option<Arc<crate::app::model_preview::functions::FunctionValues>> {
+        let functions = self.functions.as_ref()?;
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        for name in wanted {
+            if !cache.names.iter().any(|known| known == name) {
+                cache.names.push((*name).to_owned());
+            }
+        }
+        let key = (time.to_bits(), cache.names.len());
+        if let Some((bits, count, values)) = &cache.last
+            && (*bits, *count) == key
+        {
+            return Some(Arc::clone(values));
+        }
+        let rest = crate::app::model_preview::functions::FunctionInputs::default();
+        let values = Arc::new(functions.values(&rest, self.geometry_id, &cache.names, time, 0));
+        cache.last = Some((key.0, key.1, Arc::clone(&values)));
+        Some(values)
+    }
+
+    /// The four change colours the passes read now: the chosen ones worked
+    /// by the colours' functions at `values` (white without change colours).
+    pub fn change_colors(&self, values: Option<&crate::app::model_preview::functions::FunctionValues>) -> [[f32; 3]; 4] {
+        let Some((definition, chosen)) = &self.change else { return [[1.0; 3]; 4] };
+        let lookup = |name: &str| values.and_then(|v| v.get(name).copied());
+        blam_sim::objects::object_change_colors_halo2::compute_change_colors(definition, chosen, &lookup)
+    }
 }
 
 /// Every instance's data, set once the scene is built.
@@ -541,7 +607,11 @@ impl H2LevelPassMaterial {
     /// The block past the header for one draw (module doc).
     pub fn block_for(&self, view: &View, transform: &[f32; 12], time: f32, data: Option<&H2InstanceData>) -> Vec<u8> {
         let Some(block) = self.stages.interface.block.as_ref() else { return Vec::new() };
-        let clock = Dx9Clock { time, values: None };
+        let object = data.and_then(|d| d.object.as_deref());
+        let wanted: Vec<&str> = if object.is_some() { self.pass.function_inputs().collect() } else { Vec::new() };
+        let values = object.and_then(|o| o.values(time, &wanted));
+        let change_colors = object.map_or([[1.0; 3]; 4], |o| o.change_colors(values.as_deref()));
+        let clock = Dx9Clock { time, values: values.as_deref() };
         let lighting = data.and_then(|d| d.lighting.as_ref());
         let rows = self.pass.texture_rows_at(clock, &self.outputs);
         let (facing, glancing) = self.pass.tints_at(clock);
@@ -558,6 +628,16 @@ impl H2LevelPassMaterial {
         for (register, value) in &self.pass.constants {
             let mut value = *value;
             self.pass.animate_constant(*register, &mut value, clock);
+            if let Some(animation) = &self.pass.own_animation {
+                animation.constant(*register, &mut value, time, &change_colors, &self.outputs);
+            }
+            // `OBJECT change color …` (`rasterizer_get_color_extern`): the
+            // object's colours as the GL preview's `PassValues` fill them.
+            for (changed, component, channel) in &self.pass.change_colors {
+                if changed == register {
+                    value[*component] = change_colors[*channel][*component];
+                }
+            }
             for (changed, component, name) in &self.object_externs {
                 let filled = match &fog {
                     Some(view) if name.starts_with("FOG ") => fog_extern_value(name, &view.fog),
@@ -736,6 +816,30 @@ mod tests {
     /// The NULL record: black colours and vectors, `env brightness` 1. An
     /// object's record fills them (the control: they differ); unknown
     /// externs are not filled.
+    /// An object's state (W9b): its chosen colours worked by its function
+    /// values (a `darken by` function at 0.5 halves them; the control: with
+    /// no value it reads 0, black), white with no change colours; no
+    /// functions, no values.
+    #[test]
+    fn object_state_works_its_change_colors() {
+        use blam_sim::objects::object_change_colors_halo2::{ChangeColorDefinition, ChangeColorFunction, Halo2ChangeColors};
+        let definition = Halo2ChangeColors {
+            colors: vec![ChangeColorDefinition {
+                permutations: Vec::new(),
+                functions: vec![ChangeColorFunction { darken_by: Some("glow".to_owned()), ..ChangeColorFunction::default() }],
+            }],
+            ..Halo2ChangeColors::default()
+        };
+        let chosen = [[0.8, 0.4, 0.2], [1.0; 3], [1.0; 3], [1.0; 3]];
+        let state = H2ObjectState::new(Some((Arc::new(definition), chosen)), None, 7);
+        let values: crate::app::model_preview::functions::FunctionValues = [("glow".to_owned(), 0.5)].into_iter().collect();
+        assert_eq!(state.change_colors(Some(&values))[0], [0.4, 0.2, 0.1]);
+        assert_eq!(state.change_colors(None)[0], [0.0; 3]);
+        assert_eq!(state.change_colors(None)[1], [1.0; 3], "a colour without functions keeps its choice");
+        assert!(state.values(0.0, &["glow"]).is_none(), "no functions, no values");
+        assert_eq!(H2ObjectState::new(None, None, 0).change_colors(Some(&values)), [[1.0; 3]; 4]);
+    }
+
     #[test]
     fn object_externs_follow_the_record() {
         assert_eq!(object_extern_value("LIGHTMAP object direct color", None, 1.0), Some([0.0, 0.0, 0.0, 1.0]));

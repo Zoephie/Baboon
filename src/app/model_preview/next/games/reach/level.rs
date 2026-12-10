@@ -294,6 +294,9 @@ pub struct ReachStructureBuilder {
     requests: Vec<(StructureKey, Option<TagRef>, [f32; 4])>,
     index: HashMap<StructureKey, u32>,
     pub stats: StructureBuildStats,
+    /// Whether materials also translate their re-render light pass
+    /// ([`Self::with_dynamic_lights`]).
+    dynamic_lights: bool,
 }
 
 impl ReachStructureBuilder {
@@ -305,7 +308,18 @@ impl ReachStructureBuilder {
             requests: Vec::new(),
             index: HashMap::new(),
             stats: StructureBuildStats::default(),
+            dynamic_lights: false,
         }
+    }
+
+    /// Translate each material's re-render light pass too (the level has
+    /// re-render `stli` lights: `materials::DYNAMIC_LIGHT`). A method whose
+    /// pass does not translate keeps its other passes (the reason in the
+    /// stats).
+    #[must_use]
+    pub fn with_dynamic_lights(mut self, on: bool) -> Self {
+        self.dynamic_lights = on;
+        self
     }
 
     /// The material `bsp`'s `material` (method `method`) drawn with
@@ -429,7 +443,7 @@ impl ReachStructureBuilder {
         out
     }
 
-    fn material(&self, shaders: &mut ReachShaders, method: &Method, key: &StructureKey, level: Arc<ReachLevelBindings>) -> Result<ReachMaterial, String> {
+    fn material(&mut self, shaders: &mut ReachShaders, method: &Method, key: &StructureKey, level: Arc<ReachLevelBindings>) -> Result<ReachMaterial, String> {
         let definition = shaders.definition(&method.method.definition_path).ok_or_else(|| format!("{} did not read", method.method.definition_path))?;
         if definition.name == "water" {
             return Err(format!("{}: water draws on its own vertex (stage 11), not ported", definition.path));
@@ -444,8 +458,16 @@ impl ReachStructureBuilder {
             return Err(format!("{}: no entry for {:?}", definition.path, key.lighting));
         }
         // The structure draws both faces (the Halo 3 level builder's rule).
-        ReachMaterial::with_entries(shaders, &method.method, Arc::clone(&method.gen3), &wanted, &level_spec(key.vertex), DepthConvention::Direct, true, Some(level))
-            .map(|made| made.with_dynamic_cubemaps(method.dynamic.clone()))
+        let spec = level_spec(key.vertex);
+        let mut made = ReachMaterial::with_entries(shaders, &method.method, Arc::clone(&method.gen3), &wanted, &spec, DepthConvention::Direct, true, Some(level))?
+            .with_dynamic_cubemaps(method.dynamic.clone());
+        if self.dynamic_lights
+            && !transparent
+            && let Err(why) = made.add_dynamic_light(shaders, &method.method, &spec, DepthConvention::Direct, true)
+        {
+            self.stats.fail(format!("re-render light pass: {why}"));
+        }
+        Ok(made)
     }
 }
 

@@ -36,12 +36,17 @@
 //! C_VIEWPROJ_*)`) under `invariant gl_Position`; the GPU test checks the
 //! diffuse pass lands on what the lightmap pass laid.
 //!
-//! Not done here (next round): the specular-lightmap pass (inert in MCC,
-//! 3-ce §C.2.2: omitted on purpose), the reflection mask, mirror and cube
-//! reflections (pass 13), the fog pass (15) and fog screen (22), the sky,
-//! decals, detail objects, weather, lens flares, dynamic lights and
-//! shadows, the colour-correction blit. Transparent structure draws its
-//! passes with no fog fade (`F = 1`, the engine's no-fog state).
+//! Also here: the fog pass (15), the reflection lightmap mask, the mirror
+//! and cube-map reflections (13), type-2 glass's mirror pass, and the
+//! transparent structure in its sort slots. Elsewhere in this folder: the
+//! sky and objects (`level_objects`), decals, detail objects, the fog screen
+//! (22, `fog_screen`) and lens flares (23, `flares`); FX draws the weather.
+//! Object shadows (7, `shadows`) and the dynamic lights' diffuse pass (8,
+//! `dynamic_lights`) redraw structure triangles through their own
+//! materials, reading each environment's [`CeEnvironmentLook`]. Left out:
+//! the specular-lightmap pass (inert in MCC, 3-ce §C.2.2: omitted on
+//! purpose), the dynamic lights' specular pass (12, see `dynamic_lights`),
+//! the colour-correction blit (no kit scenario sets it).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -99,10 +104,14 @@ pub const DIFFUSE: EntryName = EntryName("ce structure diffuse");
 /// frame that rendered a mirror view.
 pub const MIRROR: EntryName = EntryName("ce structure mirror");
 /// The mirror view's colour target (the game's target 2) and depth, after
-/// the frame copy: `FrameDesc::targets` 1 and 2 of a frame that renders a
-/// mirror ([`mirror_targets`]).
-pub const MIRROR_COLOR: TargetRef = TargetRef::Frame(1);
-pub const MIRROR_DEPTH: TargetRef = TargetRef::Frame(2);
+/// the level frame's own three ([`ce_frame_targets`]): `FrameDesc::targets`
+/// 3 and 4 of a frame that renders a mirror ([`mirror_targets`]).
+pub const MIRROR_COLOR: TargetRef = TargetRef::Frame(3);
+pub const MIRROR_DEPTH: TargetRef = TargetRef::Frame(4);
+/// The object shadow map (the game's target 3, 128²) and its blur (target
+/// 4): `FrameDesc::targets` 1 and 2 of every level frame.
+pub const SHADOW_MAP: TargetRef = TargetRef::Frame(1);
+pub const SHADOW_BLUR: TargetRef = TargetRef::Frame(2);
 
 /// Opaque structure's reflection lightmap mask (pass 13, first).
 pub const REFLECTION_MASK: EntryName = EntryName("ce structure reflection mask");
@@ -146,7 +155,7 @@ const EYE_FORWARD: u32 = 5;
 /// `FOG_OFFSET`: c6 atmospheric gradient, c7/c8 planar gradients, c9 the
 /// densities.
 const FOG_REGISTERS: u32 = 6;
-const TEXSCALE: u32 = 10;
+pub(super) const TEXSCALE: u32 = 10;
 
 /// Bytes of a structure vertex: the rendered vertex (56) and the lightmap
 /// vertex (20) interleaved into one record.
@@ -293,14 +302,14 @@ impl CeStructureShaders {
 /// A base-map u or v animation: `periodic(function, time / period) ×
 /// scale` (`shader_environment_get_base_map_animation` 0x8753A0).
 #[derive(Debug, Clone, Copy)]
-struct UvAnimation {
+pub(super) struct UvAnimation {
     function: PeriodicFunction,
     period: f32,
     scale: f32,
 }
 
 impl UvAnimation {
-    fn offset(&self, time: f32) -> f32 {
+    pub(super) fn offset(&self, time: f32) -> f32 {
         periodic_evaluate(self.function, time / self.period) * self.scale
     }
 }
@@ -432,7 +441,7 @@ impl StructurePass {
 }
 
 /// Component `component` of `c[register]`.
-fn put_component(bytes: &mut [u8], block: &UniformBlock, register: u32, component: u32, value: f32) {
+pub(super) fn put_component(bytes: &mut [u8], block: &UniformBlock, register: u32, component: u32, value: f32) {
     if let Some(member) = block.members.iter().find(|member| member.name == "c")
         && register < member.count
     {
@@ -443,11 +452,24 @@ fn put_component(bytes: &mut [u8], block: &UniformBlock, register: u32, componen
     }
 }
 
+/// What the passes that redraw an environment's triangles for a light or a
+/// shadow read from its shader: the bump map (none under `bump map is
+/// specular mask`), its scale, `material color` (black → white) and the
+/// base map's animation.
+#[derive(Clone)]
+pub struct CeEnvironmentLook {
+    pub(super) bump: Option<Arc<Image>>,
+    pub(super) bump_scale: f32,
+    pub(super) material_color: [f32; 3],
+    pub(super) animation: [UvAnimation; 2],
+}
+
 /// An opaque `shader_environment` on structure: its lightmap and diffuse
 /// passes.
 pub struct CeStructureMaterial {
     passes: Vec<StructurePass>,
     pub shader: String,
+    pub look: CeEnvironmentLook,
 }
 
 impl CeStructureMaterial {
@@ -493,7 +515,7 @@ impl MaterialPasses for CeStructureMaterial {
 
 /// A texture of a pass: `image` with `sampler` (keyed by the image), or a
 /// solid `fallback`.
-fn texture_or(image: Option<&Arc<Image>>, sampler: SamplerState, fallback: [u8; 4]) -> MaterialTexture {
+pub(super) fn texture_or(image: Option<&Arc<Image>>, sampler: SamplerState, fallback: [u8; 4]) -> MaterialTexture {
     match image {
         Some(image) => MaterialTexture { sampler, ..image_texture(image) },
         None => solid(InterfaceTextureKind::D2, Some(fallback)),
@@ -502,7 +524,7 @@ fn texture_or(image: Option<&Arc<Image>>, sampler: SamplerState, fallback: [u8; 
 
 /// The textures a pass binds, in its interface's order: unit `sN` takes
 /// `units[N]`, a unit past them the placeholder of its kind.
-fn by_slot(interface: &WgpuInterface, units: &[MaterialTexture]) -> Vec<MaterialTexture> {
+pub(super) fn by_slot(interface: &WgpuInterface, units: &[MaterialTexture]) -> Vec<MaterialTexture> {
     interface
         .textures
         .iter()
@@ -513,12 +535,12 @@ fn by_slot(interface: &WgpuInterface, units: &[MaterialTexture]) -> Vec<Material
         .collect()
 }
 
-fn wrap(filter: Filter, anisotropy: u16) -> SamplerState {
+pub(super) fn wrap(filter: Filter, anisotropy: u16) -> SamplerState {
     SamplerState { address: [wgpu::AddressMode::Repeat; 3], filter, anisotropy, border: None }
 }
 
 /// The normalization cube a lightmap pass's stage 3 binds.
-fn normalization() -> MaterialTexture {
+pub(super) fn normalization() -> MaterialTexture {
     let unit = crate::app::model_preview::dx9::passes::Dx9DrawTexture {
         slot: 3,
         kind: SamplerKind::Cube,
@@ -630,7 +652,7 @@ pub fn mirror_targets() -> [TargetDesc; 2] {
 
 /// `globals\\globals`' `rasterizer data` `atmospheric fog density` and
 /// `planar fog density` maps.
-fn read_fog_maps(reader: &TagReader) -> Result<[Arc<Image>; 2], String> {
+pub(super) fn read_fog_maps(reader: &TagReader) -> Result<[Arc<Image>; 2], String> {
     let globals = reader.load("globals\\globals", "globals", *b"matg").map_err(|error| error.to_string())?;
     let data = elements(globals.root(), "rasterizer data");
     let first = data.first().ok_or("globals has no rasterizer data")?;
@@ -911,7 +933,8 @@ impl CeStructureBuilder {
                 }
             }
         }
-        Ok(CeStructureMaterial { passes, shader: shader.to_owned() })
+        let look = CeEnvironmentLook { bump, bump_scale: one("bump map scale"), material_color, animation };
+        Ok(CeStructureMaterial { passes, shader: shader.to_owned(), look })
     }
 
     /// The reflection lightmap mask (pass 13, first; `_rasterizer_environment_reflection_lightmap_masks_begin`
@@ -1222,7 +1245,10 @@ impl CeStructureBuilder {
             no_bump: Some(truth(bump.is_none())),
             vertex_fog: self.fog.clone(),
         };
-        Ok(Some(CeStructureMaterial { passes: vec![pass], shader: shader.to_owned() }))
+        // The glass's own bump; no material colour or animation of its own
+        // (the receivers' passes read these).
+        let look = CeEnvironmentLook { bump, bump_scale: scale, material_color: [1.0; 3], animation: [still; 2] };
+        Ok(Some(CeStructureMaterial { passes: vec![pass], shader: shader.to_owned(), look }))
     }
 }
 
@@ -1247,6 +1273,8 @@ pub struct CeLevelPart {
     pub transparent: Vec<Arc<CePassMaterial>>,
     /// Type-2 glass's mirror reflection passes.
     pub mirror_glass: Vec<Arc<CeStructureMaterial>>,
+    /// Scene material (`MaterialId.0`) → its index in [`Self::structure`].
+    pub structure_ids: HashMap<u32, usize>,
     pub notes: Vec<String>,
 }
 
@@ -1261,6 +1289,7 @@ impl CeLevelPart {
             structure: Vec::new(),
             transparent: Vec::new(),
             mirror_glass: Vec::new(),
+            structure_ids: HashMap::new(),
             notes: Vec::new(),
         }
     }
@@ -1293,9 +1322,9 @@ impl Default for CeLevelPart {
 /// `draw before water` and water groups (18), decal layer water (19), then
 /// every other transparent, structure and objects, far to near (21). The
 /// sky (1) is the view's own stage ([`ce_sky_stage`], inserted after the
-/// clear); the passes not ported (shadows 7, dynamic lights 8 and 12,
-/// reflections 13, weather 17, detail objects 20, fog screen 22, lens
-/// flares 23) are left out of the order, not stubbed.
+/// clear); `level::ce_compose` inserts the per-view stages (detail objects
+/// 20, weather, the mirror view and its passes, object shadows 7, the
+/// dynamic lights' diffuse pass 8, the fog screen 22 and lens flares 23).
 pub fn ce_level_frame(clear: [f32; 3]) -> FrameDesc {
     let [r, g, b] = clear.map(f64::from);
     let scene = TargetSet { color: vec![TargetRef::Ldr], depth: Some(TargetRef::Depth), inputs: Vec::new() };
@@ -1310,7 +1339,7 @@ pub fn ce_level_frame(clear: [f32; 3]) -> FrameDesc {
     };
     let transparent_tags = DrawableTags::STRUCTURE.union(DrawableTags::OBJECT);
     FrameDesc {
-        targets: vec![TargetDesc { name: "frame copy", format: wgpu::TextureFormat::Rgba8Unorm, size: None }],
+        targets: ce_frame_targets(),
         stages: vec![
             StageDesc {
                 name: "clear",
@@ -1340,6 +1369,19 @@ pub fn ce_level_frame(clear: [f32; 3]) -> FrameDesc {
         ],
         shaders: Vec::new(),
     }
+}
+
+/// The level frame's own targets: the frame copy (water and glass read it),
+/// the object shadow map and its blur ([`SHADOW_MAP`], [`SHADOW_BLUR`], the
+/// game's 128² targets 3 and 4, `rasterizer_environment_shadow_begin` MCC
+/// `0x85C8A0`); a mirror's pair follows them ([`mirror_targets`]).
+pub fn ce_frame_targets() -> Vec<TargetDesc> {
+    let side = blam_sim::objects::object_attachments_halo1::HALO1_SHADOW_MAP_SIZE;
+    vec![
+        TargetDesc { name: "frame copy", format: wgpu::TextureFormat::Rgba8Unorm, size: None },
+        TargetDesc { name: "ce shadow map", format: wgpu::TextureFormat::Rgba8Unorm, size: Some([side, side]) },
+        TargetDesc { name: "ce shadow blur", format: wgpu::TextureFormat::Rgba8Unorm, size: Some([side, side]) },
+    ]
 }
 
 /// The sky stage of a view (pass 1, `render_sky` MCC `0x831FC0`, 1-ce
@@ -1465,6 +1507,7 @@ pub(in crate::app::model_preview) fn ce_bsp_structure(
                     let id = MaterialId(part.scene.materials.len() as u32);
                     let material = Arc::new(material);
                     part.scene.materials.push(MaterialEntry { passes: material.clone() });
+                    part.structure_ids.insert(id.0, part.structure.len());
                     part.structure.push(material);
                     built.push(Built::Opaque(id));
                 }
@@ -1655,6 +1698,24 @@ mod tests {
         let end: u32 = layout.attributes.iter().map(|a| a.offset + a.format.size()).max().unwrap();
         assert_eq!(end, layout.stride, "the layout is packed");
         assert_ne!(layout.id(), skinned_layout().id());
+    }
+
+    /// The level frame's own targets: the frame copy, then the 128² shadow
+    /// map and its blur; a mirror's pair comes after them, where the mirror
+    /// constants point (the control: the mirror's colour is not target 1).
+    #[test]
+    fn the_frame_keeps_its_shadow_targets_before_a_mirror() {
+        let frame = ce_level_frame([0.0; 3]);
+        let names: Vec<_> = frame.targets.iter().map(|t| t.name).collect();
+        assert_eq!(names, ["frame copy", "ce shadow map", "ce shadow blur"]);
+        assert_eq!(frame.targets[1].size, Some([128, 128]));
+        assert_eq!((SHADOW_MAP, SHADOW_BLUR), (TargetRef::Frame(1), TargetRef::Frame(2)));
+        let mut with_mirror = frame.targets.clone();
+        with_mirror.extend(mirror_targets());
+        assert_eq!(with_mirror[3].name, "mirror");
+        assert_eq!(with_mirror[4].format, crate::app::model_preview::next::gpu::DEPTH_FORMAT);
+        assert_eq!((MIRROR_COLOR, MIRROR_DEPTH), (TargetRef::Frame(3), TargetRef::Frame(4)));
+        assert_ne!(MIRROR_COLOR, SHADOW_MAP);
     }
 
     /// The level frame's stages in `render_window`'s order: the decal

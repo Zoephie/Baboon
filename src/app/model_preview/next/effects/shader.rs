@@ -14,18 +14,27 @@
 //!   `clip_position`); here the stage projects the corner's world place by
 //!   the per-draw header's view-projection (with the GL depth fix-up and the
 //!   y turn every pass of the renderer applies).
-//! - A distortion corner's screen lean (`screen_lean`, the two clip
-//!   positions' difference after the divide, none at or behind the eye) is
-//!   taken from its two world sides the same way.
+//! - A distortion corner's two world sides (its `lean`) go to view space as
+//!   `particle_render.hlsl`'s vertex stage turns `vertex_basis` (right and
+//!   up components, `mul(float3x3(-Camera_Left, Camera_Up, Camera_Forward),
+//!   ..)`), with the corner's depth along the view (`m_depth`); the fragment
+//!   stage's `compute_normalized_distortion` divides by the interpolated
+//!   depth, as the game's does (the GL preview projects the sides instead,
+//!   `screen_lean`).
 //! - The soft fade's `view_depth` reads the frame's depth through the view's
 //!   own clip z and w along its forward axis ([`depth_terms`]), so it holds
 //!   for the level's direct depth and for the object view's GL form alike.
 //!
-//! Not drawn here (the material leaves them out): Halo 2's frame distortion
-//! (`effect_shader_alphablend_distortion`, which reads a copy of the frame)
-//! and gen3 distortion particles, which the GL preview draws to a distortion
-//! target of their own (`SpriteStage::Distortions`) that the renderer does
-//! not have yet.
+//! Distortion (package W3, [`super::distortion`]):
+//! - A gen3 distortion particle (`specialized_rendering` other than `none`)
+//!   writes its displacement instead of colour (`default_ps`'s
+//!   `IS_DISTORTION_PARTICLE` branch: `compute_normalized_distortion`, with
+//!   MCC's PC range `× 1024 / 32767`), drawn by the distortion stage into the
+//!   distortion target; its soft fade reads the depth at its pixel scaled to
+//!   the depth target (`screen_coords *= 2` under `DISTORTION_MULTISAMPLED`).
+//! - Halo 2's frame distortion (`effect_shader_alphablend_distortion_0.psh`)
+//!   reads a copy of the frame (the palette slot) at its pixel moved by its
+//!   bump map, as the GL preview's `particle.frag` does.
 
 use std::sync::{Arc, LazyLock};
 
@@ -53,8 +62,23 @@ pub const CORNER_BYTES: usize = CORNER_FLOATS * 4;
 /// order (the vertex stage reads these offsets).
 pub const CORNER_OFFSETS: [usize; 9] = [0, 3, 5, 7, 9, 13, 16, 19, 22];
 /// Bytes of the material's part of the block, after the 96-byte header:
-/// nine vectors, the probe light's three rows and the ten lighting constants.
-pub const BLOCK_BYTES: usize = (9 + 3 + 10) * 16;
+/// nine vectors, the probe light's three rows, the distortion's four (the
+/// camera's right, up and forward axes with `screen_constants`, and the
+/// distortion flag and range) and the ten lighting constants.
+pub const BLOCK_BYTES: usize = (9 + 3 + 4 + 10) * 16;
+
+/// MCC's PC distortion range (`compute_normalized_distortion`: "on PC use
+/// [0, 1] range instead", `distortion × 1024 / 32767`).
+pub const DISTORTION_PC_RANGE: f32 = 1024.0 / 32767.0;
+
+/// `_render_method_extern_screen_constants` for `view` (Ares
+/// `render_method_submit.cpp`, the extern's case): `1 / width`,
+/// `1 / height`, and `height / (2 tan(fov_y / 2))`, the pixels one unit
+/// spans one unit ahead (`projection[1][1]` is `1 / tan(fov_y / 2)`).
+pub fn screen_constants(view: &View) -> [f32; 3] {
+    let [width, height] = view.size.map(|n| n.max(1) as f32);
+    [1.0 / width, 1.0 / height, height * view.projection[1][1].abs() * 0.5]
+}
 
 /// The placeholder mesh's layout: one float per index, which the vertex
 /// stage does not read (it reads the draw's corners by `vertex_index`).
@@ -131,7 +155,10 @@ pub(in crate::app::model_preview) fn particle_block(look: &SpriteShader, lightin
     let [scale, offset] = contrast.unwrap_or([0.0; 2]);
     let light = probe_particle_light();
     let row = |v: [f32; 3]| [v[0], v[1], v[2], 0.0];
-    let vectors: [[f32; 4]; 12] = [
+    let frame = super::systems::view_frame_of(view);
+    let [inverse_width, inverse_height, pixels_per_unit] = screen_constants(view);
+    let with = |v: [f32; 3], w: f32| [v[0], v[1], v[2], w];
+    let vectors: [[f32; 4]; 16] = [
         [look.albedo as i32 as f32, flag(look.black_point), flag(look.blend == Gen3Blend::Multiply), flag(look.lit_pixels)],
         [flag(look.blend == Gen3Blend::PreMultiplied), flag(look.alpha_test), flag(unsigned), flag(contrast.is_some())],
         [tint_r, tint_g, tint_b, look.distortion.unwrap_or(0.0)],
@@ -144,6 +171,10 @@ pub(in crate::app::model_preview) fn particle_block(look: &SpriteShader, lightin
         row(light.direction),
         row(light.bright),
         row(light.dark),
+        with(frame.right, pixels_per_unit),
+        with(frame.up, inverse_width),
+        with(frame.forward, inverse_height),
+        [flag(look.distortion.is_some() && look.albedo != ParticleAlbedo::FrameDistortion), DISTORTION_PC_RANGE, 0.0, 0.0],
     ];
     let mut bytes = Vec::with_capacity(BLOCK_BYTES);
     for value in vectors.iter().chain(lighting.iter()).flatten() {
@@ -176,6 +207,10 @@ struct Draw {
     // the view's clip z and w along its forward axis: a, b, c, e
     depth: vec4<f32>,
     reach_light: array<vec4<f32>, 3>,
+    // The camera's right (w: screen_constants.z, pixels a unit spans a
+    // unit ahead), up (w: 1 / width) and forward (w: 1 / height) axes;
+    // then x: a distortion particle, y: MCC's PC range.
+    distortion: array<vec4<f32>, 4>,
     lighting: array<vec4<f32>, 10>,
 };
 @group(0) @binding(0) var<uniform> draw: Draw;
@@ -199,6 +234,7 @@ const ALBEDO_PALETTE_GLOW: i32 = $PALETTE_GLOW;
 const ALBEDO_PALETTE_PLASMA: i32 = $PALETTE_PLASMA;
 const ALBEDO_H2_TINT: i32 = $H2_TINT;
 const ALBEDO_H2_MULTIPLY_ADD: i32 = $H2_MULTIPLY_ADD;
+const ALBEDO_H2_DISTORTION: i32 = $H2_DISTORTION;
 const ALBEDO_PALETTE_2D_PLASMA: i32 = $PALETTE_2D_PLASMA;
 
 @group(2) @binding(0) var<storage, read> corners: array<f32>;
@@ -222,18 +258,12 @@ struct VsOut {
     @location(2) billboard: vec2<f32>,
     @location(3) color: vec4<f32>,
     @location(4) extra: vec3<f32>,
+    // A distortion's tangent and binormal in view space (right, up).
     @location(5) lean: vec4<f32>,
     @location(6) normal: vec3<f32>,
+    // `m_depth`: the corner's distance along the view.
+    @location(7) depth: f32,
 };
-
-// `screen_lean`: how far, in half the screen, a side leans; none at or
-// behind the eye.
-fn screen_lean(base: vec4<f32>, reach: vec4<f32>) -> vec2<f32> {
-    if (base.w <= 1e-6 || reach.w <= 1e-6) {
-        return vec2<f32>(0.0);
-    }
-    return (reach.xy / reach.w - base.xy / base.w) * 0.5;
-}
 
 @vertex
 fn vs_particle(@builtin(vertex_index) index: u32) -> VsOut {
@@ -247,8 +277,13 @@ fn vs_particle(@builtin(vertex_index) index: u32) -> VsOut {
     let at = index * $CORNER_FLOATSu;
     let place = corner3(at + $AT_PLACEu);
     var clip = draw.view_proj * vec4<f32>(place, 1.0);
-    let lean_u = screen_lean(clip, draw.view_proj * vec4<f32>(place + corner3(at + $AT_LEAN_Uu), 1.0));
-    let lean_v = screen_lean(clip, draw.view_proj * vec4<f32>(place + corner3(at + $AT_LEAN_Vu), 1.0));
+    // `vertex_basis` in view space: (-Camera_Left, Camera_Up) components.
+    let side_u = corner3(at + $AT_LEAN_Uu);
+    let side_v = corner3(at + $AT_LEAN_Vu);
+    let right = draw.distortion[0].xyz;
+    let up = draw.distortion[1].xyz;
+    out.lean = vec4<f32>(dot(right, side_u), dot(up, side_u), dot(right, side_v), dot(up, side_v));
+    out.depth = dot(draw.distortion[2].xyz, place - draw.eye.xyz);
     if (draw.params.x > 0.5) {
         clip.z = (clip.z + clip.w) * 0.5;
     }
@@ -259,7 +294,6 @@ fn vs_particle(@builtin(vertex_index) index: u32) -> VsOut {
     out.billboard = corner2(at + $AT_BILLBOARDu);
     out.color = corner4(at + $AT_COLORu);
     out.extra = corner3(at + $AT_EXTRAu);
-    out.lean = vec4<f32>(lean_u, lean_v);
     out.normal = corner3(at + $AT_NORMALu);
     return out;
 }
@@ -324,10 +358,36 @@ fn albedo_at(sprite: vec2<f32>, other: vec2<f32>, billboard: vec2<f32>, row: f32
 @fragment
 fn fs_particle(i: VsOut) -> @location(0) vec4<f32> {
     let albedo = i32(draw.mode0.x + 0.5);
+    let distorts = draw.distortion[3].x > 0.5;
+    if (albedo == ALBEDO_H2_DISTORTION) {
+        // `effect_shader_alphablend_distortion_0.psh` (U is the decode's
+        // green, V its red), as the GL preview's `particle.frag`: MCC makes
+        // `v8u8` an `R8G8_SNORM` texture, so the shader's unsigned-to-signed
+        // `bump - round(bump)` runs on bytes already signed.
+        let signed_byte = round(textureSample(base_map, base_sampler, i.sprite).gr * 127.0);
+        let signed_unit = max(signed_byte / 127.0, vec2<f32>(-1.0));
+        let bump = signed_unit - round(signed_unit);
+        // The targets keep OpenGL's rows (finding 7): the game's v runs down
+        // the frame, these up.
+        let screen = i.clip.xy / max(draw.params.yz, vec2<f32>(1.0));
+        let moved = screen + draw.shape.x / 64.0 * vec2<f32>(bump.x, -bump.y);
+        let behind = textureSample(palette_map, palette_sampler, moved).rgb;
+        if (i.color.a <= 0.0) {
+            discard;
+        }
+        return vec4<f32>(behind * i.color.rgb, i.color.a);
+    }
     var depth_fade = 1.0;
     if (draw.shape.z > 0.0) {
         let size = vec2<i32>(textureDimensions(scene_depth));
-        let texel = clamp(vec2<i32>(i.clip.xy), vec2<i32>(0), size - vec2<i32>(1));
+        // A distortion draws into the distortion target's viewport, which
+        // may be smaller than the depth (`screen_coords *= 2` under
+        // `DISTORTION_MULTISAMPLED`): its pixel is scaled to the depth's.
+        var scale = vec2<f32>(1.0);
+        if (distorts) {
+            scale = vec2<f32>(size) / max(draw.params.yz, vec2<f32>(1.0));
+        }
+        let texel = clamp(vec2<i32>(i.clip.xy * scale), vec2<i32>(0), size - vec2<i32>(1));
         let scene = textureLoad(scene_depth, texel, 0).r;
         let behind = view_depth(scene) - view_depth(i.clip.z);
         depth_fade = clamp(behind / draw.shape.z, 0.0, 1.0);
@@ -348,6 +408,26 @@ fn fs_particle(i: VsOut) -> @location(0) vec4<f32> {
     let first = albedo_at(sprite, next_sprite, i.billboard, i.extra.y, particle_alpha, depth_fade);
     let second = albedo_at(next_sprite, sprite, i.billboard, i.extra.y, particle_alpha, depth_fade);
     var color = mix(first, second, vec4<f32>(i.extra.x));
+    if (distorts) {
+        // `compute_normalized_distortion`: the map's push along the
+        // particle's view-space sides, over its depth, in pixels
+        // (`screen_constants.z`), times `distortion_scale` and MCC's PC range,
+        // then in frame widths and heights (`screen_constants.xy`). An
+        // unsigned map is read as the GL preview reads it.
+        var map = color.xy;
+        if (draw.mode1.z > 0.5) {
+            map = (color.xy * 255.0 - 128.0) / 127.0;
+        }
+        let displacement = vec2<f32>(map.x, -map.y) * draw.distortion[0].w * i.color.a * depth_fade;
+        let frame = vec2<f32>(dot(i.lean.xy, displacement), dot(i.lean.zw, displacement)) / i.depth;
+        // "We now require pixel kill for correctness, because we don't use
+        // depth test."
+        if (dot(frame, frame) == 0.0) {
+            discard;
+        }
+        let distortion = draw.tint.w * frame * draw.distortion[3].y;
+        return vec4<f32>(distortion * vec2<f32>(draw.distortion[1].w, draw.distortion[2].w), 0.0, 1.0);
+    }
     color.a = color.a * depth_fade;
     if (draw.mode0.y > 0.5) {
         let black = i.extra.z;
@@ -416,6 +496,7 @@ pub fn particle_wgsl() -> String {
         ("$DIFFUSE_MODULATED", ParticleAlbedo::DiffuseModulated),
         ("$H2_TINT", ParticleAlbedo::BrightTint),
         ("$H2_MULTIPLY_ADD", ParticleAlbedo::MultiplyAdd),
+        ("$H2_DISTORTION", ParticleAlbedo::FrameDistortion),
     ];
     let text = numbers.iter().fold(PARTICLE_WGSL.to_owned(), |text, (name, albedo)| text.replace(name, &(*albedo as i32).to_string()));
     let [place, sprite, next_sprite, billboard, color, extra, lean_u, lean_v, normal] = CORNER_OFFSETS;
@@ -520,6 +601,39 @@ mod tests {
         assert_eq!(float_at(BLOCK_BYTES - 4), 6.0);
         let no_depth = particle_block(&look, &lighting, 0.0, false, &view);
         assert_eq!(f32::from_le_bytes(no_depth[56..60].try_into().expect("four bytes")), 0.0, "no depth, no fade");
+        // The distortion's four vectors sit after the probe light's rows:
+        // the camera's right with `screen_constants.z`, up with `1 / width`,
+        // forward with `1 / height`, then the flag (off: not a distortion).
+        let frame = super::super::systems::view_frame_of(&view);
+        let [inverse_width, inverse_height, pixels] = screen_constants(&view);
+        let at = 12 * 16;
+        assert_eq!([float_at(at), float_at(at + 4), float_at(at + 8), float_at(at + 12)], [frame.right[0], frame.right[1], frame.right[2], pixels]);
+        assert_eq!(float_at(at + 16 + 12), inverse_width);
+        assert_eq!([float_at(at + 32), float_at(at + 44)], [frame.forward[0], inverse_height]);
+        assert_eq!(float_at(at + 48), 0.0, "a plain look is not a distortion");
+        let mut bends = SpriteShader::plain(Gen3Blend::Additive);
+        bends.distortion = Some(2.0);
+        let bent = particle_block(&bends, &lighting, 0.0, true, &view);
+        let bent_at = |offset: usize| f32::from_le_bytes(bent[offset..offset + 4].try_into().expect("four bytes"));
+        assert_eq!((bent_at(at + 48), bent_at(at + 52), bent_at(2 * 16 + 12)), (1.0, DISTORTION_PC_RANGE, 2.0), "flag, range, scale");
+        // Halo 2's frame distortion is its own albedo, not a gen3 distortion.
+        bends.albedo = ParticleAlbedo::FrameDistortion;
+        let h2 = particle_block(&bends, &lighting, 0.0, true, &view);
+        assert_eq!(f32::from_le_bytes(h2[at + 48..at + 52].try_into().expect("four bytes")), 0.0);
+    }
+
+    /// `screen_constants` is the extern's: one over each side, and the
+    /// pixels a unit spans a unit ahead, `height / (2 tan(fov_y / 2))`;
+    /// a wider field of view spans fewer (the control).
+    #[test]
+    fn screen_constants_follow_the_extern() {
+        let camera = |fov_y: f32| FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y, speed: 1.0 }.view([640, 360]);
+        let [w, h, k] = screen_constants(&camera(1.0));
+        assert_eq!((w, h), (1.0 / 640.0, 1.0 / 360.0));
+        let expected = 360.0 / (2.0 * 0.5f32.tan());
+        assert!((k - expected).abs() < 1e-3 * expected, "{k} for {expected}");
+        let [_, _, wider] = screen_constants(&camera(1.4));
+        assert!(wider < k * 0.8, "a wider view spans fewer pixels a unit ({wider} vs {k})");
     }
 
     /// `view_depth` gives back how far a point lies along the view from the

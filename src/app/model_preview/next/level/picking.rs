@@ -112,7 +112,9 @@ pub fn pick(scene: &LevelScene, visible: &[u32], origin: [f32; 3], direction: [f
                 best = Some(Picked {
                     instance: i,
                     origin: instance_origin,
-                    cluster: instance.cluster.map(|(bsp, cluster)| ClusterReference { bsp, cluster }),
+                    // An object has no cluster of its own: its location
+                    // cluster from the walk's partition, once built.
+                    cluster: instance.cluster.map(|(bsp, cluster)| ClusterReference { bsp, cluster }).or_else(|| scene.walk.object_location(i)),
                     mesh: scene.meshes.get(instance.mesh.0 as usize).copied().unwrap_or(MeshOrigin { bsp: 0, mesh: 0, layer: None }),
                     part: p as u16,
                     material: scene.pick_material(part.material),
@@ -185,6 +187,7 @@ mod tests {
             halo4: None,
             halo2: None,
             ce: None,
+            walk: Default::default(),
         }
     }
 
@@ -235,5 +238,26 @@ mod tests {
         scene.scene.instances[3].tags = DrawableTags::OBJECT;
         let hit = pick(&scene, &[0, 1, 2, 3, 4], [0.25, 0.25, 10.0], down).expect("a hit");
         assert_eq!(hit.instance, 3, "control: an object there is the hit");
+    }
+
+    /// An object instance is named with its location cluster once the
+    /// walk's partition is built; before, it has none (control).
+    #[test]
+    fn a_picked_object_names_its_location_cluster() {
+        use crate::app::model_preview::next::level::debug_frame::{LevelWalk, ObjectPartition};
+        let mut scene = stacked();
+        scene.scene.instances[1].cluster = None;
+        scene.scene.instances[1].tags = DrawableTags::OBJECT;
+        let down = [0.0, 0.0, -1.0];
+        let before = pick(&scene, &[0, 1], [0.25, 0.25, 10.0], down).expect("a hit");
+        assert_eq!((before.instance, before.cluster), (1, None));
+        let mut partition = ObjectPartition::default();
+        partition.location.insert(1, ClusterReference { bsp: 0, cluster: 11 });
+        scene.walk = LevelWalk::with_objects(None, partition);
+        let after = pick(&scene, &[0, 1], [0.25, 0.25, 10.0], down).expect("a hit");
+        assert_eq!(after.cluster, Some(ClusterReference { bsp: 0, cluster: 11 }));
+        // A structure instance keeps its own cluster.
+        let below = pick(&scene, &[0], [0.25, 0.25, 10.0], down).expect("a hit");
+        assert_eq!(below.cluster, Some(ClusterReference { bsp: 0, cluster: 3 }));
     }
 }

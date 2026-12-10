@@ -131,6 +131,65 @@ fn fs_reach_composite(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f
     ShaderStage { label: "reach composite", source: StageSource::Wgsl(Arc::from(source)), entry: "fs_reach_composite".to_owned() }
 }
 
+/// Reach's composite with its bloom (the level frame's,
+/// `final_composite_base` with the bloom chain's last level bound): as
+/// [`reach_composite_stage`], `(accumulation + bloom) × 8` where the bloom
+/// (input 2, the level frame's `aux_small2`, of its own size) is sampled
+/// bilinearly at the pixel's place, as the GL preview's `composite.frag`
+/// samples its bloom texture.
+pub fn reach_bloomed_composite_stage(settings: &ReachCompositeSettings) -> ShaderStage {
+    let m = settings.hue_saturation;
+    let column = |c: usize| format!("vec4<f32>({}, {}, {}, {})", literal(m[0][c]), literal(m[1][c]), literal(m[2][c]), literal(m[3][c]));
+    let source = format!(
+        r#"
+@group(0) @binding(0) var accumulation: texture_2d<f32>;
+@group(0) @binding(1) var scene_depth: texture_2d<f32>;
+@group(0) @binding(2) var bloom: texture_2d<f32>;
+
+const HUE: mat4x4<f32> = mat4x4<f32>({c0}, {c1}, {c2}, {c3});
+
+fn bloom_at(uv: vec2<f32>) -> vec3<f32> {{
+    let size = vec2<i32>(textureDimensions(bloom));
+    let p = uv * vec2<f32>(size) - vec2<f32>(0.5);
+    let base = floor(p);
+    let f = p - base;
+    let i0 = vec2<i32>(base);
+    let hi = size - vec2<i32>(1);
+    let a = textureLoad(bloom, clamp(i0, vec2<i32>(0), hi), 0).rgb;
+    let b = textureLoad(bloom, clamp(i0 + vec2<i32>(1, 0), vec2<i32>(0), hi), 0).rgb;
+    let c = textureLoad(bloom, clamp(i0 + vec2<i32>(0, 1), vec2<i32>(0), hi), 0).rgb;
+    let d = textureLoad(bloom, clamp(i0 + vec2<i32>(1, 1), vec2<i32>(0), hi), 0).rgb;
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}}
+
+@fragment
+fn fs_reach_composite(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
+    let size = vec2<f32>(textureDimensions(accumulation));
+    var place = frag.xy / size;
+    place = (place - vec2<f32>(0.5)) * {view_scale} + vec2<f32>(0.5);
+    let texel = clamp(vec2<i32>(floor(place * size)), vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1));
+    var accumulated = textureLoad(accumulation, texel, 0);
+    if (place.x < 0.0 || place.x > 1.0 || place.y < 0.0 || place.y > 1.0) {{
+        accumulated = vec4<f32>(0.0);
+    }}
+    let drawn = textureLoad(scene_depth, texel, 0).r > 0.0;
+    let combined = max((accumulated.rgb + bloom_at(place)) * {dark}, vec3<f32>(0.0));
+    let raised = select(pow(combined, vec3<f32>({gamma})), vec3<f32>(0.0), combined <= vec3<f32>(0.0));
+    let color = clamp((vec4<f32>(raised, 1.0) * HUE).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(color, select(accumulated.a, 1.0, drawn));
+}}
+"#,
+        c0 = column(0),
+        c1 = column(1),
+        c2 = column(2),
+        c3 = column(3),
+        view_scale = literal(settings.view_scale),
+        dark = literal(REACH_DARK_MULTIPLIER),
+        gamma = literal(settings.gamma),
+    );
+    ShaderStage { label: "reach bloomed composite", source: StageSource::Wgsl(Arc::from(source)), entry: "fs_reach_composite".to_owned() }
+}
+
 /// Reach's object frame: Halo 3's albedo, static lighting and transparents
 /// stages (which select by our entries), the albedo decals between albedo
 /// and static lighting ([`albedo_decals_stage`]), Reach's composite reading

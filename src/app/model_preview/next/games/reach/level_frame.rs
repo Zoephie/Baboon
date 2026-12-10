@@ -19,7 +19,7 @@
 //! | 13 | transparents | [`TRANSPARENT`], far to near |
 //! | 14 | particles, rain | [`ReachSlot::Particles`] |
 //! | 16 | lens flares | [`ReachSlot::Flares`] |
-//! | 17 | bloom, exposure, composite | Reach's composite ([`super::object_frame::reach_composite_stage`]) |
+//! | 17 | bloom, exposure, composite | [`reach_bloom_chain`] into the bloom levels, then Reach's composite ([`super::object_frame::reach_bloomed_composite_stage`]) |
 //!
 //! Stage 4 before 5 is the game's order. The single-pass stage draws what a
 //! material answers [`SINGLE_PASS`] for: parts flagged `cannot render two
@@ -33,6 +33,9 @@
 //! (`RGBA16F`), where the game's is `R11G11B10F`: wider, and nothing reads
 //! its alpha in the game (the composite reads it only where nothing drew).
 
+use std::sync::Arc;
+
+use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, ShaderId, StencilKey};
 use crate::app::model_preview::next::scene::{DrawableTags, EntryName};
 use crate::app::model_preview::next::stages::desc::TargetRef;
@@ -65,14 +68,50 @@ pub const FOG_TABLE_TARGET: TargetRef = TargetRef::Frame(4);
 /// section 5.3).
 pub const FOG_TABLE_SIDE: u32 = 256;
 
-/// The frame's own targets, in [`TargetRef::Frame`] order.
+/// `_surface_aux_small` and its second (5, 6): the bloom curve's level and
+/// the level the composite adds.
+pub const BLOOM_SMALL: TargetRef = TargetRef::Frame(5);
+pub const BLOOM_SMALL2: TargetRef = TargetRef::Frame(6);
+/// `_surface_aux_tiny` and its second (7, 8).
+pub const BLOOM_TINY: TargetRef = TargetRef::Frame(7);
+pub const BLOOM_TINY2: TargetRef = TargetRef::Frame(8);
+/// `_surface_aux_mini` and its second (9, 10).
+pub const BLOOM_MINI: TargetRef = TargetRef::Frame(9);
+pub const BLOOM_MINI2: TargetRef = TargetRef::Frame(10);
+
+/// `_surface_distortion` (11): W3's distortion target, where distortion
+/// particles accumulate before `apply_distortions` bends the picture.
+pub const DISTORTION_TARGET: TargetRef = TargetRef::Frame(11);
+
+/// The bloom levels' fixed sizes: `sub_140848A60` fixes `aux_small`,
+/// `aux_tiny` and `aux_mini` at 288×180, 72×45 and 18×11 when the frame is
+/// high resolution (`sub_1407C4D90 || sub_1407C4E10`: more than 720 lines,
+/// or a portrait frame wider than 1152), as the GL preview's
+/// `reach::bloom::surface_sizes`. Here they are always fixed: a frame
+/// target's size is the scene's or fixed, never a fraction of the scene's
+/// (B-2's `TargetDesc`), so a frame of 720 lines or fewer takes the high
+/// resolution sizes too [deviation].
+pub const BLOOM_SMALL_SIZE: [u32; 2] = [288, 180];
+pub const BLOOM_TINY_SIZE: [u32; 2] = [72, 45];
+pub const BLOOM_MINI_SIZE: [u32; 2] = [18, 11];
+
+/// The frame's own targets, in [`TargetRef::Frame`] order. The bloom
+/// levels are `RGBA16F` (MCC's format 10, 1-reach-level.md section 1.1).
 pub fn frame_targets() -> Vec<TargetDesc> {
+    let bloom = |name, size| TargetDesc { name, format: wgpu::TextureFormat::Rgba16Float, size: Some(size) };
     vec![
         TargetDesc { name: "albedo", format: wgpu::TextureFormat::Rgba8Unorm, size: None },
         TargetDesc { name: "normal", format: wgpu::TextureFormat::Rgb10a2Unorm, size: None },
         TargetDesc { name: "shadow_mask", format: wgpu::TextureFormat::Rgba8Unorm, size: None },
         TargetDesc { name: "scene_copy", format: wgpu::TextureFormat::Rgba16Float, size: None },
         TargetDesc { name: "fog_table", format: wgpu::TextureFormat::Rgba16Float, size: Some([FOG_TABLE_SIDE; 2]) },
+        bloom("aux_small", BLOOM_SMALL_SIZE),
+        bloom("aux_small2", BLOOM_SMALL_SIZE),
+        bloom("aux_tiny", BLOOM_TINY_SIZE),
+        bloom("aux_tiny2", BLOOM_TINY_SIZE),
+        bloom("aux_mini", BLOOM_MINI_SIZE),
+        bloom("aux_mini2", BLOOM_MINI_SIZE),
+        crate::app::model_preview::next::effects::distortion::distortion_target(),
     ]
 }
 
@@ -152,7 +191,21 @@ fn draw(name: &'static str, targets: TargetSet, pass: PassFilter, entry: EntryNa
 /// Reach's level frame (see the module doc), compositing with `composite`
 /// (a [`super::object_frame::reach_composite_stage`] id) over black, with
 /// `layers` (each at its slot, in the order given) in place.
-pub fn reach_level_frame(composite: ShaderId, mut layers: Vec<(ReachSlot, StageDesc)>) -> FrameDesc {
+pub fn reach_level_frame(composite: ShaderId, layers: Vec<(ReachSlot, StageDesc)>) -> FrameDesc {
+    level_frame(composite, layers, None)
+}
+
+/// [`reach_level_frame`] with `bloom`'s chain after the flares (stage 17,
+/// `postprocess_player_view`), the composite reading its last level as a
+/// third input ([`super::object_frame::reach_bloomed_composite_stage`]);
+/// the chain's shaders registered with the frame.
+pub fn reach_level_frame_with_bloom(composite: ShaderId, layers: Vec<(ReachSlot, StageDesc)>, bloom: &ReachBloomChain) -> FrameDesc {
+    let mut frame = level_frame(composite, layers, Some(bloom));
+    frame.shaders.extend(bloom.shaders.iter().cloned());
+    frame
+}
+
+fn level_frame(composite: ShaderId, mut layers: Vec<(ReachSlot, StageDesc)>, bloom: Option<&ReachBloomChain>) -> FrameDesc {
     let depth = Some(TargetRef::Depth);
     let set = |color: Vec<TargetRef>, inputs: Vec<TargetRef>| TargetSet { color, depth, inputs };
     let mut take = |slot: ReachSlot| -> Vec<StageDesc> {
@@ -205,16 +258,293 @@ pub fn reach_level_frame(composite: ShaderId, mut layers: Vec<(ReachSlot, StageD
     });
     stages.extend(take(ReachSlot::Particles));
     stages.extend(take(ReachSlot::Flares));
+    let mut inputs = vec![TargetRef::Hdr, TargetRef::Depth];
+    if let Some(bloom) = bloom {
+        stages.extend(bloom.stages.iter().cloned());
+        inputs.push(BLOOM_RESULT);
+    }
     stages.push(StageDesc {
         name: "composite",
         kind: StageKind::FullScreen(composite),
-        targets: TargetSet { color: vec![TargetRef::Ldr], depth: None, inputs: vec![TargetRef::Hdr, TargetRef::Depth] },
+        targets: TargetSet { color: vec![TargetRef::Ldr], depth: None, inputs },
         clear: Some(ClearValues { color: Some([0.0, 0.0, 0.0, 1.0]), depth: None, stencil: None }),
         select: Select { tags: DrawableTags::ALL, pass: PassFilter::All },
         state_override: Some(crate::app::model_preview::next::games::halo3::object_frame::composite_state()),
         ..StageDesc::default()
     });
     FrameDesc { targets: frame_targets(), stages, shaders: Vec::new() }
+}
+
+// ---------------------------------------------------------------------------
+// Bloom (stage 17)
+
+/// The level the composite adds: `aux_small2`.
+pub const BLOOM_RESULT: TargetRef = BLOOM_SMALL2;
+
+/// What Reach's bloom reads of the camera effects (`sub_140841B00` hands
+/// its passes the curve's two scales and each level's colour × the
+/// intensity): Reach's `highlight bloom{bloom point}` is the curve's
+/// `scale.x`, `inherent bloom` its `scale.y` (1-reach-level.md section 7).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReachBloomSettings {
+    pub highlight: f32,
+    pub inherent: f32,
+    pub intensity: f32,
+    /// Large, medium, small.
+    pub colors: [[f32; 3]; 3],
+}
+
+impl ReachBloomSettings {
+    /// From the camera effects a view holds (Reach's chain, its palette
+    /// bloom override by Reach's rule).
+    pub fn from_camera_fx(values: &crate::app::model_preview::next::games::halo3::camera_fx::CameraFxValues) -> Self {
+        Self { highlight: values.bloom_point, inherent: values.bloom_inherent, intensity: values.bloom_intensity, colors: values.bloom_colors }
+    }
+
+    /// A level's colour × the intensity, as the passes take it.
+    pub fn scaled(&self, level: usize) -> [f32; 4] {
+        let c = self.colors[level.min(2)];
+        [c[0] * self.intensity, c[1] * self.intensity, c[2] * self.intensity, 1.0]
+    }
+}
+
+impl Default for ReachBloomSettings {
+    /// `globals\defaults\default.camera_fx_settings`, as the GL preview's
+    /// `reach::bloom` holds it: highlight 0.1, inherent 0, intensity 0.3,
+    /// large black, medium 0.2406, small white.
+    fn default() -> Self {
+        Self { highlight: 0.1, inherent: 0.0, intensity: 0.3, colors: [[0.0; 3], [0.240_627_5; 3], [1.0; 3]] }
+    }
+}
+
+/// The bloom chain as full-screen stages and the shaders they name.
+#[derive(Debug, Clone)]
+pub struct ReachBloomChain {
+    pub stages: Vec<StageDesc>,
+    pub shaders: Vec<ShaderStage>,
+}
+
+/// The CPU twin of the curve pass (159 `downsample_2x2_block_bloom`, M
+/// `0x14184DBB0`, the GL preview's pass 1): the averaged lit sample
+/// saturated, × 8 (the target holds light three stops down), its luma `I`,
+/// `c · (highlight · I + inherent)` with `I` in alpha, a quarter, at most 8.
+pub fn bloom_curve(sample: [f32; 4], highlight: f32, inherent: f32) -> [f32; 4] {
+    let c = [0, 1, 2].map(|i| sample[i].clamp(0.0, 1.0) * 8.0);
+    let intensity = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+    let k = highlight * intensity + inherent;
+    [(c[0] * k * 0.25).min(8.0), (c[1] * k * 0.25).min(8.0), (c[2] * k * 0.25).min(8.0), (intensity * 0.25).min(8.0)]
+}
+
+/// The passes' shared WGSL: input 0 (and 1) read by texel with clamping, a
+/// bilinear sample at a D3D texture coordinate (origin top left, as wgpu's
+/// pixels; the game samples every level linear and clamped).
+const BLOOM_HEADER: &str = r#"
+@group(0) @binding(0) var input0: texture_2d<f32>;
+
+fn bilinear0(uv: vec2<f32>) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(input0));
+    let p = uv * vec2<f32>(size) - vec2<f32>(0.5);
+    let base = floor(p);
+    let f = p - base;
+    let i0 = vec2<i32>(base);
+    let hi = size - vec2<i32>(1);
+    let a = textureLoad(input0, clamp(i0, vec2<i32>(0), hi), 0);
+    let b = textureLoad(input0, clamp(i0 + vec2<i32>(1, 0), vec2<i32>(0), hi), 0);
+    let c = textureLoad(input0, clamp(i0 + vec2<i32>(0, 1), vec2<i32>(0), hi), 0);
+    let d = textureLoad(input0, clamp(i0 + vec2<i32>(1, 1), vec2<i32>(0), hi), 0);
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+fn texel0() -> vec2<f32> {
+    return vec2<f32>(1.0) / vec2<f32>(textureDimensions(input0));
+}
+"#;
+
+const BLOOM_SECOND_INPUT: &str = r#"
+@group(0) @binding(1) var input1: texture_2d<f32>;
+
+fn bilinear1(uv: vec2<f32>) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(input1));
+    let p = uv * vec2<f32>(size) - vec2<f32>(0.5);
+    let base = floor(p);
+    let f = p - base;
+    let i0 = vec2<i32>(base);
+    let hi = size - vec2<i32>(1);
+    let a = textureLoad(input1, clamp(i0, vec2<i32>(0), hi), 0);
+    let b = textureLoad(input1, clamp(i0 + vec2<i32>(1, 0), vec2<i32>(0), hi), 0);
+    let c = textureLoad(input1, clamp(i0 + vec2<i32>(0, 1), vec2<i32>(0), hi), 0);
+    let d = textureLoad(input1, clamp(i0 + vec2<i32>(1, 1), vec2<i32>(0), hi), 0);
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+"#;
+
+/// `x` as a WGSL float literal that reads back the same `f32`.
+fn wgsl_float(x: f32) -> String {
+    if x.is_finite() { format!("{x:?}") } else { "0.0".to_owned() }
+}
+
+fn wgsl_vec4(v: [f32; 4]) -> String {
+    format!("vec4<f32>({}, {}, {}, {})", wgsl_float(v[0]), wgsl_float(v[1]), wgsl_float(v[2]), wgsl_float(v[3]))
+}
+
+/// One pass of the chain into a target of `size`: its fragment body after
+/// the header (`uv` is the pixel's texture coordinate in the target).
+fn bloom_shader(label: &'static str, size: [u32; 2], second: bool, body: &str) -> ShaderStage {
+    let source = format!(
+        "{BLOOM_HEADER}{second}\n@fragment\nfn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{\n    let uv = frag.xy / vec2<f32>({w}, {h});\n{body}\n}}\n",
+        second = if second { BLOOM_SECOND_INPUT } else { "" },
+        w = wgsl_float(size[0] as f32),
+        h = wgsl_float(size[1] as f32),
+    );
+    ShaderStage { label, source: StageSource::Wgsl(Arc::from(source)), entry: "fs_main".to_owned() }
+}
+
+/// 29 `downsample_2x2` into `accum_LDR_temp`, 159's curve into
+/// `aux_bloom_tmp` (¼) and 51 `copy` into `aux_small`, folded into one
+/// pass: the quarter-size level's texel `q` is the curve of the 4×4 block
+/// of the lit target its two bilinear halvings average, and `aux_small`
+/// samples that level bilinearly at its own texture coordinate.
+fn curve_shader(settings: &ReachBloomSettings) -> ShaderStage {
+    let body = format!(
+        r#"    let size = vec2<i32>(textureDimensions(input0));
+    let quarter = max(size / vec2<i32>(4), vec2<i32>(1));
+    let p = uv * vec2<f32>(quarter) - vec2<f32>(0.5);
+    let base = floor(p);
+    let f = p - base;
+    let q = vec2<i32>(base);
+    let a = curve_at(q, quarter, size);
+    let b = curve_at(q + vec2<i32>(1, 0), quarter, size);
+    let c = curve_at(q + vec2<i32>(0, 1), quarter, size);
+    let d = curve_at(q + vec2<i32>(1, 1), quarter, size);
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}}
+
+fn curve_at(q: vec2<i32>, quarter: vec2<i32>, size: vec2<i32>) -> vec4<f32> {{
+    let at = clamp(q, vec2<i32>(0), quarter - vec2<i32>(1)) * 4;
+    var sum = vec4<f32>(0.0);
+    for (var y = 0; y < 4; y++) {{
+        for (var x = 0; x < 4; x++) {{
+            sum += textureLoad(input0, clamp(at + vec2<i32>(x, y), vec2<i32>(0), size - vec2<i32>(1)), 0);
+        }}
+    }}
+    let s = clamp(sum / 16.0, vec4<f32>(0.0), vec4<f32>(1.0));
+    let c = s.rgb * 8.0;
+    let intensity = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+    let bloom = c * ({highlight} * intensity + {inherent});
+    return min(vec4<f32>(bloom, intensity) * 0.25, vec4<f32>(8.0));"#,
+        highlight = wgsl_float(settings.highlight),
+        inherent = wgsl_float(settings.inherent),
+    );
+    bloom_shader("reach bloom curve", BLOOM_SMALL_SIZE, false, &body)
+}
+
+/// 49 `downsample_4x4_gaussian`: sixteen bilinear taps at ±1 and ±3
+/// source texels (an 8×8 box), × 8, `min(a/4, 8)/32`.
+fn gaussian_shader(size: [u32; 2]) -> ShaderStage {
+    let body = r#"    let t = texel0();
+    var a = vec4<f32>(1e-8);
+    for (var y = -3; y <= 3; y += 2) {
+        for (var x = -3; x <= 3; x += 2) {
+            a += bilinear0(uv + vec2<f32>(f32(x), f32(y)) * t) * 8.0;
+        }
+    }
+    return min(a * 0.25, vec4<f32>(8.0)) * 0.03125;"#;
+    bloom_shader("reach bloom gaussian", size, false, body)
+}
+
+/// 11 `blur_11_horizontal` (`gaussian_blur_fixed`'s first pass): five
+/// bilinear taps across at −4.1, −2.3, −0.5, 1.3, 3.1 texels and half a
+/// texel down (the kit's `offset[5]`, D3D's y), weights 10, 120, 252, 120,
+/// 10 over 512, × 8, `min(4c, 8)/32`.
+fn horizontal_shader(size: [u32; 2]) -> ShaderStage {
+    let body = r#"    let t = texel0();
+    let a = 80.0 * bilinear0(uv + vec2<f32>(-4.1, 0.5) * t) + 960.0 * bilinear0(uv + vec2<f32>(-2.3, 0.5) * t)
+        + 2016.0 * bilinear0(uv + vec2<f32>(-0.5, 0.5) * t) + 960.0 * bilinear0(uv + vec2<f32>(1.3, 0.5) * t)
+        + 80.0 * bilinear0(uv + vec2<f32>(3.1, 0.5) * t);
+    return min(a * 0.0078125, vec4<f32>(8.0)) * 0.03125;"#;
+    bloom_shader("reach bloom across", size, false, body)
+}
+
+/// 34 `kernel_5` (the second pass): five bilinear taps down at −4.1, −2.3,
+/// −0.5, 1.3, 3.1 texels and half a texel right, the same weights, × 8,
+/// × `scale`, `min(4c, 8)/32`.
+fn kernel5_shader(size: [u32; 2], scale: [f32; 4]) -> ShaderStage {
+    let body = format!(
+        r#"    let t = texel0();
+    let a = 8.0 * (0.01953125 * bilinear0(uv + vec2<f32>(0.5, -4.1) * t) + 0.234375 * bilinear0(uv + vec2<f32>(0.5, -2.3) * t)
+        + 0.4921875 * bilinear0(uv + vec2<f32>(0.5, -0.5) * t) + 0.234375 * bilinear0(uv + vec2<f32>(0.5, 1.3) * t)
+        + 0.01953125 * bilinear0(uv + vec2<f32>(0.5, 3.1) * t));
+    return min(a * {scale} * 4.0, vec4<f32>(8.0)) * 0.03125;"#,
+        scale = wgsl_vec4(scale),
+    );
+    bloom_shader("reach bloom down", size, false, &body)
+}
+
+/// 66 `bloom_add_alpha1`: `scale · 8·original + 8·added`, alpha 1,
+/// `min(4c, 8)/32`.
+fn add_alpha1_shader(size: [u32; 2], scale: [f32; 4]) -> ShaderStage {
+    let body = format!(
+        r#"    let rgb = {scale}.rgb * 8.0 * bilinear0(uv).rgb + 8.0 * bilinear1(uv).rgb;
+    return min(vec4<f32>(rgb, 1.0) * 4.0, vec4<f32>(8.0)) / 32.0;"#,
+        scale = wgsl_vec4(scale),
+    );
+    bloom_shader("reach bloom add alpha1", size, true, &body)
+}
+
+/// 10 `add` as MCC runs it (the GL preview's pass 7): `scale · 8·original
+/// · 8·added.a + 8·added`, alpha `32·added.a`, `min(·, 8)/32`.
+fn add_shader(size: [u32; 2], scale: [f32; 4]) -> ShaderStage {
+    let body = format!(
+        r#"    let b = bilinear1(uv);
+    let rgb = {scale}.rgb * 8.0 * bilinear0(uv).rgb * (8.0 * b.a) + 8.0 * b.rgb;
+    return min(vec4<f32>(rgb * 4.0, b.a * 32.0), vec4<f32>(8.0)) * 0.03125;"#,
+        scale = wgsl_vec4(scale),
+    );
+    bloom_shader("reach bloom add", size, true, &body)
+}
+
+/// Reach's bloom (`postprocess_player_view` M `0x1408428C0`, `sub_140841B00`,
+/// as the GL preview's `reach::bloom::ReachBloom::build` orders it, on the
+/// high resolution path): the curve into `aux_small`; two 4×4 gaussians
+/// down to `aux_tiny` and `aux_mini`; `mini` blurred (`gaussian_blur_fixed`
+/// through `mini2`) scaled by the large colour; `tiny2` = `tiny` × the
+/// medium colour + `mini` (66); `tiny2` blurred through `tiny`; `small2` =
+/// `small` × the small colour × `tiny2` + `tiny2` (10); `small2` blurred
+/// through `small`. The composite adds `small2` ([`BLOOM_RESULT`]).
+pub fn reach_bloom_chain(settings: &ReachBloomSettings) -> ReachBloomChain {
+    let ones = [1.0; 4];
+    let passes: Vec<(&'static str, ShaderStage, TargetRef, Vec<TargetRef>)> = vec![
+        ("reach bloom curve", curve_shader(settings), BLOOM_SMALL, vec![TargetRef::Hdr]),
+        ("reach bloom tiny", gaussian_shader(BLOOM_TINY_SIZE), BLOOM_TINY, vec![BLOOM_SMALL]),
+        ("reach bloom mini", gaussian_shader(BLOOM_MINI_SIZE), BLOOM_MINI, vec![BLOOM_TINY]),
+        ("reach bloom large across", horizontal_shader(BLOOM_MINI_SIZE), BLOOM_MINI2, vec![BLOOM_MINI]),
+        ("reach bloom large down", kernel5_shader(BLOOM_MINI_SIZE, settings.scaled(0)), BLOOM_MINI, vec![BLOOM_MINI2]),
+        ("reach bloom medium add", add_alpha1_shader(BLOOM_TINY_SIZE, settings.scaled(1)), BLOOM_TINY2, vec![BLOOM_TINY, BLOOM_MINI]),
+        ("reach bloom medium across", horizontal_shader(BLOOM_TINY_SIZE), BLOOM_TINY, vec![BLOOM_TINY2]),
+        ("reach bloom medium down", kernel5_shader(BLOOM_TINY_SIZE, ones), BLOOM_TINY2, vec![BLOOM_TINY]),
+        ("reach bloom small add", add_shader(BLOOM_SMALL_SIZE, settings.scaled(2)), BLOOM_SMALL2, vec![BLOOM_SMALL, BLOOM_TINY2]),
+        ("reach bloom small across", horizontal_shader(BLOOM_SMALL_SIZE), BLOOM_SMALL, vec![BLOOM_SMALL2]),
+        ("reach bloom small down", kernel5_shader(BLOOM_SMALL_SIZE, ones), BLOOM_SMALL2, vec![BLOOM_SMALL]),
+    ];
+    let mut chain = ReachBloomChain { stages: Vec::with_capacity(passes.len()), shaders: Vec::new() };
+    for (name, shader, color, inputs) in passes {
+        chain.stages.push(StageDesc {
+            name,
+            kind: StageKind::FullScreen(shader.id()),
+            targets: TargetSet { color: vec![color], depth: None, inputs },
+            select: Select { tags: DrawableTags(0), pass: PassFilter::All },
+            ..StageDesc::default()
+        });
+        if !chain.shaders.iter().any(|known| known.id() == shader.id()) {
+            chain.shaders.push(shader);
+        }
+    }
+    chain
+}
+
+/// The names of the bloom chain's stages (a gate's probe removes them).
+pub fn is_bloom_stage(name: &str) -> bool {
+    name.starts_with("reach bloom ")
 }
 
 #[cfg(test)]
@@ -317,5 +647,162 @@ mod tests {
         assert!(passes(reach_stencil_mode(31), OBJECT_DECAL_STENCIL_REFERENCE, stamped), "object decals land on the object");
         let frame = reach_level_frame(ShaderId(3), Vec::new());
         assert_eq!(frame.stages.iter().find(|s| s.name == "albedo").map(|s| s.stencil_reference), Some(OBJECT_STENCIL_REFERENCE));
+    }
+
+    /// The chain in the game's order (`ReachBloom::build`): each pass's
+    /// target and inputs, every level its own texture of its fixed size, the
+    /// composite reading the last level; every shader parses and validates
+    /// as WGSL. Controls: other curve scales make another curve shader, an
+    /// intensity of 0 other level shaders, and the frame without bloom has
+    /// no bloom stage and a two-input composite.
+    #[test]
+    fn the_bloom_chain_follows_the_games_order() {
+        let settings = ReachBloomSettings::default();
+        let chain = reach_bloom_chain(&settings);
+        let frame = reach_level_frame_with_bloom(ShaderId(3), Vec::new(), &chain);
+        let at = |name: &str| frame.stages.iter().position(|s| s.name == name).unwrap_or_else(|| panic!("{name}"));
+        let order = [
+            "reach bloom curve",
+            "reach bloom tiny",
+            "reach bloom mini",
+            "reach bloom large across",
+            "reach bloom large down",
+            "reach bloom medium add",
+            "reach bloom medium across",
+            "reach bloom medium down",
+            "reach bloom small add",
+            "reach bloom small across",
+            "reach bloom small down",
+        ];
+        for pair in order.windows(2) {
+            assert!(at(pair[0]) < at(pair[1]), "{pair:?}");
+        }
+        assert!(at("transparents") < at("reach bloom curve") && at("reach bloom small down") < at("composite"));
+        let stage = |name: &str| &frame.stages[at(name)];
+        assert_eq!(stage("reach bloom curve").targets.inputs, [TargetRef::Hdr]);
+        assert_eq!(stage("reach bloom medium add").targets.inputs, [BLOOM_TINY, BLOOM_MINI]);
+        assert_eq!(stage("reach bloom small add").targets.inputs, [BLOOM_SMALL, BLOOM_TINY2]);
+        assert_eq!(stage("reach bloom small down").targets.color, [BLOOM_RESULT]);
+        assert_eq!(stage("composite").targets.inputs, [TargetRef::Hdr, TargetRef::Depth, BLOOM_RESULT]);
+        for stage in &chain.stages {
+            assert!(!stage.targets.inputs.contains(&stage.targets.color[0]), "{} reads what it writes", stage.name);
+        }
+        let index = |t: TargetRef| match t {
+            TargetRef::Frame(i) => i,
+            _ => unreachable!(),
+        };
+        assert_eq!(frame.target_size(index(BLOOM_SMALL2), [1920, 1080]), Some(BLOOM_SMALL_SIZE));
+        assert_eq!(frame.target_size(index(BLOOM_MINI), [640, 360]), Some(BLOOM_MINI_SIZE));
+        let ordinals = frame.target_ordinals([1920, 1080]);
+        assert_ne!(ordinals[index(BLOOM_SMALL) as usize], ordinals[index(BLOOM_SMALL2) as usize], "a level and its second are two textures");
+        for shader in &chain.shaders {
+            let StageSource::Wgsl(source) = &shader.source else { panic!("wgsl") };
+            let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}: {e}\n{source}", shader.label));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{}: {e:?}", shader.label));
+        }
+        let shader_of = |s: &StageDesc| match s.kind {
+            StageKind::FullScreen(id) => id,
+            _ => panic!("{} is not full screen", s.name),
+        };
+        let other = reach_bloom_chain(&ReachBloomSettings { highlight: 0.5, ..settings });
+        assert_ne!(shader_of(&other.stages[0]), shader_of(&chain.stages[0]), "another curve is another shader");
+        let dark = reach_bloom_chain(&ReachBloomSettings { intensity: 0.0, ..settings });
+        assert_ne!(shader_of(&dark.stages[8]), shader_of(&chain.stages[8]), "the intensity reaches the small level");
+        let bare = reach_level_frame(ShaderId(3), Vec::new());
+        assert!(bare.stages.iter().all(|s| !is_bloom_stage(s.name)));
+        assert_eq!(bare.stages.last().map(|s| s.targets.inputs.len()), Some(2));
+    }
+
+    /// The curve's CPU twin at the default tag (highlight 0.1, inherent 0):
+    /// white is 8 at the target's scale, `I` = 8, `8 · 0.8 / 4` = 1.6, alpha
+    /// 2; a dim grey keeps the inherent share only. The must-disagree case:
+    /// without the saturate, a sample of 3 would bloom far more.
+    #[test]
+    fn the_bloom_curve_keeps_the_games_numbers() {
+        let white = bloom_curve([1.0; 4], 0.1, 0.0);
+        assert!((white[0] - 1.6).abs() < 1e-5 && (white[3] - 2.0).abs() < 1e-5, "{white:?}");
+        let over = bloom_curve([3.0, 3.0, 3.0, 1.0], 0.1, 0.0);
+        assert_eq!(over, white, "the lit sample is saturated first");
+        let dim = bloom_curve([0.05, 0.05, 0.05, 1.0], 0.0, 0.5);
+        assert!((dim[0] - 0.05 * 8.0 * 0.5 * 0.25).abs() < 1e-6, "{dim:?}");
+        let s = ReachBloomSettings::default();
+        assert_eq!(s.scaled(0), [0.0, 0.0, 0.0, 1.0]);
+        assert!((s.scaled(1)[0] - 0.072_188_25).abs() < 1e-7);
+        assert_eq!(s.scaled(2), [0.3, 0.3, 0.3, 1.0]);
+    }
+
+    /// On the GPU: a bright square in the lit target, the chain, then the
+    /// composite. With the default bloom the black around the square takes
+    /// light (the blur reaches past it); the control, intensity 0, leaves
+    /// that black; and the square itself is drawn either way.
+    #[test]
+    fn a_bright_square_blooms_past_itself() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::camera::View;
+        use crate::app::model_preview::next::camera::projection::{DepthConvention, look_along, reversed_infinite_projection};
+        use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
+        use crate::app::model_preview::next::harness::shot::shoot_into;
+        use crate::app::model_preview::next::scene::{Scene, VisibleSet};
+        use crate::app::model_preview::next::stages::run_frame;
+        use crate::app::model_preview::next::games::reach::object_frame::{ReachCompositeSettings, reach_bloomed_composite_stage};
+        let Ok(gpu) = Gpu::windowless() else {
+            eprintln!("skip: no wgpu adapter");
+            return;
+        };
+        let size = [640u32, 360];
+        let square = ShaderStage {
+            label: "probe square",
+            source: StageSource::Wgsl(Arc::from(
+                "@fragment\nfn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {\n    let d = abs(frag.xy - vec2<f32>(320.0, 180.0));\n    if (max(d.x, d.y) < 12.0) {\n        return vec4<f32>(1.0, 1.0, 1.0, 1.0);\n    }\n    return vec4<f32>(0.0, 0.0, 0.0, 1.0);\n}\n",
+            )),
+            entry: "fs_main".to_owned(),
+        };
+        let view = View {
+            position: [0.0; 3],
+            view: look_along([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+            projection: reversed_infinite_projection(1.0, 640.0 / 360.0, 0.05),
+            size,
+            forward: [1.0, 0.0, 0.0],
+            depth: DepthConvention::Direct,
+        };
+        let composite = reach_bloomed_composite_stage(&ReachCompositeSettings::default());
+        let shoot = |settings: ReachBloomSettings| -> Vec<u8> {
+            let chain = reach_bloom_chain(&settings);
+            let mut frame = reach_level_frame_with_bloom(composite.id(), Vec::new(), &chain);
+            let at = frame.stages.iter().position(|s| s.name == "reach bloom curve").expect("the chain");
+            frame.stages.insert(
+                at,
+                StageDesc {
+                    name: "probe square",
+                    kind: StageKind::FullScreen(square.id()),
+                    targets: TargetSet { color: vec![TargetRef::Hdr], depth: None, inputs: Vec::new() },
+                    ..StageDesc::default()
+                },
+            );
+            frame.shaders.push(square.clone());
+            frame.shaders.push(composite.clone());
+            let mut caches = ResourceCaches::new(&gpu, Budget { limit_bytes: u64::MAX });
+            let targets = SceneTargets::new(&gpu, size);
+            let mut last = Vec::new();
+            for _ in 0..40 {
+                let shot = shoot_into(&gpu, &targets, |encoder| run_frame(&gpu, &frame, &Scene::default(), &VisibleSet::default(), &mut caches, &view, encoder, &targets));
+                assert!(shot.stats.errors.is_empty(), "{:?}", shot.stats.errors);
+                last = shot.ldr;
+                if shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0 {
+                    break;
+                }
+                caches.pipelines.wait_idle();
+            }
+            last
+        };
+        let pixel = |picture: &[u8], x: usize, y: usize| picture[(y * size[0] as usize + x) * 4];
+        let bloomed = shoot(ReachBloomSettings::default());
+        let control = shoot(ReachBloomSettings { intensity: 0.0, ..ReachBloomSettings::default() });
+        println!("centre {} / {}; 24 px out {} / {}; 60 px out {} / {}", pixel(&bloomed, 320, 180), pixel(&control, 320, 180), pixel(&bloomed, 344, 180), pixel(&control, 344, 180), pixel(&bloomed, 380, 180), pixel(&control, 380, 180));
+        assert!(pixel(&bloomed, 320, 180) > 200 && pixel(&control, 320, 180) > 200, "the square is drawn");
+        assert_eq!(pixel(&control, 344, 180), 0, "control: no bloom, the black stays");
+        assert!(pixel(&bloomed, 344, 180) > 0, "the bloom reaches past the square");
     }
 }

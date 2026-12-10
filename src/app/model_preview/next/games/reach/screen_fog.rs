@@ -21,11 +21,13 @@
 //! Constants (`precalculate_runtime_constants`, `calculate_screen_fog_LUT_constants`,
 //! R-E's `ReachAtmosphere::sample`) are taken per draw from the draw's view:
 //! the camera's height and the dumplings follow it; the cluster's stored
-//! atmosphere index is the one at the starting camera (the scene holds no
-//! level to locate the camera in). Fog type 0 (no layer has thickness) fogs
+//! atmosphere index and the exposure are the view's camera cluster's, set
+//! per view by the level ([`ReachScreenFog::set_view`]; the starting
+//! camera's until the level view names a cluster). Fog type 0 (no layer has thickness) fogs
 //! nothing: every vector is zero, so the extinction is 1 and the inscatter 0.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use blam_sim::sky_atm::atmosphere_fog_reach::{ReachAtmosphere, screen_fog_lut_constants};
 use blam_tags::math::RealPoint3d;
@@ -214,8 +216,10 @@ pub struct ReachScreenFog {
     strip: FogPass,
     stages: Vec<ShaderStage>,
     atmosphere: ReachAtmosphere,
-    cluster_atmosphere: Option<i16>,
-    stops: f32,
+    /// The camera cluster's stored atmosphere index ([`Self::set_view`]).
+    cluster_atmosphere: Mutex<Option<i16>>,
+    /// The exposure in stops, as `f32` bits ([`Self::set_view`]).
+    stops: AtomicU32,
 }
 
 impl ReachScreenFog {
@@ -263,9 +267,22 @@ impl ReachScreenFog {
             strip: FogPass { pass: PassRef { vertex: strip_vertex, fragment: strip_pixel, layout, interface: Some(strip_interface.clone()), state: blended }, interface: strip_interface },
             stages,
             atmosphere,
-            cluster_atmosphere,
-            stops,
+            cluster_atmosphere: Mutex::new(cluster_atmosphere),
+            stops: AtomicU32::new(stops.to_bits()),
         })
+    }
+
+    /// The view's camera cluster's stored atmosphere index and the view's
+    /// exposure (`sample_atmosphere(cluster, camera)` once per view, with
+    /// the camera's cluster; `setup_camera_fx_parameters`).
+    pub fn set_view(&self, cluster_atmosphere: Option<i16>, stops: f32) {
+        *self.cluster_atmosphere.lock().unwrap_or_else(PoisonError::into_inner) = cluster_atmosphere;
+        self.stops.store(stops.to_bits(), Ordering::Relaxed);
+    }
+
+    /// The exposure the fog's inscatter takes, in stops.
+    pub fn stops(&self) -> f32 {
+        f32::from_bits(self.stops.load(Ordering::Relaxed))
     }
 
     fn fog_pass(&self, entry: EntryName) -> Option<&FogPass> {
@@ -281,12 +298,13 @@ impl ReachScreenFog {
     /// The values a draw from `view` reads.
     pub fn values(&self, view: &View) -> FogValues {
         let [x, y, z] = view.position;
-        let sampled = self.atmosphere.sample(self.cluster_atmosphere, RealPoint3d { x, y, z }).filter(|(_, _, constants)| constants.fog_type != 0);
+        let cluster_atmosphere = *self.cluster_atmosphere.lock().unwrap_or_else(PoisonError::into_inner);
+        let sampled = self.atmosphere.sample(cluster_atmosphere, RealPoint3d { x, y, z }).filter(|(_, _, constants)| constants.fog_type != 0);
         let (vectors, lut) = match sampled {
             Some((_, parameters, constants)) => (constants.vectors, screen_fog_lut_constants(&parameters, z)),
             None => ([[0.0; 4]; 7], [[0.0; 4]; 4]),
         };
-        FogValues { vectors, lut, inverse: view_xform_inverse(view).unwrap_or([0.0; 16]), eye: view.position, exposure: stops_exposure(self.stops) }
+        FogValues { vectors, lut, inverse: view_xform_inverse(view).unwrap_or([0.0; 16]), eye: view.position, exposure: stops_exposure(self.stops()) }
     }
 }
 

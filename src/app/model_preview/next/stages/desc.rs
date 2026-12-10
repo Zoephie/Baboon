@@ -52,10 +52,31 @@ impl TargetRef {
 pub struct TargetDesc {
     pub name: &'static str,
     pub format: wgpu::TextureFormat,
-    /// Its size in pixels; `None` is the scene targets' size. A stage's
-    /// attachments must all be one size (a shadow map of its own size takes
-    /// a depth target of that size too).
+    /// Its size in pixels; `None` is the scene targets' size, and
+    /// `Some([0, d])` ([`TargetDesc::divided`]) the scene's divided by `d`.
+    /// Read it through [`FrameDesc::target_size`]. A stage's attachments must
+    /// all be one size (a shadow map of its own size takes a depth target of
+    /// that size too).
     pub size: Option<[u32; 2]>,
+}
+
+impl TargetDesc {
+    /// A target `1/divisor` of the scene each way: `floor(side / divisor +
+    /// 0.5)`, at least 1 (the GL preview's `divided`, Halo 4's bloom
+    /// surfaces). A divisor of 0 or 1 is the scene's size.
+    pub const fn divided(name: &'static str, format: wgpu::TextureFormat, divisor: u32) -> Self {
+        Self { name, format, size: Some([0, divisor]) }
+    }
+
+    /// Its size at scene size `scene`.
+    pub fn size_at(&self, scene: [u32; 2]) -> [u32; 2] {
+        match self.size {
+            None => scene,
+            Some([0, divisor]) if divisor > 1 => scene.map(|side| ((side as f32 / divisor as f32 + 0.5).floor() as u32).max(1)),
+            Some([0, _]) => scene,
+            Some(size) => size,
+        }
+    }
 }
 
 impl Default for TargetDesc {
@@ -262,14 +283,14 @@ impl FrameDesc {
 
     /// Frame target `index`'s size at scene size `scene`.
     pub fn target_size(&self, index: u32, scene: [u32; 2]) -> Option<[u32; 2]> {
-        self.targets.get(index as usize).map(|t| t.size.unwrap_or(scene))
+        self.targets.get(index as usize).map(|t| t.size_at(scene))
     }
 
     /// For each frame target, how many earlier ones share its format and
     /// size: with the format and size, what keeps two targets of one format
     /// apart in the frame buffers.
     pub fn target_ordinals(&self, scene: [u32; 2]) -> Vec<u32> {
-        let key = |t: &TargetDesc| (t.format, t.size.unwrap_or(scene));
+        let key = |t: &TargetDesc| (t.format, t.size_at(scene));
         self.targets
             .iter()
             .enumerate()
@@ -281,6 +302,17 @@ impl FrameDesc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn divided_targets_follow_the_scene() {
+        let frame = FrameDesc { targets: vec![TargetDesc::divided("half", wgpu::TextureFormat::Rgba16Float, 2), TargetDesc::divided("whole", wgpu::TextureFormat::Rgba16Float, 1)], ..FrameDesc::default() };
+        assert_eq!(frame.target_size(0, [1001, 700]), Some([501, 350]), "500.5 rounds up");
+        assert_eq!(frame.target_size(0, [1, 1]), Some([1, 1]), "never empty");
+        assert_eq!(frame.target_size(1, [640, 360]), Some([640, 360]));
+        // The control: a fixed size ignores the scene.
+        assert_eq!(TargetDesc { name: "fixed", format: wgpu::TextureFormat::Rgba16Float, size: Some([8, 8]) }.size_at([640, 360]), [8, 8]);
+        assert_eq!(frame.target_ordinals([640, 360]), vec![0, 0], "320×180 and 640×360 are two sizes");
+    }
 
     #[test]
     fn target_numbers_round_trip_and_sets_hash_by_format() {

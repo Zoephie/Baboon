@@ -45,8 +45,15 @@
 //!   (`set_alpha_blend_mode_custom_device_no_cache`, [`effect_blend`]),
 //!   depth tested and not written, no culling, colour written without alpha.
 //!
+//! - **In a level** ([`H4ParticleParts::set_level`]): the engine's globals
+//!   (the exposures above all) are the level's ([`H4LevelGlobals`], asked
+//!   with no instance) before the preview's; `games::halo4::effects` attaches
+//!   the level's sets.
+//!
 //! Not carried here: a level's probe lighting (the GL preview's default probe
-//! is used, as in the object view); a slot's emitter is the slot-th live one
+//! is used, as in the object view: Halo 4's
+//! `effect_lightprobe_setup_lighting_constants` is not traced); a level's
+//! atmosphere fog on particles (`s_atmosphere_fog_enable` stays 0); a slot's emitter is the slot-th live one
 //! of the view (an emitter with no live particle drops out of the list as in
 //! `live_emitters`, so a later one moves up a slot); particles past a slot's
 //! capacity (twice the most seen when attached) are not drawn, and counted.
@@ -74,7 +81,7 @@ use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::gl::texture::mip_below;
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, patch_stage, sampler_state, write_member};
-use crate::app::model_preview::next::games::halo4::materials::{H4ObjectValues, normal_axis, write_mat3};
+use crate::app::model_preview::next::games::halo4::materials::{H4LevelGlobals, H4ObjectValues, normal_axis, write_mat3};
 use crate::app::model_preview::next::games::halo4::shaders::H4Shaders;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, TextureKind};
@@ -603,6 +610,20 @@ struct DrawValues<'a> {
     baked: &'a Gen3Values,
     mode: MaterialAlphaBlendMode,
     depth_fade: bool,
+    /// The level's globals and the draw's view, in a level.
+    level: Option<(&'a dyn H4LevelGlobals, &'a View)>,
+}
+
+impl DrawValues<'_> {
+    /// An engine global: the level's answer in a level (asked with no
+    /// instance: an effect is no level instance), else the preview's
+    /// (`h4_frame_value`).
+    fn engine(&self, name: &str) -> Option<Gen3Value> {
+        match self.level {
+            Some((level, view)) => level.global(name, view, None).or_else(|| h4_frame_value(name)),
+            None => h4_frame_value(name),
+        }
+    }
 }
 
 /// `draw_h4_particles`' value for a uniform the particle itself sets, before
@@ -658,8 +679,8 @@ fn shared_value(name: &str, values: &DrawValues<'_>) -> Option<Gen3Value> {
         "s_atmosphere_fog_enable" | "s_atmosphere_fog_light_enable" => Some(Gen3Value::Integer(0)),
         name if name.starts_with("s_atmosphere_constant_") => floats([0.0; 4]),
         "vs_material_blend_constant" => floats(blend_constant(mode)),
-        "vs_bungie_exposure" => h4_frame_value("ps_view_exposure"),
-        "vs_bungie_additive_scale_and_exposure" => h4_frame_value("ps_view_self_illum_exposure"),
+        "vs_bungie_exposure" => values.engine("ps_view_exposure"),
+        "vs_bungie_additive_scale_and_exposure" => values.engine("ps_view_self_illum_exposure"),
         "vs_alpha_blend_mode" | "ps_alpha_blend_mode" => floats([f32::from(mode as u8), 0.0, 0.0, 0.0]),
         "ps_tiling_vpos_offset" => floats([0.0; 4]),
         "psDepthConstants" => floats(fade_constants(&values.values.view_projection, &values.values.camera_to_world)),
@@ -668,7 +689,7 @@ fn shared_value(name: &str, values: &DrawValues<'_>) -> Option<Gen3Value> {
             .globals
             .get(other)
             .cloned()
-            .or_else(|| h4_frame_value(other))
+            .or_else(|| values.engine(other))
             .or_else(|| values.functions.get(other).cloned())
             .or_else(|| values.baked.get(other).cloned()),
     }
@@ -865,12 +886,20 @@ pub struct H4ParticleMaterial {
     /// The object view's values; `None` in a level, which reads the draw's
     /// view.
     values: Mutex<Option<Arc<H4ObjectValues>>>,
+    /// The level's globals ([`Self::set_level`]); `None` outside a level.
+    level: Mutex<Option<Arc<dyn H4LevelGlobals>>>,
 }
 
 impl H4ParticleMaterial {
     /// The object view's values for this frame: every draw takes them.
     pub fn set_object(&self, values: H4ObjectValues) {
         *self.values.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(values));
+    }
+
+    /// The level whose globals (exposure first) every draw reads before the
+    /// preview's.
+    pub fn set_level(&self, globals: Arc<dyn H4LevelGlobals>) {
+        *self.level.lock().unwrap_or_else(PoisonError::into_inner) = Some(globals);
     }
 
     /// The owner whose functions the material reads.
@@ -938,7 +967,15 @@ impl MaterialPasses for H4ParticleMaterial {
         let (emitter, _) = self.feed.slot(self.system, self.slot, draw.view);
         let rest = H4EmitterDraw { to_world: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0; 3]], states: Vec::new(), near: [1e4, 0.0], black_or_white: false };
         let emitter = emitter.as_deref().unwrap_or(&rest);
-        let values = DrawValues { values: &values, functions: &functions, baked: &render.material.values, mode: render.material.blend_mode, depth_fade: self.shared.depth_fade };
+        let level = self.level.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let values = DrawValues {
+            values: &values,
+            functions: &functions,
+            baked: &render.material.values,
+            mode: render.material.blend_mode,
+            depth_fade: self.shared.depth_fade,
+            level: level.as_deref().map(|globals| (globals, draw.view)),
+        };
         block_bytes(block, &self.shared.constants, emitter, &values)
     }
 
@@ -974,17 +1011,12 @@ impl MaterialPasses for H4ParticleMaterial {
     }
 }
 
-/// `interface`'s textures in binding order, each with the sampler of the
-/// slot its position names (`H4Material::pass_textures`' rule).
+/// `interface`'s textures in binding order, each with its own sampler (the
+/// executor binds a slot with its first member's state).
 fn pass_textures(interface: &WgpuInterface, textures: &[Gen3Texture], depth: Option<TargetRef>) -> Vec<MaterialTexture> {
     let mut bindings: Vec<_> = interface.textures.iter().collect();
     bindings.sort_by_key(|binding| binding.binding);
-    let resolved: Vec<(MaterialTexture, u32)> = bindings.iter().map(|binding| (bound_texture(textures, &binding.name, binding.kind, depth), binding.sampler_slot)).collect();
-    resolved
-        .iter()
-        
-        .map(|(texture, _)| texture.clone())
-        .collect()
+    bindings.iter().map(|binding| bound_texture(textures, &binding.name, binding.kind, depth)).collect()
 }
 
 /// `gen3_sort_layer`'s layer as the renderer's.
@@ -1075,6 +1107,8 @@ pub struct H4ParticleParts {
     pub feeds: Vec<Arc<H4Feed>>,
     materials: Vec<Arc<H4ParticleMaterial>>,
     instances: Vec<u32>,
+    /// Per set of the layer (its order), the scene instances of its slots.
+    set_instances: Vec<Vec<u32>>,
     pub notes: Vec<String>,
     pub counts: H4Counts,
 }
@@ -1086,7 +1120,7 @@ impl H4ParticleParts {
     /// `shaders` for `convention`, its soft fade reading `depth`; sized from
     /// `view` and six probe views of each set.
     pub fn attach(layer: &EffectsLayer, scene: &mut Scene, shaders: &mut H4Shaders, view: &View, depth: Option<TargetRef>, convention: DepthConvention) -> Self {
-        let mut parts = Self { feeds: Vec::new(), materials: Vec::new(), instances: Vec::new(), notes: Vec::new(), counts: H4Counts::default() };
+        let mut parts = Self { feeds: Vec::new(), materials: Vec::new(), instances: Vec::new(), set_instances: Vec::new(), notes: Vec::new(), counts: H4Counts::default() };
         let mut passes: HashMap<usize, Result<Arc<SharedPass>, String>> = HashMap::new();
         let frame = view_frame_of(view);
         for set_feed in &layer.feeds {
@@ -1114,6 +1148,7 @@ impl H4ParticleParts {
             });
             let capacity: Vec<Vec<u32>> = most.iter().map(|slots| slots.iter().map(|&count| if count == 0 { 0 } else { (count * 2) as u32 }).collect()).collect();
             let feed = Arc::new(H4Feed { set: Arc::clone(set_feed), capacity: capacity.clone(), state: Mutex::new(FeedState { view: None, draws: Vec::new(), dropped: 0 }) });
+            let mut own_instances = Vec::new();
             for (index, system) in systems.iter().enumerate() {
                 let Some(material) = system.look.material.as_ref() else { continue };
                 parts.counts.systems += 1;
@@ -1164,20 +1199,35 @@ impl H4ParticleParts {
                         sort_layer,
                         sort_offset: offset,
                         values: Mutex::new(None),
+                        level: Mutex::new(None),
                     });
                     scene.materials.push(MaterialEntry { passes: material.clone() });
                     let id = MaterialId(scene.materials.len() as u32 - 1);
                     let bounds = reach_of(load.get(slot).map(std::slice::from_ref).unwrap_or_default(), model_extent, place);
                     let instance = add_part(scene, slot_mesh(capacity, vertex_count, render.model.is_some(), id, place, bounds), None);
                     parts.instances.push(instance);
+                    own_instances.push(instance);
                     parts.materials.push(material);
                     parts.counts.slots += 1;
                     parts.counts.particles += load.get(slot).map_or(0, |draw| draw.states.len());
                 }
             }
             parts.feeds.push(feed);
+            parts.set_instances.push(own_instances);
         }
         parts
+    }
+
+    /// Set `set`'s scene instances (the layer's set order).
+    pub fn instances_of(&self, set: usize) -> &[u32] {
+        self.set_instances.get(set).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    /// Every slot's draws read `globals` (a level's) before the preview's.
+    pub fn set_level(&self, globals: &Arc<dyn H4LevelGlobals>) {
+        for material in &self.materials {
+            material.set_level(Arc::clone(globals));
+        }
     }
 
     /// The parts' instances, whole (fade 1), for a frame's visible set.
@@ -1375,7 +1425,7 @@ mod tests {
         let values = H4ObjectValues { view_projection: std::array::from_fn(|i| vp[i / 4][i % 4]), camera_to_world, time: 2.0, ..H4ObjectValues::default() };
         let functions = Gen3Values::new();
         let baked = Gen3Values::new();
-        let shared = DrawValues { values: &values, functions: &functions, baked: &baked, mode: MaterialAlphaBlendMode::AlphaBlend, depth_fade: true };
+        let shared = DrawValues { values: &values, functions: &functions, baked: &baked, mode: MaterialAlphaBlendMode::AlphaBlend, depth_fade: true, level: None };
         let bytes = block_bytes(&block, &test_constants(), &draw, &shared);
         assert_eq!([float(&bytes, 0), float(&bytes, 4), float(&bytes, 8), float(&bytes, 12)], [1.0, 4.0, 7.0, 10.0], "row 0: each axis's x and the position's");
         assert_eq!(float(&bytes, 32 + 12), 12.0);
@@ -1391,6 +1441,48 @@ mod tests {
         assert_eq!([float(&bytes, 144), float(&bytes, 148), float(&bytes, 152), float(&bytes, 156)], [1.0, 1.0, 0.0, 1.0], "the unit quad's last two corners");
         assert_eq!(&bytes[160..176], &[0u8; 16], "a uniform no one sets stays zero");
         assert!(float(&bytes, 176) > 0.0, "the preview's exposure");
+    }
+
+    /// A level answering two engine globals (the exposure, a made-up one).
+    struct FakeLevel;
+
+    impl H4LevelGlobals for FakeLevel {
+        fn global(&self, name: &str, view: &View, instance: Option<&crate::app::model_preview::next::scene::Instance>) -> Option<Gen3Value> {
+            let _ = view;
+            assert!(instance.is_none(), "an effect is asked as no level instance");
+            match name {
+                "ps_view_exposure" => Some(Gen3Value::Floats([7.0, 8.0, 9.0, 1.0])),
+                "ps_level_only" => Some(Gen3Value::Floats([3.0; 4])),
+                _ => None,
+            }
+        }
+    }
+
+    fn level_values<'a>(values: &'a H4ObjectValues, maps: &'a Gen3Values, level: Option<(&'a dyn H4LevelGlobals, &'a View)>) -> DrawValues<'a> {
+        DrawValues { values, functions: maps, baked: maps, mode: MaterialAlphaBlendMode::Additive, depth_fade: false, level }
+    }
+
+    /// In a level the engine's globals are the level's: the exposure the
+    /// particle's `vs_bungie_exposure` reads, and any other engine name; the
+    /// object view's own values still win over the level's, and a name the
+    /// level does not answer falls to the preview's. The control: with no
+    /// level the same uniform holds the preview's exposure, not the level's.
+    #[test]
+    fn a_level_answers_the_engine_globals() {
+        let own = H4ObjectValues { globals: HashMap::from([("ps_level_only".to_owned(), Gen3Value::Floats([5.0; 4]))]), ..H4ObjectValues::default() };
+        let bare = H4ObjectValues::default();
+        let maps = Gen3Values::new();
+        let view = free_view(DepthConvention::Direct);
+        let level = FakeLevel;
+        let in_level = level_values(&own, &maps, Some((&level, &view)));
+        assert_eq!(shared_value("vs_bungie_exposure", &in_level), Some(Gen3Value::Floats([7.0, 8.0, 9.0, 1.0])));
+        assert_eq!(shared_value("ps_level_only", &in_level), Some(Gen3Value::Floats([5.0; 4])), "the object view's own values first");
+        assert_eq!(shared_value("vs_bungie_additive_scale_and_exposure", &in_level), h4_frame_value("ps_view_self_illum_exposure"), "unanswered: the preview's");
+        let bare_level = level_values(&bare, &maps, Some((&level, &view)));
+        assert_eq!(shared_value("ps_level_only", &bare_level), Some(Gen3Value::Floats([3.0; 4])), "an engine name only the level answers");
+        let plain = level_values(&bare, &maps, None);
+        assert_eq!(shared_value("vs_bungie_exposure", &plain), h4_frame_value("ps_view_exposure"));
+        assert_ne!(shared_value("vs_bungie_exposure", &plain), shared_value("vs_bungie_exposure", &in_level), "the control: the preview's exposure is not the level's");
     }
 
     /// The equipment icon's draw (`particles.md` section 5: no attachments,
@@ -1918,6 +2010,7 @@ mod gate {
                     sort_layer: old.sort_layer,
                     sort_offset: offsets[offsets.len() - 1 - at],
                     values: Mutex::new(old.values.lock().unwrap_or_else(PoisonError::into_inner).clone()),
+                    level: Mutex::new(None),
                 };
                 swapped.materials[id.0 as usize] = MaterialEntry { passes: Arc::new(flipped) };
             }

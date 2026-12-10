@@ -134,7 +134,27 @@ fn vs_h4_composite(@location(0) corner: vec2<f32>) -> @builtin(position) vec4<f3
 /// texel the GL preview samples at its centre. Depth is reversed here
 /// (cleared to 0), so "drawn" is depth above 0 where GL's is below 1.
 pub fn composite_fragment_stage(settings: &H4CompositeSettings) -> ShaderStage {
+    composite_fragment(settings, false)
+}
+
+/// [`composite_fragment_stage`], with the bloom (texture 3, bilinear, read
+/// at the composite's coordinate: the GL preview's `texture(bloom, place)`)
+/// added unscaled to the accumulation × 8 when `bloom` (the level frame,
+/// [`H4Composite::with_bloom`]).
+fn composite_fragment(settings: &H4CompositeSettings, bloom: bool) -> ShaderStage {
     let [f0, f1, f2, f3, f4] = settings.filmic.map(literal);
+    let (bloom_bindings, bloom_term) = if bloom {
+        (
+            format!(
+                "@group(1) @binding({}) var bloom: texture_2d<f32>;\n@group(1) @binding({}) var bloom_sampler: sampler;\n",
+                texture_binding(3),
+                sampler_binding(3)
+            ),
+            " + textureSampleLevel(bloom, bloom_sampler, place, 0.0).rgb",
+        )
+    } else {
+        (String::new(), "")
+    };
     let source = format!(
         r#"
 @group(1) @binding({accumulation}) var accumulation: texture_2d<f32>;
@@ -143,7 +163,7 @@ pub fn composite_fragment_stage(settings: &H4CompositeSettings) -> ShaderStage {
 @group(1) @binding({depth_sampler}) var depth_sampler: sampler;
 @group(1) @binding({grading}) var grading: texture_3d<f32>;
 @group(1) @binding({grading_sampler}) var grading_sampler: sampler;
-
+{bloom_bindings}
 @fragment
 fn fs_h4_composite(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     let size = vec2<f32>(textureDimensions(accumulation));
@@ -154,8 +174,8 @@ fn fs_h4_composite(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32>
     if (place.x < 0.0 || place.x > 1.0 || place.y < 0.0 || place.y > 1.0) {{
         accumulated = vec4<f32>(0.0);
     }}
-    // No bloom: the GL preview binds black.
-    var combined = max(accumulated.rgb, vec3<f32>(0.0)) * {dark};
+    // The object frame has no bloom (the GL preview binds black).
+    var combined = max(accumulated.rgb, vec3<f32>(0.0)) * {dark}{bloom_term};
     combined = combined * (combined * {f0} + {f1}) / (combined * (combined * {f2} + {f3}) + {f4});
     let encoded = sqrt(max(combined, vec3<f32>(0.0)));
     let graded = textureSampleLevel(grading, grading_sampler, encoded * {scale} + {offset}, 0.0).rgb;
@@ -174,21 +194,27 @@ fn fs_h4_composite(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32>
         scale = vec3(settings.grading_scale),
         offset = vec3(settings.grading_offset),
     );
-    ShaderStage { label: "halo4 composite", source: StageSource::Wgsl(Arc::from(source)), entry: "fs_h4_composite".to_owned() }
+    ShaderStage { label: if bloom { "halo4 bloomed composite" } else { "halo4 composite" }, source: StageSource::Wgsl(Arc::from(source)), entry: "fs_h4_composite".to_owned() }
 }
 
 /// The composite pass's interface: the block, the three textures (the
 /// accumulation, the depth, the lookup) each with its own sampler, the
 /// corner at location 0.
 fn composite_interface() -> WgpuInterface {
-    let kinds = [InterfaceTextureKind::D2, InterfaceTextureKind::D2, InterfaceTextureKind::D3];
-    let names = ["accumulation", "scene_depth", "grading"];
+    composite_interface_with(false)
+}
+
+/// The interface, with the bloom as a fourth texture when `bloom`.
+fn composite_interface_with(bloom: bool) -> WgpuInterface {
+    let kinds = [InterfaceTextureKind::D2, InterfaceTextureKind::D2, InterfaceTextureKind::D3, InterfaceTextureKind::D2];
+    let names = ["accumulation", "scene_depth", "grading", "bloom"];
+    let count = if bloom { 4u32 } else { 3 };
     WgpuInterface {
         block: Some(UniformBlock { size: COMPOSITE_BLOCK as u32, members: Vec::new() }),
-        textures: (0..3u32)
+        textures: (0..count)
             .map(|k| TextureBinding { name: names[k as usize].to_owned(), kind: kinds[k as usize], binding: texture_binding(k), sampler_slot: k })
             .collect(),
-        samplers: (0..3u32).map(|k| SamplerBinding { slot: k, binding: sampler_binding(k) }).collect(),
+        samplers: (0..count).map(|k| SamplerBinding { slot: k, binding: sampler_binding(k) }).collect(),
         buffers: Vec::new(),
         attributes: vec![Attribute { semantic: "POSITION0".to_owned(), location: 0, ty: ValueType::Vec2 }],
         varyings: Vec::new(),
@@ -229,21 +255,35 @@ impl H4Composite {
     /// The composite for `settings`, its lookup `grading` (the preview's
     /// `H4Features::color_grading` image).
     pub fn new(settings: &H4CompositeSettings, grading: Option<Arc<Image>>) -> Self {
+        Self::make(settings, grading, None)
+    }
+
+    /// The level frame's composite: [`Self::new`] adding the bloom chain's
+    /// result, frame target `bloom` (`super::bloom::bloom_result`).
+    pub fn with_bloom(settings: &H4CompositeSettings, grading: Option<Arc<Image>>, bloom: TargetRef) -> Self {
+        Self::make(settings, grading, Some(bloom))
+    }
+
+    fn make(settings: &H4CompositeSettings, grading: Option<Arc<Image>>, bloom: Option<TargetRef>) -> Self {
         let vertex = composite_vertex_stage();
-        let fragment = composite_fragment_stage(settings);
+        let fragment = composite_fragment(settings, bloom.is_some());
         let pass = PassRef {
             vertex: vertex.id(),
             fragment: Some(fragment.id()),
             layout: screen_layout().id(),
-            interface: Some(Arc::new(composite_interface())),
+            interface: Some(Arc::new(composite_interface_with(bloom.is_some()))),
             state: composite_state(),
         };
         let key = TextureKey::new(&format!("<halo4 grading {:x}>", grading.as_ref().map_or(0, |image| Arc::as_ptr(image) as usize)), 0);
-        let textures = vec![
+        let mut textures = vec![
             MaterialTexture::frame(TargetRef::Hdr, SamplerState::point_clamp()),
             MaterialTexture::frame(TargetRef::Depth, SamplerState::point_clamp()),
             MaterialTexture { key, sampler: GRADING_SAMPLER, source: Arc::new(GradingSource { image: grading }) },
         ];
+        if let Some(bloom) = bloom {
+            // The bloom surfaces are sampled linear and clamped.
+            textures.push(MaterialTexture::frame(bloom, GRADING_SAMPLER));
+        }
         Self { vertex, fragment, pass, textures }
     }
 
@@ -537,6 +577,27 @@ mod tests {
         assert_ne!(composite_fragment_stage(&none).id(), stage.id());
         let interface = composite_interface();
         assert_eq!(interface.textures.iter().map(|t| t.kind).collect::<Vec<_>>(), [InterfaceTextureKind::D2, InterfaceTextureKind::D2, InterfaceTextureKind::D3]);
+    }
+
+    /// The level's composite adds the bloom (a fourth texture, the frame
+    /// target named) and parses and validates; the object frame's has
+    /// neither (the control: it stays the GL preview's black-bloom look).
+    #[test]
+    fn the_level_composite_adds_the_bloom() {
+        let settings = H4CompositeSettings::new(&Gen3ScreenSettings::default(), Some([16, 16, 16]));
+        let bloomed = H4Composite::with_bloom(&settings, None, TargetRef::Frame(9));
+        let plain = H4Composite::new(&settings, None);
+        assert_eq!(bloomed.textures.len(), 4);
+        assert_eq!(bloomed.textures[3].frame_target(), Some(TargetRef::Frame(9)));
+        assert_eq!(plain.textures.len(), 3);
+        assert_ne!(bloomed.fragment.id(), plain.fragment.id());
+        let StageSource::Wgsl(text) = &bloomed.fragment.source else { panic!("a WGSL stage") };
+        assert!(text.contains("textureSampleLevel(bloom, bloom_sampler, place"), "{text}");
+        let StageSource::Wgsl(plain_text) = &plain.fragment.source else { panic!("a WGSL stage") };
+        assert!(!plain_text.contains("bloom_sampler"));
+        let module = naga::front::wgsl::parse_str(text).unwrap_or_else(|e| panic!("{}", e.emit_to_string(text)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).expect("the bloomed composite validates");
+        assert_eq!(composite_interface_with(true).textures.len(), 4);
     }
 
     /// No lookup uploads one white texel (the GL preview's `white_volume`);

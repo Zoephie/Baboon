@@ -15,7 +15,9 @@
 //! | 5–6 | shadows, lights | layers' | [`Halo3Slot::Shadows`], [`Halo3Slot::Lights`] |
 //! | 8 | water | layers' | [`Halo3Slot::Water`] |
 //! | 10 | transparents (`render_transparents` `0x180283B84`) | HDR + dark | [`Halo3Slot::Transparents`], then the sorted transparent parts ([`TRANSPARENT`]), then [`Halo3Slot::AfterTransparents`] (flares, patchy fog) |
-//! | 16 | post (`postprocess_player_view`) | frame targets → LDR | `camera_fx::PostChain` |
+//! | 1b | SSAO (`render_ssao`, only with the console's `ssao_enable`) | bloom source, bloom b, albedo (multiply) | `camera_fx::SsaoChain` |
+//! | 16 | post (`postprocess_player_view`) | frame targets → LDR | `camera_fx::PostChain` (the grading LUT in the composite) |
+//! | 16b | lightshafts (when the tag enables them) | composite → albedo, bloom source/a, scene copy → LDR | `camera_fx::LightshaftChain` |
 //!
 //! Choices a reader should know:
 //! - The lit passes compute their own albedo (`actually_calc_albedo` = 1,
@@ -54,7 +56,7 @@ use blam_tags::render_method::{
 };
 
 use super::atmosphere::{self, AtmosphereConstants, LevelAtmosphere};
-use super::camera_fx::{CameraFxLayer, CameraFxValues, PaletteOverride, PostChain, camera_fx_values};
+use super::camera_fx::{CameraFxLayer, CameraFxValues, PaletteOverride, PostChain, SsaoConsole, camera_fx_values};
 use super::cubemaps::{CubemapChoice, CubemapSource, Halo3Cubemaps, cubemap_sampler};
 use super::lightmaps::{Halo3Lighting, PerPixelLightmap, ProbeLighting};
 use super::shaders::{Halo3Shaders, Halo3Vertex};
@@ -300,6 +302,12 @@ fn full_screen(name: &'static str, shader: ShaderId, color: TargetRef, inputs: V
     }
 }
 
+/// `_alpha_blend_multiply`: source × destination.
+pub fn multiply_blend() -> BlendKey {
+    let multiply = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Dst, dst_factor: wgpu::BlendFactor::Zero, operation: wgpu::BlendOperation::Add };
+    BlendKey::new(Some(wgpu::BlendState { color: multiply, alpha: multiply }))
+}
+
 /// The level frame: the stage table above with `layers`' stages at their
 /// slots and `post`'s chain at the end, which writes the LDR target.
 pub fn halo3_frame(post: &PostChain, layers: &[(Halo3Slot, StageDesc)], layer_shaders: &[ShaderStage]) -> FrameDesc {
@@ -326,6 +334,19 @@ pub fn halo3_frame(post: &PostChain, layers: &[(Halo3Slot, StageDesc)], layer_sh
     stages.extend(at(Halo3Slot::AlbedoFirst));
     stages.push(draw_stage("halo3 albedo", vec![ALBEDO_TARGET, NORMAL_TARGET], PassFilter::Opaque, ALBEDO, DrawOrder::FrontToBack));
     stages.extend(at(Halo3Slot::Albedo));
+    // `render_ssao`, right after `render_albedo` (`c_player_view::render`):
+    // into the bloom source, blurred into bloom b, blurred again multiplied
+    // into the albedo target (`_alpha_blend_multiply`).
+    if let Some(ssao) = &post.ssao {
+        stages.extend([
+            full_screen("halo3 ssao", ssao.ssao.id(), BLOOM_SOURCE, vec![TargetRef::Depth, NORMAL_TARGET]),
+            full_screen("halo3 ssao blur", ssao.blur.id(), BLOOM_B, vec![TargetRef::Depth, BLOOM_SOURCE]),
+            StageDesc {
+                state_override: Some(PassState { cull: CullKey::NONE, ..PassState::blended(multiply_blend()) }),
+                ..full_screen("halo3 ssao apply", ssao.blur.id(), ALBEDO_TARGET, vec![TargetRef::Depth, BLOOM_B])
+            },
+        ]);
+    }
     stages.push(draw_stage("halo3 static lighting", lit.clone(), PassFilter::Opaque, STATIC_LIGHTING, DrawOrder::StateSorted));
     stages.extend(at(Halo3Slot::StaticLighting));
     stages.extend(at(Halo3Slot::Shadows));
@@ -345,8 +366,21 @@ pub fn halo3_frame(post: &PostChain, layers: &[(Halo3Slot, StageDesc)], layer_sh
         full_screen("halo3 bloom small", small.id(), BLOOM_A, vec![BLOOM_SOURCE]),
         full_screen("halo3 bloom medium", medium.id(), BLOOM_B, vec![BLOOM_SOURCE, BLOOM_A]),
         full_screen("halo3 bloom large", large.id(), BLOOM_A, vec![BLOOM_SOURCE, BLOOM_B]),
-        full_screen("halo3 composite", post.composite.id(), TargetRef::Ldr, vec![TargetRef::Hdr, BLOOM_A]),
     ]);
+    match &post.lightshafts {
+        None => stages.push(full_screen("halo3 composite", post.composite.id(), TargetRef::Ldr, vec![TargetRef::Hdr, BLOOM_A])),
+        // `postprocess_player_view` with lightshafts on: the composite into
+        // the albedo surface, `render_lightshafts` (albedo → albedo), then
+        // the copy to the screen (here the add stage, which encodes).
+        Some(shafts) => stages.extend([
+            full_screen("halo3 composite", post.composite.id(), ALBEDO_TARGET, vec![TargetRef::Hdr, BLOOM_A]),
+            full_screen("halo3 lightshafts", shafts.mask.id(), BLOOM_SOURCE, vec![ALBEDO_TARGET, TargetRef::Depth]),
+            full_screen("halo3 lightshafts downsample", shafts.downsample.id(), BLOOM_A, vec![BLOOM_SOURCE]),
+            full_screen("halo3 lightshafts radial blur", shafts.blurs[0].id(), SCENE_COPY, vec![BLOOM_A]),
+            full_screen("halo3 lightshafts radial blur 2", shafts.blurs[1].id(), BLOOM_SOURCE, vec![SCENE_COPY]),
+            full_screen("halo3 lightshafts add", shafts.add.id(), TargetRef::Ldr, vec![ALBEDO_TARGET, BLOOM_SOURCE]),
+        ]),
+    }
     let mut shaders = post.stages();
     shaders.extend(layer_shaders.iter().cloned());
     FrameDesc { targets: frame_targets(), stages, shaders }
@@ -595,6 +629,8 @@ pub struct Halo3LevelState {
     /// `compute_cluster_weights`' fast path: a multiplayer scenario with at
     /// most one `atmosphere` palette entry weighs the camera's cluster alone.
     pub single_cluster_atmosphere: bool,
+    /// The console's `ssao_enable` the view's camera fx carry (MCC: off).
+    pub ssao_console: SsaoConsole,
 }
 
 impl Halo3LevelState {
@@ -613,6 +649,10 @@ impl Halo3LevelState {
     pub fn set_frame_view(&self, view: View) {
         if let Ok(mut held) = self.frame_view.write() {
             *held = Some(view);
+        }
+        // The SSAO and lightshaft constants follow the view (W4).
+        if let Ok(mut globals) = self.view.write() {
+            globals.camera_fx = globals.camera_fx.with_view(&view);
         }
     }
 
@@ -670,12 +710,16 @@ impl Halo3LevelState {
         let palette = selections
             .and_then(|(s, c)| s.camera_fx.get(c).copied().flatten())
             .and_then(|p| self.camera_fx.palette.get(usize::from(p)));
-        let camera_fx = camera_fx_values(
+        let mut camera_fx = camera_fx_values(
             palette.and_then(|(_, layer)| layer.as_ref()),
             self.camera_fx.scenario.as_ref(),
             self.camera_fx.default.as_ref(),
             palette.map(|(o, _)| o),
         );
+        camera_fx.ssao_console = self.ssao_console;
+        if let Some(view) = self.frame_view() {
+            camera_fx = camera_fx.with_view(&view);
+        }
         let sky = sky::visible_sky(level, visible);
         let default_lighting =
             sky.and_then(|s| self.skies.get(usize::from(s))).map_or_else(ProbeLighting::engine_default, SkyLight::default_lighting);
@@ -2162,5 +2206,46 @@ mod tests {
         // The game blends alpha by source alpha too, unlike wgpu's ALPHA_BLENDING.
         assert_eq!(alpha.alpha.src_factor, wgpu::BlendFactor::SrcAlpha);
         assert_ne!(blend_key(Gen3Blend::Multiply), blend_key(Gen3Blend::DoubleMultiply));
+    }
+
+    /// W4's passes in the frame: SSAO between the albedo and static
+    /// lighting stages, its last blur multiplied into the albedo target; with
+    /// lightshafts the composite writes the albedo target and the add stage
+    /// ends the frame on the screen; every new stage's shader is registered.
+    /// The control: the default values (no view, SSAO console off,
+    /// lightshafts off) give the old frame, the composite on the screen.
+    #[test]
+    fn ssao_and_lightshafts_take_their_places_in_the_frame() {
+        use super::super::camera_fx::{Lightshafts, SsaoConsole};
+        let camera = crate::app::model_preview::next::camera::FreeCamera {
+            position: blam_tags::math::RealPoint3d { x: 0.0, y: 0.0, z: 0.0 },
+            yaw: 0.0,
+            pitch: 0.0,
+            fov_y: 1.2,
+            speed: 1.0,
+        };
+        let view = camera.view([320, 180]);
+        let plain = halo3_frame(&CameraFxValues::default().post_chain(), &[], &[]);
+        let names = |f: &FrameDesc| f.stages.iter().map(|s| s.name).collect::<Vec<_>>();
+        assert!(!names(&plain).iter().any(|n| n.contains("ssao") || n.contains("lightshafts")));
+        assert_eq!(plain.stages.last().map(|s| (s.name, s.targets.color.clone())), Some(("halo3 composite", vec![TargetRef::Ldr])));
+        let values = CameraFxValues { ssao_console: SsaoConsole::Tag, lightshafts: Lightshafts::defaults(true), ..CameraFxValues::default() }.with_view(&view);
+        let post = values.post_chain();
+        let frame = halo3_frame(&post, &[], &[]);
+        let all = names(&frame);
+        let at = |n: &str| all.iter().position(|x| *x == n).unwrap_or_else(|| panic!("{n} in {all:?}"));
+        assert!(at("halo3 albedo") < at("halo3 ssao") && at("halo3 ssao apply") < at("halo3 static lighting"));
+        let apply = &frame.stages[at("halo3 ssao apply")];
+        assert_eq!(apply.targets.color, vec![ALBEDO_TARGET]);
+        assert_eq!(apply.state_override.as_ref().map(|s| s.blend[0]), Some(multiply_blend()));
+        assert_eq!(frame.stages[at("halo3 composite")].targets.color, vec![ALBEDO_TARGET]);
+        assert_eq!(frame.stages[at("halo3 lightshafts")].targets.inputs, vec![ALBEDO_TARGET, TargetRef::Depth]);
+        let last = frame.stages.last().expect("stages");
+        assert_eq!((last.name, last.targets.color.clone()), ("halo3 lightshafts add", vec![TargetRef::Ldr]));
+        for stage in &frame.stages {
+            if let StageKind::FullScreen(id) = stage.kind {
+                assert!(frame.shaders.iter().any(|s| s.id() == id), "{} has its shader", stage.name);
+            }
+        }
     }
 }
