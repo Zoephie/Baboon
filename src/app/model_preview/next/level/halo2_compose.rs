@@ -84,8 +84,16 @@
 //! light's albedo layer (render layer 14) in an `h2 light albedo (lights)`
 //! stage before it (G-H2).
 //!
-//! Not composed yet: frustum lights, lightmap shadows, objects' poses
-//! (notes-g-h2.md). The water's reflection
+//! Lightmap shadows (G-H2b, `games::halo2::shadows`): each object that
+//! casts (`lightmap shadow mode`, the engine's
+//! `render_lightmap_shadows_halo2`) gets a copy of its parts whose shaders
+//! have a `shadow generate` layer (its silhouette's only draw) and, per
+//! structure copy and other object in its shadow's box, a receiver copy of
+//! the parts whose shaders have a `shadow apply` layer; each view stages,
+//! per caster it draws, the silhouette into target 10, the two blur passes
+//! and the apply, right before self-illumination (`render_scene` step 7).
+//!
+//! Not composed yet: frustum lights, objects' poses (notes-g-h2b.md). The water's reflection
 //! target is cleared to the horizon colour and the view's sky drawn into it
 //! from the mirrored camera before the water stage.
 
@@ -124,6 +132,7 @@ use crate::app::model_preview::next::games::halo2::level_frame::{
 use crate::app::model_preview::next::games::halo2::object_frame::layer_entry;
 use crate::app::model_preview::next::games::halo2::patchy_fog::{H2PatchyShared, H2PatchyView, PATCHY_LAYERS_INDEX, PATCHY_LAYERS_TARGET, layers_size, patchy_entries, patchy_materials};
 use crate::app::model_preview::next::games::halo2::screen::{LINEAR_CLAMP, screen_instance, screen_quad};
+use crate::app::model_preview::next::games::halo2::shadows::H2ShadowShared;
 use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{
@@ -142,7 +151,7 @@ use crate::core::source::TagSource;
 pub const H2_Z_FAR: f32 = 1024.0;
 
 /// The composed layers' names, as [`InstanceOrigin::Layer`] numbers them.
-pub const LAYERS: [&str; 11] = [
+pub const LAYERS: [&str; 12] = [
     "halo2 structure",
     "halo2 skies",
     "halo2 screen",
@@ -154,6 +163,7 @@ pub const LAYERS: [&str; 11] = [
     "halo2 weather",
     "halo2 lens flares",
     "halo2 dynamic lights",
+    "halo2 lightmap shadows",
 ];
 const STRUCTURE_LAYER: u16 = 0;
 const SKY_LAYER: u16 = 1;
@@ -166,6 +176,7 @@ const EFFECT_LAYER: u16 = 7;
 const WEATHER_LAYER: u16 = 8;
 const LENS_FLARE_LAYER: u16 = 9;
 const LIGHT_LAYER: u16 = 10;
+const SHADOW_LAYER: u16 = 11;
 
 /// The planar fog layer's two entries: implementation 0 (atmospheric and
 /// planar) is the level frame's `h2 fog layer` stage; implementation 1
@@ -179,6 +190,9 @@ pub const FOG_LAYER_ENTRIES: [EntryName; 3] = [FOG_LAYER_PLANAR, FOG_LAYER_ATMOS
 const FOG_LAYER_NAMES: [&str; 3] = ["h2 fog layer", "h2 fog layer 1", "h2 fog layer 2"];
 /// `globals.rasterizer data.gradients`: the fog's ramps.
 const GRADIENTS: &str = "rasterizer\\gradients";
+
+/// `shadow_apply_combined`'s `near_fade_mask` default bitmap (G-H2b).
+const NEAR_FADE_MASK: &str = "rasterizer\\linear_corner_fade";
 
 /// What one view draws from: its camera, the cluster it is in, and the
 /// all-clusters toggle.
@@ -207,6 +221,8 @@ pub struct H2FrameToggles {
     pub lens_flares: bool,
     /// The dynamic lights' diffuse layer (W9d).
     pub lights: bool,
+    /// The objects' lightmap shadows (G-H2b).
+    pub shadows: bool,
     /// The bloom's values in place of the view's.
     pub bloom_override: Option<H2Bloom>,
     /// The patchy fog's density bounds in place of the view's.
@@ -225,6 +241,7 @@ impl Default for H2FrameToggles {
             weather_plates: true,
             lens_flares: true,
             lights: true,
+            shadows: true,
             bloom_override: None,
             patchy_density: None,
         }
@@ -333,6 +350,10 @@ pub struct Halo2Counts {
     pub frustum_lights: usize,
     pub lights_outside: usize,
     pub lights_out: usize,
+    /// Lightmap shadow casters placed (G-H2b), and their receivers (one per
+    /// caster and structure copy or other object in its box).
+    pub shadow_casters: usize,
+    pub shadow_receivers: usize,
 }
 
 /// What the Halo 2 frame adds to a level's scene.
@@ -392,6 +413,11 @@ pub struct Halo2Part {
     /// Each receiver's light, sphere and fade: the light stage picks those
     /// a view draws ([`receivers_in_view`]).
     pub receivers: Vec<H2LightReceiver>,
+    /// The lightmap shadows' casters and this view's alphas (G-H2b), and
+    /// the blur passes' screen quad instance (none without the kit's blur
+    /// blob: the map is then drawn unblurred).
+    pub shadows: Arc<H2ShadowShared>,
+    pub shadow_blur: Option<u32>,
     /// The decorators' octree, and each leaf's instances (the gather).
     pub decorator_octree: Option<blam_sim::decorators::decorators_halo2::Halo2Decorators>,
     pub decorator_cells: HashMap<u16, Vec<u32>>,
@@ -623,7 +649,29 @@ impl Halo2Part {
         if toggles.lights && settings.options.world {
             light_stage_at(&mut frame, inputs.view, self.receivers_in_view(&inputs.view));
         }
+        // `render_lightmap_shadows` (step 7, G-H2b): last, so its targets
+        // follow the water's and the patchy fog's.
+        if toggles.shadows && settings.options.world {
+            self.add_shadows(&mut frame, &inputs.view);
+        } else {
+            self.shadows.set_alphas(&[]);
+        }
         frame
+    }
+
+    /// `render_lightmap_shadows` (step 7, G-H2b): this view's casters
+    /// (`shadows::caster_alphas`), their alphas shared with the apply
+    /// material, and each drawn caster's stages right before
+    /// self-illumination. False when nothing casts.
+    pub fn add_shadows(&self, frame: &mut FrameDesc, view: &View) -> bool {
+        use crate::app::model_preview::next::games::halo2::shadows::{caster_alphas, shadow_stages_at};
+        let casters = self.shadows.casters();
+        if casters.is_empty() {
+            return false;
+        }
+        let alphas = caster_alphas(casters, view);
+        self.shadows.set_alphas(&alphas);
+        shadow_stages_at(frame, view, casters, &alphas, self.shadow_blur)
     }
 
     /// The receivers `view` draws (`dynamic_lights::receivers_in_view`);
@@ -1338,6 +1386,14 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     let decals = first_decal..out.scene.instances.len() as u32;
     timings.step("halo2 decals");
 
+    // Lightmap shadows (G-H2b, `games::halo2::shadows`): the casters, their
+    // silhouettes' copies and their receivers, drawn per view by the shadow
+    // stages alone (rig-tagged, listed in no cluster bucket).
+    let near_fade = bitmap_texture(&tag_source, NEAR_FADE_MASK, 0, LINEAR_CLAMP);
+    let shadow_inputs = ShadowInputs { structure: &structure_sources, objects: &object_records, library: library.as_deref(), near_fade };
+    let (shadows, shadow_blur) = place_lightmap_shadows(level, source, assembly, out, &mut local_mesh, &mut materials, &mut scene_materials, shadow_inputs, &mut counts, &mut notes);
+    timings.step("halo2 lightmap shadows");
+
     // Decorators: each placement through its set's passes, in its group's
     // cluster (BSP: the level's first `[inferred: which BSP a group's
     // cluster indexes was not read; the game draws the current BSP's]`).
@@ -1852,6 +1908,8 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         lights,
         light_receivers,
         receivers,
+        shadows,
+        shadow_blur,
         water_definition: level.bsps.iter().find_map(|b| assembly.bsp(b.index).and_then(|a| a.water.clone())).filter(|_| water_instance.is_some()),
         decorator_octree: assembly.decorators.clone().filter(|_| !decorator_cells.is_empty()),
         decorator_cells,
@@ -2107,6 +2165,192 @@ fn light_mesh_over(source: &MeshDesc, parts: Vec<MeshPart>) -> Option<MeshDesc> 
         streams: Vec::new(),
         bounds: source.bounds,
     })
+}
+
+/// What the lightmap shadows read of the composed scene (G-H2b): the
+/// structure copies, the objects, the kit's blobs and the
+/// `near_fade_mask` texture.
+struct ShadowInputs<'a> {
+    structure: &'a [StructureSource],
+    objects: &'a [ObjectRecord],
+    library: Option<&'a crate::core::dxbc::Library>,
+    near_fade: MaterialTexture,
+}
+
+/// Lightmap shadows (G-H2b, module doc): each object that casts
+/// (`render_lightmap_shadows` M `0x6BB480`: its definition's `lightmap
+/// shadow mode`, no parent, a creature's blob not ported), lit by its
+/// record's shadow direction and opacity, its bounding sphere at its
+/// placement; per caster a copy of its parts whose shaders draw `shadow
+/// generate`, and a receiver copy of each structure copy's and other
+/// object's parts whose shaders draw `shadow apply`, where its box meets
+/// the shadow's. None when no structure is lightmapped
+/// (`render_lightmaps_available`). Returns the shared casters and the
+/// blur quad's instance.
+#[allow(clippy::too_many_arguments)]
+fn place_lightmap_shadows(
+    level: &Level,
+    source: &LevelSource,
+    assembly: &Halo2LevelAssembly,
+    out: &mut LevelScene,
+    local_mesh: &mut u16,
+    materials: &mut Materials,
+    scene_materials: &mut Vec<MaterialEntry>,
+    inputs: ShadowInputs<'_>,
+    counts: &mut Halo2Counts,
+    notes: &mut Vec<String>,
+) -> (Arc<H2ShadowShared>, Option<u32>) {
+    use blam_sim::render::render_lightmap_shadows_halo2::{Halo2LightmapShadow, Halo2ShadowCasting, bounding_sphere, casts_by_default, halo2_shadow_castings_load};
+    use crate::app::model_preview::next::games::halo2::shadows::{H2ShadowApplyMaterial, H2ShadowCaster, H2ShadowGenerateMaterial, SHADOW_MIRROR, SHADOW_RECEIVER, blur_materials, box_meets, shadow_mesh_over};
+    let shared = Arc::new(H2ShadowShared::default());
+    if inputs.objects.is_empty() {
+        return (shared, None);
+    }
+    if counts.parts_by_mode[0] + counts.parts_by_mode[1] == 0 {
+        notes.push("lightmap shadows: no structure part is lightmapped, so no object casts (`render_lightmap_shadows`)".to_owned());
+        return (shared, None);
+    }
+    let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+    let mut warnings = Vec::new();
+    let castings = halo2_shadow_castings_load(&mut provider, level, &mut warnings);
+    notes.extend(warnings.into_iter().map(|w| format!("lightmap shadows: {w}")));
+    // The casters, before any material is built.
+    let mut candidates: Vec<(&ObjectRecord, Halo2LightmapShadow, Halo2ShadowCasting, f32)> = Vec::new();
+    for record in inputs.objects {
+        let Some(placement) = level.objects.get(record.object).and_then(|o| level.scenario.placements.get(o.placement as usize)) else { continue };
+        let Some(definition) = placement.definition.as_ref() else { continue };
+        let Some(Some(casting)) = castings.get(record.object) else { continue };
+        if definition.group.eq_ignore_ascii_case("creature") || !casting.mode.casts(casts_by_default(&definition.group), placement.parent.is_some()) {
+            continue;
+        }
+        let Some(lighting) = assembly.object_lights.get(record.object).map(|light| light.lighting) else { continue };
+        if lighting.shadow_opacity <= 0.0 {
+            continue;
+        }
+        let p = placement.position;
+        let (center, radius) = bounding_sphere(casting, [p.x, p.y, p.z], placement.rotation, placement.scale_or_one());
+        let Some(light) = Halo2LightmapShadow::new(center, radius, radius, lighting.shadow_direction) else { continue };
+        candidates.push((record, light, casting.clone(), lighting.shadow_opacity));
+    }
+    if candidates.is_empty() {
+        return (shared, None);
+    }
+    scene_materials.push(MaterialEntry { passes: Arc::new(H2ShadowGenerateMaterial::new(Arc::clone(&shared))) });
+    let generate = MaterialId(scene_materials.len() as u32 - 1);
+    let apply = match H2ShadowApplyMaterial::new(inputs.near_fade, Arc::clone(&shared)) {
+        Ok(material) => {
+            scene_materials.push(MaterialEntry { passes: Arc::new(material) });
+            MaterialId(scene_materials.len() as u32 - 1)
+        }
+        Err(why) => {
+            notes.push(format!("lightmap shadows: {why}"));
+            return (shared, None);
+        }
+    };
+    let blur = match inputs.library.map(blur_materials) {
+        Some(Ok(passes)) => {
+            let ids: Vec<MaterialId> = passes
+                .into_iter()
+                .map(|material| {
+                    scene_materials.push(MaterialEntry { passes: Arc::new(material) });
+                    MaterialId(scene_materials.len() as u32 - 1)
+                })
+                .collect();
+            let mesh = push_mesh(out, SHADOW_LAYER, local_mesh, screen_quad(&ids));
+            Some(push_instance(out, SHADOW_LAYER, screen_instance(mesh)))
+        }
+        Some(Err(why)) => {
+            notes.push(format!("lightmap shadows: the blur: {why}"));
+            None
+        }
+        None => {
+            notes.push("lightmap shadows: no kit executables, no blur blob: the map is drawn unblurred".to_owned());
+            None
+        }
+    };
+    // Each mesh's caster or receiver copy, built once.
+    let mut casting_meshes: HashMap<MeshId, Option<MeshId>> = HashMap::new();
+    let mut receiving_meshes: HashMap<MeshId, Option<MeshId>> = HashMap::new();
+    let mut casters = Vec::new();
+    for (record, light, casting, opacity) in candidates {
+        let mirror_mesh = match casting_meshes.get(&record.mesh) {
+            Some(known) => *known,
+            None => {
+                let ranges: Vec<(u32, u32)> = record.light.batches.iter().filter(|(path, _, _)| materials.resolver.shadow_layers(path).generate).map(|&(_, start, count)| (start, count)).collect();
+                let built = shadow_mesh_over(&out.scene.meshes[record.mesh.0 as usize].desc, &ranges, generate).map(|desc| push_mesh(out, SHADOW_LAYER, local_mesh, desc));
+                casting_meshes.insert(record.mesh, built);
+                built
+            }
+        };
+        let Some(mirror_mesh) = mirror_mesh else { continue };
+        let mut receivers = Vec::new();
+        for section in inputs.structure {
+            let instance = out.scene.instances[section.copy as usize].clone();
+            let bounds = out.scene.meshes[section.mesh.0 as usize].desc.bounds.transformed(&instance.transform);
+            if !box_meets(&light, &bounds) {
+                continue;
+            }
+            let mesh = match receiving_meshes.get(&section.mesh) {
+                Some(known) => *known,
+                None => {
+                    let built = structure_shadow_ranges(level, assembly, section, materials)
+                        .and_then(|ranges| shadow_mesh_over(&out.scene.meshes[section.mesh.0 as usize].desc, &ranges, apply))
+                        .map(|desc| push_mesh(out, SHADOW_LAYER, local_mesh, desc));
+                    receiving_meshes.insert(section.mesh, built);
+                    built
+                }
+            };
+            let Some(mesh) = mesh else { continue };
+            receivers.push(push_instance(out, SHADOW_LAYER, Instance { mesh, tags: SHADOW_RECEIVER, ..instance }));
+        }
+        // `lightmap_non_self_shadowing`: the caster does not receive its own.
+        for other in inputs.objects.iter().filter(|other| other.object != record.object) {
+            let bounds = out.scene.meshes[other.mesh.0 as usize].desc.bounds.transformed(&other.transform);
+            if !box_meets(&light, &bounds) {
+                continue;
+            }
+            let mesh = match receiving_meshes.get(&other.mesh) {
+                Some(known) => *known,
+                None => {
+                    let ranges: Vec<(u32, u32)> = other.light.batches.iter().filter(|(path, _, _)| materials.resolver.shadow_layers(path).apply).map(|&(_, start, count)| (start, count)).collect();
+                    let built = shadow_mesh_over(&out.scene.meshes[other.mesh.0 as usize].desc, &ranges, apply).map(|desc| push_mesh(out, SHADOW_LAYER, local_mesh, desc));
+                    receiving_meshes.insert(other.mesh, built);
+                    built
+                }
+            };
+            let Some(mesh) = mesh else { continue };
+            let instance = out.scene.instances[other.instance as usize].clone();
+            receivers.push(push_instance(out, SHADOW_LAYER, Instance { mesh, tags: SHADOW_RECEIVER, ..instance }));
+        }
+        if receivers.is_empty() {
+            continue;
+        }
+        let own = out.scene.instances[record.instance as usize].clone();
+        let mirror = push_instance(out, SHADOW_LAYER, Instance { mesh: mirror_mesh, tags: SHADOW_MIRROR, ..own });
+        counts.shadow_receivers += receivers.len();
+        casters.push(H2ShadowCaster { object: record.object, instance: record.instance, radius: light.radius, light, casting, opacity, mirror, receivers });
+    }
+    counts.shadow_casters = casters.len();
+    shared.set(casters);
+    (shared, blur)
+}
+
+/// A structure copy's parts (those on list 0) whose shaders draw `shadow
+/// apply`, as index ranges of its mesh (G-H2b).
+fn structure_shadow_ranges(level: &Level, assembly: &Halo2LevelAssembly, section: &StructureSource, materials: &mut Materials) -> Option<Vec<(u32, u32)>> {
+    let loaded = level.bsps.iter().find(|b| b.index == section.bsp)?;
+    let bsp_assembly = assembly.bsp(section.bsp)?;
+    let draws: Vec<&SectionPartDraw> = bsp_assembly.draws.iter().filter(|d| d.kind == section.kind).collect();
+    let mesh = loaded.geometry.meshes.get(usize::from(draws.first()?.mesh))?;
+    let mut ranges = Vec::new();
+    for draw in &draws {
+        let Some(shader) = draw.shader.and_then(|s| assembly.shaders.get(s as usize)).filter(|s| s.opaque_layers()) else { continue };
+        let Some(part) = mesh.parts.get(usize::from(draw.part)) else { continue };
+        if materials.resolver.shadow_layers(&shader.tag.path).apply {
+            ranges.push((part.index_start, part.index_count));
+        }
+    }
+    Some(ranges)
 }
 
 /// A model a level draws: its tag (a sky's `render_model`, an object's
@@ -3117,6 +3361,117 @@ mod tests {
         #[test]
         fn midship_draws_its_dynamic_lights() {
             gate_lights("scenarios\\multi\\midship\\midship");
+        }
+
+        /// Lightmap shadows (G-H2b): the level's units cast; from 5 wu off a
+        /// caster and 3 up, looking at it four ways, the frame stages its
+        /// silhouette, the two blurs and the apply right before
+        /// self-illumination, draws them with no failed pipeline, and the
+        /// picture darkens against the frame without shadows. The
+        /// controls: the generate stage emptied (a white map) changes
+        /// nothing, the apply stage emptied changes nothing, and the frame
+        /// toggled off stages no shadow.
+        fn gate_shadows(scenario: &str) {
+            use crate::app::model_preview::next::games::halo2::shadows::{APPLY_STAGE, BLUR_STAGE, GENERATE_STAGE, SHADOW_MIRROR, SHADOW_RECEIVER};
+            let tags = crate::core::test_kits::kit_tags(GameId::Halo2);
+            let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+            if !file.exists() {
+                crate::core::test_kits::skip_missing("BLAM_TEST_H2EK", &file);
+                return;
+            }
+            let Some(gpu) = device::gpu_for(scenario) else { return };
+            let definitions = crate::core::bundled::locate_definitions_root();
+            let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+            let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
+            let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
+            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions };
+            let scene = build_halo2_level_scene(&level, &source, &assembly);
+            let part = scene.halo2.as_ref().expect("a Halo 2 part");
+            let c = part.counts;
+            println!("{scenario}: {} objects; {} lightmap shadow casters, {} receivers; blur quad {:?}", c.objects, c.shadow_casters, c.shadow_receivers, part.shadow_blur);
+            for note in part.notes.iter().filter(|note| note.contains("shadow")).take(8) {
+                println!("  note: {note}");
+            }
+            assert!(c.shadow_casters > 0, "{scenario}: no object casts a lightmap shadow");
+            assert!(part.shadow_blur.is_some(), "{scenario}: the blur blob did not build");
+            for caster in part.shadows.casters() {
+                assert_eq!(scene.scene.instances[caster.mirror as usize].tags, SHADOW_MIRROR);
+                assert!(caster.receivers.iter().all(|&i| scene.scene.instances[i as usize].tags == SHADOW_RECEIVER));
+            }
+            let mut caches = caches_for(gpu);
+            let mut chosen = None;
+            'casters: for caster in part.shadows.casters().iter().take(16) {
+                let c = caster.light.center;
+                for yaw in [0.0f32, std::f32::consts::FRAC_PI_2, std::f32::consts::PI, 3.0 * std::f32::consts::FRAC_PI_2] {
+                    let position = [c[0] - 5.0 * yaw.cos(), c[1] - 5.0 * yaw.sin(), c[2] + 3.0];
+                    let camera = FreeCamera { position: point3d(position), yaw, pitch: -(3.5f32 / 5.0).atan(), fov_y: 0.0, speed: 1.0 };
+                    let mut state = CameraClusterState::default();
+                    let visible = visible_level(&level, &scene, &camera, SIZE, false, &mut state);
+                    let view = camera.view(SIZE);
+                    assert!(!visible.visible.instances.iter().any(|(i, _)| *i == caster.mirror || caster.receivers.contains(i)), "a shadow copy reached the culled set");
+                    if visible.start.is_none() {
+                        continue;
+                    }
+                    part.set_frame_view(view, visible.start, false);
+                    let desc = part.frame_toggled(H2FrameToggles::default());
+                    if !desc.stages.iter().any(|stage| stage.name == APPLY_STAGE) {
+                        println!("  caster {} yaw {yaw}: no shadow staged", caster.object);
+                        continue;
+                    }
+                    let (with, stats) = draw_desc(gpu, &mut caches, &desc, &scene.scene, &visible.visible, &view);
+                    let (off, _) = draw_desc(gpu, &mut caches, &part.frame_toggled(H2FrameToggles { shadows: false, ..H2FrameToggles::default() }), &scene.scene, &visible.visible, &view);
+                    let changed = differing(&with, &off);
+                    println!("  caster {} at {c:?} yaw {yaw}: {changed} pixels change, {} draws, {} failed", caster.object, stats.draws, stats.pipelines_failed);
+                    assert_eq!(stats.pipelines_failed, 0, "{scenario}: shadow pipelines failed: {:?}", stats.errors);
+                    assert_eq!(stats.layout_mismatches, 0, "{scenario}: shadow layouts");
+                    if changed > 0 {
+                        // Shadows only darken.
+                        let brighter = with.as_chunks::<4>().0.iter().zip(off.as_chunks::<4>().0.iter()).filter(|(w, o)| w[..3].iter().zip(&o[..3]).any(|(p, q)| *p > q.saturating_add(2))).count();
+                        assert_eq!(brighter, 0, "{scenario}: a shadow brightened {brighter} pixels");
+                        chosen = Some((camera, visible, desc, with, off, changed));
+                        break 'casters;
+                    }
+                }
+            }
+            let Some((camera, visible, desc, with, off, changed)) = chosen else { panic!("{scenario}: no caster's shadow changed the picture") };
+            let view = camera.view(SIZE);
+            let names: Vec<&str> = desc.stages.iter().map(|stage| stage.name).collect();
+            let selfillum = names.iter().position(|n| *n == "h2 self-illumination").expect("self-illumination");
+            let first = names.iter().position(|n| *n == GENERATE_STAGE).expect("a generate stage");
+            assert_eq!(&names[first..first + 4], [GENERATE_STAGE, BLUR_STAGE, BLUR_STAGE, APPLY_STAGE]);
+            assert!(first < selfillum && names[first..selfillum].iter().all(|n| [GENERATE_STAGE, BLUR_STAGE, APPLY_STAGE].contains(n)), "{scenario}: the shadow stages sit right before self-illumination");
+            if let Ok(dir) = std::env::var("BABOON_APP_SHOTS") {
+                let name = scenario.rsplit('\\').next().unwrap_or("halo2");
+                for (suffix, pixels) in [("shadows", &with), ("shadows_off", &off)] {
+                    if let Some(image) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], pixels.clone()) {
+                        let _ = image.save(std::path::Path::new(&dir).join(format!("level_h2_{name}_{suffix}.png")));
+                    }
+                }
+            }
+            assert!(changed > 0);
+            // The controls: no silhouette (a white map) and no receiver each
+            // leave the picture as it was.
+            let emptied = |name: &str| {
+                let mut copy = desc.clone();
+                for stage in copy.stages.iter_mut().filter(|stage| stage.name == name) {
+                    let own = stage.view.as_ref().map_or(view, |v| v.view);
+                    stage.view = Some(Arc::new(StageView { view: own, visible: Some(VisibleSet { instances: Vec::new(), objects: Vec::new() }), viewport: None }));
+                }
+                copy
+            };
+            for name in [GENERATE_STAGE, APPLY_STAGE] {
+                let (empty, _) = draw_desc(gpu, &mut caches, &emptied(name), &scene.scene, &visible.visible, &view);
+                let empty_changed = differing(&empty, &off);
+                println!("  control: {empty_changed} pixels change with {name} emptied");
+                assert_eq!(empty_changed, 0, "{scenario}: an emptied {name} stage changed the picture");
+            }
+            assert!(!part.frame_toggled(H2FrameToggles { shadows: false, ..H2FrameToggles::default() }).stages.iter().any(|stage| stage.name == APPLY_STAGE));
+        }
+
+        /// 06a's first BSP: its placed Marines, Elites and vehicles cast.
+        #[test]
+        fn sentinelwalls_06a_draws_its_lightmap_shadows() {
+            gate_shadows("scenarios\\solo\\06a_sentinelwalls\\06a_sentinelwalls");
         }
 
         #[test]

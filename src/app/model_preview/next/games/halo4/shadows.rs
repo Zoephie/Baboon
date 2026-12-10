@@ -23,9 +23,11 @@
 //! The sample's analytic light: the sun's direction (it comes from), or the
 //! normalized vector from the sample to a point light; up where that points
 //! down; times the light colour's brightness (`0.299 r + 0.587 g + 0.114
-//! b`, Ares `real_rgb_color_brightness`); the vMF's first lobe direction
-//! moved toward it by the analytic visibility (`[1].w`), normalized and
-//! negated: the way from the light to the object ([`shadow_direction`]).
+//! b`, Ares `real_rgb_color_brightness`); the vMF's lobe direction
+//! (`s_dual_vmf_basis::GetLobeDirection` X `0x8299BF20`: both lobes, each
+//! times its colour's brightness, [`lobe_direction`]) moved toward it by the
+//! analytic visibility (`[1].w`), normalized and negated: the way from the
+//! light to the object ([`shadow_direction`]).
 //! With no sample, the default lighting's lobe gives straight down (the GL
 //! preview's `H4ShadowCamera::DOWN`).
 //!
@@ -187,10 +189,19 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+/// `s_dual_vmf_basis::GetLobeDirection` (X `0x8299BF20`): each lobe's
+/// direction (coefficients 0 and 2) weighted by its colour's brightness
+/// (coefficients 1 and 3), summed, not normalized.
+pub fn lobe_direction(vmf: &[[f32; 4]; 4]) -> [f32; 3] {
+    let brightness = |c: [f32; 4]| 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+    let (first, second) = (brightness(vmf[1]), brightness(vmf[3]));
+    std::array::from_fn(|k| vmf[0][k] * first + vmf[2][k] * second)
+}
+
 /// `calculate_shadow_direction` (module doc) for one object's light.
 pub fn shadow_direction(light: &Halo4ObjectLight) -> [f32; 3] {
     let vmf = light.sample.as_ref().map_or(light.vmf, |s| s.vmf);
-    let lobe = [vmf[0][0], vmf[0][1], vmf[0][2]];
+    let lobe = lobe_direction(&vmf);
     let visibility = vmf[1][3];
     let towards = light.sample.as_ref().and_then(|sample| {
         let analytic = sample.analytic?;
@@ -907,8 +918,14 @@ mod tests {
         let sun = Halo4AnalyticLight { vector: [0.0, 0.0, 1.0], colour: [1.0; 3], is_sun: true, index: 0xFFFF };
         let down = shadow_direction(&light(Some(sun), 1.0));
         assert!((down[2] + 1.0).abs() < 1e-5, "{down:?}");
+        // No visibility: the lobes' way, the first (1, 0, 0) times its
+        // brightness 3 plus the second (0, 0, −0.8) times 0.92991.
         let lobe = shadow_direction(&light(Some(sun), 0.0));
-        assert!((lobe[0] + 1.0).abs() < 1e-5, "the control: no visibility, the lobe's way: {lobe:?}");
+        let summed = [3.0f32, 0.0, -0.8 * (0.299 + 0.587 * 0.9 + 0.114 * 0.9)];
+        let length = (summed[0] * summed[0] + summed[2] * summed[2]).sqrt();
+        assert!((lobe[0] + summed[0] / length).abs() < 1e-5 && (lobe[2] + summed[2] / length).abs() < 1e-5, "the control: no visibility, the lobes' way: {lobe:?}");
+        let default_lobe = lobe_direction(&DEFAULT_LIGHTING);
+        assert!((default_lobe[2] - (3.0 - 0.8 * (0.299 + 0.587 * 0.9 + 0.114 * 0.9))).abs() < 1e-4, "both lobes, each by its brightness: {default_lobe:?}");
         let below = Halo4AnalyticLight { vector: [0.0, 0.0, -1.0], ..sun };
         assert!((shadow_direction(&light(Some(below), 1.0))[2] + 1.0).abs() < 1e-5, "a light from below is taken from above");
         let default = Halo4ObjectLight { sample: None, vmf: DEFAULT_LIGHTING, ..light(None, 0.0) };

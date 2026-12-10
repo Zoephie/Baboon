@@ -140,6 +140,12 @@ pub(in crate::app::model_preview) struct CeObjectBuilder<'a> {
     /// The level's view fog: object passes built with it take their fog
     /// constants per draw.
     pub fog: Option<Arc<CeLevelView>>,
+    /// Units' integrated lights switched on (the function inputs
+    /// `integrated light toggle` and `integrated light power` 1, a light
+    /// turned on with a full charge); off by default (their resting
+    /// inputs, at which the kit's flashlights and headlights are black), as
+    /// a level starts.
+    pub integrated_lights_on: bool,
     pub notes: Vec<String>,
 }
 
@@ -156,6 +162,7 @@ impl<'a> CeObjectBuilder<'a> {
             shadow_source: None,
             materials: Vec::new(),
             fog: None,
+            integrated_lights_on: false,
             notes: Vec::new(),
         }
     }
@@ -532,7 +539,7 @@ fn definition_facts(tag: &blam_tags::TagFile) -> DefinitionFacts {
 /// it (`device_add_scenario_information` MCC `0x51C6E0`), its clock 57 ticks
 /// a datum on (`object_compute_function_values`; the level object's index
 /// stands in for its datum).
-fn function_state(facts: &DefinitionFacts, level: &Level, index: usize) -> Option<Arc<CeObjectFunctionState>> {
+fn function_state(facts: &DefinitionFacts, level: &Level, index: usize, integrated_lights_on: bool) -> Option<Arc<CeObjectFunctionState>> {
     let functions = facts.functions.clone()?;
     let object = &level.objects[index];
     let placement = level.scenario.placements.get(object.placement as usize)?;
@@ -542,6 +549,7 @@ fn function_state(facts: &DefinitionFacts, level: &Level, index: usize) -> Optio
         match name.as_deref() {
             Some("power") => inputs[slot] = power.unwrap_or(inputs[slot]),
             Some("position") => inputs[slot] = object.device_position.unwrap_or(inputs[slot]),
+            Some("integrated light power" | "integrated light toggle") if integrated_lights_on => inputs[slot] = 1.0,
             _ => {}
         }
     }
@@ -590,7 +598,7 @@ pub(in crate::app::model_preview) fn ce_place_level_objects(
                 })
                 .clone()
         });
-        let functions = facts.as_ref().and_then(|facts| function_state(facts, level, index));
+        let functions = facts.as_ref().and_then(|facts| function_state(facts, level, index, builder.integrated_lights_on));
         values.push(CeObjectValues { lighting, change_colors: change, object_functions: functions.clone(), ..CeObjectValues::default() });
         let (Some(placement), Some(facts)) = (placement, facts) else { continue };
         let Some(model) = facts.model.clone() else { continue };

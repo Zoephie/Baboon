@@ -352,9 +352,10 @@ impl Tables {
             self.warnings.push(format!("{} {}: no object struct", r.group, r.path));
             return None;
         };
-        // Reach's loader fills a radius <= 0 (and the offset) from the model's
-        // runtime sphere (`object_postprocess`, X 0x82CADB08, M 0x140D88C20).
-        let (offset, bounding_radius) = if p.game() == blam_tags::game::GameId::HaloReach {
+        // Reach's and Halo 4's loaders fill a radius <= 0 (and the offset) from
+        // the model's runtime sphere (`object_postprocess`, Reach X 0x82CADB08,
+        // M 0x140D88C20).
+        let (offset, bounding_radius) = if matches!(p.game(), blam_tags::game::GameId::HaloReach | blam_tags::game::GameId::Halo4) {
             blam_sim::objects::object_definitions_reach::object_postprocess_bounding_sphere(p, &object)
         } else {
             (object.read_point3d("bounding offset"), object.read_real("bounding radius").unwrap_or(0.0))

@@ -53,10 +53,13 @@
 //! which no kit scenario does: it is left out, and a level that sets it is
 //! noted. A mirror in view renders the frame again from the mirrored camera
 //! into the mirror target, sampled by `dynamic mirror` environments' pass
-//! 13. Not composed yet: the sun glow after the flares
-//! (`rasterizer_lens_flares_draw` → `sub_850360`), the animated sky's node
-//! overlay, and attachments other than lights (effects and particle systems
-//! come through W11's effect scenery).
+//! 13. The sun glow follows the flares (`rasterizer_lens_flares_draw` →
+//! `sub_850360`, `games::halo_ce::sun_glow`: per `sun` flare drawn, its
+//! mask against the depth, the copies into the 64² targets 6 and 7, four
+//! blurs and sixteen quads added), and an animated sky's overlays run on
+//! the scene clock (`games::halo_ce::sky_animation`) (G-CE2). Not composed
+//! yet: attachments other than lights (effects and particle systems come
+//! through W11's effect scenery).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -97,6 +100,7 @@ use crate::app::model_preview::next::games::halo_ce::fog_screen::{PlacedFogScree
 use crate::app::model_preview::next::games::halo_ce::dynamic_lights::{CeLightReceivers, LIGHT_DIFFUSE, LIGHT_RECEIVER, ce_place_light_receivers};
 use crate::app::model_preview::next::games::halo_ce::shadows::{CeShadows, casts_in, ce_place_shadows, ce_shadow_stages};
 use crate::app::model_preview::next::games::halo_ce::specular_lights::{CeSpecularReceivers, LIGHT_SPECULAR, ce_place_specular_receivers};
+use crate::app::model_preview::next::games::halo_ce::sun_glow::{CeSunGlow, ce_place_sun_glow, ce_sun_glow_stages};
 use crate::app::model_preview::next::scene::VisibleSet;
 use crate::app::model_preview::load::TagReader;
 use blam_sim::structures::structure_bsp_constants::ClusterReference;
@@ -130,6 +134,8 @@ pub struct CePart {
     pub fog_screen: Option<PlacedFogScreen>,
     /// The sky lights' and structure markers' lens flares (pass 23).
     pub flares: CeFlares,
+    /// The `sun` flares' glows, drawn after the flares (`sub_850360`).
+    pub sun_glow: CeSunGlow,
     /// The object shadows' casters (pass 7).
     pub shadows: CeShadows,
     /// The dynamic lights' structure receivers (pass 8).
@@ -266,7 +272,13 @@ impl CePart {
         }
         let flares = self.flares.visible(&values.view, self.view.visible_sky());
         if !flares.is_empty() {
+            // The sun glows, last (`rasterizer_lens_flares_draw` draws them
+            // after every flare), one chain a sun drawn.
+            let suns = self.sun_glow.visible(&values.view, &flares);
             frame.stages.push(ce_flare_stage(values.view, flares));
+            for sun in &suns {
+                frame.stages.extend(ce_sun_glow_stages(sun, &values.view));
+            }
         }
         frame
     }
@@ -494,6 +506,19 @@ pub const WEATHER_SEED: u32 = 1;
 /// structure cannot translate its shaders: the scene is then empty and
 /// says why.
 pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Halo1LevelAssembly) -> LevelScene {
+    build_halo1_level_scene_with(level, source, assembly, &CeComposeOptions::default())
+}
+
+/// The game state a CE level is composed in beyond what the scenario places.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CeComposeOptions {
+    /// Units' integrated lights switched on (`CeObjectBuilder::integrated_lights_on`);
+    /// off, as a level starts, by default.
+    pub integrated_lights_on: bool,
+}
+
+/// [`build_halo1_level_scene`] in the state `options` names.
+pub fn build_halo1_level_scene_with(level: &Level, source: &LevelSource, assembly: Halo1LevelAssembly, options: &CeComposeOptions) -> LevelScene {
     let mut timings = Timings::start();
     let assembly = Arc::new(assembly);
     let view = Arc::new(CeLevelView::new(Arc::clone(&assembly)));
@@ -510,6 +535,7 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
     let mut effect_instances = 0u32..0;
     let mut fog_screen_instances = 0u32..0;
     let mut flares = CeFlares::default();
+    let mut sun_glow = CeSunGlow::default();
     let mut shadows = CeShadows::default();
     let mut lights = CeLightReceivers::default();
     let mut specular = CeSpecularReceivers::default();
@@ -530,6 +556,7 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
             let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
             let mut object_builder = CeObjectBuilder::new(&tag_source);
             object_builder.fog = Some(Arc::clone(&view));
+            object_builder.integrated_lights_on = options.integrated_lights_on;
             objects = ce_place_level_objects(level, &assembly, &mut object_builder, &mut provider, &mut part.scene);
             timings.step("ce objects and skies");
             // Object shadows' mirrors and receivers, then the dynamic lights'
@@ -571,7 +598,10 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
             fog_screen_instances = placed.instance..placed.instance + 1;
             fog_screen = Some(placed);
             flares = ce_place_flares(&reader, &assembly, &mut part.scene);
-            timings.step("ce fog screen and lens flares");
+            if let Some(table) = &flares.table {
+                sun_glow = ce_place_sun_glow(&reader, table, &mut part.scene);
+            }
+            timings.step("ce fog screen, lens flares and sun glow");
             notes.append(&mut builder.notes);
         }
     }
@@ -580,6 +610,9 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
     notes.extend(details.notes.iter().cloned());
     notes.extend(weather.iter().flat_map(|layer| layer.notes.iter().cloned()));
     notes.extend(flares.notes.iter().cloned());
+    notes.extend(sun_glow.notes.iter().cloned());
+    notes.push(format!("sun glow: {} sun flares", sun_glow.table.as_ref().map_or(0, |t| t.entries.len())));
+    notes.extend(objects.sky_animations.iter().map(|(sky, animation)| format!("sky {sky}: {} animation overlays run on the scene clock", animation.tracks())));
     notes.extend(shadows.notes.iter().cloned());
     notes.extend(lights.notes.iter().cloned());
     notes.extend(specular.notes.iter().cloned());
@@ -616,7 +649,7 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
             3
         } else if fog_screen_instances.contains(&index) {
             4
-        } else if flares.instances.contains(&index) {
+        } else if flares.instances.contains(&index) || sun_glow.instances.contains(&index) {
             5
         } else if effect_instances.contains(&index) {
             6
@@ -689,6 +722,7 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
         effect_scenery,
         fog_screen,
         flares,
+        sun_glow,
         shadows,
         lights,
         specular,
@@ -754,6 +788,11 @@ mod tests {
     /// `scenario` loaded from the CE kit (Sapien's first selection),
     /// assembled and composed; `None` when the kit is missing.
     fn compose(scenario: &str) -> Option<(Level, LevelScene)> {
+        compose_with(scenario, &CeComposeOptions::default())
+    }
+
+    /// [`compose`] in the state `options` names.
+    fn compose_with(scenario: &str, options: &CeComposeOptions) -> Option<(Level, LevelScene)> {
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_level_assembly_halo1::halo1_level_assembly;
         use blam_sim::scenario::scenario_zone_state::level_load;
@@ -767,7 +806,7 @@ mod tests {
         let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("the level loads");
         let assembly = halo1_level_assembly(&level, &mut provider);
-        let scene = build_halo1_level_scene(&level, &source, assembly);
+        let scene = build_halo1_level_scene_with(&level, &source, assembly, options);
         Some((level, scene))
     }
 
@@ -1960,6 +1999,118 @@ mod tests {
         assert!(drawn, "{sources} flare sources, and none changed a level's pixels");
     }
 
+    /// The sun glow gate (CE kit and a GPU): on each kit level with a sky
+    /// light whose flare draws a sun glow (bloodgulch's `clear afternoon\sun`,
+    /// occlusion radius 50), a camera inside a cluster that sees the sky,
+    /// looking along the light, gets the glow's chain after the lens
+    /// flares, and the frame without it is darker (more than 20 pixels
+    /// differ, the summed colour rises: the quads add). Controls that must
+    /// agree where the glow differs: the chain with its mask's draw left out
+    /// (nothing passes the depth, as behind a wall) changes nothing; the
+    /// camera turned away draws no chain.
+    #[test]
+    fn ce_sun_glow_follows_the_flares() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::games::halo_ce::flares::FlarePlace;
+        use crate::app::model_preview::next::games::halo_ce::sun_glow::{SUN_GLOW_STAGE_NAMES, draws_sun_glow};
+        use crate::app::model_preview::next::gpu::SceneTargets;
+        use crate::app::model_preview::next::harness::device;
+        let Some(gpu) = device::gpu_for("ce_sun_glow_follows_the_flares") else { return };
+        let sum = |pixels: &[u8]| pixels.as_chunks::<4>().0.iter().map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2])).sum::<u64>();
+        let is_glow = |name: &str| SUN_GLOW_STAGE_NAMES.contains(&name);
+        let (mut levels, mut suns, mut drawn) = (0, 0usize, false);
+        'levels: for (scenario, name) in LEVELS {
+            let Some((_, scene)) = compose(scenario) else { continue };
+            levels += 1;
+            let ce = scene.ce.as_ref().expect("a CE part");
+            let Some(table) = ce.flares.table.as_ref() else { continue };
+            let placed = ce.sun_glow.table.as_ref().map_or(0, |t| t.entries.len());
+            let expected = table.sources.iter().filter(|s| draws_sun_glow(&table.tags[s.tag])).count();
+            assert_eq!(placed, expected, "{name}: every sun flare source gets a glow");
+            suns += placed;
+            let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+            let targets = SceneTargets::new(gpu, SIZE);
+            for source in table.sources.iter().filter(|s| draws_sun_glow(&table.tags[s.tag])) {
+                let (FlarePlace::Sky { direction }, Some(sky)) = (source.place, source.sky) else { continue };
+                // Every cluster that sees the sky, up to 8: a camera above
+                // its mesh, looking along the light.
+                let clusters: Vec<usize> = (0..ce.structure_instances as usize)
+                    .filter(|&i| {
+                        let InstanceOrigin::Cluster { bsp, cluster } = scene.origins[i] else { return false };
+                        ce.view.assembly.bsp(bsp).and_then(|b| b.clusters.get(usize::from(cluster))).is_some_and(|c| c.sky == Some(sky))
+                    })
+                    .take(8)
+                    .collect();
+                for index in clusters {
+                    let InstanceOrigin::Cluster { bsp, cluster } = scene.origins[index] else { continue };
+                    let bounds = scene.scene.meshes[scene.scene.instances[index].mesh.0 as usize].desc.bounds;
+                    let centre = bounds.center();
+                    let eye = [centre[0], centre[1], bounds.max[2] + 2.0];
+                    let flat = (direction[0] * direction[0] + direction[1] * direction[1]).sqrt();
+                    let camera = crate::app::model_preview::next::camera::FreeCamera {
+                        position: blam_tags::math::RealPoint3d { x: eye[0], y: eye[1], z: eye[2] },
+                        yaw: direction[1].atan2(direction[0]),
+                        pitch: direction[2].atan2(flat.max(1e-6)),
+                        fov_y: 0.0,
+                        speed: 1.0,
+                    };
+                    let view = camera.view(SIZE);
+                    let reference = ClusterReference { bsp, cluster };
+                    ce.view.set(Some(reference), &view);
+                    let frame = ce.frame();
+                    let names: Vec<&str> = frame.stages.iter().map(|s| s.name).collect();
+                    let Some(first) = names.iter().position(|n| is_glow(n)) else { continue };
+                    let flare = names.iter().position(|n| *n == "lens flares").expect("the glow follows the flare stage");
+                    assert!(flare < first && names[first..].iter().all(|n| is_glow(n)), "{name}: the glow is last, after the flares: {names:?}");
+                    let (with, stats) = settled_frame(gpu, &mut caches, &targets, &scene, &frame, &view);
+                    assert!(stats.pipelines_failed == 0 && stats.errors.is_empty() && stats.layout_mismatches == 0, "{name}: {:?}", stats.errors);
+                    let mut bare = frame.clone();
+                    bare.stages.retain(|s| !is_glow(s.name));
+                    let (without, _) = settled_frame(gpu, &mut caches, &targets, &scene, &bare, &view);
+                    let changed = differing_pixels(&with, &without);
+                    eprintln!("NOTE {name}: sun glow of {} from {eye:?}: {changed} pixels, sum {} → {}", table.tags[source.tag].path, sum(&without), sum(&with));
+                    if changed <= 20 {
+                        continue;
+                    }
+                    assert!(sum(&with) > sum(&without), "{name}: the glow adds");
+                    // The control: the mask's draw left out, the mask stays
+                    // clear and the chain adds nothing.
+                    let mut unmasked = frame.clone();
+                    for stage in &mut unmasked.stages {
+                        if stage.name == SUN_GLOW_STAGE_NAMES[0]
+                            && let Some(own) = stage.view.as_mut()
+                        {
+                            *own = Arc::new(StageView { view: own.view, visible: Some(VisibleSet::default()), viewport: None });
+                        }
+                    }
+                    let (hidden, _) = settled_frame(gpu, &mut caches, &targets, &scene, &unmasked, &view);
+                    let control = differing_pixels(&hidden, &without);
+                    eprintln!("NOTE {name}: with no mask the glow changes {control} pixels");
+                    assert_eq!(control, 0, "{name}: a sun nothing shows draws no glow");
+                    // Turned away, no chain.
+                    let away = crate::app::model_preview::next::camera::FreeCamera { yaw: camera.yaw + std::f32::consts::PI, pitch: -camera.pitch, ..camera };
+                    ce.view.set(Some(reference), &away.view(SIZE));
+                    assert!(!ce.frame().stages.iter().any(|s| is_glow(s.name)), "{name}: a sun behind the eye draws no glow");
+                    if let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") {
+                        let dir = std::path::PathBuf::from(dir);
+                        let _ = std::fs::create_dir_all(&dir);
+                        if let Some(picture) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with) {
+                            let _ = picture.save(dir.join(format!("level_ce_{name}_sun_glow.png")));
+                        }
+                    }
+                    drawn = true;
+                    break 'levels;
+                }
+            }
+        }
+        if levels == 0 {
+            eprintln!("ce_sun_glow_follows_the_flares: kit skipped");
+            return;
+        }
+        assert!(suns > 0, "no kit level has a sun flare (bloodgulch's sky light has `clear afternoon\\sun`)");
+        assert!(drawn, "{suns} sun flare sources, and no camera saw a glow");
+    }
+
     /// W10b's object gate (CE kit, no GPU), over the kit levels: an object's
     /// function inputs are its type's resting ones, except a device's
     /// `power` and `position` as the scenario places it (the must-disagree
@@ -2204,8 +2355,13 @@ mod tests {
         assert!(drawn, "{lights} dynamic lights, and none lit a level's pixels");
     }
 
-    /// The specular light gate (CE kit and a GPU): on the first kit level
-    /// with a dynamic light that reaches a specular environment, a camera
+    /// The specular light gate (CE kit and a GPU), the levels composed with
+    /// units' integrated lights on: at rest every kit light reaching a
+    /// specular environment (the cyborgs' flashlights, the warthogs'
+    /// headlights) is black (its `primary scale` function reads the
+    /// `integrated light` inputs, 0 as a level starts), and the game's pass
+    /// skips a light of no brightness (`0x84D510`). On the first kit level
+    /// with a lit dynamic light that reaches a specular environment, a camera
     /// on the light's side of one of its specular receivers, looking at it
     /// (eye and light on one side, where the highlight peaks; objects left
     /// out), gets the specular stage before the reflection mask, and the
@@ -2220,17 +2376,29 @@ mod tests {
         let Some(gpu) = device::gpu_for("ce_specular_lights_highlight_the_structure") else { return };
         let sum = |pixels: &[u8]| pixels.as_chunks::<4>().0.iter().map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2])).sum::<u64>();
         let (mut levels, mut reaching, mut drawn) = (0, 0usize, false);
+        let on = CeComposeOptions { integrated_lights_on: true };
         'levels: for (scenario, name) in LEVELS {
-            let Some((level, scene)) = compose(scenario) else { continue };
+            // The must-disagree case for the lights' state: at rest the same
+            // level's lights that reach specular environments are all black.
+            if let Some((_, rest)) = compose(scenario) {
+                let ce = rest.ce.as_ref().expect("a CE part");
+                let lit = ce.objects.lights.iter().zip(&ce.specular.per_light).filter(|(light, r)| !r.is_empty() && light.color(0.0) != [0.0; 3]).count();
+                eprintln!("NOTE {name}: at rest, {lit} lit lights reach a specular environment");
+            }
+            let Some((level, scene)) = compose_with(scenario, &on) else { continue };
             levels += 1;
             let ce = scene.ce.as_ref().expect("a CE part");
-            reaching += ce.specular.per_light.iter().filter(|r| !r.is_empty()).count();
+            reaching += ce.objects.lights.iter().zip(&ce.specular.per_light).filter(|(light, r)| !r.is_empty() && light.color(0.0) != [0.0; 3] && light.radius(0.0) > 0.0).count();
             let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
             let targets = SceneTargets::new(gpu, SIZE);
             let mut tried = 0;
             for (light, receivers) in ce.objects.lights.iter().zip(&ce.specular.per_light) {
                 if tried >= 8 {
                     break;
+                }
+                // A black light draws nothing (`0x84D510`).
+                if light.color(0.0) == [0.0; 3] || light.radius(0.0) <= 0.0 {
+                    continue;
                 }
                 for &receiver in receivers.iter().take(2) {
                     tried += 1;
@@ -2293,10 +2461,10 @@ mod tests {
             eprintln!("ce_specular_lights_highlight_the_structure: kit skipped");
             return;
         }
-        if reaching == 0 {
-            eprintln!("NOTE ce_specular_lights_highlight_the_structure: no kit level has a dynamic light reaching a specular environment");
-            return;
-        }
-        assert!(drawn, "{reaching} lights reach specular environments, and none highlighted a level's pixels");
+        // The kit's specular-reaching lights are units' integrated lights:
+        // switched on, some must be lit (else the inputs are not the ones
+        // their functions read).
+        assert!(reaching > 0, "with integrated lights on, no kit light reaching a specular environment is lit");
+        assert!(drawn, "{reaching} lit lights reach specular environments, and none highlighted a level's pixels");
     }
 }

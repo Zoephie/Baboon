@@ -104,10 +104,10 @@ pub const DIFFUSE: EntryName = EntryName("ce structure diffuse");
 /// frame that rendered a mirror view.
 pub const MIRROR: EntryName = EntryName("ce structure mirror");
 /// The mirror view's colour target (the game's target 2) and depth, after
-/// the level frame's own three ([`ce_frame_targets`]): `FrameDesc::targets`
-/// 3 and 4 of a frame that renders a mirror ([`mirror_targets`]).
-pub const MIRROR_COLOR: TargetRef = TargetRef::Frame(3);
-pub const MIRROR_DEPTH: TargetRef = TargetRef::Frame(4);
+/// the level frame's own six ([`ce_frame_targets`]): `FrameDesc::targets`
+/// 6 and 7 of a frame that renders a mirror ([`mirror_targets`]).
+pub const MIRROR_COLOR: TargetRef = TargetRef::Frame(6);
+pub const MIRROR_DEPTH: TargetRef = TargetRef::Frame(7);
 /// The object shadow map (the game's target 3, 128²) and its blur (target
 /// 4): `FrameDesc::targets` 1 and 2 of every level frame.
 pub const SHADOW_MAP: TargetRef = TargetRef::Frame(1);
@@ -1426,11 +1426,14 @@ pub fn ce_level_frame(clear: [f32; 3]) -> FrameDesc {
 /// `0x85C8A0`); a mirror's pair follows them ([`mirror_targets`]).
 pub fn ce_frame_targets() -> Vec<TargetDesc> {
     let side = blam_sim::objects::object_attachments_halo1::HALO1_SHADOW_MAP_SIZE;
-    vec![
+    let mut targets = vec![
         TargetDesc { name: "frame copy", format: wgpu::TextureFormat::Rgba8Unorm, size: None },
         TargetDesc { name: "ce shadow map", format: wgpu::TextureFormat::Rgba8Unorm, size: Some([side, side]) },
         TargetDesc { name: "ce shadow blur", format: wgpu::TextureFormat::Rgba8Unorm, size: Some([side, side]) },
-    ]
+    ];
+    // The sun glow's mask and the game's targets 6 and 7 (G-CE2): 3, 4, 5.
+    targets.extend(super::sun_glow::sun_glow_targets());
+    targets
 }
 
 /// The sky stage of a view (pass 1, `render_sky` MCC `0x831FC0`, 1-ce
@@ -1756,14 +1759,17 @@ mod tests {
     fn the_frame_keeps_its_shadow_targets_before_a_mirror() {
         let frame = ce_level_frame([0.0; 3]);
         let names: Vec<_> = frame.targets.iter().map(|t| t.name).collect();
-        assert_eq!(names, ["frame copy", "ce shadow map", "ce shadow blur"]);
+        assert_eq!(names, ["frame copy", "ce shadow map", "ce shadow blur", "ce sun glow mask", "ce sun glow 6", "ce sun glow 7"]);
         assert_eq!(frame.targets[1].size, Some([128, 128]));
         assert_eq!((SHADOW_MAP, SHADOW_BLUR), (TargetRef::Frame(1), TargetRef::Frame(2)));
+        use super::super::sun_glow::{SUN_GLOW_A, SUN_GLOW_B, SUN_GLOW_MASK};
+        assert_eq!((SUN_GLOW_MASK, SUN_GLOW_A, SUN_GLOW_B), (TargetRef::Frame(3), TargetRef::Frame(4), TargetRef::Frame(5)));
+        assert_eq!(frame.targets[4].size, Some([64, 64]));
         let mut with_mirror = frame.targets.clone();
         with_mirror.extend(mirror_targets());
-        assert_eq!(with_mirror[3].name, "mirror");
-        assert_eq!(with_mirror[4].format, crate::app::model_preview::next::gpu::DEPTH_FORMAT);
-        assert_eq!((MIRROR_COLOR, MIRROR_DEPTH), (TargetRef::Frame(3), TargetRef::Frame(4)));
+        assert_eq!(with_mirror[6].name, "mirror");
+        assert_eq!(with_mirror[7].format, crate::app::model_preview::next::gpu::DEPTH_FORMAT);
+        assert_eq!((MIRROR_COLOR, MIRROR_DEPTH), (TargetRef::Frame(6), TargetRef::Frame(7)));
         assert_ne!(MIRROR_COLOR, SHADOW_MAP);
     }
 

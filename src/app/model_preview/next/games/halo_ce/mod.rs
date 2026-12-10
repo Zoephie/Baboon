@@ -5,8 +5,8 @@
 //! fog passes from the kit's own `vsh` and `fx` source, its transparent
 //! structure through the object passes, and the level frame ([`structure`]);
 //! a level's decals ([`decals`]), fog screen ([`fog_screen`]), lens flares
-//! ([`flares`]), placed objects and skies
-//! ([`level_objects`]), object shadows ([`shadows`]) and dynamic lights
+//! ([`flares`]) and their sun glow ([`sun_glow`]), placed objects and skies
+//! ([`level_objects`], an animated sky's overlays [`sky_animation`]), object shadows ([`shadows`]) and dynamic lights
 //! ([`dynamic_lights`], their specular pass [`specular_lights`]) on
 //! structure triangles redrawn for them
 //! ([`receivers`]), and per-view fog and sky ([`level_view`]), composed

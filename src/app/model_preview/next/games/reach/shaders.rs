@@ -94,6 +94,12 @@ pub enum ReachExplicit {
     /// A decorator set's shader, `shaders\decorators\<file>` (the
     /// `render shader` option's, `get_decorator_explicit_shader`).
     Decorator(&'static str),
+    /// Explicit 58, `shaders\water\water_ripple`, by entry: `shadow_apply`
+    /// the underwater fog (`#define underwater_vs shadow_apply_vs`), `albedo`
+    /// the ripple apply. (Reach renames the slope's vertex function
+    /// `default_dynamic_light_vs`, which `<entry>_vs` does not name: the
+    /// preview has no ripple source, so the slope is not asked for.)
+    WaterRipple(&'static str),
 }
 
 impl ReachExplicit {
@@ -111,13 +117,18 @@ impl ReachExplicit {
             Self::PlanarFog(_) => "explicit\\planar_fog",
             Self::InstanceImposter(_) => "explicit\\render_instance_imposter",
             Self::Decorator(file) => file,
+            Self::WaterRipple(_) => "water\\water_ripple",
         }
     }
 
     /// The entry: `<entry>_vs` / `<entry>_ps`.
     fn entry(self) -> &'static str {
         match self {
-            Self::ScreenAtmFog(entry) | Self::PatchyFog(entry) | Self::PlanarFog(entry) | Self::InstanceImposter(entry) => entry,
+            Self::ScreenAtmFog(entry)
+            | Self::PatchyFog(entry)
+            | Self::PlanarFog(entry)
+            | Self::InstanceImposter(entry)
+            | Self::WaterRipple(entry) => entry,
             Self::ShadowSinglePassApply | Self::ShadowApply(_) | Self::Decorator(_) => "default",
         }
     }
@@ -130,6 +141,9 @@ impl ReachExplicit {
             Self::ShadowApply(_) => ("s_tiny_position_vertex", "deform_tiny_position", TINY_POSITION_LAYOUT),
             Self::InstanceImposter(_) => ("s_instance_imposter_vertex", "deform_world", INSTANCE_IMPOSTER_LAYOUT),
             Self::Decorator(_) => ("s_world_vertex", "deform_world", DECORATOR_LAYOUT),
+            // `//@generate ripple`: its own input struct, the corners from
+            // `SV_VertexID` alone.
+            Self::WaterRipple(_) => ("s_ripple_vertex", "deform_world", SCREEN_LAYOUT),
             Self::ScreenAtmFog(_) | Self::ShadowSinglePassApply | Self::PatchyFog(_) | Self::PlanarFog(_) => {
                 ("s_screen_vertex", "deform_world", SCREEN_LAYOUT)
             }
@@ -237,7 +251,7 @@ impl ReachShaders {
 }
 
 /// Every explicit shader [`ReachExplicit`] names, for the gate.
-pub const EXPLICIT: [ReachExplicit; 17] = [
+pub const EXPLICIT: [ReachExplicit; 18] = [
     ReachExplicit::ScreenAtmFog("albedo"),
     ReachExplicit::ScreenAtmFog("default"),
     ReachExplicit::ScreenAtmFog("static_sh"),
@@ -255,6 +269,7 @@ pub const EXPLICIT: [ReachExplicit; 17] = [
     ReachExplicit::PlanarFog("albedo"),
     ReachExplicit::InstanceImposter("default"),
     ReachExplicit::InstanceImposter("albedo"),
+    ReachExplicit::WaterRipple("shadow_apply"),
 ];
 
 #[cfg(test)]

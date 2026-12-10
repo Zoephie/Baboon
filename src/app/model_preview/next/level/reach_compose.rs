@@ -92,7 +92,7 @@ use crate::app::model_preview::next::games::halo3::decals::halo3_decals_layer;
 use crate::app::model_preview::next::games::halo3::level_frame::{Halo3LayerMaterials, Halo3LevelState, LevelSource};
 use crate::app::model_preview::next::games::halo3::transparents::{FrameSlot, Layer, LayerTargets};
 use crate::app::model_preview::next::games::halo3::water::{WaterFrame, WaterSetup, WaterSwitches, water_volumes_load};
-use crate::app::model_preview::next::games::reach::water::{ReachWaterSetup, reach_water_layer};
+use crate::app::model_preview::next::games::reach::water::{ReachWaterSetup, reach_underwater_fog, reach_water_layer_with};
 use blam_sim::structures::structure_runtime_decals::runtime_decal_inputs_load;
 use crate::app::model_preview::next::games::halo3::objects::{
     Halo3ObjectInputs, Halo3ObjectModel, PlacedObjects, cluster_at, halo3_level_objects, halo3_object_definition, halo3_place_object_meshes,
@@ -114,7 +114,7 @@ use crate::app::model_preview::next::games::reach::object_frame::{ReachComposite
 use crate::app::model_preview::next::games::reach::objects::{ReachObjectMeshes, level_object_lights, reach_pass_light};
 use crate::app::model_preview::next::games::reach::decorators::{decorator_stage, reach_decorators_layer};
 use crate::app::model_preview::next::games::reach::screen_fog::{ReachScreenFog, SCREEN_FOG_TAGS, fog_table_stage, screen_fog_stage, screen_quad_mesh};
-use crate::app::model_preview::next::games::reach::shaders::ReachShaders;
+use crate::app::model_preview::next::games::reach::shaders::{ReachExplicit, ReachShaders};
 use crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::{
     Aabb, DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, RegionMask, Scene, SortPoint,
@@ -822,7 +822,20 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
             cubemaps: Some(Arc::clone(&cubemaps)),
             sky_light: Some(sky_index),
         };
-        let (layer, water_stats) = reach_water_layer(level, assembly, &mut provider, &mut materials, &targets, &water_setup);
+        // The underwater fog (explicit 58's `shadow_apply`, `render_water`'s
+        // `render_underwater_fog`), drawn while the camera is in a volume.
+        let fog = shaders.explicit(ReachExplicit::WaterRipple("shadow_apply"), &[]).and_then(|pass| {
+            let stage = |id| shaders.stage(id).map(|s| (Arc::clone(&s.source), s.stage == crate::core::hlsl::emit::Stage::Pixel));
+            reach_underwater_fog(&pass, stage, Some(Arc::clone(&layer_state)), &targets)
+        });
+        let fog = match fog {
+            Ok(fog) => Some(fog),
+            Err(error) => {
+                notes.push(format!("water: no underwater fog: {}", error.lines().next().unwrap_or("")));
+                None
+            }
+        };
+        let (layer, water_stats) = reach_water_layer_with(level, assembly, &mut provider, &mut materials, &targets, &water_setup, fog);
         notes.push(format!("water: {water_stats:?}"));
         merge_layer(out, layer, "reach water", &mut layers, &mut stages, &mut layer_shaders, &mut notes);
         notes.extend(materials.failures.iter().map(|f| format!("layers: {f}")));
@@ -1390,8 +1403,19 @@ mod tests {
     }
 
     /// Up to `count` instances tagged `tags`, each alone.
+    /// Drawables also tagged sky (the underwater fog's quad, tagged water and
+    /// sky so every visible set holds it) are left out unless `tags` names sky.
     fn tagged(scene: &LevelScene, tags: DrawableTags, count: usize) -> Vec<Vec<u32>> {
-        scene.scene.instances.iter().enumerate().filter(|(_, i)| i.tags.intersects(tags)).take(count).map(|(i, _)| vec![i as u32]).collect()
+        let sky = tags.intersects(DrawableTags::SKY);
+        scene
+            .scene
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.tags.intersects(tags) && (sky || !i.tags.intersects(DrawableTags::SKY)))
+            .take(count)
+            .map(|(i, _)| vec![i as u32])
+            .collect()
     }
 
     /// One level loaded, assembled and composed from the kit, drawn from its
@@ -2480,8 +2504,18 @@ mod tests {
         for note in part.notes.iter().filter(|n| n.starts_with("water") || n.starts_with("reach water") || n.starts_with("layers")) {
             println!("  note: {note}");
         }
-        let waters: Vec<u32> = scene.scene.instances.iter().enumerate().filter(|(_, i)| i.tags.intersects(DrawableTags::WATER)).map(|(i, _)| i as u32).collect();
-        println!("forge_halo: {} water instances", waters.len());
+        // The water parts: the underwater fog's quad (tagged water and sky,
+        // its pass answering only under water) is not one.
+        let waters: Vec<u32> = scene
+            .scene
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.tags.intersects(DrawableTags::WATER) && !i.tags.intersects(DrawableTags::SKY))
+            .map(|(i, _)| i as u32)
+            .collect();
+        let fog_quads = scene.scene.instances.iter().filter(|i| i.tags.intersects(DrawableTags::WATER) && i.tags.intersects(DrawableTags::SKY)).count();
+        println!("forge_halo: {} water instances, {fog_quads} underwater fog quads", waters.len());
         assert!(!waters.is_empty(), "forge_halo's water did not compose");
         for &i in &waters {
             let instance = &scene.scene.instances[i as usize];

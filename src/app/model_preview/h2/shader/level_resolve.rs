@@ -249,6 +249,19 @@ void main() {
     text
 }
 
+/// Which of the lightmap shadows' layers a shader's template draws
+/// (G-H2b): template layer `shadow generate` (render layer 10, through
+/// `shadow_generate`) and `shadow apply` (render layer 11, through
+/// `shadow_apply_combined`). Read off the template's `LODs[0]` pass list;
+/// the level draws their passes through its own stages
+/// (`next::games::halo2::shadows`), so no pass is resolved here.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
+pub(in crate::app::model_preview) struct H2ShadowLayers {
+    pub(in crate::app::model_preview) generate: bool,
+    pub(in crate::app::model_preview) apply: bool,
+}
+
 /// Resolves level shaders, each (path, use, mode) once.
 #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) struct H2LevelResolver {
@@ -256,12 +269,45 @@ pub(in crate::app::model_preview) struct H2LevelResolver {
     /// Each pass map and its stored levels (`h2_stored_mips`), by path and shape.
     images: HashMap<(String, SamplerKind), Option<H2Map>>,
     shaders: HashMap<(String, H2LevelUse, H2LightmapMode), Arc<H2LevelShader>>,
+    /// Each shader's shadow layers, by lowercase path (G-H2b).
+    shadow_layers: HashMap<String, H2ShadowLayers>,
 }
 
 #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 impl H2LevelResolver {
     pub(in crate::app::model_preview) fn new(source: &crate::core::source::TagSource) -> Self {
-        Self { reader: TagReader::new(source), images: HashMap::new(), shaders: HashMap::new() }
+        Self { reader: TagReader::new(source), images: HashMap::new(), shaders: HashMap::new(), shadow_layers: HashMap::new() }
+    }
+
+    /// `path`'s (a `shader` tag) shadow layers ([`H2ShadowLayers`]); none for
+    /// a tag or template that does not read.
+    pub(in crate::app::model_preview) fn shadow_layers(&mut self, path: &str) -> H2ShadowLayers {
+        let key = path.to_ascii_lowercase();
+        if let Some(known) = self.shadow_layers.get(&key) {
+            return *known;
+        }
+        let layers = self.read_shadow_layers(path).unwrap_or_default();
+        self.shadow_layers.insert(key, layers);
+        layers
+    }
+
+    fn read_shadow_layers(&self, path: &str) -> Option<H2ShadowLayers> {
+        let shader = self.reader.load(path, "shader", *b"shad").ok()?;
+        let template_path = shader.root().read_tag_ref_path("template").filter(|p| !p.is_empty())?;
+        let template = self.reader.load(&template_path, "shader_template", *b"stem").ok()?;
+        let lods = template.root().field("LODs")?.as_block()?;
+        let lod = lods.element(0)?;
+        let passes = lod.field("pass")?.as_block()?;
+        let mut out = H2ShadowLayers::default();
+        for entry in passes.iter() {
+            let pass = entry.read_tag_ref_path("pass").unwrap_or_default().to_ascii_lowercase();
+            match entry.read_enum_option("layer").as_deref() {
+                Some("shadow generate") if pass.ends_with("shadow_generate") => out.generate = true,
+                Some("shadow apply") if pass.ends_with("shadow_apply_combined") => out.apply = true,
+                _ => {}
+            }
+        }
+        Some(out)
     }
 
     /// The reader, for a model load sharing its reads.

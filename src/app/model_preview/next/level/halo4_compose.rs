@@ -2303,7 +2303,20 @@ mod tests {
         use crate::app::model_preview::next::camera::View;
         use crate::app::model_preview::next::scene::VisibleSet;
         use crate::app::model_preview::next::stages::desc::TargetRef;
+        use crate::app::model_preview::gen3::shaders::Gen3Blend;
         use crate::app::model_preview::next::stages::{ClearValues, StageDesc, StageKind, StageView, TargetSet};
+        /// Both decal stages in `RenderDecals`' state for `blend`, but depth
+        /// Always and no stencil (a diagnostic).
+        fn override_decal_state(frame: &mut FrameDesc, blend: Gen3Blend) {
+            use crate::app::model_preview::next::games::halo4::decals::h4_decal_state;
+            use crate::app::model_preview::next::gpu::pipeline::{CompareKey, StencilKey};
+            for stage in frame.stages.iter_mut().filter(|s| s.name == "decals" || s.name == "decals post lighting") {
+                let mut state = h4_decal_state(blend, stage.name == "decals post lighting");
+                state.depth_compare = CompareKey::new(wgpu::CompareFunction::Always);
+                state.stencil = StencilKey::NONE;
+                stage.state_override = Some(state);
+            }
+        }
         let Some(loaded) = load_halo4("levels\\multi\\ca_warhouse\\ca_warhouse", "warhouse_decals_change_the_picture") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
@@ -2395,6 +2408,72 @@ mod tests {
                 frame.stages.truncate(at + 1);
             }
         };
+        // Diagnostic: how the first framed decal is placed on the GPU. Its
+        // vertex stage's placing lines as translated, its block's placing
+        // members as the material writes them for the decal's camera, its
+        // first triangle (world, from the mesh) against its centre, and the
+        // first vertex through the written matrix read both ways (HLSL
+        // `mul(v, M)` with M's floats as rows, and as columns) against the
+        // CPU's clip position.
+        {
+            use crate::app::model_preview::next::cache::shaders::StageSource;
+            use crate::app::model_preview::next::games::halo4::decals::H4_DECAL_ALBEDO;
+            use crate::app::model_preview::next::scene::{DrawContext, VertexKind};
+            const SIZE: [u32; 2] = [640, 360];
+            let (index, centre, n) = decals[0];
+            let instance = &scene.instances[index as usize];
+            let desc = &scene.meshes[instance.mesh.0 as usize].desc;
+            let stride = desc.layout.stride as usize;
+            let corner = |v: usize| {
+                let p = engine_mesh_position(&desc.vertices, stride, v);
+                let f = |at: usize| desc.vertices.get(at..at + 4).map_or(f32::NAN, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                (p, f(v * stride + 12), [f(v * stride + 32), f(v * stride + 36)])
+            };
+            println!("    probe: decal {index} centre {centre:?}, {} vertices, stride {stride}; first triangle (position, w, uv): {:?}", desc.vertices.len() / stride.max(1), (0..3).map(&corner).collect::<Vec<_>>());
+            let eye = [centre[0] + 2.5 * n[0], centre[1] + 2.5 * n[1], centre[2] + 2.5 * n[2]];
+            let camera = FreeCamera { position: engine_point(eye), yaw: (-n[1]).atan2(-n[0]), pitch: (-n[2]).clamp(-1.0, 1.0).asin().clamp(-1.5, 1.5), fov_y: 1.2, speed: 1.0 };
+            let view = camera.view(SIZE);
+            let material = &scene.materials[desc.parts[0].material.0 as usize].passes;
+            if let Some(pass) = material.pass(H4_DECAL_ALBEDO, VertexKind::World) {
+                if let Some(stage) = material.stage(pass.vertex)
+                    && let StageSource::Glsl { source, .. } = &stage.source
+                {
+                    let keys = ["gl_Position", "realOutPosition", "layout(location", "view_projection", "Lifetime", "vsNaN", "vs_time", "uniform", "main("];
+                    for line in source.lines().filter(|l| keys.iter().any(|k| l.contains(k))) {
+                        println!("    probe: decal VS | {}", line.trim());
+                    }
+                }
+                if let Some(interface) = &pass.interface {
+                    for a in &interface.attributes {
+                        println!("    probe: decal VS attribute {} at location {} ({:?})", a.semantic, a.location, a.ty);
+                    }
+                }
+                let instances = [index];
+                let draw = DrawContext { stage: "decals", view: &view, scene, instance: index, instances: &instances, mesh: instance.mesh, part: 0, pass: &pass };
+                let block = material.draw_uniforms(H4_DECAL_ALBEDO, &draw);
+                let read = |at: usize, count: usize| -> Vec<f32> { (0..count).filter_map(|k| block.get(at + 4 * k..at + 4 * k + 4)).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect() };
+                let mut matrix = Vec::new();
+                if let Some(layout) = pass.interface.as_ref().and_then(|i| i.block.as_ref()) {
+                    println!("    probe: decal block {} bytes, {} written", layout.size, block.len());
+                    for m in layout.members.iter().filter(|m| ["view_projection", "Lifetime", "vsNaN", "vs_time", "compression"].iter().any(|k| m.name.contains(k))) {
+                        let values = read(m.offset as usize, if m.name.contains("matrix") { 16 } else { 4 });
+                        println!("    probe: decal block {} ({:?}, count {}, stride {}) at {}: {values:?}", m.name, m.ty, m.count, m.stride, m.offset);
+                        if m.name == "vs_view_view_projection_matrix" {
+                            matrix = values;
+                        }
+                    }
+                }
+                let vp = view.view_projection();
+                println!("    probe: the view's view_projection (columns): {vp:?}");
+                let (p, _, _) = corner(0);
+                let v = [p[0], p[1], p[2], 1.0];
+                if matrix.len() == 16 {
+                    let rows: [f32; 4] = std::array::from_fn(|c| (0..4).map(|r| v[r] * matrix[r * 4 + c]).sum());
+                    let columns: [f32; 4] = std::array::from_fn(|c| (0..4).map(|r| v[r] * matrix[c * 4 + r]).sum());
+                    println!("    probe: first vertex mul(v, M) with M's floats as rows {rows:?}, as columns {columns:?}; the CPU clip {:?}", view.clip(p));
+                }
+            }
+        }
         let mut best = 0;
         let step = (decals.len() / 6).max(1);
         for &(index, centre, n) in decals.iter().step_by(step).take(6) {
@@ -2471,6 +2550,32 @@ mod tests {
                 decal_hit.map(|h| h.distance),
                 visible.contains(&index),
                 occluder.map(|h| (h.instance, h.origin, scene.instances[h.instance as usize].tags, h.distance))
+            );
+            // Diagnostic: the drawn depth at the pixel the eye ray to the
+            // centre crosses, as a distance, against the CPU's two hits. A
+            // drawn surface nearer than the CPU's nearest other (by more than
+            // the decal's 1 mm lift) is geometry the GPU places otherwise.
+            if let Some((px, py, _)) = pixel(centre).filter(|p| p.0 >= 0.0 && p.1 >= 0.0 && (p.0 as u32) < SIZE[0] && (p.1 as u32) < SIZE[1]) {
+                let drawn = depth[py as usize * SIZE[0] as usize + px as usize];
+                println!(
+                    "    probe: at the centre's pixel ({px:.0}, {py:.0}) the drawn depth {drawn:.7} lies at {:.4} wu; the eye ray meets the decal at {:?}, the nearest other at {:?}",
+                    view.projection[3][2] / drawn.max(1e-12),
+                    decal_hit.map(|h| h.distance),
+                    occluder.map(|h| h.distance)
+                );
+            }
+            // Diagnostic: the decal stages with depth Always and no stencil,
+            // alpha blended (the write masks kept), then opaque (no blend:
+            // every fragment's colour lands). Opaque changing the picture
+            // where blended does not puts the loss in the decal's alpha;
+            // neither changing it, in its fragments (the texcoord clip) or
+            // its vertices.
+            let blended = level_shot(&loaded, camera, &|frame, _| override_decal_state(frame, Gen3Blend::AlphaBlend), &all, &mut caches, SIZE);
+            let opaque = level_shot(&loaded, camera, &|frame, _| override_decal_state(frame, Gen3Blend::Opaque), &all, &mut caches, SIZE);
+            println!(
+                "    probe: the decal stages with depth Always and no stencil change {} px alpha blended, {} px opaque",
+                differing(&blended, &without),
+                differing(&opaque, &without)
             );
             assert!(agreed <= 4, "a decal stage with nothing visible changed the picture ({agreed} px)");
             best = best.max(changed);
@@ -2745,8 +2850,16 @@ mod tests {
         };
         let dark_mask = |frame: &mut FrameDesc, view: &crate::app::model_preview::next::camera::View| {
             without(frame, view);
+            // R (the floating sun's) kept at its clear, 1 here: only G and B,
+            // what the applies write, are zeroed.
             for stage in frame.stages.iter_mut().filter(|s| s.name == "shadow mask") {
-                stage.clear = Some(ClearValues { color: Some([0.0, 0.0, 0.0, 1.0]), depth: None, stencil: None });
+                stage.clear = Some(ClearValues { color: Some([1.0, 0.0, 0.0, 1.0]), depth: None, stencil: None });
+            }
+        };
+        // The frame cut after the mask's clear: the depth the applies read.
+        let cut_at_mask = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| {
+            if let Some(at) = frame.stages.iter().position(|s| s.name == "shadow mask") {
+                frame.stages.truncate(at + 1);
             }
         };
         let applies_lit = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| {
@@ -2815,7 +2928,7 @@ mod tests {
             // checkpoint of its fragment stage; the pixels each changes
             // against the bare frame name the step that drops them.
             let b = &caster.bounds;
-            println!("    direction {:?}, box centre {:?}, half lengths {:?}", caster.direction, b.center, b.extents);
+            println!("    probe: direction {:?}, box centre {:?}, half lengths {:?}", caster.direction, b.center, b.extents);
             let mut steps = Vec::new();
             for probe in ShadowApplyProbe::CHECKPOINTS {
                 shadows.set_probe(probe);
@@ -2823,7 +2936,56 @@ mod tests {
                 steps.push(format!("{probe:?} {}", differing(&probed, &bare)));
             }
             shadows.set_probe(ShadowApplyProbe::Off);
-            println!("    apply checkpoints (px against the bare frame): {}", steps.join(", "));
+            println!("    probe: apply checkpoints (px against the bare frame): {}", steps.join(", "));
+            // Diagnostic: the apply's fragment test replayed on the CPU over
+            // the depth the applies read, for every caster this view draws:
+            // the pixels with a surface, those whose surface lies in the box
+            // (the box's own axes), and those inside the light camera's sides
+            // and then its ends (the shader's `c` tests), with the shader's y
+            // and with y turned. Receivers in the box with nothing written
+            // put the fault on the GPU side; none puts it in the box or the
+            // light camera.
+            let (depth, _, _) = level_depth_stencil(&loaded, camera, &cut_at_mask, &mut caches, SIZE);
+            let view = camera.view(SIZE);
+            let mv = |m: &crate::app::model_preview::next::camera::projection::Mat4, v: [f32; 4]| -> [f32; 4] { std::array::from_fn(|r| (0..4).map(|c| m[c][r] * v[c]).sum()) };
+            let inverse = crate::app::model_preview::next::games::halo3::shadows::invert4(&view.view_projection()).expect("an invertible view");
+            for seen in shadows.visible(&view) {
+                let light = seen.view.view_projection();
+                let sb = &seen.bounds;
+                let (mut surfaced, mut boxed, mut sides, mut ends, mut turned) = (0usize, 0usize, 0usize, 0usize, 0usize);
+                for y in 0..SIZE[1] as usize {
+                    for x in 0..SIZE[0] as usize {
+                        let d = depth[y * SIZE[0] as usize + x];
+                        if d <= 0.0 {
+                            continue;
+                        }
+                        surfaced += 1;
+                        let nx = (x as f32 + 0.5) / SIZE[0] as f32 * 2.0 - 1.0;
+                        for (flip, ny) in [(false, (y as f32 + 0.5) / SIZE[1] as f32 * 2.0 - 1.0), (true, 1.0 - (y as f32 + 0.5) / SIZE[1] as f32 * 2.0)] {
+                            let h = mv(&inverse, [nx, ny, d, 1.0]);
+                            let w = [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
+                            let s = mv(&light, [w[0], w[1], w[2], 1.0]);
+                            let c = [s[0] / s[3], s[1] / s[3], s[2] / s[3]];
+                            let inside = c[0].abs() <= 1.0 && c[1].abs() <= 1.0 && (0.0..=1.0).contains(&c[2]);
+                            if flip {
+                                turned += usize::from(inside);
+                                continue;
+                            }
+                            let r: [f32; 3] = std::array::from_fn(|k| w[k] - sb.center[k]);
+                            let along = |axis: [f32; 3], extent: f32| (axis[0] * r[0] + axis[1] * r[1] + axis[2] * r[2]).abs() <= extent;
+                            boxed += usize::from(along(sb.forward, sb.extents[0]) && along(sb.left, sb.extents[1]) && along(sb.up, sb.extents[2]));
+                            if c[0].abs() <= 1.0 && c[1].abs() <= 1.0 {
+                                sides += 1;
+                                ends += usize::from(inside);
+                            }
+                        }
+                    }
+                }
+                println!(
+                    "    probe: CPU apply for caster {} (direction {:?}): {surfaced} px with a surface, {boxed} in its box, {sides} inside the light camera's sides, {ends} inside its ends too; with y turned {turned}",
+                    seen.object, seen.direction
+                );
+            }
             assert!(agreed <= 4, "the shadow stages changed the picture with no apply ({agreed} px)");
             best = best.max(changed);
         }

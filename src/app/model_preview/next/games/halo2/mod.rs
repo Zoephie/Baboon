@@ -25,6 +25,8 @@
 //!   fed by the engine's sprites (W9c);
 //! - [`dynamic_lights`]: the scenario's and objects' sphere lights on what
 //!   they reach, `render_lights`' diffuse layer (W9d);
+//! - [`shadows`]: objects' lightmap shadows, each caster's silhouette into
+//!   target 10, the blur, and the apply on what lies under it (G-H2b);
 //! - [`level`]: a level's structure and sky as drawables (LV-2): their
 //!   vertices, and one material per resolved level pass with its values
 //!   from the level view (`next::level::halo2_compose` builds the scene).
@@ -40,6 +42,7 @@ pub mod object_frame;
 pub mod patchy_fog;
 pub mod screen;
 pub mod shaders;
+pub mod shadows;
 pub mod water;
 pub mod weather;
 pub mod weather_plates;

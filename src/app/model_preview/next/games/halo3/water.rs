@@ -1212,9 +1212,11 @@ pub const RIPPLE_APPLY_INSTANCES: u32 = 8192;
 /// `rasterizer_global_definitions.h`).
 pub const DEFAULT_RIPPLE_PATTERN: usize = 11;
 /// Bytes of one particle in the translated pass's storage buffer: the
-/// 116-byte `s_ripple` (bools as 4-byte words) laid out std430, whose
-/// `float2` members align the struct to 8 (116 rounds to 120).
-pub const RIPPLE_STORAGE_STRIDE: usize = 120;
+/// translator reads a `StructuredBuffer` as D3D packs one, a `uint[]` of
+/// 4-byte words with no padding (`core::hlsl::emit` `storage_loader`:
+/// `int w = i * <words>`, a `bool` one word read `bool(word)`), so each
+/// particle is `s_ripple`'s 29 words, 116 bytes, back to back.
+pub const RIPPLE_STORAGE_STRIDE: usize = RIPPLE_PARTICLE_BYTES;
 
 /// The two surfaces the ripple passes draw into, as frame targets:
 /// `_surface_aux_water_interaction_height` (800², `R16G16_FLOAT`) and
@@ -1271,7 +1273,7 @@ pub fn ripple_stages(height: TargetRef, slope: TargetRef) -> Vec<LayerStage> {
 }
 
 /// The ring as the translated `vs_ripple_buffer` reads it: each particle's
-/// 116 bytes at a [`RIPPLE_STORAGE_STRIDE`] step.
+/// 116 bytes at a [`RIPPLE_STORAGE_STRIDE`] step (the same 116: no gaps).
 pub fn ripple_storage_bytes(state: &RippleState) -> Vec<u8> {
     let mut bytes = vec![0u8; state.particles.len() * RIPPLE_STORAGE_STRIDE];
     for (particle, slot) in state.particles.iter().zip(bytes.chunks_exact_mut(RIPPLE_STORAGE_STRIDE)) {
@@ -2671,6 +2673,85 @@ mod tests {
         assert!(stats.draws > control.draws, "the fog draws only under water");
     }
 
+    /// Reach's underwater fog as `reach_compose` wires it: the kit's explicit
+    /// 58 (`water\water_ripple` `shadow_apply`, translated by `ReachShaders`)
+    /// through `reach_underwater_fog` and Reach's water stages, the lit
+    /// targets Reach's one (`reach_layer_targets`). With the camera in the
+    /// volume a green box 7 units off under murkiness 0.8 keeps 0.27 % of
+    /// itself (Reach halves the transparence: `0.5 · saturate(1 − fog)`), the
+    /// rest the fog colour times `g_exposure.r`, so no green survives and
+    /// red leads. The must-fail control: the volume 100 units up, the fog's
+    /// pass withheld, the box stays green and the fog draws nothing. (Here,
+    /// not in `reach::water`, for Halo 3's GPU test helpers.)
+    #[test]
+    fn the_reach_camera_under_water_fogs_the_picture() {
+        use super::super::transparents::gpu_test::{ahead, boxed, clear_stage, dominant, draw, encode_stage, gpu, placed, setup};
+        use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
+        use crate::app::model_preview::next::games::reach::shaders::{ReachExplicit, ReachShaders};
+        use crate::app::model_preview::next::games::reach::water::{reach_underwater_fog, reach_water_stages_with};
+        use crate::app::model_preview::next::stages::desc::{FrameDesc, TargetDesc};
+        use crate::app::model_preview::next::stages::plain::{self, PlainMaterial};
+        use crate::core::game::GameId;
+        use crate::core::hlsl::emit::Stage;
+        let Some(root) = kit_root(GameId::HaloReach) else { return };
+        let Some(gpu) = gpu() else { return };
+        let source = kit_source_at(&root, GameId::HaloReach);
+        let mut shaders = ReachShaders::new(&source);
+        let pass = shaders.explicit(ReachExplicit::WaterRipple("shadow_apply"), &[]).unwrap_or_else(|error| panic!("Reach's underwater fog translates: {error}"));
+        let (out, mut caches) = setup(&gpu);
+        let targets = LayerTargets { albedo: vec![TargetRef::Frame(1)], lit: vec![TargetRef::Hdr], depth: TargetRef::Depth, scene_copy: TargetRef::Frame(0) };
+        let mut run = |center: [f32; 3]| {
+            let state = Arc::new(Halo3LevelState::default());
+            state.set_frame_view(ahead());
+            let volumes = WaterVolumes {
+                instances: vec![box_volume(center, 5.0, Some("pool"))],
+                settings: vec![UnderwaterSetting { name: "pool".to_owned(), murkiness: 0.8, fog_color: [1.0, 0.0, 0.0] }],
+                warnings: Vec::new(),
+            };
+            let frame = Arc::new(WaterFrame::new(WaterSetup { volumes, state: Some(Arc::clone(&state)), ..WaterSetup::default() }));
+            let stage = |id| shaders.stage(id).map(|s| (Arc::clone(&s.source), s.stage == Stage::Pixel));
+            let fog = reach_underwater_fog(&pass, stage, Some(state), &targets).expect("the fog's material");
+            let mut scene = Scene {
+                materials: vec![MaterialEntry { passes: Arc::new(PlainMaterial::new([0.0, 1.0, 0.0, 1.0])) }],
+                meshes: vec![boxed(MaterialId(0), 1.0)],
+                ..Scene::default()
+            };
+            scene.instances.push(placed(0, [7.0, 0.0, 0.0], DrawableTags::STRUCTURE));
+            push_underwater_fog(&mut scene, fog, &frame);
+            let lit = StageDesc {
+                name: "opaque world",
+                kind: StageKind::Draw,
+                targets: targets.set(&targets.lit),
+                select: Select { tags: DrawableTags::STRUCTURE, pass: PassFilter::All },
+                entry: plain::MATERIAL,
+                ..StageDesc::default()
+            };
+            let mut stages = vec![clear_stage(vec![TargetRef::Hdr]), lit];
+            stages.extend(reach_water_stages_with(&targets, true).into_iter().map(|s| s.stage));
+            stages.push(encode_stage());
+            let target = |name| TargetDesc { name, format: wgpu::TextureFormat::Rgba16Float, size: None };
+            let desc = FrameDesc { targets: vec![target("reach scene copy"), target("reach unused")], stages, ..FrameDesc::default() };
+            draw(&gpu, &mut caches, &scene, &desc, &out)
+        };
+        let (fogged, stats) = run([0.0; 3]);
+        let (clear, control) = run([0.0, 0.0, 100.0]);
+        let pixels = fogged.len() / 4;
+        let red_leads = fogged.chunks(4).filter(|p| p[0] > p[1].saturating_add(16) && p[0] > p[2].saturating_add(16)).count();
+        println!(
+            "reach underwater: red leads in {red_leads}, green {} of {pixels}; out of the water: green {}; draws {} vs {}; errors {:?}",
+            dominant(&fogged, 1),
+            dominant(&clear, 1),
+            stats.draws,
+            control.draws,
+            stats.errors
+        );
+        assert!(stats.errors.is_empty() && control.errors.is_empty(), "{:?} {:?}", stats.errors, control.errors);
+        assert!(dominant(&clear, 1) > 200 && dominant(&clear, 0) == 0, "out of the water the box is green");
+        assert!(dominant(&fogged, 1) == 0, "under water no green survives");
+        assert!(red_leads > pixels / 2, "under water the picture is the fog's red");
+        assert!(stats.draws > control.draws, "the fog draws only under water");
+    }
+
     /// A [`NamedTexture`] pass whose interface carries a block of these members.
     struct WithBlock(Vec<UniformMember>);
 
@@ -2792,7 +2873,12 @@ mod tests {
         let inputs = water_inputs_load(&mut provider, &loaded.level);
         let source = kit_source_at(&root, GameId::Halo3);
         let state = Arc::new(Halo3LevelState::default());
-        let targets = LayerTargets { albedo: vec![TargetRef::Frame(1)], lit: vec![TargetRef::Hdr], depth: TargetRef::Depth, scene_copy: TargetRef::Frame(0) };
+        // The level frame's own places: the layer materials bind a pass's
+        // frame textures by name at the level frame's targets
+        // (`level_frame::frame_texture_named`: `scene_ldr_texture` at
+        // `SCENE_COPY`, Frame(6)), so the copy must land there.
+        use super::super::level_frame::{ALBEDO_TARGET, NORMAL_TARGET, SCENE_COPY};
+        let targets = LayerTargets { albedo: vec![ALBEDO_TARGET, NORMAL_TARGET], lit: vec![TargetRef::Hdr], depth: TargetRef::Depth, scene_copy: SCENE_COPY };
         let build = |expanded: bool| {
             let mut materials = Halo3LayerMaterials::new(&source, &definitions, Arc::clone(&state));
             let setup = WaterSetup { switches: WaterSwitches::for_game(GameId::Halo3), expanded, ..WaterSetup::default() };
@@ -2815,7 +2901,22 @@ mod tests {
         // instanced, either is 228.
         assert!(instanced_out.bytes * 3 < expanded_out.bytes, "instancing must cut the bytes");
         let (out, mut caches) = setup(&gpu);
-        let target = |name| TargetDesc { name, format: wgpu::TextureFormat::Rgba16Float, size: None };
+        // The level frame's seven targets in its formats (`level_frame`'s
+        // `frame_targets`): the scene copy the HDR target's `Rgba16Float`,
+        // seventh.
+        let frame_targets = || {
+            use wgpu::TextureFormat as F;
+            let target = |name, format| TargetDesc { name, format, size: None };
+            vec![
+                target("water albedo", F::Rgba8Unorm),
+                target("water normal", F::Rgb10a2Unorm),
+                target("water dark", F::Bgra8Unorm),
+                target("water bloom source", F::Rgba32Float),
+                target("water bloom a", F::Rgba8UnormSrgb),
+                target("water bloom b", F::Bgra8UnormSrgb),
+                target("water scene copy", F::Rgba16Float),
+            ]
+        };
         let frame = |water: bool| {
             // A grey-blue scene (not black), so the copy the water refracts
             // and tints has something to change.
@@ -2824,7 +2925,9 @@ mod tests {
             let mut stages = vec![clear];
             stages.extend(water_stages(&targets).into_iter().map(|s| s.stage).filter(|s| water || !matches!(s.kind, StageKind::Draw)));
             stages.push(encode_stage());
-            FrameDesc { targets: vec![target("water copy"), target("water unused")], stages, ..FrameDesc::default() }
+            let descs = frame_targets();
+            assert_eq!(descs.len() as u32, SCENE_COPY.index() - TargetRef::Frame(0).index() + 1, "the scene copy is the last target");
+            FrameDesc { targets: descs, stages, ..FrameDesc::default() }
         };
         let mut draw = |scene: &Scene, frame: &FrameDesc, view: &View| {
             let vis = cull(scene, view, None);
@@ -2903,11 +3006,15 @@ mod tests {
         let mut ring = RippleState::default();
         ring.particles[1].life = 7.0;
         ring.particles[1].func_foam = 3;
+        ring.particles[2].flag_foam = true;
         let bytes = ripple_storage_bytes(&ring);
+        assert_eq!(RIPPLE_STORAGE_STRIDE, 116, "29 words, packed as the translator's loader reads them");
         assert_eq!(bytes.len(), MAXIMUM_RIPPLE_PARTICLES * RIPPLE_STORAGE_STRIDE);
         assert_eq!(&bytes[RIPPLE_STORAGE_STRIDE..RIPPLE_STORAGE_STRIDE + RIPPLE_PARTICLE_BYTES], &ring.particles[1].bytes()[..]);
         assert_eq!(f32_at(&bytes[RIPPLE_STORAGE_STRIDE..], 4), 7.0, "life at byte 16");
-        assert!(bytes[RIPPLE_STORAGE_STRIDE + RIPPLE_PARTICLE_BYTES..2 * RIPPLE_STORAGE_STRIDE].iter().all(|&b| b == 0));
+        // `flag_foam` is word 23 (21 floats, then drift, pendulum, foam), a
+        // whole word holding 1.
+        assert_eq!(&bytes[2 * RIPPLE_STORAGE_STRIDE + 4 * 23..][..4], &1u32.to_le_bytes(), "flag_foam's word, straight after particle 1");
         assert_ne!(&bytes[..RIPPLE_PARTICLE_BYTES], &bytes[RIPPLE_STORAGE_STRIDE..RIPPLE_STORAGE_STRIDE + RIPPLE_PARTICLE_BYTES], "control: particles differ");
     }
 
@@ -2931,9 +3038,26 @@ mod tests {
         let frame = Arc::new(WaterFrame::new(WaterSetup::default()));
         let mut shaders = Halo3Shaders::new(&source);
         let mut scene = Scene::default();
-        let (_, notes) = ripple_passes(&mut scene, &mut shaders, &frame, TargetRef::Frame(0), None);
+        let (stages, notes) = ripple_passes(&mut scene, &mut shaders, &frame, TargetRef::Frame(0), None);
         println!("ripple passes: {} drawables; notes {notes:?}", scene.instances.len());
         assert!(!notes.iter().any(|n| n.starts_with("ripple slope")), "the slope translates: {notes:?}");
+        use crate::app::model_preview::next::cache::shaders::StageSource;
+        let glsl = |stage: &ShaderStage| match &stage.source {
+            StageSource::Glsl { source, fragment } => Some((Arc::clone(source), *fragment)),
+            _ => None,
+        };
+        // `ripple_apply`, where it translates, reads the ring at the stride
+        // `ripple_storage_bytes` writes: its loader steps 29 words a
+        // particle. The control: not the 30 words a std430 struct of 116
+        // bytes aligned to 8 would take.
+        if !notes.iter().any(|n| n.starts_with("ripple apply")) {
+            let apply = stages.iter().filter_map(glsl).find(|(_, fragment)| !fragment).map(|(source, _)| source).expect("the apply's vertex stage");
+            let words = RIPPLE_STORAGE_STRIDE / 4;
+            assert!(apply.contains(&format!("int w = i * {words};")), "ripple_apply's loader steps another stride than {words} words");
+            assert!(!apply.contains(&format!("int w = i * {};", words + 1)), "control: not std430's 30");
+        }
+        // The slope's stages are the last two `ripple_passes` returns.
+        let slope_pixel = stages.iter().rev().filter_map(glsl).find(|(_, fragment)| *fragment).map(|(source, _)| source).expect("the slope's pixel stage");
         let mut run = |h: f32, foam: f32| {
             let clear = StageDesc {
                 name: "height",
@@ -2948,6 +3072,14 @@ mod tests {
             let target = caches.meshes.frame.target_nth(&gpu, wgpu::TextureFormat::Rgba8Unorm, [RIPPLE_BUFFER_SIZE; 2], 0);
             let picture = read_back_rgba8(&gpu, &target);
             let at = ((400 * RIPPLE_BUFFER_SIZE + 400) * 4) as usize;
+            // Diagnostics: how much of the surface the strip wrote, and the
+            // height surface the clear made (half floats, red and green).
+            let written = picture.chunks_exact(4).filter(|p| p.iter().any(|&b| b != 0)).count();
+            let height = caches.meshes.frame.target_nth(&gpu, wgpu::TextureFormat::Rg16Float, [RIPPLE_BUFFER_SIZE; 2], 0);
+            let height = crate::app::model_preview::next::gpu::readback::read_back(&gpu, &height.texture, wgpu::TextureAspect::All, 0, 0);
+            let half = |k: usize| crate::app::model_preview::next::gpu::readback::half_to_f32(u16::from_le_bytes([height[k], height[k + 1]]));
+            let centre = ((400 * RIPPLE_BUFFER_SIZE + 400) * 4) as usize;
+            println!("  h {h}: {written} of {} slope pixels written; height at the centre {:?}", picture.len() / 4, [half(centre), half(centre + 2)]);
             (<[u8; 4]>::try_from(&picture[at..at + 4]).unwrap(), stats)
         };
         let (high, stats) = run(0.6, 0.25);
@@ -2955,7 +3087,10 @@ mod tests {
         println!("slope at the centre: h 0.6 -> {high:?}, h 0 -> {flat:?}; {} draws, errors {:?}", stats.draws, stats.errors);
         assert!(stats.errors.is_empty(), "{:?}", stats.errors);
         let near = |a: u8, b: u8| a.abs_diff(b) <= 3;
-        assert!(near(high[0], 204) && near(high[1], 128) && near(high[2], 128) && near(high[3], 64), "(h + 1) / 2, flat slope, foam: {high:?}");
+        assert!(
+            near(high[0], 204) && near(high[1], 128) && near(high[2], 128) && near(high[3], 64),
+            "(h + 1) / 2, flat slope, foam: {high:?}; the slope's translated pixel stage:\n{slope_pixel}"
+        );
         assert!(near(flat[0], 128), "control: another height, another red: {flat:?}");
     }
 }

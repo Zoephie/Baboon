@@ -46,9 +46,10 @@
 //!   (the history's steady state); a square wholly off screen draws nothing
 //!   (the game requires a counted test). `no occlusion test` takes 1.
 //!
-//! Not done: the sun glow (`sub_850360`, for `sun` flares and far fade 50,
-//! drawn after the flares), first-person flares, and object and light
-//! attachment flares (they ride on attachments, which are not placed).
+//! The sun glow (`sub_850360`, for `sun` flares and occlusion radius 50,
+//! drawn after the flares) is `sun_glow`. Not done: first-person flares,
+//! and object and light attachment flares (they ride on attachments, which
+//! are not placed).
 
 use std::sync::Arc;
 
@@ -174,6 +175,9 @@ pub struct CeFlareTag {
     pub no_occlusion_test: bool,
     /// Bit 2.
     pub first_person_only: bool,
+    /// Bit 0: draws the sun glow (`sun_glow`), as `occlusion radius` 50
+    /// does.
+    pub sun: bool,
     pub rotation_function: CeCoronaRotation,
     /// +132: radians a whole turn (0 and 360 read as 2π, as the GL preview's
     /// reader takes the tool's postprocess).
@@ -253,6 +257,7 @@ pub fn read_ce_flare(reader: &TagReader, path: &str) -> Result<CeFlareTag, Strin
         far_fade: root.read_real("far fade distance").unwrap_or(0.0),
         no_occlusion_test: has_flag(root, "flags", "no occlusion test"),
         first_person_only: has_flag(root, "flags", "only render in first person"),
+        sun: has_flag(root, "flags", "sun"),
         rotation_function,
         rotation_scale: match root.read_real("rotation function scale").unwrap_or(0.0) {
             scale if scale == 0.0 || scale == 360.0 => std::f32::consts::TAU,
@@ -913,6 +918,7 @@ mod tests {
             far_fade: 0.0,
             no_occlusion_test: false,
             first_person_only: false,
+            sun: false,
             rotation_function: CeCoronaRotation::None,
             rotation_scale: std::f32::consts::TAU,
             corona_scale: [1.0, 1.0],
