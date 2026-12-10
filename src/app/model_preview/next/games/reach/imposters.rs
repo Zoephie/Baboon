@@ -8,11 +8,17 @@
 //! # The draw
 //!
 //! Explicit 117 (`explicit\render_instance_imposter`) on vertex type 26:
-//! entry `default` (the polygon: `rgb · 2^(a · 63.75 − 31.75) · wetness`,
+//! entry `default` (the polygon: `rgb · 2^(a · 63.75 − 31.75) · wetness.y`,
 //! the normal from the position's derivatives) for every imposter but the
 //! cards, entry `albedo` (the card: the atlas at `k_ps_texture_imposter_atlas`
 //! through `k_vs_atlas_tile_texcoord_scalar`, clipped at alpha 0.95) for
-//! the cards. Z test and write, colour writes on the accumulation and the
+//! the cards. Both entries scale by `k_ps_wetness_coefficients.y`, which is
+//! where the exposure comes in: `setup_wetness_constants_special_objects`
+//! (X `0x8275BB78`, M `0x140814A20`) writes `(wet, wet · 1.3 ·
+//! g_current_exposure.x, 1, 1)`, `g_current_exposure` being `g_exposure`
+//! (`restore_render_target_globals_with_exposure` X `0x82666F08`); dry, wet
+//! is 1 ([`imposter_wetness`]). The shader takes no `g_exposure` and no fog
+//! of its own. Z test and write, colour writes on the accumulation and the
 //! normal (`set_color_write_enable(0 | 1, 15)`), stencil mode 9 (stamps
 //! 0xA0), no cull (the function sets none; strips keep their windings).
 //!
@@ -45,6 +51,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::structures::structure_instance_groups_halo4::InstanceGroup;
@@ -54,6 +61,7 @@ use blam_sim::structures::structure_instance_imposters_reach::{
 
 use super::level_frame::{NORMAL_TARGET, ReachSlot, reach_stencil_mode};
 use super::shaders::{ReachExplicit, ReachShaders};
+use crate::app::model_preview::gen3::pipeline::stops_exposure;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
@@ -143,6 +151,13 @@ pub fn polygon_colour(color: u32) -> [f32; 3] {
     let [r, g, b, a] = argb_bytes(color).map(|x| f32::from(x) / 255.0);
     let scale = (a * 63.75 - 31.75).exp2();
     [r * scale, g * scale, b * scale]
+}
+
+/// `k_ps_wetness_coefficients` as `setup_wetness_constants_special_objects`
+/// writes it for a dry view (M `0x140814A20`): `(1, 1.3 · exposure, 1, 1)`,
+/// `exposure` the view's `g_exposure.r`.
+pub fn imposter_wetness(exposure: f32) -> [f32; 4] {
+    [1.0, 1.3 * exposure, 1.0, 1.0]
 }
 
 /// The state imposters draw in (module doc).
@@ -337,6 +352,9 @@ pub struct ReachImposterMaterial {
     atlas: Option<MaterialTexture>,
     /// `k_vs_atlas_tile_texcoord_scalar` (x, y).
     atlas_scale: [f32; 2],
+    /// The view's exposure in stops (`f32` bits), shared by the level's
+    /// imposter materials ([`ReachImposters::set_exposure_stops`]).
+    stops: Arc<AtomicU32>,
 }
 
 impl ReachImposterMaterial {
@@ -358,8 +376,9 @@ impl ReachImposterMaterial {
             "Position_Compression_Scale" => floats([1.0; 4]),
             "Position_Compression_Offset" => floats([0.0; 4]),
             // `setup_wetness_constants_special_objects(view, 1)` before the
-            // decorators holds for the imposters after them.
-            "k_ps_wetness_coefficients" => floats([1.0; 4]),
+            // decorators holds for the imposters after them: `.y` carries
+            // the exposure (M `0x140814A20`).
+            "k_ps_wetness_coefficients" => floats(imposter_wetness(stops_exposure(f32::from_bits(self.stops.load(Ordering::Relaxed)))[0])),
             name if name.contains("atlas_tile_texcoord_scalar") => floats([self.atlas_scale[0], self.atlas_scale[1], 0.0, 0.0]),
             _ => None,
         }
@@ -434,9 +453,17 @@ fn imposter_pass(shaders: &mut ReachShaders, entry: &'static str) -> Result<(Pas
 #[derive(Debug, Clone, Default)]
 pub struct ReachImposters {
     pub selection: ImposterSelection,
+    /// The exposure every imposter material reads, in stops (`f32` bits).
+    pub stops: Arc<AtomicU32>,
 }
 
 impl ReachImposters {
+    /// The exposure (`k_ps_wetness_coefficients.y`) every imposter takes
+    /// from the next draw on.
+    pub fn set_exposure_stops(&self, stops: f32) {
+        self.stops.store(stops.to_bits(), Ordering::Relaxed);
+    }
+
     /// `view`'s imposter stage at the single-pass slot (after the
     /// decorators), none when no imposter shows.
     pub fn stages(&self, view: &View) -> Vec<(ReachSlot, StageDesc)> {
@@ -462,12 +489,13 @@ pub struct ReachImpostersBuilt {
 
 /// Every Reach BSP's imposters into `scene` (module doc): one material per
 /// BSP and entry (the atlas is the BSP's tag's), a mesh and instance each.
-pub fn reach_imposters_layer(scene: &mut Scene, found: &LevelInstanceImposters, source: &TagSource, shaders: &mut ReachShaders) -> (ReachImposters, ReachImpostersBuilt) {
+pub fn reach_imposters_layer(scene: &mut Scene, found: &LevelInstanceImposters, source: &TagSource, shaders: &mut ReachShaders, stops: f32) -> (ReachImposters, ReachImpostersBuilt) {
     let mut built = ReachImpostersBuilt::default();
     if let Err(why) = try_imposter_layout() {
         built.notes.push(format!("imposters left out: {why}"));
         return (ReachImposters::default(), built);
     }
+    let shared_stops = Arc::new(AtomicU32::new(stops.to_bits()));
     let mut passes: HashMap<&'static str, MadePass> = HashMap::new();
     let mut materials: HashMap<(u8, bool), MaterialId> = HashMap::new();
     let mut new_stages: Vec<ShaderStage> = Vec::new();
@@ -493,7 +521,7 @@ pub fn reach_imposters_layer(scene: &mut Scene, found: &LevelInstanceImposters, 
         let atlas = atlas_path.filter(|_| card).map(|path| BitmapSource { source: source.clone(), path, image: 0, kind: InterfaceTextureKind::D2 }.texture(sampler));
         let id = MaterialId(scene.materials.len() as u32);
         scene.materials.push(MaterialEntry {
-            passes: Arc::new(ReachImposterMaterial { pass: pass.clone(), interface: Arc::clone(interface), stages: Arc::clone(stages), atlas, atlas_scale }),
+            passes: Arc::new(ReachImposterMaterial { pass: pass.clone(), interface: Arc::clone(interface), stages: Arc::clone(stages), atlas, atlas_scale, stops: Arc::clone(&shared_stops) }),
         });
         materials.insert((bsp, card), id);
         Ok(id)
@@ -502,7 +530,7 @@ pub fn reach_imposters_layer(scene: &mut Scene, found: &LevelInstanceImposters, 
     built.stages = new_stages;
     built.placed = placed;
     built.notes.extend(found.warnings.iter().map(|w| format!("imposters: {w}")));
-    (ReachImposters { selection }, built)
+    (ReachImposters { selection, stops: shared_stops }, built)
 }
 
 #[cfg(test)]
@@ -510,6 +538,24 @@ mod tests {
     use super::*;
     use crate::app::model_preview::next::camera::FreeCamera;
     use blam_tags::math::RealPoint3d;
+
+    /// The exposure reaches the imposters through `k_ps_wetness_coefficients.y`
+    /// (M `0x140814A20`): at the default 0 stops `g_exposure.r` is 1/8 (the
+    /// lit target's three stops down), so `.y` is 1.3/8; the old constant 1
+    /// (the control) drew the imposters 2^3/1.3 too bright beside instances
+    /// that take `g_exposure`. One stop up doubles it; `.x`, `.z`, `.w` stay 1.
+    #[test]
+    fn the_imposters_take_the_exposure_through_wetness_y() {
+        let at = |stops: f32| imposter_wetness(stops_exposure(stops)[0]);
+        assert_eq!(stops_exposure(0.0)[0], 0.125);
+        assert!((at(0.0)[1] - 1.3 / 8.0).abs() < 1e-6, "{:?}", at(0.0));
+        assert_ne!(at(0.0), [1.0; 4], "the control: the constant the imposters took before");
+        assert!((at(1.0)[1] - 2.0 * at(0.0)[1]).abs() < 1e-6);
+        assert_eq!([at(1.0)[0], at(1.0)[2], at(1.0)[3]], [1.0; 3]);
+        let imposters = ReachImposters::default();
+        imposters.set_exposure_stops(1.5);
+        assert_eq!(f32::from_bits(imposters.stops.load(Ordering::Relaxed)), 1.5);
+    }
 
     /// The dword's bytes in D3DCOLOR order and the polygon's colour: 0x77F46740
     /// is exponent 0x77 (2^−2) over (0xF4, 0x67, 0x40); read in memory order
@@ -571,7 +617,7 @@ mod tests {
         assert_eq!(selection.visible(&at(200.0, std::f32::consts::PI)), vec![(7, 1.0)]);
         assert!(selection.visible(&at(50.0, std::f32::consts::PI)).is_empty());
         assert!(selection.visible(&at(200.0, 0.0)).is_empty(), "looking away");
-        assert!(ReachImposters { selection }.stages(&at(50.0, std::f32::consts::PI)).is_empty());
+        assert!(ReachImposters { selection, ..ReachImposters::default() }.stages(&at(50.0, std::f32::consts::PI)).is_empty());
     }
 
     /// With `BLAM_TEST_HREK` and a GPU, `20_sword_slayer` from outside, past

@@ -290,6 +290,10 @@ impl ReachPart {
             if let Some(decorators) = &self.decorator_stops {
                 decorators.store(stops.to_bits(), Ordering::Relaxed);
             }
+            // The imposters' `k_ps_wetness_coefficients.y` (1.3 · exposure).
+            if let Some(imposters) = &self.imposters {
+                imposters.set_exposure_stops(stops);
+            }
             if let Some(lighting) = &self.lighting {
                 lighting.lights.set_exposure(stops_exposure(stops)[0]);
             }
@@ -774,7 +778,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         let found = instance_imposters_load(&mut provider, level);
         let faded = apply_instance_fades(&mut out.scene, &out.origins, level, &found);
         let (first_instance, first_mesh) = (out.scene.instances.len() as u32, out.scene.meshes.len() as u32);
-        let (imposters, built) = reach_imposters_layer(&mut out.scene, &found, &tag_source, &mut shaders);
+        let (imposters, built) = reach_imposters_layer(&mut out.scene, &found, &tag_source, &mut shaders, stops);
         name_layer(out, layers.len() as u16, first_instance..out.scene.instances.len() as u32, first_mesh);
         layers.push("reach instance imposters");
         notes.extend(built.notes.iter().cloned());
@@ -1273,6 +1277,10 @@ mod tests {
             // from both sides.
             if let Some(normal) = own.first().and_then(|&i| first_normal(scene, i)) {
                 cameras.extend([1.0f32, -1.0].map(|side| facing_camera(&bounds, normal.map(|c| c * side))));
+                // Indoors (a fountain under a ceiling, sword_slayer's water)
+                // the camera three radii out may stand past a wall or roof:
+                // the same view from just outside the bounds.
+                cameras.extend([1.0f32, -1.0].map(|side| facing_camera_at(&bounds, normal.map(|c| c * side), 1.2)));
             }
             // A drawable that fades by distance (a decorator block, gone past
             // its last LOD end plus its radius) may be past it from the
@@ -1351,9 +1359,18 @@ mod tests {
         let instance = scene.scene.instances.get(i as usize)?;
         let desc = &scene.scene.meshes.get(instance.mesh.0 as usize)?.desc;
         let part = desc.parts.first()?;
+        // A water vertex carries its triangle's three corners at POSITION0..
+        // (every vertex of a triangle the same): its own point is the corners
+        // blended by its `bc` (`reach_water_position`).
+        let water = desc.layout.id() == crate::app::model_preview::next::games::reach::water::reach_water_layout().id();
         let at = |k: u32| -> Option<[f32; 3]> {
-            let index = *desc.indices.get((part.index_start + k) as usize)?;
-            let p = super::super::scene_build::mesh_vertex_position(desc, index as usize);
+            let index = *desc.indices.get((part.index_start + k) as usize)? as usize;
+            let p = if water {
+                let stride = desc.layout.stride as usize;
+                crate::app::model_preview::next::games::reach::water::reach_water_position(desc.vertices.get(index * stride..(index + 1) * stride)?)
+            } else {
+                super::super::scene_build::mesh_vertex_position(desc, index)
+            };
             Some(crate::app::model_preview::next::scene::bounds::transform_point(&instance.transform, p))
         };
         let (a, b, c) = (at(0)?, at(1)?, at(2)?);
@@ -1365,9 +1382,14 @@ mod tests {
 
     /// A camera on `normal`'s side of `bounds`, looking back at its centre.
     fn facing_camera(bounds: &Aabb, normal: [f32; 3]) -> crate::app::model_preview::next::camera::FreeCamera {
+        facing_camera_at(bounds, normal, 3.0)
+    }
+
+    /// [`facing_camera`] at `radii` times the bounds' radius (at least 1).
+    fn facing_camera_at(bounds: &Aabb, normal: [f32; 3], radii: f32) -> crate::app::model_preview::next::camera::FreeCamera {
         let mut camera = super::super::scene_build::aim_at_bounds(bounds);
         let centre = bounds.center();
-        let distance = (bounds.radius() * 3.0).max(1.0);
+        let distance = (bounds.radius() * radii).max(1.0);
         let at = [centre[0] + normal[0] * distance, centre[1] + normal[1] * distance, centre[2] + normal[2] * distance];
         camera.position = super::super::scene_build::point3d(at);
         camera.yaw = (-normal[1]).atan2(-normal[0]);
@@ -1551,6 +1573,15 @@ mod tests {
             if groups.is_empty() {
                 assert!(!expected, "{scenario}: no {what} composed: {:?}", part.notes.iter().filter(|n| n.contains("layers") || n.contains("decals")).take(5).collect::<Vec<_>>());
                 continue;
+            }
+            if what == "water" {
+                for note in part.notes.iter().filter(|n| n.starts_with("water")) {
+                    println!("  note: {note}");
+                }
+                for group in &groups {
+                    let bounds = group_bounds(&scene, group);
+                    println!("  water {:?}: bounds {:?}..{:?}, first normal {:?}", group.first(), bounds.min, bounds.max, group.first().and_then(|&i| first_normal(&scene, i)));
+                }
             }
             let shown = own_views_change(&level, &scene, &frame, &gpu, &mut caches, &groups, what);
             println!("  control: {shown} of {} {what}s change their own view", groups.len());
@@ -2470,8 +2501,25 @@ mod tests {
             assert!(passes.pass(crate::app::model_preview::next::games::halo3::water::WATER_ENTRY, VertexKind::World).is_none(), "the control: Halo 3's entry");
         }
         let frame = part.frame();
-        let without_copy = FrameDesc { stages: frame.stages.iter().filter(|s| s.name != "reach water scene copy").cloned().collect(), ..frame.clone() };
-        assert_eq!(without_copy.stages.len() + 1, frame.stages.len(), "one scene copy stage");
+        // Without the copy: the copy target cleared to a colour no scene
+        // shows. Only leaving the copy out is no control: frame targets
+        // live on between frames, so the target would still hold the last
+        // frame's copy (the same view's lit scene) and agree by construction.
+        let without_copy = {
+            use crate::app::model_preview::next::games::reach::level_frame::SCENE_COPY_TARGET;
+            use crate::app::model_preview::next::stages::desc::{ClearValues, StageKind, TargetSet};
+            let mut stages = frame.stages.clone();
+            let at = stages.iter().position(|s| s.name == "reach water scene copy").expect("one scene copy stage");
+            stages[at] = StageDesc {
+                name: "reach water scene copy cleared",
+                kind: StageKind::Clear,
+                targets: TargetSet { color: vec![SCENE_COPY_TARGET], depth: None, inputs: Vec::new() },
+                clear: Some(ClearValues { color: Some([8.0, 0.0, 8.0, 1.0]), depth: None, stencil: None }),
+                ..StageDesc::default()
+            };
+            FrameDesc { stages, ..frame.clone() }
+        };
+        assert_eq!(without_copy.stages.iter().filter(|s| s.name == "reach water scene copy").count(), 0, "one scene copy stage");
         let mut caches = ResourceCaches::new(&gpu, Budget { limit_bytes: u64::MAX });
         let (mut shown, mut refracted) = (0usize, 0usize);
         for &i in waters.iter().take(6) {

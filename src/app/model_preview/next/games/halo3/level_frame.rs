@@ -20,10 +20,11 @@
 //! | 16b | lightshafts (when the tag enables them) | composite → albedo, bloom source/a, scene copy → LDR | `camera_fx::LightshaftChain` |
 //!
 //! Choices a reader should know:
-//! - The lit passes compute their own albedo (`actually_calc_albedo` = 1,
-//!   as the GL preview draws Halo 3): the albedo stage lays depth for the
-//!   equal-depth lit passes and fills the targets decals blend into, but no
-//!   lit pass reads it back.
+//! - An opaque method's lit passes read the albedo stage's targets back
+//!   (`albedo_texture`, `normal_texture`: [`albedo_stage_texture`]), as the
+//!   game does; that is how the post-albedo decals reach the picture. Only
+//!   blended methods compute their own albedo (`maybe_calc_albedo` with
+//!   `actually_calc_albedo` = 1).
 //! - The HDR target is `Rgba16Float`: it holds the lit pass's RT0 (`E·L`)
 //!   unclamped, so the composite clamps it for "LDR" and the threshold reads
 //!   it for "HDR"; RT1 (`E·L/128`) still has a target so the pass's second
@@ -1423,6 +1424,9 @@ impl Halo3MaterialBuilder {
             let source = BitmapSource { source: self.source.clone(), path: path.clone(), image: *image, kind };
             return source.texture(*sampler);
         }
+        if let Some(frame) = albedo_stage_texture(name, kind) {
+            return frame;
+        }
         let name = name.strip_prefix("GlobalTexture_").unwrap_or(name);
         let lightmap = self.state.lightmap(request.key.bsp);
         let clamp = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
@@ -1593,6 +1597,23 @@ pub fn frame_texture_named(name: &str) -> Option<MaterialTexture> {
         _ => return None,
     };
     Some(MaterialTexture::frame(target, SamplerState::point_clamp()))
+}
+
+/// The albedo stage's targets as the structure's lit passes read them back.
+/// An opaque method compiles without `maybe_calc_albedo` (`sub_140C587A0`),
+/// so `get_albedo_and_normal` (`entry_points.fx`) takes `albedo =
+/// albedo_texture.Load(vpos)` and `bump_normal = normal_texture.Load(vpos) ×
+/// 2 − 1`: the targets the albedo stage and the post-albedo decals wrote
+/// (`hlsl_constant_persist.fx` declares both with `PIXEL_TEXTURE`, unprefixed).
+/// A blended method's `else` branch names them too. Only these two: the
+/// structure draws in stages that hold the depth and the scene copy as
+/// attachments or not at all.
+pub fn albedo_stage_texture(name: &str, kind: InterfaceTextureKind) -> Option<MaterialTexture> {
+    let name = name.strip_prefix("GlobalTexture_").unwrap_or(name);
+    if kind != InterfaceTextureKind::D2 || !matches!(name, "albedo_texture" | "normal_texture") {
+        return None;
+    }
+    frame_texture_named(name)
 }
 
 /// One render-method pass a B-8 layer draws (water's `static_per_vertex`,
@@ -2176,6 +2197,21 @@ mod tests {
         assert_eq!(frame_texture_named("tex_scene_depth").and_then(|t| t.frame_target()), Some(TargetRef::Depth));
         assert_eq!(frame_texture_named("normal_texture").and_then(|t| t.frame_target()), Some(NORMAL_TARGET));
         assert!(frame_texture_named("UserParameterTexture_base_map").is_none());
+    }
+
+    /// The structure's lit passes read the albedo stage's two targets back;
+    /// the frame's other targets (depth, the scene copy), a bitmap and a
+    /// binding of another kind are not answered here.
+    #[test]
+    fn structure_lit_passes_read_the_albedo_stage_targets() {
+        let target = |name: &str, kind| albedo_stage_texture(name, kind).and_then(|t| t.frame_target());
+        assert_eq!(target("albedo_texture", InterfaceTextureKind::D2), Some(ALBEDO_TARGET));
+        assert_eq!(target("normal_texture", InterfaceTextureKind::D2), Some(NORMAL_TARGET));
+        assert_eq!(target("GlobalTexture_albedo_texture", InterfaceTextureKind::D2), Some(ALBEDO_TARGET));
+        for name in ["depth_buffer", "scene_ldr_texture", "UserParameterTexture_base_map", "lightprobe_texture_array"] {
+            assert!(albedo_stage_texture(name, InterfaceTextureKind::D2).is_none(), "{name}");
+        }
+        assert!(albedo_stage_texture("albedo_texture", InterfaceTextureKind::Cube).is_none());
     }
 
     /// Only the sorted transparents stage is read-only depth (patchy fog

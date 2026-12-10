@@ -1112,6 +1112,37 @@ mod tests {
             layer_changes_the_picture(&["levels\\multi\\guardian\\guardian", "levels\\multi\\riverworld\\riverworld"], tags, "decals", 30, "halo3_decals_change_the_level_picture", &decal_cameras);
         }
 
+        /// What lets the post-albedo decals show: the structure's opaque lit
+        /// passes read the albedo stage's target back (`albedo_texture.Load`,
+        /// `get_albedo_and_normal`), as the game's do. Counts the structure
+        /// materials whose static lighting binds the albedo target; the
+        /// control, their albedo entry, must bind it nowhere (it writes it).
+        #[test]
+        fn halo3_structure_lit_passes_read_the_albedo_target() {
+            use crate::app::model_preview::next::games::halo3::level_frame::{ALBEDO, ALBEDO_TARGET};
+            use crate::app::model_preview::next::scene::MaterialId;
+            let Some((loaded, _gpu)) = kit_level("levels\\multi\\guardian\\guardian", "halo3_structure_lit_passes_read_the_albedo_target") else { return };
+            let scene = &loaded.scene.scene;
+            let mut materials: Vec<MaterialId> = scene
+                .instances
+                .iter()
+                .filter(|i| i.tags.intersects(DrawableTags::STRUCTURE.union(DrawableTags::INSTANCE)))
+                .flat_map(|i| scene.meshes[i.mesh.0 as usize].desc.parts.iter().map(|p| p.material))
+                .collect();
+            materials.sort_by_key(|m| m.0);
+            materials.dedup();
+            let reads = |entry: EntryName| {
+                materials
+                    .iter()
+                    .filter(|m| scene.materials[m.0 as usize].passes.textures(entry).iter().any(|t| t.frame_target() == Some(ALBEDO_TARGET)))
+                    .count()
+            };
+            let (lit, albedo) = (reads(STATIC_LIGHTING), reads(ALBEDO));
+            println!("guardian: {} structure materials; static lighting reads the albedo target in {lit}, the albedo entry in {albedo}", materials.len());
+            assert!(lit > 0, "no structure lit pass reads the albedo target");
+            assert_eq!(albedo, 0, "the albedo entry writes the target it would read");
+        }
+
         #[test]
         fn halo3_decorators_change_the_level_picture() {
             layer_changes_the_picture(
