@@ -37,9 +37,14 @@
 //!    Halo 3's depth-only mirror material (`games::halo3::shadows`)
 //!    `[deviation: the materials' own shadow_generate entry, which alpha
 //!    tests, is not used; alpha-tested casters shadow whole]`. The camera is
-//!    the GL preview's `H4ShadowCamera` box: the sphere's width across, from
-//!    the light plane at the sphere's near side 1.2 diameters along the
-//!    light ([`caster_view`]). One map side for every caster
+//!    the sphere's width across, from the light plane at the sphere's near
+//!    side to the game's reach past the centre ([`shadow_reach`]: 3 radii,
+//!    a biped's from its height along the light, `object_shadow_visible` X
+//!    `0x83A98470`); the apply box is the game's, from the centre to that
+//!    reach ([`caster_view`]). (The GL preview's box stopped 1.2 diameters
+//!    from the light plane, 1.4 radii past the centre: a slanting light's
+//!    shadow fell past it, and what fell inside sat where the falloff had
+//!    all but faded it.) One map side for every caster
 //!    (`CalculateShadowMode` X `0x83A99550`, mode 8 at resolution 1: 264
 //!    texels, the GL preview's) `[deviation: compute_object_shadow_
 //!    resolution's per-caster size is not modelled]`.
@@ -96,7 +101,7 @@ pub const VARIANCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 pub const VSM: [f32; 3] = [0.002, 1.51, 4.0];
 /// `FADE_RESCALE`, `FADE_REOFFSET` (the GL preview's `h4::shadow::FADE`).
 pub const FADE: [f32; 2] = [2.0, -0.5];
-/// The box's length along the light, in diameters (the GL preview's).
+/// `object_shadow_visible`'s 1.2 on a biped's reach ([`shadow_reach`]).
 pub const BOX_DIAMETERS: f32 = 1.2;
 
 /// The mirrors' own bit (the generate stage selects it), and the apply
@@ -196,23 +201,53 @@ pub fn knockout(light: &Halo4ObjectLight) -> f32 {
     (visibility / 0.95).clamp(0.0, 1.0)
 }
 
-/// The GL preview's `H4ShadowCamera` box as the generate's orthographic
-/// view (direct reversed depth: 1 at the light plane, 0 at the far end) and
-/// the apply's box: `direction` from the light, the sphere at `center`.
-pub fn caster_view(direction: [f32; 3], center: [f32; 3], radius: f32) -> (View, ShadowBox) {
-    let d = normalize(direction).unwrap_or([0.0, 0.0, -1.0]);
-    let r = radius.max(2e-4);
+/// The light frame `object_shadow_visible` (X `0x83A98470`) builds about
+/// `d` (from the light): `up = normalize(d × left3d)`, `d × backward3d`
+/// when `|left3d · d| ≥ 0.9`; and `up × d`.
+fn light_axes(d: [f32; 3]) -> ([f32; 3], [f32; 3]) {
     let side = if dot(d, [0.0, 1.0, 0.0]).abs() >= 0.9 { [-1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
     let up = normalize(cross(d, side)).unwrap_or([0.0, 0.0, 1.0]);
-    let left = cross(up, d);
-    let depth = BOX_DIAMETERS * 2.0 * r;
+    (up, cross(up, d))
+}
+
+/// How far past its centre, along the light, a caster's box reaches
+/// (`object_shadow_visible` X `0x83A98470`, the light geometry's far
+/// distance): 3 radii, or for a biped 1.2 times the way along the light
+/// from its highest point across the light frame (`c.z + |(up × d).z|·r`)
+/// down to the plane of its lowest (`c.z − r`). The game takes the biped's
+/// rule also when the call's last flag is clear `[inferred: the
+/// third-person call sets it]`; a light that does not fall takes 3 radii
+/// `[guard: the game divides by −d.z]`.
+pub fn shadow_reach(biped: bool, direction: [f32; 3], radius: f32) -> f32 {
+    let r = radius.max(2e-4);
+    let d = normalize(direction).unwrap_or([0.0, 0.0, -1.0]);
+    let fall = -d[2];
+    if !biped || fall <= 1e-4 {
+        return 3.0 * r;
+    }
+    let (_, across) = light_axes(d);
+    BOX_DIAMETERS * (across[2].abs() * r + r) / fall
+}
+
+/// The generate's orthographic view (direct reversed depth: 1 at the light
+/// plane, 0 at the far end) and the apply's box: `direction` from the
+/// light, the sphere at `center`. The map runs from the light plane at the
+/// sphere's near side to `reach` past the centre; the box, as the game's
+/// (`object_shadow_visible`: centred `reach / 2` along the light, half
+/// lengths `reach / 2`, `r`, `r`), from the centre to `reach` past it.
+pub fn caster_view(direction: [f32; 3], center: [f32; 3], radius: f32, reach: f32) -> (View, ShadowBox) {
+    let d = normalize(direction).unwrap_or([0.0, 0.0, -1.0]);
+    let r = radius.max(2e-4);
+    let (up, left) = light_axes(d);
+    let reach = reach.max(r);
+    let depth = r + reach;
     // The eye 1 wu behind the light plane; near = 1, far = 1 + depth.
     let eye: [f32; 3] = std::array::from_fn(|k| center[k] - d[k] * (r + 1.0));
     let (near, far) = (1.0, 1.0 + depth);
     let projection: Mat4 = [[1.0 / r, 0.0, 0.0, 0.0], [0.0, 1.0 / r, 0.0, 0.0], [0.0, 0.0, 1.0 / (far - near), 0.0], [0.0, 0.0, far / (far - near), 1.0]];
     let view = View { position: eye, view: look_along(eye, d, up), projection, size: [SHADOW_SIDE; 2], forward: d, depth: DepthConvention::Direct };
-    let half = depth * 0.5;
-    let bounds = ShadowBox { forward: d, left, up, center: std::array::from_fn(|k| center[k] - d[k] * r + d[k] * half), extents: [half, r, r] };
+    let half = reach * 0.5;
+    let bounds = ShadowBox { forward: d, left, up, center: std::array::from_fn(|k| center[k] + d[k] * half), extents: [half, r, r] };
     (view, bounds)
 }
 
@@ -674,7 +709,8 @@ pub fn h4_object_shadows_layer(scene: &mut Scene, objects: &Halo3LevelObjects, l
             .fold(object.sphere.radius, f32::max);
         let light = lights.get(object.created as usize);
         let direction = light.map_or([0.0, 0.0, -1.0], shadow_direction);
-        let (view, bounds) = caster_view(direction, center, radius);
+        let reach = shadow_reach(object.kind == ObjectType::Biped, direction, radius);
+        let (view, bounds) = caster_view(direction, center, radius, reach);
         let mut mirrors = Vec::new();
         for &member in &family {
             for &source_index in by_object.get(&(member as u32)).into_iter().flatten() {
@@ -824,13 +860,31 @@ mod tests {
         assert_eq!(knockout(&light(None, 1.0)), 0.0, "no sun, no knockout");
     }
 
-    /// The box holds the sphere from the light plane down (the GL preview's
-    /// test): its top at t = 0, its middle at the map's centre, its bottom
-    /// inside; the box is centred 0.2 r past the sphere along the light.
+    /// The game's reach: 3 radii for anything but a biped; a biped's from
+    /// its height along the light, 1.2 r straight down and longer as the
+    /// light slants. The control: a crate and a biped under a slanting
+    /// light differ.
+    #[test]
+    fn the_reach_is_object_shadow_visibles() {
+        let down = [0.0, 0.0, -1.0];
+        assert!((shadow_reach(false, down, 0.5) - 1.5).abs() < 1e-6);
+        assert!((shadow_reach(true, down, 0.5) - 0.6).abs() < 1e-6, "{}", shadow_reach(true, down, 0.5));
+        let slant = [0.0, 0.6, -0.8];
+        let biped = shadow_reach(true, slant, 0.5);
+        // |left3d · d| = 0.6 < 0.9: up = normalize(d × left3d) = (1, 0, 0), up × d = (0, 0.8, 0.6).
+        assert!((biped - 1.2 * (0.6 * 0.5 + 0.5) / 0.8).abs() < 1e-4, "{biped}");
+        assert!(biped > shadow_reach(true, down, 0.5), "a slanting light reaches further");
+        assert_ne!(biped, shadow_reach(false, slant, 0.5), "the control: the biped's rule is its own");
+        assert_eq!(shadow_reach(true, [1.0, 0.0, 0.0], 0.5), 1.5, "a level light: 3 radii");
+    }
+
+    /// The map holds the sphere from the light plane down: its top at t =
+    /// 0, its middle at the map's centre, its bottom inside; the box runs
+    /// from the centre to the reach (a crate's 3 radii).
     #[test]
     fn the_box_holds_the_sphere_from_the_light_plane_down() {
         let center = [1.0, 2.0, 3.0];
-        let (view, bounds) = caster_view([0.0, 0.0, -1.0], center, 0.5);
+        let (view, bounds) = caster_view([0.0, 0.0, -1.0], center, 0.5, shadow_reach(false, [0.0, 0.0, -1.0], 0.5));
         let vp = view.view_projection();
         let clip = |p: [f32; 3]| -> [f32; 3] {
             let h: [f32; 4] = std::array::from_fn(|r| vp[0][r] * p[0] + vp[1][r] * p[1] + vp[2][r] * p[2] + vp[3][r]);
@@ -844,9 +898,11 @@ mod tests {
         assert!(bottom[2] > 0.0 && bottom[2] < 1.0, "{bottom:?}");
         let side = clip([1.5, 2.0, 3.0]);
         assert!((side[0].abs().max(side[1].abs()) - 1.0).abs() < 1e-4, "the sphere's width spans the map: {side:?}");
-        assert!((bounds.center[2] - (3.0 - 0.1)).abs() < 1e-5 && (bounds.extents[0] - 0.6).abs() < 1e-5);
-        let past = clip([1.0, 2.0, 1.0]);
-        assert!(past[2] < 0.0, "the control: past 1.2 diameters is outside the box");
+        assert!((bounds.center[2] - (3.0 - 0.75)).abs() < 1e-5 && (bounds.extents[0] - 0.75).abs() < 1e-5, "{bounds:?}");
+        let ground = clip([1.0, 2.0, 1.6]);
+        assert!(ground[2] > 0.0 && ground[2] < 1.0, "1.4 below the centre is inside the reach: {ground:?}");
+        let past = clip([1.0, 2.0, 1.4]);
+        assert!(past[2] < 0.0, "the control: past the reach is outside the map: {past:?}");
     }
 
     /// The blurs and the apply parse and validate; the cube faces out.
