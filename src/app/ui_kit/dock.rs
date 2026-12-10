@@ -56,7 +56,25 @@ pub(in crate::app) fn split_sidebar(area: Rect, width: f32, limits: SidebarLimit
     }
 }
 
-/// The sidebar's left edge: dragging it widens or narrows the sidebar, and
+/// Splits `area` into a sidebar `width` wide along its left edge, the
+/// handle, and the main card: [`split_sidebar`] mirrored, as a layers pane
+/// sits left of the canvas.
+pub(in crate::app) fn split_left_sidebar(area: Rect, width: f32, limits: SidebarLimits) -> SidebarSplit {
+    let width = clamp_sidebar_width(width, area.width(), limits);
+    let sidebar = Rect::from_min_max(area.min, egui::pos2(area.left() + width, area.bottom()));
+    let handle = Rect::from_min_max(
+        egui::pos2(sidebar.right(), area.top()),
+        egui::pos2(sidebar.right() + limits.gap, area.bottom()),
+    );
+    let main = Rect::from_min_max(egui::pos2(handle.right().min(area.right()), area.top()), area.max);
+    SidebarSplit {
+        main,
+        handle,
+        sidebar,
+    }
+}
+
+/// The sidebar's inner edge: dragging it widens or narrows the sidebar, and
 /// the main card takes what is left.
 pub(in crate::app) fn draw_sidebar_resize_handle(
     ui: &mut Ui,
@@ -82,7 +100,9 @@ pub(in crate::app) fn draw_sidebar_resize_handle(
         // From the width the sidebar is drawn at, so dragging back from a
         // clamp moves it at once.
         let shown = split.sidebar.width();
-        *width = clamp_sidebar_width(shown - response.drag_delta().x, page_width, limits);
+        // A sidebar on the left grows as its edge moves right.
+        let toward = if split.sidebar.left() < split.main.left() { 1.0 } else { -1.0 };
+        *width = clamp_sidebar_width(shown + toward * response.drag_delta().x, page_width, limits);
     }
 }
 

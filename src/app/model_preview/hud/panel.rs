@@ -18,7 +18,7 @@ use super::scene::{HiddenLayers, HudScene, HudSources, Look, SceneSettings, Widg
 use super::sources::{HudChoice, SKIN_NAMES, object_huds, resting_values, weapon_of_hud};
 use super::text::HudText;
 use crate::app::editor::DrawRevision;
-use crate::app::editor::fields::{BoxPart, draw_foundation_box, draw_resettable_box};
+use crate::app::editor::fields::{BoxPart, draw_foundation_card, draw_resettable_box};
 use crate::app::model_preview::gen3::shaders::{Gen3Pass, Gen3Sources};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::panel::{CardRows, name_cell, name_column_width, weapon_dropdown};
@@ -27,7 +27,9 @@ use crate::app::model_preview::state::ModelPreviewBackground;
 use crate::app::model_preview::{ModelPreviewSectionPart, SectionKind, draw_model_preview_section_with_header_wrap};
 use crate::app::TagSource;
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
-use crate::app::ui_kit::dock::{SidebarLimits, draw_sidebar_resize_handle, in_rect, sidebar_scroll_gutter, split_sidebar};
+use crate::app::ui_kit::dock::{
+    SidebarLimits, draw_sidebar_resize_handle, in_rect, sidebar_scroll_gutter, split_left_sidebar, split_sidebar,
+};
 use crate::app::ui_kit::style::{grid_line, hud_area_guide, hud_title_safe_guide};
 use crate::app::ui_kit::{
     ButtonIcon, foundation_block_text, foundation_group_bg, foundation_group_edge, foundation_section_bar,
@@ -59,6 +61,14 @@ const LOOKS: [(Look, &str, &str); 2] = [
     (Look::Game, "Game Shaders", "Each widget through the kit's own HUD shader, coloured and bent as in game."),
     (Look::Bitmaps, "Bitmaps Only", "Each widget's bitmap as it is, as Foundation shows them."),
 ];
+
+/// The Widgets pane, left of the preview.
+const WIDGETS_LIMITS: SidebarLimits = SidebarLimits {
+    min: 180.0,
+    max: 420.0,
+    min_main: 560.0,
+    gap: 8.0,
+};
 
 const SIDEBAR_LIMITS: SidebarLimits = SidebarLimits {
     min: 220.0,
@@ -161,6 +171,11 @@ pub(in crate::app) struct HudPreviewState {
     /// The widget picked, by collection and widget.
     selected: Option<(usize, usize)>,
     sidebar_width: f32,
+    /// The Widgets pane's width, left of the preview.
+    widgets_width: f32,
+    /// The HUDs folded shut in the Widgets pane, on a page that shows
+    /// several.
+    folded_huds: std::collections::HashSet<Layer>,
     built: Option<Built>,
     /// An object page's HUDs, for one revision of the page.
     choices: Option<(DrawRevision, Vec<HudChoice>)>,
@@ -221,6 +236,8 @@ impl Default for HudPreviewState {
             grid: HudGrid::Off,
             selected: None,
             sidebar_width: 280.0,
+            widgets_width: 260.0,
+            folded_huds: std::collections::HashSet::new(),
             built: None,
             choices: None,
             choice: 0,
@@ -312,7 +329,11 @@ impl HudPreviewState {
         let Some(built) = &self.built else {
             return;
         };
+        let (group, name) = name.split_once('/').map_or((None, name), |(group, widget)| (Some(group), widget));
         self.selected = built.hud.collections.iter().enumerate().find_map(|(index, collection)| {
+            if group.is_some_and(|group| group != collection.base.name) {
+                return None;
+            }
             collection.widgets.iter().position(|widget| widget.base.name == name).map(|widget| (index, widget))
         });
     }
@@ -666,7 +687,12 @@ fn draw_weapon_rows(ui: &mut Ui, rows: &mut CardRows, label_width: f32, state: &
 /// The screen's card and the sidebar, for what `state` has built.
 fn draw_page(ui: &mut Ui, state: &mut HudPreviewState) {
     let size = Vec2::new(ui.available_width().max(1.0), ui.available_height().max(240.0));
-    let (page, _) = ui.allocate_exact_size(size, Sense::hover());
+    let (whole, _) = ui.allocate_exact_size(size, Sense::hover());
+    // The Widgets pane left of the preview, as layers sit beside a canvas.
+    let left = split_left_sidebar(whole, state.widgets_width, WIDGETS_LIMITS);
+    draw_sidebar_resize_handle(ui, &left, whole.width(), &mut state.widgets_width, WIDGETS_LIMITS, "hud_preview_widgets_resize");
+    in_rect(ui, left.sidebar, "hud_preview_widgets_pane", |ui| draw_widgets_pane(ui, state));
+    let page = left.main;
     let split = split_sidebar(page, state.sidebar_width, SIDEBAR_LIMITS);
     draw_sidebar_resize_handle(ui, &split, page.width(), &mut state.sidebar_width, SIDEBAR_LIMITS, "hud_preview_resize");
     in_rect(ui, split.main, "hud_preview_screen_card", |ui| {
@@ -1182,16 +1208,28 @@ fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {
     let Some(built) = &state.built else {
         return;
     };
+    let selected = state.selected;
     let values = &mut state.values;
     let values_changed = !values.0.is_empty();
     let reset_values = draw_resettable_box(ui, "Values", "hud_preview_values", values_changed, |ui, part| {
         if part != BoxPart::Body {
             return;
         }
-        if built.inputs.is_empty() {
-            ui.weak("This HUD reads no game values.");
+        // Only the values the picked widget reads: the whole HUD's are too
+        // many to find one in.
+        let Some((collection, widget)) = selected else {
+            ui.weak("Pick a widget to set the game values it reads.");
+            return;
+        };
+        let Some(widget) = built.hud.collections.get(collection).and_then(|group| group.widgets.get(widget)) else {
+            return;
+        };
+        let reads: Vec<&String> =
+            built.inputs.iter().filter(|input| widget.base.external_inputs.contains(input)).collect();
+        if reads.is_empty() {
+            ui.weak(format!("{} reads no game values.", widget.base.name));
         }
-        for input in &built.inputs {
+        for input in reads {
             let mut value = values.get(input);
             let label = value_label(input);
             let shown = ui.label(label);
@@ -1241,7 +1279,17 @@ fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {
         state.clock_wanted = true;
     }
 
-    let mut states = game_states.clone();
+}
+
+/// The Widgets pane, left of the preview: every HUD shown, its widget
+/// groups (collections) and their widgets, like layers in an image
+/// editor. Each HUD, group and widget folds and shows or hides; a widget
+/// picked here is picked in the preview.
+fn draw_widgets_pane(ui: &mut Ui, state: &mut HudPreviewState) {
+    let Some(built) = &state.built else {
+        return;
+    };
+    let mut states = state.states.clone();
     states.insert(state.mode.condition().to_owned());
     // Another HUD, or other weapons, start with every layer shown and
     // none picked.
@@ -1249,97 +1297,250 @@ fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {
     if state.layers_of.as_ref() != Some(&layers_of) {
         state.hidden = HiddenLayers::default();
         state.expanded.clear();
+        state.folded_huds.clear();
         state.selected = None;
         state.layers_of = Some(layers_of);
     }
-    let HudPreviewState { selected, hidden, expanded, open_request, .. } = state;
-    draw_foundation_box(ui, "Widgets", "hud_preview_widgets", |ui, part| {
+    let HudPreviewState { selected, hidden, expanded, folded_huds, open_request, .. } = state;
+    // The same card as the sidebar's, its body filling the pane and
+    // scrolling the rows.
+    let bottom = ui.max_rect().bottom();
+    // Flush with the preview's top, as the sidebar's first card is: the box
+    // leaves a gap above itself for the card before it.
+    ui.add_space(-(8.0 - ui.spacing().item_spacing.y).max(0.0));
+    draw_foundation_card(ui, "Widgets", "hud_preview_widgets", |ui, part| {
         if part != BoxPart::Body {
             return;
         }
-        // On an object page, each HUD under a heading that opens it: the
-        // object's own, then each weapon's.
-        let mut layer = None;
-        for (collection_index, collection) in built.hud.collections.iter().enumerate() {
-            if layer != Some(collection.layer) {
-                layer = Some(collection.layer);
-                let heading = match WEAPON_SLOTS.iter().position(|(_, of)| *of == collection.layer) {
-                    Some(slot) => built.weapon_huds[slot].as_deref().map(|path| (WEAPON_SLOTS[slot].0, path)),
-                    None => built.hud_path.as_deref().map(|path| ("HUD", path)),
-                };
-                if let Some((title, path)) = heading {
-                    draw_layer_heading(ui, title, path, open_request);
-                }
-            }
-            let states = layer_states(collection.layer, &states);
-            let states = &*states;
-            let collection_hidden = why_hidden(&collection.base, states);
-            let is_open = expanded.contains(&collection_index);
-            let mut shown = !hidden.collections.contains(&collection_index);
-            let row = ui.horizontal(|ui| {
-                let (chevron, toggle) = ui.allocate_exact_size(Vec2::new(14.0, 18.0), Sense::click());
-                crate::app::ui_kit::paint_disclosure_chevron(ui, chevron.center(), if is_open { 1.0 } else { 0.0 });
-                let check = ui.baboon_checkbox(&mut shown, "").on_hover_text("Show or hide this group's widgets.");
-                // Faded when hidden; bold would override the fade.
-                let name = RichText::new(&collection.base.name);
-                let name = if collection_hidden.is_some() || !shown { name.weak() } else { name.strong() };
-                let label = ui.add(egui::Label::new(name).sense(Sense::click()));
-                (toggle.clicked() || label.clicked(), check.changed(), label)
+        let height = (bottom - ui.cursor().top() - 8.0).max(ROW_HEIGHT);
+        crate::app::ScrollArea::vertical()
+            .id_salt("hud_preview_widgets_body")
+            .auto_shrink([false, false])
+            .max_height(height)
+            .min_scrolled_height(height)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                draw_widget_rows(ui, built, &states, selected, hidden, expanded, folded_huds, open_request);
             });
-            let (toggled, checked, label) = row.inner;
-            if let Some(reason) = &collection_hidden {
-                label.on_hover_text(reason);
-            }
-            if toggled && !expanded.remove(&collection_index) {
-                expanded.insert(collection_index);
-            }
-            if checked && !shown {
-                hidden.collections.insert(collection_index);
-            } else if checked {
-                hidden.collections.remove(&collection_index);
-            }
-            if !is_open {
-                continue;
-            }
-            for (widget_index, widget) in collection.widgets.iter().enumerate() {
-                let key = (collection_index, widget_index);
-                let state_hidden = collection_hidden.clone().or_else(|| why_hidden(&widget.base, states));
-                let mut widget_shown = !hidden.widgets.contains(&key);
-                ui.horizontal(|ui| {
-                    ui.add_space(18.0);
-                    if ui.baboon_checkbox(&mut widget_shown, "").on_hover_text("Show or hide this widget.").changed() {
-                        if widget_shown {
-                            hidden.widgets.remove(&key);
-                        } else {
-                            hidden.widgets.insert(key);
-                        }
-                    }
-                    let text = RichText::new(&widget.base.name);
-                    let text = if state_hidden.is_some() || !widget_shown || !shown { text.weak() } else { text };
-                    let picked = *selected == Some(key);
-                    let mut response = ui.selectable_label(picked, text);
-                    if let Some(reason) = &state_hidden {
-                        response = response.on_hover_text(reason);
-                    }
-                    if response.clicked() {
-                        *selected = (!picked).then_some(key);
-                    }
-                });
-            }
-        }
     });
 }
 
-/// A heading over one HUD's groups in the Widgets card, with a button that
-/// opens that HUD definition (at `path`) in a tab of its own.
-fn draw_layer_heading(ui: &mut Ui, title: &str, path: &str, open_request: &mut Option<String>) {
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        let name = crate::core::tag_path::name(path);
-        ui.label(RichText::new(format!("{title}: {name}")).color(text_dark()).strong());
-        let open = crate::app::ui_kit::button_icons::icon_button(ui, ButtonIcon::Open, "Open this HUD definition", true, text_dark());
-        if open.clicked() {
-            *open_request = Some(path.to_owned());
+/// One row of the Widgets pane, `indent` steps in: a chevron that folds it
+/// (when it has children), a checkbox that shows or hides it, an optional
+/// HUD icon, its name and, for a HUD, a button that opens it. Returns
+/// whether the chevron or name toggled, whether the checkbox changed, and
+/// the name's response.
+struct RowLook<'a> {
+    indent: usize,
+    open: Option<bool>,
+    hud: bool,
+    name: &'a str,
+    weak: bool,
+    strong: bool,
+    picked: bool,
+}
+
+struct RowAction {
+    toggled: bool,
+    checked: bool,
+    clicked: bool,
+    opened: bool,
+    response: egui::Response,
+}
+
+const ROW_HEIGHT: f32 = 24.0;
+/// Around a HUD row's Open button: above, below and to its right.
+const HUD_BUTTON_INSET: f32 = 4.0;
+/// A HUD's row: its Open button with that inset above and below.
+const HUD_ROW_HEIGHT: f32 = crate::app::ui_kit::style::ICON_BUTTON_SIZE.y + 2.0 * HUD_BUTTON_INSET;
+
+fn draw_widget_row(ui: &mut Ui, look: &RowLook<'_>, shown: &mut bool) -> RowAction {
+    let height = if look.hud { HUD_ROW_HEIGHT } else { ROW_HEIGHT };
+    let (row, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
+    let painter = ui.painter().clone();
+    if look.picked {
+        painter.rect_filled(row, 0.0, ui.visuals().selection.bg_fill);
+    } else if look.hud {
+        painter.rect_filled(row, 0.0, foundation_section_bar());
+    } else if response.hovered() {
+        painter.rect_filled(row, 0.0, ui.visuals().widgets.hovered.weak_bg_fill);
+    }
+    painter.hline(row.x_range(), row.bottom(), Stroke::new(1.0, foundation_group_edge().gamma_multiply(0.5)));
+    let mut x = row.left() + 8.0 + look.indent as f32 * 14.0;
+    let mut toggled = false;
+    if let Some(open) = look.open {
+        let chevron = Rect::from_center_size(egui::pos2(x + 7.0, row.center().y), Vec2::splat(16.0));
+        let fold = ui.interact(chevron, response.id.with("fold"), Sense::click());
+        crate::app::ui_kit::paint_disclosure_chevron(ui, chevron.center(), if open { 1.0 } else { 0.0 });
+        toggled = fold.clicked();
+    }
+    x += 18.0;
+    let check_rect = Rect::from_min_size(egui::pos2(x, row.top()), Vec2::new(22.0, height));
+    // Children of their own, not scopes: a scope moves the list's next row
+    // up to its own bottom, overlapping a taller row's next one.
+    let check = ui
+        .new_child(egui::UiBuilder::new().max_rect(check_rect).layout(egui::Layout::left_to_right(egui::Align::Center)))
+        .baboon_checkbox(shown, "");
+    x += 24.0;
+    if look.hud {
+        let icon = Rect::from_center_size(egui::pos2(x + 8.0, row.center().y), Vec2::splat(16.0));
+        crate::app::ui_kit::tag_icons::paint_tag_icon_at(ui, Some(u32::from_be_bytes(*b"chdt")), Some(GameId::HaloReach), icon);
+        x += 22.0;
+    }
+    let mut opened = false;
+    let mut right = row.right() - 6.0;
+    if look.hud {
+        let size = crate::app::ui_kit::style::ICON_BUTTON_SIZE;
+        let button = Rect::from_min_size(egui::pos2(row.right() - HUD_BUTTON_INSET - size.x, row.top() + HUD_BUTTON_INSET), size);
+        let open = crate::app::ui_kit::button_icons::icon_button(
+            &mut ui.new_child(egui::UiBuilder::new().max_rect(button)),
+            ButtonIcon::Open,
+            "Open this HUD definition",
+            true,
+            text_dark(),
+        );
+        opened = open.clicked();
+        right = button.left() - 4.0;
+    }
+    let color = if look.weak || !*shown { text_dark().gamma_multiply(0.45) } else { text_dark() };
+    let font = if look.strong { FontId::new(13.0, egui::FontFamily::Name("bold".into())) } else { FontId::proportional(13.0) };
+    let font = if ui.fonts(|fonts| fonts.families().contains(&font.family)) { font } else { FontId::proportional(13.0) };
+    // One line, clipped at the row's end: a long name runs under the edge.
+    let galley = painter.layout_no_wrap(look.name.to_owned(), font, color);
+    painter.with_clip_rect(Rect::from_x_y_ranges(x..=right, row.y_range())).galley(
+        egui::pos2(x, row.center().y - galley.size().y * 0.5),
+        galley,
+        color,
+    );
+    let clicked = response.clicked() && !toggled && !check.changed() && !opened;
+    RowAction { toggled, checked: check.changed(), clicked, opened, response }
+}
+
+/// The Widgets pane's rows: on an object page each HUD (the object's own,
+/// then each weapon's) heads its groups; a single HUD's groups stand alone.
+#[allow(clippy::too_many_arguments)]
+fn draw_widget_rows(
+    ui: &mut Ui,
+    built: &Built,
+    states: &std::collections::HashSet<String>,
+    selected: &mut Option<(usize, usize)>,
+    hidden: &mut HiddenLayers,
+    expanded: &mut std::collections::HashSet<usize>,
+    folded_huds: &mut std::collections::HashSet<Layer>,
+    open_request: &mut Option<String>,
+) {
+    let mut layer = None;
+    // Whether the HUD the rows are under is folded (its groups skipped) and
+    // whether it has a row of its own (its groups indented under it).
+    let (mut hud_folded, mut hud_off, mut indent) = (false, false, 0);
+    for (collection_index, collection) in built.hud.collections.iter().enumerate() {
+        if layer != Some(collection.layer) {
+            layer = Some(collection.layer);
+            let heading = match WEAPON_SLOTS.iter().position(|(_, of)| *of == collection.layer) {
+                Some(slot) => built.weapon_huds[slot].as_deref(),
+                None => built.hud_path.as_deref(),
+            };
+            (hud_folded, hud_off, indent) = (false, false, 0);
+            if let Some(path) = heading {
+                let folded = folded_huds.contains(&collection.layer);
+                let mut shown = !hidden.huds.contains(&collection.layer);
+                // The icon says it is a HUD definition.
+                let name = crate::core::tag_path::name(path);
+                let action = draw_widget_row(
+                    ui,
+                    &RowLook { indent: 0, open: Some(!folded), hud: true, name, weak: false, strong: true, picked: false },
+                    &mut shown,
+                );
+                action.response.on_hover_text(path);
+                if action.toggled || action.clicked {
+                    if folded {
+                        folded_huds.remove(&collection.layer);
+                    } else {
+                        folded_huds.insert(collection.layer);
+                    }
+                }
+                if action.checked {
+                    if shown {
+                        hidden.huds.remove(&collection.layer);
+                    } else {
+                        hidden.huds.insert(collection.layer);
+                    }
+                }
+                if action.opened {
+                    *open_request = Some(path.to_owned());
+                }
+                (hud_folded, hud_off, indent) = (folded, !shown, 1);
+            }
         }
-    });
+        if hud_folded {
+            continue;
+        }
+        let states = layer_states(collection.layer, states);
+        let states = &*states;
+        let collection_hidden = why_hidden(&collection.base, states);
+        let is_open = expanded.contains(&collection_index);
+        let mut shown = !hidden.collections.contains(&collection_index);
+        let has_widgets = !collection.widgets.is_empty();
+        let action = draw_widget_row(
+            ui,
+            &RowLook {
+                indent,
+                open: has_widgets.then_some(is_open),
+                hud: false,
+                name: &collection.base.name,
+                weak: collection_hidden.is_some() || hud_off,
+                strong: false,
+                picked: false,
+            },
+            &mut shown,
+        );
+        if let Some(reason) = &collection_hidden {
+            action.response.on_hover_text(reason);
+        }
+        if (action.toggled || action.clicked) && !expanded.remove(&collection_index) {
+            expanded.insert(collection_index);
+        }
+        if action.checked {
+            if shown {
+                hidden.collections.remove(&collection_index);
+            } else {
+                hidden.collections.insert(collection_index);
+            }
+        }
+        if !is_open {
+            continue;
+        }
+        for (widget_index, widget) in collection.widgets.iter().enumerate() {
+            let key = (collection_index, widget_index);
+            let state_hidden = collection_hidden.clone().or_else(|| why_hidden(&widget.base, states));
+            let mut widget_shown = !hidden.widgets.contains(&key);
+            let picked = *selected == Some(key);
+            let action = draw_widget_row(
+                ui,
+                &RowLook {
+                    indent: indent + 1,
+                    open: None,
+                    hud: false,
+                    name: &widget.base.name,
+                    weak: state_hidden.is_some() || !shown || hud_off,
+                    strong: false,
+                    picked,
+                },
+                &mut widget_shown,
+            );
+            if let Some(reason) = &state_hidden {
+                action.response.clone().on_hover_text(reason);
+            }
+            if action.checked {
+                if widget_shown {
+                    hidden.widgets.remove(&key);
+                } else {
+                    hidden.widgets.insert(key);
+                }
+            }
+            if action.clicked {
+                *selected = (!picked).then_some(key);
+            }
+        }
+    }
 }

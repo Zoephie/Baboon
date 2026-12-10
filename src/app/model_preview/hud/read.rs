@@ -268,7 +268,7 @@ const GRENADE: &str = "<grenade>";
 
 /// Whose HUD a collection is part of: the page's own, or a weapon's the
 /// unit holds in hand or carries on its back.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub(crate) enum Layer {
     #[default]
     Own,

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use blam_tags::bitmap::{Bitmap, BitmapDefinition};
 
 use super::layout::{Affine, GameStates, Motion, Values, curvature_basis, lay_out, safe_area, still_moving};
-use super::read::{Curvature, HudDefinition, HudGlobals, Render, ScreenMode};
+use super::read::{Layer, Curvature, HudDefinition, HudGlobals, Render, ScreenMode};
 use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
 use crate::app::model_preview::common::image::Image;
 use crate::app::model_preview::gen3::shaders::Gen3Pass;
@@ -443,6 +443,8 @@ pub(crate) struct SceneSettings<'a> {
 /// editor. A group switched off hides every widget in it.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct HiddenLayers {
+    /// Whole HUDs switched off, on a page that shows several.
+    pub(crate) huds: std::collections::HashSet<Layer>,
     pub(crate) collections: std::collections::HashSet<usize>,
     pub(crate) widgets: std::collections::HashSet<(usize, usize)>,
 }
@@ -470,7 +472,9 @@ pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>
     let mut laid_out = lay_out(hud, mode, &curvature, states, values, motion, &|collection, widget| {
         image_of(&(collection, widget)).map(|image| (image.size, image.reach))
     });
-    laid_out.retain(|quad| !hidden.hides(quad.collection, quad.widget));
+    laid_out.retain(|quad| {
+        !hidden.huds.contains(&hud.collections[quad.collection].layer) && !hidden.hides(quad.collection, quad.widget)
+    });
     let moving = motion.animate
         && laid_out.iter().any(|quad| {
             hud.collections[quad.collection].widgets[quad.widget]

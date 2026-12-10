@@ -1257,8 +1257,13 @@ fn app_shots_of_a_hud_preview() {
         hud.layers_for_shot(&open, &hide);
         h.idle(5);
     }
-    // `BABOON_SHOT_SELECT` picks a widget by name, to show its outline
-    // and origin.
+    // `BABOON_SHOT_HIDE_NAV` hides the navigation pane, for a wider page.
+    if std::env::var_os("BABOON_SHOT_HIDE_NAV").is_some() {
+        h.app.views[id].navigation_hidden = true;
+        h.idle(10);
+    }
+    // `BABOON_SHOT_SELECT` picks a widget by name (or `group/widget`), to
+    // show its outline and origin.
     if let Ok(name) = std::env::var("BABOON_SHOT_SELECT") {
         let hud = &mut h.app.views[id].caches.model_previews.get_mut(&key).unwrap().hud;
         hud.select_for_shot(&name);
