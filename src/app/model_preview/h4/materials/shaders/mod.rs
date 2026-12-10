@@ -171,7 +171,7 @@ pub(crate) fn translate_pass_feeding(
     let shader = program
         .pass_function(technique, pass, stage_name)
         .ok_or_else(|| format!("no {stage_name} in {technique}/{pass}"))?;
-    translate(program, &shader.function, stage, &TranslateOptions { arguments: &shader.arguments, integer_inputs })
+    translate(program, &shader.function, stage, &TranslateOptions { arguments: &shader.arguments, integer_inputs, ..TranslateOptions::default() })
 }
 
 /// Which of an explicit shader's two stages a path names.

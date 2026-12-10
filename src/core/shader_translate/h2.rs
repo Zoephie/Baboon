@@ -34,7 +34,16 @@ pub(crate) struct TranslatedPixelShader {
     pub(crate) glsl: String,
     pub(crate) constants: Vec<ConstantBinding>,
     pub(crate) samplers: Vec<SamplerBinding>,
+    /// What the stage binds and reads, for [`Target::Wgpu450`].
+    pub(crate) interface: Option<crate::core::shader_interface::WgpuInterface>,
 }
+
+/// Each input's semantic: the vertex stage's `oD0`, `oD1`, `oT0`..`oT7` and fog.
+const WGPU_VARYINGS: [(&str, &str); 11] = [
+    ("v_color0", "COLOR0"), ("v_color1", "COLOR1"), ("v_tc0", "TEXCOORD0"), ("v_tc1", "TEXCOORD1"),
+    ("v_tc2", "TEXCOORD2"), ("v_tc3", "TEXCOORD3"), ("v_tc4", "TEXCOORD4"), ("v_tc5", "TEXCOORD5"),
+    ("v_tc6", "TEXCOORD6"), ("v_tc7", "TEXCOORD7"), ("v_fog", "FOG0"),
+];
 
 /// What the game's vertex stage hands the pixel stage. HLSL may write to its
 /// parameters and GLSL may not, so the body gets local copies.
@@ -51,6 +60,19 @@ pub(crate) fn translate(
     version_declaration: &str,
     options: &PixelShaderOptions,
 ) -> Result<TranslatedPixelShader, String> {
+    translate_for(Target::Gl330, source, version_declaration, options)
+}
+
+/// [`translate`] for `target`. `version_declaration` is OpenGL's; wgpu's
+/// stage is `#version 450`.
+pub(crate) fn translate_for(
+    target: Target,
+    source: &str,
+    version_declaration: &str,
+    options: &PixelShaderOptions,
+) -> Result<TranslatedPixelShader, String> {
+    // wgpu's text is rewritten from OpenGL's (`wgpu_pixel_stage`).
+    let version_declaration = if target == Target::Wgpu450 { "#version 330\n" } else { version_declaration };
     let source = strip_block_comments(&source.replace("\r\n", "\n"));
     let (header, section) = select_section(&source, &options.cases)?;
     if !section.contains("main(") {
@@ -132,7 +154,11 @@ pub(crate) fn translate(
     );
     glsl.push_str(&body);
     glsl.push_str("}\nvoid main() { out_color = pixel_main(); }\n");
-    Ok(TranslatedPixelShader { glsl, constants, samplers })
+    if target == Target::Wgpu450 {
+        let (glsl, interface) = wgpu_pixel_stage(&glsl, &WGPU_VARYINGS)?;
+        return Ok(TranslatedPixelShader { glsl, constants, samplers, interface: Some(interface) });
+    }
+    Ok(TranslatedPixelShader { glsl, constants, samplers, interface: None })
 }
 
 /// Split a file into its shared header and the section `cases` selects. A
@@ -499,5 +525,63 @@ mod tests {
             failures.len(),
             failures.join("\n")
         );
+    }
+
+    /// With `BLAM_TEST_H2EK`, every variant of every kit pixel shader the
+    /// OpenGL target translates also translates for wgpu and passes naga.
+    #[test]
+    fn wgpu_every_kit_pixel_shader_validates_in_naga() {
+        let Ok(root) = std::env::var("BLAM_TEST_H2EK") else {
+            eprintln!("skipping: BLAM_TEST_H2EK is not set");
+            return;
+        };
+        let shaders = std::path::Path::new(&root).join("rasterizer/pixel_shaders_dx9");
+        let (mut validated, mut failures) = (0usize, Vec::new());
+        for entry in std::fs::read_dir(&shaders).unwrap().flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|extension| extension != "psh") {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let source = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+            for (index, cases) in variants(&source).into_iter().enumerate() {
+                for alpha_test in [None, Some(AlphaTest { compare: AlphaCompare::Greater, reference: 0.5 })] {
+                    let options = PixelShaderOptions { cases: cases.clone(), alpha_test };
+                    if translate(&source, "#version 330\n", &options).is_err() {
+                        continue;
+                    }
+                    let shader = match translate_for(Target::Wgpu450, &source, "", &options) {
+                        Ok(shader) => shader,
+                        Err(error) => {
+                            failures.push(format!("{name}#{index}: {error}"));
+                            continue;
+                        }
+                    };
+                    match crate::core::hlsl::wgpu_tests::naga_check(&shader.glsl, crate::core::hlsl::emit::Stage::Pixel) {
+                        Ok(_) => validated += 1,
+                        Err(error) => failures.push(format!("{name}#{index}: {}", error.lines().take(3).collect::<Vec<_>>().join(" "))),
+                    }
+                }
+            }
+        }
+        eprintln!("NOTE H2 WGPU {validated} variants validated, {} failed", failures.len());
+        assert!(validated > 0, "no shaders under {}", shaders.display());
+        assert!(failures.is_empty(), "{} failed:\n{}", failures.len(), failures.join("\n"));
+    }
+
+    /// The fixture for wgpu: its uniforms in the block, its texture and
+    /// sampler apart and paired by the macro, its inputs at fixed locations.
+    #[test]
+    fn wgpu_a_pixel_shader_is_bound_by_the_convention() {
+        let shader = translate_for(Target::Wgpu450, FIXTURE, "", &Default::default()).unwrap();
+        let interface = shader.interface.clone().unwrap();
+        assert_eq!(interface.textures[0].name, "s0");
+        assert_eq!(interface.varyings.iter().find(|varying| varying.semantic == "FOG0").map(|varying| varying.location), Some(15));
+        crate::core::hlsl::wgpu_tests::naga_check(&shader.glsl, crate::core::hlsl::emit::Stage::Pixel)
+            .unwrap_or_else(|error| panic!("{error}\n{}", shader.glsl));
+        // The OpenGL text is no wgpu stage.
+        let gl = translate(FIXTURE, "#version 330\n", &Default::default()).unwrap();
+        assert!(gl.interface.is_none());
+        assert!(crate::core::hlsl::wgpu_tests::naga_check(&gl.glsl, crate::core::hlsl::emit::Stage::Pixel).is_err());
     }
 }

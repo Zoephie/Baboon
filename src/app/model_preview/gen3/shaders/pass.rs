@@ -356,6 +356,7 @@ mod patch_tests {
             uniforms: Vec::new(),
             textures: Vec::new(),
             attributes: Vec::new(),
+            interface: None,
         }
     }
 

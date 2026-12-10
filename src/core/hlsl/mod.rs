@@ -12,3 +12,6 @@
 pub(crate) mod emit;
 pub(crate) mod parse;
 pub(crate) mod pre;
+pub(crate) mod wgpu;
+#[cfg(test)]
+pub(crate) mod wgpu_tests;
