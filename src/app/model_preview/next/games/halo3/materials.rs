@@ -132,6 +132,23 @@ const PRT_SOURCES: [&str; 3] = ["static_prt_ambient", "static_prt_linear", "stat
 /// of a material with the entry, over what the object hides.
 pub const ACTIVE_CAMO: EntryName = EntryName("halo3_active_camo");
 
+/// A blended part's lit pass when the GL preview's blended sort puts it
+/// ahead of the camo (`blended_transparents`: the camo is one element of
+/// the far-to-near sort, at the object's origin): drawn before the camo,
+/// which then lays what the object hides over it ([`Halo3CamoSortedPart`]).
+pub const LIT_BEHIND_CAMO: EntryName = EntryName("halo3_lit_behind_camo");
+
+/// The shield impact (`render_object_shield_impact`, `shield_impact.hlsl`):
+/// every part of a material that takes it, extruded along its normals and
+/// added over the scene, while its object's shield shows
+/// ([`Halo3ShieldDraw`]). The material answers it with its procedural-UV
+/// pass where the winning settings ask for that (ODST).
+pub const SHIELD_IMPACT: EntryName = EntryName("halo3_shield_impact");
+
+/// The shield's procedural-UV pass, kept under its own name; drawn through
+/// [`SHIELD_IMPACT`].
+const SHIELD_IMPACT_PROCEDURAL: EntryName = EntryName("halo3_shield_impact_procedural_uv");
+
 /// What a material builds beyond the plain look's albedo and lit passes
 /// (SW-H3; the level and the plain object frame build neither).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -155,12 +172,16 @@ pub struct Halo3MaterialExtras {
     pub prt: bool,
     /// The `active_camo` pass ([`ACTIVE_CAMO`], SW-H3c).
     pub camo: bool,
+    /// The shield impact's passes ([`SHIELD_IMPACT`], S2-H3), for a
+    /// material the GL preview gives the shield (`takes_shield_impact`:
+    /// Halo 3's every part but a decal's).
+    pub shield: bool,
 }
 
 impl Halo3MaterialExtras {
     /// Everything the featured object frame draws (the object view's
     /// materials; the scene turns `prt` off where the frame shows none).
-    pub const FEATURED: Self = Self { decals: true, dynamic_light: true, self_shadow: true, prt: true, camo: true };
+    pub const FEATURED: Self = Self { decals: true, dynamic_light: true, self_shadow: true, prt: true, camo: true, shield: true };
 }
 
 /// The PRT stream beside the skinned vertex, as `Gen3PrtStream` uploads it:
@@ -403,6 +424,13 @@ pub fn dynamic_light_state(two_sided: bool) -> PassState {
         write_mask: [wgpu::ColorWrites::ALL.bits() as u8; 4],
         ..PassState::blended(BlendKey::new(Some(wgpu::BlendState { color: add, alpha: add })))
     }
+}
+
+/// The shield impact's state (`shield_impact`: `gen3_set_blend(Additive)`
+/// over the blended parts' state): `ONE, ONE` with the target's alpha kept,
+/// depth tested and not written, culled as the frame culls.
+pub fn shield_pass_state(two_sided: bool) -> PassState {
+    pass_state(LIT, Gen3Blend::Additive, two_sided)
 }
 
 /// The camo pass, as `camo_state(false, ..)` sets GL for Halo 3 (whose
@@ -727,20 +755,26 @@ pub fn material_texture(gen3: &Gen3Material, name: &str, kind: InterfaceTextureK
         return (texture.key, texture.source, texture.sampler);
     }
     if let Some(texture) = gen3.textures.iter().find(|texture| texture.uniform == name) {
-        let index = frame.filter(|at| *at < texture.frames.len());
-        let image = index.map_or_else(|| texture.image.clone(), |at| texture.frames[at].clone());
-        // A chosen image has no stored levels of its own here.
-        let mips = if index.is_some() { None } else { texture.mips.clone() };
-        let key = TextureKey::new(
-            &format!("<halo3 image {:x}>\\{:?}{}", Arc::as_ptr(&image) as usize, texture.texels, if mips.is_some() { " stored" } else { "" }),
-            index.unwrap_or(0) as u32,
-        );
-        let source: Arc<dyn TextureSource> = Arc::new(ImageSource { image, texels: texture.texels, mips });
-        return (key, source, sampler_state(texture));
+        return gen3_texture(texture, frame);
     }
     let key = TextureKey::new(&format!("<halo3 solid {kind:?}>"), 0);
     let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Point, anisotropy: 1, border: None };
     (key, Arc::new(SolidSource { kind }), sampler)
+}
+
+/// `texture` as a pass binds it, at image `frame` of its frames (an
+/// animation's pick; `None` the image itself, with its stored levels).
+pub fn gen3_texture(texture: &Gen3Texture, frame: Option<usize>) -> BoundTexture {
+    let index = frame.filter(|at| *at < texture.frames.len());
+    let image = index.map_or_else(|| texture.image.clone(), |at| texture.frames[at].clone());
+    // A chosen image has no stored levels of its own here.
+    let mips = if index.is_some() { None } else { texture.mips.clone() };
+    let key = TextureKey::new(
+        &format!("<halo3 image {:x}>\\{:?}{}", Arc::as_ptr(&image) as usize, texture.texels, if mips.is_some() { " stored" } else { "" }),
+        index.unwrap_or(0) as u32,
+    );
+    let source: Arc<dyn TextureSource> = Arc::new(ImageSource { image, texels: texture.texels, mips });
+    (key, source, sampler_state(texture))
 }
 
 /// A light's gel as the GL preview uploads it (`upload_image_linear` of
@@ -905,6 +939,21 @@ pub struct Halo3ObjectValues {
     /// material's screen maps read (`draw_pass`'s texture loop): the camo
     /// frame's (SW-H3c); `None` binds the plain fallback.
     pub behind: Option<TargetRef>,
+    /// The shield impact this material's object draws this frame, if its
+    /// shield shows (`shield_impact`'s per-object rule); `None`: no shield.
+    pub shield: Option<Halo3ShieldDraw>,
+}
+
+/// What a material's shield impact pass reads beyond the frame's values
+/// (`ShieldImpactDraw`, `draw_pass`'s shield values): the settings that win
+/// (the object's model's own, else the global ones the material carries),
+/// `shield_dynamic_quantities` (`gen3_shield_quantities`) and the object's
+/// posed `bound_sphere` (`gen3_bound_sphere`; `None` keeps the preview's).
+#[derive(Debug, Clone)]
+pub struct Halo3ShieldDraw {
+    pub settings: Arc<crate::app::model_preview::gen3::shaders::Gen3ShieldSettings>,
+    pub quantities: [f32; 4],
+    pub bound: Option<[f32; 4]>,
 }
 
 /// What a level object's draws read beyond the view and the probe (B-7's
@@ -1198,6 +1247,45 @@ impl Halo3Material {
                 Err(why) => return Err(why),
             }
         }
+        // `render_object_shield_impact`'s passes, for a material the GL
+        // preview gave the shield (`gen3_shield`): `shield_impact`, and
+        // `shield_impact_procedural_uv` where the kit has it (ODST).
+        if extras.shield && gen3.shield.is_some() {
+            for (entry, file) in [(SHIELD_IMPACT, "shield_impact"), (SHIELD_IMPACT_PROCEDURAL, "shield_impact_procedural_uv")] {
+                let mut own_stages = Vec::new();
+                let mut build = || -> Result<EntryPass, String> {
+                    let translated = shaders.object_explicit(file, &[])?;
+                    let interface = translated.interface.clone().ok_or_else(|| format!("{file}: a pass without an interface"))?;
+                    attributes_fed(&interface, extras.prt).map_err(|why| format!("{file}: {why}"))?;
+                    let mut stage_of = |id, kind: Stage| -> Result<_, String> {
+                        let kept = shaders.stage(id).ok_or_else(|| format!("{file}: a stage S-2 did not keep"))?;
+                        let text = patch_stage(&kept.source, kind, depth).map_err(|why| format!("{file}: {why}"))?;
+                        let stage = ShaderStage {
+                            label: "halo3 shield impact",
+                            source: StageSource::Glsl { source: Arc::from(text), fragment: kind == Stage::Pixel },
+                            entry: "main".to_owned(),
+                        };
+                        let id = stage.id();
+                        own_stages.push(stage);
+                        Ok(id)
+                    };
+                    let vertex = stage_of(translated.vertex, Stage::Vertex)?;
+                    let fragment = translated.fragment.map(|id| stage_of(id, Stage::Pixel)).transpose()?;
+                    let pass = PassRef { vertex, fragment, layout, interface: Some(interface.clone()), state: shield_pass_state(two_sided) };
+                    Ok(EntryPass { entry, pass, interface })
+                };
+                match build() {
+                    Ok(pass) => {
+                        passes.push(pass);
+                        stages.append(&mut own_stages);
+                        entries.push((entry, file.to_owned()));
+                    }
+                    // Halo 3's kit has no procedural pass: only ODST's settings ask for it.
+                    Err(_) if entry == SHIELD_IMPACT_PROCEDURAL => {}
+                    Err(why) => skipped.push(why),
+                }
+            }
+        }
         let self_shadow = extras.self_shadow.then(|| super::self_shadow::SelfShadowPasses::new(depth, two_sided).with_layout(layout));
         if let Some(own) = &self_shadow {
             stages.extend(own.stages().into_iter().cloned());
@@ -1225,6 +1313,32 @@ impl Halo3Material {
         self.entry_pass(ACTIVE_CAMO).is_some()
     }
 
+    /// Whether it draws the shield impact ([`SHIELD_IMPACT`]).
+    pub fn draws_shield(&self) -> bool {
+        self.entry_pass(SHIELD_IMPACT).is_some()
+    }
+
+    /// The global shield settings the GL preview gave it (`gen3_shield`),
+    /// which an object's own model's override replaces.
+    pub fn shield_settings(&self) -> Option<&Arc<crate::app::model_preview::gen3::shaders::Gen3ShieldSettings>> {
+        self.gen3.shield.as_ref().map(|shield| &shield.settings)
+    }
+
+    /// The pass [`SHIELD_IMPACT`] draws with `values`: none unless the
+    /// object's shield shows; the procedural-UV pass where its settings
+    /// ask for it and the material has one (`shield_impact`'s choice).
+    fn shield_entry(&self, values: Option<&Halo3ObjectValues>) -> Option<EntryName> {
+        let shield = values?.shield.as_ref()?;
+        let procedural = shield.settings.procedural && self.entry_pass(SHIELD_IMPACT_PROCEDURAL).is_some();
+        let entry = if procedural { SHIELD_IMPACT_PROCEDURAL } else { SHIELD_IMPACT };
+        self.entry_pass(entry).map(|_| entry)
+    }
+
+    /// The object view's values for this frame, if set.
+    fn object_values(&self) -> Option<Arc<Halo3ObjectValues>> {
+        self.object.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     /// The PRT entry its parts of PRT slot `slot` draw in place of [`LIT`]
     /// (`gen3_lit_pass`: the slot's pass where the method built one).
     pub fn prt_entry(&self, slot: usize) -> Option<EntryName> {
@@ -1249,6 +1363,12 @@ impl Halo3Material {
     /// Whether its parts draw among the transparents.
     pub fn blended(&self) -> bool {
         self.gen3.blend != Gen3Blend::Opaque
+    }
+
+    /// Its sort layer as the GL preview's blended sort reads it
+    /// (`layered_distance(material.sort_layer, ..)`).
+    pub fn gl_sort_layer(&self) -> crate::app::model_preview::common::sprites::GlobalSortLayer {
+        self.gen3.sort_layer
     }
 
     /// The entries it draws, with the render-method entry each translates.
@@ -1285,7 +1405,20 @@ impl Halo3Material {
     /// nodes first, the light a `dynamic_light` pass draws (`light`), then the
     /// object's change colour, the engine's globals, the material's own
     /// value, and its animations over whichever won.
-    fn value(&self, name: &str, values: &Halo3ObjectValues, light: Option<&Halo3PassLight>) -> Option<MemberValue> {
+    fn value(&self, name: &str, values: &Halo3ObjectValues, light: Option<&Halo3PassLight>, shield: Option<&Halo3ShieldDraw>) -> Option<MemberValue> {
+        // The shield impact's draw: its settings' values, its quantities and
+        // the object's sphere over whatever else would answer (`draw_pass`
+        // sets them after the others).
+        if let Some(shield) = shield {
+            if let Some(value) = shield.settings.values.get(name) {
+                return Some(MemberValue::Value(value.clone()));
+            }
+            match name {
+                "shield_dynamic_quantities" => return Some(MemberValue::Value(Gen3Value::Floats(shield.quantities))),
+                "bound_sphere" => return Some(MemberValue::Value(Gen3Value::Floats(shield.bound.unwrap_or(values.bound_sphere)))),
+                _ => {}
+            }
+        }
         match (name, light) {
             // `draw_pass`: the light's rows, else nothing (Halo 3 has no
             // inline lights in the object view).
@@ -1323,7 +1456,7 @@ impl Halo3Material {
     }
 
     /// `block` as this material fills it for `values`, lit by `light`.
-    fn block_bytes(&self, block: &UniformBlock, values: &Halo3ObjectValues, light: Option<&Halo3PassLight>) -> Vec<u8> {
+    fn block_bytes(&self, block: &UniformBlock, values: &Halo3ObjectValues, light: Option<&Halo3PassLight>, shield: Option<&Halo3ShieldDraw>) -> Vec<u8> {
         let mut bytes = vec![0u8; block.size as usize];
         for member in &block.members {
             if member.name == "Nodes" {
@@ -1331,7 +1464,7 @@ impl Halo3Material {
                 write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::FloatArray(rows)));
                 continue;
             }
-            if let Some(value) = self.value(&member.name, values, light) {
+            if let Some(value) = self.value(&member.name, values, light, shield) {
                 write_member(&mut bytes, member, &value);
             }
         }
@@ -1396,13 +1529,14 @@ impl Halo3Material {
             lights: Arc::from([]),
             self_shadow: None,
             behind: None,
+            shield: None,
         })
     }
 
     /// `interface`'s textures in binding order, each with the sampler of the
     /// slot its position names (the executor binds texture `i`'s sampler at
     /// sampler binding `i`, which the shader reads as slot `i`).
-    fn pass_textures(&self, interface: &WgpuInterface, values: &Halo3ObjectValues, light: Option<&Halo3PassLight>) -> Vec<MaterialTexture> {
+    fn pass_textures(&self, interface: &WgpuInterface, values: &Halo3ObjectValues, light: Option<&Halo3PassLight>, shield: Option<&Halo3ShieldDraw>) -> Vec<MaterialTexture> {
         let mut bindings: Vec<_> = interface.textures.iter().collect();
         bindings.sort_by_key(|binding| binding.binding);
         let resolved: Vec<(BoundTexture, u32)> = bindings
@@ -1412,6 +1546,11 @@ impl Halo3Material {
                     && let Some(gel) = light.and_then(|light| light.gel.as_ref())
                 {
                     return (gel_texture(gel), binding.sampler_slot);
+                }
+                // The shield's noise, from the settings that win (`draw_pass`:
+                // an object's own override binds its own noise).
+                if let Some(noise) = shield.and_then(|shield| shield.settings.textures.iter().find(|texture| texture.uniform == binding.name)) {
+                    return (gen3_texture(noise, None), binding.sampler_slot);
                 }
                 // `draw_pass`: `scene_ldr_texture` and the material's screen
                 // maps read `behind`, as is (`Gen3Targets` makes it NEAREST).
@@ -1470,6 +1609,10 @@ impl MaterialPasses for Halo3Material {
         if super::self_shadow::SelfShadowPasses::answers(entry) {
             return self.self_shadow.as_ref().and_then(|own| own.pass(entry));
         }
+        if entry == SHIELD_IMPACT {
+            let entry = self.shield_entry(self.object_values().as_deref())?;
+            return self.entry_pass(entry).map(|pass| pass.pass.clone());
+        }
         self.entry_pass(entry).map(|pass| pass.pass.clone())
     }
 
@@ -1483,10 +1626,16 @@ impl MaterialPasses for Halo3Material {
         if super::self_shadow::SelfShadowPasses::answers(entry) {
             return super::self_shadow::SelfShadowPasses::textures(entry);
         }
-        let Some(pass) = self.entry_pass(entry) else { return Vec::new() };
         let values = self.draw_values(draw);
+        let (entry, shield) = if entry == SHIELD_IMPACT {
+            let Some(own) = self.shield_entry(Some(&*values)) else { return Vec::new() };
+            (own, values.shield.as_ref())
+        } else {
+            (entry, None)
+        };
+        let Some(pass) = self.entry_pass(entry) else { return Vec::new() };
         let light = Self::entry_light(entry, &values);
-        self.pass_textures(&pass.interface, &values, light.as_ref())
+        self.pass_textures(&pass.interface, &values, light.as_ref(), shield)
     }
 
     /// The pass's block after the executor's header (which the patched
@@ -1495,10 +1644,16 @@ impl MaterialPasses for Halo3Material {
         if super::self_shadow::SelfShadowPasses::answers(entry) {
             return super::self_shadow::SelfShadowPasses::uniforms(&self.draw_values(draw));
         }
-        let Some(block) = self.entry_pass(entry).and_then(|pass| pass.interface.block.as_ref()) else { return Vec::new() };
         let values = self.draw_values(draw);
+        let (entry, shield) = if entry == SHIELD_IMPACT {
+            let Some(own) = self.shield_entry(Some(&*values)) else { return Vec::new() };
+            (own, values.shield.as_ref())
+        } else {
+            (entry, None)
+        };
+        let Some(block) = self.entry_pass(entry).and_then(|pass| pass.interface.block.as_ref()) else { return Vec::new() };
         let light = Self::entry_light(entry, &values);
-        self.block_bytes(block, &values, light.as_ref())
+        self.block_bytes(block, &values, light.as_ref(), shield)
     }
 
     fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
@@ -1546,6 +1701,78 @@ impl MaterialPasses for Halo3PrtPart {
 
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
         self.material.draw_uniforms(self.mapped(entry), draw)
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        self.material.stage(id)
+    }
+
+    fn sort_layer(&self) -> SortLayer {
+        self.material.sort_layer()
+    }
+}
+
+/// A blended part of an object that draws camo, as the GL preview's blended
+/// sort places it against the camo element (`blended_transparents`,
+/// `camo_sort_distance`): a part the sort draws ahead of the camo answers
+/// [`LIT_BEHIND_CAMO`] with its lit pass and [`LIT`] with nothing; a part
+/// drawn after answers [`LIT`] alone. Every other entry is the material's.
+/// The object view sets which each frame ([`Self::set_behind`]), as the
+/// view turns.
+pub struct Halo3CamoSortedPart {
+    pub material: Arc<Halo3Material>,
+    behind: std::sync::atomic::AtomicBool,
+}
+
+impl Halo3CamoSortedPart {
+    /// The part of `material`, drawn after the camo until set otherwise.
+    pub fn new(material: Arc<Halo3Material>) -> Self {
+        Self { material, behind: std::sync::atomic::AtomicBool::new(false) }
+    }
+
+    /// Whether the part draws ahead of the camo this frame.
+    pub fn set_behind(&self, behind: bool) {
+        self.behind.store(behind, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn behind(&self) -> bool {
+        self.behind.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The material's entry `entry` draws, if this part draws it this frame.
+    pub fn mapped(&self, entry: EntryName) -> Option<EntryName> {
+        camo_sorted_entry(entry, self.behind())
+    }
+}
+
+/// What a camo-sorted part draws for `entry`: its lit pass under [`LIT`]
+/// when drawn after the camo, under [`LIT_BEHIND_CAMO`] when `behind` (ahead
+/// of it), never both; any other entry as it is.
+pub fn camo_sorted_entry(entry: EntryName, behind: bool) -> Option<EntryName> {
+    if entry == LIT {
+        (!behind).then_some(LIT)
+    } else if entry == LIT_BEHIND_CAMO {
+        behind.then_some(LIT)
+    } else {
+        Some(entry)
+    }
+}
+
+impl MaterialPasses for Halo3CamoSortedPart {
+    fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+        self.mapped(entry).and_then(|entry| self.material.pass(entry, vertex))
+    }
+
+    fn merges_instances(&self, entry: EntryName) -> bool {
+        self.material.merges_instances(self.mapped(entry).unwrap_or(entry))
+    }
+
+    fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
+        self.mapped(entry).map_or_else(Vec::new, |entry| self.material.draw_textures(entry, draw))
+    }
+
+    fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+        self.mapped(entry).map_or_else(Vec::new, |entry| self.material.draw_uniforms(entry, draw))
     }
 
     fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
@@ -1897,6 +2124,35 @@ mod tests {
         assert_eq!(camo.write_mask[0], wgpu::ColorWrites::ALL.bits() as u8);
         assert_eq!(camo_pass_state(true).cull, CullKey::NONE);
         assert_ne!(camo.blend[0], pass_state(LIT, Gen3Blend::Opaque, false).blend[0], "the control: the lit pass does not blend");
+    }
+
+    /// The shield impact adds (`gen3_set_blend(Additive)`: `ONE, ONE`, the
+    /// target's alpha kept), depth tested and not written, culled as the
+    /// frame culls. The control: the camo's alpha blend is another state.
+    #[test]
+    fn the_shield_adds_over_the_scene() {
+        let shield = shield_pass_state(false);
+        assert!(!shield.depth_write);
+        assert_eq!(shield.blend[0], BlendKey::new(blend_state(Gen3Blend::Additive)));
+        assert_eq!(shield.write_mask[0], wgpu::ColorWrites::COLOR.bits() as u8);
+        assert_eq!(shield.cull, CullKey::BACK);
+        assert_eq!(shield_pass_state(true).cull, CullKey::NONE);
+        assert_ne!(shield.blend[0], camo_pass_state(false).blend[0]);
+    }
+
+    /// A blended part split against the camo answers its lit pass under
+    /// one entry only: [`LIT`] after the camo, [`LIT_BEHIND_CAMO`] ahead of
+    /// it, every other entry as it is (the material decides those). The
+    /// control: two distinct entries, so the stages cannot both draw it.
+    #[test]
+    fn a_camo_sorted_part_draws_its_lit_pass_once() {
+        let mapped = |behind: bool, entry| camo_sorted_entry(entry, behind);
+        assert_eq!(mapped(false, LIT), Some(LIT));
+        assert_eq!(mapped(false, LIT_BEHIND_CAMO), None);
+        assert_eq!(mapped(true, LIT), None);
+        assert_eq!(mapped(true, LIT_BEHIND_CAMO), Some(LIT));
+        assert_eq!(mapped(true, ACTIVE_CAMO), Some(ACTIVE_CAMO));
+        assert_ne!(LIT, LIT_BEHIND_CAMO, "the control: two entries");
     }
 
     /// `pass_of`'s clamp follows the occlusion ratio's write and leaves a

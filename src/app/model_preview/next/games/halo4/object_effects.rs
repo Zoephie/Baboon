@@ -26,8 +26,9 @@
 //! layer's `SetFeed`, so a bake at a later time from the same view keeps
 //! the earlier corners until the view moves (Halo 4's own-material slots
 //! are rebuilt: `H4Feed::invalidate`); the lead's line in notes-sw-h4b.md.
-//! Light volumes, cheap emitters and strips are not drawn (their GL steps
-//! are not ported here).
+//! Light volumes and point-to-point tracers draw in this stage too
+//! (`super::object_strips`, S2-H4); cheap emitters and gen3 strips are not
+//! drawn (their GL steps are not ported).
 
 use std::collections::HashMap;
 

@@ -232,7 +232,14 @@ fn build_object_scene(frame: &ModelGpuFrame, features: Option<&CeSpriteSlots>) -
     let opaque_layer = frame.dx9_lightmap_layer();
     for (index, resolved) in textures.iter().enumerate() {
         let outputs = frame.outputs_of(index);
-        let shows = |pass: &&Dx9DrawPass| pass.numeric.as_ref().is_none_or(|numeric| numeric.shows(&outputs));
+        // `draw_dx9_layer`: a pass the camo hides (`hidden_by_camo`: a
+        // transparent without `don't fade active-camouflage`, glass) is
+        // left out while camouflaged (SW-H2CE: the cyborg's `light shield`
+        // and `light shield generator` chicago shaders have `extra flags`
+        // 0, so no `don't fade active-camouflage`: the GL hides them, and
+        // the last run's 534 pixels drawn only here, bluer by 22 steps,
+        // are where they drew over the camo).
+        let shows = |pass: &&Dx9DrawPass| !(camouflaged && pass.hidden_by_camo) && pass.numeric.as_ref().is_none_or(|numeric| numeric.shows(&outputs));
         let mut built = (Vec::new(), Vec::new());
         let mut failed = None;
         let opaque_passes: &[Dx9DrawPass] = if camouflaged {
@@ -875,14 +882,35 @@ mod gate {
         vertices.get(index).map_or([0.0; 3], |vertex| vertex.position)
     }
 
-    /// Kit objects whose `light` attachments name a lens flare (SW-SP): the
-    /// landing beacons', the banshee's cockpit and wing lights, the plasma
-    /// grenade's; each at the time it is shot.
-    const FLARE_OBJECTS: [((&str, &str), f32); 4] = [
-        (("scenery\\landing beacon\\landing beacon", "scenery"), 0.0),
-        (("scenery\\blue landing beacon\\blue landing beacon", "scenery"), 0.0),
-        (("vehicles\\banshee\\banshee", "vehicle"), 0.0),
-        (("weapons\\plasma grenade\\plasma grenade", "equipment"), 0.0),
+    /// One flare candidate: the object, the time it is shot at, the opened
+    /// object's four inputs, and whether it is a null model framed from
+    /// [`PARTICLE_EYE`] (as the particle systems' candidates are).
+    struct FlareObject {
+        object: (&'static str, &'static str),
+        time: f32,
+        inputs: Option<[f32; 4]>,
+        framed: bool,
+    }
+
+    /// Kit objects whose `light` attachments name a lens flare (SW-SP),
+    /// each shot where its light is lit (SW-H2CE: the last run read every
+    /// one dark at t=0, "0 flare runs"; the tags, read with `blam-tag-shell
+    /// export`, say why):
+    /// - the landing beacons: the light's `primary scale` is `A out`, a
+    ///   period-1 cosine (`function` 2) from the lower colour (red, blue) at
+    ///   0 to black at 1, and it reads 1 at t=0. At t=0.7 the table's
+    ///   cosine (0.7 of a cycle a second, `PERIODIC_RATE`·`PERIODIC_CYCLES`
+    ///   / 1024) is near its trough: the light near its lower colour.
+    /// - the banshee: its cockpit and wing lights' `A out` is `one` scaled
+    ///   by input A (`scale function by` 1): black at rest, their upper
+    ///   colour with the inputs at 1.
+    /// - `light lens flare green`: no `primary scale` (it reads 1), green
+    ///   both bounds, on a single-marker model (framed from afar).
+    const FLARE_OBJECTS: [FlareObject; 4] = [
+        FlareObject { object: ("scenery\\landing beacon\\landing beacon", "scenery"), time: 0.7, inputs: None, framed: false },
+        FlareObject { object: ("scenery\\blue landing beacon\\blue landing beacon", "scenery"), time: 0.7, inputs: None, framed: false },
+        FlareObject { object: ("vehicles\\banshee\\banshee", "vehicle"), time: 0.0, inputs: Some([1.0; 4]), framed: false },
+        FlareObject { object: ("scenery\\light lens flare\\light lens flare green", "scenery"), time: 0.0, inputs: None, framed: true },
     ];
 
     /// The fewest pixels the flares must change for their gate to judge
@@ -904,12 +932,20 @@ mod gate {
     /// the flare-less control does not, nor the picture from a camera turned
     /// 0.3 radians. `Ok(false)` when the object draws no flare to judge
     /// (none lit, or all hidden), said.
-    fn flare_gate(source: &crate::core::source::TagSource, gpu: &Gpu, (model, kind): (&str, &str), time: f32) -> Result<bool, Vec<String>> {
+    fn flare_gate(source: &crate::core::source::TagSource, gpu: &Gpu, candidate: &FlareObject) -> Result<bool, Vec<String>> {
+        let FlareObject { object: (model, kind), time, inputs, framed } = *candidate;
         let label = format!("{model} flares");
         let shot = Shot { model: model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(kind.to_owned()) };
         let mut options = ShotOptions::new(GameId::HaloCe);
         options.dropped = DROPPED.iter().filter(|feature| **feature != "ce.lights").map(|feature| (*feature).to_owned()).collect();
         options.time = time;
+        options.inputs = inputs;
+        if framed {
+            let probe = shot_frame(source, &shot, &ShotOptions::new(GameId::HaloCe));
+            let (_, radius) = preview_center_radius(&probe.frame.preview);
+            let fit = 1.1 * radius / (PERSPECTIVE_FOV_Y * 0.5).tan();
+            options.scale = Some(fit / fit.max(PARTICLE_EYE));
+        }
         let loaded = shot_frame(source, &shot, &options);
         let frame = &loaded.frame;
         let built = ce_object_scene_with_features(frame).map_err(|why| vec![format!("{label}: the scene did not build: {why}")])?;
@@ -917,6 +953,16 @@ mod gate {
         let (runs, quads, left_out) = built.flares.as_ref().map_or((0, 0, 0), |flares| flares.feed.counts());
         eprintln!("NOTE {label}: {} lights, {runs} flare runs ({quads} sprites, {left_out} past the slots)", frame.preview.ce.lights.len());
         if quads == 0 {
+            // Where each light stops (SW-H2CE): no flare, dark or first
+            // person (no occlusion patch), or no sprite with alpha.
+            let view = crate::app::model_preview::common::view::camera_view_frame(&frame.camera);
+            let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
+            for (index, light) in frame.preview.ce.lights.iter().enumerate() {
+                let (outputs, colors) = frame.ce.state_of(light.object);
+                let patch = light.occlusion_patch(&outputs, &colors, bones, &view).is_some();
+                let sprites = light.sprites(&outputs, &colors, bones, &view, frame.time, 1.0).len();
+                eprintln!("NOTE {label}: light {index}: flare {}, outputs {outputs:?}, lit (patch) {patch}, {sprites} sprites", light.flare.is_some());
+            }
             eprintln!("NOTE {label}: no flare sprite at t={time}: not gated");
             return Ok(false);
         }
@@ -990,8 +1036,8 @@ mod gate {
             return;
         };
         let (mut failures, mut gated) = (Vec::new(), 0);
-        for (object, time) in FLARE_OBJECTS {
-            match flare_gate(&source, gpu, object, time) {
+        for candidate in &FLARE_OBJECTS {
+            match flare_gate(&source, gpu, candidate) {
                 Ok(true) => gated += 1,
                 Ok(false) => {}
                 Err(why) => {

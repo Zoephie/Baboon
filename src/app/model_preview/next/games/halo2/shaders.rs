@@ -24,9 +24,13 @@
 //!   view-projection. Then the pass's decal bias (`baboon_depth_bias`, the
 //!   GL `polygon_offset` of `depth_bias × DEPTH_UNITS`, which moves window
 //!   depth by `depth_bias`; reversed depth moves it the other way), then the
-//!   y turn every renderer stage makes (FrontFace `Cw`). Varyings computed
-//!   from `gl_Position` afterwards (the texaccum and frame-copy reads) so
-//!   read top-down texture coordinates, as wgpu's targets are.
+//!   y turn every renderer stage makes (FrontFace `Cw`). The turn keeps the
+//!   targets in GL's rows, so a varying computed from `gl_Position` (the
+//!   texaccum and frame-copy reads) must read GL's clip: the object path
+//!   ([`pass_stages`], SW-H2CE) turns after the GL `main`
+//!   ([`ClipTurn::AfterMain`]); read after the turn it would land on the
+//!   mirror row (`1 − v`). The level path ([`level_pass_stages`]) still
+//!   turns inside its clip function ([`ClipTurn::InClip`]).
 //!
 //! - **PRT** (SW-H2b): the PRT stages' cluster and weights inputs are rows
 //!   of [`H2_ATTRIBUTES`] (`TEXCOORD1`, `TEXCOORD2`: the level's world
@@ -146,6 +150,61 @@ vec4 baboon_shadow_clip(vec4 clip) {
 }
 ";
 
+/// Where a linked stage turns its clip position's y over.
+///
+/// SW-H2CE: the renderer's targets keep OpenGL's rows (the y turn,
+/// `camera/projection.rs`, finding 7: row 0 is the picture's bottom, as
+/// `gl_FragCoord` and a texture's `v` 0 are in both pictures). A stage that
+/// reads `gl_Position` after writing it (the texaccum and frame-copy reads:
+/// `LightmapTarget`, `Prt`, `Hologram`, the `*Target` lights, `ActiveCamo`,
+/// `Water`) must read GL's clip to sample its own pixel: read after the
+/// turn, `(y + w) / 2w` is `1 − v`, the mirror of its row. The object path
+/// turns after the stage's `main` (as Halo CE's `OBJECT_MAIN` does); the
+/// level path (LV-2's) keeps the turn in its clip function, unchanged here
+/// (the lead's call: notes-s2-h2ce.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipTurn {
+    /// `baboon_clip` / `baboon_shadow_clip` turn y themselves.
+    InClip,
+    /// The stage's `main` becomes `h2_stage_main`, and [`TURN_AFTER_MAIN`]
+    /// turns y once it returns.
+    AfterMain,
+}
+
+/// [`BABOON_CLIP`] without the y turn, for [`ClipTurn::AfterMain`].
+pub const BABOON_CLIP_HELD: &str = "\
+vec4 baboon_clip(vec3 p) {
+    vec4 clip;
+    if (baboon_draw_params.x > 0.5) {
+        clip = clip_position(p);
+        clip.z = (clip.w - clip.z) * 0.5;
+    } else {
+        clip = baboon_draw_view_projection * vec4(p, 1.0);
+    }
+    clip.z -= baboon_depth_bias * clip.w;
+    if (baboon_pin_far > 0.5) {
+        clip.z = 0.0;
+    }
+    return clip;
+}
+";
+
+/// [`BABOON_SHADOW_CLIP`] without the y turn, for [`ClipTurn::AfterMain`].
+pub const BABOON_SHADOW_CLIP_HELD: &str = "\
+vec4 baboon_shadow_clip(vec4 clip) {
+    clip.z = (clip.w - clip.z) * 0.5;
+    return clip;
+}
+";
+
+/// The `main` a [`ClipTurn::AfterMain`] stage ends with: the GL stage's
+/// own, then the renderer's y turn.
+pub const TURN_AFTER_MAIN: &str = "void main() {
+    h2_stage_main();
+    gl_Position.y = -gl_Position.y;
+}
+";
+
 /// The caster stage's clip write, as `Dx9VertexStage::ShadowCaster` writes it.
 pub const SHADOW_CASTER_WRITE: &str = "gl_Position = u_shadow_matrix * vec4(position, 1.0);";
 
@@ -193,8 +252,14 @@ fn is_ce(stage: Dx9VertexStage) -> bool {
     )
 }
 
-/// `pass` as linked wgpu stages, or why not.
+/// `pass` as linked wgpu stages for the object frame, or why not: its clip
+/// turned after its `main` ([`ClipTurn::AfterMain`]).
 pub fn pass_stages(pass: &Dx9DrawPass) -> Result<H2Stages, String> {
+    pass_stages_turned(pass, ClipTurn::AfterMain)
+}
+
+/// `pass` as linked wgpu stages turned as `turn` says, or why not.
+pub fn pass_stages_turned(pass: &Dx9DrawPass, turn: ClipTurn) -> Result<H2Stages, String> {
     if let Some(why) = refused_stage(pass.stage) {
         return Err(format!("{:?}: {why}", pass.stage));
     }
@@ -221,7 +286,7 @@ pub fn pass_stages(pass: &Dx9DrawPass) -> Result<H2Stages, String> {
     if pixel.contains("uniform sampler2D u_gel_map;") {
         pixel = pixel.replace(GEL_MASK_OUTPUT.0, GEL_MASK_OUTPUT.1);
     }
-    link(&vertex, &pixel)
+    link_parts(vertex_parts(&vertex, turn)?, &pixel)
 }
 
 /// A level pass (LV-2) as linked wgpu stages: [`pass_stages`], and a world
@@ -241,7 +306,7 @@ pub fn level_pass_stages(pass: &Dx9DrawPass) -> Result<H2Stages, String> {
             link(source, pass.fragment.glsl())
         }
         Some(source) if matches!(pass.stage, Dx9VertexStage::Decorator(_)) => link_translated(source, pass.fragment.glsl()),
-        _ => pass_stages(pass),
+        _ => pass_stages_turned(pass, ClipTurn::InClip),
     }
 }
 
@@ -293,7 +358,7 @@ fn uniform_member(rest: &str) -> Result<(String, Layout), String> {
 }
 
 /// The GL vertex text's parts (see the module doc).
-fn vertex_parts(gl: &str) -> Result<VertexParts, String> {
+fn vertex_parts(gl: &str, turn: ClipTurn) -> Result<VertexParts, String> {
     let mut parts = VertexParts::default();
     let mut lines = gl.lines();
     lines.next().filter(|line| line.starts_with("#version")).ok_or("the vertex stage has no #version line")?;
@@ -332,11 +397,17 @@ fn vertex_parts(gl: &str) -> Result<VertexParts, String> {
             continue;
         }
         if code.starts_with("void main()") {
-            parts.body.push_str(BABOON_CLIP);
+            let held = turn == ClipTurn::AfterMain;
+            parts.body.push_str(if held { BABOON_CLIP_HELD } else { BABOON_CLIP });
             if gl.contains("baboon_shadow_clip(") {
-                parts.body.push_str(BABOON_SHADOW_CLIP);
+                parts.body.push_str(if held { BABOON_SHADOW_CLIP_HELD } else { BABOON_SHADOW_CLIP });
             }
             mains += 1;
+            if held {
+                parts.body.push_str(&line.replacen("void main()", "void h2_stage_main()", 1));
+                parts.body.push('\n');
+                continue;
+            }
         }
         if line.contains("gl_Position = clip_position(") {
             parts.body.push_str(&line.replace("gl_Position = clip_position(", "gl_Position = baboon_clip("));
@@ -352,6 +423,9 @@ fn vertex_parts(gl: &str) -> Result<VertexParts, String> {
     }
     if clips != 1 {
         return Err(format!("the vertex stage writes its clip position {clips} times through clip_position"));
+    }
+    if turn == ClipTurn::AfterMain {
+        parts.body.push_str(TURN_AFTER_MAIN);
     }
     Ok(parts)
 }
@@ -411,8 +485,10 @@ fn with_block(pixel: &str, block: &str) -> Result<String, String> {
 
 /// Link a GL vertex stage and a GL pixel stage of `shader_translate::h2`'s
 /// shape into one wgpu pass (see the module doc).
+/// The y turned in the clip function ([`ClipTurn::InClip`], the level
+/// path's).
 pub fn link(gl_vertex: &str, gl_pixel: &str) -> Result<H2Stages, String> {
-    link_parts(vertex_parts(gl_vertex)?, gl_pixel)
+    link_parts(vertex_parts(gl_vertex, ClipTurn::InClip)?, gl_pixel)
 }
 
 /// The semantics the level vertex (`level::h2_level_layout`) feeds a
@@ -729,6 +805,37 @@ mod tests {
         let clip = |z: f32| (1.0 - z) * 0.5;
         assert_eq!((clip(-1.0), clip(1.0)), (1.0, 0.0));
         assert!(BABOON_SHADOW_CLIP.contains("clip.z = (clip.w - clip.z) * 0.5;") && BABOON_SHADOW_CLIP.contains("clip.y = -clip.y;"));
+    }
+
+    /// SW-H2CE: an object stage that reads its clip position (the texaccum
+    /// read of `LightmapTarget`) reads GL's, before the y turn, which comes
+    /// once, after the GL `main` (renamed `h2_stage_main`); the clip
+    /// function holds y; the stage validates in naga. The control: the
+    /// level path's link of the same pass turns y in its clip function, so
+    /// its read lands on `1 − v` (the mirror row: `v(y) + v(−y) = 1`).
+    #[test]
+    fn object_stages_read_the_clip_before_the_turn() {
+        use crate::app::model_preview::dx9::passes::Dx9Depth;
+        let pass = Dx9DrawPass::new(Dx9VertexStage::LightmapTarget, String::from(PIXEL), Dx9Depth::default());
+        let object = pass_stages(&pass).unwrap_or_else(|why| panic!("{why}"));
+        let StageSource::Glsl { source: vertex, .. } = &object.vertex.source else { panic!("GLSL") };
+        let read = vertex.find("v_tc0 = vec4((gl_Position.xy + gl_Position.w)").expect("the texaccum read");
+        let own = vertex.find("void h2_stage_main()").expect("the GL main, renamed");
+        let turn = vertex.rfind("gl_Position.y = -gl_Position.y;").expect("the turn");
+        assert!(own < read && read < turn, "{vertex}");
+        assert_eq!(vertex.matches("gl_Position.y = -gl_Position.y;").count(), 1);
+        assert!(vertex.trim_end().ends_with(TURN_AFTER_MAIN.trim_end()));
+        assert!(!vertex.contains("clip.y = -clip.y;"), "the clip function holds y");
+        validate(&object).unwrap_or_else(|why| panic!("{why}"));
+        let level = level_pass_stages(&pass).unwrap_or_else(|why| panic!("{why}"));
+        let StageSource::Glsl { source: level_vertex, .. } = &level.vertex.source else { panic!("GLSL") };
+        assert!(level_vertex.contains("clip.y = -clip.y;") && !level_vertex.contains("h2_stage_main"), "the control turns in its clip");
+        let v = |y: f32, w: f32| (y + w) * 0.5 / w;
+        assert!((v(0.5, 1.0) + v(-0.5, 1.0) - 1.0).abs() < 1e-6);
+        // The caster's own clip holds y too: one turn, after its main.
+        let [(_, caster), _] = crate::app::model_preview::dx9::passes::dx9_shadow_passes();
+        let StageSource::Glsl { source: caster, .. } = &pass_stages(&caster).unwrap().vertex.source else { panic!("GLSL") };
+        assert!(caster.contains(BABOON_SHADOW_CLIP_HELD) && caster.matches("gl_Position.y = -gl_Position.y;").count() == 1);
     }
 
     /// The fix-up: under `GlFixup` near (z = -w) lands on 1 and far on 0; a

@@ -28,15 +28,20 @@
 //! this frame; [`ReachObjectScene::bake_with`] hands the materials the inline
 //! lights and the mask), with the particles and the camo (SW-REb; the camo's
 //! passes are added here, by [`ReachMaterial::add_camo`], when the preview's
-//! camo is on). Not ported (see that module's doc): the shield impact, the
-//! screen noise (no area screen effect at rest: `noise_params` is the
-//! identity), PRT passes, the sprites other than particle systems, and
-//! frame-end screen shaders.
+//! camo is on). S2-RE adds the PRT parts here ([`reach_object_scene`]: a
+//! part whose mesh baked `PRT Ambient` draws its material's
+//! [`PRT_AMBIENT`] pass over the coefficients bound as a second stream,
+//! [`ReachPrtPart`]) and the shield impact's mesh
+//! ([`super::object_shield`]), and the area screen effects' composite with
+//! its noise ([`super::object_screen`]). Not ported (see
+//! `super::object_features`' doc): the sprites other than particle
+//! systems, and frame-end screen shaders.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::materials::{DECAL, LIT, NodeMaps, REACH_SKINNED_STRIDE, ReachMaterial, ReachObjectValues, handedness_w, reach_skinned_layout};
+use super::materials::{DECAL, LIT, NodeMaps, PRT_AMBIENT, REACH_SKINNED_STRIDE, ReachMaterial, ReachObjectValues, handedness_w, reach_prt_layout_id, reach_skinned_layout};
+use super::object_shield::{ObjectShield, shows_reach_shield};
 use super::shaders::ReachShaders;
 use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
 use crate::app::model_preview::data::{RenderModelPreviewMaterial, RenderModelPreviewVertex};
@@ -50,9 +55,11 @@ use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo3::object_frame::halo3_object_frame;
 use crate::app::model_preview::next::gpu::ShaderId;
 use crate::app::model_preview::next::scene::bounds::Aabb;
+use crate::app::model_preview::next::games::halo3::materials::prt_stream;
+use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::{
-    DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, Scene, SortPoint,
-    VisibleSet,
+    DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PassRef, PickId,
+    Scene, SortPoint, StorageData, VertexKind, VisibleSet,
 };
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetSet};
@@ -238,7 +245,7 @@ pub fn albedo_decals_stage(tags: DrawableTags) -> StageDesc {
 
 /// `View`: forward, left, up and the eye in its columns (the GL preview's
 /// `view_matrix`, private to its module).
-fn view_matrix(frame: &ModelGpuFrame) -> [f32; 16] {
+pub(super) fn view_matrix(frame: &ModelGpuFrame) -> [f32; 16] {
     let (yaw, pitch) = (frame.camera.yaw, frame.camera.pitch);
     let forward = unrotate_view_vector(yaw, pitch, [0.0, 1.0, 0.0]);
     let left = unrotate_view_vector(yaw, pitch, [-1.0, 0.0, 0.0]);
@@ -303,6 +310,9 @@ pub(in crate::app::model_preview) struct SplitMesh {
     pub parts: Vec<MeshPart>,
     /// Part `i`'s map: slot `k` is model node `maps[i][k]`.
     pub maps: Vec<Arc<[usize]>>,
+    /// Each copied vertex's index in the source vertices (what a stream
+    /// parallel to them, the PRT coefficients, is copied by).
+    pub origins: Vec<u32>,
 }
 
 /// Each part's vertices copied out with node indices local to the part's own
@@ -310,7 +320,7 @@ pub(in crate::app::model_preview) struct SplitMesh {
 /// copies, as the game skins a mesh through its node map. A part whose map
 /// passes `spare` slots is refused.
 pub(in crate::app::model_preview) fn split_by_node_maps(vertices: &[RenderModelPreviewVertex], indices: &[u32], parts: Vec<MeshPart>, spare: usize) -> Result<SplitMesh, String> {
-    let mut split = SplitMesh { vertices: Vec::new(), indices: Vec::new(), parts: Vec::with_capacity(parts.len()), maps: Vec::with_capacity(parts.len()) };
+    let mut split = SplitMesh { vertices: Vec::new(), indices: Vec::new(), parts: Vec::with_capacity(parts.len()), maps: Vec::with_capacity(parts.len()), origins: Vec::new() };
     for part in parts {
         let range = part.index_start as usize..(part.index_start + part.index_count) as usize;
         let source = indices.get(range).ok_or("a part past the index buffer")?;
@@ -336,6 +346,7 @@ pub(in crate::app::model_preview) fn split_by_node_maps(vertices: &[RenderModelP
                     }
                     let local = split.vertices.len() as u32;
                     split.vertices.push(vertex);
+                    split.origins.push(index);
                     copied.insert(index, local);
                     local
                 }
@@ -376,14 +387,89 @@ pub struct ObjectFrameGlobals {
 /// An object preview's model as a scene of Reach materials.
 pub struct ReachObjectScene {
     pub scene: Scene,
-    /// Each scene material, with the preview material it draws.
+    /// Each scene material, with the preview material it draws. With the
+    /// PRT stream bound the scene's own entries are [`ReachPrtPart`]s over
+    /// these (the same index), the PRT parts' entries after them.
     pub materials: Vec<(usize, Arc<ReachMaterial>)>,
     pub notes: Vec<String>,
+    /// How many parts draw [`PRT_AMBIENT`] in place of their lit pass (0
+    /// without the frame's PRT or with no PRT part).
+    pub prt_parts: usize,
+    /// The shield impact's mesh and pass, when the frame shows the shield
+    /// ([`super::object_shield`]); its instance is in the scene, drawn only
+    /// by the shield's stage.
+    pub shield: Option<ObjectShield>,
+}
+
+/// One of a PRT mesh's scene materials: `material` with every pass on the
+/// skinned vertex with the PRT stream beside it ([`reach_prt_layout_id`]:
+/// a pass that does not read the stream draws the same with it bound), and
+/// for a part whose mesh baked `PRT Ambient` (`prt`) the lit entry answered
+/// with the material's [`PRT_AMBIENT`] pass (`gen3_lit_pass`).
+pub struct ReachPrtPart {
+    pub material: Arc<ReachMaterial>,
+    pub prt: bool,
+}
+
+impl ReachPrtPart {
+    fn mapped(&self, entry: EntryName) -> EntryName {
+        if self.prt && entry == LIT { PRT_AMBIENT } else { entry }
+    }
+}
+
+impl MaterialPasses for ReachPrtPart {
+    fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+        self.material.pass(self.mapped(entry), vertex).map(|pass| PassRef { layout: reach_prt_layout_id(), ..pass })
+    }
+
+    fn merges_instances(&self, entry: EntryName) -> bool {
+        self.material.merges_instances(self.mapped(entry))
+    }
+
+    fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
+        self.material.draw_textures(self.mapped(entry), draw)
+    }
+
+    fn draw_storage(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<StorageData> {
+        self.material.draw_storage(self.mapped(entry), draw)
+    }
+
+    fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+        self.material.draw_uniforms(self.mapped(entry), draw)
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        self.material.stage(id)
+    }
+
+    fn sort_layer(&self) -> SortLayer {
+        self.material.sort_layer()
+    }
+}
+
+/// The PRT coefficients of `origins` (each copied vertex's source index) as
+/// the stream's bytes: nine little-endian floats a vertex (Halo 3's `PRT_STRIDE`).
+fn prt_bytes(coefficients: &[[f32; crate::app::model_preview::gen3::prt::COEFFICIENTS]], origins: impl Iterator<Item = u32>) -> Arc<[u8]> {
+    let mut bytes = Vec::new();
+    for origin in origins {
+        let vertex = coefficients.get(origin as usize).copied().unwrap_or_default();
+        for value in vertex {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    Arc::from(bytes)
 }
 
 /// The model `frame` shows as one skinned mesh placed once, tagged `OBJECT`,
 /// each material with a gen3 shader a [`ReachMaterial`] built for `depth`; a
 /// batch whose material does not build is left out and noted.
+///
+/// With the frame's PRT (`frame.prt` and coefficients for every vertex) a
+/// part whose mesh baked `PRT Ambient` (`Gen3Prt::kind_at` of its first
+/// index, `gen3_lit_pass`) draws its material's [`PRT_AMBIENT`] pass, the
+/// coefficients bound as a per-vertex stream ([`prt_stream`]). With the
+/// shield showing (`draw_reach_shield`'s gate) its mesh and pass are built
+/// too ([`ObjectShield`]).
 pub(in crate::app::model_preview) fn reach_object_scene(source: &TagSource, frame: &ModelGpuFrame, shaders: &mut ReachShaders, depth: DepthConvention) -> Result<ReachObjectScene, String> {
     let textures = frame.textures.as_ref().ok_or("the preview's materials are not resolved")?;
     let reader = TagReader::new(source);
@@ -394,6 +480,16 @@ pub(in crate::app::model_preview) fn reach_object_scene(source: &TagSource, fram
     // read, every material with an `active_camo` pass draws it, opaque at
     // full transparency.
     let camo = frame.preview.reach.camo.as_ref().filter(|_| frame.active_camo).map(|camo| camo.draw(1.0));
+    // `gen3_lit_pass`: the frame's PRT, when the preview read a coefficient
+    // for every vertex.
+    let prt = frame.preview.gen3.prt.as_ref().filter(|_| frame.prt);
+    let prt = match prt {
+        Some(prt) if prt.vertices.len() != frame.preview.vertices.len() => {
+            notes.push(format!("PRT: {} coefficient vertices for {} vertices; the parts draw their lit pass", prt.vertices.len(), frame.preview.vertices.len()));
+            None
+        }
+        other => other,
+    };
     for (index, resolved) in textures.iter().enumerate() {
         let (Some(gen3), Some(preview)) = (resolved.gen3.clone(), frame.preview.materials.get(index)) else {
             continue;
@@ -411,28 +507,49 @@ pub(in crate::app::model_preview) fn reach_object_scene(source: &TagSource, fram
                 {
                     notes.push(format!("{}: active camo not drawn: {why}", preview.shader_path));
                 }
+                // `compile_passes` fails the whole material when a PRT pass
+                // does not compile; here the part keeps its lit pass, noted.
+                if prt.is_some()
+                    && let Err(why) = material.add_prt(shaders, &method, depth, frame.show_backfaces)
+                {
+                    notes.push(format!("{}: PRT pass not drawn: {why}", preview.shader_path));
+                }
                 by_preview.insert(index, MaterialId(materials.len() as u32));
                 materials.push((index, Arc::new(material)));
             }
             Err(why) => notes.push(format!("{}: {why}", preview.shader_path)),
         }
     }
-    if frame.prt && frame.preview.gen3.prt.is_some() {
-        notes.push("PRT: the parts draw with their plain lit entry; static_prt_* are not ported".to_owned());
-    }
     let mut parts = Vec::new();
     let mut left_out = 0;
+    // Each PRT part's own scene material, by its material, after the
+    // materials' own entries.
+    let mut prt_entries: Vec<MaterialId> = Vec::new();
+    let mut prt_parts = 0;
     for &batch in &frame.visible_batches {
         let Some(batch) = frame.preview.batches.get(batch) else { continue };
         let Some(&material) = by_preview.get(&usize::from(batch.material_index)) else {
             left_out += 1;
             continue;
         };
-        let blended = materials[material.0 as usize].1.blended();
+        let own = &materials[material.0 as usize].1;
+        let blended = own.blended();
+        let first = frame.preview.indices.get(batch.index_start as usize).copied().unwrap_or(0);
+        let ambient = prt.is_some_and(|prt| prt.kind_at(first) == crate::app::model_preview::gen3::prt::Gen3PrtKind::Ambient);
+        let drawn = if ambient && own.has_prt() {
+            prt_parts += 1;
+            let at = prt_entries.iter().position(|of| *of == material).unwrap_or_else(|| {
+                prt_entries.push(material);
+                prt_entries.len() - 1
+            });
+            MaterialId((materials.len() + at) as u32)
+        } else {
+            material
+        };
         parts.push(MeshPart {
             index_start: batch.index_start,
             index_count: batch.index_count,
-            material,
+            material: drawn,
             kind: if blended { PartKind::Transparent } else { PartKind::Opaque },
             sort: batch.sort_position.map(|place| SortPoint { position: place.point }),
         });
@@ -440,9 +557,12 @@ pub(in crate::app::model_preview) fn reach_object_scene(source: &TagSource, fram
     if left_out > 0 {
         notes.push(format!("{left_out} visible batches have no Reach material and are left out"));
     }
+    if prt.is_some() {
+        notes.push(format!("PRT: {prt_parts} parts draw their PRT pass ({} materials)", prt_entries.len()));
+    }
     let slots = materials.iter().find_map(|(_, material)| material.node_slots()).unwrap_or(DEFAULT_NODE_SLOTS);
     let spare = slots.saturating_sub(1);
-    let (vertices, indices, parts) = if names_past(&frame.preview.vertices, spare) {
+    let (vertices, indices, parts, origins) = if names_past(&frame.preview.vertices, spare) {
         // The preview names the skeleton's nodes; Reach's `Nodes` holds one
         // mesh's map at a time, so each part gets its own map.
         let split = split_by_node_maps(&frame.preview.vertices, &frame.preview.indices, parts, spare)?;
@@ -452,13 +572,33 @@ pub(in crate::app::model_preview) fn reach_object_scene(source: &TagSource, fram
             material.set_node_maps(Some(Arc::clone(&maps)));
         }
         notes.push(format!("{} nodes: each part skinned through its own node map", frame.preview.nodes.len()));
-        (reach_skinned_vertices(&split.vertices, spare)?, split.indices, split.parts)
+        (reach_skinned_vertices(&split.vertices, spare)?, split.indices, split.parts, Some(split.origins))
     } else {
-        (reach_skinned_vertices(&frame.preview.vertices, spare)?, frame.preview.indices.clone(), parts)
+        (reach_skinned_vertices(&frame.preview.vertices, spare)?, frame.preview.indices.clone(), parts, None)
     };
+    // The stream only where some part reads it: every pass of the mesh then
+    // names the layout with it.
+    let streams = match prt.filter(|_| prt_parts > 0) {
+        Some(prt) => {
+            let bytes = match &origins {
+                Some(origins) => prt_bytes(&prt.vertices, origins.iter().copied()),
+                None => prt_bytes(&prt.vertices, 0..frame.preview.vertices.len() as u32),
+            };
+            vec![prt_stream(Some(bytes))]
+        }
+        None => Vec::new(),
+    };
+    let with_stream = !streams.is_empty();
     let bounds = Aabb { min: frame.preview.bounds_min, max: frame.preview.bounds_max };
-    let mesh = MeshDesc { layout: reach_skinned_layout(), vertices: Arc::from(vertices), indices: Arc::from(indices), parts, streams: Vec::new(), bounds };
-    let scene = Scene {
+    let mesh = MeshDesc { layout: reach_skinned_layout(), vertices: Arc::from(vertices), indices: Arc::from(indices), parts, streams, bounds };
+    let own: Vec<MaterialEntry> = if with_stream {
+        let wrapped = materials.iter().map(|(_, material)| MaterialEntry { passes: Arc::new(ReachPrtPart { material: Arc::clone(material), prt: false }) });
+        let prt_own = prt_entries.iter().map(|material| MaterialEntry { passes: Arc::new(ReachPrtPart { material: Arc::clone(&materials[material.0 as usize].1), prt: true }) });
+        wrapped.chain(prt_own).collect()
+    } else {
+        materials.iter().map(|(_, material)| MaterialEntry { passes: material.clone() }).collect()
+    };
+    let mut scene = Scene {
         meshes: vec![MeshEntry { desc: mesh }],
         instances: vec![Instance {
             mesh: MeshId(0),
@@ -471,17 +611,21 @@ pub(in crate::app::model_preview) fn reach_object_scene(source: &TagSource, fram
             pick: PickId::object(0),
         }],
         objects: Vec::new(),
-        materials: materials.iter().map(|(_, material)| MaterialEntry { passes: material.clone() }).collect(),
+        materials: own,
         constants: Default::default(),
         bounds,
     };
-    Ok(ReachObjectScene { scene, materials, notes })
+    let shield = if shows_reach_shield(frame) { ObjectShield::build(frame, shaders, depth, &mut scene, &mut notes) } else { None };
+    Ok(ReachObjectScene { scene, materials, notes, prt_parts, shield })
 }
 
 impl ReachObjectScene {
     pub fn register(&self, cache: &mut ShaderCache) {
         for (_, material) in &self.materials {
             material.register(cache);
+        }
+        if let Some(shield) = &self.shield {
+            shield.register(cache);
         }
     }
 
@@ -619,11 +763,27 @@ mod tests {
         assert_eq!(&*split.maps[1], &[3, 80]);
         assert_eq!(split.vertices.len(), 4, "vertex 2 is copied into both parts");
         assert_eq!(split.indices, [0, 1, 1, 2, 3, 3]);
+        assert_eq!(split.origins, [0, 2, 1, 2], "each copy remembers its source vertex (the PRT stream follows it)");
         assert_eq!((split.parts[1].index_start, split.parts[1].index_count), (3, 3));
         assert_eq!(split.vertices[0].node_indices[..2], [0.0, 1.0], "71 → slot 0, 3 → slot 1");
         assert_eq!(split.vertices[2].node_indices[..2], [0.0, 1.0], "3 → slot 0, 80 → slot 1");
         assert!(reach_skinned_vertices(&split.vertices, 69).is_ok());
         assert!(split_by_node_maps(&vertices, &indices, vec![part(0, 3)], 1).is_err(), "a map past the slots is refused");
+    }
+
+    /// The PRT stream copies each vertex's nine coefficients by its source
+    /// index, 36 bytes a vertex; an index past them reads zeros.
+    #[test]
+    fn the_prt_stream_follows_the_copies() {
+        let mut coefficients = vec![[0.0f32; 9]; 3];
+        coefficients[2][0] = 0.75;
+        coefficients[1][8] = 2.0;
+        let bytes = prt_bytes(&coefficients, [2u32, 1, 9].into_iter());
+        assert_eq!(bytes.len(), 3 * 36);
+        let float = |at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        assert_eq!(float(0), 0.75, "the first copy is vertex 2");
+        assert_eq!(float(36 + 32), 2.0, "the second is vertex 1, its ninth coefficient");
+        assert!((72..108).step_by(4).all(|at| float(at) == 0.0));
     }
 
     /// 80-byte records: the position's w is the handedness (1 on `N × T`'s

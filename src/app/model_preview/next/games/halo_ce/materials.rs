@@ -307,7 +307,7 @@ fn chain(rgba: &[u8], width: usize, height: usize) -> (Vec<u8>, u32) {
 }
 
 /// A decoded map as the GL preview uploads a dx9 pass's (`upload_image`:
-/// linear texels, a generated chain; a volume one level, as Halo 3's).
+/// linear texels, a generated chain, a volume's too: `upload_dx9_image`).
 pub(in crate::app::model_preview) struct CeImageSource {
     pub image: Arc<Image>,
 }
@@ -335,15 +335,12 @@ impl TextureSource for CeImageSource {
                 let side = *size as u32;
                 Ok(OwnedTexture::Raw { format, kind: TextureKind::Cube, width: side, height: side, mips, order, bytes })
             }
-            Image::Volume { width, height, depth, rgba } => Ok(OwnedTexture::Raw {
-                format,
-                kind: TextureKind::D3(*depth as u32),
-                width: *width as u32,
-                height: *height as u32,
-                mips: 1,
-                order,
-                bytes: rgba.clone(),
-            }),
+            Image::Volume { width, height, depth, rgba } => {
+                // `upload_dx9_image` → `finish(TEXTURE_3D, true)`: GL
+                // generates a volume's levels (SW-H2CE, Halo 2's twin).
+                let (bytes, mips) = crate::app::model_preview::next::games::halo2::materials::volume_chain(rgba, *width, *height, *depth);
+                Ok(OwnedTexture::Raw { format, kind: TextureKind::D3(*depth as u32), width: *width as u32, height: *height as u32, mips, order, bytes })
+            }
         }
     }
 }

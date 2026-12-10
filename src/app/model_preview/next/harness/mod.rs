@@ -7,3 +7,5 @@ pub mod device;
 pub mod gates;
 pub mod shot;
 pub mod synthetic;
+#[cfg(any(target_os = "macos", windows))]
+pub mod gl_oracle;

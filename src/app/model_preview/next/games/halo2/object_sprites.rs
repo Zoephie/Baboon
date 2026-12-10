@@ -36,9 +36,11 @@
 //!   share, and one whose extent shrank to ¾ grows.
 //!
 //! Every quad's map is the placement's decoded image, left out where the
-//! GL's upload would fail (an image cut short). Not here: the particle
-//! systems (`draw_dx9_particles`, before these) and the antennas
-//! (`draw_antennas`, after), neither in this package's brief.
+//! GL's upload would fail (an image cut short). The antennas
+//! (`draw_antennas`, SW-H2CE) come after the contrails and before the
+//! flares, as the GL draws them; the particle systems (`draw_dx9_particles`,
+//! before all of these) draw through the effects layer's particle stage
+//! (`object_frame`).
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -68,7 +70,7 @@ pub const H2_OBJECT_SPRITES_STAGE: &str = "h2 object sprites";
 /// Whether `frame`'s object has anything this module draws.
 pub(in crate::app::model_preview) fn has_object_sprites(frame: &ModelGpuFrame) -> bool {
     let h2 = &frame.preview.h2;
-    !(h2.light_volumes.is_empty() && h2.liquids.is_empty() && h2.contrails.is_empty() && h2.flares.is_empty())
+    !(h2.light_volumes.is_empty() && h2.liquids.is_empty() && h2.contrails.is_empty() && h2.flares.is_empty() && frame.preview.antennas.is_empty())
 }
 
 /// The sprites' stage (after the shields, before the bloom).
@@ -162,6 +164,21 @@ impl H2SpriteSimulations {
             self.contrails.quads(index, at, &view, &colors, &mut self.contrail_quads);
             let look = QuadLook::Widget(at.blend());
             quads.extend(self.contrail_quads.iter().map(|quad| plain_quad(&image, look, quad.corners, quad.colors)));
+        }
+        // `draw_antennas` (SW-H2CE), between `draw_before_antennas` and the
+        // flares: each shown antenna's quads (`antenna_quads`: those whose
+        // map uploaded), `SRC_ALPHA, ONE_MINUS_SRC_ALPHA` into colour only
+        // outside gen3; a spring's through gen3's alpha blend
+        // (`draw_textured_transparent_quad`). Halo 2's antennas have no
+        // spring (`AntennaSprings::advance` hands back a tip only for
+        // Reach's), so each rests: no tip.
+        for (index, antenna) in frame.preview.antennas.iter().enumerate() {
+            if !frame.shown.is(paths::ANTENNAS, index) {
+                continue;
+            }
+            let Some(image) = uploadable(Some(&antenna.image)) else { continue };
+            let look = if antenna.has_spring() { QuadLook::Widget(Gen3Blend::AlphaBlend) } else { QuadLook::Antenna };
+            quads.extend(antenna.quads(bones, &view, None).iter().map(|quad| plain_quad(&image, look, quad.corners, [quad.color; 4])));
         }
         for (index, at) in h2.flares.iter().enumerate() {
             if !frame.shown.is(paths::H2_FLARES, index) {

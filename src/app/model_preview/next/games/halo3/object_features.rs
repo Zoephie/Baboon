@@ -58,20 +58,31 @@
 //!   of every part over the accumulation after the object's lights, and
 //!   with bloom the camo's light drawn again over nothing and taken out of
 //!   the bloom's source. The GL preview sorts the camo among the blended
-//!   parts at the object's origin; here it draws ahead of every blended
-//!   part (a stage cannot split its parts by distance), which differs only
-//!   where a blended part lies farther than the origin over the object.
+//!   parts at the object's origin (`blended_transparents`); S2-H3 splits
+//!   them the same way: each frame the object view marks the blended parts
+//!   the sort draws ahead of the camo
+//!   ([`super::materials::Halo3CamoSortedPart`]), which draw in their own
+//!   stage before it, the rest after it. Without the split the parts
+//!   behind the origin (the Warthog's glass) drew over the camo, which GL
+//!   lays over them (switch-failures-2: 12.61%).
 //!
-//! Not ported here (SW-H3b's and SW-H3c's notes say why and how): the
-//! shield impact, the frame-end screen shaders, distortion, flares, light
-//! volumes, strips and leaves. An effect's light (one an
+//! S2-H3 adds the **shield impact** (`shield_impact`, after the blended
+//! parts, before the sprites and the bloom): every part of a material the
+//! GL preview gives the shield draws `shield_impact.hlsl` (ODST's
+//! `shield_impact_procedural_uv` where the winning settings ask), added
+//! over the accumulation, while its object's shield shows
+//! ([`super::object_frame::shield_draw`]).
+//!
+//! Not ported here (SW-H3b's, SW-H3c's and S2-H3's notes say why and
+//! how): the frame-end screen shaders, distortion, flares, light volumes,
+//! strips and leaves. An effect's light (one an
 //! attached effect makes) is lit at onset 0 (the GL preview's
 //! `effect_onsets` live in its render slot); an attachment's light, which
 //! runs on the preview's clock, is exact.
 
 use std::sync::Arc;
 
-use super::materials::{ACTIVE_CAMO, DECAL, DYNAMIC_LIGHTS, Halo3PassLight, MAX_DYNAMIC_LIGHTS};
+use super::materials::{ACTIVE_CAMO, DECAL, DYNAMIC_LIGHTS, Halo3PassLight, LIT_BEHIND_CAMO, MAX_DYNAMIC_LIGHTS, SHIELD_IMPACT};
 use super::object_frame::{CompositeSettings, Halo3ObjectScene, composite_stage_bloomed, halo3_object_frame};
 use super::self_shadow::{SELF_SHADOW_MAP, self_shadow_apply_stage, self_shadow_generate_stage, self_shadow_map_target};
 use crate::app::model_preview::common::features::paths::H3_LIGHTS;
@@ -108,6 +119,9 @@ pub struct Halo3ObjectFeatures {
     /// No stage of its own: the scene's PRT parts carry it
     /// ([`Halo3ObjectScene::prt_parts`]).
     pub prt: bool,
+    /// The shield impact stage (S2-H3): the object's shield shows this
+    /// frame ([`Halo3ObjectScene::shield_showing`]).
+    pub shield: bool,
 }
 
 impl Halo3ObjectFeatures {
@@ -125,6 +139,7 @@ impl Halo3ObjectFeatures {
             bloom: frame.bloom,
             camo: frame.active_camo && built.materials.iter().any(|(_, material)| material.draws_camo()),
             prt: built.prt_parts > 0,
+            shield: built.shield_showing(frame),
         }
     }
 }
@@ -164,13 +179,26 @@ fn fs_halo3_camo_bloom(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<
 }
 
 /// The camo's stages for a frame whose camo targets start at `behind`
-/// (`bloomed`: the camo light at `behind + 1`): `behind` cleared to
+/// (`bloomed`: the camo light at `behind + 1`): the blended parts the sort
+/// puts ahead of the camo; `behind` cleared to
 /// `background` ([`camo_behind_clear`]); the camo pass of every part over
 /// the accumulation, depth tested (`draw_camo`); with bloom, the same again
 /// over nothing into the camo light (`camo_light`, sharing the scene's
 /// depth).
 fn camo_stages(behind: TargetRef, background: [f32; 3], bloomed: bool) -> Vec<StageDesc> {
     let mut stages = vec![
+        // The blended parts the sort draws ahead of the camo element (the
+        // object's origin): far to near, before the camo lays what the
+        // object hides over them (`Halo3CamoSortedPart`).
+        StageDesc {
+            name: "transparents behind camo",
+            kind: StageKind::Draw,
+            targets: TargetSet { color: vec![TargetRef::Hdr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+            select: Select { tags: DrawableTags::OBJECT, pass: PassFilter::Transparent },
+            entry: LIT_BEHIND_CAMO,
+            order: DrawOrder::BackToFront,
+            ..StageDesc::default()
+        },
         StageDesc {
             name: "camo behind",
             kind: StageKind::Clear,
@@ -457,6 +485,21 @@ fn light_stage(light: usize) -> StageDesc {
     }
 }
 
+/// The shield impact stage (`shield_impact`, after the blended parts and
+/// before the sprites and the bloom): every part's [`SHIELD_IMPACT`] pass
+/// added over the accumulation, depth tested, not written.
+fn shield_stage() -> StageDesc {
+    StageDesc {
+        name: "shield impact",
+        kind: StageKind::Draw,
+        targets: TargetSet { color: vec![TargetRef::Hdr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+        select: Select { tags: DrawableTags::OBJECT, pass: PassFilter::All },
+        entry: SHIELD_IMPACT,
+        order: DrawOrder::StateSorted,
+        ..StageDesc::default()
+    }
+}
+
 /// The albedo decals stage: over the albedo and normal targets (the normal
 /// masked by the decals' state), on the albedo pass's depth.
 fn decal_stage() -> StageDesc {
@@ -507,6 +550,10 @@ pub fn halo3_featured_object_frame(features: &Halo3ObjectFeatures, settings: &Co
         for (offset, stage) in camo_stages(behind, background, features.bloom).into_iter().enumerate() {
             frame.stages.insert(at + offset, stage);
         }
+    }
+    if features.shield {
+        let at = place(&frame, "transparents") + 1;
+        frame.stages.insert(at, shield_stage());
     }
     if features.particles {
         let at = place(&frame, "composite");
@@ -607,7 +654,7 @@ mod tests {
     /// frame has no feature's stage).
     #[test]
     fn features_take_the_gl_pipelines_places() {
-        let all = Halo3ObjectFeatures { decals: true, self_shadow: true, lights: 2, particles: true, bloom: true, camo: false, prt: false };
+        let all = Halo3ObjectFeatures { decals: true, self_shadow: true, lights: 2, particles: true, bloom: true, camo: false, prt: false, shield: false };
         let frame = halo3_featured_object_frame(&all, &CompositeSettings::default(), [0.1, 0.2, 0.3], SIZE);
         let names: Vec<_> = frame.stages.iter().map(|stage| stage.name).filter(|name| !is_bloom_stage(name)).collect();
         assert_eq!(
@@ -648,6 +695,15 @@ mod tests {
         let plain_names: Vec<_> = plain.stages.iter().map(|stage| stage.name).collect();
         assert_eq!(plain_names, ["albedo", "static lighting", "transparents", "composite"]);
         assert_eq!(plain.stages[3].targets.inputs, [TargetRef::Hdr]);
+        // The shield impact after the blended parts, before the sprites
+        // (`Gen3State::draw`: `shield_impact` follows `blended_transparents`).
+        let shielded = halo3_featured_object_frame(&Halo3ObjectFeatures { shield: true, ..all }, &CompositeSettings::default(), [0.1, 0.2, 0.3], SIZE);
+        let at = |name: &str| shielded.stages.iter().position(|stage| stage.name == name).unwrap();
+        assert_eq!(at("shield impact"), at("transparents") + 1);
+        assert!(at("shield impact") < at("particles"));
+        let shield = &shielded.stages[at("shield impact")];
+        assert_eq!((shield.entry, shield.select.pass, shield.targets.color.clone()), (SHIELD_IMPACT, PassFilter::All, vec![TargetRef::Hdr]));
+        assert!(!frame.stages.iter().any(|stage| stage.name == "shield impact"), "the control: no shield, no stage");
         let capped = halo3_featured_object_frame(&Halo3ObjectFeatures { lights: 40, ..Default::default() }, &CompositeSettings::default(), [0.0; 3], SIZE);
         assert_eq!(capped.stages.iter().filter(|stage| stage.name.starts_with("object light")).count(), MAX_DYNAMIC_LIGHTS);
     }
@@ -661,7 +717,7 @@ mod tests {
     /// the accumulation.
     #[test]
     fn camo_takes_the_gl_pipelines_places() {
-        let camo = Halo3ObjectFeatures { decals: false, self_shadow: true, lights: 1, particles: true, bloom: true, camo: true, prt: false };
+        let camo = Halo3ObjectFeatures { decals: false, self_shadow: true, lights: 1, particles: true, bloom: true, camo: true, prt: false, shield: false };
         let frame = halo3_featured_object_frame(&camo, &CompositeSettings::default(), [0.1, 0.2, 0.3], SIZE);
         let names: Vec<_> = frame.stages.iter().map(|stage| stage.name).filter(|name| !is_bloom_stage(name)).collect();
         assert_eq!(
@@ -672,6 +728,7 @@ mod tests {
                 "static lighting",
                 "self shadow apply",
                 "object light 0",
+                "transparents behind camo",
                 "camo behind",
                 "active camo",
                 "active camo light",
@@ -689,6 +746,9 @@ mod tests {
         assert_eq!(frame.targets.len(), 3 + 3 + 6);
         let stage = |name: &str| frame.stages.iter().find(|stage| stage.name == name).unwrap();
         assert!(matches!(stage("camo behind").kind, StageKind::Clear));
+        let ahead = stage("transparents behind camo");
+        assert_eq!((ahead.entry, ahead.select.pass, ahead.order), (LIT_BEHIND_CAMO, PassFilter::Transparent, DrawOrder::BackToFront));
+        assert_eq!(ahead.targets.color, [TargetRef::Hdr]);
         assert_eq!(stage("camo behind").targets.color, [behind]);
         assert_eq!(stage("active camo").entry, ACTIVE_CAMO);
         assert_eq!(stage("active camo").targets.color, [TargetRef::Hdr]);
@@ -778,6 +838,7 @@ pub(in crate::app::model_preview) mod gate {
     use crate::app::model_preview::next::camera::projection::DepthConvention;
     use crate::app::model_preview::next::games::halo3::materials::Halo3MaterialExtras;
     use crate::app::model_preview::next::games::halo3::object_frame::halo3_object_scene_with;
+    use crate::app::model_preview::next::games::halo3::self_shadow::Halo3SelfShadow;
     use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
     use crate::app::model_preview::next::harness::device;
@@ -810,6 +871,8 @@ pub(in crate::app::model_preview) mod gate {
         /// The parts' PRT passes (SW-H3c); the off control is the scene
         /// built without them.
         Prt,
+        /// The shield impact (S2-H3), at half damage.
+        Shield,
     }
 
     impl Proves {
@@ -824,6 +887,7 @@ pub(in crate::app::model_preview) mod gate {
                 Self::Camo => Some(Halo3ObjectFeatures { camo: false, ..features }),
                 // Not a stage: the scene's parts (`compare_object`).
                 Self::Prt => None,
+                Self::Shield => Some(Halo3ObjectFeatures { shield: false, ..features }),
             }
         }
 
@@ -837,6 +901,7 @@ pub(in crate::app::model_preview) mod gate {
                 Self::Bloom => features.bloom,
                 Self::Camo => features.camo,
                 Self::Prt => features.prt,
+                Self::Shield => features.shield,
             }
         }
     }
@@ -918,6 +983,38 @@ pub(in crate::app::model_preview) mod gate {
         (union, matched as f64 / union.max(1) as f64)
     }
 
+    /// Where a self shadow case's pictures part: the pixels each side's
+    /// shadow changes (against its own unshadowed picture), where the two
+    /// unshadowed pictures already differ, and which side is darker where
+    /// the shadowed pictures differ.
+    fn shadow_breakdown(gl: &[u8], gl_off: &[u8], ours: &[u8], ours_off: &[u8]) -> String {
+        let differs = |a: &[u8; 4], b: &[u8; 4]| a.iter().zip(b).take(3).any(|(x, y)| f32::from(x.abs_diff(*y)) / 255.0 > TOLERANCE);
+        let brightness = |p: &[u8; 4]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
+        let [mut gl_only, mut ours_only, mut both, mut base, mut gl_darker, mut ours_darker] = [0usize; 6];
+        let pixels = gl.as_chunks::<4>().0.iter().zip(gl_off.as_chunks::<4>().0).zip(ours.as_chunks::<4>().0).zip(ours_off.as_chunks::<4>().0);
+        for (((g, g_off), o), o_off) in pixels {
+            match (differs(g, g_off), differs(o, o_off)) {
+                (true, false) => gl_only += 1,
+                (false, true) => ours_only += 1,
+                (true, true) => both += 1,
+                (false, false) => {}
+            }
+            if differs(g_off, o_off) {
+                base += 1;
+            }
+            if differs(g, o) {
+                if brightness(g) < brightness(o) {
+                    gl_darker += 1;
+                } else {
+                    ours_darker += 1;
+                }
+            }
+        }
+        format!(
+            "shadow footprints: GL only {gl_only}, wgpu only {ours_only}, both {both}; the unshadowed pictures differ at {base} pixels; where the shadowed ones differ, GL is darker at {gl_darker}, wgpu at {ours_darker}"
+        )
+    }
+
     /// `model` (an object tag of `kind`) of `game`'s kit drawn by the GL
     /// preview and by the featured frame, with what `proves` needs on.
     pub(in crate::app::model_preview) fn compare_object(gpu: &Gpu, source: &TagSource, game: GameId, model: &str, kind: &str, proves: Proves) -> Result<Outcome, String> {
@@ -927,6 +1024,11 @@ pub(in crate::app::model_preview) mod gate {
         options.camo = proves == Proves::Camo;
         options.bloom = proves == Proves::Bloom;
         options.shadow = proves == Proves::SelfShadow;
+        if proves == Proves::Shield {
+            // `current_shield_damage` at half: the impact shows on a unit
+            // whose model has the effect (`gen3_shield_showing`).
+            options.forced.push((crate::app::model_preview::gen3::pipeline::SHIELD_DAMAGE.to_owned(), 0.5));
+        }
         options.dropped = SPRITES.iter().map(|feature| (*feature).to_owned()).collect();
         if proves != Proves::Lights {
             options.dropped.push(H3_LIGHTS.to_owned());
@@ -941,16 +1043,20 @@ pub(in crate::app::model_preview) mod gate {
         let features = Halo3ObjectFeatures { particles: false, ..Halo3ObjectFeatures::of(&built, frame, lights.len()) };
         let mut notes = built.notes.clone();
         notes.push(format!(
-            "{} materials ({} decals, {} lit by the object's lights, {} with camo), {} of {} object lights lit, {} PRT parts",
+            "{} materials ({} decals, {} lit by the object's lights, {} with camo, {} with the shield impact), {} of {} object lights lit, {} PRT parts",
             built.materials.len(),
             built.materials.iter().filter(|(_, material)| material.decal()).count(),
             built.materials.iter().filter(|(_, material)| material.lights_dynamically()).count(),
             built.materials.iter().filter(|(_, material)| material.draws_camo()).count(),
+            built.materials.iter().filter(|(_, material)| material.draws_shield()).count(),
             lights.len(),
             frame.preview.h3.lights.len(),
             built.prt_parts
         ));
         built.bake_lit(frame, SHOT_SIZE, &lights);
+        if built.camo_sorted_parts() > 0 {
+            notes.push(format!("{} blended parts in the camo sort, {} drawn ahead of the camo", built.camo_sorted_parts(), built.parts_behind_camo()));
+        }
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         built.register(&mut caches.shaders);
         let background = frame.background;
@@ -972,6 +1078,24 @@ pub(in crate::app::model_preview) mod gate {
             unlit.bake_lit(frame, SHOT_SIZE, &lights);
             let desc = halo3_featured_object_frame(&Halo3ObjectFeatures { prt: false, ..features }, &settings, background, SHOT_SIZE);
             off = Some(drawn_match(&gl, &draw_scene(gpu, &mut caches, &desc, &unlit.scene, &view).0, background_bytes).1);
+        }
+        if proves == Proves::SelfShadow {
+            // Where the mismatch lies: each side's shadow footprint against
+            // its own unshadowed picture, and the caster's bias measured.
+            let mut unshadowed = options.clone();
+            unshadowed.shadow = false;
+            let gl_off = shoot(source, &[(shot.clone(), unshadowed)]).remove(0).pixels;
+            let off_desc = halo3_featured_object_frame(&Halo3ObjectFeatures { self_shadow: false, ..features }, &settings, background, SHOT_SIZE);
+            let (ours_off, _) = draw_scene(gpu, &mut caches, &off_desc, &built.scene, &view);
+            notes.push(shadow_breakdown(&gl, &gl_off, &ours, &ours_off));
+            let scaled = Halo3SelfShadow::of_frame(frame, built.node_slots).map(|shadow| Halo3SelfShadow { bias_by_exponent: true, ..shadow });
+            built.bake_shadowed(frame, SHOT_SIZE, &lights, scaled);
+            let (exponent, _) = draw_scene(gpu, &mut caches, &desc, &built.scene, &view);
+            built.bake_lit(frame, SHOT_SIZE, &lights);
+            notes.push(format!(
+                "with the caster's constant bias scaled by the depth's exponent (a float map's polygon offset): {:.2}% of drawn pixels match",
+                100.0 * drawn_match(&gl, &exponent, background_bytes).1
+            ));
         }
         let mut turned = frame.clone();
         turned.camera.yaw += 0.3;
@@ -1080,14 +1204,33 @@ pub(in crate::app::model_preview) mod gate {
         );
     }
 
-    /// Active camo, on the Master Chief (a biped every material of which
-    /// has `active_camo`) and the Warthog.
+    /// Active camo, on the Warthog and the Phantom: objects with blended
+    /// parts both sides of their origin, which the camo sort splits. Over
+    /// the preview's flat background a fully camouflaged object shows
+    /// nothing but what the camo does not cover, so an object of opaque
+    /// parts alone cannot prove it (switch-failures-2: the Master Chief drew
+    /// 16 pixels in both pictures). Here the blended parts behind the
+    /// origin vanish under the camo and the near ones draw over it; the off
+    /// control draws the whole object.
     #[test]
     fn halo3_object_camo_matches_the_gl_preview() {
         run_cases(
             "halo3_object_camo_matches_the_gl_preview",
             GameId::Halo3,
-            &[("objects\\characters\\masterchief\\masterchief", "biped", Proves::Camo), ("objects\\vehicles\\warthog\\warthog", "vehicle", Proves::Camo)],
+            &[("objects\\vehicles\\warthog\\warthog", "vehicle", Proves::Camo), ("objects\\vehicles\\phantom\\phantom", "vehicle", Proves::Camo)],
+        );
+    }
+
+    /// The shield impact (`shield_impact`, S2-H3) at half damage, on the
+    /// Master Chief and an Elite: units whose models carry the impact
+    /// effect. The plasma scrolls with the frame's time, which both
+    /// pictures share.
+    #[test]
+    fn halo3_object_shield_matches_the_gl_preview() {
+        run_cases(
+            "halo3_object_shield_matches_the_gl_preview",
+            GameId::Halo3,
+            &[("objects\\characters\\masterchief\\masterchief", "biped", Proves::Shield), ("objects\\characters\\elite\\elite", "biped", Proves::Shield)],
         );
     }
 

@@ -28,6 +28,7 @@ pub mod object_imposters;
 pub mod object_lights;
 pub mod object_shadow;
 pub mod object_shield;
+pub mod object_strips;
 pub mod objects;
 pub mod patchy_fog;
 pub mod shaders;

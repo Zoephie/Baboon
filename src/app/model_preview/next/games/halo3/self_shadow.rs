@@ -80,6 +80,16 @@ pub struct Halo3SelfShadow {
     pub alpha: f32,
     /// The node slots the object's vertices index (the last the spare).
     pub node_slots: usize,
+    /// The caster's constant bias scaled as a floating-point depth buffer
+    /// scales a polygon offset's units (`2^(e - 23)`, `e` the exponent of
+    /// the depth: half the bias below 0.5, a quarter below 0.25, ...), not
+    /// the game's flat 0.003 (`set_rasterizer_depth_bias`: `0.003 · 2²⁴`
+    /// units on `_surface_shadow_1`, a `D24_UNORM_S8_UINT` target; Ares
+    /// `rasterizer_states.cpp` 2381, `rasterizer_render_targets.cpp` 127).
+    /// Off for every draw; the self shadow gate turns it on once to measure
+    /// whether the GL preview's `DEPTH_COMPONENT24` map biases as a float
+    /// target does on its driver (S2-H3 notes).
+    pub bias_by_exponent: bool,
 }
 
 impl Halo3SelfShadow {
@@ -90,7 +100,7 @@ impl Halo3SelfShadow {
             return None;
         }
         let (toward, alpha) = h3_shadow_light(frame);
-        Some(Self { matrix: shadow_matrix(&frame.preview, toward), toward, alpha, node_slots })
+        Some(Self { matrix: shadow_matrix(&frame.preview, toward), toward, alpha, node_slots, bias_by_exponent: false })
     }
 }
 
@@ -177,7 +187,7 @@ pub fn self_shadow_source(depth: DepthConvention) -> String {
     // xyz: toward the light; w: the shadow's alpha.
     shadow_light: vec4<f32>,
     // x: the map's side; y: the caster's constant bias; z: the apply's,
-    // toward the eye.
+    // toward the eye; w: one to scale y by the depth's exponent.
     settings: vec4<f32>,
     nodes: array<vec4<f32>, {rows}>,
 }};
@@ -202,11 +212,15 @@ fn skinned(position: vec3<f32>, indices: vec4<f32>, weights: vec4<f32>) -> vec4<
 }}
 
 // The caster: GL's window depth with the constant bias (the matrix is
-// orthographic, w is one), rows as GL's.
+// orthographic, w is one), rows as GL's. With `settings.w`, the bias is
+// scaled by the depth's exponent as a float target scales a polygon
+// offset's units (per vertex here, per primitive there).
 @vertex
 fn vs_generate(@location({position}) position: vec3<f32>, @location({indices}) indices: vec4<f32>, @location({weights}) weights: vec4<f32>) -> @builtin(position) vec4<f32> {{
     let s = draw.shadow_matrix * skinned(position, indices, weights);
-    return vec4<f32>(s.x, -s.y, s.z * 0.5 + s.w * (0.5 + draw.settings.y), s.w);
+    let window = s.z * 0.5 + s.w * 0.5;
+    let scale = select(1.0, exp2(floor(log2(max(window, 0.00000001))) + 1.0), draw.settings.w > 0.5);
+    return vec4<f32>(s.x, -s.y, window + s.w * draw.settings.y * scale, s.w);
 }}
 
 struct Applied {{
@@ -342,7 +356,8 @@ impl SelfShadowPasses {
         floats.extend(shadow.map_or([0.0; 16], |shadow| shadow.matrix));
         let toward = shadow.map_or([0.0; 3], |shadow| shadow.toward);
         floats.extend([toward[0], toward[1], toward[2], shadow.map_or(0.0, |shadow| shadow.alpha)]);
-        floats.extend([SELF_SHADOW_MAP_SIDE as f32, H3_SHADOW_DEPTH_BIAS, -H3_SHADOW_APPLY_BIAS, 0.0]);
+        let by_exponent = shadow.is_some_and(|shadow| shadow.bias_by_exponent);
+        floats.extend([SELF_SHADOW_MAP_SIDE as f32, H3_SHADOW_DEPTH_BIAS, -H3_SHADOW_APPLY_BIAS, if by_exponent { 1.0 } else { 0.0 }]);
         let slots = shadow.map_or(SELF_SHADOW_NODES, |shadow| shadow.node_slots).clamp(1, SELF_SHADOW_NODES);
         for row in node_rows(slots * 3, &values.pose, values.transform.as_ref()) {
             floats.extend(row);
@@ -399,7 +414,7 @@ mod tests {
     #[test]
     fn the_block_carries_the_light_the_settings_and_the_pose() {
         let float = |bytes: &[u8], at: usize| f32::from_le_bytes(bytes[at * 4..at * 4 + 4].try_into().unwrap());
-        let shadow = Halo3SelfShadow { matrix: std::array::from_fn(|i| i as f32), toward: [0.0, 0.6, 0.8], alpha: 0.5, node_slots: 3 };
+        let shadow = Halo3SelfShadow { matrix: std::array::from_fn(|i| i as f32), toward: [0.0, 0.6, 0.8], alpha: 0.5, node_slots: 3, bias_by_exponent: false };
         let moved = [[1.0, 0.0, 0.0, 5.0], [0.0, 1.0, 0.0, 6.0], [0.0, 0.0, 1.0, 7.0]];
         let values = Halo3ObjectValues { view_projection: [2.0; 16], pose: moved.to_vec(), self_shadow: Some(shadow), ..Default::default() };
         let block = SelfShadowPasses::uniforms(&values);
@@ -411,6 +426,9 @@ mod tests {
         assert_eq!(float(&block, rows + 3), 5.0, "node 0 moved");
         assert_eq!(float(&block, rows + 12 * 2), 1.0, "the spare node (slot 2) stands still");
         assert_eq!(float(&block, rows + 12 * 2 + 3), 0.0);
+        assert_eq!(float(&block, 39), 0.0, "the game's flat bias");
+        let scaled = SelfShadowPasses::uniforms(&Halo3ObjectValues { self_shadow: Some(Halo3SelfShadow { bias_by_exponent: true, ..shadow }), ..values.clone() });
+        assert_eq!(float(&scaled, 39), 1.0);
         let off = SelfShadowPasses::uniforms(&Halo3ObjectValues { self_shadow: None, ..values });
         assert_eq!(float(&off, 35), 0.0, "no self shadow: nothing darkens");
     }

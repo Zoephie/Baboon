@@ -54,7 +54,7 @@ use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, 
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo3::materials::{
-    ALBEDO, BoundTexture, MemberValue, camera_matrices, level_global, material_texture, node_rows, pass_state, patch_stage, sampler_groups, write_member,
+    ALBEDO, BoundTexture, MemberValue, camera_matrices, clamp_prt_ravi, level_global, material_texture, node_rows, pass_state, patch_stage, prt_stream, sampler_groups, write_member,
 };
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Vertex;
 use crate::app::model_preview::next::gpu::{BlendKey, CullKey, DepthBiasKey, PassState, ShaderId};
@@ -98,6 +98,38 @@ pub const OBJECT_SHADOW_GENERATE: EntryName = EntryName("reach_object_shadow_gen
 /// `k_ps_active_camo_factor` is initialised from) as the camo's factor
 /// ([`ReachObjectValues::camo_factor`]; `ReachGame::camo`).
 pub const CAMO: EntryName = EntryName("reach_object_camo");
+
+/// The object view's PRT lit pass (S2-RE; `compile_passes`' `prt[0]` slot,
+/// drawn in place of the lit pass by `gen3_lit_pass` where the part's mesh
+/// baked `PRT Ambient`): an opaque method's `static_prt_ambient`, a blended
+/// method's `single_pass_single_probe_ambient` when it lights by
+/// `single_pass_single_probe` (`Gen3Rules::single_pass_entries`, Reach's
+/// rule). Reach keeps only the ambient term: its tool lights linear and
+/// quadratic meshes by `static_sh` (`gen3::prt`, `sub_140B14EB0`), and the
+/// preview reads those as no PRT. Both entries read the coefficient as a
+/// `float` at `BLENDWEIGHT1` (kit `templated\entry_points`,
+/// `static_prt_ambient_vs`, `#if defined(pc) || (DX_VERSION == 11)`), the
+/// PRT stream beside the skinned vertex ([`reach_prt_layout_id`]).
+pub const PRT_AMBIENT: EntryName = EntryName("reach_object_prt_ambient");
+
+/// The rmdf entry [`PRT_AMBIENT`] translates for a method of `blend`
+/// (see there); `None` where the method has neither.
+pub fn reach_prt_entry(entry_points: &[String], blend: Gen3Blend) -> Option<&'static str> {
+    let has = |entry: &str| entry_points.iter().any(|known| known == entry);
+    if blend == Gen3Blend::Opaque {
+        has("static_prt_ambient").then_some("static_prt_ambient")
+    } else {
+        (has("single_pass_single_probe") && has("single_pass_single_probe_ambient")).then_some("single_pass_single_probe_ambient")
+    }
+}
+
+/// The layout id of [`reach_skinned_layout`] with the PRT stream bound
+/// beside it (Halo 3's [`prt_stream`]: nine floats a vertex, the first
+/// four at `BLENDWEIGHT1`): what every pass drawing a mesh that carries the
+/// stream names (the executor skips a pass whose layout is not its mesh's).
+pub fn reach_prt_layout_id() -> crate::app::model_preview::next::gpu::VertexLayoutId {
+    crate::app::model_preview::next::scene::mesh::layout_id_with(&reach_skinned_layout(), [&prt_stream(None)])
+}
 
 /// The camo pass's state (`camo_state`): the blended parts' state (depth
 /// tested, not written) with `SRC_ALPHA, ONE_MINUS_SRC_ALPHA` on colour and
@@ -259,6 +291,25 @@ const SKINNED_SEMANTICS: [(&str, &[ValueType]); 6] = [
     ("BLENDINDICES0", &[ValueType::Vec4]),
     ("BLENDWEIGHT0", &[ValueType::Vec4]),
 ];
+
+/// [`SKINNED_SEMANTICS`] with the PRT stream's first attribute beside them
+/// (the PRT entries read one coefficient as a `float` from the stream's
+/// four-wide `BLENDWEIGHT1`: a narrower input takes its first).
+const PRT_SKINNED_SEMANTICS: [(&str, &[ValueType]); 7] = [
+    ("POSITION0", &[ValueType::Vec3, ValueType::Vec4]),
+    ("NORMAL0", &[ValueType::Vec3, ValueType::Vec4]),
+    ("TEXCOORD0", &[ValueType::Vec2, ValueType::Vec3, ValueType::Vec4]),
+    ("TANGENT0", &[ValueType::Vec3, ValueType::Vec4]),
+    ("BLENDINDICES0", &[ValueType::Vec4]),
+    ("BLENDWEIGHT0", &[ValueType::Vec4]),
+    ("BLENDWEIGHT1", &[ValueType::Float, ValueType::Vec2, ValueType::Vec3, ValueType::Vec4]),
+];
+
+/// Why a pass's attributes cannot be fed from [`reach_skinned_layout`] (an
+/// explicit pass drawn over an object's parts: the shield impact).
+pub(super) fn skinned_attributes_fed(interface: &WgpuInterface) -> Result<(), String> {
+    attributes_fed_by(interface, &SKINNED_SEMANTICS)
+}
 
 /// The semantics a vertex layout feeds, with the types a stage may read
 /// them as.
@@ -730,6 +781,50 @@ impl ReachMaterial {
         self.passes.push(EntryPass { entry: CAMO, pass, interface });
         self.entries.push((CAMO, "active_camo".to_owned()));
         Ok(true)
+    }
+
+    /// Add `method`'s PRT lit pass at [`PRT_AMBIENT`] ([`reach_prt_entry`]),
+    /// as `compile_passes` builds `prt[0]`: on the skinned vertex with the
+    /// PRT stream beside it ([`reach_prt_layout_id`]), its vertex stage's
+    /// occlusion ratio clamped to 1 (`pass_of`'s `PRT_RAVI` patch,
+    /// [`clamp_prt_ravi`]), under the lit pass's state. A pre-lighting decal
+    /// and a decal family take none. Whether it was added; an error leaves
+    /// the material as it was.
+    pub fn add_prt(&mut self, shaders: &mut ReachShaders, method: &RenderMethod, depth: DepthConvention, show_backfaces: bool) -> Result<bool, String> {
+        if self.albedo_decal || self.gen3.decal || self.entry_pass(PRT_AMBIENT).is_some() {
+            return Ok(false);
+        }
+        let definition = shaders.definition(&method.definition_path).ok_or_else(|| format!("{} did not read", method.definition_path))?;
+        if definition.is_decal() {
+            return Ok(false);
+        }
+        let Some(name) = reach_prt_entry(&definition.entry_points, self.gen3.blend) else {
+            return Ok(false);
+        };
+        let options: Vec<usize> = method.options.iter().map(|option| (*option).max(0) as usize).collect();
+        let groups = sampler_groups(&self.gen3);
+        let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
+        let spec = ReachVertexSpec { vertex: Halo3Vertex::Skinned, layout: reach_skinned_layout(), semantics: &PRT_SKINNED_SEMANTICS };
+        let (vertex, fragment, interface, mut stages) = translate_entry(shaders, &definition, &options, name, &spec, depth, &states)?;
+        let at = stages.iter().position(|stage| stage.id() == vertex).ok_or_else(|| format!("{}: {name}'s vertex stage was not kept", definition.path))?;
+        let clamped = match &stages[at].source {
+            StageSource::Glsl { source, fragment: false } => clamp_prt_ravi(source),
+            _ => return Err(format!("{}: {name}'s vertex stage is not GLSL", definition.path)),
+        };
+        let (label, entry) = (stages[at].label, stages[at].entry.clone());
+        stages[at] = ShaderStage { label, source: StageSource::Glsl { source: Arc::from(clamped), fragment: false }, entry };
+        let vertex = stages[at].id();
+        let two_sided = show_backfaces || method.group_tag == FOLIAGE_GROUP;
+        let pass = PassRef { vertex, fragment, layout: reach_prt_layout_id(), interface: Some(interface.clone()), state: pass_state(LIT, self.gen3.blend, two_sided) };
+        self.stages.extend(stages);
+        self.passes.push(EntryPass { entry: PRT_AMBIENT, pass, interface });
+        self.entries.push((PRT_AMBIENT, name.to_owned()));
+        Ok(true)
+    }
+
+    /// Whether it draws a PRT lit pass ([`Self::add_prt`]).
+    pub fn has_prt(&self) -> bool {
+        self.entry_pass(PRT_AMBIENT).is_some()
     }
 
     /// Whether it draws the object's camo ([`Self::add_camo`]).
@@ -1238,6 +1333,30 @@ mod tests {
         let static_only = definition(&["albedo", "static_per_vertex"]);
         assert_eq!(reach_entries(&static_only, Gen3Blend::Additive), Some(vec![(LIT, "static_per_vertex")]));
         assert_eq!(reach_entries(&definition(&["shadow_generate"]), Gen3Blend::Opaque), None);
+    }
+
+    /// `compile_passes`' `prt[0]` for Reach: an opaque method's
+    /// `static_prt_ambient`; a blended one's `single_pass_single_probe_ambient`
+    /// only when it lights by `single_pass_single_probe`
+    /// (`single_pass_entries`); else none. The PRT layout differs from the
+    /// bare skinned vertex's (the control: a mesh without the stream must not
+    /// take the PRT passes), and the PRT semantics feed `BLENDWEIGHT1` as a
+    /// float where the skinned ones refuse it.
+    #[test]
+    fn prt_entries_follow_compile_passes() {
+        let both = definition(&["static_sh", "static_prt_ambient", "single_pass_single_probe", "single_pass_single_probe_ambient"]);
+        assert_eq!(reach_prt_entry(&both, Gen3Blend::Opaque), Some("static_prt_ambient"));
+        assert_eq!(reach_prt_entry(&both, Gen3Blend::AlphaBlend), Some("single_pass_single_probe_ambient"));
+        let no_single = definition(&["static_sh", "static_prt_ambient", "single_pass_single_probe_ambient"]);
+        assert_eq!(reach_prt_entry(&no_single, Gen3Blend::AlphaBlend), None, "the ambient twin goes with the single-pass entry");
+        assert_eq!(reach_prt_entry(&definition(&["static_sh"]), Gen3Blend::Opaque), None);
+        assert_ne!(reach_prt_layout_id(), reach_skinned_layout().id());
+        let prt = WgpuInterface {
+            attributes: vec![crate::core::shader_interface::Attribute { semantic: "BLENDWEIGHT1".to_owned(), location: 0, ty: ValueType::Float }],
+            ..WgpuInterface::default()
+        };
+        assert!(attributes_fed_by(&prt, &PRT_SKINNED_SEMANTICS).is_ok());
+        assert!(attributes_fed(&prt).is_err(), "the bare skinned vertex has no BLENDWEIGHT1");
     }
 
     /// A part's slots take its map's nodes' rows; an empty pose stays bound;

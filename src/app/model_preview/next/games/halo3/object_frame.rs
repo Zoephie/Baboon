@@ -22,24 +22,28 @@
 //! ([`super::self_shadow`]), the object's dynamic lights, particles and
 //! bloom ([`halo3_object_scene_with`] builds the materials those need,
 //! [`Halo3ObjectScene::bake_lit`] hands them the frame's lights and self
-//! shadow), and SW-H3c's PRT parts and active camo. Not ported anywhere
-//! yet: the shield impact, the frame-end screen shaders, and the sprite
-//! features (flares, light volumes, strips, leaves, distortion); Halo 3
+//! shadow), SW-H3c's PRT parts and active camo, and S2-H3's camo sort
+//! (the blended parts split against the camo) and shield impact
+//! ([`shield_draw`]). Not ported anywhere yet: the frame-end screen
+//! shaders, and the sprite features (flares, light volumes, strips,
+//! leaves, distortion); Halo 3
 //! draws no screen lights (`H3Game` keeps `Gen3Game::screen_lights`' empty
 //! default).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::materials::{ALBEDO, Halo3Material, Halo3MaterialExtras, Halo3ObjectValues, Halo3PassLight, Halo3PrtPart, LIT, SKINNED_STRIDE, prt_slot, prt_stream, skinned_layout};
+use super::materials::{ALBEDO, Halo3CamoSortedPart, Halo3Material, Halo3MaterialExtras, Halo3ObjectValues, Halo3PassLight, Halo3PrtPart, Halo3ShieldDraw, LIT, SKINNED_STRIDE, prt_slot, prt_stream, skinned_layout};
 use super::objects::{Halo3ObjectLight, Halo3ObjectModel};
 use super::self_shadow::Halo3SelfShadow;
 use super::shaders::Halo3Shaders;
 use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
-use crate::app::model_preview::data::{RenderModelPreviewMaterial, RenderModelPreviewVertex};
+use crate::app::model_preview::common::sprites::{GlobalSortLayer, layered_distance};
+use crate::app::model_preview::common::view::{camera_view_frame, posed_on};
+use crate::app::model_preview::data::{BatchSortPosition, RenderModelPreviewMaterial, RenderModelPreviewVertex};
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
-use crate::app::model_preview::gen3::pipeline::{HALF_LENS, camera_to_world, plain_frame_values, view_projection};
+use crate::app::model_preview::gen3::pipeline::{HALF_LENS, camera_to_world, gen3_bound_sphere, gen3_shield_quantities, gen3_shield_showing, object_shield_of, plain_frame_values, view_projection};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -351,6 +355,54 @@ pub struct Halo3ObjectScene {
     /// 0 without the frame's PRT). Their material entries come after
     /// [`Self::materials`]' own in the scene.
     pub prt_parts: usize,
+    /// The blended parts of an object whose materials draw camo, each its
+    /// own material entry after the PRT parts', split each frame against
+    /// the camo element as the GL preview's blended sort splits them
+    /// ([`Self::bake_lit`]).
+    camo_sorted: Vec<CamoSorted>,
+}
+
+/// A blended part the camo sort places, and where it sorts from: the
+/// batch's own sort point (posed on its node, plus its `farther`), else its
+/// vertices' bind-space middle.
+struct CamoSorted {
+    part: Arc<Halo3CamoSortedPart>,
+    sort: Option<BatchSortPosition>,
+    middle: [f32; 3],
+    layer: GlobalSortLayer,
+}
+
+/// Whether the GL preview's blended sort draws a part at `part` ahead of
+/// the camo at `camo` (both `layered_distance`s): `far_to_near` sorts
+/// greater first, and the camo is pushed after every part, so a tie keeps
+/// the part first (`blended_transparents`, `camo_sort_distance`).
+pub fn draws_behind_camo(part: f64, camo: f64) -> bool {
+    part >= camo
+}
+
+/// The camo element's place in the blended sort for `frame`'s camera
+/// (`camo_sort_distance`: the object's origin, in the normal layer).
+pub(in crate::app::model_preview) fn camo_sort_distance(frame: &ModelGpuFrame) -> f64 {
+    let view = camera_view_frame(&frame.camera);
+    let along: f32 = (0..3).map(|axis| -view.eye[axis] * view.forward[axis]).sum();
+    layered_distance(GlobalSortLayer::Normal, along)
+}
+
+/// The bind-space middle of the vertices `range` of `indices` names.
+fn part_middle(vertices: &[RenderModelPreviewVertex], indices: &[u32], start: u32, count: u32) -> [f32; 3] {
+    let start = start as usize;
+    let end = (start + count as usize).min(indices.len());
+    let mut sum = [0.0f32; 3];
+    let mut seen = 0u32;
+    for &index in indices.get(start..end).unwrap_or(&[]) {
+        if let Some(vertex) = vertices.get(index as usize) {
+            for (total, value) in sum.iter_mut().zip(vertex.position) {
+                *total += value;
+            }
+            seen += 1;
+        }
+    }
+    sum.map(|total| total / seen.max(1) as f32)
 }
 
 /// The model `frame` shows (its visible batches, the GL preview's resolved
@@ -408,6 +460,10 @@ pub(in crate::app::model_preview) fn halo3_object_scene_with(
     // materials' own (`Halo3PrtPart`).
     let mut prt_entries: Vec<(MaterialId, usize, EntryName)> = Vec::new();
     let mut prt_parts = 0;
+    // `blended_transparents` sorts the camo among the blended parts: with
+    // camo built, each blended part gets its own entry to be split by.
+    let camo_sorting = extras.camo && materials.iter().any(|(_, material)| material.draws_camo());
+    let mut camo_parts: Vec<(usize, MaterialId, Option<BatchSortPosition>, [f32; 3])> = Vec::new();
     for &batch in &frame.visible_batches {
         let Some(batch) = frame.preview.batches.get(batch) else { continue };
         let Some(&material) = by_preview.get(&usize::from(batch.material_index)) else {
@@ -429,6 +485,10 @@ pub(in crate::app::model_preview) fn halo3_object_scene_with(
             }
             None => material,
         };
+        if camo_sorting && blended && drawn == material {
+            let middle = part_middle(&frame.preview.vertices, &frame.preview.indices, batch.index_start, batch.index_count);
+            camo_parts.push((parts.len(), material, batch.sort_position, middle));
+        }
         parts.push(MeshPart {
             index_start: batch.index_start,
             index_count: batch.index_count,
@@ -439,6 +499,14 @@ pub(in crate::app::model_preview) fn halo3_object_scene_with(
     }
     if left_out > 0 {
         notes.push(format!("{left_out} visible batches have no Halo 3 material and are left out"));
+    }
+    // The camo-sorted parts' entries follow the PRT parts'.
+    let camo_base = materials.len() + prt_entries.len();
+    let mut camo_sorted = Vec::with_capacity(camo_parts.len());
+    for (offset, &(part, material, sort, middle)) in camo_parts.iter().enumerate() {
+        parts[part].material = MaterialId((camo_base + offset) as u32);
+        let built = &materials[material.0 as usize].1;
+        camo_sorted.push(CamoSorted { part: Arc::new(Halo3CamoSortedPart::new(Arc::clone(built))), sort, middle, layer: built.gl_sort_layer() });
     }
     if prt.is_some() {
         notes.push(format!("PRT: {prt_parts} parts draw static_prt_* ({} material slots)", prt_entries.len()));
@@ -474,11 +542,11 @@ pub(in crate::app::model_preview) fn halo3_object_scene_with(
             pick: PickId::object(0),
         }],
         objects: Vec::new(),
-        materials: own.into_iter().chain(prt_own).collect(),
+        materials: own.into_iter().chain(prt_own).chain(camo_sorted.iter().map(|sorted| MaterialEntry { passes: sorted.part.clone() })).collect(),
         constants: Default::default(),
         bounds,
     };
-    Ok(Halo3ObjectScene { scene, materials, notes, node_slots: slots, prt_parts })
+    Ok(Halo3ObjectScene { scene, materials, notes, node_slots: slots, prt_parts, camo_sorted })
 }
 
 /// The PRT coefficients as the stream's bytes: nine little-endian floats a
@@ -493,6 +561,23 @@ impl Halo3ObjectScene {
         for (_, material) in &self.materials {
             material.register(cache);
         }
+    }
+
+    /// How many blended parts the camo sort splits (0 unless the materials
+    /// were built with camo and one draws it).
+    pub fn camo_sorted_parts(&self) -> usize {
+        self.camo_sorted.len()
+    }
+
+    /// Whether any part draws the shield impact for `frame`: a material
+    /// built with it whose object's shield shows ([`shield_draw`]).
+    pub(in crate::app::model_preview) fn shield_showing(&self, frame: &ModelGpuFrame) -> bool {
+        self.materials.iter().any(|(index, material)| shield_draw(frame, *index, material).is_some())
+    }
+
+    /// How many of them draw ahead of the camo as last baked.
+    pub fn parts_behind_camo(&self) -> usize {
+        self.camo_sorted.iter().filter(|sorted| sorted.part.behind()).count()
     }
 
     /// The one placement, drawn whole: the object view draws its object
@@ -515,12 +600,18 @@ impl Halo3ObjectScene {
     /// self shadow passes the frame's self shadow
     /// ([`Halo3SelfShadow::of_frame`]: off unless `frame.self_shadow`).
     pub(in crate::app::model_preview) fn bake_lit(&self, frame: &ModelGpuFrame, size: [u32; 2], lights: &Arc<[Halo3PassLight]>) {
-        let self_shadow = Halo3SelfShadow::of_frame(frame, self.node_slots);
+        self.bake_shadowed(frame, size, lights, Halo3SelfShadow::of_frame(frame, self.node_slots));
+    }
+
+    /// [`Self::bake_lit`] with `self_shadow` in place of the frame's own
+    /// (the self shadow gate's bias measurement).
+    pub(in crate::app::model_preview) fn bake_shadowed(&self, frame: &ModelGpuFrame, size: [u32; 2], lights: &Arc<[Halo3PassLight]>, self_shadow: Option<Halo3SelfShadow>) {
         // Where the featured frame keeps what the object hides, when it
         // draws camo (`Halo3ObjectFeatures::of`'s rule).
         let shadowed = frame.self_shadow && self.materials.iter().any(|(_, material)| material.casts_self_shadow());
         let camo = frame.active_camo && self.materials.iter().any(|(_, material)| material.draws_camo());
         let behind = camo.then(|| super::object_features::camo_behind_target(shadowed));
+        self.sort_against_camo(frame, camo);
         let size = size.map(|side| side as i32);
         let (low, high) = (frame.preview.bounds_min, frame.preview.bounds_max);
         let center: [f32; 3] = std::array::from_fn(|axis| (low[axis] + high[axis]) * 0.5);
@@ -548,10 +639,63 @@ impl Halo3ObjectScene {
                 lights: Arc::clone(lights),
                 self_shadow,
                 behind,
+                shield: shield_draw(frame, *index, material),
             };
             material.set_object(values);
         }
     }
+}
+
+impl Halo3ObjectScene {
+    /// Each camo-sorted part marked ahead of the camo or after it for
+    /// `frame`'s camera (`blended_transparents`): its `layered_distance`
+    /// from its posed sort point against the camo's at the origin. With no
+    /// camo drawn (`camo` false) every part draws among the transparents.
+    fn sort_against_camo(&self, frame: &ModelGpuFrame, camo: bool) {
+        if !camo {
+            for sorted in &self.camo_sorted {
+                sorted.part.set_behind(false);
+            }
+            return;
+        }
+        let view = camera_view_frame(&frame.camera);
+        let along = |point: [f32; 3]| -> f32 { (0..3).map(|axis| (point[axis] - view.eye[axis]) * view.forward[axis]).sum() };
+        let camo_at = camo_sort_distance(frame);
+        let bones = frame.bones.as_deref().map(Vec::as_slice);
+        for sorted in &self.camo_sorted {
+            let (point, farther) = match sorted.sort {
+                Some(sort) => (posed_on(sort.node, sort.point, [1.0, 0.0, 0.0], bones).0, sort.farther),
+                None => (sorted.middle, 0.0),
+            };
+            sorted.part.set_behind(draws_behind_camo(layered_distance(sorted.layer, along(point) + farther), camo_at));
+        }
+    }
+}
+
+/// The shield impact preview material `index` (built as `material`) draws
+/// for `frame`, as `shield_impact` chooses it: by its object's own rule
+/// (Halo 3's and ODST's `object_shields`: a unit whose model has a shield
+/// impact effect and takes damage, or any overshield; `gen3_shield_showing`),
+/// on the settings that win (the object's model's override, else the global
+/// ones), with `shield_dynamic_quantities` and the object's posed sphere.
+/// `None` where the material draws no shield or its object's shows none.
+pub(in crate::app::model_preview) fn shield_draw(frame: &ModelGpuFrame, index: usize, material: &Halo3Material) -> Option<Halo3ShieldDraw> {
+    if !material.draws_shield() {
+        return None;
+    }
+    let global = material.shield_settings()?;
+    let shields = frame.preview.h3.object_shields.as_slice();
+    let owner = frame.preview.materials.get(index).map_or(0, |known| known.object);
+    let object = object_shield_of(shields, owner);
+    let values = frame.function_values_of(index);
+    if !gen3_shield_showing(values, Some(object)) {
+        return None;
+    }
+    Some(Halo3ShieldDraw {
+        settings: object.settings.clone().unwrap_or_else(|| Arc::clone(global)),
+        quantities: gen3_shield_quantities(frame.time, values, Some(object)),
+        bound: gen3_bound_sphere(shields, object.object, frame.bones.as_deref().map(Vec::as_slice)),
+    })
 }
 
 /// The engine's global `name` for an object view of `frame` at `size`: the
@@ -857,6 +1001,29 @@ mod tests {
         assert!(matches!(composite.kind, StageKind::FullScreen(ShaderId(7))));
         assert_eq!(composite.targets.inputs, [TargetRef::Hdr]);
         assert_eq!(composite.clear.and_then(|clear| clear.color), Some([0.1f32 as f64, 0.2f32 as f64, 0.3f32 as f64, 1.0]));
+    }
+
+    /// The camo sort as `blended_transparents` runs it: `far_to_near` over
+    /// `layered_distance`s, the camo pushed last at the origin in the
+    /// normal layer. A normal part farther than the origin draws ahead of
+    /// the camo, a nearer one after; a tie keeps the part first; a pre-pass
+    /// part is ahead however near, a post-pass one after however far. The
+    /// control: plain distance (no layers) would put the near pre-pass part
+    /// after the camo.
+    #[test]
+    fn the_camo_splits_the_blended_sort_as_gl_does() {
+        let camo = layered_distance(GlobalSortLayer::Normal, 5.0);
+        let part = |layer, distance| draws_behind_camo(layered_distance(layer, distance), camo);
+        assert!(part(GlobalSortLayer::Normal, 7.0));
+        assert!(!part(GlobalSortLayer::Normal, 3.0));
+        assert!(part(GlobalSortLayer::Normal, 5.0), "a tie keeps the part ahead");
+        assert!(part(GlobalSortLayer::PrePass, 0.5));
+        assert!(!part(GlobalSortLayer::PostPass, 500.0));
+        assert!(!draws_behind_camo(0.5, 5.0), "the control: distance alone");
+        // The same answer as sorting the elements the GL way.
+        let mut elements: Vec<(f64, &str)> = vec![(layered_distance(GlobalSortLayer::Normal, 7.0), "far"), (layered_distance(GlobalSortLayer::Normal, 3.0), "near"), (camo, "camo")];
+        elements.sort_by(|(a, _), (b, _)| b.total_cmp(a));
+        assert_eq!(elements.iter().map(|(_, name)| *name).collect::<Vec<_>>(), ["far", "camo", "near"]);
     }
 
     /// The default composite is the identity colour matrix at unit exposure

@@ -41,13 +41,17 @@
 //!   `active_camo` entries ([`super::materials::CAMO`]) over a copy of the
 //!   picture, `super::object_camo` (SW-H4b); fully transparent, the object
 //!   itself draws nothing ([`H4ObjectScene::visible`] leaves it out).
+//! - **light volumes and point-to-point tracers** (`H4Game::draw_own_sprite`'s
+//!   `Gen3Sprite::Volume` and `Gen3Sprite::Tracer`): through their own
+//!   materials' passes, in the particle stage among the particles,
+//!   `super::object_strips` (S2-H4).
 //!
-//! Not ported (the GL steps still missing; each named in notes-sw-h4b.md):
-//! flares (`H4Game::late_sprites` → `draw_flares`), tracers
-//! (`own_sorted_sprites`' `Gen3Sprite::Tracer`, the trails), light volumes
-//! and gen3 cheap emitters and strips on the object, and holograms
-//! (`RenderHolograms`: `after_albedo` → `generate_holograms` /
-//! `composite_holograms`).
+//! Not ported (the GL steps still missing; each named in notes-s2-h4.md):
+//! flares (`H4Game::late_sprites` → `draw_flares`: explicit shader 46 with
+//! the occlusion count feeding each reflection's opacity on the CPU),
+//! trailing tracers (the trail simulation), gen3 cheap emitters and strips
+//! on the object, and holograms (`RenderHolograms`: `after_albedo` →
+//! `generate_holograms` / `composite_holograms`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -62,6 +66,7 @@ use super::object_effects::{H4ObjectParticles, object_particle_stage};
 use super::object_lights::{H4ObjectLights, lights_stage};
 use super::object_shadow::{H4SelfShadow, SHADOWED_LIGHTMAP_SCALE, self_shadow_targets};
 use super::object_shield::{H4ObjectShield, shield_stage, shows_shield};
+use super::object_strips::H4ObjectStrips;
 use super::shaders::H4Shaders;
 use crate::app::model_preview::common::image::Image;
 use crate::app::model_preview::data::RenderModelPreviewVertex;
@@ -444,11 +449,13 @@ pub struct H4ObjectFeatures {
     pub shield: bool,
     /// The object's particle systems (SW-H4b).
     pub particles: bool,
+    /// The object's Halo 4 light volumes and point-to-point tracers (S2-H4).
+    pub strips: bool,
 }
 
 impl H4ObjectFeatures {
     /// The plain look: none of them.
-    pub const PLAIN: Self = Self { self_shadow: false, lights: false, bloom: false, camo: false, shield: false, particles: false };
+    pub const PLAIN: Self = Self { self_shadow: false, lights: false, bloom: false, camo: false, shield: false, particles: false, strips: false };
 
     /// As the GL preview decides them for `frame`: the self shadow when the
     /// preview's is on and the object casts one (`H4Game::self_shadow`:
@@ -457,7 +464,9 @@ impl H4ObjectFeatures {
     /// the preview's is on (`Gen3Frame::bloomed`); the camo when the
     /// preview's is on and `globals` has one (`H4Game::split`); the shield
     /// when the object has one that shows at the frame's damage
-    /// (`draw_shield`); the particles when the object has systems.
+    /// (`draw_shield`); the particles when the object has systems; the
+    /// strips when it has a light volume with a Halo 4 material or a
+    /// point-to-point tracer (`own_sorted_sprites`, `draw_own_sprite`).
     pub(in crate::app::model_preview) fn of(frame: &ModelGpuFrame) -> Self {
         let h4 = &frame.preview.h4;
         let camo_hides_base = frame.active_camo && h4.camo.as_ref().is_some_and(|camo| !camo.draw(1.0, frame.time).has_base);
@@ -468,6 +477,7 @@ impl H4ObjectFeatures {
             camo: frame.active_camo && h4.camo.is_some(),
             shield: shows_shield(frame),
             particles: !frame.preview.particles.is_empty(),
+            strips: frame.preview.gen3.light_volumes.iter().any(|at| at.h4_material().is_some()) || h4.tracers.iter().any(|at| !at.trails()),
         }
     }
 }
@@ -494,6 +504,8 @@ pub struct H4ObjectScene {
     pub bloom: Option<H4ObjectBloom>,
     pub shield: Option<H4ObjectShield>,
     pub particles: Option<H4ObjectParticles>,
+    /// The light volumes and point-to-point tracers (S2-H4).
+    pub strips: Option<H4ObjectStrips>,
     pub camo: Option<H4ObjectCamo>,
     /// Full camo leaves no lit base: the object itself draws nothing
     /// (`H4Game::split`).
@@ -721,6 +733,9 @@ pub(in crate::app::model_preview) fn h4_object_scene_with(
     // The particles: the layer's quads and the own-material slots.
     let particles = if features.particles { H4ObjectParticles::attach(frame, &mut scene, shaders, depth, &mut notes) } else { None };
 
+    // The light volumes and tracers: a slot each, in the particle stage.
+    let strips = if features.strips { H4ObjectStrips::attach(frame, &mut scene, shaders, depth, &mut notes) } else { None };
+
     // The camo: the object's mirror, its parts drawing their camo entries.
     let camo = match (camo_draw, camo_target_index) {
         (Some(draw), Some(scene_target)) => {
@@ -744,7 +759,7 @@ pub(in crate::app::model_preview) fn h4_object_scene_with(
         _ => None,
     };
 
-    Ok(H4ObjectScene { scene, materials, composite, notes, features, lights, shadow, bloom, shield, particles, camo, hides_object, extra })
+    Ok(H4ObjectScene { scene, materials, composite, notes, features, lights, shadow, bloom, shield, particles, strips, camo, hides_object, extra })
 }
 
 /// `new` inserted into `stages` right after the stage named `after` (at the
@@ -781,6 +796,9 @@ impl H4ObjectScene {
         if let Some(particles) = &self.particles {
             particles.register(cache);
         }
+        if let Some(strips) = &self.strips {
+            strips.register(cache);
+        }
     }
 
     /// The object (unless full camo hides it), the screen quad, and the
@@ -790,6 +808,9 @@ impl H4ObjectScene {
         instances.extend(self.extra.iter().map(|&at| (at, 1.0)));
         if let Some(particles) = &self.particles {
             instances.extend(particles.instances());
+        }
+        if let Some(strips) = &self.strips {
+            instances.extend(strips.instances());
         }
         VisibleSet { instances, objects: Vec::new() }
     }
@@ -821,7 +842,8 @@ impl H4ObjectScene {
         if self.shield.is_some() {
             late.push(shield_stage());
         }
-        if self.particles.is_some() {
+        // The light volumes and tracers draw in the particles' stage.
+        if self.particles.is_some() || self.strips.is_some() {
             late.push(object_particle_stage());
         }
         insert_after(&mut frame.stages, "fringe", late);
@@ -839,7 +861,7 @@ impl H4ObjectScene {
     /// matrices, the pose, the owner's change colours and functions, the
     /// hologram rig's node, the camo's constants; then the lights, the self
     /// shadow's pose and camera, the shield's values, the particles run to
-    /// the frame's time.
+    /// the frame's time, the light volumes' and tracers' draws.
     pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
         let pixels = size;
         let size = size.map(|side| side as i32);
@@ -881,6 +903,9 @@ impl H4ObjectScene {
         }
         if let Some(particles) = &self.particles {
             particles.bake(frame, pixels);
+        }
+        if let Some(strips) = &self.strips {
+            strips.bake(frame, pixels);
         }
     }
 }
@@ -1080,6 +1105,36 @@ mod gate {
         (union, matched)
     }
 
+    /// The pixels where `a` and `b` differ past the tolerance in a channel.
+    fn changed(a: &[u8], b: &[u8]) -> Vec<usize> {
+        let tolerance = TOLERANCE * 255.0;
+        (0..a.len().min(b.len()) / 4).filter(|&at| a[at * 4..at * 4 + 4].iter().zip(&b[at * 4..at * 4 + 4]).any(|(x, y)| f32::from(x.abs_diff(*y)) > tolerance)).collect()
+    }
+
+    /// Over `pixels`: the share where `ours` is within the tolerance of
+    /// `gl`, and the mean signed difference (ours − GL, 8-bit steps) per
+    /// channel over the rest.
+    fn match_over(gl: &[u8], ours: &[u8], pixels: &[usize]) -> (f64, [f64; 4]) {
+        let missed = changed(gl, ours);
+        let missed: std::collections::HashSet<usize> = missed.into_iter().collect();
+        let mut sums = [0.0f64; 4];
+        let mut misses = 0usize;
+        for &at in pixels {
+            if missed.contains(&at) {
+                misses += 1;
+                for (channel, sum) in sums.iter_mut().enumerate() {
+                    *sum += f64::from(ours[at * 4 + channel]) - f64::from(gl[at * 4 + channel]);
+                }
+            }
+        }
+        let share = if pixels.is_empty() { 1.0 } else { 1.0 - misses as f64 / pixels.len() as f64 };
+        (share, sums.map(|sum| sum / misses.max(1) as f64))
+    }
+
+    /// The fewest pixels a feature's own stages must change for its
+    /// own-stages control to say anything.
+    const FEWEST_FEATURE_PIXELS: usize = 100;
+
     /// Per object material, how many drawn pixels differ where removing that
     /// material changes the wgpu picture (what to look at first).
     #[allow(clippy::too_many_arguments)]
@@ -1243,6 +1298,17 @@ mod gate {
     /// drawn first, as `begin_drawing` lays it in the scene target before
     /// the game's passes, and the composite is laid over it rather than over
     /// a fresh clear (`premultiplied_over`).
+    ///
+    /// The grid's depth stays (S2-H4): the GL preview's gen3 targets are
+    /// made on the scene's depth (`Gen3Targets::new`) and its gen3 passes
+    /// clear no depth (`Gen3State::albedo`: "the depth it shares with the
+    /// scene is kept"), so the grid's lines hide what lies behind them, and
+    /// the composite's coverage test (`drawn = scene_depth < 1`, the depth
+    /// copied from the lit target, `object_depth`) counts the lines as drawn:
+    /// it lays the graded accumulation there (the lookup's black) at alpha
+    /// 1 over them. At the switch round the albedo stage cleared the depth,
+    /// so the lines stayed grey here and every drawn pixel differed (0.00%
+    /// with and without the camo's stages).
     fn feature_picture(
         source: &TagSource,
         gpu: &Gpu,
@@ -1276,6 +1342,13 @@ mod gate {
             visible.instances.retain(|&(at, _)| at < base || scene.instances[at as usize].tags == PLAIN_GRID);
             if let Some(composite) = desc.stages.iter_mut().find(|stage| stage.name == "composite") {
                 composite.clear = None;
+            }
+            // The albedo keeps clearing its own targets, not the depth.
+            if let Some(albedo) = desc.stages.iter_mut().find(|stage| stage.name == "albedo")
+                && let Some(clear) = albedo.clear.as_mut()
+            {
+                clear.depth = None;
+                clear.stencil = None;
             }
             desc.stages.splice(0..0, [clear_stage(frame.background), grid_stage()]);
         }
@@ -1342,15 +1415,46 @@ mod gate {
             let (union, drawn) = share(&ours);
             let off_drawn = off.as_deref().map_or(1.0, |pixels| share(pixels).1);
             let turned_drawn = turned.as_deref().map_or(1.0, |pixels| share(pixels).1);
-            let bare_drawn = bare.as_ref().map(|bare| bare.as_deref().map_or(1.0, |pixels| share(pixels).1));
+            // The own-stages control over the pixels those stages change:
+            // there the picture without them must not match GL (S2-H4: over
+            // the whole picture a grid behind a small object matches anyway).
+            let bare_drawn = bare.as_ref().map(|bare| {
+                bare.as_deref().map_or((0, 1.0, 1.0), |pixels| {
+                    let own = changed(&ours, pixels);
+                    (own.len(), match_over(&gl, pixels, &own).0, match_over(&gl, &ours, &own).0)
+                })
+            });
             eprintln!(
                 "NOTE {} {model}: drawn match {:.2}% of {union}; feature off {:.2}%; turned 0.3 rad {:.2}%; without its own stages {}",
                 gate.name,
                 100.0 * drawn,
                 100.0 * off_drawn,
                 100.0 * turned_drawn,
-                bare_drawn.map_or_else(|| "(no such control)".to_owned(), |share| format!("{:.2}%", 100.0 * share))
+                bare_drawn.map_or_else(
+                    || "(no such control)".to_owned(),
+                    |(count, bare, ours)| format!("they change {count} pixels: there {:.2}% match without them, {:.2}% with", 100.0 * bare, 100.0 * ours)
+                )
             );
+            // Where the mismatches lie: on the pixels the feature changes
+            // (ours on against ours off) or elsewhere, and which way.
+            if let Ok(off_pixels) = &off {
+                let feature = changed(&ours, off_pixels);
+                let in_feature: std::collections::HashSet<usize> = feature.iter().copied().collect();
+                let drawn_px = |pixel: &[u8]| pixel[..3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1);
+                let rest: Vec<usize> = (0..ours.len() / 4).filter(|at| !in_feature.contains(at) && (drawn_px(&gl[at * 4..at * 4 + 4]) || drawn_px(&ours[at * 4..at * 4 + 4]))).collect();
+                let (on_feature, feature_mean) = match_over(&gl, &ours, &feature);
+                let (on_rest, rest_mean) = match_over(&gl, &ours, &rest);
+                eprintln!(
+                    "NOTE {} {model}: the feature changes {} pixels, {:.2}% match there (misses ours−GL {:.2?} steps); {} other drawn pixels, {:.2}% match (misses {:.2?})",
+                    gate.name,
+                    feature.len(),
+                    100.0 * on_feature,
+                    feature_mean,
+                    rest.len(),
+                    100.0 * on_rest,
+                    rest_mean
+                );
+            }
             if stats.draws == 0 {
                 failures.push(format!("{model}: the wgpu picture drew nothing"));
                 continue;
@@ -1370,11 +1474,11 @@ mod gate {
             if off.is_err() || turned.is_err() || bare.as_ref().is_some_and(Result::is_err) {
                 failures.push(format!("{model}: a control did not build"));
             }
-            if let Some(share) = bare_drawn
-                && share >= DRAWN_MATCH
+            if let Some((count, share, _)) = bare_drawn
+                && (count < FEWEST_FEATURE_PIXELS || share >= DRAWN_MATCH)
             {
                 failures.push(format!(
-                    "{model}: without the feature's own stages {:?} the picture still matches {:.2}%: the gate cannot see the feature",
+                    "{model}: the feature's own stages {:?} change {count} pixels, where the picture without them matches {:.2}%: the gate cannot see the feature",
                     gate.own_stages,
                     100.0 * share
                 ));
@@ -1483,6 +1587,31 @@ mod gate {
             on: |_, _, options| options.forced.push((crate::app::model_preview::gen3::pipeline::SHIELD_DAMAGE.to_owned(), 0.5)),
             off: |features| H4ObjectFeatures { shield: false, ..features },
             holds: |features| features.shield,
+            own_stages: &[],
+        });
+    }
+
+    /// The object's light volumes and point-to-point tracers (S2-H4), with
+    /// the plain look's other drops, at one second: the mounted plasma
+    /// turret's tripod light volume (`tripod_light_volume.effect` at its
+    /// `fx_light_volume` marker; `h4::effects::light_volumes`' kit test
+    /// draws that volume at rest) and the pawn's hard-light tracer
+    /// (`pawn_tracer.effect`, the biped's attachment; skipped, said, if it
+    /// trails).
+    #[test]
+    fn halo4_object_strips_match_the_gl_preview() {
+        run_feature_gate(&FeatureGate {
+            name: "halo4_object_strips_match_the_gl_preview",
+            candidates: &[
+                ("objects\\vehicles\\covenant\\turrets\\plasma_turret\\plasma_turret_mounted", "vehicle"),
+                ("objects\\characters\\storm_pawn\\storm_pawn", "biped"),
+            ],
+            on: |_, _, options| {
+                options.dropped.retain(|name| name != "gen3.light_volumes" && name != "h4.tracers");
+                options.time = 1.0;
+            },
+            off: |features| H4ObjectFeatures { strips: false, ..features },
+            holds: |features| features.strips,
             own_stages: &[],
         });
     }

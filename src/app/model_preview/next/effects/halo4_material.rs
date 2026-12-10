@@ -201,14 +201,34 @@ pub fn particle_state(mode: MaterialAlphaBlendMode) -> PassState {
 /// the view write it: `q`, the view matrix's clip z / w at the pixel
 /// (`GlFixup` stores `(w − z) / 2w`, `patch_stage`'s fix-up; `Direct` stores
 /// z / w), then the distance along the view from [`fade_constants`].
+///
+/// `GlFixup` is the GL oracle's form, and it reads the depth as the GL
+/// preview's buffer holds it: GL's window depth `d = 1 − stored`, rounded to
+/// a float's step at `d` ([`GL_WINDOW_DEPTH`]), then `q = 2d − 1` as
+/// `rewire_depth_decode` takes it. The reversed buffer here keeps far finer
+/// steps near the far plane than GL's `d` near 1 (2⁻²⁴ in `[0.5, 1)`), and a
+/// fade over a short range (the shield's extrusion, a few hundredths of a
+/// unit) turns that step into visible differences `[S2-H4: the shield gate's
+/// 97.2/95.1% round; the rounding is explicit (`round`) so a fast-math
+/// compiler cannot fold `2(1 − x) − 1` back into `1 − 2x`]`.
 pub fn depth_decode(depth: DepthConvention) -> String {
     let q = match depth {
-        DepthConvention::Direct => "l_depthValue.x",
-        DepthConvention::GlFixup => "(1.0 - 2.0 * l_depthValue.x)",
+        DepthConvention::Direct => "float l_window_q = l_depthValue.x;".to_owned(),
+        DepthConvention::GlFixup => format!("{GL_WINDOW_DEPTH}\nfloat l_window_q = l_window_d * 2.0 - 1.0;"),
     };
-    format!(
-        "float l_window_q = {q};\nfloat l_sceneDepth = (psDepthConstants.x + l_window_q * psDepthConstants.y) / (l_window_q * psDepthConstants.w + (1.0 - psDepthConstants.w));"
-    )
+    format!("{q}\nfloat l_sceneDepth = (psDepthConstants.x + l_window_q * psDepthConstants.y) / (l_window_q * psDepthConstants.w + (1.0 - psDepthConstants.w));")
+}
+
+/// GL's window depth from this renderer's `GlFixup` depth, on the float grid
+/// GL's buffer stores it on (Apple's GL keeps `DEPTH24_STENCIL8` as a 32-bit
+/// float depth `[inferred: Apple GPUs have no 24-bit depth format]`): the
+/// step at `d` is `2^(⌊log₂ d⌋ − 23)`.
+pub const GL_WINDOW_DEPTH: &str = "float l_window_d = 1.0 - l_depthValue.x;\nfloat l_window_step = exp2(floor(log2(max(l_window_d, 1.0e-30))) - 23.0);\nl_window_d = round(l_window_d / l_window_step) * l_window_step;";
+
+/// [`GL_WINDOW_DEPTH`]'s rounding on the CPU: `1 − stored` in `f32` lands on
+/// the same grid.
+pub fn gl_window_depth(stored: f32) -> f32 {
+    1.0 - stored
 }
 
 /// `psDepthConstants` for [`depth_decode`]: along the view from the eye
@@ -249,7 +269,7 @@ pub fn fade_constants(view_projection: &[f32; 16], camera_to_world: &[f32; 16]) 
 pub fn decoded_depth(constants: [f32; 4], convention: DepthConvention, depth: f32) -> f32 {
     let q = match convention {
         DepthConvention::Direct => depth,
-        DepthConvention::GlFixup => 1.0 - 2.0 * depth,
+        DepthConvention::GlFixup => gl_window_depth(depth) * 2.0 - 1.0,
     };
     (constants[0] + q * constants[1]) / (q * constants[3] + (1.0 - constants[3]))
 }
@@ -313,6 +333,23 @@ pub fn translate_particle_pass(shaders: &mut H4Shaders, shader: &str, model: boo
     let vertex = patch_vertex(&linked.vertex, depth).map_err(|why| format!("{shader} {pass}: {why}"))?;
     let pixel = patch_pixel(&linked.pixel, depth).map_err(|why| format!("{shader} {pass}: {why}"))?;
     let stage = |text: String, fragment: bool| ShaderStage { label: "halo4 particle", source: StageSource::Glsl { source: Arc::from(text), fragment }, entry: "main".to_owned() };
+    Ok(ParticlePass { vertex: stage(vertex, false), fragment: stage(pixel, true), interface: Arc::new(linked.interface) })
+}
+
+/// The `material_shader` at `shader`'s `_default` technique with `pass` as
+/// its vertex pass and `_default`'s pixel pass (a light volume's
+/// `light_volume`, a tracer's `tracer`: `resolve_h4_effect_material`'s pick
+/// for the other state-strip effects), its textures sharing sampler slots by
+/// `states`, patched for `depth` as a particle's is (the instance read as 0,
+/// the soft fade rewired).
+pub fn translate_effect_pass(shaders: &mut H4Shaders, shader: &str, pass: &str, states: &[(&str, u32)], depth: DepthConvention) -> Result<ParticlePass, String> {
+    let program = shaders.program(shader)?;
+    let vertex = default_stage(&program, pass, Stage::Vertex, states)?;
+    let pixel = default_stage(&program, pass, Stage::Pixel, states)?;
+    let linked = link(&vertex, &pixel, states).map_err(|why| format!("{shader} {pass}: {why}"))?;
+    let vertex = patch_vertex(&linked.vertex, depth).map_err(|why| format!("{shader} {pass}: {why}"))?;
+    let pixel = patch_pixel(&linked.pixel, depth).map_err(|why| format!("{shader} {pass}: {why}"))?;
+    let stage = |text: String, fragment: bool| ShaderStage { label: "halo4 effect strip", source: StageSource::Glsl { source: Arc::from(text), fragment }, entry: "main".to_owned() };
     Ok(ParticlePass { vertex: stage(vertex, false), fragment: stage(pixel, true), interface: Arc::new(linked.interface) })
 }
 
@@ -495,7 +532,7 @@ fn put(bytes: &mut [u8], at: usize, word: [u8; 4]) {
 
 /// `values` into a float member as `set_floats` sets one: as many lanes as
 /// the member has; a member of another kind is left as it is.
-fn write_floats(bytes: &mut [u8], member: &UniformMember, values: &[f32]) {
+pub(in crate::app::model_preview) fn write_floats(bytes: &mut [u8], member: &UniformMember, values: &[f32]) {
     let width = match member.ty {
         ValueType::Float => 1,
         ValueType::Vec2 => 2,
@@ -693,6 +730,14 @@ fn shared_value(name: &str, values: &DrawValues<'_>) -> Option<Gen3Value> {
             .or_else(|| values.functions.get(other).cloned())
             .or_else(|| values.baked.get(other).cloned()),
     }
+}
+
+/// What every Halo 4 effect gives `name` in the object view (no level):
+/// [`shared_value`]'s rule for the other state-strip effects
+/// (`games::halo4::object_strips`), `values` the view's, `functions` the
+/// material's per-draw values, `baked` its bake, `mode` its blend.
+pub(in crate::app::model_preview) fn object_effect_value(name: &str, values: &H4ObjectValues, functions: &Gen3Values, baked: &Gen3Values, mode: MaterialAlphaBlendMode) -> Option<Gen3Value> {
+    shared_value(name, &DrawValues { values, functions, baked, mode, depth_fade: true, level: None })
 }
 
 /// `block` as `draw_h4_particles` fills it for one emitter's draw.
@@ -1020,7 +1065,7 @@ impl MaterialPasses for H4ParticleMaterial {
 
 /// `interface`'s textures in binding order, each with its own sampler (the
 /// executor binds a slot with its first member's state).
-fn pass_textures(interface: &WgpuInterface, textures: &[Gen3Texture], depth: Option<TargetRef>) -> Vec<MaterialTexture> {
+pub(in crate::app::model_preview) fn pass_textures(interface: &WgpuInterface, textures: &[Gen3Texture], depth: Option<TargetRef>) -> Vec<MaterialTexture> {
     let mut bindings: Vec<_> = interface.textures.iter().collect();
     bindings.sort_by_key(|binding| binding.binding);
     bindings.iter().map(|binding| bound_texture(textures, &binding.name, binding.kind, depth)).collect()
@@ -1325,7 +1370,13 @@ mod tests {
             let wrong = decoded_depth(constants, DepthConvention::GlFixup, direct);
             assert!((wrong - distance).abs() > 0.1, "the other form's decode must miss: {wrong} for {distance}");
         }
-        assert!(depth_decode(DepthConvention::GlFixup).contains("1.0 - 2.0 * l_depthValue.x"));
+        let fixup = depth_decode(DepthConvention::GlFixup);
+        assert!(fixup.contains("1.0 - l_depthValue.x") && fixup.contains("round(l_window_d / l_window_step)") && fixup.contains("l_window_d * 2.0 - 1.0"), "{fixup}");
+        // GL's window depth near the far plane keeps a float's step there:
+        // two stored depths a reversed step apart near 0 read as one GL depth
+        // (the control: a step GL keeps stays apart).
+        assert_eq!(gl_window_depth(1.0e-8), gl_window_depth(2.0e-8));
+        assert_ne!(gl_window_depth(0.25), gl_window_depth(0.25 + 1.0e-6), "a step GL keeps stays apart");
         assert_ne!(depth_decode(DepthConvention::Direct), depth_decode(DepthConvention::GlFixup));
     }
 

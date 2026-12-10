@@ -92,6 +92,10 @@ pub(in crate::app::model_preview) enum QuadLook {
     Widget(Gen3Blend),
     /// The flares' `SRC_ALPHA, ONE` into colour, depth tested or not.
     Flare { depth_tested: bool },
+    /// A dx9 antenna's (`draw_antennas` outside gen3, SW-H2CE): `SRC_ALPHA,
+    /// ONE_MINUS_SRC_ALPHA` into colour only (`color_mask(.., false)`),
+    /// under the widgets' depth state.
+    Antenna,
 }
 
 /// Which occlusion share a flare sprite's alpha takes (module doc).
@@ -454,6 +458,17 @@ pub(in crate::app::model_preview) fn quad_state(look: QuadLook) -> PassState {
             let base = pass_state(BLENDED, blend, true);
             PassState { depth_write: false, depth_compare: CompareKey::new(wgpu::CompareFunction::GreaterEqual), cull: CullKey::NONE, ..base }
         }
+        QuadLook::Antenna => {
+            let over = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
+            PassState {
+                blend: [BlendKey::new(Some(wgpu::BlendState { color: over, alpha: over })); 4],
+                depth_write: false,
+                depth_compare: CompareKey::new(wgpu::CompareFunction::GreaterEqual),
+                cull: CullKey::NONE,
+                write_mask: [wgpu::ColorWrites::COLOR.bits() as u8; 4],
+                ..PassState::default()
+            }
+        }
         QuadLook::Flare { depth_tested } => {
             let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
             let compare = if depth_tested { wgpu::CompareFunction::GreaterEqual } else { wgpu::CompareFunction::Always };
@@ -728,6 +743,15 @@ mod tests {
         assert_eq!(flare.depth_compare, CompareKey::new(wgpu::CompareFunction::Always));
         assert_eq!(flare.write_mask[0], wgpu::ColorWrites::COLOR.bits() as u8);
         assert_eq!(quad_state(QuadLook::Flare { depth_tested: true }).depth_compare, CompareKey::new(wgpu::CompareFunction::GreaterEqual));
+        // SW-H2CE: a dx9 antenna, source alpha over its inverse into colour
+        // only, under the widgets' depth; the control: gen3's alpha blend
+        // (a spring's) writes alpha.
+        let antenna = quad_state(QuadLook::Antenna);
+        let over = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
+        assert_eq!(antenna.blend[0], BlendKey::new(Some(wgpu::BlendState { color: over, alpha: over })));
+        assert_eq!(antenna.write_mask[0], wgpu::ColorWrites::COLOR.bits() as u8);
+        assert_eq!((antenna.depth_write, antenna.depth_compare), (false, CompareKey::new(wgpu::CompareFunction::GreaterEqual)));
+        assert_ne!(quad_state(QuadLook::Widget(Gen3Blend::AlphaBlend)).write_mask[0], antenna.write_mask[0]);
     }
 
     /// The share counts the pixels whose centres the rectangle covers: a

@@ -203,6 +203,7 @@ pub struct Halo3Stage {
 enum PassKey {
     Method { definition: String, options: Vec<usize>, entry: String, vertex: Halo3Vertex, states: Vec<(String, u32)> },
     Explicit { shader: Halo3Explicit, states: Vec<(String, u32)> },
+    Object { file: String, states: Vec<(String, u32)> },
 }
 
 /// A kit's Halo 3 passes for the wgpu renderer, translated on first ask.
@@ -332,6 +333,33 @@ impl Halo3Shaders {
             .and_then(|(vertex, pixel)| link(&vertex, &pixel, states))
             .map(|linked| self.keep(linked, layout, PassState::default()))
             .map_err(|error| Arc::<str>::from(format!("{}: {error}", shader.file())));
+        self.passes.insert(key, made.clone());
+        made.map_err(|error| error.to_string())
+    }
+
+    /// An explicit shader an object's parts draw, as the GL preview's
+    /// `Gen3Sources::explicit_pass` compiles it: `default_vs` and
+    /// `default_ps` of `shaders\<file>.hlsl` on the skinned vertex
+    /// (`VERTEX_SKINNED`): the shield impact (`shield_impact`, ODST's
+    /// `shield_impact_procedural_uv`).
+    pub fn object_explicit(&mut self, file: &str, states: &[(&str, u32)]) -> Result<PassRef, String> {
+        let key = PassKey::Object { file: file.to_owned(), states: states.iter().map(|(name, id)| ((*name).to_owned(), *id)).collect() };
+        if let Some(known) = self.passes.get(&key) {
+            return known.clone().map_err(|error| error.to_string());
+        }
+        let main = format!("#include \"{file}.hlsl\"\n");
+        let target = TranslateOptions { backend: Backend::Wgpu450, sampler_states: states, ..TranslateOptions::default() };
+        let dialect = self.sources.dialect();
+        let vertex = Halo3Vertex::Skinned;
+        let mut compile = |stage: Stage, entry: &str| {
+            let defines = base_defines(dialect, vertex.index(), stage);
+            self.sources.compile_for(target, &defines, &main, entry, stage)
+        };
+        let made = compile(Stage::Vertex, "default_vs")
+            .and_then(|vertex_stage| Ok((vertex_stage, compile(Stage::Pixel, "default_ps")?)))
+            .and_then(|(vertex_stage, pixel_stage)| link(&vertex_stage, &pixel_stage, states))
+            .map(|linked| self.keep(linked, halo3_layout(vertex), PassState::default()))
+            .map_err(|error| Arc::<str>::from(format!("{file}: {error}")));
         self.passes.insert(key, made.clone());
         made.map_err(|error| error.to_string())
     }

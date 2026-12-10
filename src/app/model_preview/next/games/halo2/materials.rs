@@ -334,6 +334,49 @@ fn chain(rgba: &[u8], width: usize, height: usize, ties: MipTies) -> (Vec<u8>, u
     (bytes, mips)
 }
 
+/// A volume's levels to 1×1×1 (SW-H2CE), as the GL preview has them:
+/// `upload_image_linear` uploads a volume's top alone and asks GL for the
+/// rest (`finish(TEXTURE_3D, true)`: `glGenerateMipmap`, sampled
+/// `LINEAR_MIPMAP_LINEAR`). Each texel the mean of its 2×2×2 block, an odd
+/// edge's last texel repeated, a ½ rounded up (`(sum + 4) / 8`, the volume
+/// twin of `mip_below`; the driver's own rounding is not known). Before,
+/// the wgpu volume kept one level, so a minified volume (the shields'
+/// `plasma_shield_noise`, 32³, read at world-space coordinates that change
+/// fastest at the silhouette) read full-contrast noise where GL reads the
+/// averaged levels.
+pub(in crate::app::model_preview) fn volume_chain(rgba: &[u8], width: usize, height: usize, depth: usize) -> (Vec<u8>, u32) {
+    let mut bytes = rgba[..width * height * depth * 4].to_vec();
+    let (mut level, mut w, mut h, mut d, mut mips) = (bytes.clone(), width, height, depth, 1);
+    while w > 1 || h > 1 || d > 1 {
+        let (nw, nh, nd) = ((w / 2).max(1), (h / 2).max(1), (d / 2).max(1));
+        let mut next = vec![0u8; nw * nh * nd * 4];
+        for z in 0..nd {
+            let zs = [(2 * z).min(d - 1), (2 * z + 1).min(d - 1)];
+            for y in 0..nh {
+                let ys = [(2 * y).min(h - 1), (2 * y + 1).min(h - 1)];
+                for x in 0..nw {
+                    let xs = [(2 * x).min(w - 1), (2 * x + 1).min(w - 1)];
+                    for channel in 0..4 {
+                        let mut sum = 0u32;
+                        for &sz in &zs {
+                            for &sy in &ys {
+                                for &sx in &xs {
+                                    sum += u32::from(level[((sz * h + sy) * w + sx) * 4 + channel]);
+                                }
+                            }
+                        }
+                        next[((z * nh + y) * nw + x) * 4 + channel] = ((sum + 4) / 8) as u8;
+                    }
+                }
+            }
+        }
+        bytes.extend_from_slice(&next);
+        (level, w, h, d) = (next, nw, nh, nd);
+        mips += 1;
+    }
+    (bytes, mips)
+}
+
 /// The levels `stored` holds past a flat top, as RGBA8 bytes one after the
 /// other, when every one is a whole flat level: `upload_dx9_image`'s test
 /// for taking them over a generated chain.
@@ -374,7 +417,7 @@ fn top_and_levels(top: &[u8], width: usize, height: usize, stored: Option<Vec<&[
 
 /// A decoded map, as `upload_dx9_image` uploads it: linear texels, the
 /// levels its bitmap stores (`mips`, from `h2_stored_mips`), else a
-/// generated chain (a volume keeps one level here).
+/// generated chain (a volume's by [`volume_chain`], as GL generates it).
 struct H2ImageSource {
     image: Arc<Image>,
     mips: Option<Arc<[Image]>>,
@@ -407,15 +450,10 @@ impl TextureSource for H2ImageSource {
                 }
                 OwnedTexture::Raw { format, kind: TextureKind::Cube, width: *size as u32, height: *size as u32, mips, order, bytes }
             }
-            Image::Volume { width, height, depth, rgba } => OwnedTexture::Raw {
-                format,
-                kind: TextureKind::D3(*depth as u32),
-                width: *width as u32,
-                height: *height as u32,
-                mips: 1,
-                order,
-                bytes: rgba.clone(),
-            },
+            Image::Volume { width, height, depth, rgba } => {
+                let (bytes, mips) = volume_chain(rgba, *width, *height, *depth);
+                OwnedTexture::Raw { format, kind: TextureKind::D3(*depth as u32), width: *width as u32, height: *height as u32, mips, order, bytes }
+            }
         })
     }
 }
@@ -1000,6 +1038,38 @@ mod tests {
         assert_eq!(first(MipTies::Up), vec![2, 3, 1, 2]);
         assert_eq!(first(MipTies::Down), vec![1, 2, 1, 2]);
         assert_eq!(first(MipTies::Even), vec![2, 2, 1, 2]);
+    }
+
+    /// SW-H2CE: a volume loads its whole chain, as GL's `glGenerateMipmap`
+    /// of the GL preview's volume: a 2×2×2 block's mean (½ up) per level,
+    /// down to 1×1×1, an odd edge repeated; the control: the top alone
+    /// (what the volume loaded before) is one level, not four.
+    #[test]
+    fn a_volume_loads_its_generated_chain() {
+        // 4×2×2: levels 4×2×2, 2×1×1, 1×1×1.
+        let top: Vec<u8> = (0..16u8).flat_map(|at| [at * 10, 0, 255, 3]).collect();
+        let (bytes, mips) = volume_chain(&top, 4, 2, 2);
+        assert_eq!(mips, 3);
+        assert_eq!(bytes.len(), (16 + 2 + 1) * 4);
+        assert_eq!(&bytes[..64], &top[..]);
+        // Texel (0,0,0) of level 1: x 0..1, y 0..1, z 0..1 → indices 0,1,4,5,8,9,12,13.
+        let mean = |indices: &[u8]| (indices.iter().map(|at| u32::from(*at) * 10).sum::<u32>() + 4) / 8;
+        assert_eq!(u32::from(bytes[64]), mean(&[0, 1, 4, 5, 8, 9, 12, 13]));
+        assert_eq!(u32::from(bytes[68]), mean(&[2, 3, 6, 7, 10, 11, 14, 15]));
+        assert_eq!(&bytes[65..68], &[0, 255, 3], "a constant channel stays");
+        // ½ rounds up: eight texels summing to 4 make 1, to 3 make 0.
+        let ones: Vec<u8> = (0..8).flat_map(|at| [u8::from(at < 4), 0, 0, 0]).collect();
+        assert_eq!(volume_chain(&ones, 2, 2, 2).0[32], 1);
+        let fewer: Vec<u8> = (0..8).flat_map(|at| [u8::from(at < 3), 0, 0, 0]).collect();
+        assert_eq!(volume_chain(&fewer, 2, 2, 2).0[32], 0);
+        let image = Image::Volume { width: 4, height: 2, depth: 2, rgba: top };
+        match (H2ImageSource { image: Arc::new(image), mips: None, ties: MipTies::Up }).load().unwrap() {
+            OwnedTexture::Raw { mips, bytes: loaded, kind, .. } => {
+                assert_eq!((kind, mips), (TextureKind::D3(2), 3), "the control: the top alone would be one level");
+                assert_eq!(loaded, bytes);
+            }
+            OwnedTexture::Bitmap { .. } => panic!("raw"),
+        }
     }
 
     /// A map with stored levels loads them after its top, level for level

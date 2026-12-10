@@ -66,11 +66,16 @@
 //!   to radians (81° → 1.414), and a slope of 0 takes (0.002, 1.414). The GL
 //!   preview's `reach_shadow_caster` handed the raw 81 over until SW-REb fixed
 //!   it there (both paths read that one function).
-//! - Not ported (SW-REb's notes give each one's blocker): active camo
-//!   (`ReachGame::camo`, its bloom source), the shield impact
-//!   (`draw_reach_shield`), PRT, the object's sprites other than its
-//!   particle systems (antennas, cheap emitters, flares, light volumes,
-//!   strips), the screen noise, frame-end screen shaders, and re-render
+//! - **Shield impact** (S2-RE, [`super::object_shield`]): its stage after
+//!   the camo, before the particles.
+//! - **Area screen effects** (S2-RE, [`super::object_screen`]): their
+//!   settings sampled each frame expose every pass, and the composite that
+//!   reads them (with its noise) takes the fixed composite's place.
+//! - **PRT** (S2-RE) is the scene's: `object_frame::reach_object_scene`.
+//! - Not ported (`notes-s2-re.md` gives each one's plan): the camo's bloom
+//!   source, the object's sprites other than its particle systems
+//!   (antennas, cheap emitters, flares, light volumes, strips), frame-end
+//!   screen shaders and the screen blur (`finish_picture`), and re-render
 //!   lights (no kit object light uses them; the GL preview draws none
 //!   either).
 
@@ -80,6 +85,8 @@ use super::level_frame::{BLOOM_RESULT, ReachBloomChain, ReachBloomSettings, bloo
 use super::lights::{LIGHT, REACH_LIGHT, ReachScreenLight, light_apply_source, light_state, screen_triangle};
 use super::materials::{CAMO, OBJECT_SHADOW_GENERATE};
 use super::object_frame::{ObjectFrameGlobals, ReachCompositeSettings, ReachObjectScene, reach_bloomed_composite_stage, reach_composite_stage, reach_object_frame};
+use super::object_screen::{ObjectScreen, screen_composite_stage};
+use super::object_shield::{shield_stage, shows_reach_shield};
 use super::shadows::{DRAW_HEADER_WGSL, MAP_FORMAT, MAP_SIDE, RECORDS_WGSL, block, mat4_floats, wgsl_stage};
 use crate::app::model_preview::common::camera::{DEPTH_UNITS, eye_position, unrotate_view_vector};
 use crate::app::model_preview::common::features::paths::{PARTICLES, REACH_CHEAP_LIGHTS, REACH_LIGHTS};
@@ -771,6 +778,11 @@ pub struct ObjectFrameLayout {
     /// The object's particle systems' stage (`EffectsLayer`).
     pub particles: bool,
     pub bloom: Option<ObjectBloom>,
+    /// The shield impact's stage ([`shield_stage`]), after the camo.
+    pub shield: bool,
+    /// The area screen effects' composite ([`screen_composite_stage`]) in
+    /// place of the fixed one.
+    pub screen: bool,
 }
 
 /// The frame's targets: Halo 3's albedo and normal, the shadow's mask and
@@ -903,11 +915,18 @@ pub fn reach_object_frame_with(composite: ShaderId, background: [f32; 3], layout
         frame.stages.insert(at + 1, camo_stage());
         frame.stages.insert(0, camo_behind_stage(background));
     }
-    // `c_player_view::render`: the sprites after the transparents and the
-    // camo among them (the GL preview's `draw_sprites(Rest)`), before the
-    // bloom takes the scene.
-    if layout.particles
+    // `Gen3State::draw`: `shield_impact` then the game's shield, after the
+    // transparents and the camo among them.
+    if layout.shield
         && let Some(at) = position(&frame, "reach object camo").or_else(|| position(&frame, "transparents"))
+    {
+        frame.stages.insert(at + 1, shield_stage());
+    }
+    // `c_player_view::render`: the sprites after the transparents and the
+    // camo among them (the GL preview's `draw_sprites(Rest)`), and after the
+    // shield, before the bloom takes the scene.
+    if layout.particles
+        && let Some(at) = position(&frame, "reach object shield").or_else(|| position(&frame, "reach object camo")).or_else(|| position(&frame, "transparents"))
     {
         frame.stages.insert(at + 1, particle_stage(TargetRef::Hdr, TargetRef::Depth));
     }
@@ -919,6 +938,13 @@ pub fn reach_object_frame_with(composite: ShaderId, background: [f32; 3], layout
             stage.targets.inputs.push(BLOOM_RESULT);
         }
         frame.shaders.extend(bloom.chain.shaders.iter().cloned());
+    }
+    // The area screen effects' composite: its triangle reads the
+    // accumulation, the depth and the bloom's last level itself.
+    if layout.screen
+        && let Some(at) = position(&frame, "composite")
+    {
+        frame.stages[at] = screen_composite_stage(background);
     }
     frame
 }
@@ -934,6 +960,11 @@ pub struct ObjectFeatureSwitches {
     /// The camo's stage, for a scene built with camo passes (the preview's
     /// camo on: `reach_object_scene` adds them).
     pub camo: bool,
+    /// The shield impact's stage, for a scene built with the shield (it
+    /// shows: `reach_object_scene` builds it then).
+    pub shield: bool,
+    /// The area screen effects' composite, for an object with any.
+    pub screen: bool,
 }
 
 impl ObjectFeatureSwitches {
@@ -942,7 +973,15 @@ impl ObjectFeatureSwitches {
     /// when the panel shows any of its systems (`draw_system`'s
     /// `PARTICLES` gate, all or nothing here: see [`ObjectParticles`]).
     pub(in crate::app::model_preview) fn of_frame(frame: &ModelGpuFrame) -> Self {
-        Self { shadow: frame.self_shadow, lights: true, bloom: frame.bloom, particles: shows_particles(frame), camo: frame.active_camo }
+        Self {
+            shadow: frame.self_shadow,
+            lights: true,
+            bloom: frame.bloom,
+            particles: shows_particles(frame),
+            camo: frame.active_camo,
+            shield: shows_reach_shield(frame),
+            screen: !frame.preview.gen3.screen_effects.is_empty(),
+        }
     }
 }
 
@@ -1000,6 +1039,11 @@ pub struct ReachObjectFeatures {
     pub particles: Option<ObjectParticles>,
     /// Whether the camo draws: switched on and some material has its pass.
     pub camo: bool,
+    /// Whether the shield's stage draws: switched on and the scene built it
+    /// (`ReachObjectScene::shield`).
+    pub shield: bool,
+    /// The area screen effects ([`ObjectScreen`]).
+    pub screen: Option<ObjectScreen>,
     /// The bloom's settings; its chain is laid out by the frame's size
     /// ([`Self::frame_at`]).
     pub bloom: Option<ReachBloomSettings>,
@@ -1021,7 +1065,9 @@ impl ReachObjectFeatures {
             }
         }
         let bloom = switches.bloom.then(ReachBloomSettings::default);
-        Self { shadow, lights, particles, camo, bloom, visible: Mutex::new(vec![(OBJECT_INSTANCE, 1.0)]) }
+        let shield = switches.shield && built.shield.is_some();
+        let screen = if switches.screen { ObjectScreen::build(&mut built.scene, frame, bloom.is_some()) } else { None };
+        Self { shadow, lights, particles, camo, shield, screen, bloom, visible: Mutex::new(vec![(OBJECT_INSTANCE, 1.0)]) }
     }
 
     /// Which stages a frame of `size` carries (the bloom's path and levels
@@ -1033,6 +1079,8 @@ impl ReachObjectFeatures {
             camo: self.camo,
             particles: self.particles.is_some(),
             bloom: self.bloom.as_ref().map(|settings| ObjectBloom::at(settings, size)),
+            shield: self.shield,
+            screen: self.screen.is_some(),
         }
     }
 
@@ -1063,6 +1111,10 @@ impl ReachObjectFeatures {
     /// every material's values ([`ReachObjectScene::bake_with`]), and the
     /// instances [`Self::visible`] draws.
     pub(in crate::app::model_preview) fn bake(&self, built: &ReachObjectScene, frame: &ModelGpuFrame, size: [u32; 2], screen: &Gen3ScreenSettings) {
+        // The area screen effects' settings, ahead of everything they
+        // expose (`c_player_view::render`); else the caller's.
+        let sampled = self.screen.as_ref().map(|effects| effects.update(frame));
+        let screen = sampled.as_ref().unwrap_or(screen);
         let shadow = self.shadow.as_ref().and_then(|shadow| shadow.update(frame, size));
         let lights = self.lights.as_ref().map(|lights| (lights, lights.update(frame, screen)));
         let mut visible = vec![(OBJECT_INSTANCE, 1.0)];
@@ -1079,6 +1131,16 @@ impl ReachObjectFeatures {
         {
             particles.update(frame);
             visible.extend(particles.layer.instances());
+        }
+        if self.shield
+            && shows_reach_shield(frame)
+            && let Some(shield) = &built.shield
+        {
+            shield.material.bake(frame, size, screen);
+            visible.push((shield.instance, 1.0));
+        }
+        if let Some(effects) = &self.screen {
+            visible.push((effects.instance, 1.0));
         }
         // `ReachGame::camo`: full camo through `globals`' curves.
         let camo_factor = frame.preview.reach.camo.as_ref().filter(|_| self.camo && frame.active_camo).map(|camo| camo.draw(1.0).factor);
@@ -1110,7 +1172,15 @@ mod tests {
     /// plain frame.
     #[test]
     fn the_features_stages_sit_in_the_gl_order() {
-        let layout = ObjectFrameLayout { shadow: true, lights: true, camo: true, particles: true, bloom: Some(ObjectBloom::at(&ReachBloomSettings::default(), [1000, 760])) };
+        let layout = ObjectFrameLayout {
+            shadow: true,
+            lights: true,
+            camo: true,
+            particles: true,
+            bloom: Some(ObjectBloom::at(&ReachBloomSettings::default(), [1000, 760])),
+            shield: true,
+            screen: false,
+        };
         let frame = reach_object_frame_with(ShaderId(9), [0.1, 0.2, 0.3], &layout);
         let order = names(&frame);
         let at = |name: &str| order.iter().position(|known| *known == name).unwrap_or_else(|| panic!("no {name} in {order:?}"));
@@ -1120,7 +1190,8 @@ mod tests {
         assert!(at("reach object shadow apply") < at("static lighting"));
         assert_eq!(at("reach object screen lights"), at("static lighting") + 1);
         assert_eq!(at("reach object camo"), at("transparents") + 1);
-        assert_eq!(at("particles"), at("reach object camo") + 1);
+        assert_eq!(at("reach object shield"), at("reach object camo") + 1, "the shield after the camo");
+        assert_eq!(at("particles"), at("reach object shield") + 1, "the sprites after the shield");
         assert_eq!(at("reach object camo behind"), 0, "what the camo hides is laid before the object");
         assert_eq!(frame.stages[at("reach object camo")].entry, CAMO);
         assert!(at("particles") < at("reach bloom curve") && at("reach bloom small down") < at("composite"));
@@ -1149,6 +1220,13 @@ mod tests {
         let clear = camo.stages[0].clear.as_ref().and_then(|clear| clear.color).expect("a colour clear");
         assert!((clear[0] - 0.214_041).abs() < 1e-5 && clear[1] == 0.0 && (clear[2] - 1.0).abs() < 1e-6, "{clear:?}");
         assert!(!frame.shaders.is_empty(), "the chain's shaders go with the frame");
+        // The screen effects' composite takes the full-screen one's place,
+        // after the bloom chain (the control: without, the full-screen one).
+        let screened = reach_object_frame_with(ShaderId(9), [0.1, 0.2, 0.3], &ObjectFrameLayout { screen: true, ..layout.clone() });
+        let last = screened.stages.last().expect("a composite");
+        assert_eq!((last.name, last.entry), ("composite", super::super::object_screen::SCREEN_COMPOSITE));
+        assert!(matches!(last.kind, StageKind::Draw));
+        assert!(matches!(frame.stages.last().map(|stage| &stage.kind), Some(StageKind::FullScreen(_))));
         let plain = reach_object_frame_with(ShaderId(9), [0.1, 0.2, 0.3], &ObjectFrameLayout::default());
         assert_eq!(names(&plain), names(&reach_object_frame(ShaderId(9), [0.1, 0.2, 0.3])));
         assert_eq!(plain.targets.len(), 5, "stand-ins up to Frame(4), no bloom levels");
@@ -1309,6 +1387,11 @@ mod gate {
         Lights,
         Bloom,
         Camo,
+        /// The parts' PRT passes (S2-RE): the GL preview's PRT on (the
+        /// panel's default) against off.
+        Prt,
+        /// The shield impact at half damage (S2-RE).
+        Shield,
     }
 
     fn draw_scene(gpu: &Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, scene: &Scene, visible: &VisibleSet, view: &View) -> (Vec<u8>, FrameStats) {
@@ -1369,6 +1452,9 @@ mod gate {
     fn ours(source: &crate::core::source::TagSource, gpu: &Gpu, frame: &ModelGpuFrame, switches: ObjectFeatureSwitches, turned: bool) -> Result<(Vec<u8>, FrameStats, usize), String> {
         let mut shaders = ReachShaders::new(source);
         let mut built = reach_object_scene(source, frame, &mut shaders, DepthConvention::GlFixup)?;
+        for note in built.notes.iter().filter(|note| note.starts_with("PRT") || note.contains("shield")) {
+            eprintln!("NOTE {note}");
+        }
         let features = ReachObjectFeatures::build(&mut built, frame, switches);
         let screen = Gen3ScreenSettings::default();
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
@@ -1419,12 +1505,30 @@ mod gate {
                 Feature::Bloom => on.bloom = true,
                 Feature::Lights => on.dropped.retain(|feature| !lights.contains(feature)),
                 Feature::Camo => on.camo = true,
+                Feature::Prt => on.no_prt = false,
+                // `current_shield_damage` forced to 0.5: the shield shows
+                // (`ShieldSettings::showing`), recent and current alike.
+                Feature::Shield => on.forced.push((crate::app::model_preview::gen3::pipeline::SHIELD_DAMAGE.to_owned(), 0.5)),
             }
             let pictures = shoot(&source, &[(shot.clone(), on.clone()), (shot.clone(), off)]);
             let (gl_on, gl_off) = (&pictures[0].pixels, &pictures[1].pixels);
             let loaded = shot_frame(&source, &shot, &on);
             let frame = &loaded.frame;
-            let switches = ObjectFeatureSwitches { shadow: feature == Feature::Shadow, lights: feature == Feature::Lights, bloom: feature == Feature::Bloom, particles: false, camo: feature == Feature::Camo };
+            let switches = ObjectFeatureSwitches {
+                shadow: feature == Feature::Shadow,
+                lights: feature == Feature::Lights,
+                bloom: feature == Feature::Bloom,
+                particles: false,
+                camo: feature == Feature::Camo,
+                shield: feature == Feature::Shield,
+                screen: false,
+            };
+            if feature == Feature::Prt {
+                eprintln!("NOTE {name} {model}: {} PRT coefficient vertices for {} vertices", frame.preview.gen3.prt.as_ref().map_or(0, |prt| prt.vertices.len()), frame.preview.vertices.len());
+            }
+            if feature == Feature::Shield {
+                eprintln!("NOTE {name} {model}: shield read {}, shows {}", frame.preview.reach.shield.is_some(), super::super::object_shield::shows_reach_shield(frame));
+            }
             let (with, stats, extra) = match ours(&source, gpu, frame, switches, false) {
                 Ok(drawn) => drawn,
                 Err(why) => {
@@ -1432,7 +1536,11 @@ mod gate {
                     continue;
                 }
             };
-            let Ok((without, _, _)) = ours(&source, gpu, frame, ObjectFeatureSwitches::default(), false) else { continue };
+            // PRT is the scene's (`frame.prt`), not a switch: off is the
+            // frame without it.
+            let mut plain = frame.clone();
+            plain.prt = false;
+            let Ok((without, _, _)) = ours(&source, gpu, &plain, ObjectFeatureSwitches::default(), false) else { continue };
             let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
             // Full camo over the preview's flat background shows that
             // background from any camera: its pictures are compared over the
@@ -1465,6 +1573,11 @@ mod gate {
             );
             if stats.draws == 0 || stats.pipelines_failed > 0 || !stats.errors.is_empty() {
                 failures.push(format!("{model}: {} draws, {} pipelines failed: {:?}", stats.draws, stats.pipelines_failed, stats.errors));
+            }
+            // Every pass of a mesh with the PRT stream names its layout: a
+            // pass skipped for another would leave its part undrawn.
+            if stats.layout_mismatches > 0 {
+                failures.push(format!("{model}: {} draws skipped for a layout other than their mesh's", stats.layout_mismatches));
             }
             if changed < FEATURE_PIXELS {
                 eprintln!("NOTE {name} {model}: the GL preview's feature changes only {changed} pixels: not shown by this object");
@@ -1502,6 +1615,25 @@ mod gate {
         gate(Feature::Bloom);
     }
 
+    /// PRT (S2-RE): the GL preview with its PRT on (`no_prt` off, the
+    /// panel's default) against this frame built from the same frame, whose
+    /// ambient-PRT parts draw `static_prt_ambient` over the coefficient
+    /// stream. Both kit objects bake `PRT Ambient` meshes (the gate prints
+    /// how many parts draw it). Controls: the camera turned, and the scene
+    /// built with `frame.prt` off.
+    #[test]
+    fn reach_object_prt_matches_the_gl_preview() {
+        gate(Feature::Prt);
+    }
+
+    /// The shield impact at half damage (S2-RE; the spartans' shield; the
+    /// warthog has none and is reported as not showing it). Controls: the
+    /// camera turned, and the shield's stage left out.
+    #[test]
+    fn reach_object_shield_matches_the_gl_preview() {
+        gate(Feature::Shield);
+    }
+
     /// Full camo (`ShotOptions::camo`, `globals`' curves at 1): the camo
     /// passes over the lit object, reading the background behind it. On the
     /// preview's flat background the camo shows only that background, from
@@ -1510,6 +1642,93 @@ mod gate {
     #[test]
     fn reach_object_camo_matches_the_gl_preview() {
         gate(Feature::Camo);
+    }
+
+    /// Objects whose area screen effects change the picture at rest: the
+    /// m45 corvette's holo globe (its effect adds noise:
+    /// `kit_objects::a_reach_object_whose_screen_effect_adds_noise_reads_the_composite_noise_map`).
+    const SCREEN_OBJECTS: [(&str, &str); 1] = [("objects\\levels\\solo\\m45\\m45_corvette_holo_globe\\m45_corvette_holo_globe", "scenery")];
+
+    /// The area screen effects (S2-RE, [`ObjectScreen`]): the GL preview with
+    /// the object's screen effects against this frame's screen composite
+    /// (settings sampled per frame, the noise at the GL preview's first
+    /// composite). The GL shot with the effects is shot first, so its noise
+    /// is its renderer's first composite. Controls: the camera turned, and
+    /// the fixed composite (the effects left out) on our side.
+    #[test]
+    fn reach_object_screen_effects_match_the_gl_preview() {
+        let name = "reach_object_screen_effects_match_the_gl_preview";
+        let Some(source) = kit_source(GameId::HaloReach) else {
+            eprintln!("{name}: kit skipped (no Reach kit)");
+            return;
+        };
+        let Some(gpu) = device::gpu_for(name) else {
+            return;
+        };
+        let mut failures = Vec::new();
+        let mut gated = 0usize;
+        for (model, kind) in SCREEN_OBJECTS {
+            let shot = Shot { model: model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(kind.to_owned()) };
+            let mut on = ShotOptions::new(GameId::HaloReach);
+            on.no_prt = true;
+            on.dropped = vec!["reach.lights".to_owned(), "reach.cheap_lights".to_owned(), PARTICLES.to_owned()];
+            let mut off = on.clone();
+            off.dropped.push(GEN3_SCREEN_EFFECTS.to_owned());
+            let pictures = shoot(&source, &[(shot.clone(), on.clone()), (shot.clone(), off)]);
+            let (gl_on, gl_off) = (&pictures[0].pixels, &pictures[1].pixels);
+            let loaded = shot_frame(&source, &shot, &on);
+            let frame = &loaded.frame;
+            let noise = frame.preview.gen3.screen_effects.iter().any(|effect| effect.adds_noise());
+            eprintln!(
+                "NOTE {name} {model}: {} screen effects (noise {noise}), noise map {}",
+                frame.preview.gen3.screen_effects.len(),
+                frame.preview.reach.screen_noise.is_some()
+            );
+            let switches = ObjectFeatureSwitches { screen: true, ..ObjectFeatureSwitches::default() };
+            let (with, stats, extra) = match ours(&source, gpu, frame, switches, false) {
+                Ok(drawn) => drawn,
+                Err(why) => {
+                    failures.push(format!("{model}: the scene did not build: {why}"));
+                    continue;
+                }
+            };
+            let Ok((without, _, _)) = ours(&source, gpu, frame, ObjectFeatureSwitches::default(), false) else { continue };
+            let Ok((turned, _, _)) = ours(&source, gpu, frame, switches, true) else { continue };
+            let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
+            let drawn = drawn_match(gl_on, &with, background);
+            let turned_drawn = drawn_match(gl_on, &turned, background);
+            let (changed, off_matched) = feature_match(gl_on, gl_off, &without);
+            let (_, on_matched) = feature_match(gl_on, gl_off, &with);
+            eprintln!(
+                "NOTE {name} {model}: {extra} feature instances; {} draws, {} failed, errors {:?}; drawn match {:.2}%; screen pixels {changed}: on matches {on_matched}, off matches {off_matched}; turned {:.2}%",
+                stats.draws,
+                stats.pipelines_failed,
+                stats.errors,
+                100.0 * drawn,
+                100.0 * turned_drawn
+            );
+            if stats.draws == 0 || stats.pipelines_failed > 0 || !stats.errors.is_empty() {
+                failures.push(format!("{model}: {} draws, {} pipelines failed: {:?}", stats.draws, stats.pipelines_failed, stats.errors));
+            }
+            if changed < FEATURE_PIXELS {
+                eprintln!("NOTE {name} {model}: the GL preview's screen effects change only {changed} pixels: not shown by this object");
+                continue;
+            }
+            gated += 1;
+            if drawn < DRAWN_MATCH {
+                failures.push(format!("{model}: {:.2}% of drawn pixels match, under {:.0}%", 100.0 * drawn, 100.0 * DRAWN_MATCH));
+            }
+            if turned_drawn >= DRAWN_MATCH {
+                failures.push(format!("{model}: the turned control matched {:.2}%", 100.0 * turned_drawn));
+            }
+            if off_matched * 2 >= changed {
+                failures.push(format!("{model}: with the fixed composite {off_matched} of the {changed} pixels the effects change still match: the gate cannot see them"));
+            }
+        }
+        if gated == 0 {
+            failures.push("no kit object's screen effects show in the GL preview: the gate checks nothing".to_owned());
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     /// Effect scenery whose systems may draw at [`PARTICLE_TIME`]; each one

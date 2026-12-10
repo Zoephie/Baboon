@@ -41,4 +41,19 @@ mod gate {
             &[("objects\\characters\\odst\\odst", "biped", Proves::Prt), ("objects\\vehicles\\olifaunt\\olifaunt", "vehicle", Proves::Prt)],
         );
     }
+
+    /// The shield impact at half damage (S2-H3) on ODST's own units: the
+    /// Brute, whose model's override (`brute_3p_shield_impact`) asks for
+    /// procedural UVs, so it draws `shield_impact_procedural_uv`; and the
+    /// Engineer, whose override (`engineer_3p_shield_impact`) does not, so
+    /// it draws `shield_impact`. Controls: the camera turned, and the shield
+    /// stage off.
+    #[test]
+    fn odst_object_shield_matches_the_gl_preview() {
+        run_cases(
+            "odst_object_shield_matches_the_gl_preview",
+            GameId::Halo3Odst,
+            &[("objects\\characters\\brute\\brute", "biped", Proves::Shield), ("objects\\characters\\engineer\\engineer", "biped", Proves::Shield)],
+        );
+    }
 }

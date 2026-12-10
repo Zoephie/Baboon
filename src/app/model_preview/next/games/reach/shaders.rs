@@ -100,7 +100,25 @@ pub enum ReachExplicit {
     /// `default_dynamic_light_vs`, which `<entry>_vs` does not name: the
     /// preview has no ripple source, so the slope is not asked for.)
     WaterRipple(&'static str),
+    /// `rasterizer_globals`' explicit shader 61, `explicit\shield_impact`
+    /// (`false`), or 119, `explicit\shield_impact_procedural_uv` (`true`):
+    /// `default`, on the skinned vertex (`//@generate skinned`), as the GL
+    /// preview's `read_reach_shield` translates them
+    /// (`Gen3Sources::explicit_pass`). Its vertex stage samples the noise
+    /// maps by the pixel stage's names, where the game binds the
+    /// oscillation textures to the vertex samplers (`shield_pass`'s
+    /// `PLASMA` → `OSCILLATION`): the vertex compile renames them
+    /// ([`SHIELD_OSCILLATION`]), so the linked pass binds each apart.
+    ShieldImpact(bool),
 }
+
+/// What the shield impact's vertex stage reads the oscillation textures as:
+/// `#define shield_impact_noise_texture<i> shield_oscillation_texture<i>`
+/// in its compile alone. `PIXEL_TEXTURE_AND_SAMPLER` hands its name on
+/// unpasted, so the define reaches the declaration (`GlobalTexture_` +
+/// the new name) and the sample alike.
+pub const SHIELD_OSCILLATION: [(&str, &str); 2] =
+    [("shield_impact_noise_texture1", "shield_oscillation_texture1"), ("shield_impact_noise_texture2", "shield_oscillation_texture2")];
 
 impl ReachExplicit {
     /// The file's include path under `shaders\`, without `.hlsl`.
@@ -118,6 +136,8 @@ impl ReachExplicit {
             Self::InstanceImposter(_) => "explicit\\render_instance_imposter",
             Self::Decorator(file) => file,
             Self::WaterRipple(_) => "water\\water_ripple",
+            Self::ShieldImpact(false) => "explicit\\shield_impact",
+            Self::ShieldImpact(true) => "explicit\\shield_impact_procedural_uv",
         }
     }
 
@@ -129,7 +149,7 @@ impl ReachExplicit {
             | Self::PlanarFog(entry)
             | Self::InstanceImposter(entry)
             | Self::WaterRipple(entry) => entry,
-            Self::ShadowSinglePassApply | Self::ShadowApply(_) | Self::Decorator(_) => "default",
+            Self::ShadowSinglePassApply | Self::ShadowApply(_) | Self::Decorator(_) | Self::ShieldImpact(_) => "default",
         }
     }
 
@@ -144,6 +164,7 @@ impl ReachExplicit {
             // `//@generate ripple`: its own input struct, the corners from
             // `SV_VertexID` alone.
             Self::WaterRipple(_) => ("s_ripple_vertex", "deform_world", SCREEN_LAYOUT),
+            Self::ShieldImpact(_) => ("s_skinned_vertex", "deform_skinned", super::materials::reach_skinned_layout().id()),
             Self::ScreenAtmFog(_) | Self::ShadowSinglePassApply | Self::PatchyFog(_) | Self::PlanarFog(_) => {
                 ("s_screen_vertex", "deform_world", SCREEN_LAYOUT)
             }
@@ -229,6 +250,9 @@ impl ReachShaders {
                 }
             }
             defines.push(("entry_point".to_owned(), entry.to_owned()));
+            if matches!(shader, ReachExplicit::ShieldImpact(_)) && stage == Stage::Vertex {
+                defines.extend(SHIELD_OSCILLATION.iter().map(|(from, to)| ((*from).to_owned(), (*to).to_owned())));
+            }
             self.sources.compile_for(target, &defines, &main, function, stage)
         };
         let made = compile(Stage::Vertex, &format!("{entry}_vs"))
