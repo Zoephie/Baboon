@@ -288,7 +288,7 @@ pub enum TranslatedUse {
     Decorator { rigid: bool, fade: [f32; 4], rows: H2DecoratorRows },
     /// The water grid (`super::water`): its definition, the far clip its fog
     /// ramp is scaled to, and the reflection's stages.
-    Water { water: Box<Halo2Water>, z_far: f32 },
+    Water { water: Box<Halo2Water>, z_far: f32, cull: Option<crate::app::model_preview::next::gpu::pipeline::CullKey> },
 }
 
 /// One pass drawn through a translated vertex stage (a decorator class's,
@@ -311,7 +311,11 @@ impl H2TranslatedMaterial {
     pub(in crate::app::model_preview) fn new(pass: &Dx9DrawPass, entry: EntryName, sort_layer: u8, usage: TranslatedUse, replace: &[(u32, MaterialTexture)]) -> Result<Self, String> {
         let source = pass.vertex_source.as_deref().ok_or("the pass has no translated vertex stage")?;
         let stages = link_translated(source, pass.fragment.glsl())?;
-        let (state, blend_constant) = h2_pass_state(pass, false);
+        let (mut state, blend_constant) = h2_pass_state(pass, false);
+        // The pass's own `cull state` where read (the water's is `none`).
+        if let TranslatedUse::Water { cull: Some(cull), .. } = &usage {
+            state.cull = *cull;
+        }
         let pass_ref = PassRef { vertex: stages.vertex.id(), fragment: Some(stages.fragment.id()), layout: decorator_layout().id(), interface: Some(stages.interface.clone()), state };
         let mut textures = pass_textures(pass, &stages.interface);
         for (slot, texture) in replace {
@@ -339,7 +343,7 @@ impl H2TranslatedMaterial {
                 let own = own.get().and_then(|all| all.get(&instance));
                 decorator_bank(view, transform, *rigid, &rows, own, *fade)
             }
-            TranslatedUse::Water { water, z_far } => {
+            TranslatedUse::Water { water, z_far, .. } => {
                 let placed = super::water::water_transform(water, &super::water::WaterCamera::of(view));
                 let mut bank = decorator_bank(view, &placed, true, &rows, None, fade_row(None));
                 // The node matrix is the grid's; no model rows.

@@ -3,7 +3,7 @@
 use crate::app::model_preview::common::fields::{path_elements, rgb};
 use crate::app::model_preview::dx9::passes::{
     Dx9Animation, Dx9AnimationKind, Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Compare,
-    Dx9Depth, animation_function,
+    Dx9Cull, Dx9Depth, animation_function,
 };
 use super::constants::read_custom_channels;
 use super::template::{
@@ -340,6 +340,33 @@ fn read_depth(implementation: TagStruct<'_>) -> Dx9Depth {
     }
 }
 
+/// A pass's `cull state` `mode` (`None` for an empty block) as the faces it
+/// draws. MCC's shader compiler (`sub_6DB880`, `halo2_tag_test.exe`) sets
+/// D3DRS_CULLMODE from table 0xE9DBC8 (`none` 1, `CW` 2, `CCW` 3) and, for an
+/// empty block, 2; the value goes unchanged into the D3D11 rasterizer
+/// desc's `CullMode` (`sub_91FF10`, front faces clockwise), and `front face`
+/// is never read. The kit's ordinary passes (every lightmap pass, the
+/// object passes) have an empty block, so CW is the game's culling of the
+/// geometry's back faces: what the preview draws as `Frame`. `CCW` culls
+/// the other side (`shadow_generate` implementation 2), and `none` neither
+/// (decorators, water, the transparent and HUD passes).
+pub(super) fn cull_from_mode(mode: Option<&str>) -> Dx9Cull {
+    match mode {
+        Some("none") => Dx9Cull::None,
+        Some("CCW") => Dx9Cull::Front,
+        // `CW`, an empty block, and a value outside the enum (the table's
+        // fourth entry is not a cull mode) keep the ordinary culling.
+        _ => Dx9Cull::Frame,
+    }
+}
+
+fn read_cull(implementation: TagStruct<'_>) -> Dx9Cull {
+    let mode = implementation
+        .descend("cull state[0]")
+        .and_then(|state| state.read_enum_option("mode"));
+    cull_from_mode(mode.as_deref())
+}
+
 pub(super) fn read_pass(
     path: &str,
     pass: TagStruct<'_>,
@@ -422,6 +449,7 @@ pub(super) fn read_pass(
             .unwrap_or_default(),
         blend: read_blend(implementation),
         depth: read_depth(implementation),
+        cull: read_cull(implementation),
         channels: ChannelMask::named(
             &implementation
                 .read_enum_option("channels")
@@ -520,4 +548,59 @@ pub(in crate::app) fn resolve_h2_layer_passes<T: std::borrow::Borrow<TagFile>>(
         )?);
     }
     Ok(passes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cull_from_mode, read_cull};
+    use crate::app::model_preview::dx9::passes::Dx9Cull;
+    use crate::app::model_preview::harness::kit::kit_read;
+    use crate::core::game::GameId;
+
+    /// The old rule culled every pass as the frame does; `none` draws both
+    /// sides and `CCW` the side `CW` culls (the control: the old rule is
+    /// right for `CW` and an empty block, wrong for the other two).
+    #[test]
+    fn the_cull_state_picks_the_faces() {
+        let old_rule = |_: Option<&str>| Dx9Cull::Frame;
+        assert_eq!(cull_from_mode(Some("none")), Dx9Cull::None);
+        assert_ne!(old_rule(Some("none")), cull_from_mode(Some("none")));
+        assert_eq!(cull_from_mode(Some("CCW")), Dx9Cull::Front);
+        assert_ne!(old_rule(Some("CCW")), cull_from_mode(Some("CCW")));
+        assert_eq!(cull_from_mode(Some("CW")), Dx9Cull::Frame);
+        assert_eq!(cull_from_mode(None), Dx9Cull::Frame, "an empty block is the compiler's CW");
+    }
+
+    /// With `BLAM_TEST_H2EK`: the kit's passes as the survey found them —
+    /// a lightmap pass with an empty block culls as the frame, the
+    /// decorator's lightmap and `water_static` draw both sides, and
+    /// `shadow_generate`'s implementations 1, 2 and 3 are CW, CCW, CW.
+    #[test]
+    fn kit_passes_carry_their_cull_state() {
+        let Some(read) = kit_read(GameId::Halo2) else {
+            eprintln!("kit_passes_carry_their_cull_state: kit skipped");
+            return;
+        };
+        let cull = |path: &str, implementation: usize| {
+            let pass = read(path, "shader_pass", b"spas").unwrap_or_else(|| panic!("cannot read {path}"));
+            let implementation = pass
+                .root()
+                .descend(&format!("implementations[{implementation}]"))
+                .unwrap_or_else(|| panic!("{path} has no implementation {implementation}"));
+            read_cull(implementation)
+        };
+        let found = [
+            ("shaders\\shader_passes\\lightmap\\lightmap_tex_detail", 0, Dx9Cull::Frame),
+            ("shaders\\shader_passes\\lightmap\\decorator", 0, Dx9Cull::None),
+            ("shaders\\shader_passes\\water\\water_static", 0, Dx9Cull::None),
+            ("shaders\\shader_passes\\shadow\\shadow_generate", 1, Dx9Cull::Frame),
+            ("shaders\\shader_passes\\shadow\\shadow_generate", 2, Dx9Cull::Front),
+            ("shaders\\shader_passes\\shadow\\shadow_generate", 3, Dx9Cull::Frame),
+        ];
+        for (path, implementation, expected) in found {
+            let got = cull(path, implementation);
+            eprintln!("NOTE {path} [{implementation}]: {got:?}");
+            assert_eq!(got, expected, "{path} implementation {implementation}");
+        }
+    }
 }

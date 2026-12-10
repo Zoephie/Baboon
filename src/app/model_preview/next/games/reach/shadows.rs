@@ -344,6 +344,12 @@ pub struct ReachShadowObject {
     pub slope_bias: f32,
     /// From the light toward the object.
     pub direction: [f32; 3],
+    /// The bounding radius the shadow uses: the object's, or where its
+    /// definition leaves `bounding radius` 0 (every kit biped and vehicle read:
+    /// spartans, warthog), its model's runtime bounding radius
+    /// (`model_postprocess_bounding_sphere`) `[inferred: the object postprocess
+    /// that fills the radius at load was not read]`.
+    pub radius: f32,
 }
 
 /// The model fields per object definition, read once.
@@ -352,6 +358,7 @@ struct ModelShadow {
     fade_distance: f32,
     depth_bias: f32,
     slope_bias: f32,
+    runtime_radius: f32,
 }
 
 /// `model_postprocess` (X `0x831E9CF8`) for the shadow biases, at run time:
@@ -411,7 +418,7 @@ fn model_shadow(p: &mut dyn TagProvider, group: &str, path: &str) -> Option<Mode
     let render_model = root.read_tag_ref_path("render model").filter(|s| !s.is_empty()).map(|s| strip_extension(s, "render_model"));
     drop(tag);
     let radius = render_model.map_or(0.0, |r| runtime_bounding_radius(p, &r));
-    Some(ModelShadow { fade_distance: model_shadow_fade_distance(disappear, begin, shadow, radius), depth_bias, slope_bias })
+    Some(ModelShadow { fade_distance: model_shadow_fade_distance(disappear, begin, shadow, radius), depth_bias, slope_bias, runtime_radius: radius })
 }
 
 /// Per object of `objects` (by index), its part in the shadows: who casts,
@@ -439,18 +446,21 @@ pub fn reach_shadow_objects(objects: &Halo3LevelObjects, assembly: &ReachLevelAs
             .object_lights
             .get(root as usize)
             .map_or([0.0, 0.0, -1.0], |light| reach_shadow_direction(&light.terms, assembly.analytical_light(light.analytical_light_index), o.sphere.center));
-        let m = model.unwrap_or(ModelShadow { fade_distance: 0.0, depth_bias: DEFAULT_DEPTH_BIAS, slope_bias: DEFAULT_SLOPE_BIAS });
-        out.push(ReachShadowObject { casts: casts && model.is_some(), fade_distance: m.fade_distance, depth_bias: m.depth_bias, slope_bias: m.slope_bias, direction });
+        let m = model.unwrap_or(ModelShadow { fade_distance: 0.0, depth_bias: DEFAULT_DEPTH_BIAS, slope_bias: DEFAULT_SLOPE_BIAS, runtime_radius: 0.0 });
+        let radius = if o.sphere.radius > 1e-3 { o.sphere.radius } else { m.runtime_radius };
+        out.push(ReachShadowObject { casts: casts && model.is_some(), fade_distance: m.fade_distance, depth_bias: m.depth_bias, slope_bias: m.slope_bias, direction, radius });
     }
     out
 }
 
 /// Object `index`'s box along `direction` (Halo 3's, over its family).
-pub fn reach_caster_box(objects: &Halo3LevelObjects, index: usize, direction: [f32; 3]) -> ShadowBox {
+pub fn reach_caster_box(objects: &Halo3LevelObjects, index: usize, direction: [f32; 3], radius: f32) -> ShadowBox {
     let o = &objects.objects[index];
     let forward = normalize(direction);
+    // The root's own sphere is `radius` (the starting radius); children add
+    // theirs.
     let family: Vec<BoundingSphere> = objects.objects.iter().filter(|c| c.root as usize == index).map(|c| c.sphere).collect();
-    let (rf, rp) = shadow_radii(o.sphere.center, forward, o.sphere.radius, &family);
+    let (rf, rp) = shadow_radii(o.sphere.center, forward, radius, &family);
     shadow_box(o.sphere.center, forward, rf, rp)
 }
 
@@ -482,7 +492,12 @@ pub fn reach_shadow_casters(objects: &Halo3LevelObjects, shadow: &[ReachShadowOb
         .objects
         .iter()
         .enumerate()
-        .filter(|(i, o)| shadow.get(*i).is_some_and(|s| s.casts) && o.fade.alpha(view, &o.sphere) > 0.0 && sphere_test(&planes, &o.sphere) != SphereTest::Outside)
+        .filter(|(i, o)| {
+            shadow.get(*i).is_some_and(|s| {
+                let sphere = BoundingSphere { center: o.sphere.center, radius: s.radius };
+                s.casts && o.fade.alpha(view, &sphere) > 0.0 && sphere_test(&planes, &sphere) != SphereTest::Outside
+            })
+        })
         .map(|(i, _)| i)
         .collect();
     let alpha_of = |index: usize, scale: f32| -> u8 {
@@ -496,7 +511,8 @@ pub fn reach_shadow_casters(objects: &Halo3LevelObjects, shadow: &[ReachShadowOb
         .filter_map(|&index| {
             let alpha = alpha_of(index, fade_scale);
             (alpha > ALPHA_BYTE_MIN).then(|| {
-                let resolution = shadow_resolution(view.sphere_pixels(&objects.objects[index].sphere), settings.quality_lod);
+                let sphere = BoundingSphere { center: objects.objects[index].sphere.center, radius: shadow[index].radius };
+                let resolution = shadow_resolution(view.sphere_pixels(&sphere), settings.quality_lod);
                 ReachShadowCaster { object: index as u32, alpha, resolution, side: shadow_map_side(resolution), filter: shadow_filter(resolution, settings.cinematic) }
             })
         })
@@ -843,7 +859,7 @@ impl ReachShadows {
             if !s.casts {
                 continue;
             }
-            let bounds = reach_caster_box(&objects, index, s.direction);
+            let bounds = reach_caster_box(&objects, index, s.direction, s.radius);
             scene.materials.push(MaterialEntry {
                 passes: Arc::new(ShadowApplyMaterial {
                     shadow_view_proj: shadow_view(&bounds, MAP_SIDE).view_projection(),

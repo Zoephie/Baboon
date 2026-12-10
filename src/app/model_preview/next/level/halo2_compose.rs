@@ -890,9 +890,9 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         use crate::app::model_preview::next::games::halo2::decorators::{H2TranslatedMaterial, TranslatedUse};
         use crate::app::model_preview::next::games::halo2::water::{reflection_texture, water_mesh, water_pass};
         let path = water.shader.as_ref().map(|s| s.path.clone()).unwrap_or_default();
-        let built = water_pass(materials.resolver.reader(), &path).and_then(|(pass, reflection)| {
+        let built = water_pass(materials.resolver.reader(), &path).and_then(|(pass, reflection, cull)| {
             let replace: Vec<(u32, MaterialTexture)> = reflection.iter().map(|&slot| (slot, reflection_texture())).collect();
-            let usage = TranslatedUse::Water { water: Box::new(water.clone()), z_far: H2_Z_FAR };
+            let usage = TranslatedUse::Water { water: Box::new(water.clone()), z_far: H2_Z_FAR, cull };
             H2TranslatedMaterial::new(&pass, entries::WATER, 1, usage, &replace)
         });
         match built {

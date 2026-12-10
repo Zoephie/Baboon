@@ -848,6 +848,31 @@ mod tests {
                         mesh.0,
                         desc.layout.stride == STRUCTURE_STRIDE
                     );
+                    // The calibration: the same signed area over every other
+                    // structure triangle in view (what the lightmap pass draws).
+                    let (mut others_plus, mut others_minus) = (0u32, 0u32);
+                    for other in scene.scene.instances.iter().take(ce.structure_instances as usize) {
+                        let od = &scene.scene.meshes[other.mesh.0 as usize].desc;
+                        if od.layout.stride != STRUCTURE_STRIDE {
+                            continue;
+                        }
+                        let os = od.layout.stride as usize;
+                        for tri in od.indices.chunks_exact(3) {
+                            let n: Vec<[f32; 3]> = tri
+                                .iter()
+                                .map(|&v| {
+                                    let c = view.clip([0, 1, 2].map(|k| float(&od.vertices, v as usize * os + 4 * k)));
+                                    [c[0] / c[3], -c[1] / c[3], c[3]]
+                                })
+                                .collect();
+                            if n.iter().any(|v| v[2] <= 0.0) || !n.iter().any(|v| v[0].abs() <= 1.0 && v[1].abs() <= 1.0) {
+                                continue;
+                            }
+                            let area = (n[1][0] - n[0][0]) * (-(n[2][1] - n[0][1])) - (-(n[1][1] - n[0][1])) * (n[2][0] - n[0][0]);
+                            if area > 0.0 { others_plus += 1 } else { others_minus += 1 }
+                        }
+                    }
+                    eprintln!("NOTE {name}: probe: every structure triangle in view, same measure: + {others_plus} / − {others_minus}");
                     let pass_ref = scene.scene.materials[part.material.0 as usize].passes.pass(entry, VertexKind::World);
                     if let Some(pass_ref) = pass_ref {
                         let instances = [instance];

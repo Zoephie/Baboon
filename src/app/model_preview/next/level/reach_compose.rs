@@ -1244,7 +1244,7 @@ mod tests {
             // ... and near enough that the object is over the 36 px the object
             // fade keeps whole (a 0.3 wu prop at 7 wu is 28 px, and drops out of
             // the caster list as it drops out of the picture).
-            let radius = shadows.objects.objects[object as usize].sphere.radius;
+            let radius = shadows.shadow[object as usize].radius;
             let back = (0.4 * fade).min(radius.max(0.1) * 12.0);
             let at = [centre[0] - cy * cp * back, centre[1] - sy * cp * back, centre[2] - sp * back];
             let toward: [f32; 3] = std::array::from_fn(|k| b.center[k] - at[k]);
@@ -1412,8 +1412,17 @@ mod tests {
         let names = ["halo3 flare resolve", "halo3 flare draw"];
         let mut shown = 0;
         for (k, source) in flares.flares.sources.iter().enumerate().filter(|(k, _)| flares.riding.get(*k).is_some_and(Option::is_some)).take(8) {
-            let at: [f32; 3] = std::array::from_fn(|i| source.position[i] + source.forward[i] * 4.0);
-            let camera = looking(at, source.forward.map(|c| -c));
+            if let Some(Some(light)) = flares.riding.get(k) {
+                println!("  flare {k}: light colour {:?}, flare scale {}", light.colour, light.scale);
+            }
+            // An omni light's forward is only its instance's −up and may face
+            // the wall it hangs on: cameras four units out along it and along
+            // the world axes, looking back, until one sees the flare change.
+            let f = source.forward;
+            let directions = [f, f.map(|c| -c), [0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0]];
+            for direction in directions {
+            let at: [f32; 3] = std::array::from_fn(|i| source.position[i] + direction[i] * 4.0);
+            let camera = looking(at, direction.map(|c| -c));
             let (frame, visible, view) = framed(&level, &scene, &camera);
             let (with, stats) = draw(&gpu, &mut caches, &frame, &scene.scene, &visible, &view);
             assert!(stats.errors.is_empty(), "{:?}", stats.errors);
@@ -1453,10 +1462,12 @@ mod tests {
                 println!("    empty-depth probe: {} px; radius {:?}, inner share {}, offset {:?}, {to_flare} wu away", differing(&far, &without), tag.radius, tag.inner_share, tag.offset_direction);
             }
             println!("    {present} flare stages naming {listed} quads, draws {} vs {} without, {} without pass, {} missing textures", stats.draws, bare_stats.draws, stats.parts_without_pass, stats.missing_textures);
-            println!("  flare {k} ({}): {changed} px; empty control {control} px", flares.flares.tags[source.tag as usize].path);
+            println!("  flare {k} ({}) from {direction:?}: {changed} px; empty control {control} px", flares.flares.tags[source.tag as usize].path);
             assert!(control <= 4, "flare stages drawing nothing must change nothing ({control} px)");
             if changed > 0 {
                 shown += 1;
+                break;
+            }
             }
         }
         assert!(shown > 0, "no stli flare changed its own view");

@@ -107,6 +107,10 @@ pub fn reach_occlusion_share(inner: f32, pixels: f32) -> f32 {
 pub struct LightFlare {
     pub origin: [f32; 3],
     pub fade_out: f32,
+    /// The light's colour (definition colour × intensity) and the flare
+    /// scale it gives ([`flare_scale_of_colour`]).
+    pub colour: [f32; 3],
+    pub scale: f32,
 }
 
 /// The level's flares: Halo 3's sources plus every `stli` light's, and per
@@ -155,7 +159,12 @@ pub fn reach_flare_sources(level: &Level, objects: &Halo3LevelObjects, assembly:
                 tint: [light.color.red, light.color.green, light.color.blue],
                 scale: 1.0,
             });
-            riding.push(Some(LightFlare { origin: [light.origin.x, light.origin.y, light.origin.z], fade_out: light.fade_out_distance }));
+            riding.push(Some(LightFlare {
+                origin: [light.origin.x, light.origin.y, light.origin.z],
+                fade_out: light.fade_out_distance,
+                colour: [light.color.red, light.color.green, light.color.blue],
+                scale,
+            }));
         }
     }
     (flares, riding)
@@ -254,7 +263,7 @@ mod tests {
     /// out distance (the control: the same light from past it).
     #[test]
     fn a_lights_flare_goes_with_the_light() {
-        let lamp = LightFlare { origin: [0.0; 3], fade_out: 50.0 };
+        let lamp = LightFlare { origin: [0.0; 3], fade_out: 50.0, colour: [1.0; 3], scale: 1.0 };
         assert!(flare_drawn(None, [1000.0, 0.0, 0.0]));
         assert!(flare_drawn(Some(&lamp), [49.0, 0.0, 0.0]));
         assert!(!flare_drawn(Some(&lamp), [50.0, 0.0, 0.0]));

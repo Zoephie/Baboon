@@ -92,6 +92,7 @@ use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer, animation_fu
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::camera::View;
+use crate::app::model_preview::next::gpu::pipeline::CullKey;
 use crate::app::model_preview::next::gpu::{Filter, SamplerState};
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
@@ -347,7 +348,7 @@ impl H2WaterAlphaClear {
 
     /// Alpha only, unblended, depth always, no cull.
     pub fn state() -> crate::app::model_preview::next::gpu::pipeline::PassState {
-        use crate::app::model_preview::next::gpu::pipeline::{CompareKey, CullKey, PassState};
+        use crate::app::model_preview::next::gpu::pipeline::{CompareKey, PassState};
         PassState { depth_write: false, depth_compare: CompareKey::new(wgpu::CompareFunction::Always), cull: CullKey::NONE, write_mask: [wgpu::ColorWrites::ALPHA.bits() as u8, 0, 0, 0], ..PassState::default() }
     }
 }
@@ -393,15 +394,18 @@ pub(in crate::app::model_preview) fn template_has_water_edge_blend(reader: &TagR
 
 /// The water's pass (`render_water`: layer 3, its first pass,
 /// implementation 0) with its vertex shader's classification 1 translated,
-/// and the texture stages bound to `GLOBAL water reflection`.
-pub(in crate::app::model_preview) fn water_pass(reader: &TagReader, shader_path: &str) -> Result<(Dx9DrawPass, Vec<u32>), String> {
+/// the texture stages bound to `GLOBAL water reflection`, and the pass's
+/// own `cull state` ([`pass_cull`]).
+pub(in crate::app::model_preview) fn water_pass(reader: &TagReader, shader_path: &str) -> Result<(Dx9DrawPass, Vec<u32>, Option<CullKey>), String> {
     use crate::app::model_preview::h2::shader::decorator_stage::DecoratorSlot;
     let mut passes = translated_layer_passes(reader, shader_path, Dx9Layer::Lightmap.tag_name(), DecoratorSlot::Rigid, Some(1))?;
     let (drawn, path, implementation) = passes.pop().ok_or_else(|| format!("{shader_path}: no render layer 3 pass"))?;
     // The reflection's stages, by the pass tag's own extern names.
     let mut reflection = Vec::new();
+    let mut cull = None;
     if let Ok(tag) = reader.load(&path, "shader_pass", *b"spas") {
         let element = tag.root().field("implementations").and_then(|f| f.as_block()).and_then(|b| b.element(implementation));
+        cull = element.as_ref().and_then(|i| i.field("cull state")).and_then(|f| f.as_block()).and_then(|b| b.element(0)).and_then(|state| pass_cull(state.read_enum_option("mode").as_deref()));
         if let Some(textures) = element.as_ref().and_then(|i| i.field("textures")).and_then(|f| f.as_block()) {
             for (slot, texture) in textures.iter().enumerate() {
                 if texture.read_enum_option("source extern").as_deref() == Some("GLOBAL water reflection") {
@@ -410,7 +414,22 @@ pub(in crate::app::model_preview) fn water_pass(reader: &TagReader, shader_path:
             }
         }
     }
-    Ok((drawn, reflection))
+    Ok((drawn, reflection, cull))
+}
+
+/// A pass's `cull state` `mode` as the renderer's cull: `none` draws both
+/// faces; `CCW` is D3D's default (the mapping every level pass already
+/// takes, `CullKey::BACK`); `CW` the other side. `water_static`'s is `none`
+/// (mode 0): the camera-following grid, wound clockwise from above in the
+/// world (`sub_8E23E0`'s `(b+n, b+29+n, b+n+1)`: forward × −left = down),
+/// is a back face under `BACK` and drew nothing.
+pub fn pass_cull(mode: Option<&str>) -> Option<CullKey> {
+    Some(match mode? {
+        "none" => CullKey::NONE,
+        "CCW" => CullKey::BACK,
+        "CW" => CullKey::FRONT,
+        _ => return None,
+    })
 }
 
 /// The template layer render layer 6 is (`shader_template_layer_to_render_
@@ -649,6 +668,17 @@ mod tests {
         assert_eq!(state.blend[0], crate::app::model_preview::next::gpu::pipeline::BlendKey::NONE);
     }
 
+    /// The pass's cull mode by name (the control: an unknown name keeps the
+    /// pass's default).
+    #[test]
+    fn the_cull_state_maps_by_name() {
+        assert_eq!(pass_cull(Some("none")), Some(CullKey::NONE));
+        assert_eq!(pass_cull(Some("CCW")), Some(CullKey::BACK));
+        assert_eq!(pass_cull(Some("CW")), Some(CullKey::FRONT));
+        assert_eq!(pass_cull(Some("sideways")), None);
+        assert_eq!(pass_cull(None), None);
+    }
+
     /// The table: 4:3 and 5:4 resolutions are not widescreen, 16:9 and
     /// 16:10 are, and an unlisted one is (flag 3).
     #[test]
@@ -689,8 +719,9 @@ mod tests {
         };
         let water = Halo2Water::read(&bsp.root()).expect("zanzibar draws water definition 0");
         let shader = water.shader.as_ref().expect("a water shader").path.clone();
-        let (pass, reflection) = water_pass(&reader, &shader).unwrap_or_else(|why| panic!("{why}"));
-        eprintln!("NOTE water {shader}: reflection stages {reflection:?}, {} textures", pass.textures.len());
+        let (pass, reflection, cull) = water_pass(&reader, &shader).unwrap_or_else(|why| panic!("{why}"));
+        eprintln!("NOTE water {shader}: reflection stages {reflection:?}, {} textures, cull {cull:?}", pass.textures.len());
+        assert_eq!(cull, Some(CullKey::NONE), "water_static's cull state is none");
         assert!(!reflection.is_empty(), "the reflection extern is bound at a stage");
         let stages = super::super::shaders::link_translated(pass.vertex_source.as_deref().expect("translated"), pass.fragment.glsl()).unwrap_or_else(|why| panic!("{why}"));
         use crate::app::model_preview::next::cache::shaders::StageSource;
