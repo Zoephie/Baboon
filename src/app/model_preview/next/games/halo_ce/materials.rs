@@ -1,0 +1,659 @@
+//! Halo CE's passes as wgpu materials: one [`CePassMaterial`] per dx9 pass
+//! the GL preview's resolve made (`ce::shaders`, `Dx9DrawPass`), its
+//! stages linked by [`super::stages`], its state, textures and uniforms
+//! as `dx9/draw.rs` binds them (`dx9_pass_state`, `bind_dx9_uniforms`, the
+//! texture loop of `draw_dx9_layer`, and Halo CE's own binds in
+//! `ce/lights/point.rs`).
+//!
+//! A material is one pass: a CE shader's passes draw one after another
+//! over the same triangles (a two-sided shader's two faces, a transparent
+//! shader's extra layers), so each pass is a part of its own in the mesh,
+//! in pass order, and the stages that draw them keep that order (opaque
+//! passes by state, the blended passes of the opaque layer after them, the
+//! transparents back to front with ties in part order).
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use blam_tags::bitmap::SubresourceOrder;
+
+use super::stages::{LinkedStages, PIXEL_VARYINGS, link, object_vertex_stage};
+use crate::app::model_preview::common::image::{Image, ImageTexels};
+use crate::app::model_preview::dx9::passes::{
+    DX9_REFLECTION_SCALE, Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Clock, Dx9Compare, Dx9Cull, Dx9DrawPass,
+    Dx9DrawTexture, Dx9TextureSource, normalization_face,
+};
+use crate::app::model_preview::dx9::stage::{CE_POINT_LIGHT_ROWS, Dx9VertexStage};
+use crate::app::model_preview::functions::FunctionValues;
+use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
+use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
+use crate::app::model_preview::next::camera::projection::DepthConvention;
+use crate::app::model_preview::next::games::halo3::materials::next_level;
+use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey, DepthBiasKey, PolygonKey, StencilKey};
+use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, TextureKind, VertexLayoutId};
+use crate::app::model_preview::next::scene::bounds::{cross, normalize};
+use crate::app::model_preview::next::scene::material::MaterialTexture;
+use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialPasses, PassRef, VertexKind};
+use crate::app::model_preview::next::stages::desc::TargetRef;
+use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, UniformBlock};
+use crate::core::shader_translate::wgpu_pixel_stage;
+
+/// The opaque passes of an object's shader (`Dx9Layer::Lightmap`, the
+/// layer a CE model shader's passes are in).
+pub const OPAQUE: EntryName = EntryName("ce opaque");
+/// The blended passes of that layer (an `alpha-blended decal`
+/// `shader_model`), drawn after every opaque pass as the GL preview's
+/// batch order draws them after the surface they lie on.
+pub const DECAL: EntryName = EntryName("ce decal");
+/// The transparent shaders' passes (`Dx9Layer::Transparent`).
+pub const TRANSPARENT: EntryName = EntryName("ce transparent");
+
+/// The frame target an object frame copies the scene into before its
+/// passes draw, which `Dx9TextureSource::FrameCopy` reads (`copy_dx9_frame`).
+pub const FRAME_COPY: TargetRef = TargetRef::Frame(0);
+
+/// Where wgpu cube layer `f` reads its face from storage (B-1's
+/// `CUBE_FACE_SLOTS`): storage holds the faces in this order of the GL
+/// face order `+X -X +Y -Y +Z -Z` (as Halo 3's `ImageSource`).
+const CUBE_STORAGE_ORDER: [usize; 6] = [0, 2, 1, 3, 4, 5];
+
+/// The side of the normalization cube, as the GL preview's
+/// (`upload_normalization_cube`).
+const NORMALIZATION_SIZE: usize = 64;
+
+/// What one object's draws read beyond the pass: what `bind_dx9_uniforms`
+/// takes from the frame for the material's owner.
+#[derive(Debug, Clone)]
+pub(in crate::app::model_preview) struct CeObjectValues {
+    /// Three rows a bone, bind-relative (`ModelGpuFrame::bones`); `None`
+    /// draws the bind pose.
+    pub bones: Option<Arc<Vec<[f32; 4]>>>,
+    /// The owner's `A out` to `D out`.
+    pub outputs: [f32; 4],
+    pub change_colors: [[f32; 3]; 4],
+    pub functions: Option<FunctionValues>,
+    /// The clock the passes animate by; `None` is the scene's time.
+    pub time: Option<f32>,
+    pub active_camo: bool,
+    /// The direct light of the lit model stages when it is not the pass's
+    /// own (the camera's light: `light_follows_camera`), already negated
+    /// as `bind_dx9_uniforms` hands it over.
+    pub light_direct: Option<[f32; 3]>,
+    /// The owner's two point lights (`CeFrame::points`).
+    pub points: [[f32; 4]; CE_POINT_LIGHT_ROWS],
+}
+
+impl Default for CeObjectValues {
+    fn default() -> Self {
+        Self {
+            bones: None,
+            outputs: [0.0; 4],
+            change_colors: [[1.0; 3]; 4],
+            functions: None,
+            time: None,
+            active_camo: false,
+            light_direct: None,
+            points: [[0.0; 4]; CE_POINT_LIGHT_ROWS],
+        }
+    }
+}
+
+/// Whether `stage` is lit through Halo CE's model stages (`is_ce_lit`).
+fn is_ce_lit(stage: Dx9VertexStage) -> bool {
+    matches!(stage, Dx9VertexStage::CeModel | Dx9VertexStage::CeGlassLit)
+}
+
+fn factor(factor: Dx9BlendFactor) -> wgpu::BlendFactor {
+    match factor {
+        Dx9BlendFactor::Zero => wgpu::BlendFactor::Zero,
+        Dx9BlendFactor::One => wgpu::BlendFactor::One,
+        Dx9BlendFactor::SrcColor => wgpu::BlendFactor::Src,
+        Dx9BlendFactor::OneMinusSrcColor => wgpu::BlendFactor::OneMinusSrc,
+        Dx9BlendFactor::SrcAlpha => wgpu::BlendFactor::SrcAlpha,
+        Dx9BlendFactor::OneMinusSrcAlpha => wgpu::BlendFactor::OneMinusSrcAlpha,
+        Dx9BlendFactor::DstColor => wgpu::BlendFactor::Dst,
+        Dx9BlendFactor::OneMinusDstColor => wgpu::BlendFactor::OneMinusDst,
+        Dx9BlendFactor::DstAlpha => wgpu::BlendFactor::DstAlpha,
+        Dx9BlendFactor::OneMinusDstAlpha => wgpu::BlendFactor::OneMinusDstAlpha,
+        Dx9BlendFactor::SrcAlphaSaturate => wgpu::BlendFactor::SrcAlphaSaturated,
+        // wgpu has no constant-alpha factor: the constant is (a, a, a, a)
+        // instead (B-1's finding 11), which `blend_constant` gives.
+        Dx9BlendFactor::ConstantColor | Dx9BlendFactor::ConstantAlpha => wgpu::BlendFactor::Constant,
+        Dx9BlendFactor::OneMinusConstantColor | Dx9BlendFactor::OneMinusConstantAlpha => wgpu::BlendFactor::OneMinusConstant,
+    }
+}
+
+/// `blend` as wgpu's state: `glBlendFunc` sets colour and alpha alike; a
+/// minimum or maximum ignores its factors in GL and wants them one in wgpu.
+pub fn blend_state(blend: Dx9Blend) -> wgpu::BlendState {
+    let operation = match blend.equation {
+        Dx9BlendEquation::Add => wgpu::BlendOperation::Add,
+        Dx9BlendEquation::Subtract => wgpu::BlendOperation::Subtract,
+        Dx9BlendEquation::ReverseSubtract => wgpu::BlendOperation::ReverseSubtract,
+        Dx9BlendEquation::Min => wgpu::BlendOperation::Min,
+        Dx9BlendEquation::Max => wgpu::BlendOperation::Max,
+    };
+    let (src_factor, dst_factor) = match operation {
+        wgpu::BlendOperation::Min | wgpu::BlendOperation::Max => (wgpu::BlendFactor::One, wgpu::BlendFactor::One),
+        _ => (factor(blend.source), factor(blend.destination)),
+    };
+    let component = wgpu::BlendComponent { src_factor, dst_factor, operation };
+    wgpu::BlendState { color: component, alpha: component }
+}
+
+/// The blend constant `blend` reads: its ARGB as RGBA, or its alpha in
+/// every channel where a factor is a constant alpha.
+pub fn blend_constant(blend: Dx9Blend) -> [f64; 4] {
+    let [alpha, red, green, blue] = blend.constant.map(|byte| f64::from(byte) / 255.0);
+    let constant_alpha = [blend.source, blend.destination]
+        .iter()
+        .any(|f| matches!(f, Dx9BlendFactor::ConstantAlpha | Dx9BlendFactor::OneMinusConstantAlpha));
+    if constant_alpha { [alpha; 4] } else { [red, green, blue, alpha] }
+}
+
+/// A GL depth compare under the renderer's reversed depth.
+pub fn reversed(compare: Dx9Compare) -> wgpu::CompareFunction {
+    match compare {
+        Dx9Compare::Never => wgpu::CompareFunction::Never,
+        Dx9Compare::Less => wgpu::CompareFunction::Greater,
+        Dx9Compare::Equal => wgpu::CompareFunction::Equal,
+        Dx9Compare::LessOrEqual => wgpu::CompareFunction::GreaterEqual,
+        Dx9Compare::Greater => wgpu::CompareFunction::Less,
+        Dx9Compare::NotEqual => wgpu::CompareFunction::NotEqual,
+        Dx9Compare::GreaterOrEqual => wgpu::CompareFunction::LessEqual,
+        Dx9Compare::Always => wgpu::CompareFunction::Always,
+    }
+}
+
+/// `pass`'s state as `dx9_pass_state` sets it: blend, depth (a test turned
+/// off writes nothing either, as in GL), depth bias, channels and culling
+/// (`Frame` is the frame's: back faces culled unless `show_backfaces`).
+/// The bias is `polygon_offset(0, bias · DEPTH_UNITS)` in GL's units,
+/// negated for reversed depth; one wgpu step is one float step at the
+/// fragment's depth, so it is the GL bias in steps, not in depth.
+pub fn pass_state(pass: &Dx9DrawPass, show_backfaces: bool) -> PassState {
+    let blend = pass.blend.map_or(BlendKey::NONE, |blend| BlendKey::new(Some(blend_state(blend))));
+    let (depth_compare, depth_write) = match pass.depth.compare {
+        Some(compare) => (CompareKey::new(reversed(compare)), pass.depth.write),
+        None => (CompareKey::new(wgpu::CompareFunction::Always), false),
+    };
+    let bias = if pass.depth_bias != 0.0 {
+        let units = pass.depth_bias * crate::app::model_preview::common::camera::DEPTH_UNITS;
+        DepthBiasKey::new((-units).round() as i32, 0.0)
+    } else {
+        DepthBiasKey::NONE
+    };
+    let cull = match pass.cull {
+        Dx9Cull::Frame if show_backfaces => CullKey::NONE,
+        Dx9Cull::Frame | Dx9Cull::Back => CullKey::BACK,
+        Dx9Cull::Front => CullKey::FRONT,
+        Dx9Cull::None => CullKey::NONE,
+    };
+    let channels = [wgpu::ColorWrites::RED, wgpu::ColorWrites::GREEN, wgpu::ColorWrites::BLUE, wgpu::ColorWrites::ALPHA];
+    let mask = channels.iter().zip(pass.channels).filter(|(_, on)| *on).fold(0u8, |mask, (bit, _)| mask | bit.bits() as u8);
+    PassState {
+        blend: [blend; 4],
+        depth_write,
+        depth_compare,
+        stencil: StencilKey::NONE,
+        cull,
+        bias,
+        polygon: PolygonKey::FILL,
+        write_mask: [mask; 4],
+    }
+}
+
+/// `rgba` and its chain to 1 × 1, as `generate_mipmap` makes it (a box
+/// filter: Halo 3's `next_level`).
+fn chain(rgba: &[u8], width: usize, height: usize) -> (Vec<u8>, u32) {
+    let mut bytes = rgba.to_vec();
+    let mut mips = 1;
+    let (mut level, mut w, mut h) = (rgba.to_vec(), width, height);
+    while w > 1 || h > 1 {
+        let (next, nw, nh) = next_level(&level, w, h, ImageTexels::Linear);
+        bytes.extend_from_slice(&next);
+        (level, w, h) = (next, nw, nh);
+        mips += 1;
+    }
+    (bytes, mips)
+}
+
+/// A decoded map as the GL preview uploads a dx9 pass's (`upload_image`:
+/// linear texels, a generated chain; a volume one level, as Halo 3's).
+pub(in crate::app::model_preview) struct CeImageSource {
+    pub image: Arc<Image>,
+}
+
+impl TextureSource for CeImageSource {
+    fn load(&self) -> Result<OwnedTexture, String> {
+        if !self.image.whole() {
+            return Err("an image short of its size".to_owned());
+        }
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let order = SubresourceOrder::ChainMajor;
+        match &*self.image {
+            Image::Flat(flat) => {
+                let (bytes, mips) = chain(&flat.rgba, flat.width, flat.height);
+                Ok(OwnedTexture::Raw { format, kind: TextureKind::D2, width: flat.width as u32, height: flat.height as u32, mips, order, bytes })
+            }
+            Image::Cube { size, faces } => {
+                let mut bytes = Vec::new();
+                let mut mips = 1;
+                for face in CUBE_STORAGE_ORDER {
+                    let (face_bytes, face_mips) = chain(&faces[face], *size, *size);
+                    bytes.extend(face_bytes);
+                    mips = face_mips;
+                }
+                let side = *size as u32;
+                Ok(OwnedTexture::Raw { format, kind: TextureKind::Cube, width: side, height: side, mips, order, bytes })
+            }
+            Image::Volume { width, height, depth, rgba } => Ok(OwnedTexture::Raw {
+                format,
+                kind: TextureKind::D3(*depth as u32),
+                width: *width as u32,
+                height: *height as u32,
+                mips: 1,
+                order,
+                bytes: rgba.clone(),
+            }),
+        }
+    }
+}
+
+/// A 1 × 1 texture of one colour, of an interface kind.
+struct SolidSource {
+    kind: InterfaceTextureKind,
+    rgba: [u8; 4],
+}
+
+impl TextureSource for SolidSource {
+    fn load(&self) -> Result<OwnedTexture, String> {
+        let kind = match self.kind {
+            InterfaceTextureKind::D2 => TextureKind::D2,
+            InterfaceTextureKind::D2Array => TextureKind::D2Array(1),
+            InterfaceTextureKind::Cube => TextureKind::Cube,
+            InterfaceTextureKind::D3 => TextureKind::D3(1),
+        };
+        Ok(OwnedTexture::Raw {
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            kind,
+            width: 1,
+            height: 1,
+            mips: 1,
+            order: SubresourceOrder::ChainMajor,
+            bytes: self.rgba.repeat(kind.layers() as usize),
+        })
+    }
+}
+
+/// The cube that normalizes a vector by sampling it (`normalization_face`).
+struct NormalizationSource;
+
+impl TextureSource for NormalizationSource {
+    fn load(&self) -> Result<OwnedTexture, String> {
+        let faces: Vec<Vec<u8>> = (0..6).map(|face| normalization_face(face, NORMALIZATION_SIZE)).collect();
+        let bytes = CUBE_STORAGE_ORDER.iter().flat_map(|&face| faces[face].iter().copied()).collect();
+        let side = NORMALIZATION_SIZE as u32;
+        Ok(OwnedTexture::Raw {
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            kind: TextureKind::Cube,
+            width: side,
+            height: side,
+            mips: 1,
+            order: SubresourceOrder::ChainMajor,
+            bytes,
+        })
+    }
+}
+
+pub(super) fn clamp_bilinear() -> SamplerState {
+    SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None }
+}
+
+/// A solid of `kind`: white for a 2D map (the GL preview's placeholder),
+/// black for a cube or volume (`black_cube`, `black_volume`), unless `rgba`.
+pub(super) fn solid(kind: InterfaceTextureKind, rgba: Option<[u8; 4]>) -> MaterialTexture {
+    let rgba = rgba.unwrap_or(if kind == InterfaceTextureKind::D2 { [255; 4] } else { [0, 0, 0, 255] });
+    let key = TextureKey::new(&format!("<ce solid {kind:?} {rgba:?}>"), 0);
+    let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Point, anisotropy: 1, border: None };
+    MaterialTexture { key, sampler, source: Arc::new(SolidSource { kind, rgba }) }
+}
+
+/// A decoded map as a pass binds it: its own texture, wrapped as the image
+/// says (a cube clamped, a volume wrapped as GL's default), trilinear.
+pub(in crate::app::model_preview) fn image_texture(image: &Arc<Image>) -> MaterialTexture {
+    let wrap = |repeat: bool| if repeat { wgpu::AddressMode::Repeat } else { wgpu::AddressMode::ClampToEdge };
+    let address = match &**image {
+        Image::Flat(flat) => [wrap(flat.repeat_x), wrap(flat.repeat_y), wgpu::AddressMode::Repeat],
+        Image::Cube { .. } => [wgpu::AddressMode::ClampToEdge; 3],
+        Image::Volume { .. } => [wgpu::AddressMode::Repeat; 3],
+    };
+    let key = TextureKey::new(&format!("<ce image {:x}>", Arc::as_ptr(image) as usize), 0);
+    MaterialTexture {
+        key,
+        sampler: SamplerState { address, filter: Filter::Trilinear, anisotropy: 1, border: None },
+        source: Arc::new(CeImageSource { image: image.clone() }),
+    }
+}
+
+/// Whether `image` has the shape `kind` binds.
+fn fits(image: &Image, kind: InterfaceTextureKind) -> bool {
+    matches!(
+        (image, kind),
+        (Image::Flat(_), InterfaceTextureKind::D2) | (Image::Cube { .. }, InterfaceTextureKind::Cube) | (Image::Volume { .. }, InterfaceTextureKind::D3)
+    )
+}
+
+/// What a pass's texture unit binds, as `draw_dx9_layer`'s loop binds it:
+/// its image, the normalization cube, the white falloff volume, the frame
+/// copy, or the unit's placeholder (also for an image of another shape
+/// than the shader samples, and for a unit the pass leaves empty).
+pub(in crate::app::model_preview) fn unit_texture(texture: Option<&Dx9DrawTexture>, kind: InterfaceTextureKind) -> MaterialTexture {
+    let Some(texture) = texture else { return solid(kind, None) };
+    match &texture.source {
+        Dx9TextureSource::Image(Some(image)) if fits(image, kind) => image_texture(image),
+        Dx9TextureSource::Normalization if kind == InterfaceTextureKind::Cube => MaterialTexture {
+            key: TextureKey::new("<ce normalization cube>", 0),
+            sampler: clamp_bilinear(),
+            source: Arc::new(NormalizationSource),
+        },
+        Dx9TextureSource::Falloff if kind == InterfaceTextureKind::D3 => solid(kind, Some([255; 4])),
+        Dx9TextureSource::FrameCopy if kind == InterfaceTextureKind::D2 => MaterialTexture::frame(FRAME_COPY, clamp_bilinear()),
+        _ => solid(kind, None),
+    }
+}
+
+/// `values` written into `bytes` at member `name`'s element `element`.
+pub(super) fn put(bytes: &mut [u8], block: &UniformBlock, name: &str, element: u32, values: &[f32]) -> bool {
+    let Some(member) = block.members.iter().find(|member| member.name == name) else { return false };
+    if element >= member.count.max(1) {
+        return false;
+    }
+    let at = (member.offset + element * member.stride) as usize;
+    for (k, value) in values.iter().enumerate() {
+        if let Some(slot) = bytes.get_mut(at + 4 * k..at + 4 * k + 4) {
+            slot.copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    true
+}
+
+/// A pixel constant: `c{register}` where the stage has it (a `cbuffer`
+/// member), else `ce_registers[register]` (`own_register_location`).
+pub(super) fn put_register(bytes: &mut [u8], block: &UniformBlock, register: u32, value: [f32; 4]) {
+    if !put(bytes, block, &format!("c{register}"), 0, &value) {
+        put(bytes, block, crate::core::shader_translate::ce::REGISTER_ARRAY, register, &value);
+    }
+}
+
+/// The view's right, up and back axes, world space: right is the first
+/// row of the view matrix (scaled under the GL preview's camera), back the
+/// opposite of where it looks, up their cross product (both conventions'
+/// views give the GL preview's `unrotate_view_vector` axes).
+pub fn view_axes(view: &crate::app::model_preview::next::camera::View) -> [[f32; 3]; 3] {
+    let m = view.view;
+    let right = normalize([m[0][0], m[1][0], m[2][0]]);
+    let forward = normalize(view.forward);
+    let up = cross(right, forward);
+    [right, up, forward.map(|x| -x)]
+}
+
+/// The rows `u_object` takes from a scene transform (three columns then
+/// the translation).
+pub fn object_rows(t: &[f32; 12]) -> [[f32; 4]; 3] {
+    std::array::from_fn(|r| [t[r], t[3 + r], t[6 + r], t[9 + r]])
+}
+
+/// One dx9 pass as a wgpu material.
+pub struct CePassMaterial {
+    entry: EntryName,
+    pass: PassRef,
+    vertex: ShaderStage,
+    fragment: ShaderStage,
+    block: UniformBlock,
+    textures: Vec<MaterialTexture>,
+    draw: Dx9DrawPass,
+    values: Mutex<Arc<CeObjectValues>>,
+}
+
+impl std::fmt::Debug for CePassMaterial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CePassMaterial").field("entry", &self.entry).field("stage", &self.draw.stage).finish()
+    }
+}
+
+impl CePassMaterial {
+    /// `draw` as the material for `entry`, drawn on meshes of layout
+    /// `layout` (the preview's 88-byte vertex,
+    /// `halo3::materials::skinned_layout`): its GL stage and fragment
+    /// linked for wgpu, its textures and state. A stage carrying its own
+    /// source, or a pair that does not link, is refused with why.
+    pub(in crate::app::model_preview) fn new(draw: Dx9DrawPass, entry: EntryName, layout: VertexLayoutId, show_backfaces: bool) -> Result<Self, String> {
+        if draw.vertex_source.is_some() {
+            return Err(format!("{:?} carries its own vertex source", draw.stage));
+        }
+        let vertex = object_vertex_stage(draw.stage)?;
+        let (pixel, pixel_interface) = wgpu_pixel_stage(&draw.fragment, &PIXEL_VARYINGS)?;
+        let LinkedStages { vertex, pixel, block, interface } = link(&vertex, &pixel, &pixel_interface)?;
+        let textures = interface
+            .textures
+            .iter()
+            .map(|binding| {
+                let slot = binding.name.strip_prefix('s').and_then(|n| n.parse::<u32>().ok());
+                let unit = slot.and_then(|slot| draw.textures.iter().find(|texture| texture.slot == slot));
+                unit_texture(unit, binding.kind)
+            })
+            .collect();
+        let vertex = ShaderStage { label: "ce object vertex", source: StageSource::Glsl { source: Arc::from(vertex), fragment: false }, entry: "main".to_owned() };
+        let fragment = ShaderStage { label: "ce object pixel", source: StageSource::Glsl { source: Arc::from(pixel), fragment: true }, entry: "main".to_owned() };
+        let pass = PassRef {
+            vertex: vertex.id(),
+            fragment: Some(fragment.id()),
+            layout,
+            interface: Some(Arc::new(interface)),
+            state: pass_state(&draw, show_backfaces),
+        };
+        Ok(Self { entry, pass, vertex, fragment, block, textures, draw, values: Mutex::new(Arc::new(CeObjectValues::default())) })
+    }
+
+    pub fn entry(&self) -> EntryName {
+        self.entry
+    }
+
+    pub fn stage_kind(&self) -> Dx9VertexStage {
+        self.draw.stage
+    }
+
+    /// The pass's two stages, registered.
+    pub fn register(&self, cache: &mut ShaderCache) {
+        cache.register(self.vertex.clone());
+        cache.register(self.fragment.clone());
+    }
+
+    /// The object values its draws read from now on.
+    pub(in crate::app::model_preview) fn set_object(&self, values: CeObjectValues) {
+        *self.values.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(values);
+    }
+
+    fn values(&self) -> Arc<CeObjectValues> {
+        self.values.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// The block one draw writes (see the module doc): the view, the
+    /// instance's placement, the pose, the pass's rows, tints and
+    /// constants as `bind_dx9_uniforms` animates them.
+    pub fn block_for(&self, draw: &DrawContext<'_>) -> Vec<u8> {
+        let values = self.values();
+        let block = &self.block;
+        let mut bytes = vec![0u8; block.size as usize];
+        let view = draw.view;
+        let vp = view.view_projection();
+        put(&mut bytes, block, "u_view_projection", 0, vp.as_flattened());
+        put(&mut bytes, block, "u_depth_fixup", 0, &[if view.depth == DepthConvention::GlFixup { 1.0 } else { 0.0 }]);
+        let transform = draw
+            .scene
+            .instances
+            .get(draw.instance as usize)
+            .map_or(crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM, |instance| instance.transform);
+        for (row, values) in object_rows(&transform).iter().enumerate() {
+            put(&mut bytes, block, "u_object", row as u32, values);
+        }
+        if let Some(bones) = &values.bones {
+            put(&mut bytes, block, "u_animated", 0, &[1.0]);
+            for (row, value) in bones.iter().enumerate().take(super::stages::OBJECT_BONES * 3) {
+                put(&mut bytes, block, "u_bones", row as u32, value);
+            }
+        }
+        put(&mut bytes, block, "u_eye", 0, &view.position);
+        put(&mut bytes, block, "u_view_size", 0, &[view.size[0] as f32, view.size[1] as f32]);
+        let [right, up, back] = view_axes(view);
+        put(&mut bytes, block, "u_view_right", 0, &right);
+        put(&mut bytes, block, "u_view_up", 0, &up);
+        put(&mut bytes, block, "u_view_back", 0, &back);
+        put(&mut bytes, block, "u_reflection_scale", 0, &[DX9_REFLECTION_SCALE]);
+        let lit = is_ce_lit(self.draw.stage);
+        let direct = values.light_direct.filter(|_| lit).unwrap_or(self.draw.light_direct);
+        put(&mut bytes, block, "u_light_direct", 0, &direct);
+        put(&mut bytes, block, "u_light_indirect", 0, &self.draw.light_indirect);
+        if lit {
+            for (row, value) in values.points.iter().enumerate() {
+                put(&mut bytes, block, "u_ce_point", row as u32, value);
+            }
+        }
+        let time = values.time.unwrap_or(draw.scene.constants.view.time);
+        let clock = Dx9Clock { time, values: values.functions.as_ref() };
+        let rows = self.draw.texture_rows_at(clock, &values.outputs);
+        for (row, value) in rows.iter().enumerate() {
+            put(&mut bytes, block, "u_texture_rows", row as u32, value);
+        }
+        let (facing, glancing) = self.draw.tints_at(clock);
+        put(&mut bytes, block, "u_tint_facing", 0, &facing);
+        put(&mut bytes, block, "u_tint_glancing", 0, &glancing);
+        for (register, value) in &self.draw.constants {
+            let mut value = *value;
+            self.draw.animate_constant(*register, &mut value, clock);
+            if let Some(animation) = &self.draw.own_animation {
+                animation.constant(*register, &mut value, time, &values.change_colors, &values.outputs);
+                if animation.eye_register() == Some(*register) {
+                    value = [back[0], back[1], back[2], 1.0];
+                }
+            }
+            for (changed, component, channel) in &self.draw.change_colors {
+                if changed == register {
+                    value[*component] = values.change_colors[*channel][*component];
+                }
+            }
+            for (changed, component) in &self.draw.camo_amounts {
+                if changed == register {
+                    value[*component] = if values.active_camo { 1.0 } else { 0.0 };
+                }
+            }
+            put_register(&mut bytes, block, *register, value);
+        }
+        put(&mut bytes, block, "zwriteout", 0, &[1.0; 4]);
+        bytes
+    }
+}
+
+impl MaterialPasses for CePassMaterial {
+    fn pass(&self, entry: EntryName, _vertex: VertexKind) -> Option<PassRef> {
+        (entry == self.entry).then(|| self.pass.clone())
+    }
+
+    fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
+        if entry == self.entry { self.textures.clone() } else { Vec::new() }
+    }
+
+    /// The block holds the instance's placement.
+    fn merges_instances(&self, _entry: EntryName) -> bool {
+        false
+    }
+
+    fn draw_block(&self, entry: EntryName, draw: &DrawContext<'_>) -> Option<Vec<u8>> {
+        (entry == self.entry).then(|| self.block_for(draw))
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        [&self.vertex, &self.fragment].into_iter().find(|stage| stage.id() == id).cloned()
+    }
+
+    fn blend_constant(&self, entry: EntryName) -> Option<[f64; 4]> {
+        (entry == self.entry).then_some(self.draw.blend).flatten().map(blend_constant)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::model_preview::dx9::passes::Dx9Depth;
+
+    fn pass() -> Dx9DrawPass {
+        Dx9DrawPass::new(Dx9VertexStage::CeModel, String::new(), Dx9Depth { compare: Some(Dx9Compare::LessOrEqual), write: true })
+    }
+
+    /// A model pass tests GE under reversed depth, writes depth and three
+    /// channels, culls back faces by the frame's rule; a blended decal pass
+    /// biases toward the camera (positive) and writes no depth.
+    #[test]
+    fn dx9_state_maps_to_reversed_depth() {
+        let mut draw = pass();
+        draw.channels = [true, true, true, false];
+        let state = pass_state(&draw, false);
+        assert_eq!(state.depth_compare.function(), wgpu::CompareFunction::GreaterEqual);
+        assert!(state.depth_write);
+        assert_eq!(state.write_mask[0], 7);
+        assert_eq!(state.cull, CullKey::BACK);
+        assert_eq!(pass_state(&draw, true).cull, CullKey::NONE, "Render Backfaces draws both");
+        draw.cull = Dx9Cull::Front;
+        assert_eq!(pass_state(&draw, true).cull, CullKey::FRONT, "a pass's own culling holds");
+        draw.depth = Dx9Depth { compare: None, write: true };
+        let off = pass_state(&draw, false);
+        assert!(!off.depth_write && off.depth_compare.function() == wgpu::CompareFunction::Always, "no test, no write");
+        draw.depth_bias = -5.5e-5;
+        assert!(pass_state(&draw, false).bias.state().constant > 0, "toward the camera under reversed depth");
+    }
+
+    /// GL's constant alpha is a constant of the alpha in every channel; a
+    /// constant colour keeps its RGB; max ignores its factors.
+    #[test]
+    fn blends_follow_gl() {
+        let blend = Dx9Blend { equation: Dx9BlendEquation::Add, source: Dx9BlendFactor::ConstantAlpha, destination: Dx9BlendFactor::One, constant: [51, 255, 0, 0] };
+        assert_eq!(blend_constant(blend), [0.2; 4]);
+        let colour = Dx9Blend { source: Dx9BlendFactor::ConstantColor, ..blend };
+        assert_eq!(blend_constant(colour), [1.0, 0.0, 0.0, 0.2]);
+        let max = Dx9Blend { equation: Dx9BlendEquation::Max, source: Dx9BlendFactor::Zero, ..blend };
+        assert_eq!(blend_state(max).color.src_factor, wgpu::BlendFactor::One);
+        assert_eq!(blend_state(blend).color.src_factor, wgpu::BlendFactor::Constant);
+    }
+
+    /// A unit's image binds when its shape fits; otherwise, and for no
+    /// unit, the placeholder of the kind the shader samples.
+    #[test]
+    fn units_bind_their_image_or_the_placeholder() {
+        let flat = Arc::new(Image::Flat(crate::app::model_preview::materials::TextureImage {
+            rgba: Arc::new(vec![9; 16]),
+            width: 2,
+            height: 2,
+            repeat_x: false,
+            repeat_y: true,
+            scale: [1.0; 2],
+        }));
+        let unit = Dx9DrawTexture::image(0, crate::core::shader_translate::SamplerKind::Texture2D, Some(flat));
+        let bound = unit_texture(Some(&unit), InterfaceTextureKind::D2);
+        assert!(bound.key.tag.starts_with("<ce image"));
+        assert_eq!(bound.sampler.address[0], wgpu::AddressMode::ClampToEdge);
+        let Ok(OwnedTexture::Raw { mips, bytes, .. }) = bound.source.load() else { panic!("a raw texture") };
+        assert_eq!((mips, bytes.len()), (2, 16 + 4), "the chain to 1 × 1");
+        let wrong = unit_texture(Some(&unit), InterfaceTextureKind::Cube);
+        assert!(wrong.key.tag.starts_with("<ce solid"), "a flat image in a cube unit is the placeholder");
+        let normal = Dx9DrawTexture { slot: 3, kind: crate::core::shader_translate::SamplerKind::Cube, source: Dx9TextureSource::Normalization };
+        let Ok(OwnedTexture::Raw { kind, bytes, .. }) = unit_texture(Some(&normal), InterfaceTextureKind::Cube).source.load() else { panic!() };
+        assert_eq!((kind, bytes.len()), (TextureKind::Cube, 6 * 64 * 64 * 4));
+    }
+
+    #[test]
+    fn object_rows_take_columns_then_translation() {
+        let t = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0];
+        assert_eq!(object_rows(&t)[0], [1.0, 4.0, 7.0, 10.0]);
+        assert_eq!(object_rows(&t)[2], [3.0, 6.0, 9.0, 12.0]);
+    }
+}
