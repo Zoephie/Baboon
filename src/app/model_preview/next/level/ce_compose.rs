@@ -751,8 +751,43 @@ mod tests {
         plain.stages.retain(|s| s.name != "mirror view" && s.name != "mirror reflections" && s.name != "mirror glass");
         plain.targets.truncate(1);
         let (without, _) = draw(&plain);
-        let changed = with.chunks_exact(4).zip(without.chunks_exact(4)).filter(|(a, b)| a[..3].iter().zip(&b[..3]).any(|(p, q)| p.abs_diff(*q) > 2)).count();
+        let differ = |a: &[u8], b: &[u8]| a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(a, b)| a[..3].iter().zip(&b[..3]).any(|(p, q)| p.abs_diff(*q) > 2)).count();
+        let changed = differ(&with, &without);
         eprintln!("NOTE {name}: the mirror changes {changed} pixels");
+        if changed <= 200 {
+            // Which of the reflection pass's inputs is empty: the mirror
+            // target itself (copied over the frame), the depth EQUAL test,
+            // the destination-alpha factor, or the sampled colour.
+            use crate::app::model_preview::next::games::halo_ce::structure::mirror_pass_state;
+            use crate::app::model_preview::next::gpu::{BlendKey, CompareKey, PassState};
+            let mut shown = frame.clone();
+            shown.stages.push(StageDesc {
+                name: "mirror probe",
+                kind: StageKind::Copy { from: MIRROR_COLOR.index(), to: TargetRef::Ldr.index() },
+                ..StageDesc::default()
+            });
+            let (mirror_image, _) = draw(&shown);
+            let pixels = (mirror_image.len() / 4).max(1) as f64;
+            let mean: Vec<f64> = (0..3).map(|k| mirror_image.chunks_exact(4).map(|p| f64::from(p[k])).sum::<f64>() / pixels).collect();
+            let first = mirror_image.get(..4).map(<[u8]>::to_vec).unwrap_or_default();
+            let unlike_corner = mirror_image.chunks_exact(4).filter(|p| p[..3].iter().zip(&first).any(|(a, b)| a.abs_diff(*b) > 2)).count();
+            eprintln!("NOTE {name}: probe: the mirror target's mean rgb {mean:?}, {unlike_corner} pixels unlike its corner {first:?}");
+            let one = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+            let always = CompareKey::new(wgpu::CompareFunction::Always);
+            let probes = [
+                ("depth ALWAYS", PassState { depth_compare: always, ..mirror_pass_state() }),
+                ("blend ONE, ONE", PassState { blend: [BlendKey::new(Some(wgpu::BlendState { color: one, alpha: one })); 4], ..mirror_pass_state() }),
+                ("no blend, depth ALWAYS", PassState { blend: [BlendKey::new(None); 4], depth_compare: always, ..mirror_pass_state() }),
+            ];
+            for (label, state) in probes {
+                let mut probe = frame.clone();
+                for s in probe.stages.iter_mut().filter(|s| s.name == stage) {
+                    s.state_override = Some(state.clone());
+                }
+                let (seen, _) = draw(&probe);
+                eprintln!("NOTE {name}: probe: {stage} with {label} changes {} pixels", differ(&seen, &without));
+            }
+        }
         if let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") {
             let dir = std::path::PathBuf::from(dir);
             let _ = std::fs::create_dir_all(&dir);

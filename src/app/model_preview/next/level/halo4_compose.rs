@@ -1004,20 +1004,20 @@ mod tests {
         edit: &dyn Fn(&mut FrameDesc, &crate::app::model_preview::next::camera::View),
         keep: &dyn Fn(u32) -> bool,
         caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
+        size: [u32; 2],
     ) -> Vec<u8> {
         use crate::app::model_preview::next::gpu::SceneTargets;
         use crate::app::model_preview::next::harness::{device, shot::shoot_into};
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, visible_level};
         use crate::app::model_preview::next::stages::run_frame;
-        const SIZE: [u32; 2] = [640, 360];
         let gpu = device::gpu().expect("a windowless adapter");
         let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
-        let mut visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, true, &mut walk).visible;
+        let mut visible = visible_level(&loaded.level, &loaded.scene, &camera, size, true, &mut walk).visible;
         visible.instances.retain(|(i, _)| keep(*i));
-        let view = camera.view(SIZE);
+        let view = camera.view(size);
         let mut frame = loaded.scene.frame(DebugColour::Game);
         edit(&mut frame, &view);
-        let targets = SceneTargets::new(gpu, SIZE);
+        let targets = SceneTargets::new(gpu, size);
         let mut last = Vec::new();
         for _ in 0..12 {
             let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, &frame, &loaded.scene.scene, &visible, caches, &view, encoder, &targets));
@@ -1084,7 +1084,7 @@ mod tests {
             .filter(|i| i.tags.intersects(DrawableTags::DECORATOR))
             .map(|i| {
                 let b = scene.meshes[i.mesh.0 as usize].desc.bounds;
-                [(b.min[0] + b.max[0]) / 2.0, (b.min[1] + b.max[1]) / 2.0, b.min[2]]
+                std::array::from_fn(|k| (b.min[k] + b.max[k]) / 2.0)
             })
             .collect();
         assert!(!blocks.is_empty(), "no decorator block in the scene");
@@ -1099,10 +1099,13 @@ mod tests {
         let mut best = 0;
         let step = (blocks.len() / 6).max(1);
         for place in blocks.iter().step_by(step).take(6) {
-            let camera = FreeCamera { position: engine_point([place[0] - 4.0, place[1], place[2] + 1.5]), yaw: 0.0, pitch: -0.3, fov_y: 1.2, speed: 1.0 };
-            let with = level_shot(&loaded, camera, &|_, _| {}, &all, &mut caches);
-            let without = level_shot(&loaded, camera, &neither, &all, &mut caches);
-            let control = level_shot(&loaded, camera, &empty, &all, &mut caches);
+            // 1280×720: the game's fov scale divides its 1920×1080 by the
+            // window in whole numbers, so a small window shortens every LOD.
+            const SIZE: [u32; 2] = [1280, 720];
+            let camera = FreeCamera { position: engine_point([place[0] - 3.0, place[1], place[2] + 1.0]), yaw: 0.0, pitch: -0.32, fov_y: 1.2, speed: 1.0 };
+            let with = level_shot(&loaded, camera, &|_, _| {}, &all, &mut caches, SIZE);
+            let without = level_shot(&loaded, camera, &neither, &all, &mut caches, SIZE);
+            let control = level_shot(&loaded, camera, &empty, &all, &mut caches, SIZE);
             let (changed, agreed) = (differing(&with, &without), differing(&control, &without));
             println!("  at {place:?}: decorators change {changed} px; the empty control {agreed} px");
             assert!(agreed <= 4, "stage 12 drew where stage 5 stamped nothing ({agreed} px)");
@@ -1113,8 +1116,8 @@ mod tests {
 
     /// With the Halo 4 kit and a GPU: `ca_warhouse`'s `structure_meta` light
     /// cones change the picture from a camera framing one (the cone
-    /// instances kept against dropped). The control: the camera turned
-    /// round, the cone behind it, must see no change.
+    /// instance kept against dropped alone). The control: the camera turned
+    /// round, that cone behind it, must see no change.
     #[test]
     fn warhouse_light_cones_change_the_picture() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
@@ -1132,28 +1135,31 @@ mod tests {
         }
         let scene = &loaded.scene.scene;
         let is_cone = |i: u32| matches!(scene.instances[i as usize].pick.decode(), Picked::Other(kind, _) if kind == LIGHT_CONE_PICK_KIND);
-        let cones: Vec<[f32; 3]> = (0..scene.instances.len() as u32)
+        let cones: Vec<(u32, [f32; 3])> = (0..scene.instances.len() as u32)
             .filter(|i| is_cone(*i))
             .map(|i| {
                 let b = scene.meshes[scene.instances[i as usize].mesh.0 as usize].desc.bounds;
-                std::array::from_fn(|k| (b.min[k] + b.max[k]) / 2.0)
+                (i, std::array::from_fn(|k| (b.min[k] + b.max[k]) / 2.0))
             })
             .collect();
         assert!(halo4.stats.light_cones > 0 && !cones.is_empty(), "no light cone placed in ca_warhouse");
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let none = |_: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| {};
         let all = |_: u32| true;
-        let no_cones = |i: u32| !is_cone(i);
         let mut best = 0;
         let step = (cones.len() / 6).max(1);
-        for place in cones.iter().step_by(step).take(6) {
+        // Each framed cone against the frame without it alone (others may
+        // stand anywhere, the turned camera's view included).
+        for (target, place) in cones.iter().step_by(step).take(6) {
+            let no_cones = |i: u32| i != *target;
             for (offset, yaw) in [([-5.0, 0.0], 0.0f32), ([0.0, -5.0], std::f32::consts::FRAC_PI_2)] {
                 let position = engine_point([place[0] + offset[0], place[1] + offset[1], place[2]]);
                 let camera = FreeCamera { position, yaw, pitch: 0.0, fov_y: 1.2, speed: 1.0 };
-                let changed = differing(&level_shot(&loaded, camera, &none, &all, &mut caches), &level_shot(&loaded, camera, &none, &no_cones, &mut caches));
+                const SIZE: [u32; 2] = [640, 360];
+                let changed = differing(&level_shot(&loaded, camera, &none, &all, &mut caches, SIZE), &level_shot(&loaded, camera, &none, &no_cones, &mut caches, SIZE));
                 let behind = FreeCamera { yaw: yaw + std::f32::consts::PI, ..camera };
-                let control = differing(&level_shot(&loaded, behind, &none, &all, &mut caches), &level_shot(&loaded, behind, &none, &no_cones, &mut caches));
-                println!("  at {place:?} from {offset:?}: cones change {changed} px; turned round {control} px");
+                let control = differing(&level_shot(&loaded, behind, &none, &all, &mut caches, SIZE), &level_shot(&loaded, behind, &none, &no_cones, &mut caches, SIZE));
+                println!("  cone {target} at {place:?} from {offset:?}: changes {changed} px; turned round {control} px");
                 assert!(control <= 4, "a cone behind the camera changed the picture ({control} px)");
                 best = best.max(changed);
             }

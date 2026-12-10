@@ -49,7 +49,7 @@ use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, 
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo3::materials::{BoundTexture, MemberValue, camera_matrices, material_texture, node_rows, pass_state, patch_stage, sampler_groups, write_member};
-use crate::app::model_preview::next::gpu::ShaderId;
+use crate::app::model_preview::next::gpu::{SamplerState, ShaderId};
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, Instance, InstanceLighting, MaterialPasses, PassRef, VertexKind};
@@ -506,32 +506,31 @@ impl H4Material {
         bytes
     }
 
-    /// `interface`'s textures in binding order, each with the sampler of the
-    /// slot its position names (B-5's rule); the level's own maps first.
+    /// `interface`'s textures in binding order, the level's own maps first,
+    /// each with its slot's state ([`slot_states`]): the executor binds one
+    /// sampler a slot, its first member's.
     fn pass_textures(&self, interface: &WgpuInterface, values: &H4ObjectValues, level: Option<&dyn H4LevelGlobals>, instance: Option<&Instance>) -> Vec<MaterialTexture> {
         let mut bindings: Vec<_> = interface.textures.iter().collect();
         bindings.sort_by_key(|binding| binding.binding);
         let object = DrawnObject { values: values.functions.as_ref(), time: values.time, owner: values.owner };
-        let resolved: Vec<(BoundTexture, u32)> = bindings
+        let resolved: Vec<(BoundTexture, bool)> = bindings
             .iter()
-            .map(|binding| {
-                let bound = match level.and_then(|level| level.texture(&binding.name, instance)) {
-                    Some(texture) => (texture.key, texture.source, texture.sampler),
-                    None => {
-                        let frame = self.gen3.h4().and_then(|submit| submit.frame(&binding.name, &object));
-                        bound_texture(&self.gen3, &binding.name, binding.kind, frame)
-                    }
-                };
-                (bound, binding.sampler_slot)
+            .map(|binding| match level.and_then(|level| level.texture(&binding.name, instance)) {
+                Some(texture) => ((texture.key, texture.source, texture.sampler), true),
+                None => {
+                    let frame = self.gen3.h4().and_then(|submit| submit.frame(&binding.name, &object));
+                    let real = self.gen3.textures.iter().any(|texture| texture.uniform == binding.name) || matches!(binding.name.as_str(), "albedo_texture" | "ps_view_albedo" | "normal_texture" | "ps_view_normal");
+                    (bound_texture(&self.gen3, &binding.name, binding.kind, frame), real)
+                }
             })
             .collect();
+        let slots: Vec<u32> = bindings.iter().map(|binding| binding.sampler_slot).collect();
+        let owned: Vec<(SamplerState, bool)> = resolved.iter().map(|((_, _, state), real)| (*state, *real)).collect();
+        let states = slot_states(&slots, &owned);
         resolved
-            .iter()
-            .enumerate()
-            .map(|(position, ((key, source, own), _))| {
-                let slot_state = resolved.iter().find(|(_, slot)| *slot as usize == position).map_or(*own, |((_, _, state), _)| *state);
-                MaterialTexture { key: key.clone(), sampler: slot_state, source: source.clone() }
-            })
+            .into_iter()
+            .zip(states)
+            .map(|(((key, source, _), _), sampler)| MaterialTexture { key, sampler, source })
             .collect()
     }
 
@@ -545,6 +544,25 @@ impl H4Material {
     fn drawn_pass(&self, entry: EntryName, draw: &DrawContext<'_>) -> Option<&EntryPass> {
         self.passes.iter().find(|pass| pass.entry == entry && pass.pass.vertex == draw.pass.vertex).or_else(|| self.entry_pass(entry, None))
     }
+}
+
+/// Each texture's sampler, from `own` (its state, and whether it is a real
+/// map rather than a constant fallback) and `slots` (its sampler slot): the
+/// state of the first real member of its slot, else of the slot's first
+/// member. Members of a slot share one state (`sampler_groups`,
+/// `engine_sampler_groups` group equal states only), so a real map keeps the
+/// state the GL preview gives it; a constant fallback reads alike through
+/// any sampler, so it may take its slot's.
+pub fn slot_states(slots: &[u32], own: &[(SamplerState, bool)]) -> Vec<SamplerState> {
+    slots
+        .iter()
+        .zip(own)
+        .map(|(slot, (state, _))| {
+            let mut members = slots.iter().zip(own).filter(|(known, _)| *known == slot).map(|(_, member)| member);
+            let first_real = members.clone().find(|(_, real)| *real);
+            first_real.or_else(|| members.next()).map_or(*state, |(found, _)| *found)
+        })
+        .collect()
 }
 
 /// `ps_worldspace_normal_axis` (`h4_normal_axis`): `camera_to_world`'s three
@@ -712,6 +730,27 @@ mod tests {
         assert!(count <= MAX_SAMPLERS);
         let why = assign_sampler_slots(&names, &[]).unwrap_err();
         assert!(why.contains("18 sampler states"), "{why}");
+    }
+
+    /// Each texture keeps its own state when its slot's members agree; a
+    /// constant fallback takes its slot's real map's state, even listed
+    /// first. Control: the old rule (texture `p` given slot `p`'s first
+    /// member's state) hands texture 1 the state of texture 2, another slot's.
+    #[test]
+    fn a_slot_binds_its_real_members_state() {
+        use crate::app::model_preview::next::gpu::Filter;
+        let trilinear = SamplerState { filter: Filter::Trilinear, ..SamplerState::wrap() };
+        let anisotropic = SamplerState { filter: Filter::Anisotropic, anisotropy: 2, ..SamplerState::wrap() };
+        let point = SamplerState::point_clamp();
+        // Textures 0, 1 share slot 0 (trilinear); 2 is slot 1 (anisotropic);
+        // 3 is a fallback (point) in slot 1.
+        let slots = [0, 0, 1, 1];
+        let own = [(trilinear, true), (trilinear, true), (anisotropic, true), (point, false)];
+        assert_eq!(slot_states(&slots, &own), vec![trilinear, trilinear, anisotropic, anisotropic]);
+        let fallback_first = [(point, false), (trilinear, true)];
+        assert_eq!(slot_states(&[0, 0], &fallback_first), vec![trilinear, trilinear]);
+        let old: Vec<SamplerState> = (0..slots.len()).map(|p| slots.iter().position(|s| *s as usize == p).map_or(own[p].0, |at| own[at].0)).collect();
+        assert_eq!(old[1], anisotropic, "the old rule mixes slots");
     }
 
     /// Entries per kind: the albedo's by draw, the fringe's under its own.

@@ -2406,6 +2406,15 @@ impl<'a> Emitter<'a> {
             "modf" => {
                 let [value, out]: [Code; 2] = values.try_into().map_err(|_| "takes two")?;
                 let ty = value.ty.clone();
+                if self.backend == Backend::Wgpu450 {
+                    // naga's GLSL front end has no `modf`: HLSL's integer part
+                    // is `trunc`, its fraction the rest (same sign as the
+                    // value). The value lands in a temporary, evaluated once.
+                    let temporary = self.temporary();
+                    self.before.push(format!("{} = {};\n", declaration(&ty, &temporary), value.text));
+                    let text = format!("(({} = trunc({temporary})), ({temporary} - trunc({temporary})))", out.text);
+                    return Ok(Code::new(text, ty));
+                }
                 let text = format!("{name}({}, {})", value.text, out.text);
                 Ok(Code::new(text, ty))
             }

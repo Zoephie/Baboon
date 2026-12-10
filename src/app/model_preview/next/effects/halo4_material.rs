@@ -983,10 +983,7 @@ fn pass_textures(interface: &WgpuInterface, textures: &[Gen3Texture], depth: Opt
     resolved
         .iter()
         .enumerate()
-        .map(|(position, (texture, _))| {
-            let sampler = resolved.iter().find(|(_, slot)| *slot as usize == position).map_or(texture.sampler, |(owner, _)| owner.sampler);
-            MaterialTexture { sampler, ..texture.clone() }
-        })
+        .map(|(_, (texture, _))| texture.clone())
         .collect()
 }
 
@@ -1625,18 +1622,82 @@ mod gate {
     }
 
     fn draw_scene(gpu: &Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, scene: &Scene, visible: &VisibleSet, view: &View) -> (Vec<u8>, FrameStats) {
+        let (ldr, _, stats) = draw_scene_hdr(gpu, caches, desc, scene, visible, view);
+        (ldr, stats)
+    }
+
+    /// [`draw_scene`], with the HDR accumulation read back (half bits).
+    fn draw_scene_hdr(gpu: &Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, scene: &Scene, visible: &VisibleSet, view: &View) -> (Vec<u8>, Vec<u16>, FrameStats) {
         let targets = SceneTargets::new(gpu, SHOT_SIZE);
         let mut last = None;
         for _ in 0..8 {
             let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, desc, scene, visible, caches, view, encoder, &targets));
             let settled = shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0;
-            last = Some((shot.ldr, shot.stats));
+            last = Some((shot.ldr, shot.hdr, shot.stats));
             if settled {
                 break;
             }
             caches.pipelines.wait_idle();
         }
         last.expect("at least one round")
+    }
+
+    /// Where the misses sit by how many systems cover a pixel (from each
+    /// slot drawn alone) and by how bright ours is there (more layers are
+    /// brighter): one layer right and N layers off by N·δ is a per-layer
+    /// blend difference. The worst pixels print with our HDR accumulation.
+    fn layer_report(model: &str, gl: &[u8], ours: &[u8], hdr: &[u16], alones: &[Vec<u8>], background: [u8; 3]) {
+        use crate::app::model_preview::next::gpu::readback::half_to_f32;
+        let drawn = |pixel: &[u8]| pixel[..3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1);
+        let tolerance = (TOLERANCE * 255.0).floor() as u8;
+        let pixels = gl.len() / 4;
+        // [systems] -> (pixels, misses, sum of ours − GL per channel).
+        let mut by_systems = vec![(0usize, 0usize, [0i64; 3]); alones.len() + 1];
+        // Ours' red, in 16 bins of 16 steps -> (pixels, misses, sum of ours − GL red).
+        let mut by_brightness = vec![(0usize, 0usize, 0i64); 16];
+        let mut worst: Vec<(u8, usize)> = Vec::new();
+        for at in 0..pixels {
+            let (a, b) = (&gl[at * 4..at * 4 + 4], &ours[at * 4..at * 4 + 4]);
+            if !drawn(a) && !drawn(b) {
+                continue;
+            }
+            let systems = alones.iter().filter(|alone| drawn(&alone[at * 4..at * 4 + 4])).count();
+            let miss = a.iter().zip(b).any(|(x, y)| x.abs_diff(*y) > tolerance);
+            let entry = &mut by_systems[systems];
+            entry.0 += 1;
+            entry.1 += usize::from(miss);
+            for (k, total) in entry.2.iter_mut().enumerate() {
+                *total += i64::from(b[k]) - i64::from(a[k]);
+            }
+            let bin = &mut by_brightness[usize::from(b[0] / 16)];
+            bin.0 += 1;
+            bin.1 += usize::from(miss);
+            bin.2 += i64::from(b[0]) - i64::from(a[0]);
+            worst.push((a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0), at));
+        }
+        for (systems, (count, misses, sum)) in by_systems.iter().enumerate() {
+            if *count > 0 {
+                let mean = sum.map(|total| total as f64 / *count as f64);
+                eprintln!("NOTE {model}: {systems} systems: {count} px, {misses} misses, mean ours-GL {mean:.2?}");
+            }
+        }
+        for (bin, (count, misses, sum)) in by_brightness.iter().enumerate() {
+            if *count > 0 {
+                eprintln!("NOTE {model}: ours red {}..{}: {count} px, {misses} misses, mean ours-GL red {:.2}", bin * 16, bin * 16 + 15, *sum as f64 / *count as f64);
+            }
+        }
+        worst.sort_by(|x, y| y.0.cmp(&x.0));
+        let width = SHOT_SIZE[0] as usize;
+        for &(by, at) in worst.iter().take(6) {
+            let acc: Vec<f32> = hdr[at * 4..at * 4 + 4].iter().map(|bits| half_to_f32(*bits)).collect();
+            eprintln!(
+                "NOTE {model}: worst ({}, {}) by {by}: GL {:?} ours {:?} our accumulation {acc:.5?}",
+                at % width,
+                at / width,
+                &gl[at * 4..at * 4 + 4],
+                &ours[at * 4..at * 4 + 4]
+            );
+        }
     }
 
     fn drawn_match(gl: &[u8], wgpu: &[u8], background: [u8; 3]) -> (usize, usize) {
@@ -1788,7 +1849,7 @@ mod gate {
         bake(&parts, frame);
         visible.instances.extend(layer.instances());
         visible.instances.extend(parts.instances());
-        let (ours, stats) = draw_scene(gpu, &mut caches, &desc, &scene, &visible, &view);
+        let (ours, hdr, stats) = draw_scene_hdr(gpu, &mut caches, &desc, &scene, &visible, &view);
         let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
         let (union, matched) = drawn_match(&gl, &ours, background);
         breakdown(model, "frame", &gl, &ours, background);
@@ -1808,13 +1869,16 @@ mod gate {
             eprintln!("NOTE {model}: without the soft fade {:.2}% match", 100.0 * plain_matched as f64 / plain_union.max(1) as f64);
             breakdown(model, "no_fade", &gl, &unfaded, background);
             // Each slot alone, for which system the misses belong to.
+            let mut alones = Vec::new();
             for (at, instance) in parts.instances().into_iter().enumerate() {
                 let mut alone = visible.clone();
                 alone.instances.retain(|entry| !parts.instances().contains(entry) || *entry == instance);
                 let (one, _) = draw_scene(gpu, &mut caches, &desc, &scene, &alone, &view);
                 let changed = one.chunks_exact(4).zip(ours.chunks_exact(4)).filter(|(a, b)| a != b).count();
                 eprintln!("NOTE {model}: slot {at} alone leaves {changed} pixels unlike the whole frame");
+                alones.push(one);
             }
+            layer_report(model, &gl, &ours, &hdr, &alones, background);
         }
         let dropped: usize = parts.feeds.iter().map(|feed| feed.dropped()).sum();
         if dropped > 0 {

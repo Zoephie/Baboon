@@ -862,10 +862,11 @@ mod tests {
         shown
     }
 
-    /// Per part of instance `i`, the texture keys its static-lighting pass
-    /// binds for a draw from `view` (`tag#image`).
+    /// Per part of instance `i` and per frame entry it answers (single pass,
+    /// albedo, static lighting, transparent), the texture keys its pass binds
+    /// for a draw from `view` (`entry: tag#image`).
     fn bound_keys(scene: &LevelScene, i: u32, view: &View) -> Vec<Vec<String>> {
-        use crate::app::model_preview::next::games::reach::level_frame::STATIC_LIGHTING;
+        use crate::app::model_preview::next::games::reach::level_frame::{ALBEDO, SINGLE_PASS, STATIC_LIGHTING, TRANSPARENT};
         use crate::app::model_preview::next::scene::{DrawContext, VertexKind};
         let instance = &scene.scene.instances[i as usize];
         let desc = &scene.scene.meshes[instance.mesh.0 as usize].desc;
@@ -874,9 +875,13 @@ mod tests {
             .enumerate()
             .map(|(k, part)| {
                 let passes = &scene.scene.materials[part.material.0 as usize].passes;
-                let Some(pass) = passes.pass(STATIC_LIGHTING, VertexKind::World) else { return Vec::new() };
-                let draw = DrawContext { stage: "static lighting", view, scene: &scene.scene, instance: i, instances: &[i], mesh: instance.mesh, part: k as u32, pass: &pass };
-                passes.draw_textures(STATIC_LIGHTING, &draw).iter().map(|t| format!("{}#{}", t.key.tag, t.key.image)).collect()
+                let mut keys = Vec::new();
+                for (label, entry) in [("single pass", SINGLE_PASS), ("albedo", ALBEDO), ("static", STATIC_LIGHTING), ("transparent", TRANSPARENT)] {
+                    let Some(pass) = passes.pass(entry, VertexKind::World) else { continue };
+                    let draw = DrawContext { stage: label, view, scene: &scene.scene, instance: i, instances: &[i], mesh: instance.mesh, part: k as u32, pass: &pass };
+                    keys.extend(passes.draw_textures(entry, &draw).iter().map(|t| format!("{label}: {}#{}", t.key.tag, t.key.image)));
+                }
+                keys
             })
             .collect()
     }
@@ -1076,10 +1081,11 @@ mod tests {
                 }
                 let changed_slots: Vec<String> = with_cubes.iter().zip(&without_cubes).flat_map(|(a, b)| a.iter().zip(b).filter(|(x, y)| x != y).map(|(x, y)| format!("{x} → {y}"))).collect();
                 println!(
-                    "  cubemap instance {i}: in the culled set {}, cluster {:?}, cubemap {:?}; {cubes} px differ on the default cube; slots changed {changed_slots:?}; bound with cubes {with_cubes:?}",
+                    "  cubemap instance {i}: in the culled set {}, cluster {:?}, cubemap {:?}; {cubes} px differ on the default cube; slots changed {changed_slots:?}; cube keys {:?}",
                     culled.instances.iter().any(|(k, _)| *k == i),
                     scene.scene.instances[i as usize].cluster,
-                    scene.scene.instances[i as usize].cubemap
+                    scene.scene.instances[i as usize].cubemap,
+                    with_cubes.iter().flatten().filter(|k| k.contains("ube") || k.contains("cubemap")).collect::<Vec<_>>()
                 );
                 if cubes > 0 {
                     shown += 1;
@@ -1173,6 +1179,25 @@ mod tests {
         (stages.len(), instances)
     }
 
+    /// `frame` with a clear of `target` to `color` right after the stage
+    /// named `after` (a probe: what the readers of `target` make of it).
+    fn with_clear_after(frame: &FrameDesc, after: &str, target: crate::app::model_preview::next::stages::TargetRef, color: [f64; 4]) -> FrameDesc {
+        use crate::app::model_preview::next::stages::{ClearValues, StageKind, TargetSet};
+        let mut out = frame.clone();
+        let at = out.stages.iter().position(|s| s.name == after).map_or(out.stages.len(), |i| i + 1);
+        out.stages.insert(
+            at,
+            StageDesc {
+                name: "probe clear",
+                kind: StageKind::Clear,
+                targets: TargetSet { color: vec![target], depth: None, inputs: Vec::new() },
+                clear: Some(ClearValues { color: Some(color), depth: None, stencil: None }),
+                ..StageDesc::default()
+            },
+        );
+        out
+    }
+
     /// Each per-view stage named in `names` with its visible set emptied.
     fn emptied(frame: &FrameDesc, names: &[&str]) -> FrameDesc {
         let mut out = frame.clone();
@@ -1211,7 +1236,11 @@ mod tests {
             let fade = shadows.shadow[object as usize].fade_distance;
             let (sy, cy) = camera.yaw.sin_cos();
             let (sp, cp) = camera.pitch.sin_cos();
-            let back = 0.4 * fade;
+            // ... and near enough that the object is over the 36 px the object
+            // fade keeps whole (a 0.3 wu prop at 7 wu is 28 px, and drops out of
+            // the caster list as it drops out of the picture).
+            let radius = shadows.objects.objects[object as usize].sphere.radius;
+            let back = (0.4 * fade).min(radius.max(0.1) * 12.0);
             let at = [centre[0] - cy * cp * back, centre[1] - sy * cp * back, centre[2] - sp * back];
             let toward: [f32; 3] = std::array::from_fn(|k| b.center[k] - at[k]);
             camera = looking(at, toward);
@@ -1226,6 +1255,12 @@ mod tests {
             let (changed, control) = (differing(&with, &without), differing(&empty, &without));
             let (present, listed) = stage_report(&frame, &["reach shadow generate", "reach shadow apply"]);
             let alphas: Vec<u8> = drawn.casters.iter().map(|c| c.alpha).collect();
+            // Probes of the mask's readers: the whole mask at a full shadow under
+            // the default transform (r 0.2, a 1), and at 0 (both channels).
+            use crate::app::model_preview::next::games::reach::level_frame::SHADOW_MASK_TARGET;
+            let (probe_default, _) = draw(&gpu, &mut caches, &with_clear_after(&bare, "shadow mask", SHADOW_MASK_TARGET, [0.2, 1.0, 1.0, 1.0]), &scene.scene, &visible, &view);
+            let (probe_zero, _) = draw(&gpu, &mut caches, &with_clear_after(&bare, "shadow mask", SHADOW_MASK_TARGET, [0.0; 4]), &scene.scene, &visible, &view);
+            println!("    mask probes: whole mask r 0.2 changes {} px, whole mask 0 changes {} px", differing(&probe_default, &without), differing(&probe_zero, &without));
             let masked = part.materials.iter().filter(|m| m.uniform_names().contains(&"shadow_mask_enabled")).count();
             println!("    alphas {alphas:?}; {masked} of {} materials read shadow_mask_enabled", part.materials.len());
             println!(
@@ -1344,6 +1379,13 @@ mod tests {
             let (empty, _) = draw(&gpu, &mut caches, &emptied(&frame, &names), &scene.scene, &visible, &view);
             let (changed, control) = (differing(&with, &without), differing(&empty, &without));
             let (present, listed) = stage_report(&frame, &names);
+            let mut open = frame.clone();
+            for stage in open.stages.iter_mut().filter(|s| s.name == "halo3 flare resolve") {
+                stage.kind = crate::app::model_preview::next::stages::StageKind::Clear;
+                stage.clear = Some(crate::app::model_preview::next::stages::ClearValues { color: Some([1.0; 4]), depth: None, stencil: None });
+            }
+            let (unoccluded, _) = draw(&gpu, &mut caches, &open, &scene.scene, &visible, &view);
+            println!("    occlusion probe (every flare seen whole): {} px", differing(&unoccluded, &without));
             println!("    {present} flare stages naming {listed} quads, draws {} vs {} without, {} without pass, {} missing textures", stats.draws, bare_stats.draws, stats.parts_without_pass, stats.missing_textures);
             println!("  flare {k} ({}): {changed} px; empty control {control} px", flares.flares.tags[source.tag as usize].path);
             assert!(control <= 4, "flare stages drawing nothing must change nothing ({control} px)");

@@ -19,7 +19,9 @@
 //! takes the `radius curve` and `brightness curve` at the flare's scale
 //! instead (`lens_flare_evaluate_parameters`, X `0x826A9978`, as the GL
 //! preview's `gen3::effects::flares` ports it), and its `occlusion inner
-//! radius scale` is a real fraction where Halo 3's is an enum.
+//! radius scale` is a real fraction where Halo 3's is an enum, and its
+//! occlusion box grows from that fraction toward the whole flare as the flare
+//! shrinks on screen (`reach_occlusion_share`).
 //! [`reach_flare_tag`] reads both into Halo 3's tag at scale 1 (a light's
 //! flare at its full scale `[inferred]`). Not drawn: Reach's near and far
 //! fade distances and its falloff / cutoff cone on the corona.
@@ -60,10 +62,25 @@ pub fn reach_flare_tag(path: &str, root: &blam_tags::TagStruct<'_>) -> Halo3Flar
             let b = brightness.evaluate(1.0, 0.0);
             tag.radius = [r, r];
             tag.brightness = [b, b];
-            tag.inner_share = root.read_real("occlusion inner radius scale").unwrap_or(1.0);
+            // Reach's occlusion box (`lens_flare_render_internal`, X
+            // `0x826A8CE0`): the patch is `inner + (1 − inner)(1 −
+            // saturate((width + height in pixels) / 600))` of the flare, or
+            // `inner` alone with `use simple occlusion box test` (Halo 3's
+            // fixed share). A negative share asks Halo 3's resolve for the
+            // former (the lead's line in `halo3::flares::flare_resolve_source`).
+            let inner = root.read_real("occlusion inner radius scale").unwrap_or(1.0).clamp(0.0, 1.0);
+            let simple = root.read_flag_names("flags").unwrap_or_default().iter().any(|(_, n)| n.starts_with("use simple occlusion box test"));
+            tag.inner_share = if simple { inner } else { -inner };
         }
     }
     tag
+}
+
+/// Reach's occlusion share for a flare `pixels` wide plus high on screen
+/// (the CPU twin of the resolve's rule): `inner + (1 − inner)(1 −
+/// saturate(pixels / 600))`.
+pub fn reach_occlusion_share(inner: f32, pixels: f32) -> f32 {
+    inner + (1.0 - inner) * (1.0 - (pixels / 600.0).clamp(0.0, 1.0))
 }
 
 /// What hangs a flare on an `stli` light: the light's origin and fade out
@@ -220,6 +237,17 @@ mod tests {
         assert!(flare_drawn(None, [1000.0, 0.0, 0.0]));
         assert!(flare_drawn(Some(&lamp), [49.0, 0.0, 0.0]));
         assert!(!flare_drawn(Some(&lamp), [50.0, 0.0, 0.0]));
+    }
+
+    /// A small flare tests nearly its whole radius, a big one its inner
+    /// share (the control: Halo 3's rule keeps the inner share at any size).
+    #[test]
+    fn reachs_occlusion_box_grows_as_the_flare_shrinks() {
+        assert_eq!(reach_occlusion_share(0.125, 0.0), 1.0);
+        assert_eq!(reach_occlusion_share(0.125, 600.0), 0.125);
+        assert_eq!(reach_occlusion_share(0.125, 1200.0), 0.125);
+        assert!((reach_occlusion_share(0.125, 300.0) - 0.5625).abs() < 1e-6);
+        assert_ne!(reach_occlusion_share(0.125, 60.0), 0.125, "Halo 3's fixed share must disagree for a small flare");
     }
 
     /// The rig's flare stages land at stage 16 in Reach's table, and its

@@ -648,7 +648,18 @@ fn fs_resolve(i: VsOut) -> @location(0) vec4<f32> {{
     if (clip.w <= 1e-6) {{
         return vec4<f32>(0.0);
     }}
-    let radius = drawn_radius(i.scale, clip.w) * draw.shape.w;
+    // A negative share is Reach's occlusion box (`lens_flare_render_internal`,
+    // X 0x826A8CE0): from the inner share toward the whole flare as its
+    // on-screen width + height falls under 600 px.
+    var share = draw.shape.w;
+    let full = drawn_radius(i.scale, clip.w);
+    if (share < 0.0) {{
+        let row_x = vec3<f32>(draw.view_proj[0].x, draw.view_proj[1].x, draw.view_proj[2].x);
+        let row_y0 = vec3<f32>(draw.view_proj[0].y, draw.view_proj[1].y, draw.view_proj[2].y);
+        let pixels = full * (length(row_x) * draw.params.y + length(row_y0) * draw.params.z) / clip.w;
+        share = -share + (1.0 + share) * (1.0 - clamp(pixels / 600.0, 0.0, 1.0));
+    }}
+    let radius = full * share;
     let row_y = vec3<f32>(draw.view_proj[0].y, draw.view_proj[1].y, draw.view_proj[2].y);
     let extent = max(radius * length(row_y) * draw.params.z * 0.5 / clip.w, 0.5);
     let ndc = clip.xyz / clip.w;

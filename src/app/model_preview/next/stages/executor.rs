@@ -643,12 +643,6 @@ fn prepare_batch(
         .enumerate()
         .map(|(slot, filters)| {
             let mut members = sampler_slots.iter().enumerate().filter(|(_, s)| **s as usize == slot).map(|(i, _)| i);
-            if std::env::var_os("BABOON_SAMPLER_SLOTS").is_some() {
-                let states: Vec<(usize, SamplerState)> = sampler_slots.iter().enumerate().filter(|(_, s)| **s as usize == slot).filter_map(|(i, _)| slots.get(i).map(|s| (i, s.1))).collect();
-                if states.windows(2).any(|w| w[0].1 != w[1].1) {
-                    eprintln!("NOTE sampler slot {slot}: members disagree: {states:?}");
-                }
-            }
             let pick = if *filters { members.next() } else { members.find(|i| *i < 64 && (unfilterable >> i) & 1 == 1) };
             caches.samplers.get(gpu, pick.and_then(|i| slots.get(i)).map_or_else(SamplerState::wrap, |s| s.1))
         })

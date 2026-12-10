@@ -1651,6 +1651,33 @@ mod tests {
             let (bare, _) = draw_desc(gpu, &mut caches, &part.frame_options(false, false, true), &scene.scene, &seen.visible, &view);
             let changed = differing(&with, &bare);
             println!("  water view: instance {instance}, {} draws, {} failed, {} layout mismatches, errors {:?}; {changed} pixels change without the water", stats.draws, stats.pipelines_failed, stats.layout_mismatches, stats.errors.iter().take(4).collect::<Vec<_>>());
+            // Where it fails: the water stage's own draws and triangles (with
+            // less without), any pixel it moves at all, and two probes with
+            // the stage's state replaced: (a) no cull, depth always, no
+            // blend — whether the grid reaches the screen; (b) the same with
+            // the reversed depth test — whether the scene hides it. (a) > 0
+            // with the real frame 0 says the pass's own cull, depth or blend
+            // (or its colour matching the frame it refracts) is why.
+            let (_, bare_stats) = draw_desc(gpu, &mut caches, &part.frame_options(false, false, true), &scene.scene, &seen.visible, &view);
+            let any = with.chunks_exact(4).zip(bare.chunks_exact(4)).filter(|(a, b)| a[..3] != b[..3]).count();
+            println!(
+                "  water stage: {} draws, {} triangles more than without; {any} pixels differ at all; reflection stages in frame: {:?}",
+                stats.draws.saturating_sub(bare_stats.draws),
+                stats.triangles.saturating_sub(bare_stats.triangles),
+                part.frame_options(false, true, true).stages.iter().map(|stage| stage.name).filter(|name| name.contains("water")).collect::<Vec<_>>()
+            );
+            let probe = |compare: wgpu::CompareFunction, caches: &mut ResourceCaches| {
+                use crate::app::model_preview::next::gpu::pipeline::{CompareKey, CullKey, PassState};
+                let mut desc = part.frame_options(false, true, true);
+                if let Some(stage) = desc.stages.iter_mut().find(|stage| stage.entry == entries::WATER) {
+                    stage.state_override = Some(PassState { depth_compare: CompareKey::new(compare), cull: CullKey::NONE, depth_write: false, ..PassState::opaque() });
+                }
+                let (pixels, _) = draw_desc(gpu, caches, &desc, &scene.scene, &seen.visible, &view);
+                differing(&pixels, &bare)
+            };
+            let reaches = probe(wgpu::CompareFunction::Always, &mut caches);
+            let tested = probe(crate::app::model_preview::next::gpu::DEPTH_COMPARE, &mut caches);
+            println!("  water probes: (a) no cull, depth always, no blend: {reaches} pixels; (b) depth tested: {tested} pixels");
             if let Ok(dir) = std::env::var("BABOON_APP_SHOTS") {
                 let name = scenario.rsplit('\\').next().unwrap_or("halo2");
                 if let Some(image) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with.clone()) {

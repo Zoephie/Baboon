@@ -1021,9 +1021,10 @@ impl Halo3Material {
         resolved
             .iter()
             .enumerate()
-            .map(|(position, ((key, source, own), _))| {
-                let slot_state = resolved.iter().find(|(_, slot)| *slot as usize == position).map_or(*own, |((_, _, state), _)| *state);
-                MaterialTexture { key: key.clone(), sampler: slot_state, source: source.clone() }
+            .map(|(_, ((key, source, own), _))| {
+                // Each texture its own state: the executor binds a slot with
+                // its first member's, and a slot groups only equal states.
+                MaterialTexture { key: key.clone(), sampler: *own, source: source.clone() }
             })
             .collect()
     }
