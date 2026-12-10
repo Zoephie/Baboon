@@ -1,0 +1,536 @@
+//! Reach's object materials on the wgpu renderer: a render method's passes
+//! translated through [`ReachShaders`] with the wgpu back end, and everything
+//! they read resolved as the GL preview resolves it (`gen3::materials::prepare`
+//! with Reach's rules, `reach::lighting::reach_frame_values`), so the GL
+//! preview stays the pixel oracle.
+//!
+//! Where Reach differs from Halo 3's [`Halo3Material`](crate::app::model_preview::next::games::halo3::materials::Halo3Material),
+//! each from the GL preview's own rule:
+//!
+//! - **Entries** (`compile_passes`): the lit entry is the first of
+//!   `static_sh`, `static_per_vertex`, `default`, `albedo`; a blended method
+//!   with `single_pass_single_probe` lights with it instead
+//!   (`Gen3Rules::single_pass_entries`, Reach's rule). An opaque method with
+//!   `albedo` draws it first.
+//! - **The binormal's handedness.** Reach's `always_local_to_view` takes it
+//!   from the position's w (`binormal_scale = w * 2 - 1`, kit
+//!   `templated\deform.fx`). The GL preview's three-component positions leave
+//!   w at 1, so it patches the text to take the sign from the authored
+//!   binormal (`gen3/shaders/pass.rs`, `AUTHORED_BINORMAL_SCALE`). Here the
+//!   position stream is four floats and w carries that same sign as the game
+//!   stores it (0 or 1), so the translated text is not touched. Nothing else
+//!   of the vertex reads w (the deforms carry it through; only the object
+//!   imposter, not drawn here, reads it as a node index).
+//! - **Faces.** Foliage (`rmfl`) draws both faces of its own passes
+//!   (`reach_draws_two_sided`, `c_render_method::get_culling_mode`).
+//! - **Globals.** The object view's are `reach_frame_values` (the dual vMF,
+//!   the analytical light, the exposure by stops), with
+//!   `simple_light_count` 0 ahead of them (`ReachPassHooks::light_value`
+//!   with no inline lights). A level draw takes its instance's
+//!   [`ReachObjectLighting`] through [`reach_level_global`].
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use blam_tags::render_method::RenderMethod;
+
+use super::shaders::ReachShaders;
+use crate::app::model_preview::functions::FunctionValues;
+use crate::app::model_preview::gen3::pipeline::{stops_alt_exposure, stops_exposure};
+use crate::app::model_preview::gen3::shaders::{Gen3Animated, Gen3Blend, Gen3Material, Gen3Value};
+use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
+use crate::app::model_preview::next::camera::View;
+use crate::app::model_preview::next::camera::projection::DepthConvention;
+use crate::app::model_preview::next::games::halo3::materials::{
+    ALBEDO, MemberValue, camera_matrices, level_global, material_texture, node_rows, pass_state, patch_stage, sampler_groups, write_member,
+};
+use crate::app::model_preview::next::games::halo3::shaders::Halo3Vertex;
+use crate::app::model_preview::next::gpu::ShaderId;
+use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
+use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
+use crate::app::model_preview::next::scene::{DrawContext, EntryName, InstanceLighting, MaterialPasses, PassRef, VertexKind};
+use crate::app::model_preview::reach::lighting::{ReachObjectLighting, reach_object_lighting};
+use crate::core::hlsl::emit::Stage;
+use crate::core::shader_interface::{UniformBlock, ValueType, WgpuInterface};
+
+/// The material's lit pass (see the module doc): opaque parts into the
+/// accumulation after the albedo pass, blended parts among the transparents.
+pub const LIT: EntryName = EntryName("reach_object_lit");
+
+/// The shader group `c_render_method::get_culling_mode` draws with no face
+/// culled: `shader_foliage`.
+const FOLIAGE_GROUP: u32 = u32::from_be_bytes(*b"rmfl");
+
+/// Bytes of one [`reach_skinned_layout`] vertex.
+pub const REACH_SKINNED_STRIDE: u32 = 80;
+
+/// The skinned vertex every Reach object part is drawn from, at the
+/// attribute locations of `core::hlsl::wgpu` (by semantic): `s_skinned_vertex`
+/// (kit `hlsl_vertex_types.fx`: `float4 position`, `float2 texcoord`,
+/// `float3 normal`, `float3 tangent`, `float4 node_indices` under DX9's
+/// declaration as the translated stages read it, `float4 node_weights`), all
+/// floats, the position's w the binormal's handedness. 80 bytes.
+pub fn reach_skinned_layout() -> VertexLayout {
+    let at = |semantic: &str| crate::core::hlsl::wgpu::attribute_location(semantic).expect("a semantic of the fixed table");
+    let attribute = |semantic: &str, format, offset| VertexAttribute { location: at(semantic), format, offset };
+    VertexLayout {
+        stride: REACH_SKINNED_STRIDE,
+        attributes: vec![
+            attribute("POSITION0", VertexFormat::Float32x4, 0),
+            attribute("NORMAL0", VertexFormat::Float32x3, 16),
+            attribute("TEXCOORD0", VertexFormat::Float32x2, 28),
+            attribute("TANGENT0", VertexFormat::Float32x3, 36),
+            attribute("BLENDINDICES0", VertexFormat::Float32x4, 48),
+            attribute("BLENDWEIGHT0", VertexFormat::Float32x4, 64),
+        ],
+    }
+}
+
+/// The semantics [`reach_skinned_layout`] feeds, with the types a stage may
+/// read them as.
+const SKINNED_SEMANTICS: [(&str, &[ValueType]); 6] = [
+    ("POSITION0", &[ValueType::Vec3, ValueType::Vec4]),
+    ("NORMAL0", &[ValueType::Vec3, ValueType::Vec4]),
+    ("TEXCOORD0", &[ValueType::Vec2, ValueType::Vec3, ValueType::Vec4]),
+    ("TANGENT0", &[ValueType::Vec3, ValueType::Vec4]),
+    ("BLENDINDICES0", &[ValueType::Vec4]),
+    ("BLENDWEIGHT0", &[ValueType::Vec4]),
+];
+
+/// Why a pass's attributes cannot be fed from [`reach_skinned_layout`].
+fn attributes_fed(interface: &WgpuInterface) -> Result<(), String> {
+    for attribute in &interface.attributes {
+        let Some((_, types)) = SKINNED_SEMANTICS.iter().find(|(semantic, _)| *semantic == attribute.semantic) else {
+            return Err(format!("it reads {}, which Reach's skinned vertex has not", attribute.semantic));
+        };
+        if !types.contains(&attribute.ty) {
+            return Err(format!("it reads {} as {:?}", attribute.semantic, attribute.ty));
+        }
+    }
+    Ok(())
+}
+
+/// The position's w for a vertex of `normal`, `tangent` and authored
+/// `binormal`: 1 where the binormal lies on `normal × tangent`'s side (scale
+/// +1), 0 where it is mirrored (scale −1). The GL preview's patch:
+/// `(dot(cross(N, T), B) < 0) ? -1 : 1`.
+pub fn handedness_w(normal: [f32; 3], tangent: [f32; 3], binormal: [f32; 3]) -> f32 {
+    let [n, t] = [normal, tangent];
+    let cross = [n[1] * t[2] - n[2] * t[1], n[2] * t[0] - n[0] * t[2], n[0] * t[1] - n[1] * t[0]];
+    let side = cross[0] * binormal[0] + cross[1] * binormal[1] + cross[2] * binormal[2];
+    if side < 0.0 { 0.0 } else { 1.0 }
+}
+
+/// The entries the GL preview draws a Reach method with (`compile_passes`):
+/// `(ALBEDO, "albedo")` first for an opaque method that has it, then the lit
+/// entry. `None` where the definition has no lit entry.
+pub fn reach_entries(entry_points: &[String], blend: Gen3Blend) -> Option<Vec<(EntryName, &'static str)>> {
+    let has = |entry: &str| entry_points.iter().any(|known| known == entry);
+    let opaque = blend == Gen3Blend::Opaque;
+    let mut lit = ["static_sh", "static_per_vertex", "default", "albedo"].into_iter().find(|entry| has(entry))?;
+    if !opaque && has("single_pass_single_probe") {
+        lit = "single_pass_single_probe";
+    }
+    let mut entries = vec![(LIT, lit)];
+    if opaque && has("albedo") {
+        entries.insert(0, (ALBEDO, "albedo"));
+    }
+    Some(entries)
+}
+
+/// What a Reach level's globals hold for an object drawn from `view`, lit by
+/// `light` (its probe; the default sample's where it has none), by uniform
+/// name: `reach_frame_value`'s rules with a level's light in place of the
+/// preview's, then Halo 3's frame constants (`level_global`) for the rest,
+/// but never Halo 3's lighting constants past the four vMF.
+pub fn reach_level_global(name: &str, view: &View, light: Option<&ReachObjectLighting>) -> Option<Gen3Value> {
+    let floats = |value: [f32; 4]| Some(Gen3Value::Floats(value));
+    let fallback = reach_object_lighting(0.0);
+    let light = light.unwrap_or(&fallback);
+    if let Some(index) = name
+        .strip_prefix("p_lighting_constant_")
+        .or_else(|| name.strip_prefix("v_lighting_constant_"))
+        .and_then(|index| index.parse::<usize>().ok())
+    {
+        return light.dual_vmf.get(index).copied().map(Gen3Value::Floats);
+    }
+    match name {
+        "k_ps_analytical_light_direction" | "v_analytical_light_direction" => {
+            let [x, y, z] = light.direction;
+            floats([x, y, z, 0.0])
+        }
+        "k_ps_analytical_light_intensity" | "v_analytical_light_intensity" => {
+            let [r, g, b] = light.intensity;
+            floats([r, g, b, 0.0])
+        }
+        "k_ps_bool_is_uber_light_directional" => Some(Gen3Value::Integer(1)),
+        "k_ps_bounce_light_direction" | "k_ps_bounce_light_intensity" => floats([0.0; 4]),
+        "shadow_mask_enabled" | "vs_boolean_enable_wet_effect" | "ps_boolean_enable_wet_effect" | "simple_light_count" => Some(Gen3Value::Integer(0)),
+        "dynamic_environment_blend" => floats([0.0, 0.0, 0.0, 1.0]),
+        "g_exposure" => floats(stops_exposure(0.0)),
+        "g_alt_exposure" => floats(stops_alt_exposure(0.0)),
+        "object_velocity" | "antialias_scalars" => floats([0.0; 4]),
+        _ => level_global(name, view, None),
+    }
+}
+
+/// What one Reach object's passes read this frame (the object view's, or a
+/// level draw's).
+#[derive(Debug, Clone, Default)]
+pub struct ReachObjectValues {
+    pub view_projection: [f32; 16],
+    pub view: [f32; 16],
+    pub camera_to_world: [f32; 16],
+    /// The pose, three rows a node; empty for the bind pose.
+    pub pose: Vec<[f32; 4]>,
+    /// The object's placement (4×3, column major); `None` at the origin.
+    pub transform: Option<[f32; 12]>,
+    pub change_colors: [[f32; 3]; 4],
+    /// The engine's globals by uniform name (`reach_frame_values`, or
+    /// [`reach_level_global`]).
+    pub globals: HashMap<String, Gen3Value>,
+    pub bound_sphere: [f32; 4],
+    pub time: f32,
+    pub owner: u8,
+    pub functions: Option<FunctionValues>,
+}
+
+#[derive(Debug, Clone)]
+struct EntryPass {
+    entry: EntryName,
+    pass: PassRef,
+    interface: Arc<WgpuInterface>,
+}
+
+/// A Reach render method drawn on an object, with the GL preview's resolved
+/// material (values, maps, change colours, animations).
+pub struct ReachMaterial {
+    gen3: Arc<Gen3Material>,
+    passes: Vec<EntryPass>,
+    stages: Vec<ShaderStage>,
+    object: Mutex<Option<Arc<ReachObjectValues>>>,
+    lights: Mutex<Option<Arc<[ReachObjectLighting]>>>,
+    entries: Vec<(EntryName, String)>,
+}
+
+impl std::fmt::Debug for ReachMaterial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReachMaterial").field("entries", &self.entries).field("blend", &self.gen3.blend).finish()
+    }
+}
+
+impl ReachMaterial {
+    /// `method` with `gen3`, the GL preview's material for it: its passes
+    /// ([`reach_entries`]) translated on the skinned vertex, patched for
+    /// `depth`. `show_backfaces` (the preview's toggle) or a foliage method
+    /// draws both faces.
+    pub fn new(shaders: &mut ReachShaders, method: &RenderMethod, gen3: Arc<Gen3Material>, depth: DepthConvention, show_backfaces: bool) -> Result<Self, String> {
+        let definition = shaders.definition(&method.definition_path).ok_or_else(|| format!("{} did not read", method.definition_path))?;
+        let options: Vec<usize> = method.options.iter().map(|option| (*option).max(0) as usize).collect();
+        if definition.name == "screen" {
+            return Err("a screen shader draws over the picture, which the object frame does not".to_owned());
+        }
+        if definition.is_decal() {
+            return Err("a decal draws into the albedo target (`render_albedo_decals`), which the object frame does not yet".to_owned());
+        }
+        let wanted = reach_entries(&definition.entry_points, gen3.blend).ok_or_else(|| format!("{} has no lit entry", definition.path))?;
+        let two_sided = show_backfaces || method.group_tag == FOLIAGE_GROUP;
+        let groups = sampler_groups(&gen3);
+        let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
+        let layout = reach_skinned_layout().id();
+        let (mut passes, mut stages, mut entries) = (Vec::new(), Vec::new(), Vec::new());
+        for (entry, name) in wanted {
+            let translated = shaders.method_pass(&definition, &options, name, Halo3Vertex::Skinned, &states)?;
+            let interface = translated.interface.clone().ok_or_else(|| format!("{name}: a pass without an interface"))?;
+            attributes_fed(&interface).map_err(|why| format!("{} {name}: {why}", definition.path))?;
+            let mut stage_of = |id, kind: Stage| -> Result<_, String> {
+                let kept = shaders.stage(id).ok_or_else(|| format!("{name}: a stage the translator did not keep"))?;
+                let text = patch_stage(&kept.source, kind, depth).map_err(|why| format!("{} {name}: {why}", definition.path))?;
+                let stage = ShaderStage { label: "reach object", source: StageSource::Glsl { source: Arc::from(text), fragment: kind == Stage::Pixel }, entry: "main".to_owned() };
+                let id = stage.id();
+                stages.push(stage);
+                Ok(id)
+            };
+            let vertex = stage_of(translated.vertex, Stage::Vertex)?;
+            let fragment = translated.fragment.map(|id| stage_of(id, Stage::Pixel)).transpose()?;
+            // `pass_state` keys the albedo pass by Halo 3's ALBEDO, which is ours too.
+            let pass = PassRef { vertex, fragment, layout, interface: Some(interface.clone()), state: pass_state(entry, gen3.blend, two_sided) };
+            passes.push(EntryPass { entry, pass, interface });
+            entries.push((entry, name.to_owned()));
+        }
+        Ok(Self { gen3, passes, stages, object: Mutex::new(None), lights: Mutex::new(None), entries })
+    }
+
+    pub fn register(&self, cache: &mut ShaderCache) {
+        for stage in &self.stages {
+            cache.register(stage.clone());
+        }
+    }
+
+    pub fn blended(&self) -> bool {
+        self.gen3.blend != Gen3Blend::Opaque
+    }
+
+    pub fn entries(&self) -> &[(EntryName, String)] {
+        &self.entries
+    }
+
+    /// Every uniform its passes read, by name.
+    pub fn uniform_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self
+            .passes
+            .iter()
+            .filter_map(|pass| pass.interface.block.as_ref())
+            .flat_map(|block| block.members.iter().map(|member| member.name.as_str()))
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    /// The node slots its passes' `Nodes` hold, if any reads them.
+    pub fn node_slots(&self) -> Option<usize> {
+        self.passes
+            .iter()
+            .filter_map(|pass| pass.interface.block.as_ref())
+            .flat_map(|block| block.members.iter())
+            .find(|member| member.name == "Nodes")
+            .map(|member| member.count as usize / 3)
+    }
+
+    /// `name`'s value in `draw_pass`'s order: matrices, then the change
+    /// colour, the engine's globals, the material's own value, and its
+    /// animations over whichever won.
+    fn value(&self, name: &str, values: &ReachObjectValues) -> Option<MemberValue> {
+        match name {
+            "View_Projection" => return Some(MemberValue::Matrix(values.view_projection)),
+            "View" => return Some(MemberValue::Matrix(values.view)),
+            "Camera_To_World" => return Some(MemberValue::Matrix(values.camera_to_world)),
+            "bound_sphere" => return Some(MemberValue::Value(Gen3Value::Floats(values.bound_sphere))),
+            _ => {}
+        }
+        let change_color = self.gen3.change_colors.iter().find(|(uniform, _)| uniform == name).map(|(_, channel)| {
+            let [r, g, b] = values.change_colors.get(*channel).copied().unwrap_or([1.0; 3]);
+            Gen3Value::Floats([r, g, b, 1.0])
+        });
+        let mut value = change_color.or_else(|| values.globals.get(name).cloned()).or_else(|| self.gen3.values.get(name).cloned());
+        for animation in self.gen3.animations.iter().filter(|animation| animation.uniform == name) {
+            let mut slot = match value {
+                Some(Gen3Value::Floats(slot)) => slot,
+                _ => [0.0; 4],
+            };
+            animation.apply(&mut slot, values.time, values.owner, values.functions.as_ref());
+            value = Some(Gen3Value::Floats(slot));
+        }
+        value.map(MemberValue::Value)
+    }
+
+    fn block_bytes(&self, block: &UniformBlock, values: &ReachObjectValues) -> Vec<u8> {
+        let mut bytes = vec![0u8; block.size as usize];
+        for member in &block.members {
+            if member.name == "Nodes" {
+                let rows = node_rows(member.count as usize, &values.pose, values.transform.as_ref());
+                write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::FloatArray(rows)));
+                continue;
+            }
+            if let Some(value) = self.value(&member.name, values) {
+                write_member(&mut bytes, member, &value);
+            }
+        }
+        bytes
+    }
+
+    /// The object view's values for this frame.
+    pub fn set_object(&self, values: ReachObjectValues) {
+        *self.object.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(values));
+    }
+
+    /// A level's object lighting: a draw lit by `InstanceLighting::Probe(i)`
+    /// reads light `i`.
+    pub fn set_lights(&self, lights: Arc<[ReachObjectLighting]>) {
+        *self.lights.lock().unwrap_or_else(PoisonError::into_inner) = Some(lights);
+    }
+
+    fn draw_values(&self, draw: &DrawContext<'_>) -> Arc<ReachObjectValues> {
+        if let Some(object) = self.object.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            return object;
+        }
+        let lights = self.lights.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let instance = draw.scene.instances.get(draw.instance as usize);
+        let light = match instance.map(|instance| instance.lighting) {
+            Some(InstanceLighting::Probe(index)) => lights.as_deref().and_then(|lights| lights.get(index as usize)),
+            _ => None,
+        };
+        let view = draw.view;
+        let vp = view.view_projection();
+        let view_projection: [f32; 16] = std::array::from_fn(|i| vp[i / 4][i % 4]);
+        let row = |r: usize| [view.view[0][r], view.view[1][r], view.view[2][r]];
+        let (view_matrix, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
+        let globals = self.uniform_names().into_iter().filter_map(|name| reach_level_global(name, view, light).map(|value| (name.to_owned(), value))).collect();
+        Arc::new(ReachObjectValues {
+            view_projection,
+            view: view_matrix,
+            camera_to_world,
+            pose: Vec::new(),
+            transform: instance.map(|instance| instance.transform),
+            change_colors: [[1.0; 3]; 4],
+            globals,
+            bound_sphere: [0.0, 0.0, 0.0, 1.0],
+            time: draw.scene.constants.view.time,
+            owner: 0,
+            functions: None,
+        })
+    }
+
+    /// `interface`'s textures in binding order, each with the sampler of the
+    /// slot its position names (B-5's rule).
+    fn pass_textures(&self, interface: &WgpuInterface, values: &ReachObjectValues) -> Vec<MaterialTexture> {
+        let mut bindings: Vec<_> = interface.textures.iter().collect();
+        bindings.sort_by_key(|binding| binding.binding);
+        let resolved: Vec<_> = bindings
+            .iter()
+            .map(|binding| {
+                let frame = self.animated_frame(&binding.name, values);
+                (material_texture(&self.gen3, &binding.name, binding.kind, frame), binding.sampler_slot)
+            })
+            .collect();
+        resolved
+            .iter()
+            .enumerate()
+            .map(|(position, ((key, source, own), _))| {
+                let slot_state = resolved.iter().find(|(_, slot)| *slot as usize == position).map_or(*own, |((_, _, state), _)| *state);
+                MaterialTexture { key: key.clone(), sampler: slot_state, source: source.clone() }
+            })
+            .collect()
+    }
+
+    fn animated_frame(&self, uniform: &str, values: &ReachObjectValues) -> Option<usize> {
+        let count = self.gen3.textures.iter().find(|texture| texture.uniform == uniform).map_or(0, |texture| texture.frames.len());
+        if count == 0 {
+            return None;
+        }
+        self.gen3
+            .animations
+            .iter()
+            .find(|animation| animation.writes == Gen3Animated::Frame && animation.uniform == uniform)
+            .map(|animation| animation.frame(count, values.time, values.owner, values.functions.as_ref()))
+    }
+
+    fn entry_pass(&self, entry: EntryName) -> Option<&EntryPass> {
+        self.passes.iter().find(|pass| pass.entry == entry)
+    }
+}
+
+impl MaterialPasses for ReachMaterial {
+    /// The entry's pass on the skinned vertex, whatever `vertex` the executor
+    /// names: an object's mesh is the skinned vertex.
+    fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+        let _ = vertex;
+        self.entry_pass(entry).map(|pass| pass.pass.clone())
+    }
+
+    /// Never: every draw's block holds its own instance's nodes and light.
+    fn merges_instances(&self, entry: EntryName) -> bool {
+        let _ = entry;
+        false
+    }
+
+    fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
+        let Some(pass) = self.entry_pass(entry) else { return Vec::new() };
+        self.pass_textures(&pass.interface, &self.draw_values(draw))
+    }
+
+    fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+        let Some(block) = self.entry_pass(entry).and_then(|pass| pass.interface.block.as_ref()) else { return Vec::new() };
+        self.block_bytes(block, &self.draw_values(draw))
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        self.stages.iter().find(|stage| stage.id() == id).cloned()
+    }
+
+    fn sort_layer(&self) -> SortLayer {
+        SortLayer(self.gen3.sort_layer as u8)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A binormal on `N × T`'s side keeps scale +1 (w = 1); a mirrored one
+    /// gets −1 (w = 0), and the shader's `w * 2 - 1` gives the GL patch's
+    /// sign back either way.
+    #[test]
+    fn handedness_rides_the_position_w_as_the_game_stores_it() {
+        let (n, t) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        // N × T = +y.
+        assert_eq!(handedness_w(n, t, [0.0, 1.0, 0.0]), 1.0);
+        assert_eq!(handedness_w(n, t, [0.0, -1.0, 0.0]), 0.0, "mirrored");
+        for binormal in [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]] {
+            let gl_sign = if handedness_w(n, t, binormal) == 0.0 { -1.0 } else { 1.0 };
+            let side: f32 = binormal[1];
+            assert_eq!(handedness_w(n, t, binormal) * 2.0 - 1.0, gl_sign);
+            assert_eq!(gl_sign, side.signum());
+        }
+    }
+
+    /// Six attributes, 80 bytes, position four floats at location 0; a pass
+    /// reading the binormal or integer indices is refused.
+    #[test]
+    fn the_reach_skinned_layout_carries_a_four_float_position() {
+        let layout = reach_skinned_layout();
+        let sum: u32 = layout.attributes.iter().map(|a| a.format.size()).sum();
+        assert_eq!(sum, layout.stride);
+        assert_eq!((layout.attributes[0].location, layout.attributes[0].format), (0, VertexFormat::Float32x4));
+        let attribute = |semantic: &str, ty| crate::core::shader_interface::Attribute { semantic: semantic.to_owned(), location: 0, ty };
+        let fed = WgpuInterface { attributes: vec![attribute("POSITION0", ValueType::Vec4), attribute("BLENDWEIGHT0", ValueType::Vec4)], ..Default::default() };
+        assert!(attributes_fed(&fed).is_ok());
+        let binormal = WgpuInterface { attributes: vec![attribute("BINORMAL0", ValueType::Vec3)], ..Default::default() };
+        assert!(attributes_fed(&binormal).is_err());
+        let uint_indices = WgpuInterface { attributes: vec![attribute("BLENDINDICES0", ValueType::UVec4)], ..Default::default() };
+        assert!(attributes_fed(&uint_indices).is_err());
+    }
+
+    fn definition(entries: &[&str]) -> Vec<String> {
+        entries.iter().map(|entry| (*entry).to_owned()).collect()
+    }
+
+    /// The GL preview's entries: opaque draws albedo then `static_sh`; a
+    /// blended method lights with `single_pass_single_probe` where it has
+    /// one (the control: Halo 3's rule would keep `static_sh`), and with its
+    /// static entry where it has none; no lit entry, no material.
+    #[test]
+    fn entries_follow_the_gl_preview_for_reach() {
+        let full = definition(&["albedo", "static_sh", "static_per_vertex", "single_pass_single_probe"]);
+        assert_eq!(reach_entries(&full, Gen3Blend::Opaque), Some(vec![(ALBEDO, "albedo"), (LIT, "static_sh")]));
+        assert_eq!(reach_entries(&full, Gen3Blend::AlphaBlend), Some(vec![(LIT, "single_pass_single_probe")]));
+        // Halo 3's rule (`halo3::materials::lit_entry`) keeps the first static
+        // entry for a blended method too: Reach's single-pass swap is the
+        // difference this case catches.
+        assert_ne!(reach_entries(&full, Gen3Blend::AlphaBlend), Some(vec![(LIT, "static_sh")]));
+        let static_only = definition(&["albedo", "static_per_vertex"]);
+        assert_eq!(reach_entries(&static_only, Gen3Blend::Additive), Some(vec![(LIT, "static_per_vertex")]));
+        assert_eq!(reach_entries(&definition(&["shadow_generate"]), Gen3Blend::Opaque), None);
+    }
+
+    /// A level draw's globals: the probe's vMF and analytical light, the
+    /// default sample's without one (never Halo 3's SH constants), Reach's
+    /// exposure, and Halo 3's frame constants for the rest.
+    #[test]
+    fn level_globals_take_the_reach_probe() {
+        let view = View { size: [800, 600], position: [1.0, 2.0, 3.0], ..View::default() };
+        let mut light = reach_object_lighting(0.0);
+        light.dual_vmf[1] = [9.0, 8.0, 7.0, 1.0];
+        light.direction = [0.0, 0.0, 1.0];
+        assert_eq!(reach_level_global("p_lighting_constant_1", &view, Some(&light)), Some(Gen3Value::Floats([9.0, 8.0, 7.0, 1.0])));
+        assert_eq!(reach_level_global("v_lighting_constant_1", &view, Some(&light)), Some(Gen3Value::Floats([9.0, 8.0, 7.0, 1.0])));
+        let default = reach_object_lighting(0.0);
+        assert_eq!(reach_level_global("p_lighting_constant_1", &view, None), Some(Gen3Value::Floats(default.dual_vmf[1])));
+        assert_eq!(reach_level_global("p_lighting_constant_7", &view, Some(&light)), None, "past the four vMF");
+        assert_eq!(reach_level_global("k_ps_analytical_light_direction", &view, Some(&light)), Some(Gen3Value::Floats([0.0, 0.0, 1.0, 0.0])));
+        assert_eq!(reach_level_global("g_exposure", &view, None), Some(Gen3Value::Floats(stops_exposure(0.0))));
+        assert_eq!(reach_level_global("Camera_Position_PS", &view, None), Some(Gen3Value::Floats([1.0, 2.0, 3.0, 0.0])));
+        assert_eq!(reach_level_global("dynamic_environment_blend", &view, None), Some(Gen3Value::Floats([0.0, 0.0, 0.0, 1.0])), "Reach's, not Halo 3's");
+    }
+}

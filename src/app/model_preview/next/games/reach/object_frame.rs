@@ -1,0 +1,586 @@
+//! Reach's object frame on the wgpu renderer: the GL preview's gen3 pipeline
+//! with Reach's hooks (`reach::render::ReachGame`) as a [`FrameDesc`], and the
+//! object preview's model built into a [`Scene`] of [`ReachMaterial`]s, so the
+//! GL preview is its pixel oracle (as B-5's Halo 3 object frame).
+//!
+//! The stages are Halo 3's object frame (`halo3_object_frame`: albedo, static
+//! lighting, transparents) with Reach's composite in place of Halo 3's:
+//!
+//! - **composite** (`ReachGame::draw_composite`, `reach/shaders/composite.frag`,
+//!   MCC `final_composite`): `(accumulation + bloom) × 8`
+//!   (`REACH_DARK_MULTIPLIER`), raised to half the screen gamma
+//!   (`convert_output_gamma2`, `reach_composite_gamma`), through the colour
+//!   matrix, clamped; no tone curve (its call is commented out in the
+//!   source), no sRGB encode (Reach's `display` holds the encoded picture).
+//!   Alpha is 1 wherever the object laid depth, else the accumulation's
+//!   (Reach's lit target keeps its anti-aliasing blur in alpha). Laid
+//!   premultiplied over the background.
+//!
+//! Not ported here (the GL steps the gate's plain look does not run): the
+//! self shadow and its mask, inline and screen-space lights (dropped from the
+//! gate's frame), camo, the shield impact, bloom, the screen noise (no area
+//! screen effect at rest: `noise_params` is the identity), PRT passes and
+//! frame-end screen shaders.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use super::materials::{LIT, REACH_SKINNED_STRIDE, ReachMaterial, ReachObjectValues, handedness_w, reach_skinned_layout};
+use super::shaders::ReachShaders;
+use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
+use crate::app::model_preview::data::{RenderModelPreviewMaterial, RenderModelPreviewVertex};
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+use crate::app::model_preview::gen3::pipeline::{HALF_LENS, camera_to_world, view_projection};
+use crate::app::model_preview::gen3::shaders::Gen3Value;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
+use crate::app::model_preview::next::camera::projection::DepthConvention;
+use crate::app::model_preview::next::games::halo3::object_frame::halo3_object_frame;
+use crate::app::model_preview::next::gpu::ShaderId;
+use crate::app::model_preview::next::scene::bounds::Aabb;
+use crate::app::model_preview::next::scene::{
+    DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, Scene, SortPoint,
+    VisibleSet,
+};
+use crate::app::model_preview::next::stages::desc::TargetRef;
+use crate::app::model_preview::next::stages::FrameDesc;
+use crate::app::model_preview::reach::composite::{REACH_DARK_MULTIPLIER, reach_composite_gamma};
+use crate::app::model_preview::reach::lighting::reach_frame_values;
+use crate::core::source::TagSource;
+use blam_tags::render_method::RenderMethod;
+
+/// The node slots Reach's `Nodes` holds when no pass reads them:
+/// `float4 Nodes[70][3]`, as Halo 3's.
+const DEFAULT_NODE_SLOTS: usize = 70;
+
+/// What Reach's composite reads of the screen effects.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReachCompositeSettings {
+    /// `gamma.z`: half the screen effects' gamma.
+    pub gamma: f32,
+    /// `hue_saturation`, rows as `Gen3ScreenSettings::color_matrix` gives them.
+    pub hue_saturation: [[f32; 4]; 4],
+    pub view_scale: f32,
+}
+
+impl ReachCompositeSettings {
+    pub fn from_screen(screen: &Gen3ScreenSettings) -> Self {
+        Self { gamma: reach_composite_gamma(screen.gamma()), hue_saturation: screen.color_matrix(), view_scale: screen.view_scale(HALF_LENS) }
+    }
+}
+
+impl Default for ReachCompositeSettings {
+    fn default() -> Self {
+        Self::from_screen(&Gen3ScreenSettings::default())
+    }
+}
+
+/// `value` as a WGSL float literal that reads back the same `f32`.
+fn literal(value: f32) -> String {
+    if value.is_finite() { format!("{value:?}") } else { "0.0".to_owned() }
+}
+
+/// Reach's composite fragment stage for `settings` (see the module doc), its
+/// uniforms written in as constants, reading the accumulation and the depth
+/// (inputs 0 and 1) at the texel the GL preview samples at its centre. Depth
+/// is reversed here (cleared to 0), so "drawn" is depth above 0 where GL's
+/// is below 1.
+pub fn reach_composite_stage(settings: &ReachCompositeSettings) -> ShaderStage {
+    let m = settings.hue_saturation;
+    let column = |c: usize| format!("vec4<f32>({}, {}, {}, {})", literal(m[0][c]), literal(m[1][c]), literal(m[2][c]), literal(m[3][c]));
+    let source = format!(
+        r#"
+@group(0) @binding(0) var accumulation: texture_2d<f32>;
+@group(0) @binding(1) var scene_depth: texture_2d<f32>;
+
+const HUE: mat4x4<f32> = mat4x4<f32>({c0}, {c1}, {c2}, {c3});
+
+@fragment
+fn fs_reach_composite(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
+    let size = vec2<f32>(textureDimensions(accumulation));
+    var place = frag.xy / size;
+    place = (place - vec2<f32>(0.5)) * {view_scale} + vec2<f32>(0.5);
+    let texel = clamp(vec2<i32>(floor(place * size)), vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1));
+    var accumulated = textureLoad(accumulation, texel, 0);
+    if (place.x < 0.0 || place.x > 1.0 || place.y < 0.0 || place.y > 1.0) {{
+        accumulated = vec4<f32>(0.0);
+    }}
+    let drawn = textureLoad(scene_depth, texel, 0).r > 0.0;
+    // No bloom: the GL preview binds black.
+    let combined = max(accumulated.rgb * {dark}, vec3<f32>(0.0));
+    let raised = select(pow(combined, vec3<f32>({gamma})), vec3<f32>(0.0), combined <= vec3<f32>(0.0));
+    let color = clamp((vec4<f32>(raised, 1.0) * HUE).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(color, select(accumulated.a, 1.0, drawn));
+}}
+"#,
+        c0 = column(0),
+        c1 = column(1),
+        c2 = column(2),
+        c3 = column(3),
+        view_scale = literal(settings.view_scale),
+        dark = literal(REACH_DARK_MULTIPLIER),
+        gamma = literal(settings.gamma),
+    );
+    ShaderStage { label: "reach composite", source: StageSource::Wgsl(Arc::from(source)), entry: "fs_reach_composite".to_owned() }
+}
+
+/// Reach's object frame: Halo 3's albedo, static lighting and transparents
+/// stages (which select by our entries), Reach's composite reading the
+/// accumulation and the depth.
+pub fn reach_object_frame(composite: ShaderId, background: [f32; 3]) -> FrameDesc {
+    let mut frame = halo3_object_frame(composite, background);
+    for stage in &mut frame.stages {
+        match stage.name {
+            "static lighting" | "transparents" => stage.entry = LIT,
+            // Halo 3's composite state (premultiplied over) is Reach's too.
+            "composite" => stage.targets.inputs = vec![TargetRef::Hdr, TargetRef::Depth],
+            _ => {}
+        }
+    }
+    frame
+}
+
+/// `View`: forward, left, up and the eye in its columns (the GL preview's
+/// `view_matrix`, private to its module).
+fn view_matrix(frame: &ModelGpuFrame) -> [f32; 16] {
+    let (yaw, pitch) = (frame.camera.yaw, frame.camera.pitch);
+    let forward = unrotate_view_vector(yaw, pitch, [0.0, 1.0, 0.0]);
+    let left = unrotate_view_vector(yaw, pitch, [-1.0, 0.0, 0.0]);
+    let up = unrotate_view_vector(yaw, pitch, [0.0, 0.0, 1.0]);
+    let eye = eye_position(&frame.camera);
+    let mut matrix = [0.0; 16];
+    for row in 0..3 {
+        matrix[row * 4] = forward[row];
+        matrix[row * 4 + 1] = left[row];
+        matrix[row * 4 + 2] = up[row];
+        matrix[row * 4 + 3] = eye[row];
+    }
+    matrix[15] = 1.0;
+    matrix
+}
+
+/// The preview's vertices as [`reach_skinned_layout`] records, the position's
+/// w the binormal's handedness ([`handedness_w`]). A vertex with no weight
+/// rides the spare node `spare`; a weighted index the slots cannot hold is
+/// refused.
+pub(in crate::app::model_preview) fn reach_skinned_vertices(vertices: &[RenderModelPreviewVertex], spare: usize) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::with_capacity(vertices.len() * REACH_SKINNED_STRIDE as usize);
+    let put = |bytes: &mut Vec<u8>, value: f32| bytes.extend_from_slice(&value.to_le_bytes());
+    for vertex in vertices {
+        for value in vertex.position {
+            put(&mut bytes, value);
+        }
+        put(&mut bytes, handedness_w(vertex.normal, vertex.tangent, vertex.binormal));
+        for value in vertex.normal.iter().chain(&vertex.texcoord).chain(&vertex.tangent) {
+            put(&mut bytes, *value);
+        }
+        let weights = vertex.node_weights;
+        if weights.iter().sum::<f32>() <= 0.0 {
+            for value in [spare as f32; 4].into_iter().chain([1.0f32, 0.0, 0.0, 0.0]) {
+                put(&mut bytes, value);
+            }
+            continue;
+        }
+        for (index, weight) in vertex.node_indices.iter().zip(weights) {
+            let node = index.max(0.0) as usize;
+            if weight > 0.0 && node >= spare {
+                return Err(format!("node {node} is past the {spare} nodes Reach's `Nodes` holds before its spare"));
+            }
+            put(&mut bytes, node.min(spare) as f32);
+        }
+        for value in weights {
+            put(&mut bytes, value);
+        }
+    }
+    Ok(bytes)
+}
+
+fn read_method(reader: &TagReader, material: &RenderModelPreviewMaterial) -> Result<RenderMethod, String> {
+    let extension = blam_tags::paths::group_tag_to_extension(material.shader_group).ok_or_else(|| format!("no extension for group {:08x}", material.shader_group))?;
+    let tag = reader.load(&material.shader_path, extension, material.shader_group.to_be_bytes()).map_err(|error| error.to_string())?;
+    RenderMethod::from_tag(&tag).map_err(|error| format!("{error:?}"))
+}
+
+/// An object preview's model as a scene of Reach materials.
+pub struct ReachObjectScene {
+    pub scene: Scene,
+    /// Each scene material, with the preview material it draws.
+    pub materials: Vec<(usize, Arc<ReachMaterial>)>,
+    pub notes: Vec<String>,
+}
+
+/// The model `frame` shows as one skinned mesh placed once, tagged `OBJECT`,
+/// each material with a gen3 shader a [`ReachMaterial`] built for `depth`; a
+/// batch whose material does not build is left out and noted.
+pub(in crate::app::model_preview) fn reach_object_scene(source: &TagSource, frame: &ModelGpuFrame, shaders: &mut ReachShaders, depth: DepthConvention) -> Result<ReachObjectScene, String> {
+    let textures = frame.textures.as_ref().ok_or("the preview's materials are not resolved")?;
+    let reader = TagReader::new(source);
+    let mut notes = Vec::new();
+    let mut materials: Vec<(usize, Arc<ReachMaterial>)> = Vec::new();
+    let mut by_preview: HashMap<usize, MaterialId> = HashMap::new();
+    for (index, resolved) in textures.iter().enumerate() {
+        let (Some(gen3), Some(preview)) = (resolved.gen3.clone(), frame.preview.materials.get(index)) else {
+            continue;
+        };
+        match read_method(&reader, preview).and_then(|method| ReachMaterial::new(shaders, &method, gen3, depth, frame.show_backfaces)) {
+            Ok(material) => {
+                by_preview.insert(index, MaterialId(materials.len() as u32));
+                materials.push((index, Arc::new(material)));
+            }
+            Err(why) => notes.push(format!("{}: {why}", preview.shader_path)),
+        }
+    }
+    if frame.prt && frame.preview.gen3.prt.is_some() {
+        notes.push("PRT: the parts draw with their plain lit entry; static_prt_* are not ported".to_owned());
+    }
+    let mut parts = Vec::new();
+    let mut left_out = 0;
+    for &batch in &frame.visible_batches {
+        let Some(batch) = frame.preview.batches.get(batch) else { continue };
+        let Some(&material) = by_preview.get(&usize::from(batch.material_index)) else {
+            left_out += 1;
+            continue;
+        };
+        let blended = materials[material.0 as usize].1.blended();
+        parts.push(MeshPart {
+            index_start: batch.index_start,
+            index_count: batch.index_count,
+            material,
+            kind: if blended { PartKind::Transparent } else { PartKind::Opaque },
+            sort: batch.sort_position.map(|place| SortPoint { position: place.point }),
+        });
+    }
+    if left_out > 0 {
+        notes.push(format!("{left_out} visible batches have no Reach material and are left out"));
+    }
+    let slots = materials.iter().find_map(|(_, material)| material.node_slots()).unwrap_or(DEFAULT_NODE_SLOTS);
+    let vertices = reach_skinned_vertices(&frame.preview.vertices, slots.saturating_sub(1))?;
+    let bounds = Aabb { min: frame.preview.bounds_min, max: frame.preview.bounds_max };
+    let mesh = MeshDesc { layout: reach_skinned_layout(), vertices: Arc::from(vertices), indices: Arc::from(frame.preview.indices.as_slice()), parts, streams: Vec::new(), bounds };
+    let scene = Scene {
+        meshes: vec![MeshEntry { desc: mesh }],
+        instances: vec![Instance {
+            mesh: MeshId(0),
+            transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+            lighting: InstanceLighting::None,
+            cubemap: None,
+            fade: FadeRange::default(),
+            cluster: None,
+            tags: DrawableTags::OBJECT,
+            pick: PickId::object(0),
+        }],
+        objects: Vec::new(),
+        materials: materials.iter().map(|(_, material)| MaterialEntry { passes: material.clone() }).collect(),
+        constants: Default::default(),
+        bounds,
+    };
+    Ok(ReachObjectScene { scene, materials, notes })
+}
+
+impl ReachObjectScene {
+    pub fn register(&self, cache: &mut ShaderCache) {
+        for (_, material) in &self.materials {
+            material.register(cache);
+        }
+    }
+
+    pub fn visible(&self) -> VisibleSet {
+        VisibleSet { instances: vec![(0, 1.0)], objects: Vec::new() }
+    }
+
+    /// Every material's values for `frame` drawn at `size` with `screen`'s
+    /// exposure stops, as `draw_pass` resolves them for Reach:
+    /// `simple_light_count` 0 (no inline lights) ahead of the engine's
+    /// globals (`reach_frame_values`), the camera's matrices, the pose, the
+    /// owner's change colours and functions, and `bound_sphere` from the
+    /// preview's bounds.
+    pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2], screen: &Gen3ScreenSettings) {
+        let size = size.map(|side| side as i32);
+        let stops = screen.stops();
+        let (low, high) = (frame.preview.bounds_min, frame.preview.bounds_max);
+        let center: [f32; 3] = std::array::from_fn(|axis| (low[axis] + high[axis]) * 0.5);
+        let extent: [f32; 3] = std::array::from_fn(|axis| high[axis] - center[axis]);
+        let radius = (extent[0] * extent[0] + extent[1] * extent[1] + extent[2] * extent[2]).sqrt();
+        let pose = frame.bones.as_deref().cloned().unwrap_or_default();
+        for (index, material) in &self.materials {
+            let globals = material
+                .uniform_names()
+                .into_iter()
+                .filter_map(|name| {
+                    let value = if name == "simple_light_count" { Some(Gen3Value::Integer(0)) } else { reach_frame_values(frame, name, size, stops) };
+                    value.map(|value| (name.to_owned(), value))
+                })
+                .collect();
+            material.set_object(ReachObjectValues {
+                view_projection: view_projection(&frame.camera),
+                view: view_matrix(frame),
+                camera_to_world: camera_to_world(frame),
+                pose: pose.clone(),
+                transform: None,
+                change_colors: frame.change_colors_of(*index),
+                globals,
+                bound_sphere: [center[0], center[1], center[2], radius],
+                time: frame.time,
+                owner: frame.preview.materials.get(*index).map_or(0, |material| material.object),
+                functions: frame.function_values_of(*index).cloned(),
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::model_preview::next::stages::StageKind;
+
+    /// Halo 3's stage order with Reach's entries, and the composite reads
+    /// the accumulation and the depth onto the LDR target.
+    #[test]
+    fn the_reach_object_frame_reads_depth_in_its_composite() {
+        let frame = reach_object_frame(ShaderId(9), [0.1, 0.2, 0.3]);
+        let names: Vec<_> = frame.stages.iter().map(|stage| stage.name).collect();
+        assert_eq!(names, ["albedo", "static lighting", "transparents", "composite"]);
+        assert_eq!(frame.stages[0].entry, crate::app::model_preview::next::games::halo3::materials::ALBEDO);
+        assert_eq!((frame.stages[1].entry, frame.stages[2].entry), (LIT, LIT));
+        let composite = &frame.stages[3];
+        assert!(matches!(composite.kind, StageKind::FullScreen(ShaderId(9))));
+        assert_eq!(composite.targets.inputs, [TargetRef::Hdr, TargetRef::Depth]);
+        assert_eq!(composite.targets.color, [TargetRef::Ldr]);
+    }
+
+    /// At rest the composite raises to 0.5 under the identity matrix; another
+    /// gamma is another stage, and the text has no tone curve and no sRGB
+    /// encode (the control: Halo 3's composite has both).
+    #[test]
+    fn the_reach_composite_has_no_tone_curve() {
+        let settings = ReachCompositeSettings::default();
+        assert_eq!((settings.gamma, settings.view_scale), (0.5, 1.0));
+        assert_eq!(settings.hue_saturation[1], [0.0, 1.0, 0.0, 0.0]);
+        let stage = reach_composite_stage(&settings);
+        assert_ne!(stage.id(), reach_composite_stage(&ReachCompositeSettings { gamma: 1.0, ..settings }).id());
+        let StageSource::Wgsl(text) = &stage.source else { panic!("a WGSL stage") };
+        assert!(text.contains("* 8.0") && text.contains("vec3<f32>(0.5)"), "{text}");
+        assert!(!text.contains("TONE") && !text.contains("12.92"));
+        let halo3 = crate::app::model_preview::next::games::halo3::object_frame::composite_stage(&Default::default());
+        let StageSource::Wgsl(halo3_text) = &halo3.source else { panic!("a WGSL stage") };
+        assert!(halo3_text.contains("12.92"), "Halo 3's composite encodes; ours must not");
+    }
+
+    fn vertex(binormal: [f32; 3], indices: [f32; 4], weights: [f32; 4]) -> RenderModelPreviewVertex {
+        RenderModelPreviewVertex {
+            position: [1.0, 2.0, 3.0],
+            normal: [0.0, 0.0, 1.0],
+            texcoord: [0.5, 0.25],
+            tangent: [1.0, 0.0, 0.0],
+            binormal,
+            node_indices: indices,
+            node_weights: weights,
+        }
+    }
+
+    /// 80-byte records: the position's w is the handedness (1 on `N × T`'s
+    /// side, 0 mirrored); a weightless vertex rides the spare; a weighted
+    /// index past it is refused.
+    #[test]
+    fn reach_vertices_carry_handedness_in_w() {
+        let bytes = reach_skinned_vertices(
+            &[vertex([0.0, 1.0, 0.0], [3.0, 1.0, 0.0, 0.0], [0.75, 0.25, 0.0, 0.0]), vertex([0.0, -1.0, 0.0], [0.0; 4], [0.0; 4])],
+            69,
+        )
+        .unwrap();
+        let stride = REACH_SKINNED_STRIDE as usize;
+        assert_eq!(bytes.len(), 2 * stride);
+        let float = |bytes: &[u8], at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        assert_eq!((float(&bytes, 8), float(&bytes, 12)), (3.0, 1.0), "z, then w = 1");
+        assert_eq!(float(&bytes, 16 + 8), 1.0, "normal z after the position");
+        assert_eq!((float(&bytes, 48), float(&bytes, 64)), (3.0, 0.75));
+        let second = &bytes[stride..];
+        assert_eq!(float(second, 12), 0.0, "mirrored: w = 0");
+        assert_eq!((float(second, 48), float(second, 64)), (69.0, 1.0));
+        assert!(reach_skinned_vertices(&[vertex([0.0, 1.0, 0.0], [69.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0])], 69).is_err());
+    }
+}
+
+/// The gate: Reach objects drawn by the GL preview and by this frame from the
+/// same loaded frame and camera, in the plain look (PRT off, the object's
+/// Reach lights and cheap lights dropped from both, no bloom, shadow or
+/// camo), compared pixel by pixel as B-5's gate compares Halo 3's: a pixel
+/// matches when every channel is within one 8-bit step; over the pixels
+/// either picture draws at least [`DRAWN_MATCH`] must match. The control,
+/// which must fail it, is the frame from a camera turned 0.3 radians.
+#[cfg(all(test, target_os = "macos"))]
+mod gate {
+    use super::*;
+    use crate::app::model_preview::harness::kit::kit_source;
+    use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shoot, shot_frame};
+    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use crate::app::model_preview::next::camera::View;
+    use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
+    use crate::app::model_preview::next::harness::device;
+    use crate::app::model_preview::next::harness::gates::compare;
+    use crate::app::model_preview::next::harness::shot::shoot_into;
+    use crate::app::model_preview::next::stages::{FrameStats, run_frame};
+    use crate::core::game::GameId;
+
+    const DRAWN_MATCH: f64 = 0.98;
+    const TOLERANCE: f32 = 1.5 / 255.0;
+
+    const OBJECTS: [(&str, &str); 2] = [("objects\\characters\\spartans\\spartans", "biped"), ("objects\\vehicles\\human\\warthog\\warthog", "vehicle")];
+
+    fn draw_scene(gpu: &Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, scene: &Scene, view: &View) -> (Vec<u8>, FrameStats) {
+        let targets = SceneTargets::new(gpu, SHOT_SIZE);
+        let visible = VisibleSet { instances: vec![(0, 1.0)], objects: Vec::new() };
+        let mut last = None;
+        for _ in 0..8 {
+            let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, desc, scene, &visible, caches, view, encoder, &targets));
+            let settled = shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0;
+            last = Some((shot.ldr, shot.stats));
+            if settled {
+                break;
+            }
+            caches.pipelines.wait_idle();
+        }
+        last.expect("at least one round")
+    }
+
+    fn drawn_match(gl: &[u8], wgpu: &[u8], background: [u8; 3]) -> (usize, usize) {
+        let drawn = |pixel: &[u8]| pixel[..3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1);
+        let (mut union, mut matched) = (0, 0);
+        for (a, b) in gl.chunks_exact(4).zip(wgpu.chunks_exact(4)) {
+            if drawn(a) || drawn(b) {
+                union += 1;
+                if a.iter().zip(b).all(|(x, y)| f32::from(x.abs_diff(*y)) / 255.0 <= TOLERANCE) {
+                    matched += 1;
+                }
+            }
+        }
+        (union, matched)
+    }
+
+    /// Per scene material, how many drawn pixels differ where removing that
+    /// material changes the wgpu picture (what to look at first).
+    #[allow(clippy::too_many_arguments)]
+    fn breakdown(model: &str, built: &ReachObjectScene, frame: &ModelGpuFrame, gpu: &Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, view: &View, gl: &[u8], ours: &[u8]) {
+        let tolerance = (TOLERANCE * 255.0).floor() as u8;
+        let differs = |at: usize| gl[at * 4..at * 4 + 4].iter().zip(&ours[at * 4..at * 4 + 4]).any(|(x, y)| x.abs_diff(*y) > tolerance);
+        let mut counted = vec![false; ours.len() / 4];
+        for material in 0..built.materials.len() as u32 {
+            let desc_mesh = &built.scene.meshes[0].desc;
+            let parts = desc_mesh.parts.iter().filter(|part| part.material.0 != material).cloned().collect();
+            let scene = Scene {
+                meshes: vec![MeshEntry { desc: MeshDesc { parts, ..desc_mesh.clone() } }],
+                instances: built.scene.instances.clone(),
+                objects: Vec::new(),
+                materials: built.materials.iter().map(|(_, material)| MaterialEntry { passes: material.clone() }).collect(),
+                constants: Default::default(),
+                bounds: built.scene.bounds,
+            };
+            let (missing, _) = draw_scene(gpu, caches, desc, &scene, view);
+            let mut owned_differing = 0;
+            for (at, seen) in counted.iter_mut().enumerate() {
+                if !*seen && ours[at * 4..at * 4 + 4] != missing[at * 4..at * 4 + 4] {
+                    *seen = true;
+                    if differs(at) {
+                        owned_differing += 1;
+                    }
+                }
+            }
+            if owned_differing > 0 {
+                let (index, material) = &built.materials[material as usize];
+                let path = frame.preview.materials.get(*index).map_or("?", |known| known.shader_path.as_str());
+                eprintln!("NOTE {model}:   {owned_differing} differing pixels: {path} {:?}", material.entries());
+            }
+        }
+    }
+
+    #[test]
+    fn reach_objects_match_the_gl_preview() {
+        let Some(source) = kit_source(GameId::HaloReach) else {
+            eprintln!("reach_objects_match_the_gl_preview: kit skipped (no Reach kit)");
+            return;
+        };
+        let Some(gpu) = device::gpu_for("reach_objects_match_the_gl_preview") else {
+            return;
+        };
+        let mut failures = Vec::new();
+        for (model, kind) in OBJECTS {
+            let shot = Shot { model: model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(kind.to_owned()) };
+            let mut options = ShotOptions::new(GameId::HaloReach);
+            options.no_prt = true;
+            options.dropped = vec!["reach.lights".to_owned(), "reach.cheap_lights".to_owned()];
+            let gl = shoot(&source, &[(shot.clone(), options.clone())]).remove(0).pixels;
+            let loaded = shot_frame(&source, &shot, &options);
+            let frame = &loaded.frame;
+            let mut shaders = ReachShaders::new(&source);
+            let built = match reach_object_scene(&source, frame, &mut shaders, DepthConvention::GlFixup) {
+                Ok(built) => built,
+                Err(why) => {
+                    failures.push(format!("{model}: the scene did not build: {why}"));
+                    continue;
+                }
+            };
+            for note in &built.notes {
+                eprintln!("NOTE {model}: {note}");
+            }
+            eprintln!(
+                "NOTE {model}: {} materials, {} parts, {} screen effects",
+                built.materials.len(),
+                built.scene.meshes[0].desc.parts.len(),
+                frame.preview.gen3.screen_effects.len()
+            );
+            let screen = Gen3ScreenSettings::default();
+            built.bake(frame, SHOT_SIZE, &screen);
+            let background = frame.background;
+            let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+            let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+            built.register(&mut caches.shaders);
+            let composite = caches.shaders.register(reach_composite_stage(&ReachCompositeSettings::from_screen(&screen)));
+            let desc = reach_object_frame(composite, background);
+            let (ours, stats) = draw_scene(gpu, &mut caches, &desc, &built.scene, &view);
+            eprintln!(
+                "NOTE {model}: {} draws, {} waiting, {} failed, {} without pass, {} layout mismatches, {} missing textures, errors {:?}",
+                stats.draws, stats.draws_waiting, stats.pipelines_failed, stats.parts_without_pass, stats.layout_mismatches, stats.missing_textures, stats.errors
+            );
+            let background_bytes = background.map(|channel| (channel * 255.0).round() as u8);
+            let whole = compare(&gl, &ours, TOLERANCE);
+            let (union, matched) = drawn_match(&gl, &ours, background_bytes);
+            let drawn = matched as f64 / union.max(1) as f64;
+            eprintln!(
+                "NOTE {model}: {} of {} pixels within {TOLERANCE}, largest {:.4}; drawn: {matched} of {union} ({:.2}%)",
+                whole.pixels - whole.differing,
+                whole.pixels,
+                whole.max,
+                100.0 * drawn
+            );
+            let mut turned = frame.clone();
+            turned.camera.yaw += 0.3;
+            built.bake(&turned, SHOT_SIZE, &screen);
+            let (control, _) = draw_scene(gpu, &mut caches, &desc, &built.scene, &View::from_model_camera(&turned.camera, SHOT_SIZE));
+            built.bake(frame, SHOT_SIZE, &screen);
+            let (control_union, control_matched) = drawn_match(&gl, &control, background_bytes);
+            let control_drawn = control_matched as f64 / control_union.max(1) as f64;
+            eprintln!("NOTE {model}: control (turned 0.3 rad) drawn match {:.2}%", 100.0 * control_drawn);
+            if stats.draws > 0 && drawn < DRAWN_MATCH {
+                breakdown(model, &built, frame, gpu, &mut caches, &desc, &view, &gl, &ours);
+            }
+            if stats.draws == 0 {
+                failures.push(format!("{model}: the wgpu picture drew nothing"));
+                continue;
+            }
+            if stats.pipelines_failed > 0 || !stats.errors.is_empty() {
+                failures.push(format!("{model}: {} pipelines failed: {:?}", stats.pipelines_failed, stats.errors));
+            }
+            if union < 1000 {
+                failures.push(format!("{model}: only {union} pixels drawn"));
+            }
+            if drawn < DRAWN_MATCH {
+                failures.push(format!("{model}: {:.2}% of drawn pixels match, under {:.0}%", 100.0 * drawn, 100.0 * DRAWN_MATCH));
+            }
+            if control_drawn >= DRAWN_MATCH {
+                failures.push(format!("{model}: the turned control matched {:.2}%: the gate cannot tell a wrong picture", 100.0 * control_drawn));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+}
