@@ -553,6 +553,9 @@ pub enum ShadowProbe {
     ForcedShadow = 4,
     /// The comparison alone (R = A = pc, no darkness), inside the box.
     Comparison = 5,
+    /// Every receiver's reconstructed distance to the box centre / 10 wu
+    /// (no box test): the darkest R × 10 / 255 is the nearest one.
+    Distance = 6,
 }
 
 // ---------------------------------------------------------------------------
@@ -623,7 +626,7 @@ pub fn shadow_apply_source() -> String {
     toward_light: vec4<f32>,
     // CHANNEL_TRANSFORM.
     channel: vec4<f32>,
-    // x: a test's `ShadowProbe` (0 = the shadow).
+    // x: a test's `ShadowProbe` (0 = the shadow); yzw: the box centre.
     probe: vec4<f32>,
 }};
 @group(0) @binding(0) var<uniform> draw: Draw;
@@ -730,6 +733,10 @@ fn fs_apply(i: VsOut) -> @location(0) vec4<f32> {{
     let w = world_at(i.clip.xy, d);
     let s = draw.shadow_view_proj * vec4<f32>(w, 1.0);
     let q = s.xyz / s.w;
+    if (probe_is(6.0)) {{
+        let r = clamp(length(w - draw.probe.yzw) / 10.0, 0.0, 1.0);
+        return vec4<f32>(r, 0.0, 0.0, r);
+    }}
     // The box's six clip planes: the shadow camera's [-1, 1]² × [0, 1].
     let inside = all(abs(q.xy) <= vec2<f32>(1.0)) && q.z >= 0.0 && q.z <= 1.0;
     if (!inside) {{
@@ -803,6 +810,8 @@ pub struct ShadowApplyMaterial {
     shadow_view_proj: Mat4,
     toward_light: [f32; 3],
     channel: [f32; 4],
+    /// The box centre (the distance probe's).
+    center: [f32; 3],
     /// The level's [`ShadowProbe`], shared by every caster's material.
     probe: Arc<AtomicU32>,
     targets: ShadowTargets,
@@ -834,7 +843,8 @@ impl MaterialPasses for ShadowApplyMaterial {
         let t = self.toward_light;
         values.extend([t[0], t[1], t[2], 0.0]);
         values.extend(self.channel);
-        values.extend([self.probe.load(Ordering::Relaxed) as f32, 0.0, 0.0, 0.0]);
+        let c = self.center;
+        values.extend([self.probe.load(Ordering::Relaxed) as f32, c[0], c[1], c[2]]);
         block(&values)
     }
 }
@@ -922,6 +932,7 @@ impl ReachShadows {
                     shadow_view_proj: shadow_view(&bounds, MAP_SIDE).view_projection(),
                     toward_light: bounds.forward.map(|v| -v),
                     channel: settings.channel_transform,
+                    center: bounds.center,
                     probe: probe.clone(),
                     targets,
                     layout,

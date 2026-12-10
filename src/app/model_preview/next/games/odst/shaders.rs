@@ -171,9 +171,12 @@ mod tests {
         Ok(())
     }
 
+    /// Tag path → (definition path, options).
+    type LevelMethods = BTreeMap<String, (String, Vec<usize>)>;
+
     /// Every render method of `scenario`'s BSPs' materials: tag path →
     /// (definition path, options). `None` when the scenario is missing.
-    fn level_methods(reader: &TagReader, scenario: &str) -> Option<(usize, BTreeMap<String, (String, Vec<usize>)>)> {
+    fn level_methods(reader: &TagReader, scenario: &str) -> Option<(usize, LevelMethods)> {
         let scenario = reader.load(scenario, "scenario", *b"scnr").ok()?;
         let mut methods = BTreeMap::new();
         let mut bsps = 0;

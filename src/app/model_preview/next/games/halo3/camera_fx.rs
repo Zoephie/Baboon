@@ -604,8 +604,7 @@ mod tests {
     #[test]
     fn the_post_chain_is_valid_wgsl_and_bakes_its_values() {
         let a = CameraFxValues::default().post_chain();
-        let mut other = CameraFxValues::default();
-        other.bloom_point = 3.0;
+        let other = CameraFxValues { bloom_point: 3.0, ..CameraFxValues::default() };
         let b = other.post_chain();
         assert_ne!(a.threshold.id(), b.threshold.id(), "another threshold is another shader");
         assert_eq!(a.composite.id(), b.composite.id(), "the composite reads no value");

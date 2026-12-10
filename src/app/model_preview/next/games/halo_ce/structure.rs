@@ -530,8 +530,8 @@ fn normalization() -> MaterialTexture {
 
 /// The engine's detail-function file part: 0 `bias_mul` (double/biased
 /// multiply), 1 `mul`, 2 `bias_add`.
-fn function_name(option: Option<String>) -> &'static str {
-    match option.as_deref() {
+fn function_name(option: Option<&str>) -> &'static str {
+    match option {
         Some("multiply") => "mul",
         Some("double/biased add") => "bias_add",
         _ => "bias_mul",
@@ -790,8 +790,8 @@ impl CeStructureBuilder {
             Some("blended base specular") => "spec_mask",
             _ => "normal",
         };
-        let detail = function_name(root.read_enum_option("detail map function"));
-        let micro = function_name(root.read_enum_option("micro detail map function"));
+        let detail = function_name(root.read_enum_option("detail map function").as_deref());
+        let micro = function_name(root.read_enum_option("micro detail map function").as_deref());
         let file = format!("env_tex_{kind}_{detail}_{micro}.psh");
         let linked = self.shaders.pass(DIFFUSE_VERTEX, &file)?;
         let mut map = |name: &str| ref_path(root, name).and_then(|path| self.image(&path, SamplerKind::Texture2D, 0));
@@ -891,7 +891,7 @@ impl CeStructureBuilder {
 
     /// The reflection lightmap mask (pass 13, first; `_rasterizer_environment_reflection_lightmap_masks_begin`
     /// MCC `0x84CC20`, 1-ce §2.7): `environment_reflection_lightmap_mask.vsh`
-    /// + `env_reflection_lm_mask.psh`, texture 0 the lightmap page (clamped),
+    /// and `env_reflection_lm_mask.psh`, texture 0 the lightmap page (clamped),
     /// `c1.a` the shader's `lightmap brightness scale`; alpha only, blend
     /// DESTALPHA, ZERO, depth EQUAL, not written, back faces culled.
     fn reflection_mask_pass(&mut self, page: &Arc<Image>, lightmap_scale: f32, animation: [UvAnimation; 2]) -> Result<StructurePass, String> {
@@ -998,7 +998,7 @@ impl CeStructureBuilder {
 
     /// The mirror reflection pass (pass 13, `_rasterizer_environment_reflection_mirrors_begin`
     /// MCC `0x84D160`, `_draw` `0x84CD60`; 3-ce §D.5.4): `environment_reflection_mirror.vsh`
-    /// + `env_reflection_mirror_flat(_specular).psh`; texture 0 the bump map
+    /// and `env_reflection_mirror_flat(_specular).psh`; texture 0 the bump map
     /// (wrap, linear), 1 and 2 the normalization cube (clamp), 3 the mirror
     /// target (clamp, linear); c10 = (bump scale, bump scale), c11/c12 the
     /// base-map rows; pixel `c_eye_forward` = (−forward, 1 without a bump
@@ -1692,9 +1692,9 @@ mod tests {
 
     #[test]
     fn detail_functions_name_their_files() {
-        assert_eq!(function_name(Some("double/biased multiply".to_owned())), "bias_mul");
-        assert_eq!(function_name(Some("multiply".to_owned())), "mul");
-        assert_eq!(function_name(Some("double/biased add".to_owned())), "bias_add");
+        assert_eq!(function_name(Some("double/biased multiply")), "bias_mul");
+        assert_eq!(function_name(Some("multiply")), "mul");
+        assert_eq!(function_name(Some("double/biased add")), "bias_add");
         assert_eq!(neutral("mul"), [255; 4]);
         assert_ne!(neutral("bias_mul"), [255; 4]);
     }
@@ -1821,8 +1821,8 @@ mod tests {
             "NOTE a10a: {} draws, {} failed, {} without pass, {} layout mismatches, {} missing textures, errors {:?}",
             stats.draws, stats.pipelines_failed, stats.parts_without_pass, stats.layout_mismatches, stats.missing_textures, stats.errors
         );
-        let drawn = control.chunks_exact(4).filter(|pixel| pixel[..3].iter().any(|&c| c > 2)).count();
-        let changed = full.chunks_exact(4).zip(control.chunks_exact(4)).filter(|(a, b)| a[..3].iter().zip(&b[..3]).any(|(x, y)| x.abs_diff(*y) > 2)).count();
+        let drawn = control.as_chunks::<4>().0.iter().filter(|pixel| pixel[..3].iter().any(|&c| c > 2)).count();
+        let changed = full.as_chunks::<4>().0.iter().zip(control.as_chunks::<4>().0.iter()).filter(|(a, b)| a[..3].iter().zip(&b[..3]).any(|(x, y)| x.abs_diff(*y) > 2)).count();
         eprintln!("NOTE a10a: {drawn} pixels drawn by the lightmap pass, {changed} changed by the diffuse pass");
         assert!(stats.pipelines_failed == 0 && stats.errors.is_empty(), "{:?}", stats.errors);
         assert!(drawn > 10_000, "the lightmap pass drew {drawn} pixels");

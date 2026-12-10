@@ -366,7 +366,7 @@ pub struct StippleSets {
 
 impl StippleSets {
     pub fn split(visible: &VisibleSet) -> Self {
-        let (faded, whole): (Vec<(u32, f32)>, Vec<(u32, f32)>) = visible.instances.iter().copied().partition(|(_, alpha)| is_faded(fade_byte(*alpha)));
+        let (faded, whole): (Vec<_>, Vec<_>) = visible.instances.iter().copied().partition(|(_, alpha)| is_faded(fade_byte(*alpha)));
         Self {
             whole: VisibleSet { instances: whole, objects: visible.objects.clone() },
             faded: VisibleSet { instances: faded, objects: Vec::new() },

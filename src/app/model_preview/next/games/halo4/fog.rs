@@ -276,7 +276,7 @@ impl H4FogPass {
                 "atmosphereGroundFunction" | "atmosphereSkyFunction" => {
                     if let Some(tables) = &functions {
                         let table = if name == "atmosphereSkyFunction" { &tables.sky } else { &tables.ground };
-                        write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::FloatArray(table.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect())));
+                        write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::FloatArray(table.as_chunks::<4>().0.iter().map(|c| [c[0], c[1], c[2], c[3]]).collect())));
                     }
                 }
                 "s_atmosphere_fog_enable" => write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::Integer(1))),

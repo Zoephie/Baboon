@@ -494,7 +494,7 @@ pub(super) mod tests {
             fn drawn_match(gl: &[u8], wgpu: &[u8], background: [u8; 3]) -> (usize, usize) {
                 let drawn = |pixel: &[u8]| pixel[..3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1);
                 let (mut union, mut matched) = (0, 0);
-                for (a, b) in gl.chunks_exact(4).zip(wgpu.chunks_exact(4)) {
+                for (a, b) in gl.as_chunks::<4>().0.iter().zip(wgpu.as_chunks::<4>().0.iter()) {
                     if drawn(a) || drawn(b) {
                         union += 1;
                         if a.iter().zip(b).all(|(x, y)| f32::from(x.abs_diff(*y)) / 255.0 <= TOLERANCE) {
@@ -511,7 +511,7 @@ pub(super) mod tests {
             fn mean_difference(gl: &[u8], ours: &[u8], background: [u8; 3]) -> [f64; 3] {
                 let drawn = |pixel: &[u8]| pixel[..3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1);
                 let (mut count, mut sum) = (0usize, [0i64; 3]);
-                for (a, b) in gl.chunks_exact(4).zip(ours.chunks_exact(4)) {
+                for (a, b) in gl.as_chunks::<4>().0.iter().zip(ours.as_chunks::<4>().0.iter()) {
                     if drawn(a) || drawn(b) {
                         count += 1;
                         for (c, total) in sum.iter_mut().enumerate() {
@@ -611,7 +611,7 @@ pub(super) mod tests {
                         lines.push((owned, format!("{path} {entries:?}")));
                     }
                 }
-                lines.sort_by(|a, b| b.0.cmp(&a.0));
+                lines.sort_by_key(|a| std::cmp::Reverse(a.0));
                 for (owned, line) in lines.iter().take(12) {
                     eprintln!("NOTE {model}:   {owned} differing pixels: {line}");
                 }
@@ -652,7 +652,7 @@ pub(super) mod tests {
                         passes.push((wrong, format!("{path} {} {}: touches {touched}, mean ours−GL {mean:.1?}", material.entry().0, material.describe())));
                     }
                 }
-                passes.sort_by(|a, b| b.0.cmp(&a.0));
+                passes.sort_by_key(|a| std::cmp::Reverse(a.0));
                 for (wrong, line) in passes.iter().take(16) {
                     eprintln!("NOTE {model}:   pass: {wrong} differing: {line}");
                 }

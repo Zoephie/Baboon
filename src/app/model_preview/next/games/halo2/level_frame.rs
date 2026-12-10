@@ -315,7 +315,7 @@ pub fn h2_level_frame(view: &View, screen: u32, clear: [f32; 3], options: H2Leve
         order,
         ..StageDesc::default()
     };
-    let screen_view = Arc::new(StageView { view: view.clone(), visible: Some(VisibleSet { instances: vec![(screen, 1.0)], objects: Vec::new() }), viewport: None });
+    let screen_view = Arc::new(StageView { view: *view, visible: Some(VisibleSet { instances: vec![(screen, 1.0)], objects: Vec::new() }), viewport: None });
     let screen_pass = |entry: EntryName, color: TargetRef, with_depth: bool| StageDesc {
         name: entry.0,
         kind: StageKind::Draw,
@@ -741,7 +741,7 @@ mod tests {
         eprintln!("NOTE gamma: {} draws, errors {:?}", rest.stats.draws, rest.stats.errors);
         assert!(rest.stats.draws >= 1 && rest.stats.errors.is_empty(), "{:?}", rest.stats.errors);
         let clear = (grey * 255.0).round() as u8;
-        assert!(rest.ldr.chunks_exact(4).all(|pixel| pixel[..3].iter().all(|channel| channel.abs_diff(clear) <= 1)), "{:?}", &rest.ldr[..4]);
+        assert!(rest.ldr.as_chunks::<4>().0.iter().all(|pixel| pixel[..3].iter().all(|channel| channel.abs_diff(clear) <= 1)), "{:?}", &rest.ldr[..4]);
         let control = draw(gamma_constants(2.0, 1.0, 0.0));
         let dark = control.ldr[0];
         assert!(dark.abs_diff(64) <= 2, "a gamma of 2 squares 0.5: {dark}");

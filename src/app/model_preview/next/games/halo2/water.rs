@@ -597,7 +597,7 @@ mod tests {
         // above).
         let wide = water_transform(&water, &WaterCamera { widescreen: true, ..camera });
         assert!(wide[4] > t[4], "the widescreen ratio widens further");
-        let biased = water_transform(&Halo2Water { dynamic_height_bias: 0.1, ..water.clone() }, &camera);
+        let biased = water_transform(&Halo2Water { dynamic_height_bias: 0.1, ..water }, &camera);
         assert!((biased[11] - 1.5).abs() < 1e-5);
     }
 
@@ -618,7 +618,7 @@ mod tests {
         // n = 100, f = 500: w = n → 0, w = f → 1.
         let [a, b, _, _] = rows[3];
         assert!((a * 100.0 + b).abs() < 1e-5 && (a * 500.0 + b - 1.0).abs() < 1e-5);
-        assert_eq!(water_vertex_rows(&Halo2Water { fog_near: 0.0, ..water.clone() }, 1000.0)[3], [0.0; 4]);
+        assert_eq!(water_vertex_rows(&Halo2Water { fog_near: 0.0, ..water }, 1000.0)[3], [0.0; 4]);
         assert_eq!(rows[4], [0.1, 0.2, 0.3, 1.0]);
     }
 

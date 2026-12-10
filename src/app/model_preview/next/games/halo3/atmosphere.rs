@@ -476,7 +476,7 @@ mod tests {
         let (sun, _) = sun_parameters(&guardian_like(), None);
         assert!((c[1][0] - sun[0] / 0.201).abs() < 1e-3);
         // A disabled setting, or none in the block, is the disabled set.
-        let off = LevelAtmosphere { settings: vec![AtmosphereValues { enabled: false, ..guardian_like() }], ..level.clone() };
+        let off = LevelAtmosphere { settings: vec![AtmosphereValues { enabled: false, ..guardian_like() }], ..level };
         assert_eq!(view_constants(&off, None, None), DISABLED);
         assert_eq!(view_constants(&level, Some(3), None), DISABLED, "a palette index past the block is no setting");
         assert_eq!(custom_constants(&level, 0, None), c);

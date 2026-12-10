@@ -426,10 +426,9 @@ struct GradientSource;
 impl TextureSource for GradientSource {
     fn load(&self) -> Result<OwnedTexture, String> {
         let mut bytes = Vec::with_capacity(16 * 16 * 4);
-        for v in 0..16 {
-            for u in 0..16 {
-                let s = GRADIENT_RAMP[u];
-                bytes.extend_from_slice(&[s, s, s, GRADIENT_RAMP[v]]);
+        for &t in &GRADIENT_RAMP {
+            for &s in &GRADIENT_RAMP {
+                bytes.extend_from_slice(&[s, s, s, t]);
             }
         }
         Ok(OwnedTexture::Raw { format: wgpu::TextureFormat::Rgba8Unorm, kind: TextureKind::D2, width: 16, height: 16, mips: 1, order: SubresourceOrder::ChainMajor, bytes })

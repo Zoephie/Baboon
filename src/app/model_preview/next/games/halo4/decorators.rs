@@ -1078,7 +1078,7 @@ mod tests {
             wgpu::CompareFunction::LessEqual => r <= v,
             _ => unreachable!(),
         };
-        pass.then(|| match state.front.pass_op {
+        pass.then_some(match state.front.pass_op {
             wgpu::StencilOperation::Replace => (stored & !state.write_mask) | (reference & state.write_mask),
             _ => stored,
         })
@@ -1194,7 +1194,7 @@ mod tests {
         long.step(&still, 5000.0);
         assert_eq!(long.time, 1024.0);
         // The speed feeds the rest ÷ 6.818182 ÷ 200: 1363.6364 → 1.
-        assert!((wind_speed_input(1363.636_4) - 1.0).abs() < 1e-4);
+        assert!((wind_speed_input(1_363.636_4) - 1.0).abs() < 1e-4);
         assert_ne!(wind_speed_input(1.0), 1.0);
     }
 

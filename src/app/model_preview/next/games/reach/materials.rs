@@ -807,8 +807,8 @@ impl ReachMaterial {
             .collect();
         resolved
             .iter()
-            .enumerate()
-            .map(|(_, ((key, source, own), _))| {
+            
+            .map(|((key, source, own), _)| {
                 // Each texture its own state: the executor binds a slot with
                 // its first member's, and a slot groups only equal states.
                 MaterialTexture { key: key.clone(), sampler: *own, source: source.clone() }

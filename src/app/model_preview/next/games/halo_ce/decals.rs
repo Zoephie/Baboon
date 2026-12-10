@@ -296,7 +296,8 @@ pub(in crate::app::model_preview) fn ce_place_decals(
     let mut out = PlacedDecals::default();
     let mut materials: HashMap<BatchKey, Option<MaterialId>> = HashMap::new();
     // (bsp, cluster, material) → vertices, indices, bounds, in list order.
-    let mut groups: Vec<((u8, u16, MaterialId), Vec<u8>, Vec<u32>, Aabb)> = Vec::new();
+    type DecalGroup = ((u8, u16, MaterialId), Vec<u8>, Vec<u32>, Aabb);
+    let mut groups: Vec<DecalGroup> = Vec::new();
     for mesh in decals {
         if mesh.vertices.is_empty() || mesh.indices.is_empty() {
             continue;

@@ -1266,7 +1266,7 @@ pub(crate) mod tests {
         }
 
         fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
-            let color = if draw.instance % 2 == 0 { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0, 1.0] };
+            let color = if draw.instance.is_multiple_of(2) { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0, 1.0] };
             PlainMaterial::new(color).uniforms(entry)
         }
     }

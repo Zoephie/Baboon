@@ -1010,7 +1010,7 @@ mod gate {
         let drawn = |pixel: &[u8]| pixel[..3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1);
         let mut union = 0;
         let mut matched = 0;
-        for (a, b) in gl.chunks_exact(4).zip(wgpu.chunks_exact(4)) {
+        for (a, b) in gl.as_chunks::<4>().0.iter().zip(wgpu.as_chunks::<4>().0.iter()) {
             if drawn(a) || drawn(b) {
                 union += 1;
                 if a.iter().zip(b).all(|(x, y)| f32::from(x.abs_diff(*y)) / 255.0 <= TOLERANCE) {

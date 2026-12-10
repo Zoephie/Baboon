@@ -77,7 +77,7 @@ pub struct CeLevelObjects {
     pub models: usize,
     pub materials: Vec<Arc<CePassMaterial>>,
     /// Per level object (`Level::objects` order): what its draws read.
-    pub values: Arc<Vec<Arc<CeObjectValues>>>,
+    pub(in crate::app::model_preview) values: Arc<Vec<Arc<CeObjectValues>>>,
     /// Per scenario sky with a model that built: its index and its scene
     /// instances.
     pub skies: Vec<(u16, Vec<u32>)>,
@@ -387,7 +387,7 @@ pub(in crate::app::model_preview) fn ce_place_level_objects(
         material.set_object(CeObjectValues { sky: true, ..CeObjectValues::default() });
     }
     out.models = builder.meshes.values().filter(|mesh| mesh.is_some()).count();
-    out.materials = builder.materials.clone();
+    out.materials.clone_from(&builder.materials);
     out.notes.append(&mut builder.notes);
     out
 }

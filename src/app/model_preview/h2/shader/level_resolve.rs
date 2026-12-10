@@ -52,6 +52,7 @@ use crate::core::shader_translate::h2::{PixelShaderOptions, translate};
 
 /// A part's lightmap mode: render layer 3's implementation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) enum H2LightmapMode {
     PerPixel,
     PerVertex,
@@ -61,6 +62,7 @@ pub(in crate::app::model_preview) enum H2LightmapMode {
     Default,
 }
 
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 impl H2LightmapMode {
     /// From the engine's mode number (`SectionPartDraw::lightmap_mode`).
     pub(in crate::app::model_preview) fn from_mode(mode: u8) -> Self {
@@ -85,6 +87,7 @@ impl H2LightmapMode {
 
 /// What a resolve is for: which layers it reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) enum H2LevelUse {
     /// A cluster's or an instance's part: the opaque layers with the
     /// lightmap layer at `Dx9Layer::Lightmap`, and the transparent layer.
@@ -95,6 +98,7 @@ pub(in crate::app::model_preview) enum H2LevelUse {
     Sky,
 }
 
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 impl H2LevelUse {
     /// The layers drawn, in `render_scene`'s order.
     pub(in crate::app::model_preview) fn layers(self) -> &'static [Dx9Layer] {
@@ -124,6 +128,7 @@ impl H2LevelUse {
 
 /// One resolved pass of a level shader.
 #[derive(Clone)]
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) struct H2LevelPass {
     pub(in crate::app::model_preview) layer: Dx9Layer,
     pub(in crate::app::model_preview) pass: Dx9DrawPass,
@@ -138,8 +143,8 @@ pub(in crate::app::model_preview) struct H2LevelPass {
 
 /// A shader resolved for one use and lightmap mode.
 #[derive(Clone, Default)]
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) struct H2LevelShader {
-    pub(in crate::app::model_preview) path: String,
     /// In layer order, each layer's passes in template order. A layer whose
     /// passes did not all prepare is left out whole (`dx9_material_ready`).
     pub(in crate::app::model_preview) passes: Vec<H2LevelPass>,
@@ -153,6 +158,7 @@ pub(in crate::app::model_preview) struct H2LevelShader {
 
 /// The texture externs the level binds; any other draws its unit's
 /// placeholder (noted).
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 const BOUND_EXTERNS: [&str; 12] = [
     "GLOBAL gradient separate",
     "GLOBAL gradient product",
@@ -169,6 +175,7 @@ const BOUND_EXTERNS: [&str; 12] = [
 ];
 
 /// The externs an object's lighting record fills (2-h2-placed §2.1).
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) fn is_object_lighting_extern(name: &str) -> bool {
     name.starts_with("LIGHTMAP object") || name == "GLOBAL lightmap shadow darkening"
 }
@@ -176,17 +183,20 @@ pub(in crate::app::model_preview) fn is_object_lighting_extern(name: &str) -> bo
 /// The value externs a level draw fills itself: an object's lighting record
 /// and the view's fog (`FOG …`, `rasterizer_get_color_extern` M `0x951B00`,
 /// `rasterizer_get_value_extern` M `0x9525F0`).
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) fn is_runtime_extern(name: &str) -> bool {
     is_object_lighting_extern(name) || name.starts_with("FOG ")
 }
 
 /// The per-geometry planar fog pass (1-h2-level §5.4 C, 3-h2-carryover §2.3).
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) const FOG_PLANAR_PASS: &str = "shaders\\shader_passes\\fog\\fog_planar";
 
 /// The fog pass's vertex stage, world classification (`fog_planar.vertex_
 /// shader` `[tag]`): `oT0 = (P·c12, P·c16)`, `oT1 = (P·c14, P·c13)` with
 /// `P = (position, 1)`; here `u_fog_rows` = c12, c16, c14, c13, and the
 /// position the draw's placement of the vertex (bone 0).
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) fn fog_planar_stage_source() -> String {
     let prelude = crate::app::model_preview::renderer::model_vertex_prelude(PASS_GLSL_VERSION);
     let mut text = prelude;
@@ -223,6 +233,7 @@ void main() {
 }
 
 /// Resolves level shaders, each (path, use, mode) once.
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) struct H2LevelResolver {
     reader: TagReader,
     /// Each pass map and its stored levels (`h2_stored_mips`), by path and shape.
@@ -230,6 +241,7 @@ pub(in crate::app::model_preview) struct H2LevelResolver {
     shaders: HashMap<(String, H2LevelUse, H2LightmapMode), Arc<H2LevelShader>>,
 }
 
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 impl H2LevelResolver {
     pub(in crate::app::model_preview) fn new(source: &crate::core::source::TagSource) -> Self {
         Self { reader: TagReader::new(source), images: HashMap::new(), shaders: HashMap::new() }
@@ -248,7 +260,7 @@ impl H2LevelResolver {
         }
         let resolved = Arc::new(match self.reader.load(path, "shader", *b"shad") {
             Ok(tag) => self.resolve(path, &tag, level_use, mode),
-            Err(error) => H2LevelShader { path: path.to_owned(), notes: vec![format!("{path}: {error}")], ..H2LevelShader::default() },
+            Err(error) => H2LevelShader { notes: vec![format!("{path}: {error}")], ..H2LevelShader::default() },
         });
         self.shaders.insert(key, Arc::clone(&resolved));
         resolved
@@ -270,7 +282,6 @@ impl H2LevelResolver {
     fn resolve(&mut self, path: &str, shader: &TagFile, level_use: H2LevelUse, mode: H2LightmapMode) -> H2LevelShader {
         let root = shader.root();
         let mut out = H2LevelShader {
-            path: path.to_owned(),
             specular_brightness: root.read_real("lightmap specular brightness").unwrap_or(1.0),
             sort_layer: {
                 let flags: Vec<String> = root.read_flag_names("flags").unwrap_or_default().into_iter().map(|(_, n)| n.to_ascii_lowercase()).collect();
@@ -406,6 +417,7 @@ impl H2LevelResolver {
 
 /// Each parameter's tiling: the shader's animation over the template's
 /// default (`h2_bitmap_scale`'s rule in `resolve.rs`).
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 struct BitmapScales {
     /// The shader's own per-axis values, by parameter name.
     authored: HashMap<String, [Option<f32>; 2]>,
@@ -413,6 +425,7 @@ struct BitmapScales {
     defaults: HashMap<String, f32>,
 }
 
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 impl BitmapScales {
     fn read(shader: TagStruct<'_>, template: Option<TagStruct<'_>>) -> Self {
         let mut authored = HashMap::new();
@@ -453,6 +466,7 @@ impl BitmapScales {
 
 /// A parameter's own tiling per axis from its animation properties, each
 /// function at rest (`h2_scale_animation`'s rule).
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 fn scale_animation(parameter: &TagStruct<'_>) -> Option<[Option<f32>; 2]> {
     let block = parameter.field("animation properties")?.as_block()?;
     let value_of = |kind: &str| {
@@ -470,10 +484,12 @@ fn scale_animation(parameter: &TagStruct<'_>) -> Option<[Option<f32>; 2]> {
 /// The attributes a world stage reads beyond the object vertex: the
 /// lightmap UV (`secondary texcoord`), the incident radiosity direction and
 /// the per-vertex bucket colour.
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) const WORLD_ATTRIBUTES: [&str; 3] = ["a_lightmap_texcoord", "a_incident_radiosity", "a_lightmap_color"];
 
 /// Whether `vertex_shader` (a pass's reference) is a world lightmap stage,
 /// and which: per-vertex or per-pixel.
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 fn world_lightmap_kind(vertex_shader: &str) -> Option<(bool, String)> {
     let leaf = vertex_shader.rsplit(['\\', '/']).next()?.to_ascii_lowercase();
     if let Some(rest) = leaf.strip_prefix("lightmap_perpixel") {
@@ -485,6 +501,7 @@ fn world_lightmap_kind(vertex_shader: &str) -> Option<(bool, String)> {
 /// A world lightmap pass's stage (see the module doc): its dynamic twin's
 /// stage and GL text with the three world outputs written last; `None` for
 /// any other vertex shader.
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) fn world_lightmap_stage(vertex_shader: &str) -> Option<(Dx9VertexStage, String)> {
     let (per_vertex, twin) = world_lightmap_kind(vertex_shader)?;
     let stage = Dx9VertexStage::from_path(&twin).filter(|stage| stage.is_lightmap()).unwrap_or(Dx9VertexStage::Lightmap);
@@ -494,6 +511,7 @@ pub(in crate::app::model_preview) fn world_lightmap_stage(vertex_shader: &str) -
 /// `stage`'s GL text with the world outputs: per-pixel (`oT3` the lightmap
 /// UV, `oD1` the incident radiosity) or per-vertex (`oT3` the incident
 /// radiosity, `oD1` the bucket colour); `oD0` from `c[6]` either way.
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) fn world_stage_source(stage: Dx9VertexStage, per_vertex: bool) -> String {
     let text = stage.source(PASS_GLSL_VERSION);
     let mut inputs = String::new();

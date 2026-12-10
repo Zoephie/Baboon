@@ -279,7 +279,7 @@ impl Halo2Part {
 
     fn settings_for(&self, inputs: &H2FrameInputs, fog: &Halo2RenderFog) -> H2ViewSettings {
         let sky = fog.sky.filter(|_| fog.draw_sky).and_then(|sky| self.skies.iter().find(|(index, _)| *index == sky).map(|&(_, instance)| instance));
-        h2_view_settings(&fog, h2_world_visible(inputs.camera.map(|c| c.cluster), inputs.all_clusters), sky)
+        h2_view_settings(fog, h2_world_visible(inputs.camera.map(|c| c.cluster), inputs.all_clusters), sky)
     }
 
     /// The Halo 2 frame for the last view set (module doc).
@@ -344,7 +344,7 @@ impl Halo2Part {
                 let stage = &mut frame.stages[at];
                 if matches!(stage.kind, StageKind::Draw) && stage.view.is_none() && stage.select.tags.intersects(DrawableTags::DECORATOR) {
                     stage.select.tags = DrawableTags(stage.select.tags.0 & !DrawableTags::DECORATOR.0);
-                    let mut select = stage.select.clone();
+                    let mut select = stage.select;
                     select.tags = DrawableTags::DECORATOR;
                     let copy = StageDesc { name: "h2 decorators", select, view: Some(own.clone()), clear: None, ..stage.clone() };
                     frame.stages.insert(at + 1, copy);
@@ -685,7 +685,8 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
             listed.entry(i).or_default().push(*key);
         }
     }
-    let mut meshes: HashMap<(BspIndex, u16, H2LightmapMode, Option<(u16, u16)>), Option<MeshId>> = HashMap::new();
+    type StructureMeshes = HashMap<(BspIndex, u16, H2LightmapMode, Option<(u16, u16)>), Option<MeshId>>;
+    let mut meshes: StructureMeshes = HashMap::new();
     let mut local_mesh = 0u16;
     let first_structure = out.scene.instances.len() as u32;
     for i in 0..originals {
@@ -814,7 +815,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
             };
             let texture = bitmap_texture(&tag_source, &bitmap.path, 0, DECAL_SAMPLER);
             let [r, g, b] = decal.color;
-            match H2DecalMaterial::new(library, decal.layer, texture, [r, g, b, 1.0]) {
+            match H2DecalMaterial::new(library, decal.layer, &texture, [r, g, b, 1.0]) {
                 Ok(material) => {
                     scene_materials.push(MaterialEntry { passes: Arc::new(material) });
                     let id = MaterialId(scene_materials.len() as u32 - 1);
@@ -1449,11 +1450,11 @@ mod tests {
         }
 
         fn differing(a: &[u8], b: &[u8]) -> usize {
-            a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(x, y)| x[..3].iter().zip(&y[..3]).any(|(p, q)| p.abs_diff(*q) > 2)).count()
+            a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()).filter(|(x, y)| x[..3].iter().zip(&y[..3]).any(|(p, q)| p.abs_diff(*q) > 2)).count()
         }
 
         fn distinct(pixels: &[u8]) -> usize {
-            pixels.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect::<std::collections::HashSet<_>>().len()
+            pixels.as_chunks::<4>().0.iter().map(|p| [p[0], p[1], p[2]]).collect::<std::collections::HashSet<_>>().len()
         }
 
         /// A camera inside the level: of the first 32 structure clusters
@@ -1501,7 +1502,7 @@ mod tests {
             let (mut structure, mut structure_total) = (0, 0);
             'meshes: for bsp in &level.bsps {
                 for mesh in &bsp.geometry.meshes {
-                    for t in mesh.indices.chunks_exact(3).step_by(7) {
+                    for t in mesh.indices.as_chunks::<3>().0.iter().step_by(7) {
                         let v = |i: u32| mesh.vertices.get(i as usize);
                         let (Some(a), Some(b), Some(c)) = (v(t[0]), v(t[1]), v(t[2])) else { continue };
                         let p = |x: &blam_sim::geometry::geometry_definitions::LevelVertex| [x.position.x, x.position.y, x.position.z];
@@ -1547,7 +1548,7 @@ mod tests {
             let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
-            let source = LevelSource { tags_root: tags.clone(), game: GameId::Halo2, definitions_root: definitions };
+            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions };
             let built = std::time::Instant::now();
             let scene = build_halo2_level_scene(&level, &source, &assembly);
             let part = scene.halo2.as_ref().expect("a Halo 2 part");
@@ -1730,7 +1731,7 @@ mod tests {
             println!("  decorator view: instance {instance} in view {in_view}, {} draws, {} failed, errors {:?}; {changed} pixels change without the decorators", stats.draws, stats.pipelines_failed, stats.errors.iter().take(4).collect::<Vec<_>>());
             if let Ok(dir) = std::env::var("BABOON_APP_SHOTS") {
                 let name = scenario.rsplit('\\').next().unwrap_or("halo2");
-                if let Some(image) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with.clone()) {
+                if let Some(image) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with) {
                     let _ = image.save(std::path::Path::new(&dir).join(format!("level_h2_{name}_decorators.png")));
                 }
             }
@@ -1755,7 +1756,7 @@ mod tests {
             let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
-            let source = LevelSource { tags_root: tags.clone(), game: GameId::Halo2, definitions_root: definitions };
+            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions };
             let scene = build_halo2_level_scene(&level, &source, &assembly);
             let part = scene.halo2.as_ref().expect("a Halo 2 part");
             let water = level.bsps.iter().find_map(|b| assembly.bsp(b.index).and_then(|a| a.water.clone())).expect("a drawn water definition");
@@ -1803,7 +1804,7 @@ mod tests {
             // with the real frame 0 says the pass's own cull, depth or blend
             // (or its colour matching the frame it refracts) is why.
             let (_, bare_stats) = draw_desc(gpu, &mut caches, &part.frame_options(false, false, true), &scene.scene, &seen.visible, &view);
-            let any = with.chunks_exact(4).zip(bare.chunks_exact(4)).filter(|(a, b)| a[..3] != b[..3]).count();
+            let any = with.as_chunks::<4>().0.iter().zip(bare.as_chunks::<4>().0.iter()).filter(|(a, b)| a[..3] != b[..3]).count();
             println!(
                 "  water stage: {} draws, {} triangles more than without; {any} pixels differ at all; reflection stages in frame: {:?}",
                 stats.draws.saturating_sub(bare_stats.draws),
@@ -1828,10 +1829,10 @@ mod tests {
                     let cut = |end: usize| FrameDesc { stages: full.stages[..end].to_vec(), ..full.clone() };
                     let (before, _) = draw_desc(gpu, &mut caches, &cut(at), &scene.scene, &seen.visible, &view);
                     let (after, _) = draw_desc(gpu, &mut caches, &cut(at + 1), &scene.scene, &seen.visible, &view);
-                    let alphas: Vec<u8> = before.chunks_exact(4).map(|p| p[3]).collect();
+                    let alphas: Vec<u8> = before.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
                     let zero = alphas.iter().filter(|a| **a == 0).count();
                     let mean = alphas.iter().map(|a| f64::from(*a)).sum::<f64>() / alphas.len().max(1) as f64;
-                    let moved = before.chunks_exact(4).zip(after.chunks_exact(4)).filter(|(a, b)| a[..3] != b[..3]).count();
+                    let moved = before.as_chunks::<4>().0.iter().zip(after.as_chunks::<4>().0.iter()).filter(|(a, b)| a[..3] != b[..3]).count();
                     println!(
                         "  water alpha before the draw: mean {mean:.1}, {zero} pixels at 0; the draw moves {moved} pixels; stages before it: {:?}",
                         full.stages[..at].iter().rev().take(4).map(|stage| stage.name).collect::<Vec<_>>()
@@ -1843,7 +1844,7 @@ mod tests {
             println!("  water probes: (a) no cull, depth always, no blend: {reaches} pixels; (b) depth tested: {tested} pixels");
             if let Ok(dir) = std::env::var("BABOON_APP_SHOTS") {
                 let name = scenario.rsplit('\\').next().unwrap_or("halo2");
-                if let Some(image) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with.clone()) {
+                if let Some(image) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with) {
                     let _ = image.save(std::path::Path::new(&dir).join(format!("level_h2_{name}_water.png")));
                 }
             }

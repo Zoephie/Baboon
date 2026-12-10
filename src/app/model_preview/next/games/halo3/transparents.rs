@@ -347,7 +347,7 @@ impl ExplicitMaterial {
         };
         let vertex = stage_of(translated.vertex, Stage::Vertex)?;
         let fragment = translated.fragment.map(|id| stage_of(id, Stage::Pixel)).transpose()?;
-        let pass = PassRef { vertex, fragment, layout, interface: translated.interface.clone(), state };
+        let pass = PassRef { vertex, fragment, layout, interface: translated.interface, state };
         Ok(Self { stages, ..Self::new(pass, entry, Vec::new(), layer) })
     }
 

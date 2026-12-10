@@ -165,7 +165,7 @@ pub struct H2DecalMaterial {
 
 impl H2DecalMaterial {
     /// `layer`'s pass from `library` sampling `bitmap`, in `color`.
-    pub fn new(library: &Library, layer: u8, bitmap: MaterialTexture, color: [f32; 4]) -> Result<Self, String> {
+    pub fn new(library: &Library, layer: u8, bitmap: &MaterialTexture, color: [f32; 4]) -> Result<Self, String> {
         let (role, scalar, entry) = decal_role(layer);
         let stage = screen_stage(library, role)?;
         let rows = stage.rows as usize * 16;

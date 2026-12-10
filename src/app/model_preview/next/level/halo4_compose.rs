@@ -1057,7 +1057,7 @@ mod tests {
     }
 
     fn differing(a: &[u8], b: &[u8]) -> usize {
-        a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(x, y)| x != y).count()
+        a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()).filter(|(x, y)| x != y).count()
     }
 
     /// With the Halo 4 kit and a GPU: from cameras framing `ca_gore_valley`'s

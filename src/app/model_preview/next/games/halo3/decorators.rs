@@ -184,7 +184,7 @@ pub fn expand_group(group: &DecoratorGroup, buffer: &[u8], geometry: &DecoratorS
 /// floats `TEXCOORD1` feeds.
 pub fn instance_words(instance: &[u8; 16]) -> [u8; 16] {
     let mut out = [0u8; 16];
-    for (word, slot) in instance[..8].chunks_exact(2).zip(out.chunks_exact_mut(4)) {
+    for (word, slot) in instance[..8].as_chunks::<2>().0.iter().zip(out.as_chunks_mut::<4>().0.iter_mut()) {
         slot.copy_from_slice(&f32::from(u16::from_le_bytes([word[0], word[1]])).to_le_bytes());
     }
     out
@@ -247,7 +247,7 @@ pub fn halo3_decorators_layer(
     shaders: &mut Halo3Shaders,
     materials: &mut dyn LayerMaterials,
     targets: &LayerTargets,
-    level: Option<Arc<Halo3LevelState>>,
+    level: &Option<Arc<Halo3LevelState>>,
     sun: &dyn Fn(u8, u16) -> Option<([f32; 3], [f32; 3])>,
 ) -> Layer {
     let mut scene = Scene::default();
@@ -267,7 +267,7 @@ pub fn halo3_decorators(
     shaders: &mut Halo3Shaders,
     materials: &mut dyn LayerMaterials,
     targets: &LayerTargets,
-    level: Option<Arc<Halo3LevelState>>,
+    level: &Option<Arc<Halo3LevelState>>,
     sun: &dyn Fn(u8, u16) -> Option<([f32; 3], [f32; 3])>,
 ) -> DecoratorLayer {
     let mut layer = DecoratorLayer { output: LayerOutput::default(), templates: Vec::new() };
@@ -301,7 +301,7 @@ pub fn halo3_decorators(
                                     found.unwrap_or_else(|| super::transparents::missing_texture(name))
                                 })
                                 .collect();
-                            material.globals.clone_from(&level);
+                            material.globals.clone_from(level);
                             let material = Arc::new(material);
                             layer.templates.push(material.clone());
                             Some(material)
@@ -346,7 +346,7 @@ pub fn halo3_decorators(
                     ("wind_data", &[0.0, 0.0, 1.0, 0.0]),
                 ]);
                 let material_id = MaterialId(scene.materials.len() as u32);
-                scene.materials.push(MaterialEntry { passes: material.clone() });
+                scene.materials.push(MaterialEntry { passes: material });
                 let count = (bytes.len() / DECORATOR_VERTEX_BYTES as usize) as u32;
                 layer.output.bytes += bytes.len() as u64 + u64::from(count) * 4;
                 let c = group.center;

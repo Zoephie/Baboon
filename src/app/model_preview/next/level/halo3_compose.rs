@@ -386,7 +386,7 @@ pub fn compose_halo3_layers(
         &mut explicit,
         &mut materials,
         &targets,
-        Some(Arc::clone(state)),
+        &Some(Arc::clone(state)),
         &sun,
     );
     add(scene, layer, &mut out.notes);
@@ -628,7 +628,7 @@ mod tests {
             }
             last
         };
-        let differing = |a: &[u8], b: &[u8]| a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(x, y)| x != y).count();
+        let differing = |a: &[u8], b: &[u8]| a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()).filter(|(x, y)| x != y).count();
         let mut best = 0;
         for (place, _) in effects.scenery.iter().filter(|(_, list)| !list.is_empty()).take(6) {
             let camera = FreeCamera { position: engine_point([place[0] - 6.0, place[1], place[2] + 1.5]), yaw: 0.0, pitch: -0.2, fov_y: 1.2, speed: 1.0 };

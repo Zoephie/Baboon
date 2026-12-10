@@ -95,7 +95,7 @@ pub(in crate::app::model_preview) fn reach_of(corners: &[ParticleCorner], rest: 
         return Aabb { min: rest, max: rest };
     }
     let mut longest = 0.0f32;
-    for triangle in corners.chunks_exact(3) {
+    for triangle in corners.as_chunks::<3>().0 {
         for (a, b) in [(0, 1), (1, 2), (2, 0)] {
             let edge: f32 = (0..3).map(|k| (triangle[a].place[k] - triangle[b].place[k]).powi(2)).sum::<f32>().sqrt();
             longest = longest.max(edge);
@@ -374,7 +374,7 @@ mod tests {
             let vis = VisibleSet { instances: vec![(0, 1.0), (1, 1.0)], objects: Vec::new() };
             let planned = plan_frame(&desc, &scene, &vis, &view, &TargetFormats::scene(&desc));
             assert!(planned.stages[0].batches.iter().all(|b| !b.key.state.depth_write), "the read-only stage writes no depth");
-            let mut other = desc.clone();
+            let mut other = desc;
             other.stages[0].select.tags = DrawableTags::OBJECT;
             assert!(plan_frame(&other, &scene, &vis, &view, &TargetFormats::scene(&other)).stages[0].batches.is_empty());
             planned.stages[0].batches.iter().map(|b| b.instance).collect::<Vec<u32>>()

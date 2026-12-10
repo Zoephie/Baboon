@@ -67,7 +67,7 @@ fn frame_set(frame: &ModelGpuFrame) -> ParticleSet {
     set.values = values;
     set.ground = particle_ground(&frame.preview);
     set.lighting = gen3_lighting_constants(frame);
-    set.bones = frame.bones.clone();
+    set.bones.clone_from(&frame.bones);
     set.load = frame.geometry_id;
     set.advance_to(frame.time, camera_view_frame(&frame.camera).eye);
     set
@@ -95,7 +95,7 @@ fn drawn_match(gl: &[u8], wgpu: &[u8], background: [u8; 3]) -> (usize, usize) {
     let drawn = |pixel: &[u8]| pixel[..3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1);
     let mut union = 0;
     let mut matched = 0;
-    for (a, b) in gl.chunks_exact(4).zip(wgpu.chunks_exact(4)) {
+    for (a, b) in gl.as_chunks::<4>().0.iter().zip(wgpu.as_chunks::<4>().0.iter()) {
         if drawn(a) || drawn(b) {
             union += 1;
             if a.iter().zip(b).all(|(x, y)| f32::from(x.abs_diff(*y)) / 255.0 <= TOLERANCE) {

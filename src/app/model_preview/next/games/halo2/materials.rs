@@ -792,7 +792,7 @@ mod tests {
         assert_eq!(load(flat(top.clone(), 4), Some(Arc::from(Vec::new()))), (1, top.clone()), "stored without mips: the top alone");
         let (mips, generated) = load(flat(top.clone(), 4), None);
         let gl_chain: Vec<u8> = std::iter::once(top.clone())
-            .chain(generated_mips(&flat(top.clone(), 4)).unwrap().into_iter().map(|level| match level {
+            .chain(generated_mips(&flat(top, 4)).unwrap().into_iter().map(|level| match level {
                 Image::Flat(level) => level.rgba.to_vec(),
                 _ => unreachable!(),
             }))

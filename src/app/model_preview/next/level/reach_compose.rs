@@ -805,7 +805,7 @@ mod tests {
     }
 
     fn differing(a: &[u8], b: &[u8]) -> usize {
-        a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(x, y)| x[..3] != y[..3]).count()
+        a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).filter(|(x, y)| x[..3] != y[..3]).count()
     }
 
     /// For each group of instances, a camera framing them alone
@@ -945,7 +945,7 @@ mod tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &file);
             return;
         }
-        let source = LevelSource { tags_root: tags.clone(), game: GameId::HaloReach, definitions_root: crate::core::bundled::locate_definitions_root() };
+        let source = LevelSource { tags_root: tags, game: GameId::HaloReach, definitions_root: crate::core::bundled::locate_definitions_root() };
         let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
         let assembly = reach_level_assembly(&level, &mut provider);
@@ -997,7 +997,7 @@ mod tests {
         let frame = part.frame();
         let mut caches = ResourceCaches::new(&gpu, Budget { limit_bytes: u64::MAX });
         let (picture, stats) = draw(&gpu, &mut caches, &frame, &scene.scene, &visible, &view);
-        let colours = picture.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect::<std::collections::HashSet<_>>().len();
+        let colours = picture.as_chunks::<4>().0.iter().map(|p| [p[0], p[1], p[2]]).collect::<std::collections::HashSet<_>>().len();
         println!(
             "  frame: {} visible, {} draws, {} triangles, {} waiting, {} failed, {} without pass, {} layout mismatches, {} missing textures, {colours} colours, errors {:?}",
             visible.instances.len(),
@@ -1134,7 +1134,7 @@ mod tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &file);
             return None;
         }
-        let source = LevelSource { tags_root: tags.clone(), game: GameId::HaloReach, definitions_root: crate::core::bundled::locate_definitions_root() };
+        let source = LevelSource { tags_root: tags, game: GameId::HaloReach, definitions_root: crate::core::bundled::locate_definitions_root() };
         let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
         let assembly = reach_level_assembly(&level, &mut provider);
@@ -1211,8 +1211,8 @@ mod tests {
         let t = &frame.targets[2];
         let mask = caches.meshes.frame.target_nth(gpu, t.format, t.size.unwrap_or(SIZE), ordinals[2]);
         let bytes = read_back(gpu, &mask.texture, wgpu::TextureAspect::All, 0, 0);
-        let count = bytes.chunks_exact(4).filter(|p| p[0] < 255 || p[3] < 255).count();
-        (count, bytes.chunks_exact(4).map(|p| p[0]).min().unwrap_or(255))
+        let count = bytes.as_chunks::<4>().0.iter().filter(|p| p[0] < 255 || p[3] < 255).count();
+        (count, bytes.as_chunks::<4>().0.iter().map(|p| p[0]).min().unwrap_or(255))
     }
 
     /// Each per-view stage named in `names` with its visible set emptied.
@@ -1233,6 +1233,7 @@ mod tests {
     /// Needs the static passes to read the mask (the lead's materials lines).
     #[test]
     fn sword_slayer_object_shadows_darken_the_mask() {
+        use crate::app::model_preview::next::games::reach::shadows::ShadowProbe;
         let Some((level, scene, gpu)) = load_reach("levels\\multi\\20_sword_slayer\\20_sword_slayer") else { return };
         let part = scene.reach.as_ref().expect("a Reach part");
         let lighting = part.lighting.as_ref().expect("the lighting is composed");
@@ -1248,7 +1249,7 @@ mod tests {
             // The framing camera stands ~2.6 box radii out, past the shadow
             // fade (18 wu for the last run's casters): the same direction from
             // 0.4 of the fade distance off the object, where the alpha is whole.
-            let mut camera = super::super::scene_build::aim_at_bounds(&Aabb::from_points(corners));
+            let camera = super::super::scene_build::aim_at_bounds(&Aabb::from_points(corners));
             let centre = shadows.objects.objects[object as usize].sphere.center;
             let fade = shadows.shadow[object as usize].fade_distance;
             let (sy, cy) = camera.yaw.sin_cos();
@@ -1258,10 +1259,37 @@ mod tests {
             // the caster list as it drops out of the picture).
             let radius = shadows.shadow[object as usize].radius;
             let back = (0.4 * fade).min(radius.max(0.1) * 12.0);
-            let at = [centre[0] - cy * cp * back, centre[1] - sy * cp * back, centre[2] - sp * back];
-            let toward: [f32; 3] = std::array::from_fn(|k| b.center[k] - at[k]);
-            camera = looking(at, toward);
-            let (frame, visible, view) = framed(&level, &scene, &camera);
+            // The last run's framing camera saw no receiver inside any box
+            // (probe InBox 0 px under 7178 covered px: a wall or the floor in
+            // front of the box filled the prism). The box's own reach is the
+            // game's (`object_shadow_visible`, X 0x827347F0: cutoff 3Rp +
+            // max(|f.x|, |f.y|), as Halo 3's), so the camera moves: the framing
+            // direction, then from above, then four 45° downward views; the
+            // first that sees a receiver inside the box is used.
+            let s = std::f32::consts::FRAC_1_SQRT_2;
+            let mut directions = vec![[cy * cp, sy * cp, sp], [0.0, 0.0, -1.0]];
+            directions.extend((0..4).map(|k| {
+                let a = k as f32 * std::f32::consts::FRAC_PI_2;
+                [a.cos() * s, a.sin() * s, -s]
+            }));
+            let mut chosen: Option<(FrameDesc, VisibleSet, View)> = None;
+            for (k, d) in directions.iter().enumerate() {
+                let at: [f32; 3] = std::array::from_fn(|i| centre[i] - d[i] * back);
+                let toward: [f32; 3] = std::array::from_fn(|i| b.center[i] - at[i]);
+                let candidate = framed(&level, &scene, &looking(at, toward));
+                shadows.set_probe(ShadowProbe::InBox);
+                let _ = draw(&gpu, &mut caches, &candidate.0, &scene.scene, &candidate.1, &candidate.2);
+                shadows.set_probe(ShadowProbe::Off);
+                let (inside, _) = mask_texels(&gpu, &mut caches, &candidate.0);
+                println!("    camera {k} along {d:?}: {inside} receiver px inside the box");
+                if inside > 0 || chosen.is_none() {
+                    chosen = Some(candidate);
+                }
+                if inside > 0 {
+                    break;
+                }
+            }
+            let (frame, visible, view) = chosen.expect("a camera");
             let drawn = shadows.casters(&view);
             let (with, stats) = draw(&gpu, &mut caches, &frame, &scene.scene, &visible, &view);
             assert!(stats.errors.is_empty(), "{:?}", stats.errors);
@@ -1300,8 +1328,8 @@ mod tests {
                         caster_box.extents
                     );
                 }
-                let shaded = mask_bytes.chunks_exact(4).filter(|p| p[0] < 255 || p[3] < 255).count();
-                let darkest = mask_bytes.chunks_exact(4).fold((255u8, 255u8), |(r, a), p| (r.min(p[0]), a.min(p[3])));
+                let shaded = mask_bytes.as_chunks::<4>().0.iter().filter(|p| p[0] < 255 || p[3] < 255).count();
+                let darkest = mask_bytes.as_chunks::<4>().0.iter().fold((255u8, 255u8), |(r, a), p| (r.min(p[0]), a.min(p[3])));
                 println!("    mask: {shaded} texels under 1, darkest r {} a {}", darkest.0, darkest.1);
             }
             // Probes of the apply (each writes 0 where its condition holds):
@@ -1310,19 +1338,27 @@ mod tests {
             // the comparison alone. Read in order, the first that reads 0 px
             // is where the shadow is lost.
             {
-                use crate::app::model_preview::next::games::reach::shadows::ShadowProbe;
                 let mut report = Vec::new();
-                for probe in [ShadowProbe::Cover, ShadowProbe::Receivers, ShadowProbe::InBox, ShadowProbe::ForcedShadow, ShadowProbe::Comparison] {
+                for probe in [ShadowProbe::Cover, ShadowProbe::Receivers, ShadowProbe::InBox, ShadowProbe::ForcedShadow, ShadowProbe::Comparison, ShadowProbe::Distance] {
                     shadows.set_probe(probe);
                     let _ = draw(&gpu, &mut caches, &frame, &scene.scene, &visible, &view);
                     let (count, darkest) = mask_texels(&gpu, &mut caches, &frame);
                     report.push(format!("{probe:?} {count} px (darkest r {darkest})"));
                 }
                 shadows.set_probe(ShadowProbe::Off);
+                // The reconstruction on the CPU: the caster centre's own clip
+                // position back through the shader's inverse (`world_at`'s
+                // math); off by more than the radius = the inverse is wrong.
+                let c = view.clip(b.center);
+                let ndc = [c[0] / c[3], c[1] / c[3], c[2] / c[3], 1.0];
+                let inverse = crate::app::model_preview::next::games::halo3::shadows::invert4(&view.view_projection());
+                let back_out = inverse.map(|m| crate::app::model_preview::next::camera::projection::mat_vec(&m, ndc)).map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]]);
+                println!("    reconstruction: box centre {:?} at clip depth {} back to {back_out:?}; Distance probe: nearest receiver = darkest r × 10/255 wu", b.center, ndc[2]);
                 let o = &shadows.objects.objects[object as usize];
                 println!(
-                    "    apply probes: {}; caster sphere centre {:?} radius {} (shadow radius {}), box centre {:?}",
+                    "    apply probes: {}; caster {:?} sphere centre {:?} radius {} (shadow radius {}), box centre {:?}",
                     report.join(", "),
+                    o.definition.map(|d| shadows.objects.definitions[d as usize].tag.path.as_str()),
                     o.sphere.center,
                     o.sphere.radius,
                     shadows.shadow[object as usize].radius,

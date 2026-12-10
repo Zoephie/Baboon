@@ -568,7 +568,8 @@ fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assemb
     let mut meshes: Vec<MeshEntry> = Vec::new();
     let mut mesh_origins: Vec<MeshOrigin> = Vec::new();
     // The base records of each (BSP, mesh), shared by the meshes lit alike.
-    let mut shared: HashMap<(BspIndex, u16), (Arc<[u8]>, Arc<[u32]>)> = HashMap::new();
+    type SharedRecords = HashMap<(BspIndex, u16), (Arc<[u8]>, Arc<[u32]>)>;
+    let mut shared: SharedRecords = HashMap::new();
     // A shared mesh per (BSP, mesh, lighting).
     let mut shared_meshes: HashMap<(BspIndex, u16, Halo3Lighting), MeshId> = HashMap::new();
     let base_of = |bsp: BspIndex| out.material_base.iter().find(|(b, _)| *b == bsp).map_or(0, |&(_, base)| base);

@@ -837,7 +837,7 @@ mod tests {
             let dir = std::path::PathBuf::from(dir);
             let _ = std::fs::create_dir_all(&dir);
             let name = scenario.rsplit('\\').next().unwrap_or(scenario);
-            let _ = image::RgbaImage::from_raw(GATE_SIZE[0], GATE_SIZE[1], with_objects.clone()).map(|image| image.save(dir.join(format!("level_{name}_objects.png"))));
+            let _ = image::RgbaImage::from_raw(GATE_SIZE[0], GATE_SIZE[1], with_objects).map(|image| image.save(dir.join(format!("level_{name}_objects.png"))));
         }
         assert!(differing > 0, "{scenario}: leaving the objects out must change the picture");
     }

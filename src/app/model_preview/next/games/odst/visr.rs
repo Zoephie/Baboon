@@ -520,7 +520,7 @@ mod tests {
         eprintln!("NOTE vision mode: pings {:?}, classes {:?}, overlay {:?}, mask {:?}", mode.pings, mode.classes, mode.camera_fx_overlay, mode.mask_bitmap);
         assert!(ping.radius > 0.0, "a flying-camera radius");
         assert!(mode.classes[WORLD_CLASS].default_color.is_some(), "the world's colour function reads");
-        let c = VisrOverlay::still(mode.clone()).constants();
+        let c = VisrOverlay::still(mode).constants();
         eprintln!("NOTE world colours {:?}, falloff {:?}, ping {:?}", c.colors[WORLD_CLASS], c.falloff, c.ping);
         assert!(c.colors[WORLD_CLASS][0][..3].iter().any(|x| *x > 0.0), "the world class draws a colour");
     }

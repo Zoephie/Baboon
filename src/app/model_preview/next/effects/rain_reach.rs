@@ -429,7 +429,7 @@ mod tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &file);
             return;
         }
-        let source = LevelSource { tags_root: tags.clone(), game: GameId::HaloReach, definitions_root: crate::core::bundled::locate_definitions_root() };
+        let source = LevelSource { tags_root: tags, game: GameId::HaloReach, definitions_root: crate::core::bundled::locate_definitions_root() };
         let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
         let reader = TagReader::new(&source.tag_source());
         let mut warnings = Vec::new();
@@ -456,7 +456,7 @@ mod tests {
         let stops = scene.reach.as_ref().map_or(0.0, |part| part.camera_fx.stops());
         let rain = ReachRainLayer::build(&reader, params.clone(), noise.as_deref(), Arc::clone(&occluders), &start_view, stops, &mut scene.scene);
         let roofed = {
-            let p = params.clone();
+            let p = params;
             // Wide enough for the cameras 30 wu off too.
             let roof = roof_over(start_view.position, p.occlusion_size + 40.0);
             ReachRainLayer::build(&reader, p, noise.as_deref(), Arc::from(vec![roof]), &start_view, stops, &mut scene.scene)
@@ -487,7 +487,7 @@ mod tests {
             }
             last.expect("a round")
         };
-        let differing = |a: &[u8], b: &[u8]| a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(x, y)| x[..3] != y[..3]).count();
+        let differing = |a: &[u8], b: &[u8]| a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()).filter(|(x, y)| x[..3] != y[..3]).count();
         // The starting camera, turned and lowered; then the same from 30 wu
         // off each way (the start may stand under one of m30's rain blockers).
         let mut cameras = Vec::new();
@@ -495,7 +495,7 @@ mod tests {
             let mut position = start.position;
             position.x += dx;
             position.y += dy;
-            for (yaw, pitch) in [(0.0, start.pitch), (1.57, 0.0), (3.14, 0.0), (-1.57, 0.0), (0.0, -0.5)] {
+            for (yaw, pitch) in [(0.0, start.pitch), (1.57, 0.0), (std::f32::consts::PI, 0.0), (-1.57, 0.0), (0.0, -0.5)] {
                 cameras.push(crate::app::model_preview::next::camera::FreeCamera { position, yaw: start.yaw + yaw, pitch, ..start });
             }
         }
@@ -526,7 +526,7 @@ mod tests {
             assert_eq!(differing(&bare, &covered), 0, "control: the roofed rain draws nothing");
             if let Ok(dir) = std::env::var("BABOON_APP_SHOTS") {
                 let path = std::path::Path::new(&dir).join(format!("level_reach_m30_rain_{:.0}.png", camera.yaw * 100.0));
-                if let Some(image) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], wet.clone()) {
+                if let Some(image) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], wet) {
                     let _ = image.save(&path);
                 }
             }

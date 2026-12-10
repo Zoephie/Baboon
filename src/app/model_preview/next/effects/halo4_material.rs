@@ -982,8 +982,8 @@ fn pass_textures(interface: &WgpuInterface, textures: &[Gen3Texture], depth: Opt
     let resolved: Vec<(MaterialTexture, u32)> = bindings.iter().map(|binding| (bound_texture(textures, &binding.name, binding.kind, depth), binding.sampler_slot)).collect();
     resolved
         .iter()
-        .enumerate()
-        .map(|(_, (texture, _))| texture.clone())
+        
+        .map(|(texture, _)| texture.clone())
         .collect()
 }
 
@@ -1619,7 +1619,7 @@ mod gate {
         let mut set = ParticleSet::new("halo4 gate".to_owned(), frame.preview.particles.clone(), IDENTITY_TRANSFORM);
         set.values = values;
         set.ground = particle_ground(&frame.preview);
-        set.bones = frame.bones.clone();
+        set.bones.clone_from(&frame.bones);
         set.load = frame.geometry_id;
         set.advance_to(frame.time, camera_view_frame(&frame.camera).eye);
         set
@@ -1708,7 +1708,7 @@ mod gate {
                 eprintln!("NOTE {model}: ours red {}..{}: {count} px, {misses} misses, mean ours-GL red {:.2}", bin * 16, bin * 16 + 15, *sum as f64 / *count as f64);
             }
         }
-        worst.sort_by(|x, y| y.0.cmp(&x.0));
+        worst.sort_by_key(|x| std::cmp::Reverse(x.0));
         let width = SHOT_SIZE[0] as usize;
         for &(by, at) in worst.iter().take(6) {
             let acc: Vec<f32> = hdr[at * 4..at * 4 + 4].iter().map(|bits| half_to_f32(*bits)).collect();
@@ -1725,7 +1725,7 @@ mod gate {
     fn drawn_match(gl: &[u8], wgpu: &[u8], background: [u8; 3]) -> (usize, usize) {
         let drawn = |pixel: &[u8]| pixel[..3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1);
         let (mut union, mut matched) = (0, 0);
-        for (a, b) in gl.chunks_exact(4).zip(wgpu.chunks_exact(4)) {
+        for (a, b) in gl.as_chunks::<4>().0.iter().zip(wgpu.as_chunks::<4>().0.iter()) {
             if drawn(a) || drawn(b) {
                 union += 1;
                 if a.iter().zip(b).all(|(x, y)| f32::from(x.abs_diff(*y)) / 255.0 <= TOLERANCE) {
@@ -1746,7 +1746,7 @@ mod gate {
         let (mut gl_only, mut ours_only, mut both, mut large) = (0usize, 0usize, 0usize, 0usize);
         let mut sum = [0i64; 4];
         let mut diff = vec![0u8; gl.len()];
-        for ((a, b), out) in gl.chunks_exact(4).zip(ours.chunks_exact(4)).zip(diff.chunks_exact_mut(4)) {
+        for ((a, b), out) in gl.as_chunks::<4>().0.iter().zip(ours.as_chunks::<4>().0.iter()).zip(diff.as_chunks_mut::<4>().0.iter_mut()) {
             let differs = a.iter().zip(b).any(|(x, y)| x.abs_diff(*y) > tolerance);
             if !differs {
                 out[3] = 255;
@@ -1879,7 +1879,7 @@ mod gate {
         // go, the fade's decode is what differs.
         {
             let mut plain = copy_scene(&base);
-            let mut plain_visible = base_visible.clone();
+            let mut plain_visible = base_visible;
             let plain_layer = EffectsLayer::attach(vec![frame_set(frame)], &mut plain, &view, None);
             let plain_parts = H4ParticleParts::attach(&plain_layer, &mut plain, &mut shaders, &view, None, DepthConvention::GlFixup);
             plain_parts.register(&mut caches.shaders);
@@ -1896,7 +1896,7 @@ mod gate {
                 let mut alone = visible.clone();
                 alone.instances.retain(|entry| !parts.instances().contains(entry) || *entry == instance);
                 let (one, _) = draw_scene(gpu, &mut caches, &desc, &scene, &alone, &view);
-                let changed = one.chunks_exact(4).zip(ours.chunks_exact(4)).filter(|(a, b)| a != b).count();
+                let changed = one.as_chunks::<4>().0.iter().zip(ours.as_chunks::<4>().0.iter()).filter(|(a, b)| a != b).count();
                 eprintln!("NOTE {model}: slot {at} alone leaves {changed} pixels unlike the whole frame");
                 alones.push(one);
             }

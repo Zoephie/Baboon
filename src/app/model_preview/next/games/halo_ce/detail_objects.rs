@@ -285,7 +285,8 @@ pub(in crate::app::model_preview) fn ce_place_detail_objects(builder: &mut CeStr
     let mut plates: HashMap<u8, Option<SpritePlate>> = HashMap::new();
     let mut materials: HashMap<(u8, usize), Option<MaterialId>> = HashMap::new();
     // (layer, page, cell) → vertices, bounds.
-    let mut groups: Vec<((u8, usize, [i16; 3]), Vec<u8>, Aabb)> = Vec::new();
+    type DetailGroup = ((u8, usize, [i16; 3]), Vec<u8>, Aabb);
+    let mut groups: Vec<DetailGroup> = Vec::new();
     let mut index_of: HashMap<(u8, usize, [i16; 3]), usize> = HashMap::new();
     for bsp in &assembly.bsps {
         for instance in &bsp.detail_objects.instances {

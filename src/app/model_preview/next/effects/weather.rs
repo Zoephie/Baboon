@@ -516,7 +516,7 @@ mod tests {
             (0..feed.with_set(|set| set.len()))
                 .flat_map(|part| {
                     let data = feed.corners(part, view);
-                    data.bytes.chunks_exact(CORNER_BYTES).map(|v| std::array::from_fn(|k| f32::from_le_bytes(v[k * 4..k * 4 + 4].try_into().expect("four bytes")))).collect::<Vec<[f32; 3]>>()
+                    data.bytes.as_chunks::<CORNER_BYTES>().0.iter().map(|v| std::array::from_fn(|k| f32::from_le_bytes(v[k * 4..k * 4 + 4].try_into().expect("four bytes")))).collect::<Vec<[f32; 3]>>()
                 })
                 .collect()
         };

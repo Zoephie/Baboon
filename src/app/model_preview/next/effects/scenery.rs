@@ -149,7 +149,7 @@ mod tests {
         let request = LevelRequest {
             tags_root: tags.clone(),
             game: GameId::Halo3,
-            definitions_root: definitions.clone(),
+            definitions_root: definitions,
             scenario: "levels\\dlc\\spacecamp\\spacecamp".to_owned(),
             document: None,
             selection: None,

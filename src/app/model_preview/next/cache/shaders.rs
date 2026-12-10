@@ -55,11 +55,15 @@ pub struct StandardLayout {
     pub groups: [Arc<wgpu::BindGroupLayout>; 4],
 }
 
+/// A [`StandardLayout`]'s key: the texture kinds, their sampler slots, the
+/// unfilterable mask and the storage buffer count.
+type LayoutKey = (Vec<TextureKind>, Vec<u32>, u64, u32);
+
 /// Shader stages and layouts.
 #[derive(Default)]
 pub struct ShaderCache {
     stages: HashMap<ShaderId, ShaderStage>,
-    layouts: HashMap<(Vec<TextureKind>, Vec<u32>, u64, u32), Arc<StandardLayout>>,
+    layouts: HashMap<LayoutKey, Arc<StandardLayout>>,
     full_screen: HashMap<usize, Arc<wgpu::BindGroupLayout>>,
 }
 

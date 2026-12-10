@@ -64,6 +64,7 @@ impl TranslatedFxShader {
     /// through an `out` parameter (`eff_common.h`'s `void main(PS_INPUT i,
     /// out float4 oColor : SV_TARGET)`): `call` writes `fx_out`, as
     /// `pixel_main(i, fx_out)`.
+    #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
     pub(crate) fn entry_writing(&self, call: &str) -> String {
         format!(
             "{}void main() {{\n    PS_INPUT i = {};\n    vec4 fx_out = vec4(0.0);\n    {call};\n    out_color = fx_out;\n}}\n",

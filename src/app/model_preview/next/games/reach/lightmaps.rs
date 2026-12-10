@@ -101,7 +101,7 @@ pub fn per_vertex_lighting_offset_signed(x: f32, hdr_scale: f32) -> [f32; 4] {
 pub fn pack_per_vertex_probes(probes: &[[u8; 6]]) -> Vec<u32> {
     let mut bytes: Vec<u8> = probes.iter().flatten().copied().collect();
     bytes.resize(bytes.len().div_ceil(4) * 4, 0);
-    bytes.chunks_exact(4).map(|word| u32::from_le_bytes([word[0], word[1], word[2], word[3]])).collect()
+    bytes.as_chunks::<4>().0.iter().map(|word| u32::from_le_bytes([word[0], word[1], word[2], word[3]])).collect()
 }
 
 /// `fetch_stream` on the CPU (kit `lightmap_sampling.fx`, DX11 path): probe

@@ -1293,15 +1293,16 @@ mod tests {
                 tags,
                 pick,
             };
-            let mut scene = Scene::default();
-            scene.bounds = ground.bounds.union(cube.bounds);
-            scene.meshes = vec![MeshEntry { desc: ground }, MeshEntry { desc: cube }];
-            scene.materials = vec![MaterialEntry { passes: Arc::new(PlainMaterial::new([0.8, 0.8, 0.8, 1.0])) }];
-            scene.instances = vec![
-                place(0, 0.0, DrawableTags::STRUCTURE, PickId::instance(0)),
-                place(1, 1.0, DrawableTags::OBJECT, PickId::object(0)),
-            ];
-            scene
+            Scene {
+                bounds: ground.bounds.union(cube.bounds),
+                meshes: vec![MeshEntry { desc: ground }, MeshEntry { desc: cube }],
+                materials: vec![MaterialEntry { passes: Arc::new(PlainMaterial::new([0.8, 0.8, 0.8, 1.0])) }],
+                instances: vec![
+                    place(0, 0.0, DrawableTags::STRUCTURE, PickId::instance(0)),
+                    place(1, 1.0, DrawableTags::OBJECT, PickId::object(0)),
+                ],
+                ..Scene::default()
+            }
         }
     }
 
@@ -1459,7 +1460,7 @@ mod tests {
         assert!(light > 0.1, "the open ground is drawn");
         assert!(dark < 0.5 * light, "the shadow darkens the ground under the cube");
         // Control: the map from no caster.
-        let mut empty = stages.clone();
+        let mut empty = stages;
         if let Some(view) = &mut empty[0].view {
             Arc::make_mut(view).visible = Some(VisibleSet { instances: Vec::new(), objects: Vec::new() });
         }

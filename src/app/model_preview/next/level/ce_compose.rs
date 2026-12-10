@@ -590,7 +590,7 @@ mod tests {
             }
             let stride = desc.layout.stride as usize;
             let read = |vertex: u32, offset: usize| [0, 1, 2].map(|k| float(&desc.vertices, vertex as usize * stride + offset + 4 * k));
-            for tri in desc.indices.chunks_exact(3).take(256) {
+            for tri in desc.indices.as_chunks::<3>().0.iter().take(256) {
                 let (a, b, c) = (read(tri[0], 0), read(tri[1], 0), read(tri[2], 0));
                 sum += dot(cross(sub(b, a), sub(c, a)), read(tri[0], 12));
             }
@@ -670,7 +670,7 @@ mod tests {
                 let answers = scene.scene.materials.get(part.material.0 as usize).is_some_and(|m| m.passes.pass(entry, VertexKind::World).is_some());
                 let range = part.index_start as usize..(part.index_start + part.index_count) as usize;
                 let Some(indices) = desc.indices.get(range).filter(|_| answers) else { continue };
-                for tri in indices.chunks_exact(3) {
+                for tri in indices.as_chunks::<3>().0 {
                     let (a, b, c) = (read(tri[0]), read(tri[1]), read(tri[2]));
                     if [a, b, c].iter().any(|&p| (dot(n, p) - plane[3]).abs() > 0.01) {
                         continue;
@@ -765,7 +765,7 @@ mod tests {
         plain.stages.retain(|s| s.name != "mirror view" && s.name != "mirror reflections" && s.name != "mirror glass");
         plain.targets.truncate(1);
         let (without, _) = draw(&plain);
-        let differ = |a: &[u8], b: &[u8]| a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(a, b)| a[..3].iter().zip(&b[..3]).any(|(p, q)| p.abs_diff(*q) > 2)).count();
+        let differ = |a: &[u8], b: &[u8]| a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).filter(|(a, b)| a[..3].iter().zip(&b[..3]).any(|(p, q)| p.abs_diff(*q) > 2)).count();
         let changed = differ(&with, &without);
         eprintln!("NOTE {name}: the mirror changes {changed} pixels");
         if changed <= 200 {
@@ -795,9 +795,9 @@ mod tests {
                 stats.frame_textures.saturating_sub(less.frame_textures)
             );
             let pixels = (mirror_image.len() / 4).max(1) as f64;
-            let mean: Vec<f64> = (0..3).map(|k| mirror_image.chunks_exact(4).map(|p| f64::from(p[k])).sum::<f64>() / pixels).collect();
+            let mean: Vec<f64> = (0..3).map(|k| mirror_image.as_chunks::<4>().0.iter().map(|p| f64::from(p[k])).sum::<f64>() / pixels).collect();
             let first = mirror_image.get(..4).map(<[u8]>::to_vec).unwrap_or_default();
-            let unlike_corner = mirror_image.chunks_exact(4).filter(|p| p[..3].iter().zip(&first).any(|(a, b)| a.abs_diff(*b) > 2)).count();
+            let unlike_corner = mirror_image.as_chunks::<4>().0.iter().filter(|p| p[..3].iter().zip(&first).any(|(a, b)| a.abs_diff(*b) > 2)).count();
             eprintln!("NOTE {name}: probe: the mirror target's mean rgb {mean:?}, {unlike_corner} pixels unlike its corner {first:?}");
             let one = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
             let always = CompareKey::new(wgpu::CompareFunction::Always);
@@ -827,7 +827,7 @@ mod tests {
                     let stride = desc.layout.stride as usize;
                     let (mut inside, mut behind, mut front, mut back) = (0, 0, 0, 0);
                     let range = part.index_start as usize..(part.index_start + part.index_count) as usize;
-                    for (t, tri) in desc.indices.get(range).unwrap_or_default().chunks_exact(3).enumerate() {
+                    for (t, tri) in desc.indices.get(range).unwrap_or_default().as_chunks::<3>().0.iter().enumerate() {
                         let clips: Vec<[f32; 4]> = tri.iter().map(|&v| view.clip([0, 1, 2].map(|k| float(&desc.vertices, v as usize * stride + 4 * k)))).collect();
                         let ndc: Vec<[f32; 3]> = clips.iter().map(|c| [c[0] / c[3], -c[1] / c[3], c[2] / c[3]]).collect();
                         if clips.iter().any(|c| c[3] <= 0.0) {
@@ -857,7 +857,7 @@ mod tests {
                             continue;
                         }
                         let os = od.layout.stride as usize;
-                        for tri in od.indices.chunks_exact(3) {
+                        for tri in od.indices.as_chunks::<3>().0 {
                             let n: Vec<[f32; 3]> = tri
                                 .iter()
                                 .map(|&v| {
@@ -900,11 +900,31 @@ mod tests {
                     }
                 }
             }
+            // What is drawn over the reflection afterwards: the same frames
+            // without the fog stage (the fog pass blends ONE, INVSRCALPHA on
+            // the same pixels, depth EQUAL; at F = 1 it replaces them), and
+            // the view's fog constants.
+            {
+                let mut fogless = frame.clone();
+                fogless.stages.retain(|s| s.name != "fog");
+                let mut fogless_plain = plain.clone();
+                fogless_plain.stages.retain(|s| s.name != "fog");
+                let (a, _) = draw(&fogless);
+                let (b, _) = draw(&fogless_plain);
+                let fog = ce.view.fog(&view);
+                eprintln!(
+                    "NOTE {name}: probe: without the fog stage the mirror changes {} pixels; fog {:?}, vertex {:?}, pass {:?}",
+                    differ(&a, &b),
+                    fog,
+                    fog.vertex_constants(),
+                    fog.structure_fog_pass_constants()
+                );
+            }
             // What the reflection lands on: the frame without the mirror
             // stages (a near-black floor hides a zero or NaN output).
             let count = (without.len() / 4).max(1) as f64;
-            let floor_mean: Vec<f64> = (0..3).map(|k| without.chunks_exact(4).map(|p| f64::from(p[k])).sum::<f64>() / count).collect();
-            let dark = without.chunks_exact(4).filter(|p| p[..3].iter().all(|&c| c <= 3)).count();
+            let floor_mean: Vec<f64> = (0..3).map(|k| without.as_chunks::<4>().0.iter().map(|p| f64::from(p[k])).sum::<f64>() / count).collect();
+            let dark = without.as_chunks::<4>().0.iter().filter(|p| p[..3].iter().all(|&c| c <= 3)).count();
             eprintln!("NOTE {name}: probe: the frame without the mirror: mean rgb {floor_mean:?}, {dark} pixels at or below 3");
             for (label, state) in probes {
                 let mut probe = frame.clone();
@@ -996,7 +1016,7 @@ mod tests {
                 }
                 last.expect("a round")
             };
-            let differing = |a: &[u8], b: &[u8]| a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(x, y)| x[..3].iter().zip(&y[..3]).any(|(p, q)| p.abs_diff(*q) > 2)).count();
+            let differing = |a: &[u8], b: &[u8]| a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).filter(|(x, y)| x[..3].iter().zip(&y[..3]).any(|(p, q)| p.abs_diff(*q) > 2)).count();
             let check = |stats: &FrameStats, what: &str, failures: &mut Vec<String>| {
                 eprintln!(
                     "NOTE {name} {what}: {} draws, {} waiting, {} failed, {} without pass, {} layout mismatches, {} missing textures, errors {:?}",

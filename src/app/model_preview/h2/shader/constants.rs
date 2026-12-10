@@ -110,6 +110,7 @@ pub(in crate::app::model_preview) type H2Map = (std::sync::Arc<Image>, Option<st
 /// Turn a resolved pass into what the renderer draws. `bitmap` decodes a map
 /// by path in the shape its sampler wants; `scale` gives a parameter's tiling.
 /// Its maps carry no stored levels: [`prepare_draw_pass_stored`] with them.
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app) fn prepare_draw_pass(
     pass: &Dx9Pass,
     psh: &str,
