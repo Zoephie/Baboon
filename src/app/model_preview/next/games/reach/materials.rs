@@ -42,7 +42,7 @@ use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, 
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo3::materials::{
-    ALBEDO, MemberValue, camera_matrices, level_global, material_texture, node_rows, pass_state, patch_stage, sampler_groups, write_member,
+    ALBEDO, BoundTexture, MemberValue, camera_matrices, level_global, material_texture, node_rows, pass_state, patch_stage, sampler_groups, write_member,
 };
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Vertex;
 use crate::app::model_preview::next::gpu::ShaderId;
@@ -51,7 +51,8 @@ use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, InstanceLighting, MaterialPasses, PassRef, VertexKind};
 use crate::app::model_preview::reach::lighting::{ReachObjectLighting, reach_object_lighting};
 use crate::core::hlsl::emit::Stage;
-use crate::core::shader_interface::{UniformBlock, ValueType, WgpuInterface};
+use crate::app::model_preview::common::image::Image;
+use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, UniformBlock, ValueType, WgpuInterface};
 
 /// The material's lit pass (see the module doc): opaque parts into the
 /// accumulation after the albedo pass, blended parts among the transparents.
@@ -143,7 +144,7 @@ pub fn reach_entries(entry_points: &[String], blend: Gen3Blend) -> Option<Vec<(E
 /// name: `reach_frame_value`'s rules with a level's light in place of the
 /// preview's, then Halo 3's frame constants (`level_global`) for the rest,
 /// but never Halo 3's lighting constants past the four vMF.
-pub fn reach_level_global(name: &str, view: &View, light: Option<&ReachObjectLighting>) -> Option<Gen3Value> {
+pub(in crate::app::model_preview) fn reach_level_global(name: &str, view: &View, light: Option<&ReachObjectLighting>) -> Option<Gen3Value> {
     let floats = |value: [f32; 4]| Some(Gen3Value::Floats(value));
     let fallback = reach_object_lighting(0.0);
     let light = light.unwrap_or(&fallback);
@@ -172,6 +173,23 @@ pub fn reach_level_global(name: &str, view: &View, light: Option<&ReachObjectLig
         "object_velocity" | "antialias_scalars" => floats([0.0; 4]),
         _ => level_global(name, view, None),
     }
+}
+
+/// The texture binding `name` of `kind` reads, the GL preview's way
+/// (`draw_pass`'s texture loop): a 2D-array binding always reads the black
+/// array (`TextureKind::FlatArray => black_array`: the kit's arrays are the
+/// game's own, never authored), and a material map whose image is of
+/// another kind than the binding reads the binding kind's fallback, as GL's
+/// unit of that target does; anything else is B-5's `material_texture`.
+fn bound_texture(gen3: &Gen3Material, name: &str, kind: InterfaceTextureKind, frame: Option<usize>) -> BoundTexture {
+    let image_kind = gen3.textures.iter().find(|texture| texture.uniform == name).map(|texture| match &*texture.image {
+        Image::Flat(_) => InterfaceTextureKind::D2,
+        Image::Cube { .. } => InterfaceTextureKind::Cube,
+        Image::Volume { .. } => InterfaceTextureKind::D3,
+    });
+    let fallback = kind == InterfaceTextureKind::D2Array || image_kind.is_some_and(|image| image != kind);
+    // No uniform and no frame target is named "": the fallback of `kind`.
+    material_texture(gen3, if fallback { "" } else { name }, kind, frame)
 }
 
 /// What one Reach object's passes read this frame (the object view's, or a
@@ -347,7 +365,7 @@ impl ReachMaterial {
 
     /// A level's object lighting: a draw lit by `InstanceLighting::Probe(i)`
     /// reads light `i`.
-    pub fn set_lights(&self, lights: Arc<[ReachObjectLighting]>) {
+    pub(in crate::app::model_preview) fn set_lights(&self, lights: Arc<[ReachObjectLighting]>) {
         *self.lights.lock().unwrap_or_else(PoisonError::into_inner) = Some(lights);
     }
 
@@ -391,7 +409,7 @@ impl ReachMaterial {
             .iter()
             .map(|binding| {
                 let frame = self.animated_frame(&binding.name, values);
-                (material_texture(&self.gen3, &binding.name, binding.kind, frame), binding.sampler_slot)
+                (bound_texture(&self.gen3, &binding.name, binding.kind, frame), binding.sampler_slot)
             })
             .collect();
         resolved

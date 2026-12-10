@@ -131,6 +131,8 @@ pub struct Halo3Part {
     pub rig: Option<Arc<super::halo3_compose::LevelRig>>,
     /// An ODST level's additions.
     pub odst: Option<OdstPart>,
+    /// Wall time per step of the dressing, in order.
+    pub timings: Vec<(&'static str, std::time::Duration)>,
 }
 
 impl LevelScene {
@@ -530,6 +532,7 @@ fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assemb
     use crate::app::model_preview::next::scene::VertexKind;
 
     use crate::app::model_preview::next::games::halo3::cubemaps::{Halo3Cubemaps, instance_cubemap, structure_part_cubemap};
+    let mut timings = Timings::start();
     let mut warnings = Vec::new();
     let mut state = halo3_level_state(level, assembly, source, &mut warnings);
     state.cubemaps = Halo3Cubemaps::new(level);
@@ -539,6 +542,7 @@ fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assemb
     }
     state.source = Some(source.clone());
     let state = Arc::new(state);
+    timings.step("level state (skies, cubemap counts)");
     let mut builder = Halo3MaterialBuilder::new(&source.tag_source(), &source.definitions_root, Arc::clone(&state));
     let game = level.scenario.game;
     let mut meshes: Vec<MeshEntry> = Vec::new();
@@ -697,10 +701,13 @@ fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assemb
         }
     }
     let material_origin = builder.origins();
+    timings.step("structure meshes and material requests");
     let (mut materials, mut shaders, stats, built) = builder.finish_with_methods();
+    timings.step("structure materials (methods read, passes translated)");
     let odst = odst.map(|odst| {
         let mut notes = Vec::new();
         let wrapped = odst_wrap(&mut materials, &built, source, &state, &mut notes);
+        timings.step("odst stipple passes");
         let (visr, overlay) = odst_visr(source, odst, &mut notes);
         OdstPart { visr, overlay, show_visr: AtomicBool::new(false), visible: RwLock::new(None), wrapped, notes }
     });
@@ -715,6 +722,7 @@ fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assemb
         ..Default::default()
     };
     let composed = super::halo3_compose::compose_halo3_layers(level, assembly, source, &state, &mut composed_scene);
+    timings.extend(&composed.timings);
     out.scene = composed_scene.scene;
     // Name every layer instance and mesh, so the origins cover the scene
     // (picking names layer drawables by them).
@@ -737,7 +745,37 @@ fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assemb
         layers: composed_scene.layers,
         rig: composed.rig,
         odst,
+        timings: timings.done(),
     });
+}
+
+/// Wall time per load step, for the gates' reports.
+pub struct Timings {
+    last: std::time::Instant,
+    steps: Vec<(&'static str, std::time::Duration)>,
+}
+
+impl Timings {
+    pub fn start() -> Self {
+        Self { last: std::time::Instant::now(), steps: Vec::new() }
+    }
+
+    /// Close the step `name` (the time since the last).
+    pub fn step(&mut self, name: &'static str) {
+        let now = std::time::Instant::now();
+        self.steps.push((name, now - self.last));
+        self.last = now;
+    }
+
+    /// Steps timed elsewhere, taking their time as this one's.
+    pub fn extend(&mut self, steps: &[(&'static str, std::time::Duration)]) {
+        self.steps.extend_from_slice(steps);
+        self.last = std::time::Instant::now();
+    }
+
+    pub fn done(self) -> Vec<(&'static str, std::time::Duration)> {
+        self.steps
+    }
 }
 
 /// Extend `out`'s origins over the layers `spans` place (each span's

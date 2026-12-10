@@ -59,6 +59,9 @@ pub struct LoadedLevel {
     /// An ODST level's own: its vision mode and VISR classes (O-E), and the
     /// script-placed objects added when asked.
     pub odst: Option<OdstLoaded>,
+    /// Wall time per load step (engine load, assembly, scene and its
+    /// dressing's own steps), in order.
+    pub steps: Vec<(&'static str, Duration)>,
 }
 
 /// What an ODST load keeps beyond Halo 3's assembly.
@@ -122,8 +125,10 @@ pub fn load_level_with(request: LevelRequest, options: LevelOptions) -> LevelLoa
     if let Some(document) = document {
         provider = provider.with_document("scenario", &scenario, document);
     }
+    let mut timings = super::scene_build::Timings::start();
     let mut level = level_load(&mut provider, &scenario, selection, &CreationOptions::default())
         .map_err(|error| describe_level_error(&error))?;
+    timings.step("engine level_load");
     // The game frame's assembly (every builder: object lighting, decals,
     // decorators), materials and layers are read and translated here, on
     // the worker.
@@ -136,17 +141,27 @@ pub fn load_level_with(request: LevelRequest, options: LevelOptions) -> LevelLoa
             let facts = odst_script_facts_load(&mut provider, &scenario, &mut warnings);
             odst_add_script_placed_objects(&mut level, &facts)
         });
+        timings.step("odst script-placed objects");
         let odst = odst_level_assembly_with(&level, &mut provider, &AssemblyOptions::default());
+        timings.step("odst level assembly (engine)");
         let scene = build_odst_level_scene(&level, &source, &odst);
+        timings.step("scene build and dressing");
         let OdstLevelAssembly { assembly, vision_mode, visr_classes } = odst;
         (Some(assembly), scene, Some(OdstLoaded { vision_mode, visr_classes, script_placed, warnings }))
     } else {
         let assembly = (level.scenario.game == GameId::Halo3)
             .then(|| halo3_level_assembly_with(&level, &mut provider, &AssemblyOptions::default()));
+        timings.step("halo3 level assembly (engine)");
         let scene = build_level_scene_with(&level, assembly.as_ref().map(|a| (&source, a)));
+        timings.step("scene build and dressing");
         (assembly, scene, None)
     };
     let scene = Arc::new(scene);
+    let mut steps = timings.done();
+    // The dressing's own steps, inside "scene build and dressing".
+    if let Some(halo3) = &scene.halo3 {
+        steps.extend_from_slice(&halo3.timings);
+    }
     Ok(Arc::new(LoadedLevel {
         id: NEXT_LEVEL_ID.fetch_add(1, Ordering::Relaxed),
         level,
@@ -156,6 +171,7 @@ pub fn load_level_with(request: LevelRequest, options: LevelOptions) -> LevelLoa
         elapsed: started.elapsed(),
         reads: std::mem::take(&mut provider.reads),
         odst,
+        steps,
     }))
 }
 
@@ -706,6 +722,9 @@ mod tests {
         for note in halo3.notes.iter().take(25) {
             println!("  NOTE {note}");
         }
+        for (step, took) in &loaded.steps {
+            println!("  STEP {took:>10.3?} {step}");
+        }
         let frame = loaded.scene.frame(DebugColour::Game);
         println!("  stages: {:?}", frame.stages.iter().map(|s| s.name).collect::<Vec<_>>());
         let mut resources = crate::app::model_preview::next::host::egui::ViewportResources::new(&gpu, wgpu::TextureFormat::Rgba8Unorm);
@@ -747,15 +766,39 @@ mod tests {
                 object_view = Some((camera, visible.visible, pixels));
             }
         }
-        // Control: the object view without its objects must differ.
-        let (camera, visible, with_objects) = object_view.expect("the object view");
-        let objects_out = VisibleSet {
-            instances: visible.instances.iter().copied().filter(|&(i, _)| !scene.instances[i as usize].tags.intersects(DrawableTags::OBJECT)).collect(),
-            objects: Vec::new(),
-        };
-        let without = draw_visible(&gpu, &mut resources, &loaded, camera, &objects_out, frame_nr, DebugColour::Game);
-        let differing = with_objects.as_chunks::<4>().0.iter().zip(without.as_chunks::<4>().0).filter(|(a, b)| a != b).count();
-        println!("  objects left out: {differing} px differ");
+        // Control: an object view without its objects must differ. The
+        // camera `camera_at_instance` makes stands off the object's bounds
+        // from the south-west; in a closed campaign space (040_voi) it can
+        // stand behind a wall that hides the object (voi's first object:
+        // 8 objects planned, 0 px changed). So objects are tried in turn,
+        // each from its own camera, until leaving the objects out changes
+        // the picture; at least one must. Leaving them out removes every
+        // OBJECT instance from the culled set (asserted).
+        let (mut camera, mut visible, mut with_objects) = object_view.expect("the object view");
+        let candidates: Vec<usize> = scene.instances.iter().enumerate().filter(|(_, i)| i.tags.intersects(DrawableTags::OBJECT)).map(|(k, _)| k).collect();
+        let mut differing = 0;
+        for (tried, &index) in candidates.iter().step_by((candidates.len() / 8).max(1)).take(8).enumerate() {
+            if tried > 0 {
+                camera = camera_at_instance(&loaded, index);
+                let mut cluster_state = blam_sim::visibility::visibility_collection::CameraClusterState::default();
+                visible = visible_level(&loaded.level, &loaded.scene, &camera, GATE_SIZE, true, &mut cluster_state).visible;
+                with_objects = draw_visible(&gpu, &mut resources, &loaded, camera, &visible, frame_nr, DebugColour::Game);
+                frame_nr += 1;
+            }
+            let objects_out = VisibleSet {
+                instances: visible.instances.iter().copied().filter(|&(i, _)| !scene.instances[i as usize].tags.intersects(DrawableTags::OBJECT)).collect(),
+                objects: Vec::new(),
+            };
+            assert!(objects_out.instances.iter().all(|&(i, _)| !scene.instances[i as usize].tags.intersects(DrawableTags::OBJECT)));
+            let removed = visible.instances.len() - objects_out.instances.len();
+            let without = draw_visible(&gpu, &mut resources, &loaded, camera, &objects_out, frame_nr, DebugColour::Game);
+            frame_nr += 1;
+            differing = with_objects.as_chunks::<4>().0.iter().zip(without.as_chunks::<4>().0).filter(|(a, b)| a != b).count();
+            println!("  objects left out beside instance {index}: {removed} object instances removed, {differing} px differ");
+            if differing > 0 {
+                break;
+            }
+        }
         if let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") {
             let dir = std::path::PathBuf::from(dir);
             let _ = std::fs::create_dir_all(&dir);
@@ -821,6 +864,9 @@ mod tests {
         for note in odst.notes.iter().take(15) {
             println!("  NOTE {note}");
         }
+        for (step, took) in &loaded.steps {
+            println!("  STEP {took:>10.3?} {step}");
+        }
         assert!(odst.wrapped > 0, "the opaque structure takes ODST's fade");
         assert!(odst.visr.is_some(), "sc100's vision mode reads");
         assert!(!odst.visr_shown(), "VISR is off until asked");
@@ -834,7 +880,6 @@ mod tests {
         let (plain, _) = draw_as(&gpu, &mut resources, &loaded, camera, true, 1, DebugColour::Game);
         let stats = resources.last_stats().cloned().unwrap_or_default();
         let stages = |loaded: &LoadedLevel| loaded.scene.frame(DebugColour::Game).stages.iter().map(|s| s.name).collect::<Vec<_>>();
-        let without = stages(&loaded);
         println!(
             "sc100 odst frame ({}): {} stages, {} draws, {} without pass, {} missing textures, {} colours, errors {:?}",
             gpu.adapter_key(),
@@ -849,8 +894,23 @@ mod tests {
         assert_eq!(stats.pipelines_failed, 0, "{:?}", stats.errors);
         assert_eq!(stats.layout_mismatches, 0);
         assert!(distinct(&plain) >= 32, "a flat picture ({} colours)", distinct(&plain));
+        // VISR reaches only its ping radius (default_vision_mode: 30 world
+        // units for every camera), and the starting camera frames the whole
+        // level from hundreds of units off, where VISR masks everything: the
+        // comparison is made beside an object (camera ~12 units from it).
+        let near = loaded
+            .scene
+            .scene
+            .instances
+            .iter()
+            .position(|i| i.tags.intersects(crate::app::model_preview::next::scene::DrawableTags::OBJECT))
+            .map_or(camera, |index| camera_at_instance(&loaded, index));
+        let (plain, _) = draw_as(&gpu, &mut resources, &loaded, near, true, 2, DebugColour::Game);
+        // Per-view stages (shadow casters, lights) follow the camera: the
+        // VISR-off stage list is this camera's.
+        let without = stages(&loaded);
         odst.set_visr(true);
-        let (visr, _) = draw_as(&gpu, &mut resources, &loaded, camera, true, 2, DebugColour::Game);
+        let (visr, _) = draw_as(&gpu, &mut resources, &loaded, near, true, 3, DebugColour::Game);
         let with = stages(&loaded);
         let differing = plain.as_chunks::<4>().0.iter().zip(visr.as_chunks::<4>().0).filter(|(a, b)| a != b).count();
         println!("sc100 VISR: {} stages (off {}), {differing} px differ", with.len(), without.len());

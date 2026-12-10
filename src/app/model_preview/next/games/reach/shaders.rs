@@ -302,7 +302,7 @@ mod tests {
                 }
             }
         }
-        let (mut passes, mut failures) = (0usize, Vec::new());
+        let (mut passes, mut failures, mut water) = (0usize, Vec::new(), 0usize);
         let mut pairs: BTreeSet<(u64, u64)> = BTreeSet::new();
         let mut entries: BTreeMap<String, usize> = BTreeMap::new();
         for (tag, (definition_path, options)) in &methods {
@@ -310,6 +310,12 @@ mod tests {
                 failures.push(format!("{tag}: {definition_path} did not read"));
                 continue;
             };
+            // Water draws on its own vertex type (MCC's type 18, stage 11:
+            // 3-reach-carryover.md section 4.5), never on world or rigid.
+            if definition.name == "water" {
+                water += 1;
+                continue;
+            }
             for entry in LEVEL_ENTRIES.iter().filter(|entry| definition.entry_points.iter().any(|known| known.as_str() == **entry)) {
                 for vertex in [Halo3Vertex::World, Halo3Vertex::Rigid] {
                     let made = shaders.method_pass(&definition, options, entry, vertex, &[]);
@@ -333,7 +339,7 @@ mod tests {
                 Err(error) => failures.push(format!("{shader:?}: {}", error.lines().take(4).collect::<Vec<_>>().join(" "))),
             }
         }
-        eprintln!("NOTE 20_sword_slayer: {bsps} BSPs, {} structure render methods; {passes} passes valid, {} distinct stage pairs, {} failed", methods.len(), pairs.len(), failures.len());
+        eprintln!("NOTE 20_sword_slayer: {bsps} BSPs, {} structure render methods ({water} water, on their own vertex, skipped); {passes} passes valid, {} distinct stage pairs, {} failed", methods.len(), pairs.len(), failures.len());
         for (entry, count) in &entries {
             eprintln!("NOTE 20_sword_slayer entry {entry}: {count}");
         }
@@ -365,7 +371,9 @@ mod tests {
         let lit = shaders.method_pass(&definition, &options, "static_sh", Halo3Vertex::Rigid, &[]).unwrap();
         assert_ne!(lit.vertex, albedo.vertex);
         assert!(shaders.method_pass(&definition, &options, "no_such_entry", Halo3Vertex::World, &[]).is_err());
-        let fog = shaders.explicit(ReachExplicit::ScreenAtmFog("default"), &[]).unwrap();
+        // The fog table entry: the other four need the emitter's struct cast
+        // (notes-r-b-reach.md).
+        let fog = shaders.explicit(ReachExplicit::ScreenAtmFog("albedo"), &[]).unwrap();
         assert_eq!(fog.layout, SCREEN_LAYOUT);
         validate(&shaders, &fog).unwrap();
         assert!(shaders.explicit(ReachExplicit::ScreenAtmFog("no_such_entry"), &[]).is_err(), "an entry the file lacks is refused");

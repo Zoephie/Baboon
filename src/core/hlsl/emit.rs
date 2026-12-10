@@ -1235,6 +1235,35 @@ impl<'a> Emitter<'a> {
 
     /// The GLSL value of `ty` built from the next scalars of `scalars`, as
     /// HLSL fills a flattened initializer list member by member.
+    /// `value`'s scalars in HLSL's flattened order, each as its own `Code`
+    /// (for a cast between structs; matrices are refused, none occur).
+    fn flattened_scalars(&mut self, value: &Code) -> Result<Vec<Code>, String> {
+        let at = |text: String, ty: Type| Code::new(text, ty);
+        match &value.ty {
+            Type::Scalar(_) => Ok(vec![value.clone()]),
+            Type::Vector(scalar, size) => {
+                Ok((0..*size).map(|i| at(format!("{}.{}", value.text, ["x", "y", "z", "w"][i]), Type::Scalar(*scalar))).collect())
+            }
+            Type::Array(element, Some(length)) => {
+                let mut out = Vec::new();
+                for i in 0..*length {
+                    out.extend(self.flattened_scalars(&at(format!("{}[{i}]", value.text), (**element).clone()))?);
+                }
+                Ok(out)
+            }
+            Type::Named(name) => {
+                self.use_struct(name)?;
+                let mut out = Vec::new();
+                for field in self.struct_fields(name)? {
+                    let ty = self.resolved(field)?;
+                    out.extend(self.flattened_scalars(&at(format!("{}.{}", value.text, field.name), ty))?);
+                }
+                Ok(out)
+            }
+            other => Err(format!("cannot flatten {other:?} for a struct cast")),
+        }
+    }
+
     fn init_from_scalars(&mut self, ty: &Type, scalars: &mut impl Iterator<Item = Code>) -> Result<String, String> {
         match ty {
             Type::Scalar(scalar) => self.next_scalar(*scalar, scalars),
@@ -1336,6 +1365,18 @@ impl<'a> Emitter<'a> {
             }
             (Type::Texture(kind), Type::Named(name)) if pair_kind(name) == Some(*kind) => {
                 done(value.text)
+            }
+            // HLSL's `(S)t` between structs: t's scalars in order fill S
+            // member by member (Reach's `(s_atmosphere_constants)k_vs_LUT_constants`).
+            // Neither side may be a texture-sampler pair.
+            (Type::Named(from), Type::Named(target)) if pair_kind(from).is_none() && pair_kind(target).is_none() => {
+                let from = from.clone();
+                let mut scalars = self.flattened_scalars(&value)?.into_iter();
+                let text = self.init_from_scalars(to, &mut scalars)?;
+                if scalars.next().is_some() {
+                    return Err(format!("casting {from:?} to {to:?}: the source has more scalars"));
+                }
+                done(text)
             }
             (from, _) => Err(format!("cannot convert {from:?} to {to:?}: {}", value.text)),
         }

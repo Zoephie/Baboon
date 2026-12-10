@@ -273,6 +273,8 @@ pub struct Halo3Composed {
     pub notes: Vec<String>,
     /// The lighting rig, also captured by `frame.per_view`.
     pub rig: Option<Arc<LevelRig>>,
+    /// Wall time per step.
+    pub timings: Vec<(&'static str, std::time::Duration)>,
 }
 
 fn add(scene: &mut Halo3Scene, layer: Layer, notes: &mut Vec<String>) {
@@ -289,6 +291,7 @@ pub fn compose_halo3_layers(
     scene: &mut Halo3Scene,
 ) -> Halo3Composed {
     let mut out = Halo3Composed::default();
+    let mut timings = super::scene_build::Timings::start();
     let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
     let tag_source = source.tag_source();
 
@@ -313,14 +316,17 @@ pub fn compose_halo3_layers(
         entry.passes = Arc::new(ObjectEntries { inner: Arc::clone(&entry.passes) });
     }
     scene.record_span("halo3 objects", first_instance, first_mesh);
+    timings.step("objects (placed, meshed, shaded)");
 
     // 2. B-8's layers.
     let targets = layer_targets();
     let mut materials = Halo3LayerMaterials::new(&tag_source, &source.definitions_root, Arc::clone(state));
     let water = water_inputs_load(&mut provider, level);
     add(scene, halo3_water_layer(level, &water, &mut materials, &targets), &mut out.notes);
+    timings.step("water");
     let systems = runtime_decal_inputs_load(&mut provider, level);
     add(scene, halo3_decals_layer(&assembly.decals, &systems, &mut materials, &targets), &mut out.notes);
+    timings.step("decals");
     let mut explicit = Halo3Shaders::new(&tag_source);
     let decorator_inputs = decorator_bake_inputs_load(&mut provider, level);
     let models = decorator_models_load(&mut provider, &decorator_inputs);
@@ -337,6 +343,7 @@ pub fn compose_halo3_layers(
         &sun,
     );
     add(scene, layer, &mut out.notes);
+    timings.step("decorators");
     if let Some(skya) = &assembly.atmosphere {
         match provider.read_tag(&skya.tag.group, &skya.tag.path) {
             Ok(tag) => {
@@ -356,6 +363,7 @@ pub fn compose_halo3_layers(
     }
     out.notes.extend(materials.failures.iter().cloned());
     out.shaders = std::mem::take(&mut materials.stages);
+    timings.step("patchy fog");
 
     // 3. B-7's lighting rig, over every caster above.
     let (palettes, palette_warnings) = structure_marker_light_palettes_load(level, &mut provider);
@@ -374,6 +382,8 @@ pub fn compose_halo3_layers(
     let (made, state) = (Arc::clone(&rig), Arc::clone(state));
     out.frame.per_view.push(Box::new(move |view: &View| made.stages(view, &state)));
     out.rig = Some(rig);
+    timings.step("lights, flares and the lighting rig");
+    out.timings = timings.done();
     out
 }
 
