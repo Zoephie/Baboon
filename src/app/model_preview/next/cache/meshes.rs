@@ -1,5 +1,137 @@
-//! Meshes on the GPU. Owned by B-2.
+//! Meshes on the GPU, one upload per definition however many instances
+//! place it, under the budget; and the buffers a frame streams (its uniform
+//! ring and instance records). Owned by B-2.
 
-/// Fields: B-2.
+use std::sync::Arc;
+
+use wgpu::util::DeviceExt;
+
+use super::budget::LruStore;
+use crate::app::model_preview::next::gpu::{FrameUniforms, Gpu, GpuTexture};
+use crate::app::model_preview::next::scene::MeshDesc;
+
+/// A mesh definition's identity: the address and length of its shared
+/// vertex and index arrays. The cache entry holds both arrays, so neither
+/// address can be reused while the entry lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MeshKey {
+    vertices: usize,
+    indices: usize,
+    len: usize,
+}
+
+impl MeshKey {
+    pub fn of(desc: &MeshDesc) -> Self {
+        Self {
+            vertices: desc.vertices.as_ptr() as usize,
+            indices: desc.indices.as_ptr() as usize,
+            len: desc.vertices.len() ^ (desc.indices.len() << 1),
+        }
+    }
+}
+
+/// A mesh's buffers.
+pub struct GpuMesh {
+    pub vertices: wgpu::Buffer,
+    pub indices: wgpu::Buffer,
+    /// The extra streams, in `MeshDesc::streams` order (`None` where the
+    /// stream has no bytes).
+    pub streams: Vec<Option<wgpu::Buffer>>,
+    pub bytes: u64,
+    _keep: (Arc<[u8]>, Arc<[u32]>),
+}
+
+/// What a frame streams to the GPU, kept from frame to frame.
 #[derive(Default)]
-pub struct MeshCache {}
+pub struct FrameBuffers {
+    pub uniforms: FrameUniforms,
+    /// The instance records (`stages/executor.rs`), grown as needed.
+    pub records: Option<wgpu::Buffer>,
+    /// The frame's own targets, by format and size.
+    pub targets: Vec<(wgpu::TextureFormat, [u32; 2], Arc<GpuTexture>)>,
+}
+
+impl FrameBuffers {
+    /// A buffer holding `bytes` for the records, made larger when needed.
+    pub fn write_records(&mut self, gpu: &Gpu, bytes: &[u8]) -> &wgpu::Buffer {
+        let needed = (bytes.len() as u64).max(256).next_multiple_of(256);
+        if self.records.as_ref().is_none_or(|b| b.size() < needed) {
+            self.records = Some(gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("instance records"),
+                size: needed.next_power_of_two(),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        let buffer = self.records.as_ref().expect("made above");
+        if !bytes.is_empty() {
+            gpu.queue.write_buffer(buffer, 0, bytes);
+        }
+        buffer
+    }
+
+    /// A frame target of `format` at `size`, made on first use.
+    pub fn target(&mut self, gpu: &Gpu, format: wgpu::TextureFormat, size: [u32; 2]) -> Arc<GpuTexture> {
+        if let Some((_, _, texture)) = self.targets.iter().find(|(f, s, _)| *f == format && *s == size) {
+            return texture.clone();
+        }
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("frame target"),
+            size: wgpu::Extent3d { width: size[0].max(1), height: size[1].max(1), depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let made = Arc::new(GpuTexture { texture, view, format, size: [size[0], size[1], 1], mips: 1 });
+        // Keep the last few sizes, as the GL preview keeps three.
+        if self.targets.len() >= 6 {
+            self.targets.remove(0);
+        }
+        self.targets.push((format, size, made.clone()));
+        made
+    }
+}
+
+/// Meshes on the GPU.
+#[derive(Default)]
+pub struct MeshCache {
+    pub store: LruStore<MeshKey, Arc<GpuMesh>>,
+    /// Uploads made, re-uploads after an eviction included.
+    pub uploads: u64,
+    pub frame: FrameBuffers,
+}
+
+impl MeshCache {
+    /// `desc` on the GPU, uploaded if it is not.
+    pub fn get_or_upload(&mut self, gpu: &Gpu, desc: &MeshDesc) -> Arc<GpuMesh> {
+        let key = MeshKey::of(desc);
+        if let Some(found) = self.store.get(&key) {
+            return found.clone();
+        }
+        let buffer = |label: &str, contents: &[u8], usage: wgpu::BufferUsages| {
+            // A zero-sized buffer cannot be bound, and sizes go in 4-byte steps.
+            let mut padded = contents.to_vec();
+            padded.resize(padded.len().max(4).next_multiple_of(4), 0);
+            gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: &padded, usage })
+        };
+        let index_bytes: Vec<u8> = desc.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        let vertices = buffer("mesh vertices", &desc.vertices, wgpu::BufferUsages::VERTEX);
+        let indices = buffer("mesh indices", &index_bytes, wgpu::BufferUsages::INDEX);
+        let streams: Vec<Option<wgpu::Buffer>> = desc
+            .streams
+            .iter()
+            .map(|stream| stream.bytes.as_ref().map(|bytes| buffer("mesh stream", bytes, wgpu::BufferUsages::VERTEX)))
+            .collect();
+        let bytes = vertices.size() + indices.size() + streams.iter().flatten().map(wgpu::Buffer::size).sum::<u64>();
+        self.uploads += 1;
+        let mesh = Arc::new(GpuMesh { vertices, indices, streams, bytes, _keep: (desc.vertices.clone(), desc.indices.clone()) });
+        self.store.insert(key, mesh, bytes).clone()
+    }
+}

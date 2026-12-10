@@ -1,11 +1,51 @@
 //! Instances of meshes: structure, instanced geometry, sky, decals, water,
-//! decorators. Owned by B-2.
+//! decorators; and the games' fade rules. Owned by B-2.
 
+use super::bounds::{BoundingSphere, length, sub};
 use super::mesh::MeshId;
+use crate::app::model_preview::next::camera::View;
 
-/// What picking names. Encoding: B-2.
+/// What picking names: the kind in the top four bits, the index below.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct PickId(pub u32);
+
+/// What a [`PickId`] names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Picked {
+    Nothing,
+    Instance(u32),
+    Object(u32),
+    Other(u8, u32),
+}
+
+impl PickId {
+    pub const NONE: PickId = PickId(0);
+    const INDEX_BITS: u32 = 28;
+    const INDEX_MASK: u32 = (1 << Self::INDEX_BITS) - 1;
+
+    /// `kind` (1..=15) and `index` (below 2^28).
+    pub const fn new(kind: u8, index: u32) -> PickId {
+        PickId(((kind as u32) << Self::INDEX_BITS) | (index & Self::INDEX_MASK))
+    }
+
+    pub const fn instance(index: u32) -> PickId {
+        Self::new(1, index)
+    }
+
+    pub const fn object(index: u32) -> PickId {
+        Self::new(2, index)
+    }
+
+    pub fn decode(self) -> Picked {
+        let index = self.0 & Self::INDEX_MASK;
+        match self.0 >> Self::INDEX_BITS {
+            0 => Picked::Nothing,
+            1 => Picked::Instance(index),
+            2 => Picked::Object(index),
+            kind => Picked::Other(kind as u8, index),
+        }
+    }
+}
 
 /// What kind of drawable an instance is, for stage selection.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -19,6 +59,7 @@ impl DrawableTags {
     pub const DECAL: DrawableTags = DrawableTags(1 << 4);
     pub const WATER: DrawableTags = DrawableTags(1 << 5);
     pub const DECORATOR: DrawableTags = DrawableTags(1 << 6);
+    pub const ALL: DrawableTags = DrawableTags(u32::MAX);
 
     pub const fn union(self, other: DrawableTags) -> DrawableTags {
         DrawableTags(self.0 | other.0)
@@ -40,18 +81,122 @@ pub enum InstanceLighting {
     Prt,
 }
 
-/// Where an instance fades, in projected pixels. Fields: B-2.
+/// A fade by distance from the camera.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DistanceFade {
+    /// Reach and Halo 4 instances: full until `complete − band`, nothing at
+    /// `complete`, with band `min(0.15·complete, 3) + 1e-4`
+    /// (`compute_alpha_fade_from_distance`, Reach MCC `0x140364CF0`,
+    /// 5-reach-visibility-sapien §A4; Halo 4 `visibility_instance_fade_or_imposter_r4`
+    /// `0x14077E0F0`, 5-h4-visibility-sapien §A.4). `complete` is the
+    /// instance's `imposter transition complete distance` as the engine
+    /// rebuilds it, times the throttle (1 in the preview).
+    Transition { complete: f32 },
+    /// Halo 3 objects: full at `begin`, nothing from `disappear`
+    /// (`visibility_render_objects_compute_lod_transparency`, Ares
+    /// `visibility/visibility_render_objects.cpp:299`, 2-h3-placed §11).
+    Linear { begin: f32, disappear: f32 },
+}
+
+/// Where an instance fades. The pixel rule is on when `start_px > 0` and
+/// `start_px >= end_px`, as `c_visibility_collection::compute_instance_alpha`
+/// tests (Ares `visibility_collection_structure.cpp:450`, MCC `0x180510710`);
+/// [`FadeRange::default`] never fades.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct FadeRange {
+    /// Projected sphere diameter, in pixels, at and above which the
+    /// instance is whole.
     pub start_px: f32,
+    /// Projected diameter at and below which it is gone.
     pub end_px: f32,
+    /// Truncate the projected size to whole pixels first, as the instance
+    /// rule does (`static_cast<long>`); the object size rule does not.
+    pub whole_pixels: bool,
+    pub distance: Option<DistanceFade>,
+}
+
+impl FadeRange {
+    /// Halo 3 and ODST's engine defaults: `instance_default_fade_start_pixels`
+    /// and `…_end_pixels`, 36 and 30 (MCC `0x1808A2F64`/`68`,
+    /// 5-h3-visibility-sapien §A4).
+    pub const HALO3_DEFAULT_START_PX: i16 = 36;
+    pub const HALO3_DEFAULT_END_PX: i16 = 30;
+
+    /// A Halo 3 or ODST instance's fade, chosen as `compute_instance_alpha`
+    /// chooses it: the instance's own `fade pixels start/end` if
+    /// `start > 0 && start >= end`, else the scenario BSP reference's
+    /// `default instance fade start/end pixels` if `start > 0 && start > end`,
+    /// else the engine defaults.
+    pub fn halo3_instance(instance: (i16, i16), bsp: (i16, i16)) -> FadeRange {
+        let (mut start, mut end) = (Self::HALO3_DEFAULT_START_PX, Self::HALO3_DEFAULT_END_PX);
+        if bsp.0 > 0 && bsp.0 > bsp.1 {
+            (start, end) = bsp;
+        }
+        if instance.0 > 0 && instance.0 >= instance.1 {
+            (start, end) = instance;
+        }
+        FadeRange { start_px: f32::from(start), end_px: f32::from(end), whole_pixels: true, distance: None }
+    }
+
+    /// A Reach or Halo 4 instance's fade over its transition distance.
+    pub fn transition(complete: f32) -> FadeRange {
+        FadeRange { distance: Some(DistanceFade::Transition { complete }), ..FadeRange::default() }
+    }
+
+    /// A Halo 3 object's fade from its model's `begin fade distance` and
+    /// `disappear distance`: linear between them when
+    /// `disappear > 0 && disappear − begin > 0.0001`, else by size,
+    /// `clamp((pixels − 30) / 6)` (2-h3-placed §11).
+    pub fn halo3_object(begin: f32, disappear: f32) -> FadeRange {
+        if disappear > 0.0 && disappear - begin > 0.0001 {
+            FadeRange { distance: Some(DistanceFade::Linear { begin, disappear }), ..FadeRange::default() }
+        } else {
+            FadeRange { start_px: 36.0, end_px: 30.0, whole_pixels: false, distance: None }
+        }
+    }
+
+    /// The alpha of something bounded by `sphere` (world space) seen from
+    /// `view`: 0 is not drawn, 1 whole.
+    pub fn alpha(&self, view: &View, sphere: &BoundingSphere) -> f32 {
+        let mut alpha = 1.0;
+        if self.start_px > 0.0 && self.start_px >= self.end_px {
+            let mut pixels = view.sphere_pixels(sphere);
+            if self.whole_pixels {
+                // The throttle's `instance_fade_modifier` is 1 in the preview.
+                pixels = pixels.trunc();
+            }
+            alpha = if self.start_px != self.end_px {
+                ((pixels - self.end_px) / (self.start_px - self.end_px)).clamp(0.0, 1.0)
+            } else if pixels >= self.start_px {
+                1.0
+            } else {
+                0.0
+            };
+        }
+        if let Some(fade) = self.distance {
+            let d = length(sub(sphere.center, view.position));
+            alpha *= match fade {
+                DistanceFade::Transition { complete } => {
+                    ((complete - d) / ((0.15 * complete).min(3.0) + 1e-4)).clamp(0.0, 1.0)
+                }
+                DistanceFade::Linear { begin, disappear } => {
+                    if d >= disappear {
+                        0.0
+                    } else {
+                        ((disappear - d) / (disappear - begin)).clamp(0.0, 1.0)
+                    }
+                }
+            };
+        }
+        alpha
+    }
 }
 
 /// One placed mesh.
 #[derive(Debug, Clone)]
 pub struct Instance {
     pub mesh: MeshId,
-    /// A 4x3 matrix, column major.
+    /// A 4x3 matrix, column major (see [`bounds`](super::bounds)).
     pub transform: [f32; 12],
     pub lighting: InstanceLighting,
     pub cubemap: Option<u16>,
@@ -60,4 +205,87 @@ pub struct Instance {
     pub cluster: Option<(u8, u16)>,
     pub tags: DrawableTags,
     pub pick: PickId,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_tags::math::RealPoint3d;
+
+    /// A 720-pixel-high view at the origin looking down +x, 90° vertical.
+    fn view() -> View {
+        let camera = FreeCamera {
+            position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 },
+            yaw: 0.0,
+            pitch: 0.0,
+            fov_y: std::f32::consts::FRAC_PI_2,
+            speed: 1.0,
+        };
+        camera.view([1280, 720])
+    }
+
+    #[test]
+    fn pick_ids_round_trip() {
+        assert_eq!(PickId::instance(12345).decode(), Picked::Instance(12345));
+        assert_eq!(PickId::object(7).decode(), Picked::Object(7));
+        assert_eq!(PickId::NONE.decode(), Picked::Nothing);
+        assert_eq!(PickId::new(9, 3).decode(), Picked::Other(9, 3));
+    }
+
+    #[test]
+    fn halo3_instance_fade_takes_the_engine_overrides_in_order() {
+        let defaults = FadeRange::halo3_instance((0, 0), (0, 0));
+        assert_eq!((defaults.start_px, defaults.end_px), (36.0, 30.0));
+        // The BSP's default needs start strictly above end.
+        assert_eq!(FadeRange::halo3_instance((0, 0), (20, 20)).start_px, 36.0);
+        assert_eq!(FadeRange::halo3_instance((0, 0), (50, 20)).start_px, 50.0);
+        // The instance's own allows start == end, and wins over the BSP.
+        let own = FadeRange::halo3_instance((15, 15), (50, 20));
+        assert_eq!((own.start_px, own.end_px), (15.0, 15.0));
+    }
+
+    #[test]
+    fn pixel_fade_follows_projected_size() {
+        let view = view();
+        // At 90° and 720 pixels, world_to_screen_size_y = 360: a sphere of
+        // radius r at distance z covers 720·r/z pixels.
+        let at = |z: f32, r: f32| BoundingSphere { center: [z, 0.0, 0.0], radius: r };
+        let fade = FadeRange::halo3_instance((0, 0), (0, 0));
+        assert!((view.sphere_pixels(&at(100.0, 5.0)) - 36.0).abs() < 1e-3);
+        assert_eq!(fade.alpha(&view, &at(100.0, 5.0)), 1.0);
+        // 33 pixels: half way between 30 and 36.
+        assert!((fade.alpha(&view, &at(100.0, 33.0 / 7.2)) - 0.5).abs() < 0.17);
+        assert_eq!(fade.alpha(&view, &at(1000.0, 5.0)), 0.0, "3.6 pixels is gone");
+        // Whole pixels: 35.9 truncates to 35, alpha 5/6.
+        let a = fade.alpha(&view, &at(100.0, 35.9 / 7.2));
+        assert!((a - 5.0 / 6.0).abs() < 1e-4, "{a}");
+        // A step when start == end.
+        let step = FadeRange::halo3_instance((20, 20), (0, 0));
+        assert_eq!(step.alpha(&view, &at(100.0, 19.0 / 7.2)), 0.0);
+        assert_eq!(step.alpha(&view, &at(100.0, 20.5 / 7.2)), 1.0);
+        assert_eq!(FadeRange::default().alpha(&view, &at(1e6, 0.001)), 1.0, "no rule, no fade");
+    }
+
+    #[test]
+    fn distance_fades_follow_the_engine_formulas() {
+        let view = view();
+        let at = |d: f32| BoundingSphere { center: [d, 0.0, 0.0], radius: 1.0 };
+        // Reach: complete 100, band min(15, 3) = 3.
+        let reach = FadeRange::transition(100.0);
+        assert_eq!(reach.alpha(&view, &at(90.0)), 1.0);
+        assert!((reach.alpha(&view, &at(98.5)) - 0.5).abs() < 1e-3);
+        assert_eq!(reach.alpha(&view, &at(100.0)), 0.0);
+        // A short transition: band 0.15·10 = 1.5.
+        assert!((FadeRange::transition(10.0).alpha(&view, &at(9.25)) - 0.5).abs() < 1e-3);
+        // Halo 3 object: warthog 120 / 130.
+        let warthog = FadeRange::halo3_object(120.0, 130.0);
+        assert_eq!(warthog.alpha(&view, &at(110.0)), 1.0);
+        assert!((warthog.alpha(&view, &at(125.0)) - 0.5).abs() < 1e-4);
+        assert_eq!(warthog.alpha(&view, &at(130.0)), 0.0);
+        // A crate with 0 / 0 fades by size instead.
+        let crate_fade = FadeRange::halo3_object(0.0, 0.0);
+        assert_eq!(crate_fade.distance, None);
+        assert_eq!((crate_fade.start_px, crate_fade.end_px), (36.0, 30.0));
+    }
 }

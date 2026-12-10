@@ -1,7 +1,13 @@
-//! Objects: a model with pose, regions, colours, functions and lighting.
-//! Owned by B-2.
+//! Objects: a model with pose, regions, colours, functions, lighting and
+//! attachments. Owned by B-2.
+//!
+//! Phase 1 draws no object directly: a scene builder places an object's
+//! meshes as [`Instance`](super::Instance)s tagged `OBJECT` (with the
+//! object's [`PickId`]). Objects are culled here all the same, so the
+//! object half of a level is ready for Phase 2's posed draw.
 
-use super::instance::PickId;
+use super::bounds::BoundingSphere;
+use super::instance::{FadeRange, PickId};
 
 /// A model in the mesh cache.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -15,19 +21,24 @@ pub struct PoseId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ObjectId(pub u32);
 
-/// Which regions and permutations draw. Fields: B-2.
+/// Which permutation each region draws (`None`: the region draws nothing),
+/// by the render model's region index.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RegionMask {}
+pub struct RegionMask {
+    pub permutations: Vec<Option<u16>>,
+}
 
-/// An object's function values. Fields: B-2.
+/// Where an object's function values sit in the scene's function table.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FunctionSlot(pub u32);
 
-/// How an object is lit. Variants: B-2.
+/// How an object is lit.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub enum ObjectLighting {
     #[default]
     None,
+    /// A sampled light probe, by index in the scene's probe table.
+    Probe(u32),
 }
 
 /// One placed object.
@@ -42,4 +53,9 @@ pub struct ObjectInstance {
     pub lighting: ObjectLighting,
     pub attachments: Vec<ObjectId>,
     pub pick: PickId,
+    /// The object's bounding sphere, world space.
+    pub sphere: BoundingSphere,
+    /// Its model's fade. An attachment fades by its ultimate parent's
+    /// (2-h3-placed §11).
+    pub fade: FadeRange,
 }
