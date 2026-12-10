@@ -873,6 +873,132 @@ mod tests {
                         }
                     }
                     eprintln!("NOTE {name}: probe: every structure triangle in view, same measure: + {others_plus} / − {others_minus}");
+                    // Every part of the instance: handedness against the stored
+                    // vertex normal (byte 12) and the screen sign of its
+                    // triangles in view, beside the mirror's part.
+                    for (index, other) in desc.parts.iter().enumerate() {
+                        let range = other.index_start as usize..(other.index_start + other.index_count) as usize;
+                        let (mut right, mut left, mut plus, mut minus) = (0u32, 0u32, 0u32, 0u32);
+                        for tri in desc.indices.get(range).unwrap_or_default().chunks_exact(3) {
+                            let p: Vec<[f32; 3]> = tri.iter().map(|&v| [0, 1, 2].map(|k| float(&desc.vertices, v as usize * stride + 4 * k))).collect();
+                            let normal = [0, 1, 2].map(|k| float(&desc.vertices, tri[0] as usize * stride + 12 + 4 * k));
+                            if dot(cross(sub(p[1], p[0]), sub(p[2], p[0])), normal) > 0.0 { right += 1 } else { left += 1 }
+                            let n: Vec<[f32; 3]> = p.iter().map(|&q| { let c = view.clip(q); [c[0] / c[3], -c[1] / c[3], c[3]] }).collect();
+                            if n.iter().any(|v| v[2] <= 0.0) || !n.iter().any(|v| v[0].abs() <= 1.0 && v[1].abs() <= 1.0) {
+                                continue;
+                            }
+                            let area = (n[1][0] - n[0][0]) * (-(n[2][1] - n[0][1])) - (-(n[1][1] - n[0][1])) * (n[2][0] - n[0][0]);
+                            if area > 0.0 { plus += 1 } else { minus += 1 }
+                        }
+                        eprintln!(
+                            "NOTE {name}: probe: part {index} (material {}, {:?}, {} triangles): right-hand along the normal {right} / left {left}; in view + {plus} / − {minus}{}",
+                            other.material.0,
+                            other.kind,
+                            other.index_count / 3,
+                            if index as u32 == part_index { "  <- the mirror's part" } else { "" }
+                        );
+                    }
+                    // The mirror's part alone: the instance's mesh cut to that one
+                    // part in a scene of its own (fresh caches), then drawn through
+                    // the lightmap pass and through the mirror pass as a last
+                    // stage, dst × red, depth ALWAYS, its cull and no cull.
+                    {
+                        use crate::app::model_preview::next::scene::Scene;
+                        use crate::app::model_preview::next::scene::material::MaterialEntry;
+                        let only = part.clone();
+                        let mut cut = Scene {
+                            meshes: scene.scene.meshes.clone(),
+                            instances: scene.scene.instances.clone(),
+                            objects: scene.scene.objects.clone(),
+                            materials: scene.scene.materials.iter().map(|m| MaterialEntry { passes: Arc::clone(&m.passes) }).collect(),
+                            constants: scene.scene.constants.clone(),
+                            bounds: scene.scene.bounds,
+                        };
+                        cut.meshes[mesh.0 as usize].desc.parts = vec![only];
+                        let mut cut_caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+                        let mut shoot = |frame: &FrameDesc| {
+                            let mut last = None;
+                            for _ in 0..8 {
+                                let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, frame, &cut, &all, &mut cut_caches, &view, encoder, &targets));
+                                let settled = shot.stats.draws_waiting == 0 && cut_caches.pipelines.pending() == 0;
+                                last = Some((shot.ldr, shot.stats));
+                                if settled {
+                                    break;
+                                }
+                                cut_caches.pipelines.wait_idle();
+                            }
+                            last.expect("a round")
+                        };
+                        let (base, base_stats) = shoot(&frame);
+                        for (label, probe_entry) in [("lightmap", LIGHTMAP), ("mirror", entry)] {
+                            for (cull_label, cull) in [("its cull", None), ("no cull", Some(crate::app::model_preview::next::gpu::CullKey::NONE))] {
+                                let mut alone = frame.clone();
+                                let mut state = PassState {
+                                    blend: [BlendKey::new(Some(wgpu::BlendState { color: keep_red, alpha: keep_red })); 4],
+                                    depth_compare: always,
+                                    depth_write: false,
+                                    ..mirror_pass_state()
+                                };
+                                if let Some(cull) = cull {
+                                    state.cull = cull;
+                                }
+                                alone.stages.push(StageDesc {
+                                    name: "part probe",
+                                    kind: StageKind::Draw,
+                                    targets: crate::app::model_preview::next::stages::desc::TargetSet { color: vec![TargetRef::Ldr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+                                    select: crate::app::model_preview::next::stages::desc::Select { tags: DrawableTags::STRUCTURE, pass: crate::app::model_preview::next::stages::desc::PassFilter::All },
+                                    entry: probe_entry,
+                                    state_override: Some(state),
+                                    blend_constant: Some([1.0, 0.0, 0.0, 1.0]),
+                                    view: Some(Arc::new(StageView { view, visible: Some(VisibleSet { instances: vec![(instance, 1.0)], objects: Vec::new() }), viewport: None })),
+                                    ..StageDesc::default()
+                                });
+                                let (seen, seen_stats) = shoot(&alone);
+                                eprintln!(
+                                    "NOTE {name}: probe: part {part_index} alone through the {label} pass ({cull_label}): {} more draws, {} more triangles, changes {} pixels",
+                                    seen_stats.draws.saturating_sub(base_stats.draws),
+                                    seen_stats.triangles.saturating_sub(base_stats.triangles),
+                                    differ(&seen, &base)
+                                );
+                            }
+                        }
+                    }
+                    // The same instance through each of its passes alone, as a
+                    // stage of its own after the frame: the frame under it times
+                    // red, depth ALWAYS, no stencil, cull as each pass (and once
+                    // with no cull). Which entries' draws land at all.
+                    for (label, probe_entry) in [("lightmap", LIGHTMAP), ("diffuse", DIFFUSE), ("mirror", entry)] {
+                        for (cull_label, cull) in [("its cull", None), ("no cull", Some(crate::app::model_preview::next::gpu::CullKey::NONE))] {
+                            let mut alone = frame.clone();
+                            let mut state = PassState {
+                                blend: [BlendKey::new(Some(wgpu::BlendState { color: keep_red, alpha: keep_red })); 4],
+                                depth_compare: always,
+                                depth_write: false,
+                                ..mirror_pass_state()
+                            };
+                            if let Some(cull) = cull {
+                                state.cull = cull;
+                            }
+                            alone.stages.push(StageDesc {
+                                name: "instance probe",
+                                kind: StageKind::Draw,
+                                targets: crate::app::model_preview::next::stages::desc::TargetSet { color: vec![TargetRef::Ldr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+                                select: crate::app::model_preview::next::stages::desc::Select { tags: DrawableTags::STRUCTURE, pass: crate::app::model_preview::next::stages::desc::PassFilter::All },
+                                entry: probe_entry,
+                                state_override: Some(state),
+                                blend_constant: Some([1.0, 0.0, 0.0, 1.0]),
+                                view: Some(Arc::new(StageView { view, visible: Some(VisibleSet { instances: vec![(instance, 1.0)], objects: Vec::new() }), viewport: None })),
+                                ..StageDesc::default()
+                            });
+                            let (seen, alone_stats) = draw(&alone);
+                            eprintln!(
+                                "NOTE {name}: probe: instance {instance} through the {label} pass alone ({cull_label}): {} more draws, {} more triangles, changes {} pixels against the whole frame",
+                                alone_stats.draws.saturating_sub(stats.draws),
+                                alone_stats.triangles.saturating_sub(stats.triangles),
+                                differ(&seen, &with)
+                            );
+                        }
+                    }
                     let pass_ref = scene.scene.materials[part.material.0 as usize].passes.pass(entry, VertexKind::World);
                     if let Some(pass_ref) = pass_ref {
                         let instances = [instance];

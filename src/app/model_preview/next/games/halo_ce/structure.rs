@@ -73,7 +73,7 @@ use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, 
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::mat_row;
 use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey};
+use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, Filter, PassState, SamplerState, ShaderId};
 use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
@@ -546,6 +546,16 @@ fn neutral(function: &str) -> [u8; 4] {
     if function == "mul" { [255; 4] } else { [128, 128, 128, 255] }
 }
 
+/// The opaque structure passes' culling: the game's CULLMODE 3
+/// (`D3DCULL_CCW`: lightmap 1-ce §2.5, diffuse §2.6, fog §5.4, reflection
+/// and mirror 3-ce §D.5.4) on the tag's own index order. The translated
+/// stages turn y (`stages::turn_positions`), which mirrors the picture, so
+/// the faces Direct3D culls are wgpu's front faces under `FrontFace::Cw`:
+/// with `BACK`, spasm's `floor mirrored` (normal up, seen from above, wound
+/// like every triangle of its BSP) drew nothing in any pass, and with no
+/// cull it covered 95,695 px.
+pub const STRUCTURE_CULL: CullKey = CullKey::FRONT;
+
 /// The fog pass's state (1-ce §5.4): blend ONE, INVSRCALPHA, RGB written,
 /// depth EQUAL and not written, back faces culled (CCW in D3D's winding).
 pub fn fog_pass_state() -> PassState {
@@ -556,6 +566,7 @@ pub fn fog_pass_state() -> PassState {
         depth_write: false,
         depth_compare: CompareKey::new(wgpu::CompareFunction::Equal),
         write_mask: [rgb; 4],
+        cull: STRUCTURE_CULL,
         ..PassState::opaque()
     }
 }
@@ -591,6 +602,7 @@ pub fn mirror_pass_state() -> PassState {
         depth_write: false,
         depth_compare: CompareKey::new(wgpu::CompareFunction::Equal),
         write_mask: [rgb; 4],
+        cull: STRUCTURE_CULL,
         ..PassState::opaque()
     }
 }
@@ -772,7 +784,7 @@ impl CeStructureBuilder {
                 fragment: Some(linked.pixel.id()),
                 layout: structure_layout().id(),
                 interface: Some(linked.interface.clone()),
-                state: PassState::opaque(),
+                state: PassState { cull: STRUCTURE_CULL, ..PassState::opaque() },
             },
             linked,
             textures,
@@ -825,6 +837,7 @@ impl CeStructureBuilder {
             blend: [BlendKey::new(Some(wgpu::BlendState { color: multiply, alpha: multiply })); 4],
             depth_write: false,
             depth_compare: CompareKey::new(wgpu::CompareFunction::Equal),
+            cull: STRUCTURE_CULL,
             ..PassState::opaque()
         };
         let textures = by_slot(&linked.interface, &diffuse_textures);
@@ -908,6 +921,7 @@ impl CeStructureBuilder {
             depth_write: false,
             depth_compare: CompareKey::new(wgpu::CompareFunction::Equal),
             write_mask: [wgpu::ColorWrites::ALPHA.bits() as u8; 4],
+            cull: STRUCTURE_CULL,
             ..PassState::opaque()
         };
         Ok(StructurePass {

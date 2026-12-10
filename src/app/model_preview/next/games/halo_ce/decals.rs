@@ -163,7 +163,7 @@ pub fn decal_state(function: u8) -> PassState {
         write_mask: [mask; 4],
         // `_rasterizer_decals_begin`: cull CCW, as the structure's passes
         // (the decal fan is CW from the front, as structure triangles are).
-        cull: CullKey::BACK,
+        cull: crate::app::model_preview::next::games::halo_ce::structure::STRUCTURE_CULL,
         ..PassState::opaque()
     }
 }
@@ -397,7 +397,7 @@ mod tests {
         assert_eq!((decal_entry(2), decal_entry(3), decal_entry(0), decal_entry(1), decal_entry(4)), (DECAL_EARLY, DECAL_EARLY, DECAL_LATE, DECAL_LATE, DECAL_WATER));
         let state = decal_state(3);
         assert!(!state.depth_write && state.bias != DepthBiasKey::NONE);
-        assert_eq!(state.cull, CullKey::BACK, "culled CCW as the game does, the structure's own rule");
+        assert_eq!(state.cull, CullKey::FRONT, "culled CCW as the game does: wgpu's front under the y turn");
         assert_eq!(state.cull, crate::app::model_preview::next::games::halo_ce::structure::fog_pass_state().cull, "decals cull as the structure's passes");
     }
 
