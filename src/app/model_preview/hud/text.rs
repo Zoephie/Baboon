@@ -153,6 +153,7 @@ impl HudText {
             bitmap: (Arc::new(image), ImageTexels::Linear, None),
             uv: [1.0, 1.0, 0.0, 0.0],
             size: [width as f32 / scale, height as f32 / scale],
+            reach: [width as f32 / scale, height as f32 / scale],
             meter_rounds: None,
         })
     }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use blam_tags::bitmap::{Bitmap, BitmapDefinition};
 
-use super::layout::{Affine, GameStates, Motion, Values, curvature_basis, lay_out, safe_area};
+use super::layout::{Affine, GameStates, Motion, Values, curvature_basis, lay_out, safe_area, still_moving};
 use super::read::{Curvature, HudDefinition, HudGlobals, Render, ScreenMode};
 use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
 use crate::app::model_preview::common::image::Image;
@@ -26,6 +26,9 @@ pub(crate) struct WidgetImage {
     /// half or third of it in a bitmap made double or triple sized (as the
     /// HUD's meters and reticles are, to stay sharp as they grow).
     pub(crate) size: [f32; 2],
+    /// What its origin reaches across: its size, less the sheet's
+    /// `sprite spacing` on each side for a sprite cut from a sheet.
+    pub(crate) reach: [f32; 2],
     /// For a meter's ticks, numbered in the bitmap's blue channel, how many
     /// whole ones it shows: the rounds it holds.
     pub(crate) meter_rounds: Option<u32>,
@@ -105,11 +108,22 @@ pub(crate) fn widget_image(
         None => sprite.map_or([0.0, 1.0, 0.0, 1.0], |sprite| sprite.rect()),
     };
     let bitmap = read_gen3_bitmap(reader, path, i16::try_from(index).ok()?, SamplerKind::Texture2D)?;
+    let size = [(right - left) * width / texels_per_unit, (bottom - top) * height / texels_per_unit];
+    // A sprite's origin reaches only across its ink, not the padding the
+    // sheet keeps around it (`sprite spacing` texels a side, before the
+    // bitmap's own sizing): measured in game, the DMR scope's needle and
+    // the crosshair dashes. A whole bitmap reaches its edges.
+    let padding = match (sprite, manual) {
+        (Some(_), None) => tag.root().read_int_any("sprite spacing").map_or(0.0, |spacing| spacing as f32) * 2.0,
+        _ => 0.0,
+    };
+    let reach = size.map(|side| (side - padding).max(0.0));
     Some(WidgetImage {
         key: (path.to_owned(), index),
         bitmap,
         uv: [right - left, bottom - top, left, top],
-        size: [(right - left) * width / texels_per_unit, (bottom - top) * height / texels_per_unit],
+        size,
+        reach,
         meter_rounds: None,
     })
 }
@@ -168,6 +182,8 @@ pub(crate) struct HudQuad {
     pub(crate) flat: bool,
     /// Its animation slides it along its bitmap, which repeats across.
     pub(crate) wraps: bool,
+    /// Edges that stretch out past the screen, per axis (low, high).
+    pub(crate) extend: [[bool; 2]; 2],
 }
 
 /// What one frame of the HUD draws, back to front.
@@ -177,6 +193,9 @@ pub(crate) struct HudScene {
     pub(crate) curvature: Curvature,
     pub(crate) background: [f32; 3],
     pub(crate) look: Look,
+    /// A widget on screen is still playing a `time` animation, so the
+    /// preview must draw again.
+    pub(crate) moving: bool,
 }
 
 impl HudScene {
@@ -243,11 +262,13 @@ const MESH_CELL: f32 = 24.0;
 /// The triangles (three local points each, 0 to 1 across the sprite) a quad
 /// placed by `transform` draws as on a virtual screen `virtual_size`
 /// pixels: the part of the sprite near the screen, in cells small enough
-/// to bend with the curvature (unless `flat`). The curvature bends each
+/// to bend with the curvature (unless `flat`). Edges in `extend` (per axis,
+/// low and high side) reach on out to the screen's margin, past 0 or 1,
+/// where the sprite's edge pixels stretch. The curvature bends each
 /// corner, so four corners alone leave a sprite's edges straight; and a
 /// sprite reaching far past the screen (the boot-up's grid, 188 screens
 /// wide) would put its corners where the curvature's polynomial runs wild.
-pub(crate) fn quad_mesh(transform: &Affine, virtual_size: [f32; 2], flat: bool) -> Vec<[f32; 2]> {
+pub(crate) fn quad_mesh(transform: &Affine, virtual_size: [f32; 2], flat: bool, extend: [[bool; 2]; 2]) -> Vec<[f32; 2]> {
     let [width, height] = virtual_size;
     let ([a, b, _], [c, d, _]) = (transform.x, transform.y);
     let determinant = a * d - b * c;
@@ -271,8 +292,8 @@ pub(crate) fn quad_mesh(transform: &Affine, virtual_size: [f32; 2], flat: bool) 
         for axis in 0..2 {
             let least = corners.iter().map(|corner| corner[axis]).fold(f32::INFINITY, f32::min);
             let most = corners.iter().map(|corner| corner[axis]).fold(f32::NEG_INFINITY, f32::max);
-            low[axis] = least.max(0.0);
-            high[axis] = most.min(1.0);
+            low[axis] = if extend[axis][0] { least.min(0.0) } else { least.max(0.0) };
+            high[axis] = if extend[axis][1] { most.max(1.0) } else { most.min(1.0) };
         }
         if low[0] >= high[0] || low[1] >= high[1] {
             return Vec::new();
@@ -400,6 +421,8 @@ pub(crate) struct HudSources<'a> {
 /// how it looks.
 pub(crate) struct SceneSettings<'a> {
     pub(crate) mode: ScreenMode,
+    /// Groups and widgets switched off in the Widgets card.
+    pub(crate) hidden: &'a HiddenLayers,
     pub(crate) states: &'a GameStates,
     pub(crate) values: &'a Values,
     /// How widgets move: animated, and booting up.
@@ -407,18 +430,53 @@ pub(crate) struct SceneSettings<'a> {
     pub(crate) look: Look,
     /// Bend the HUD through the globals' curvature, as the game does.
     pub(crate) curved: bool,
+    /// Draw the crosshair where the globals lower it, as the games
+    /// shipped, not at the centre (MCC's Centered Crosshair setting).
+    pub(crate) lowered_crosshair: bool,
     pub(crate) background: [f32; 3],
+}
+
+/// The widget groups (by collection) and widgets (by collection and
+/// widget) the Widgets card has switched off, as layers are in an image
+/// editor. A group switched off hides every widget in it.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct HiddenLayers {
+    pub(crate) collections: std::collections::HashSet<usize>,
+    pub(crate) widgets: std::collections::HashSet<(usize, usize)>,
+}
+
+impl HiddenLayers {
+    pub(crate) fn hides(&self, collection: usize, widget: usize) -> bool {
+        self.collections.contains(&collection) || self.widgets.contains(&(collection, widget))
+    }
 }
 
 /// The scene `settings` ask for.
 pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>) -> HudScene {
     let HudSources { hud, globals, images, texts, passes } = *sources;
     let image_of = |key: &(usize, usize)| images.get(key).or_else(|| texts.get(key));
-    let SceneSettings { mode, states, values, motion, look, curved, background } = *settings;
-    let curvature = globals.curvature(mode);
-    let laid_out = lay_out(hud, mode, &curvature, states, values, motion, &|collection, widget| {
-        image_of(&(collection, widget)).map(|image| image.size)
+    let SceneSettings { mode, hidden, states, values, motion, look, curved, lowered_crosshair, background } = *settings;
+    let mut curvature = globals.curvature(mode);
+    if lowered_crosshair {
+        // Measured in game (Reach, 1280 by 720): a location of 0.17 lowers
+        // the crosshair anchor 98 virtual pixels, 0.8 of the virtual height
+        // per unit, before the bend and safe frame.
+        let height = curvature.virtual_size[1];
+        let [x, y] = globals.crosshair_location;
+        curvature.crosshair = [x * height * 0.8, y * height * 0.8];
+    }
+    let mut laid_out = lay_out(hud, mode, &curvature, states, values, motion, &|collection, widget| {
+        image_of(&(collection, widget)).map(|image| (image.size, image.reach))
     });
+    laid_out.retain(|quad| !hidden.hides(quad.collection, quad.widget));
+    let moving = motion.animate
+        && laid_out.iter().any(|quad| {
+            hud.collections[quad.collection].widgets[quad.widget]
+                .base
+                .active_animation
+                .as_ref()
+                .is_some_and(|animation| still_moving(animation, motion.clock))
+        });
     let quads = laid_out
         .into_iter()
         .filter_map(|quad| {
@@ -458,6 +516,7 @@ pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>
                 blend: if look == Look::Bitmaps { Blend::Alpha } else { Blend::of(&render.blend) },
                 flat: widget.base.flat || !curved,
                 wraps: quad.texture.is_some(),
+                extend: quad.extend,
             })
         })
         .collect();
@@ -466,6 +525,7 @@ pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>
         curvature,
         background,
         look,
+        moving,
     }
 }
 
@@ -508,6 +568,18 @@ mod tests {
         assert_eq!(meter_scalars([0.5; 6], Some("chud_crosshair"), Some(32)), [0.5; 6]);
     }
 
+    /// A group switched off hides all its widgets; a widget switched off
+    /// hides only itself.
+    #[test]
+    fn hidden_layers_hide_a_group_or_one_widget() {
+        let mut hidden = HiddenLayers::default();
+        hidden.collections.insert(1);
+        hidden.widgets.insert((2, 0));
+        assert!(hidden.hides(1, 0) && hidden.hides(1, 5));
+        assert!(hidden.hides(2, 0) && !hidden.hides(2, 1));
+        assert!(!hidden.hides(0, 0));
+    }
+
     /// A small bent sprite splits into cells about 24 pixels across; a flat
     /// one stays one quad; one reaching far past the screen keeps only its
     /// part near the screen, and one wholly off it draws nothing.
@@ -515,15 +587,24 @@ mod tests {
     fn a_quad_meshes_the_part_near_the_screen() {
         let size = [1280.0, 720.0];
         let placed = |width: f32, height: f32, left: f32, top: f32| Affine { x: [width, 0.0, left], y: [0.0, height, top] };
-        assert_eq!(quad_mesh(&placed(48.0, 24.0, 100.0, 100.0), size, false).len(), 2 * 6);
-        assert_eq!(quad_mesh(&placed(48.0, 24.0, 100.0, 100.0), size, true).len(), 6);
+        let none = [[false; 2]; 2];
+        assert_eq!(quad_mesh(&placed(48.0, 24.0, 100.0, 100.0), size, false, none).len(), 2 * 6);
+        assert_eq!(quad_mesh(&placed(48.0, 24.0, 100.0, 100.0), size, true, none).len(), 6);
         // The boot grid: 188 screens wide, centred.
-        let grid = quad_mesh(&placed(240_640.0, 200.0, -119_680.0, 260.0), size, false);
+        let grid = quad_mesh(&placed(240_640.0, 200.0, -119_680.0, 260.0), size, false, none);
         let reach = grid.iter().map(|point| point[0]).fold(0.0_f32, f32::max)
             - grid.iter().map(|point| point[0]).fold(1.0_f32, f32::min);
         assert!(reach < 0.01, "{reach}");
         assert!(!grid.is_empty() && grid.len() < 64 * 64 * 6);
-        assert!(quad_mesh(&placed(48.0, 24.0, 5000.0, 100.0), size, false).is_empty());
+        assert!(quad_mesh(&placed(48.0, 24.0, 5000.0, 100.0), size, false, none).is_empty());
+        // A scope's quarter, stretching up and left only: out to the
+        // margin's top-left, but no further right or down than itself.
+        let quarter = quad_mesh(&placed(320.0, 320.0, 320.0, 40.0), size, true, [[true, false], [true, false]]);
+        let least = |axis: usize| quarter.iter().map(|point| point[axis]).fold(f32::INFINITY, f32::min);
+        let most = |axis: usize| quarter.iter().map(|point| point[axis]).fold(f32::NEG_INFINITY, f32::max);
+        assert!((least(0) - (-320.0 - 320.0) / 320.0).abs() < 1e-4, "{}", least(0));
+        assert!((least(1) - (-180.0 - 40.0) / 320.0).abs() < 1e-4, "{}", least(1));
+        assert_eq!((most(0), most(1)), (1.0, 1.0));
     }
 
     /// Unbending undoes the bend, inside the safe area and out past it.
@@ -540,6 +621,7 @@ mod tests {
             curvature: Curvature { points, ..Curvature::flat() },
             background: [0.0; 3],
             look: Look::Game,
+            moving: false,
         };
         for target in [[0.0, -1.0], [0.5, 0.9], [-1.1, 1.08]] {
             let back = scene.bend(scene.unbend(target));
@@ -577,6 +659,7 @@ mod tests {
             curvature: Curvature::flat(),
             background: [0.0; 3],
             look: Look::Game,
+            moving: false,
         };
         let [x, y] = scene.project([0.0, 0.0], [1000.0, 500.0], false);
         assert!((x - 50.0).abs() < 1e-3 && (y - 25.0).abs() < 1e-3, "{x} {y}");

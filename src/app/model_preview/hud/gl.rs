@@ -220,7 +220,7 @@ pub(crate) fn paint_hud(info: &egui::PaintCallbackInfo, painter: &eframe::egui_g
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(hud.mesh));
             let mut bytes = Vec::new();
             for quad in &scene.quads {
-                let mesh = quad_mesh(&quad.transform, scene.curvature.virtual_size, quad.flat);
+                let mesh = quad_mesh(&quad.transform, scene.curvature.virtual_size, quad.flat, quad.extend);
                 if mesh.is_empty() {
                     continue;
                 }
@@ -280,9 +280,14 @@ pub(crate) fn paint_hud(info: &egui::PaintCallbackInfo, painter: &eframe::egui_g
                 let wrap = if quad.wraps { glow::REPEAT } else { glow::CLAMP_TO_EDGE };
                 gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, wrap as i32);
                 set_blend(gl, quad.blend);
-                // Each point twice: its position and its texture coordinate.
+                // Each point's position, then its texture coordinate: held
+                // to the sprite's edge where an extended border stretches.
                 bytes.clear();
-                bytes.extend(mesh.iter().flat_map(|[u, v]| [u, v, u, v]).flat_map(|value| value.to_ne_bytes()));
+                bytes.extend(
+                    mesh.iter()
+                        .flat_map(|&[u, v]| [u, v, u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)])
+                        .flat_map(f32::to_ne_bytes),
+                );
                 gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::STREAM_DRAW);
                 gl.draw_arrays(glow::TRIANGLES, 0, i32::try_from(mesh.len()).unwrap_or(i32::MAX));
             }

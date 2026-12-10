@@ -126,6 +126,9 @@ pub(crate) enum WidgetKind {
         /// datasource entry, each copy shows the sequence that many past
         /// `sequence` (the frag's schematic, then the plasma's).
         permute: bool,
+        /// `extend border`: its edge pixels stretch out past the screen (a
+        /// scope's dark surround).
+        extend_border: bool,
     },
     /// A string from the HUD's messages, or a number the game gives.
     Text {
@@ -224,9 +227,22 @@ pub(crate) struct Animation {
     /// turns.
     pub(crate) texture: Track<[f32; 4]>,
     /// `do not adjust position for scale (AKA the not broken behavior)`:
-    /// the widget's origin is a nudge in virtual pixels from its sprite's
-    /// centre, not a fraction of its size.
-    pub(crate) pixel_origin: bool,
+    /// the animation's slide is in virtual pixels whatever the widget's
+    /// scale. Unflagged, the game divides it by the scale.
+    pub(crate) slide_keeps_scale: bool,
+    /// How a `time` animation plays on past its end: held there, from its
+    /// start again (`loop`), or back and forth (`loop seesaw`).
+    pub(crate) repeat: Repeat,
+}
+
+/// How a `time` animation plays past its last keyframe.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Repeat {
+    /// Held at its end: the DMR's zoom needle, swung to 3.0x.
+    #[default]
+    Once,
+    Loop,
+    Seesaw,
 }
 
 #[derive(Debug, Clone)]
@@ -326,6 +342,10 @@ pub(crate) struct Curvature {
     pub(crate) ding: [f32; 2],
     /// Where the motion sensor's anchor sits, in virtual pixels.
     pub(crate) sensor_origin: [f32; 2],
+    /// How far the crosshair anchor sits from the centre, in virtual
+    /// pixels: nothing centred, or the globals' crosshair location
+    /// lowered.
+    pub(crate) crosshair: [f32; 2],
 }
 
 impl Curvature {
@@ -343,6 +363,7 @@ impl Curvature {
             ding: [0.0, 0.0],
             // Reach's, bottom left of its widescreen.
             sensor_origin: [88.0, 656.0],
+            crosshair: [0.0, 0.0],
         }
     }
 }
@@ -362,6 +383,9 @@ pub(crate) struct HudGlobals {
     /// The skin's HUD messages (`chud text`), the strings text
     /// widgets name.
     pub(crate) text: Option<String>,
+    /// `globals`' player control `crosshair location`, -1 to 1 from the
+    /// screen's middle: where the game draws a lowered crosshair.
+    pub(crate) crosshair_location: [f32; 2],
 }
 
 impl HudGlobals {
@@ -583,7 +607,14 @@ fn read_animation(path: &str, input: String, reader: &TagReader) -> Option<Anima
             let ([scale_x, scale_y], [left, top]) = (vector("texture scale")?, vector("texture offset")?);
             Some([scale_x, scale_y, left, top])
         }),
-        pixel_origin: has_flag(root, "flags", "do not adjust position for scale (AKA the not broken behavior)"),
+        slide_keeps_scale: has_flag(root, "flags", "do not adjust position for scale (AKA the not broken behavior)"),
+        repeat: if has_flag(root, "flags", "loop seesaw") {
+            Repeat::Seesaw
+        } else if has_flag(root, "flags", "loop") {
+            Repeat::Loop
+        } else {
+            Repeat::Once
+        },
     })
 }
 
@@ -668,6 +699,7 @@ pub(crate) fn read_hud_definition(reader: &TagReader, tag: &TagFile) -> HudDefin
                         mirror_horizontal: has_flag(widget, "flags", "mirror horizontal"),
                         mirror_vertical: has_flag(widget, "flags", "mirror vertical"),
                         permute: has_flag(widget, "flags", "auto permute external input1"),
+                        extend_border: has_flag(widget, "flags", "extend border"),
                     },
                 });
             let texts = elements(collection, "text widgets")
@@ -752,6 +784,7 @@ pub(crate) fn read_hud_globals(reader: &TagReader, skin: usize) -> HudGlobals {
                             info.read_real("safe frame vertical ding").unwrap_or(0.0),
                         ],
                         sensor_origin: point(info, "sensor origin"),
+                        crosshair: [0.0, 0.0],
                     }
                 })
                 .collect()
@@ -770,11 +803,17 @@ pub(crate) fn read_hud_globals(reader: &TagReader, skin: usize) -> HudGlobals {
                 .collect()
         })
         .unwrap_or_default();
+    let crosshair_location = reader
+        .load(r"globals\globals", "globals", *b"matg")
+        .ok()
+        .and_then(|tag| elements(tag.root(), "player control").first().map(|control| point(*control, "crosshair location")))
+        .unwrap_or([0.0, 0.0]);
     HudGlobals {
         skins: skins.len(),
         shader_files,
         curvatures,
         colors,
         text: skin.and_then(|skin| ref_path(skin, "chud text")),
+        crosshair_location,
     }
 }

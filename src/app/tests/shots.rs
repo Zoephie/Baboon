@@ -1198,7 +1198,7 @@ fn app_shots_of_a_hud_preview() {
     h.app.select_entry(key.clone(), &h.ctx.clone());
     frames_until(&mut h, "the HUD Preview tab", |h| h.painted.iter().any(|text| text == "HUD Preview"));
     let id = h.app.model.kits[h.app.model.active].id;
-    let model_preview = &mut h.app.views[id].caches.model_previews.entry(key).or_default();
+    let model_preview = &mut h.app.views[id].caches.model_previews.entry(key.clone()).or_default();
     model_preview.active_tab = crate::app::model_preview::state::ModelTagPanelTab::HudPreview;
     let hud = &mut model_preview.hud;
     hud.open = true;
@@ -1220,6 +1220,18 @@ fn app_shots_of_a_hud_preview() {
         Some((name, value.parse::<f32>().ok()?))
     });
     hud.set_for_shot(named, bitmaps, flat);
+    // `BABOON_SHOT_GREEN` shoots on the Green Screen background.
+    if std::env::var_os("BABOON_SHOT_GREEN").is_some() {
+        hud.green_screen_for_shot();
+    }
+    // `BABOON_SHOT_LOWERED` lowers the crosshair.
+    if std::env::var_os("BABOON_SHOT_LOWERED").is_some() {
+        hud.lower_crosshair_for_shot();
+    }
+    // `BABOON_SHOT_STATES=<state>,<state>` turns game states on.
+    if let Ok(states) = std::env::var("BABOON_SHOT_STATES") {
+        hud.turn_on_for_shot(states.split(','));
+    }
     // `BABOON_SHOT_BOOT=<ms>` holds a moment of the boot-up.
     if let Some(at) = value("BABOON_SHOT_BOOT") {
         hud.hold_boot_for_shot(at);
@@ -1231,6 +1243,36 @@ fn app_shots_of_a_hud_preview() {
         hud.show_guides_for_shot();
     }
     h.idle(10);
+    // `BABOON_SHOT_OPEN` and `BABOON_SHOT_HIDE` name widget groups (by
+    // comma) to open out, and to switch off, in the Widgets card.
+    let names = |name: &str| std::env::var(name).map(|names| names.split(',').map(str::to_owned).collect::<Vec<_>>());
+    if let (open, hide) = (names("BABOON_SHOT_OPEN").unwrap_or_default(), names("BABOON_SHOT_HIDE").unwrap_or_default())
+        && !(open.is_empty() && hide.is_empty())
+    {
+        let hud = &mut h.app.views[id].caches.model_previews.get_mut(&key).unwrap().hud;
+        hud.layers_for_shot(&open, &hide);
+        h.idle(5);
+    }
+    // `BABOON_SHOT_WHEEL` ("x,y,points") turns the wheel over a point, as
+    // to scroll the sidebar down to the Widgets card.
+    if let Ok(scroll) = std::env::var("BABOON_SHOT_WHEEL") {
+        let parts: Vec<f32> = scroll.split(',').map(|part| part.trim().parse().unwrap()).collect();
+        let at = egui::pos2(parts[0], parts[1]);
+        h.frame(vec![pointer_at(at)]);
+        h.frame(vec![egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Unknown,
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -parts[2]),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        h.idle(20);
+    }
+    // `BABOON_SHOT_SETTLED` plays every `time` animation out first.
+    if std::env::var_os("BABOON_SHOT_SETTLED").is_some() {
+        h.app.views[id].caches.model_previews.get_mut(&key).unwrap().hud.settle_clock_for_shot();
+        h.idle(2);
+    }
     let name = std::env::var("BABOON_SHOT_NAME").unwrap_or_else(|_| "app_hud_ar.png".to_owned());
     h.shoot(&dir.join(name));
 }

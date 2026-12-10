@@ -83,7 +83,7 @@ fn dump_hud_tag() {
             let pad = "  ".repeat(depth);
             if let Some(block) = field.as_block() {
                 eprintln!("{pad}{} [{}]", field.name(), block.len());
-                for index in 0..block.len().min(6) {
+                for index in 0..block.len().min(12) {
                     eprintln!("{pad}  #{index}");
                     if let Some(element) = block.element(index) {
                         walk(element, depth + 2, budget);
@@ -154,7 +154,7 @@ fn the_assault_rifle_hud_reads_and_lays_out() {
         .filter(|widget| !widget.base.placements.is_empty())
         .count();
     assert!(placed > 0);
-    let quads = lay_out(&hud, ScreenMode::FullscreenWide, &curvature, &default_states(), &super::layout::Values::default(), super::layout::Motion { animate: false, boot: None }, &|_, _| Some([32.0, 32.0]));
+    let quads = lay_out(&hud, ScreenMode::FullscreenWide, &curvature, &default_states(), &super::layout::Values::default(), super::layout::Motion::STILL, &|_, _| Some(([32.0, 32.0], [32.0, 32.0])));
     // The crosshair's five and the ammo area's three, the rest waiting on
     // ammo, a backpack or a zoom.
     assert_eq!(quads.len(), 11);
@@ -255,7 +255,7 @@ fn the_boot_up_plays_then_rests_hidden() {
     let curvature = read_hud_globals(&reader, 0).curvature(ScreenMode::FullscreenWide);
     assert!(super::layout::boot_length(&hud) > 1000.0);
     let boot_alpha = |motion: Motion| {
-        lay_out(&hud, ScreenMode::FullscreenWide, &curvature, &default_states(), &super::layout::Values::default(), motion, &|_, _| Some([32.0, 32.0]))
+        lay_out(&hud, ScreenMode::FullscreenWide, &curvature, &default_states(), &super::layout::Values::default(), motion, &|_, _| Some(([32.0, 32.0], [32.0, 32.0])))
             .into_iter()
             .filter(|quad| hud.collections[quad.collection].base.name == "boot_sequence")
             // Slid off the screen counts as hidden: the wipes end 400
@@ -267,7 +267,8 @@ fn the_boot_up_plays_then_rests_hidden() {
             .map(|quad| quad.alpha)
             .fold(0.0, f32::max)
     };
-    assert!(boot_alpha(Motion { animate: true, boot: Some(300.0) }) > 0.0);
-    assert_eq!(boot_alpha(Motion { animate: true, boot: None }), 0.0);
-    assert_eq!(boot_alpha(Motion { animate: false, boot: None }), 0.0);
+    let settled = f32::INFINITY;
+    assert!(boot_alpha(Motion { animate: true, boot: Some(300.0), clock: 300.0 }) > 0.0);
+    assert_eq!(boot_alpha(Motion { animate: true, boot: None, clock: settled }), 0.0);
+    assert_eq!(boot_alpha(Motion::STILL), 0.0);
 }

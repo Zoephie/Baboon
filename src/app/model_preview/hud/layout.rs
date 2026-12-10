@@ -102,12 +102,14 @@ fn placement_for(placements: &[Placement], mode: ScreenMode) -> Option<&Placemen
 }
 
 /// Where an anchor sits in the virtual screen. The motion sensor sits at
-/// the curvature's sensor origin; anchors the game moves at run time (the
-/// crosshair, navpoints) sit at the centre, as Foundation shows them.
+/// the curvature's sensor origin, and the crosshair at the centre or
+/// lowered (`Curvature::crosshair`); other anchors the game moves at run
+/// time (navpoints) sit at the centre, as Foundation shows them.
 pub(crate) fn anchor_point(anchor: &str, curvature: &Curvature) -> [f32; 2] {
     let [width, height] = curvature.virtual_size;
     match anchor {
         "motion sensor" => curvature.sensor_origin,
+        "crosshair" => [width * 0.5 + curvature.crosshair[0], height * 0.5 + curvature.crosshair[1]],
         "parent" | "top left" => [0.0, 0.0],
         "top center" | "top center savedfilm" => [width * 0.5, 0.0],
         "top right" => [width, 0.0],
@@ -170,6 +172,43 @@ impl Pose {
 pub(crate) struct Motion {
     pub(crate) animate: bool,
     pub(crate) boot: Option<f32>,
+    /// Milliseconds since the HUD booted or its game states last changed:
+    /// how far `time` animations have played. Infinite once settled, which
+    /// holds play-once animations at their end and loops at their start.
+    pub(crate) clock: f32,
+}
+
+impl Motion {
+    /// Still, as Foundation lays a HUD out.
+    #[cfg(test)]
+    pub(crate) const STILL: Self = Self { animate: false, boot: None, clock: f32::INFINITY };
+}
+
+/// Where a `time` animation `length` milliseconds long stands `clock`
+/// milliseconds in, by how it repeats.
+fn time_along(clock: f32, length: f32, repeat: super::read::Repeat) -> f32 {
+    use super::read::Repeat;
+    if repeat == Repeat::Once || length <= 0.0 {
+        return clock;
+    }
+    if !clock.is_finite() {
+        return 0.0;
+    }
+    match repeat {
+        Repeat::Seesaw => {
+            let along = clock % (2.0 * length);
+            if along > length { 2.0 * length - along } else { along }
+        }
+        _ => clock % length,
+    }
+}
+
+/// Whether `animation` still moves at `clock`: a `time` animation that
+/// loops, or plays once and hasn't finished.
+pub(crate) fn still_moving(animation: &Animation, clock: f32) -> bool {
+    animation.input == "time"
+        && clock.is_finite()
+        && (animation.repeat != super::read::Repeat::Once || clock < duration(animation))
 }
 
 /// How long `hud` takes to boot up, in milliseconds: its longest boot
@@ -183,14 +222,18 @@ pub(crate) fn boot_length(hud: &HudDefinition) -> f32 {
         .fold(0.0, f32::max)
 }
 
-/// The game values the preview is set to, by external input name; any
-/// not set read as [`default_external`] has them.
+/// The game values the preview is set to, by external input name, and
+/// those the HUD's weapon rests at (its bloom); any neither sets read as
+/// [`default_external`] has them.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct Values(pub(crate) std::collections::BTreeMap<String, f32>);
+pub(crate) struct Values(
+    pub(crate) std::collections::BTreeMap<String, f32>,
+    pub(crate) std::collections::BTreeMap<String, f32>,
+);
 
 impl Values {
     pub(crate) fn get(&self, name: &str) -> f32 {
-        self.0.get(name).copied().unwrap_or_else(|| default_external(name))
+        self.0.get(name).or_else(|| self.1.get(name)).copied().unwrap_or_else(|| default_external(name))
     }
 
     /// A widget's external inputs A and B.
@@ -268,13 +311,14 @@ fn duration(animation: &Animation) -> f32 {
 /// `animation` posed for its input: an external input's value, 0 to 1,
 /// read as that share of the way through it (a crosshair's bloom from its
 /// first keyframes to its last); time and zero at the start.
+#[cfg(test)]
 pub(crate) fn pose(animation: Option<&Animation>, externals: [f32; 2]) -> Pose {
-    pose_at(animation, externals, None)
+    pose_at(animation, externals, None, f32::INFINITY)
 }
 
 /// [`pose`], or at `at` milliseconds into the animation when given (a boot
 /// animation playing).
-fn pose_at(animation: Option<&Animation>, externals: [f32; 2], at: Option<f32>) -> Pose {
+fn pose_at(animation: Option<&Animation>, externals: [f32; 2], at: Option<f32>, clock: f32) -> Pose {
     let Some(animation) = animation else {
         return Pose::REST;
     };
@@ -290,6 +334,8 @@ fn pose_at(animation: Option<&Animation>, externals: [f32; 2], at: Option<f32>) 
         at
     } else if animation.input == super::read::BOOTED {
         f32::INFINITY
+    } else if animation.input == "time" {
+        time_along(clock, duration(animation), animation.repeat)
     } else {
         input.clamp(0.0, 1.0) * duration(animation)
     };
@@ -307,6 +353,15 @@ fn pose_at(animation: Option<&Animation>, externals: [f32; 2], at: Option<f32>) 
     }
 }
 
+/// A widget's size on the virtual screen, and the span its origin
+/// measures across: the same for a whole bitmap, less the sheet's padding
+/// for a sprite.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Extent {
+    pub(crate) size: [f32; 2],
+    pub(crate) reach: [f32; 2],
+}
+
 /// Where a widget of `size` lands: hung from its anchor by its origin,
 /// scaled, turned about its origin and moved by `pose`. A mirrored copy is
 /// the widget reflected across its parent's point on that axis: its size,
@@ -314,11 +369,11 @@ fn pose_at(animation: Option<&Animation>, externals: [f32; 2], at: Option<f32>) 
 pub(crate) fn widget_transform(
     collection: Option<&Placement>,
     widget: Option<&Placement>,
-    size: [f32; 2],
+    Extent { size, reach }: Extent,
     mirror: [bool; 2],
     curvature: &Curvature,
     pose: &Pose,
-    pixel_origin: bool,
+    slide_keeps_scale: bool,
 ) -> Affine {
     // The anchor, and the widget's whole offset from it: its collection's
     // and its own. A mirror reflects all of it about the anchor, so the
@@ -342,12 +397,16 @@ pub(crate) fn widget_transform(
         for axis in 0..2 {
             offset[axis] += widget.offset[axis] * scale[axis];
             scale[axis] *= scale_of(widget)[axis];
-            pivot[axis] = (widget.origin[axis] * 0.5 + 0.5) * size[axis];
+            pivot[axis] = 0.5 * size[axis] + widget.origin[axis] * 0.5 * reach[axis];
         }
     }
     let mut position = [0.0, 0.0];
     for axis in 0..2 {
-        offset[axis] += pose.offset[axis];
+        // An animation's slide is divided by the widget's scale (a half-sized
+        // widget slides twice as far), unless the animation is flagged "do
+        // not adjust position for scale": measured in game.
+        let slide = if slide_keeps_scale || scale[axis] == 0.0 { 1.0 } else { scale[axis].abs() };
+        offset[axis] += pose.offset[axis] / slide;
         scale[axis] *= pose.scale[axis];
         let sign = if mirror[axis] { -1.0 } else { 1.0 };
         scale[axis] *= sign;
@@ -356,28 +415,11 @@ pub(crate) fn widget_transform(
     // A reflection on one axis turns the other way.
     let rotation = if mirror[0] != mirror[1] { -pose.rotation } else { pose.rotation };
     let (sin, cos) = rotation.sin_cos();
-    let reach = [scale[0] * size[0], scale[1] * size[1]];
-    let pivot: [f32; 2] = std::array::from_fn(|axis| {
-        let origin = widget.map_or(0.0, |widget| widget.origin[axis]);
-        if pixel_origin {
-            // A nudge from the centre that the widget's scale leaves alone
-            // (and a mirror reflects).
-            scale[axis] * size[axis] * 0.5 + origin * scale[axis].signum()
-        } else if axis == 1 && origin.abs() > 1.0 {
-            // An origin past the sprite's edge reaches it only in
-            // proportion to the sprite's shape: the magnum's flat dashes,
-            // origins of 2, turn about a point a fraction of a pixel from
-            // their middle. One on or inside the edge is the plain
-            // fraction, as the shield frame's top edge (-1) is.
-            let flatness = (reach[1] / reach[0]).abs().min(1.0);
-            scale[1] * (origin * flatness * 0.5 + 0.5) * size[1]
-        } else {
-            scale[axis] * pivot[axis]
-        }
-    });
+    let span = [scale[0] * size[0], scale[1] * size[1]];
+    let pivot: [f32; 2] = std::array::from_fn(|axis| scale[axis] * pivot[axis]);
     Affine {
-        x: [cos * reach[0], -sin * reach[1], position[0] - (cos * pivot[0] - sin * pivot[1])],
-        y: [sin * reach[0], cos * reach[1], position[1] - (sin * pivot[0] + cos * pivot[1])],
+        x: [cos * span[0], -sin * span[1], position[0] - (cos * pivot[0] - sin * pivot[1])],
+        y: [sin * span[0], cos * span[1], position[1] - (sin * pivot[0] + cos * pivot[1])],
     }
 }
 
@@ -391,7 +433,30 @@ pub(crate) struct LaidOut {
     pub(crate) alpha: f32,
     /// The part of its sprite it shows, when its animation picks one.
     pub(crate) texture: Option<[f32; 4]>,
+    /// Which edges stretch out past the screen, per axis (low, high side of
+    /// the sprite): see [`extended_edges`].
+    pub(crate) extend: [[bool; 2]; 2],
     pub(crate) sort_layer: i32,
+}
+
+/// The edges an `extend border` bitmap stretches, per axis (its low and
+/// high side): all of them, except across an axis it mirrors, where its
+/// inner edge meets its reflection and only the edge away from its pivot
+/// (`origin`, -1 to 1) stretches. A scope drawn as one quarter, mirrored
+/// four ways, stretches only its outer edges.
+pub(crate) fn extended_edges(widget: &super::read::Widget, origin: [f32; 2]) -> [[bool; 2]; 2] {
+    let WidgetKind::Bitmap { extend_border: true, mirror_horizontal, mirror_vertical, .. } = widget.kind else {
+        return [[false; 2]; 2];
+    };
+    let mirrors = [mirror_horizontal, mirror_vertical];
+    std::array::from_fn(|axis| {
+        if mirrors[axis] {
+            let high = origin[axis] < 0.0;
+            [!high, high]
+        } else {
+            [true, true]
+        }
+    })
 }
 
 /// Every quad the HUD draws in `mode` with `states` and `values`, back to
@@ -406,7 +471,7 @@ pub(crate) fn lay_out(
     states: &GameStates,
     values: &Values,
     motion: Motion,
-    size_of: &dyn Fn(usize, usize) -> Option<[f32; 2]>,
+    size_of: &dyn Fn(usize, usize) -> Option<([f32; 2], [f32; 2])>,
 ) -> Vec<LaidOut> {
     let states = &with_mode(states, mode);
     let mut quads = Vec::new();
@@ -420,7 +485,7 @@ pub(crate) fn lay_out(
             if !shows(&widget.base, states) {
                 continue;
             }
-            let Some(size) = size_of(collection_index, widget_index) else {
+            let Some((size, reach)) = size_of(collection_index, widget_index) else {
                 continue;
             };
             let placement = placement_for(&widget.base.placements, mode);
@@ -438,12 +503,12 @@ pub(crate) fn lay_out(
                 (at < duration(boot)).then_some((boot, at))
             });
             let posed = match booting {
-                Some((boot, at)) => pose_at(Some(boot), externals, Some(at)),
+                Some((boot, at)) => pose_at(Some(boot), externals, Some(at), motion.clock),
                 None => {
                     let animation = widget.base.active_animation.as_ref().filter(|animation| {
                         motion.animate || animation.input == super::read::BOOTED
                     });
-                    pose(animation, externals)
+                    pose_at(animation, externals, None, motion.clock)
                 }
             };
             let mirrors: &[[bool; 2]] = match &widget.kind {
@@ -461,14 +526,15 @@ pub(crate) fn lay_out(
                     transform: widget_transform(
                         collection_placement,
                         placement,
-                        size,
+                        Extent { size, reach },
                         *mirror,
                         curvature,
                         &posed,
-                        widget.base.active_animation.as_ref().is_some_and(|animation| animation.pixel_origin),
+                        widget.base.active_animation.as_ref().is_some_and(|animation| animation.slide_keeps_scale),
                     ),
                     alpha: posed.alpha,
                     texture: posed.texture,
+                    extend: extended_edges(widget, placement.map_or([0.0; 2], |placement| placement.origin)),
                     sort_layer,
                 });
             }
@@ -609,7 +675,7 @@ mod tests {
         let collection = placement("top right", [0.0, 0.0], [12.0, 31.0]);
         let widget = placement("center", [1.0, 1.0], [0.0, 0.0]);
         let at = |widget: &Placement, mirror| {
-            span(widget_transform(Some(&collection), Some(widget), [20.0, 20.0], mirror, &curvature, &Pose::REST, false))
+            span(widget_transform(Some(&collection), Some(widget), Extent { size: [20.0, 20.0], reach: [20.0, 20.0] }, mirror, &curvature, &Pose::REST, false))
         };
         assert_eq!(at(&widget, [false, false]), [620.0, 340.0, 640.0, 360.0]);
         assert_eq!(at(&widget, [true, false]), [660.0, 340.0, 640.0, 360.0]);
@@ -618,14 +684,11 @@ mod tests {
         // Its mirrored copy reflects its whole offset, its collection's too,
         // about the anchor.
         assert_eq!(at(&parented, [true, false]), [1263.0, 31.0, 1243.0, 51.0]);
-        // Twice as wide as tall: an origin of 1 is still the bottom edge,
-        // but one of 2 is a quarter of the height below the middle, not
-        // one and a half heights.
-        let flat = widget_transform(Some(&collection), Some(&widget), [20.0, 10.0], [false, false], &curvature, &Pose::REST, false);
-        assert_eq!(span(flat), [620.0, 350.0, 640.0, 360.0]);
+        // An origin of 2 hangs it a whole height further: past the edge,
+        // the fraction carries on, as test widgets in game show.
         let past = placement("center", [1.0, 2.0], [0.0, 0.0]);
-        let flat = widget_transform(Some(&collection), Some(&past), [20.0, 10.0], [false, false], &curvature, &Pose::REST, false);
-        assert_eq!(span(flat), [620.0, 350.0, 640.0, 360.0]);
+        let below = widget_transform(Some(&collection), Some(&past), Extent { size: [20.0, 10.0], reach: [20.0, 10.0] }, [false, false], &curvature, &Pose::REST, false);
+        assert_eq!(span(below), [620.0, 345.0, 640.0, 355.0]);
     }
 
     /// A crosshair piece hung by its right edge left of the centre, turned
@@ -635,23 +698,32 @@ mod tests {
     fn a_turned_piece_turns_about_its_origin() {
         let widget = placement("crosshair", [1.0, 0.0], [-15.0, 0.0]);
         let turned = Pose { rotation: std::f32::consts::PI, ..Pose::REST };
-        let transform = widget_transform(None, Some(&widget), [10.0, 4.0], [false, false], &Curvature::flat(), &turned, false);
+        let transform = widget_transform(None, Some(&widget), Extent { size: [10.0, 4.0], reach: [10.0, 4.0] }, [false, false], &Curvature::flat(), &turned, false);
         // Its far end (its left edge before the turn) now lies right of its
         // origin, between it and the centre.
         assert_eq!(span(transform), [635.0, 362.0, 625.0, 358.0]);
     }
 
-    /// Under "do not adjust position for scale", an origin nudges the
-    /// sprite's centre by virtual pixels, whatever its size or scale: the
-    /// assault rifle's pieces, authored a pixel or half a pixel off.
+    /// Measured in game with test widgets: an origin past the sprite's
+    /// edge reaches as far as its fraction says, at any scale, across the
+    /// sprite less its sheet padding; a slide is divided by the widget's
+    /// scale unless its animation says not to.
     #[test]
-    fn a_pixel_origin_nudges_the_centre() {
-        let mut widget = placement("crosshair", [1.0, -1.0], [15.0, 0.0]);
-        widget.scale = [0.5, 1.0];
-        let transform =
-            widget_transform(None, Some(&widget), [24.0, 6.0], [false, false], &Curvature::flat(), &Pose::REST, true);
-        // Centred one pixel left of and below its point (655, 360).
-        assert_eq!(span(transform), [648.0, 358.0, 660.0, 364.0]);
+    fn origins_and_slides_follow_the_game() {
+        let mut widget = placement("crosshair", [8.0, 0.0], [0.0, 0.0]);
+        widget.scale = [0.5, 0.5];
+        let still = widget_transform(None, Some(&widget), Extent { size: [64.0, 32.0], reach: [64.0, 32.0] }, [false, false], &Curvature::flat(), &Pose::REST, false);
+        // Its centre sits origin x half its size x scale left of the point.
+        assert_eq!(span(still), [640.0 - 128.0 - 16.0, 352.0, 640.0 - 128.0 + 16.0, 368.0]);
+        // A sprite with 4 of padding a side reaches across 56 of its 64.
+        let padded = widget_transform(None, Some(&widget), Extent { size: [64.0, 32.0], reach: [56.0, 24.0] }, [false, false], &Curvature::flat(), &Pose::REST, false);
+        assert_eq!(span(padded)[0], 640.0 - 112.0 - 16.0);
+        let slid = Pose { offset: [20.0, 0.0], ..Pose::REST };
+        widget.origin = [0.0, 0.0];
+        let divided = widget_transform(None, Some(&widget), Extent { size: [64.0, 32.0], reach: [64.0, 32.0] }, [false, false], &Curvature::flat(), &slid, false);
+        assert_eq!(span(divided)[0], 640.0 + 40.0 - 16.0);
+        let kept = widget_transform(None, Some(&widget), Extent { size: [64.0, 32.0], reach: [64.0, 32.0] }, [false, false], &Curvature::flat(), &slid, true);
+        assert_eq!(span(kept)[0], 640.0 + 20.0 - 16.0);
     }
 
     /// A backpacked weapon's HUD sees its weapon on the back, not in hand;
@@ -700,6 +772,31 @@ mod tests {
         assert_eq!(pose(Some(&compass), [0.5, 0.0]).texture, Some([0.39, 0.9, 0.5, 0.0]));
         assert_eq!(pose(None, [0.5, 0.0]).texture, None);
         assert_eq!(pose(Some(&flash), [0.0, 0.0]).alpha, 1.0);
+    }
+
+    /// A `time` animation plays from when the HUD's states last changed:
+    /// once and held at its end (the DMR's zoom needle swinging to 3.0x),
+    /// or round again, or back and forth.
+    #[test]
+    fn a_time_animation_plays_by_how_it_repeats() {
+        use super::super::read::Repeat;
+        let needle = Animation {
+            input: "time".to_owned(),
+            rotation: vec![(0.0, -0.4), (325.0, -0.9)],
+            ..Animation::default()
+        };
+        let at = |animation: &Animation, clock: f32| pose_at(Some(animation), [0.0; 2], None, clock).rotation;
+        assert_eq!(at(&needle, 0.0), -0.4);
+        assert_eq!(at(&needle, 1000.0), -0.9);
+        assert_eq!(at(&needle, f32::INFINITY), -0.9);
+        assert!(still_moving(&needle, 100.0) && !still_moving(&needle, 400.0));
+        let looped = Animation { repeat: Repeat::Loop, ..needle.clone() };
+        assert_eq!(at(&looped, 325.0), -0.4);
+        assert_eq!(at(&looped, f32::INFINITY), -0.4);
+        assert!(still_moving(&looped, 4000.0));
+        let seesaw = Animation { repeat: Repeat::Seesaw, ..needle };
+        assert!((at(&seesaw, 650.0) + 0.4).abs() < 1e-5);
+        assert!((at(&seesaw, 325.0) + 0.9).abs() < 1e-5);
         assert_eq!(default_external("weapon barrel error scale"), 0.0);
         assert_eq!(default_external("weapon ammo loaded"), 1.0);
         assert_eq!(default_external("frag grenade count"), 2.0);
@@ -707,6 +804,16 @@ mod tests {
 
     /// Fullscreen wide's safe area: 7% in from each side and 6.5% from the
     /// top and bottom, from its 0.86 by 0.87 safe frame.
+    /// The crosshair anchor sits at the centre, or as far from it as the
+    /// curvature's crosshair offset says; other anchors stay put.
+    #[test]
+    fn a_lowered_crosshair_moves_only_the_crosshair_anchor() {
+        let lowered = Curvature { crosshair: [0.0, 61.2], ..Curvature::flat() };
+        assert_eq!(anchor_point("crosshair", &Curvature::flat()), [640.0, 360.0]);
+        assert_eq!(anchor_point("crosshair", &lowered), [640.0, 421.2]);
+        assert_eq!(anchor_point("center", &lowered), [640.0, 360.0]);
+    }
+
     #[test]
     fn the_safe_area_keeps_inside_the_safe_frame() {
         let curvature = Curvature {

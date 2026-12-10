@@ -14,8 +14,8 @@ use super::layout::{
     GameStates, Motion, MOST_GRENADES, Values, default_states, is_count, layer_states, missing, safe_area, shows,
 };
 use super::read::{HudDefinition, HudGlobals, Layer, ScreenMode, WidgetKind, read_hud_definition, read_hud_globals};
-use super::scene::{HudScene, HudSources, Look, SceneSettings, WidgetImage, build_scene, widget_image};
-use super::sources::{HudChoice, SKIN_NAMES, object_huds};
+use super::scene::{HiddenLayers, HudScene, HudSources, Look, SceneSettings, WidgetImage, build_scene, widget_image};
+use super::sources::{HudChoice, SKIN_NAMES, object_huds, resting_values, weapon_of_hud};
 use super::text::HudText;
 use crate::app::editor::DrawRevision;
 use crate::app::editor::fields::{BoxPart, draw_foundation_box, draw_resettable_box};
@@ -92,6 +92,8 @@ struct Built {
     skin: usize,
     /// The weapons a biped's HUD shows it holding, in hand and on its back.
     weapons: [Option<String>; 2],
+    /// Those weapons' own HUDs, which the Widgets card opens.
+    weapon_huds: [Option<String>; 2],
     /// How long the HUD takes to boot up, in milliseconds.
     boot_length: f32,
     /// The grenades its grenade collections were drawn for, by name.
@@ -107,6 +109,8 @@ struct Built {
     written: HashMap<(usize, String), Option<WidgetImage>>,
     /// Every game value a widget reads, in order.
     inputs: Vec<String>,
+    /// The game values its weapon rests at: its bloom.
+    resting: std::collections::BTreeMap<String, f32>,
 }
 
 /// One page's HUD Preview: the tab, its choices and what it read.
@@ -121,6 +125,8 @@ pub(in crate::app) struct HudPreviewState {
     /// Bend the HUD through the curvature, as the game does, or lay it
     /// out flat.
     curved: bool,
+    /// Draw the crosshair lowered, as the games shipped, not centred.
+    lowered_crosshair: bool,
     /// Pose widgets by their active animations.
     animate: bool,
     /// Play the boot-up next frame: when the preview opens, another HUD is
@@ -128,6 +134,21 @@ pub(in crate::app) struct HudPreviewState {
     boot_wanted: bool,
     /// When the boot-up playing started, in the UI's seconds.
     boot_from: Option<f64>,
+    /// Widget groups and widgets switched off in the Widgets card.
+    hidden: HiddenLayers,
+    /// Widget groups opened out in the Widgets card, by collection.
+    expanded: std::collections::HashSet<usize>,
+    /// The HUD and weapons `hidden` and `expanded` were set for: another
+    /// HUD starts with every layer shown and every group closed.
+    layers_of: Option<(Option<String>, [Option<String>; 2])>,
+    /// A HUD definition the Widgets card asked to open, for the page to
+    /// open in a tab of its own.
+    open_request: Option<String>,
+    /// When `time` animations started playing, in the UI's seconds: at the
+    /// boot-up or the last change of game states. `None` once settled.
+    clock_from: Option<f64>,
+    /// Restart `clock_from` next frame: the game states changed.
+    clock_wanted: bool,
     /// For screenshots: a moment of the boot-up to hold, in milliseconds.
     #[cfg(test)]
     boot_held: Option<f32>,
@@ -181,9 +202,16 @@ impl Default for HudPreviewState {
             background: ModelPreviewBackground::Black,
             look: Look::Game,
             curved: true,
+            lowered_crosshair: false,
             animate: true,
             boot_wanted: true,
             boot_from: None,
+            clock_from: None,
+            clock_wanted: false,
+            hidden: HiddenLayers::default(),
+            expanded: std::collections::HashSet::new(),
+            layers_of: None,
+            open_request: None,
             #[cfg(test)]
             boot_held: None,
             title_safe: false,
@@ -202,6 +230,14 @@ impl Default for HudPreviewState {
     }
 }
 
+impl HudPreviewState {
+    /// The HUD definition the Widgets card asked to open, if any: taken,
+    /// so it opens once.
+    pub(in crate::app) fn take_open_request(&mut self) -> Option<String> {
+        self.open_request.take()
+    }
+}
+
 #[cfg(test)]
 impl HudPreviewState {
     /// Sets a game value and the look, for the app shots.
@@ -213,6 +249,44 @@ impl HudPreviewState {
         self.curved = !flat;
         // Shot booted, unless `hold_boot_for_shot` holds a moment of it.
         self.boot_wanted = false;
+    }
+
+    /// For screenshots: widget groups opened out (`open`) and switched off
+    /// (`hide`) in the Widgets card, by name.
+    pub(in crate::app) fn layers_for_shot(&mut self, open: &[String], hide: &[String]) {
+        let Some(built) = &self.built else {
+            return;
+        };
+        for (index, collection) in built.hud.collections.iter().enumerate() {
+            if open.contains(&collection.base.name) {
+                self.expanded.insert(index);
+            }
+            if hide.contains(&collection.base.name) {
+                self.hidden.collections.insert(index);
+            }
+        }
+    }
+
+    /// For screenshots: the Green Screen background, to show dark widgets.
+    pub(in crate::app) fn green_screen_for_shot(&mut self) {
+        self.background = ModelPreviewBackground::GreenScreen;
+    }
+
+    /// For screenshots: every `time` animation played out, as long after
+    /// the last change of state (the test clock barely moves).
+    pub(in crate::app) fn settle_clock_for_shot(&mut self) {
+        self.clock_from = None;
+        self.clock_wanted = false;
+    }
+
+    /// For screenshots: the crosshair lowered.
+    pub(in crate::app) fn lower_crosshair_for_shot(&mut self) {
+        self.lowered_crosshair = true;
+    }
+
+    /// For screenshots: game states turned on (`zoom lvl 1`, say).
+    pub(in crate::app) fn turn_on_for_shot<'a>(&mut self, states: impl IntoIterator<Item = &'a str>) {
+        self.states.extend(states.into_iter().map(str::to_owned));
     }
 
     /// For screenshots: the boot-up held `at` milliseconds in.
@@ -241,8 +315,16 @@ impl HudPreviewState {
 /// Reads the HUD (`tag`, or the one at `hud_path` an object page names),
 /// the globals in `skin`, every bitmap widget's image and every shader
 /// file the HUD uses, through `source`.
+/// Sets the values the built HUD's weapon rests at.
+fn rest_values(state: &mut HudPreviewState) {
+    state.values.1 = state.built.as_ref().map(|built| built.resting.clone()).unwrap_or_default();
+}
+
+/// `tag` is a HUD's own page at `page_path`, or names the HUD at
+/// `hud_path`.
 fn build(
     tag: &TagFile,
+    page_path: Option<&str>,
     hud_path: Option<&str>,
     weapons: &[Option<String>; 2],
     source: &TagSource,
@@ -257,16 +339,31 @@ fn build(
             .map(|hud| read_hud_definition(&reader, &hud))
             .unwrap_or_default(),
     };
+    // The weapon the HUD is for rests at its least bloom: the page's own
+    // weapon, the one a biped holds, or the one naming a HUD's own page.
+    let mut resting = match page_path {
+        Some(path) => weapon_of_hud(&reader, path).map(|weapon| resting_values(&weapon)),
+        None => Some(resting_values(tag)),
+    }
+    .unwrap_or_default();
     // A biped's weapons add their own HUDs over its own.
-    for (weapon, (_, layer)) in weapons.iter().zip(WEAPON_SLOTS) {
+    let mut weapon_huds = [None, None];
+    for ((weapon, (_, layer)), weapon_hud) in weapons.iter().zip(WEAPON_SLOTS).zip(&mut weapon_huds) {
         let Some(weapon) = weapon.as_deref().and_then(|path| reader.load(path, "weapon", *b"weap").ok()) else {
             continue;
         };
+        if layer == Layer::Held {
+            resting = resting_values(&weapon);
+        }
         let Some(chud) = super::sources::weapon_hud(&weapon) else {
             continue;
         };
-        if let Ok(chud) = reader.load(&chud, "chud_definition", *b"chdt") {
-            let mut weapon_hud = read_hud_definition(&reader, &chud);
+        let Ok(chud_tag) = reader.load(&chud, "chud_definition", *b"chdt") else {
+            continue;
+        };
+        *weapon_hud = Some(chud);
+        {
+            let mut weapon_hud = read_hud_definition(&reader, &chud_tag);
             for collection in &mut weapon_hud.collections {
                 collection.layer = layer;
             }
@@ -316,6 +413,7 @@ fn build(
         hud_path: hud_path.map(str::to_owned),
         skin,
         weapons: weapons.clone(),
+        weapon_huds,
         boot_length: super::layout::boot_length(&hud),
         grenades,
         hud,
@@ -325,6 +423,7 @@ fn build(
         text,
         written: HashMap::new(),
         inputs: inputs.into_iter().collect(),
+        resting: resting.into_iter().collect(),
     }
 }
 
@@ -333,6 +432,7 @@ fn build(
 pub(in crate::app) fn draw_hud_preview(
     ui: &mut Ui,
     tag: &TagFile,
+    tag_path: &str,
     source: Option<&TagSource>,
     revision: DrawRevision,
     state: &mut HudPreviewState,
@@ -345,7 +445,8 @@ pub(in crate::app) fn draw_hud_preview(
     if state.built.as_ref().is_none_or(|built| {
         built.revision != revision || built.hud_path.is_some() || built.skin != skin
     }) {
-        state.built = Some(build(tag, None, &[None, None], source, revision, skin));
+        state.built = Some(build(tag, Some(tag_path), None, &[None, None], source, revision, skin));
+        rest_values(state);
         select_grenade(state);
     }
     draw_page(ui, state);
@@ -398,7 +499,8 @@ pub(in crate::app) fn draw_object_hud_preview(
             || built.weapons != state.weapons
     }) {
         let path = choice.path.clone();
-        state.built = Some(build(tag, Some(&path), &state.weapons, source, revision, skin));
+        state.built = Some(build(tag, None, Some(&path), &state.weapons, source, revision, skin));
+        rest_values(state);
         select_grenade(state);
     }
     list_weapons(ui.ctx(), state, source);
@@ -452,6 +554,7 @@ fn select_grenade(state: &mut HudPreviewState) {
             } else {
                 state.states.remove(&name);
             }
+            state.clock_wanted = true;
         }
     }
 }
@@ -637,6 +740,12 @@ fn draw_view_menu(ui: &mut Ui, state: &mut HudPreviewState) {
             ui.selectable_value(&mut state.curved, false, "Flat")
                 .on_hover_text("Laid out on the virtual screen as authored, unbent, as Foundation shows it.");
             crate::app::browser::context_menu_separator(ui);
+            ui.label(RichText::new("Crosshair").strong().color(text_dark()));
+            ui.selectable_value(&mut state.lowered_crosshair, false, "Centered")
+                .on_hover_text("At the middle of the screen, as MCC's Centered Crosshair setting draws it.");
+            ui.selectable_value(&mut state.lowered_crosshair, true, "Lowered")
+                .on_hover_text("Lowered to the globals' crosshair location, as the game originally shipped.");
+            crate::app::browser::context_menu_separator(ui);
             ui.label(RichText::new("Background Color").strong().color(text_dark()));
             for (background, label) in BACKGROUNDS {
                 ui.selectable_value(&mut state.background, background, label);
@@ -733,7 +842,12 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
     let now = ui.input(|input| input.time);
     if std::mem::take(&mut state.boot_wanted) && state.animate {
         state.boot_from = Some(now);
+        state.clock_wanted = true;
     }
+    if std::mem::take(&mut state.clock_wanted) && state.animate {
+        state.clock_from = Some(now);
+    }
+    let clock = state.clock_from.map_or(f32::INFINITY, |from| ((now - from) * 1000.0) as f32);
     let boot = state.boot_from.map(|from| ((now - from) * 1000.0) as f32).filter(|at| *at < built.boot_length);
     #[cfg(test)]
     let boot = state.boot_held.or(boot);
@@ -751,14 +865,23 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
     };
     let settings = SceneSettings {
         mode: state.mode,
+        hidden: &state.hidden,
         states: &state.states,
         values: &state.values,
-        motion: Motion { animate: state.animate, boot },
+        motion: Motion { animate: state.animate, boot, clock },
         look: state.look,
         curved: state.curved,
+        lowered_crosshair: state.lowered_crosshair,
         background: state.background.color(theme),
     };
     let scene = Arc::new(build_scene(&sources, &settings));
+    // Loops keep drawing; once every `time` animation on screen has
+    // finished, the clock settles.
+    if scene.moving {
+        ui.ctx().request_repaint();
+    } else {
+        state.clock_from = None;
+    }
     let painter = ui.painter_at(rect);
     let drawn = Arc::clone(&scene);
     painter.add(egui::PaintCallback {
@@ -950,55 +1073,116 @@ fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {
             if ui.baboon_checkbox(&mut on, condition.as_str()).changed() {
                 if on {
                     game_states.insert(condition);
+                    state.clock_wanted = true;
                 } else {
                     game_states.remove(&condition);
+                    state.clock_wanted = true;
                 }
             }
         }
     });
     if reset_states {
         *game_states = default_states();
+        state.clock_wanted = true;
     }
 
     let mut states = game_states.clone();
     states.insert(state.mode.condition().to_owned());
-    let selected = &mut state.selected;
+    // Another HUD, or other weapons, start with every layer shown.
+    let layers_of = (built.hud_path.clone(), built.weapons.clone());
+    if state.layers_of.as_ref() != Some(&layers_of) {
+        state.hidden = HiddenLayers::default();
+        state.expanded.clear();
+        state.layers_of = Some(layers_of);
+    }
+    let HudPreviewState { selected, hidden, expanded, open_request, .. } = state;
     draw_foundation_box(ui, "Widgets", "hud_preview_widgets", |ui, part| {
         if part != BoxPart::Body {
             return;
         }
-        let mut layer = Layer::Own;
+        // On an object page, each HUD under a heading that opens it: the
+        // object's own, then each weapon's.
+        let mut layer = None;
         for (collection_index, collection) in built.hud.collections.iter().enumerate() {
-            // A weapon's HUD under a heading of its own.
-            if collection.layer != layer {
-                layer = collection.layer;
-                let slot = WEAPON_SLOTS.iter().position(|(_, of)| *of == layer);
-                if let Some(slot) = slot {
-                    let weapon = built.weapons[slot].as_deref().map_or("", crate::core::tag_path::name);
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(format!("{}: {weapon}", WEAPON_SLOTS[slot].0)).color(text_dark()).strong());
+            if layer != Some(collection.layer) {
+                layer = Some(collection.layer);
+                let heading = match WEAPON_SLOTS.iter().position(|(_, of)| *of == collection.layer) {
+                    Some(slot) => built.weapon_huds[slot].as_deref().map(|path| (WEAPON_SLOTS[slot].0, path)),
+                    None => built.hud_path.as_deref().map(|path| ("HUD", path)),
+                };
+                if let Some((title, path)) = heading {
+                    draw_layer_heading(ui, title, path, open_request);
                 }
             }
             let states = layer_states(collection.layer, &states);
             let states = &*states;
             let collection_hidden = why_hidden(&collection.base, states);
-            let label = ui.label(RichText::new(&collection.base.name).strong());
+            let is_open = expanded.contains(&collection_index);
+            let mut shown = !hidden.collections.contains(&collection_index);
+            let row = ui.horizontal(|ui| {
+                let (chevron, toggle) = ui.allocate_exact_size(Vec2::new(14.0, 18.0), Sense::click());
+                crate::app::ui_kit::paint_disclosure_chevron(ui, chevron.center(), if is_open { 1.0 } else { 0.0 });
+                let check = ui.baboon_checkbox(&mut shown, "").on_hover_text("Show or hide this group's widgets.");
+                // Faded when hidden; bold would override the fade.
+                let name = RichText::new(&collection.base.name);
+                let name = if collection_hidden.is_some() || !shown { name.weak() } else { name.strong() };
+                let label = ui.add(egui::Label::new(name).sense(Sense::click()));
+                (toggle.clicked() || label.clicked(), check.changed(), label)
+            });
+            let (toggled, checked, label) = row.inner;
             if let Some(reason) = &collection_hidden {
                 label.on_hover_text(reason);
             }
-            for (widget_index, widget) in collection.widgets.iter().enumerate() {
-                let hidden = collection_hidden.clone().or_else(|| why_hidden(&widget.base, states));
-                let text = format!("    {}", widget.base.name);
-                let text = if hidden.is_some() { RichText::new(text).weak() } else { RichText::new(text) };
-                let picked = *selected == Some((collection_index, widget_index));
-                let mut response = ui.selectable_label(picked, text);
-                if let Some(reason) = &hidden {
-                    response = response.on_hover_text(reason);
-                }
-                if response.clicked() {
-                    *selected = (!picked).then_some((collection_index, widget_index));
-                }
+            if toggled && !expanded.remove(&collection_index) {
+                expanded.insert(collection_index);
             }
+            if checked && !shown {
+                hidden.collections.insert(collection_index);
+            } else if checked {
+                hidden.collections.remove(&collection_index);
+            }
+            if !is_open {
+                continue;
+            }
+            for (widget_index, widget) in collection.widgets.iter().enumerate() {
+                let key = (collection_index, widget_index);
+                let state_hidden = collection_hidden.clone().or_else(|| why_hidden(&widget.base, states));
+                let mut widget_shown = !hidden.widgets.contains(&key);
+                ui.horizontal(|ui| {
+                    ui.add_space(18.0);
+                    if ui.baboon_checkbox(&mut widget_shown, "").on_hover_text("Show or hide this widget.").changed() {
+                        if widget_shown {
+                            hidden.widgets.remove(&key);
+                        } else {
+                            hidden.widgets.insert(key);
+                        }
+                    }
+                    let text = RichText::new(&widget.base.name);
+                    let text = if state_hidden.is_some() || !widget_shown || !shown { text.weak() } else { text };
+                    let picked = *selected == Some(key);
+                    let mut response = ui.selectable_label(picked, text);
+                    if let Some(reason) = &state_hidden {
+                        response = response.on_hover_text(reason);
+                    }
+                    if response.clicked() {
+                        *selected = (!picked).then_some(key);
+                    }
+                });
+            }
+        }
+    });
+}
+
+/// A heading over one HUD's groups in the Widgets card, with a button that
+/// opens that HUD definition (at `path`) in a tab of its own.
+fn draw_layer_heading(ui: &mut Ui, title: &str, path: &str, open_request: &mut Option<String>) {
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let name = crate::core::tag_path::name(path);
+        ui.label(RichText::new(format!("{title}: {name}")).color(text_dark()).strong());
+        let open = crate::app::ui_kit::button_icons::icon_button(ui, ButtonIcon::Open, "Open this HUD definition", true, text_dark());
+        if open.clicked() {
+            *open_request = Some(path.to_owned());
         }
     });
 }

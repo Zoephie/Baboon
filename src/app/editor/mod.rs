@@ -190,7 +190,14 @@ pub(super) fn draw_tag(
         );
         ui.add_space(6.0);
         if model_preview.hud.open {
-            crate::app::model_preview::hud::draw_hud_preview(ui, tag, drawn.source, document_revision, &mut model_preview.hud);
+            crate::app::model_preview::hud::draw_hud_preview(
+                ui,
+                tag,
+                &entry.display_path,
+                drawn.source,
+                document_revision,
+                &mut model_preview.hud,
+            );
             return;
         }
     }
@@ -230,6 +237,15 @@ pub(super) fn draw_tag(
             document_revision,
             &mut model_preview.hud,
         );
+        // The Widgets card's Open button: the HUD (or a held weapon's) in a
+        // tab of its own.
+        if let Some(rel_path) = model_preview.hud.take_open_request() {
+            edit.out.open_request = Some(crate::app::editor::state::OpenTagRequest {
+                group_tag: u32::from_be_bytes(*b"chdt"),
+                rel_path,
+                float: false,
+            });
+        }
         return;
     }
     if is_model && model_preview.active_tab == ModelTagPanelTab::ModelPreview {
