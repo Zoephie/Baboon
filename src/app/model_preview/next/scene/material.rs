@@ -4,8 +4,13 @@
 
 use std::sync::Arc;
 
-use crate::app::model_preview::next::cache::textures::{TextureKey, TextureSource};
+use super::Scene;
+use super::mesh::MeshId;
+use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
+use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId, VertexLayoutId};
+use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::core::shader_interface::WgpuInterface;
 
 /// A material's index in [`Scene::materials`](super::Scene::materials).
@@ -57,10 +62,68 @@ pub struct MaterialTexture {
     pub source: Arc<dyn TextureSource>,
 }
 
+/// The tag of a [`MaterialTexture::frame`] key. No tag path has angle
+/// brackets, so no bitmap's key is ever one.
+pub const FRAME_TARGET_TAG: &str = "<frame target>";
+
+/// A frame target's stand-in source: the executor binds the target itself
+/// and never loads it.
+struct FrameTargetSource;
+
+impl TextureSource for FrameTargetSource {
+    fn load(&self) -> Result<OwnedTexture, String> {
+        Err("a frame target is bound by the executor, not loaded".to_owned())
+    }
+}
+
+impl MaterialTexture {
+    /// One of the frame's own targets sampled as this texture: the scene
+    /// copy, the depth buffer, an albedo or normal target. The executor
+    /// binds that target's texture for the stage being drawn; depth formats
+    /// bind their depth aspect. Targets that cannot be filtered (depth,
+    /// 32-bit float without `FLOAT32_FILTERABLE`) are bound unfilterable
+    /// with a point sampler, whatever `sampler`'s filter. A stage must not
+    /// sample a target it renders to, nor its depth target unless it is
+    /// [`depth_read_only`](crate::app::model_preview::next::stages::StageDesc::depth_read_only):
+    /// those bind white and say why in `FrameStats::errors`.
+    pub fn frame(target: TargetRef, sampler: SamplerState) -> Self {
+        Self { key: TextureKey::new(FRAME_TARGET_TAG, target.index()), sampler, source: Arc::new(FrameTargetSource) }
+    }
+
+    /// The frame target this texture names, if it is one.
+    pub fn frame_target(&self) -> Option<TargetRef> {
+        (&*self.key.tag == FRAME_TARGET_TAG).then(|| TargetRef::from_index(self.key.image))
+    }
+}
+
 impl std::fmt::Debug for MaterialTexture {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MaterialTexture").field("key", &self.key).field("sampler", &self.sampler).finish()
     }
+}
+
+/// What one draw is: what a material's per-draw answers
+/// ([`MaterialPasses::draw_block`], [`MaterialPasses::draw_textures`],
+/// [`MaterialPasses::draw_uniforms`]) can read, so one material can serve
+/// many objects and instances.
+#[derive(Clone, Copy)]
+pub struct DrawContext<'a> {
+    /// The stage's name.
+    pub stage: &'static str,
+    /// The view the stage draws from: the frame's, or the stage's own
+    /// ([`StageView`](crate::app::model_preview::next::stages::StageView)).
+    pub view: &'a View,
+    pub scene: &'a Scene,
+    /// The scene instance the draw's first record places.
+    pub instance: u32,
+    /// Every scene instance the draw places, in record order (instance
+    /// `first + k` of the draw is `instances[k]`). Exactly one when the
+    /// material answers `false` to [`MaterialPasses::merges_instances`].
+    pub instances: &'a [u32],
+    pub mesh: MeshId,
+    pub part: u32,
+    /// The pass drawn (its interface lays out the block).
+    pub pass: &'a PassRef,
 }
 
 /// What a material draws for each entry point and vertex type.
@@ -82,6 +145,45 @@ pub trait MaterialPasses: Send + Sync {
         Vec::new()
     }
 
+    /// Whether draws of `entry` may merge instances into one instanced
+    /// draw: `false` where the block or textures hold a per-instance value
+    /// (a node matrix, a probe); then every instance is its own draw and
+    /// [`DrawContext::instances`] holds just that one.
+    fn merges_instances(&self, entry: EntryName) -> bool {
+        let _ = entry;
+        true
+    }
+
+    /// The pass's whole uniform block for one draw, in place of the
+    /// renderer's header + [`Self::draw_uniforms`]: game passes, whose block
+    /// is the shader's own (its interface's layout).
+    fn draw_block(&self, entry: EntryName, draw: &DrawContext<'_>) -> Option<Vec<u8>> {
+        let _ = (entry, draw);
+        None
+    }
+
+    /// A shader stage one of this material's passes names, for the
+    /// renderer to register the first time it is needed.
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        let _ = id;
+        None
+    }
+
+    /// The textures one draw of `entry` samples, in binding order; what the
+    /// executor binds. By default [`Self::textures`].
+    fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
+        let _ = draw;
+        self.textures(entry)
+    }
+
+    /// The material's part of one draw's uniform block (std140, after the
+    /// per-draw header); what the executor writes. By default
+    /// [`Self::uniforms`].
+    fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+        let _ = draw;
+        self.uniforms(entry)
+    }
+
     /// The layer its transparent parts sort in.
     fn sort_layer(&self) -> SortLayer {
         SortLayer::NORMAL
@@ -97,4 +199,27 @@ pub trait MaterialPasses: Send + Sync {
 /// A scene's material.
 pub struct MaterialEntry {
     pub passes: Arc<dyn MaterialPasses>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_textures_name_their_target_and_bitmaps_do_not() {
+        for target in [TargetRef::Depth, TargetRef::Ldr, TargetRef::Frame(0), TargetRef::Frame(3)] {
+            let texture = MaterialTexture::frame(target, SamplerState::point_clamp());
+            assert_eq!(texture.frame_target(), Some(target));
+            assert!(texture.source.load().is_err(), "a frame target is never loaded");
+        }
+        let bitmap = MaterialTexture {
+            key: TextureKey::new("levels\\test\\bitmaps\\rock", 3),
+            sampler: SamplerState::wrap(),
+            source: Arc::new(FrameTargetSource),
+        };
+        assert_eq!(bitmap.frame_target(), None, "a bitmap's key is not a frame target");
+        // B-8's stand-in for a frame texture nobody gave is not one either.
+        let missing = MaterialTexture { key: TextureKey::new("<frame:depth_buffer>", 0), ..bitmap };
+        assert_eq!(missing.frame_target(), None);
+    }
 }

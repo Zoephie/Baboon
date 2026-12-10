@@ -59,6 +59,11 @@ impl DrawableTags {
     pub const DECAL: DrawableTags = DrawableTags(1 << 4);
     pub const WATER: DrawableTags = DrawableTags(1 << 5);
     pub const DECORATOR: DrawableTags = DrawableTags(1 << 6);
+    /// Decals drawn after static lighting (`halo3_decal_post_lighting`),
+    /// apart from those [`Self::DECAL`] draws into the albedo (B-8).
+    pub const DECAL_LIT: DrawableTags = DrawableTags(1 << 7);
+    /// Patchy fog's sheets, drawn in the transparents' sort (B-8).
+    pub const PATCHY_FOG: DrawableTags = DrawableTags(1 << 8);
     pub const ALL: DrawableTags = DrawableTags(u32::MAX);
 
     pub const fn union(self, other: DrawableTags) -> DrawableTags {
@@ -212,6 +217,29 @@ mod tests {
     use super::*;
     use crate::app::model_preview::next::camera::FreeCamera;
     use blam_tags::math::RealPoint3d;
+
+    #[test]
+    fn drawable_tags_are_distinct_bits() {
+        let tags = [
+            DrawableTags::STRUCTURE,
+            DrawableTags::INSTANCE,
+            DrawableTags::SKY,
+            DrawableTags::OBJECT,
+            DrawableTags::DECAL,
+            DrawableTags::WATER,
+            DrawableTags::DECORATOR,
+            DrawableTags::DECAL_LIT,
+            DrawableTags::PATCHY_FOG,
+        ];
+        for (i, a) in tags.iter().enumerate() {
+            assert_eq!(a.0.count_ones(), 1);
+            for b in &tags[i + 1..] {
+                assert!(!a.intersects(*b), "{a:?} and {b:?} share a bit");
+            }
+        }
+        // B-8's values (`games/halo3/transparents.rs`).
+        assert_eq!((DrawableTags::DECAL_LIT.0, DrawableTags::PATCHY_FOG.0), (1 << 7, 1 << 8));
+    }
 
     /// A 720-pixel-high view at the origin looking down +x, 90° vertical.
     fn view() -> View {

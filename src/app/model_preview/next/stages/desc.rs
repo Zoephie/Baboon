@@ -6,9 +6,12 @@
 //! it draws them in. Reordering the list reorders the frame.
 
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
+use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::gpu::{DEPTH_FORMAT, PassState, ShaderId, TargetSetId};
-use crate::app::model_preview::next::scene::{DrawableTags, EntryName, PartKind};
+use crate::app::model_preview::next::scene::{DrawableTags, EntryName, PartKind, VisibleSet};
 
 /// A target a stage reads or writes: one of [`SceneTargets`](crate::app::model_preview::next::gpu::SceneTargets)'
 /// three, or one of the frame's own ([`FrameDesc::targets`]).
@@ -42,16 +45,22 @@ impl TargetRef {
     }
 }
 
-/// A target the frame makes for itself, the size of the scene targets.
+/// A target the frame makes for itself. Each is its own texture, however
+/// many share its format (the executor keys them by their place in
+/// [`FrameDesc::targets`]).
 #[derive(Debug, Clone)]
 pub struct TargetDesc {
     pub name: &'static str,
     pub format: wgpu::TextureFormat,
+    /// Its size in pixels; `None` is the scene targets' size. A stage's
+    /// attachments must all be one size (a shadow map of its own size takes
+    /// a depth target of that size too).
+    pub size: Option<[u32; 2]>,
 }
 
 impl Default for TargetDesc {
     fn default() -> Self {
-        Self { name: "frame target", format: wgpu::TextureFormat::Rgba16Float }
+        Self { name: "frame target", format: wgpu::TextureFormat::Rgba16Float, size: None }
     }
 }
 
@@ -169,6 +178,23 @@ pub enum DrawOrder {
     FrontToBack,
 }
 
+/// Another camera a stage draws from (a shadow map from the light's
+/// camera, a reflection).
+#[derive(Debug, Clone)]
+pub struct StageView {
+    /// The view: the per-draw header, the draw order and every material's
+    /// [`DrawContext`](crate::app::model_preview::next::scene::material::DrawContext)
+    /// take it instead of the frame's. Its `size` should be the viewport's.
+    pub view: View,
+    /// The instances drawn (index and fade), the stage's selection still
+    /// applied; `None` draws the frame's visible set.
+    pub visible: Option<VisibleSet>,
+    /// The pixel rectangle drawn into, `[x, y, width, height]`, inside the
+    /// stage's targets; `None` is the whole target. A clear still clears the
+    /// whole target.
+    pub viewport: Option<[u32; 4]>,
+}
+
 /// One stage.
 #[derive(Debug, Clone)]
 pub struct StageDesc {
@@ -181,6 +207,36 @@ pub struct StageDesc {
     pub order: DrawOrder,
     /// State that replaces every pass's own (a wireframe, a prepass).
     pub state_override: Option<PassState>,
+    /// The stencil reference set after the pass begins (wgpu's default is
+    /// 0); a pass state's stencil compare and replace use it.
+    pub stencil_reference: u32,
+    /// Attach the depth target read-only (depth and stencil), so the
+    /// stage's passes can sample it ([`MaterialTexture::frame`](crate::app::model_preview::next::scene::material::MaterialTexture::frame)
+    /// of the depth target) while still testing against it. Every pass then
+    /// draws with depth writes and stencil writes off; a depth or stencil
+    /// clear is refused.
+    pub depth_read_only: bool,
+    /// Draw from another camera; `None` is the frame's view.
+    pub view: Option<Arc<StageView>>,
+}
+
+impl Default for StageDesc {
+    /// A stage that clears nothing and draws nothing: fill in what differs.
+    fn default() -> Self {
+        Self {
+            name: "stage",
+            kind: StageKind::Clear,
+            targets: TargetSet::default(),
+            clear: None,
+            select: Select { tags: DrawableTags(0), pass: PassFilter::All },
+            entry: EntryName(""),
+            order: DrawOrder::StateSorted,
+            state_override: None,
+            stencil_reference: 0,
+            depth_read_only: false,
+            view: None,
+        }
+    }
 }
 
 /// A frame: its targets and stages, in order.
@@ -188,6 +244,33 @@ pub struct StageDesc {
 pub struct FrameDesc {
     pub targets: Vec<TargetDesc>,
     pub stages: Vec<StageDesc>,
+    /// Shader stages the frame's stages name (full-screen shaders with
+    /// constants baked in), registered by `run_frame` before it draws.
+    pub shaders: Vec<ShaderStage>,
+}
+
+impl FrameDesc {
+    /// The frame target named `name` (its first, if two share a name).
+    pub fn target_named(&self, name: &str) -> Option<TargetRef> {
+        self.targets.iter().position(|t| t.name == name).map(|i| TargetRef::Frame(i as u32))
+    }
+
+    /// Frame target `index`'s size at scene size `scene`.
+    pub fn target_size(&self, index: u32, scene: [u32; 2]) -> Option<[u32; 2]> {
+        self.targets.get(index as usize).map(|t| t.size.unwrap_or(scene))
+    }
+
+    /// For each frame target, how many earlier ones share its format and
+    /// size: with the format and size, what keeps two targets of one format
+    /// apart in the frame buffers.
+    pub fn target_ordinals(&self, scene: [u32; 2]) -> Vec<u32> {
+        let key = |t: &TargetDesc| (t.format, t.size.unwrap_or(scene));
+        self.targets
+            .iter()
+            .enumerate()
+            .map(|(i, t)| self.targets[..i].iter().filter(|u| key(u) == key(t)).count() as u32)
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -200,8 +283,9 @@ mod tests {
             assert_eq!(TargetRef::from_index(target.index()), target);
         }
         let frame = FrameDesc {
-            targets: vec![TargetDesc { name: "extra", format: wgpu::TextureFormat::Rgba16Float }],
+            targets: vec![TargetDesc { name: "extra", format: wgpu::TextureFormat::Rgba16Float, size: None }],
             stages: Vec::new(),
+            shaders: Vec::new(),
         };
         let formats = TargetFormats::scene(&frame);
         let hdr = TargetSet { color: vec![TargetRef::Hdr], depth: Some(TargetRef::Depth), inputs: Vec::new() };
@@ -212,5 +296,31 @@ mod tests {
         let no_depth = TargetSet { depth: None, ..hdr.clone() };
         assert_ne!(hdr.id(&formats), no_depth.id(&formats));
         assert!(PassFilter::Opaque.admits(PartKind::Opaque) && !PassFilter::Opaque.admits(PartKind::Transparent));
+    }
+
+    #[test]
+    fn frame_targets_of_one_format_stay_apart_and_are_found_by_name() {
+        let float = |name| TargetDesc { name, format: wgpu::TextureFormat::Rgba16Float, size: None };
+        let frame = FrameDesc {
+            targets: vec![
+                float("albedo"),
+                float("normal"),
+                TargetDesc { name: "shadow", format: wgpu::TextureFormat::Depth32Float, size: Some([512, 512]) },
+                float("scene copy"),
+                // The same format at another size is another texture anyway.
+                TargetDesc { name: "small", format: wgpu::TextureFormat::Rgba16Float, size: Some([64, 64]) },
+            ],
+            stages: Vec::new(),
+            shaders: Vec::new(),
+        };
+        assert_eq!(frame.target_ordinals([1280, 720]), vec![0, 1, 0, 2, 0], "albedo, normal and the copy are three textures");
+        // At a scene size of 64 × 64 the small one joins them.
+        assert_eq!(frame.target_ordinals([64, 64]), vec![0, 1, 0, 2, 3]);
+        assert_eq!(frame.target_named("normal"), Some(TargetRef::Frame(1)));
+        assert_eq!(frame.target_named("scene copy"), Some(TargetRef::Frame(3)));
+        assert_eq!(frame.target_named("depth_buffer"), None);
+        assert_eq!(frame.target_size(2, [1280, 720]), Some([512, 512]));
+        assert_eq!(frame.target_size(0, [1280, 720]), Some([1280, 720]));
+        assert_eq!(frame.target_size(9, [1280, 720]), None);
     }
 }

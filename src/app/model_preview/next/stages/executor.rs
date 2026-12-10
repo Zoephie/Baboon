@@ -12,6 +12,13 @@
 //! uniform ring and the records), asks the pipeline cache for each
 //! pipeline (a draw whose pipeline is still being built is skipped and
 //! counted), and records the stages in order.
+//!
+//! A stage can draw from its own camera ([`StageView`]: the header, the
+//! order and the materials' [`DrawContext`] take its view, and it can name
+//! its own instances and viewport), set a stencil reference, and attach the
+//! depth target read-only. Materials can sample the frame's own targets
+//! ([`MaterialTexture::frame`](crate::app::model_preview::next::scene::material::MaterialTexture::frame)),
+//! and answer per draw from the view and the instances drawn.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -25,13 +32,14 @@ use crate::app::model_preview::next::cache::meshes::GpuMesh;
 use crate::app::model_preview::next::cache::shaders::StandardLayout;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
-use crate::app::model_preview::next::gpu::pipeline::PolygonKey;
+use crate::app::model_preview::next::gpu::pipeline::{PolygonKey, StencilKey};
 use crate::app::model_preview::next::gpu::{
-    Gpu, GpuTexture, PassState, PipelineDesc, PipelineKey, PipelineState, SamplerState, SceneTargets, TargetSetId,
+    Filter, Gpu, GpuTexture, PassState, PipelineDesc, PipelineKey, PipelineState, SamplerState, SceneTargets, TargetSetId,
     VertexLayoutId,
 };
 use crate::app::model_preview::next::scene::bounds::transform_point;
 use crate::app::model_preview::next::scene::cull::instance_sphere;
+use crate::app::model_preview::next::scene::material::DrawContext;
 use crate::app::model_preview::next::scene::{DrawableTags, MaterialId, MeshId, PassRef, Scene, VertexKind, VisibleSet};
 use crate::core::shader_interface::{
     INSTANCE_GROUP, STORAGE_GROUP, TEXTURE_GROUP, TextureKind as InterfaceTextureKind, UNIFORM_GROUP,
@@ -68,8 +76,11 @@ pub struct FrameStats {
     pub parts_without_pass: u32,
     /// Parts whose mesh layout is not the one their pass reads.
     pub layout_mismatches: u32,
-    /// Textures that could not be made, drawn white instead.
+    /// Textures that could not be made, drawn white instead (a frame
+    /// target a stage may not sample included).
     pub missing_textures: u32,
+    /// Frame targets bound as material textures.
+    pub frame_textures: u32,
     pub texture_uploads: u64,
     pub texture_evictions: u64,
     pub mesh_uploads: u64,
@@ -83,6 +94,26 @@ impl FrameStats {
         if !self.errors.contains(&why) {
             self.errors.push(why);
         }
+    }
+}
+
+/// `state` drawn against a read-only depth-stencil attachment
+/// ([`StageDesc::depth_read_only`]): depth and stencil writes off.
+pub fn read_only_state(mut state: PassState) -> PassState {
+    state.depth_write = false;
+    if state.stencil != StencilKey::NONE {
+        let stencil = wgpu::StencilState { write_mask: 0, ..state.stencil.state() };
+        state.stencil = StencilKey::new(&stencil);
+    }
+    state
+}
+
+/// A stage's view and visible set: its own ([`StageDesc::view`]) where it
+/// has them, else the frame's.
+pub fn stage_view<'a>(stage: &'a StageDesc, view: &'a View, vis: &'a VisibleSet) -> (&'a View, &'a VisibleSet) {
+    match &stage.view {
+        Some(own) => (&own.view, own.visible.as_ref().unwrap_or(vis)),
+        None => (view, vis),
     }
 }
 
@@ -106,6 +137,8 @@ pub struct PlannedBatch {
     pub mesh: MeshId,
     pub part: u32,
     pub material: MaterialId,
+    /// The scene instance the first record places.
+    pub instance: u32,
     /// The first record.
     pub first: u32,
     pub count: u32,
@@ -122,6 +155,8 @@ pub struct PlannedStage {
 pub struct FramePlan {
     /// [`RECORD_BYTES`] per record.
     pub records: Vec<u8>,
+    /// Each record's scene instance (what [`DrawContext::instances`] holds).
+    pub record_instances: Vec<u32>,
     /// One per stage of the frame, in order (empty for non-draw stages).
     pub stages: Vec<PlannedStage>,
     pub parts_without_pass: u32,
@@ -143,6 +178,9 @@ impl FramePlan {
 struct Item {
     key: PipelineKey,
     pass: PassRef,
+    /// The material keeps each instance its own draw
+    /// (`MaterialPasses::merges_instances` false): never merged.
+    per_instance: bool,
     instance: u32,
     fade: f32,
     mesh: MeshId,
@@ -195,8 +233,12 @@ fn gather(stage: &StageDesc, scene: &Scene, vis: &VisibleSet, target: TargetSetI
                 plan.layout_mismatches += 1;
                 continue;
             }
-            let key = pipeline_key(&pass, target, stage.state_override.as_ref());
-            items.push(Item { key, pass, instance: index, fade, mesh: instance.mesh, part: p as u32, material: part.material });
+            let mut key = pipeline_key(&pass, target, stage.state_override.as_ref());
+            if stage.depth_read_only {
+                key.state = read_only_state(key.state);
+            }
+            let per_instance = !material.passes.merges_instances(stage.entry);
+            items.push(Item { key, pass, per_instance, instance: index, fade, mesh: instance.mesh, part: p as u32, material: part.material });
         }
     }
     items
@@ -267,18 +309,21 @@ fn take_in_order(items: Vec<Item>, order: &[usize]) -> Vec<Item> {
     order.iter().filter_map(|&i| slots[i].take()).collect()
 }
 
-/// Plan `frame`'s draws of `vis` from `view` into targets of `formats`.
+/// Plan `frame`'s draws of `vis` from `view` into targets of `formats`
+/// (a stage with its own view draws its own view and visible set).
 pub fn plan_frame(frame: &FrameDesc, scene: &Scene, vis: &VisibleSet, view: &View, formats: &TargetFormats) -> FramePlan {
     let mut plan = FramePlan::default();
     let layouts: Vec<VertexLayoutId> = scene.meshes.iter().map(|mesh| mesh.desc.layout.id()).collect();
     for stage in &frame.stages {
         let mut planned = PlannedStage::default();
         if matches!(stage.kind, StageKind::Draw) {
+            let (view, vis) = stage_view(stage, view, vis);
             let items = gather(stage, scene, vis, stage.targets.id(formats), &layouts, &mut plan);
             for item in order(stage, items, scene, view) {
                 let first = plan.record_count();
                 push_record(&mut plan.records, scene, &item);
-                let merged = planned.batches.last_mut().is_some_and(|last| {
+                plan.record_instances.push(item.instance);
+                let merged = !item.per_instance && planned.batches.last_mut().is_some_and(|last| {
                     let same = last.key == item.key && last.mesh == item.mesh && last.part == item.part && last.material == item.material;
                     if same && last.first + last.count == first {
                         last.count += 1;
@@ -294,6 +339,7 @@ pub fn plan_frame(frame: &FrameDesc, scene: &Scene, vis: &VisibleSet, view: &Vie
                         mesh: item.mesh,
                         part: item.part,
                         material: item.material,
+                        instance: item.instance,
                         first,
                         count: 1,
                     });
@@ -345,9 +391,11 @@ struct Context<'a> {
     gpu: &'a Gpu,
     scene: &'a Scene,
     formats: &'a TargetFormats,
-    header: &'a [u8],
     out: &'a SceneTargets,
     extra: &'a [Arc<GpuTexture>],
+    /// Per [`TargetRef::index`]: a depth-only view of a target with a
+    /// stencil aspect, what sampling it binds.
+    depth_views: &'a [Option<wgpu::TextureView>],
 }
 
 impl Context<'_> {
@@ -359,6 +407,64 @@ impl Context<'_> {
             TargetRef::Frame(i) => self.extra.get(i as usize).map(|t| &**t),
         }
     }
+
+    /// The view a pass samples `target` through: its depth aspect alone
+    /// for a depth-stencil format.
+    fn sample_view(&self, target: TargetRef) -> Option<&wgpu::TextureView> {
+        self.depth_views
+            .get(target.index() as usize)
+            .and_then(Option::as_ref)
+            .or_else(|| self.target(target).map(|t| &t.view))
+    }
+
+    /// Whether `stage` may sample `target` as a material texture of
+    /// `kind`: whether it can be filtered, or why it cannot be bound.
+    fn frame_texture(&self, stage: &StageDesc, target: TargetRef, kind: InterfaceTextureKind) -> Result<bool, String> {
+        let name = stage.name;
+        let texture = self.target(target).ok_or_else(|| format!("stage {name} samples frame target {target:?}, which the frame does not have"))?;
+        if !matches!(kind, InterfaceTextureKind::D2) {
+            return Err(format!("stage {name} samples frame target {target:?} as a {kind:?} texture; frame targets are 2D"));
+        }
+        if stage.targets.color.contains(&target) {
+            return Err(format!("stage {name} samples frame target {target:?}, which it renders to"));
+        }
+        if stage.targets.depth == Some(target) && !stage.depth_read_only {
+            return Err(format!("stage {name} samples its depth target {target:?} without depth_read_only"));
+        }
+        let aspect = texture.format.is_depth_stencil_format().then_some(wgpu::TextureAspect::DepthOnly);
+        let features = if self.gpu.has(wgpu::Features::FLOAT32_FILTERABLE) { wgpu::Features::FLOAT32_FILTERABLE } else { wgpu::Features::empty() };
+        match texture.format.sample_type(aspect, Some(features)) {
+            Some(wgpu::TextureSampleType::Float { filterable }) => Ok(filterable),
+            Some(wgpu::TextureSampleType::Depth) => Ok(false),
+            _ => Err(format!("stage {name} samples frame target {target:?} of format {:?}, which a float texture cannot read", texture.format)),
+        }
+    }
+}
+
+/// What one draw is drawn with, from its stage.
+struct DrawInputs<'a> {
+    view: &'a View,
+    /// The per-draw header of the stage's view.
+    header: &'a [u8],
+    /// The draw's scene instances, in record order.
+    instances: &'a [u32],
+}
+
+/// What a texture slot binds.
+enum Slot {
+    Cached(Arc<GpuTexture>),
+    Target(TargetRef),
+}
+
+/// A key told apart from its pass's other layouts: the same pass binding
+/// unfilterable textures is another pipeline (its layout differs).
+fn key_with_layout(key: &PipelineKey, unfilterable: u64) -> PipelineKey {
+    if unfilterable == 0 {
+        return key.clone();
+    }
+    let mut hasher = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&(key.targets, unfilterable), &mut hasher);
+    PipelineKey { targets: TargetSetId(std::hash::Hasher::finish(&hasher) as u32), ..key.clone() }
 }
 
 /// The pipeline for `key`, requesting it with `build` if it is unknown.
@@ -383,7 +489,14 @@ fn pipeline(
     }
 }
 
-fn prepare_batch(cx: &Context<'_>, stage: &StageDesc, batch: &PlannedBatch, caches: &mut ResourceCaches, stats: &mut FrameStats) -> Option<Prepared> {
+fn prepare_batch(
+    cx: &Context<'_>,
+    stage: &StageDesc,
+    batch: &PlannedBatch,
+    inputs: &DrawInputs<'_>,
+    caches: &mut ResourceCaches,
+    stats: &mut FrameStats,
+) -> Option<Prepared> {
     let gpu = cx.gpu;
     if batch.key.state.polygon == PolygonKey::LINE && !gpu.has(wgpu::Features::POLYGON_MODE_LINE) {
         return None;
@@ -391,14 +504,81 @@ fn prepare_batch(cx: &Context<'_>, stage: &StageDesc, batch: &PlannedBatch, cach
     let mesh_entry = &cx.scene.meshes[batch.mesh.0 as usize];
     let part = &mesh_entry.desc.parts[batch.part as usize];
     let material = &cx.scene.materials[batch.material.0 as usize].passes;
-    let textures = material.textures(stage.entry);
+    // A material's own stages, registered the first time they are needed.
+    for id in [Some(batch.pass.vertex), batch.pass.fragment].into_iter().flatten() {
+        if caches.shaders.stage(id).is_none()
+            && let Some(own) = material.stage(id)
+        {
+            caches.shaders.register(own);
+        }
+    }
+    let draw = DrawContext {
+        stage: stage.name,
+        view: inputs.view,
+        scene: cx.scene,
+        instance: batch.instance,
+        instances: inputs.instances,
+        mesh: batch.mesh,
+        part: batch.part,
+        pass: &batch.pass,
+    };
+    let textures = material.draw_textures(stage.entry, &draw);
     let kinds: Vec<InterfaceTextureKind> = match &batch.pass.interface {
         Some(interface) => interface.textures.iter().map(|t| t.kind).collect(),
         None => vec![InterfaceTextureKind::D2; textures.len()],
     };
-    let layout = caches.shaders.standard_layout(gpu, &kinds);
-    let pipeline = if caches.pipelines.peek(&batch.key).is_some() {
-        pipeline(caches, &batch.key, stats, PipelineDesc::default)?
+    // What each slot binds: a cached texture, a frame target, or white
+    // where one cannot be made, may not be sampled, or the pass declares
+    // more than the material gives.
+    let mut slots: Vec<(Slot, SamplerState)> = Vec::with_capacity(kinds.len());
+    let mut unfilterable = 0u64;
+    for (i, kind) in kinds.iter().enumerate() {
+        let resolved = match textures.get(i) {
+            Some(texture) => match texture.frame_target() {
+                Some(target) => match cx.frame_texture(stage, target, *kind) {
+                    Ok(true) => Some((Slot::Target(target), texture.sampler)),
+                    Ok(false) if i < 64 => {
+                        unfilterable |= 1 << i;
+                        let point = SamplerState { filter: Filter::Point, anisotropy: 1, ..texture.sampler };
+                        Some((Slot::Target(target), point))
+                    }
+                    Ok(false) => {
+                        stats.error(format!("stage {} samples an unfilterable frame target past texture 64", stage.name));
+                        None
+                    }
+                    Err(why) => {
+                        stats.error(why);
+                        None
+                    }
+                },
+                None => caches.textures.get_or_upload(gpu, texture).map(|t| (Slot::Cached(t), texture.sampler)),
+            },
+            None => None,
+        };
+        let resolved = match resolved {
+            Some(found) => {
+                if matches!(found.0, Slot::Target(_)) {
+                    stats.frame_textures += 1;
+                }
+                found
+            }
+            None => {
+                stats.missing_textures += 1;
+                let sampler = match textures.get(i) {
+                    Some(texture) => texture.sampler,
+                    None => SamplerState::wrap(),
+                };
+                // A stand-in of the binding's kind: a 2D one on a cube,
+                // array or volume binding fails validation.
+                (Slot::Cached(caches.textures.white_of(gpu, *kind)?), sampler)
+            }
+        };
+        slots.push(resolved);
+    }
+    let layout = caches.shaders.standard_layout_for(gpu, &kinds, unfilterable);
+    let key = key_with_layout(&batch.key, unfilterable);
+    let pipeline = if caches.pipelines.peek(&key).is_some() {
+        pipeline(caches, &key, stats, PipelineDesc::default)?
     } else {
         let Some(vertex) = caches.shaders.stage(batch.pass.vertex).cloned() else {
             stats.pipelines_failed += 1;
@@ -420,7 +600,7 @@ fn prepare_batch(cx: &Context<'_>, stage: &StageDesc, batch: &PlannedBatch, cach
         let buffers = vec![mesh_entry.desc.layout.buffer_desc()];
         let groups = layout.groups.clone();
         let label = format!("{}: {}", stage.name, vertex.label);
-        pipeline(caches, &batch.key, stats, move || PipelineDesc {
+        pipeline(caches, &key, stats, move || PipelineDesc {
             label,
             vertex: vertex.desc(),
             fragment: fragment.map(|f| f.desc()),
@@ -433,46 +613,33 @@ fn prepare_batch(cx: &Context<'_>, stage: &StageDesc, batch: &PlannedBatch, cach
         })?
     };
     let mesh = caches.meshes.get_or_upload(gpu, &mesh_entry.desc);
-    // Textures, white where one cannot be made or the pass declares more.
-    let mut bound: Vec<(Arc<GpuTexture>, Arc<wgpu::Sampler>)> = Vec::with_capacity(kinds.len());
-    for i in 0..kinds.len() {
-        let (texture, sampler) = match textures.get(i) {
-            Some(texture) => (caches.textures.get_or_upload(gpu, texture), texture.sampler),
-            None => (None, SamplerState::wrap()),
+    let samplers: Vec<Arc<wgpu::Sampler>> = slots.iter().map(|(_, sampler)| caches.samplers.get(gpu, *sampler)).collect();
+    let mut entries: Vec<wgpu::BindGroupEntry<'_>> = Vec::with_capacity(slots.len() * 2);
+    for (i, ((slot, _), sampler)) in slots.iter().zip(&samplers).enumerate() {
+        let view = match slot {
+            Slot::Cached(texture) => &texture.view,
+            Slot::Target(target) => cx.sample_view(*target)?,
         };
-        let texture = match texture {
-            Some(texture) => texture,
-            None => {
-                stats.missing_textures += 1;
-                caches.textures.white(gpu)?
-            }
-        };
-        bound.push((texture, caches.samplers.get(gpu, sampler)));
+        let i = i as u32;
+        entries.push(wgpu::BindGroupEntry {
+            binding: crate::core::shader_interface::texture_binding(i),
+            resource: wgpu::BindingResource::TextureView(view),
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: crate::core::shader_interface::sampler_binding(i),
+            resource: wgpu::BindingResource::Sampler(sampler),
+        });
     }
-    let entries: Vec<wgpu::BindGroupEntry<'_>> = bound
-        .iter()
-        .enumerate()
-        .flat_map(|(i, (texture, sampler))| {
-            let i = i as u32;
-            [
-                wgpu::BindGroupEntry {
-                    binding: crate::core::shader_interface::texture_binding(i),
-                    resource: wgpu::BindingResource::TextureView(&texture.view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: crate::core::shader_interface::sampler_binding(i),
-                    resource: wgpu::BindingResource::Sampler(sampler),
-                },
-            ]
-        })
-        .collect();
     let texture_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("pass textures"),
         layout: &layout.groups[1],
         entries: &entries,
     });
-    let mut block = cx.header.to_vec();
-    block.extend_from_slice(&material.uniforms(stage.entry));
+    let block = material.draw_block(stage.entry, &draw).unwrap_or_else(|| {
+        let mut block = inputs.header.to_vec();
+        block.extend_from_slice(&material.draw_uniforms(stage.entry, &draw));
+        block
+    });
     let offset = caches.meshes.frame.uniforms.push(&block);
     stats.draws += 1;
     stats.instances += u64::from(batch.count);
@@ -490,12 +657,13 @@ fn prepare_batch(cx: &Context<'_>, stage: &StageDesc, batch: &PlannedBatch, cach
 
 fn prepare_full_screen(cx: &Context<'_>, stage: &StageDesc, fragment: crate::app::model_preview::next::gpu::ShaderId, caches: &mut ResourceCaches, stats: &mut FrameStats) -> Option<PreparedFullScreen> {
     let gpu = cx.gpu;
+    let state = stage.state_override.clone().unwrap_or_else(plain::full_screen_state);
     let key = PipelineKey {
         vertex: plain::full_screen_vertex(),
         fragment: Some(fragment),
         layout: VertexLayoutId(0),
         targets: stage.targets.id(cx.formats),
-        state: stage.state_override.clone().unwrap_or_else(plain::full_screen_state),
+        state: if stage.depth_read_only { read_only_state(state) } else { state },
     };
     let layout = caches.shaders.full_screen_layout(gpu, stage.targets.inputs.len());
     let (Some(vertex), Some(fragment_stage)) = (caches.shaders.stage(key.vertex).cloned(), caches.shaders.stage(fragment).cloned()) else {
@@ -517,7 +685,7 @@ fn prepare_full_screen(cx: &Context<'_>, stage: &StageDesc, fragment: crate::app
         state: PassState::default(),
         sample_count: 1,
     })?;
-    let views: Vec<&GpuTexture> = stage.targets.inputs.iter().filter_map(|t| cx.target(*t)).collect();
+    let views: Vec<&wgpu::TextureView> = stage.targets.inputs.iter().filter_map(|t| cx.sample_view(*t)).collect();
     if views.len() != stage.targets.inputs.len() {
         stats.error(format!("full-screen stage {} reads a target the frame does not have", stage.name));
         return None;
@@ -525,7 +693,7 @@ fn prepare_full_screen(cx: &Context<'_>, stage: &StageDesc, fragment: crate::app
     let entries: Vec<wgpu::BindGroupEntry<'_>> = views
         .iter()
         .enumerate()
-        .map(|(i, t)| wgpu::BindGroupEntry { binding: i as u32, resource: wgpu::BindingResource::TextureView(&t.view) })
+        .map(|(i, view)| wgpu::BindGroupEntry { binding: i as u32, resource: wgpu::BindingResource::TextureView(view) })
         .collect();
     let inputs = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("full-screen inputs"), layout: &layout, entries: &entries });
     Some(PreparedFullScreen { pipeline, inputs })
@@ -576,6 +744,9 @@ pub fn run_frame(
     if caches.shaders.stage(plain::full_screen_vertex()).is_none() {
         plain::register(&mut caches.shaders);
     }
+    for shader in &frame.shaders {
+        caches.shaders.register(shader.clone());
+    }
     let mut stats = FrameStats::default();
     let formats = TargetFormats {
         hdr: out.hdr.format,
@@ -587,13 +758,36 @@ pub fn run_frame(
     stats.parts_without_pass = plan.parts_without_pass;
     stats.layout_mismatches = plan.layout_mismatches;
     let uploads_before = (caches.textures.uploads, caches.meshes.uploads);
-    let extra: Vec<Arc<GpuTexture>> = frame.targets.iter().map(|t| caches.meshes.frame.target(gpu, t.format, out.size)).collect();
-    let header = header(view, scene);
-    let cx = Context { gpu, scene, formats: &formats, header: &header, out, extra: &extra };
+    // Each frame target is its own texture: two of one format and size
+    // are told apart by their ordinal.
+    let ordinals = frame.target_ordinals(out.size);
+    let extra: Vec<Arc<GpuTexture>> = frame
+        .targets
+        .iter()
+        .zip(&ordinals)
+        .map(|(t, &nth)| caches.meshes.frame.target_nth(gpu, t.format, t.size.unwrap_or(out.size), nth))
+        .collect();
+    let depth_views: Vec<Option<wgpu::TextureView>> = [&out.hdr, &out.ldr, &out.depth]
+        .into_iter()
+        .chain(extra.iter().map(|t| &**t))
+        .map(|t| {
+            t.format.has_stencil_aspect().then(|| {
+                t.texture.create_view(&wgpu::TextureViewDescriptor {
+                    label: Some("sampled depth"),
+                    aspect: wgpu::TextureAspect::DepthOnly,
+                    ..wgpu::TextureViewDescriptor::default()
+                })
+            })
+        })
+        .collect();
+    // Each stage's header, from its own view where it has one.
+    let headers: Vec<Vec<u8>> = frame.stages.iter().map(|stage| header(stage_view(stage, view, vis).0, scene)).collect();
+    let cx = Context { gpu, scene, formats: &formats, out, extra: &extra, depth_views: &depth_views };
 
     let mut draws: Vec<Vec<Prepared>> = Vec::with_capacity(frame.stages.len());
     let mut full_screen: Vec<Option<PreparedFullScreen>> = Vec::with_capacity(frame.stages.len());
-    for (stage, planned) in frame.stages.iter().zip(&plan.stages) {
+    for ((stage, planned), header) in frame.stages.iter().zip(&plan.stages).zip(&headers) {
+        let own_view = stage_view(stage, view, vis).0;
         let lines = stage.state_override.as_ref().is_some_and(|s| s.polygon == PolygonKey::LINE);
         if lines && !gpu.has(wgpu::Features::POLYGON_MODE_LINE) {
             stats.stages_skipped += 1;
@@ -603,7 +797,9 @@ pub fn run_frame(
         match &stage.kind {
             StageKind::Draw => {
                 for batch in &planned.batches {
-                    if let Some(draw) = prepare_batch(&cx, stage, batch, caches, &mut stats) {
+                    let range = batch.first as usize..(batch.first + batch.count) as usize;
+                    let inputs = DrawInputs { view: own_view, header, instances: &plan.record_instances[range] };
+                    if let Some(draw) = prepare_batch(&cx, stage, batch, &inputs, caches, &mut stats) {
                         prepared.push(draw);
                     }
                 }
@@ -644,7 +840,25 @@ pub fn run_frame(
             }
             continue;
         }
+        // A stage's attachments are one size, and its viewport lies inside.
+        let sizes: Vec<[u32; 3]> = stage.targets.color.iter().chain(&stage.targets.depth).filter_map(|t| cx.target(*t)).map(|t| t.size).collect();
+        if sizes.windows(2).any(|pair| pair[0] != pair[1]) {
+            stats.error(format!("stage {} renders to targets of different sizes", stage.name));
+            continue;
+        }
+        let viewport = stage.view.as_ref().and_then(|own| own.viewport);
+        if let (Some([x, y, w, h]), Some(size)) = (viewport, sizes.first()) {
+            let inside = w > 0 && h > 0 && u64::from(x) + u64::from(w) <= u64::from(size[0]) && u64::from(y) + u64::from(h) <= u64::from(size[1]);
+            if !inside {
+                stats.error(format!("stage {}'s viewport {:?} is not inside its {}x{} targets", stage.name, [x, y, w, h], size[0], size[1]));
+                continue;
+            }
+        }
         let clear = stage.clear.unwrap_or_default();
+        let read_only = stage.depth_read_only;
+        if read_only && stage.targets.depth.is_some() && (clear.depth.is_some() || clear.stencil.is_some()) {
+            stats.error(format!("stage {} clears a read-only depth target; the clear is not made", stage.name));
+        }
         let color_attachments: Vec<Option<wgpu::RenderPassColorAttachment<'_>>> = stage
             .targets
             .color
@@ -661,12 +875,12 @@ pub fn run_frame(
                 })
             })
             .collect();
+        // Read-only: no depth or stencil operations, so the stage's passes
+        // can sample the target while testing against it.
         let depth_stencil_attachment = stage.targets.depth.and_then(|t| cx.target(t)).map(|texture| wgpu::RenderPassDepthStencilAttachment {
             view: &texture.view,
-            depth_ops: Some(wgpu::Operations { load: load(clear.depth), store: wgpu::StoreOp::Store }),
-            stencil_ops: texture
-                .format
-                .has_stencil_aspect()
+            depth_ops: (!read_only).then(|| wgpu::Operations { load: load(clear.depth), store: wgpu::StoreOp::Store }),
+            stencil_ops: (!read_only && texture.format.has_stencil_aspect())
                 .then(|| wgpu::Operations { load: load(clear.stencil), store: wgpu::StoreOp::Store }),
         });
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -677,6 +891,11 @@ pub fn run_frame(
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        pass.set_stencil_reference(stage.stencil_reference);
+        if let Some([x, y, w, h]) = viewport {
+            pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
+            pass.set_scissor_rect(x, y, w, h);
+        }
         for draw in &draws[s] {
             let Some(groups) = shared.get(&(Arc::as_ptr(&draw.layout) as usize)) else { continue };
             pass.set_pipeline(&draw.pipeline);
@@ -716,7 +935,7 @@ pub(crate) mod tests {
     use crate::app::model_preview::next::scene::material::{MaterialEntry, MaterialPasses, SortLayer, VertexKind};
     use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshEntry, MeshPart, PartKind, SortPoint, VertexLayout};
     use crate::app::model_preview::next::scene::EntryName;
-    use crate::app::model_preview::next::stages::desc::{ClearValues, PassFilter, Select, TargetSet};
+    use crate::app::model_preview::next::stages::desc::{ClearValues, PassFilter, Select, StageView, TargetSet};
     use crate::app::model_preview::next::stages::plain::{PlainColour, PlainMaterial, plain_frame};
     use blam_tags::math::RealPoint3d;
 
@@ -894,9 +1113,12 @@ pub(crate) mod tests {
             entry,
             order: DrawOrder::StateSorted,
             state_override: None,
+            stencil_reference: 0,
+            depth_read_only: false,
+            view: None,
         };
         let vis = all_visible(&scene);
-        let run = |s: StageDesc| plan_frame(&FrameDesc { targets: Vec::new(), stages: vec![s] }, &scene, &vis, &view_down_x(0.0), &formats());
+        let run = |s: StageDesc| plan_frame(&FrameDesc { stages: vec![s], ..FrameDesc::default() }, &scene, &vis, &view_down_x(0.0), &formats());
         let plan = run(stage(plain::MATERIAL, PassFilter::Opaque, DrawableTags::ALL));
         let meshes: Vec<u32> = plan.stages[0].batches.iter().map(|b| b.mesh.0).collect();
         assert_eq!(meshes, vec![0, 2], "the transparent part is filtered out, mesh 3's layout does not match");
@@ -933,8 +1155,11 @@ pub(crate) mod tests {
             entry: plain::MATERIAL,
             order: DrawOrder::BackToFront,
             state_override: Some(plain::transparent_state()),
+            stencil_reference: 0,
+            depth_read_only: false,
+            view: None,
         };
-        let frame = FrameDesc { targets: Vec::new(), stages: vec![stage] };
+        let frame = FrameDesc { stages: vec![stage], ..FrameDesc::default() };
         let plan = plan_frame(&frame, &scene, &all_visible(&scene), &view_down_x(0.0), &formats());
         let order: Vec<u32> = (0..plan.record_count()).map(|r| plan.record_instance(r)).collect();
         assert_eq!(order, vec![3, 2, 4, 1, 0]);
@@ -942,6 +1167,130 @@ pub(crate) mod tests {
         let counts: Vec<u32> = plan.stages[0].batches.iter().map(|b| b.count).collect();
         assert_eq!(counts, vec![1, 1, 3]);
         assert!(plan.stages[0].batches.iter().all(|b| b.key.state.blend[0] == BlendKey::alpha()));
+    }
+
+    /// A plain material that keeps every instance its own draw, coloured
+    /// by the parity of the instance drawn (red even, green odd): one
+    /// material serving many instances.
+    pub(crate) struct ByInstance {
+        pub merges: bool,
+    }
+
+    impl MaterialPasses for ByInstance {
+        fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+            PlainMaterial::new([1.0; 4]).pass(entry, vertex)
+        }
+
+        fn textures(&self, entry: EntryName) -> Vec<crate::app::model_preview::next::scene::material::MaterialTexture> {
+            PlainMaterial::new([1.0; 4]).textures(entry)
+        }
+
+        fn merges_instances(&self, entry: EntryName) -> bool {
+            let _ = entry;
+            self.merges
+        }
+
+        fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+            let color = if draw.instance % 2 == 0 { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0, 1.0] };
+            PlainMaterial::new(color).uniforms(entry)
+        }
+    }
+
+    #[test]
+    fn materials_that_keep_instances_apart_draw_each_alone() {
+        let mut scene = Scene { materials: vec![MaterialEntry { passes: Arc::new(ByInstance { merges: false }) }], ..Scene::default() };
+        scene.meshes = vec![cube(MaterialId(0), PartKind::Opaque, 1.0)];
+        scene.instances = (0..3).map(|i| place(0, scale_translation(1.0, [10.0 + i as f32 * 3.0, 0.0, 0.0]), i)).collect();
+        let frame = plain_frame(PlainColour::Material, false);
+        let plan = plan_frame(&frame, &scene, &all_visible(&scene), &view_down_x(0.0), &formats());
+        let colour = &plan.stages[1].batches;
+        assert_eq!(colour.len(), 3, "one draw per instance");
+        for batch in colour {
+            assert_eq!(batch.count, 1);
+            assert_eq!(plan.record_instances[batch.first as usize], batch.instance, "the batch names the instance its record places");
+        }
+        assert_eq!(plan.record_instances.len() as u32, plan.record_count());
+        // The control: the same material merging draws them as one.
+        scene.materials[0] = MaterialEntry { passes: Arc::new(ByInstance { merges: true }) };
+        let plan = plan_frame(&frame, &scene, &all_visible(&scene), &view_down_x(0.0), &formats());
+        let counts: Vec<u32> = plan.stages[1].batches.iter().map(|b| b.count).collect();
+        assert_eq!(counts, vec![3]);
+    }
+
+    fn transparent_stage() -> StageDesc {
+        StageDesc {
+            name: "transparents",
+            kind: StageKind::Draw,
+            targets: TargetSet { color: vec![TargetRef::Hdr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+            select: Select { tags: DrawableTags::ALL, pass: PassFilter::Transparent },
+            entry: plain::MATERIAL,
+            order: DrawOrder::BackToFront,
+            state_override: Some(plain::transparent_state()),
+            ..StageDesc::default()
+        }
+    }
+
+    #[test]
+    fn a_stage_with_its_own_view_orders_and_selects_by_it() {
+        let mut scene = Scene { materials: vec![material([1.0, 1.0, 1.0, 0.5])], ..Scene::default() };
+        scene.meshes = vec![cube(MaterialId(0), PartKind::Transparent, 1.0)];
+        scene.instances = (0..3).map(|i| place(0, scale_translation(1.0, [10.0 + i as f32 * 10.0, 0.0, 0.0]), i)).collect();
+        let vis = all_visible(&scene);
+        let order = |stage: StageDesc| {
+            let plan = plan_frame(&FrameDesc { stages: vec![stage], ..FrameDesc::default() }, &scene, &vis, &view_down_x(0.0), &formats());
+            (0..plan.record_count()).map(|r| plan.record_instance(r)).collect::<Vec<u32>>()
+        };
+        assert_eq!(order(transparent_stage()), vec![2, 1, 0], "the frame's view, at 0 looking +x: far to near");
+        // From x = 40 looking back (-x) the order turns over.
+        let back = FreeCamera { position: RealPoint3d { x: 40.0, y: 0.0, z: 0.0 }, yaw: std::f32::consts::PI, fov_y: 1.2, speed: 1.0, ..FreeCamera::default() }.view([256, 144]);
+        let own = |visible| StageDesc { view: Some(Arc::new(StageView { view: back, visible, viewport: None })), ..transparent_stage() };
+        assert_eq!(order(own(None)), vec![0, 1, 2], "the stage's view: far to near from x = 40");
+        let only = VisibleSet { instances: vec![(1, 1.0)], objects: Vec::new() };
+        assert_eq!(order(own(Some(only))), vec![1], "the stage's own instances");
+    }
+
+    #[test]
+    fn read_only_stages_draw_without_depth_or_stencil_writes() {
+        let scene = Scene {
+            materials: vec![material([1.0; 4])],
+            meshes: vec![cube(MaterialId(0), PartKind::Opaque, 1.0)],
+            instances: vec![place(0, scale_translation(1.0, [10.0, 0.0, 0.0]), 0)],
+            ..Scene::default()
+        };
+        let stage = |read_only| StageDesc {
+            name: "opaque",
+            kind: StageKind::Draw,
+            targets: TargetSet { color: vec![TargetRef::Hdr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+            select: Select { tags: DrawableTags::ALL, pass: PassFilter::Opaque },
+            entry: plain::MATERIAL,
+            depth_read_only: read_only,
+            ..StageDesc::default()
+        };
+        let write = |read_only| {
+            let plan = plan_frame(&FrameDesc { stages: vec![stage(read_only)], ..FrameDesc::default() }, &scene, &all_visible(&scene), &view_down_x(0.0), &formats());
+            plan.stages[0].batches[0].key.state.depth_write
+        };
+        assert!(write(false), "a plain opaque pass writes depth");
+        assert!(!write(true), "not against a read-only depth target");
+        let face = wgpu::StencilFaceState { compare: wgpu::CompareFunction::Equal, fail_op: wgpu::StencilOperation::Keep, depth_fail_op: wgpu::StencilOperation::Keep, pass_op: wgpu::StencilOperation::Replace };
+        let tested = PassState {
+            stencil: StencilKey::new(&wgpu::StencilState { front: face, back: face, read_mask: 32, write_mask: 0xff }),
+            ..PassState::opaque()
+        };
+        let read_only = read_only_state(tested.clone()).stencil.state();
+        assert_eq!(read_only.write_mask, 0, "no stencil write");
+        assert_eq!((read_only.front.compare, read_only.read_mask), (wgpu::CompareFunction::Equal, 32), "the stencil test stays");
+        assert_ne!(read_only_state(tested.clone()), tested);
+    }
+
+    #[test]
+    fn unfilterable_bindings_make_another_pipeline() {
+        let pass = PlainMaterial::new([1.0; 4]).pass(plain::MATERIAL, VertexKind::World).expect("pass");
+        let key = pipeline_key(&pass, TargetSet { color: vec![TargetRef::Hdr], depth: None, inputs: Vec::new() }.id(&formats()), None);
+        assert_eq!(key_with_layout(&key, 0), key, "all filterable: the pass's own key");
+        assert_ne!(key_with_layout(&key, 1), key, "an unfilterable texture is another layout");
+        assert_ne!(key_with_layout(&key, 1), key_with_layout(&key, 2));
+        assert_eq!(key_with_layout(&key, 2), key_with_layout(&key, 2));
     }
 }
 
@@ -954,15 +1303,18 @@ pub(crate) mod tests {
 mod gpu_gates {
     use std::path::PathBuf;
 
-    use super::tests::{cube, material, place};
+    use super::tests::{ByInstance, cube, material, place};
     use super::*;
     use crate::app::model_preview::next::cache::Budget;
     use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
     use crate::app::model_preview::next::camera::FreeCamera;
-    use crate::app::model_preview::next::gpu::{DEPTH_FORMAT, TextureKind, read_back_rgba8};
+    use crate::app::model_preview::next::gpu::pipeline::CompareKey;
+    use crate::app::model_preview::next::gpu::{DEPTH_FORMAT, TextureKind, read_back_rgba8, with_error_scope};
     use crate::app::model_preview::next::scene::bounds::{Aabb, scale_translation};
     use crate::app::model_preview::next::scene::cull::cull;
-    use crate::app::model_preview::next::scene::material::{MaterialEntry, MaterialTexture};
+    use crate::app::model_preview::next::scene::material::{MaterialEntry, MaterialPasses, MaterialTexture};
+    use crate::app::model_preview::next::scene::{EntryName, VertexKind};
+    use crate::app::model_preview::next::stages::desc::{ClearValues, PassFilter, Select, StageView, TargetDesc, TargetSet};
     use crate::app::model_preview::next::scene::mesh::PartKind;
     use crate::app::model_preview::next::stages::plain::{PlainColour, PlainMaterial, plain_frame};
     use blam_tags::bitmap::SubresourceOrder;
@@ -1003,7 +1355,7 @@ mod gpu_gates {
         SceneTargets {
             size: SIZE,
             hdr: make("hdr", wgpu::TextureFormat::Rgba16Float, attach),
-            depth: make("depth", depth_format, wgpu::TextureUsages::RENDER_ATTACHMENT),
+            depth: make("depth", depth_format, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING),
             ldr: make("ldr", wgpu::TextureFormat::Rgba8Unorm, attach),
         }
     }
@@ -1228,5 +1580,341 @@ mod gpu_gates {
             assert_eq!(differing(picture, control, 0), 0, "frame {i} draws as the unlimited budget does");
         }
         assert!(differing(&pictures[0], &pictures[1], 8) > 100, "the two views differ");
+    }
+    /// One frame of `vis` from `view`, run until every pipeline is built,
+    /// in a validation error scope (a refused binding or attachment fails
+    /// the test rather than aborting).
+    fn frame_once(gpu: &Gpu, caches: &mut ResourceCaches, scene: &Scene, frame: &FrameDesc, view: &View, vis: &VisibleSet, out: &SceneTargets) -> FrameStats {
+        for _ in 0..100 {
+            let stats = with_error_scope(gpu, || {
+                let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                let stats = run_frame(gpu, frame, scene, vis, caches, view, &mut enc, out);
+                gpu.queue.submit([enc.finish()]);
+                stats
+            })
+            .unwrap_or_else(|error| panic!("wgpu refused the frame: {error}"));
+            if stats.draws_waiting == 0 {
+                gpu.wait_idle();
+                assert_eq!(stats.pipelines_failed, 0, "{:?}", stats.errors);
+                return stats;
+            }
+            caches.pipelines.wait_idle();
+        }
+        panic!("pipelines never finished");
+    }
+
+    fn pixel(picture: &[u8], x: u32, y: u32) -> [u8; 4] {
+        let at = ((y * SIZE[0] + x) * 4) as usize;
+        picture[at..at + 4].try_into().expect("four bytes")
+    }
+
+    /// Pixels where channel `c` exceeds 150 and the other two stay under 100.
+    fn dominant(picture: &[u8], c: usize) -> usize {
+        picture.chunks(4).filter(|p| p[c] > 150 && (0..3).filter(|&k| k != c).all(|k| p[k] < 100)).count()
+    }
+
+    fn encode_stage() -> StageDesc {
+        plain_frame(PlainColour::Material, false).stages.pop().expect("the encode")
+    }
+
+    fn colour_stage(name: &'static str, tags: DrawableTags, clear: bool) -> StageDesc {
+        StageDesc {
+            name,
+            kind: StageKind::Draw,
+            targets: TargetSet { color: vec![TargetRef::Hdr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+            clear: clear.then_some(ClearValues { color: Some(plain::BACKGROUND), depth: Some(0.0), stencil: Some(0) }),
+            select: Select { tags, pass: PassFilter::Opaque },
+            entry: plain::MATERIAL,
+            ..StageDesc::default()
+        }
+    }
+
+    fn ahead() -> View {
+        FreeCamera { fov_y: 1.2, speed: 1.0, ..FreeCamera::default() }.view(SIZE)
+    }
+
+    fn sampling(target: TargetRef) -> MaterialEntry {
+        let texture = MaterialTexture::frame(target, crate::app::model_preview::next::gpu::SamplerState::point_clamp());
+        MaterialEntry { passes: Arc::new(PlainMaterial { color: [1.0; 4], texture: Some(texture) }) }
+    }
+
+    /// Two frame targets of one format, cleared red and green, and a box
+    /// sampling one of them: it shows that one's colour. Keyed by format
+    /// (the old executor) both were one texture, the green clear last, so
+    /// the red case fails. Sampling the stage's own colour target is refused.
+    #[test]
+    fn two_frame_targets_of_one_format_sample_apart_as_material_textures() {
+        let Some(gpu) = gpu() else { return };
+        let out = targets(&gpu);
+        let mut caches = ResourceCaches::new(&gpu, Budget::UNLIMITED);
+        let clear = |name, target, color| StageDesc {
+            name,
+            targets: TargetSet { color: vec![target], depth: None, inputs: Vec::new() },
+            clear: Some(ClearValues { color: Some(color), depth: None, stencil: None }),
+            ..StageDesc::default()
+        };
+        let frame = FrameDesc {
+            targets: vec![
+                TargetDesc { name: "a", format: wgpu::TextureFormat::Rgba16Float, size: None },
+                TargetDesc { name: "b", format: wgpu::TextureFormat::Rgba16Float, size: None },
+            ],
+            stages: vec![
+                clear("red", TargetRef::Frame(0), [1.0, 0.0, 0.0, 1.0]),
+                clear("green", TargetRef::Frame(1), [0.0, 1.0, 0.0, 1.0]),
+                colour_stage("box", DrawableTags::ALL, true),
+                encode_stage(),
+            ],
+            shaders: Vec::new(),
+        };
+        let view = ahead();
+        let run = |caches: &mut ResourceCaches, target: TargetRef| {
+            let scene = Scene {
+                materials: vec![sampling(target)],
+                meshes: vec![cube(MaterialId(0), PartKind::Opaque, 2.0)],
+                instances: vec![place(0, scale_translation(1.0, [5.0, 0.0, 0.0]), 0)],
+                ..Scene::default()
+            };
+            let stats = frame_once(&gpu, caches, &scene, &frame, &view, &cull(&scene, &view, None), &out);
+            (pixel(&read_back_rgba8(&gpu, &out.ldr), SIZE[0] / 2, SIZE[1] / 2), stats)
+        };
+        assert_eq!(frame.target_named("b"), Some(TargetRef::Frame(1)));
+        let (red, stats) = run(&mut caches, TargetRef::Frame(0));
+        println!("sampling a: {red:?}");
+        assert_eq!((stats.frame_textures, stats.missing_textures), (1, 0), "{:?}", stats.errors);
+        assert!(red[0] > 150 && red[1] < 60, "the box samples target a (red): {red:?}");
+        let (green, _) = run(&mut caches, TargetRef::Frame(1));
+        println!("sampling b: {green:?}");
+        assert!(green[1] > 150 && green[0] < 60, "the box samples target b (green): {green:?}");
+        let (own, stats) = run(&mut caches, TargetRef::Hdr);
+        assert_eq!((stats.frame_textures, stats.missing_textures), (0, 1), "the stage renders to the HDR target");
+        assert!(stats.errors.iter().any(|e| e.contains("renders to")), "{:?}", stats.errors);
+        assert!(own.iter().take(3).all(|&c| c > 150), "white instead: {own:?}");
+    }
+
+    /// A box drawn in a read-only depth stage samples the depth target a
+    /// first stage wrote: tiny reversed depths, so dark where white would
+    /// be bright. Without `depth_read_only` the binding is refused (white).
+    #[test]
+    fn a_read_only_depth_stage_samples_the_depth_it_tests_against() {
+        let Some(gpu) = gpu() else { return };
+        let out = targets(&gpu);
+        let mut caches = ResourceCaches::new(&gpu, Budget::UNLIMITED);
+        let mut scene = Scene {
+            materials: vec![material([0.0, 0.0, 1.0, 1.0]), sampling(TargetRef::Depth)],
+            meshes: vec![cube(MaterialId(0), PartKind::Opaque, 2.0), cube(MaterialId(1), PartKind::Opaque, 2.0)],
+            instances: vec![place(0, scale_translation(1.0, [5.0, 2.5, 0.0]), 0), place(1, scale_translation(1.0, [5.0, -2.5, 0.0]), 1)],
+            ..Scene::default()
+        };
+        scene.instances[1].tags = DrawableTags::OBJECT;
+        let view = ahead();
+        let vis = cull(&scene, &view, None);
+        assert_eq!(vis.instances.len(), 2);
+        let frame = |read_only| FrameDesc {
+            stages: vec![
+                colour_stage("depth writer", DrawableTags::INSTANCE, true),
+                StageDesc { depth_read_only: read_only, ..colour_stage("depth reader", DrawableTags::OBJECT, false) },
+                encode_stage(),
+            ],
+            ..FrameDesc::default()
+        };
+        let refused = frame_once(&gpu, &mut caches, &scene, &frame(false), &view, &vis, &out);
+        let white = read_back_rgba8(&gpu, &out.ldr);
+        assert_eq!(refused.missing_textures, 1);
+        assert!(refused.errors.iter().any(|e| e.contains("depth_read_only")), "{:?}", refused.errors);
+        let bright: Vec<usize> = white.chunks(4).enumerate().filter(|(_, p)| p[0] > 150).map(|(i, _)| i).collect();
+        let stats = frame_once(&gpu, &mut caches, &scene, &frame(true), &view, &vis, &out);
+        let depth = read_back_rgba8(&gpu, &out.ldr);
+        println!("box pixels {}, read-only stats {:?}", bright.len(), (stats.frame_textures, stats.missing_textures, &stats.errors));
+        assert!(bright.len() > 100, "the refused box draws white ({})", bright.len());
+        assert_eq!((stats.frame_textures, stats.missing_textures), (1, 0), "{:?}", stats.errors);
+        let still_bright = bright.iter().filter(|&&i| depth[i * 4] > 60).count();
+        assert_eq!(still_bright, 0, "the box shows the depth target's tiny values, not white");
+        assert!(dominant(&depth, 2) > 100, "the first box still draws");
+    }
+
+    /// A first stage writes the stencil with its reference (replace); a
+    /// second draws a big red box only where the stencil equals 32. With
+    /// reference 32 the red shows inside the first box's outline; with the
+    /// default 0 it never does.
+    #[test]
+    fn a_stage_stencil_reference_is_what_its_passes_write_and_test() {
+        let Some(gpu) = gpu() else { return };
+        let out = targets(&gpu);
+        if !out.depth.format.has_stencil_aspect() {
+            println!("SKIPPED: the depth target has no stencil ({:?})", out.depth.format);
+            return;
+        }
+        let mut caches = ResourceCaches::new(&gpu, Budget::UNLIMITED);
+        let mut scene = Scene {
+            materials: vec![material([0.0, 0.0, 1.0, 1.0]), material([1.0, 0.0, 0.0, 1.0])],
+            meshes: vec![cube(MaterialId(0), PartKind::Opaque, 2.0), cube(MaterialId(1), PartKind::Opaque, 8.0)],
+            instances: vec![place(0, scale_translation(1.0, [5.0, 0.0, 0.0]), 0), place(1, scale_translation(1.0, [12.0, 0.0, 0.0]), 1)],
+            ..Scene::default()
+        };
+        scene.instances[1].tags = DrawableTags::OBJECT;
+        let face = |compare, pass_op| wgpu::StencilFaceState { compare, fail_op: wgpu::StencilOperation::Keep, depth_fail_op: wgpu::StencilOperation::Keep, pass_op };
+        let stencil = |compare, pass_op, write_mask| {
+            StencilKey::new(&wgpu::StencilState { front: face(compare, pass_op), back: face(compare, pass_op), read_mask: 0xff, write_mask })
+        };
+        let writer = PassState {
+            stencil: stencil(wgpu::CompareFunction::Always, wgpu::StencilOperation::Replace, 0xff),
+            ..plain::opaque_state()
+        };
+        let tested = PassState {
+            stencil: stencil(wgpu::CompareFunction::Equal, wgpu::StencilOperation::Keep, 0),
+            depth_write: false,
+            depth_compare: CompareKey::new(wgpu::CompareFunction::Always),
+            ..plain::opaque_state()
+        };
+        let frame = |reference| FrameDesc {
+            stages: vec![
+                StageDesc { state_override: Some(writer.clone()), stencil_reference: reference, ..colour_stage("stencil writer", DrawableTags::INSTANCE, true) },
+                StageDesc { state_override: Some(tested.clone()), stencil_reference: 32, ..colour_stage("stencil tested", DrawableTags::OBJECT, false) },
+                encode_stage(),
+            ],
+            ..FrameDesc::default()
+        };
+        let view = ahead();
+        let vis = cull(&scene, &view, None);
+        frame_once(&gpu, &mut caches, &scene, &frame(0), &view, &vis, &out);
+        let zero = read_back_rgba8(&gpu, &out.ldr);
+        frame_once(&gpu, &mut caches, &scene, &frame(32), &view, &vis, &out);
+        let set = read_back_rgba8(&gpu, &out.ldr);
+        let (blue, red_zero, red_set) = (dominant(&zero, 2), dominant(&zero, 0), dominant(&set, 0));
+        println!("first box {blue} pixels; red with reference 0: {red_zero}, with 32: {red_set}");
+        assert!(blue > 100, "the first box draws ({blue})");
+        assert_eq!(red_zero, 0, "reference 0 writes 0: the equal-32 test never passes");
+        assert!(red_set * 10 >= blue * 9, "reference 32: red fills the first box ({red_set} of {blue})");
+        assert!(red_set <= blue + blue / 20, "and only the first box ({red_set} > {blue})");
+    }
+
+    /// A draw's stage, view position and instances.
+    type Seen = (&'static str, [f32; 3], Vec<u32>);
+
+    /// A blue material that records what each draw's context saw.
+    struct Recording {
+        seen: std::sync::Mutex<Vec<Seen>>,
+    }
+
+    impl MaterialPasses for Recording {
+        fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<crate::app::model_preview::next::scene::PassRef> {
+            PlainMaterial::new([1.0; 4]).pass(entry, vertex)
+        }
+
+        fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
+            PlainMaterial::new([1.0; 4]).textures(entry)
+        }
+
+        fn draw_uniforms(&self, entry: EntryName, draw: &crate::app::model_preview::next::scene::DrawContext<'_>) -> Vec<u8> {
+            self.seen.lock().expect("not poisoned").push((draw.stage, draw.view.position, draw.instances.to_vec()));
+            PlainMaterial::new([0.0, 0.0, 1.0, 1.0]).uniforms(entry)
+        }
+    }
+
+    /// A light's-eye stage: its own camera (looking back, where the frame's
+    /// camera does not), its own instance, a 64² colour and depth target
+    /// pair and a 32² viewport. The box behind the frame's camera lands in
+    /// the viewport's corner, and the material saw the stage's view. Without
+    /// the override the stage draws from the frame's camera: nothing.
+    #[test]
+    fn a_stage_draws_from_its_own_camera_into_its_own_viewport() {
+        let Some(gpu) = gpu() else { return };
+        let out = targets(&gpu);
+        let mut caches = ResourceCaches::new(&gpu, Budget::UNLIMITED);
+        let recording = Arc::new(Recording { seen: std::sync::Mutex::new(Vec::new()) });
+        let mut scene = Scene {
+            materials: vec![material([0.0, 1.0, 0.0, 1.0]), MaterialEntry { passes: recording.clone() }],
+            meshes: vec![cube(MaterialId(0), PartKind::Opaque, 2.0), cube(MaterialId(1), PartKind::Opaque, 2.0)],
+            instances: vec![place(0, scale_translation(1.0, [5.0, 0.0, 0.0]), 0), place(1, scale_translation(1.0, [-5.0, 0.0, 0.0]), 1)],
+            ..Scene::default()
+        };
+        scene.instances[1].tags = DrawableTags::OBJECT;
+        let view = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 3.0 }, fov_y: 1.2, speed: 1.0, ..FreeCamera::default() }.view(SIZE);
+        let vis = cull(&scene, &view, None);
+        assert_eq!(vis.instances.iter().map(|v| v.0).collect::<Vec<_>>(), vec![0], "the frame's camera sees only the box ahead");
+        let light = FreeCamera { yaw: std::f32::consts::PI, fov_y: 1.2, speed: 1.0, ..FreeCamera::default() }.view([32, 32]);
+        let only_behind = VisibleSet { instances: vec![(1, 1.0)], objects: Vec::new() };
+        let own = Arc::new(StageView { view: light, visible: Some(only_behind), viewport: Some([0, 0, 32, 32]) });
+        let frame = |stage_view: Option<Arc<StageView>>| FrameDesc {
+            targets: vec![
+                TargetDesc { name: "light colour", format: wgpu::TextureFormat::Rgba8Unorm, size: Some([64, 64]) },
+                TargetDesc { name: "light depth", format: wgpu::TextureFormat::Depth32Float, size: Some([64, 64]) },
+            ],
+            stages: vec![StageDesc {
+                name: "light",
+                kind: StageKind::Draw,
+                targets: TargetSet { color: vec![TargetRef::Frame(0)], depth: Some(TargetRef::Frame(1)), inputs: Vec::new() },
+                clear: Some(ClearValues { color: Some([0.0, 0.0, 0.0, 1.0]), depth: Some(0.0), stencil: None }),
+                select: Select { tags: DrawableTags::ALL, pass: PassFilter::Opaque },
+                entry: plain::MATERIAL,
+                view: stage_view,
+                ..StageDesc::default()
+            }],
+            shaders: Vec::new(),
+        };
+        let light_target = |caches: &ResourceCaches| {
+            let (_, _, _, texture) = caches
+                .meshes
+                .frame
+                .targets
+                .iter()
+                .find(|(format, size, _, _)| *format == wgpu::TextureFormat::Rgba8Unorm && *size == [64, 64])
+                .expect("the light's colour target");
+            read_back_rgba8(&gpu, texture)
+        };
+        let blue_at = |picture: &[u8]| -> Vec<(u32, u32)> {
+            picture
+                .chunks(4)
+                .enumerate()
+                .filter(|(_, p)| p[2] > 100 && p[1] < 60)
+                .map(|(i, _)| ((i % 64) as u32, (i / 64) as u32))
+                .collect()
+        };
+        let stats = frame_once(&gpu, &mut caches, &scene, &frame(Some(own)), &view, &vis, &out);
+        assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+        let blue = blue_at(&light_target(&caches));
+        println!("blue pixels from the light: {}", blue.len());
+        assert!(blue.len() > 50, "the box behind shows from the light ({})", blue.len());
+        assert!(blue.iter().all(|&(x, y)| x < 32 && y < 32), "only inside the viewport");
+        let seen = recording.seen.lock().expect("not poisoned").clone();
+        assert!(!seen.is_empty() && seen.iter().all(|(stage, position, instances)| *stage == "light" && *position == [0.0; 3] && *instances == [1]), "the material saw the stage's view and instance: {seen:?}");
+        // The control: no override, the frame's camera and visible set.
+        let stats = frame_once(&gpu, &mut caches, &scene, &frame(None), &view, &vis, &out);
+        assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+        assert!(blue_at(&light_target(&caches)).is_empty(), "the frame's camera does not see the box behind");
+        // A viewport outside the targets is refused, not recorded.
+        let outside = Arc::new(StageView { view: light, visible: None, viewport: Some([48, 48, 32, 32]) });
+        let stats = frame_once(&gpu, &mut caches, &scene, &frame(Some(outside)), &view, &vis, &out);
+        assert!(stats.errors.iter().any(|e| e.contains("viewport")), "{:?}", stats.errors);
+    }
+
+    /// Two boxes share one material that colours by the instance drawn: kept
+    /// apart, each draw gets its own block (red, green); merged, both take
+    /// the first instance's (red, red).
+    #[test]
+    fn one_material_serves_many_instances_when_draws_stay_apart() {
+        let Some(gpu) = gpu() else { return };
+        let out = targets(&gpu);
+        let mut caches = ResourceCaches::new(&gpu, Budget::UNLIMITED);
+        let view = ahead();
+        let run = |caches: &mut ResourceCaches, merges: bool| {
+            let scene = Scene {
+                materials: vec![MaterialEntry { passes: Arc::new(ByInstance { merges }) }],
+                meshes: vec![cube(MaterialId(0), PartKind::Opaque, 2.0)],
+                instances: vec![place(0, scale_translation(1.0, [5.0, 2.5, 0.0]), 0), place(0, scale_translation(1.0, [5.0, -2.5, 0.0]), 1)],
+                ..Scene::default()
+            };
+            let stats = frame_once(&gpu, caches, &scene, &plain_frame(PlainColour::Material, false), &view, &cull(&scene, &view, None), &out);
+            let picture = read_back_rgba8(&gpu, &out.ldr);
+            (dominant(&picture, 0), dominant(&picture, 1), stats.draws)
+        };
+        let (red, green, draws) = run(&mut caches, false);
+        println!("apart: red {red}, green {green}, {draws} draws");
+        assert!(red > 100 && green > 100, "each box its own colour");
+        assert!(green * 2 > red && red * 2 > green, "the boxes are alike in size");
+        let (red, green, merged_draws) = run(&mut caches, true);
+        println!("merged: red {red}, green {green}, {merged_draws} draws");
+        assert_eq!(green, 0, "merged, both take instance 0's red");
+        assert!(merged_draws < draws, "merged draws fewer");
     }
 }

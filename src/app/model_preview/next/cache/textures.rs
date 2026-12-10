@@ -79,6 +79,8 @@ pub struct TextureCache {
     /// Uploads made, re-uploads after an eviction included.
     pub uploads: u64,
     white: Option<Arc<GpuTexture>>,
+    /// 1×1 white stand-ins of the other kinds: array, cube, volume.
+    whites: HashMap<crate::core::shader_interface::TextureKind, Arc<GpuTexture>>,
 }
 
 impl TextureCache {
@@ -123,6 +125,26 @@ impl TextureCache {
             .map(Arc::new);
         }
         self.white.clone()
+    }
+
+    /// A 1×1 opaque white texture of the kind a binding declares: what a
+    /// missing texture samples (a 2D stand-in on a cube, array or volume
+    /// binding fails bind group validation). Outside the budget.
+    pub fn white_of(&mut self, gpu: &Gpu, kind: crate::core::shader_interface::TextureKind) -> Option<Arc<GpuTexture>> {
+        use crate::core::shader_interface::TextureKind as Declared;
+        let shape = match kind {
+            Declared::D2 => return self.white(gpu),
+            Declared::D2Array => TextureKind::D2Array(1),
+            Declared::Cube => TextureKind::Cube,
+            Declared::D3 => TextureKind::D3(1),
+        };
+        if let Some(found) = self.whites.get(&kind) {
+            return Some(found.clone());
+        }
+        let bytes = vec![255; 4 * shape.layers() as usize];
+        let made = upload_raw(gpu, wgpu::TextureFormat::Rgba8Unorm, shape, 1, 1, 1, SubresourceOrder::ChainMajor, &bytes).ok().map(Arc::new)?;
+        self.whites.insert(kind, made.clone());
+        Some(made)
     }
 }
 

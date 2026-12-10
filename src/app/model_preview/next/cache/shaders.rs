@@ -59,7 +59,7 @@ pub struct StandardLayout {
 #[derive(Default)]
 pub struct ShaderCache {
     stages: HashMap<ShaderId, ShaderStage>,
-    layouts: HashMap<Vec<TextureKind>, Arc<StandardLayout>>,
+    layouts: HashMap<(Vec<TextureKind>, u64), Arc<StandardLayout>>,
     full_screen: HashMap<usize, Arc<wgpu::BindGroupLayout>>,
 }
 
@@ -85,7 +85,16 @@ impl ShaderCache {
 
     /// The layout of a pass sampling `textures`, made on first use.
     pub fn standard_layout(&mut self, gpu: &Gpu, textures: &[TextureKind]) -> Arc<StandardLayout> {
-        if let Some(found) = self.layouts.get(textures) {
+        self.standard_layout_for(gpu, textures, 0)
+    }
+
+    /// The layout of a pass sampling `textures`, where texture `i` is bound
+    /// unfilterable (`Float { filterable: false }` with a non-filtering
+    /// sampler) when bit `i` of `unfilterable` is set: a depth target or a
+    /// 32-bit float target sampled as a material texture. Made on first use.
+    pub fn standard_layout_for(&mut self, gpu: &Gpu, textures: &[TextureKind], unfilterable: u64) -> Arc<StandardLayout> {
+        let key = (textures.to_vec(), unfilterable);
+        if let Some(found) = self.layouts.get(&key) {
             return found.clone();
         }
         let visibility = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
@@ -109,6 +118,7 @@ impl ShaderCache {
             .iter()
             .enumerate()
             .flat_map(|(i, kind)| {
+                let filterable = i >= 64 || (unfilterable >> i) & 1 == 0;
                 let i = i as u32;
                 let view_dimension = match kind {
                     TextureKind::D2 => wgpu::TextureViewDimension::D2,
@@ -121,7 +131,7 @@ impl ShaderCache {
                         binding: texture_binding(i),
                         visibility,
                         ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            sample_type: wgpu::TextureSampleType::Float { filterable },
                             view_dimension,
                             multisampled: false,
                         },
@@ -130,7 +140,11 @@ impl ShaderCache {
                     wgpu::BindGroupLayoutEntry {
                         binding: sampler_binding(i),
                         visibility,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        ty: wgpu::BindingType::Sampler(if filterable {
+                            wgpu::SamplerBindingType::Filtering
+                        } else {
+                            wgpu::SamplerBindingType::NonFiltering
+                        }),
                         count: None,
                     },
                 ]
@@ -152,7 +166,7 @@ impl ShaderCache {
             }],
         );
         let layout = Arc::new(StandardLayout { groups: [uniforms, texture_group, storage, records] });
-        self.layouts.insert(textures.to_vec(), layout.clone());
+        self.layouts.insert(key, layout.clone());
         layout
     }
 

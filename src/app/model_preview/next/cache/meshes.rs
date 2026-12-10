@@ -47,8 +47,9 @@ pub struct FrameBuffers {
     pub uniforms: FrameUniforms,
     /// The instance records (`stages/executor.rs`), grown as needed.
     pub records: Option<wgpu::Buffer>,
-    /// The frame's own targets, by format and size.
-    pub targets: Vec<(wgpu::TextureFormat, [u32; 2], Arc<GpuTexture>)>,
+    /// The frame's own targets, by format, size and ordinal (the how-manyth
+    /// target of that format and size in the frame: `FrameDesc::target_ordinals`).
+    pub targets: Vec<(wgpu::TextureFormat, [u32; 2], u32, Arc<GpuTexture>)>,
 }
 
 impl FrameBuffers {
@@ -70,9 +71,16 @@ impl FrameBuffers {
         buffer
     }
 
-    /// A frame target of `format` at `size`, made on first use.
+    /// A frame target of `format` at `size`, made on first use: the first of
+    /// that format and size ([`Self::target_nth`] with 0).
     pub fn target(&mut self, gpu: &Gpu, format: wgpu::TextureFormat, size: [u32; 2]) -> Arc<GpuTexture> {
-        if let Some((_, _, texture)) = self.targets.iter().find(|(f, s, _)| *f == format && *s == size) {
+        self.target_nth(gpu, format, size, 0)
+    }
+
+    /// The `nth` frame target of `format` at `size`, made on first use. Two
+    /// targets of one format in one frame are two `nth`, so two textures.
+    pub fn target_nth(&mut self, gpu: &Gpu, format: wgpu::TextureFormat, size: [u32; 2], nth: u32) -> Arc<GpuTexture> {
+        if let Some((_, _, _, texture)) = self.targets.iter().find(|(f, s, n, _)| *f == format && *s == size && *n == nth) {
             return texture.clone();
         }
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -90,11 +98,13 @@ impl FrameBuffers {
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let made = Arc::new(GpuTexture { texture, view, format, size: [size[0], size[1], 1], mips: 1 });
-        // Keep the last few sizes, as the GL preview keeps three.
-        if self.targets.len() >= 6 {
-            self.targets.remove(0);
+        // Keep at most 24, dropping another size's first (a window resized
+        // leaves the old size behind; a frame has many targets of its own).
+        if self.targets.len() >= 24 {
+            let at = self.targets.iter().position(|(_, s, _, _)| *s != size).unwrap_or(0);
+            self.targets.remove(at);
         }
-        self.targets.push((format, size, made.clone()));
+        self.targets.push((format, size, nth, made.clone()));
         made
     }
 }

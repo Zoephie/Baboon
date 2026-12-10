@@ -329,6 +329,9 @@ pub fn plain_frame(colour: PlainColour, wireframe: bool) -> FrameDesc {
             entry: DEPTH,
             order: DrawOrder::FrontToBack,
             state_override: None,
+            stencil_reference: 0,
+            depth_read_only: false,
+            view: None,
         },
         StageDesc {
             name: "unlit colour",
@@ -339,6 +342,9 @@ pub fn plain_frame(colour: PlainColour, wireframe: bool) -> FrameDesc {
             entry: colour.entry(),
             order: DrawOrder::StateSorted,
             state_override: None,
+            stencil_reference: 0,
+            depth_read_only: false,
+            view: None,
         },
         StageDesc {
             name: "transparents",
@@ -349,6 +355,9 @@ pub fn plain_frame(colour: PlainColour, wireframe: bool) -> FrameDesc {
             entry: colour.entry(),
             order: DrawOrder::BackToFront,
             state_override: Some(transparent_state()),
+            stencil_reference: 0,
+            depth_read_only: false,
+            view: None,
         },
     ];
     if wireframe {
@@ -361,6 +370,9 @@ pub fn plain_frame(colour: PlainColour, wireframe: bool) -> FrameDesc {
             entry: WIRE,
             order: DrawOrder::StateSorted,
             state_override: Some(wire_state()),
+            stencil_reference: 0,
+            depth_read_only: false,
+            view: None,
         });
     }
     stages.push(StageDesc {
@@ -372,8 +384,11 @@ pub fn plain_frame(colour: PlainColour, wireframe: bool) -> FrameDesc {
         entry: EntryName(""),
         order: DrawOrder::StateSorted,
         state_override: Some(full_screen_state()),
+        stencil_reference: 0,
+        depth_read_only: false,
+        view: None,
     });
-    FrameDesc { targets: Vec::new(), stages }
+    FrameDesc { targets: Vec::new(), stages, shaders: Vec::new() }
 }
 
 /// A 1×1 white texture, for a plain material with none of its own.

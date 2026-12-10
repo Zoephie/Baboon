@@ -28,6 +28,7 @@ pub enum VertexFormat {
     Unorm16x2,
     Unorm16x4,
     Uint8x4,
+    Uint16x4,
     Uint32,
 }
 
@@ -44,6 +45,7 @@ impl VertexFormat {
             Self::Unorm16x2 => wgpu::VertexFormat::Unorm16x2,
             Self::Unorm16x4 => wgpu::VertexFormat::Unorm16x4,
             Self::Uint8x4 => wgpu::VertexFormat::Uint8x4,
+            Self::Uint16x4 => wgpu::VertexFormat::Uint16x4,
             Self::Uint32 => wgpu::VertexFormat::Uint32,
         }
     }
