@@ -1203,6 +1203,18 @@ mod tests {
         crate::app::model_preview::next::games::halo3::shadows::shadow_view(b, side)
     }
 
+    /// The shadow mask (frame target 2) after `frame` drew: texels under 1
+    /// in R or A, and the darkest R.
+    fn mask_texels(gpu: &Gpu, caches: &mut ResourceCaches, frame: &FrameDesc) -> (usize, u8) {
+        use crate::app::model_preview::next::gpu::readback::read_back;
+        let ordinals = frame.target_ordinals(SIZE);
+        let t = &frame.targets[2];
+        let mask = caches.meshes.frame.target_nth(gpu, t.format, t.size.unwrap_or(SIZE), ordinals[2]);
+        let bytes = read_back(gpu, &mask.texture, wgpu::TextureAspect::All, 0, 0);
+        let count = bytes.chunks_exact(4).filter(|p| p[0] < 255 || p[3] < 255).count();
+        (count, bytes.chunks_exact(4).map(|p| p[0]).min().unwrap_or(255))
+    }
+
     /// Each per-view stage named in `names` with its visible set emptied.
     fn emptied(frame: &FrameDesc, names: &[&str]) -> FrameDesc {
         let mut out = frame.clone();
@@ -1291,6 +1303,31 @@ mod tests {
                 let shaded = mask_bytes.chunks_exact(4).filter(|p| p[0] < 255 || p[3] < 255).count();
                 let darkest = mask_bytes.chunks_exact(4).fold((255u8, 255u8), |(r, a), p| (r.min(p[0]), a.min(p[3])));
                 println!("    mask: {shaded} texels under 1, darkest r {} a {}", darkest.0, darkest.1);
+            }
+            // Probes of the apply (each writes 0 where its condition holds):
+            // the prism's coverage, the receivers under it, those inside the
+            // box, the shadow with the comparison forced to "shadowed", and
+            // the comparison alone. Read in order, the first that reads 0 px
+            // is where the shadow is lost.
+            {
+                use crate::app::model_preview::next::games::reach::shadows::ShadowProbe;
+                let mut report = Vec::new();
+                for probe in [ShadowProbe::Cover, ShadowProbe::Receivers, ShadowProbe::InBox, ShadowProbe::ForcedShadow, ShadowProbe::Comparison] {
+                    shadows.set_probe(probe);
+                    let _ = draw(&gpu, &mut caches, &frame, &scene.scene, &visible, &view);
+                    let (count, darkest) = mask_texels(&gpu, &mut caches, &frame);
+                    report.push(format!("{probe:?} {count} px (darkest r {darkest})"));
+                }
+                shadows.set_probe(ShadowProbe::Off);
+                let o = &shadows.objects.objects[object as usize];
+                println!(
+                    "    apply probes: {}; caster sphere centre {:?} radius {} (shadow radius {}), box centre {:?}",
+                    report.join(", "),
+                    o.sphere.center,
+                    o.sphere.radius,
+                    shadows.shadow[object as usize].radius,
+                    b.center
+                );
             }
             let mut bare = frame.clone();
             bare.stages.retain(|s| s.name != "reach shadow generate" && s.name != "reach shadow apply");

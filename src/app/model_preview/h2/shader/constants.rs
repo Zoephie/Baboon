@@ -2,7 +2,7 @@
 
 use crate::app::model_preview::dx9::passes::{
     DEFAULT_AMBIENT, DEFAULT_DIRECT_COLOR, DEFAULT_DIRECT_VECTOR, DEFAULT_INDIRECT_COLOR,
-    DEFAULT_INDIRECT_VECTOR, Dx9AnimatedRow, Dx9Animation, Dx9Cull, Dx9DrawPass, Dx9DrawTexture, Dx9TextureSource,
+    DEFAULT_INDIRECT_VECTOR, Dx9AnimatedRow, Dx9Animation, Dx9DrawPass, Dx9DrawTexture, Dx9TextureSource,
     Dx9RowForm, PASS_GLSL_VERSION, fill_components, identity_rows,
 };
 use super::passes::{
@@ -159,7 +159,7 @@ pub(in crate::app) fn prepare_draw_pass_stored(
         blend: pass.blend,
         depth: pass.depth,
         depth_bias: 0.0,
-        cull: Dx9Cull::Frame,
+        cull: pass.cull,
         hidden_by_camo: false,
         numeric: None,
         channels: pass

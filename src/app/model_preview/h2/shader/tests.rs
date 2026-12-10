@@ -506,6 +506,7 @@ fn the_source_file_follows_the_pass_path() {
             compare: None,
             write: false,
         },
+        cull: Default::default(),
         channels: ChannelMask::All,
         custom_channels: None,
         alpha_test: None,

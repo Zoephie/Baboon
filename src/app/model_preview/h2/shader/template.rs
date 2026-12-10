@@ -2,7 +2,7 @@
 //! textures, parameters, vertex constants and animations, before it becomes
 //! a `Dx9DrawPass`.
 
-use crate::app::model_preview::dx9::passes::{Dx9Animation, Dx9Blend, Dx9Depth};
+use crate::app::model_preview::dx9::passes::{Dx9Animation, Dx9Blend, Dx9Cull, Dx9Depth};
 use crate::core::shader_translate::AlphaTest;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -158,6 +158,8 @@ pub(in crate::app) struct Dx9Pass {
     /// `None` draws without blending.
     pub(in crate::app) blend: Option<Dx9Blend>,
     pub(in crate::app) depth: Dx9Depth,
+    /// The faces it draws: its `cull state` (`passes::cull_from_mode`).
+    pub(in crate::app) cull: Dx9Cull,
     pub(in crate::app) channels: ChannelMask,
     pub(in crate::app) custom_channels: Option<[bool; 4]>,
     pub(in crate::app) alpha_test: Option<AlphaTest>,

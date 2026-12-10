@@ -352,10 +352,16 @@ impl Tables {
             self.warnings.push(format!("{} {}: no object struct", r.group, r.path));
             return None;
         };
-        let offset = object.read_point3d("bounding offset");
+        // Reach's loader fills a radius <= 0 (and the offset) from the model's
+        // runtime sphere (`object_postprocess`, X 0x82CADB08, M 0x140D88C20).
+        let (offset, bounding_radius) = if p.game() == blam_tags::game::GameId::HaloReach {
+            blam_sim::objects::object_definitions_reach::object_postprocess_bounding_sphere(p, &object)
+        } else {
+            (object.read_point3d("bounding offset"), object.read_real("bounding radius").unwrap_or(0.0))
+        };
         let mut out = Halo3ObjectDefinition {
             tag: r.clone(),
-            bounding_radius: object.read_real("bounding radius").unwrap_or(0.0),
+            bounding_radius,
             bounding_offset: offset.to_array(),
             default_variant: object.read_string_id("default model variant").unwrap_or_default(),
             lightmap_shadow_mode: LightmapShadowMode::read(&object),

@@ -671,6 +671,22 @@ mod tests {
         Dx9DrawPass::new(Dx9VertexStage::Default, String::from("#version 330\nvoid main() {}\n"), Dx9Depth::default())
     }
 
+    /// The pass reader's `cull state` (`h2::shader::passes::cull_from_mode`):
+    /// `none` draws both sides and `CCW` culls the front faces, whatever
+    /// Render Backfaces says; only the ordinary (`Frame`) culling follows it.
+    #[test]
+    fn a_pass_cull_state_survives_render_backfaces() {
+        let mut none = pass();
+        none.cull = Dx9Cull::None;
+        assert_eq!(h2_pass_state(&none, false).0.cull, CullKey::NONE);
+        let mut ccw = pass();
+        ccw.cull = Dx9Cull::Front;
+        assert_eq!(h2_pass_state(&ccw, false).0.cull, CullKey::FRONT);
+        assert_eq!(h2_pass_state(&ccw, true).0.cull, CullKey::FRONT);
+        // The control: the default pass culls back faces.
+        assert_eq!(h2_pass_state(&pass(), false).0.cull, CullKey::BACK);
+    }
+
     /// GL's depth, reversed: `Less` passes nearer, which is greater here;
     /// equal stays equal; a test that is off writes nothing even with its
     /// mask on (GL's rule), and the channels become the write mask.

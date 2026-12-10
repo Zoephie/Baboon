@@ -48,16 +48,23 @@
 //!   `vmf[1].rgb *= r`) once `shadow_mask_enabled` is set (the materials'
 //!   part, written in the lead's notes).
 //!
-//! Not the game's: the prism covers the screen and the box is not clipped
-//! by the six clip planes X sets (outside the box the receiver depth puts
-//! `darken` at 1, so the mask is the same `[inferred]`); the blur path
+//! The six clip planes X sets around the box are the apply's discard of
+//! receivers outside it: the box is exactly the shadow camera's `[-1, 1]² ×
+//! [0, 1]`. Unclipped, a receiver beside the box read the map's clamped edge
+//! texel (a caster cropped by the box leaves its depth there) and was shadowed
+//! in a streak past the box, and one past its far end read `darken` 1 only by
+//! the falloff.
+//!
+//! Not the game's: the blur path
 //! (`try_to_render_blurry_shadow`) is not drawn; `k` (the object's
 //! transparency byte) is taken as 0; the distance is the eye to the sphere
 //! centre; the scale is settled for a still view.
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
+use blam_sim::objects::object_definitions_reach::model_runtime_bounding_sphere;
 use blam_sim::objects::object_placement::ObjectType;
 use blam_sim::scenario::scenario_level_assembly_reach::{AnalyticalLight, ReachLevelAssembly};
 use blam_sim::scenario::scenario_lightmap_reach::VmfTerms;
@@ -346,9 +353,9 @@ pub struct ReachShadowObject {
     pub direction: [f32; 3],
     /// The bounding radius the shadow uses: the object's, or where its
     /// definition leaves `bounding radius` 0 (every kit biped and vehicle read:
-    /// spartans, warthog), its model's runtime bounding radius
-    /// (`model_postprocess_bounding_sphere`) `[inferred: the object postprocess
-    /// that fills the radius at load was not read]`.
+    /// spartans, elite, warthog), its model's runtime bounding radius, as
+    /// `object_postprocess` (X `0x82CADB08`, M `0x140D88C20`) fills it at load
+    /// (`blam_sim::objects::object_definitions_reach`).
     pub radius: f32,
 }
 
@@ -388,19 +395,11 @@ pub fn model_shadow_fade_distance(disappear: f32, begin: f32, shadow: f32, runti
     if shadow <= E { begin * 0.75 } else { shadow }
 }
 
-/// `model_postprocess_bounding_sphere` (X `0x831F0530`): the render model's
-/// first `compression info` position bounds' sphere (`rectangle3d_bounding_
-/// sphere`: centre to the max corner). The fields are mislabelled (the
-/// tag's own note): `position bounds 0` holds x0 x1 y0, `1` holds y1 z0 z1.
-fn runtime_bounding_radius(p: &mut dyn TagProvider, render_model: &str) -> f32 {
-    let Ok(tag) = p.read_tag("render_model", render_model) else { return 0.0 };
-    let root = tag.root();
-    let geometry = root.field("render geometry").and_then(|f| f.as_struct());
-    let first = geometry.and_then(|g| g.field("compression info")).and_then(|f| f.as_block()).and_then(|b| b.iter().next());
-    let Some(info) = first else { return 0.0 };
-    let (a, b) = (info.read_point3d("position bounds 0"), info.read_point3d("position bounds 1"));
-    let (x, y, z) = ((a.y - a.x) * 0.5, (b.x - a.z) * 0.5, (b.z - b.y) * 0.5);
-    (x * x + y * y + z * z).sqrt()
+/// The model's runtime bounding radius (`model_postprocess_bounding_sphere`,
+/// X `0x831F0530`, M `0x140284710`): blam-sim's port, which reads the render
+/// model's first compression bounds' sphere.
+fn runtime_bounding_radius(p: &mut dyn TagProvider, model: &str) -> f32 {
+    model_runtime_bounding_sphere(p, model).1
 }
 
 fn model_shadow(p: &mut dyn TagProvider, group: &str, path: &str) -> Option<ModelShadow> {
@@ -415,9 +414,8 @@ fn model_shadow(p: &mut dyn TagProvider, group: &str, path: &str) -> Option<Mode
     let disappear = root.read_real("disappear distance").unwrap_or(0.0);
     let begin = root.read_real("begin fade distance").unwrap_or(0.0);
     let shadow = root.read_real("shadow fade distance").unwrap_or(0.0);
-    let render_model = root.read_tag_ref_path("render model").filter(|s| !s.is_empty()).map(|s| strip_extension(s, "render_model"));
     drop(tag);
-    let radius = render_model.map_or(0.0, |r| runtime_bounding_radius(p, &r));
+    let radius = runtime_bounding_radius(p, &model);
     Some(ModelShadow { fade_distance: model_shadow_fade_distance(disappear, begin, shadow, radius), depth_bias, slope_bias, runtime_radius: radius })
 }
 
@@ -447,7 +445,10 @@ pub fn reach_shadow_objects(objects: &Halo3LevelObjects, assembly: &ReachLevelAs
             .get(root as usize)
             .map_or([0.0, 0.0, -1.0], |light| reach_shadow_direction(&light.terms, assembly.analytical_light(light.analytical_light_index), o.sphere.center));
         let m = model.unwrap_or(ModelShadow { fade_distance: 0.0, depth_bias: DEFAULT_DEPTH_BIAS, slope_bias: DEFAULT_SLOPE_BIAS, runtime_radius: 0.0 });
-        let radius = if o.sphere.radius > 1e-3 { o.sphere.radius } else { m.runtime_radius };
+        // `object_postprocess` (X `0x82CADB08`) takes the model's sphere for a
+        // stored radius `<= 0`; once the objects read Reach's definitions
+        // through it the sphere already holds it and this is a no-op.
+        let radius = if o.sphere.radius > 0.0 { o.sphere.radius } else { m.runtime_radius };
         out.push(ReachShadowObject { casts: casts && model.is_some(), fade_distance: m.fade_distance, depth_bias: m.depth_bias, slope_bias: m.slope_bias, direction, radius });
     }
     out
@@ -534,6 +535,26 @@ pub fn mask_after(dst: [f32; 2], darken: f32, channel: [f32; 4]) -> [f32; 2] {
     [dst[0].min(r), dst[1].min(a)]
 }
 
+/// What the apply writes into the mask instead of its shadow (a test's
+/// probe of where the pass lands; never set outside tests). Each writes 0
+/// (R and A, min blend) where its condition holds and leaves the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShadowProbe {
+    /// The shadow.
+    Off = 0,
+    /// Every fragment the prism rasterizes (before the depth read).
+    Cover = 1,
+    /// Fragments over scene depth (past the sky discard).
+    Receivers = 2,
+    /// Receivers inside the box (the shadow camera's `[-1, 1]² × [0, 1]`).
+    InBox = 3,
+    /// The shadow with the comparison forced to "shadowed" (pc = 0): where
+    /// alpha, falloff and the cosine leave any darkness.
+    ForcedShadow = 4,
+    /// The comparison alone (R = A = pc, no darkness), inside the box.
+    Comparison = 5,
+}
+
 // ---------------------------------------------------------------------------
 // GPU
 
@@ -602,6 +623,8 @@ pub fn shadow_apply_source() -> String {
     toward_light: vec4<f32>,
     // CHANNEL_TRANSFORM.
     channel: vec4<f32>,
+    // x: a test's `ShadowProbe` (0 = the shadow).
+    probe: vec4<f32>,
 }};
 @group(0) @binding(0) var<uniform> draw: Draw;
 @group(1) @binding(0) var zbuffer: texture_2d<f32>;
@@ -673,12 +696,31 @@ fn closer_fancy(p: vec2<f32>, z: f32, side: f32) -> f32 {{
     return s / 9.0;
 }}
 
+fn closer(p: vec2<f32>, z: f32, side: f32, quality: f32) -> f32 {{
+    if (quality > 1.5) {{
+        return closer_fancy(p, z, side);
+    }} else if (quality > 0.5) {{
+        return closer_bilinear(p, z, side);
+    }}
+    return closer_point(p, z, side);
+}}
+
+fn probe_is(mode: f32) -> bool {{
+    return abs(draw.probe.x - mode) < 0.5;
+}}
+
 @fragment
 fn fs_apply(i: VsOut) -> @location(0) vec4<f32> {{
+    if (probe_is(1.0)) {{
+        return vec4<f32>(0.0);
+    }}
     let pix = vec2<i32>(i.clip.xy);
     let d = textureLoad(zbuffer, pix, 0).r;
     if (d <= 0.0) {{
         discard;
+    }}
+    if (probe_is(2.0)) {{
+        return vec4<f32>(0.0);
     }}
     let alpha_byte = i.packed - floor(i.packed / 256.0) * 256.0;
     let rest = floor(i.packed / 256.0);
@@ -688,7 +730,19 @@ fn fs_apply(i: VsOut) -> @location(0) vec4<f32> {{
     let w = world_at(i.clip.xy, d);
     let s = draw.shadow_view_proj * vec4<f32>(w, 1.0);
     let q = s.xyz / s.w;
+    // The box's six clip planes: the shadow camera's [-1, 1]² × [0, 1].
+    let inside = all(abs(q.xy) <= vec2<f32>(1.0)) && q.z >= 0.0 && q.z <= 1.0;
+    if (!inside) {{
+        discard;
+    }}
+    if (probe_is(3.0)) {{
+        return vec4<f32>(0.0);
+    }}
     let p = (q.xy + vec2<f32>(1.0)) * 0.5 * side;
+    if (probe_is(5.0)) {{
+        let c = closer(p, q.z, side, quality);
+        return vec4<f32>(c, 0.0, 0.0, c);
+    }}
     let n = textureLoad(normal_buffer, pix, 0).xyz * 2.0 - 1.0;
     let cosine = dot(n, draw.toward_light.xyz);
     // The kit's z runs 0 at the light's end to 1 at the far end.
@@ -698,11 +752,9 @@ fn fs_apply(i: VsOut) -> @location(0) vec4<f32> {{
     let darkness = alpha * (1.0 - falloff * falloff) * cosine_falloff;
     var darken = 1.0;
     if (darkness > 0.001) {{
-        var pc = closer_point(p, q.z, side);
-        if (quality > 1.5) {{
-            pc = closer_fancy(p, q.z, side);
-        }} else if (quality > 0.5) {{
-            pc = closer_bilinear(p, q.z, side);
+        var pc = closer(p, q.z, side, quality);
+        if (probe_is(4.0)) {{
+            pc = 0.0;
         }}
         darken = clamp(1.01 - darkness + pc * darkness, 0.0, 1.0);
         darken = darken * darken;
@@ -751,6 +803,8 @@ pub struct ShadowApplyMaterial {
     shadow_view_proj: Mat4,
     toward_light: [f32; 3],
     channel: [f32; 4],
+    /// The level's [`ShadowProbe`], shared by every caster's material.
+    probe: Arc<AtomicU32>,
     targets: ShadowTargets,
     layout: VertexLayoutId,
     vertex: ShaderStage,
@@ -780,6 +834,7 @@ impl MaterialPasses for ShadowApplyMaterial {
         let t = self.toward_light;
         values.extend([t[0], t[1], t[2], 0.0]);
         values.extend(self.channel);
+        values.extend([self.probe.load(Ordering::Relaxed) as f32, 0.0, 0.0, 0.0]);
         block(&values)
     }
 }
@@ -804,6 +859,7 @@ pub struct ReachShadows {
     /// Object index → its prism instance and its box.
     prisms: HashMap<u32, (u32, ShadowBox)>,
     pub stats: ReachShadowStats,
+    probe: Arc<AtomicU32>,
 }
 
 impl ReachShadows {
@@ -851,6 +907,7 @@ impl ReachShadows {
             stats.mirrored_instances += 1;
         }
 
+        let probe = Arc::new(AtomicU32::new(ShadowProbe::Off as u32));
         let source: Arc<str> = Arc::from(shadow_apply_source());
         let prism = prism_mesh(MaterialId(0));
         let layout = prism.layout.id();
@@ -865,6 +922,7 @@ impl ReachShadows {
                     shadow_view_proj: shadow_view(&bounds, MAP_SIDE).view_projection(),
                     toward_light: bounds.forward.map(|v| -v),
                     channel: settings.channel_transform,
+                    probe: probe.clone(),
                     targets,
                     layout,
                     vertex: wgsl_stage("reach shadow apply", &source, "vs_apply"),
@@ -888,7 +946,12 @@ impl ReachShadows {
             prisms.insert(index as u32, ((scene.instances.len() - 1) as u32, bounds));
         }
         stats.casting_objects = prisms.len();
-        Self { settings, objects, shadow, targets, mirrors, prisms, stats }
+        Self { settings, objects, shadow, targets, mirrors, prisms, stats, probe }
+    }
+
+    /// What every caster's apply writes from the next frame on (tests).
+    pub fn set_probe(&self, probe: ShadowProbe) {
+        self.probe.store(probe as u32, Ordering::Relaxed);
     }
 
     /// Object `index`'s box, if it casts.
@@ -1002,6 +1065,32 @@ mod tests {
     /// The slope is stored in degrees and handed over in radians: the kit's 81
     /// is the engine's 1.414 (the control: the raw 81, 57 times the bias,
     /// pushed the caster's depth past its receivers).
+    /// Kit: the spartans' and warthog's definitions store `bounding radius`
+    /// 0 (the control); their models' runtime radius is the one
+    /// `object_postprocess` (X `0x82CADB08`) puts in its place (values from
+    /// the engine's formula over the same tags, in Python).
+    #[test]
+    fn a_zero_radius_takes_the_models_runtime_radius() {
+        use blam_tags::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);
+        let file = tags.join("objects/characters/spartans/spartans.biped");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::HaloReach, &definitions);
+        for (group, path, expected) in [("biped", "objects\\characters\\spartans\\spartans", 0.449_023), ("vehicle", "objects\\vehicles\\human\\warthog\\warthog", 1.183_607)] {
+            let tag = provider.read_tag(group, path).expect("definition reads");
+            let stored = blam_sim::geometry::geometry_sampling::object_struct(tag.root(), 0).and_then(|o| o.read_real("bounding radius"));
+            drop(tag);
+            let radius = runtime_bounding_radius(&mut provider, path);
+            println!("{path}: stored {stored:?}, runtime {radius}");
+            assert_eq!(stored, Some(0.0), "{path}: the tag stores 0");
+            assert!((radius - expected).abs() < 1e-5, "{path}: {radius} vs {expected}");
+        }
+    }
+
     #[test]
     fn the_slope_bias_turns_from_degrees_to_radians() {
         let (depth, slope) = model_shadow_biases(81.0, 0.002);

@@ -57,9 +57,10 @@ pub(in crate::app) enum Dx9Compare {
 }
 
 /// Which faces a pass draws.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(in crate::app) enum Dx9Cull {
     /// As the preview's Render Backfaces has it.
+    #[default]
     Frame,
     Back,
     Front,

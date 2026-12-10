@@ -426,8 +426,9 @@ pub(in crate::app::model_preview) fn water_pass(reader: &TagReader, shader_path:
 pub fn pass_cull(mode: Option<&str>) -> Option<CullKey> {
     Some(match mode? {
         "none" => CullKey::NONE,
-        "CCW" => CullKey::BACK,
-        "CW" => CullKey::FRONT,
+        // The engine's ordinary cull is CW (an empty block, `sub_6DB880`).
+        "CW" => CullKey::BACK,
+        "CCW" => CullKey::FRONT,
         _ => return None,
     })
 }
@@ -673,8 +674,8 @@ mod tests {
     #[test]
     fn the_cull_state_maps_by_name() {
         assert_eq!(pass_cull(Some("none")), Some(CullKey::NONE));
-        assert_eq!(pass_cull(Some("CCW")), Some(CullKey::BACK));
-        assert_eq!(pass_cull(Some("CW")), Some(CullKey::FRONT));
+        assert_eq!(pass_cull(Some("CW")), Some(CullKey::BACK), "the engine's ordinary cull");
+        assert_eq!(pass_cull(Some("CCW")), Some(CullKey::FRONT));
         assert_eq!(pass_cull(Some("sideways")), None);
         assert_eq!(pass_cull(None), None);
     }
