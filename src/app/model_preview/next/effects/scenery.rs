@@ -96,7 +96,8 @@ impl<'a> EffectSceneryLoader<'a> {
     /// A set for every created effect scenery object of `level` whose
     /// definition has particle systems, each run to `time` as seen from
     /// `eye` (the eye picks each system's level of detail; `None` sees each
-    /// from its own place, every system at full detail).
+    /// from [`STILL_EYE_OFFSET`](super::systems::STILL_EYE_OFFSET) off its
+    /// place, whole for unset LODs).
     pub fn sets(&mut self, level: &Level, time: f32, eye: Option<[f32; 3]>) -> Vec<ParticleSet> {
         let mut sets = Vec::new();
         for (index, object) in level.objects.iter().enumerate() {
@@ -113,8 +114,10 @@ impl<'a> EffectSceneryLoader<'a> {
             set.object = Some(index as u32);
             set.ground = loaded.ground;
             set.load = index as u64;
-            let seen_from = eye.unwrap_or_else(|| set.origin());
-            set.advance_to(time, seen_from);
+            match eye {
+                Some(eye) => set.advance_to(time, eye),
+                None => set.advance_still(time),
+            }
             sets.push(set);
         }
         sets
@@ -129,14 +132,15 @@ mod tests {
     use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
     use blam_tags::math::RealPoint3d;
 
-    /// Guardian's effect scenery loads as the object preview loads it, each
+    /// Spacecamp's effect scenery (pit steam, vent lights, mist; guardian
+    /// places none) loads as the object preview loads it, each
     /// placement a set of systems; a still holds one moment: two fresh loads
     /// run to the same time give the same quads, and another time other
     /// quads. The counts print.
     #[test]
-    fn guardian_effect_scenery_runs_to_one_moment() {
+    fn spacecamp_effect_scenery_runs_to_one_moment() {
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
-        let file = tags.join("levels/multi/guardian/guardian.scenario");
+        let file = tags.join("levels/dlc/spacecamp/spacecamp.scenario");
         if !file.exists() {
             crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
             return;
@@ -146,26 +150,35 @@ mod tests {
             tags_root: tags.clone(),
             game: GameId::Halo3,
             definitions_root: definitions.clone(),
-            scenario: "levels\\multi\\guardian\\guardian".to_owned(),
+            scenario: "levels\\dlc\\spacecamp\\spacecamp".to_owned(),
             document: None,
             selection: None,
         };
-        let loaded = load_level(request).expect("guardian loads");
+        let loaded = load_level(request).expect("spacecamp loads");
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
-        let eye = [-61.0, -74.5, 40.0];
-        let view = FreeCamera { position: RealPoint3d { x: eye[0], y: eye[1], z: eye[2] }, yaw: 0.78, pitch: -0.35, fov_y: 1.2, speed: 1.0 }.view([640, 360]);
-        let frame = view_frame_of(&view);
+        // Each set seen from six units behind it along x, looking at it.
+        let frame_at = |origin: [f32; 3]| {
+            let eye = [origin[0] - 6.0, origin[1], origin[2] + 1.0];
+            view_frame_of(&FreeCamera { position: RealPoint3d { x: eye[0], y: eye[1], z: eye[2] }, yaw: 0.0, pitch: -0.15, fov_y: 1.2, speed: 1.0 }.view([640, 360]))
+        };
         let quads = |time: f32| {
             let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3);
             let mut sets = loader.sets(&loaded.level, time, None);
             let systems: usize = sets.iter().map(ParticleSet::len).sum();
-            let corners: Vec<Vec<[f32; 3]>> = sets.iter_mut().flat_map(|set| set.quads(&frame)).map(|q| q.corners.iter().map(|c| c.place).collect()).collect();
+            let corners: Vec<Vec<[f32; 3]>> = sets
+                .iter_mut()
+                .flat_map(|set| {
+                    let frame = frame_at(set.origin());
+                    set.quads(&frame)
+                })
+                .map(|q| q.corners.iter().map(|c| c.place).collect())
+                .collect();
             (sets.len(), systems, corners, loader.notes)
         };
         let (count, systems, first, notes) = quads(STILL_TIME);
         let total: usize = first.iter().map(Vec::len).sum();
-        println!("guardian: {count} effect scenery sets, {systems} systems, {total} corners at {STILL_TIME} s, notes {notes:?}");
-        assert!(count > 0, "guardian places effect scenery with particles");
+        println!("spacecamp: {count} effect scenery sets, {systems} systems, {total} corners at {STILL_TIME} s, notes {notes:?}");
+        assert!(count > 0, "spacecamp places effect scenery with particles");
         assert!(total > 0, "something is in flight at the still's moment");
         let (_, _, again, _) = quads(STILL_TIME);
         assert_eq!(first, again, "the same moment twice is the same particles");

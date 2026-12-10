@@ -26,6 +26,16 @@ use crate::app::model_preview::particles::{ParticleCorner, ParticleDraw, Particl
 /// for every load.
 pub const STILL_TIME: f32 = 2.0;
 
+/// Where a still sees each set from, off its place: a system's level of
+/// detail is nothing at its own place (`lod_amount`: at or inside `LOD in
+/// distance`, 0 when unset) and past `LOD out distance` (20 wu unset), and
+/// whole between `in + feather in` (1 wu unset) and `out − feather out`
+/// (15 wu unset). Five units up sits inside that band for unset LODs: a
+/// still shows each set whole, wherever the camera is. (A set that follows
+/// the camera, the weather, sits at the eye, where the engine's own reading
+/// is not traced: `[inferred]` whole.)
+pub const STILL_EYE_OFFSET: [f32; 3] = [0.0, 0.0, 5.0];
+
 /// The world-space frame of `view`, as `camera_view_frame` gives the GL
 /// preview's: the eye, the forward axis, right (the view's first row) and up
 /// (right × forward), each unit length. Both the level's free camera (rows
@@ -174,6 +184,14 @@ impl ParticleSet {
         let bones = self.bones.as_deref().map(Vec::as_slice);
         self.field.advance(&self.systems, |object| values.get(&object), &mut self.onsets, SimFrame { bones, eye: local, time, load: self.load }, self.ground);
         self.time = time;
+    }
+
+    /// Run everything to `time` seen from [`STILL_EYE_OFFSET`] off its
+    /// place (whole detail for unset LODs).
+    pub fn advance_still(&mut self, time: f32) {
+        let origin = self.origin();
+        let eye = std::array::from_fn(|k| origin[k] + STILL_EYE_OFFSET[k]);
+        self.advance_to(time, eye);
     }
 
     /// Where system `index` sorts from in the world, and its sort offset:

@@ -127,13 +127,14 @@ impl<'a> ReachObjectMeshes<'a> {
         }
     }
 
-    /// Every material built takes the split meshes' node maps and `lights`
-    /// (by `InstanceLighting::Probe` index).
-    pub(in crate::app::model_preview) fn finish(&self, lights: &Arc<[ReachObjectLighting]>) {
+    /// Every material built takes the split meshes' node maps, `lights`
+    /// (by `InstanceLighting::Probe` index) and the level's `cubemaps`.
+    pub(in crate::app::model_preview) fn finish(&self, lights: &Arc<[ReachObjectLighting]>, cubemaps: Option<&Arc<super::materials::ReachCubemapTable>>) {
         let maps = Arc::new(self.maps.clone());
         for (_, _, material) in self.materials.values().flatten() {
             material.set_node_maps(Some(Arc::clone(&maps)));
             material.set_lights(Arc::clone(lights));
+            material.set_cubemaps(cubemaps.cloned());
         }
     }
 
@@ -195,7 +196,12 @@ impl<'a> ReachObjectMeshes<'a> {
                 .gen3
                 .clone()
                 .ok_or_else(|| "no gen3 shader".to_owned())
-                .and_then(|gen3| read_method(&reader, material).and_then(|method| ReachMaterial::new(shaders, &method, gen3, depth, false)));
+                .and_then(|gen3| {
+                    read_method(&reader, material).and_then(|method| {
+                        let dynamic = super::materials::reach_dynamic_cubemaps(&reader, &method);
+                        ReachMaterial::new(shaders, &method, gen3, depth, false).map(|made| made.with_dynamic_cubemaps(dynamic))
+                    })
+                });
             let built = match made {
                 Ok(made) => {
                     let made = Arc::new(made);

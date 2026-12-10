@@ -27,7 +27,8 @@ use super::material::{CornerFeed, MaterialFeed, ParticleMaterial, left_out};
 use super::shader::{PARTICLE_ENTRY, pack_corners, particle_layout};
 use super::systems::{ParticleSet, SystemQuads, view_frame_of};
 use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM, translation};
+use crate::app::model_preview::common::view::ViewFrame;
+use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM, cross, normalize, translation};
 use crate::app::model_preview::next::scene::instance::{DrawableTags, FadeRange, Instance, InstanceLighting, PickId};
 use crate::app::model_preview::next::scene::material::{MaterialEntry, StorageData};
 use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshEntry, MeshPart, PartKind, SortPoint};
@@ -122,6 +123,20 @@ pub(in crate::app::model_preview) fn add_part(scene: &mut Scene, mesh: MeshDesc,
     scene.instances.len() as u32 - 1
 }
 
+/// Six views of `origin`, each from six units off along one axis, looking
+/// at it.
+fn probe_frames(origin: [f32; 3]) -> Vec<ViewFrame> {
+    let axes = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
+    axes.iter()
+        .map(|&forward: &[f32; 3]| {
+            let lift = if forward[2].abs() > 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 0.0, 1.0] };
+            let right = normalize(cross(forward, lift));
+            let up = cross(right, forward);
+            ViewFrame { eye: std::array::from_fn(|k| origin[k] - forward[k] * 6.0), forward, right, up }
+        })
+        .collect()
+}
+
 /// A set's corners for the views it is drawn from (module doc).
 pub struct SetFeed {
     state: Mutex<FeedState>,
@@ -213,6 +228,18 @@ impl EffectsLayer {
                 set.transform = translation(frame.eye);
             }
             let quads: Vec<SystemQuads> = set.quads(&frame);
+            // What each system can draw: the most corners it shows from the
+            // load's view or from six units off its set along each axis,
+            // looking at it (a particle behind a view, or inside its near
+            // fade, gives none there).
+            let mut most: Vec<usize> = quads.iter().map(|q| q.corners.len()).collect();
+            for probe in probe_frames(set.origin()) {
+                for q in set.quads(&probe) {
+                    if let Some(count) = most.get_mut(q.system) {
+                        *count = (*count).max(q.corners.len());
+                    }
+                }
+            }
             let looks = set.looks();
             let places: Vec<([f32; 3], f32)> = (0..set.len()).map(|index| set.sort_place(index)).collect();
             let (lighting, stops, origin) = (set.lighting, set.stops, set.origin());
@@ -228,12 +255,12 @@ impl EffectsLayer {
                     *left.entry(why).or_default() += 1;
                     continue;
                 }
-                let capacity = corner_capacity(quad.corners.len());
+                let capacity = corner_capacity(most.get(quad.system).copied().unwrap_or(0));
                 if capacity == 0 {
                     continue;
                 }
                 layer.counts.drawn += 1;
-                layer.counts.triangles += quad.corners.len() / 3;
+                layer.counts.triangles += most.get(quad.system).copied().unwrap_or(0) / 3;
                 let fed = MaterialFeed { feed: Arc::clone(&feed) as Arc<dyn CornerFeed>, part: quad.system, sort_offset: offset };
                 scene.materials.push(MaterialEntry { passes: Arc::new(ParticleMaterial::new(look, lighting, stops, depth, fed)) });
                 let material = MaterialId(scene.materials.len() as u32 - 1);

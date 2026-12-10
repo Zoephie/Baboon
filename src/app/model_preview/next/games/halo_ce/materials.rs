@@ -478,6 +478,50 @@ pub struct CePassMaterial {
     /// draws with [`Self::set_object`]'s values.
     objects: OnceLock<Arc<Vec<Arc<CeObjectValues>>>>,
     layer: SortLayer,
+    /// The registers of `c_fog_color_correction_0`, `_E`, `_1` and
+    /// `c_fog_color` in the pixel stage (a `shader_model` pass), read from
+    /// its `#define`s.
+    fog_registers: Option<[u32; 4]>,
+    /// A level's view fog: with it, the fog registers take the object's
+    /// constants each draw (3-ce §A.2.5).
+    fog: OnceLock<Arc<super::level_view::CeLevelView>>,
+}
+
+/// The four object fog constants' registers in a translated pixel stage
+/// (the translator writes `#define {name} c{register}`); `None` unless
+/// all four are there.
+pub fn fog_registers(fragment: &str) -> Option<[u32; 4]> {
+    let register = |name: &str| -> Option<u32> {
+        let prefix = format!("#define {name} c");
+        fragment.lines().find_map(|line| line.trim().strip_prefix(prefix.as_str())?.trim().parse().ok())
+    };
+    Some([
+        register("c_fog_color_correction_0")?,
+        register("c_fog_color_correction_E")?,
+        register("c_fog_color_correction_1")?,
+        register("c_fog_color")?,
+    ])
+}
+
+/// A `shader_model` pass's fragment with the "ComplexFog" technique: the
+/// engine draws objects with it whenever the shader lacks `true
+/// atmospheric fog`, which no kit shader sets (3-ce §A.2.5,
+/// `rasterizer_model_setup_model_shader` MCC `0x854090`); the GL preview
+/// calls `ShaderModel(…, false)`. With the no-fog constants the two agree.
+/// `None` when the text holds no such call.
+pub fn complex_fog(fragment: &str) -> Option<String> {
+    let call = fragment.rfind("ShaderModel(i,")?;
+    let close = call + fragment[call..].find(')')?;
+    let arguments = &fragment[call..close];
+    let last = arguments.rfind(", false")?;
+    if call + last + ", false".len() != close {
+        return None;
+    }
+    let mut out = String::with_capacity(fragment.len() + 1);
+    out.push_str(&fragment[..call + last]);
+    out.push_str(", true");
+    out.push_str(&fragment[close..]);
+    Some(out)
 }
 
 impl std::fmt::Debug for CePassMaterial {
@@ -497,6 +541,7 @@ impl CePassMaterial {
             return Err(format!("{:?} carries its own vertex source", draw.stage));
         }
         let vertex = object_vertex_stage(draw.stage)?;
+        let fog_registers = fog_registers(&draw.fragment);
         let (pixel, pixel_interface) = wgpu_pixel_stage(&draw.fragment, &PIXEL_VARYINGS)?;
         let LinkedStages { vertex, pixel, block, interface } = link(&vertex, &pixel, &pixel_interface)?;
         let textures = interface
@@ -528,7 +573,21 @@ impl CePassMaterial {
             values: Mutex::new(Arc::new(CeObjectValues::default())),
             objects: OnceLock::new(),
             layer: SortLayer::NORMAL,
+            fog_registers,
+            fog: OnceLock::new(),
         })
+    }
+
+    /// Fog this pass by the level's view fog, when it is a `shader_model`
+    /// pass with the four fog constants; set once.
+    pub(in crate::app::model_preview) fn set_fog(&self, view: Arc<super::level_view::CeLevelView>) {
+        if self.fog_registers.is_some() {
+            let _ = self.fog.set(view);
+        }
+    }
+
+    pub fn fogs(&self) -> bool {
+        self.fog_registers.is_some()
     }
 
     /// The same pass with its state changed by `change` (a sky part's
@@ -670,6 +729,24 @@ impl CePassMaterial {
             }
             put_register(&mut bytes, block, *register, value);
         }
+        // The object's fog (3-ce §A.2.5): from its bounding sphere's centre
+        // (here its mesh's bounds' centre, placed), after the pass's own
+        // no-fog values above. The sky takes none (geometry flag bit 2).
+        if let (Some(registers), Some(source)) = (self.fog_registers, self.fog.get())
+            && !values.sky
+            && source.object_fog_on()
+        {
+            let center = draw
+                .scene
+                .instances
+                .get(draw.instance as usize)
+                .and_then(|instance| draw.scene.meshes.get(instance.mesh.0 as usize))
+                .map_or(view.position, |mesh| crate::app::model_preview::next::scene::bounds::transform_point(&transform, mesh.desc.bounds.center()));
+            let constants = source.fog(view).object_fog_constants(center);
+            for (register, value) in registers.iter().zip(constants) {
+                put_register(&mut bytes, block, *register, value);
+            }
+        }
         put(&mut bytes, block, "zwriteout", 0, &[1.0; 4]);
         bytes
     }
@@ -773,6 +850,22 @@ mod tests {
         let normal = Dx9DrawTexture { slot: 3, kind: crate::core::shader_translate::SamplerKind::Cube, source: Dx9TextureSource::Normalization };
         let Ok(OwnedTexture::Raw { kind, bytes, .. }) = unit_texture(Some(&normal), InterfaceTextureKind::Cube).source.load() else { panic!() };
         assert_eq!((kind, bytes.len()), (TextureKind::Cube, 6 * 64 * 64 * 4));
+    }
+
+    /// The model call switches to the "ComplexFog" technique and the four
+    /// fog registers are read from the defines; text without the call, or
+    /// without every define, gives none (the control).
+    #[test]
+    fn object_fog_reads_the_complex_technique_and_its_registers() {
+        let text = "#define c_fog_color_correction_0 c1\n#define c_fog_color_correction_E c2\n#define c_fog_color_correction_1 c3\n#define c_fog_color c6\n\
+            vec4 ShaderModel(PS_INPUT i, float a, float b, float c, const bool x, const bool y) { return vec4(0.0); }\n\
+            void main() { out_color = ShaderModel(i, m, n, o, true, false); }\n";
+        let fogged = complex_fog(text).expect("the call is there");
+        assert!(fogged.contains("ShaderModel(i, m, n, o, true, true);"), "{fogged}");
+        assert!(fogged.contains("const bool y)"), "the definition is left alone");
+        assert_eq!(fog_registers(text), Some([1, 2, 3, 6]));
+        assert_eq!(complex_fog("void main() { out_color = vec4(1.0); }"), None);
+        assert_eq!(fog_registers("#define c_fog_color c6\n"), None);
     }
 
     #[test]

@@ -129,9 +129,11 @@ pub(in crate::app::model_preview) struct H2LevelPass {
     pub(in crate::app::model_preview) pass: Dx9DrawPass,
     /// The texture stage bound to extern `LIGHTMAP` (extern 11).
     pub(in crate::app::model_preview) lightmap_slot: Option<u32>,
-    /// Pixel constant components an object's lighting record fills:
-    /// register, component, the extern's name.
+    /// Pixel constant components filled at draw (an object's lighting
+    /// record, a view's fog): register, component, the extern's name.
     pub(in crate::app::model_preview) object_externs: Vec<(u32, usize, String)>,
+    /// Every texture stage bound to an extern, with the extern's name.
+    pub(in crate::app::model_preview) extern_textures: Vec<(u32, String)>,
 }
 
 /// A shader resolved for one use and lightmap mode.
@@ -142,13 +144,18 @@ pub(in crate::app::model_preview) struct H2LevelShader {
     /// passes did not all prepare is left out whole (`dx9_material_ready`).
     pub(in crate::app::model_preview) passes: Vec<H2LevelPass>,
     pub(in crate::app::model_preview) specular_brightness: f32,
+    /// The transparent sort layer from the shader's flags (M `0x6BD3F0`):
+    /// `water` + `sort first` 0, `water` 1, `sort first` 2, else 3.
+    pub(in crate::app::model_preview) sort_layer: u8,
     /// Layers left out, and why.
     pub(in crate::app::model_preview) notes: Vec<String>,
 }
 
 /// The texture externs the level binds; any other draws its unit's
 /// placeholder (noted).
-const BOUND_EXTERNS: [&str; 10] = [
+const BOUND_EXTERNS: [&str; 12] = [
+    "GLOBAL gradient separate",
+    "GLOBAL gradient product",
     "GLOBAL vector-normalization",
     "LIGHTMAP",
     "GLOBAL target texaccum",
@@ -164,6 +171,55 @@ const BOUND_EXTERNS: [&str; 10] = [
 /// The externs an object's lighting record fills (2-h2-placed §2.1).
 pub(in crate::app::model_preview) fn is_object_lighting_extern(name: &str) -> bool {
     name.starts_with("LIGHTMAP object") || name == "GLOBAL lightmap shadow darkening"
+}
+
+/// The value externs a level draw fills itself: an object's lighting record
+/// and the view's fog (`FOG …`, `rasterizer_get_color_extern` M `0x951B00`,
+/// `rasterizer_get_value_extern` M `0x9525F0`).
+pub(in crate::app::model_preview) fn is_runtime_extern(name: &str) -> bool {
+    is_object_lighting_extern(name) || name.starts_with("FOG ")
+}
+
+/// The per-geometry planar fog pass (1-h2-level §5.4 C, 3-h2-carryover §2.3).
+pub(in crate::app::model_preview) const FOG_PLANAR_PASS: &str = "shaders\\shader_passes\\fog\\fog_planar";
+
+/// The fog pass's vertex stage, world classification (`fog_planar.vertex_
+/// shader` `[tag]`): `oT0 = (P·c12, P·c16)`, `oT1 = (P·c14, P·c13)` with
+/// `P = (position, 1)`; here `u_fog_rows` = c12, c16, c14, c13, and the
+/// position the draw's placement of the vertex (bone 0).
+pub(in crate::app::model_preview) fn fog_planar_stage_source() -> String {
+    let prelude = crate::app::model_preview::renderer::model_vertex_prelude(PASS_GLSL_VERSION);
+    let mut text = prelude;
+    text.push_str("invariant gl_Position;\n");
+    for name in ["v_color0", "v_color1", "v_tc0", "v_tc1", "v_tc2", "v_tc3", "v_tc4", "v_tc5", "v_tc6", "v_tc7"] {
+        let _ = writeln!(text, "out vec4 {name};");
+    }
+    text.push_str(
+        "out float v_fog;
+uniform vec4 u_fog_rows[4];
+void main() {
+    vec3 position;
+    vec3 normal_in;
+    vec3 tangent;
+    vec3 binormal;
+    skinned_pose(position, normal_in, tangent, binormal);
+    gl_Position = clip_position(position);
+    vec4 p = vec4(position, 1.0);
+    v_color0 = vec4(1.0);
+    v_color1 = vec4(1.0);
+    v_tc0 = vec4(dot(p, u_fog_rows[0]), dot(p, u_fog_rows[1]), 0.0, 1.0);
+    v_tc1 = vec4(dot(p, u_fog_rows[2]), dot(p, u_fog_rows[3]), 0.0, 1.0);
+    v_tc2 = vec4(0.0, 0.0, 0.0, 1.0);
+    v_tc3 = v_tc2;
+    v_tc4 = v_tc2;
+    v_tc5 = v_tc2;
+    v_tc6 = v_tc2;
+    v_tc7 = v_tc2;
+    v_fog = 1.0;
+}
+",
+    );
+    text
 }
 
 /// Resolves level shaders, each (path, use, mode) once.
@@ -197,11 +253,34 @@ impl H2LevelResolver {
         resolved
     }
 
+    /// The planar fog pass's `implementation` (0 atmospheric and planar, 1
+    /// atmospheric only, 2 planar only) with its world stage.
+    pub(in crate::app::model_preview) fn fog_planar(&mut self, implementation: usize) -> Result<H2LevelPass, String> {
+        let tag = self.reader.load(FOG_PLANAR_PASS, "shader_pass", *b"spas").map_err(|error| format!("{FOG_PLANAR_PASS}: {error}"))?;
+        let none = super::passes::Parameters::new();
+        let pass = super::passes::read_pass(FOG_PLANAR_PASS, tag.root(), implementation, &none, &none)?;
+        let kit = self.reader.source.loose_root().map(std::path::Path::to_path_buf).ok_or("not a loose kit: no pixel shader sources")?;
+        let directory = kit.join("rasterizer").join("pixel_shaders_dx9");
+        let scales = BitmapScales { authored: HashMap::new(), defaults: HashMap::new() };
+        let vertex = (Dx9VertexStage::Default, Arc::<str>::from(fog_planar_stage_source()));
+        self.prepare(&pass, Dx9Layer::Transparent, &directory, &HashMap::new(), 1.0, &scales, Some(vertex))
+    }
+
     fn resolve(&mut self, path: &str, shader: &TagFile, level_use: H2LevelUse, mode: H2LightmapMode) -> H2LevelShader {
         let root = shader.root();
         let mut out = H2LevelShader {
             path: path.to_owned(),
             specular_brightness: root.read_real("lightmap specular brightness").unwrap_or(1.0),
+            sort_layer: {
+                let flags: Vec<String> = root.read_flag_names("flags").unwrap_or_default().into_iter().map(|(_, n)| n.to_ascii_lowercase()).collect();
+                let has = |name: &str| flags.iter().any(|n| n == name);
+                match (has("water"), has("sort first")) {
+                    (true, true) => 0,
+                    (true, false) => 1,
+                    (false, true) => 2,
+                    (false, false) => 3,
+                }
+            },
             ..H2LevelShader::default()
         };
         let Some(kit) = self.reader.source.loose_root().map(std::path::Path::to_path_buf) else {
@@ -234,7 +313,7 @@ impl H2LevelResolver {
             let mut prepared = Vec::with_capacity(passes.len());
             let mut failure = None;
             for pass in &passes {
-                match self.prepare(pass, layer, &directory, &cases, specular, &scales) {
+                match self.prepare(pass, layer, &directory, &cases, specular, &scales, None) {
                     Ok(level_pass) => prepared.push(level_pass),
                     Err(why) => {
                         failure = Some(why);
@@ -250,6 +329,7 @@ impl H2LevelResolver {
         out
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn prepare(
         &mut self,
         pass: &Dx9Pass,
@@ -258,11 +338,12 @@ impl H2LevelResolver {
         cases: &HashMap<String, i32>,
         specular_brightness: f32,
         scales: &BitmapScales,
+        vertex: Option<(Dx9VertexStage, Arc<str>)>,
     ) -> Result<H2LevelPass, String> {
         let file = directory.join(pass.pixel_shader_file());
         let bytes = std::fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
         let psh = String::from_utf8_lossy(&bytes).into_owned();
-        let vertex = world_lightmap_stage(&pass.vertex_shader).map(|(stage, source)| (stage, Arc::<str>::from(source)));
+        let vertex = vertex.or_else(|| world_lightmap_stage(&pass.vertex_shader).map(|(stage, source)| (stage, Arc::<str>::from(source))));
         // The constants' bindings, read once more to learn which components
         // an object's record fills (`prepare_draw_pass` keeps only values).
         let options = PixelShaderOptions { cases: cases.clone(), alpha_test: pass.alpha_test };
@@ -270,7 +351,7 @@ impl H2LevelResolver {
         let mut object_externs = Vec::new();
         for binding in &bindings {
             let Some((_, Dx9ParameterValue::Extern(name))) = pass.parameters.iter().find(|(parameter, _)| *parameter == binding.source) else { continue };
-            if !is_object_lighting_extern(name) {
+            if !is_runtime_extern(name) {
                 continue;
             }
             for component in binding.components.chars() {
@@ -284,6 +365,15 @@ impl H2LevelResolver {
             }
         }
         let lightmap_slot = pass.textures.iter().position(|t| matches!(&t.value, Dx9ParameterValue::Extern(name) if name == "LIGHTMAP")).map(|i| i as u32);
+        let extern_textures = pass
+            .textures
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| match &t.value {
+                Dx9ParameterValue::Extern(name) => Some((i as u32, name.clone())),
+                _ => None,
+            })
+            .collect();
         if let Some(name) = pass.textures.iter().find_map(|t| match &t.value {
             Dx9ParameterValue::Extern(name) if !BOUND_EXTERNS.contains(&name.as_str()) => Some(name.clone()),
             _ => None,
@@ -302,7 +392,7 @@ impl H2LevelResolver {
             vertex,
         )
         .map_err(|error| format!("{}: {error}", pass.path))?;
-        Ok(H2LevelPass { layer, pass: drawn, lightmap_slot, object_externs })
+        Ok(H2LevelPass { layer, pass: drawn, lightmap_slot, object_externs, extern_textures })
     }
 }
 

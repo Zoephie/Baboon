@@ -11,6 +11,7 @@
 //! `_rasterizer_window_begin` (MCC `0x83F2A0`) clears to the atmospheric fog
 //! colour.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use blam_sim::render::render_fog_halo1::Halo1ViewFog;
@@ -42,11 +43,13 @@ pub struct CeViewValues {
 pub struct CeLevelView {
     pub assembly: Arc<Halo1LevelAssembly>,
     current: RwLock<Option<CeViewValues>>,
+    /// Objects take their fog constants (on unless a control turns it off).
+    object_fog: AtomicBool,
 }
 
 impl CeLevelView {
     pub fn new(assembly: Arc<Halo1LevelAssembly>) -> Self {
-        Self { assembly, current: RwLock::new(None) }
+        Self { assembly, current: RwLock::new(None), object_fog: AtomicBool::new(true) }
     }
 
     /// The camera of this frame: its cluster found in `level` (the last
@@ -61,6 +64,15 @@ impl CeLevelView {
     /// Set the camera's cluster and view as given (tests and shots).
     pub fn set(&self, cluster: Option<ClusterReference>, view: &View) {
         *self.current.write().unwrap_or_else(PoisonError::into_inner) = Some(CeViewValues { cluster, view: *view });
+    }
+
+    /// Turn the objects' fog on or off (the gate's control).
+    pub fn set_object_fog(&self, on: bool) {
+        self.object_fog.store(on, Ordering::Relaxed);
+    }
+
+    pub fn object_fog_on(&self) -> bool {
+        self.object_fog.load(Ordering::Relaxed)
     }
 
     pub fn values(&self) -> Option<CeViewValues> {

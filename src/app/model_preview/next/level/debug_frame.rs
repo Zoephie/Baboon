@@ -165,6 +165,9 @@ pub fn visible_level(
     if let Some(ce) = &scene.ce {
         ce.update(level, &camera.view(size));
     }
+    if let Some(halo4) = &scene.halo4 {
+        halo4.set_frame_view(camera.view(size));
+    }
     // The game frame's per-view values follow the camera's cluster and the
     // sky its clusters see.
     if let Some(halo3) = &scene.halo3 {

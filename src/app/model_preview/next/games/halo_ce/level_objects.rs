@@ -32,11 +32,13 @@ use blam_sim::scenario::scenario_level_assembly_halo1::{Halo1LevelAssembly, halo
 use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::tag_files::TagProvider as _;
 
-use super::materials::{CeLighting, CeObjectValues, CePassMaterial, DECAL, OPAQUE, TRANSPARENT};
+use super::level_view::CeLevelView;
+use super::materials::{CeLighting, CeObjectValues, CePassMaterial, DECAL, OPAQUE, TRANSPARENT, complex_fog};
+use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use super::object_frame::object_vertices;
 use crate::app::model_preview::data::{ModelPreviewLayer, RenderModelPreview};
 use crate::app::model_preview::dx9::draw::sort_points;
-use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer};
+use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Fragment, Dx9Layer};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::ResolveCaches;
 use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
@@ -92,6 +94,9 @@ pub(in crate::app::model_preview) struct CeObjectBuilder<'a> {
     /// (model, sky) → its mesh, or nothing when no part built.
     meshes: HashMap<(String, bool), Option<MeshId>>,
     pub materials: Vec<Arc<CePassMaterial>>,
+    /// The level's view fog: object passes built with it take their fog
+    /// constants per draw.
+    pub fog: Option<Arc<CeLevelView>>,
     pub notes: Vec<String>,
 }
 
@@ -105,6 +110,7 @@ impl<'a> CeObjectBuilder<'a> {
             models: HashMap::new(),
             meshes: HashMap::new(),
             materials: Vec::new(),
+            fog: None,
             notes: Vec::new(),
         }
     }
@@ -174,8 +180,19 @@ impl<'a> CeObjectBuilder<'a> {
             let mut made = Vec::new();
             let mut failed = None;
             for (pass, entry, kind) in opaque.chain(transparent) {
-                match CePassMaterial::new(pass.clone(), entry, layout, false) {
+                let mut pass = pass.clone();
+                if !sky
+                    && self.fog.is_some()
+                    && pass.stage == Dx9VertexStage::CeModel
+                    && let Some(text) = complex_fog(&pass.fragment)
+                {
+                    pass.fragment = Dx9Fragment::from(text);
+                }
+                match CePassMaterial::new(pass, entry, layout, false) {
                     Ok(material) => {
+                        if let Some(fog) = self.fog.as_ref().filter(|_| !sky) {
+                            material.set_fog(Arc::clone(fog));
+                        }
                         let material = if sky {
                             // Geometry flag bit 3: no depth test, no write.
                             material.with_state(|state| {

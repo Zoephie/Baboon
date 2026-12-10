@@ -256,6 +256,8 @@ struct StructureKey {
 /// A render method read and resolved once.
 struct Method {
     method: RenderMethod,
+    /// Its dynamic environment map uniforms.
+    dynamic: Vec<String>,
     gen3: Arc<crate::app::model_preview::gen3::shaders::Gen3Material>,
 }
 
@@ -396,7 +398,8 @@ impl ReachStructureBuilder {
         let resolved = crate::app::model_preview::materials::resolve_model_textures_with(reader, caches, std::slice::from_ref(&preview));
         let gen3 = resolved.first().and_then(|r| r.gen3.clone()).ok_or_else(|| format!("{}: no gen3 material", reference.path))?;
         let method = super::materials::reach_read_method(reader, &reference.path, &reference.group, group)?;
-        Ok(Method { method, gen3 })
+        let dynamic = super::materials::reach_dynamic_cubemaps(reader, &method);
+        Ok(Method { method, dynamic, gen3 })
     }
 
     fn bindings(&self, lighting: Option<&ReachBspLighting>, part: ReachPartLighting, sky_light: Option<u32>) -> ReachLevelBindings {
@@ -442,6 +445,7 @@ impl ReachStructureBuilder {
         }
         // The structure draws both faces (the Halo 3 level builder's rule).
         ReachMaterial::with_entries(shaders, &method.method, Arc::clone(&method.gen3), &wanted, &level_spec(key.vertex), DepthConvention::Direct, true, Some(level))
+            .map(|made| made.with_dynamic_cubemaps(method.dynamic.clone()))
     }
 }
 

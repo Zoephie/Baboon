@@ -10,6 +10,7 @@
 //! one uniform block.
 
 pub mod decals;
+pub mod detail_objects;
 pub mod level_objects;
 pub mod level_view;
 pub mod materials;

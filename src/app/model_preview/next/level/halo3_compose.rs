@@ -492,7 +492,7 @@ fn compose_effects(
                 for weather in halo3_weather(assembly, &effects, &clusters) {
                     match weather_set(&reader, &source.definitions_root, source.game, &weather.effect.path, built.position) {
                         Ok(mut set) => {
-                            set.advance_to(STILL_TIME, built.position);
+                            set.advance_still(STILL_TIME);
                             weather_settings.push(weather.setting);
                             sets.push(set);
                         }
@@ -554,14 +554,14 @@ mod tests {
         assert_eq!(some, LayerCounts { objects: 1, ..Default::default() });
     }
 
-    /// FX's level gate: guardian's effect scenery drawn through the Halo 3
+    /// FX's level gate: spacecamp's effect scenery (guardian places none) drawn through the Halo 3
     /// frame changes the picture, and the control (the same frame with the
     /// particle stage's visible set emptied) draws exactly the frame without
     /// the particle stage. Cameras sit a few units back from each of the
     /// first effect scenery sets, looking at it; the gate needs one that
     /// shows its particles. Prints the counts.
     #[test]
-    fn guardian_particles_change_the_level_picture() {
+    fn spacecamp_particles_change_the_level_picture() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
         use crate::app::model_preview::next::camera::FreeCamera;
         use crate::app::model_preview::next::gpu::SceneTargets;
@@ -573,27 +573,27 @@ mod tests {
         use crate::core::game::GameId;
         const SIZE: [u32; 2] = [640, 360];
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
-        let file = tags.join("levels/multi/guardian/guardian.scenario");
+        let file = tags.join("levels/dlc/spacecamp/spacecamp.scenario");
         if !file.exists() {
             crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
             return;
         }
-        let Some(gpu) = device::gpu_for("guardian_particles_change_the_level_picture") else {
+        let Some(gpu) = device::gpu_for("spacecamp_particles_change_the_level_picture") else {
             return;
         };
         let request = LevelRequest {
             tags_root: tags,
             game: GameId::Halo3,
             definitions_root: crate::core::bundled::locate_definitions_root(),
-            scenario: "levels\\multi\\guardian\\guardian".to_owned(),
+            scenario: "levels\\dlc\\spacecamp\\spacecamp".to_owned(),
             document: None,
             selection: None,
         };
-        let loaded = load_level(request).expect("guardian loads");
+        let loaded = load_level(request).expect("spacecamp loads");
         let halo3 = loaded.scene.halo3.as_ref().expect("a Halo 3 level has its game frame");
-        let effects = halo3.frame.effects.as_ref().expect("guardian composes its effect scenery's particles");
-        println!("guardian effects: {:?}, {} scenery sets, {} weather", effects.counts, effects.scenery.len(), effects.weather.len());
-        assert!(effects.counts.drawn > 0, "guardian's effect scenery draws particles");
+        let effects = halo3.frame.effects.as_ref().expect("spacecamp composes its effect scenery's particles");
+        println!("spacecamp effects: {:?}, {} scenery sets, {} weather", effects.counts, effects.scenery.len(), effects.weather.len());
+        assert!(effects.counts.drawn > 0, "spacecamp's effect scenery draws particles");
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         // The frame drawn from `camera`, the particle stage as `keep` says:
         // 0 dropped, 1 kept, 2 kept with nothing visible.

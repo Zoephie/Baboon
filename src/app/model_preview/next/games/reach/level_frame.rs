@@ -33,7 +33,7 @@
 //! (`RGBA16F`), where the game's is `R11G11B10F`: wider, and nothing reads
 //! its alpha in the game (the composite reads it only where nothing drew).
 
-use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, ShaderId};
+use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, ShaderId, StencilKey};
 use crate::app::model_preview::next::scene::{DrawableTags, EntryName};
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetSet};
@@ -104,6 +104,44 @@ pub enum ReachSlot {
     Flares,
 }
 
+/// The stencil modes Reach's frame draws with, as MCC's
+/// `g_stencil_mode_settings` (M `0x142030680`, 3-reach-carryover appendix A)
+/// holds them, both faces alike; the reference is the stage's
+/// (`StageDesc::stencil_reference`, `set_stencil_mode_with_value`'s value).
+/// Mode 0 and any mode not listed: no stencil.
+///
+/// - 9 (decorators, instance imposters): always, pass replace, write 0xA0.
+/// - 10 (`c_decal_system` render, `sub_14019A950`): not equal, read 0x20:
+///   decals stay off what set bit 5 (objects).
+/// - 16 (an object's render model, `sub_14089C690` from
+///   `c_object_renderer::setup_per_object_render_state` M `0x140885320`):
+///   greater on the fade bits (read 0x07), pass replace, write 0xF8.
+/// - 31 (object albedo decals, `sub_140881EA0`): not equal, read 0x80.
+pub fn reach_stencil_mode(mode: u8) -> StencilKey {
+    let face = |compare, pass_op| wgpu::StencilFaceState { compare, fail_op: wgpu::StencilOperation::Keep, depth_fail_op: wgpu::StencilOperation::Keep, pass_op };
+    let state = |compare, pass_op, read_mask, write_mask| {
+        let f = face(compare, pass_op);
+        StencilKey::new(&wgpu::StencilState { front: f, back: f, read_mask, write_mask })
+    };
+    use wgpu::{CompareFunction as C, StencilOperation as O};
+    match mode {
+        9 => state(C::Always, O::Replace, 0x00, 0xA0),
+        10 => state(C::NotEqual, O::Keep, 0x20, 0x00),
+        16 => state(C::Greater, O::Replace, 0x07, 0xF8),
+        31 => state(C::NotEqual, O::Keep, 0x80, 0x00),
+        _ => StencilKey::NONE,
+    }
+}
+
+/// The value an object's albedo draws stencil mode 16 with: the object bit
+/// 0x20 (`setup_per_object_render_state` passes 32; 0xA0 only in pass 6)
+/// and the fade bits of a whole object, `(255·3 + 253) / 254 & 7` = 4
+/// (`sub_14089C690`).
+pub const OBJECT_STENCIL_REFERENCE: u32 = 0x20 | 4;
+
+/// The reference object albedo decals test mode 31 against.
+pub const OBJECT_DECAL_STENCIL_REFERENCE: u32 = 0x80;
+
 /// What the frame's own draw stages select.
 pub const LEVEL_TAGS: DrawableTags = DrawableTags::STRUCTURE.union(DrawableTags::INSTANCE).union(DrawableTags::OBJECT).union(DrawableTags::SKY);
 
@@ -142,7 +180,8 @@ pub fn reach_level_frame(composite: ShaderId, mut layers: Vec<(ReachSlot, StageD
         ..StageDesc::default()
     });
     // No clear: the normal target keeps what the single-pass stage wrote.
-    stages.push(draw("albedo", set(vec![ALBEDO_TARGET, NORMAL_TARGET], Vec::new()), PassFilter::Opaque, ALBEDO));
+    // Objects stamp their stencil bit here (mode 16 at the object value).
+    stages.push(StageDesc { stencil_reference: OBJECT_STENCIL_REFERENCE, ..draw("albedo", set(vec![ALBEDO_TARGET, NORMAL_TARGET], Vec::new()), PassFilter::Opaque, ALBEDO) });
     stages.extend(take(ReachSlot::Albedo));
     stages.push(StageDesc {
         name: "shadow mask",
@@ -235,5 +274,48 @@ mod tests {
         assert_eq!(frame.target_size(0, [800, 600]), Some([800, 600]));
         let ordinals = frame.target_ordinals([800, 600]);
         assert_ne!(ordinals[0], ordinals[2], "albedo and the mask share a format but not a texture");
+    }
+
+    /// The stencil as Reach runs it, simulated with the modes' states: an
+    /// object's albedo (mode 16 at the object value) sets bit 5, and the
+    /// decal system's test (mode 10, and Halo 3's decal stencil B-8's layer
+    /// draws with: equal on bit 5 at reference 0) then fails on the object
+    /// and passes on the structure. The control: with no object stamp, the
+    /// decal passes on the object's pixel too.
+    #[test]
+    fn objects_keep_decals_off_by_their_stencil_bit() {
+        fn passes(key: StencilKey, reference: u32, stored: u32) -> bool {
+            let s = key.state();
+            let (r, v) = (reference & s.read_mask, stored & s.read_mask);
+            match s.front.compare {
+                wgpu::CompareFunction::Always => true,
+                wgpu::CompareFunction::Equal => r == v,
+                wgpu::CompareFunction::NotEqual => r != v,
+                wgpu::CompareFunction::Greater => r > v,
+                other => panic!("{other:?}"),
+            }
+        }
+        fn write(key: StencilKey, reference: u32, stored: u32) -> u32 {
+            let s = key.state();
+            match s.front.pass_op {
+                wgpu::StencilOperation::Replace => (stored & !s.write_mask) | (reference & s.write_mask),
+                _ => stored,
+            }
+        }
+        let object = reach_stencil_mode(16);
+        assert!(passes(object, OBJECT_STENCIL_REFERENCE, 0));
+        let stamped = write(object, OBJECT_STENCIL_REFERENCE, 0);
+        assert_eq!(stamped, 0x20);
+        let decals = reach_stencil_mode(10);
+        assert!(!passes(decals, 0x20, stamped), "a decal on the object");
+        assert!(passes(decals, 0x20, 0), "a decal on the structure");
+        // B-8's Halo 3 decal stencil: equal, read 0x20, reference 0.
+        let face = wgpu::StencilFaceState { compare: wgpu::CompareFunction::Equal, fail_op: wgpu::StencilOperation::Keep, depth_fail_op: wgpu::StencilOperation::Keep, pass_op: wgpu::StencilOperation::Keep };
+        let halo3 = StencilKey::new(&wgpu::StencilState { front: face, back: face, read_mask: 32, write_mask: 0 });
+        assert!(!passes(halo3, 0, stamped) && passes(halo3, 0, 0), "Halo 3's decal test agrees with mode 10");
+        assert!(passes(decals, 0x20, write(StencilKey::NONE, OBJECT_STENCIL_REFERENCE, 0)), "control: no stamp, the decal lands");
+        assert!(passes(reach_stencil_mode(31), OBJECT_DECAL_STENCIL_REFERENCE, stamped), "object decals land on the object");
+        let frame = reach_level_frame(ShaderId(3), Vec::new());
+        assert_eq!(frame.stages.iter().find(|s| s.name == "albedo").map(|s| s.stencil_reference), Some(OBJECT_STENCIL_REFERENCE));
     }
 }

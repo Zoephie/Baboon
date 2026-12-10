@@ -145,6 +145,10 @@ pub fn reach_object_frame(composite: ShaderId, background: [f32; 3]) -> FrameDes
             _ => {}
         }
     }
+    // The albedo stage stamps the object's stencil value (mode 16).
+    for stage in frame.stages.iter_mut().filter(|stage| stage.name == "albedo") {
+        stage.stencil_reference = super::level_frame::OBJECT_STENCIL_REFERENCE;
+    }
     let after_albedo = frame.stages.iter().position(|stage| stage.name == "albedo").map_or(0, |at| at + 1);
     frame.stages.insert(after_albedo, albedo_decals_stage(DrawableTags::OBJECT));
     frame
@@ -162,6 +166,8 @@ pub fn albedo_decals_stage(tags: DrawableTags) -> StageDesc {
         select: Select { tags, pass: PassFilter::All },
         entry: DECAL,
         order: DrawOrder::StateSorted,
+        // Mode 31's reference (`sub_140881EA0`).
+        stencil_reference: super::level_frame::OBJECT_DECAL_STENCIL_REFERENCE,
         ..StageDesc::default()
     }
 }

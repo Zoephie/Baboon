@@ -59,6 +59,9 @@ pub const SCREEN_LAYOUT: VertexLayoutId = VertexLayoutId(0x0400);
 pub const TINY_POSITION_LAYOUT: VertexLayoutId = VertexLayoutId(0x0401);
 /// `s_instance_imposter_vertex` (vertex type 26).
 pub const INSTANCE_IMPOSTER_LAYOUT: VertexLayoutId = VertexLayoutId(0x0402);
+/// The decorators' own fetch (`//@generate decorator`: "defined as 'world'
+/// vertex type, even though it really doesn't have a vertex type").
+pub const DECORATOR_LAYOUT: VertexLayoutId = VertexLayoutId(0x0403);
 
 /// `shadow_apply`'s variants, by quality.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -88,6 +91,9 @@ pub enum ReachExplicit {
     PlanarFog(&'static str),
     /// Explicit 117: `default` the polygon, `albedo` the atlas card.
     InstanceImposter(&'static str),
+    /// A decorator set's shader, `shaders\decorators\<file>` (the
+    /// `render shader` option's, `get_decorator_explicit_shader`).
+    Decorator(&'static str),
 }
 
 impl ReachExplicit {
@@ -104,6 +110,7 @@ impl ReachExplicit {
             Self::PatchyFog(_) => "explicit\\patchy_fog",
             Self::PlanarFog(_) => "explicit\\planar_fog",
             Self::InstanceImposter(_) => "explicit\\render_instance_imposter",
+            Self::Decorator(file) => file,
         }
     }
 
@@ -111,7 +118,7 @@ impl ReachExplicit {
     fn entry(self) -> &'static str {
         match self {
             Self::ScreenAtmFog(entry) | Self::PatchyFog(entry) | Self::PlanarFog(entry) | Self::InstanceImposter(entry) => entry,
-            Self::ShadowSinglePassApply | Self::ShadowApply(_) => "default",
+            Self::ShadowSinglePassApply | Self::ShadowApply(_) | Self::Decorator(_) => "default",
         }
     }
 
@@ -122,6 +129,7 @@ impl ReachExplicit {
         match self {
             Self::ShadowApply(_) => ("s_tiny_position_vertex", "deform_tiny_position", TINY_POSITION_LAYOUT),
             Self::InstanceImposter(_) => ("s_instance_imposter_vertex", "deform_world", INSTANCE_IMPOSTER_LAYOUT),
+            Self::Decorator(_) => ("s_world_vertex", "deform_world", DECORATOR_LAYOUT),
             Self::ScreenAtmFog(_) | Self::ShadowSinglePassApply | Self::PatchyFog(_) | Self::PlanarFog(_) => {
                 ("s_screen_vertex", "deform_world", SCREEN_LAYOUT)
             }
@@ -187,8 +195,14 @@ impl ReachShaders {
             return known.clone().map_err(|error| error.to_string());
         }
         let (vertex_type, deform, layout) = shader.vertex();
-        let main = format!("#include \"{}.hlsl\"\n", shader.file());
-        let target = TranslateOptions { backend: Backend::Wgpu450, sampler_states: states, ..TranslateOptions::default() };
+        let main = match shader {
+            ReachExplicit::Decorator(file) => format!("#include \"decorators\\{file}.hlsl\"\n"),
+            _ => format!("#include \"{}.hlsl\"\n", shader.file()),
+        };
+        // Reach's decorators pack a placement's position into one `uint`,
+        // `POSITION1`, fed as one (`Gen3Sources::decorator_pass`).
+        let integer_inputs: &[&str] = if matches!(shader, ReachExplicit::Decorator(_)) { &["POSITION1"] } else { &[] };
+        let target = TranslateOptions { backend: Backend::Wgpu450, sampler_states: states, integer_inputs, ..TranslateOptions::default() };
         let dialect = self.sources.dialect();
         let entry = shader.entry();
         let mut compile = |stage: Stage, function: &str| {

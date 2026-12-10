@@ -20,12 +20,18 @@
 //!   camera sets each frame ([`CePart::update`]), as it sets the fog every
 //!   fogged pass reads.
 //!
+//! - detail objects (20) in the camera's cell window
+//!   (`games::halo_ce::detail_objects`), FX's Halo CE weather layer for the
+//!   camera's palette entry (queued with the sorted transparents, 21), and
+//!   the objects' per-object fog constants under the "ComplexFog" technique
+//!   (3-ce §A.2.5).
+//!
 //! The colour-correction blit (`_rasterizer_windows_end` MCC `0x83F9B0`,
 //! 1-ce §7) is the identity unless `scenario.flags` sets `color correction`,
 //! which no kit scenario does: it is left out, and a level that sets it is
 //! noted. Not composed yet: reflections and mirrors (13, 1-ce §9.2), the
-//! fog screen (22), detail objects (20), weather (17), lens flares (23),
-//! dynamic lights and shadows (7, 8, 12), transparents' fog fade `F`.
+//! fog screen (22), lens flares (23), dynamic lights and shadows (7, 8,
+//! 12), transparents' fog fade `F`, objects' per-vertex planar fog.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -51,12 +57,20 @@ use crate::app::model_preview::next::scene::material::{DrawContext, MaterialText
 use crate::app::model_preview::next::scene::{EntryName, MaterialPasses, PassRef, PickId, VertexKind};
 use crate::app::model_preview::next::stages::FrameDesc;
 use crate::app::model_preview::next::stages::plain::PlainMaterial;
+use crate::app::model_preview::next::stages::desc::{StageView, TargetRef};
+use crate::app::model_preview::next::effects::layer::particle_stage;
+use crate::app::model_preview::next::effects::weather::CeWeatherLayer;
+use crate::app::model_preview::next::games::halo_ce::detail_objects::{CeDetailObjects, ce_detail_stage, ce_place_detail_objects};
+use crate::app::model_preview::next::games::halo_ce::level_view::CeViewValues;
+use crate::app::model_preview::next::scene::VisibleSet;
+use crate::app::model_preview::load::TagReader;
+use blam_sim::structures::structure_bsp_constants::ClusterReference;
 
 /// The pick kind of a decal batch's instances.
 pub const DECAL_PICK_KIND: u8 = 8;
 
 /// Layer names, by `InstanceOrigin::Layer::layer`.
-pub const CE_LAYERS: [&str; 2] = ["objects and skies", "decals"];
+pub const CE_LAYERS: [&str; 4] = ["objects and skies", "decals", "weather", "detail objects"];
 
 /// What the Halo CE frame adds to a level's scene.
 pub struct CePart {
@@ -70,6 +84,10 @@ pub struct CePart {
     pub structure_instances: u32,
     pub objects: CeLevelObjects,
     pub decals: PlacedDecals,
+    pub details: CeDetailObjects,
+    /// One weather layer per (BSP slot, weather palette entry) with a
+    /// system, each with its own population (FX's `CeWeatherLayer`).
+    pub weather: Vec<CeWeatherLayer>,
     /// What was left out, and why.
     pub notes: Vec<String>,
     /// Wall time per step.
@@ -82,13 +100,42 @@ impl CePart {
     /// built.
     pub fn frame(&self) -> FrameDesc {
         let mut frame = ce_level_frame(self.view.clear_color());
-        if let Some(values) = self.view.values()
-            && let Some(sky) = self.view.visible_sky()
+        let Some(values) = self.view.values() else { return frame };
+        if let Some(sky) = self.view.visible_sky()
             && let Some((_, instances)) = self.objects.skies.iter().find(|(index, _)| *index == sky)
         {
             frame.stages.insert(1, ce_sky_stage(values.view, instances));
         }
+        // Detail objects (pass 20): after decal layer water, before the
+        // other transparents; the cells around the camera.
+        let cells = self.details.visible(values.view.position);
+        if !cells.is_empty() {
+            let at = frame.stages.iter().position(|s| s.name == "transparents").unwrap_or(frame.stages.len());
+            frame.stages.insert(at, ce_detail_stage(values.view, cells));
+        }
+        // Weather: the game queues its sprites (`build_sprite`) into the
+        // sorted transparents (pass 21, 3-ce §D.1), where, around the
+        // camera, they sort among the nearest; FX's particle stage draws
+        // them as a stage of their own, right after the sorted
+        // transparents.
+        if let Some(layer) = self.weather_for(&values) {
+            let mut stage = particle_stage(TargetRef::Ldr, TargetRef::Depth);
+            stage.name = "weather";
+            stage.view = Some(Arc::new(StageView { view: values.view, visible: Some(VisibleSet { instances: layer.instances(), objects: Vec::new() }), viewport: None }));
+            let at = frame.stages.iter().position(|s| s.name == "transparents").map_or(frame.stages.len(), |t| t + 1);
+            frame.stages.insert(at, stage);
+        }
         frame
+    }
+
+    /// The weather layer of the camera's cluster and place: the palette
+    /// entry its fog region or cluster names (`weather_palette_for_view`).
+    fn weather_for(&self, values: &CeViewValues) -> Option<&CeWeatherLayer> {
+        let cluster = values.cluster?;
+        let (palette, _under_water) = self.view.assembly.weather_palette_for_view(cluster, values.view.position);
+        let slot = self.view.assembly.bsps.iter().position(|bsp| bsp.index == cluster.bsp)?;
+        let wanted = (slot, palette?);
+        self.weather.iter().find(|layer| layer.palette == Some(wanted))
     }
 
     /// The camera of this frame (the level view calls it each frame).
@@ -175,6 +222,40 @@ impl MaterialPasses for CeDebugEntries {
     }
 }
 
+/// One weather layer per (BSP slot, palette entry) that some cluster's
+/// centre names and that has a system, built at that centre (the
+/// population fills a box around the camera and is drawn around each
+/// view's eye; its height fade takes the building centre's height).
+fn build_weather(assembly: &Halo1LevelAssembly, reader: &TagReader, part: &mut CeLevelPart, structure_instances: u32, notes: &mut Vec<String>) -> Vec<CeWeatherLayer> {
+    let mut tried: std::collections::HashSet<(usize, u16)> = std::collections::HashSet::new();
+    let mut places: Vec<(ClusterReference, [f32; 3])> = Vec::new();
+    for index in 0..structure_instances as usize {
+        let (bsp, cluster) = part.clusters[index];
+        let instance = &part.scene.instances[index];
+        let center = part.scene.meshes[instance.mesh.0 as usize].desc.bounds.center();
+        let reference = ClusterReference { bsp, cluster };
+        let Some(slot) = assembly.bsps.iter().position(|b| b.index == bsp) else { continue };
+        let (Some(palette), _) = assembly.weather_palette_for_view(reference, center) else { continue };
+        let has_system = assembly.bsps[slot].weather_systems.get(usize::from(palette)).copied().flatten().is_some();
+        if has_system && tried.insert((slot, palette)) {
+            places.push((reference, center));
+        }
+    }
+    let mut layers = Vec::new();
+    for (reference, center) in places {
+        let layer = CeWeatherLayer::build(reader, assembly, reference, center, WEATHER_SEED, &mut part.scene);
+        if layer.palette.is_some() && layer.feed.is_some() {
+            layers.push(layer);
+        } else {
+            notes.extend(layer.notes.iter().cloned());
+        }
+    }
+    layers
+}
+
+/// The seed of the weather's still population (one deterministic moment).
+pub const WEATHER_SEED: u32 = 1;
+
 /// `level`'s scene with Halo CE's game frame, from CE-E's `assembly` and
 /// the kit at `source` (module doc). Without a kit root (a packed map) the
 /// structure cannot translate its shaders: the scene is then empty and
@@ -188,6 +269,9 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
     let mut part = CeLevelPart::new();
     let mut objects = CeLevelObjects::default();
     let mut decals = PlacedDecals::default();
+    let mut details = CeDetailObjects::default();
+    let mut weather: Vec<CeWeatherLayer> = Vec::new();
+    let mut weather_instances = 0u32..0;
     let mut structure_instances = 0;
     match CeStructureBuilder::new(&tag_source) {
         None => notes.push("the structure's passes read the kit's shader source, and this source has no kit".to_owned()),
@@ -201,30 +285,54 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
             timings.step("ce structure (lightmap, diffuse, fog, transparents)");
             let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
             let mut object_builder = CeObjectBuilder::new(&tag_source);
+            object_builder.fog = Some(Arc::clone(&view));
             objects = ce_place_level_objects(level, &assembly, &mut object_builder, &mut provider, &mut part.scene);
             timings.step("ce objects and skies");
             decals = ce_place_decals(&mut builder, &assembly.decals.meshes, &mut part.scene, |i| PickId::new(DECAL_PICK_KIND, i));
             timings.step("ce decals");
+            details = ce_place_detail_objects(&mut builder, &assembly, &mut part.scene);
+            timings.step("ce detail objects");
+            let first_weather = part.scene.instances.len() as u32;
+            let reader = TagReader::new(&tag_source);
+            weather = build_weather(&assembly, &reader, &mut part, structure_instances, &mut notes);
+            weather_instances = first_weather..part.scene.instances.len() as u32;
+            timings.step("ce weather");
             notes.append(&mut builder.notes);
         }
     }
     notes.extend(objects.notes.iter().cloned());
     notes.extend(decals.notes.iter().cloned());
+    notes.extend(details.notes.iter().cloned());
+    notes.extend(weather.iter().flat_map(|layer| layer.notes.iter().cloned()));
     if assembly.color_correction {
         notes.push("scenario flag `color correction (ntsc->srgb)` is set: the colour-correction blit is not composed".to_owned());
     }
 
     // Where each mesh and instance came from: structure first (cluster
-    // meshes), then objects and skies (layer 0), then decals (layer 1).
+    // meshes), then the layers ([`CE_LAYERS`]) by their instance ranges;
+    // a layer mesh is named by the layer of the instances that place it.
+    let layer_of = |index: u32| -> u16 {
+        if decals.instances.contains(&index) {
+            1
+        } else if weather_instances.contains(&index) {
+            2
+        } else if details.instances.contains(&index) {
+            3
+        } else {
+            0
+        }
+    };
     let structure_meshes = part.meshes.len();
-    let decal_meshes: std::collections::HashSet<u32> =
-        decals.instances.clone().filter_map(|i| part.scene.instances.get(i as usize)).map(|instance| instance.mesh.0).collect();
-    let mut layer_counts = [0u16; 2];
+    let mut mesh_layer: HashMap<u32, u16> = HashMap::new();
+    for (index, instance) in part.scene.instances.iter().enumerate().skip(structure_instances as usize) {
+        mesh_layer.entry(instance.mesh.0).or_insert_with(|| layer_of(index as u32));
+    }
+    let mut layer_counts = [0u16; CE_LAYERS.len()];
     let mut meshes: Vec<MeshOrigin> = part.meshes.iter().map(|&(bsp, mesh)| MeshOrigin { bsp, mesh, layer: None }).collect();
     for index in structure_meshes..part.scene.meshes.len() {
-        let layer = usize::from(decal_meshes.contains(&(index as u32)));
-        meshes.push(MeshOrigin { bsp: 0, mesh: layer_counts[layer], layer: Some(layer as u16) });
-        layer_counts[layer] += 1;
+        let layer = mesh_layer.get(&(index as u32)).copied().unwrap_or(0);
+        meshes.push(MeshOrigin { bsp: 0, mesh: layer_counts[usize::from(layer)], layer: Some(layer) });
+        layer_counts[usize::from(layer)] += 1;
     }
     let mut origins = Vec::with_capacity(part.scene.instances.len());
     for (index, instance) in part.scene.instances.iter().enumerate() {
@@ -232,10 +340,8 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
         origins.push(if index < structure_instances {
             let (bsp, cluster) = part.clusters[index as usize];
             InstanceOrigin::Cluster { bsp, cluster }
-        } else if decals.instances.contains(&index) {
-            InstanceOrigin::Layer { layer: 1, pick: instance.pick }
         } else {
-            InstanceOrigin::Layer { layer: 0, pick: instance.pick }
+            InstanceOrigin::Layer { layer: layer_of(index), pick: instance.pick }
         });
     }
     let environments = part.structure.len();
@@ -270,6 +376,8 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
         structure_instances,
         objects,
         decals,
+        details,
+        weather,
         notes,
         timings: timings.done(),
     };
@@ -411,6 +519,8 @@ mod tests {
         let Some(gpu) = device::gpu_for("ce_levels_compose_and_draw") else { return };
         let mut failures = Vec::new();
         let (mut fog_changed, mut sky_changed, mut decal_changed, mut levels) = (false, false, false, 0);
+        let (mut object_fog_changed, mut weather_changed, mut detail_changed) = (false, false, false);
+        let (mut weather_layers, mut detail_placed) = (0usize, 0usize);
         for (scenario, name) in LEVELS {
             let Some((level, scene)) = compose(scenario) else { continue };
             levels += 1;
@@ -514,6 +624,14 @@ mod tests {
             let fogged = differing(&full, &unfogged);
             eprintln!("NOTE {name}: the fog pass changes {fogged} pixels");
             fog_changed |= fogged > 100;
+            // Object fog: the same frame with the objects' fog constants left
+            // at the no-fog values must differ where the view has fog.
+            ce.view.set_object_fog(false);
+            let (unfogged_objects, _) = draw(&frame, &visible, &view);
+            ce.view.set_object_fog(true);
+            let object_fog = differing(&full, &unfogged_objects);
+            eprintln!("NOTE {name}: the objects' fog changes {object_fog} pixels");
+            object_fog_changed |= object_fog > 50;
             if frame.stages.iter().any(|s| s.name == "sky") {
                 let mut no_sky = frame.clone();
                 no_sky.stages.retain(|s| s.name != "sky");
@@ -543,12 +661,16 @@ mod tests {
                 let corner = |k: usize| mesh.vertices[mesh.indices[k] as usize].position;
                 let winding = structure_winding(&scene, ce.structure_instances);
                 let face = normalize(cross(sub(corner(1), corner(0)), sub(corner(2), corner(0)))).map(|c| c * winding);
-                let toward = assembly.decals.runtime.get(mesh.runtime_decal as usize).map_or(0.0, |rd| -dot(face, rd.direction));
+                // The side the decal was projected from: its runtime decal's
+                // ray runs along `direction` into the surface.
+                let back = assembly.decals.runtime.get(mesh.runtime_decal as usize).map(|rd| normalize(rd.direction).map(|c| -c));
+                let toward = back.map_or(0.0, |b| dot(face, b));
                 eprintln!(
-                    "NOTE {name}: decal {} (layer {}, blend {}, radius {}), front face · −projection {toward:.3} (positive: wound as the structure is)",
+                    "NOTE {name}: decal {} (layer {}, blend {}, radius {}), structure-front · toward-camera {toward:.3} (negative: wound against the structure)",
                     mesh.definition.path, mesh.layer, mesh.blend_function, mesh.radius
                 );
-                let camera = camera_at(center, face, mesh.radius.max(0.1) * 2.5 + 0.3);
+                let side = back.unwrap_or(face);
+                let camera = camera_at(center, side, mesh.radius.max(0.1) * 2.5 + 0.3);
                 let view = camera.view(SIZE);
                 ce.update(&level, &view);
                 let frame = ce.frame();
@@ -570,6 +692,55 @@ mod tests {
             } else if !ce.decals.instances.is_empty() {
                 failures.push(format!("{name}: decal batches but no decal mesh"));
             }
+
+            // Weather: from the centre of the first cluster whose palette
+            // entry built a layer; the frame without the weather stage must
+            // differ.
+            weather_layers += ce.weather.len();
+            let all = VisibleSet { instances: (0..scene.scene.instances.len() as u32).map(|i| (i, 1.0)).collect(), objects: Vec::new() };
+            for index in 0..ce.structure_instances as usize {
+                let instance = &scene.scene.instances[index];
+                let center = scene.scene.meshes[instance.mesh.0 as usize].desc.bounds.center();
+                let camera = camera_at(center, [-0.6, -0.6, 0.53], 4.0);
+                let view = camera.view(SIZE);
+                ce.update(&level, &view);
+                let frame = ce.frame();
+                if !frame.stages.iter().any(|s| s.name == "weather") {
+                    continue;
+                }
+                let (with, stats) = draw(&frame, &all, &view);
+                check(&stats, "weather view", &mut failures);
+                let mut dry = frame.clone();
+                dry.stages.retain(|s| s.name != "weather");
+                let (without, _) = draw(&dry, &all, &view);
+                let changed = differing(&with, &without);
+                eprintln!("NOTE {name}: the weather changes {changed} pixels (cluster {:?})", ce.view.cluster());
+                weather_changed |= changed > 20;
+                break;
+            }
+
+            // Detail objects: from inside the first cell, a little above it,
+            // looking along the ground; the frame without them must differ.
+            detail_placed += ce.details.placed;
+            if let Some(&cell) = ce.details.cells.first() {
+                let base = [0, 1, 2].map(|k| f32::from(cell[k]) * 8.0 + 4.0);
+                let camera = camera_at([base[0], base[1], base[2]], [-0.8, -0.3, 0.52], 5.0);
+                let view = camera.view(SIZE);
+                ce.update(&level, &view);
+                let frame = ce.frame();
+                if frame.stages.iter().any(|s| s.name == "detail objects") {
+                    let (with, stats) = draw(&frame, &all, &view);
+                    check(&stats, "detail view", &mut failures);
+                    let mut bare = frame.clone();
+                    bare.stages.retain(|s| s.name != "detail objects");
+                    let (without, _) = draw(&bare, &all, &view);
+                    let changed = differing(&with, &without);
+                    eprintln!("NOTE {name}: {} detail objects; from cell {cell:?} they change {changed} pixels", ce.details.placed);
+                    detail_changed |= changed > 50;
+                } else {
+                    failures.push(format!("{name}: a camera in detail cell {cell:?} drew no detail objects"));
+                }
+            }
         }
         if levels == 0 {
             eprintln!("ce_levels_compose_and_draw: kit skipped (no Halo CE kit)");
@@ -583,6 +754,15 @@ mod tests {
         }
         if !decal_changed {
             failures.push("no level's decals changed its pixels".to_owned());
+        }
+        if !object_fog_changed {
+            failures.push("the objects' fog changed no level's pixels".to_owned());
+        }
+        if weather_layers == 0 || !weather_changed {
+            failures.push(format!("{weather_layers} weather layers built, and none changed a level's pixels"));
+        }
+        if detail_placed == 0 || !detail_changed {
+            failures.push(format!("{detail_placed} detail objects placed, and none changed a level's pixels"));
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }

@@ -63,7 +63,7 @@ use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::free::FREE_CAMERA_NEAR;
 use crate::app::model_preview::next::games::halo2::level::{
-    DEFAULT_LIGHTMAP, H2InstanceData, H2Instances, H2LevelPassMaterial, H2Placement, h2_level_layout, lightmap_texture, model_vertex_bytes,
+    DEFAULT_LIGHTMAP, H2InstanceData, H2Instances, H2LevelPassMaterial, H2Placement, bitmap_texture, h2_level_layout, lightmap_texture, model_vertex_bytes,
     structure_vertex_bytes,
 };
 use crate::app::model_preview::next::games::halo2::level_frame::{
@@ -88,11 +88,12 @@ use crate::core::source::TagSource;
 pub const H2_Z_FAR: f32 = 1024.0;
 
 /// The composed layers' names, as [`InstanceOrigin::Layer`] numbers them.
-pub const LAYERS: [&str; 4] = ["halo2 structure", "halo2 skies", "halo2 screen", "halo2 objects"];
+pub const LAYERS: [&str; 5] = ["halo2 structure", "halo2 skies", "halo2 screen", "halo2 objects", "halo2 decals"];
 const STRUCTURE_LAYER: u16 = 0;
 const SKY_LAYER: u16 = 1;
 const SCREEN_LAYER: u16 = 2;
 const OBJECT_LAYER: u16 = 3;
+const DECAL_LAYER: u16 = 4;
 
 /// What one view draws from: its camera, the cluster it is in, and the
 /// all-clusters toggle.
@@ -162,6 +163,7 @@ pub struct Halo2Counts {
     /// Distinct object models (definition, variant) that built.
     pub object_models: usize,
     pub object_parts: usize,
+    pub decals: usize,
 }
 
 /// What the Halo 2 frame adds to a level's scene.
@@ -176,6 +178,10 @@ pub struct Halo2Part {
     pub structure: Range<u32>,
     /// The objects' instances.
     pub objects: Range<u32>,
+    /// The runtime decals' instances, and each one's index in the
+    /// assembly's `decals`.
+    pub decals: Range<u32>,
+    pub decal_sources: Vec<usize>,
     pub instances: H2Instances,
     pub z_target: ShaderStage,
     /// The view the next frame draws (set by the level view each frame).
@@ -292,6 +298,7 @@ impl Materials {
                         level_pass,
                         entry,
                         shader.specular_brightness,
+                        shader.sort_layer,
                         request.placement,
                         Arc::clone(&self.instances),
                         self.default_lightmap.clone(),
@@ -479,6 +486,57 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     let objects = first_object..out.scene.instances.len() as u32;
     timings.step("halo2 objects (models loaded, passes translated)");
 
+    // Decals: H2-E's meshes, each its own material (layer, bitmap, colour)
+    // from the kit's decal blobs, in its cluster (a cluster in the PVS
+    // creates its runtime decals, `structure_runtime_decals_update_for_pvs`).
+    let kit_root = source.tags_root.parent().map(std::path::Path::to_path_buf);
+    let library = kit_root.as_ref().map(|root| crate::core::dxbc::scan::cached(root));
+    let first_decal = out.scene.instances.len() as u32;
+    let mut decal_sources = Vec::new();
+    if !assembly.decals.is_empty() {
+        use crate::app::model_preview::next::games::halo2::decals::{DECAL_SAMPLER, H2DecalMaterial, decal_mesh};
+        let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+        let mut warnings = Vec::new();
+        let definitions = blam_sim::structures::structure_runtime_decals_halo2::halo2_decal_definitions_load(&mut provider, level, &mut warnings);
+        notes.extend(warnings);
+        let mut failures: HashMap<String, usize> = HashMap::new();
+        for (index, decal) in assembly.decals.iter().enumerate() {
+            let Some(library) = &library else { break };
+            let Some(bitmap) = definitions.get(&decal.definition.path.to_ascii_lowercase()).and_then(|d| d.bitmap.as_ref()) else {
+                *failures.entry("no bitmap".to_owned()).or_default() += 1;
+                continue;
+            };
+            let texture = bitmap_texture(&tag_source, &bitmap.path, 0, DECAL_SAMPLER);
+            let [r, g, b] = decal.color;
+            match H2DecalMaterial::new(library, decal.layer, texture, [r, g, b, 1.0]) {
+                Ok(material) => {
+                    scene_materials.push(MaterialEntry { passes: Arc::new(material) });
+                    let id = MaterialId(scene_materials.len() as u32 - 1);
+                    let mesh = push_mesh(out, DECAL_LAYER, &mut local_mesh, decal_mesh(decal, id));
+                    let instance = Instance {
+                        mesh,
+                        transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                        lighting: InstanceLighting::None,
+                        cubemap: None,
+                        fade: FadeRange::default(),
+                        cluster: Some((decal.bsp, decal.cluster)),
+                        tags: DrawableTags::DECAL,
+                        pick: PickId::NONE,
+                    };
+                    push_instance(out, DECAL_LAYER, instance);
+                    decal_sources.push(index);
+                    counts.decals += 1;
+                }
+                Err(why) => *failures.entry(why).or_default() += 1,
+            }
+        }
+        for (why, count) in failures {
+            notes.push(format!("{count} decals left out: {why}"));
+        }
+    }
+    let decals = first_decal..out.scene.instances.len() as u32;
+    timings.step("halo2 decals");
+
     // 3. Skies.
     let mut skies = Vec::new();
     for (index, sky) in assembly.fog.skies.iter().enumerate() {
@@ -524,8 +582,10 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     timings.step("halo2 skies (models loaded, passes translated)");
 
     // 4. The screen quad and H2-X's passes.
-    let kit_root = source.tags_root.parent().map(std::path::Path::to_path_buf);
-    let screens = kit_root.filter(|root| root.join("halo2_tag_test.exe").is_file()).map(|root| H2LevelScreens::new(&crate::core::dxbc::scan::cached(&root)));
+    let screens = kit_root
+        .filter(|root| root.join("halo2_tag_test.exe").is_file())
+        .and(library.as_ref())
+        .map(|library| H2LevelScreens::new(library));
     let mut screen_materials = Vec::new();
     match &screens {
         Some(screens) => {
@@ -557,6 +617,8 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         skies,
         structure,
         objects,
+        decals,
+        decal_sources,
         instances,
         z_target: z_target_stage(FREE_CAMERA_NEAR, H2_Z_FAR, FREE_CAMERA_NEAR),
         inputs: Mutex::new(None),
@@ -861,6 +923,47 @@ mod tests {
             best.map(|(_, camera)| camera)
         }
 
+        /// Winding (the decal table's `cull CCW` needs the decal fans wound
+        /// as the structure is): over up to 4,000 structure triangles, how
+        /// many have their right-hand normal along their vertices' normals;
+        /// over up to 400 decals, how many have their first triangle's
+        /// right-hand normal along the front of the collision surface under
+        /// it (a front-facing ray from either side). `(agree, total)` each.
+        fn winding(level: &Level, assembly: &Halo2LevelAssembly) -> ((usize, usize), (usize, usize)) {
+            use blam_sim::physics::collision_bsp::CollisionTestFlags;
+            use crate::app::model_preview::next::games::halo2::decals::{decal_normal, right_hand_normal};
+            let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            let (mut structure, mut structure_total) = (0, 0);
+            'meshes: for bsp in &level.bsps {
+                for mesh in &bsp.geometry.meshes {
+                    for t in mesh.indices.chunks_exact(3).step_by(7) {
+                        let v = |i: u32| mesh.vertices.get(i as usize);
+                        let (Some(a), Some(b), Some(c)) = (v(t[0]), v(t[1]), v(t[2])) else { continue };
+                        let p = |x: &blam_sim::geometry::geometry_definitions::LevelVertex| [x.position.x, x.position.y, x.position.z];
+                        let Some(n) = right_hand_normal(p(a), p(b), p(c)) else { continue };
+                        let average = [a.normal.i + b.normal.i + c.normal.i, a.normal.j + b.normal.j + c.normal.j, a.normal.k + b.normal.k + c.normal.k];
+                        structure_total += 1;
+                        structure += usize::from(dot(n, average) > 0.0);
+                        if structure_total >= 4000 {
+                            break 'meshes;
+                        }
+                    }
+                }
+            }
+            let (mut decals, mut decal_total) = (0, 0);
+            for decal in assembly.decals.iter().take(400) {
+                let Some(n) = decal_normal(decal) else { continue };
+                let from = |side: f32| point3d(std::array::from_fn(|k| decal.center[k] + n[k] * 0.25 * side));
+                let along = |side: f32| blam_tags::math::RealVector3d { i: -n[0] * 0.5 * side, j: -n[1] * 0.5 * side, k: -n[2] * 0.5 * side };
+                let mask = BspMask::single(decal.bsp);
+                let hit = [1.0, -1.0].into_iter().find_map(|side| level.collision.test_vector(mask, from(side), along(side), CollisionTestFlags::front_facing()));
+                let Some(hit) = hit else { continue };
+                decal_total += 1;
+                decals += usize::from(dot(n, [hit.normal.i, hit.normal.j, hit.normal.k]) > 0.0);
+            }
+            ((structure, structure_total), (decals, decal_total))
+        }
+
         /// The gate: the level loads, assembles and composes (per-pixel
         /// lightmapped parts where `expect_per_pixel`); from a camera inside
         /// a cluster the game frame draws with no failed pipeline and no
@@ -955,6 +1058,45 @@ mod tests {
             let (no_objects, _) = draw(gpu, &mut caches, part, &scene.scene, &without(&visible.visible, &part.objects), &view, false);
             println!("  objects: {} placed, {seen_objects} in view, {} pixels change without them", counts.objects, differing(&picture, &no_objects));
             assert!(counts.objects > 0 && counts.object_models > 0, "{scenario}: no object composed");
+            // Decals: a camera facing the first decal (along its normal, a
+            // few radii off, every cluster drawn); the control, the frame
+            // without the decals, must differ.
+            println!("  decals: {} meshes from the assembly, {} composed", assembly.decals.len(), counts.decals);
+            let ((structure_agree, structure_total), (decal_agree, decal_total)) = winding(&level, &assembly);
+            println!("  winding: structure {structure_agree} of {structure_total} right-hand along the vertex normal; decals {decal_agree} of {decal_total} right-hand along the surface front");
+            if structure_total > 0 && decal_total > 0 {
+                let structure_front = structure_agree * 2 > structure_total;
+                let decal_front = decal_agree * 2 > decal_total;
+                assert_eq!(
+                    structure_front, decal_front,
+                    "{scenario}: H2-E's decal fans are wound against the structure (halo2_runtime_decals' fan, structure_runtime_decals_halo2.rs): the table's cull CCW would drop them"
+                );
+            }
+            let facing = part.decal_sources.iter().zip(part.decals.clone()).find_map(|(&index, instance)| {
+                let decal = assembly.decals.get(index)?;
+                let normal = crate::app::model_preview::next::games::halo2::decals::decal_normal(decal)?;
+                Some((decal, instance, normal))
+            });
+            if let Some((decal, instance, normal)) = facing {
+                // The front of the decal: its right-hand normal where the
+                // structure's triangles face along theirs, else against it.
+                let side = if structure_agree * 2 >= structure_total { 1.0 } else { -1.0 };
+                let back = decal.radius.max(0.25) * 4.0 * side;
+                let position = point3d(std::array::from_fn(|k| decal.center[k] + normal[k] * back));
+                let look = normal.map(|c| -c * side);
+                let camera = FreeCamera { position, yaw: look[1].atan2(look[0]), pitch: look[2].clamp(-1.0, 1.0).asin(), fov_y: 0.0, speed: 1.0 };
+                let mut state = CameraClusterState::default();
+                let seen = visible_level(&level, &scene, &camera, SIZE, true, &mut state);
+                let view = camera.view(SIZE);
+                part.set_frame_view(view, seen.start, true);
+                let in_view = seen.visible.instances.iter().any(|(i, _)| *i == instance);
+                let (with, stats) = draw(gpu, &mut caches, part, &scene.scene, &seen.visible, &view, false);
+                let (bare, _) = draw(gpu, &mut caches, part, &scene.scene, &without(&seen.visible, &part.decals), &view, false);
+                let changed = differing(&with, &bare);
+                println!("  decal view: decal {instance} in view {in_view}, {} draws, {} failed, errors {:?}; {changed} pixels change without the decals", stats.draws, stats.pipelines_failed, stats.errors.iter().take(4).collect::<Vec<_>>());
+                assert_eq!(stats.pipelines_failed, 0, "{scenario}: decal pipelines failed");
+                assert!(in_view && changed > 0, "{scenario}: the decal facing the camera changed nothing");
+            }
         }
 
         #[test]

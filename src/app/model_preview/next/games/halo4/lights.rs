@@ -1,0 +1,308 @@
+//! Halo 4's Dynamic `stli` lights on the wgpu renderer: stage 13's
+//! screen-space lights (`RenderScreenspaceLights` X 0x829E62C0 / M
+//! 0x1408DECA0, `MidnightLightParfait::Render` X 0x82A0A3F0) over the
+//! G-buffer after static lighting, so structure and objects alike take them.
+//!
+//! Each light is the GL preview's `H4LitLight` (`h4::light_pass`): explicit
+//! shader 187 `gobo_specular` (artistic) or 204 `pointphysicallycorrect`
+//! (physically correct), technique by place (`MAKE_SS_LIGHT_TECHNIQUE`: spot
+//! 4, specular 8), its `tiny_position` pixel stage over the whole picture,
+//! `ps_screen_space_light_constants` from `RenderSSLightInternal`
+//! (`H4LitLight::constants`), added (`ONE, ONE`), or taken away where its
+//! colour is negative. The game bounds each with a stencilled volume
+//! (explicit 52); its falloff reaches zero inside it, so the whole picture is
+//! the same [inferred, as the GL preview's].
+//!
+//! From H4-A's `Halo4DynamicLight` (`light_new_unattached`, M 0x140E5F960):
+//! physically correct unless the definition is Artistic; a spot by type
+//! (`Area` and `Sun` already Points); colour × intensity at age 0; the
+//! attenuation start and end; the cone angles, whole, degrees → radians.
+//! Specular contribution is not in H4-A's definition: 0 (no specular
+//! technique) [inferred]; diffuse 1. Forward (non-screen-space) lights,
+//! gobos and shadows are not drawn.
+//!
+//! The pixel stage rebuilds the world point from the pixel and the depth
+//! through the matrix in the constants' first four registers. The GL
+//! preview's (`screen_to_relative_world`) is GL's: y up, depth `2z − 1`.
+//! Here it is wgpu's: y down (`1 − 2y/h`) and the level view's direct
+//! reversed depth (`z` as stored).
+
+use std::sync::Arc;
+
+use blam_sim::structures::structure_lighting_info_halo4::{Halo4DynamicLight, Halo4LightType};
+
+use super::materials::{normal_axis, write_mat3, ALBEDO_TARGET, NORMAL_TARGET};
+use super::shaders::H4Shaders;
+use crate::app::model_preview::common::math::{Rows, rows4_inverse, rows_product};
+use crate::app::model_preview::gen3::shaders::Gen3Value;
+use crate::app::model_preview::h4::lighting::h4_frame_value;
+use crate::app::model_preview::h4::lights::H4LitLight;
+use crate::app::model_preview::h4::materials::shaders::{ExplicitStage, h4_explicit_path};
+use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use crate::app::model_preview::next::camera::View;
+use crate::app::model_preview::next::camera::projection::DepthConvention;
+use crate::app::model_preview::next::games::halo2::screen::screen_layout;
+use crate::app::model_preview::next::games::halo3::level_frame::constant_texture;
+use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, patch_stage, write_member};
+use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
+use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
+use crate::app::model_preview::next::scene::material::MaterialTexture;
+use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialPasses, PassRef, VertexKind};
+use crate::app::model_preview::next::stages::desc::TargetRef;
+use crate::core::hlsl::emit::{Backend, Stage, TranslateOptions, translate};
+use crate::core::shader_interface::WgpuInterface;
+
+/// The lights stage's entry.
+pub const LIGHT: EntryName = EntryName("halo4_screen_light");
+
+/// `rasterizer_globals`' explicit shaders the lights draw with
+/// (`h4::lights`' `GOBO_SPECULAR` and `POINT_PHYSICALLY_CORRECT`).
+pub const GOBO_SPECULAR: usize = 187;
+pub const POINT_PHYSICALLY_CORRECT: usize = 204;
+
+/// `light_color_too_dark` (X360 0x829ECEE8).
+const SMALLEST: f32 = 1e-4;
+
+/// H4-A's Dynamic light as the GL preview's lit light (see the module
+/// doc); `None` for a forward light or one too dark to draw.
+pub fn dynamic_lit_light(light: &Halo4DynamicLight) -> Option<H4LitLight> {
+    if !light.screen_space || light.colour.iter().map(|c| c.abs()).sum::<f32>() <= SMALLEST {
+        return None;
+    }
+    let definition = &light.definition;
+    Some(H4LitLight {
+        physical: !definition.artistic,
+        spot: light.light_type == Halo4LightType::Spot,
+        specular: 0.0,
+        diffuse: 1.0,
+        position: light.position,
+        forward: light.forward,
+        up: light.up,
+        color: light.colour,
+        start: definition.attenuation_start,
+        end: definition.attenuation_end,
+        outer: definition.outer_cone.to_radians(),
+        inner: definition.inner_cone.to_radians(),
+    })
+}
+
+/// The matrix taking `(pixel x, pixel y, stored depth, 1)` to the world less
+/// `origin`, under wgpu's conventions (see the module doc). `view_projection`
+/// is the level view's (columns, as `View::view_projection` gives them).
+pub fn wgpu_pixel_to_relative_world(view_projection: &[[f32; 4]; 4], size: [u32; 2], origin: [f32; 3]) -> Option<Rows<4>> {
+    let clip: Rows<4> = std::array::from_fn(|row| std::array::from_fn(|column| view_projection[column][row]));
+    let [width, height] = size.map(|side| side.max(1) as f32);
+    let pixel_to_ndc: Rows<4> = [[2.0 / width, 0.0, 0.0, -1.0], [0.0, -2.0 / height, 0.0, 1.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+    let [x, y, z] = origin;
+    let translate: Rows<4> = [[1.0, 0.0, 0.0, -x], [0.0, 1.0, 0.0, -y], [0.0, 0.0, 1.0, -z], [0.0, 0.0, 0.0, 1.0]];
+    Some(rows_product(translate, rows_product(rows4_inverse(&clip)?, pixel_to_ndc)))
+}
+
+/// The lights' vertex stage: the screen quad's corner at `(2c.x − 1,
+/// 1 − 2c.y)`, at the far plane (reversed depth's 0).
+pub fn light_vertex_stage() -> ShaderStage {
+    let source = r#"
+@vertex
+fn vs_h4_screen_light(@location(0) corner: vec2<f32>) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(2.0 * corner.x - 1.0, 1.0 - 2.0 * corner.y, 0.0, 1.0);
+}
+"#;
+    ShaderStage { label: "halo4 screen light vertex", source: StageSource::Wgsl(Arc::from(source)), entry: "vs_h4_screen_light".to_owned() }
+}
+
+/// The additive state (`ONE, ONE`), or reverse-subtract for a light that
+/// takes away; no depth, no culling.
+fn light_state(subtract: bool) -> PassState {
+    let component = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: if subtract { wgpu::BlendOperation::ReverseSubtract } else { wgpu::BlendOperation::Add },
+    };
+    PassState {
+        blend: [BlendKey::new(Some(wgpu::BlendState { color: component, alpha: component })); 4],
+        depth_write: false,
+        cull: CullKey::NONE,
+        write_mask: [wgpu::ColorWrites::COLOR.bits() as u8; 4],
+        ..PassState::default()
+    }
+}
+
+/// One technique's pixel stage of explicit shader `index`, translated with
+/// the wgpu back end and patched for the renderer (the header in its block).
+pub fn light_pixel_stage(shaders: &mut H4Shaders, reader_source: &crate::core::source::TagSource, index: usize, technique: usize) -> Result<(ShaderStage, Arc<WgpuInterface>), String> {
+    let reader = crate::app::model_preview::load::TagReader::new(reader_source);
+    let path = h4_explicit_path(&reader, index, ExplicitStage::Pixel)?;
+    let program = shaders.program(&path)?;
+    let found = program.techniques.get(technique).ok_or_else(|| format!("{path}: no technique {technique}"))?;
+    let (_, passes) = found.passes.iter().find(|(name, _)| &**name == "tiny_position").ok_or_else(|| format!("{path}: no tiny_position pass"))?;
+    let shader = passes.iter().find(|shader| &*shader.stage == "ps").ok_or_else(|| format!("{path}: no pixel shader"))?;
+    let translated = translate(&program, &shader.function, Stage::Pixel, &TranslateOptions { arguments: &shader.arguments, backend: Backend::Wgpu450, ..TranslateOptions::default() })?;
+    let interface = translated.interface.clone().ok_or("a pass without an interface")?;
+    let text = patch_stage(&translated.source, Stage::Pixel, DepthConvention::Direct)?;
+    let stage = ShaderStage { label: "halo4 screen light", source: StageSource::Glsl { source: Arc::from(text), fragment: true }, entry: "main".to_owned() };
+    Ok((stage, Arc::new(interface)))
+}
+
+/// One Dynamic light as a material on the lights' screen quad.
+pub struct H4ScreenLight {
+    pub light: H4LitLight,
+    vertex: ShaderStage,
+    fragment: ShaderStage,
+    pass: PassRef,
+    interface: Arc<WgpuInterface>,
+}
+
+impl H4ScreenLight {
+    /// `light` drawn with its explicit shader's technique.
+    pub fn new(shaders: &mut H4Shaders, source: &crate::core::source::TagSource, light: H4LitLight) -> Result<Self, String> {
+        let index = if light.physical { POINT_PHYSICALLY_CORRECT } else { GOBO_SPECULAR };
+        let (fragment, interface) = light_pixel_stage(shaders, source, index, light.technique())?;
+        let vertex = light_vertex_stage();
+        let subtract = !light.color.iter().any(|channel| *channel > 0.0);
+        let pass = PassRef { vertex: vertex.id(), fragment: Some(fragment.id()), layout: screen_layout().id(), interface: Some(interface.clone()), state: light_state(subtract) };
+        Ok(Self { light, vertex, fragment, pass, interface })
+    }
+
+    /// Whether it takes light away (drawn after those that add).
+    pub fn subtracts(&self) -> bool {
+        !self.light.color.iter().any(|channel| *channel > 0.0)
+    }
+
+    /// The block for `view` (the executor puts its header first).
+    fn block(&self, view: &View) -> Vec<u8> {
+        let Some(block) = self.interface.block.as_ref() else { return Vec::new() };
+        let mut bytes = vec![0u8; block.size as usize];
+        let vp = view.view_projection();
+        let row = |r: usize| [view.view[0][r], view.view[1][r], view.view[2][r]];
+        let (_, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
+        let exposure = match h4_frame_value("ps_view_exposure") {
+            Some(Gen3Value::Floats(exposure)) => exposure[0],
+            _ => 1.0,
+        };
+        let constants = wgpu_pixel_to_relative_world(&vp, view.size, self.light.position).map(|matrix| self.light.constants(&matrix, view.position, exposure));
+        for member in &block.members {
+            match member.name.as_str() {
+                "ps_screen_space_light_constants" => {
+                    if let Some(constants) = constants {
+                        write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::FloatArray(constants.to_vec())));
+                    }
+                }
+                "ps_worldspace_normal_axis" => write_mat3(&mut bytes, member, &normal_axis(&camera_to_world)),
+                "vs_view_camera_to_world_matrix" | "ps_camera_to_world_matrix" => write_member(&mut bytes, member, &MemberValue::Matrix(camera_to_world)),
+                "vs_view_view_projection_matrix" => {
+                    let flat: [f32; 16] = std::array::from_fn(|i| vp[i / 4][i % 4]);
+                    write_member(&mut bytes, member, &MemberValue::Matrix(flat));
+                }
+                "ps_material_blend_constant" => write_member(
+                    &mut bytes,
+                    member,
+                    &MemberValue::Value(Gen3Value::Floats(crate::app::model_preview::h4::materials::submit::blend_constant(blam_tags::material::MaterialAlphaBlendMode::Additive))),
+                ),
+                name => {
+                    if let Some(value) = h4_frame_value(name) {
+                        write_member(&mut bytes, member, &MemberValue::Value(value));
+                    }
+                }
+            }
+        }
+        bytes
+    }
+}
+
+impl MaterialPasses for H4ScreenLight {
+    fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+        let _ = vertex;
+        (entry == LIGHT).then(|| self.pass.clone())
+    }
+
+    fn merges_instances(&self, entry: EntryName) -> bool {
+        let _ = entry;
+        false
+    }
+
+    /// The G-buffer and the depth by name (`depth_samplerTexture`,
+    /// `albedo_samplerTexture`, `normal_samplerTexture`), the white
+    /// stand-in for the rest (the gobo).
+    fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
+        let _ = draw;
+        if entry != LIGHT {
+            return Vec::new();
+        }
+        let mut bindings: Vec<_> = self.interface.textures.iter().collect();
+        bindings.sort_by_key(|binding| binding.binding);
+        bindings
+            .iter()
+            .map(|binding| match binding.name.as_str() {
+                "depth_samplerTexture" => MaterialTexture::frame(TargetRef::Depth, SamplerState::point_clamp()),
+                "albedo_samplerTexture" => MaterialTexture::frame(ALBEDO_TARGET, SamplerState::point_clamp()),
+                "normal_samplerTexture" => MaterialTexture::frame(NORMAL_TARGET, SamplerState::point_clamp()),
+                _ => constant_texture(binding.kind, [255; 4]),
+            })
+            .collect()
+    }
+
+    fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+        if entry == LIGHT { self.block(draw.view) } else { Vec::new() }
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        [&self.vertex, &self.fragment].into_iter().find(|stage| stage.id() == id).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blam_sim::structures::structure_lighting_info_halo4::Halo4LightDefinition;
+
+    fn dynamic(screen_space: bool, colour: [f32; 3], light_type: Halo4LightType) -> Halo4DynamicLight {
+        Halo4DynamicLight {
+            bsp: 0,
+            instance: 0,
+            position: [1.0, 2.0, 3.0],
+            forward: [1.0, 0.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+            light_type,
+            definition: Halo4LightDefinition { artistic: true, attenuation_start: 1.0, attenuation_end: 5.0, outer_cone: 90.0, inner_cone: 60.0, ..Default::default() },
+            colour,
+            screen_space,
+        }
+    }
+
+    /// A screen-space light becomes the GL preview's lit light (artistic, a
+    /// spot's cone in radians); a forward light and a black one do not (the
+    /// control).
+    #[test]
+    fn dynamic_lights_become_lit_lights() {
+        let lit = dynamic_lit_light(&dynamic(true, [1.0, 0.5, 0.0], Halo4LightType::Spot)).unwrap();
+        assert!(!lit.physical && lit.spot);
+        assert!((lit.outer - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+        assert_eq!((lit.start, lit.end, lit.position), (1.0, 5.0, [1.0, 2.0, 3.0]));
+        assert!(dynamic_lit_light(&dynamic(false, [1.0; 3], Halo4LightType::Point)).is_none(), "forward lights are not screen-space");
+        assert!(dynamic_lit_light(&dynamic(true, [0.0; 3], Halo4LightType::Point)).is_none(), "too dark");
+    }
+
+    /// The pixel matrix inverts the view: the screen centre at a stored depth
+    /// maps back onto the view axis, and wgpu's y runs down (the control: the
+    /// top row of pixels lies above the eye, where GL's matrix would put it
+    /// below).
+    #[test]
+    fn the_pixel_matrix_follows_wgpu_conventions() {
+        let camera = crate::app::model_preview::next::camera::FreeCamera { fov_y: 1.0, ..Default::default() };
+        let view = camera.view([200, 100]);
+        let vp = view.view_projection();
+        let origin = view.position;
+        let matrix = wgpu_pixel_to_relative_world(&vp, view.size, origin).unwrap();
+        let apply = |p: [f32; 4]| -> [f32; 3] {
+            let out: [f32; 4] = std::array::from_fn(|r| (0..4).map(|c| matrix[r][c] * p[c]).sum());
+            [out[0] / out[3], out[1] / out[3], out[2] / out[3]]
+        };
+        let centre = apply([100.0, 50.0, 0.5, 1.0]);
+        let length = (centre[0] * centre[0] + centre[1] * centre[1] + centre[2] * centre[2]).sqrt();
+        let along = (centre[0] * view.forward[0] + centre[1] * view.forward[1] + centre[2] * view.forward[2]) / length;
+        assert!(along > 0.999, "the centre lies ahead: {centre:?}");
+        let top = apply([100.0, 0.5, 0.5, 1.0]);
+        let up = [view.view[0][1], view.view[1][1], view.view[2][1]];
+        assert!(top[0] * up[0] + top[1] * up[1] + top[2] * up[2] > 0.0, "pixel row 0 is above the axis");
+    }
+}

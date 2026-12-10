@@ -220,6 +220,70 @@ pub(in crate::app::model_preview) fn reach_read_method(reader: &crate::app::mode
     Ok(method)
 }
 
+/// The texture uniforms of `method` whose parameter is the engine's
+/// `dynamic environment map 1` / `2` extern (`UserParameterTexture_<name>`),
+/// which a level draw takes from its instance's cubemap
+/// (`render_method_submit_dynamic_cubemap`, M `0x140809250`), as B-6's
+/// `method_parameters` finds them for Halo 3.
+pub(in crate::app::model_preview) fn reach_dynamic_cubemaps(reader: &crate::app::model_preview::load::TagReader, method: &RenderMethod) -> Vec<String> {
+    use blam_tags::render_method::{ParameterSource, ResolvedRenderMethod};
+    let Some(definition) = reader.render_method_definition(&method.definition_path) else { return Vec::new() };
+    let resolved = ResolvedRenderMethod::resolve(method, &definition, |path| reader.render_method_option(path).map(|option| (*option).clone()));
+    resolved
+        .parameters
+        .iter()
+        .filter(|parameter| match &parameter.source {
+            ParameterSource::Extern(source) => {
+                let source: &'static str = source.into();
+                source.starts_with("dynamic environment map")
+            }
+            ParameterSource::Inline(_) => false,
+        })
+        .map(|parameter| format!("UserParameterTexture_{}", parameter.name))
+        .collect()
+}
+
+/// The engine's default cube (`rasterizer_globals`' default dynamic cubemap,
+/// as `gen3_extern_bitmap` binds it with no level).
+pub const DEFAULT_DYNAMIC_CUBEMAP: &str = "shaders\\default_bitmaps\\bitmaps\\default_dynamic_cube_map";
+
+/// A Reach level's cubemaps by checksum (R-E's `structure_bsp_build_cubemaps_from_scenario_reach`):
+/// per BSP its cubemap bitmap and each cluster's image. A draw's image is its
+/// instance's own (`cubemap sample 0` of a placed instance, a cluster's
+/// first list element), else its cluster's; with no bitmap or image, the
+/// default cube.
+#[derive(Clone, Default)]
+pub struct ReachCubemapTable {
+    pub source: Option<crate::core::source::TagSource>,
+    /// `(bsp, bitmap path, image per cluster)`.
+    pub bsps: Vec<(u8, Option<String>, Vec<Option<u16>>)>,
+}
+
+impl ReachCubemapTable {
+    /// The bitmap and image `instance` binds, `None` for the default cube.
+    pub fn choice(&self, cluster: Option<(u8, u16)>, own: Option<u16>) -> Option<(&str, u16)> {
+        let (bsp, cluster) = cluster?;
+        let (_, path, clusters) = self.bsps.iter().find(|(b, _, _)| *b == bsp)?;
+        let image = own.or_else(|| clusters.get(usize::from(cluster)).copied().flatten())?;
+        Some((path.as_deref()?, image))
+    }
+
+    /// The cube `instance` binds.
+    pub fn texture(&self, cluster: Option<(u8, u16)>, own: Option<u16>) -> MaterialTexture {
+        let sampler = crate::app::model_preview::next::gpu::SamplerState {
+            address: [wgpu::AddressMode::ClampToEdge; 3],
+            filter: crate::app::model_preview::next::gpu::Filter::Trilinear,
+            anisotropy: 1,
+            border: None,
+        };
+        let Some(source) = &self.source else {
+            return crate::app::model_preview::next::games::halo3::level_frame::constant_texture(InterfaceTextureKind::Cube, [255; 4]);
+        };
+        let (path, image) = self.choice(cluster, own).unwrap_or((DEFAULT_DYNAMIC_CUBEMAP, 0));
+        crate::app::model_preview::next::games::halo3::level_frame::BitmapSource { source: source.clone(), path: path.to_owned(), image: image as i16, kind: InterfaceTextureKind::Cube }.texture(sampler)
+    }
+}
+
 /// What a Reach level's globals hold for an object drawn from `view`, lit by
 /// `light` (its probe; the default sample's where it has none), by uniform
 /// name: `reach_frame_value`'s rules with a level's light in place of the
@@ -415,6 +479,12 @@ pub struct ReachMaterial {
     /// A level draw's exposure in stops (`f32` bits): the camera effects'
     /// (`CameraFxValues::stops`), 0 until set.
     stops: AtomicU32,
+    /// The texture uniforms bound to the dynamic environment maps
+    /// ([`reach_dynamic_cubemaps`]).
+    dynamic: Vec<String>,
+    /// A level's cubemaps; `None` binds the material's own (the default
+    /// cube, as the object view does).
+    cubemaps: Mutex<Option<Arc<ReachCubemapTable>>>,
 }
 
 impl std::fmt::Debug for ReachMaterial {
@@ -491,12 +561,21 @@ impl ReachMaterial {
                 // `pass_state` keys the albedo pass by Halo 3's ALBEDO, which is ours too.
                 (false, _) => pass_state(entry, gen3.blend, two_sided),
             };
+            // An object's render model stamps its stencil bit as it lays
+            // albedo (mode 16; `setup_per_object_render_state`), which keeps
+            // the decal system off it; its albedo decals test mode 31.
+            let mut state = state;
+            if entry == ALBEDO && spec.vertex == Halo3Vertex::Skinned {
+                state.stencil = super::level_frame::reach_stencil_mode(16);
+            } else if entry == DECAL {
+                state.stencil = super::level_frame::reach_stencil_mode(31);
+            }
             let pass = PassRef { vertex, fragment, layout, interface: Some(interface.clone()), state };
             passes.push(EntryPass { entry, pass, interface });
             entries.push((entry, name.to_owned()));
         }
         let albedo_decal = decal && !gen3.after_lighting;
-        Ok(Self { gen3, passes, stages, object: Mutex::new(None), node_maps: Mutex::new(None), lights: Mutex::new(None), entries, level, albedo_decal, stops: AtomicU32::new(0) })
+        Ok(Self { gen3, passes, stages, object: Mutex::new(None), node_maps: Mutex::new(None), lights: Mutex::new(None), entries, level, albedo_decal, stops: AtomicU32::new(0), dynamic: Vec::new(), cubemaps: Mutex::new(None) })
     }
 
     pub fn register(&self, cache: &mut ShaderCache) {
@@ -604,6 +683,29 @@ impl ReachMaterial {
         *self.object.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(values));
     }
 
+    /// The texture uniforms a level draw binds its instance's cubemap to.
+    #[must_use]
+    pub fn with_dynamic_cubemaps(mut self, uniforms: Vec<String>) -> Self {
+        self.dynamic = uniforms;
+        self
+    }
+
+    /// The level's cubemaps (`None`: the material's own default cube).
+    pub fn set_cubemaps(&self, table: Option<Arc<ReachCubemapTable>>) {
+        *self.cubemaps.lock().unwrap_or_else(PoisonError::into_inner) = table;
+    }
+
+    /// The cube `draw`'s instance binds at a dynamic environment map, when
+    /// the level's cubemaps are set.
+    fn draw_cubemap(&self, draw: &DrawContext<'_>) -> Option<MaterialTexture> {
+        if self.dynamic.is_empty() {
+            return None;
+        }
+        let table = self.cubemaps.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
+        let instance = draw.scene.instances.get(draw.instance as usize)?;
+        Some(table.texture(instance.cluster, instance.cubemap))
+    }
+
     /// A level draw's exposure: `g_exposure` and `g_alt_exposure` at `stops`
     /// (`setup_render_target_globals_with_exposure`, as the GL preview's
     /// `stops_exposure`).
@@ -665,13 +767,14 @@ impl ReachMaterial {
 
     /// `interface`'s textures in binding order, each with the sampler of the
     /// slot its position names (B-5's rule).
-    fn pass_textures(&self, interface: &WgpuInterface, values: &ReachObjectValues) -> Vec<MaterialTexture> {
+    fn pass_textures(&self, interface: &WgpuInterface, values: &ReachObjectValues, cubemap: Option<&MaterialTexture>) -> Vec<MaterialTexture> {
         let mut bindings: Vec<_> = interface.textures.iter().collect();
         bindings.sort_by_key(|binding| binding.binding);
         let resolved: Vec<_> = bindings
             .iter()
             .map(|binding| {
-                let lightmap = self.level.as_deref().and_then(|level| level_texture(&binding.name, level));
+                let dynamic = cubemap.filter(|_| self.dynamic.contains(&binding.name)).cloned();
+                let lightmap = dynamic.or_else(|| self.level.as_deref().and_then(|level| level_texture(&binding.name, level)));
                 let bound = match lightmap {
                     Some(texture) => (texture.key, texture.source, texture.sampler),
                     None => bound_texture(&self.gen3, &binding.name, binding.kind, self.animated_frame(&binding.name, values)),
@@ -722,7 +825,7 @@ impl MaterialPasses for ReachMaterial {
 
     fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
         let Some(pass) = self.entry_pass(canonical(entry)) else { return Vec::new() };
-        self.pass_textures(&pass.interface, &self.draw_values(draw))
+        self.pass_textures(&pass.interface, &self.draw_values(draw), self.draw_cubemap(draw).as_ref())
     }
 
     /// A structure pass reading `per_vertex_lightprobe_buffer` binds its
@@ -900,5 +1003,20 @@ mod tests {
         assert_eq!(level_uniform("g_exposure", &level, instance), None);
         assert!(level_texture("GlobalTexture_lightprobe_hdr_color_ps", &level).is_none(), "no map given");
         assert!(level_texture("base_map", &level).is_none());
+    }
+
+    /// A draw takes its instance's own image, else its cluster's; another
+    /// BSP, a cluster with no list, or a BSP with no bitmap take the default
+    /// cube (the control: the cluster fallback is not the instance's image).
+    #[test]
+    fn cubemaps_follow_the_instance_then_the_cluster() {
+        let table = ReachCubemapTable { source: None, bsps: vec![(0, Some("c".to_owned()), vec![Some(4), None]), (1, None, vec![Some(2)])] };
+        assert_eq!(table.choice(Some((0, 0)), Some(7)), Some(("c", 7)));
+        assert_eq!(table.choice(Some((0, 0)), None), Some(("c", 4)));
+        assert_ne!(table.choice(Some((0, 0)), None), table.choice(Some((0, 0)), Some(7)));
+        assert_eq!(table.choice(Some((0, 1)), None), None, "no list");
+        assert_eq!(table.choice(Some((1, 0)), Some(1)), None, "no bitmap");
+        assert_eq!(table.choice(Some((5, 0)), Some(1)), None, "unknown BSP");
+        assert_eq!(table.choice(None, Some(1)), None, "no cluster");
     }
 }

@@ -547,7 +547,14 @@ mod tests {
                 };
                 let back = view_depth(terms, view.depth, window);
                 let along = view.depth_of(p);
-                assert!((back - along).abs() <= 1e-3 * along.max(1.0), "{:?} at {distance}: {back} for {along}", view.depth);
+                // The GL form loses precision with the square of the
+                // distance (f32 depth at near 0.1: 0.28 wu at 250 wu);
+                // the direct form keeps it.
+                let tolerance = match view.depth {
+                    DepthConvention::Direct => 1e-3 * along.max(1.0),
+                    DepthConvention::GlFixup => 1e-3 * along.max(1.0) + 1e-5 * along * along,
+                };
+                assert!((back - along).abs() <= tolerance, "{:?} at {distance}: {back} for {along}", view.depth);
                 let other = match view.depth {
                     DepthConvention::Direct => DepthConvention::GlFixup,
                     DepthConvention::GlFixup => DepthConvention::Direct,

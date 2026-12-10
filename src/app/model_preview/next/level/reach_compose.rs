@@ -27,9 +27,15 @@
 //! palette's bloom override by Reach's rule, `reach_bloom_override_applies`).
 //! The frame is `reach_level_frame` with Reach's composite.
 //!
-//! Not composed yet (named in [`ReachPart::notes`]): the shadow mask, cubemaps by checksum (dynamic environment maps take the
-//! default cube), `stli` lights and flares, decorators, water, runtime
-//! decals, bloom, and a camera-fx exposure that follows the camera.
+//! Cubemaps by checksum: every structure and object draw binds its
+//! instance's image of its BSP's cubemap bitmap at the method's dynamic
+//! environment maps (`ReachCubemapTable`: a placed instance's `cubemap
+//! sample 0`, a cluster's first list element, else the cluster's), the
+//! default cube where there is none.
+//!
+//! Not composed yet (named in [`ReachPart::notes`]): the shadow mask,
+//! `stli` lights and flares, decorators, water, runtime decals, bloom, and a
+//! camera-fx exposure that follows the camera.
 
 use std::sync::Arc;
 
@@ -45,7 +51,11 @@ use super::scene_build::{InstanceOrigin, LevelScene, MeshOrigin, Timings, build_
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo3::camera_fx::{CameraFxLayer, CameraFxValues, PaletteOverride, camera_fx_values};
-use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
+use crate::app::model_preview::next::games::halo3::decals::halo3_decals_layer;
+use crate::app::model_preview::next::games::halo3::level_frame::{Halo3LayerMaterials, Halo3LevelState, LevelSource};
+use crate::app::model_preview::next::games::halo3::transparents::{FrameSlot, Layer, LayerTargets};
+use crate::app::model_preview::next::games::halo3::water::{halo3_water_layer, water_inputs_load};
+use blam_sim::structures::structure_runtime_decals::runtime_decal_inputs_load;
 use crate::app::model_preview::next::games::halo3::objects::{
     Halo3ObjectInputs, Halo3ObjectModel, PlacedObjects, cluster_at, halo3_level_objects, halo3_object_definition, halo3_place_object_meshes,
 };
@@ -54,7 +64,7 @@ use crate::app::model_preview::next::games::reach::level::{
     BspBindings, ReachPartLighting, ReachStructureBuilder, StructureBuildStats, cluster_part_lighting, instance_part_lighting, reach_level_vertices,
 };
 use crate::app::model_preview::next::games::reach::level_frame::{LEVEL_TAGS, ReachSlot, reach_level_frame};
-use crate::app::model_preview::next::games::reach::materials::ReachMaterial;
+use crate::app::model_preview::next::games::reach::materials::{ReachCubemapTable, ReachMaterial};
 use crate::app::model_preview::next::games::reach::object_frame::{ReachCompositeSettings, albedo_decals_stage, reach_composite_stage};
 use crate::app::model_preview::next::games::reach::objects::{ReachObjectMeshes, level_object_lights, reach_pass_light};
 use crate::app::model_preview::next::games::reach::screen_fog::{ReachScreenFog, SCREEN_FOG_TAGS, fog_table_stage, screen_fog_stage, screen_quad_mesh};
@@ -73,8 +83,15 @@ const SCREEN_FOG_PICK_KIND: u8 = 14;
 
 /// What the Reach frame adds to a level's scene.
 pub struct ReachPart {
+    /// Every Reach material of the structure and objects (the gates' controls
+    /// reach them: cubemaps off, exposure).
+    pub materials: Vec<Arc<ReachMaterial>>,
+    /// The level's cubemaps by checksum, as every material binds them.
+    pub cubemaps: Option<Arc<ReachCubemapTable>>,
     /// Stages layers added, by slot.
     pub stages: Vec<(ReachSlot, StageDesc)>,
+    /// Stages the layers' materials name (registered with the frame).
+    pub shaders: Vec<ShaderStage>,
     /// Reach's composite at the level's screen settings.
     pub composite: ShaderStage,
     pub structure: StructureBuildStats,
@@ -96,6 +113,7 @@ impl ReachPart {
     pub fn frame(&self) -> FrameDesc {
         let mut frame = reach_level_frame(self.composite.id(), self.stages.clone());
         frame.shaders.push(self.composite.clone());
+        frame.shaders.extend(self.shaders.iter().cloned());
         frame
     }
 }
@@ -224,6 +242,8 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
                     builder.request(bsp_index, part.material, method(part.material), lighting, Halo3Vertex::World, part.part_flags.cannot_render_two_pass, colour(part.material))
                 });
                 instance.mesh = push(MeshDesc { layout: crate::app::model_preview::next::games::reach::level::reach_level_layout(), vertices: base, indices, parts, streams: Vec::new(), bounds });
+                // `render_method_submit_dynamic_cubemap`: the cluster list's first image.
+                instance.cubemap = bsp.cubemaps.cluster_image(usize::from(cluster));
                 instance.lighting = match (per_vertex, bsp.lighting.per_pixel.is_some()) {
                     // The offset rides as its bits (`level_uniform` reads it back signed).
                     (Some(binding), _) => InstanceLighting::PerVertex { bsp: bsp_index, offset: binding.offset as u32 },
@@ -240,6 +260,8 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
                     .and_then(|l| l.per_instance_uvs.get(index))
                     .filter(|u| !u.uvs.is_empty() && u.uvs.len() == mesh.vertices.len());
                 let lighting = instance_part_lighting(record, uvs.is_some(), bsp.lighting.per_pixel.is_some());
+                // Its `cubemap sample 0` (M `0x14081F390`).
+                instance.cubemap = bsp.instance_cubemaps.get(index).copied().flatten().map(|sample| sample.bitmap_index);
                 let parts = structure_parts(mesh, |part| {
                     builder.request(bsp_index, part.material, method(part.material), lighting, Halo3Vertex::Rigid, part.part_flags.cannot_render_two_pass, colour(part.material))
                 });
@@ -269,6 +291,17 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     out.scene.meshes = meshes;
     out.meshes = mesh_origins;
     out.scene.materials = ReachStructureBuilder::entries(built);
+    let cubemaps = Arc::new(ReachCubemapTable {
+        source: Some(tag_source.clone()),
+        bsps: assembly
+            .bsps
+            .iter()
+            .map(|b| (b.index, b.cubemap_bitmap.as_ref().map(|r| r.path.clone()), (0..b.cubemaps.clusters.len()).map(|c| b.cubemaps.cluster_image(c)).collect()))
+            .collect(),
+    });
+    for material in &structure_materials {
+        material.set_cubemaps(Some(Arc::clone(&cubemaps)));
+    }
     timings.step("reach structure materials (resolved, translated)");
 
     // 2. Objects, 3. the sky.
@@ -290,7 +323,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         name_layer(out, layers.len() as u16, first_instance..out.scene.instances.len() as u32, first_mesh);
         layers.push("reach sky");
         let table: Arc<[ReachObjectLighting]> = Arc::from(lights.as_slice());
-        builder.finish(&table);
+        builder.finish(&table, Some(&cubemaps));
         object_materials.extend(builder.materials());
         notes.extend(builder.notes.iter().cloned());
         for material in &structure_materials {
@@ -309,6 +342,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     }
     // 4. The screen fog (stage 12): the fog table, then the strip.
     let mut stages = vec![(ReachSlot::Albedo, albedo_decals_stage(LEVEL_TAGS))];
+    let mut layer_shaders: Vec<ShaderStage> = Vec::new();
     let cluster_atmosphere = cluster.and_then(|c| assembly.cluster_atmosphere(c));
     let eye = blam_tags::math::RealPoint3d { x: camera.position.x, y: camera.position.y, z: camera.position.z };
     let with_lights = assembly.atmosphere.sample(cluster_atmosphere, eye).is_some_and(|(_, _, constants)| constants.fog_type == 2);
@@ -336,11 +370,39 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         Err(why) => notes.push(format!("screen fog: {why}")),
     }
     timings.step("reach screen fog");
-    notes.push("not composed yet: shadow mask, cubemaps by checksum, stli lights and flares, decorators, water, runtime decals, bloom".to_owned());
+
+    // 5. Runtime decals and water through B-8's layers (Halo 3's builders:
+    // R-E's decals are Halo 3's projector's meshes; Reach's water parts are
+    // the BSP's `water` surfaces), their materials translated from Reach's
+    // methods by the Halo 3 layer materials (which read the kit's own
+    // dialect), the level state empty (no Halo 3 probes or fog: decals and
+    // water read their method's own values and the view's).
+    {
+        let targets = reach_layer_targets();
+        let mut materials = Halo3LayerMaterials::new(&tag_source, &source.definitions_root, Arc::new(Halo3LevelState::default()));
+        let systems = runtime_decal_inputs_load(&mut provider, level);
+        let decals = halo3_decals_layer(&assembly.decals, &systems, &mut materials, &targets);
+        merge_layer(out, decals, "reach runtime decals", &mut layers, &mut stages, &mut layer_shaders, &mut notes);
+        let water = water_inputs_load(&mut provider, level);
+        let layer = halo3_water_layer(level, &water, &mut materials, &targets);
+        merge_layer(out, layer, "reach water", &mut layers, &mut stages, &mut layer_shaders, &mut notes);
+        notes.extend(materials.failures.iter().map(|f| format!("layers: {f}")));
+        for stage in std::mem::take(&mut materials.stages) {
+            if !layer_shaders.iter().any(|known| known.id() == stage.id()) {
+                layer_shaders.push(stage);
+            }
+        }
+    }
+    timings.step("reach runtime decals and water");
+    notes.push("not composed yet: shadow mask, stli lights and flares, decorators, bloom".to_owned());
     notes.extend(structure.failures.iter().map(|f| format!("structure: {f}")));
     timings.step("reach camera fx");
+    let materials: Vec<Arc<ReachMaterial>> = structure_materials.iter().chain(&object_materials).cloned().collect();
     ReachPart {
+        materials,
+        cubemaps: Some(cubemaps),
         stages,
+        shaders: layer_shaders,
         composite: reach_composite_stage(&ReachCompositeSettings::default()),
         structure,
         placed,
@@ -400,6 +462,61 @@ fn add_sky(level: &Level, provider: &mut SourceProvider, scene: &mut Scene, mesh
     }
 }
 
+/// Reach's frame targets as B-8's layer stages use them: albedo and normal
+/// (frame 0, 1), the accumulation, the depth, the scene copy (frame 3).
+pub fn reach_layer_targets() -> LayerTargets {
+    use crate::app::model_preview::next::games::reach::level_frame::{ALBEDO_TARGET, NORMAL_TARGET, SCENE_COPY_TARGET};
+    use crate::app::model_preview::next::stages::desc::TargetRef;
+    LayerTargets { albedo: vec![ALBEDO_TARGET, NORMAL_TARGET], lit: vec![TargetRef::Hdr], depth: TargetRef::Depth, scene_copy: SCENE_COPY_TARGET }
+}
+
+/// B-8's slot in Reach's table: decorators draw with the single-pass stage
+/// (digest section 2, stage 4), decals after albedo (5) and static lighting
+/// (9), water at stage 11, the transparents' sort at 13.
+pub fn reach_slot(slot: FrameSlot) -> ReachSlot {
+    match slot {
+        FrameSlot::AlbedoFirst => ReachSlot::SinglePass,
+        FrameSlot::AlbedoDecals => ReachSlot::Albedo,
+        FrameSlot::StaticLightingDecals => ReachSlot::StaticLighting,
+        FrameSlot::Water => ReachSlot::Water,
+        FrameSlot::Transparents => ReachSlot::Transparents,
+    }
+}
+
+/// Append B-8's `layer` to `out` (its mesh and material ids moved past the
+/// scene's, as `Halo3Scene::add_layer` moves them), named `name`, its stages
+/// at Reach's slots.
+#[allow(clippy::too_many_arguments)]
+fn merge_layer(
+    out: &mut LevelScene,
+    layer: Layer,
+    name: &'static str,
+    layers: &mut Vec<&'static str>,
+    stages: &mut Vec<(ReachSlot, StageDesc)>,
+    shaders: &mut Vec<ShaderStage>,
+    notes: &mut Vec<String>,
+) {
+    let (mesh_base, instance_base, material_base) = (out.scene.meshes.len() as u32, out.scene.instances.len() as u32, out.scene.materials.len() as u32);
+    notes.extend(layer.notes.iter().map(|n| format!("{name}: {n}")));
+    for mut mesh in layer.scene.meshes {
+        for part in &mut mesh.desc.parts {
+            part.material = MaterialId(part.material.0 + material_base);
+        }
+        out.scene.bounds = out.scene.bounds.union(mesh.desc.bounds);
+        out.scene.meshes.push(mesh);
+    }
+    out.scene.materials.extend(layer.scene.materials);
+    for mut instance in layer.scene.instances {
+        instance.mesh.0 += mesh_base;
+        out.scene.instances.push(instance);
+    }
+    stages.extend(layer.stages.into_iter().map(|s| (reach_slot(s.slot), s.stage)));
+    shaders.extend(layer.shaders);
+    let instances = instance_base..out.scene.instances.len() as u32;
+    name_layer(out, layers.len() as u16, instances, mesh_base);
+    layers.push(name);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,6 +539,9 @@ mod tests {
     #[test]
     fn the_reach_frame_carries_its_decal_stage_and_composite() {
         let part = ReachPart {
+            materials: Vec::new(),
+            cubemaps: None,
+            shaders: Vec::new(),
             stages: vec![(ReachSlot::Albedo, albedo_decals_stage(LEVEL_TAGS))],
             composite: reach_composite_stage(&ReachCompositeSettings::default()),
             structure: StructureBuildStats::default(),
@@ -497,6 +617,43 @@ mod tests {
         a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(x, y)| x[..3] != y[..3]).count()
     }
 
+    /// For each group of instances, a camera framing them alone
+    /// (`aim_at_bounds`): prints how many are in the culled set and how many
+    /// pixels leaving them out changes; returns how many groups changed
+    /// their own view (structure may hide some).
+    #[allow(clippy::too_many_arguments)]
+    fn own_views_change(level: &Level, scene: &LevelScene, frame: &FrameDesc, gpu: &Gpu, caches: &mut ResourceCaches, groups: &[Vec<u32>], what: &str) -> usize {
+        let mut shown = 0;
+        for own in groups {
+            let bounds = own
+                .iter()
+                .map(|&i| {
+                    let instance = &scene.scene.instances[i as usize];
+                    scene.scene.meshes[instance.mesh.0 as usize].desc.bounds.transformed(&instance.transform)
+                })
+                .fold(Aabb::EMPTY, Aabb::union);
+            let near = super::super::scene_build::aim_at_bounds(&bounds);
+            let mut state = blam_sim::visibility::visibility_collection::CameraClusterState::default();
+            let culled = super::super::debug_frame::visible_level(level, scene, &near, SIZE, true, &mut state).visible;
+            let in_set = culled.instances.iter().filter(|(i, _)| own.contains(i)).count();
+            let near_view = near.view(SIZE);
+            let (with, _) = draw(gpu, caches, frame, &scene.scene, &culled, &near_view);
+            let rest = VisibleSet { instances: culled.instances.iter().copied().filter(|(i, _)| !own.contains(i)).collect(), objects: culled.objects.clone() };
+            let (without_it, _) = draw(gpu, caches, frame, &scene.scene, &rest, &near_view);
+            let changed = differing(&with, &without_it);
+            println!("  {what} {:?}: {} instances, {in_set} in the culled set, {changed} px differ without it", own.first(), own.len());
+            if changed > 0 {
+                shown += 1;
+            }
+        }
+        shown
+    }
+
+    /// Up to `count` instances tagged `tags`, each alone.
+    fn tagged(scene: &LevelScene, tags: DrawableTags, count: usize) -> Vec<Vec<u32>> {
+        scene.scene.instances.iter().enumerate().filter(|(_, i)| i.tags.intersects(tags)).take(count).map(|(i, _)| vec![i as u32]).collect()
+    }
+
     /// One level loaded, assembled and composed from the kit, drawn from its
     /// starting camera with every cluster through Reach's frame. Prints the
     /// structure's lighting paths, materials built and refused, objects
@@ -505,7 +662,7 @@ mod tests {
     /// error, a picture of few colours, and each control agreeing: the frame
     /// with the structure left out of the culled set, and (where objects
     /// were placed) with the objects left out, must differ.
-    fn reach_level_gate(scenario: &str, expect_per_vertex: bool, expect_fog: bool) {
+    fn reach_level_gate(scenario: &str, expect_per_vertex: bool, expect_fog: bool, expect_cubemaps: bool, expect_decals: bool) {
         let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);
         let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
         if !file.exists() {
@@ -603,32 +760,40 @@ mod tests {
                     picks.push(pick);
                 }
             }
-            let mut shown = 0;
-            for pick in picks.iter().take(8) {
-                let own: Vec<u32> = part.placed.instances.clone().filter(|&i| scene.scene.instances[i as usize].pick == *pick).collect();
-                let bounds = own
-                    .iter()
-                    .map(|&i| {
-                        let instance = &scene.scene.instances[i as usize];
-                        scene.scene.meshes[instance.mesh.0 as usize].desc.bounds.transformed(&instance.transform)
-                    })
-                    .fold(Aabb::EMPTY, Aabb::union);
-                let near = super::super::scene_build::aim_at_bounds(&bounds);
-                let mut state = blam_sim::visibility::visibility_collection::CameraClusterState::default();
-                let culled = super::super::debug_frame::visible_level(&level, &scene, &near, SIZE, true, &mut state).visible;
-                let in_set = culled.instances.iter().filter(|(i, _)| own.contains(i)).count();
-                let near_view = near.view(SIZE);
-                let (with, _) = draw(&gpu, &mut caches, &frame, &scene.scene, &culled, &near_view);
-                let rest = VisibleSet { instances: culled.instances.iter().copied().filter(|(i, _)| !own.contains(i)).collect(), objects: culled.objects.clone() };
-                let (without_it, _) = draw(&gpu, &mut caches, &frame, &scene.scene, &rest, &near_view);
-                let changed = differing(&with, &without_it);
-                println!("  object {pick:?}: {} instances, {in_set} in the culled set, {changed} px differ without it", own.len());
-                if changed > 0 {
-                    shown += 1;
-                }
-            }
+            let groups: Vec<Vec<u32>> = picks.iter().take(8).map(|pick| part.placed.instances.clone().filter(|&i| scene.scene.instances[i as usize].pick == *pick).collect()).collect();
+            let shown = own_views_change(&level, &scene, &frame, &gpu, &mut caches, &groups, "object");
             println!("  control: {shown} of {} objects tested change the picture", picks.len().min(8));
             assert!(shown > 0, "{scenario}: the objects' control agrees: no object changed its own view");
+        }
+        // Cubemaps by checksum: draws on a placed cubemap, and (where the
+        // level places any) the picture with every material on the default
+        // cube must differ.
+        let placed_cubes = scene.scene.instances.iter().filter(|i| part.cubemaps.as_ref().is_some_and(|t| t.choice(i.cluster, i.cubemap).is_some())).count();
+        println!("  cubemaps: {placed_cubes} instances bind a placed cubemap");
+        if expect_cubemaps {
+            assert!(placed_cubes > 0, "{scenario}: no instance binds a placed cubemap");
+            for material in &part.materials {
+                material.set_cubemaps(None);
+            }
+            let (default_cubes, _) = draw(&gpu, &mut caches, &frame, &scene.scene, &visible, &view);
+            for material in &part.materials {
+                material.set_cubemaps(part.cubemaps.clone());
+            }
+            let cubes = differing(&picture, &default_cubes);
+            println!("  control: {cubes} px differ with every material on the default cube");
+            assert!(cubes > 0, "{scenario}: the cubemaps' control agrees");
+        }
+        // Runtime decals and water: each tested from a camera framing it.
+        for (what, tags, expected) in [("decal", DrawableTags::DECAL.union(DrawableTags::DECAL_LIT).union(DrawableTags::DECAL_BUMP), expect_decals), ("water", DrawableTags::WATER, false)] {
+            let groups = tagged(&scene, tags, 6);
+            println!("  {what}s: {} instances in the scene", scene.scene.instances.iter().filter(|i| i.tags.intersects(tags)).count());
+            if groups.is_empty() {
+                assert!(!expected, "{scenario}: no {what} composed: {:?}", part.notes.iter().filter(|n| n.contains("layers") || n.contains("decals")).take(5).collect::<Vec<_>>());
+                continue;
+            }
+            let shown = own_views_change(&level, &scene, &frame, &gpu, &mut caches, &groups, what);
+            println!("  control: {shown} of {} {what}s change their own view", groups.len());
+            assert!(shown > 0, "{scenario}: the {what}s' control agrees: none changed its own view");
         }
         let fogged = part.layers.contains(&"reach screen fog");
         if fogged {
@@ -652,16 +817,16 @@ mod tests {
 
     #[test]
     fn forge_halo_composes_through_reachs_frame() {
-        reach_level_gate("levels\\multi\\forge_halo\\forge_halo", true, true);
+        reach_level_gate("levels\\multi\\forge_halo\\forge_halo", true, true, true, false);
     }
 
     #[test]
     fn m35_composes_through_reachs_frame() {
-        reach_level_gate("levels\\solo\\m35\\m35", true, false);
+        reach_level_gate("levels\\solo\\m35\\m35", true, false, false, true);
     }
 
     #[test]
     fn sword_slayer_composes_through_reachs_frame() {
-        reach_level_gate("levels\\multi\\20_sword_slayer\\20_sword_slayer", false, false);
+        reach_level_gate("levels\\multi\\20_sword_slayer\\20_sword_slayer", false, false, false, false);
     }
 }

@@ -10,10 +10,12 @@
 //!   full-screen vertex side;
 //! - [`level_frame`]: `render_scene`'s stage table for a level, the
 //!   depth-as-colour target, and the fog, bloom and gamma constants;
+//! - [`decals`]: runtime decals through the kit's decal blobs (LV-2);
 //! - [`level`]: a level's structure and sky as drawables (LV-2): their
 //!   vertices, and one material per resolved level pass with its values
 //!   from the level view (`next::level::halo2_compose` builds the scene).
 
+pub mod decals;
 pub mod level;
 pub mod level_frame;
 pub mod materials;

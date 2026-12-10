@@ -225,6 +225,12 @@ impl CeStructureShaders {
         made
     }
 
+    /// The kit's vertex stage `vertex` (a `vsh` file), translated once.
+    pub(super) fn vertex_text(&mut self, vertex: &'static str) -> Result<String, String> {
+        let vsh = &self.vsh;
+        self.vertex.entry(vertex).or_insert_with(|| kit_vertex_stage(vsh, vertex)).clone()
+    }
+
     fn make(&mut self, vertex: &'static str, pixel: &str) -> Result<Arc<CeLinkedPass>, String> {
         let vsh = &self.vsh;
         let vertex_text = self.vertex.entry(vertex).or_insert_with(|| kit_vertex_stage(vsh, vertex)).clone()?;

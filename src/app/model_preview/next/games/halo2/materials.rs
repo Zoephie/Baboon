@@ -404,6 +404,12 @@ impl H2PassMaterial {
         *self.block.lock().unwrap_or_else(PoisonError::into_inner) = bytes;
     }
 
+    /// The pass in a line, for a gate's breakdown: its vertex stage, pixel
+    /// shader key, blend and depth.
+    pub fn describe(&self) -> String {
+        format!("{:?} psh {:x} blend {:?} depth {:?}", self.pass.stage, self.pass.fragment.key(), self.pass.blend, self.pass.depth)
+    }
+
     /// The block as last baked (tests).
     pub fn block_bytes(&self) -> Vec<u8> {
         self.block.lock().unwrap_or_else(PoisonError::into_inner).clone()

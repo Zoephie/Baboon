@@ -16,6 +16,7 @@ use std::collections::HashMap;
 
 use super::layer::{EffectsLayer, particle_stage};
 use super::systems::ParticleSet;
+use crate::app::model_preview::common::camera::{PERSPECTIVE_FOV_Y, preview_center_radius};
 use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::functions::FunctionValues;
@@ -43,6 +44,8 @@ const DRAWN_MATCH: f64 = 0.98;
 const TOLERANCE: f32 = 1.5 / 255.0;
 /// The moment both sides show.
 const TIME: f32 = 2.0;
+/// How far the eye stands from the focus: inside every unset LOD's whole band.
+const EYE_DISTANCE: f32 = 8.0;
 
 /// The gated object (alpha-blended soft smoke at a null model's marker),
 /// and one reported beside it without gating (fire, whose systems may
@@ -118,6 +121,15 @@ fn compare_object(gpu: &Gpu, source: &crate::core::source::TagSource, model: &st
     let mut options = ShotOptions::new(GameId::Halo3);
     options.no_prt = true;
     options.time = TIME;
+    // A system's detail is nothing at its place and past 20 wu (unset LOD),
+    // and the fit puts the eye 1.1·r / tan(fov / 2) from the focus: a null
+    // model's radius is a hundredth of a unit, the eye inside the emitter.
+    // Zoomed out to EYE_DISTANCE from a focus two units up the plume.
+    let probe = shot_frame(source, &shot, &options);
+    let (_, radius) = preview_center_radius(&probe.frame.preview);
+    let fit = 1.1 * radius / (PERSPECTIVE_FOV_Y * 0.5).tan();
+    options.scale = Some(fit / EYE_DISTANCE);
+    options.focus = Some([0.0, 0.0, 2.0]);
     let gl = shoot(source, &[(shot.clone(), options.clone())]).remove(0).pixels;
     let loaded = shot_frame(source, &shot, &options);
     let frame = &loaded.frame;

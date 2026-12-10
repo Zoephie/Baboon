@@ -33,10 +33,11 @@
 //!   `rasterizer\default_2d` where it has none.
 
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use blam_sim::geometry::geometry_definitions::LevelMesh;
 use blam_sim::objects::object_lights_halo2::Halo2RenderLighting;
+use blam_sim::scenario::scenario_fog_halo2::Halo2RenderFog;
 use blam_sim::scenario::scenario_lightmap::PerVertexBlock;
 use blam_tags::bitmap::BitmapType;
 
@@ -50,7 +51,7 @@ use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey,
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::gpu::pipeline::CullKey;
 use crate::app::model_preview::next::gpu::{Filter, SamplerState, ShaderId, TextureKind};
-use crate::app::model_preview::next::scene::material::MaterialTexture;
+use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialPasses, PassRef, VertexKind};
 use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
@@ -250,6 +251,76 @@ pub fn object_extern_value(name: &str, record: Option<&Halo2RenderLighting>, spe
     })
 }
 
+/// What the planar fog pass reads of one view: its vertex rows (c12, c16,
+/// c14, c13 of `rasterizer_fog_set_vertex_constants` M `0x934BA0`) and the
+/// view's fog for its `FOG …` externs.
+#[derive(Debug, Clone, Default)]
+pub struct H2FogView {
+    pub rows: [[f32; 4]; 4],
+    pub fog: Halo2RenderFog,
+}
+
+/// The view's fog, shared by the planar fog materials and set each frame.
+pub type H2FogShared = Arc<Mutex<H2FogView>>;
+
+/// The planar fog pass's vertex rows for `fog` seen from `camera` looking
+/// along `forward` (3-h2-carryover §2.3), each `(xyz, w)` dotted with
+/// `(P, 1)`: c12 the atmospheric coordinate `(P·F − E·F − min₁)/(max₁ −
+/// min₁)`, c16 the secondary's, c14 the planar distance `(P·F − E·F −
+/// planar min distance)/Dmax`, c13 the depth below the plane `(d − N·P)/Hmax`.
+/// Denominators are floored at 1e-4.
+pub fn fog_rows(fog: &Halo2RenderFog, camera: [f32; 3], forward: [f32; 3]) -> [[f32; 4]; 4] {
+    let ef = camera[0] * forward[0] + camera[1] * forward[1] + camera[2] * forward[2];
+    let distance = |min: f32, max: f32| {
+        let range = (max - min).max(1e-4);
+        [forward[0] / range, forward[1] / range, forward[2] / range, -(min + ef) / range]
+    };
+    let planar = &fog.planar;
+    let dmax = planar.max_distance.max(1e-4);
+    let hmax = planar.max_depth.max(1e-4);
+    let n = &planar.plane;
+    [
+        distance(fog.atmospheric.start, fog.atmospheric.opaque),
+        distance(fog.secondary.start, fog.secondary.opaque),
+        [forward[0] / dmax, forward[1] / dmax, forward[2] / dmax, -(planar.min_distance + ef) / dmax],
+        [-n.i / hmax, -n.j / hmax, -n.k / hmax, n.d / hmax],
+    ]
+}
+
+/// A `FOG …` extern's value for `fog` (3-h2-carryover §2.3's table: the
+/// colours, their `adj` × density, the densities, the two blends and the
+/// planar eye density with their `adj` / `adj inv`); `None` for any other.
+/// The sky fog's density is its alpha `[inferred]`.
+pub fn fog_extern_value(name: &str, fog: &Halo2RenderFog) -> Option<[f32; 4]> {
+    let (d1, d2, dp) = (fog.atmospheric.max_density, fog.secondary.max_density, fog.planar.max_density);
+    let (b, a, e) = (fog.planar.atmospheric_planar_blend, fog.atmospheric_secondary_blend, fog.planar.eye_density);
+    let color = |c: [f32; 3], scale: f32| [c[0] * scale, c[1] * scale, c[2] * scale, 1.0];
+    Some(match name {
+        "FOG atmospheric color" => color(fog.atmospheric.color, 1.0),
+        "FOG atmospheric color adj" => color(fog.atmospheric.color, d1),
+        "FOG secondary color" => color(fog.secondary.color, 1.0),
+        "FOG secondary color adj" => color(fog.secondary.color, d2),
+        "FOG sky color" => color(fog.sky_fog_color, 1.0),
+        "FOG sky color adj" => color(fog.sky_fog_color, fog.sky_fog_alpha),
+        "FOG planar color" => color(fog.planar.color, 1.0),
+        "FOG planar color adj" => color(fog.planar.color, dp),
+        "FOG atmospheric max density" => [d1; 4],
+        "FOG secondary max density" => [d2; 4],
+        "FOG planar max density" => [dp; 4],
+        "FOG sky density" => [fog.sky_fog_alpha; 4],
+        "FOG atmospheric-planar blend" => [b; 4],
+        "FOG atmospheric-planar blend adj" => [b * d1; 4],
+        "FOG atmospheric-planar blend adj inv" => [(1.0 - b) * dp; 4],
+        "FOG atmospheric-secondary blend" => [a; 4],
+        "FOG atmospheric-secondary blend adj" => [a * d1; 4],
+        "FOG atmospheric-secondary blend adj inv" => [(1.0 - a) * d2; 4],
+        "FOG planar eye density" => [e; 4],
+        "FOG planar eye density adj" => [e * dp; 4],
+        "FOG planar eye density adj inv" => [(1.0 - e) * dp; 4],
+        _ => return None,
+    })
+}
+
 /// A lightmap page: one image of the lightmap tag's bitmap group, as
 /// stored (no sRGB decode, as every Halo 2 combine reads stored values).
 pub struct H2LightmapSource {
@@ -283,8 +354,14 @@ impl TextureSource for H2LightmapSource {
 /// bilinear and clamped `[inferred: the address mode was not read]`.
 pub fn lightmap_texture(source: &TagSource, path: &str, image: usize) -> MaterialTexture {
     let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
+    bitmap_texture(source, path, image, sampler)
+}
+
+/// Image `image` of the 2D bitmap `path` as stored (its own mips), sampled
+/// by `sampler` (a decal's bitmap too).
+pub fn bitmap_texture(source: &TagSource, path: &str, image: usize, sampler: SamplerState) -> MaterialTexture {
     MaterialTexture {
-        key: TextureKey::new(&format!("<halo2 lightmap {path}>"), image as u32),
+        key: TextureKey::new(&format!("<halo2 bitmap {path}>"), image as u32),
         sampler,
         source: Arc::new(H2LightmapSource { source: source.clone(), path: path.to_owned(), image }),
     }
@@ -324,12 +401,16 @@ pub struct H2LevelPassMaterial {
     object_externs: Vec<(u32, usize, String)>,
     specular_brightness: f32,
     placement: H2Placement,
+    /// The shader's transparent sort layer (`H2LevelShader::sort_layer`).
+    sort_layer: u8,
     /// The object function outputs the pass's animations read: a sky's
     /// shader functions are forced to 1 at draw (1-h2-level §4.1); none
     /// elsewhere.
     outputs: [f32; 4],
     instances: H2Instances,
     default_lightmap: MaterialTexture,
+    /// The view's fog, for a planar fog pass's rows and `FOG …` externs.
+    fog: Option<H2FogShared>,
 }
 
 impl H2LevelPassMaterial {
@@ -338,9 +419,27 @@ impl H2LevelPassMaterial {
         level_pass: &H2LevelPass,
         entry: EntryName,
         specular_brightness: f32,
+        sort_layer: u8,
         placement: H2Placement,
         instances: H2Instances,
         default_lightmap: MaterialTexture,
+    ) -> Result<Self, String> {
+        Self::with_externs(level_pass, entry, specular_brightness, sort_layer, placement, instances, default_lightmap, &[], None)
+    }
+
+    /// [`Self::new`] with `externs`' textures bound to the stages its pass
+    /// gives those externs (the fog's gradients), and the view's `fog`.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::app::model_preview) fn with_externs(
+        level_pass: &H2LevelPass,
+        entry: EntryName,
+        specular_brightness: f32,
+        sort_layer: u8,
+        placement: H2Placement,
+        instances: H2Instances,
+        default_lightmap: MaterialTexture,
+        externs: &[(&str, MaterialTexture)],
+        fog: Option<H2FogShared>,
     ) -> Result<Self, String> {
         let pass = &level_pass.pass;
         let stages = level_pass_stages(pass)?;
@@ -358,7 +457,14 @@ impl H2LevelPassMaterial {
             interface: Some(stages.interface.clone()),
             state,
         };
-        let textures = pass_textures(pass, &stages.interface);
+        let mut textures = pass_textures(pass, &stages.interface);
+        for (slot, name) in &level_pass.extern_textures {
+            let Some((_, texture)) = externs.iter().find(|(known, _)| known == name) else { continue };
+            let binding = format!("s{slot}");
+            if let Some(at) = stages.interface.textures.iter().position(|b| b.name == binding) {
+                textures[at] = texture.clone();
+            }
+        }
         let lightmap_place = level_pass.lightmap_slot.and_then(|slot| {
             let name = format!("s{slot}");
             stages.interface.textures.iter().position(|binding| binding.name == name)
@@ -374,9 +480,11 @@ impl H2LevelPassMaterial {
             object_externs: level_pass.object_externs.clone(),
             specular_brightness,
             placement,
+            sort_layer,
             outputs: if sky { [1.0; 4] } else { [0.0; 4] },
             instances,
             default_lightmap,
+            fog,
         })
     }
 
@@ -416,13 +524,18 @@ impl H2LevelPassMaterial {
             Some(record) if self.pass.stage.is_lightmap() => (record.primary_direction, record.secondary_direction),
             _ => (self.pass.light_direct, self.pass.light_indirect),
         };
+        let fog = self.fog.as_ref().map(|shared| shared.lock().unwrap_or_else(PoisonError::into_inner).clone());
         let mut constants: HashMap<u32, [f32; 4]> = HashMap::with_capacity(self.pass.constants.len());
         for (register, value) in &self.pass.constants {
             let mut value = *value;
             self.pass.animate_constant(*register, &mut value, clock);
             for (changed, component, name) in &self.object_externs {
+                let filled = match &fog {
+                    Some(view) if name.starts_with("FOG ") => fog_extern_value(name, &view.fog),
+                    _ => object_extern_value(name, lighting, self.specular_brightness),
+                };
                 if changed == register
-                    && let Some(filled) = object_extern_value(name, lighting, self.specular_brightness)
+                    && let Some(filled) = filled
                 {
                     value[*component] = filled[*component];
                 }
@@ -446,6 +559,7 @@ impl H2LevelPassMaterial {
                 "u_light_direct" => direct.to_vec(),
                 "u_light_indirect" => indirect.to_vec(),
                 "zwriteout" => vec![1.0; 4],
+                "u_fog_rows" => fog.as_ref()?.rows.as_flattened().to_vec(),
                 _ if name == DEPTH_BIAS_MEMBER => vec![self.pass.depth_bias],
                 _ if name == PIN_FAR_MEMBER => vec![pin],
                 _ => {
@@ -510,6 +624,12 @@ impl MaterialPasses for H2LevelPassMaterial {
 
     fn blend_constant(&self, entry: EntryName) -> Option<[f64; 4]> {
         if entry == self.entry { self.blend_constant } else { None }
+    }
+
+    /// The transparent sort's layer first (`rasterizer_transparent_geometry`
+    /// comparator M `0x9336F0`: sort layer ascending, then far to near).
+    fn sort_layer(&self) -> SortLayer {
+        SortLayer(self.sort_layer)
     }
 }
 

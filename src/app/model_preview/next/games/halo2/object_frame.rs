@@ -566,6 +566,47 @@ pub(super) mod tests {
                 for (owned, line) in lines.iter().take(12) {
                     eprintln!("NOTE {model}:   {owned} differing pixels: {line}");
                 }
+                // Per pass, not exclusive (a texaccum pass touches every pixel
+                // its material's later layers read): the differing pixels the
+                // pass changes, and over them the mean of ours − GL per channel
+                // (darker or brighter, and in which hue), with the pass's layer,
+                // stage and blend.
+                let desc_mesh = &built.scene.meshes[0].desc;
+                let mut passes = Vec::new();
+                for (index, (owner, material)) in built.materials.iter().enumerate() {
+                    let parts = desc_mesh.parts.iter().filter(|part| part.material.0 as usize != index).cloned().collect();
+                    let scene = Scene {
+                        meshes: vec![MeshEntry { desc: MeshDesc { parts, ..desc_mesh.clone() } }],
+                        instances: built.scene.instances.clone(),
+                        objects: Vec::new(),
+                        materials: built.materials.iter().map(|(_, material)| MaterialEntry { passes: material.clone() }).collect(),
+                        constants: Default::default(),
+                        bounds: built.scene.bounds,
+                    };
+                    let (missing, _) = draw_in(gpu, caches, desc, &scene, view);
+                    let (mut touched, mut wrong, mut sum) = (0usize, 0usize, [0i64; 3]);
+                    for at in 0..ours.len() / 4 {
+                        if ours[at * 4..at * 4 + 4] == missing[at * 4..at * 4 + 4] {
+                            continue;
+                        }
+                        touched += 1;
+                        if differs(at) {
+                            wrong += 1;
+                            for (c, total) in sum.iter_mut().enumerate() {
+                                *total += i64::from(ours[at * 4 + c]) - i64::from(gl[at * 4 + c]);
+                            }
+                        }
+                    }
+                    if wrong > 0 {
+                        let mean = sum.map(|total| total as f64 / wrong as f64);
+                        let path = frame.preview.materials.get(*owner).map_or("?", |known| known.shader_path.as_str());
+                        passes.push((wrong, format!("{path} {} {}: touches {touched}, mean ours−GL {mean:.1?}", material.entry().0, material.describe())));
+                    }
+                }
+                passes.sort_by(|a, b| b.0.cmp(&a.0));
+                for (wrong, line) in passes.iter().take(16) {
+                    eprintln!("NOTE {model}:   pass: {wrong} differing: {line}");
+                }
             }
 
             #[test]

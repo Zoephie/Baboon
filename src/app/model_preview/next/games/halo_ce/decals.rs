@@ -27,7 +27,7 @@ use super::level_view::CeLevelView;
 use super::materials::{image_texture, put_register, solid};
 use super::structure::{CeLinkedPass, CeStructureBuilder, put_view};
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage};
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, DepthBiasKey};
+use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey, DepthBiasKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
 use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
 use crate::app::model_preview::next::scene::material::MaterialTexture;
@@ -161,6 +161,9 @@ pub fn decal_state(function: u8) -> PassState {
         depth_compare: CompareKey::new(wgpu::CompareFunction::GreaterEqual),
         bias: DepthBiasKey::new(DECAL_DEPTH_BIAS, 0.0),
         write_mask: [mask; 4],
+        // `_rasterizer_decals_begin`: cull CCW, as the structure's passes
+        // (the decal fan is CW from the front, as structure triangles are).
+        cull: CullKey::BACK,
         ..PassState::opaque()
     }
 }
@@ -393,6 +396,8 @@ mod tests {
         assert_eq!((decal_entry(2), decal_entry(3), decal_entry(0), decal_entry(1), decal_entry(4)), (DECAL_EARLY, DECAL_EARLY, DECAL_LATE, DECAL_LATE, DECAL_WATER));
         let state = decal_state(3);
         assert!(!state.depth_write && state.bias != DepthBiasKey::NONE);
+        assert_eq!(state.cull, CullKey::BACK, "culled CCW as the game does, the structure's own rule");
+        assert_eq!(state.cull, crate::app::model_preview::next::games::halo_ce::structure::fog_pass_state().cull, "decals cull as the structure's passes");
     }
 
     /// 36-byte records: position, the `(a, r, g, b)` colour as RGBA, uv.
@@ -414,6 +419,7 @@ mod tests {
             color: [255, 51, 102, 0],
             vertices: vec![Halo1DecalVertex { position: [1.0, 2.0, 3.0], texcoord: [0.5, 0.25] }],
             indices: vec![0, 0, 0],
+            triangle_normals: vec![[0.0, 0.0, 1.0]],
             wrapped_polygons: 0,
             radius: 1.0,
         };

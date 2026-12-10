@@ -2,9 +2,13 @@
 //! its material shaders' techniques translated with the wgpu back end
 //! ([`shaders`]), its materials ([`materials`]) and object frame matched
 //! against the GL preview ([`object_frame`]), and the level frame's stage
-//! table and what a level draw reads ([`level_frame`]).
+//! table and what a level draw reads ([`level_frame`]), and a level's
+//! placed objects and sky ([`objects`]).
 
+pub mod fog;
 pub mod level_frame;
+pub mod lights;
 pub mod materials;
 pub mod object_frame;
+pub mod objects;
 pub mod shaders;

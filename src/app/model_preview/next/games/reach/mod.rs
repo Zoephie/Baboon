@@ -6,6 +6,7 @@
 //! level's structure ([`level`]) and placed objects ([`objects`]) for the
 //! level view (LV-R, `next/level/reach_compose.rs`).
 
+pub mod decorators;
 pub mod level;
 pub mod level_frame;
 pub mod lightmaps;

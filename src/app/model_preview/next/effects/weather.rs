@@ -474,7 +474,7 @@ mod tests {
         let reader = TagReader::new(&source);
         let camera = [0.0, 0.0, 10.0];
         let mut set = weather_set(&reader, &definitions, GameId::Halo3, &snow.effect.path, camera).expect("the snow reads");
-        set.advance_to(STILL_TIME, camera);
+        set.advance_still(STILL_TIME);
         println!("snowbound: {} has {} systems", snow.effect.path, set.len());
         let looking = |eye: [f32; 3]| FreeCamera { position: RealPoint3d { x: eye[0], y: eye[1], z: eye[2] }, yaw: 0.0, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([640, 360]);
         let mut scene = Scene::default();

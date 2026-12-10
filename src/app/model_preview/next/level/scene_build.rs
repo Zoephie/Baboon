@@ -152,7 +152,7 @@ impl LevelScene {
             return reach.frame();
         }
         if let (Some(halo4), DebugColour::Game) = (&self.halo4, colour) {
-            return halo4.frame.clone();
+            return halo4.frame_now();
         }
         if let (Some(halo2), DebugColour::Game) = (&self.halo2, colour) {
             return halo2.frame();
