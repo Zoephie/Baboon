@@ -10,9 +10,10 @@
 //!   `Code_26` taken as the view's `render_fog` sky, `[inferred]`), each
 //!   light with a `lens flare`, at most 64; and (G-FL) scenario lights with a
 //!   `lens flare` (`light_submit_lens_flares` M `0x8EC8C0`, the engine's
-//!   `scenario_light_lens_flares`), fixed in the world. Object attachment
-//!   lights' and effects' flares are not composed (their markers are not
-//!   placed here).
+//!   `scenario_light_lens_flares`), fixed in the world. Objects' flares
+//!   (attachments, their lights', their effects' parts) come from
+//!   `games::halo2::objects` at the rest pose's markers (G-H2d), as light
+//!   sources.
 //! - **One material per reflection**: the pixel shader reads its colour and
 //!   alpha (`color0`, `c16`) and the tint (`tint_factor.w`, `c17`) as
 //!   constants set per sprite (`lens_flare_draw_callback` M `0x92C920`:
@@ -777,7 +778,11 @@ mod tests {
             bounds: Aabb { min: [-10.0; 3], max: [20.0; 3] },
             meshes: vec![MeshEntry { desc: wall.clone() }, MeshEntry { desc: flare.clone() }],
             materials: vec![MaterialEntry { passes: Arc::new(PlainMaterial::new([0.2, 0.2, 0.2, 1.0])) }, MaterialEntry { passes: Arc::clone(&material) }],
-            instances: vec![place(0, wall_y, DrawableTags::ALL), place(1, 0.0, super::super::screen::H2_SCREEN)],
+            // STRUCTURE, not ALL: `scene::cull` skips every instance with a
+            // rig bit (ALL holds them all), so a wall tagged ALL was never
+            // drawn and the depth stayed clear (stretch 5 run 7: 353 px both
+            // ways).
+            instances: vec![place(0, wall_y, DrawableTags::STRUCTURE), place(1, 0.0, super::super::screen::H2_SCREEN)],
             ..Scene::default()
         };
         // `harness::shot::shoot` takes a frame as settled when no pipeline
@@ -858,9 +863,13 @@ mod tests {
                     }
                 }
             }
-            (count, outside)
+            (count, outside, off.stats.draws, off.ldr[((64 * 128 + 64) * 4)..((64 * 128 + 64) * 4 + 4)].to_vec())
         };
-        let ((hidden, hidden_outside), (open, open_outside)) = (changed(0.0), changed(50.0));
+        let ((hidden, hidden_outside, wall_draws, wall_centre), (open, open_outside, aside_draws, aside_centre)) = (changed(0.0), changed(50.0));
+        // The wall must be drawn where it stands in view, filling the centre
+        // (else the hidden case proves nothing), and culled when moved aside.
+        assert!(wall_draws > 0 && wall_centre != aside_centre, "the wall in view is drawn ({wall_draws} draws, centre {wall_centre:?} against {aside_centre:?})");
+        assert_eq!(aside_draws, 0, "the wall moved aside is out of view");
         println!("h2 flare occlusion gate: {hidden} pixels change behind the wall ({hidden_outside} outside the sprite), {open} with it moved aside ({open_outside} outside)");
         assert_eq!(open_outside, 0, "the flare changes only pixels of its sprite");
         assert!(open > 20, "in view the flare draws");

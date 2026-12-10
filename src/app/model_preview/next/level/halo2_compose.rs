@@ -75,7 +75,8 @@
 //! reflection, drawn by an `h2 lens flares` stage before the postprocess
 //! for the sky the view's fog draws (`render_scene` step 26); and the
 //! scenario lights' flares (G-FL, `light_submit_lens_flares`), drawn
-//! whatever the sky.
+//! whatever the sky; and objects' flares at rest (G-H2d,
+//! `games::halo2::objects`), drawn as the scenario lights' are.
 //!
 //! Dynamic lights (W9d, `games::halo2::dynamic_lights`): the scenario's
 //! light volumes and the objects' light attachments that shine (sphere
@@ -145,6 +146,7 @@ use crate::app::model_preview::next::games::halo2::patchy_fog::{H2PatchyShared, 
 use crate::app::model_preview::next::games::halo2::screen::{LINEAR_CLAMP, screen_instance, screen_quad};
 use crate::app::model_preview::next::games::halo2::shadows::H2ShadowShared;
 use crate::app::model_preview::next::games::halo2::rest_pose::{rest_skinning, skin_vertices};
+use crate::app::model_preview::next::games::halo2::objects::{H2ObjectFlare, object_flares, posed_markers};
 use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{
@@ -360,6 +362,9 @@ pub struct Halo2Counts {
     /// their reflections built (G-FL2).
     pub lens_flare_scenario_lights: usize,
     pub lens_flare_light_reflections: usize,
+    /// Objects' flares submitted at rest and their reflections built (G-H2d).
+    pub lens_flare_objects: usize,
+    pub lens_flare_object_reflections: usize,
     /// Dynamic sphere lights placed (W9d), those reaching a receiver, and
     /// the receivers (one per light and structure copy or object); frustum
     /// lights left out, lights in no cluster, and object lights out at rest.
@@ -436,6 +441,10 @@ pub struct Halo2Part {
     /// Each scenario light reflection's `light volumes` index and instance
     /// (G-FL2; also in [`Self::lens_flares`]).
     pub light_flares: Vec<(usize, u32)>,
+    /// Objects' flares at rest (G-H2d) and each reflection's source (index in
+    /// `object_flare_sources`) and instance (also in [`Self::lens_flares`], as [`LIGHT_FLARE`]).
+    pub object_flare_sources: Vec<H2ObjectFlare>,
+    pub object_flares: Vec<(usize, u32)>,
     /// The dynamic lights placed and their receivers' instances (W9d).
     pub lights: Vec<H2DynamicLight>,
     pub light_receivers: Range<u32>,
@@ -966,10 +975,13 @@ struct ObjectRecord {
 }
 
 /// An object's model as the dynamic lights read it (W9d): each drawn
-/// batch's shader and index range, and the model's markers (default pose).
+/// batch's shader and index range, and the model's markers (rest pose, G-H2d).
 struct ModelLightData {
     batches: Vec<(String, u32, u32)>,
     markers: Vec<crate::app::model_preview::data::RenderModelPreviewMarker>,
+    /// The object preview's flares of the model (G-H2d) and the rest pose's skinning rows.
+    flares: Vec<crate::app::model_preview::h2::lights::H2FlareAt>,
+    rows: Option<Arc<[[f32; 4]]>>,
 }
 
 /// Builds materials, each (shader, use, mode, pass) once.
@@ -1885,6 +1897,8 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     // view's sky.
     let mut lens_flares: Vec<(u16, u32)> = Vec::new();
     let mut light_flares: Vec<(usize, u32)> = Vec::new();
+    let mut object_flare_sources: Vec<H2ObjectFlare> = Vec::new();
+    let mut object_flare_instances: Vec<(usize, u32)> = Vec::new();
     {
         use blam_sim::render::render_lens_flares_halo2::{LensFlareDefinition, halo2_lens_flare_load, read_sky_lens_flares};
         use blam_sim::tag_files::TagProvider as _;
@@ -1992,6 +2006,42 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
                 }
             }
         }
+        // Objects' flares at rest (G-H2d, `games::halo2::objects`): their
+        // `lens_flare` attachments (`render_submit.cpp` S 0x8208A0), their
+        // lights' (`light_submit_lens_flares` S 0x9F7E00) and their effects'
+        // `lens_flare` parts, at the rest pose's markers; fixed in the world.
+        if let Some(library) = &library {
+            for record in &object_records {
+                for flare in object_flares(record.object, &record.light.flares, record.light.rows.as_deref(), &record.transform, record.state.as_deref()) {
+                    let definition = definitions
+                        .entry(flare.submit.flare.path.to_ascii_lowercase())
+                        .or_insert_with(|| match halo2_lens_flare_load(&mut provider, &flare.submit.flare) {
+                            Ok(d) => Some(Arc::new(d)),
+                            Err(why) => {
+                                notes.push(format!("object flares: {why}"));
+                                None
+                            }
+                        })
+                        .clone();
+                    let Some(definition) = definition else { continue };
+                    let source = object_flare_sources.len();
+                    for reflection in 0..definition.reflections.len() {
+                        match H2LensFlareMaterial::new_light(library, &tag_source, flare.submit.clone(), Arc::clone(&definition), reflection) {
+                            Ok(material) => {
+                                let at = flare_instance(out, &mut local_mesh, material);
+                                lens_flares.push((LIGHT_FLARE, at));
+                                object_flare_instances.push((source, at));
+                                counts.lens_flare_reflections += 1;
+                                counts.lens_flare_object_reflections += 1;
+                            }
+                            Err(why) => notes.push(format!("object flare: {why}")),
+                        }
+                    }
+                    counts.lens_flare_objects += 1;
+                    object_flare_sources.push(flare);
+                }
+            }
+        }
     }
     counts.materials = out.scene.materials.len();
     timings.step("halo2 lens flares");
@@ -2023,6 +2073,8 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         portals: Arc::new(level.portals.clone()),
         lens_flares,
         light_flares,
+        object_flare_sources,
+        object_flares: object_flare_instances,
         lights,
         light_receivers,
         receivers,
@@ -2117,7 +2169,7 @@ fn structure_mesh(
 /// The level's dynamic lights (W9d, `games::halo2::dynamic_lights`): the
 /// scenario's light volumes (`light_new_from_scenario`, value 1) and each
 /// drawn object's `light` attachments (`sub_8EB720`, valued by the
-/// attachment's function at rest, at its marker in the model's default
+/// attachment's function at rest, at its marker in the model's rest
 /// pose), kept when they draw (`sub_6BBFE0`: on, not first-person only, in a
 /// cluster) and are spheres (frustum lights are counted and left out).
 /// `no illumination` lights draw nothing `[inferred: the flag's own text;
@@ -2530,6 +2582,10 @@ fn model_mesh(
         }
         _ => (None, Aabb { min: preview.bounds_min, max: preview.bounds_max }),
     };
+    let rows: Option<Arc<[[f32; 4]]>> = match &pose {
+        Some(Ok(skinning)) => Some(Arc::from(skinning.rows.as_slice())),
+        _ => None,
+    };
     let mut parts = Vec::new();
     let mut batches = Vec::new();
     for batch_index in visible_batch_indices(preview, &state) {
@@ -2564,7 +2620,7 @@ fn model_mesh(
             bounds: posed_bounds,
         },
         parts: count,
-        light: ModelLightData { batches, markers: preview.markers.clone() },
+        light: ModelLightData { batches, markers: posed_markers(&preview.markers, rows.as_deref()), flares: preview.h2.flares.clone(), rows },
         functions: data.object_functions.clone(),
         geometry_id: data.geometry_id,
         pose: pose.map(|pose| pose.map(|skinning| format!("{}@{}", skinning.clip, skinning.frame))),

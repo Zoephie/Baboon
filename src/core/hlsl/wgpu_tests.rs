@@ -298,3 +298,40 @@ fn wgpu_a_texture_nothing_samples_is_not_bound() {
     let gl = translated(source, "main_ps", Stage::Pixel, &TranslateOptions::default()).unwrap();
     assert!(gl.source.contains("uniform sampler2D unused;"), "{}", gl.source);
 }
+
+/// Code after a `return` is not written on wgpu: naga's front end culls it
+/// but keeps the expressions it built for it, and its validator refuses a
+/// call's result no statement visits ("Expression not visited by the
+/// appropriate statement"). Halo 4's `srf_ward` defines
+/// `DISABLE_SHARPEN_FALLOFF`, so `sh.fxh`'s `LinearSHClampedCosineConvolution`
+/// returns before an `if` whose branch calls `sample2D`; this is its shape.
+/// Controls: the OpenGL text keeps the dead `if`, and the wgpu text with a
+/// dead call put back is refused by naga.
+#[test]
+fn wgpu_code_after_a_return_is_not_written() {
+    let source = "float4 tint; Texture2D t; SamplerState s;\n\
+        float half_of(float x) { return x * 0.5; }\n\
+        float conv(float4 sh, float3 n, bool notProbe) {\n\
+            const float c0 = 0.28;\n\
+            float f = half_of(dot(sh, float4(n, c0)));\n\
+            return saturate(f);\n\
+            if (!notProbe) { float g = dot(sh, float4(n * 2, c0)); return saturate(g); }\n\
+            else { float g = dot(sh, float4(n, 1)); { float h = g * 2; return half_of(t.Sample(s, float2(g, h)).x); } }\n\
+        }\n\
+        float4 main_ps(float2 uv : TEXCOORD0) : SV_Target { return conv(tint, float3(uv, 1), uv.x > 0.5); }\n";
+    let done = checked(source, "main_ps", Stage::Pixel);
+    assert!(!done.source.contains("!l_notProbe"), "{}", done.source);
+    assert!(done.interface.as_ref().unwrap().textures.is_empty(), "the dead branch's texture is not bound: {}", done.source);
+    let gl = translated(source, "main_ps", Stage::Pixel, &TranslateOptions::default()).unwrap();
+    assert!(gl.source.contains("!l_notProbe"), "the OpenGL text is unchanged: {}", gl.source);
+    // The helper as the translation names it, and a dead call to it.
+    let call = done.source.find("half_of(").unwrap_or_else(|| panic!("no helper: {}", done.source));
+    let start = done.source[..call].rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).map_or(0, |i| i + 1);
+    let helper = done.source[start..call + "half_of".len()].to_owned();
+    let at = done.source.find("return clamp(l_f").unwrap_or_else(|| panic!("no saturate return: {}", done.source));
+    let end = at + done.source[at..].find('\n').unwrap() + 1;
+    let mut dead = done.source.clone();
+    dead.insert_str(end, &format!("if (!l_notProbe) {{ return {helper}(l_f); }}\n"));
+    let error = naga_check(&dead, Stage::Pixel).expect_err("naga refuses a call after a return");
+    assert!(error.contains("not visited"), "{error}\n{dead}");
+}

@@ -29,6 +29,8 @@
 //!   target 10, the blur, and the apply on what lies under it (G-H2b);
 //! - [`rest_pose`]: placed objects posed as they rest in a still level, the
 //!   engine's rule sampled through the object preview's animation (G-H2c);
+//! - [`objects`]: placed objects' markers in their rest pose and the lens
+//!   flares they submit (G-H2d);
 //! - [`level`]: a level's structure and sky as drawables (LV-2): their
 //!   vertices, and one material per resolved level pass with its values
 //!   from the level view (`next::level::halo2_compose` builds the scene).
@@ -41,6 +43,7 @@ pub mod level;
 pub mod level_frame;
 pub mod materials;
 pub mod object_frame;
+pub mod objects;
 pub mod patchy_fog;
 pub mod rest_pose;
 pub mod screen;

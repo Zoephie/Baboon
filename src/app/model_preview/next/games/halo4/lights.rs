@@ -21,9 +21,11 @@
 //! `Diffuse Contribution` (H4-A: def +198 / +199 → light datum +95 / +96,
 //! `MidnightLightFromDefinition` M 0x1408DD5A0), 1 or 0. The technique is
 //! H4-A's `screen_space_technique()` (gobo·1 + shadow·2 + spot·4 +
-//! specular·8, the same function) with the shadow bit dropped
-//! ([`drawn_technique`]): light shadow maps are not drawn here [deviation,
-//! named]. Forward spots are `super::forward_lights`'.
+//! specular·8, the same function); the shadow bit only where the light has
+//! its map ([`shadowed_technique`]: `super::light_shadows`, which draws a
+//! shadowed spot on its own quad after its map, and fills
+//! `ps_screen_space_light_constants[10..14]`, the Poisson taps and
+//! `ps_shadow_depth_map`). Forward spots are `super::forward_lights'`.
 //!
 //! # Gobos (`RenderSpotlight` X `0x83ADEC20`, screen-space branch)
 //!
@@ -108,12 +110,19 @@ pub fn dynamic_lit_light(light: &Halo4DynamicLight) -> Option<H4LitLight> {
     })
 }
 
-/// The technique a Dynamic light draws with here: H4-A's
-/// `screen_space_technique()` less the shadow bit (2), which this renderer
-/// does not draw, and less the gobo bit (1) unless `gobo` (its bitmap was
-/// found: see [`H4Gobo::of`]).
+/// The technique a Dynamic light draws with when it has no shadow map:
+/// [`shadowed_technique`] without one.
 pub fn drawn_technique(light: &Halo4DynamicLight, gobo: bool) -> usize {
-    usize::from(light.screen_space_technique() & if gobo { 0b1101 } else { 0b1100 })
+    shadowed_technique(light, gobo, false)
+}
+
+/// The technique a Dynamic light draws with here: H4-A's
+/// `screen_space_technique()` less the gobo bit (1) unless `gobo` (its
+/// bitmap was found: see [`H4Gobo::of`]) and less the shadow bit (2) unless
+/// `shadow` (its map is drawn: `super::light_shadows::H4LightShadow::of`).
+pub fn shadowed_technique(light: &Halo4DynamicLight, gobo: bool, shadow: bool) -> usize {
+    let mask = 0b1100 | u8::from(gobo) | (u8::from(shadow) << 1);
+    usize::from(light.screen_space_technique() & mask)
 }
 
 fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -238,12 +247,13 @@ fn light_state(subtract: bool) -> PassState {
     }
 }
 
-/// The sampler slot a screen light's texture shares: the G-buffer and depth
-/// (point, clamped) 0, the gobo its own 2 (its tile behaviour's), the rest
-/// (white constants) 1.
+/// The sampler slot a screen light's texture shares: the G-buffer, depth
+/// and the light's shadow map (point, clamped) 0, the gobo its own 2 (its
+/// tile behaviour's), the rest (white constants) 1.
 pub fn light_sampler_group(name: &str) -> u32 {
     match name {
         "depth_samplerTexture" | "albedo_samplerTexture" | "normal_samplerTexture" => 0,
+        name if name.starts_with("ps_shadow_depth_map") => 0,
         "gobo_samplerTexture" => 2,
         _ => 1,
     }
@@ -285,6 +295,8 @@ pub struct H4ScreenLight {
     exposure: Arc<H4Exposure>,
     /// A spot's gobo (drawn when the technique has the gobo bit).
     gobo: Option<H4Gobo>,
+    /// A shadowed spot's map (read when the technique has the shadow bit).
+    shadow: Option<super::light_shadows::H4LightShadow>,
 }
 
 impl H4ScreenLight {
@@ -296,7 +308,40 @@ impl H4ScreenLight {
         let vertex = light_vertex_stage();
         let subtract = !light.color.iter().any(|channel| *channel > 0.0);
         let pass = PassRef { vertex: vertex.id(), fragment: Some(fragment.id()), layout: screen_layout().id(), interface: Some(interface.clone()), state: light_state(subtract) };
-        Ok(Self { light, vertex, fragment, pass, interface, exposure: Arc::new(H4Exposure::preview()), gobo: None })
+        Ok(Self { light, vertex, fragment, pass, interface, exposure: Arc::new(H4Exposure::preview()), gobo: None, shadow: None })
+    }
+
+    /// A light with stand-in stages and no interface (no kit): for tests of
+    /// what is built around it.
+    #[cfg(test)]
+    pub fn for_tests(light: H4LitLight) -> Self {
+        let vertex = light_vertex_stage();
+        let fragment = ShaderStage {
+            label: "halo4 screen light stand-in",
+            source: StageSource::Wgsl(Arc::from("@fragment\nfn fs_stand_in() -> @location(0) vec4<f32> {\n    return vec4<f32>(0.0);\n}\n")),
+            entry: "fs_stand_in".to_owned(),
+        };
+        let interface = Arc::new(WgpuInterface::default());
+        let pass = PassRef { vertex: vertex.id(), fragment: Some(fragment.id()), layout: screen_layout().id(), interface: Some(interface.clone()), state: light_state(false) };
+        Self { light, vertex, fragment, pass, interface, exposure: Arc::new(H4Exposure::preview()), gobo: None, shadow: None }
+    }
+
+    /// The light reading `shadow`'s map (its technique must carry the
+    /// shadow bit).
+    #[must_use]
+    pub fn with_shadow(mut self, shadow: Option<super::light_shadows::H4LightShadow>) -> Self {
+        self.shadow = shadow;
+        self
+    }
+
+    /// Its shadow, when it reads a map.
+    pub fn shadow(&self) -> Option<&super::light_shadows::H4LightShadow> {
+        self.shadow.as_ref()
+    }
+
+    /// Its shadow, for the layer to point at the map's target.
+    pub fn shadow_mut(&mut self) -> Option<&mut super::light_shadows::H4LightShadow> {
+        self.shadow.as_mut()
     }
 
     /// The light projecting `gobo` (its technique must carry the gobo bit).
@@ -336,6 +381,11 @@ impl H4ScreenLight {
             if let Some(gobo) = &self.gobo {
                 constants[7..10].copy_from_slice(&gobo.rows);
             }
+            if let Some(shadow) = &self.shadow {
+                constants[10..13].copy_from_slice(&shadow.rows);
+                constants[13][0] = shadow.projection[0];
+                constants[13][1] = shadow.projection[1];
+            }
             constants
         });
         for member in &block.members {
@@ -343,6 +393,16 @@ impl H4ScreenLight {
                 "ps_screen_space_light_constants" => {
                     if let Some(constants) = constants {
                         write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::FloatArray(constants.to_vec())));
+                    }
+                }
+                "ps_midgraph_poisson_shadow_taps" => {
+                    if let Some(shadow) = &self.shadow {
+                        write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::FloatArray(shadow.taps.clone())));
+                    }
+                }
+                "ps_midgraph_poisson_shadow_info" => {
+                    if let Some(shadow) = &self.shadow {
+                        write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::Floats(shadow.info)));
                     }
                 }
                 "ps_worldspace_normal_axis" => write_mat3(&mut bytes, member, &normal_axis(&camera_to_world)),
@@ -380,8 +440,9 @@ impl MaterialPasses for H4ScreenLight {
 
     /// The G-buffer and the depth by name (`depth_samplerTexture`,
     /// `albedo_samplerTexture`, `normal_samplerTexture`), the gobo
-    /// (`gobo_samplerTexture`) when it has one, the white stand-in for the
-    /// rest.
+    /// (`gobo_samplerTexture`) and the shadow map (`ps_shadow_depth_map…`,
+    /// the frame target `super::light_shadows` draws it into) when it has
+    /// them, the white stand-in for the rest.
     fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
         let _ = draw;
         if entry != LIGHT {
@@ -398,6 +459,10 @@ impl MaterialPasses for H4ScreenLight {
                 "gobo_samplerTexture" => match &self.gobo {
                     Some(gobo) if gobo.shown.load(std::sync::atomic::Ordering::Relaxed) => gobo.texture.clone(),
                     _ => constant_texture(binding.kind, [255; 4]),
+                },
+                name if name.starts_with("ps_shadow_depth_map") => match &self.shadow {
+                    Some(shadow) => MaterialTexture::frame(shadow.target(), SamplerState::point_clamp()),
+                    None => constant_texture(binding.kind, [255; 4]),
                 },
                 _ => constant_texture(binding.kind, [255; 4]),
             })

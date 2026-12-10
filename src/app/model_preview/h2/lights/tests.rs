@@ -117,6 +117,7 @@ fn flare(flags: FlareFlags, reflections: Vec<H2Reflection>) -> H2FlareAt {
             synchronized: true,
             falloff: 0,
             images: Vec::new(),
+            path: String::new(),
         }),
     }
 }

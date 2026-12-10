@@ -17,6 +17,7 @@ pub mod imposters;
 pub mod level_frame;
 pub mod light_cones;
 pub mod light_shafts;
+pub mod light_shadows;
 pub mod lights;
 pub mod materials;
 pub mod object_frame;

@@ -127,6 +127,17 @@ impl Code {
     }
 }
 
+/// Whether nothing after `statement` in its block can run: a jump, or a
+/// block holding one at its own level. An `if` or a loop does not count,
+/// as naga's GLSL front end's culling does not count them.
+fn terminates(statement: &Statement) -> bool {
+    match statement {
+        Statement::Return(_) | Statement::Discard | Statement::Break | Statement::Continue => true,
+        Statement::Block(statements) => statements.iter().any(terminates),
+        _ => false,
+    }
+}
+
 fn is_numeric(ty: &Type) -> bool {
     matches!(ty, Type::Scalar(_) | Type::Vector(..) | Type::Matrix(..))
 }
@@ -1522,7 +1533,7 @@ impl<'a> Emitter<'a> {
         // (3-wgpu-proof.md section 1.3: 23 gen3 stages).
         if self.backend == Backend::Wgpu450
             && function.returns != Type::Void
-            && !matches!(function.body.last(), Some(Statement::Return(_)))
+            && !function.body.iter().any(terminates)
         {
             let returns = function.returns.clone();
             match self.zero(&returns) {
@@ -1545,6 +1556,17 @@ impl<'a> Emitter<'a> {
     fn statements(&mut self, statements: &[Statement], text: &mut String) -> Result<(), String> {
         for statement in statements {
             self.statement(statement, text)?;
+            // naga's GLSL front end culls what follows a `return`, `discard`,
+            // `break` or `continue` in a block (and a block ending one), but
+            // the expressions it built for that code stay behind, unvisited,
+            // and its validator refuses them. fxc drops unreachable code, so
+            // wgpu stops writing here too: Halo 4's `srf_ward` defines
+            // `DISABLE_SHARPEN_FALLOFF`, which puts a `return` before
+            // `LinearSHClampedCosineConvolution`'s `if` (`lighting/sh.fxh`).
+            // The OpenGL text is unchanged.
+            if self.backend == Backend::Wgpu450 && terminates(statement) {
+                break;
+            }
         }
         Ok(())
     }

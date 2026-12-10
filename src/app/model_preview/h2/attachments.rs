@@ -15,8 +15,8 @@ use crate::app::model_preview::effects::marker_name;
 pub(super) const CONTRAIL_MARKERS: usize = 4;
 /// How many markers of a name `light_reconnect_to_map` (0x144E7F) takes.
 pub(super) const LIGHT_MARKERS: usize = 1;
-/// How many markers of a name the lens flares' submit (0x142E4E) takes.
-pub(super) const LENS_FLARE_MARKERS: usize = 8;
+/// How many markers of a name the lens flares' submit (MCC Sapien 0x8208A0; 8 in the 2003 build) takes.
+pub(super) const LENS_FLARE_MARKERS: usize = 65;
 
 /// One entry of a Halo 2 object's `attachments` block that names a tag.
 pub(super) struct H2Attachment {
@@ -106,7 +106,7 @@ mod tests {
         assert_eq!(light.len(), 1);
         assert_eq!(light[0].position, [1.0, 0.0, 0.0]);
         let many: Vec<_> = (0..10).map(|at| marker("x", at as f32)).collect();
-        assert_eq!(h2_markers(&many, "x", LENS_FLARE_MARKERS).len(), 8);
+        assert_eq!(h2_markers(&many, "x", LENS_FLARE_MARKERS).len(), 10);
         assert_eq!(h2_markers(&many, "x", CONTRAIL_MARKERS).len(), 4);
     }
 }

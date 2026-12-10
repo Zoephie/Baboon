@@ -12,10 +12,13 @@
 //! (`UnitWeapons::find_clip`: the type, the class, then the mode falling
 //! back to `any`); a clip the search reaches in a parent graph ends it with
 //! nothing, as the object preview's search does. No clip found keeps the
-//! default pose. What the rest pose does not move: markers (the dynamic
-//! lights' attachments stay at the default pose), a unit's weapon objects
-//! (not composed), a vehicle's suspension overlays, a device's power
-//! overlay.
+//! default pose. The search goes by the slot's clip, whatever it is called:
+//! live unarmed elites and grunts find `combat:unarmed:any`'s `idle`,
+//! whose clip is not named `combat:unarmed:idle` (G-H2e,
+//! `unarmed_elites_and_grunts_pose`). Markers follow the pose through `objects::posed_markers`
+//! (G-H2d). What the rest pose does not move: a unit's weapon objects (not
+//! composed), a vehicle's overlays (steering, velocity, suspension; the
+//! rules are in `object_rest_pose_halo2`'s doc), a device's power overlay.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -212,5 +215,68 @@ mod tests {
         let mut loose = vertex([2.0, 3.0, 4.0], 1.0);
         loose.node_weights = [0.0; 4];
         assert_eq!(skin_vertices(&[loose], &rows).0[0].position, [2.0, 3.0, 4.0]);
+    }
+
+    /// Live unarmed elites and grunts rest in `combat:unarmed:any:idle`:
+    /// both kit graphs have that entry with an `idle` action (the engine's
+    /// `halo2_rest_search`, `blam-sim/tests/halo2_rest_search.rs`). Its slot
+    /// names a clip that is not called `combat:unarmed:idle` (the elite's
+    /// came from `combat:sword:idle`, renamed when it was imported), so the
+    /// clip is found through the slot, not by its name. Each unit's search
+    /// finds a clip (printed), its rows skin vertices away from the default
+    /// pose. The control (must disagree): an action no graph has finds no
+    /// clip and the unit keeps its default pose.
+    #[test]
+    fn unarmed_elites_and_grunts_pose() {
+        use blam_sim::objects::object_placement::ObjectType;
+        use blam_sim::objects::object_rest_pose_halo2::halo2_rest_pose;
+        use blam_tags::game::GameId;
+
+        use crate::app::model_preview::load::{PreviewLoadSettings, load_model_preview};
+        use crate::app::model_preview::selection::{default_variant_index, reset_model_preview_selection};
+        use crate::core::format::{TagNameIndex, TagNameIndexExt as _};
+        use crate::core::source::{TagEntryLocation, intern_group_name};
+
+        let tags = crate::core::test_kits::h2ek_tags();
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let source = TagSource::LooseFolder { root: tags.clone(), game: Some(GameId::Halo2), definitions_root: definitions.clone() };
+        let mut checked = 0usize;
+        for path in ["objects\\characters\\elite\\elite", "objects\\characters\\grunt\\grunt"] {
+            let file = tags.join(format!("{}.biped", path.replace('\\', "/")));
+            if !file.exists() {
+                crate::core::test_kits::skip_missing("BLAM_TEST_H2EK", &file);
+                continue;
+            }
+            let names = TagNameIndex::load_game(&definitions, GameId::Halo2).expect("tag names");
+            let tag = crate::app::export::load_referenced_tag_from_source(&source, path, "biped", *b"bipd").unwrap_or_else(|e| panic!("{path}: {e:#}"));
+            let key = format!("{path}.biped");
+            let entry = TagEntry {
+                display_path: key.clone(),
+                group_tag: u32::from_be_bytes(*b"bipd"),
+                group_name: Some(intern_group_name("biped")),
+                location: TagEntryLocation::LooseFile(file.clone()),
+                key,
+            };
+            let data = load_model_preview(&tag, &entry, &names, Some(&source), &PreviewLoadSettings::default()).unwrap_or_else(|e| panic!("{path}: {e}"));
+            let mut state = ModelPreviewState::default();
+            reset_model_preview_selection(&mut state, &data, default_variant_index(&data));
+            let rest = halo2_rest_pose(ObjectType::Biped, false, None, None).expect("a unit rests");
+            let skinning = rest_skinning(&source, &entry, &tag, &data, &mut state, &rest).unwrap_or_else(|why| panic!("{path}: keeps its default pose: {why}"));
+            let (posed, _, _) = skin_vertices(&data.preview.vertices, &skinning.rows);
+            let moved = posed
+                .iter()
+                .zip(&data.preview.vertices)
+                .filter(|(a, b)| (0..3).any(|axis| (a.position[axis] - b.position[axis]).abs() > 1e-3))
+                .count();
+            println!("{path}: {} rests in {} at frame {}; {moved} of {} vertices leave the default pose", rest.key(), skinning.clip, skinning.frame, posed.len());
+            assert!(moved > 0, "{path}: the rest pose moves nothing");
+            let nothing = Halo2RestPose {
+                clip: Halo2RestClip::UnitAction { mode: "combat".into(), class: "unarmed".into(), kind: "any".into(), action: "no_such_action" },
+                frame: Halo2RestFrame::First,
+            };
+            assert!(rest_skinning(&source, &entry, &tag, &data, &mut state, &nothing).is_err(), "{path}: an action no graph has found a clip");
+            checked += 1;
+        }
+        println!("{checked} of 2 units checked");
     }
 }

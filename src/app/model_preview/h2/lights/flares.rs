@@ -69,6 +69,8 @@ pub(crate) struct H2Flare {
     /// `falloff function`: how an effect's flare dims over its event.
     pub(super) falloff: u8,
     pub(crate) images: Vec<Arc<Image>>,
+    /// Its tag path (G-H2d: the level view loads the engine's definition by it).
+    pub(crate) path: String,
 }
 
 /// What makes a flare that is no attachment of its own: a light an effect
@@ -196,6 +198,7 @@ pub(super) fn read_h2_flare(reader: &TagReader, path: &str) -> Option<H2Flare> {
             .and_then(|index| u8::try_from(index).ok())
             .unwrap_or(0),
         images: images.images,
+        path: path.to_owned(),
     })
 }
 
@@ -506,4 +509,59 @@ pub(crate) struct AttachmentDraw<'a> {
     pub(crate) view: &'a ViewFrame,
     pub(crate) time: f32,
     pub(crate) onset: f32,
+}
+
+/// What `lens_flare_submit` is handed for one object flare, in the object's
+/// model space (G-H2d, `next::games::halo2::objects`).
+#[derive(Debug, Clone, PartialEq)]
+pub(in crate::app::model_preview) struct H2FlareSubmitParts {
+    pub(in crate::app::model_preview) path: String,
+    pub(in crate::app::model_preview) position: [f32; 3],
+    pub(in crate::app::model_preview) forward: [f32; 3],
+    pub(in crate::app::model_preview) brightness: f32,
+    pub(in crate::app::model_preview) value: f32,
+    pub(in crate::app::model_preview) color: [f32; 3],
+    pub(in crate::app::model_preview) radius_scale: f32,
+    /// A `lens_flare` attachment's (no light's, no effect's).
+    pub(in crate::app::model_preview) attachment: bool,
+}
+
+impl H2FlareAt {
+    /// The submit [`Self::sprites`] works from: posed, its value, its colour
+    /// (a light's diffuse, else its change colour; white under `scale by
+    /// marker`), its radius scale; brightness 1 (`render_submit.cpp` S
+    /// 0x8208A0; a light's `1 − fade`, 0 at rest). None while it is out.
+    pub(in crate::app::model_preview) fn submit_parts(
+        &self,
+        values: Option<&FunctionValues>,
+        change_colors: &[[f32; 3]; 4],
+        bones: Option<&[[f32; 4]]>,
+        time: f32,
+        onset: f32,
+    ) -> Option<H2FlareSubmitParts> {
+        let (position, forward) = self.posed(bones);
+        let value = self.value(values, time, onset)?;
+        let scaled_by_marker = self.flare.flags.scale_by_marker;
+        let attached = match (scaled_by_marker, self.change_color) {
+            (false, Some(index)) => change_colors.get(index).copied().unwrap_or([1.0; 3]),
+            _ => [1.0; 3],
+        };
+        let color = match &self.light {
+            Some(light) => {
+                let diffuse = light.diffuse_at(value, time)?;
+                if scaled_by_marker { [1.0; 3] } else { diffuse }
+            }
+            None => attached,
+        };
+        Some(H2FlareSubmitParts {
+            path: self.flare.path.clone(),
+            position,
+            forward,
+            brightness: 1.0,
+            value,
+            color,
+            radius_scale: self.marker_scaled(),
+            attachment: self.light.is_none() && self.effect.is_none(),
+        })
+    }
 }
