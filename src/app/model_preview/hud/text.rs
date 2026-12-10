@@ -15,6 +15,15 @@ use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::TextureImage;
 use crate::core::font_package::{FontInfo, FontPackage, Glyph};
 
+/// What stands in for a string the game fills in as it plays, which the
+/// HUD's messages have no text for: the zone the player is in.
+fn stand_in(input: &str) -> Option<&'static str> {
+    match input {
+        "chud_location_name" => Some("Location"),
+        _ => None,
+    }
+}
+
 /// What a number can be written with.
 const NUMBER_CHARACTERS: &str = "0123456789+-.:mx[]";
 
@@ -48,7 +57,7 @@ impl HudText {
             .and_then(|path| reader.load(path, "multilingual_unicode_string_list", *b"unic").ok())
             .and_then(|tag| blam_tags::string_list::read_string_list(&tag));
         let named: BTreeSet<&str> = widgets().filter(|(_, _, format)| !format.number).map(|(_, input, _)| input).collect();
-        let messages: HashMap<String, String> = list
+        let mut messages: HashMap<String, String> = list
             .into_iter()
             .flat_map(|list| list.entries)
             .filter_map(|entry| {
@@ -59,6 +68,13 @@ impl HudText {
                 Some((id, entry.texts.into_iter().next()??))
             })
             .collect();
+        for input in named {
+            if !messages.contains_key(input)
+                && let Some(text) = stand_in(input)
+            {
+                messages.insert(input.to_owned(), text.to_owned());
+            }
+        }
         let mut wanted: HashMap<usize, BTreeSet<char>> = HashMap::new();
         for (font, input, format) in widgets() {
             let characters = wanted.entry(font).or_default();

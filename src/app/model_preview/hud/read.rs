@@ -374,6 +374,10 @@ pub(crate) struct Curvature {
     pub(crate) split: [f32; 2],
     /// Where the motion sensor's anchor sits, in virtual pixels.
     pub(crate) sensor_origin: [f32; 2],
+    /// How much the 3D motion sensor's tilt squashes what hangs from it
+    /// toward its origin, down the screen: the cosine of the globals' `3d
+    /// motion tracker tilt` when they `use 3d motion sensor`, else 1.
+    pub(crate) sensor_squash: f32,
     /// How far the crosshair anchor sits from the centre, in virtual
     /// pixels: nothing centred, or the globals' crosshair location
     /// lowered.
@@ -396,6 +400,7 @@ impl Curvature {
             split: [1.0, 1.0],
             // Reach's, bottom left of its widescreen.
             sensor_origin: [88.0, 656.0],
+            sensor_squash: 1.0,
             crosshair: [0.0, 0.0],
         }
     }
@@ -815,6 +820,15 @@ pub(crate) fn read_hud_globals(reader: &TagReader, skin: usize) -> HudGlobals {
         .collect();
     let skins = elements(root, "skins");
     let skin = skins.get(skin).or(skins.first()).copied();
+    // Measured in game: a widget anchored to the motion sensor, whatever
+    // its group's scripting class, lies on the tilted sensor, squashed to
+    // the cosine of the tilt toward the sensor's origin (a 45 degree tilt
+    // draws a square grid 0.71 as tall, its offset from the sensor too).
+    let sensor_squash = if has_flag(root, "motion sensor flags", "use 3d motion sensor") {
+        root.read_real("3d motion tracker tilt").map_or(1.0, |degrees| degrees.to_radians().cos())
+    } else {
+        1.0
+    };
     let curvatures = skin
         .map(|skin| {
             elements(skin, "curvature infos")
@@ -851,6 +865,7 @@ pub(crate) fn read_hud_globals(reader: &TagReader, skin: usize) -> HudGlobals {
                         },
                         split: [1.0, 1.0],
                         sensor_origin: point(info, "sensor origin"),
+                        sensor_squash,
                         crosshair: [0.0, 0.0],
                     }
                 })

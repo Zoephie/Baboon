@@ -26,6 +26,8 @@ pub(crate) fn default_states() -> GameStates {
         // down, seen from their own eyes.
         "shield available",
         "motion sensor enabled",
+        // The motion tracker's range a player starts with.
+        "sensor range 25m",
         "binoculars disabled",
         "first person",
     ]
@@ -139,6 +141,15 @@ impl Affine {
             self.x[0] * u + self.x[1] * v + self.x[2],
             self.y[0] * u + self.y[1] * v + self.y[2],
         ]
+    }
+
+    /// Squashed down the screen by `squash` toward the line `y` (the 3D
+    /// motion sensor's tilt).
+    fn squashed_toward(self, y: f32, squash: f32) -> Self {
+        Self {
+            y: [self.y[0] * squash, self.y[1] * squash, y + (self.y[2] - y) * squash],
+            ..self
+        }
     }
 
     /// Top-left, top-right, bottom-right and bottom-left.
@@ -382,16 +393,19 @@ pub(crate) fn widget_transform(
     // the crosshair, closes round that point, and the warning flashes and
     // the plasma launcher's scope masks form whole shapes where they sit.
     let mut parent = [0.0, 0.0];
+    let mut anchor = "parent";
     let mut offset = [0.0, 0.0];
     let mut scale = [1.0, 1.0];
     let mut pivot = [size[0] * 0.5, size[1] * 0.5];
     if let Some(collection) = collection {
+        anchor = &collection.anchor;
         parent = anchor_point(&collection.anchor, curvature);
         offset = collection.offset;
         scale = scale_of(collection);
     }
     if let Some(widget) = widget {
         if widget.anchor != "parent" {
+            anchor = &widget.anchor;
             parent = anchor_point(&widget.anchor, curvature);
             offset = [0.0, 0.0];
             scale = [1.0, 1.0];
@@ -420,10 +434,11 @@ pub(crate) fn widget_transform(
     let (sin, cos) = rotation.sin_cos();
     let span = [scale[0] * size[0], scale[1] * size[1]];
     let pivot: [f32; 2] = std::array::from_fn(|axis| scale[axis] * pivot[axis]);
-    Affine {
+    let placed = Affine {
         x: [cos * span[0], -sin * span[1], position[0] - (cos * pivot[0] - sin * pivot[1])],
         y: [sin * span[0], cos * span[1], position[1] - (sin * pivot[0] + cos * pivot[1])],
-    }
+    };
+    if anchor == "motion sensor" { placed.squashed_toward(curvature.sensor_origin[1], curvature.sensor_squash) } else { placed }
 }
 
 /// One quad to draw: which widget, its corners in the virtual screen, and
@@ -717,6 +732,25 @@ mod tests {
         let past = placement("center", [1.0, 2.0], [0.0, 0.0]);
         let below = widget_transform(Some(&collection), Some(&past), Extent { size: [20.0, 10.0], reach: [20.0, 10.0] }, [false, false], &curvature, &Pose::REST, false);
         assert_eq!(span(below), [620.0, 345.0, 640.0, 355.0]);
+    }
+
+    /// What hangs from the 3D motion sensor lies on it, tilted: squashed
+    /// toward the sensor's origin down the screen, its offset too, as test
+    /// grids in game show. Its group's anchor counts when it has none of
+    /// its own; anything else hangs flat.
+    #[test]
+    fn the_3d_motion_sensor_tilts_what_hangs_from_it() {
+        let curvature = Curvature { sensor_origin: [100.0, 600.0], sensor_squash: 0.5, ..Curvature::flat() };
+        let at = |collection: &Placement, widget: &Placement| {
+            span(widget_transform(Some(collection), Some(widget), Extent { size: [20.0, 20.0], reach: [20.0, 20.0] }, [false, false], &curvature, &Pose::REST, false))
+        };
+        let sensor = placement("motion sensor", [0.0, 0.0], [0.0, 0.0]);
+        let above = placement("parent", [0.0, 0.0], [0.0, -100.0]);
+        assert_eq!(at(&sensor, &above), [90.0, 545.0, 110.0, 555.0]);
+        let own = placement("motion sensor", [0.0, 0.0], [50.0, 0.0]);
+        assert_eq!(at(&placement("top left", [0.0, 0.0], [0.0, 0.0]), &own), [140.0, 595.0, 160.0, 605.0]);
+        let flat = placement("center", [0.0, 0.0], [0.0, 0.0]);
+        assert_eq!(at(&sensor, &flat), [630.0, 350.0, 650.0, 370.0]);
     }
 
     /// A crosshair piece hung by its right edge left of the centre, turned
