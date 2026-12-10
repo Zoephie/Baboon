@@ -38,6 +38,8 @@ pub(in crate::app) mod state;
 mod tests;
 mod viewport;
 pub(in crate::app) mod weapons;
+#[cfg(feature = "wgpu-preview")]
+mod next;
 
 // Re-exported up to `crate::app` for the animation worker's messages.
 pub(in crate::app) use animation::{DecodedAnimationPose, PreviewAnimationEntry};

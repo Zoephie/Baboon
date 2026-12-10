@@ -47,6 +47,16 @@ sha2 = "0.10"
 walkdir = "2"
 uuid = { version = "1", features = ["v4"] }
 
+# The scenario preview's new renderer (docs/scenario-preview-build.md): wgpu
+# (with naga's GLSL front end), eframe's wgpu backend beside glow, and the
+# engine's level readers. Off by default; the default build stays glow-only.
+blam-sim = { path = "/Users/camden/Source/blam-tags-objsim/blam-sim", optional = true }
+blam-tags-definitions = { path = "/Users/camden/Source/blam-tags-objsim/blam-tags-definitions", optional = true }
+wgpu = { version = "30", optional = true, features = ["glsl"] }
+
+[features]
+wgpu-preview = ["dep:wgpu", "eframe/wgpu", "dep:blam-sim", "dep:blam-tags-definitions"]
+
 [target.'cfg(target_os = "linux")'.dependencies]
 xcb = "1.7"
 
@@ -109,3 +119,9 @@ egui-winit = { git = "https://github.com/camden-smallwood/egui", rev = "ce0307b6
 emath = { git = "https://github.com/camden-smallwood/egui", rev = "ce0307b68be258b1ff57e92163c7518b24408dc6" }
 epaint = { git = "https://github.com/camden-smallwood/egui", rev = "ce0307b68be258b1ff57e92163c7518b24408dc6" }
 epaint_default_fonts = { git = "https://github.com/camden-smallwood/egui", rev = "ce0307b68be258b1ff57e92163c7518b24408dc6" }
+
+# The scenario preview reads the engine's integration worktree (branch
+# `scenario-preview`), whose definitions submodule commit exists only locally:
+# local builds only, resolved back to a git rev before any PR.
+[patch."https://github.com/camden-smallwood/blam-tags"]
+blam-tags = { path = "/Users/camden/Source/blam-tags-objsim/blam-tags" }

@@ -27,6 +27,7 @@ pub(crate) mod recovery;
 pub(crate) mod reference_groups;
 pub(crate) mod script_paths;
 pub(crate) mod script_tags;
+pub(crate) mod shader_interface;
 pub(crate) mod shader_translate;
 pub(crate) mod source;
 pub(crate) mod storage;
