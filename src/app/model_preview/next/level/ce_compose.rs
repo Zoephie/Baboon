@@ -29,9 +29,13 @@
 //! The colour-correction blit (`_rasterizer_windows_end` MCC `0x83F9B0`,
 //! 1-ce §7) is the identity unless `scenario.flags` sets `color correction`,
 //! which no kit scenario does: it is left out, and a level that sets it is
-//! noted. Not composed yet: reflections and mirrors (13, 1-ce §9.2), the
-//! fog screen (22), lens flares (23), dynamic lights and shadows (7, 8,
-//! 12), transparents' fog fade `F`, objects' per-vertex planar fog.
+//! noted. A mirror in view renders the frame again from the mirrored camera
+//! into the mirror target, sampled by `dynamic mirror` environments' pass
+//! 13. Not composed yet: the cube-map reflection and reflection-lightmap
+//! mask passes (13), type-2 glass's mirror sampling (and its skip without a
+//! mirror), the fog screen (22), lens flares (23), dynamic lights and
+//! shadows (7, 8, 12), objects' per-vertex planar fog, glass/water/plasma
+//! vertex fog.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -50,14 +54,19 @@ use crate::app::model_preview::next::games::halo_ce::structure::{CeLevelPart, Ce
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
 use crate::app::model_preview::next::games::halo_ce::materials::{DECAL, OPAQUE, TRANSPARENT};
-use crate::app::model_preview::next::games::halo_ce::structure::{DIFFUSE, IMMEDIATE, LIGHTMAP, TRANSPARENT_WATER, structure_layout};
+use crate::app::model_preview::next::games::halo_ce::structure::{DIFFUSE, IMMEDIATE, LIGHTMAP, MIRROR_GLASS, TRANSPARENT_WATER, structure_layout};
 use crate::app::model_preview::next::gpu::{ShaderId, VertexLayoutId};
 use crate::app::model_preview::next::level::debug_frame::material_colour;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture, SortLayer, StorageData};
 use crate::app::model_preview::next::scene::{EntryName, MaterialPasses, PassRef, PickId, VertexKind};
 use crate::app::model_preview::next::stages::FrameDesc;
 use crate::app::model_preview::next::stages::plain::PlainMaterial;
-use crate::app::model_preview::next::stages::desc::{StageView, TargetRef};
+use crate::app::model_preview::next::stages::desc::{StageKind, StageView, TargetRef};
+use crate::app::model_preview::next::stages::StageDesc;
+use crate::app::model_preview::next::camera::projection::{Mat4, look_along};
+use crate::app::model_preview::next::scene::bounds::normalize;
+use crate::app::model_preview::next::games::halo_ce::structure::{MIRROR_COLOR, MIRROR_DEPTH, ce_mirror_glass_stage, ce_mirror_reflection_stage, mirror_targets};
+use blam_sim::scenario::scenario_level_assembly_halo1::halo1_render_camera_mirror;
 use crate::app::model_preview::next::effects::layer::particle_stage;
 use crate::app::model_preview::next::effects::weather::CeWeatherLayer;
 use crate::app::model_preview::next::games::halo_ce::detail_objects::{CeDetailObjects, ce_detail_stage, ce_place_detail_objects};
@@ -88,6 +97,8 @@ pub struct CePart {
     /// One weather layer per (BSP slot, weather palette entry) with a
     /// system, each with its own population (FX's `CeWeatherLayer`).
     pub weather: Vec<CeWeatherLayer>,
+    /// The scene's instance count (a mirror view draws every one).
+    pub instance_count: u32,
     /// What was left out, and why.
     pub notes: Vec<String>,
     /// Wall time per step.
@@ -125,6 +136,39 @@ impl CePart {
             let at = frame.stages.iter().position(|s| s.name == "transparents").map_or(frame.stages.len(), |t| t + 1);
             frame.stages.insert(at, stage);
         }
+        // A mirror in view (`render_player_frame` MCC `0x826C30`, 3-ce
+        // §D.5): the whole frame first from the mirrored camera into the
+        // mirror target pair (no weather, no frame copy, no mirror pass of
+        // its own), then the reflection pass in the main view after decal
+        // layers primary and secondary.
+        if let Some(plane) = visible_mirror(&self.view.assembly, &values.view) {
+            let mirrored = mirror_view(&values.view, plane);
+            let all = VisibleSet { instances: (0..self.instance_count).map(|i| (i, 1.0)).collect(), objects: Vec::new() };
+            let mirror_stages: Vec<StageDesc> = frame
+                .stages
+                .iter()
+                .filter(|stage| !matches!(stage.kind, StageKind::Copy { .. }) && stage.name != "weather")
+                .map(|stage| {
+                    let mut copy = stage.clone();
+                    copy.name = "mirror view";
+                    copy.targets.color = copy.targets.color.iter().map(|&t| if t == TargetRef::Ldr { MIRROR_COLOR } else { t }).collect();
+                    if copy.targets.depth == Some(TargetRef::Depth) {
+                        copy.targets.depth = Some(MIRROR_DEPTH);
+                    }
+                    let visible = stage.view.as_ref().and_then(|v| v.visible.clone()).unwrap_or_else(|| all.clone());
+                    copy.view = Some(Arc::new(StageView { view: mirrored, visible: Some(visible), viewport: None }));
+                    copy
+                })
+                .collect();
+            frame.targets.extend(mirror_targets());
+            // Pass 13: the mirror reflection before the cube-map one.
+            let at = frame.stages.iter().position(|s| s.name == "reflections").unwrap_or(frame.stages.len());
+            frame.stages.insert(at, ce_mirror_reflection_stage());
+            let at = frame.stages.iter().position(|s| s.name == "transparents").unwrap_or(frame.stages.len());
+            frame.stages.insert(at, ce_mirror_glass_stage());
+            let main = std::mem::take(&mut frame.stages);
+            frame.stages = mirror_stages.into_iter().chain(main).collect();
+        }
         frame
     }
 
@@ -146,7 +190,7 @@ impl CePart {
 
 /// The game entries a CE level's materials answer, in the order a
 /// material's vertex layout is looked up by.
-const GAME_ENTRIES: [EntryName; 7] = [LIGHTMAP, DIFFUSE, OPAQUE, DECAL, TRANSPARENT, IMMEDIATE, TRANSPARENT_WATER];
+const GAME_ENTRIES: [EntryName; 8] = [LIGHTMAP, DIFFUSE, OPAQUE, DECAL, TRANSPARENT, IMMEDIATE, TRANSPARENT_WATER, MIRROR_GLASS];
 
 /// The layout of the meshes `material` draws, from its first game entry,
 /// when that layout feeds the plain stage (position, normal and uv at
@@ -220,6 +264,64 @@ impl MaterialPasses for CeDebugEntries {
     fn sort_offset(&self) -> f32 {
         self.inner.sort_offset()
     }
+}
+
+/// The mirror `view` sees (`structure_visibility_find_mirror` MCC
+/// `0x896110`): the last mirror whose polygon is not wholly outside one of
+/// the view's frustum planes. The game walks the camera cluster's PVS; this
+/// takes every cluster of the active BSPs (a mirror behind a wall still
+/// renders its view, which only costs time: the reflection pass draws only
+/// where a mirror surface is drawn).
+pub fn visible_mirror(assembly: &Halo1LevelAssembly, view: &View) -> Option<[f32; 4]> {
+    let frustum = view.frustum();
+    let mut found = None;
+    for cluster in assembly.bsps.iter().flat_map(|bsp| bsp.clusters.iter()) {
+        for mirror in &cluster.mirrors {
+            if mirror.vertices.is_empty() {
+                continue;
+            }
+            let outside = frustum.iter().any(|p| mirror.vertices.iter().all(|v| p[0] * v[0] + p[1] * v[1] + p[2] * v[2] - p[3] > 0.0));
+            if !outside {
+                found = Some(mirror.plane);
+            }
+        }
+    }
+    found
+}
+
+/// The mirrored camera of `view` in `plane` (`render_camera_mirror` MCC
+/// `0x829370`, CE-E's `halo1_render_camera_mirror`: up negated, so the
+/// image is stored upside down and the reflection pass's screen lookup
+/// undoes it), clipped at the mirror's plane by an oblique near plane, as
+/// `render_camera_build_frustum` (MCC `0x827C90`) does with `z_near` 0.
+pub fn mirror_view(view: &View, plane: [f32; 4]) -> View {
+    let m = view.view;
+    let up = [m[0][1], m[1][1], m[2][1]];
+    let mirror = halo1_render_camera_mirror(view.position, view.forward, up, plane);
+    // Keep the side the real camera is on.
+    let n = [plane[0], plane[1], plane[2]];
+    let side = if n[0] * view.position[0] + n[1] * view.position[1] + n[2] * view.position[2] - plane[3] >= 0.0 { 1.0 } else { -1.0 };
+    let keep = plane.map(|c| c * side);
+    let looked = look_along(mirror.position, mirror.forward, mirror.up);
+    View { position: mirror.position, view: looked, projection: oblique(&view.projection, &looked, keep), size: view.size, forward: normalize(mirror.forward), depth: view.depth }
+}
+
+/// `projection` with its depth row replaced so that, under reversed depth
+/// (clip `0 ≤ z ≤ w`), a point behind `plane` (`n·p − d < 0`, world space)
+/// is nearer than near (`z > w`) and clipped: `z' = w − (n·p − d)`, the
+/// plane carried into `view`'s space. In front of it depth falls from 1 at
+/// the plane toward `1 − n·forward` far away (|n| = 1), monotonic along
+/// every ray.
+pub fn oblique(projection: &Mat4, view: &Mat4, plane: [f32; 4]) -> Mat4 {
+    let n = [plane[0], plane[1], plane[2]];
+    let turned: [f32; 3] = std::array::from_fn(|r| view[0][r] * n[0] + view[1][r] * n[1] + view[2][r] * n[2]);
+    let t = [view[3][0], view[3][1], view[3][2]];
+    let c = [turned[0], turned[1], turned[2], -(turned[0] * t[0] + turned[1] * t[1] + turned[2] * t[2]) - plane[3]];
+    let mut out = *projection;
+    for (column, value) in c.iter().enumerate() {
+        out[column][2] = projection[column][3] - value;
+    }
+    out
 }
 
 /// One weather layer per (BSP slot, palette entry) that some cluster's
@@ -378,6 +480,7 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
         decals,
         details,
         weather,
+        instance_count: part.scene.instances.len() as u32,
         notes,
         timings: timings.done(),
     };
@@ -398,6 +501,31 @@ mod tests {
     use super::*;
     use crate::app::model_preview::next::scene::bounds::{cross, dot, normalize, sub};
     use crate::app::model_preview::next::scene::{DrawableTags, VisibleSet};
+
+    /// The mirrored view keeps what lies on the real camera's side of the
+    /// mirror and clips what lies behind it (between the mirrored camera
+    /// and the plane); the plain projection, the control, keeps both.
+    #[test]
+    fn the_mirror_view_clips_at_the_mirror() {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        let camera = FreeCamera { position: blam_tags::math::RealPoint3d { x: 0.0, y: -6.0, z: 5.0 }, yaw: std::f32::consts::FRAC_PI_2, pitch: -0.6, fov_y: 1.2, speed: 1.0 };
+        let view = camera.view([200, 200]);
+        let floor = [0.0, 0.0, 1.0, 0.0];
+        let mirrored = mirror_view(&view, floor);
+        assert!((mirrored.position[2] + 5.0).abs() < 1e-4, "reflected below the floor: {:?}", mirrored.position);
+        let kept = |v: &View, p: [f32; 3]| {
+            let c = v.clip(p);
+            c[3] > 0.0 && c[2] >= 0.0 && c[2] <= c[3]
+        };
+        // Above the floor, in front of the mirrored camera.
+        let above = [0.0, 0.0, 1.0];
+        assert!(kept(&mirrored, above), "{:?}", mirrored.clip(above));
+        // Below the floor, between the mirrored camera and the plane.
+        let below = [0.0, -2.0, -1.0];
+        assert!(!kept(&mirrored, below), "behind the mirror is clipped: {:?}", mirrored.clip(below));
+        let plain = View { projection: view.projection, ..mirrored };
+        assert!(kept(&plain, below), "without the oblique plane it would draw: {:?}", plain.clip(below));
+    }
 
     /// The kit's levels the gates load: (scenario, name).
     const LEVELS: [(&str, &str); 5] = [
@@ -500,6 +628,82 @@ mod tests {
         }
     }
 
+    /// The mirror gate (CE kit and a GPU) on `digsite\levels\spasm\spasm`,
+    /// whose floor is a `dynamic mirror` environment: from above its mirror,
+    /// looking down at it, the frame renders the mirror view and the
+    /// reflection pass; the frame without them (the control) must differ.
+    #[test]
+    fn spasm_mirror_reflects_the_level() {
+        mirror_gate("digsite\\levels\\spasm\\spasm", "spasm", "mirror reflections");
+    }
+
+    /// The same on b30, whose first BSP's mirrors are type-2 glass floors
+    /// (`glass floor mirror`, 3-ce §D.5.5): the glass draws only with the
+    /// mirror view, its reflection sampling it.
+    #[test]
+    fn b30_glass_mirror_reflects_the_level() {
+        mirror_gate("levels\\b30\\b30", "b30", "mirror glass");
+    }
+
+    fn mirror_gate(scenario: &str, name: &'static str, stage: &str) {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::gpu::SceneTargets;
+        use crate::app::model_preview::next::harness::device;
+        use crate::app::model_preview::next::harness::shot::shoot_into;
+        use crate::app::model_preview::next::stages::run_frame;
+        let Some((level, scene)) = compose(scenario) else { return };
+        let Some(gpu) = device::gpu_for(name) else { return };
+        let ce = scene.ce.as_ref().expect("a CE part");
+        let mirror = ce.view.assembly.bsps.iter().flat_map(|b| b.clusters.iter()).flat_map(|c| c.mirrors.iter()).find(|m| !m.vertices.is_empty());
+        let Some(mirror) = mirror else { panic!("{name} has a mirror (3-ce §D.5.5)") };
+        let count = mirror.vertices.len() as f32;
+        let center = mirror.vertices.iter().fold([0.0f32; 3], |sum, v| [0, 1, 2].map(|k| sum[k] + v[k] / count));
+        let n = [mirror.plane[0], mirror.plane[1], mirror.plane[2]];
+        let camera = camera_at(center, normalize([n[0] + 0.6, n[1] + 0.3, n[2]]), 6.0);
+        let view = camera.view(SIZE);
+        ce.update(&level, &view);
+        let frame = ce.frame();
+        let names: Vec<&str> = frame.stages.iter().map(|s| s.name).collect();
+        eprintln!("NOTE {name}: mirror plane {:?}, stages {names:?}", mirror.plane);
+        assert!(names.contains(&"mirror view") && names.contains(&stage), "a mirror in view renders its view and {stage}");
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        let targets = SceneTargets::new(gpu, SIZE);
+        let all = VisibleSet { instances: (0..scene.scene.instances.len() as u32).map(|i| (i, 1.0)).collect(), objects: Vec::new() };
+        let mut draw = |frame: &FrameDesc| {
+            let mut last = None;
+            for _ in 0..8 {
+                let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, frame, &scene.scene, &all, &mut caches, &view, encoder, &targets));
+                let settled = shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0;
+                last = Some((shot.ldr, shot.stats));
+                if settled {
+                    break;
+                }
+                caches.pipelines.wait_idle();
+            }
+            last.expect("a round")
+        };
+        let (with, stats) = draw(&frame);
+        eprintln!(
+            "NOTE {name}: {} draws, {} failed, {} layout mismatches, {} missing textures, {} frame textures, errors {:?}",
+            stats.draws, stats.pipelines_failed, stats.layout_mismatches, stats.missing_textures, stats.frame_textures, stats.errors
+        );
+        assert!(stats.pipelines_failed == 0 && stats.errors.is_empty() && stats.layout_mismatches == 0, "{:?}", stats.errors);
+        let mut plain = frame.clone();
+        plain.stages.retain(|s| s.name != "mirror view" && s.name != "mirror reflections" && s.name != "mirror glass");
+        plain.targets.truncate(1);
+        let (without, _) = draw(&plain);
+        let changed = with.chunks_exact(4).zip(without.chunks_exact(4)).filter(|(a, b)| a[..3].iter().zip(&b[..3]).any(|(p, q)| p.abs_diff(*q) > 2)).count();
+        eprintln!("NOTE {name}: the mirror changes {changed} pixels");
+        if let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") {
+            let dir = std::path::PathBuf::from(dir);
+            let _ = std::fs::create_dir_all(&dir);
+            if let Some(picture) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with) {
+                let _ = picture.save(dir.join(format!("level_ce_{name}_mirror.png")));
+            }
+        }
+        assert!(changed > 200, "the mirror changed only {changed} pixels");
+    }
+
     /// The gates (CE kit and a GPU), on a10, a30, b30, b40 and bloodgulch:
     /// each level composes structure, objects and decals and draws its
     /// frame with no failed pipeline and no validation error; from a camera
@@ -519,7 +723,7 @@ mod tests {
         let Some(gpu) = device::gpu_for("ce_levels_compose_and_draw") else { return };
         let mut failures = Vec::new();
         let (mut fog_changed, mut sky_changed, mut decal_changed, mut levels) = (false, false, false, 0);
-        let (mut object_fog_changed, mut weather_changed, mut detail_changed) = (false, false, false);
+        let (mut object_fog_changed, mut weather_changed, mut detail_changed, mut reflections_changed) = (false, false, false, false);
         let (mut weather_layers, mut detail_placed) = (0usize, 0usize);
         for (scenario, name) in LEVELS {
             let Some((level, scene)) = compose(scenario) else { continue };
@@ -632,6 +836,14 @@ mod tests {
             let object_fog = differing(&full, &unfogged_objects);
             eprintln!("NOTE {name}: the objects' fog changes {object_fog} pixels");
             object_fog_changed |= object_fog > 50;
+            // Cube-map reflections: the frame without them must differ on
+            // some level.
+            let mut dull = frame.clone();
+            dull.stages.retain(|s| s.name != "reflections");
+            let (unreflected, _) = draw(&dull, &visible, &view);
+            let reflections = differing(&full, &unreflected);
+            eprintln!("NOTE {name}: the cube-map reflections change {reflections} pixels");
+            reflections_changed |= reflections > 50;
             if frame.stages.iter().any(|s| s.name == "sky") {
                 let mut no_sky = frame.clone();
                 no_sky.stages.retain(|s| s.name != "sky");
@@ -754,6 +966,9 @@ mod tests {
         }
         if !decal_changed {
             failures.push("no level's decals changed its pixels".to_owned());
+        }
+        if !reflections_changed {
+            failures.push("the cube-map reflections changed no level's pixels".to_owned());
         }
         if !object_fog_changed {
             failures.push("the objects' fog changed no level's pixels".to_owned());

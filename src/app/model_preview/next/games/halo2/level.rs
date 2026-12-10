@@ -321,6 +321,35 @@ pub fn fog_extern_value(name: &str, fog: &Halo2RenderFog) -> Option<[f32; 4]> {
     })
 }
 
+/// The engine's vertex constant bank (`float4 c[208]`) as a translated
+/// stage reads it, from what the kit's HLSL shows of it: `c0..c3` the
+/// view-projection's rows (here the view's own reversed-depth matrix, so
+/// the clip position needs no fix-up), `c5.w` ½ (the ×½+½ packing),
+/// `c6` the eye vector with the reflection scale in `w` (`lightmap_*`), `c7`
+/// the eye (`c[7] − position`), `c18..c27` the pass's texture rows
+/// (`c[18 + n]`), `c50..c52` the node matrix (classification 1's `_XFORM`;
+/// the draw's placement), `c170`/`c171` the position decompression and
+/// `c172` the texcoord's (identity: raw vertices). The rest 0, among them a
+/// decorator's own `c203..c207` (its placement rows, not composed yet).
+pub fn engine_bank(view: &View, bones: &[[f32; 4]; 3], rows: &[[f32; 4]; crate::app::model_preview::dx9::stage::DX9_TEXTURE_ROWS], back: [f32; 3]) -> Vec<[f32; 4]> {
+    let mut bank = vec![[0.0f32; 4]; 208];
+    let vp = view.view_projection();
+    for (r, slot) in bank.iter_mut().take(4).enumerate() {
+        *slot = [vp[0][r], vp[1][r], vp[2][r], vp[3][r]];
+    }
+    bank[4] = [0.0, 0.0, 0.0, 1.0];
+    bank[5] = [0.0, 0.0, 0.0, 0.5];
+    bank[6] = [back[0], back[1], back[2], DX9_REFLECTION_SCALE];
+    bank[7] = [view.position[0], view.position[1], view.position[2], 1.0];
+    for (n, row) in rows.iter().enumerate() {
+        bank[18 + n] = *row;
+    }
+    bank[50..53].copy_from_slice(bones);
+    bank[170] = [1.0, 1.0, 1.0, 0.0];
+    bank[172] = [1.0, 1.0, 0.0, 0.0];
+    bank
+}
+
 /// A lightmap page: one image of the lightmap tag's bitmap group, as
 /// stored (no sRGB decode, as every Halo 2 combine reads stored values).
 pub struct H2LightmapSource {
@@ -560,6 +589,7 @@ impl H2LevelPassMaterial {
                 "u_light_indirect" => indirect.to_vec(),
                 "zwriteout" => vec![1.0; 4],
                 "u_fog_rows" => fog.as_ref()?.rows.as_flattened().to_vec(),
+                "c" => engine_bank(view, &bones, &rows, back).as_flattened().to_vec(),
                 _ if name == DEPTH_BIAS_MEMBER => vec![self.pass.depth_bias],
                 _ if name == PIN_FAR_MEMBER => vec![pin],
                 _ => {
@@ -717,6 +747,26 @@ mod tests {
         let env = object_extern_value("LIGHTMAP object env brightness", Some(&record), 1.0).unwrap();
         assert!((env[0] - 0.21).abs() < 1e-5, "{env:?}");
         assert_eq!(object_extern_value("OBJECT change color primary", Some(&record), 1.0), None);
+    }
+
+    /// The bank's view-projection rows put a point where the view does,
+    /// the node rows are the placement's, the texture rows sit at c18 (the
+    /// control: an empty bank puts every point at the origin).
+    #[test]
+    fn the_engine_bank_projects_as_the_view() {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        let view = FreeCamera { yaw: 0.3, pitch: -0.2, ..FreeCamera::default() }.view([64, 64]);
+        let bones = bone_rows(&[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 5.0, 6.0, 7.0]);
+        let mut rows = [[0.0; 4]; crate::app::model_preview::dx9::stage::DX9_TEXTURE_ROWS];
+        rows[2] = [9.0; 4];
+        let bank = engine_bank(&view, &bones, &rows, [0.0, 0.0, 1.0]);
+        let p = [10.0, 2.0, 3.0, 1.0];
+        let by_bank: [f32; 4] = std::array::from_fn(|r| (0..4).map(|k| bank[r][k] * p[k]).sum());
+        let by_view = view.clip([10.0, 2.0, 3.0]);
+        assert!(by_bank.iter().zip(by_view).all(|(a, b)| (a - b).abs() < 1e-4), "{by_bank:?} {by_view:?}");
+        assert_eq!((bank[50][3], bank[52][3], bank[20]), (5.0, 7.0, [9.0; 4]));
+        assert_eq!(bank.len(), 208);
+        assert_ne!(engine_bank(&View::default(), &bones, &rows, [0.0; 3])[0], bank[0]);
     }
 
     /// The back axis faces the viewer; right is forward × up.

@@ -482,7 +482,15 @@ pub(in crate::app::model_preview) fn object_vertex_stage(stage: Dx9VertexStage) 
     }
     let gl = stage.source(PASS_GLSL_VERSION);
     let at = gl.find("invariant gl_Position;").ok_or("a dx9 stage without `invariant gl_Position`")?;
-    let text = format!("{OBJECT_PRELUDE}{}", &gl[at..]);
+    let mut text = format!("{OBJECT_PRELUDE}{}", &gl[at..]);
+    // Halo CE's passes on the shared `Bumped` stage (glass's bumped
+    // reflection, water's reflection) fog as their own vsh do, at the end
+    // of `main`, when the level feeds the fog.
+    if stage == Dx9VertexStage::Bumped
+        && let Some(end) = text.rfind('}')
+    {
+        text.insert_str(end, crate::app::model_preview::dx9::stage::CE_BUMPED_FOG);
+    }
     wgpu_vertex(&text, &OBJECT_ATTRIBUTES, &OBJECT_VARYINGS)
 }
 

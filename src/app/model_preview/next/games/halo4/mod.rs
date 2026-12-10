@@ -3,10 +3,13 @@
 //! ([`shaders`]), its materials ([`materials`]) and object frame matched
 //! against the GL preview ([`object_frame`]), and the level frame's stage
 //! table and what a level draw reads ([`level_frame`]), and a level's
-//! placed objects and sky ([`objects`]).
+//! placed objects and sky ([`objects`]), its decorators and the single-pass
+//! composite ([`decorators`]) and its light cones ([`light_cones`]).
 
+pub mod decorators;
 pub mod fog;
 pub mod level_frame;
+pub mod light_cones;
 pub mod lights;
 pub mod materials;
 pub mod object_frame;

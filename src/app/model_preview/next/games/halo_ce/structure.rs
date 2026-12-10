@@ -95,6 +95,25 @@ use crate::core::source::TagSource;
 pub const LIGHTMAP: EntryName = EntryName("ce structure lightmap");
 /// Opaque structure's diffuse-texture pass (pass 10).
 pub const DIFFUSE: EntryName = EntryName("ce structure diffuse");
+/// Opaque structure's mirror reflection pass (pass 13), drawn only in a
+/// frame that rendered a mirror view.
+pub const MIRROR: EntryName = EntryName("ce structure mirror");
+/// The mirror view's colour target (the game's target 2) and depth, after
+/// the frame copy: `FrameDesc::targets` 1 and 2 of a frame that renders a
+/// mirror ([`mirror_targets`]).
+pub const MIRROR_COLOR: TargetRef = TargetRef::Frame(1);
+pub const MIRROR_DEPTH: TargetRef = TargetRef::Frame(2);
+
+/// Opaque structure's reflection lightmap mask (pass 13, first).
+pub const REFLECTION_MASK: EntryName = EntryName("ce structure reflection mask");
+
+/// Opaque structure's cube-map reflection pass (pass 13, after the mirror's).
+pub const REFLECTION: EntryName = EntryName("ce structure reflection");
+
+/// Type-2 (`dynamic mirror`) glass, drawn only in a frame that rendered a
+/// mirror view.
+pub const MIRROR_GLASS: EntryName = EntryName("ce mirror glass");
+
 /// Opaque structure's fog pass (pass 15).
 pub const FOG: EntryName = EntryName("ce structure fog");
 /// Transparent structure drawn at submission (pass 14): `decal`-flagged
@@ -113,6 +132,7 @@ pub const WATER_LAYER: SortLayer = SortLayer(1);
 const LIGHTMAP_VERTEX: &str = "environment_lightmap.vsh";
 const DIFFUSE_VERTEX: &str = "environment_texture.vsh";
 const FOG_VERTEX: &str = "environment_fog.vsh";
+const MIRROR_VERTEX: &str = "environment_reflection_mirror.vsh";
 const FOG_PIXEL: &str = "env_fog.psh";
 
 /// `c_alpha_ref` of an `alpha-tested` environment: 127/255 + 0.001
@@ -220,7 +240,20 @@ impl CeStructureShaders {
         if let Some(found) = self.linked.get(&key) {
             return found.clone();
         }
-        let made = self.make(vertex, pixel);
+        let made = self.make(vertex, pixel, false);
+        self.linked.insert(key, made.clone());
+        made
+    }
+
+    /// [`Self::pass`] for a pixel file whose entry writes its colour through
+    /// an `out` parameter (`eff_*.psh`, `void main(PS_INPUT i, out float4
+    /// oColor)`).
+    pub fn pass_writing(&mut self, vertex: &'static str, pixel: &str) -> Result<Arc<CeLinkedPass>, String> {
+        let key = (vertex, format!("{pixel} (writing)"));
+        if let Some(found) = self.linked.get(&key) {
+            return found.clone();
+        }
+        let made = self.make(vertex, pixel, true);
         self.linked.insert(key, made.clone());
         made
     }
@@ -231,7 +264,7 @@ impl CeStructureShaders {
         self.vertex.entry(vertex).or_insert_with(|| kit_vertex_stage(vsh, vertex)).clone()
     }
 
-    fn make(&mut self, vertex: &'static str, pixel: &str) -> Result<Arc<CeLinkedPass>, String> {
+    fn make(&mut self, vertex: &'static str, pixel: &str, writes: bool) -> Result<Arc<CeLinkedPass>, String> {
         let vsh = &self.vsh;
         let vertex_text = self.vertex.entry(vertex).or_insert_with(|| kit_vertex_stage(vsh, vertex)).clone()?;
         let fx = &self.fx;
@@ -244,8 +277,9 @@ impl CeStructureShaders {
             })
             .clone()?;
         let interface = shader.interface.clone().ok_or("the CE translator gave no wgpu interface")?;
+        let entry = if writes { shader.entry_writing("pixel_main(i, fx_out)") } else { shader.entry("pixel_main(i)") };
         let LinkedStages { vertex: vertex_text, pixel: pixel_text, block, interface } =
-            link(&vertex_text, &shader.entry("pixel_main(i)"), &interface).map_err(|why| format!("{vertex} + {pixel}: {why}"))?;
+            link(&vertex_text, &entry, &interface).map_err(|why| format!("{vertex} + {pixel}: {why}"))?;
         Ok(Arc::new(CeLinkedPass {
             vertex: ShaderStage { label: "ce structure vertex", source: StageSource::Glsl { source: Arc::from(vertex_text), fragment: false }, entry: "main".to_owned() },
             pixel: ShaderStage { label: "ce structure pixel", source: StageSource::Glsl { source: Arc::from(pixel_text), fragment: true }, entry: "main".to_owned() },
@@ -314,6 +348,20 @@ struct StructurePass {
     glow: Option<SelfIllumination>,
     /// The fog pass's source of the view's fog.
     fog: Option<Arc<CeLevelView>>,
+    /// The mirror pass's `c_eye_forward.w` (1 without a bump map); with it,
+    /// the pass writes `c_eye_forward` per draw.
+    no_bump: Option<f32>,
+    /// A pass whose vertex stage fogs (c6–c9 per draw).
+    vertex_fog: Option<Arc<CeLevelView>>,
+}
+
+/// What the mirror pass reads from an environment shader.
+struct MirrorLook {
+    bump: Option<String>,
+    bump_scale: f32,
+    specular: bool,
+    perpendicular: [f32; 4],
+    parallel: [f32; 4],
 }
 
 /// The register array's view rows: c0–c3 the view-projection, c4 the eye,
@@ -323,10 +371,11 @@ pub(super) fn put_view(bytes: &mut [u8], block: &UniformBlock, view: &View) {
     for row in 0..4 {
         put(bytes, block, "c", VIEWPROJ + row as u32, &mat_row(&vp, row));
     }
+    // c4.w is `C_TWO` and c5.w `C_ONE_HALF` (`rasterizer_dx9_vertex_shaders_defs2.h`).
     let [x, y, z] = view.position;
-    put(bytes, block, "c", EYE_POSITION, &[x, y, z, 1.0]);
+    put(bytes, block, "c", EYE_POSITION, &[x, y, z, 2.0]);
     let [x, y, z] = view.forward;
-    put(bytes, block, "c", EYE_FORWARD, &[x, y, z, 0.0]);
+    put(bytes, block, "c", EYE_FORWARD, &[x, y, z, 0.5]);
 }
 
 /// c6–c9 of `fog` (`_rasterizer_window_set_fog` MCC `0x83F4D0`).
@@ -351,6 +400,15 @@ impl StructurePass {
                 put_register(&mut bytes, block, register as u32, value);
             }
             return bytes;
+        }
+        if let Some(source) = &self.vertex_fog {
+            put_fog(&mut bytes, block, &source.fog(draw.view));
+        }
+        if let Some(no_bump) = self.no_bump
+            && let Some(register) = self.linked.pixel_shader.register("c_eye_forward")
+        {
+            let [x, y, z] = draw.view.forward;
+            put_register(&mut bytes, block, register, [-x, -y, -z, no_bump]);
         }
         let time = draw.scene.constants.view.time;
         let [u, v] = self.animation.map(|animation| animation.offset(time));
@@ -491,6 +549,50 @@ pub fn fog_pass_state() -> PassState {
     }
 }
 
+/// An environment's reflection `type` (the second `type` field, @722): 0
+/// bumped cube-map, 1 flat cube-map, 2 bumped radiosity; flat when unread.
+fn reflection_type(root: blam_tags::TagStruct<'_>) -> u8 {
+    root.fields()
+        .filter(|field| field.clean_name() == "type")
+        .filter_map(|field| field.enum_option())
+        .find_map(|option| {
+            let option = crate::app::editor::clean_field_name(option);
+            if option.starts_with("bumped cube") {
+                Some(0)
+            } else if option.starts_with("flat cube") {
+                Some(1)
+            } else if option.starts_with("bumped radiosity") {
+                Some(2)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(1)
+}
+
+/// The mirror pass's state (3-ce §D.5.4): DESTALPHA, ONE on RGB, depth
+/// EQUAL, not written, back faces culled.
+pub fn mirror_pass_state() -> PassState {
+    let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::DstAlpha, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+    let rgb = (wgpu::ColorWrites::RED | wgpu::ColorWrites::GREEN | wgpu::ColorWrites::BLUE).bits() as u8;
+    PassState {
+        blend: [BlendKey::new(Some(wgpu::BlendState { color: add, alpha: add })); 4],
+        depth_write: false,
+        depth_compare: CompareKey::new(wgpu::CompareFunction::Equal),
+        write_mask: [rgb; 4],
+        ..PassState::opaque()
+    }
+}
+
+/// The mirror view's targets: the colour the reflection pass samples and
+/// its own depth, both the scene's size.
+pub fn mirror_targets() -> [TargetDesc; 2] {
+    [
+        TargetDesc { name: "mirror", format: wgpu::TextureFormat::Rgba8Unorm, size: None },
+        TargetDesc { name: "mirror depth", format: crate::app::model_preview::next::gpu::DEPTH_FORMAT, size: None },
+    ]
+}
+
 /// `globals\\globals`' `rasterizer data` `atmospheric fog density` and
 /// `planar fog density` maps.
 fn read_fog_maps(reader: &TagReader) -> Result<[Arc<Image>; 2], String> {
@@ -582,6 +684,13 @@ impl CeStructureBuilder {
     /// `lightmap` (the lightmap bitmap and the page), as the game's two
     /// passes.
     pub fn environment(&mut self, shader: &str, lightmap: Option<(&str, usize)>) -> Result<CeStructureMaterial, String> {
+        self.environment_mirrored(shader, lightmap, false)
+    }
+
+    /// [`Self::environment`]; with `mirror` (the material's shader is a
+    /// `dynamic mirror`, CE-E's `shader_facts.mirror`) and a fog source (a
+    /// level), also the mirror reflection pass when a brightness is above 0.
+    pub fn environment_mirrored(&mut self, shader: &str, lightmap: Option<(&str, usize)>, mirror: bool) -> Result<CeStructureMaterial, String> {
         let tag = self.reader.load(shader, "shader_environment", *b"senv").map_err(|error| error.to_string())?;
         let root = tag.root();
         let flags = ShaderFlags::of(root);
@@ -660,6 +769,8 @@ impl CeStructureBuilder {
             animation,
             glow: (variant == "env_lm_normal.psh").then_some(glows),
             fog: None,
+            no_bump: None,
+            vertex_fog: None,
         };
 
         // The diffuse-texture pass.
@@ -721,12 +832,180 @@ impl CeStructureBuilder {
             animation,
             glow: None,
             fog: None,
+            no_bump: None,
+            vertex_fog: None,
         };
         let mut passes = vec![lightmap_pass, diffuse_pass];
         if let Some(view) = self.fog.clone() {
             passes.push(self.fog_pass(view, animation)?);
+            let perpendicular = root.read_real("perpendicular brightness").unwrap_or(0.0);
+            let parallel = root.read_real("parallel brightness").unwrap_or(0.0);
+            if perpendicular > 0.0 || parallel > 0.0 {
+                let [pr, pg, pb] = rgb(root, "perpendicular color");
+                let [lr, lg, lb] = rgb(root, "parallel color");
+                let look = MirrorLook {
+                    bump: ref_path(root, "bump map").filter(|path| !path.is_empty()),
+                    bump_scale: one("bump map scale"),
+                    specular: flags.has("bump map is specular mask"),
+                    perpendicular: [pr, pg, pb, perpendicular],
+                    parallel: [lr, lg, lb, parallel],
+                };
+                // `_rasterizer_environment_reflection_lightmap_mask_draw` (MCC
+                // `0x84C950`): with a lightmap page and `lightmap brightness
+                // scale` below 1, the lightmap's brightness into the mask.
+                let lightmap_scale = root.read_real("lightmap brightness scale").unwrap_or(0.0);
+                if let Some(page) = page.as_ref().filter(|_| lightmap_scale < 1.0) {
+                    match self.reflection_mask_pass(page, lightmap_scale, animation) {
+                        Ok(pass) => passes.push(pass),
+                        Err(why) => self.notes.push(format!("{shader}: reflection mask: {why}")),
+                    }
+                }
+                if mirror {
+                    passes.push(self.mirror_pass(&look, animation)?);
+                }
+                // `_rasterizer_environment_reflection_draw` (MCC `0x84C240`):
+                // with a `reflection cube map`, by reflection `type`.
+                if let Some(cube) = ref_path(root, "reflection cube map").filter(|path| !path.is_empty()) {
+                    let kind = reflection_type(root);
+                    match self.reflection_pass(&look, &cube, kind, animation) {
+                        Ok(Some(pass)) => passes.push(pass),
+                        Ok(None) => self.notes.push(format!("{shader}: `bumped radiosity` reflection: MCC's `env_reflection_radiosity.psh` is a red debug stub with no inputs; not drawn")),
+                        Err(why) => self.notes.push(format!("{shader}: reflection: {why}")),
+                    }
+                }
+            }
         }
         Ok(CeStructureMaterial { passes, shader: shader.to_owned() })
+    }
+
+    /// The reflection lightmap mask (pass 13, first; `_rasterizer_environment_reflection_lightmap_masks_begin`
+    /// MCC `0x84CC20`, 1-ce §2.7): `environment_reflection_lightmap_mask.vsh`
+    /// + `env_reflection_lm_mask.psh`, texture 0 the lightmap page (clamped),
+    /// `c1.a` the shader's `lightmap brightness scale`; alpha only, blend
+    /// DESTALPHA, ZERO, depth EQUAL, not written, back faces culled.
+    fn reflection_mask_pass(&mut self, page: &Arc<Image>, lightmap_scale: f32, animation: [UvAnimation; 2]) -> Result<StructurePass, String> {
+        let linked = self.shaders.pass("environment_reflection_lightmap_mask.vsh", "env_reflection_lm_mask.psh")?;
+        let units = vec![texture_or(Some(page), clamp_bilinear(), [255; 4])];
+        let textures = by_slot(&linked.interface, &units);
+        let mut block = vec![0u8; linked.block.size as usize];
+        if let Some(register) = linked.pixel_shader.register("c1") {
+            put_register(&mut block, &linked.block, register, [0.0, 0.0, 0.0, lightmap_scale]);
+        }
+        let multiply = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::DstAlpha, dst_factor: wgpu::BlendFactor::Zero, operation: wgpu::BlendOperation::Add };
+        let state = PassState {
+            blend: [BlendKey::new(Some(wgpu::BlendState { color: multiply, alpha: multiply })); 4],
+            depth_write: false,
+            depth_compare: CompareKey::new(wgpu::CompareFunction::Equal),
+            write_mask: [wgpu::ColorWrites::ALPHA.bits() as u8; 4],
+            ..PassState::opaque()
+        };
+        Ok(StructurePass {
+            entry: REFLECTION_MASK,
+            pass: PassRef {
+                vertex: linked.vertex.id(),
+                fragment: Some(linked.pixel.id()),
+                layout: structure_layout().id(),
+                interface: Some(linked.interface.clone()),
+                state,
+            },
+            linked,
+            textures,
+            block,
+            animation,
+            glow: None,
+            fog: None,
+            no_bump: None,
+            vertex_fog: None,
+        })
+    }
+
+    /// The cube-map reflection pass (pass 13, `_rasterizer_environment_reflection_begin`
+    /// MCC `0x84C720`, `_draw` `0x84C240`; 1-ce §2.7): reflection `type` 0
+    /// (`bumped cube-map`) draws `environment_reflection_bumped.vsh` +
+    /// `env_reflection_bumped.psh`, type 1 (`flat cube-map`)
+    /// `environment_reflection_flat.vsh` + `env_reflection_flat(_specular).psh`;
+    /// types 0 and 2 fall back to flat without a bump map or when it is the
+    /// specular mask. Texture 3 the cube map; the flat effect's 1 and 2 the
+    /// normalization cube. State as the mirror pass. `None` for type 2 with
+    /// a bump map (its effect is a stub).
+    fn reflection_pass(&mut self, look: &MirrorLook, cube: &str, kind: u8, animation: [UvAnimation; 2]) -> Result<Option<StructurePass>, String> {
+        let bump = look.bump.as_ref().and_then(|path| self.image(path, SamplerKind::Texture2D, 0));
+        let bumped = bump.is_some() && !look.specular;
+        let (vertex, pixel) = match (kind, bumped) {
+            (0, true) => ("environment_reflection_bumped.vsh", "env_reflection_bumped.psh"),
+            (2, true) => return Ok(None),
+            _ if look.specular => ("environment_reflection_flat.vsh", "env_reflection_flat_specular.psh"),
+            _ => ("environment_reflection_flat.vsh", "env_reflection_flat.psh"),
+        };
+        let linked = self.shaders.pass(vertex, pixel)?;
+        let cube_image = self.image(cube, SamplerKind::Cube, 0);
+        let units = vec![
+            texture_or(bump.as_ref(), wrap(Filter::Trilinear, 1), [128, 128, 255, 255]),
+            normalization(),
+            normalization(),
+            match &cube_image {
+                Some(image) => image_texture(image),
+                None => solid(InterfaceTextureKind::Cube, None),
+            },
+        ];
+        let textures = by_slot(&linked.interface, &units);
+        Ok(Some(self.reflection_like(linked, textures, look, animation, REFLECTION, bump.is_none())))
+    }
+
+    /// A pass of the reflection family: its block (c10 bump scale, c11/c12
+    /// base rows, the two colours), the mirror pass's state.
+    fn reflection_like(&mut self, linked: Arc<CeLinkedPass>, textures: Vec<MaterialTexture>, look: &MirrorLook, animation: [UvAnimation; 2], entry: EntryName, no_bump: bool) -> StructurePass {
+        let mut block = vec![0u8; linked.block.size as usize];
+        put(&mut block, &linked.block, "c", TEXSCALE, &[look.bump_scale, look.bump_scale, 0.0, 0.0]);
+        put(&mut block, &linked.block, "c", TEXSCALE + 1, &[1.0, 0.0, 0.0, 0.0]);
+        put(&mut block, &linked.block, "c", TEXSCALE + 2, &[0.0, 1.0, 0.0, 0.0]);
+        let shader = &linked.pixel_shader;
+        for (name, value) in [("c_view_perpendicular_color", look.perpendicular), ("c_view_parallel_color", look.parallel)] {
+            if let Some(register) = shader.register(name) {
+                put_register(&mut block, &linked.block, register, value);
+            }
+        }
+        StructurePass {
+            entry,
+            pass: PassRef {
+                vertex: linked.vertex.id(),
+                fragment: Some(linked.pixel.id()),
+                layout: structure_layout().id(),
+                interface: Some(linked.interface.clone()),
+                state: mirror_pass_state(),
+            },
+            linked,
+            textures,
+            block,
+            animation,
+            glow: None,
+            fog: None,
+            no_bump: Some(if no_bump { 1.0 } else { 0.0 }),
+            vertex_fog: None,
+        }
+    }
+
+    /// The mirror reflection pass (pass 13, `_rasterizer_environment_reflection_mirrors_begin`
+    /// MCC `0x84D160`, `_draw` `0x84CD60`; 3-ce §D.5.4): `environment_reflection_mirror.vsh`
+    /// + `env_reflection_mirror_flat(_specular).psh`; texture 0 the bump map
+    /// (wrap, linear), 1 and 2 the normalization cube (clamp), 3 the mirror
+    /// target (clamp, linear); c10 = (bump scale, bump scale), c11/c12 the
+    /// base-map rows; pixel `c_eye_forward` = (−forward, 1 without a bump
+    /// map), the perpendicular and parallel colours with their brightness.
+    /// Blend DESTALPHA, ONE on RGB; depth EQUAL, not written; back faces
+    /// culled.
+    fn mirror_pass(&mut self, look: &MirrorLook, animation: [UvAnimation; 2]) -> Result<StructurePass, String> {
+        let pixel = if look.specular { "env_reflection_mirror_flat_specular.psh" } else { "env_reflection_mirror_flat.psh" };
+        let linked = self.shaders.pass(MIRROR_VERTEX, pixel)?;
+        let bump = look.bump.as_ref().and_then(|path| self.image(path, SamplerKind::Texture2D, 0));
+        let units = vec![
+            texture_or(bump.as_ref(), wrap(Filter::Trilinear, 1), [128, 128, 255, 255]),
+            normalization(),
+            normalization(),
+            MaterialTexture::frame(MIRROR_COLOR, clamp_bilinear()),
+        ];
+        let textures = by_slot(&linked.interface, &units);
+        Ok(self.reflection_like(linked, textures, look, animation, MIRROR, bump.is_none()))
     }
 
     /// The fog pass over an opaque environment (pass 15,
@@ -757,6 +1036,8 @@ impl CeStructureBuilder {
             animation,
             glow: None,
             fog: Some(view),
+            no_bump: None,
+            vertex_fog: None,
         })
     }
 
@@ -789,18 +1070,116 @@ impl CeStructureBuilder {
             return Err(resolved.game_shaders_error.clone().unwrap_or_else(|| "no transparent passes".to_owned()));
         }
         let layout = skinned_layout().id();
-        let (entry, layer) = transparent_slot(material.map(|m| &m.shader_facts));
+        let (mut entry, layer) = transparent_slot(material.map(|m| &m.shader_facts));
+        // Type-2 (`dynamic mirror`) glass draws only in a frame that
+        // rendered a mirror (`rasterizer_transparent_geometry_group_draw`
+        // MCC `0x85F3B0` case 9, 3-ce §D.5.4): its own stage then.
+        if is_mirror_glass(group, material) && self.fog.is_some() {
+            entry = MIRROR_GLASS;
+        }
         let lighting = material.map(|m| CeLighting::of(&m.lighting));
+        let fog = self.fog.clone();
+        // Water fogs (atmospheric only) when its shader flag says so.
+        let water_fog = group == "shader_transparent_water" && ShaderFlags::of(tag.root()).has("atmospheric fog");
         passes
             .iter()
             .map(|pass| {
-                let made = CePassMaterial::new(pass.clone(), entry, layout, false)?.with_sort_layer(layer);
+                let made = CePassMaterial::new(pass.clone(), entry, layout, false)?.with_sort_layer(layer).with_water_fog(water_fog);
+                if let Some(fog) = &fog {
+                    made.set_fog(Arc::clone(fog));
+                }
                 if lighting.is_some() {
                     made.set_object(CeObjectValues { lighting, ..CeObjectValues::default() });
                 }
                 Ok(made)
             })
             .collect()
+    }
+}
+
+/// Whether a structure material is `dynamic mirror` glass.
+fn is_mirror_glass(group: &str, material: Option<&Halo1Material>) -> bool {
+    group == "shader_transparent_glass" && material.is_some_and(|m| m.shader_facts.mirror)
+}
+
+impl CeStructureBuilder {
+    /// Type-2 glass's reflection pass, sampling the mirror target
+    /// (`transparent_glass_reflection_mirror.vsh` + `.psh`, 3-ce §D.5.4):
+    /// texture 0 the bump map, 1 and 2 the normalization cube, 3 the mirror
+    /// target; c10 = (bump scale, bump scale), c12.y = 1 (`C_GLASS_ONE`),
+    /// c6–c9 the view's fog (the shader writes `D0.a = F`); pixel `params`
+    /// = (1, no bump map, bump map is specular mask, 0), the perpendicular
+    /// and parallel tint colours with their brightness, `c_eye_forward` per
+    /// draw. Blend SRCALPHA, ONE on RGB (the glass reflection's, the pass
+    /// body MCC `0x84ED40` not read), depth GE, not written. `None` without
+    /// a brightness above 0.
+    pub fn mirror_glass_reflection(&mut self, shader: &str) -> Result<Option<CeStructureMaterial>, String> {
+        let tag = self.reader.load(shader, "shader_transparent_glass", *b"sgla").map_err(|error| error.to_string())?;
+        let root = tag.root();
+        let perpendicular = root.read_real("perpendicular brightness").unwrap_or(0.0);
+        let parallel = root.read_real("parallel brightness").unwrap_or(0.0);
+        if perpendicular <= 0.0 && parallel <= 0.0 {
+            return Ok(None);
+        }
+        let flags = ShaderFlags::of(root);
+        let specular = flags.has("bump map is specular mask");
+        let bump_path = ref_path(root, "bump map").filter(|path| !path.is_empty());
+        let bump = bump_path.as_ref().and_then(|path| self.image(path, SamplerKind::Texture2D, 0));
+        let scale = scale_or_one(root.read_real("bump map scale"));
+        let [pr, pg, pb] = rgb(root, "perpendicular tint color");
+        let [lr, lg, lb] = rgb(root, "parallel tint color");
+        let linked = self.shaders.pass("transparent_glass_reflection_mirror.vsh", "transparent_glass_reflection_mirror.psh")?;
+        let units = vec![
+            texture_or(bump.as_ref(), wrap(Filter::Trilinear, 1), [128, 128, 255, 255]),
+            normalization(),
+            normalization(),
+            MaterialTexture::frame(MIRROR_COLOR, clamp_bilinear()),
+        ];
+        let textures = by_slot(&linked.interface, &units);
+        let mut block = vec![0u8; linked.block.size as usize];
+        put(&mut block, &linked.block, "c", TEXSCALE, &[scale, scale, 0.0, 0.0]);
+        put(&mut block, &linked.block, "c", TEXSCALE + 1, &[1.0, 0.0, 0.0, 0.0]);
+        put(&mut block, &linked.block, "c", TEXSCALE + 2, &[0.0, 1.0, 0.0, 0.0]);
+        let truth = |on: bool| if on { 1.0 } else { 0.0 };
+        let pixel = &linked.pixel_shader;
+        for (name, value) in [
+            ("c_view_perpendicular_color", [pr, pg, pb, perpendicular]),
+            ("c_view_parallel_color", [lr, lg, lb, parallel]),
+            ("params", [1.0, truth(bump.is_none()), truth(specular), 0.0]),
+        ] {
+            if let Some(register) = pixel.register(name) {
+                put_register(&mut block, &linked.block, register, value);
+            }
+        }
+        let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+        let rgb_mask = (wgpu::ColorWrites::RED | wgpu::ColorWrites::GREEN | wgpu::ColorWrites::BLUE).bits() as u8;
+        let state = PassState {
+            blend: [BlendKey::new(Some(wgpu::BlendState { color: add, alpha: add })); 4],
+            depth_write: false,
+            depth_compare: CompareKey::new(wgpu::CompareFunction::GreaterEqual),
+            write_mask: [rgb_mask; 4],
+            ..PassState::opaque()
+        };
+        let still = UvAnimation { function: PeriodicFunction::One, period: 1.0, scale: 0.0 };
+        let pass = StructurePass {
+            entry: MIRROR_GLASS,
+            pass: PassRef {
+                vertex: linked.vertex.id(),
+                fragment: Some(linked.pixel.id()),
+                layout: skinned_layout().id(),
+                interface: Some(linked.interface.clone()),
+                state,
+            },
+            linked,
+            textures,
+            block,
+            animation: [still; 2],
+            glow: None,
+            fog: None,
+            no_bump: Some(truth(bump.is_none())),
+            vertex_fog: self.fog.clone(),
+        };
+        Ok(Some(CeStructureMaterial { passes: vec![pass], shader: shader.to_owned() }))
     }
 }
 
@@ -823,6 +1202,8 @@ pub struct CeLevelPart {
     pub meshes: Vec<(u8, u16)>,
     pub structure: Vec<Arc<CeStructureMaterial>>,
     pub transparent: Vec<Arc<CePassMaterial>>,
+    /// Type-2 glass's mirror reflection passes.
+    pub mirror_glass: Vec<Arc<CeStructureMaterial>>,
     pub notes: Vec<String>,
 }
 
@@ -836,6 +1217,7 @@ impl CeLevelPart {
             meshes: Vec::new(),
             structure: Vec::new(),
             transparent: Vec::new(),
+            mirror_glass: Vec::new(),
             notes: Vec::new(),
         }
     }
@@ -845,6 +1227,9 @@ impl CeLevelPart {
             material.register(cache);
         }
         for material in &self.transparent {
+            material.register(cache);
+        }
+        for material in &self.mirror_glass {
             material.register(cache);
         }
     }
@@ -897,6 +1282,8 @@ pub fn ce_level_frame(clear: [f32; 3]) -> FrameDesc {
             draw("decals light, alpha-tested", DrawableTags::DECAL, PassFilter::All, DECAL_EARLY, DrawOrder::StateSorted),
             draw("structure diffuse texture", DrawableTags::STRUCTURE, PassFilter::Opaque, DIFFUSE, DrawOrder::StateSorted),
             draw("decals primary, secondary", DrawableTags::DECAL, PassFilter::All, DECAL_LATE, DrawOrder::StateSorted),
+            draw("reflection mask", DrawableTags::STRUCTURE, PassFilter::Opaque, REFLECTION_MASK, DrawOrder::StateSorted),
+            draw("reflections", DrawableTags::STRUCTURE, PassFilter::Opaque, REFLECTION, DrawOrder::StateSorted),
             draw("transparent structure", DrawableTags::STRUCTURE, PassFilter::Transparent, IMMEDIATE, DrawOrder::StateSorted),
             draw("fog", DrawableTags::STRUCTURE, PassFilter::Opaque, FOG, DrawOrder::StateSorted),
             StageDesc {
@@ -930,6 +1317,35 @@ pub fn ce_sky_stage(view: View, instances: &[u32]) -> StageDesc {
             visible: Some(VisibleSet { instances: instances.iter().map(|&i| (i, 1.0)).collect(), objects: Vec::new() }),
             viewport: None,
         })),
+        ..StageDesc::default()
+    }
+}
+
+/// The mirror reflection stage (pass 13, after decal layers primary and
+/// secondary): every opaque structure part's [`MIRROR`] pass, which only
+/// `dynamic mirror` environments answer.
+pub fn ce_mirror_reflection_stage() -> StageDesc {
+    StageDesc {
+        name: "mirror reflections",
+        kind: StageKind::Draw,
+        targets: TargetSet { color: vec![TargetRef::Ldr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+        select: Select { tags: DrawableTags::STRUCTURE, pass: PassFilter::Opaque },
+        entry: MIRROR,
+        order: DrawOrder::StateSorted,
+        ..StageDesc::default()
+    }
+}
+
+/// Type-2 glass's stage in a frame that rendered a mirror: its passes far to
+/// near, before the other sorted transparents.
+pub fn ce_mirror_glass_stage() -> StageDesc {
+    StageDesc {
+        name: "mirror glass",
+        kind: StageKind::Draw,
+        targets: TargetSet { color: vec![TargetRef::Ldr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+        select: Select { tags: DrawableTags::STRUCTURE, pass: PassFilter::Transparent },
+        entry: MIRROR_GLASS,
+        order: DrawOrder::BackToFront,
         ..StageDesc::default()
     }
 }
@@ -1000,7 +1416,8 @@ pub(in crate::app::model_preview) fn ce_bsp_structure(
         let page = lightmap.and_then(|lightmap| lightmap.material_bitmaps.get(index).copied()).filter(|page| *page >= 0);
         let lit = lightmap_bitmap.as_deref().zip(page).map(|(path, page)| (path, page as usize));
         if shader.group == "shader_environment" {
-            match builder.environment(&shader.path, lit) {
+            let mirror = builder.fog.is_some() && materials.and_then(|m| m.get(index)).is_some_and(|m| m.shader_facts.mirror);
+            match builder.environment_mirrored(&shader.path, lit, mirror) {
                 Ok(material) => {
                     let id = MaterialId(part.scene.materials.len() as u32);
                     let material = Arc::new(material);
@@ -1018,7 +1435,16 @@ pub(in crate::app::model_preview) fn ce_bsp_structure(
         let assembled = materials.and_then(|materials| materials.get(index));
         match builder.transparent_as(&shader.group, &shader.path, assembled) {
             Ok(passes) => {
-                let ids = passes
+                // Type-2 glass: tint, reflection, diffuse (`rasterizer_glass_draw_*`
+                // order); the reflection, which the GL resolve leaves out for
+                // a dynamic mirror, samples the mirror target.
+                let mirror_glass = is_mirror_glass(&shader.group, assembled) && builder.fog.is_some();
+                let tint_count = if mirror_glass {
+                    passes.iter().take_while(|pass| pass.blend().is_some_and(|blend| blend.destination == crate::app::model_preview::dx9::passes::Dx9BlendFactor::SrcColor)).count()
+                } else {
+                    0
+                };
+                let mut ids: Vec<MaterialId> = passes
                     .into_iter()
                     .map(|pass| {
                         let id = MaterialId(part.scene.materials.len() as u32);
@@ -1028,6 +1454,19 @@ pub(in crate::app::model_preview) fn ce_bsp_structure(
                         id
                     })
                     .collect();
+                if mirror_glass {
+                    match builder.mirror_glass_reflection(&shader.path) {
+                        Ok(Some(reflection)) => {
+                            let id = MaterialId(part.scene.materials.len() as u32);
+                            let reflection = Arc::new(reflection);
+                            part.scene.materials.push(MaterialEntry { passes: reflection.clone() });
+                            part.mirror_glass.push(reflection);
+                            ids.insert(tint_count.min(ids.len()), id);
+                        }
+                        Ok(None) => {}
+                        Err(why) => builder.notes.push(format!("{}: mirror reflection: {why}", shader.path)),
+                    }
+                }
                 built.push(Built::Transparent(ids));
             }
             Err(why) => {
@@ -1178,6 +1617,8 @@ mod tests {
                 "decals light, alpha-tested",
                 "structure diffuse texture",
                 "decals primary, secondary",
+                "reflection mask",
+                "reflections",
                 "transparent structure",
                 "fog",
                 "frame copy",

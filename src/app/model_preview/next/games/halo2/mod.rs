@@ -11,6 +11,8 @@
 //! - [`level_frame`]: `render_scene`'s stage table for a level, the
 //!   depth-as-colour target, and the fog, bloom and gamma constants;
 //! - [`decals`]: runtime decals through the kit's decal blobs (LV-2);
+//! - [`water`]: the water grid and its per-view matrix, from the tool's
+//!   `render_water.cpp` (LV-2);
 //! - [`level`]: a level's structure and sky as drawables (LV-2): their
 //!   vertices, and one material per resolved level pass with its values
 //!   from the level view (`next::level::halo2_compose` builds the scene).
@@ -22,3 +24,4 @@ pub mod materials;
 pub mod object_frame;
 pub mod screen;
 pub mod shaders;
+pub mod water;

@@ -167,8 +167,8 @@ pub fn pass_stages(pass: &Dx9DrawPass) -> Result<H2Stages, String> {
 /// A level pass (LV-2) as linked wgpu stages: [`pass_stages`], and a world
 /// lightmap pass through the GL stage its pass carries (written by
 /// `h2::shader::level_resolve` from its dynamic twin's, so it goes through
-/// `clip_position` like every written-out stage). A translated stage (a
-/// decorator's) is still refused.
+/// `clip_position` like every written-out stage); a decorator's translated
+/// stage through [`link_translated`].
 pub fn level_pass_stages(pass: &Dx9DrawPass) -> Result<H2Stages, String> {
     match pass.vertex_source.as_deref() {
         Some(source) if source.starts_with("#version") && source.contains("gl_Position = clip_position(") => {
@@ -177,6 +177,7 @@ pub fn level_pass_stages(pass: &Dx9DrawPass) -> Result<H2Stages, String> {
             }
             link(source, pass.fragment.glsl())
         }
+        Some(source) if matches!(pass.stage, Dx9VertexStage::Decorator(_)) => link_translated(source, pass.fragment.glsl()),
         _ => pass_stages(pass),
     }
 }
@@ -345,7 +346,118 @@ fn with_block(pixel: &str, block: &str) -> Result<String, String> {
 /// Link a GL vertex stage and a GL pixel stage of `shader_translate::h2`'s
 /// shape into one wgpu pass (see the module doc).
 pub fn link(gl_vertex: &str, gl_pixel: &str) -> Result<H2Stages, String> {
-    let vertex = vertex_parts(gl_vertex)?;
+    link_parts(vertex_parts(gl_vertex)?, gl_pixel)
+}
+
+/// The semantics the level vertex (`level::h2_level_layout`) feeds a
+/// translated stage as the kit's HLSL names them: the object vertex and
+/// `TEXCOORD1` (`secondary texcoord`), `COLOR0` (`color`). The level
+/// vertex's `TEXCOORD2` holds the incident radiosity, which the HLSL calls
+/// `COLOR1` (location 29, past WebGPU's 16): a stage reading `COLOR1` or
+/// `TEXCOORD2` (`isq select`) gets D3D's unfed default.
+pub const TRANSLATED_FED: [&str; 9] =
+    ["POSITION0", "NORMAL0", "TEXCOORD0", "TANGENT0", "BINORMAL0", "BLENDINDICES0", "BLENDWEIGHT0", "TEXCOORD1", "COLOR0"];
+
+/// What replaces a translated stage's `gl_Position = …`: the HLSL computes
+/// its clip position from the engine bank (`c[0..3]`, which the level
+/// material fills with the view's own reversed-depth view-projection rows),
+/// so only the decal bias, the far pin and the renderer's y turn follow.
+pub const BABOON_TRANSLATED_CLIP: &str = "\
+vec4 baboon_translated_clip(vec4 clip) {
+    clip.z -= baboon_depth_bias * clip.w;
+    if (baboon_pin_far > 0.5) {
+        clip.z = 0.0;
+    }
+    clip.y = -clip.y;
+    return clip;
+}
+";
+
+/// D3D's value for an input no stream feeds: `(0, 0, 0, 1)`.
+fn unfed_default(ty: &str) -> &'static str {
+    match ty {
+        "vec4" => "vec4(0.0, 0.0, 0.0, 1.0)",
+        "vec3" => "vec3(0.0)",
+        "vec2" => "vec2(0.0)",
+        _ => "0.0",
+    }
+}
+
+/// A stage translated from a vertex shader tag's HLSL (`core::hlsl` GL
+/// text, a decorator's classification, `h2::shader::decorator_stage`)
+/// linked with a GL pixel stage (LV-2): its loose uniforms (the engine bank
+/// `vec4 c[208]`) join the one block; its `a_<SEMANTIC>` inputs sit at
+/// their semantics' locations where the level vertex feeds them
+/// ([`TRANSLATED_FED`]), else become globals holding D3D's default; its
+/// outputs at [`H2_VARYINGS`]' locations; its clip position through
+/// [`BABOON_TRANSLATED_CLIP`].
+pub fn link_translated(translated_vertex: &str, gl_pixel: &str) -> Result<H2Stages, String> {
+    link_parts(translated_parts(translated_vertex)?, gl_pixel)
+}
+
+fn translated_parts(text: &str) -> Result<VertexParts, String> {
+    let mut parts = VertexParts::default();
+    let mut lines = text.lines();
+    lines.next().filter(|line| line.starts_with("#version")).ok_or("the translated stage has no #version line")?;
+    parts.body.push_str("invariant gl_Position;\n");
+    let (mut positions, mut mains) = (0, 0);
+    for line in lines {
+        let code = line.trim();
+        if code == "invariant gl_Position;" {
+            continue;
+        }
+        if let Some(rest) = code.strip_prefix("uniform ") {
+            parts.members.push(uniform_member(rest)?);
+            continue;
+        }
+        if let Some(rest) = code.strip_prefix("in ") {
+            let (ty, name) = rest.trim_end_matches(';').split_once(' ').ok_or_else(|| format!("unreadable input: {line}"))?;
+            let semantic = name.strip_prefix("a_").ok_or_else(|| format!("an input not named by its semantic: {line}"))?;
+            if TRANSLATED_FED.contains(&semantic) {
+                let location = attribute_location(semantic).ok_or_else(|| format!("no location for {semantic}"))?;
+                let value = value_type(ty).filter(|value| *value != ValueType::Mat4).ok_or_else(|| format!("an input of {ty}"))?;
+                let _ = writeln!(parts.body, "layout(location = {location}) {code}");
+                parts.attributes.push(Attribute { semantic: semantic.to_owned(), location, ty: value });
+            } else {
+                let _ = writeln!(parts.body, "{ty} {name} = {};", unfed_default(ty));
+            }
+            continue;
+        }
+        if let Some(rest) = code.strip_prefix("out ") {
+            let (ty, name) = rest.trim_end_matches(';').split_once(' ').ok_or_else(|| format!("unreadable output: {line}"))?;
+            match H2_VARYINGS.iter().find(|(known, _)| *known == name) {
+                Some((_, semantic)) => {
+                    let location = varying_location(semantic).ok_or_else(|| format!("no location for {semantic}"))?;
+                    let _ = writeln!(parts.body, "layout(location = {location}) {code}");
+                }
+                None => {
+                    let _ = writeln!(parts.body, "{ty} {name};");
+                }
+            }
+            continue;
+        }
+        if code.starts_with("void main()") {
+            parts.body.push_str(BABOON_TRANSLATED_CLIP);
+            mains += 1;
+        }
+        if let Some(expression) = code.strip_prefix("gl_Position = ").and_then(|rest| rest.strip_suffix(';')) {
+            let _ = writeln!(parts.body, "    gl_Position = baboon_translated_clip({expression});");
+            positions += 1;
+            continue;
+        }
+        parts.body.push_str(line);
+        parts.body.push('\n');
+    }
+    if mains != 1 {
+        return Err(format!("the translated stage has {mains} mains"));
+    }
+    if positions != 1 {
+        return Err(format!("the translated stage writes its clip position {positions} times"));
+    }
+    Ok(parts)
+}
+
+fn link_parts(vertex: VertexParts, gl_pixel: &str) -> Result<H2Stages, String> {
     let (pixel, pixel_interface) = wgpu_pixel_stage(gl_pixel, &H2_VARYINGS)?;
     let mut members: Vec<(String, Layout)> = HEADER_MEMBERS.iter().map(|(name, ty)| ((*name).to_owned(), Layout::Value(*ty))).collect();
     members.push((DEPTH_BIAS_MEMBER.to_owned(), Layout::Value(ValueType::Float)));
@@ -456,9 +568,60 @@ mod tests {
         assert!(level_pass_stages(&pass).is_ok());
         assert!(pass_stages(&pass).is_err(), "the object path refuses a carried stage");
         pass.vertex_source = Some(Arc::from("#version 410 core\nvoid main() {}\n"));
-        assert!(level_pass_stages(&pass).is_err(), "a translated stage is refused");
+        assert!(level_pass_stages(&pass).is_err(), "a translated stage on a world stage is refused");
         let renamed = world_stage_source(Dx9VertexStage::Lightmap, false).replace("a_lightmap_color", "a_bucket_colour");
         assert!(link(&renamed, PIXEL).is_err());
+    }
+
+    /// A translated stage links: the engine bank joins the block, fed
+    /// inputs sit at their locations, unfed ones become D3D's default, the
+    /// clip write goes through the translated fix-up, and it validates in
+    /// naga; the controls: two clip writes, or none, are refused.
+    #[test]
+    fn translated_stages_link_with_their_bank() {
+        use crate::core::hlsl::emit::Stage;
+        use crate::core::hlsl::wgpu_tests::naga_check;
+        const TRANSLATED: &str = "#version 410 core\nuniform vec4 c[208];\nin vec4 a_POSITION0;\nin vec4 a_TEXCOORD0;\nin vec4 a_COLOR1;\nout vec4 v_tc0;\nout vec4 v_color0;\nvoid main() {\n    vec4 p = a_POSITION0;\n    v_tc0 = a_TEXCOORD0 * c[18] + a_COLOR1;\n    v_color0 = vec4(1.0);\n    gl_Position = vec4(dot(p, c[0]), dot(p, c[1]), dot(p, c[2]), dot(p, c[3]));\n}\n";
+        let linked = link_translated(TRANSLATED, PIXEL).unwrap();
+        let StageSource::Glsl { source: vertex, .. } = &linked.vertex.source else { panic!("GLSL") };
+        assert!(vertex.contains("    vec4 c[208];"), "{vertex}");
+        assert!(vertex.contains("layout(location = 0) in vec4 a_POSITION0;"));
+        assert!(vertex.contains("vec4 a_COLOR1 = vec4(0.0, 0.0, 0.0, 1.0);"), "COLOR1 is not fed: {vertex}");
+        assert!(vertex.contains("gl_Position = baboon_translated_clip(vec4(dot(p, c[0])"));
+        assert_eq!(linked.interface.attributes.len(), 2);
+        let bank = linked.interface.block.as_ref().unwrap().members.iter().find(|m| m.name == "c").expect("the bank");
+        assert_eq!(bank.count, 208);
+        naga_check(vertex, Stage::Vertex).unwrap();
+        let twice = TRANSLATED.replace("    gl_Position = ", "    gl_Position = vec4(0.0);\n    gl_Position = ");
+        assert!(link_translated(&twice, PIXEL).is_err());
+        let none = TRANSLATED.replace("    gl_Position = ", "    vec4 unused = ");
+        assert!(link_translated(&none, PIXEL).is_err());
+    }
+
+    /// The kit's decorator vertex shader, translated for each class, links
+    /// and validates (`h2::shader::decorator_stage`'s translation).
+    #[test]
+    fn kit_decorator_stages_link_translated() {
+        use crate::app::model_preview::h2::shader::decorator_stage::{DecoratorSlot, decorator_vertex_source};
+        use crate::app::model_preview::harness::kit::kit_source;
+        use crate::app::model_preview::load::TagReader;
+        use crate::core::game::GameId;
+        use crate::core::hlsl::emit::Stage;
+        use crate::core::hlsl::wgpu_tests::naga_check;
+        let Some(source) = kit_source(GameId::Halo2) else {
+            eprintln!("kit_decorator_stages_link_translated: kit skipped (no Halo 2 kit)");
+            return;
+        };
+        let reader = TagReader::new(&source);
+        let mut linked = 0;
+        for slot in [DecoratorSlot::World, DecoratorSlot::Rigid, DecoratorSlot::ScreenFacing, DecoratorSlot::AxisRotating] {
+            let translated = decorator_vertex_source(&reader, "rasterizer\\vertex_shaders_dx9\\decorator", slot).unwrap_or_else(|why| panic!("{slot:?}: {why}"));
+            let stages = link_translated(&translated, PIXEL).unwrap_or_else(|why| panic!("{slot:?}: {why}"));
+            let StageSource::Glsl { source: vertex, .. } = &stages.vertex.source else { panic!("GLSL") };
+            naga_check(vertex, Stage::Vertex).unwrap_or_else(|why| panic!("{slot:?}: {why}\n{vertex}"));
+            linked += 1;
+        }
+        eprintln!("NOTE {linked} decorator classifications linked and valid");
     }
 
     /// The fix-up: under `GlFixup` near (z = -w) lands on 1 and far on 0; a

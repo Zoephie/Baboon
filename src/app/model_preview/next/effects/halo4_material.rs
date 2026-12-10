@@ -1,0 +1,1446 @@
+//! Halo 4's particles that draw through a material of their own, on the wgpu
+//! renderer: the GL preview's Halo 4 particle path (`h4::effects::particle_pass`,
+//! `c_particle_emitter_gpu::render`, X360 0x82A88A30, MCC 0x1408E5560) with the
+//! particle's material translated by the emitter's wgpu back end.
+//!
+//! - **Pass.** The material shader's `_default` technique: its `particle`
+//!   vertex pass (`particle_model` for a particle model) and its `_default`
+//!   pixel pass (`particle_techniques.fxh`), as `resolve_h4_effect_material`
+//!   picks them, translated with `Backend::Wgpu450` and linked. The
+//!   renderer's own fix-ups follow (`patch_stage`: the header, the y turn,
+//!   the depth form).
+//! - **States.** Each emitter's live particles packed as the GL preview packs
+//!   them (`H4EmitterDraw::packed`, `pack_particle_state`: twenty words of
+//!   `s_raw_particle_state`) in the storage buffer the pass reads as
+//!   `vs_particle_state_buffer`; a particle model's strip as `mesh_vertices`.
+//! - **Drawing.** The GL preview draws `states.len()` instances of a four
+//!   vertex strip (or the model's longest variant) with
+//!   `draw_arrays_instanced`. Here a placeholder mesh holds the same strips as
+//!   a triangle list, one particle after another, so `SV_VertexID` runs over
+//!   every particle's corners: the vertex shader's own split
+//!   (`instance_index = round((index + 0.5) / vertexCount - 0.5)`,
+//!   `particle.fxh` 474) finds the particle. `SV_InstanceID` is the
+//!   executor's record (it does not start at 0), so the vertex text reads 0
+//!   for it ([`INSTANCE_INDEX`]). The states are padded to the mesh's
+//!   capacity with zero words: a state of alpha 0 is killed by the shader
+//!   itself (`STATE.m_color.w == 0.0f` → `KillParticle`, `particle.fxh` 481).
+//! - **One draw per emitter.** `vs_emitter_to_world_matrix`, the near fade and
+//!   `psBlackOrWhitePointEnabled` are an emitter's, so each live emitter slot
+//!   of a system is its own instance and material, in the order the GL
+//!   preview draws them (the executor's back-to-front sort is stable).
+//! - **Constants** (`draw_h4_particles`'s loop): `vsRenderState` member by
+//!   member (`SetMaterialRenderState`, X360 0x83AD5618), the particle's
+//!   sprite and model constants, the default probe's lighting, the pixel
+//!   bools, then what every Halo 4 effect shares (`h4::effects::gl::
+//!   shared_value`: the view's matrices, the blend constant, the exposures,
+//!   the engine's globals, the draw's functions, the bake).
+//! - **Soft fade.** `ComputeDepthFade` decodes the game's depth through
+//!   `psDepthConstants` (`depth_fade.fxh`). The GL preview rewires the decode
+//!   to its window depth (`rewire_depth_fade`); here it is rewired to the
+//!   frame's depth target as the view wrote it ([`DEPTH_DECODE`]): the
+//!   distance along the view from the clip z and w of the view's own matrix
+//!   ([`fade_constants`]), in `psDepthConstants.xyw` (`.z` stays 1, the
+//!   GL preview's whole pixels).
+//! - **State** (`H4EffectGl::begin`): the material's blend
+//!   (`set_alpha_blend_mode_custom_device_no_cache`, [`effect_blend`]),
+//!   depth tested and not written, no culling, colour written without alpha.
+//!
+//! Not carried here: a level's probe lighting (the GL preview's default probe
+//! is used, as in the object view); a slot's emitter is the slot-th live one
+//! of the view (an emitter with no live particle drops out of the list as in
+//! `live_emitters`, so a later one moves up a slot); particles past a slot's
+//! capacity (twice the most seen when attached) are not drawn, and counted.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use blam_tags::bitmap::SubresourceOrder;
+use blam_tags::material::MaterialAlphaBlendMode;
+
+use super::layer::{EffectsLayer, SetFeed, add_part};
+use super::shader::{PARTICLE_ENTRY, particle_layout};
+use super::systems::{ParticleSet, view_frame_of};
+use crate::app::model_preview::common::image::{Image, ImageTexels};
+use crate::app::model_preview::common::sprites::GlobalSortLayer;
+use crate::app::model_preview::common::view::ViewFrame;
+use crate::app::model_preview::gen3::shaders::{Gen3Texture, Gen3Value, Gen3Values};
+use crate::app::model_preview::h4::effects::particle_pass::H4EmitterDraw;
+use crate::app::model_preview::h4::effects::particles::{H4ParticleRender, custom_vert_registers};
+use crate::app::model_preview::h4::lighting::h4_frame_value;
+use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw, blend_constant};
+use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
+use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
+use crate::app::model_preview::next::camera::View;
+use crate::app::model_preview::next::camera::projection::DepthConvention;
+use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, next_level, patch_stage, sampler_state, write_member};
+use crate::app::model_preview::next::games::halo4::materials::{H4ObjectValues, normal_axis, write_mat3};
+use crate::app::model_preview::next::games::halo4::shaders::H4Shaders;
+use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
+use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, TextureKind};
+use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM, cross, normalize, transform_point, transform_vector, translation};
+use crate::app::model_preview::next::scene::material::{MaterialEntry, MaterialTexture, SortLayer, StorageData};
+use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshPart, PartKind, SortPoint};
+use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialId, MaterialPasses, PassRef, Scene, VertexKind};
+use crate::app::model_preview::next::stages::desc::TargetRef;
+use crate::core::hlsl::emit::{Backend, Stage, TranslateOptions, Translated, link, translate};
+use crate::core::hlsl::parse::Program;
+use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, UniformBlock, UniformMember, ValueType, WgpuInterface};
+
+/// What the wgpu back end writes for `SV_InstanceID` (`core::hlsl::emit`),
+/// and what the particle's vertex stage reads in its place: the one strip of
+/// every particle is drawn as one instance.
+pub const INSTANCE_INDEX: &str = "int(gl_InstanceIndex)";
+
+/// `ComputeDepthFade`'s decode as the emitter writes it (the GL preview's
+/// `rewire_depth_fade` anchor; the wgpu back end writes the same line).
+pub const DEPTH_DECODE: &str = "float l_sceneDepth = (1.0 / ((psDepthConstants.x + psDepthConstants.y) - (psDepthConstants.y * l_depthValue.x)));";
+
+/// The states' storage buffer and the model strip's, as the pass names them
+/// (`particle_parameters.fxh` 182–183).
+const STATE_BUFFER: &str = "vs_particle_state_buffer";
+const MESH_BUFFER: &str = "mesh_vertices";
+
+/// Words of one packed state (`s_raw_particle_state`).
+pub const STATE_WORDS: usize = 20;
+
+/// `effect_lightprobe_setup_lighting_constants` with the default probe (the
+/// GL preview's `DEFAULT_LIGHTING`): bright direction, bright and dark
+/// colours, ambient.
+const DEFAULT_LIGHTING: [[f32; 3]; 4] = [[0.0, 0.0, 1.0], [0.413_803, 0.381_972, 0.381_972], [1.177_747, 1.145_916, 1.145_916], [0.5, 0.48, 0.48]];
+
+/// The system postprocess's far fade when the tag has none (the GL
+/// preview's `NO_FAR_FADE`).
+const NO_FAR_FADE: [f32; 2] = [1e-4, 10_000.0];
+
+// ---------------------------------------------------------------- the mesh
+
+/// A billboard's strip (`TRIANGLE_STRIP` of four) as a list, particle after
+/// particle: the strip's triangles (0, 1, 2) and (2, 1, 3), at `4p`.
+pub fn billboard_indices(particles: u32) -> Vec<u32> {
+    (0..particles).flat_map(|p| [0, 1, 2, 2, 1, 3].map(|k| 4 * p + k)).collect()
+}
+
+/// A model's strip of `vertices` (the longest variant) as a list, particle
+/// after particle: the strip's triangles (i, i+1, i+2), at `p · vertices`.
+/// No culling, so the strip's alternate winding needs no swap.
+pub fn model_indices(particles: u32, vertices: u32) -> Vec<u32> {
+    let triangles = vertices.saturating_sub(2);
+    (0..particles).flat_map(|p| (0..triangles).flat_map(move |i| [i, i + 1, i + 2].map(|k| p * vertices + k))).collect()
+}
+
+/// The particle and its strip vertex the vertex shader finds for `index`
+/// (`default_particle_vs` then `do_some_bungie_stuff_*`, `particle.fxh`
+/// 626–663 and 474–475), with `SV_InstanceID` read as 0 and
+/// `particle_index_range.x` 0: the billboard's corner swap (`vertex_id ^
+/// ((vertex_id & 2) >> 1)`) first, then the split by `vertex_count`.
+pub fn shader_particle(index: u32, vertex_count: u32, billboard: bool) -> (i32, i32) {
+    let input = if billboard { index ^ ((index & 2) >> 1) } else { index };
+    let count = vertex_count as f32;
+    let instance = ((input as f32 + 0.5) / count - 0.5).round() as i32;
+    (instance, input as i32 - instance * vertex_count as i32)
+}
+
+// ---------------------------------------------------------------- the pass
+
+/// `set_alpha_blend_mode_custom_device_no_cache` (X360 0x82BCCEC8) as
+/// `h4::effects::gl::effect_blend` sets it: the colour's source and
+/// destination factors and equation, `None` with blending off. `MAX`/`MIN`
+/// ignore their factors in GL; wgpu asks for `One` with them.
+pub fn effect_blend(mode: MaterialAlphaBlendMode) -> Option<wgpu::BlendState> {
+    use MaterialAlphaBlendMode as Mode;
+    use wgpu::{BlendFactor as F, BlendOperation as O};
+    let (src_factor, dst_factor, operation) = match mode {
+        Mode::Opaque | Mode::OpaqueAlphaBlend => return None,
+        Mode::Additive | Mode::AlphaBlendAdditiveTransparent => (F::One, F::One, O::Add),
+        Mode::Multiply => (F::Dst, F::Zero, O::Add),
+        Mode::DoubleMultiply => (F::Dst, F::Src, O::Add),
+        Mode::PreMultipliedAlpha | Mode::MultiplyAdd => (F::One, F::OneMinusSrcAlpha, O::Add),
+        Mode::Maximum => (F::One, F::One, O::Max),
+        Mode::AddSrcTimesDstAlpha => (F::DstAlpha, F::One, O::Add),
+        Mode::AddSrcTimesSrcAlpha => (F::SrcAlpha, F::One, O::Add),
+        Mode::InvAlphaBlend => (F::OneMinusSrcAlpha, F::SrcAlpha, O::Add),
+        Mode::Minimum => (F::One, F::One, O::Min),
+        Mode::RevSubtract => (F::One, F::One, O::ReverseSubtract),
+        Mode::AlphaBlend
+        | Mode::MotionBlurStatic
+        | Mode::MotionBlurInhibit
+        | Mode::ApplyShadowIntoShadowMask
+        | Mode::AlphaBlendConstant
+        | Mode::OverdrawApply
+        | Mode::WetScreenEffect
+        | Mode::ForgeLightmap
+        | Mode::ForgeLightmapInv
+        | Mode::ReplaceAllChannels
+        | Mode::AlphaBlendMax => (F::SrcAlpha, F::OneMinusSrcAlpha, O::Add),
+    };
+    // `glBlendFunc` sets the alpha's factors with the colour's.
+    let component = wgpu::BlendComponent { src_factor, dst_factor, operation };
+    Some(wgpu::BlendState { color: component, alpha: component })
+}
+
+/// `H4EffectGl::begin`'s state for `mode`: its blend, depth tested and not
+/// written, both faces, colour without alpha (`color_mask(true, true, true,
+/// false)`).
+pub fn particle_state(mode: MaterialAlphaBlendMode) -> PassState {
+    let mut state = PassState::blended(BlendKey::new(effect_blend(mode)));
+    state.depth_write = false;
+    state.cull = CullKey::NONE;
+    state.write_mask = [wgpu::ColorWrites::COLOR.bits() as u8; 4];
+    state
+}
+
+/// `ComputeDepthFade`'s decode rewired to the frame's depth as `depth` has
+/// the view write it: `q`, the view matrix's clip z / w at the pixel
+/// (`GlFixup` stores `(w − z) / 2w`, `patch_stage`'s fix-up; `Direct` stores
+/// z / w), then the distance along the view from [`fade_constants`].
+pub fn depth_decode(depth: DepthConvention) -> String {
+    let q = match depth {
+        DepthConvention::Direct => "l_depthValue.x",
+        DepthConvention::GlFixup => "(1.0 - 2.0 * l_depthValue.x)",
+    };
+    format!(
+        "float l_window_q = {q};\nfloat l_sceneDepth = (psDepthConstants.x + l_window_q * psDepthConstants.y) / (1.0 - l_window_q * psDepthConstants.w);"
+    )
+}
+
+/// `psDepthConstants` for [`depth_decode`]: along the view from the eye
+/// (`camera_to_world`'s fourth column, `vs_view_camera_position`) the clip z
+/// and w are affine, `z = a·t + b`, `w = c·t + e`, so `q = z / w` gives
+/// `t = (b − q·e) / (q·c − a) = (B + q·E) / (1 − q·C)` with `B = −b/a`,
+/// `E = e/a`, `C = c/a`; B and E carry the backward axis's length, as the
+/// particle's own depth (`dot(vs_view_camera_backward, −viewDir)`) does.
+/// `.z` stays 1 (`ComputeDepthFade(fragment_position · psDepthConstants.z)`:
+/// whole pixels). A view along which z does not change gives the GL
+/// preview's `[0, 0, 1, 0]`.
+pub fn fade_constants(view_projection: &[f32; 16], camera_to_world: &[f32; 16]) -> [f32; 4] {
+    let c = camera_to_world;
+    let eye = [c[3], c[7], c[11]];
+    let backward = [c[2], c[6], c[10]];
+    let scale = (backward[0] * backward[0] + backward[1] * backward[1] + backward[2] * backward[2]).sqrt();
+    if scale <= 0.0 {
+        return [0.0, 0.0, 1.0, 0.0];
+    }
+    let forward = backward.map(|x| -x / scale);
+    let m = view_projection;
+    let clip = |p: [f32; 3]| -> [f32; 4] { std::array::from_fn(|j| (0..3).map(|i| m[i * 4 + j] * p[i]).sum::<f32>() + m[12 + j]) };
+    let at = clip(eye);
+    let ahead = clip(std::array::from_fn(|k| eye[k] + forward[k]));
+    let (a, b, cw, e) = (ahead[2] - at[2], at[2], ahead[3] - at[3], at[3]);
+    if a.abs() < 1e-12 {
+        return [0.0, 0.0, 1.0, 0.0];
+    }
+    [-b / a * scale, e / a * scale, 1.0, cw / a]
+}
+
+/// The distance [`depth_decode`] gives for a stored `depth` value (the
+/// shader's arithmetic, for tests).
+pub fn decoded_depth(constants: [f32; 4], convention: DepthConvention, depth: f32) -> f32 {
+    let q = match convention {
+        DepthConvention::Direct => depth,
+        DepthConvention::GlFixup => 1.0 - 2.0 * depth,
+    };
+    (constants[0] + q * constants[1]) / (1.0 - q * constants[3])
+}
+
+/// The vertex stage's text as this renderer draws it: `SV_InstanceID` read
+/// as 0 (module doc), then the renderer's fix-ups.
+pub fn patch_vertex(text: &str, depth: DepthConvention) -> Result<String, String> {
+    if !text.contains(INSTANCE_INDEX) {
+        return Err("the particle's vertex stage no longer reads SV_InstanceID where it did".to_owned());
+    }
+    patch_stage(&text.replace(INSTANCE_INDEX, "0"), Stage::Vertex, depth)
+}
+
+/// The pixel stage's text: the soft fade's decode rewired where the stage
+/// has one (as `resolve_with_shader` rewires it only then), then the
+/// renderer's fix-ups.
+pub fn patch_pixel(text: &str, depth: DepthConvention) -> Result<String, String> {
+    let text = if text.contains("psDepthConstants") {
+        if !text.contains(DEPTH_DECODE) {
+            return Err("the depth fade's decode is not where it was".to_owned());
+        }
+        text.replace(DEPTH_DECODE, &depth_decode(depth))
+    } else {
+        text.to_owned()
+    };
+    patch_stage(&text, Stage::Pixel, depth)
+}
+
+/// One stage of the `_default` technique's `pass` (the pixel stage from
+/// `_default`), with the wgpu back end: `translate_pass_feeding`'s pick.
+fn default_stage(program: &Program, pass: &str, stage: Stage, states: &[(&str, u32)]) -> Result<Translated, String> {
+    let stage_name = if stage == Stage::Vertex { "vs" } else { "ps" };
+    let pass = if stage == Stage::Pixel { "_default" } else { pass };
+    let shader = program.pass_function("_default", pass, stage_name).ok_or_else(|| format!("no {stage_name} in _default/{pass}"))?;
+    translate(
+        program,
+        &shader.function,
+        stage,
+        &TranslateOptions { arguments: &shader.arguments, backend: Backend::Wgpu450, sampler_states: states, ..TranslateOptions::default() },
+    )
+}
+
+/// A particle's translated pass: both stages as the renderer draws them and
+/// what they bind.
+#[derive(Clone)]
+pub struct ParticlePass {
+    pub vertex: ShaderStage,
+    pub fragment: ShaderStage,
+    pub interface: Arc<WgpuInterface>,
+}
+
+/// The `material_shader` at `shader`'s particle pass (`particle_model` for a
+/// model), its textures sharing sampler slots by `states`, patched for
+/// `depth` (module doc).
+pub fn translate_particle_pass(shaders: &mut H4Shaders, shader: &str, model: bool, states: &[(&str, u32)], depth: DepthConvention) -> Result<ParticlePass, String> {
+    let program = shaders.program(shader)?;
+    let pass = if model { "particle_model" } else { "particle" };
+    let vertex = default_stage(&program, pass, Stage::Vertex, states)?;
+    let pixel = default_stage(&program, pass, Stage::Pixel, states)?;
+    let linked = link(&vertex, &pixel, states).map_err(|why| format!("{shader} {pass}: {why}"))?;
+    let vertex = patch_vertex(&linked.vertex, depth).map_err(|why| format!("{shader} {pass}: {why}"))?;
+    let pixel = patch_pixel(&linked.pixel, depth).map_err(|why| format!("{shader} {pass}: {why}"))?;
+    let stage = |text: String, fragment: bool| ShaderStage { label: "halo4 particle", source: StageSource::Glsl { source: Arc::from(text), fragment }, entry: "main".to_owned() };
+    Ok(ParticlePass { vertex: stage(vertex, false), fragment: stage(pixel, true), interface: Arc::new(linked.interface) })
+}
+
+// ---------------------------------------------------------------- maps
+
+/// The wgpu format a decoded image's texels upload as (`gl_format`).
+fn texel_format(texels: ImageTexels) -> wgpu::TextureFormat {
+    match texels {
+        ImageTexels::Linear => wgpu::TextureFormat::Rgba8Unorm,
+        ImageTexels::Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
+        ImageTexels::Signed => wgpu::TextureFormat::Rgba8Snorm,
+    }
+}
+
+/// The decode's signed texels, biased by 128, back as two's complement
+/// (`signed_bytes`).
+fn texel_bytes(rgba: &[u8], texels: ImageTexels) -> Vec<u8> {
+    match texels {
+        ImageTexels::Signed => rgba.iter().map(|byte| byte.wrapping_sub(128)).collect(),
+        _ => rgba.to_vec(),
+    }
+}
+
+/// `rgba` and its `glGenerateMipmap` chain down to 1×1, appended to `out`;
+/// the levels made.
+fn generated_chain(rgba: &[u8], width: usize, height: usize, texels: ImageTexels, out: &mut Vec<u8>) -> u32 {
+    let mut level = texel_bytes(rgba, texels);
+    out.extend_from_slice(&level);
+    let (mut w, mut h, mut mips) = (width, height, 1);
+    while w > 1 || h > 1 {
+        let (next, nw, nh) = next_level(&level, w, h, texels);
+        out.extend_from_slice(&next);
+        (level, w, h) = (next, nw, nh);
+        mips += 1;
+    }
+    mips
+}
+
+/// A sampler's map as the GL preview's effect upload makes it
+/// (`H4EffectGl::texture`): one flat image (`upload_image_linear`: stored
+/// levels where whole, else generated), or every image of the bitmap as the
+/// layers of an array (`upload_array`: all of the first's size, generated
+/// chains), or `None` where the GL upload fails (the sampler's fallback).
+struct EffectMap {
+    layers: Vec<Arc<Image>>,
+    texels: ImageTexels,
+    mips: Option<Arc<[Image]>>,
+    array: bool,
+}
+
+impl EffectMap {
+    /// Whether the GL upload takes it: every layer a whole flat image of the
+    /// first's size.
+    fn uploads(&self) -> bool {
+        let flats: Option<Vec<_>> = self.layers.iter().map(|image| if let Image::Flat(flat) = &**image { Some(flat) } else { None }).collect();
+        let Some(flats) = flats else { return false };
+        let Some(first) = flats.first() else { return false };
+        first.width > 0 && first.height > 0 && flats.iter().all(|flat| flat.width == first.width && flat.height == first.height && flat.rgba.len() == first.width * first.height * 4)
+    }
+}
+
+impl TextureSource for EffectMap {
+    fn load(&self) -> Result<OwnedTexture, String> {
+        let flats: Vec<_> = self.layers.iter().map(|image| if let Image::Flat(flat) = &**image { Some(flat) } else { None }).collect::<Option<_>>().ok_or("an effect map that is not flat")?;
+        let first = flats.first().ok_or("an effect map with no image")?;
+        let (width, height) = (first.width, first.height);
+        if width == 0 || height == 0 || flats.iter().any(|flat| flat.width != width || flat.height != height || flat.rgba.len() != width * height * 4) {
+            return Err("an effect map's images are not whole and of one size".to_owned());
+        }
+        let mut bytes = Vec::new();
+        let mut mips = 1;
+        if self.array {
+            for flat in &flats {
+                mips = generated_chain(&flat.rgba, width, height, self.texels, &mut bytes);
+            }
+        } else {
+            let stored = self.mips.as_deref().filter(|levels| levels.iter().all(Image::whole));
+            match stored {
+                Some(levels) => {
+                    bytes.extend(texel_bytes(&first.rgba, self.texels));
+                    for level in levels {
+                        if let Image::Flat(level) = level {
+                            bytes.extend(texel_bytes(&level.rgba, self.texels));
+                            mips += 1;
+                        }
+                    }
+                }
+                None => mips = generated_chain(&first.rgba, width, height, self.texels, &mut bytes),
+            }
+        }
+        let kind = if self.array { TextureKind::D2Array(flats.len() as u32) } else { TextureKind::D2 };
+        Ok(OwnedTexture::Raw { format: texel_format(self.texels), kind, width: width as u32, height: height as u32, mips, order: SubresourceOrder::ChainMajor, bytes })
+    }
+}
+
+/// What a sampler with no map reads (`SamplerFallbacks`): the white
+/// placeholder for a 2D map, a white one-layer array, a black cube and
+/// volume.
+struct Fallback(InterfaceTextureKind);
+
+impl TextureSource for Fallback {
+    fn load(&self) -> Result<OwnedTexture, String> {
+        let (kind, rgba) = match self.0 {
+            InterfaceTextureKind::D2 => (TextureKind::D2, [255; 4]),
+            InterfaceTextureKind::D2Array => (TextureKind::D2Array(1), [255; 4]),
+            InterfaceTextureKind::Cube => (TextureKind::Cube, [0, 0, 0, 255]),
+            InterfaceTextureKind::D3 => (TextureKind::D3(1), [0, 0, 0, 255]),
+        };
+        let bytes = rgba.repeat(kind.layers() as usize);
+        Ok(OwnedTexture::Raw { format: wgpu::TextureFormat::Rgba8Unorm, kind, width: 1, height: 1, mips: 1, order: SubresourceOrder::ChainMajor, bytes })
+    }
+}
+
+fn fallback(kind: InterfaceTextureKind) -> MaterialTexture {
+    let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Point, anisotropy: 1, border: None };
+    MaterialTexture { key: TextureKey::new(&format!("<halo4 fx fallback {kind:?}>"), 0), sampler, source: Arc::new(Fallback(kind)) }
+}
+
+/// A map's sampler: the baked one as the GL preview applies it
+/// (`sampler_state`); an array with none wraps (GL's default) trilinear.
+fn map_sampler(texture: &Gen3Texture, array: bool) -> SamplerState {
+    if array && texture.sampler.is_none() {
+        return SamplerState { address: [wgpu::AddressMode::Repeat; 3], filter: Filter::Trilinear, anisotropy: 1, border: None };
+    }
+    sampler_state(texture)
+}
+
+/// The sampler states the material's maps share slots by: each map named
+/// with the id of its (flat) sampler state.
+fn sampler_groups(textures: &[Gen3Texture]) -> Vec<(String, u32)> {
+    let mut states: Vec<SamplerState> = Vec::new();
+    textures
+        .iter()
+        .map(|texture| {
+            let state = map_sampler(texture, false);
+            let id = states.iter().position(|known| *known == state).unwrap_or_else(|| {
+                states.push(state);
+                states.len() - 1
+            });
+            (texture.uniform.clone(), id as u32)
+        })
+        .collect()
+}
+
+/// The texture binding `name` of `kind` reads (`H4EffectGl::bind_textures`):
+/// the frame's depth for the soft fade (the placeholder without one), the
+/// material's map, or the fallback.
+fn bound_texture(textures: &[Gen3Texture], name: &str, kind: InterfaceTextureKind, depth: Option<TargetRef>) -> MaterialTexture {
+    if name.starts_with("psDepthSampler") {
+        return match depth {
+            Some(target) => MaterialTexture::frame(target, SamplerState::point_clamp()),
+            None => fallback(InterfaceTextureKind::D2),
+        };
+    }
+    let Some(texture) = textures.iter().find(|texture| texture.uniform == name) else {
+        return fallback(kind);
+    };
+    let array = kind == InterfaceTextureKind::D2Array;
+    if !array && kind != InterfaceTextureKind::D2 {
+        return fallback(kind);
+    }
+    let layers = if array && !texture.frames.is_empty() { texture.frames.clone() } else { vec![Arc::clone(&texture.image)] };
+    let made = EffectMap { layers, texels: texture.texels, mips: if array { None } else { texture.mips.clone() }, array };
+    if !made.uploads() {
+        return fallback(kind);
+    }
+    let stored = if made.mips.is_some() { " stored" } else { "" };
+    let key = TextureKey::new(&format!("<halo4 fx {} {:x}>\\{:?}{stored}", if array { "array" } else { "image" }, Arc::as_ptr(&texture.image) as usize, texture.texels), 0);
+    MaterialTexture { key, sampler: map_sampler(texture, array), source: Arc::new(made) }
+}
+
+// ---------------------------------------------------------------- the block
+
+/// `put` four bytes at `at`, where the block has room.
+fn put(bytes: &mut [u8], at: usize, word: [u8; 4]) {
+    if let Some(slot) = bytes.get_mut(at..at + 4) {
+        slot.copy_from_slice(&word);
+    }
+}
+
+/// `values` into a float member as `set_floats` sets one: as many lanes as
+/// the member has; a member of another kind is left as it is.
+fn write_floats(bytes: &mut [u8], member: &UniformMember, values: &[f32]) {
+    let width = match member.ty {
+        ValueType::Float => 1,
+        ValueType::Vec2 => 2,
+        ValueType::Vec3 => 3,
+        ValueType::Vec4 => 4,
+        _ => return,
+    };
+    for (lane, value) in values.iter().take(width).enumerate() {
+        put(bytes, member.offset as usize + lane * 4, value.to_le_bytes());
+    }
+}
+
+/// A particle model's constants (`H4ParticleModel`): its strip's length,
+/// `vsMeshVariantList`'s rows and the compression.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelConstants {
+    pub vertex_count: u32,
+    /// `m_meshVariantList_count_maxSize`, then each variant's `(start, end)`.
+    pub variants: Vec<[f32; 4]>,
+    pub position: [[f32; 4]; 2],
+    pub texcoord: [f32; 4],
+}
+
+/// What `draw_h4_particles` reads of a particle's draw
+/// (`H4ParticleRender`, `c_particle_definition::postprocess`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParticleConstants {
+    pub flags: [u32; 3],
+    pub billboard: u32,
+    pub curvature: f32,
+    pub edge_fade: [f32; 2],
+    pub sprite: [f32; 4],
+    pub sprite_count: f32,
+    pub sprites: Vec<[f32; 4]>,
+    pub custom_verts: [[[f32; 2]; 4]; 5],
+    pub tint_factor: f32,
+    /// `psDepthFadeEnabled` (before the depth's presence),
+    /// `psSphereWarpEnabled`, `psNewSchoolFrameIndex`.
+    pub bools: [bool; 3],
+    pub model: Option<ModelConstants>,
+}
+
+impl ParticleConstants {
+    pub(in crate::app::model_preview) fn of(render: &H4ParticleRender) -> Self {
+        Self {
+            flags: render.flags,
+            billboard: render.billboard,
+            curvature: render.curvature,
+            edge_fade: render.edge_fade,
+            sprite: render.sprite,
+            sprite_count: render.sprite_count,
+            sprites: render.sprites.clone(),
+            custom_verts: render.custom_verts,
+            tint_factor: render.tint_factor,
+            bools: render.pixel_bools(),
+            model: render.model.as_ref().map(|model| ModelConstants {
+                vertex_count: model.vertex_count,
+                variants: model.variants.to_vec(),
+                position: model.position,
+                texcoord: model.texcoord,
+            }),
+        }
+    }
+
+    /// Each particle's strip: a billboard's four, or the model's longest
+    /// variant.
+    pub fn vertex_count(&self) -> u32 {
+        self.model.as_ref().map_or(4, |model| model.vertex_count)
+    }
+}
+
+/// `vsRenderState`'s members in `SetMaterialRenderState`'s order, by full
+/// name (the GL preview's `each_render_state_member`), and a model's
+/// `vsMeshVariantList`.
+pub(in crate::app::model_preview) fn render_state_members(render: &ParticleConstants, draw: &H4EmitterDraw, time: f32, vertex_count: u32) -> Vec<(String, Vec<f32>)> {
+    let [main, appearance, animation] = render.flags.map(|flags| flags as f32);
+    let [near_range, near_cutoff] = draw.near;
+    let [edge_range, edge_cutoff] = render.edge_fade;
+    let mut members = vec![
+        ("vsRenderState.flags_main_appearance_animation".to_owned(), vec![main, appearance, animation]),
+        // Third person, at the unzoomed field of view.
+        ("vsRenderState.firstPerson_fadeDepthMultiplier".to_owned(), vec![0.0, 1.0]),
+        // `camera offset` is not in the kit's system layout.
+        ("vsRenderState.curvature_cameraOffset".to_owned(), vec![render.curvature, 0.0]),
+        ("vsRenderState.uvScrollRate".to_owned(), vec![0.0, 0.0]),
+        // Render seconds, coming round at four hours.
+        ("vsRenderState.gameTime".to_owned(), vec![time.rem_euclid(14_400.0)]),
+        ("vsRenderState.billboardType".to_owned(), vec![render.billboard as f32]),
+        ("vsRenderState.vertexCount".to_owned(), vec![vertex_count as f32]),
+        ("vsRenderState.fade.nearRange_nearCutoff_edgeRange_edgeCutoff".to_owned(), vec![near_range.max(1e-4), near_cutoff, edge_range, edge_cutoff]),
+        ("vsRenderState.fade.farRange_farCutoff".to_owned(), NO_FAR_FADE.to_vec()),
+    ];
+    for (register, value) in custom_vert_registers(&render.custom_verts).iter().enumerate() {
+        members.push((format!("vsRenderState.customVerts[{}].customVertex{}", register / 2, register % 2), value.to_vec()));
+    }
+    if let Some(model) = &render.model
+        && let [count_and_max, variants @ ..] = &model.variants[..]
+    {
+        members.push(("vsMeshVariantList.m_meshVariantList_count_maxSize".to_owned(), count_and_max[..2].to_vec()));
+        for (at, variant) in variants.iter().enumerate() {
+            members.push((format!("vsMeshVariantList.m_meshVariants[{at}].m_data"), variant.to_vec()));
+        }
+    }
+    members
+}
+
+/// What one draw's block reads besides the particle: the view's matrices and
+/// globals, the draw's functions and the material's bake.
+struct DrawValues<'a> {
+    values: &'a H4ObjectValues,
+    functions: &'a Gen3Values,
+    baked: &'a Gen3Values,
+    mode: MaterialAlphaBlendMode,
+    depth_fade: bool,
+}
+
+/// `draw_h4_particles`' value for a uniform the particle itself sets, before
+/// the shared ones, or `None` to fall through to them.
+fn particle_value(name: &str, render: &ParticleConstants, draw: &H4EmitterDraw, depth: bool) -> Option<Gen3Value> {
+    let floats = |value: [f32; 4]| Some(Gen3Value::Floats(value));
+    let lit = |index: usize| {
+        let [r, g, b] = DEFAULT_LIGHTING[index];
+        floats([r, g, b, 0.0])
+    };
+    let bools = render.bools;
+    let model = render.model.as_ref();
+    match name {
+        "vs_sprite_offset_and_scale" => floats(render.sprite),
+        "vs_mesh_position_compression_scale" => model.map(|model| Gen3Value::Floats(model.position[0])),
+        "vs_mesh_position_compression_offset" => model.map(|model| Gen3Value::Floats(model.position[1])),
+        "vs_mesh_uv_compression_scale_offset" => model.map(|model| Gen3Value::Floats(model.texcoord)),
+        "vs_cameraVelocity" => floats([0.0; 4]),
+        "vs_sprite_list_count_and_max" => floats([render.sprite_count, 0.0, 0.0, 0.0]),
+        "vs_sprite_list_sprites" => {
+            let mut sprites = vec![[0.0f32; 4]; 15];
+            for (slot, sprite) in sprites.iter_mut().zip(&render.sprites) {
+                *slot = *sprite;
+            }
+            Some(Gen3Value::FloatArray(sprites))
+        }
+        "vs_emitter_to_world_matrix" => {
+            // `float3x4`: row r is (forward, left, up, position)'s r-th lanes.
+            let [forward, left, up, position] = draw.to_world;
+            Some(Gen3Value::FloatArray((0..3).map(|r| [forward[r], left[r], up[r], position[r]]).collect()))
+        }
+        "vsLightingBrightDirection" | "psLightingBrightDirection" => lit(0),
+        "vsLightingBrightColor" | "psLightingBrightColor" => lit(1),
+        "vsLightingDarkColor" | "psLightingDarkColor" => lit(2),
+        "vsLightingAmbient" | "psLightingAmbient" => lit(3),
+        "psDepthFadeEnabled" => Some(Gen3Value::Integer(i32::from(bools[0] && depth))),
+        "psSphereWarpEnabled" => Some(Gen3Value::Integer(i32::from(bools[1]))),
+        "psNewSchoolFrameIndex" => Some(Gen3Value::Integer(i32::from(bools[2]))),
+        "psBlackOrWhitePointEnabled" => Some(Gen3Value::Integer(i32::from(draw.black_or_white))),
+        "psTintFactor" => floats([render.tint_factor, 0.0, 0.0, 0.0]),
+        _ => None,
+    }
+}
+
+/// What every Halo 4 effect gives `name` (`h4::effects::gl::shared_value`),
+/// the fade's decode constants rewired ([`fade_constants`]).
+fn shared_value(name: &str, values: &DrawValues<'_>) -> Option<Gen3Value> {
+    let floats = |value: [f32; 4]| Some(Gen3Value::Floats(value));
+    let mode = values.mode;
+    match name {
+        "vs_hiddenFromCompilerNaN" => floats([f32::NAN, 0.0, 0.0, f32::NAN]),
+        // No level: no atmosphere, no fog.
+        "s_atmosphere_fog_enable" | "s_atmosphere_fog_light_enable" => Some(Gen3Value::Integer(0)),
+        name if name.starts_with("s_atmosphere_constant_") => floats([0.0; 4]),
+        "vs_material_blend_constant" => floats(blend_constant(mode)),
+        "vs_bungie_exposure" => h4_frame_value("ps_view_exposure"),
+        "vs_bungie_additive_scale_and_exposure" => h4_frame_value("ps_view_self_illum_exposure"),
+        "vs_alpha_blend_mode" | "ps_alpha_blend_mode" => floats([f32::from(mode as u8), 0.0, 0.0, 0.0]),
+        "ps_tiling_vpos_offset" => floats([0.0; 4]),
+        "psDepthConstants" => floats(fade_constants(&values.values.view_projection, &values.values.camera_to_world)),
+        other => values
+            .values
+            .globals
+            .get(other)
+            .cloned()
+            .or_else(|| h4_frame_value(other))
+            .or_else(|| values.functions.get(other).cloned())
+            .or_else(|| values.baked.get(other).cloned()),
+    }
+}
+
+/// `block` as `draw_h4_particles` fills it for one emitter's draw.
+fn block_bytes(block: &UniformBlock, render: &ParticleConstants, draw: &H4EmitterDraw, values: &DrawValues<'_>) -> Vec<u8> {
+    let mut bytes = vec![0u8; block.size as usize];
+    let vertex_count = render.vertex_count();
+    let own: HashMap<String, Vec<f32>> = render_state_members(render, draw, values.values.time, vertex_count).into_iter().collect();
+    for member in &block.members {
+        let name = member.name.as_str();
+        if let Some(value) = own.get(name) {
+            write_floats(&mut bytes, member, value);
+            continue;
+        }
+        match name {
+            // A model's vertex finds its particle as `index / vertexCount`.
+            "particle_index_range" => {
+                let stride = if render.model.is_some() { vertex_count } else { 0 };
+                if member.ty == ValueType::UVec2 {
+                    put(&mut bytes, member.offset as usize, 0u32.to_le_bytes());
+                    put(&mut bytes, member.offset as usize + 4, stride.to_le_bytes());
+                }
+                continue;
+            }
+            "vs_view_view_projection_matrix" => {
+                write_member(&mut bytes, member, &MemberValue::Matrix(values.values.view_projection));
+                continue;
+            }
+            "vs_view_camera_to_world_matrix" | "ps_camera_to_world_matrix" => {
+                write_member(&mut bytes, member, &MemberValue::Matrix(values.values.camera_to_world));
+                continue;
+            }
+            "ps_worldspace_normal_axis" => {
+                write_mat3(&mut bytes, member, &normal_axis(&values.values.camera_to_world));
+                continue;
+            }
+            _ => {}
+        }
+        let value = particle_value(name, render, draw, values.depth_fade).or_else(|| shared_value(name, values));
+        if let Some(value) = value {
+            write_member(&mut bytes, member, &MemberValue::Value(value));
+        }
+    }
+    bytes
+}
+
+// ---------------------------------------------------------------- the feed
+
+/// An emitter's draw carried from its set's space into the world by
+/// `transform` (axes turned, position placed); the identity leaves it.
+pub(in crate::app::model_preview) fn placed(mut draw: H4EmitterDraw, transform: &[f32; 12]) -> H4EmitterDraw {
+    if *transform == IDENTITY_TRANSFORM {
+        return draw;
+    }
+    let [forward, left, up, position] = draw.to_world;
+    draw.to_world = [transform_vector(transform, forward), transform_vector(transform, left), transform_vector(transform, up), transform_point(transform, position)];
+    draw
+}
+
+/// `draw`'s states as the storage buffer holds them, padded with zero
+/// states (alpha 0: killed by the shader) to `capacity`; states past it are
+/// dropped. The particles kept.
+pub(in crate::app::model_preview) fn state_bytes(draw: Option<&H4EmitterDraw>, capacity: u32) -> (Vec<u8>, usize) {
+    let capacity = capacity as usize;
+    let states = draw.map_or(&[][..], |draw| &draw.states[..]);
+    let kept = states.len().min(capacity);
+    let mut bytes = Vec::with_capacity(capacity * STATE_WORDS * 4);
+    for state in &states[..kept] {
+        for word in state {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+    }
+    bytes.resize(capacity * STATE_WORDS * 4, 0);
+    (bytes, kept)
+}
+
+/// Every system's live emitters of `set` for `frame` (world space), each
+/// placed in the world; systems drawn by the particle stage's quads have
+/// none.
+fn emitter_draws(set: &mut ParticleSet, frame: &ViewFrame) -> Vec<Vec<Arc<H4EmitterDraw>>> {
+    if set.follows_camera {
+        set.transform = translation(frame.eye);
+    }
+    let transform = set.transform;
+    (0..set.len())
+        .map(|index| {
+            if !set.own_material(index) {
+                return Vec::new();
+            }
+            set.live_emitters(index, frame).iter().map(|live| Arc::new(placed(H4EmitterDraw::packed(live), &transform))).collect()
+        })
+        .collect()
+}
+
+struct FeedState {
+    view: Option<View>,
+    /// Per system, per slot: the emitter's draw and its padded states.
+    draws: Vec<Vec<(Arc<H4EmitterDraw>, StorageData)>>,
+    /// Particles past their slot's capacity at the last view.
+    dropped: usize,
+}
+
+/// A set's Halo 4 emitters for the views it is drawn from: built once per
+/// view for every system, kept while the view holds.
+pub struct H4Feed {
+    set: Arc<SetFeed>,
+    /// Per system, per slot: how many particles its mesh draws.
+    capacity: Vec<Vec<u32>>,
+    state: Mutex<FeedState>,
+}
+
+impl H4Feed {
+    fn refresh(&self, state: &mut FeedState, view: &View) {
+        if state.view.as_ref() == Some(view) {
+            return;
+        }
+        let frame = view_frame_of(view);
+        let draws = self.set.with_set(|set| emitter_draws(set, &frame));
+        let mut dropped = 0;
+        state.draws = draws
+            .into_iter()
+            .enumerate()
+            .map(|(system, slots)| {
+                slots
+                    .into_iter()
+                    .enumerate()
+                    .map(|(slot, draw)| {
+                        let capacity = self.capacity.get(system).and_then(|slots| slots.get(slot)).copied().unwrap_or(0);
+                        let (bytes, kept) = state_bytes(Some(&draw), capacity);
+                        dropped += draw.states.len() - kept;
+                        (draw, StorageData::new(Arc::from(bytes)))
+                    })
+                    .collect()
+            })
+            .collect();
+        state.dropped = dropped;
+        state.view = Some(*view);
+    }
+
+    /// System `system`'s slot `slot` for `view`: its draw (none where the
+    /// view has fewer live emitters) and its states.
+    fn slot(&self, system: usize, slot: usize, view: &View) -> (Option<Arc<H4EmitterDraw>>, StorageData) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        self.refresh(&mut state, view);
+        match state.draws.get(system).and_then(|slots| slots.get(slot)) {
+            Some((draw, data)) => (Some(Arc::clone(draw)), data.clone()),
+            None => {
+                let capacity = self.capacity.get(system).and_then(|slots| slots.get(slot)).copied().unwrap_or(0);
+                (None, StorageData::new(Arc::from(state_bytes(None, capacity).0)))
+            }
+        }
+    }
+
+    /// Particles past their slots' capacity at the last view drawn.
+    pub fn dropped(&self) -> usize {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).dropped
+    }
+}
+
+// ---------------------------------------------------------------- the material
+
+/// What every slot of one particle tag's systems shares: the render (the GL
+/// preview's resolve of the particle), the pass and its textures.
+struct SharedPass {
+    render: Arc<dyn crate::app::model_preview::particles::ParticleMaterial>,
+    constants: ParticleConstants,
+    pass: ParticlePass,
+    state: PassState,
+    textures: Vec<MaterialTexture>,
+    /// A particle model's strip as `mesh_vertices`.
+    mesh: Option<StorageData>,
+    depth_fade: bool,
+}
+
+impl SharedPass {
+    fn render(&self) -> Option<&H4ParticleRender> {
+        self.render.as_any().downcast_ref::<H4ParticleRender>()
+    }
+}
+
+/// One emitter slot of one Halo 4 particle system (module doc).
+pub struct H4ParticleMaterial {
+    shared: Arc<SharedPass>,
+    feed: Arc<H4Feed>,
+    system: usize,
+    slot: usize,
+    /// The system's owner (`ParticleSystem::object`), whose functions its
+    /// material reads.
+    object: u8,
+    sort_layer: SortLayer,
+    sort_offset: f32,
+    /// The object view's values; `None` in a level, which reads the draw's
+    /// view.
+    values: Mutex<Option<Arc<H4ObjectValues>>>,
+}
+
+impl H4ParticleMaterial {
+    /// The object view's values for this frame: every draw takes them.
+    pub fn set_object(&self, values: H4ObjectValues) {
+        *self.values.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(values));
+    }
+
+    /// The owner whose functions the material reads.
+    pub fn object(&self) -> u8 {
+        self.object
+    }
+
+    /// Every uniform its pass reads, by name.
+    pub fn uniform_names(&self) -> Vec<&str> {
+        self.shared.pass.interface.block.as_ref().map(|block| block.members.iter().map(|member| member.name.as_str()).collect()).unwrap_or_default()
+    }
+
+    /// What a draw reads: the object view's values if set, else the draw's
+    /// view (`H4Material::draw_values`'s level form, without a level's
+    /// globals: the preview's).
+    fn draw_values(&self, draw: &DrawContext<'_>) -> Arc<H4ObjectValues> {
+        if let Some(values) = self.values.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            return values;
+        }
+        let view = draw.view;
+        let vp = view.view_projection();
+        let row = |r: usize| [view.view[0][r], view.view[1][r], view.view[2][r]];
+        let (_, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
+        Arc::new(H4ObjectValues {
+            view_projection: std::array::from_fn(|i| vp[i / 4][i % 4]),
+            camera_to_world,
+            time: draw.scene.constants.view.time,
+            owner: self.object,
+            ..H4ObjectValues::default()
+        })
+    }
+}
+
+impl MaterialPasses for H4ParticleMaterial {
+    fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+        let _ = vertex;
+        (entry == PARTICLE_ENTRY).then(|| PassRef {
+            vertex: self.shared.pass.vertex.id(),
+            fragment: Some(self.shared.pass.fragment.id()),
+            layout: particle_layout().id(),
+            interface: Some(Arc::clone(&self.shared.pass.interface)),
+            state: self.shared.state.clone(),
+        })
+    }
+
+    /// Never: each draw's block holds its own emitter.
+    fn merges_instances(&self, entry: EntryName) -> bool {
+        let _ = entry;
+        false
+    }
+
+    fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
+        if entry == PARTICLE_ENTRY { self.shared.textures.clone() } else { Vec::new() }
+    }
+
+    fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+        let (Some(block), Some(render)) = (self.shared.pass.interface.block.as_ref(), self.shared.render()) else { return Vec::new() };
+        if entry != PARTICLE_ENTRY {
+            return Vec::new();
+        }
+        let values = self.draw_values(draw);
+        let drawn = DrawnObject { values: values.functions.as_ref(), time: values.time, owner: values.owner };
+        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let functions = render.material.submit.draw_values(H4Draw::Lit, &drawn, identity);
+        let (emitter, _) = self.feed.slot(self.system, self.slot, draw.view);
+        let rest = H4EmitterDraw { to_world: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0; 3]], states: Vec::new(), near: [1e4, 0.0], black_or_white: false };
+        let emitter = emitter.as_deref().unwrap_or(&rest);
+        let values = DrawValues { values: &values, functions: &functions, baked: &render.material.values, mode: render.material.blend_mode, depth_fade: self.shared.depth_fade };
+        block_bytes(block, &self.shared.constants, emitter, &values)
+    }
+
+    /// The pass's storage buffers in its interface's order: the states, the
+    /// model's strip; an empty buffer for anything else.
+    fn draw_storage(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<StorageData> {
+        if entry != PARTICLE_ENTRY {
+            return Vec::new();
+        }
+        let (_, states) = self.feed.slot(self.system, self.slot, draw.view);
+        let mut buffers: Vec<_> = self.shared.pass.interface.buffers.iter().collect();
+        buffers.sort_by_key(|buffer| buffer.binding);
+        buffers
+            .iter()
+            .map(|buffer| match buffer.name.as_str() {
+                STATE_BUFFER => states.clone(),
+                MESH_BUFFER => self.shared.mesh.clone().unwrap_or_else(|| StorageData::new(Arc::from(Vec::new()))),
+                _ => StorageData::new(Arc::from(Vec::new())),
+            })
+            .collect()
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        [&self.shared.pass.vertex, &self.shared.pass.fragment].into_iter().find(|stage| stage.id() == id).cloned()
+    }
+
+    fn sort_layer(&self) -> SortLayer {
+        self.sort_layer
+    }
+
+    fn sort_offset(&self) -> f32 {
+        self.sort_offset
+    }
+}
+
+/// `interface`'s textures in binding order, each with the sampler of the
+/// slot its position names (`H4Material::pass_textures`' rule).
+fn pass_textures(interface: &WgpuInterface, textures: &[Gen3Texture], depth: Option<TargetRef>) -> Vec<MaterialTexture> {
+    let mut bindings: Vec<_> = interface.textures.iter().collect();
+    bindings.sort_by_key(|binding| binding.binding);
+    let resolved: Vec<(MaterialTexture, u32)> = bindings.iter().map(|binding| (bound_texture(textures, &binding.name, binding.kind, depth), binding.sampler_slot)).collect();
+    resolved
+        .iter()
+        .enumerate()
+        .map(|(position, (texture, _))| {
+            let sampler = resolved.iter().find(|(_, slot)| *slot as usize == position).map_or(texture.sampler, |(owner, _)| owner.sampler);
+            MaterialTexture { sampler, ..texture.clone() }
+        })
+        .collect()
+}
+
+/// `gen3_sort_layer`'s layer as the renderer's.
+fn sort_layer_of(layer: GlobalSortLayer) -> SortLayer {
+    match layer {
+        GlobalSortLayer::PrePass => SortLayer::PRE,
+        GlobalSortLayer::PostPass => SortLayer::POST,
+        _ => SortLayer::NORMAL,
+    }
+}
+
+/// Six views of `origin`, each from six units off along one axis, looking
+/// at it (the particle layer's probes).
+fn probe_frames(origin: [f32; 3]) -> Vec<ViewFrame> {
+    let axes = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
+    axes.iter()
+        .map(|&forward: &[f32; 3]| {
+            let lift = if forward[2].abs() > 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 0.0, 1.0] };
+            let right = normalize(cross(forward, lift));
+            let up = cross(right, forward);
+            ViewFrame { eye: std::array::from_fn(|k| origin[k] - forward[k] * 6.0), forward, right, up }
+        })
+        .collect()
+}
+
+/// A slot's placeholder mesh: `capacity` particles of `vertex_count`
+/// vertices (one unread float each), as one transparent part.
+fn slot_mesh(capacity: u32, vertex_count: u32, model: bool, material: MaterialId, sort: [f32; 3], bounds: Aabb) -> MeshDesc {
+    let indices = if model { model_indices(capacity, vertex_count) } else { billboard_indices(capacity) };
+    MeshDesc {
+        layout: particle_layout(),
+        vertices: Arc::from(vec![0u8; (capacity * vertex_count) as usize * 4]),
+        parts: vec![MeshPart { index_start: 0, index_count: indices.len() as u32, material, kind: PartKind::Transparent, sort: Some(SortPoint { position: sort }) }],
+        indices: Arc::from(indices),
+        streams: Vec::new(),
+        bounds,
+    }
+}
+
+/// Where a slot's particles can reach: their places grown by their largest
+/// size times the largest aspect and the model's extent [inferred bound:
+/// the quad is `size · aspect` across, a model `size` times its extent], or
+/// `rest` with none.
+fn reach_of(draws: &[Arc<H4EmitterDraw>], model_extent: f32, rest: [f32; 3]) -> Aabb {
+    let mut points = Vec::new();
+    let mut grow = 0.0f32;
+    for draw in draws {
+        let [forward, left, up, position] = draw.to_world;
+        for state in &draw.states {
+            let local = [f32::from_bits(state[0]), f32::from_bits(state[1]), f32::from_bits(state[2])];
+            points.push(std::array::from_fn(|k| position[k] + forward[k] * local[0] + left[k] * local[1] + up[k] * local[2]));
+            let size = f32::from_bits(state[3]).abs();
+            let aspect = half(state[5] >> 16).abs().max(1.0);
+            grow = grow.max(size * aspect * model_extent.max(2.0));
+        }
+    }
+    if points.is_empty() {
+        return Aabb { min: rest, max: rest };
+    }
+    let boxed = Aabb::from_points(points);
+    Aabb { min: boxed.min.map(|v| v - grow), max: boxed.max.map(|v| v + grow) }
+}
+
+/// A half's value (the shader's `f16tof32`).
+fn half(bits: u32) -> f32 {
+    let (sign, exponent, mantissa) = ((bits >> 15) & 1, (bits >> 10) & 0x1F, bits & 0x3FF);
+    let magnitude = match exponent {
+        0 => mantissa as f32 * 2f32.powi(-24),
+        0x1F => f32::INFINITY,
+        _ => (1.0 + mantissa as f32 / 1024.0) * 2f32.powi(exponent as i32 - 15),
+    };
+    if sign == 1 { -magnitude } else { magnitude }
+}
+
+/// What [`H4ParticleParts`] attached.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct H4Counts {
+    /// Systems drawing through a material of their own.
+    pub systems: usize,
+    /// Emitter slots drawn (each an instance).
+    pub slots: usize,
+    /// Live particles when attached.
+    pub particles: usize,
+}
+
+/// The Halo 4 particles of a particle layer's sets, in a scene (module doc).
+pub struct H4ParticleParts {
+    pub feeds: Vec<Arc<H4Feed>>,
+    materials: Vec<Arc<H4ParticleMaterial>>,
+    instances: Vec<u32>,
+    pub notes: Vec<String>,
+    pub counts: H4Counts,
+}
+
+impl H4ParticleParts {
+    /// The systems of `layer`'s sets that draw through a material of their
+    /// own, into `scene`: each emitter slot its own instance (tagged
+    /// `PARTICLES`, drawn by `particle_stage`), its pass translated through
+    /// `shaders` for `convention`, its soft fade reading `depth`; sized from
+    /// `view` and six probe views of each set.
+    pub fn attach(layer: &EffectsLayer, scene: &mut Scene, shaders: &mut H4Shaders, view: &View, depth: Option<TargetRef>, convention: DepthConvention) -> Self {
+        let mut parts = Self { feeds: Vec::new(), materials: Vec::new(), instances: Vec::new(), notes: Vec::new(), counts: H4Counts::default() };
+        let mut passes: HashMap<usize, Result<Arc<SharedPass>, String>> = HashMap::new();
+        let frame = view_frame_of(view);
+        for set_feed in &layer.feeds {
+            // Each own-material system's slots and the most particles each
+            // slot shows from the view or a probe.
+            let (systems, looks, most, load_draws, places, origin) = set_feed.with_set(|set| {
+                let load = emitter_draws(set, &frame);
+                // Where the load's view leaves a set that follows the camera.
+                let (origin, transform) = (set.origin(), set.transform);
+                let places: Vec<([f32; 3], f32)> = (0..set.len()).map(|index| set.sort_place(index)).collect();
+                let mut most: Vec<Vec<usize>> = load.iter().map(|slots| slots.iter().map(|draw| draw.states.len()).collect()).collect();
+                for probe in probe_frames(origin) {
+                    for (system, slots) in emitter_draws(set, &probe).into_iter().enumerate() {
+                        let counts = &mut most[system];
+                        if counts.len() < slots.len() {
+                            counts.resize(slots.len(), 0);
+                        }
+                        for (slot, draw) in slots.iter().enumerate() {
+                            counts[slot] = counts[slot].max(draw.states.len());
+                        }
+                    }
+                }
+                set.transform = transform;
+                (set.systems().to_vec(), set.looks(), most, load, places, origin)
+            });
+            let capacity: Vec<Vec<u32>> = most.iter().map(|slots| slots.iter().map(|&count| if count == 0 { 0 } else { (count * 2) as u32 }).collect()).collect();
+            let feed = Arc::new(H4Feed { set: Arc::clone(set_feed), capacity: capacity.clone(), state: Mutex::new(FeedState { view: None, draws: Vec::new(), dropped: 0 }) });
+            for (index, system) in systems.iter().enumerate() {
+                let Some(material) = system.look.material.as_ref() else { continue };
+                parts.counts.systems += 1;
+                let Some(render) = material.as_any().downcast_ref::<H4ParticleRender>() else {
+                    parts.notes.push("a particle's own material is not Halo 4's".to_owned());
+                    continue;
+                };
+                let key = Arc::as_ptr(material) as *const () as usize;
+                let shared = passes
+                    .entry(key)
+                    .or_insert_with(|| {
+                        let groups = sampler_groups(&render.material.textures);
+                        let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
+                        translate_particle_pass(shaders, &render.material.shader, render.model.is_some(), &states, convention).map(|pass| {
+                            let textures = pass_textures(&pass.interface, &render.material.textures, depth);
+                            let mesh = render.model.as_ref().map(|model| {
+                                let words: Vec<u8> = model.vertices.iter().flatten().flat_map(|word| word.to_le_bytes()).collect();
+                                StorageData::new(Arc::from(words))
+                            });
+                            Arc::new(SharedPass { render: Arc::clone(material), constants: ParticleConstants::of(render), state: particle_state(render.material.blend_mode), pass, textures, mesh, depth_fade: depth.is_some() })
+                        })
+                    })
+                    .clone();
+                let shared = match shared {
+                    Ok(shared) => shared,
+                    Err(why) => {
+                        if !parts.notes.contains(&why) {
+                            parts.notes.push(why);
+                        }
+                        continue;
+                    }
+                };
+                let vertex_count = shared.constants.vertex_count();
+                let model_extent = render.model.as_ref().map_or(1.0, |model| model.position[0][..3].iter().fold(0.0f32, |most, &side| most.max(side.abs())));
+                let (place, offset) = places.get(index).copied().unwrap_or((origin, 0.0));
+                let sort_layer = sort_layer_of(looks.get(index).map_or(GlobalSortLayer::Normal, |look| look.sort_layer));
+                let load = load_draws.get(index).cloned().unwrap_or_default();
+                for (slot, &capacity) in capacity.get(index).into_iter().flatten().enumerate() {
+                    if capacity == 0 {
+                        continue;
+                    }
+                    let material = Arc::new(H4ParticleMaterial {
+                        shared: Arc::clone(&shared),
+                        feed: Arc::clone(&feed),
+                        system: index,
+                        slot,
+                        object: system.object,
+                        sort_layer,
+                        sort_offset: offset,
+                        values: Mutex::new(None),
+                    });
+                    scene.materials.push(MaterialEntry { passes: material.clone() });
+                    let id = MaterialId(scene.materials.len() as u32 - 1);
+                    let bounds = reach_of(load.get(slot).map(std::slice::from_ref).unwrap_or_default(), model_extent, place);
+                    let instance = add_part(scene, slot_mesh(capacity, vertex_count, render.model.is_some(), id, place, bounds), None);
+                    parts.instances.push(instance);
+                    parts.materials.push(material);
+                    parts.counts.slots += 1;
+                    parts.counts.particles += load.get(slot).map_or(0, |draw| draw.states.len());
+                }
+            }
+            parts.feeds.push(feed);
+        }
+        parts
+    }
+
+    /// The parts' instances, whole (fade 1), for a frame's visible set.
+    pub fn instances(&self) -> Vec<(u32, f32)> {
+        self.instances.iter().map(|&instance| (instance, 1.0)).collect()
+    }
+
+    pub fn materials(&self) -> &[Arc<H4ParticleMaterial>] {
+        &self.materials
+    }
+
+    pub fn register(&self, cache: &mut ShaderCache) {
+        for material in &self.materials {
+            cache.register(material.shared.pass.vertex.clone());
+            cache.register(material.shared.pass.fragment.clone());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::model_preview::next::camera::FreeCamera;
+    use crate::core::shader_interface::StorageBinding;
+    use blam_tags::math::RealPoint3d;
+
+    /// Every index of a billboard list finds its own particle, and the
+    /// strip's corners in the strip's order (0, 1, 3, 2 after the corner
+    /// swap); the control: a list built three to a particle mixes particles.
+    #[test]
+    fn billboard_lists_find_their_particle_and_corners() {
+        let indices = billboard_indices(5);
+        assert_eq!(indices.len(), 30);
+        for (at, &index) in indices.iter().enumerate() {
+            let (particle, _) = shader_particle(index, 4, true);
+            assert_eq!(particle, (at / 6) as i32, "index {index} at {at}");
+        }
+        let corners: Vec<i32> = indices[..6].iter().map(|&index| shader_particle(index, 4, true).1).collect();
+        assert_eq!(corners, [0, 1, 3, 3, 1, 2], "the strip's triangles (0,1,2), (2,1,3) through the swap");
+        let mixed: Vec<u32> = (0..15u32).collect();
+        assert!(mixed.chunks(6).any(|chunk| chunk.iter().map(|&i| shader_particle(i, 4, true).0).collect::<std::collections::HashSet<_>>().len() > 1));
+    }
+
+    /// A model's list finds each particle's own strip vertices; the control:
+    /// read with another vertex count, some index lands on a neighbour.
+    #[test]
+    fn model_lists_find_their_particle_and_vertex() {
+        let indices = model_indices(3, 5);
+        assert_eq!(indices.len(), 3 * 3 * 3);
+        for (at, &index) in indices.iter().enumerate() {
+            let (particle, vertex) = shader_particle(index, 5, false);
+            assert_eq!(particle, (at / 9) as i32);
+            assert!((0..5).contains(&vertex));
+        }
+        assert_eq!(&indices[..6], &[0, 1, 2, 1, 2, 3]);
+        assert!(indices.iter().enumerate().any(|(at, &index)| shader_particle(index, 6, false).0 != (at / 9) as i32));
+        assert!(model_indices(4, 2).is_empty(), "a strip under three vertices has no triangle");
+    }
+
+    fn free_view(depth: DepthConvention) -> View {
+        let mut view = FreeCamera { position: RealPoint3d { x: 3.0, y: -2.0, z: 1.5 }, yaw: 0.7, pitch: -0.2, fov_y: 1.0, speed: 1.0 }.view([640, 480]);
+        view.depth = depth;
+        view
+    }
+
+    /// The fade's decode gives back the distance along the view for depth
+    /// written either way (`Direct`: z / w; `GlFixup`: `(w − z) / 2w`); the
+    /// control: decoding one form's depth as the other's misses.
+    #[test]
+    fn the_fade_decode_inverts_both_depth_forms() {
+        let view = free_view(DepthConvention::Direct);
+        let vp = view.view_projection();
+        let m: [f32; 16] = std::array::from_fn(|i| vp[i / 4][i % 4]);
+        let row = |r: usize| [view.view[0][r], view.view[1][r], view.view[2][r]];
+        let (_, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
+        let constants = fade_constants(&m, &camera_to_world);
+        assert_eq!(constants[2], 1.0, "whole pixels");
+        let forward = normalize(view.forward);
+        for distance in [0.5f32, 3.0, 40.0, 300.0] {
+            let p: [f32; 3] = std::array::from_fn(|k| view.position[k] + forward[k] * distance + 0.3 * row(0)[k]);
+            let clip: [f32; 4] = std::array::from_fn(|j| (0..3).map(|i| m[i * 4 + j] * p[i]).sum::<f32>() + m[12 + j]);
+            let direct = clip[2] / clip[3];
+            let fixup = (clip[3] - clip[2]) / (2.0 * clip[3]);
+            let tolerance = 1e-3 * distance * distance.max(1.0);
+            let a = decoded_depth(constants, DepthConvention::Direct, direct);
+            let b = decoded_depth(constants, DepthConvention::GlFixup, fixup);
+            assert!((a - distance).abs() < tolerance, "direct {distance}: {a}");
+            assert!((b - distance).abs() < tolerance, "fixup {distance}: {b}");
+            let wrong = decoded_depth(constants, DepthConvention::GlFixup, direct);
+            assert!((wrong - distance).abs() > 0.1, "the other form's decode must miss: {wrong} for {distance}");
+        }
+        assert!(depth_decode(DepthConvention::GlFixup).contains("1.0 - 2.0 * l_depthValue.x"));
+        assert_ne!(depth_decode(DepthConvention::Direct), depth_decode(DepthConvention::GlFixup));
+    }
+
+    /// The vertex text reads 0 for the instance, and the pixel text's decode
+    /// is rewired; a text without them is refused (the controls).
+    #[test]
+    fn stage_patches_find_what_they_replace() {
+        let vertex = "layout(std140, set = 0, binding = 0) uniform hlsl_Params {\n    vec4 a;\n};\nvoid main() {\n    int id = int(gl_InstanceIndex);\n    gl_Position = vec4(id);\n}\n";
+        let patched = patch_vertex(vertex, DepthConvention::Direct).unwrap();
+        assert!(!patched.contains(INSTANCE_INDEX) && patched.contains("int id = 0;"));
+        assert!(patch_vertex(&vertex.replace(INSTANCE_INDEX, "7"), DepthConvention::Direct).is_err());
+        let pixel = format!("layout(std140, set = 0, binding = 0) uniform hlsl_Params {{\n    vec4 psDepthConstants;\n}};\nvoid main() {{\n    vec4 l_depthValue = vec4(0.5);\n    {DEPTH_DECODE}\n}}\n");
+        let patched = patch_pixel(&pixel, DepthConvention::GlFixup).unwrap();
+        assert!(!patched.contains(DEPTH_DECODE) && patched.contains("l_window_q"));
+        assert!(patch_pixel(&pixel.replace(DEPTH_DECODE, "float l_sceneDepth = 1.0;"), DepthConvention::GlFixup).is_err());
+        assert!(patch_pixel("void main() {\n}\n", DepthConvention::GlFixup).is_ok(), "no fade, nothing to rewire");
+    }
+
+    /// The state `begin` leaves: no depth write, both faces, colour without
+    /// alpha, the blend by mode; opaque blends nothing; `minimum`/`maximum`
+    /// take the GL equation with `One` factors.
+    #[test]
+    fn particle_states_follow_begin() {
+        use MaterialAlphaBlendMode as Mode;
+        let alpha = particle_state(Mode::AlphaBlend);
+        assert!(!alpha.depth_write);
+        assert_eq!(alpha.cull, CullKey::NONE);
+        assert_eq!(alpha.write_mask[0], wgpu::ColorWrites::COLOR.bits() as u8, "alpha is never written");
+        assert_eq!(alpha.blend[0], BlendKey::alpha());
+        assert_eq!(particle_state(Mode::Additive).blend[0], BlendKey::additive());
+        assert_eq!(particle_state(Mode::Opaque).blend[0], BlendKey::NONE);
+        assert_eq!(particle_state(Mode::OpaqueAlphaBlend).blend[0], BlendKey::NONE);
+        let max = effect_blend(Mode::Maximum).unwrap();
+        assert_eq!((max.color.operation, max.color.src_factor), (wgpu::BlendOperation::Max, wgpu::BlendFactor::One));
+        assert_eq!(effect_blend(Mode::MultiplyAdd), effect_blend(Mode::PreMultipliedAlpha));
+        assert_ne!(particle_state(Mode::AddSrcTimesSrcAlpha).blend[0], alpha.blend[0], "the blend follows the mode");
+    }
+
+    /// States pack as words, padded with zero states to the capacity and cut
+    /// past it; a padded state's colour word is 0 (alpha 0: killed).
+    #[test]
+    fn states_pad_with_killed_particles() {
+        let draw = H4EmitterDraw { to_world: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0; 3]], states: vec![[7; 20], [9; 20], [11; 20]], near: [1.0, 0.0], black_or_white: false };
+        let (bytes, kept) = state_bytes(Some(&draw), 5);
+        assert_eq!((bytes.len(), kept), (5 * 80, 3));
+        assert_eq!(u32::from_le_bytes(bytes[80..84].try_into().unwrap()), 9);
+        assert_eq!(u32::from_le_bytes(bytes[3 * 80 + 18 * 4..3 * 80 + 19 * 4].try_into().unwrap()), 0, "a padded state's colour");
+        let (cut, kept) = state_bytes(Some(&draw), 2);
+        assert_eq!((cut.len(), kept), (160, 2));
+        assert_eq!(state_bytes(None, 4).0, vec![0u8; 320]);
+    }
+
+    /// The identity leaves an emitter as it is; a placement turns its axes
+    /// and places its position.
+    #[test]
+    fn emitters_are_placed_by_their_set() {
+        let draw = H4EmitterDraw { to_world: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 2.0, 3.0]], states: Vec::new(), near: [1.0, 0.0], black_or_white: true };
+        assert_eq!(placed(draw.clone(), &IDENTITY_TRANSFORM).to_world, draw.to_world);
+        // A quarter turn about z, then 10 along x.
+        let turn = [0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 10.0, 0.0, 0.0];
+        let moved = placed(draw, &turn).to_world;
+        assert_eq!(moved[0], [0.0, 1.0, 0.0]);
+        assert_eq!(moved[1], [-1.0, 0.0, 0.0]);
+        assert_eq!(moved[3], [8.0, 1.0, 3.0]);
+    }
+
+    fn member(name: &str, ty: ValueType, offset: u32, count: u32) -> UniformMember {
+        UniformMember { name: name.to_owned(), ty, offset, stride: if count > 1 { 16 } else { 0 }, count }
+    }
+
+    fn float(bytes: &[u8], at: usize) -> f32 {
+        f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+    }
+
+    /// The emitter matrix's rows, the render state's members, the index
+    /// range, the depth constants, the shared constants and the NaN kill land
+    /// where the block says; a uniform no one knows stays zero (the control).
+    #[test]
+    fn the_block_holds_what_draw_h4_particles_sets() {
+        let block = UniformBlock {
+            size: 512,
+            members: vec![
+                member("vs_emitter_to_world_matrix", ValueType::Vec4, 0, 3),
+                member("vsRenderState.vertexCount", ValueType::Float, 48),
+                member("vsRenderState.fade.farRange_farCutoff", ValueType::Vec2, 56),
+                member("particle_index_range", ValueType::UVec2, 64),
+                member("psDepthConstants", ValueType::Vec4, 80),
+                member("vs_hiddenFromCompilerNaN", ValueType::Vec4, 96),
+                member("vs_material_blend_constant", ValueType::Vec4, 112),
+                member("psBlackOrWhitePointEnabled", ValueType::UInt, 128),
+                member("vsRenderState.customVerts[0].customVertex1", ValueType::Vec4, 144),
+                member("no_one_knows_this", ValueType::Vec4, 160),
+                member("vs_bungie_exposure", ValueType::Vec4, 176),
+            ],
+        };
+        let draw = H4EmitterDraw { to_world: [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0], [10.0, 11.0, 12.0]], states: Vec::new(), near: [2.0, 0.5], black_or_white: true };
+        let view = free_view(DepthConvention::Direct);
+        let vp = view.view_projection();
+        let row = |r: usize| [view.view[0][r], view.view[1][r], view.view[2][r]];
+        let (_, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
+        let values = H4ObjectValues { view_projection: std::array::from_fn(|i| vp[i / 4][i % 4]), camera_to_world, time: 2.0, ..H4ObjectValues::default() };
+        let functions = Gen3Values::new();
+        let baked = Gen3Values::new();
+        let shared = DrawValues { values: &values, functions: &functions, baked: &baked, mode: MaterialAlphaBlendMode::AlphaBlend, depth_fade: true };
+        let bytes = block_bytes(&block, &test_constants(), &draw, &shared);
+        assert_eq!([float(&bytes, 0), float(&bytes, 4), float(&bytes, 8), float(&bytes, 12)], [1.0, 4.0, 7.0, 10.0], "row 0: each axis's x and the position's");
+        assert_eq!(float(&bytes, 32 + 12), 12.0);
+        assert_eq!(float(&bytes, 48), 4.0, "a billboard's four vertices");
+        assert_eq!([float(&bytes, 56), float(&bytes, 60)], NO_FAR_FADE);
+        assert_eq!(&bytes[64..72], &[0u8; 8], "a billboard's range: no stride");
+        let constants = fade_constants(&values.view_projection, &values.camera_to_world);
+        assert_eq!(float(&bytes, 80), constants[0]);
+        assert_eq!(float(&bytes, 88), 1.0);
+        assert!(float(&bytes, 96).is_nan() && float(&bytes, 108).is_nan());
+        assert_eq!(float(&bytes, 124), blend_constant(MaterialAlphaBlendMode::AlphaBlend)[3]);
+        assert_eq!(u32::from_le_bytes(bytes[128..132].try_into().unwrap()), 1);
+        assert_eq!([float(&bytes, 144), float(&bytes, 148), float(&bytes, 152), float(&bytes, 156)], [1.0, 1.0, 0.0, 1.0], "the unit quad's last two corners");
+        assert_eq!(&bytes[160..176], &[0u8; 16], "a uniform no one sets stays zero");
+        assert!(float(&bytes, 176) > 0.0, "the preview's exposure");
+    }
+
+    /// The equipment icon's draw (`particles.md` section 5: no attachments,
+    /// depth fade, a static frame, the whole sprite, the unit quad).
+    fn test_constants() -> ParticleConstants {
+        let unit = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        ParticleConstants {
+            flags: [0x40, 0x10000, 4],
+            billboard: 0,
+            curvature: 0.0,
+            edge_fade: [2.291_831, 0.0],
+            sprite: [-1.0, -1.0, 2.0, 2.0],
+            sprite_count: 1.0,
+            sprites: vec![[0.0, 0.0, 1.0, 1.0]],
+            custom_verts: [unit; 5],
+            tint_factor: 0.0,
+            bools: [true, false, false],
+            model: None,
+        }
+    }
+
+    /// A model's variant list and strip length reach the block's members;
+    /// a billboard has none (the control).
+    #[test]
+    fn a_models_variants_are_render_state_members() {
+        let draw = H4EmitterDraw { to_world: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0; 3]], states: Vec::new(), near: [1.0, 0.0], black_or_white: false };
+        let mut model = test_constants();
+        let mut variants = vec![[0.0; 4]; 16];
+        variants[0] = [1.0, 78.0, 0.0, 0.0];
+        variants[1] = [0.0, 77.0, 0.0, 0.0];
+        model.model = Some(ModelConstants { vertex_count: 78, variants, position: [[1.0; 4], [0.0; 4]], texcoord: [1.0, 1.0, 0.0, 0.0] });
+        assert_eq!(model.vertex_count(), 78);
+        let members: HashMap<String, Vec<f32>> = render_state_members(&model, &draw, 2.0, 78).into_iter().collect();
+        assert_eq!(members["vsMeshVariantList.m_meshVariantList_count_maxSize"], vec![1.0, 78.0]);
+        assert_eq!(members["vsMeshVariantList.m_meshVariants[0].m_data"], vec![0.0, 77.0, 0.0, 0.0]);
+        assert!(members.contains_key("vsMeshVariantList.m_meshVariants[14].m_data"));
+        assert_eq!(members["vsRenderState.vertexCount"], vec![78.0]);
+        assert_eq!(members["vsRenderState.gameTime"], vec![2.0]);
+        let billboard: HashMap<String, Vec<f32>> = render_state_members(&test_constants(), &draw, 2.0, 4).into_iter().collect();
+        assert!(!billboard.keys().any(|name| name.starts_with("vsMeshVariantList")));
+        assert_eq!(billboard.len(), 9 + 10, "nine members and ten custom-vertex registers");
+    }
+
+    /// The storage buffers follow the interface's bindings by name.
+    #[test]
+    fn storage_follows_the_interface() {
+        let interface = WgpuInterface {
+            buffers: vec![StorageBinding { name: MESH_BUFFER.to_owned(), binding: 1 }, StorageBinding { name: STATE_BUFFER.to_owned(), binding: 0 }],
+            ..WgpuInterface::default()
+        };
+        let mut sorted: Vec<_> = interface.buffers.iter().collect();
+        sorted.sort_by_key(|buffer| buffer.binding);
+        assert_eq!(sorted[0].name, STATE_BUFFER);
+        assert_eq!(half(0x3C00), 1.0);
+        assert_eq!(half(0xC000), -2.0);
+    }
+}

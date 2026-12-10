@@ -173,7 +173,7 @@ impl Gen3Sources {
         entry: &str,
         stage: Stage,
     ) -> Result<Translated, String> {
-        let options = TranslateOptions { backend: target.backend, sampler_states: target.sampler_states, ..TranslateOptions::default() };
+        let options = TranslateOptions { backend: target.backend, sampler_states: target.sampler_states, integer_inputs: target.integer_inputs, ..TranslateOptions::default() };
         translate(&self.program(defines, main)?, entry, stage, &options)
     }
 

@@ -201,6 +201,18 @@ pub(in crate::app::model_preview) fn carried_strips(
 }
 
 impl ParticleSystem {
+    /// A weather effect's system (`effect_new_weather` sets
+    /// `_system_is_weather_bit`): its level of detail is its cluster's
+    /// atmosphere effect weight, not its distance (`c_particle_location::
+    /// calc_lod_amount`, Ares `effects/particle_location.cpp:302`). `None`
+    /// is a level of detail of 1: the level draws a weather set only while
+    /// the camera's cluster names its setting.
+    #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
+    pub(in crate::app::model_preview) fn weather(mut self) -> Self {
+        self.lod = None;
+        self
+    }
+
     /// `parts` placed at a marker (its frame, node and the marker itself),
     /// on `owner`, run by `times`' event, as a child system is: no scale or
     /// children of its own, not world oriented, carrying nothing. A parent

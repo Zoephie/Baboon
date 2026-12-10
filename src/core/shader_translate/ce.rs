@@ -60,6 +60,17 @@ impl TranslatedFxShader {
         )
     }
 
+    /// The whole fragment shader for a file whose entry writes its colour
+    /// through an `out` parameter (`eff_common.h`'s `void main(PS_INPUT i,
+    /// out float4 oColor : SV_TARGET)`): `call` writes `fx_out`, as
+    /// `pixel_main(i, fx_out)`.
+    pub(crate) fn entry_writing(&self, call: &str) -> String {
+        format!(
+            "{}void main() {{\n    PS_INPUT i = {};\n    vec4 fx_out = vec4(0.0);\n    {call};\n    out_color = fx_out;\n}}\n",
+            self.glsl, self.input
+        )
+    }
+
     /// The uniform register of a `cbuffer` member.
     pub(crate) fn register(&self, name: &str) -> Option<u32> {
         self.constants.iter().position(|constant| constant == name).map(|at| at as u32)
@@ -541,6 +552,71 @@ fn truncate_to_rgb(code: &str, widths: &HashMap<String, usize>) -> String {
     format!("{target}={out}")
 }
 
+/// `body` with every local it declares under a `cbuffer` uniform's name
+/// (`c0` … `c{count − 1}`, which members' `#define`s expand to) renamed to
+/// `{name}_local`, uses included: otherwise the local shadows the uniform
+/// and a member's `#define` reads the local (`env_reflection_lm_mask.psh`:
+/// member `c1` is uniform `c0`, and the body declares `half4 c0`).
+fn rename_shadowing_locals(body: &str, count: usize) -> String {
+    let declared: Vec<String> = (0..count)
+        .map(|register| format!("c{register}"))
+        .filter(|name| declares(body, name))
+        .collect();
+    if declared.is_empty() {
+        return body.to_owned();
+    }
+    let bytes = body.as_bytes();
+    let mut out = String::with_capacity(body.len() + 16);
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at].is_ascii_alphabetic() || bytes[at] == b'_' {
+            let end = word_end(bytes, at);
+            let word = &body[at..end];
+            let member = at > 0 && bytes[at - 1] == b'.';
+            out.push_str(word);
+            if !member && declared.iter().any(|name| name == word) {
+                out.push_str("_local");
+            }
+            at = end;
+        } else if bytes[at].is_ascii_digit() {
+            let end = word_end(bytes, at);
+            out.push_str(&body[at..end]);
+            at = end;
+        } else {
+            at = copy_char(&mut out, body, at);
+        }
+    }
+    out
+}
+
+/// Whether `body` declares a local named `name` (`half4 c0 = …`, `float c0;`).
+fn declares(body: &str, name: &str) -> bool {
+    body.lines().any(|line| {
+        let mut words = line.trim().split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| !w.is_empty());
+        matches!(
+            (words.next(), words.next()),
+            (Some(kind), Some(found)) if found == name
+                && ["half", "float", "int", "bool"].iter().any(|base| kind.strip_prefix(base).is_some_and(|rest| rest.is_empty() || matches!(rest, "2" | "3" | "4")))
+        )
+    })
+}
+
+/// A signature without its parameters' semantics (`out float4 oColor :
+/// SV_TARGET` → `out float4 oColor`); its return semantic is already cut.
+fn strip_parameter_semantics(signature: &str) -> String {
+    let (Some(open), Some(close)) = (signature.find('('), signature.rfind(')')) else {
+        return signature.to_owned();
+    };
+    if close < open {
+        return signature.to_owned();
+    }
+    let parameters: Vec<&str> = signature[open + 1..close]
+        .split(',')
+        .map(|parameter| parameter.split(':').next().unwrap_or("").trim())
+        .collect();
+    format!("{}({}){}", &signature[..open], parameters.join(", "), &signature[close + 1..])
+}
+
 fn renamed(code: &str) -> String {
     let bytes = code.as_bytes();
     let mut out = String::with_capacity(code.len());
@@ -828,6 +904,7 @@ pub(crate) fn translate_fx_for(
         }
         let close = signature.rfind(')').unwrap_or(signature.len() - 1);
         signature.truncate(close + 1);
+        let signature = strip_parameter_semantics(&signature);
         if lines.next() != Some("{") {
             return Err(format!("Unsupported declaration: {line}"));
         }
@@ -846,6 +923,7 @@ pub(crate) fn translate_fx_for(
             body.push_str(statement);
             body.push('\n');
         }
+        let body = rename_shadowing_locals(&body, constants.len());
         translate_body(&body, &registers, &mut HashMap::new(), &mut code);
         code.push_str("}\n");
     }
@@ -911,6 +989,71 @@ mod tests {
         assert!(glsl.contains("PS_INPUT i = PS_INPUT(gl_FragCoord, v_color0, v_tc0);"));
         assert!(glsl.contains("float inner(float value) {"));
         assert!(glsl.contains("float nMode"));
+    }
+
+    /// A `void main` that writes its colour through an `out` parameter
+    /// with a semantic (`eff_common.h`): the semantic goes, the parameter
+    /// stays, and the entry calls it into a local it then outputs; a
+    /// parameter without one is left as it was.
+    #[test]
+    fn a_void_main_writing_through_an_out_parameter_translates() {
+        let read = |name: &str| match name {
+            "eff.psh" => Ok("#define BLEND 1\n\
+                SamplerState TexS0 : register(s0);\n\
+                Texture2D Texture0 : register(t0);\n\
+                struct PS_INPUT {\n   float4 Pos : SV_POSITION;\n   float4 D0 : COLOR0;\n   float4 T0 : TEXCOORD0;\n};\n\
+                void main(\n\tPS_INPUT i,\n\tout float4 oColor : SV_TARGET\n#ifdef ZSPRITE\n\t,out float oDepth : SV_DEPTH\n#endif\n\t)\n{\n\
+                half4 t0 = Texture0.Sample(TexS0, i.T0.xy);\n\
+                half4 r0;\n\
+                r0.a = t0.a;\n\
+                r0.rgb = t0.rgb * i.D0.rgb;\n\
+                #ifdef BLEND\n\
+                r0.a *= i.D0.a;\n\
+                #endif\n\
+                oColor = r0;\n\
+                };\n"
+                .to_owned()),
+            other => Err(format!("no {other}")),
+        };
+        let shader = translate_fx("eff.psh", "#version 330\n", &[], read).unwrap();
+        let glsl = shader.entry_writing("pixel_main(i, fx_out)");
+        assert!(glsl.contains("pixel_main(PS_INPUT i, out vec4 oColor)"), "{glsl}");
+        assert!(!glsl.contains("SV_TARGET") && !glsl.contains("oDepth"), "{glsl}");
+        assert!(glsl.contains("pixel_main(i, fx_out);") && glsl.contains("out_color = fx_out;"), "{glsl}");
+        assert!(glsl.contains("r0.a *= to1(i.D0.a);"), "{glsl}");
+        assert_eq!(strip_parameter_semantics("float f(float a, float b)"), "float f(float a, float b)");
+    }
+
+    /// A local named as a `cbuffer` uniform is renamed with its uses, so
+    /// the member's `#define` reads the uniform, not the local; a body with
+    /// no such local, or a uniform past the count, is left alone (the
+    /// control: without the rename `c1` would expand to the local `c0`).
+    #[test]
+    fn a_local_shadowing_a_cbuffer_uniform_is_renamed() {
+        let read = |name: &str| match name {
+            "mask.psh" => Ok("SamplerState TexS0 : register(s0);\n\
+                Texture2D Texture0 : register(t0);\n\
+                struct PS_INPUT {\n   float4 Pos : SV_POSITION;\n   float4 T0 : TEXCOORD0;\n};\n\
+                cbuffer _cb0 {\n   float4 c1;\n}\n\
+                half4 main(PS_INPUT i) : SV_TARGET\n{\n\
+                half4 r0;\n\
+                half4 c0 = half4(0.5,0.25,0.125,0.0);\n\
+                half4 t0 = Texture0.Sample(TexS0, i.T0.xy);\n\
+                r0 = saturate(dot(t0.rgb, c0.rgb));\n\
+                r0.a = (1-r0.b) * (c1.a) + r0.b;\n\
+                return r0;\n\
+                };\n"
+                .to_owned()),
+            other => Err(format!("no {other}")),
+        };
+        let glsl = translate_fx("mask.psh", "#version 330\n", &[], read).unwrap().entry("pixel_main(i)");
+        assert!(glsl.contains("#define c1 c0"), "{glsl}");
+        assert!(glsl.contains("vec4 c0_local"), "{glsl}");
+        assert!(glsl.contains("c0_local.rgb"), "{glsl}");
+        assert!(glsl.contains("(c1.a)"), "the member still reads the uniform: {glsl}");
+        assert_eq!(rename_shadowing_locals("half4 c3 = 1;", 2), "half4 c3 = 1;", "past the uniforms");
+        assert_eq!(rename_shadowing_locals("r0 = c0;", 1), "r0 = c0;", "no local declared");
+        assert_eq!(rename_shadowing_locals("half4 c0 = x; y = c0.r + z.c0;", 1), "half4 c0_local = x; y = c0_local.r + z.c0;");
     }
 
     #[test]

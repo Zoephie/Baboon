@@ -13,6 +13,8 @@ mod kind;
 pub(in crate::app::model_preview) use kind::*;
 mod ce;
 pub(crate) use ce::CE_POINT_LIGHT_ROWS;
+#[cfg_attr(not(feature = "wgpu-preview"), allow(unused_imports))]
+pub(in crate::app::model_preview) use ce::CE_BUMPED_FOG;
 mod h2;
 mod source;
 #[cfg(test)]

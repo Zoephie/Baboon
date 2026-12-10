@@ -23,6 +23,10 @@
 //! **Reach**: weather is `rain_definition` through the scenario's `weather
 //! palette` (1-reach §9), which the research did not trace; not drawn.
 //!
+//! A weather system's level of detail is its cluster's atmosphere effect
+//! weight, not its distance (`c_particle_location::calc_lod_amount`, see
+//! [`weather_set`]).
+//!
 //! Not done (named): Halo CE's `parallel to direction` and `perpendicular to
 //! direction` render modes draw screen facing; its `subtract` and `component
 //! min` blends draw alpha blended; `nonlinear tint` and the fade modes are
@@ -110,13 +114,27 @@ fn origin_markers(reader: &TagReader, effect: &str) -> Result<Vec<RenderModelPre
             names.push(name);
         }
     }
+    // `build_common_effect_vectors`' named directions (as the GL preview's
+    // `effect_vector` and `axes_of_vector` lay them): `gravity` looks down
+    // and `up` up, so an emitter's offset along its forward axis goes where
+    // the effect means it (snowbound's snow: an offset of −1 along
+    // `gravity`'s forward, a unit above the camera).
+    let axes_of = |name: &str| -> [[f32; 3]; 3] {
+        if name.eq_ignore_ascii_case("gravity") {
+            [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]]
+        } else if name.eq_ignore_ascii_case("up") {
+            [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]]
+        } else {
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        }
+    };
     Ok(names
         .into_iter()
         .map(|name| RenderModelPreviewMarker {
+            axes: axes_of(&name),
             name,
             node_index: 0,
             position: [0.0; 3],
-            axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             scale: 1.0,
             only_under: None,
         })
@@ -129,7 +147,18 @@ pub(in crate::app::model_preview) fn weather_set(reader: &TagReader, definitions
     let object = stand_in_object(definitions, game, effect)?;
     let markers = origin_markers(reader, effect)?;
     let frame = |marker: &RenderModelPreviewMarker| (MarkerFrame { axes: marker.axes, position: marker.position, node: marker.node_index, bind: None }, 0);
-    let systems: Vec<_> = read_particles(reader, &object, 0, &markers, frame).into_iter().map(Arc::new).collect();
+    // `c_particle_location::calc_lod_amount` (Ares
+    // `effects/particle_location.cpp:302`, MCC `0x180496980`): a weather
+    // system (`effect_new_weather` sets `_system_is_weather_bit`, Ares
+    // `effects.cpp:4719`) takes no distance LOD; its amount is its location
+    // cluster's atmosphere setting's `m_effect_weight`
+    // (`get_cluster_weight_for_effects`, `sky_atm/atmosphere.cpp:723`), which
+    // `compute_cluster_weights` (`:529`) gives 1 to the camera cluster's
+    // setting when it is the only one near (and with
+    // `lock effects to nearest cluster`), and a share of the cluster weights
+    // otherwise. The level draws a weather set only while the camera's
+    // cluster names its setting (weight 1 there), so its systems run whole.
+    let systems: Vec<_> = read_particles(reader, &object, 0, &markers, frame).into_iter().map(|system| Arc::new(system.weather())).collect();
     if systems.is_empty() {
         return Err(format!("weather {effect}: no particle system read"));
     }
@@ -494,6 +523,18 @@ mod tests {
         let here = places(&looking(camera));
         println!("snowbound: {} corners", here.len());
         assert!(!here.is_empty(), "the snow draws at the still's moment");
+        // The control: the same systems with their distance LOD (not marked
+        // weather), seen from their own place (inside `LOD in distance`),
+        // emit nothing.
+        let object = stand_in_object(&definitions, GameId::Halo3, &snow.effect.path).expect("the stand-in");
+        let markers = origin_markers(&reader, &snow.effect.path).expect("the markers");
+        let frame = |marker: &RenderModelPreviewMarker| (MarkerFrame { axes: marker.axes, position: marker.position, node: marker.node_index, bind: None }, 0);
+        let plain: Vec<_> = read_particles(&reader, &object, 0, &markers, frame).into_iter().map(Arc::new).collect();
+        let mut by_distance = ParticleSet::new("control".to_owned(), plain, translation(camera));
+        by_distance.advance_to(STILL_TIME, camera);
+        let view_frame = view_frame_of(&looking(camera));
+        let control: usize = by_distance.quads(&view_frame).iter().map(|q| q.corner_count()).sum();
+        assert_eq!(control, 0, "a distance LOD at the camera emits nothing: the weather rule is what draws");
         let mean = |points: &[[f32; 3]]| -> [f32; 3] { std::array::from_fn(|k| points.iter().map(|p| p[k]).sum::<f32>() / points.len() as f32) };
         let moved = [camera[0] + 100.0, camera[1], camera[2]];
         let there = places(&looking(moved));

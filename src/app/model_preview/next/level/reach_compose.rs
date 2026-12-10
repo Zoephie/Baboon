@@ -67,6 +67,7 @@ use crate::app::model_preview::next::games::reach::level_frame::{LEVEL_TAGS, Rea
 use crate::app::model_preview::next::games::reach::materials::{ReachCubemapTable, ReachMaterial};
 use crate::app::model_preview::next::games::reach::object_frame::{ReachCompositeSettings, albedo_decals_stage, reach_composite_stage};
 use crate::app::model_preview::next::games::reach::objects::{ReachObjectMeshes, level_object_lights, reach_pass_light};
+use crate::app::model_preview::next::games::reach::decorators::{decorator_stage, reach_decorators_layer};
 use crate::app::model_preview::next::games::reach::screen_fog::{ReachScreenFog, SCREEN_FOG_TAGS, fog_table_stage, screen_fog_stage, screen_quad_mesh};
 use crate::app::model_preview::next::games::reach::shaders::ReachShaders;
 use crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
@@ -86,6 +87,9 @@ pub struct ReachPart {
     /// Every Reach material of the structure and objects (the gates' controls
     /// reach them: cubemaps off, exposure).
     pub materials: Vec<Arc<ReachMaterial>>,
+    /// Instances on a placed cubemap whose shader samples a dynamic
+    /// environment map (what the cubemap gate frames).
+    pub cubemap_instances: Vec<u32>,
     /// The level's cubemaps by checksum, as every material binds them.
     pub cubemaps: Option<Arc<ReachCubemapTable>>,
     /// Stages layers added, by slot.
@@ -286,6 +290,9 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     timings.step("reach structure meshes and material requests");
     let bindings: Vec<BspBindings> = assembly.bsps.iter().map(|b| BspBindings { bsp: b.index, lighting: b.lighting.clone() }).collect();
     let (built, structure) = builder.finish(&mut shaders, &bindings, Some(sky_index));
+    // Scene materials whose passes sample a dynamic environment map.
+    let mut dynamic_materials: std::collections::HashSet<u32> =
+        built.iter().enumerate().filter(|(_, m)| m.game.as_ref().is_some_and(|g| g.reads_dynamic_cubemaps())).map(|(i, _)| i as u32).collect();
     let structure_materials: Vec<Arc<ReachMaterial>> = built.iter().filter_map(|m| m.game.clone()).collect();
     out.scene.instances = instances;
     out.scene.meshes = meshes;
@@ -325,6 +332,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         let table: Arc<[ReachObjectLighting]> = Arc::from(lights.as_slice());
         builder.finish(&table, Some(&cubemaps));
         object_materials.extend(builder.materials());
+        dynamic_materials.extend(builder.material_ids().into_iter().filter(|(_, m)| m.reads_dynamic_cubemaps()).map(|(id, _)| id.0));
         notes.extend(builder.notes.iter().cloned());
         for material in &structure_materials {
             material.set_lights(Arc::clone(&table));
@@ -371,6 +379,24 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     }
     timings.step("reach screen fog");
 
+    // 5a. Decorators (stage 4): R-E's blocks with the sets' own shaders.
+    {
+        let sun = assembly.skies.first().and_then(|s| s.sun).unwrap_or(([0.0, 0.0, 1.0], [0.0; 3]));
+        let (first_instance, first_mesh) = (out.scene.instances.len() as u32, out.scene.meshes.len() as u32);
+        let built = reach_decorators_layer(&mut out.scene, &assembly.decorators, &mut provider, &tag_source, &mut shaders, sun, stops);
+        name_layer(out, layers.len() as u16, first_instance..out.scene.instances.len() as u32, first_mesh);
+        layers.push("reach decorators");
+        stages.push((ReachSlot::SinglePass, decorator_stage()));
+        notes.extend(built.notes.iter().map(|n| format!("decorators: {n}")));
+        notes.push(format!("decorators: {} blocks, {} instances, {} MiB expanded", built.blocks, built.instances, built.bytes >> 20));
+        for stage in built.stages {
+            if !layer_shaders.iter().any(|known| known.id() == stage.id()) {
+                layer_shaders.push(stage);
+            }
+        }
+    }
+    timings.step("reach decorators");
+
     // 5. Runtime decals and water through B-8's layers (Halo 3's builders:
     // R-E's decals are Halo 3's projector's meshes; Reach's water parts are
     // the BSP's `water` surfaces), their materials translated from Reach's
@@ -394,12 +420,22 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         }
     }
     timings.step("reach runtime decals and water");
-    notes.push("not composed yet: shadow mask, stli lights and flares, decorators, bloom".to_owned());
+    notes.push("not composed yet: shadow mask, stli lights and flares, bloom".to_owned());
     notes.extend(structure.failures.iter().map(|f| format!("structure: {f}")));
     timings.step("reach camera fx");
     let materials: Vec<Arc<ReachMaterial>> = structure_materials.iter().chain(&object_materials).cloned().collect();
+    let cubemap_instances: Vec<u32> = out
+        .scene
+        .instances
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| cubemaps.choice(i.cluster, i.cubemap).is_some())
+        .filter(|(_, i)| out.scene.meshes[i.mesh.0 as usize].desc.parts.iter().any(|p| dynamic_materials.contains(&p.material.0)))
+        .map(|(index, _)| index as u32)
+        .collect();
     ReachPart {
         materials,
+        cubemap_instances,
         cubemaps: Some(cubemaps),
         stages,
         shaders: layer_shaders,
@@ -540,6 +576,7 @@ mod tests {
     fn the_reach_frame_carries_its_decal_stage_and_composite() {
         let part = ReachPart {
             materials: Vec::new(),
+            cubemap_instances: Vec::new(),
             cubemaps: None,
             shaders: Vec::new(),
             stages: vec![(ReachSlot::Albedo, albedo_decals_stage(LEVEL_TAGS))],
@@ -625,28 +662,76 @@ mod tests {
     fn own_views_change(level: &Level, scene: &LevelScene, frame: &FrameDesc, gpu: &Gpu, caches: &mut ResourceCaches, groups: &[Vec<u32>], what: &str) -> usize {
         let mut shown = 0;
         for own in groups {
-            let bounds = own
-                .iter()
-                .map(|&i| {
-                    let instance = &scene.scene.instances[i as usize];
-                    scene.scene.meshes[instance.mesh.0 as usize].desc.bounds.transformed(&instance.transform)
-                })
-                .fold(Aabb::EMPTY, Aabb::union);
-            let near = super::super::scene_build::aim_at_bounds(&bounds);
-            let mut state = blam_sim::visibility::visibility_collection::CameraClusterState::default();
-            let culled = super::super::debug_frame::visible_level(level, scene, &near, SIZE, true, &mut state).visible;
-            let in_set = culled.instances.iter().filter(|(i, _)| own.contains(i)).count();
-            let near_view = near.view(SIZE);
-            let (with, _) = draw(gpu, caches, frame, &scene.scene, &culled, &near_view);
-            let rest = VisibleSet { instances: culled.instances.iter().copied().filter(|(i, _)| !own.contains(i)).collect(), objects: culled.objects.clone() };
-            let (without_it, _) = draw(gpu, caches, frame, &scene.scene, &rest, &near_view);
-            let changed = differing(&with, &without_it);
-            println!("  {what} {:?}: {} instances, {in_set} in the culled set, {changed} px differ without it", own.first(), own.len());
-            if changed > 0 {
+            let bounds = group_bounds(scene, own);
+            let mut cameras = vec![super::super::scene_build::aim_at_bounds(&bounds)];
+            // A flat drawable (a decal on a wall) seen from the framing
+            // camera's side may be the wall's back: look along its normal too,
+            // from both sides.
+            if let Some(normal) = own.first().and_then(|&i| first_normal(scene, i)) {
+                cameras.extend([1.0f32, -1.0].map(|side| facing_camera(&bounds, normal.map(|c| c * side))));
+            }
+            let mut best = (0, 0);
+            for near in &cameras {
+                let mut state = blam_sim::visibility::visibility_collection::CameraClusterState::default();
+                let culled = super::super::debug_frame::visible_level(level, scene, near, SIZE, true, &mut state).visible;
+                let in_set = culled.instances.iter().filter(|(i, _)| own.contains(i)).count();
+                let near_view = near.view(SIZE);
+                let (with, _) = draw(gpu, caches, frame, &scene.scene, &culled, &near_view);
+                let rest = VisibleSet { instances: culled.instances.iter().copied().filter(|(i, _)| !own.contains(i)).collect(), objects: culled.objects.clone() };
+                let (without_it, _) = draw(gpu, caches, frame, &scene.scene, &rest, &near_view);
+                let changed = differing(&with, &without_it);
+                if changed >= best.1 {
+                    best = (in_set, changed);
+                }
+                if changed > 0 {
+                    break;
+                }
+            }
+            println!("  {what} {:?}: {} instances, {} in the culled set, {} px differ without it ({} cameras)", own.first(), own.len(), best.0, best.1, cameras.len());
+            if best.1 > 0 {
                 shown += 1;
             }
         }
         shown
+    }
+
+    /// The world bounds of the instances `own`.
+    fn group_bounds(scene: &LevelScene, own: &[u32]) -> Aabb {
+        own.iter()
+            .map(|&i| {
+                let instance = &scene.scene.instances[i as usize];
+                scene.scene.meshes[instance.mesh.0 as usize].desc.bounds.transformed(&instance.transform)
+            })
+            .fold(Aabb::EMPTY, Aabb::union)
+    }
+
+    /// The unit normal of instance `i`'s first triangle, world space.
+    fn first_normal(scene: &LevelScene, i: u32) -> Option<[f32; 3]> {
+        let instance = scene.scene.instances.get(i as usize)?;
+        let desc = &scene.scene.meshes.get(instance.mesh.0 as usize)?.desc;
+        let part = desc.parts.first()?;
+        let at = |k: u32| -> Option<[f32; 3]> {
+            let index = *desc.indices.get((part.index_start + k) as usize)?;
+            let p = super::super::scene_build::mesh_vertex_position(desc, index as usize);
+            Some(crate::app::model_preview::next::scene::bounds::transform_point(&instance.transform, p))
+        };
+        let (a, b, c) = (at(0)?, at(1)?, at(2)?);
+        let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+        let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        (length > 1e-12).then(|| n.map(|c| c / length))
+    }
+
+    /// A camera on `normal`'s side of `bounds`, looking back at its centre.
+    fn facing_camera(bounds: &Aabb, normal: [f32; 3]) -> crate::app::model_preview::next::camera::FreeCamera {
+        let mut camera = super::super::scene_build::aim_at_bounds(bounds);
+        let centre = bounds.center();
+        let distance = (bounds.radius() * 3.0).max(1.0);
+        let at = [centre[0] + normal[0] * distance, centre[1] + normal[1] * distance, centre[2] + normal[2] * distance];
+        camera.position = super::super::scene_build::point3d(at);
+        camera.yaw = (-normal[1]).atan2(-normal[0]);
+        camera.pitch = (-normal[2]).clamp(-1.0, 1.0).asin();
+        camera
     }
 
     /// Up to `count` instances tagged `tags`, each alone.
@@ -772,19 +857,35 @@ mod tests {
         println!("  cubemaps: {placed_cubes} instances bind a placed cubemap");
         if expect_cubemaps {
             assert!(placed_cubes > 0, "{scenario}: no instance binds a placed cubemap");
-            for material in &part.materials {
-                material.set_cubemaps(None);
+            // Only a pass that samples a dynamic environment map reads them:
+            // each such instance framed alone, with and without the level's
+            // cubemaps.
+            println!("  cubemaps: {} instances on a placed cubemap whose shader reads one", part.cubemap_instances.len());
+            assert!(!part.cubemap_instances.is_empty(), "{scenario}: no drawn instance's shader reads a dynamic environment map on a placed cubemap");
+            let mut shown = 0;
+            for &i in part.cubemap_instances.iter().take(6) {
+                let near = super::super::scene_build::aim_at_bounds(&group_bounds(&scene, &[i]));
+                let mut state = blam_sim::visibility::visibility_collection::CameraClusterState::default();
+                let culled = super::super::debug_frame::visible_level(&level, &scene, &near, SIZE, true, &mut state).visible;
+                let near_view = near.view(SIZE);
+                let (placed, _) = draw(&gpu, &mut caches, &frame, &scene.scene, &culled, &near_view);
+                for material in &part.materials {
+                    material.set_cubemaps(None);
+                }
+                let (default_cubes, _) = draw(&gpu, &mut caches, &frame, &scene.scene, &culled, &near_view);
+                for material in &part.materials {
+                    material.set_cubemaps(part.cubemaps.clone());
+                }
+                let cubes = differing(&placed, &default_cubes);
+                println!("  cubemap instance {i}: {cubes} px differ on the default cube");
+                if cubes > 0 {
+                    shown += 1;
+                }
             }
-            let (default_cubes, _) = draw(&gpu, &mut caches, &frame, &scene.scene, &visible, &view);
-            for material in &part.materials {
-                material.set_cubemaps(part.cubemaps.clone());
-            }
-            let cubes = differing(&picture, &default_cubes);
-            println!("  control: {cubes} px differ with every material on the default cube");
-            assert!(cubes > 0, "{scenario}: the cubemaps' control agrees");
+            assert!(shown > 0, "{scenario}: the cubemaps' control agrees");
         }
         // Runtime decals and water: each tested from a camera framing it.
-        for (what, tags, expected) in [("decal", DrawableTags::DECAL.union(DrawableTags::DECAL_LIT).union(DrawableTags::DECAL_BUMP), expect_decals), ("water", DrawableTags::WATER, false)] {
+        for (what, tags, expected) in [("decal", DrawableTags::DECAL.union(DrawableTags::DECAL_LIT).union(DrawableTags::DECAL_BUMP), expect_decals), ("water", DrawableTags::WATER, false), ("decorator block", DrawableTags::DECORATOR, assembly.decorators.bsps.iter().any(|b| b.placed > 0))] {
             let groups = tagged(&scene, tags, 6);
             println!("  {what}s: {} instances in the scene", scene.scene.instances.iter().filter(|i| i.tags.intersects(tags)).count());
             if groups.is_empty() {

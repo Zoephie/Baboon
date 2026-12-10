@@ -107,6 +107,9 @@ pub struct ParticleSet {
     /// Attached to the camera, as `effect_new_weather` attaches weather:
     /// placed at the eye each refresh.
     pub follows_camera: bool,
+    /// Where [`Self::advance_still`] sees it from, off its place
+    /// ([`STILL_EYE_OFFSET`] unless its systems' LOD band says otherwise).
+    pub still_eye: [f32; 3],
     time: f32,
 }
 
@@ -127,6 +130,7 @@ impl ParticleSet {
             bones: None,
             load: 0,
             follows_camera: false,
+            still_eye: STILL_EYE_OFFSET,
             time: 0.0,
         }
     }
@@ -186,11 +190,11 @@ impl ParticleSet {
         self.time = time;
     }
 
-    /// Run everything to `time` seen from [`STILL_EYE_OFFSET`] off its
-    /// place (whole detail for unset LODs).
+    /// Run everything to `time` seen from `still_eye` off its place (whole
+    /// detail for unset LODs).
     pub fn advance_still(&mut self, time: f32) {
         let origin = self.origin();
-        let eye = std::array::from_fn(|k| origin[k] + STILL_EYE_OFFSET[k]);
+        let eye = std::array::from_fn(|k| origin[k] + self.still_eye[k]);
         self.advance_to(time, eye);
     }
 

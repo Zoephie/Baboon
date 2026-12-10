@@ -138,6 +138,11 @@ impl<'a> ReachObjectMeshes<'a> {
         }
     }
 
+    /// Every material built so far, with its scene id.
+    pub fn material_ids(&self) -> Vec<(MaterialId, Arc<ReachMaterial>)> {
+        self.materials.values().flatten().map(|(id, _, material)| (*id, Arc::clone(material))).collect()
+    }
+
     /// Every material built so far.
     pub fn materials(&self) -> Vec<Arc<ReachMaterial>> {
         self.materials.values().flatten().map(|(_, _, material)| Arc::clone(material)).collect()

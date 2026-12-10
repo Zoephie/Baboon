@@ -31,13 +31,18 @@
 //!    quad (the preview's camera fx: `H4_PREVIEW_STOPS`, the filmic curve,
 //!    `globals\defaults\default`'s grading).
 //!
-//! Not composed yet (each its own step of the digest's section 9): placed and
-//! `structure_meta` objects, the sky (an object), decorators, decals, water,
-//! Dynamic `stli` lights and light cones, the atmosphere and its fog table,
-//! patchy and volume fog, flares, the per-cluster camera fx. Analytic
-//! (`stli`) instance lights draw without their light
-//! (`ps_boolean_using_analytic_light` 0); a single probe's SH is left at the
-//! cleared probe (its vMF is set).
+//! 5. **Decorators** (H4-C, `games::halo4::decorators`): H4-A's rebuilt
+//!    blocks drawn in stage 5 into the albedo under stencil mode 9, moved into
+//!    the light by stage 12 (explicit 144, stencil mode 25). The set
+//!    definitions are read again over the scenario tree
+//!    (`halo4_decorator_inputs_load`), as the assembly's are.
+//! 6. **Light cones** (H4-C, `games::halo4::light_cones`): each
+//!    `structure_meta` cone a quad with its `licn` material among the
+//!    transparents.
+//!
+//! Not composed yet: decals, water, forward lights, patchy and volume fog,
+//! flares, the per-cluster camera fx. Analytic (`stli`) instance lights draw
+//! without their light (`ps_boolean_using_analytic_light` 0).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -46,6 +51,7 @@ use std::time::Instant;
 use blam_sim::scenario::scenario_lightmap_halo4::{Halo4BspEntryLighting, Halo4Entry, halo4_bsp_lighting, uvs_of};
 use blam_sim::scenario::scenario_level_assembly_halo4::{Halo4LevelAssembly, halo4_level_assembly};
 use blam_sim::scenario::scenario_zone_state::Level;
+use blam_sim::tag_files::TagProvider;
 use blam_tags::render_model::GeometryPartType;
 
 use super::scene_build::{InstanceOrigin, LevelScene};
@@ -65,6 +71,9 @@ use crate::app::model_preview::next::games::halo4::level_frame::{
     entry_technique, h4_level_frame, level_vertices, structure_technique,
 };
 use crate::app::model_preview::next::games::halo4::materials::{H4LevelGlobals, H4Material, h4_level_layout};
+use crate::app::model_preview::next::games::halo4::decorators::{H4SinglePassComposite, composite_quad, composite_stage, decorator_stage, h4_decorators_layer};
+use crate::app::model_preview::next::games::halo4::level_frame::H4Slot;
+use crate::app::model_preview::next::games::halo4::light_cones::h4_light_cones_layer;
 use crate::app::model_preview::next::games::halo4::object_frame::{H4Composite, H4CompositeSettings};
 use crate::app::model_preview::next::games::halo4::fog::{FOG_PASSES, H4FogPass, fog_entries, fog_quad};
 use crate::app::model_preview::next::games::halo4::level_frame::FOG_TABLE_TARGET;
@@ -105,6 +114,17 @@ pub struct Halo4ComposeStats {
     pub object_materials: usize,
     pub object_materials_failed: usize,
     pub lit_objects: usize,
+    /// Decorator blocks placed, the placements they hold, blocks left out
+    /// (past the byte budget or a set that did not build), and whether the
+    /// single-pass composite built.
+    pub decorator_blocks: usize,
+    pub decorator_instances: usize,
+    pub decorator_blocks_left_out: usize,
+    pub single_pass_composite: bool,
+    /// Light cones placed, and those left out (no tag, or the `licn` did not
+    /// build).
+    pub light_cones: usize,
+    pub light_cones_left_out: usize,
 }
 
 /// A Halo 4 level's game part of its [`LevelScene`].
@@ -473,6 +493,58 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         step("halo4 screen fog", &mut timings);
     }
 
+    // 5. Decorators (stage 5) and the single-pass composite (stage 12).
+    let mut layers = Vec::new();
+    if let Some(assembly) = assembly
+        && assembly.decorators.bsps.iter().any(|b| b.placed > 0)
+    {
+        let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+        let tree = scenario_layers(level, &mut provider, &mut notes);
+        let inputs = blam_sim::decorators::decorator_bake_halo4::halo4_decorator_inputs_load(&mut provider, &tree);
+        drop(tree);
+        let definitions: Vec<_> = inputs.sets.iter().map(|set| (set.set.clone(), set.definition.clone())).collect();
+        let (first_mesh, first_instance) = (scene.scene.meshes.len() as u32, scene.scene.instances.len() as u32);
+        let sun_of = |bsp: u8| lighting.bsps.get(&bsp).and_then(|b| b.lighting.sun);
+        let built = h4_decorators_layer(&mut scene.scene, &assembly.decorators.bsps, &definitions, &mut provider, &tag_source, &mut shaders, &sun_of);
+        name_layer(scene, 4, first_instance..scene.scene.instances.len() as u32, first_mesh);
+        stats.decorator_blocks = built.blocks;
+        stats.decorator_instances = built.instances;
+        stats.decorator_blocks_left_out = built.left_out;
+        notes.extend(built.notes.into_iter().take(20));
+        if built.blocks > 0 {
+            layers.push((H4Slot::Decorators, decorator_stage()));
+            match H4SinglePassComposite::new(&mut shaders, &tag_source) {
+                Ok(made) => {
+                    let material = MaterialId(scene.scene.materials.len() as u32);
+                    scene.scene.materials.push(MaterialEntry { passes: Arc::new(made) });
+                    let mesh = MeshId(scene.scene.meshes.len() as u32);
+                    scene.scene.meshes.push(MeshEntry { desc: composite_quad(material) });
+                    scene.meshes.push(super::scene_build::MeshOrigin { bsp: 0, mesh: 0, layer: Some(6) });
+                    let quad = scene.scene.instances.len() as u32;
+                    scene.scene.instances.push(screen_instance(mesh));
+                    scene.origins.push(InstanceOrigin::Layer { layer: 6, pick: PickId::NONE });
+                    layers.push((H4Slot::SinglePassComposite, composite_stage(quad)));
+                    stats.single_pass_composite = true;
+                }
+                Err(why) => notes.push(format!("single-pass composite (explicit 144): {why}")),
+            }
+        }
+        step("halo4 decorators", &mut timings);
+    }
+
+    // 6. Light cones, among the transparents.
+    if let Some(assembly) = assembly
+        && !assembly.light_cones.is_empty()
+    {
+        let (first_mesh, first_instance) = (scene.scene.meshes.len() as u32, scene.scene.instances.len() as u32);
+        let built = h4_light_cones_layer(&mut scene.scene, &assembly.light_cones, &tag_source, &mut shaders);
+        name_layer(scene, 5, first_instance..scene.scene.instances.len() as u32, first_mesh);
+        stats.light_cones = built.cones;
+        stats.light_cones_left_out = built.left_out;
+        notes.extend(built.notes.into_iter().take(20));
+        step("halo4 light cones", &mut timings);
+    }
+
     // 4. The screen quad, its composite, and the frame.
     let grading = read_h4_color_grading(&reader).map(|(image, ..)| image);
     let size = grading.as_deref().and_then(|image| match image {
@@ -488,12 +560,12 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     let screen = scene.scene.instances.len() as u32;
     scene.scene.instances.push(screen_instance(quad));
     scene.origins.push(InstanceOrigin::Layer { layer: 0, pick: crate::app::model_preview::next::scene::PickId::NONE });
-    let frame = h4_level_frame(screen, DEFAULT_LIT_CLEAR, Vec::new());
+    let frame = h4_level_frame(screen, DEFAULT_LIT_CLEAR, layers);
     step("halo4 frame", &mut timings);
     if stats.deviations > 0 {
         notes.push(format!("{} parts draw static_probe under the default lighting (vertex_color_lighting, or a technique the shader lacks)", stats.deviations));
     }
-    notes.push("not composed yet: decorators, decals, water, forward lights, light cones, patchy and volume fog, flares, camera fx per cluster".to_owned());
+    notes.push("not composed yet: decals, water, forward lights, patchy and volume fog, flares, camera fx per cluster".to_owned());
     Halo4Part { frame, lights_quad, view: std::sync::Mutex::new(None), fog, cluster: std::sync::Mutex::new(None), lighting, stats, notes, timings }
 }
 
@@ -596,6 +668,22 @@ pub fn lights_stage(quad: u32, view: crate::app::model_preview::next::camera::Vi
         view: Some(Arc::new(StageView { view, visible: Some(visible), viewport: None })),
         ..StageDesc::default()
     }
+}
+
+/// The root scenario then each merged child, in merge order: the tree the
+/// assembly reads its decorators over (`scenario_level_assembly_halo4`'s
+/// own `scenario_layers`, which is private).
+fn scenario_layers(level: &Level, provider: &mut dyn TagProvider, notes: &mut Vec<String>) -> Vec<blam_tags::TagFile> {
+    let mut paths = vec![level.scenario.path.clone()];
+    paths.extend(level.scenario.merges.sources.iter().filter(|s| s.group == "scenario").map(|s| s.path.clone()));
+    let mut out = Vec::new();
+    for path in paths {
+        match provider.read_tag("scenario", &path) {
+            Ok(tag) => out.push(tag),
+            Err(e) => notes.push(format!("decorators: scenario {path}: {e}")),
+        }
+    }
+    out
 }
 
 /// The pick kind of the composed sky (B-8's kinds are 3–6, the rig's 10–12,

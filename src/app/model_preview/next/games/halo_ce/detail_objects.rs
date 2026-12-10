@@ -12,11 +12,9 @@
 //!   shader reads the D3DCOLOR bytes.
 //! - `vsh/detail_object_type0.vsh` (screen-facing) or `type1` (viewer-
 //!   facing) by the collection's `collection type`; pixel
-//!   `fx/eff_normal_tint_alpha_blend.psh`, whose `eff_common.h` with
-//!   `_shader_framebuffer_blend_function_alpha_blend` is `rgb = t0.rgb ×
-//!   D0.rgb, a = t0.a × D0.a` ([`EFF_ALPHA_BLEND`], the source transcribed:
-//!   the CE translator does not take its `void main(…, out float4 oColor)`
-//!   form); texture 0 the collection's sprite plate, clamped, linear.
+//!   `fx/eff_normal_tint_alpha_blend.psh` (`eff_common.h`'s `void
+//!   main(PS_INPUT i, out float4 oColor)`, translated like the rest); texture
+//!   0 the collection's sprite plate, clamped, linear.
 //! - Constants: c13 = (255.01, 0, 1, 1); c14 = (8, 8, 8, 0.4); c15–c18 the
 //!   corners (1, 1, 0.5, 0), (0, 1, −0.5, 0), (0, 0, −0.5, 1), (1, 0, 0.5,
 //!   1); c19 + type = (far/(far − near), −1/(far − near), bitmap width ×
@@ -32,10 +30,9 @@ use std::sync::Arc;
 use blam_sim::scenario::scenario_level_assembly_halo1::{Halo1DetailCollection, Halo1LevelAssembly};
 
 use super::materials::{clamp_bilinear, image_texture, put, solid, view_axes};
-use super::stages::{LinkedStages, PIXEL_VARYINGS, link};
-use super::structure::{CeStructureBuilder, put_view};
+use super::structure::{CeLinkedPass, CeStructureBuilder, put_view};
 use crate::app::model_preview::common::fields::elements;
-use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
+use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{PassState, ShaderId};
 use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
@@ -49,8 +46,8 @@ use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Selec
 use crate::app::model_preview::next::stages::StageDesc;
 use crate::app::model_preview::next::scene::VisibleSet;
 use crate::core::hlsl::wgpu::attribute_location;
-use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, UniformBlock};
-use crate::core::shader_translate::{SamplerKind, wgpu_pixel_stage};
+use crate::core::shader_interface::TextureKind as InterfaceTextureKind;
+use crate::core::shader_translate::SamplerKind;
 
 /// The detail objects' pass.
 pub const DETAIL_OBJECTS: EntryName = EntryName("ce detail objects");
@@ -73,19 +70,8 @@ const REGISTERS: u32 = 218;
 /// Types fit between c19 and the eye rows at c27.
 const MAXIMUM_TYPES: usize = (EYE_XFORM - TYPE_DATA) as usize;
 
-/// `eff_normal_tint_alpha_blend.psh` (`eff_common.h` with
-/// `_shader_framebuffer_blend_function_alpha_blend`, no second map, no
-/// z-sprite, no nonlinear tint) in the CE translator's GL form.
-pub const EFF_ALPHA_BLEND: &str = "#version 330
-in vec4 v_color0;
-in vec4 v_tc0;
-out vec4 out_color;
-uniform sampler2D s0;
-void main() {
-    vec4 t0 = texture(s0, v_tc0.xy);
-    out_color = vec4(t0.rgb * v_color0.rgb, t0.a * v_color0.a);
-}
-";
+/// The detail objects' pixel stage (2-ce §4.3).
+pub const DETAIL_PIXEL: &str = "eff_normal_tint_alpha_blend.psh";
 
 /// c15–c18 (2-ce §4.3).
 const CORNERS: [[f32; 4]; 4] = [[1.0, 1.0, 0.5, 0.0], [0.0, 1.0, -0.5, 0.0], [0.0, 0.0, -0.5, 1.0], [1.0, 0.0, 0.5, 1.0]];
@@ -170,10 +156,8 @@ fn read_plate(builder: &CeStructureBuilder, path: &str) -> Result<SpritePlate, S
 
 /// One collection's material on one page of its sprite plate.
 pub struct CeDetailMaterial {
-    vertex: ShaderStage,
-    pixel: ShaderStage,
+    linked: Arc<CeLinkedPass>,
     pass: PassRef,
-    block: UniformBlock,
     bytes: Vec<u8>,
     textures: Vec<MaterialTexture>,
 }
@@ -186,16 +170,17 @@ impl std::fmt::Debug for CeDetailMaterial {
 
 impl CeDetailMaterial {
     pub fn register(&self, cache: &mut ShaderCache) {
-        cache.register(self.vertex.clone());
-        cache.register(self.pixel.clone());
+        cache.register(self.linked.vertex.clone());
+        cache.register(self.linked.pixel.clone());
     }
 
     fn block_for(&self, draw: &DrawContext<'_>) -> Vec<u8> {
         let mut bytes = self.bytes.clone();
-        put_view(&mut bytes, &self.block, draw.view);
+        let block = &self.linked.block;
+        put_view(&mut bytes, block, draw.view);
         let [right, up, _] = view_axes(draw.view);
-        put(&mut bytes, &self.block, "c", EYE_XFORM, &[right[0], right[1], right[2], 0.0]);
-        put(&mut bytes, &self.block, "c", EYE_XFORM + 1, &[up[0], up[1], up[2], 0.0]);
+        put(&mut bytes, block, "c", EYE_XFORM, &[right[0], right[1], right[2], 0.0]);
+        put(&mut bytes, block, "c", EYE_XFORM + 1, &[up[0], up[1], up[2], 0.0]);
         bytes
     }
 }
@@ -214,7 +199,7 @@ impl MaterialPasses for CeDetailMaterial {
     }
 
     fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
-        [&self.vertex, &self.pixel].into_iter().find(|stage| stage.id() == id).cloned()
+        [&self.linked.vertex, &self.linked.pixel].into_iter().find(|stage| stage.id() == id).cloned()
     }
 }
 
@@ -257,35 +242,38 @@ impl CeStructureBuilder {
     /// Collection `collection`'s material on page `page`.
     fn detail_material(&mut self, collection: &Halo1DetailCollection, plate: &SpritePlate, page: usize) -> Result<CeDetailMaterial, String> {
         let file = if collection.screen_facing { "detail_object_type0.vsh" } else { "detail_object_type1.vsh" };
-        let vertex = self.shaders.vertex_text(file)?;
-        let (pixel, pixel_interface) = wgpu_pixel_stage(EFF_ALPHA_BLEND, &PIXEL_VARYINGS)?;
-        let LinkedStages { vertex, pixel, block, interface } = link(&vertex, &pixel, &pixel_interface).map_err(|why| format!("{file} + eff_normal_tint_alpha_blend: {why}"))?;
+        let linked = self.shaders.pass_writing(file, DETAIL_PIXEL)?;
+        let block = &linked.block;
         let mut bytes = vec![0u8; block.size as usize];
-        put(&mut bytes, &block, "c", DETAILOBJ_OFFSET, &[255.01, 0.0, 1.0, 1.0]);
-        put(&mut bytes, &block, "c", DETAILOBJ_OFFSET + 1, &[8.0, 8.0, 8.0, 0.4]);
+        put(&mut bytes, block, "c", DETAILOBJ_OFFSET, &[255.01, 0.0, 1.0, 1.0]);
+        put(&mut bytes, block, "c", DETAILOBJ_OFFSET + 1, &[8.0, 8.0, 8.0, 0.4]);
         for (k, corner) in CORNERS.iter().enumerate() {
-            put(&mut bytes, &block, "c", CORNER_DATA + k as u32, corner);
+            put(&mut bytes, block, "c", CORNER_DATA + k as u32, corner);
         }
         for (t, kind) in collection.types.iter().enumerate().take(MAXIMUM_TYPES) {
             let span = kind.far_fade_distance - kind.near_fade_distance;
             let (a, b) = if span != 0.0 { (kind.far_fade_distance / span, -1.0 / span) } else { (1.0, 0.0) };
             let sequence_page = usize::try_from(kind.sequence_index).ok().and_then(|s| plate.sequence_pages.get(s)).copied().unwrap_or(0);
             let [w, h] = plate.page_sizes.get(sequence_page).copied().unwrap_or([0.0; 2]);
-            put(&mut bytes, &block, "c", TYPE_DATA + t as u32, &[a, b, w * kind.size, h * kind.size]);
+            put(&mut bytes, block, "c", TYPE_DATA + t as u32, &[a, b, w * kind.size, h * kind.size]);
         }
         for (n, sprite) in plate.sprites.iter().enumerate().take((REGISTERS - FRAME_DATA) as usize) {
-            put(&mut bytes, &block, "c", FRAME_DATA + n as u32, sprite);
+            put(&mut bytes, block, "c", FRAME_DATA + n as u32, sprite);
         }
         let image = collection.sprite_plate.as_ref().and_then(|plate| self.image(&plate.path, SamplerKind::Texture2D, page));
         let texture = match &image {
             Some(image) => MaterialTexture { sampler: clamp_bilinear(), ..image_texture(image) },
             None => solid(InterfaceTextureKind::D2, None),
         };
-        let textures = interface.textures.iter().map(|binding| if binding.name == "s0" { texture.clone() } else { solid(binding.kind, None) }).collect();
-        let vertex = ShaderStage { label: "ce detail object vertex", source: StageSource::Glsl { source: Arc::from(vertex), fragment: false }, entry: "main".to_owned() };
-        let pixel = ShaderStage { label: "ce detail object pixel", source: StageSource::Glsl { source: Arc::from(pixel), fragment: true }, entry: "main".to_owned() };
-        let pass = PassRef { vertex: vertex.id(), fragment: Some(pixel.id()), layout: detail_layout().id(), interface: Some(Arc::new(interface)), state: detail_state() };
-        Ok(CeDetailMaterial { vertex, pixel, pass, block, bytes, textures })
+        let textures = linked.interface.textures.iter().map(|binding| if binding.name == "s0" { texture.clone() } else { solid(binding.kind, None) }).collect();
+        let pass = PassRef {
+            vertex: linked.vertex.id(),
+            fragment: Some(linked.pixel.id()),
+            layout: detail_layout().id(),
+            interface: Some(linked.interface.clone()),
+            state: detail_state(),
+        };
+        Ok(CeDetailMaterial { linked, pass, bytes, textures })
     }
 }
 
@@ -415,9 +403,11 @@ mod tests {
     }
 
     /// With the CE kit: both detail-object vertex stages translate and link
-    /// with the alpha-blend pixel stage and validate in naga.
+    /// with the translated `eff_normal_tint_alpha_blend.psh` (its `void
+    /// main` form) and validate in naga.
     #[test]
     fn the_detail_stages_validate_in_naga() {
+        use crate::app::model_preview::next::cache::shaders::StageSource;
         use crate::core::hlsl::emit::Stage;
         use crate::core::hlsl::wgpu_tests::naga_check;
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(crate::core::game::GameId::HaloCe) else {
@@ -425,13 +415,12 @@ mod tests {
             return;
         };
         let mut builder = CeStructureBuilder::new(&source).expect("a loose kit");
-        let (pixel, interface) = wgpu_pixel_stage(EFF_ALPHA_BLEND, &PIXEL_VARYINGS).expect("the pixel stage");
         for file in ["detail_object_type0.vsh", "detail_object_type1.vsh"] {
-            let vertex = builder.shaders.vertex_text(file).unwrap_or_else(|why| panic!("{file}: {why}"));
-            let linked = link(&vertex, &pixel, &interface).unwrap_or_else(|why| panic!("{file}: {why}"));
-            for (text, kind) in [(&linked.vertex, Stage::Vertex), (&linked.pixel, Stage::Pixel)] {
-                if let Err(why) = naga_check(text, kind) {
-                    panic!("{file}: {why}\n{text}");
+            let linked = builder.shaders.pass_writing(file, DETAIL_PIXEL).unwrap_or_else(|why| panic!("{file}: {why}"));
+            for (stage, kind) in [(&linked.vertex, Stage::Vertex), (&linked.pixel, Stage::Pixel)] {
+                let StageSource::Glsl { source, .. } = &stage.source else { panic!("GLSL stages") };
+                if let Err(why) = naga_check(source, kind) {
+                    panic!("{file}: {why}\n{source}");
                 }
             }
             assert!(linked.block.members.iter().any(|m| m.name == "c" && m.count >= REGISTERS), "{file}: the register array");

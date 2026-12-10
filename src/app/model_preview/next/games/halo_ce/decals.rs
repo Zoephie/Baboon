@@ -419,7 +419,7 @@ mod tests {
             color: [255, 51, 102, 0],
             vertices: vec![Halo1DecalVertex { position: [1.0, 2.0, 3.0], texcoord: [0.5, 0.25] }],
             indices: vec![0, 0, 0],
-            triangle_normals: vec![[0.0, 0.0, 1.0]],
+            triangle_planes: vec![[0.0, 0.0, 1.0, 0.0]],
             wrapped_polygons: 0,
             radius: 1.0,
         };

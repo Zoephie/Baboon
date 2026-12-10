@@ -63,21 +63,22 @@ use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::free::FREE_CAMERA_NEAR;
 use crate::app::model_preview::next::games::halo2::level::{
-    DEFAULT_LIGHTMAP, H2InstanceData, H2Instances, H2LevelPassMaterial, H2Placement, bitmap_texture, h2_level_layout, lightmap_texture, model_vertex_bytes,
+    DEFAULT_LIGHTMAP, H2FogShared, H2FogView, H2InstanceData, H2Instances, H2LevelPassMaterial, H2Placement, bitmap_texture, fog_rows, h2_level_layout, lightmap_texture, model_vertex_bytes,
     structure_vertex_bytes,
 };
 use crate::app::model_preview::next::games::halo2::level_frame::{
     H2AtmosphericFog, H2Bloom, H2LevelOptions, H2LevelScreens, entries, gamma_constants, h2_level_frame, h2_world_visible, z_target_stage,
 };
 use crate::app::model_preview::next::games::halo2::object_frame::layer_entry;
-use crate::app::model_preview::next::games::halo2::screen::{screen_instance, screen_quad};
+use crate::app::model_preview::next::games::halo2::screen::{LINEAR_CLAMP, screen_instance, screen_quad};
 use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{
     Aabb, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart,
     PartKind, PickId, SortPoint,
 };
-use crate::app::model_preview::next::stages::FrameDesc;
+use crate::app::model_preview::next::scene::VisibleSet;
+use crate::app::model_preview::next::stages::{FrameDesc, StageDesc, StageView};
 use crate::core::source::TagSource;
 
 /// The far distance the depth digits and the fog's depth coordinates are
@@ -94,6 +95,19 @@ const SKY_LAYER: u16 = 1;
 const SCREEN_LAYER: u16 = 2;
 const OBJECT_LAYER: u16 = 3;
 const DECAL_LAYER: u16 = 4;
+
+/// The planar fog layer's two entries: implementation 0 (atmospheric and
+/// planar) is the level frame's `h2 fog layer` stage; implementation 1
+/// (atmospheric only) a copy of it (`Halo2Part::frame`).
+pub const FOG_LAYER_PLANAR: EntryName = entries::FOG_LAYER;
+pub const FOG_LAYER_ATMOSPHERIC_ONLY: EntryName = EntryName("h2 fog layer 1");
+pub const FOG_LAYER_PLANAR_ONLY: EntryName = EntryName("h2 fog layer 2");
+/// Implementation `i`'s entry.
+pub const FOG_LAYER_ENTRIES: [EntryName; 3] = [FOG_LAYER_PLANAR, FOG_LAYER_ATMOSPHERIC_ONLY, FOG_LAYER_PLANAR_ONLY];
+/// The fog layer stages' names, by implementation.
+const FOG_LAYER_NAMES: [&str; 3] = ["h2 fog layer", "h2 fog layer 1", "h2 fog layer 2"];
+/// `globals.rasterizer data.gradients`: the fog's ramps.
+const GRADIENTS: &str = "rasterizer\\gradients";
 
 /// What one view draws from: its camera, the cluster it is in, and the
 /// all-clusters toggle.
@@ -164,6 +178,8 @@ pub struct Halo2Counts {
     pub object_models: usize,
     pub object_parts: usize,
     pub decals: usize,
+    /// Structure parts given the planar fog pass (both implementations).
+    pub fog_parts: usize,
 }
 
 /// What the Halo 2 frame adds to a level's scene.
@@ -182,6 +198,11 @@ pub struct Halo2Part {
     /// assembly's `decals`.
     pub decals: Range<u32>,
     pub decal_sources: Vec<usize>,
+    /// Each structure copy in a cluster: instance, BSP, cluster (the planar
+    /// fog layer's per-view split).
+    pub structure_clusters: Vec<(u32, BspIndex, u16)>,
+    /// The view's fog as the planar fog materials read it.
+    pub fog_view: H2FogShared,
     pub instances: H2Instances,
     pub z_target: ShaderStage,
     /// The view the next frame draws (set by the level view each frame).
@@ -211,11 +232,20 @@ impl Halo2Part {
 
     /// This view's settings (module doc).
     pub fn settings(&self, inputs: &H2FrameInputs) -> H2ViewSettings {
+        self.settings_for(inputs, &self.view_fog(inputs))
+    }
+
+    /// `render_fog` for this view's camera cluster (none outside every
+    /// cluster).
+    pub fn view_fog(&self, inputs: &H2FrameInputs) -> Halo2RenderFog {
         let view = &inputs.view;
-        let fog = match inputs.camera {
+        match inputs.camera {
             Some(c) => self.fog.render_fog(c.bsp, Some(c.cluster), point3d(view.position), view.forward),
             None => Halo2RenderFog::default(),
-        };
+        }
+    }
+
+    fn settings_for(&self, inputs: &H2FrameInputs, fog: &Halo2RenderFog) -> H2ViewSettings {
         let sky = fog.sky.filter(|_| fog.draw_sky).and_then(|sky| self.skies.iter().find(|(index, _)| *index == sky).map(|&(_, instance)| instance));
         h2_view_settings(&fog, h2_world_visible(inputs.camera.map(|c| c.cluster), inputs.all_clusters), sky)
     }
@@ -230,7 +260,8 @@ impl Halo2Part {
     /// Charity's indoor sky fogs 80% past 24 wu).
     pub fn frame_with(&self, fog: bool) -> FrameDesc {
         let inputs = self.frame_inputs();
-        let mut settings = self.settings(&inputs);
+        let view_fog = self.view_fog(&inputs);
+        let mut settings = self.settings_for(&inputs, &view_fog);
         if !fog {
             settings.options.atmospheric_fog = false;
             settings.options.sky_fog = false;
@@ -239,8 +270,111 @@ impl Halo2Part {
         if let Ok(mut last) = self.last.lock() {
             *last = Some((settings, failed));
         }
-        h2_level_frame(&inputs.view, self.screen_instance, settings.clear, settings.options, self.z_target.clone())
+        let mut frame = h2_level_frame(&inputs.view, self.screen_instance, settings.clear, settings.options, self.z_target.clone());
+        // Render layer 16 (planar fog mode only): the planar fog pass over
+        // each section, implementation 1 where the section is flagged
+        // `0x100`, else 0.
+        let planar = (fog && settings.options.world && view_fog.mode == FogMode::Planar).then(|| self.planar_split(&view_fog));
+        if let Some(at) = frame.stages.iter().position(|stage| stage.entry == FOG_LAYER_PLANAR) {
+            let stage = frame.stages.remove(at);
+            if let Some(split) = planar {
+                if let Ok(mut shared) = self.fog_view.lock() {
+                    *shared = H2FogView { rows: fog_rows(&view_fog, inputs.view.position, inputs.view.forward), fog: view_fog.clone() };
+                }
+                for (implementation, instances) in split.into_iter().enumerate().rev() {
+                    let view = Some(Arc::new(StageView {
+                        view: inputs.view,
+                        visible: Some(VisibleSet { instances: instances.into_iter().map(|i| (i, 1.0)).collect(), objects: Vec::new() }),
+                        viewport: None,
+                    }));
+                    let entry = FOG_LAYER_ENTRIES[implementation];
+                    frame.stages.insert(at, StageDesc { name: FOG_LAYER_NAMES[implementation], entry, view, ..stage.clone() });
+                }
+            }
+        }
+        frame
     }
+
+    /// The structure copies by planar fog implementation, from
+    /// `visibility_collection_get_section_flags` (M `0x57C0A0`):
+    ///
+    /// - planar separate mode (`scenario_fog_compute_render_fog` M `0x586F70`:
+    ///   mode 3, eye density and atmospheric-planar blend both 0, the fog's
+    ///   `render only submerged geometry`, and the console global
+    ///   `rasterizer_fog_planar_separate_enabled` = `byte_EB9FFA`, 1 in the
+    ///   image's data and written by nothing but the console table entry
+    ///   at `0xE897C4`): only sections whose cluster is in this fog
+    ///   (visibility bit `0x400`, `structure_cluster_in_planar_fog` M
+    ///   `0x4C30C0`) get `0x80`, drawn with implementation 2;
+    /// - otherwise every section gets `0x80`; `0x100` (implementation 1) when
+    ///   the eye is above the plane (eye density 0), the cluster is not in
+    ///   this fog and the fog lacks `extend infinitely while visible`; else
+    ///   implementation 0.
+    pub fn planar_split(&self, fog: &Halo2RenderFog) -> [Vec<u32>; 3] {
+        let tag = fog.planar.tag.as_ref();
+        let planar = tag.and_then(|tag| self.fog.planar_palette.iter().flatten().find(|p| p.tag.path.eq_ignore_ascii_case(&tag.path)));
+        let flags = PlanarFlags {
+            separate: RASTERIZER_FOG_PLANAR_SEPARATE_ENABLED
+                && fog.planar.eye_density <= 0.0
+                && fog.planar.atmospheric_planar_blend <= 0.0
+                && planar.is_some_and(|p| p.render_only_submerged_geometry),
+            above: fog.planar.eye_density <= 0.0,
+            extends: planar.is_some_and(|p| p.extend_infinitely_while_visible),
+        };
+        let mut out = [Vec::new(), Vec::new(), Vec::new()];
+        for &(instance, bsp, cluster) in &self.structure_clusters {
+            let inside = tag.is_some_and(|tag| cluster_in_planar_fog(&self.fog, bsp, cluster, &tag.path));
+            if let Some(implementation) = flags.implementation(inside) {
+                out[implementation].push(instance);
+            }
+        }
+        out
+    }
+}
+
+/// `rasterizer_fog_planar_separate_enabled` (`byte_EB9FFA`): 1 in the
+/// image, a console global nothing else writes.
+pub const RASTERIZER_FOG_PLANAR_SEPARATE_ENABLED: bool = true;
+
+/// The view's planar fog state the section flags read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlanarFlags {
+    pub separate: bool,
+    pub above: bool,
+    pub extends: bool,
+}
+
+impl PlanarFlags {
+    /// A section's implementation (`None`: no `0x80`, not drawn in layer
+    /// 16) by whether its cluster is in this fog (see `planar_split`).
+    pub fn implementation(self, inside: bool) -> Option<usize> {
+        if self.separate {
+            return inside.then_some(2);
+        }
+        Some(if self.above && !inside && !self.extends { 1 } else { 0 })
+    }
+}
+
+/// `structure_cluster_in_planar_fog` (M `0x4C30C0`, 3-h2-carryover §2.2):
+/// the cluster's `planar fog designator` is set and names the fog `path`
+/// (bit 7 clear: a planar fog palette index; set: `fog planes[designator &
+/// 0x7F]`'s palette index).
+pub fn cluster_in_planar_fog(fog: &Halo2FogLevel, bsp: BspIndex, cluster: u16, path: &str) -> bool {
+    let Some(b) = fog.bsp(bsp) else { return false };
+    let Some(c) = b.clusters.get(usize::from(cluster)) else { return false };
+    let designator = c.planar_fog_designator as u8;
+    if designator == 0xFF {
+        return false;
+    }
+    let palette = if designator & 0x80 != 0 {
+        match b.fog_planes.get(usize::from(designator & 0x7F)).map(|plane| plane.planar_fog) {
+            Some(index) if index >= 0 => index as usize,
+            _ => return false,
+        }
+    } else {
+        usize::from(designator)
+    };
+    fog.planar_palette.get(palette).and_then(Option::as_ref).is_some_and(|p| p.tag.path.eq_ignore_ascii_case(path))
 }
 
 /// A level's scene with Halo 2's game frame when it is a Halo 2 level
@@ -256,6 +390,8 @@ pub fn build_halo2_level_scene(level: &Level, source: &LevelSource, assembly: &H
 
 /// Builds materials, each (shader, use, mode, pass) once.
 struct Materials {
+    /// The planar fog pass's materials, implementations 0, 1 and 2.
+    fog: [Option<MaterialId>; 3],
     resolver: H2LevelResolver,
     built: HashMap<(String, H2LevelUse, H2LightmapMode, usize), Option<MaterialId>>,
     failures: HashMap<String, usize>,
@@ -367,6 +503,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     let instances: H2Instances = Arc::new(OnceLock::new());
     let mut data: HashMap<u32, H2InstanceData> = HashMap::new();
     let mut materials = Materials {
+        fog: [None; 3],
         resolver: H2LevelResolver::new(&tag_source),
         built: HashMap::new(),
         failures: HashMap::new(),
@@ -374,6 +511,35 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         default_lightmap: lightmap_texture(&tag_source, DEFAULT_LIGHTMAP, 0),
     };
     let mut scene_materials = std::mem::take(&mut out.scene.materials);
+
+    // The planar fog pass (render layer 16, `fog_planar` implementations 0,
+    // 1 and 2), its gradients images 0 and 1 (externs 14 and 15) and the
+    // view's fog shared with it.
+    let fog_view: H2FogShared = Arc::new(Mutex::new(H2FogView::default()));
+    let gradients = [0, 1].map(|image| bitmap_texture(&tag_source, GRADIENTS, image, LINEAR_CLAMP));
+    for (implementation, entry) in FOG_LAYER_ENTRIES.into_iter().enumerate() {
+        let built = materials.resolver.fog_planar(implementation).and_then(|level_pass| {
+            H2LevelPassMaterial::with_externs(
+                &level_pass,
+                entry,
+                1.0,
+                3,
+                H2Placement::Instance,
+                Arc::clone(&instances),
+                materials.default_lightmap.clone(),
+                &[("GLOBAL gradient separate", gradients[0].clone()), ("GLOBAL gradient product", gradients[1].clone())],
+                Some(Arc::clone(&fog_view)),
+            )
+        });
+        match built {
+            Ok(material) => {
+                scene_materials.push(MaterialEntry { passes: Arc::new(material) });
+                materials.fog[implementation] = Some(MaterialId(scene_materials.len() as u32 - 1));
+            }
+            Err(why) => notes.push(format!("planar fog implementation {implementation}: {why}")),
+        }
+    }
+    let mut structure_clusters: Vec<(u32, BspIndex, u16)> = Vec::new();
 
     // 1. Structure: a copy of every cluster and placed instance.
     let originals = out.scene.instances.len();
@@ -410,7 +576,11 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         };
         let Some(mesh) = mesh_id else { continue };
         let original = out.scene.instances[i].clone();
+        let cluster = original.cluster;
         let copy = push_instance(out, STRUCTURE_LAYER, Instance { mesh, ..original });
+        if let Some((bsp, cluster)) = cluster {
+            structure_clusters.push((copy, bsp, cluster));
+        }
         counts.structure_instances += 1;
         for key in listed.get(&(i as u32)).into_iter().flatten() {
             out.bucket_instances.entry(*key).or_default().push(copy);
@@ -619,6 +789,8 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         objects,
         decals,
         decal_sources,
+        structure_clusters,
+        fog_view,
         instances,
         z_target: z_target_stage(FREE_CAMERA_NEAR, H2_Z_FAR, FREE_CAMERA_NEAR),
         inputs: Mutex::new(None),
@@ -675,6 +847,15 @@ fn structure_mesh(
             counts.parts_by_mode[mode_index(mode)] += 1;
             counts.lightmap_parts += usize::from(lightmap);
             parts.push(mesh_part);
+        }
+        // Layer 16: a section drawn on list 0 (a shader with an opaque
+        // layer) gets the planar fog pass over its parts; which
+        // implementation draws is the view's (`Halo2Part::frame`).
+        if shader.opaque_layers() {
+            for material in materials.fog.into_iter().flatten() {
+                parts.push(MeshPart { index_start: part.index_start, index_count: part.index_count, material, kind: PartKind::Opaque, sort: None });
+                counts.fog_parts += 1;
+            }
         }
     }
     if parts.is_empty() {
@@ -840,6 +1021,42 @@ mod tests {
         fog.bloom = BloomOverride { amount: 1.0, threshold: 0.5, brightness: 0.8, gamma_power: 2.0 };
         let bloomed = h2_view_settings(&fog, true, None);
         assert_eq!((bloomed.bloom.threshold, bloomed.bloom.brightness, bloomed.gamma), (0.5, 0.8, [2.0, 0.0]));
+    }
+
+    /// A cluster is in a planar fog when its designator names that fog,
+    /// directly or through a fog plane; the split puts a cluster outside
+    /// the fog, eye above, under implementation 1, and inside under 0 (the
+    /// control: with the eye below, both are 0).
+    #[test]
+    fn planar_fog_follows_the_section_flags() {
+        use blam_sim::scenario::scenario_fog_halo2::{ClusterFog, FogPlane, Halo2FogBsp, PlanarFog};
+        use blam_sim::tag_files::TagRef;
+        let tag = TagRef { group: "planar_fog".into(), path: "fog\\deep".into() };
+        let cluster = |designator: i8| ClusterFog { sky: -1, visible_sky: -1, atmospheric_fog: -1, planar_fog_designator: designator, visible_fog_plane: -1 };
+        let level = Halo2FogLevel {
+            planar_palette: vec![Some(PlanarFog { tag, ..PlanarFog::default() })],
+            bsps: vec![Halo2FogBsp {
+                index: 0,
+                clusters: vec![cluster(0), cluster(-1), cluster(0x80u8 as i8)],
+                fog_planes: vec![FogPlane { planar_fog: 0, plane: Default::default() }],
+                ..Halo2FogBsp::default()
+            }],
+            ..Halo2FogLevel::default()
+        };
+        assert!(cluster_in_planar_fog(&level, 0, 0, "FOG\\DEEP"));
+        assert!(!cluster_in_planar_fog(&level, 0, 1, "fog\\deep"));
+        assert!(cluster_in_planar_fog(&level, 0, 2, "fog\\deep"), "through fog plane 0");
+        assert!(!cluster_in_planar_fog(&level, 0, 0, "fog\\other"));
+        // The flags: outside and above → 1, inside → 0; eye below → 0 for
+        // both (the control); separate mode → 2 inside, nothing outside.
+        let plain = PlanarFlags { separate: false, above: true, extends: false };
+        assert_eq!((plain.implementation(false), plain.implementation(true)), (Some(1), Some(0)));
+        let below = PlanarFlags { above: false, ..plain };
+        assert_eq!((below.implementation(false), below.implementation(true)), (Some(0), Some(0)));
+        let extends = PlanarFlags { extends: true, ..plain };
+        assert_eq!(extends.implementation(false), Some(0));
+        let separate = PlanarFlags { separate: true, ..plain };
+        assert_eq!((separate.implementation(false), separate.implementation(true)), (None, Some(2)));
     }
 
     /// The gate's control drops exactly the structure copies.
@@ -1040,7 +1257,9 @@ mod tests {
             // The fog pass draws when the view's fog says so (the control:
             // it changes nothing when it does not run).
             let fog_changed = differing(&picture, &fogged);
-            let fog_on = part.last.lock().ok().and_then(|last| last.as_ref().map(|(settings, _)| settings.options.atmospheric_fog || settings.options.sky_fog)).unwrap_or(false);
+            let planar = part.view_fog(&part.frame_inputs()).mode == FogMode::Planar;
+            let fog_on = planar || part.last.lock().ok().and_then(|last| last.as_ref().map(|(settings, _)| settings.options.atmospheric_fog || settings.options.sky_fog)).unwrap_or(false);
+            println!("  planar fog: mode planar {planar}, {} fog parts", counts.fog_parts);
             println!("  fog: {fog_changed} pixels change, fog passes on: {fog_on}");
             if fog_on && part.screens.is_some() {
                 assert!(fog_changed > 0, "{scenario}: the fog passes changed nothing");

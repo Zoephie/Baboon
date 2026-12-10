@@ -482,6 +482,13 @@ pub struct CePassMaterial {
     /// `c_fog_color` in the pixel stage (a `shader_model` pass), read from
     /// its `#define`s.
     fog_registers: Option<[u32; 4]>,
+    /// A transparent stage whose vertex fog (`ce_transparent_fog!`) the
+    /// level's c6–c9 turn on.
+    vertex_fog: bool,
+    /// Water with its `atmospheric fog` flag: the pixel stage's flag
+    /// register (opacity c2.x, reflection c1.x; `rasterizer_water_draw_pp`
+    /// MCC `0x8615B0`, 3-ce §A.2.4) set while the level feeds the fog.
+    water_fog: bool,
     /// A level's view fog: with it, the fog registers take the object's
     /// constants each draw (3-ce §A.2.5).
     fog: OnceLock<Arc<super::level_view::CeLevelView>>,
@@ -501,6 +508,24 @@ pub fn fog_registers(fragment: &str) -> Option<[u32; 4]> {
         register("c_fog_color_correction_1")?,
         register("c_fog_color")?,
     ])
+}
+
+/// Whether `stage` is one of the stages carrying the vertex fog block
+/// (`transparent_generic*.vsh`, `transparent_glass_*.vsh`).
+pub fn takes_vertex_fog(stage: Dx9VertexStage) -> bool {
+    matches!(
+        stage,
+        Dx9VertexStage::CeTransparent
+            | Dx9VertexStage::CeTransparentScreen
+            | Dx9VertexStage::CeTransparentReflection
+            | Dx9VertexStage::CeTransparentObject
+            | Dx9VertexStage::CeTransparentViewer
+            | Dx9VertexStage::CeGlassLit
+            | Dx9VertexStage::CeGlassFlat
+            | Dx9VertexStage::CePlasma
+            | Dx9VertexStage::CeWaterOpacity
+            | Dx9VertexStage::Bumped
+    )
 }
 
 /// A `shader_model` pass's fragment with the "ComplexFog" technique: the
@@ -542,6 +567,7 @@ impl CePassMaterial {
         }
         let vertex = object_vertex_stage(draw.stage)?;
         let fog_registers = fog_registers(&draw.fragment);
+        let vertex_fog = takes_vertex_fog(draw.stage);
         let (pixel, pixel_interface) = wgpu_pixel_stage(&draw.fragment, &PIXEL_VARYINGS)?;
         let LinkedStages { vertex, pixel, block, interface } = link(&vertex, &pixel, &pixel_interface)?;
         let textures = interface
@@ -574,6 +600,8 @@ impl CePassMaterial {
             objects: OnceLock::new(),
             layer: SortLayer::NORMAL,
             fog_registers,
+            vertex_fog,
+            water_fog: false,
             fog: OnceLock::new(),
         })
     }
@@ -581,19 +609,25 @@ impl CePassMaterial {
     /// Fog this pass by the level's view fog, when it is a `shader_model`
     /// pass with the four fog constants; set once.
     pub(in crate::app::model_preview) fn set_fog(&self, view: Arc<super::level_view::CeLevelView>) {
-        if self.fog_registers.is_some() {
+        if self.fog_registers.is_some() || self.vertex_fog {
             let _ = self.fog.set(view);
         }
     }
 
     pub fn fogs(&self) -> bool {
-        self.fog_registers.is_some()
+        self.fog_registers.is_some() || self.vertex_fog
     }
 
     /// The same pass with its state changed by `change` (a sky part's
     /// depth test turned off).
     pub fn with_state(mut self, change: impl FnOnce(&mut PassState)) -> Self {
         change(&mut self.pass.state);
+        self
+    }
+
+    /// The same pass as a water pass of a shader with `atmospheric fog`.
+    pub fn with_water_fog(mut self, on: bool) -> Self {
+        self.water_fog = on;
         self
     }
 
@@ -615,6 +649,11 @@ impl CePassMaterial {
 
     pub fn entry(&self) -> EntryName {
         self.entry
+    }
+
+    /// The pass's blend (the glass tint's is `ZERO, SRCCOLOR`).
+    pub(in crate::app::model_preview) fn blend(&self) -> Option<crate::app::model_preview::dx9::passes::Dx9Blend> {
+        self.draw.blend
     }
 
     pub fn stage_kind(&self) -> Dx9VertexStage {
@@ -745,6 +784,23 @@ impl CePassMaterial {
             let constants = source.fog(view).object_fog_constants(center);
             for (register, value) in registers.iter().zip(constants) {
                 put_register(&mut bytes, block, *register, value);
+            }
+        }
+        // A transparent stage's vertex fog: c6–c8 into `u_gel_rows`, c9 (its
+        // w 3 turns the block on) into texture row 9.
+        if self.vertex_fog
+            && !values.sky
+            && let Some(source) = self.fog.get()
+            && source.object_fog_on()
+        {
+            let constants = source.fog(view).vertex_constants();
+            for (row, value) in [constants.c6, constants.c7, constants.c8].iter().enumerate() {
+                put(&mut bytes, block, "u_gel_rows", row as u32, value);
+            }
+            put(&mut bytes, block, "u_texture_rows", 9, &constants.c9);
+            if self.water_fog {
+                let register = if self.draw.stage == Dx9VertexStage::CeWaterOpacity { 2 } else { 1 };
+                put_register(&mut bytes, block, register, [1.0, 0.0, 0.0, 0.0]);
             }
         }
         put(&mut bytes, block, "zwriteout", 0, &[1.0; 4]);

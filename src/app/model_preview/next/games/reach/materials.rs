@@ -690,6 +690,11 @@ impl ReachMaterial {
         self
     }
 
+    /// Whether any of its passes samples a dynamic environment map.
+    pub fn reads_dynamic_cubemaps(&self) -> bool {
+        !self.dynamic.is_empty() && self.passes.iter().any(|pass| pass.interface.textures.iter().any(|t| self.dynamic.contains(&t.name)))
+    }
+
     /// The level's cubemaps (`None`: the material's own default cube).
     pub fn set_cubemaps(&self, table: Option<Arc<ReachCubemapTable>>) {
         *self.cubemaps.lock().unwrap_or_else(PoisonError::into_inner) = table;
