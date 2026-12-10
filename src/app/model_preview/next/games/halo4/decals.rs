@@ -20,8 +20,12 @@
 //!   (`core_vertex_types.fxh`: the two names one struct), fed from
 //!   [`h4_level_layout`].
 //! - **State** (`RenderDecals`): z mode 6, depth tested and not written, its
-//!   slope bias −0.5 turned for the reversed depth (+0.5; the constant
-//!   −1e−5 has no float-depth equivalent, as Halo 3's decals); cull mode
+//!   slope bias −0.5 turned for the reversed depth (+0.5); the constant
+//!   −1e−5 has no float-depth equivalent, so the decal takes Halo 3's and
+//!   Reach's measured [`DECAL_FLOAT_BIAS`] (the engine-clipped triangles are
+//!   not bit-coplanar with the instance and cluster meshes they lie on:
+//!   `ca_warhouse`'s drawn floors sit up to 5 mm nearer the camera than the
+//!   CPU's, 1 mm being the decal's own lift); cull mode
 //!   none; the material's `alpha blend mode`; colour writes RGB on target 0
 //!   and RG on target 1 (`set_color_write_enable(0, 7)`, `(1, 3)`); stencil
 //!   mode 10 (`set_stencil_mode` M `0x140857E90`: `NOT_EQUAL` against 0x20,
@@ -31,7 +35,11 @@
 //!   fade time` (at least 1e−4, M `0x14025E860`); the vertex's
 //!   `position.w`, its creation time, is 0 and `vs_time` 0, so the vertex
 //!   stage's `1 − clamp(lifetime)` tint is 1: a placed decal at its creation
-//!   [inferred: the engine's static decals' creation time not traced].
+//!   [inferred: the engine's static decals' creation time not traced]. The
+//!   vertex stage reads the w as the creation time and sets it to 1 itself
+//!   before the view projection (`entrypoints/decals.fxh`,
+//!   `default_world_vs`: `creationTime = input.position.w; input.position.w
+//!   = 1.0f`), so the w never places the decal.
 //!
 //! Not drawn as the engine does: the per-decal stipple and fade (static
 //! decals have none read), the separate alpha blend mode 5 (both targets'
@@ -51,6 +59,7 @@ use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw, blen
 use crate::app::model_preview::h4::materials::{h4_blend, resolve_h4_effect_material};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use crate::app::model_preview::next::games::halo3::decals::DECAL_FLOAT_BIAS;
 use crate::app::model_preview::next::games::halo3::level_frame::constant_texture;
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, material_texture, pass_state, sampler_groups, write_member};
 use crate::app::model_preview::next::games::halo3::transparents::pick_kind;
@@ -103,7 +112,7 @@ pub fn h4_decal_state(blend: Gen3Blend, post_lighting: bool) -> PassState {
         depth_write: false,
         stencil: h4_decal_stencil(),
         cull: CullKey::NONE,
-        bias: DepthBiasKey::new(0, 0.5),
+        bias: DepthBiasKey::new(DECAL_FLOAT_BIAS, 0.5),
         write_mask: if post_lighting { [rgb, 0, 0, 0] } else { [rgb, rg, 0, 0] },
         ..PassState::default()
     }
@@ -134,17 +143,16 @@ pub fn decal_vertex_pass(tangent_frame_required: bool) -> &'static str {
 }
 
 /// One decal mesh's vertices as [`h4_level_layout`] records: the position
-/// with w 1 (the vertex stage multiplies the whole float4 by the view
-/// projection, so a 0 there dropped the translation and put every decal's
-/// fragments elsewhere on screen), the normal (w 1), the UV, a zero second
-/// UV, the tangent (w 0, as `BuildTangentFrame`'s DEC4N), a zero lightmap UV.
+/// with w 0 (the creation time, module doc: the vertex stage sets w to 1
+/// before it projects), the normal (w 1), the UV, a zero second UV, the
+/// tangent (w 0, as `BuildTangentFrame`'s DEC4N), a zero lightmap UV.
 pub fn decal_vertices(mesh: &Halo4DecalMesh) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(mesh.vertices.len() * 72);
     for v in &mesh.vertices {
         let [x, y, z] = v.position;
         let [nx, ny, nz] = v.normal;
         let [tx, ty, tz] = v.tangent;
-        for value in [x, y, z, 1.0, nx, ny, nz, 1.0, v.texcoord[0], v.texcoord[1], 0.0, 0.0, tx, ty, tz, 0.0, 0.0, 0.0] {
+        for value in [x, y, z, 0.0, nx, ny, nz, 1.0, v.texcoord[0], v.texcoord[1], 0.0, 0.0, tx, ty, tz, 0.0, 0.0, 0.0] {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
     }
@@ -416,6 +424,7 @@ mod tests {
     fn the_state_is_render_decals() {
         let albedo = h4_decal_state(Gen3Blend::AlphaBlend, false);
         assert!(!albedo.depth_write && albedo.cull == CullKey::NONE && albedo.bias.state().slope_scale > 0.0);
+        assert_eq!(albedo.bias.state().constant, DECAL_FLOAT_BIAS, "toward the camera by Halo 3's measured constant");
         assert_eq!(albedo.write_mask[..2], [wgpu::ColorWrites::COLOR.bits() as u8, 0b0011]);
         assert_eq!(h4_decal_state(Gen3Blend::AlphaBlend, true).write_mask, [wgpu::ColorWrites::COLOR.bits() as u8, 0, 0, 0]);
         assert!(albedo.blend[0].state().is_some());
@@ -448,7 +457,7 @@ mod tests {
     }
 
     /// The vertex records are the level layout's: 72 bytes, the creation
-    /// w 1 in the position, the UV at 32, the tangent at 48.
+    /// time 0 in the position's w, the UV at 32, the tangent at 48.
     #[test]
     fn decal_vertices_follow_the_level_layout() {
         let mesh = Halo4DecalMesh {
@@ -458,7 +467,7 @@ mod tests {
         let bytes = decal_vertices(&mesh);
         assert_eq!(bytes.len(), 3 * h4_level_layout().stride as usize);
         let f = |at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-        assert_eq!((f(0), f(12), f(28)), (1.0, 1.0, 1.0), "position w 1, normal w 1");
+        assert_eq!((f(0), f(12), f(28)), (1.0, 0.0, 1.0), "position w 0 (the creation time), normal w 1");
         assert_eq!((f(32), f(36)), (0.25, 0.75));
         assert_eq!((f(48), f(52), f(60)), (0.0, -1.0, 0.0));
         assert_eq!(decal_vertex_pass(true), "world");

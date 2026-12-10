@@ -41,12 +41,15 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use blam_sim::scenario::scenario_lightmap_halo4::{Halo4BspLighting, Halo4Entry, Halo4InstanceLighting};
 use blam_sim::structures::structure_lighting_info_halo4::Halo4AnalyticLight;
 use blam_sim::geometry::geometry_definitions::LevelMesh;
+use blam_tags::bitmap::BitmapFormat;
 
 use super::materials::{H4_LEVEL_STRIDE, H4LevelGlobals, lit_bsp, tangent_sign};
 use super::object_frame::COMPOSITE;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::h4::lighting::{H4_DARK_MULTIPLIER, H4_DEFAULT_VMF, H4_PREVIEW_STOPS, h4_exposure, h4_frame_value, h4_illum_scale};
+use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
 use crate::app::model_preview::next::camera::View;
+use crate::app::model_preview::next::games::halo3::level_frame::BitmapSource;
 use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, SamplerState};
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{DrawableTags, EntryName, Instance, VisibleSet};
@@ -356,6 +359,41 @@ pub const LIGHTMAP_TEXTURE_NAMES: [(&str, bool); 8] = [
     ("vs_bsp_lightprobe_ao_data", false),
 ];
 
+/// A bitmap as Halo 4's MCC upload reads it (`halo4_tag_test`
+/// `0x1408D93B0`, `ImageTexels::of_halo4`): Halo 3's [`BitmapSource`],
+/// whose `dxn` is BC5 unsigned, with `dxn` turned to BC5_SNORM. The
+/// lightmap's direction array is `dxn` and the static lighting reads it
+/// as −1..1 with no remap (`sample_lightprobe_texture`, `vmf.fxh`: "DXN
+/// [-1, 1]", then `w = sqrt(1 − |d|²)`); read unsigned, |d| passes 1, the
+/// root is NaN and the lit pass writes `max(NaN, 0)` = 0 over every
+/// per-pixel lightmapped surface (ca_warhouse's instances read back
+/// exactly 0 after static lighting). The kit's own texels agree: of
+/// ca_warhouse's direction blocks, 96 % are unit vectors read signed, 12 %
+/// read as 2·unorm − 1.
+pub struct H4Bitmap(pub BitmapSource);
+
+impl H4Bitmap {
+    pub fn texture(self, sampler: SamplerState) -> MaterialTexture {
+        let key = TextureKey::new(&format!("{}:{:?}:halo4", self.0.path, self.0.kind), self.0.image.max(0) as u32);
+        MaterialTexture { key, sampler, source: Arc::new(self) }
+    }
+}
+
+/// The format Halo 4 uploads a stored `format` as (see [`H4Bitmap`]).
+pub fn halo4_upload_format(format: BitmapFormat) -> BitmapFormat {
+    if format == BitmapFormat::Dxn { BitmapFormat::DxnSnorm } else { format }
+}
+
+impl TextureSource for H4Bitmap {
+    fn load(&self) -> Result<OwnedTexture, String> {
+        let mut texture = self.0.load()?;
+        if let OwnedTexture::Bitmap { format, .. } = &mut texture {
+            *format = halo4_upload_format(*format);
+        }
+        Ok(texture)
+    }
+}
+
 /// A linear, clamped sampler (`ps_bsp_bilinear_sampler`).
 pub const BILINEAR_CLAMP: SamplerState =
     SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: crate::app::model_preview::next::gpu::Filter::Bilinear, anisotropy: 1, border: None };
@@ -462,6 +500,11 @@ impl H4LevelGlobals for H4LevelLighting {
     }
 
     fn texture(&self, name: &str, instance: Option<&Instance>) -> Option<MaterialTexture> {
+        // The translated interface names a texture `<name>_texture` (the
+        // HLSL `texture_sampler_2d` pair's texture); the engine's names lack
+        // it. Without this every lightmap bound the solid stand-in and every
+        // per-pixel lightmapped surface lit to exactly 0.
+        let name = name.strip_suffix("_texture").unwrap_or(name);
         match name {
             "ps_view_shadow_mask" => return Some(MaterialTexture::frame(SHADOW_MASK_TARGET, SamplerState::point_clamp())),
             "ps_lightmap_sharpen_falloff" => return self.sharpen_falloff.clone(),
@@ -479,6 +522,16 @@ mod tests {
 
     fn names(frame: &FrameDesc) -> Vec<&'static str> {
         frame.stages.iter().map(|stage| stage.name).collect()
+    }
+
+    /// Halo 4 uploads `dxn` as BC5_SNORM (the lightmap direction array
+    /// reads −1..1); every other format as stored (the control: DXT5, the
+    /// intensity array, and the already signed `dxn` twin).
+    #[test]
+    fn halo4_uploads_dxn_signed() {
+        assert_eq!(halo4_upload_format(BitmapFormat::Dxn), BitmapFormat::DxnSnorm);
+        assert_eq!(halo4_upload_format(BitmapFormat::DxnSnorm), BitmapFormat::DxnSnorm);
+        assert_eq!(halo4_upload_format(BitmapFormat::Dxt5), BitmapFormat::Dxt5);
     }
 
     /// The game's order: clear, albedo, the mask cleared before static

@@ -114,7 +114,7 @@ use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo2::screen::{screen_instance, screen_quad};
 use crate::app::model_preview::next::games::halo3::level_frame::{BitmapSource, LevelSource};
 use crate::app::model_preview::next::games::halo4::level_frame::{
-    ALBEDO, BILINEAR_CLAMP, DEFAULT_LIT_CLEAR, H4BspBindings, H4LevelLighting, LIGHTMAP_TEXTURE_NAMES, STATIC_LIGHTING, TRANSPARENT, cluster_entry,
+    ALBEDO, BILINEAR_CLAMP, DEFAULT_LIT_CLEAR, H4Bitmap, H4BspBindings, H4LevelLighting, LIGHTMAP_TEXTURE_NAMES, STATIC_LIGHTING, TRANSPARENT, cluster_entry,
     entry_technique, h4_level_frame, level_vertices, structure_technique,
 };
 use crate::app::model_preview::next::games::halo4::materials::{H4LevelGlobals, H4Material, h4_level_layout};
@@ -133,7 +133,7 @@ use crate::app::model_preview::next::games::halo4::light_cones::h4_light_cones_l
 use crate::app::model_preview::next::games::halo4::object_frame::{H4Composite, H4CompositeSettings};
 use crate::app::model_preview::next::games::halo4::fog::{FOG_PASSES, H4FogPass, fog_entries, fog_quad};
 use crate::app::model_preview::next::games::halo4::level_frame::FOG_TABLE_TARGET;
-use crate::app::model_preview::next::games::halo4::lights::{H4ScreenLight, LIGHT, drawn_technique, dynamic_lit_light};
+use crate::app::model_preview::next::games::halo4::lights::{H4Gobo, H4ScreenLight, LIGHT, drawn_technique, dynamic_lit_light};
 use crate::app::model_preview::next::games::halo4::objects::{H4ObjectLighting, H4ObjectMeshes, H4PassLight, level_object_lights};
 use crate::app::model_preview::next::games::halo4::shaders::{H4Shaders, H4Vertex};
 use crate::app::model_preview::next::games::halo3::objects::{Halo3ObjectInputs, Halo3ObjectModel, compose, halo3_level_objects, halo3_object_definition, halo3_place_object_meshes};
@@ -161,6 +161,8 @@ pub struct Halo4ComposeStats {
     /// (forward, too dark, or their pass did not build).
     pub lights: usize,
     pub lights_left_out: usize,
+    /// Screen-space spots drawn with their gobo.
+    pub gobos: usize,
     /// Screen fog passes built (of six).
     pub fog_passes: usize,
     /// Object instances placed, sky instances, object materials built and
@@ -226,6 +228,8 @@ pub struct Halo4Part {
     /// The Dynamic lights' screen quad (a scene instance), when any light
     /// built.
     pub lights_quad: Option<u32>,
+    /// The screen-space spots' gobos (each with its switch).
+    pub gobos: Vec<crate::app::model_preview::next::games::halo4::lights::H4Gobo>,
     /// The last view ([`Self::set_frame_view`]): the lights' stage draws
     /// from it (their constants rebuild the world from the pixel).
     pub view: std::sync::Mutex<Option<crate::app::model_preview::next::camera::View>>,
@@ -347,7 +351,8 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
             }
             let kind = if [0, 1, 6, 7].contains(&slot) { InterfaceTextureKind::D2Array } else { InterfaceTextureKind::D2 };
             let sampler = if bilinear { BILINEAR_CLAMP } else { SamplerState::point_clamp() };
-            textures.insert(name, BitmapSource { source: tag_source.clone(), path: reference.path.clone(), image: 0, kind }.texture(sampler));
+            // Halo 4's upload: the direction array's `dxn` is BC5_SNORM (`H4Bitmap`).
+            textures.insert(name, H4Bitmap(BitmapSource { source: tag_source.clone(), path: reference.path.clone(), image: 0, kind }).texture(sampler));
         }
         bsps.insert(bsp.index, H4BspBindings { lighting, textures });
     }
@@ -613,6 +618,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     // Dynamic `stli` lights (stage 13): one material each on their quad,
     // those that add first.
     let mut lights_quad = None;
+    let mut gobos = Vec::new();
     if let Some(assembly) = assembly {
         let mut built: Vec<H4ScreenLight> = Vec::new();
         for light in assembly.bsps.iter().flat_map(|b| b.lights.iter()) {
@@ -620,8 +626,13 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
                 stats.lights_left_out += 1;
                 continue;
             };
-            match H4ScreenLight::new(&mut shaders, &tag_source, lit, drawn_technique(light)) {
-                Ok(made) => built.push(made.with_exposure(lighting.exposure.clone())),
+            // A gobo whose bitmap does not load is none (the game's −1 index).
+            let gobo = H4Gobo::of(light, &tag_source, |path| crate::app::export::load_referenced_tag_from_source(&tag_source, path, "bitmap", *b"bitm").is_ok());
+            match H4ScreenLight::new(&mut shaders, &tag_source, lit, drawn_technique(light, gobo.is_some())) {
+                Ok(made) => {
+                    stats.gobos += usize::from(gobo.is_some());
+                    built.push(made.with_exposure(lighting.exposure.clone()).with_gobo(gobo));
+                }
                 Err(why) => {
                     stats.lights_left_out += 1;
                     notes.push(format!("light {}: {why}", light.instance));
@@ -629,6 +640,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
             }
         }
         built.sort_by_key(H4ScreenLight::subtracts);
+        gobos.extend(built.iter().filter_map(|light| light.gobo().cloned()));
         stats.lights = built.len();
         if !built.is_empty() {
             let first = scene.scene.materials.len() as u32;
@@ -989,10 +1001,11 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     if stats.deviations > 0 {
         notes.push(format!("{} parts draw static_probe under the default lighting (vertex_color_lighting, or a technique the shader lacks)", stats.deviations));
     }
-    notes.push("not composed yet: volume fog, gobos, light shadow maps, object imposters, dynamic object shadows".to_owned());
+    notes.push("not composed yet: volume fog, light shadow maps, object imposters, dynamic object shadows".to_owned());
     Halo4Part {
         frame,
         lights_quad,
+        gobos,
         view: std::sync::Mutex::new(None),
         fog,
         cluster: std::sync::Mutex::new(None),
@@ -1812,6 +1825,51 @@ mod tests {
         (depth, stencil, visible.instances.iter().map(|(i, _)| *i).collect())
     }
 
+    /// One frame of `loaded` from `camera` (edited by `edit`), its HDR
+    /// target read back after the last stage as RGBA floats, exact (before
+    /// the tone map). Redrawn until the pipelines settle.
+    fn level_hdr(
+        loaded: &super::super::load::LoadedLevel,
+        camera: crate::app::model_preview::next::camera::FreeCamera,
+        edit: &dyn Fn(&mut FrameDesc, &crate::app::model_preview::next::camera::View),
+        caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
+        size: [u32; 2],
+    ) -> Vec<[f32; 4]> {
+        use crate::app::model_preview::next::gpu::SceneTargets;
+        use crate::app::model_preview::next::gpu::readback::read_back;
+        use crate::app::model_preview::next::harness::{device, shot::shoot_into};
+        use crate::app::model_preview::next::level::debug_frame::{DebugColour, visible_level};
+        use crate::app::model_preview::next::stages::run_frame;
+        /// An IEEE half's value.
+        fn half(bits: u16) -> f32 {
+            let sign = if bits >> 15 == 1 { -1.0 } else { 1.0 };
+            let exponent = i32::from((bits >> 10) & 0x1f);
+            let mantissa = f32::from(bits & 0x3ff);
+            match exponent {
+                0 => sign * mantissa * 2f32.powi(-24),
+                31 if mantissa == 0.0 => sign * f32::INFINITY,
+                31 => f32::NAN,
+                _ => sign * (1.0 + mantissa / 1024.0) * 2f32.powi(exponent - 15),
+            }
+        }
+        let gpu = device::gpu().expect("a windowless adapter");
+        let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
+        let visible = visible_level(&loaded.level, &loaded.scene, &camera, size, true, &mut walk).visible;
+        let view = camera.view(size);
+        let mut frame = loaded.scene.frame(DebugColour::Game);
+        edit(&mut frame, &view);
+        let targets = SceneTargets::new(gpu, size);
+        for _ in 0..12 {
+            let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, &frame, &loaded.scene.scene, &visible, caches, &view, encoder, &targets));
+            if shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0 {
+                break;
+            }
+            caches.pipelines.wait_idle();
+        }
+        let bytes = read_back(gpu, &targets.hdr.texture, wgpu::TextureAspect::All, 0, 0);
+        bytes.as_chunks::<8>().0.iter().map(|t| std::array::from_fn(|c| half(u16::from_le_bytes([t[2 * c], t[2 * c + 1]])))).collect()
+    }
+
     /// Vertex `v`'s position (three floats at the record's start).
     fn engine_mesh_position(vertices: &[u8], stride: usize, v: usize) -> [f32; 3] {
         let f = |at: usize| vertices.get(at..at + 4).map_or(0.0, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
@@ -1961,6 +2019,55 @@ mod tests {
             }
         }
         assert!(best >= 100, "no camera saw a light cone change the picture (best {best} px)");
+    }
+
+    /// With the Halo 4 kit and a GPU: `ca_warhouse`'s screen-space spots
+    /// project their gobos. From a camera just behind each gobo spot,
+    /// looking down its axis, the picture with the gobo differs from the one
+    /// with the gobo bound white (the light as it draws without one). The
+    /// control: the camera turned round (the spot's pool out of view) sees
+    /// no change from the same switch.
+    #[test]
+    fn warhouse_gobos_change_the_picture() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::harness::device;
+        use crate::app::model_preview::next::level::debug_frame::engine_point;
+        use std::sync::atomic::Ordering;
+        let Some(loaded) = load_halo4("levels\\multi\\ca_warhouse\\ca_warhouse", "warhouse_gobos_change_the_picture") else { return };
+        let gpu = device::gpu().expect("a windowless adapter");
+        let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
+        println!("ca_warhouse: {} lights, {} left out, {} gobos", halo4.stats.lights, halo4.stats.lights_left_out, halo4.stats.gobos);
+        for note in halo4.notes.iter().filter(|n| n.starts_with("light ")).take(10) {
+            println!("NOTE {note}");
+        }
+        assert!(!halo4.gobos.is_empty() && halo4.stats.gobos == halo4.gobos.len(), "ca_warhouse's six gobo spots drew no gobo");
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        let none = |_: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| {};
+        let all = |_: u32| true;
+        const SIZE: [u32; 2] = [640, 360];
+        let mut best = 0;
+        for gobo in halo4.gobos.iter().take(6) {
+            let (p, d) = (gobo.position, gobo.forward);
+            let eye = [p[0] - d[0] * 0.5, p[1] - d[1] * 0.5, p[2] - d[2] * 0.5];
+            let pitch = d[2].clamp(-1.0, 1.0).asin().clamp(-1.5, 1.5);
+            let camera = FreeCamera { position: engine_point(eye), yaw: d[1].atan2(d[0]), pitch, fov_y: 1.2, speed: 1.0 };
+            let turned = FreeCamera { yaw: camera.yaw + std::f32::consts::PI, pitch: -pitch, ..camera };
+            let mut pair = |camera: FreeCamera| {
+                gobo.shown.store(true, Ordering::Relaxed);
+                let with = level_shot(&loaded, camera, &none, &all, &mut caches, SIZE);
+                gobo.shown.store(false, Ordering::Relaxed);
+                let without = level_shot(&loaded, camera, &none, &all, &mut caches, SIZE);
+                gobo.shown.store(true, Ordering::Relaxed);
+                differing(&with, &without)
+            };
+            let changed = pair(camera);
+            let control = pair(turned);
+            println!("  gobo spot at {p:?} facing {d:?}: changes {changed} px; turned round {control} px");
+            assert!(control <= 4, "a gobo whose pool is out of view changed the picture ({control} px)");
+            best = best.max(changed);
+        }
+        assert!(best >= 100, "no camera saw a gobo change the picture (best {best} px)");
     }
 
     /// The camera cluster picks its BSP's palette entry; outside every
@@ -2448,8 +2555,26 @@ mod tests {
                         println!("    probe: decal VS attribute {} at location {} ({:?})", a.semantic, a.location, a.ty);
                     }
                 }
+                // The pixel stage's discards, outputs and texture reads
+                // (`default_default_ps`: the texcoord clip, `outColor`).
+                if let Some(stage) = pass.fragment.and_then(|id| material.stage(id))
+                    && let StageSource::Glsl { source, .. } = &stage.source
+                {
+                    let keys = ["hlsl_clip", "discard", "o_target", "texture(", "texelFetch(", "layout(location", "color_map", "main("];
+                    for line in source.lines().filter(|l| keys.iter().any(|k| l.contains(k))).take(60) {
+                        println!("    probe: decal PS | {}", line.trim());
+                    }
+                }
                 let instances = [index];
                 let draw = DrawContext { stage: "decals", view: &view, scene, instance: index, instances: &instances, mesh: instance.mesh, part: 0, pass: &pass };
+                if let Some(interface) = &pass.interface {
+                    let mut bindings: Vec<_> = interface.textures.iter().collect();
+                    bindings.sort_by_key(|binding| binding.binding);
+                    let bound = material.draw_textures(H4_DECAL_ALBEDO, &draw);
+                    for (k, binding) in bindings.iter().enumerate() {
+                        println!("    probe: decal texture {} ({:?}, binding {}, slot {}) bound to {:?}", binding.name, binding.kind, binding.binding, binding.sampler_slot, bound.get(k).map(|t| &t.key));
+                    }
+                }
                 let block = material.draw_uniforms(H4_DECAL_ALBEDO, &draw);
                 let read = |at: usize, count: usize| -> Vec<f32> { (0..count).filter_map(|k| block.get(at + 4 * k..at + 4 * k + 4)).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect() };
                 let mut matrix = Vec::new();
@@ -2551,6 +2676,55 @@ mod tests {
                 visible.contains(&index),
                 occluder.map(|h| (h.instance, h.origin, scene.instances[h.instance as usize].tags, h.distance))
             );
+            // Diagnostic: the surface under the decal, as static lighting
+            // draws it: each part's lit pass (by the executor's vertex kind),
+            // and whether its pixel stage reads the albedo target
+            // (`SampleDeferredBuffers`' `ps_view_albedo`); a pass that does
+            // not drops every albedo-call decal on it.
+            if let Some(hit) = occluder {
+                use crate::app::model_preview::next::cache::shaders::StageSource;
+                use crate::app::model_preview::next::games::halo4::level_frame::STATIC_LIGHTING;
+                use crate::app::model_preview::next::scene::DrawContext;
+                use crate::app::model_preview::next::stages::executor::vertex_kind;
+                let under = &scene.instances[hit.instance as usize];
+                for (p, part) in scene.meshes[under.mesh.0 as usize].desc.parts.iter().enumerate() {
+                    let passes = &scene.materials[part.material.0 as usize].passes;
+                    let lit = passes.pass(STATIC_LIGHTING, vertex_kind(under.tags));
+                    let reads = lit.as_ref().and_then(|pass| pass.fragment).and_then(|id| passes.stage(id)).map(|stage| match &stage.source {
+                        StageSource::Glsl { source, .. } => source.contains("ps_view_albedo"),
+                        _ => false,
+                    });
+                    println!("    probe: under the decal, instance {} part {p} ({:?}): a lit pass {}, its pixel stage reads ps_view_albedo: {reads:?}", hit.instance, part.kind, lit.is_some());
+                }
+                // Part 0's lit pass as the executor draws it: the instance's
+                // lighting, each texture binding's key, and the block's
+                // lighting members as the material writes them.
+                if let Some(part) = scene.meshes[under.mesh.0 as usize].desc.parts.first()
+                    && let Some(lit) = scene.materials[part.material.0 as usize].passes.pass(STATIC_LIGHTING, vertex_kind(under.tags))
+                {
+                    let passes = &scene.materials[part.material.0 as usize].passes;
+                    println!("    probe: lit pass of instance {} part 0: lighting {:?}, pick {:?}, tags {:?}, cluster {:?}", hit.instance, under.lighting, under.pick, under.tags, under.cluster);
+                    let instances = [hit.instance];
+                    let draw = DrawContext { stage: "static lighting", view: &view, scene, instance: hit.instance, instances: &instances, mesh: under.mesh, part: 0, pass: &lit };
+                    if let Some(interface) = &lit.interface {
+                        let mut bindings: Vec<_> = interface.textures.iter().collect();
+                        bindings.sort_by_key(|binding| binding.binding);
+                        let bound = passes.draw_textures(STATIC_LIGHTING, &draw);
+                        for (k, binding) in bindings.iter().enumerate() {
+                            println!("    probe: lit texture {} ({:?}, slot {}) bound to {:?}", binding.name, binding.kind, binding.sampler_slot, bound.get(k).map(|t| &t.key));
+                        }
+                        let block = passes.draw_uniforms(STATIC_LIGHTING, &draw);
+                        if let Some(layout) = &interface.block {
+                            let keys = ["lightmap", "lightprobe", "lighting", "exposure", "ps_boolean", "analytic", "floating", "debug", "compress", "shadow", "sun"];
+                            for m in layout.members.iter().filter(|m| keys.iter().any(|k| m.name.contains(k))) {
+                                let floats = (m.count.max(1) as usize * 4).min(16);
+                                let values: Vec<f32> = (0..floats).filter_map(|k| block.get(m.offset as usize + 4 * k..m.offset as usize + 4 * k + 4)).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+                                println!("    probe: lit block {} ({:?}, count {}) at {}: {values:?}", m.name, m.ty, m.count, m.offset);
+                            }
+                        }
+                    }
+                }
+            }
             // Diagnostic: the drawn depth at the pixel the eye ray to the
             // centre crosses, as a distance, against the CPU's two hits. A
             // drawn surface nearer than the CPU's nearest other (by more than
@@ -2576,6 +2750,105 @@ mod tests {
                 "    probe: the decal stages with depth Always and no stencil change {} px alpha blended, {} px opaque",
                 differing(&blended, &without),
                 differing(&opaque, &without)
+            );
+            // Diagnostic, decisive between the two places the decal can be
+            // lost. (1) Its fragments: the albedo-call decal stage drawn into
+            // the HDR target instead (zero until then, as the frame is cut
+            // just after it), in the game's state and with depth Always, no
+            // stencil, opaque; a pixel the decal reached is non-zero there.
+            // (2) What static lighting makes of the albedo there: the HDR
+            // after static lighting with the decals against without, over
+            // the decal's box, beside the box's mean lit value (a lit value
+            // near 0 hides any albedo).
+            let bounds = (!corners.is_empty()).then(|| {
+                (
+                    corners.iter().map(|c| c.0).fold(f32::MAX, f32::min).floor(),
+                    corners.iter().map(|c| c.0).fold(f32::MIN, f32::max).ceil(),
+                    corners.iter().map(|c| c.1).fold(f32::MAX, f32::min).floor(),
+                    corners.iter().map(|c| c.1).fold(f32::MIN, f32::max).ceil(),
+                )
+            });
+            let in_box = |at: usize| {
+                let (x, y) = ((at % SIZE[0] as usize) as f32, (at / SIZE[0] as usize) as f32);
+                bounds.is_some_and(|(x0, x1, y0, y1)| x >= x0 && x < x1 && y >= y0 && y < y1)
+            };
+            let into_hdr = |frame: &mut FrameDesc, override_state: bool| {
+                if override_state {
+                    override_decal_state(frame, Gen3Blend::Opaque);
+                }
+                if let Some(at) = frame.stages.iter().position(|s| s.name == "decals") {
+                    frame.stages[at].targets.color[0] = TargetRef::Hdr;
+                    frame.stages.truncate(at + 1);
+                }
+            };
+            let landed = |hdr: &[[f32; 4]]| {
+                let reached: Vec<usize> = (0..hdr.len()).filter(|&at| hdr[at][..3].iter().any(|v| *v != 0.0)).collect();
+                let nan = reached.iter().filter(|&&at| hdr[at][..3].iter().any(|v| v.is_nan())).count();
+                let mean = reached.iter().map(|&at| hdr[at][0] + hdr[at][1] + hdr[at][2]).sum::<f32>() / (3.0 * reached.len().max(1) as f32);
+                (reached.len(), reached.iter().filter(|&&at| in_box(at)).count(), nan, mean)
+            };
+            let game = level_hdr(&loaded, camera, &|frame, _| into_hdr(frame, false), &mut caches, SIZE);
+            let forced = level_hdr(&loaded, camera, &|frame, _| into_hdr(frame, true), &mut caches, SIZE);
+            let nothing = level_hdr(
+                &loaded,
+                camera,
+                &|frame, view| {
+                    empty(frame, view);
+                    into_hdr(frame, true);
+                },
+                &mut caches,
+                SIZE,
+            );
+            println!(
+                "    probe: decal fragments into HDR (total px, in the box of {total}, NaN, mean RGB): game state {:?}; depth Always, no stencil, opaque {:?}; the control (forced, nothing visible) {:?}",
+                landed(&game[..]),
+                landed(&forced[..]),
+                landed(&nothing[..])
+            );
+            let cut_after_lighting = |frame: &mut FrameDesc| {
+                if let Some(at) = frame.stages.iter().position(|s| s.name == "static lighting") {
+                    frame.stages.truncate(at + 1);
+                }
+            };
+            let lit_with = level_hdr(&loaded, camera, &|frame, _| cut_after_lighting(frame), &mut caches, SIZE);
+            let lit_without = level_hdr(
+                &loaded,
+                camera,
+                &|frame, view| {
+                    neither(frame, view);
+                    cut_after_lighting(frame);
+                },
+                &mut caches,
+                SIZE,
+            );
+            let lit_forced = level_hdr(
+                &loaded,
+                camera,
+                &|frame, _| {
+                    override_decal_state(frame, Gen3Blend::Opaque);
+                    cut_after_lighting(frame);
+                },
+                &mut caches,
+                SIZE,
+            );
+            let boxed: Vec<usize> = (0..lit_with.len()).filter(|&at| in_box(at)).collect();
+            let zero = |hdr: &[[f32; 4]]| hdr.iter().filter(|t| t[..3].iter().all(|v| *v == 0.0)).count();
+            let centre_at = SIZE[1] as usize / 2 * SIZE[0] as usize + SIZE[0] as usize / 2;
+            println!(
+                "    probe: after static lighting {} of {} px are exactly 0 in the frame, {} of the box's {}; the centre pixel {:?}",
+                zero(&lit_without[..]),
+                lit_without.len(),
+                boxed.iter().filter(|&&at| lit_without[at][..3].iter().all(|v| *v == 0.0)).count(),
+                boxed.len(),
+                lit_without.get(centre_at)
+            );
+            let changed_in = |a: &[[f32; 4]], b: &[[f32; 4]]| boxed.iter().filter(|&&at| a[at][..3] != b[at][..3]).count();
+            let mean_lit = boxed.iter().map(|&at| lit_without[at][0] + lit_without[at][1] + lit_without[at][2]).sum::<f32>() / (3.0 * boxed.len().max(1) as f32);
+            println!(
+                "    probe: static lighting's HDR over the box's {} px: the decals change {} px in the game's state, {} px forced (Always, opaque); the box's mean lit value without decals {mean_lit:.6}",
+                boxed.len(),
+                changed_in(&lit_with[..], &lit_without[..]),
+                changed_in(&lit_forced[..], &lit_without[..])
             );
             assert!(agreed <= 4, "a decal stage with nothing visible changed the picture ({agreed} px)");
             best = best.max(changed);
