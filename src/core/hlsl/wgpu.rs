@@ -262,17 +262,35 @@ pub(crate) fn replace_bindings(source: &str, bindings: &str) -> Result<String, S
 
 /// Vertex attributes by semantic (canonical, upper case: `TEXCOORD0`): one
 /// fixed location each, so a vertex type's buffer layout serves every stage
-/// that reads it. The commonest come first. 31 entries: Metal's
-/// `max_vertex_attributes`; a stage reading one past 15 needs the device's
-/// limit raised above WebGPU's default 16. `COLOR2` (Reach's decorators,
-/// `auxilary_info`) holds the last slot: no Halo 3, ODST or Reach kit source
-/// reads `BLENDINDICES1`, which held it before.
-const ATTRIBUTES: [&str; 31] = [
+/// that reads it. The commonest come first. 30 locations: DX12's
+/// `max_vertex_attributes` (Metal gives 31); a stage reading one past 15
+/// needs the device's limit raised above WebGPU's default 16. Every entry is
+/// a vertex input some translated stage declares (Halo 3, ODST and Reach kit
+/// sources: the water shading vertex's `POSITION1`–`7` and `NORMAL1`–`4`,
+/// `static_prt_quadratic_vs`'s `BLENDWEIGHT1`–`3`), so none can go; the
+/// 31st semantic shares a slot instead ([`SHARED_ATTRIBUTES`]).
+/// `BLENDINDICES1`, which once held a slot, no Halo 3, ODST or Reach kit
+/// source reads.
+const ATTRIBUTES: [&str; 30] = [
     "POSITION0", "NORMAL0", "TEXCOORD0", "TANGENT0", "BINORMAL0", "BLENDINDICES0", "BLENDWEIGHT0", "COLOR0",
     "TEXCOORD1", "TEXCOORD2", "TEXCOORD3", "TEXCOORD4", "TEXCOORD5", "TEXCOORD6", "TEXCOORD7", "BLENDWEIGHT1",
     "POSITION1", "POSITION2", "POSITION3", "POSITION4", "POSITION5", "POSITION6", "POSITION7", "NORMAL1",
-    "NORMAL2", "NORMAL3", "NORMAL4", "BLENDWEIGHT2", "BLENDWEIGHT3", "COLOR1", "COLOR2",
+    "NORMAL2", "NORMAL3", "NORMAL4", "BLENDWEIGHT2", "BLENDWEIGHT3", "COLOR1",
 ];
+
+/// Semantics placed at another's location: (semantic, the one whose slot it
+/// takes). A pair may share only while no stage declares both and no layout
+/// feeds both. `COLOR2` is the Reach and Halo 4 decorators' instance
+/// `auxilary_info` (Reach `decorators.hlsl`'s `s_decorator_instance_input`,
+/// the one kit vertex input with that semantic; the decorator layout feeds
+/// it); `BLENDWEIGHT3` is read only by the PRT quadratic entries
+/// (`static_prt_quadratic_vs`: Halo 3 and ODST `entry_points.fx`,
+/// `terrain_new.fx`, Reach `foliage.hlsl`), which declare no `COLOR2`, and
+/// no layout feeds it (PRT streams are not uploaded: a PRT instance draws
+/// `static_sh`). Halo 3's other `COLOR2` input (the contrail's
+/// `next_col_sample`) sits in the `pc` DX9 branch beside a `COLOR3` that
+/// has no location either.
+const SHARED_ATTRIBUTES: [(&str, &str); 1] = [("COLOR2", "BLENDWEIGHT3")];
 
 /// Varyings by semantic: the vertex stage's output and the pixel stage's
 /// input meet at one location though each is translated alone. The first 16
@@ -287,7 +305,9 @@ const VARYINGS: [&str; 24] = [
 ];
 
 /// The fixed location of a vertex input, by canonical semantic.
+/// A semantic of [`SHARED_ATTRIBUTES`] has its partner's location.
 pub(crate) fn attribute_location(semantic: &str) -> Option<u32> {
+    let semantic = SHARED_ATTRIBUTES.iter().find(|(shared, _)| *shared == semantic).map_or(semantic, |(_, partner)| *partner);
     ATTRIBUTES.iter().position(|known| *known == semantic).map(|at| at as u32)
 }
 
@@ -457,7 +477,22 @@ mod tests {
     #[test]
     fn wgpu_locations_are_fixed_by_semantic() {
         assert_eq!(attribute_location("POSITION0"), Some(0));
-        assert_eq!(attribute_location("COLOR2"), Some(30));
+        assert_eq!(attribute_location("COLOR1"), Some(29));
+        // COLOR2 shares BLENDWEIGHT3's slot; every location fits DX12's 30.
+        assert_eq!(attribute_location("BLENDWEIGHT3"), Some(28));
+        assert_eq!(attribute_location("COLOR2"), Some(28));
+        assert_eq!(attribute_location("COLOR3"), None);
+        let every: Vec<u32> = ATTRIBUTES.iter().chain(SHARED_ATTRIBUTES.iter().map(|(shared, _)| shared)).filter_map(|semantic| attribute_location(semantic)).collect();
+        assert_eq!(every.len(), 31, "every semantic has a location");
+        assert!(every.iter().all(|&location| location < 30), "{every:?}");
+        // Distinct but for the shared pairs, whose partners are in the table.
+        let mut distinct = every;
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), ATTRIBUTES.len());
+        for (shared, partner) in SHARED_ATTRIBUTES {
+            assert!(!ATTRIBUTES.contains(&shared) && ATTRIBUTES.contains(&partner), "{shared} {partner}");
+        }
         assert_eq!(attribute_location("BLENDINDICES1"), None);
         assert_eq!(attribute_location("PSIZE0"), None);
         assert_eq!(varying_location("TEXCOORD0"), Some(0));

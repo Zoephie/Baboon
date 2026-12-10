@@ -2938,6 +2938,11 @@ impl<'a> Emitter<'a> {
                 if wgpu {
                     let location =
                         attribute_location(&upper).ok_or_else(|| format!("no wgpu attribute location for {upper}"))?;
+                    // A location two semantics share (`SHARED_ATTRIBUTES`) is
+                    // never declared twice in one stage.
+                    if let Some(other) = self.wgpu.attributes.iter().find(|other| other.location == location && other.semantic != upper) {
+                        return Err(format!("{upper} and {} share wgpu attribute location {location}", other.semantic));
+                    }
                     let _ = writeln!(header, "layout(location = {location}) in {} {glsl};", glsl_base(&attribute));
                     self.wgpu.attributes.push(Attribute { semantic: upper.clone(), location, ty: interface_value(&attribute)? });
                 } else {
