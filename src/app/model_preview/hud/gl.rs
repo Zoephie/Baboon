@@ -156,6 +156,10 @@ impl HudGl {
                 gl.bind_texture(glow::TEXTURE_2D, Some(texture));
                 gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
                 gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+                // A long strip drawn squashed (the compass) shrinks far more
+                // one way than the other: filtered evenly, it blurs along
+                // its length too.
+                gl.tex_parameter_f32(glow::TEXTURE_2D, glow::TEXTURE_MAX_ANISOTROPY, 8.0);
                 Some(texture)
             }
         })

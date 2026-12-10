@@ -522,6 +522,16 @@ pub(crate) fn lay_out(
                 WidgetKind::Bitmap { mirror_vertical: true, .. } => &[[false, false], [false, true]],
                 _ => &[[false, false]],
             };
+            // On an axis it mirrors, a sprite cut from a sheet is drawn
+            // squeezed into its size less the sheet's padding, so its copies
+            // meet where its ink does: measured against in-game screenshots
+            // of the assault rifle's ring, the DMR scope's ruler, the motion
+            // tracker and the plasma launcher's spikes. Unmirrored sprites
+            // draw at their whole size (the magnum's dashes, thinner than the
+            // padding, still show).
+            let size: [f32; 2] = std::array::from_fn(|axis| {
+                if mirrors.iter().any(|mirror| mirror[axis]) { reach[axis] } else { size[axis] }
+            });
             for mirror in mirrors {
                 quads.push(LaidOut {
                     collection: collection_index,
