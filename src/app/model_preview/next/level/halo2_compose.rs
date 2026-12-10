@@ -33,16 +33,21 @@
 //! no world while the camera is in no cluster; the all-clusters toggle draws
 //! it anyway.
 //!
-//! Not composed yet (notes-lv-2-halo2.md): objects (scenery, crates,
-//! machines, …; their lighting records are H2-E's `object_lights`), runtime
-//! decals, water, planar fog sections, patchy fog, decorators, lights and
-//! lightmap shadows, lens flares, weather.
+//! Objects follow the structure: each created object's model (its
+//! placement's variant, default pose) at its placement, in the cluster the
+//! collision puts its origin in, drawing layer 3's implementation 2 with its
+//! own lighting record (H2-E's `object_lights`, `chocolate_mountain`).
+//!
+//! Not composed yet (notes-lv-2-halo2.md): runtime decals, water, planar fog
+//! sections, patchy fog, decorators, lights and lightmap shadows, lens
+//! flares, weather; objects' change colours, poses and functions.
 
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use blam_sim::physics::collisions::LeafLocator as _;
 use blam_sim::render::render_primitive_halo2::{SectionKind, SectionPartDraw};
 use blam_sim::scenario::scenario_constants::BspIndex;
 use blam_sim::scenario::scenario_fog_halo2::{FogMode, Halo2FogLevel, Halo2RenderFog, gamma as fog_gamma};
@@ -83,10 +88,11 @@ use crate::core::source::TagSource;
 pub const H2_Z_FAR: f32 = 1024.0;
 
 /// The composed layers' names, as [`InstanceOrigin::Layer`] numbers them.
-pub const LAYERS: [&str; 3] = ["halo2 structure", "halo2 skies", "halo2 screen"];
+pub const LAYERS: [&str; 4] = ["halo2 structure", "halo2 skies", "halo2 screen", "halo2 objects"];
 const STRUCTURE_LAYER: u16 = 0;
 const SKY_LAYER: u16 = 1;
 const SCREEN_LAYER: u16 = 2;
+const OBJECT_LAYER: u16 = 3;
 
 /// What one view draws from: its camera, the cluster it is in, and the
 /// all-clusters toggle.
@@ -152,6 +158,10 @@ pub struct Halo2Counts {
     pub skies: usize,
     pub sky_parts: usize,
     pub screen_passes: usize,
+    pub objects: usize,
+    /// Distinct object models (definition, variant) that built.
+    pub object_models: usize,
+    pub object_parts: usize,
 }
 
 /// What the Halo 2 frame adds to a level's scene.
@@ -164,6 +174,8 @@ pub struct Halo2Part {
     pub skies: Vec<(u16, u32)>,
     /// The structure copies' instances.
     pub structure: Range<u32>,
+    /// The objects' instances.
+    pub objects: Range<u32>,
     pub instances: H2Instances,
     pub z_target: ShaderStage,
     /// The view the next frame draws (set by the level view each frame).
@@ -204,8 +216,19 @@ impl Halo2Part {
 
     /// The Halo 2 frame for the last view set (module doc).
     pub fn frame(&self) -> FrameDesc {
+        self.frame_with(true)
+    }
+
+    /// [`Self::frame`], with the atmospheric and sky fog passes left out
+    /// when `fog` is false (a gate's look at the structure itself: High
+    /// Charity's indoor sky fogs 80% past 24 wu).
+    pub fn frame_with(&self, fog: bool) -> FrameDesc {
         let inputs = self.frame_inputs();
-        let settings = self.settings(&inputs);
+        let mut settings = self.settings(&inputs);
+        if !fog {
+            settings.options.atmospheric_fog = false;
+            settings.options.sky_fog = false;
+        }
         let failed = self.screens.as_ref().and_then(|screens| screens.update(inputs.view.size, &settings.fog, settings.bloom, settings.gamma).err());
         if let Ok(mut last) = self.last.lock() {
             *last = Some((settings, failed));
@@ -393,7 +416,70 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     let structure = first_structure..out.scene.instances.len() as u32;
     timings.step("halo2 structure (shaders resolved, passes translated)");
 
-    // 2. Skies.
+    // 2. Objects: each created object's model in its default pose, lit by
+    // its own record (H2-E's `object_lights`: the lightmap sample under it
+    // through the level's `chocolate_mountain`), drawing layer 3's
+    // implementation 2 (`lightmap_dynamic_*`, 1-h2-level §2.4).
+    let first_object = out.scene.instances.len() as u32;
+    let mut object_meshes: HashMap<(String, Option<String>), Option<MeshId>> = HashMap::new();
+    let mut object_failures: HashMap<String, usize> = HashMap::new();
+    for (i, object) in level.objects.iter().enumerate() {
+        let Some(placement) = level.scenario.placements.get(object.placement as usize) else { continue };
+        let Some(definition) = placement.definition.as_ref().filter(|d| !d.path.is_empty()) else { continue };
+        let Some(group) = object_group_tag(&definition.group) else { continue };
+        let key = (definition.path.to_ascii_lowercase(), placement.variant.clone());
+        let mesh = match object_meshes.get(&key) {
+            Some(mesh) => *mesh,
+            None => {
+                let request = ModelRequest {
+                    path: &definition.path,
+                    extension: &definition.group,
+                    group,
+                    variant: placement.variant.as_deref(),
+                    level_use: H2LevelUse::Object,
+                    mode: H2LightmapMode::Dynamic,
+                    placement: H2Placement::Instance,
+                };
+                let mesh = match model_mesh(&tag_source, &source.definitions_root, &request, &mut materials, &mut scene_materials, &mut notes) {
+                    Ok((desc, parts)) => {
+                        counts.object_parts += parts;
+                        counts.object_models += 1;
+                        Some(push_mesh(out, OBJECT_LAYER, &mut local_mesh, desc))
+                    }
+                    Err(why) => {
+                        *object_failures.entry(why).or_default() += 1;
+                        None
+                    }
+                };
+                object_meshes.insert(key, mesh);
+                mesh
+            }
+        };
+        let Some(mesh) = mesh else { continue };
+        let p = placement.position;
+        let cluster = level.collision.cluster_at(object.bsps, p).map(|c| (c.bsp, c.cluster));
+        let instance = Instance {
+            mesh,
+            transform: placement_transform([p.x, p.y, p.z], placement.rotation, placement.scale_or_one()),
+            lighting: InstanceLighting::None,
+            cubemap: None,
+            fade: FadeRange::default(),
+            cluster,
+            tags: DrawableTags::OBJECT,
+            pick: PickId::object(i as u32),
+        };
+        let at = push_instance(out, OBJECT_LAYER, instance);
+        let lighting = assembly.object_lights.get(i).map(|light| light.lighting);
+        data.insert(at, H2InstanceData { lightmap: None, lighting });
+        counts.objects += 1;
+    }
+    for (why, count) in &object_failures {
+        notes.push(format!("{count} object models left out: {why}"));
+    }
+    let objects = first_object..out.scene.instances.len() as u32;
+    timings.step("halo2 objects (models loaded, passes translated)");
+
+    // 3. Skies.
     let mut skies = Vec::new();
     for (index, sky) in assembly.fog.skies.iter().enumerate() {
         let Some(sky) = sky else { continue };
@@ -405,7 +491,16 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
             (if sky.render_model_scale == 0.0 { 0.03 } else { sky.render_model_scale }, if sky.movement_scale == 0.0 { 1.0 } else { sky.movement_scale })
         };
         let placement = H2Placement::Sky { scale, rotation: sky.global_sky_rotation, movement };
-        match sky_mesh(&tag_source, &source.definitions_root, &model.path, placement, &mut materials, &mut scene_materials, &mut notes) {
+        let request = ModelRequest {
+            path: &model.path,
+            extension: "render_model",
+            group: *b"mode",
+            variant: None,
+            level_use: H2LevelUse::Sky,
+            mode: H2LightmapMode::Default,
+            placement,
+        };
+        match model_mesh(&tag_source, &source.definitions_root, &request, &mut materials, &mut scene_materials, &mut notes) {
             Ok((desc, parts)) => {
                 let mesh = push_mesh(out, SKY_LAYER, &mut local_mesh, desc);
                 let instance = Instance {
@@ -428,7 +523,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     }
     timings.step("halo2 skies (models loaded, passes translated)");
 
-    // 3. The screen quad and H2-X's passes.
+    // 4. The screen quad and H2-X's passes.
     let kit_root = source.tags_root.parent().map(std::path::Path::to_path_buf);
     let screens = kit_root.filter(|root| root.join("halo2_tag_test.exe").is_file()).map(|root| H2LevelScreens::new(&crate::core::dxbc::scan::cached(&root)));
     let mut screen_materials = Vec::new();
@@ -461,6 +556,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         screen_instance: screen,
         skies,
         structure,
+        objects,
         instances,
         z_target: z_target_stage(FREE_CAMERA_NEAR, H2_Z_FAR, FREE_CAMERA_NEAR),
         inputs: Mutex::new(None),
@@ -533,14 +629,25 @@ fn structure_mesh(
     })
 }
 
-/// A sky's render model loaded as the object preview loads it (default
-/// variant, its visible batches), each batch's shader's layer-15 passes a
-/// part: the mesh and its part count.
-fn sky_mesh(
+/// A model a level draws: its tag (a sky's `render_model`, an object's
+/// definition), the variant asked for, and what its parts draw.
+struct ModelRequest<'a> {
+    path: &'a str,
+    extension: &'a str,
+    group: [u8; 4],
+    variant: Option<&'a str>,
+    level_use: H2LevelUse,
+    mode: H2LightmapMode,
+    placement: H2Placement,
+}
+
+/// `request`'s model loaded as the object preview loads it (the variant
+/// named, else its default; the visible batches), each batch's shader's
+/// passes for the request's use a part: the mesh and its part count.
+fn model_mesh(
     tag_source: &TagSource,
     definitions_root: &std::path::Path,
-    path: &str,
-    placement: H2Placement,
+    request: &ModelRequest<'_>,
     materials: &mut Materials,
     scene_materials: &mut Vec<MaterialEntry>,
     notes: &mut Vec<String>,
@@ -551,20 +658,22 @@ fn sky_mesh(
     use crate::app::model_preview::state::ModelPreviewState;
     use crate::core::format::{TagNameIndex, TagNameIndexExt as _};
     use crate::core::source::{TagEntry, TagEntryLocation, intern_group_name};
-    let tag = crate::app::export::load_referenced_tag_from_source(tag_source, path, "render_model", *b"mode").map_err(|e| format!("{e:#}"))?;
+    let path = request.path;
+    let tag = crate::app::export::load_referenced_tag_from_source(tag_source, path, request.extension, request.group).map_err(|e| format!("{e:#}"))?;
     let names = TagNameIndex::load_game(definitions_root, blam_tags::game::GameId::Halo2).map_err(|e| format!("tag names: {e:#}"))?;
     let root = tag_source.loose_root().ok_or("not a loose kit")?;
-    let key = format!("{path}.render_model");
+    let key = format!("{path}.{}", request.extension);
     let entry = TagEntry {
         display_path: key.clone(),
-        group_tag: u32::from_be_bytes(*b"mode"),
-        group_name: Some(intern_group_name("render_model")),
+        group_tag: u32::from_be_bytes(request.group),
+        group_name: Some(intern_group_name(request.extension)),
         location: TagEntryLocation::LooseFile(root.join(key.replace('\\', "/"))),
         key,
     };
     let data = load_model_preview(&tag, &entry, &names, Some(tag_source), &PreviewLoadSettings::default())?;
     let mut state = ModelPreviewState::default();
-    reset_model_preview_selection(&mut state, &data, default_variant_index(&data));
+    let named = request.variant.and_then(|name| data.variants.iter().position(|v| v.name.eq_ignore_ascii_case(name)));
+    reset_model_preview_selection(&mut state, &data, named.or(default_variant_index(&data)));
     let preview = &data.preview;
     let mut parts = Vec::new();
     for batch_index in visible_batch_indices(preview, &state) {
@@ -573,19 +682,19 @@ fn sky_mesh(
         if material.shader_path.is_empty() || batch.index_count == 0 || u64::from(batch.index_start) + u64::from(batch.index_count) > preview.indices.len() as u64 {
             continue;
         }
-        let request = PartRequest {
+        let part = PartRequest {
             path: &material.shader_path,
-            level_use: H2LevelUse::Sky,
-            mode: H2LightmapMode::Default,
-            placement,
+            level_use: request.level_use,
+            mode: request.mode,
+            placement: request.placement,
             index_start: batch.index_start,
             index_count: batch.index_count,
             sort: None,
         };
-        parts.extend(materials.parts(scene_materials, &request, notes).into_iter().map(|(part, _)| part));
+        parts.extend(materials.parts(scene_materials, &part, notes).into_iter().map(|(part, _)| part));
     }
     if parts.is_empty() {
-        return Err("no part has a layer-15 pass that builds".to_owned());
+        return Err(format!("no part has a {:?} pass that builds", request.level_use));
     }
     let count = parts.len();
     Ok((
@@ -599,6 +708,34 @@ fn sky_mesh(
         },
         count,
     ))
+}
+
+/// A Halo 2 object definition group's tag (the definitions' group names
+/// the scenario's palettes reference).
+pub fn object_group_tag(group: &str) -> Option<[u8; 4]> {
+    Some(match group {
+        "biped" => *b"bipd",
+        "vehicle" => *b"vehi",
+        "weapon" => *b"weap",
+        "equipment" => *b"eqip",
+        "scenery" => *b"scen",
+        "crate" => *b"bloc",
+        "creature" => *b"crea",
+        "device_machine" => *b"mach",
+        "device_control" => *b"ctrl",
+        "device_light_fixture" => *b"lifi",
+        "garbage" => *b"garb",
+        _ => return None,
+    })
+}
+
+/// A placement's transform: forward, left and up from its yaw, pitch and
+/// roll (`rotate_euler`, H2-E's reading of M `0x423280`), each × its
+/// scale, then its position.
+pub fn placement_transform(position: [f32; 3], rotation: blam_tags::math::RealEulerAngles3d, scale: f32) -> [f32; 12] {
+    use blam_sim::objects::object_lights_halo2::rotate_euler;
+    let [f, l, u] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|axis| rotate_euler(rotation, axis).map(|c| c * scale));
+    [f[0], f[1], f[2], l[0], l[1], l[2], u[0], u[1], u[2], position[0], position[1], position[2]]
 }
 
 /// The scene's instances outside `structure` (a gate's control: the frame
@@ -654,7 +791,6 @@ mod tests {
     mod gate {
         use super::*;
         use blam_sim::objects::object_placement::CreationOptions;
-        use blam_sim::physics::collisions::LeafLocator as _;
         use blam_sim::scenario::scenario_constants::BspMask;
         use blam_sim::scenario::scenario_level_assembly_halo2::{Halo2AssemblyOptions, halo2_level_assembly_with};
         use blam_sim::scenario::scenario_zone_state::level_load;
@@ -672,9 +808,9 @@ mod tests {
 
         const SIZE: [u32; 2] = [640, 360];
 
-        fn draw(gpu: &crate::app::model_preview::next::gpu::Gpu, caches: &mut ResourceCaches, part: &Halo2Part, scene: &Scene, visible: &VisibleSet, view: &View) -> (Vec<u8>, FrameStats) {
+        fn draw(gpu: &crate::app::model_preview::next::gpu::Gpu, caches: &mut ResourceCaches, part: &Halo2Part, scene: &Scene, visible: &VisibleSet, view: &View, fog: bool) -> (Vec<u8>, FrameStats) {
             let targets = SceneTargets::new(gpu, SIZE);
-            let desc = part.frame();
+            let desc = part.frame_with(fog);
             let mut last = None;
             for _ in 0..24 {
                 let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, &desc, scene, visible, caches, view, encoder, &targets));
@@ -696,20 +832,33 @@ mod tests {
             pixels.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect::<std::collections::HashSet<_>>().len()
         }
 
-        /// A camera inside the level: at the first of the structure's
-        /// clusters whose bounds' centre the collision puts in a cluster,
-        /// level, looking along +x.
+        /// A camera inside the level: of the first 32 structure clusters
+        /// whose bounds' centre the collision puts in a cluster, the one
+        /// whose portal walk (level, looking along +x) sees the most
+        /// instances (a cluster centre can sit in a closet).
         fn inside(level: &Level, scene: &LevelScene) -> Option<FreeCamera> {
+            let mut best: Option<(usize, FreeCamera)> = None;
+            let mut tried = 0;
             for (i, origin) in scene.origins.iter().enumerate() {
                 let InstanceOrigin::Cluster { bsp, .. } = origin else { continue };
                 let instance = &scene.scene.instances[i];
                 let centre = scene.scene.meshes[instance.mesh.0 as usize].desc.bounds.center();
                 let point = point3d(centre);
-                if level.collision.cluster_at(BspMask::single(*bsp), point).is_some() {
-                    return Some(FreeCamera { position: point, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 });
+                if level.collision.cluster_at(BspMask::single(*bsp), point).is_none() {
+                    continue;
+                }
+                let camera = FreeCamera { position: point, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
+                let mut state = CameraClusterState::default();
+                let seen = visible_level(level, scene, &camera, SIZE, false, &mut state).visible.instances.len();
+                if best.as_ref().is_none_or(|(most, _)| seen > *most) {
+                    best = Some((seen, camera));
+                }
+                tried += 1;
+                if tried == 32 {
+                    break;
                 }
             }
-            None
+            best.map(|(_, camera)| camera)
         }
 
         /// The gate: the level loads, assembles and composes (per-pixel
@@ -753,7 +902,10 @@ mod tests {
             part.set_frame_view(view, visible.start, false);
             assert!(visible.start.is_some(), "{scenario}: the camera is in no cluster");
             let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
-            let (picture, stats) = draw(gpu, &mut caches, part, &scene.scene, &visible.visible, &view);
+            // The structure on its own (no atmospheric or sky fog pass), then
+            // the whole frame.
+            let (picture, stats) = draw(gpu, &mut caches, part, &scene.scene, &visible.visible, &view, false);
+            let (fogged, _) = draw(gpu, &mut caches, part, &scene.scene, &visible.visible, &view, true);
             let settings = part.last.lock().ok().and_then(|last| last.clone());
             println!(
                 "  frame: {} visible, {} draws, {} waiting, {} failed, {} layout mismatches, {} missing textures, {} frame textures, settings {settings:?}",
@@ -779,12 +931,30 @@ mod tests {
             assert_eq!(stats.pipelines_failed, 0, "{scenario}: {:?}", stats.errors);
             assert_eq!(stats.layout_mismatches, 0, "{scenario}");
             let colours = distinct(&picture);
+            let fogged_colours = distinct(&fogged);
+            println!("  {colours} colours without fog, {fogged_colours} with");
             assert!(colours > 64, "{scenario}: {colours} colours");
+            // The fog pass draws when the view's fog says so (the control:
+            // it changes nothing when it does not run).
+            let fog_changed = differing(&picture, &fogged);
+            let fog_on = part.last.lock().ok().and_then(|last| last.as_ref().map(|(settings, _)| settings.options.atmospheric_fog || settings.options.sky_fog)).unwrap_or(false);
+            println!("  fog: {fog_changed} pixels change, fog passes on: {fog_on}");
+            if fog_on && part.screens.is_some() {
+                assert!(fog_changed > 0, "{scenario}: the fog passes changed nothing");
+            } else {
+                assert_eq!(fog_changed, 0, "{scenario}: no fog pass ran, yet the picture changed");
+            }
             // The control: without Halo 2's structure the picture must change.
-            let (bare, _) = draw(gpu, &mut caches, part, &scene.scene, &without(&visible.visible, &part.structure), &view);
+            let (bare, _) = draw(gpu, &mut caches, part, &scene.scene, &without(&visible.visible, &part.structure), &view, false);
             let changed = differing(&picture, &bare);
             println!("  control: {changed} of {} pixels change without the structure", SIZE[0] * SIZE[1]);
             assert!(changed > (SIZE[0] * SIZE[1]) as usize / 20, "{scenario}: the structure barely shows ({changed} pixels)");
+            // Objects: how many the view keeps, and what leaving them out
+            // changes (printed: the camera need not face one).
+            let seen_objects = visible.visible.instances.iter().filter(|(i, _)| part.objects.contains(i)).count();
+            let (no_objects, _) = draw(gpu, &mut caches, part, &scene.scene, &without(&visible.visible, &part.objects), &view, false);
+            println!("  objects: {} placed, {seen_objects} in view, {} pixels change without them", counts.objects, differing(&picture, &no_objects));
+            assert!(counts.objects > 0 && counts.object_models > 0, "{scenario}: no object composed");
         }
 
         #[test]

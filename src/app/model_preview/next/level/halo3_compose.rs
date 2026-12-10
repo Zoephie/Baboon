@@ -26,6 +26,16 @@
 //!    (1) × scripted (1)` (Ares `render_view.inl:143`, set from
 //!    `get_illum_render_scale` in `render_player_view.cpp:1109`).
 //!
+//! 4. FX's particles ([`compose_effects`]): every created effect scenery
+//!    object's attached systems (as the object preview loads them, lit by
+//!    the object's `Sh9Light` through `ravi_constants`) and the skya's
+//!    weather effects (`effect_new_weather`, at the camera), each run to
+//!    `STILL_TIME`; drawn by a per-view particle stage at
+//!    [`Halo3Slot::Transparents`] with its own visible set: the scenery
+//!    always, a weather effect while the camera's cluster names its setting
+//!    (`change_pvs` takes every PVS cluster's; the view globals keep only
+//!    the camera's cluster, so the camera's alone is read).
+//!
 //! The host draws an immutable `Arc<LevelScene>`, so what changes each
 //! frame changes through interior mutability: the level state's view
 //! globals and last view (every Halo 3 material reads them per draw), and
@@ -72,7 +82,15 @@ use crate::app::model_preview::next::gpu::ShaderId;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::{DrawableTags, EntryName, MaterialPasses, PassRef, RegionMask, Scene, VertexKind};
 use crate::app::model_preview::next::scene::mesh::MeshId;
-use crate::app::model_preview::next::stages::{StageDesc, TargetDesc};
+use crate::app::model_preview::next::stages::{StageDesc, StageView, TargetDesc};
+use crate::app::model_preview::next::scene::VisibleSet;
+use crate::app::model_preview::next::effects::layer::{EffectsLayer, LayerCounts as EffectCounts, SetFeed, particle_stage};
+use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
+use crate::app::model_preview::next::effects::systems::{ParticleSet, STILL_TIME};
+use crate::app::model_preview::next::effects::weather::{halo3_weather, weather_set};
+use crate::app::model_preview::next::games::halo3::effects::skya_weather_effects;
+use crate::app::model_preview::load::TagReader;
+use blam_sim::render::render_objects_static_lighting::ravi_constants;
 
 /// Drawables of each kind in a scene (instances by tag).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -192,6 +210,35 @@ pub struct Halo3Frame {
     /// when it has exactly the count given (the rig's: object shadow, light
     /// shadow, flare occlusion after `halo3_frame`'s seven).
     pub targets: Option<(u32, Vec<TargetDesc>)>,
+    /// FX's particles, also captured by `per_view`.
+    pub effects: Option<Arc<Halo3Effects>>,
+}
+
+/// The level's particles (module doc, step 4).
+pub struct Halo3Effects {
+    /// Each effect scenery set's place and scene instances.
+    pub scenery: Vec<([f32; 3], Vec<u32>)>,
+    /// Each weather effect's skya setting and scene instances.
+    pub weather: Vec<(u16, Vec<u32>)>,
+    pub feeds: Vec<Arc<SetFeed>>,
+    pub counts: EffectCounts,
+}
+
+impl Halo3Effects {
+    /// The instances drawn while the camera's cluster has skya setting
+    /// `setting`: every effect scenery set's, and the weather of that setting.
+    pub fn drawn(&self, setting: Option<u16>) -> Vec<(u32, f32)> {
+        let scenery = self.scenery.iter().flat_map(|(_, list)| list.iter());
+        let weather = self.weather.iter().filter(|(at, _)| Some(*at) == setting).flat_map(|(_, list)| list.iter());
+        scenery.chain(weather).map(|&instance| (instance, 1.0)).collect()
+    }
+}
+
+/// The skya setting of the camera's cluster (E-H's `get_atmosphere_setting`).
+fn camera_setting(state: &Halo3LevelState) -> Option<u16> {
+    let cluster = state.view().cluster?;
+    let (_, selections) = state.clusters.iter().find(|(bsp, _)| *bsp == cluster.bsp)?;
+    selections.atmosphere.get(usize::from(cluster.cluster)).copied().flatten()
 }
 
 /// The lighting rig and what its stages are made from each view.
@@ -365,6 +412,26 @@ pub fn compose_halo3_layers(
     out.shaders = std::mem::take(&mut materials.stages);
     timings.step("patchy fog");
 
+    // 4. FX's particles (before the rig, which takes no particle as a caster).
+    let first_fx = (scene.scene.instances.len() as u32, scene.scene.meshes.len() as u32);
+    let effects = compose_effects(level, assembly, source, &mut provider, &mut scene.scene, &mut out.notes);
+    scene.record_span("effects", first_fx.0, first_fx.1);
+    if let Some(effects) = effects {
+        let effects = Arc::new(effects);
+        let (lit, depth, fx_state, made) = (targets.lit[0], targets.depth, Arc::clone(state), Arc::clone(&effects));
+        out.frame.per_view.push(Box::new(move |view: &View| {
+            let instances = made.drawn(camera_setting(&fx_state));
+            if instances.is_empty() {
+                return Vec::new();
+            }
+            let mut stage = particle_stage(lit, depth);
+            stage.view = Some(Arc::new(StageView { view: *view, visible: Some(VisibleSet { instances, objects: Vec::new() }), viewport: None }));
+            vec![(Halo3Slot::Transparents, stage)]
+        }));
+        out.frame.effects = Some(effects);
+    }
+    timings.step("effects (scenery and weather particles)");
+
     // 3. B-7's lighting rig, over every caster above.
     let (palettes, palette_warnings) = structure_marker_light_palettes_load(level, &mut provider);
     out.notes.extend(palette_warnings);
@@ -385,6 +452,66 @@ pub fn compose_halo3_layers(
     timings.step("lights, flares and the lighting rig");
     out.timings = timings.done();
     out
+}
+
+/// FX's particle sets of `level` attached to `scene` (module doc, step 4),
+/// or `None` with nothing to draw.
+fn compose_effects(
+    level: &Level,
+    assembly: &Halo3LevelAssembly,
+    source: &LevelSource,
+    provider: &mut SourceProvider,
+    scene: &mut Scene,
+    notes: &mut Vec<String>,
+) -> Option<Halo3Effects> {
+    let tag_source = source.tag_source();
+    // A still: each set at full detail, whatever the camera.
+    let mut loader = EffectSceneryLoader::new(&tag_source, source.game);
+    let mut sets: Vec<ParticleSet> = loader.sets(level, STILL_TIME, None);
+    notes.extend(loader.notes.iter().cloned());
+    for set in &mut sets {
+        if let Some(light) = set.object.and_then(|object| assembly.object_lights.get(object as usize)) {
+            set.lighting = ravi_constants(&light.light, 1.0);
+        }
+    }
+    let scenery_sets = sets.len();
+    let built = super::scene_build::starting_camera(scene).view([1280, 720]);
+    let mut weather_settings = Vec::new();
+    if let Some(skya) = &assembly.atmosphere {
+        match provider.read_tag(&skya.tag.group, &skya.tag.path) {
+            Ok(tag) => {
+                let effects = skya_weather_effects(&tag.root());
+                // Every cluster's setting: which draws is picked per view.
+                let clusters: Vec<(usize, u16)> = assembly
+                    .bsps
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(slot, bsp)| (0..bsp.atmosphere_settings.len() as u16).map(move |cluster| (slot, cluster)))
+                    .collect();
+                let reader = TagReader::new(&tag_source);
+                for weather in halo3_weather(assembly, &effects, &clusters) {
+                    match weather_set(&reader, &source.definitions_root, source.game, &weather.effect.path, built.position) {
+                        Ok(mut set) => {
+                            set.advance_to(STILL_TIME, built.position);
+                            weather_settings.push(weather.setting);
+                            sets.push(set);
+                        }
+                        Err(why) => notes.push(why),
+                    }
+                }
+            }
+            Err(error) => notes.push(format!("weather: {}: {error:?}", skya.tag.path)),
+        }
+    }
+    if sets.is_empty() {
+        return None;
+    }
+    let origins: Vec<[f32; 3]> = sets.iter().map(ParticleSet::origin).collect();
+    let layer = EffectsLayer::attach(sets, scene, &built, Some(layer_targets().depth));
+    notes.extend(layer.notes.iter().cloned());
+    let scenery = (0..scenery_sets).map(|set| (origins[set], layer.instances_of(set).to_vec())).collect();
+    let weather = weather_settings.iter().enumerate().map(|(k, &setting)| (setting, layer.instances_of(scenery_sets + k).to_vec())).collect();
+    Some(Halo3Effects { scenery, weather, feeds: layer.feeds.clone(), counts: layer.counts })
 }
 
 /// The slots a composed scene's stages sit in, for reports.
@@ -425,5 +552,95 @@ mod tests {
         assert_eq!(all, LayerCounts { objects: 1, decals: 2, decorators: 1, water: 0, patchy_fog: 0 });
         let some = LayerCounts::of(&scene, Some(&[0, 4]));
         assert_eq!(some, LayerCounts { objects: 1, ..Default::default() });
+    }
+
+    /// FX's level gate: guardian's effect scenery drawn through the Halo 3
+    /// frame changes the picture, and the control (the same frame with the
+    /// particle stage's visible set emptied) draws exactly the frame without
+    /// the particle stage. Cameras sit a few units back from each of the
+    /// first effect scenery sets, looking at it; the gate needs one that
+    /// shows its particles. Prints the counts.
+    #[test]
+    fn guardian_particles_change_the_level_picture() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::gpu::SceneTargets;
+        use crate::app::model_preview::next::harness::device;
+        use crate::app::model_preview::next::harness::shot::shoot_into;
+        use crate::app::model_preview::next::level::debug_frame::{DebugColour, engine_point, visible_level};
+        use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
+        use crate::app::model_preview::next::stages::{FrameDesc, run_frame};
+        use crate::core::game::GameId;
+        const SIZE: [u32; 2] = [640, 360];
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("levels/multi/guardian/guardian.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let Some(gpu) = device::gpu_for("guardian_particles_change_the_level_picture") else {
+            return;
+        };
+        let request = LevelRequest {
+            tags_root: tags,
+            game: GameId::Halo3,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: "levels\\multi\\guardian\\guardian".to_owned(),
+            document: None,
+            selection: None,
+        };
+        let loaded = load_level(request).expect("guardian loads");
+        let halo3 = loaded.scene.halo3.as_ref().expect("a Halo 3 level has its game frame");
+        let effects = halo3.frame.effects.as_ref().expect("guardian composes its effect scenery's particles");
+        println!("guardian effects: {:?}, {} scenery sets, {} weather", effects.counts, effects.scenery.len(), effects.weather.len());
+        assert!(effects.counts.drawn > 0, "guardian's effect scenery draws particles");
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        // The frame drawn from `camera`, the particle stage as `keep` says:
+        // 0 dropped, 1 kept, 2 kept with nothing visible.
+        let mut draw = |camera: FreeCamera, keep: u8| -> Vec<u8> {
+            let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
+            let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, true, &mut walk);
+            let mut frame: FrameDesc = loaded.scene.frame(DebugColour::Game);
+            assert!(frame.stages.iter().any(|stage| stage.name == "particles"), "the per-view particle stage is in the frame");
+            match keep {
+                0 => frame.stages.retain(|stage| stage.name != "particles"),
+                2 => {
+                    for stage in frame.stages.iter_mut().filter(|stage| stage.name == "particles") {
+                        stage.view = Some(Arc::new(StageView { view: camera.view(SIZE), visible: Some(VisibleSet::default()), viewport: None }));
+                    }
+                }
+                _ => {}
+            }
+            let targets = SceneTargets::new(gpu, SIZE);
+            let view = camera.view(SIZE);
+            let mut last = Vec::new();
+            for _ in 0..12 {
+                let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, &frame, &loaded.scene.scene, &visible.visible, &mut caches, &view, encoder, &targets));
+                let settled = shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0;
+                if keep == 1 && !shot.stats.errors.is_empty() {
+                    println!("  errors {:?}", shot.stats.errors);
+                }
+                last = shot.ldr;
+                if settled {
+                    break;
+                }
+                caches.pipelines.wait_idle();
+            }
+            last
+        };
+        let differing = |a: &[u8], b: &[u8]| a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(x, y)| x != y).count();
+        let mut best = 0;
+        for (place, _) in effects.scenery.iter().filter(|(_, list)| !list.is_empty()).take(6) {
+            let camera = FreeCamera { position: engine_point([place[0] - 6.0, place[1], place[2] + 1.5]), yaw: 0.0, pitch: -0.2, fov_y: 1.2, speed: 1.0 };
+            let with = draw(camera, 1);
+            let without = draw(camera, 0);
+            let empty = draw(camera, 2);
+            let changed = differing(&with, &without);
+            let control = differing(&empty, &without);
+            println!("  at {place:?}: particles change {changed} px; the empty control {control} px");
+            assert!(control <= 4, "the stage with nothing visible must draw nothing ({control} px differ)");
+            best = best.max(changed);
+        }
+        assert!(best >= 200, "no camera saw the particles change the picture (best {best} px)");
     }
 }

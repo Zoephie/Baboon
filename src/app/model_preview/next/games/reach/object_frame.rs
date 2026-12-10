@@ -281,10 +281,11 @@ pub(in crate::app::model_preview) fn split_by_node_maps(vertices: &[RenderModelP
     Ok(split)
 }
 
+/// `material`'s render method as the GL preview translates it (version
+/// update and reference template: [`super::materials::reach_read_method`]).
 fn read_method(reader: &TagReader, material: &RenderModelPreviewMaterial) -> Result<RenderMethod, String> {
     let extension = blam_tags::paths::group_tag_to_extension(material.shader_group).ok_or_else(|| format!("no extension for group {:08x}", material.shader_group))?;
-    let tag = reader.load(&material.shader_path, extension, material.shader_group.to_be_bytes()).map_err(|error| error.to_string())?;
-    RenderMethod::from_tag(&tag).map_err(|error| format!("{error:?}"))
+    super::materials::reach_read_method(reader, &material.shader_path, extension, material.shader_group)
 }
 
 /// An object preview's model as a scene of Reach materials.

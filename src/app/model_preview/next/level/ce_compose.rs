@@ -41,8 +41,16 @@ use crate::app::model_preview::next::games::halo_ce::decals::{PlacedDecals, ce_p
 use crate::app::model_preview::next::games::halo_ce::level_objects::{CeLevelObjects, CeObjectBuilder, ce_place_level_objects};
 use crate::app::model_preview::next::games::halo_ce::level_view::CeLevelView;
 use crate::app::model_preview::next::games::halo_ce::structure::{CeLevelPart, CeStructureBuilder, ce_bsp_structure, ce_level_frame, ce_sky_stage};
-use crate::app::model_preview::next::scene::PickId;
+use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
+use crate::app::model_preview::next::games::halo_ce::materials::{DECAL, OPAQUE, TRANSPARENT};
+use crate::app::model_preview::next::games::halo_ce::structure::{DIFFUSE, IMMEDIATE, LIGHTMAP, TRANSPARENT_WATER, structure_layout};
+use crate::app::model_preview::next::gpu::{ShaderId, VertexLayoutId};
+use crate::app::model_preview::next::level::debug_frame::material_colour;
+use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture, SortLayer, StorageData};
+use crate::app::model_preview::next::scene::{EntryName, MaterialPasses, PassRef, PickId, VertexKind};
 use crate::app::model_preview::next::stages::FrameDesc;
+use crate::app::model_preview::next::stages::plain::PlainMaterial;
 
 /// The pick kind of a decal batch's instances.
 pub const DECAL_PICK_KIND: u8 = 8;
@@ -86,6 +94,84 @@ impl CePart {
     /// The camera of this frame (the level view calls it each frame).
     pub fn update(&self, level: &Level, view: &View) {
         self.view.update(level, view);
+    }
+}
+
+/// The game entries a CE level's materials answer, in the order a
+/// material's vertex layout is looked up by.
+const GAME_ENTRIES: [EntryName; 7] = [LIGHTMAP, DIFFUSE, OPAQUE, DECAL, TRANSPARENT, IMMEDIATE, TRANSPARENT_WATER];
+
+/// The layout of the meshes `material` draws, from its first game entry,
+/// when that layout feeds the plain stage (position, normal and uv at
+/// locations 0, 1 and 2).
+fn game_layout(material: &dyn MaterialPasses) -> Option<VertexLayoutId> {
+    let layout = GAME_ENTRIES.iter().find_map(|&entry| material.pass(entry, VertexKind::World))?.layout;
+    [structure_layout().id(), skinned_layout().id()].contains(&layout).then_some(layout)
+}
+
+/// A CE material that also answers the debug colourings' plain entries
+/// (as Reach's `StructureMaterial` and Halo 3's level materials do), drawn
+/// on its own meshes' vertices.
+struct CeDebugEntries {
+    inner: Arc<dyn MaterialPasses>,
+    plain: PlainMaterial,
+    layout: VertexLayoutId,
+}
+
+fn is_plain(entry: EntryName) -> bool {
+    entry.0.starts_with("plain_")
+}
+
+impl MaterialPasses for CeDebugEntries {
+    fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+        if is_plain(entry) {
+            return self.plain.pass(entry, vertex).map(|pass| PassRef { layout: self.layout, ..pass });
+        }
+        self.inner.pass(entry, vertex)
+    }
+
+    fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
+        if is_plain(entry) { self.plain.textures(entry) } else { self.inner.textures(entry) }
+    }
+
+    fn uniforms(&self, entry: EntryName) -> Vec<u8> {
+        if is_plain(entry) { self.plain.uniforms(entry) } else { self.inner.uniforms(entry) }
+    }
+
+    fn merges_instances(&self, entry: EntryName) -> bool {
+        is_plain(entry) || self.inner.merges_instances(entry)
+    }
+
+    fn draw_block(&self, entry: EntryName, draw: &DrawContext<'_>) -> Option<Vec<u8>> {
+        if is_plain(entry) { None } else { self.inner.draw_block(entry, draw) }
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        self.inner.stage(id).or_else(|| self.plain.stage(id))
+    }
+
+    fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
+        if is_plain(entry) { self.plain.textures(entry) } else { self.inner.draw_textures(entry, draw) }
+    }
+
+    fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+        if is_plain(entry) { self.plain.uniforms(entry) } else { self.inner.draw_uniforms(entry, draw) }
+    }
+
+    fn draw_storage(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<StorageData> {
+        if is_plain(entry) { Vec::new() } else { self.inner.draw_storage(entry, draw) }
+    }
+
+    fn blend_constant(&self, entry: EntryName) -> Option<[f64; 4]> {
+        if is_plain(entry) { None } else { self.inner.blend_constant(entry) }
+    }
+
+    fn sort_layer(&self) -> SortLayer {
+        self.inner.sort_layer()
+    }
+
+    fn sort_offset(&self) -> f32 {
+        self.inner.sort_offset()
     }
 }
 
@@ -154,6 +240,28 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
     }
     let environments = part.structure.len();
     let transparent_passes = part.transparent.len();
+    // The debug colourings on the game's own vertices: every material whose
+    // mesh feeds the plain stage's locations (structure and object records:
+    // position 0, normal 1, base uv 2) answers the plain entries too, with
+    // its index's flat colour. Decal batches (no normal) answer none.
+    // The sky's materials stay out: placed per view, its mesh at the
+    // identity would fill the debug picture.
+    let sky_materials: std::collections::HashSet<u32> = objects
+        .skies
+        .iter()
+        .flat_map(|(_, instances)| instances.iter())
+        .filter_map(|&i| part.scene.instances.get(i as usize))
+        .flat_map(|instance| part.scene.meshes[instance.mesh.0 as usize].desc.parts.iter().map(|p| p.material.0))
+        .collect();
+    for (index, entry) in part.scene.materials.iter_mut().enumerate() {
+        if sky_materials.contains(&(index as u32)) {
+            continue;
+        }
+        if let Some(layout) = game_layout(entry.passes.as_ref()) {
+            let plain = PlainMaterial::new(material_colour(index as u32));
+            entry.passes = Arc::new(CeDebugEntries { inner: Arc::clone(&entry.passes), plain, layout });
+        }
+    }
     timings.step("ce scene origins");
     let ce = CePart {
         view,
@@ -180,6 +288,7 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::model_preview::next::scene::bounds::{cross, dot, normalize, sub};
     use crate::app::model_preview::next::scene::{DrawableTags, VisibleSet};
 
     /// The kit's levels the gates load: (scenario, name).
@@ -226,6 +335,27 @@ mod tests {
             fov_y: 0.0,
             speed: 1.0,
         }
+    }
+
+    /// Which way the structure's triangles wind toward their front: +1 when
+    /// `(b − a) × (c − a)` points along the stored vertex normal (the
+    /// 76-byte structure records, normal at byte 12), −1 when against.
+    fn structure_winding(scene: &LevelScene, structure_instances: u32) -> f32 {
+        let float = |bytes: &[u8], at: usize| bytes.get(at..at + 4).map_or(0.0, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        let mut sum = 0.0f32;
+        for instance in scene.scene.instances.iter().take(structure_instances as usize) {
+            let desc = &scene.scene.meshes[instance.mesh.0 as usize].desc;
+            if desc.layout.stride != crate::app::model_preview::next::games::halo_ce::structure::STRUCTURE_STRIDE {
+                continue;
+            }
+            let stride = desc.layout.stride as usize;
+            let read = |vertex: u32, offset: usize| [0, 1, 2].map(|k| float(&desc.vertices, vertex as usize * stride + offset + 4 * k));
+            for tri in desc.indices.chunks_exact(3).take(256) {
+                let (a, b, c) = (read(tri[0], 0), read(tri[1], 0), read(tri[2], 0));
+                sum += dot(cross(sub(b, a), sub(c, a)), read(tri[0], 12));
+            }
+        }
+        if sum >= 0.0 { 1.0 } else { -1.0 }
     }
 
     /// The scene's instances of `tags` whose cluster is set.
@@ -286,7 +416,7 @@ mod tests {
             levels += 1;
             let ce = scene.ce.as_ref().expect("a CE part");
             let objects = tagged(&scene, DrawableTags::OBJECT);
-            let decals = tagged(&scene, DrawableTags::DECAL);
+            let decal_instances = tagged(&scene, DrawableTags::DECAL).len();
             eprintln!(
                 "NOTE {name}: {} instances ({} structure), {} environments, {} transparent passes, {} objects placed ({} models, {} materials), {} skies, {} decals in {} batches; {:?}",
                 scene.scene.instances.len(),
@@ -307,6 +437,9 @@ mod tests {
             if ce.structure_instances == 0 || ce.environments == 0 {
                 failures.push(format!("{name}: no structure composed"));
                 continue;
+            }
+            if ce.decals.decals > 0 && decal_instances == 0 {
+                failures.push(format!("{name}: {} decals placed in no cluster", ce.decals.decals));
             }
             if objects.is_empty() {
                 failures.push(format!("{name}: no object placed in a cluster"));
@@ -390,19 +523,44 @@ mod tests {
                 sky_changed |= sky > 100;
             }
 
-            // Above the first decal batch, looking down.
-            if let Some(&decal) = decals.first() {
-                let instance = &scene.scene.instances[decal as usize];
-                let bounds = scene.scene.meshes[instance.mesh.0 as usize].desc.bounds;
-                let camera = camera_at(bounds.center(), [0.05, 0.05, 1.0], bounds.radius().max(0.25) * 3.0 + 0.5);
+            // In front of the largest decal, along its face's front side:
+            // a batch's bounds span its cluster, so aiming at them (as this
+            // gate first did) put the camera tens of units off, outside the
+            // structure, where every decal is sub-pixel or hidden. The front
+            // side is the side the structure's own winding calls front
+            // (`structure_winding`, both culled CCW by the game). The objects
+            // stay out of both frames so none stands in the way.
+            let assembly = &ce.view.assembly;
+            let chosen = assembly
+                .decals
+                .meshes
+                .iter()
+                .filter(|m| m.indices.len() >= 3 && !m.vertices.is_empty())
+                .max_by(|a, b| a.radius.total_cmp(&b.radius));
+            if let Some(mesh) = chosen {
+                let count = mesh.vertices.len() as f32;
+                let center = mesh.vertices.iter().fold([0.0f32; 3], |sum, v| [0, 1, 2].map(|k| sum[k] + v.position[k] / count));
+                let corner = |k: usize| mesh.vertices[mesh.indices[k] as usize].position;
+                let winding = structure_winding(&scene, ce.structure_instances);
+                let face = normalize(cross(sub(corner(1), corner(0)), sub(corner(2), corner(0)))).map(|c| c * winding);
+                let toward = assembly.decals.runtime.get(mesh.runtime_decal as usize).map_or(0.0, |rd| -dot(face, rd.direction));
+                eprintln!(
+                    "NOTE {name}: decal {} (layer {}, blend {}, radius {}), front face · −projection {toward:.3} (positive: wound as the structure is)",
+                    mesh.definition.path, mesh.layer, mesh.blend_function, mesh.radius
+                );
+                let camera = camera_at(center, face, mesh.radius.max(0.1) * 2.5 + 0.3);
                 let view = camera.view(SIZE);
                 ce.update(&level, &view);
                 let frame = ce.frame();
-                let all = VisibleSet { instances: (0..scene.scene.instances.len() as u32).map(|i| (i, 1.0)).collect(), objects: Vec::new() };
-                let (with, stats) = draw(&frame, &all, &view);
+                let keep = |tags: DrawableTags| !tags.intersects(DrawableTags::OBJECT);
+                let with_decals = VisibleSet {
+                    instances: (0..scene.scene.instances.len() as u32).filter(|&i| keep(scene.scene.instances[i as usize].tags)).map(|i| (i, 1.0)).collect(),
+                    objects: Vec::new(),
+                };
+                let (with, stats) = draw(&frame, &with_decals, &view);
                 check(&stats, "decal view", &mut failures);
                 let without = VisibleSet {
-                    instances: all.instances.iter().copied().filter(|&(i, _)| !scene.scene.instances[i as usize].tags.intersects(DrawableTags::DECAL)).collect(),
+                    instances: with_decals.instances.iter().copied().filter(|&(i, _)| !scene.scene.instances[i as usize].tags.intersects(DrawableTags::DECAL)).collect(),
                     objects: Vec::new(),
                 };
                 let (bare, _) = draw(&frame, &without, &view);
@@ -410,7 +568,7 @@ mod tests {
                 eprintln!("NOTE {name}: the decals change {changed} pixels");
                 decal_changed |= changed > 20;
             } else if !ce.decals.instances.is_empty() {
-                failures.push(format!("{name}: decal batches placed in no cluster"));
+                failures.push(format!("{name}: decal batches but no decal mesh"));
             }
         }
         if levels == 0 {

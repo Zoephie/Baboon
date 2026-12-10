@@ -21,6 +21,7 @@
 
 pub mod cache;
 pub mod camera;
+pub mod effects;
 pub mod games;
 pub mod gpu;
 #[cfg(test)]

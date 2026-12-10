@@ -79,13 +79,15 @@ impl DrawableTags {
     /// A full-screen quad a game's frame draws in its own stage (Halo 2's
     /// fog, bloom and gamma passes: H2-B).
     pub const SCREEN: DrawableTags = DrawableTags(1 << 20);
+    /// Particle quads (FX): effect scenery, weather and flock particles.
+    pub const PARTICLES: DrawableTags = DrawableTags(1 << 16);
     /// What a level's rig adds only for its own stages: never drawn by the
     /// frame's stages, never picked.
     pub const RIG: DrawableTags =
         Self::SHADOW_CASTER.union(Self::SHADOW_VOLUME).union(Self::LIGHT_VOLUME).union(Self::FLARE);
     pub const ALL: DrawableTags = DrawableTags(u32::MAX);
     /// Every named bit, for the test that keeps them apart.
-    pub const NAMED: [DrawableTags; 15] = [
+    pub const NAMED: [DrawableTags; 16] = [
         Self::STRUCTURE,
         Self::INSTANCE,
         Self::SKY,
@@ -101,6 +103,7 @@ impl DrawableTags {
         Self::FLARE,
         Self::DECAL_BUMP,
         Self::SCREEN,
+        Self::PARTICLES,
     ];
 
     pub const fn union(self, other: DrawableTags) -> DrawableTags {

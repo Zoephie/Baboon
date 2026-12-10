@@ -287,11 +287,10 @@ fn names_past(preview: &RenderModelPreview, spare: usize) -> bool {
     preview.vertices.iter().any(|vertex| vertex.node_indices.iter().zip(vertex.node_weights).any(|(index, weight)| weight > 0.0 && index.max(0.0) as usize >= spare))
 }
 
-/// `material`'s render method, read from the kit.
+/// `material`'s render method as the GL preview translates it.
 fn read_method(reader: &TagReader, material: &RenderModelPreviewMaterial) -> Result<RenderMethod, String> {
     let extension = blam_tags::paths::group_tag_to_extension(material.shader_group).ok_or_else(|| format!("no extension for group {:08x}", material.shader_group))?;
-    let tag = reader.load(&material.shader_path, extension, material.shader_group.to_be_bytes()).map_err(|error| error.to_string())?;
-    RenderMethod::from_tag(&tag).map_err(|error| format!("{error:?}"))
+    super::materials::reach_read_method(reader, &material.shader_path, extension, material.shader_group)
 }
 
 #[cfg(test)]

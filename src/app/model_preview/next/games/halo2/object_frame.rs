@@ -472,11 +472,15 @@ pub(super) mod tests {
             const TOLERANCE: f32 = 1.5 / 255.0;
 
             fn draw_scene(gpu: &Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, built: &H2ObjectScene, view: &View) -> (Vec<u8>, FrameStats) {
+                draw_in(gpu, caches, desc, &built.scene, view)
+            }
+
+            fn draw_in(gpu: &Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, scene: &Scene, view: &View) -> (Vec<u8>, FrameStats) {
                 let targets = SceneTargets::new(gpu, SHOT_SIZE);
-                let visible = built.visible();
+                let visible = VisibleSet { instances: vec![(0, 1.0)], objects: Vec::new() };
                 let mut last = None;
                 for _ in 0..8 {
-                    let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, desc, &built.scene, &visible, caches, view, encoder, &targets));
+                    let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, desc, scene, &visible, caches, view, encoder, &targets));
                     let settled = shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0;
                     last = Some((shot.ldr, shot.stats));
                     if settled {
@@ -499,6 +503,69 @@ pub(super) mod tests {
                     }
                 }
                 (union, matched)
+            }
+
+            /// Where the misses are (LV-2, as B-5 broke Halo 3's down): the
+            /// pixels only the GL picture draws, only ours draws, and both draw
+            /// but differ; then per preview material, the differing pixels that
+            /// leaving that material's parts out changes (its shader and the
+            /// layers of its passes), largest first.
+            #[allow(clippy::too_many_arguments)]
+            fn breakdown(model: &str, built: &H2ObjectScene, frame: &ModelGpuFrame, gpu: &Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, view: &View, gl: &[u8], ours: &[u8], background: [u8; 3]) {
+                let drawn = |pixel: &[u8]| pixel[..3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1);
+                let tolerance = (TOLERANCE * 255.0).floor() as u8;
+                let differs = |at: usize| gl[at * 4..at * 4 + 4].iter().zip(&ours[at * 4..at * 4 + 4]).any(|(x, y)| x.abs_diff(*y) > tolerance);
+                let (mut gl_only, mut ours_only, mut both) = (0usize, 0usize, 0usize);
+                for at in 0..ours.len() / 4 {
+                    if !differs(at) {
+                        continue;
+                    }
+                    match (drawn(&gl[at * 4..at * 4 + 4]), drawn(&ours[at * 4..at * 4 + 4])) {
+                        (true, false) => gl_only += 1,
+                        (false, true) => ours_only += 1,
+                        _ => both += 1,
+                    }
+                }
+                eprintln!("NOTE {model}: misses: {gl_only} only the GL preview draws, {ours_only} only ours draws, {both} both draw and differ");
+                let mut owners: Vec<usize> = built.materials.iter().map(|(owner, _)| *owner).collect();
+                owners.sort_unstable();
+                owners.dedup();
+                let mut counted = vec![false; ours.len() / 4];
+                let mut lines = Vec::new();
+                for owner in owners {
+                    let desc_mesh = &built.scene.meshes[0].desc;
+                    let parts = desc_mesh
+                        .parts
+                        .iter()
+                        .filter(|part| built.materials.get(part.material.0 as usize).is_none_or(|(o, _)| *o != owner))
+                        .cloned()
+                        .collect();
+                    let scene = Scene {
+                        meshes: vec![MeshEntry { desc: MeshDesc { parts, ..desc_mesh.clone() } }],
+                        instances: built.scene.instances.clone(),
+                        objects: Vec::new(),
+                        materials: built.materials.iter().map(|(_, material)| MaterialEntry { passes: material.clone() }).collect(),
+                        constants: Default::default(),
+                        bounds: built.scene.bounds,
+                    };
+                    let (missing, _) = draw_in(gpu, caches, desc, &scene, view);
+                    let mut owned = 0;
+                    for (at, seen) in counted.iter_mut().enumerate() {
+                        if !*seen && ours[at * 4..at * 4 + 4] != missing[at * 4..at * 4 + 4] {
+                            *seen = true;
+                            owned += usize::from(differs(at));
+                        }
+                    }
+                    if owned > 0 {
+                        let path = frame.preview.materials.get(owner).map_or("?", |known| known.shader_path.as_str());
+                        let entries: Vec<&str> = built.materials.iter().filter(|(o, _)| *o == owner).map(|(_, m)| m.entry().0).collect();
+                        lines.push((owned, format!("{path} {entries:?}")));
+                    }
+                }
+                lines.sort_by(|a, b| b.0.cmp(&a.0));
+                for (owned, line) in lines.iter().take(12) {
+                    eprintln!("NOTE {model}:   {owned} differing pixels: {line}");
+                }
             }
 
             #[test]
@@ -547,6 +614,9 @@ pub(super) mod tests {
                         whole.max,
                         100.0 * drawn
                     );
+                    if drawn < DRAWN_MATCH {
+                        breakdown(model, &built, frame, gpu, &mut caches, &desc, &view, &gl, &ours, background);
+                    }
                     let mut turned = frame.clone();
                     turned.camera.yaw += 0.3;
                     built.bake(&turned, SHOT_SIZE);

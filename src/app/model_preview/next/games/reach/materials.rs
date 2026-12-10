@@ -198,6 +198,28 @@ pub fn reach_entries(entry_points: &[String], blend: Gen3Blend) -> Option<Vec<(E
     Some(entries)
 }
 
+/// The render method at `path` as the GL preview resolves it for Reach
+/// before it translates (`materials::resolve`): `version_update` (Reach runs
+/// it on every `shader` it loads; old Spartan helmets keep a `misc` option
+/// that otherwise turns every map on them by a radian) and the `reference`
+/// template laid under it (tool's `postprocess_as_child`, 0x141166270).
+/// Reading the tag's own options alone translates another permutation than
+/// the GL preview's (the spartans gate's helmet).
+pub(in crate::app::model_preview) fn reach_read_method(reader: &crate::app::model_preview::load::TagReader, path: &str, extension: &str, group: u32) -> Result<RenderMethod, String> {
+    use crate::app::model_preview::gen3::materials::{reference_shader, shader_version_update};
+    let tag = reader.load(path, extension, group.to_be_bytes()).map_err(|error| format!("{path}: {error}"))?;
+    let mut method = RenderMethod::from_tag(&tag).map_err(|error| format!("{path}: {error:?}"))?;
+    if reader.rules().gen3.reference_shaders
+        && let Some(definition) = reader.render_method_definition(&method.definition_path)
+    {
+        shader_version_update(&mut method, &definition);
+        let mut cache = HashMap::new();
+        let reference = reference_shader(reader, &method, path, &definition, &mut cache);
+        method.apply_reference_shader(&definition, reference.as_deref());
+    }
+    Ok(method)
+}
+
 /// What a Reach level's globals hold for an object drawn from `view`, lit by
 /// `light` (its probe; the default sample's where it has none), by uniform
 /// name: `reach_frame_value`'s rules with a level's light in place of the

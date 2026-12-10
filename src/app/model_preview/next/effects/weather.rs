@@ -1,0 +1,503 @@
+//! Weather.
+//!
+//! **Halo 3 and ODST** (`c_atmosphere_fog_interface::change_pvs`, Ares
+//! `sky_atm/atmosphere.cpp:1001-1131`): single-screen, every cluster active
+//! in the camera's PVS whose atmosphere palette entry names a setting with a
+//! `Weather effect` starts that effect once per setting index
+//! (`effect_new_weather`, attached to the camera), however many clusters
+//! share it; a setting no active cluster names has its effect deleted. So
+//! weather draws where the PVS holds a weathered cluster and nowhere else.
+//! [`weather_for_clusters`] picks the effects (B-8's `weather_effects`);
+//! [`weather_set`] reads one as the GL preview reads an attached effect, on
+//! a stand-in object whose one attachment is the effect (the object
+//! definition from the game's own schema, nothing else set), its locations
+//! at the object's origin, and the set follows the camera.
+//!
+//! **Halo CE** (`weather_particle_systems_render`, MCC `0x531430`; blam-sim
+//! `effects::weather_halo1`): the fog region or cluster the camera is in
+//! picks a `weather palette` entry; its system's still population fills a
+//! box around the camera, clipped to the view and kept out of the weather
+//! polyhedra. [`CeWeatherLayer`] draws those sprites as screen-facing quads
+//! of the type's sprite bitmap in its framebuffer blend.
+//!
+//! **Reach**: weather is `rain_definition` through the scenario's `weather
+//! palette` (1-reach §9), which the research did not trace; not drawn.
+//!
+//! Not done (named): Halo CE's `parallel to direction` and `perpendicular to
+//! direction` render modes draw screen facing; its `subtract` and `component
+//! min` blends draw alpha blended; `nonlinear tint` and the fade modes are
+//! not read; a type whose sequence has no sprites draws its whole first
+//! bitmap; under water the weather still draws.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use blam_sim::effects::weather_halo1::{WeatherParticleType, WeatherPolyhedron, WeatherSprite, WeatherTypePopulation, weather_sprites_for_view, weather_still_population};
+use blam_sim::scenario::scenario_level_assembly::Halo3LevelAssembly;
+use blam_sim::scenario::scenario_level_assembly_halo1::{Halo1BspAssembly, Halo1LevelAssembly};
+use blam_sim::structures::structure_bsp_constants::ClusterReference;
+use blam_sim::tag_files::TagRef;
+use blam_tags::bitmap::BitmapDefinition;
+use blam_tags::{TagFieldData, TagFile, TagReferenceData};
+
+use super::layer::{PARTICLES, add_part, placeholder_mesh};
+use super::material::{CornerFeed, MaterialFeed, ParticleMaterial};
+use super::shader::pack_corners;
+use super::systems::{ParticleSet, view_frame_of};
+use crate::app::model_preview::common::fields::elements;
+use crate::app::model_preview::common::marker::MarkerFrame;
+use crate::app::model_preview::common::sprites::screen_axes;
+use crate::app::model_preview::common::view::ViewFrame;
+use crate::app::model_preview::data::RenderModelPreviewMarker;
+use crate::app::model_preview::effects::marker_name;
+use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
+use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::next::camera::View;
+use crate::app::model_preview::next::games::halo3::effects::{WeatherEffect, weather_effects};
+use crate::app::model_preview::next::scene::bounds::{Aabb, translation};
+use crate::app::model_preview::next::scene::material::{MaterialEntry, StorageData};
+use crate::app::model_preview::next::scene::{MaterialId, Scene};
+use crate::app::model_preview::particles::{ParticleCorner, SpriteShader, read_particles, sprite_frame};
+use crate::core::game::GameId;
+use crate::core::shader_translate::SamplerKind;
+
+// ---------------------------------------------------------------- Halo 3, ODST
+
+/// The weather `change_pvs` starts for the `active` clusters (each a slot in
+/// the assembly's BSPs and a cluster index), where `setting` gives a
+/// cluster's atmosphere setting index: one effect per distinct setting that
+/// has one, in the order first met.
+pub fn weather_for_clusters(setting: impl Fn(usize, u16) -> Option<u16>, effects: &[Option<TagRef>], active: &[(usize, u16)]) -> Vec<WeatherEffect> {
+    weather_effects(effects, active.iter().map(|&(bsp, cluster)| setting(bsp, cluster)))
+}
+
+/// [`weather_for_clusters`] over a Halo 3 or ODST assembly's per-cluster
+/// settings (E-H's `atmosphere_settings`).
+pub fn halo3_weather(assembly: &Halo3LevelAssembly, effects: &[Option<TagRef>], active: &[(usize, u16)]) -> Vec<WeatherEffect> {
+    let setting = |bsp: usize, cluster: u16| assembly.bsps.get(bsp).and_then(|b| b.atmosphere_settings.get(usize::from(cluster)).copied().flatten());
+    weather_for_clusters(setting, effects, active)
+}
+
+/// An object of `game` that attaches `effect` and nothing else: the object
+/// definition from the game's schema under `definitions`, one `attachments`
+/// element whose type is the effect, at no marker, under no function.
+pub(in crate::app::model_preview) fn stand_in_object(definitions: &Path, game: GameId, effect: &str) -> Result<TagFile, String> {
+    let schema = definitions.join(game.as_str()).join("object.json");
+    let mut tag = TagFile::new(&schema).map_err(|error| format!("{}: {error}", schema.display()))?;
+    {
+        let mut root = tag.root_mut();
+        let mut field = root.field_mut("attachments").ok_or("the object definition has no attachments")?;
+        let mut block = field.as_block_mut().ok_or("the object's attachments are not a block")?;
+        block.add_element();
+    }
+    tag.root_mut()
+        .field_path_mut("attachments[0]/type")
+        .ok_or("an attachment has no type")?
+        .set(TagFieldData::TagReference(TagReferenceData { group_tag_and_name: Some((u32::from_be_bytes(*b"effe"), effect.to_owned())) }))
+        .map_err(|_| "the attachment's type would not take the effect".to_owned())?;
+    Ok(tag)
+}
+
+/// A marker at the object's origin for each name `effect`'s locations use
+/// (and the attachment's own, no name), so every location lands there.
+fn origin_markers(reader: &TagReader, effect: &str) -> Result<Vec<RenderModelPreviewMarker>, String> {
+    let tag = reader.load(effect, "effect", *b"effe").map_err(|error| error.to_string())?;
+    let mut names = vec![String::new()];
+    for location in elements(tag.root(), "locations") {
+        let name = marker_name(location, "marker name");
+        if !names.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
+            names.push(name);
+        }
+    }
+    Ok(names
+        .into_iter()
+        .map(|name| RenderModelPreviewMarker {
+            name,
+            node_index: 0,
+            position: [0.0; 3],
+            axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            scale: 1.0,
+            only_under: None,
+        })
+        .collect())
+}
+
+/// `effect`'s systems as the GL preview reads an attached effect, on a stand-in
+/// object at `camera`, following the camera (module doc).
+pub(in crate::app::model_preview) fn weather_set(reader: &TagReader, definitions: &Path, game: GameId, effect: &str, camera: [f32; 3]) -> Result<ParticleSet, String> {
+    let object = stand_in_object(definitions, game, effect)?;
+    let markers = origin_markers(reader, effect)?;
+    let frame = |marker: &RenderModelPreviewMarker| (MarkerFrame { axes: marker.axes, position: marker.position, node: marker.node_index, bind: None }, 0);
+    let systems: Vec<_> = read_particles(reader, &object, 0, &markers, frame).into_iter().map(Arc::new).collect();
+    if systems.is_empty() {
+        return Err(format!("weather {effect}: no particle system read"));
+    }
+    let mut set = ParticleSet::new(format!("weather {effect}"), systems, translation(camera));
+    set.follows_camera = true;
+    // Nothing for the weather to land on but the structure, which the
+    // particles do not collide with here: a ground far below.
+    set.ground = -1.0e9;
+    Ok(set)
+}
+
+// ---------------------------------------------------------------- Halo CE
+
+/// A Halo CE framebuffer blend function as the gen3 blend that draws it.
+fn ce_blend(function: u8) -> Gen3Blend {
+    match function {
+        1 => Gen3Blend::Multiply,
+        2 => Gen3Blend::DoubleMultiply,
+        3 => Gen3Blend::Additive,
+        6 => Gen3Blend::Maximum,
+        7 => Gen3Blend::MultiplyAdd,
+        // alpha blend; subtract and component min are not ported.
+        _ => Gen3Blend::AlphaBlend,
+    }
+}
+
+/// A weather type's look: its sprite bitmap in its blend, and its
+/// sequences' sprite frames (left, top, width, height).
+struct CeWeatherLook {
+    shader: SpriteShader,
+    frames: Vec<Vec<[f32; 4]>>,
+}
+
+/// `t`'s look, or why it has none.
+fn ce_weather_look(reader: &TagReader, t: &WeatherParticleType) -> Result<CeWeatherLook, String> {
+    let bitmap = t.sprite_bitmap.as_ref().ok_or("no sprite bitmap")?;
+    let tag = reader.load(&bitmap.path, "bitmap", *b"bitm").map_err(|error| error.to_string())?;
+    let definition = BitmapDefinition::from_tag(&tag);
+    let first = definition.sequences.iter().find_map(|sequence| sequence.sprites.first().map(|sprite| sprite.bitmap_index));
+    let first = first.or_else(|| definition.sequences.first().map(|sequence| sequence.first_bitmap_index.max(0))).unwrap_or(0);
+    // Only the sprites on the one bitmap the look binds.
+    let frames: Vec<Vec<[f32; 4]>> = definition
+        .sequences
+        .iter()
+        .map(|sequence| sequence.sprites.iter().filter(|sprite| sprite.bitmap_index == first).map(sprite_frame).collect())
+        .collect();
+    let image = read_gen3_bitmap(reader, &bitmap.path, first, SamplerKind::Texture2D).ok_or("the sprite bitmap did not decode")?;
+    let shader = SpriteShader { base_map: Some(image), samplers: [None; 4], ..SpriteShader::plain(ce_blend(t.blend_function)) };
+    Ok(CeWeatherLook { shader, frames })
+}
+
+/// The quads of `sprites` (`weather_sprites_for_view`'s) of `population`,
+/// screen facing in `view`, each its particle's radius, turn, sprite frame
+/// and colour, its alpha times its depth fade: a triangle list.
+pub(in crate::app::model_preview) fn ce_weather_corners(
+    population: &WeatherTypePopulation,
+    sprites: &[WeatherSprite],
+    frames: &[Vec<[f32; 4]>],
+    view: &ViewFrame,
+) -> Vec<ParticleCorner> {
+    let mut corners = Vec::with_capacity(sprites.len() * 6);
+    let normal = view.forward.map(|axis| -axis);
+    for sprite in sprites {
+        let Some(particle) = population.particles.get(sprite.particle) else { continue };
+        let (sin, cos) = particle.rotation.sin_cos();
+        let (side, lift) = screen_axes(cos, sin, view);
+        let frame = frames
+            .get(particle.sequence)
+            .filter(|sequence| !sequence.is_empty())
+            .map_or([0.0, 0.0, 1.0, 1.0], |sequence| sequence[(particle.sprite.max(0.0) as usize) % sequence.len()]);
+        let [left, top, width, height] = frame;
+        let [alpha, red, green, blue] = particle.color;
+        let color = [red, green, blue, alpha * sprite.fade];
+        let radius = particle.radius;
+        let corner = |x: f32, y: f32| {
+            let place = std::array::from_fn(|k| sprite.position[k] + (side[k] * x + lift[k] * y) * radius);
+            let billboard = [(x + 1.0) * 0.5, (1.0 - y) * 0.5];
+            let uv = [left + width * billboard[0], top + height * billboard[1]];
+            ParticleCorner { place, sprite: uv, next_sprite: uv, billboard, color, normal, ..ParticleCorner::default() }
+        };
+        for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            corners.push(corner(x, y));
+        }
+    }
+    corners
+}
+
+/// One weather type: its definition, still population and sprite frames.
+struct CeWeatherType {
+    definition: WeatherParticleType,
+    population: WeatherTypePopulation,
+    frames: Vec<Vec<[f32; 4]>>,
+}
+
+/// The drawn palette entry's types, their corners per view: placed around
+/// the camera (`weather_sprites_for_view`), clipped to the view's sides and
+/// kept out of the BSP's weather polyhedra.
+pub struct CeWeatherFeed {
+    types: Vec<CeWeatherType>,
+    polyhedra: Vec<WeatherPolyhedron>,
+    cache: Mutex<(Option<View>, Vec<StorageData>)>,
+}
+
+impl CeWeatherFeed {
+    /// Every type's corners for `view`.
+    fn corners_for(&self, view: &View) -> Vec<Vec<ParticleCorner>> {
+        let frame = view_frame_of(view);
+        // The frustum's four sides (`View::frustum`'s first four, facing out:
+        // inside where n·p − d < 0).
+        let sides: Vec<[f32; 4]> = view.frustum().into_iter().take(4).collect();
+        self.types
+            .iter()
+            .map(|kind| {
+                let sprites = weather_sprites_for_view(&kind.definition, &kind.population, frame.eye, frame.forward, &sides, &self.polyhedra);
+                ce_weather_corners(&kind.population, &sprites, &kind.frames, &frame)
+            })
+            .collect()
+    }
+}
+
+impl CornerFeed for CeWeatherFeed {
+    fn corners(&self, part: usize, view: &View) -> StorageData {
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if cache.0.as_ref() != Some(view) {
+            let parts = self.corners_for(view).iter().map(|corners| StorageData::new(Arc::from(pack_corners(corners)))).collect();
+            *cache = (Some(*view), parts);
+        }
+        cache.1.get(part).cloned().unwrap_or_else(|| StorageData::new(Arc::from(Vec::new())))
+    }
+}
+
+/// Halo CE's weather for a camera's cluster (module doc).
+pub struct CeWeatherLayer {
+    /// The palette entry drawn and its BSP's slot in the assembly, `None`
+    /// where the camera's region and cluster name none.
+    pub palette: Option<(usize, u16)>,
+    pub feed: Option<Arc<CeWeatherFeed>>,
+    instances: Vec<u32>,
+    /// What was left out, and why.
+    pub notes: Vec<String>,
+}
+
+/// The assembly's BSP that holds `cluster`, and its slot.
+fn bsp_of(assembly: &Halo1LevelAssembly, cluster: ClusterReference) -> Option<(usize, &Halo1BspAssembly)> {
+    assembly.bsps.iter().enumerate().find(|(_, bsp)| bsp.index == cluster.bsp)
+}
+
+impl CeWeatherLayer {
+    /// The weather a camera at `camera` in `cluster` sees, its population
+    /// drawn from `seed`: a material, placeholder mesh and instance per type
+    /// into `scene` (tagged [`PARTICLES`], drawn by the particle stage, at
+    /// most one quad per particle). Halo CE's weather fades by distance,
+    /// not against the depth, so it reads none.
+    pub(in crate::app::model_preview) fn build(
+        reader: &TagReader,
+        assembly: &Halo1LevelAssembly,
+        cluster: ClusterReference,
+        camera: [f32; 3],
+        seed: u32,
+        scene: &mut Scene,
+    ) -> Self {
+        let mut layer = Self { palette: None, feed: None, instances: Vec::new(), notes: Vec::new() };
+        let (palette, _under_water) = assembly.weather_palette_for_view(cluster, camera);
+        let (Some(palette), Some((slot, bsp))) = (palette, bsp_of(assembly, cluster)) else {
+            return layer;
+        };
+        layer.palette = Some((slot, palette));
+        let Some(system) = bsp.weather_systems.get(usize::from(palette)).copied().flatten().and_then(|index| assembly.weather_systems.get(index)) else {
+            layer.notes.push(format!("weather palette entry {palette} has no system"));
+            return layer;
+        };
+        let mut types = Vec::new();
+        let mut shaders = Vec::new();
+        for (definition, population) in system.types.iter().zip(weather_still_population(system, camera[2], seed)) {
+            match ce_weather_look(reader, definition) {
+                Ok(look) => {
+                    shaders.push((look.shader, population.particles.len()));
+                    types.push(CeWeatherType { definition: definition.clone(), population, frames: look.frames });
+                }
+                Err(why) => layer.notes.push(format!("weather type {}: {why}", definition.name)),
+            }
+        }
+        let feed = Arc::new(CeWeatherFeed { types, polyhedra: bsp.weather_polyhedra.clone(), cache: Mutex::new((None, Vec::new())) });
+        let reach = Aabb { min: camera, max: camera };
+        for (part, (shader, particles)) in shaders.into_iter().enumerate() {
+            let fed = MaterialFeed { feed: Arc::clone(&feed) as Arc<dyn CornerFeed>, part, sort_offset: 0.0 };
+            scene.materials.push(MaterialEntry { passes: Arc::new(ParticleMaterial::new(Arc::new(shader), [[0.0; 4]; 10], 0.0, None, fed)) });
+            let material = MaterialId(scene.materials.len() as u32 - 1);
+            let capacity = (particles * 6) as u32;
+            layer.instances.push(add_part(scene, placeholder_mesh(capacity, material, camera, reach), Some((cluster.bsp, cluster.cluster))));
+        }
+        layer.feed = Some(feed);
+        layer
+    }
+
+    /// The layer's instances, for a frame's visible set (the weather follows
+    /// the camera: no fixed bounds to cull by).
+    pub fn instances(&self) -> Vec<(u32, f32)> {
+        self.instances.iter().map(|&instance| (instance, 1.0)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blam_sim::effects::weather_halo1::WeatherSystemDefinition;
+
+    fn tag(path: &str) -> TagRef {
+        TagRef { group: "effect".into(), path: path.into() }
+    }
+
+    /// Weather starts for the clusters the PVS holds whose setting has an
+    /// effect, once per setting, and for no other: a PVS of unweathered
+    /// clusters starts none, and a cluster outside the PVS adds nothing.
+    #[test]
+    fn weather_draws_where_the_active_clusters_say() {
+        // BSP slot 0: clusters 0 and 1 snow (setting 1), 2 clear (setting 0),
+        // 3 none; slot 1: cluster 0 rain (setting 2).
+        let settings: Vec<Vec<Option<u16>>> = vec![vec![Some(1), Some(1), Some(0), None], vec![Some(2)]];
+        let setting = |bsp: usize, cluster: u16| settings.get(bsp).and_then(|b| b.get(usize::from(cluster)).copied().flatten());
+        let effects = vec![None, Some(tag("snow")), Some(tag("rain"))];
+        let snow = weather_for_clusters(setting, &effects, &[(0, 0), (0, 1), (0, 2)]);
+        assert_eq!(snow, vec![WeatherEffect { setting: 1, effect: tag("snow") }], "two snowy clusters start one snow");
+        assert!(weather_for_clusters(setting, &effects, &[(0, 2), (0, 3)]).is_empty(), "clear clusters start nothing");
+        let both = weather_for_clusters(setting, &effects, &[(1, 0), (0, 3), (0, 1)]);
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[0].effect, tag("rain"), "in the order first met");
+        assert!(weather_for_clusters(setting, &effects, &[(0, 9), (5, 0)]).is_empty(), "no such cluster, no weather");
+    }
+
+    fn snow() -> (WeatherSystemDefinition, WeatherTypePopulation) {
+        let t = WeatherParticleType {
+            name: "flakes".into(),
+            fade_distance: [0.0, 1.0, 3.5, 4.5],
+            fade_height: [-500.0, -499.0, 500.0, 600.0],
+            particle_count: (4.0, 4.0),
+            particle_radius: (0.2, 0.3),
+            color_lower: [0.5, 1.0, 1.0, 1.0],
+            color_upper: [0.5, 1.0, 1.0, 1.0],
+            sequences: vec![(1, false)],
+            ..WeatherParticleType::default()
+        };
+        let system = WeatherSystemDefinition { tag: TagRef::default(), types: vec![t] };
+        let population = weather_still_population(&system, 0.0, 1).remove(0);
+        (system, population)
+    }
+
+    /// Each visible flake is one screen-facing quad around its place, its
+    /// radius out along the view's axes, its alpha faded; a shelter around
+    /// the camera leaves no quad.
+    #[test]
+    fn ce_weather_quads_face_the_screen_where_it_is_not_sheltered() {
+        let (system, population) = snow();
+        let view = ViewFrame { eye: [0.1, 0.1, 0.1], forward: [1.0, 0.0, 0.0], right: [0.0, -1.0, 0.0], up: [0.0, 0.0, 1.0] };
+        let sprites = weather_sprites_for_view(&system.types[0], &population, view.eye, view.forward, &[], &[]);
+        assert!(!sprites.is_empty());
+        let frames = vec![vec![[0.5, 0.0, 0.5, 0.5]]];
+        let corners = ce_weather_corners(&population, &sprites, &frames, &view);
+        assert_eq!(corners.len(), sprites.len() * 6);
+        for (quad, sprite) in corners.chunks(6).zip(&sprites) {
+            let particle = &population.particles[sprite.particle];
+            for corner in quad {
+                let off: Vec<f32> = (0..3).map(|k| corner.place[k] - sprite.position[k]).collect();
+                assert!(off[0].abs() < 1e-5, "facing the screen: no depth offset");
+                let reach = (off[1] * off[1] + off[2] * off[2]).sqrt();
+                assert!((reach - particle.radius * 2f32.sqrt()).abs() < 1e-4, "a corner sits √2 radii out");
+                assert!((0.5..=1.0).contains(&corner.sprite[0]) && (0.0..=0.5).contains(&corner.sprite[1]), "inside its frame");
+                assert!((corner.color[3] - 0.5 * sprite.fade).abs() < 1e-6);
+            }
+        }
+        let shelter = WeatherPolyhedron {
+            center: [0.0; 3],
+            radius: 1.0,
+            planes: vec![[1.0, 0.0, 0.0, -100.0], [-1.0, 0.0, 0.0, -100.0], [0.0, 1.0, 0.0, -100.0], [0.0, -1.0, 0.0, -100.0], [0.0, 0.0, 1.0, -100.0], [0.0, 0.0, -1.0, -100.0]],
+        };
+        let sheltered = weather_sprites_for_view(&system.types[0], &population, view.eye, view.forward, &[], &[shelter]);
+        assert!(ce_weather_corners(&population, &sheltered, &frames, &view).is_empty());
+    }
+
+    #[test]
+    fn ce_blends_map_to_their_gen3_draws() {
+        assert_eq!(ce_blend(0), Gen3Blend::AlphaBlend);
+        assert_eq!(ce_blend(3), Gen3Blend::Additive);
+        assert_eq!(ce_blend(1), Gen3Blend::Multiply);
+        assert_ne!(ce_blend(3), ce_blend(0));
+    }
+
+    /// Snowbound's sky names weather; its clusters are counted by whether
+    /// their setting starts any, and a stand-in object reads the snow as
+    /// particle systems that run, follow the camera and draw around it.
+    #[test]
+    fn snowbound_weather_starts_and_follows_the_camera() {
+        use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use crate::app::model_preview::next::games::halo3::effects::skya_weather_effects;
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::effects::layer::EffectsLayer;
+        use crate::app::model_preview::next::effects::shader::CORNER_BYTES;
+        use crate::app::model_preview::next::effects::systems::STILL_TIME;
+        use crate::app::model_preview::next::stages::desc::TargetRef;
+        use blam_tags::math::RealPoint3d;
+        use blam_sim::scenario::scenario_level_assembly::halo3_level_assembly;
+        use blam_sim::tag_files::TagProvider as _;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("levels/multi/snowbound/snowbound.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let request = LevelRequest {
+            tags_root: tags.clone(),
+            game: GameId::Halo3,
+            definitions_root: definitions.clone(),
+            scenario: "levels\\multi\\snowbound\\snowbound".to_owned(),
+            document: None,
+            selection: None,
+        };
+        let loaded = load_level(request).expect("snowbound loads");
+        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let assembly = halo3_level_assembly(&loaded.level, &mut provider);
+        let skya = assembly.atmosphere.as_ref().expect("snowbound has an atmosphere").tag.clone();
+        let skya = provider.read_tag(&skya.group, &skya.path).expect("the sky reads");
+        let effects = skya_weather_effects(&skya.root());
+        let mut weathered = 0;
+        let mut clear = 0;
+        let mut first = None;
+        for (slot, bsp) in assembly.bsps.iter().enumerate() {
+            for cluster in 0..bsp.atmosphere_settings.len() as u16 {
+                let started = halo3_weather(&assembly, &effects, &[(slot, cluster)]);
+                if started.is_empty() {
+                    clear += 1;
+                } else {
+                    weathered += 1;
+                    first = first.or_else(|| started.first().cloned());
+                }
+            }
+        }
+        println!("snowbound: {} settings with weather, {weathered} clusters weathered, {clear} clear", effects.iter().flatten().count());
+        let snow = first.expect("some cluster of snowbound starts its weather");
+        let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
+        let reader = TagReader::new(&source);
+        let camera = [0.0, 0.0, 10.0];
+        let mut set = weather_set(&reader, &definitions, GameId::Halo3, &snow.effect.path, camera).expect("the snow reads");
+        set.advance_to(STILL_TIME, camera);
+        println!("snowbound: {} has {} systems", snow.effect.path, set.len());
+        let looking = |eye: [f32; 3]| FreeCamera { position: RealPoint3d { x: eye[0], y: eye[1], z: eye[2] }, yaw: 0.0, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([640, 360]);
+        let mut scene = Scene::default();
+        let layer = EffectsLayer::attach(vec![set], &mut scene, &looking(camera), Some(TargetRef::Depth));
+        println!("snowbound: {:?}, notes {:?}", layer.counts, layer.notes);
+        assert!(!layer.instances().is_empty(), "the snow has systems to draw");
+        // Every drawn part's corners for a view, by the material's own feed.
+        let places = |view: &View| -> Vec<[f32; 3]> {
+            let feed = &layer.feeds[0];
+            (0..feed.with_set(|set| set.len()))
+                .flat_map(|part| {
+                    let data = feed.corners(part, view);
+                    data.bytes.chunks_exact(CORNER_BYTES).map(|v| std::array::from_fn(|k| f32::from_le_bytes(v[k * 4..k * 4 + 4].try_into().expect("four bytes")))).collect::<Vec<[f32; 3]>>()
+                })
+                .collect()
+        };
+        let here = places(&looking(camera));
+        println!("snowbound: {} corners", here.len());
+        assert!(!here.is_empty(), "the snow draws at the still's moment");
+        let mean = |points: &[[f32; 3]]| -> [f32; 3] { std::array::from_fn(|k| points.iter().map(|p| p[k]).sum::<f32>() / points.len() as f32) };
+        let moved = [camera[0] + 100.0, camera[1], camera[2]];
+        let there = places(&looking(moved));
+        let (a, b) = (mean(&here), mean(&there));
+        assert!((b[0] - a[0] - 100.0).abs() < 1.0, "the weather follows the camera: {a:?} then {b:?}");
+    }
+}

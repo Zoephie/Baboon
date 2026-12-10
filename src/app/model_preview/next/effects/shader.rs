@@ -1,0 +1,560 @@
+//! The particle program on wgpu: the GL preview's `particle.vert` and
+//! `particle.frag` (`particles/gl.rs`, `ParticleGl::draw`) in WGSL, with what
+//! the GL preview does on the processor moved into the vertex stage, so one
+//! pipeline serves every view.
+//!
+//! - The corners (`ParticleCorner`, built per view on the processor by the GL
+//!   preview's own `ParticleField::vertices`) reach the vertex stage as a
+//!   storage buffer the material gives per draw ([`CORNER_FLOATS`] floats
+//!   each, read by `vertex_index`); the mesh is a placeholder of as many
+//!   indices as the set can draw, and indices past the buffer's corners
+//!   collapse to nothing. The scene a level view draws is immutable, so its
+//!   meshes cannot be rebuilt per view; a draw's own buffer can.
+//! - The GL preview projects each corner on the processor (`particle_floats`,
+//!   `clip_position`); here the stage projects the corner's world place by
+//!   the per-draw header's view-projection (with the GL depth fix-up and the
+//!   y turn every pass of the renderer applies).
+//! - A distortion corner's screen lean (`screen_lean`, the two clip
+//!   positions' difference after the divide, none at or behind the eye) is
+//!   taken from its two world sides the same way.
+//! - The soft fade's `view_depth` reads the frame's depth through the view's
+//!   own clip z and w along its forward axis ([`depth_terms`]), so it holds
+//!   for the level's direct depth and for the object view's GL form alike.
+//!
+//! Not drawn here (the material leaves them out): Halo 2's frame distortion
+//! (`effect_shader_alphablend_distortion`, which reads a copy of the frame)
+//! and gen3 distortion particles, which the GL preview draws to a distortion
+//! target of their own (`SpriteStage::Distortions`) that the renderer does
+//! not have yet.
+
+use std::sync::{Arc, LazyLock};
+
+use crate::app::model_preview::common::image::ImageTexels;
+use crate::app::model_preview::gen3::pipeline::probe_particle_light;
+use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use crate::app::model_preview::next::camera::View;
+use crate::app::model_preview::next::camera::projection::{DepthConvention, mat_vec};
+use crate::app::model_preview::next::gpu::ShaderId;
+use crate::app::model_preview::next::scene::EntryName;
+use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
+use crate::app::model_preview::particles::{ParticleAlbedo, ParticleCorner, SpriteShader};
+
+/// The entry point particle materials answer.
+pub const PARTICLE_ENTRY: EntryName = EntryName("fx_particles");
+
+/// Floats in one corner as the storage buffer holds it: place 3, sprite 2,
+/// next sprite 2, billboard 2, colour 4, extra 3, the two lean sides 3 + 3,
+/// normal 3.
+pub const CORNER_FLOATS: usize = 25;
+/// Bytes in one corner.
+pub const CORNER_BYTES: usize = CORNER_FLOATS * 4;
+/// Where each of a corner's fields starts, in floats, in [`pack_corner`]'s
+/// order (the vertex stage reads these offsets).
+pub const CORNER_OFFSETS: [usize; 9] = [0, 3, 5, 7, 9, 13, 16, 19, 22];
+/// Bytes of the material's part of the block, after the 96-byte header:
+/// nine vectors, the probe light's three rows and the ten lighting constants.
+pub const BLOCK_BYTES: usize = (9 + 3 + 10) * 16;
+
+/// The placeholder mesh's layout: one float per index, which the vertex
+/// stage does not read (it reads the draw's corners by `vertex_index`).
+pub fn particle_layout() -> VertexLayout {
+    VertexLayout { stride: 4, attributes: vec![VertexAttribute { location: 0, format: VertexFormat::Float32, offset: 0 }] }
+}
+
+/// `corner` appended to `out` in [`CORNER_OFFSETS`]' order.
+pub(in crate::app::model_preview) fn pack_corner(corner: &ParticleCorner, out: &mut Vec<u8>) {
+    let [lean_u, lean_v] = corner.lean;
+    let floats = corner
+        .place
+        .iter()
+        .chain(&corner.sprite)
+        .chain(&corner.next_sprite)
+        .chain(&corner.billboard)
+        .chain(&corner.color)
+        .chain(&corner.extra)
+        .chain(&lean_u)
+        .chain(&lean_v)
+        .chain(&corner.normal);
+    for value in floats {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+}
+
+/// `corners` as the storage buffer's bytes.
+pub(in crate::app::model_preview) fn pack_corners(corners: &[ParticleCorner]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(corners.len() * CORNER_BYTES);
+    for corner in corners {
+        pack_corner(corner, &mut bytes);
+    }
+    bytes
+}
+
+/// How the program's `view_depth` turns a depth-buffer value back into a
+/// distance along the view: the clip z and w of the eye (`b`, `e`) and their
+/// change one world unit ahead (`a`, `c`), as `[a, b, c, e]`. Both are affine
+/// along the forward axis, so `q = (a·t + b) / (c·t + e)` inverts to
+/// `t = (b − q·e) / (q·c − a)`.
+pub fn depth_terms(view: &View) -> [f32; 4] {
+    let vp = view.view_projection();
+    let p = view.position;
+    let f = view.forward;
+    let at = mat_vec(&vp, [p[0], p[1], p[2], 1.0]);
+    let ahead = mat_vec(&vp, [p[0] + f[0], p[1] + f[1], p[2] + f[2], 1.0]);
+    [ahead[2] - at[2], at[2], ahead[3] - at[3], at[3]]
+}
+
+/// The distance along the view a depth-buffer value `window` stands for, as
+/// the program's `view_depth` computes it.
+pub fn view_depth(terms: [f32; 4], depth: DepthConvention, window: f32) -> f32 {
+    let q = match depth {
+        DepthConvention::Direct => window,
+        DepthConvention::GlFixup => window * 2.0 - 1.0,
+    };
+    let [a, b, c, e] = terms;
+    (b - q * e) / (q * c - a)
+}
+
+/// The material's part of a particle draw's block (std140, after the header),
+/// as `ParticleGl::draw` sets its uniforms: `look`'s option values, its
+/// exposure-added light at `stops`, the soft fade's range where the frame's
+/// depth is bound (`depth_fade`), the view's depth terms, Reach's probe light
+/// and the ten lighting constants.
+pub(in crate::app::model_preview) fn particle_block(look: &SpriteShader, lighting: &[[f32; 4]; 10], stops: f32, depth_fade: bool, view: &View) -> Vec<u8> {
+    let flag = f32::from;
+    let constants = look.constants;
+    let fade = if depth_fade { look.depth_fade.unwrap_or(0.0) } else { 0.0 };
+    let unsigned = look.base_map.as_ref().is_some_and(|(_, texels, _)| *texels != ImageTexels::Signed);
+    let contrast = look.smooth_contrast();
+    let [add_r, add_g, add_b] = look.add(stops);
+    let [tint_r, tint_g, tint_b] = constants.tint;
+    let [scale, offset] = contrast.unwrap_or([0.0; 2]);
+    let light = probe_particle_light();
+    let row = |v: [f32; 3]| [v[0], v[1], v[2], 0.0];
+    let vectors: [[f32; 4]; 12] = [
+        [look.albedo as i32 as f32, flag(look.black_point), flag(look.blend == Gen3Blend::Multiply), flag(look.lit_pixels)],
+        [flag(look.blend == Gen3Blend::PreMultiplied), flag(look.alpha_test), flag(unsigned), flag(contrast.is_some())],
+        [tint_r, tint_g, tint_b, look.distortion.unwrap_or(0.0)],
+        [constants.modulation, constants.alpha_modulation, fade, look.sphere_warp.unwrap_or(0.0)],
+        [add_r, add_g, add_b, look.palette_shift.unwrap_or(0.0)],
+        constants.base_xform,
+        constants.second_xform,
+        [flag(look.plasma_second_sprite), flag(look.unit_particle_alpha), scale, offset],
+        depth_terms(view),
+        row(light.direction),
+        row(light.bright),
+        row(light.dark),
+    ];
+    let mut bytes = Vec::with_capacity(BLOCK_BYTES);
+    for value in vectors.iter().chain(lighting.iter()).flatten() {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+/// The program, with each albedo option's number written in.
+const PARTICLE_WGSL: &str = r#"
+struct Draw {
+    view_proj: mat4x4<f32>,
+    eye: vec4<f32>,
+    // x: 1 when the matrix writes OpenGL depth; y, z: the viewport; w: time.
+    params: vec4<f32>,
+    // albedo, black point, multiply, lit
+    mode0: vec4<f32>,
+    // premultiplied, alpha test, unsigned base map, per-pixel smooth
+    mode1: vec4<f32>,
+    // tint, distortion scale
+    tint: vec4<f32>,
+    // modulation, alpha modulation, depth fade range, sphere warp
+    shape: vec4<f32>,
+    // the added light, palette shift
+    add: vec4<f32>,
+    base_xform: vec4<f32>,
+    second_xform: vec4<f32>,
+    // plasma reads its second noise at the second sprite, unit particle alpha, contrast scale, offset
+    mode2: vec4<f32>,
+    // the view's clip z and w along its forward axis: a, b, c, e
+    depth: vec4<f32>,
+    reach_light: array<vec4<f32>, 3>,
+    lighting: array<vec4<f32>, 10>,
+};
+@group(0) @binding(0) var<uniform> draw: Draw;
+@group(1) @binding(0) var base_map: texture_2d<f32>;
+@group(1) @binding(1) var base_sampler: sampler;
+@group(1) @binding(2) var alpha_map: texture_2d<f32>;
+@group(1) @binding(3) var alpha_sampler: sampler;
+@group(1) @binding(4) var palette_map: texture_2d<f32>;
+@group(1) @binding(5) var palette_sampler: sampler;
+@group(1) @binding(6) var second_map: texture_2d<f32>;
+@group(1) @binding(7) var second_sampler: sampler;
+@group(1) @binding(8) var scene_depth: texture_2d<f32>;
+
+const ALBEDO_DIFFUSE_BILLBOARD_ALPHA: i32 = $DIFFUSE_BILLBOARD_ALPHA;
+const ALBEDO_DIFFUSE_SPRITE_ALPHA: i32 = $DIFFUSE_SPRITE_ALPHA;
+const ALBEDO_PALETTE: i32 = $PALETTE;
+const ALBEDO_PALETTE_BILLBOARD_ALPHA: i32 = $PALETTE_BILLBOARD_ALPHA;
+const ALBEDO_PALETTE_SPRITE_ALPHA: i32 = $PALETTE_SPRITE_ALPHA;
+const ALBEDO_DIFFUSE_MODULATED: i32 = $DIFFUSE_MODULATED;
+const ALBEDO_PALETTE_GLOW: i32 = $PALETTE_GLOW;
+const ALBEDO_PALETTE_PLASMA: i32 = $PALETTE_PLASMA;
+const ALBEDO_H2_TINT: i32 = $H2_TINT;
+const ALBEDO_H2_MULTIPLY_ADD: i32 = $H2_MULTIPLY_ADD;
+const ALBEDO_PALETTE_2D_PLASMA: i32 = $PALETTE_2D_PLASMA;
+
+@group(2) @binding(0) var<storage, read> corners: array<f32>;
+
+fn corner2(at: u32) -> vec2<f32> {
+    return vec2<f32>(corners[at], corners[at + 1u]);
+}
+
+fn corner3(at: u32) -> vec3<f32> {
+    return vec3<f32>(corners[at], corners[at + 1u], corners[at + 2u]);
+}
+
+fn corner4(at: u32) -> vec4<f32> {
+    return vec4<f32>(corners[at], corners[at + 1u], corners[at + 2u], corners[at + 3u]);
+}
+
+struct VsOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) sprite: vec2<f32>,
+    @location(1) next_sprite: vec2<f32>,
+    @location(2) billboard: vec2<f32>,
+    @location(3) color: vec4<f32>,
+    @location(4) extra: vec3<f32>,
+    @location(5) lean: vec4<f32>,
+    @location(6) normal: vec3<f32>,
+};
+
+// `screen_lean`: how far, in half the screen, a side leans; none at or
+// behind the eye.
+fn screen_lean(base: vec4<f32>, reach: vec4<f32>) -> vec2<f32> {
+    if (base.w <= 1e-6 || reach.w <= 1e-6) {
+        return vec2<f32>(0.0);
+    }
+    return (reach.xy / reach.w - base.xy / base.w) * 0.5;
+}
+
+@vertex
+fn vs_particle(@builtin(vertex_index) index: u32) -> VsOut {
+    var out: VsOut;
+    // Indices past the draw's corners collapse, whole triangles at a time,
+    // to one point outside the view.
+    if (index >= arrayLength(&corners) / $CORNER_FLOATSu) {
+        out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        return out;
+    }
+    let at = index * $CORNER_FLOATSu;
+    let place = corner3(at + $AT_PLACEu);
+    var clip = draw.view_proj * vec4<f32>(place, 1.0);
+    let lean_u = screen_lean(clip, draw.view_proj * vec4<f32>(place + corner3(at + $AT_LEAN_Uu), 1.0));
+    let lean_v = screen_lean(clip, draw.view_proj * vec4<f32>(place + corner3(at + $AT_LEAN_Vu), 1.0));
+    if (draw.params.x > 0.5) {
+        clip.z = (clip.z + clip.w) * 0.5;
+    }
+    clip.y = -clip.y;
+    out.clip = clip;
+    out.sprite = corner2(at + $AT_SPRITEu);
+    out.next_sprite = corner2(at + $AT_NEXT_SPRITEu);
+    out.billboard = corner2(at + $AT_BILLBOARDu);
+    out.color = corner4(at + $AT_COLORu);
+    out.extra = corner3(at + $AT_EXTRAu);
+    out.lean = vec4<f32>(lean_u, lean_v);
+    out.normal = corner3(at + $AT_NORMALu);
+    return out;
+}
+
+// The distance along the view a depth-buffer value stands for.
+fn view_depth(window: f32) -> f32 {
+    var q = window;
+    if (draw.params.x > 0.5) {
+        q = window * 2.0 - 1.0;
+    }
+    let t = draw.depth;
+    return (t.y - q * t.w) / (q * t.z - t.x);
+}
+
+// `sample_diffuse`; `other` is the second sprite, which only the plasmas read.
+fn albedo_at(sprite: vec2<f32>, other: vec2<f32>, billboard: vec2<f32>, row: f32, particle_alpha: f32, depth_fade: f32) -> vec4<f32> {
+    let albedo = i32(draw.mode0.x + 0.5);
+    let external_alpha = particle_alpha * depth_fade;
+    if (albedo == ALBEDO_DIFFUSE_MODULATED) {
+        let diffuse = textureSample(base_map, base_sampler, sprite);
+        let brightness = dot(diffuse.rgb, diffuse.rgb) / sqrt(3.0);
+        return vec4<f32>(diffuse.rgb * mix(draw.tint.xyz, vec3<f32>(1.0), vec3<f32>(draw.shape.x * brightness)), diffuse.a);
+    }
+    if (albedo == ALBEDO_PALETTE_GLOW) {
+        let ramp = textureSample(base_map, base_sampler, sprite).g;
+        let glow = row * ramp;
+        return vec4<f32>(clamp(draw.tint.xyz * glow * pow(2.0, glow * 6.0), vec3<f32>(0.0), vec3<f32>(1.0)), ramp);
+    }
+    if (albedo == ALBEDO_PALETTE_PLASMA || albedo == ALBEDO_PALETTE_2D_PLASMA) {
+        var second = sprite;
+        if (draw.mode2.x > 0.5) {
+            second = other;
+        }
+        let noise_a = textureSample(base_map, base_sampler, sprite * draw.base_xform.xy + draw.base_xform.zw).r;
+        let noise_b = textureSample(second_map, second_sampler, second * draw.second_xform.xy + draw.second_xform.zw).r;
+        let alpha = textureSample(alpha_map, alpha_sampler, billboard).a;
+        if (albedo == ALBEDO_PALETTE_2D_PLASMA) {
+            var index = clamp(abs(noise_a - noise_b), 0.0, 1.0);
+            index = clamp(index + (1.0 - alpha * particle_alpha) * draw.add.w, 0.0, 1.0);
+            return vec4<f32>(textureSample(palette_map, palette_sampler, vec2<f32>(index, depth_fade)).rgb, alpha);
+        }
+        let index = clamp(abs(noise_a - noise_b) + (1.0 - alpha * external_alpha) * draw.shape.y, 0.0, 1.0);
+        return vec4<f32>(textureSample(palette_map, palette_sampler, vec2<f32>(index, row)).rgb, alpha);
+    }
+    let base = textureSample(base_map, base_sampler, sprite);
+    var tone = base;
+    if (albedo >= ALBEDO_PALETTE && albedo <= ALBEDO_PALETTE_SPRITE_ALPHA) {
+        var index = clamp(base.r + (1.0 - depth_fade * particle_alpha) * draw.add.w, 0.0, 1.0);
+        if (draw.add.w == 0.0) {
+            index = base.r;
+        }
+        tone = textureSample(palette_map, palette_sampler, vec2<f32>(index, row));
+    }
+    if (albedo == ALBEDO_DIFFUSE_BILLBOARD_ALPHA || albedo == ALBEDO_PALETTE_BILLBOARD_ALPHA) {
+        tone.a = textureSample(alpha_map, alpha_sampler, billboard).a;
+    } else if (albedo == ALBEDO_DIFFUSE_SPRITE_ALPHA || albedo == ALBEDO_PALETTE_SPRITE_ALPHA) {
+        tone.a = textureSample(alpha_map, alpha_sampler, sprite).a;
+    }
+    return tone;
+}
+
+@fragment
+fn fs_particle(i: VsOut) -> @location(0) vec4<f32> {
+    let albedo = i32(draw.mode0.x + 0.5);
+    var depth_fade = 1.0;
+    if (draw.shape.z > 0.0) {
+        let size = vec2<i32>(textureDimensions(scene_depth));
+        let texel = clamp(vec2<i32>(i.clip.xy), vec2<i32>(0), size - vec2<i32>(1));
+        let scene = textureLoad(scene_depth, texel, 0).r;
+        let behind = view_depth(scene) - view_depth(i.clip.z);
+        depth_fade = clamp(behind / draw.shape.z, 0.0, 1.0);
+    }
+    // Reach's `calc_warp` `sphere`: both sprites pushed out toward the rim.
+    let rim = i.billboard * 2.0 - 1.0;
+    var warp = vec2<f32>(0.0);
+    if (draw.shape.w != 0.0) {
+        warp = rim * dot(rim, rim) * dot(rim, rim) * draw.shape.w;
+    }
+    let sprite = i.sprite + warp;
+    let next_sprite = i.next_sprite + warp;
+    // Reach's beams sample with a `particle_alpha` of 1.
+    var particle_alpha = i.color.a;
+    if (draw.mode2.y > 0.5) {
+        particle_alpha = 1.0;
+    }
+    let first = albedo_at(sprite, next_sprite, i.billboard, i.extra.y, particle_alpha, depth_fade);
+    let second = albedo_at(next_sprite, sprite, i.billboard, i.extra.y, particle_alpha, depth_fade);
+    var color = mix(first, second, vec4<f32>(i.extra.x));
+    color.a = color.a * depth_fade;
+    if (draw.mode0.y > 0.5) {
+        let black = i.extra.z;
+        let middle = (black + 1.0) * 0.5;
+        color.a = middle * clamp((color.a - black) / (middle - black), 0.0, 1.0) + clamp(color.a - middle, 0.0, 1.0);
+    }
+    if (draw.mode1.y > 0.5) {
+        if (color.a < 0.5) {
+            discard;
+        }
+        color.a = 1.0;
+    }
+    if (albedo == ALBEDO_H2_TINT) {
+        var fourth = color.rgb * color.rgb;
+        fourth = fourth * fourth;
+        let toward = mix(fourth, color.rgb, i.color.rgb);
+        color = vec4<f32>(mix(toward, color.rgb * i.color.rgb, vec3<f32>(draw.shape.x)), color.a * i.color.a);
+    } else if (albedo == ALBEDO_H2_MULTIPLY_ADD) {
+        color = vec4<f32>(color.rgb * i.color.rgb * i.color.a, color.a * i.color.a);
+    } else {
+        color = color * i.color;
+    }
+    if (draw.mode0.w > 0.5) {
+        let ambient = 0.886227 * draw.lighting[0].xyz;
+        let n = normalize(i.normal);
+        let a = n * n.yzx;
+        let b = vec4<f32>(n * n, 1.0 / 3.0);
+        let first_order = vec3<f32>(dot(n, draw.lighting[1].xyz), dot(n, draw.lighting[2].xyz), dot(n, draw.lighting[3].xyz));
+        let second_order = vec3<f32>(dot(a, draw.lighting[4].xyz), dot(a, draw.lighting[5].xyz), dot(a, draw.lighting[6].xyz));
+        let third_order = vec3<f32>(dot(b, draw.lighting[7]), dot(b, draw.lighting[8]), dot(b, draw.lighting[9]));
+        let full = ambient - 2.0 * 0.511664 * first_order - 2.0 * 0.429043 * second_order - 0.429043 * third_order;
+        color = vec4<f32>(color.rgb * mix(ambient, full, vec3<f32>(color.a)) / 3.1415926535, color.a);
+    }
+    if (draw.mode1.w > 0.5) {
+        // Reach's `per_pixel_smooth`: from the probe's dark to its bright.
+        let cosine = dot(normalize(i.normal), draw.reach_light[0].xyz);
+        let toward = pow(clamp(cosine * draw.mode2.z + draw.mode2.w, 0.0, 1.0), 3.0);
+        color = vec4<f32>(color.rgb * mix(draw.reach_light[2].xyz, draw.reach_light[1].xyz, vec3<f32>(toward)), color.a);
+    }
+    if (draw.mode0.z > 0.5) {
+        color = vec4<f32>(mix(vec3<f32>(1.0), color.rgb, vec3<f32>(color.a)), color.a);
+    } else {
+        color = vec4<f32>(color.rgb + draw.add.xyz, color.a);
+    }
+    // `convert_to_render_target_premultiplied_alpha`.
+    if (draw.mode1.x > 0.5 && albedo != ALBEDO_H2_MULTIPLY_ADD) {
+        color = vec4<f32>(color.rgb * color.a, color.a);
+    }
+    return color;
+}
+"#;
+
+/// The program's source, each albedo option's number written in from the
+/// option it stands for.
+pub fn particle_wgsl() -> String {
+    let numbers = [
+        ("$DIFFUSE_BILLBOARD_ALPHA", ParticleAlbedo::DiffuseBillboardAlpha),
+        ("$DIFFUSE_SPRITE_ALPHA", ParticleAlbedo::DiffuseSpriteAlpha),
+        // Before `$PALETTE`, which is a prefix of these.
+        ("$PALETTE_BILLBOARD_ALPHA", ParticleAlbedo::PaletteBillboardAlpha),
+        ("$PALETTE_SPRITE_ALPHA", ParticleAlbedo::PaletteSpriteAlpha),
+        ("$PALETTE_GLOW", ParticleAlbedo::PaletteGlow),
+        ("$PALETTE_PLASMA", ParticleAlbedo::PalettePlasma),
+        ("$PALETTE_2D_PLASMA", ParticleAlbedo::Palette2dPlasma),
+        ("$PALETTE", ParticleAlbedo::Palette),
+        ("$DIFFUSE_MODULATED", ParticleAlbedo::DiffuseModulated),
+        ("$H2_TINT", ParticleAlbedo::BrightTint),
+        ("$H2_MULTIPLY_ADD", ParticleAlbedo::MultiplyAdd),
+    ];
+    let text = numbers.iter().fold(PARTICLE_WGSL.to_owned(), |text, (name, albedo)| text.replace(name, &(*albedo as i32).to_string()));
+    let [place, sprite, next_sprite, billboard, color, extra, lean_u, lean_v, normal] = CORNER_OFFSETS;
+    let offsets = [
+        ("$CORNER_FLOATS", CORNER_FLOATS),
+        ("$AT_PLACE", place),
+        ("$AT_SPRITE", sprite),
+        ("$AT_NEXT_SPRITE", next_sprite),
+        ("$AT_BILLBOARD", billboard),
+        ("$AT_COLOR", color),
+        ("$AT_EXTRA", extra),
+        ("$AT_LEAN_U", lean_u),
+        ("$AT_LEAN_V", lean_v),
+        ("$AT_NORMAL", normal),
+    ];
+    offsets.iter().fold(text, |text, (name, offset)| text.replace(name, &offset.to_string()))
+}
+
+static SOURCE: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from(particle_wgsl()));
+
+fn stage(entry: &str) -> ShaderStage {
+    ShaderStage { label: "particles", source: StageSource::Wgsl(SOURCE.clone()), entry: entry.to_owned() }
+}
+
+/// The program's vertex stage.
+pub fn vertex_stage() -> ShaderStage {
+    stage("vs_particle")
+}
+
+/// The program's fragment stage.
+pub fn fragment_stage() -> ShaderStage {
+    stage("fs_particle")
+}
+
+static IDS: LazyLock<(ShaderId, ShaderId)> = LazyLock::new(|| (vertex_stage().id(), fragment_stage().id()));
+
+/// The vertex and fragment stages' ids.
+pub fn stage_ids() -> (ShaderId, ShaderId) {
+    *IDS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_tags::math::RealPoint3d;
+
+    #[test]
+    fn the_particle_program_validates() {
+        let source = particle_wgsl();
+        assert!(!source.contains('$'), "every albedo number is written in");
+        let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        // Each option keeps its own number: `$PALETTE` did not eat the
+        // longer names that start with it.
+        assert!(source.contains(&format!("ALBEDO_PALETTE_GLOW: i32 = {};", ParticleAlbedo::PaletteGlow as i32)));
+        assert!(source.contains(&format!("ALBEDO_PALETTE: i32 = {};", ParticleAlbedo::Palette as i32)));
+    }
+
+    /// A corner packs each field where [`CORNER_OFFSETS`] says (what the
+    /// vertex stage reads), in [`CORNER_BYTES`].
+    #[test]
+    fn a_corner_packs_where_the_vertex_stage_reads_it() {
+        let corner = ParticleCorner {
+            place: [1.0, 2.0, 3.0],
+            sprite: [4.0, 5.0],
+            next_sprite: [6.0, 7.0],
+            billboard: [8.0, 9.0],
+            color: [10.0, 11.0, 12.0, 13.0],
+            extra: [14.0, 15.0, 16.0],
+            lean: [[17.0, 18.0, 19.0], [20.0, 21.0, 22.0]],
+            normal: [23.0, 24.0, 25.0],
+        };
+        let bytes = pack_corners(&[corner, corner]);
+        assert_eq!(bytes.len(), 2 * CORNER_BYTES);
+        let float_at = |index: usize| f32::from_le_bytes(bytes[index * 4..index * 4 + 4].try_into().expect("four bytes"));
+        let firsts: Vec<f32> = CORNER_OFFSETS.iter().map(|&offset| float_at(CORNER_FLOATS + offset)).collect();
+        assert_eq!(firsts, vec![1.0, 4.0, 6.0, 8.0, 10.0, 14.0, 17.0, 20.0, 23.0], "the second corner's fields");
+        // The placeholder mesh carries one float an index.
+        assert_eq!(particle_layout().stride, 4);
+    }
+
+    /// The block is the WGSL struct's size after the header, the albedo
+    /// option first and the lighting constants last.
+    #[test]
+    fn the_block_lays_out_as_the_program_reads_it() {
+        let mut look = SpriteShader::plain(Gen3Blend::Multiply);
+        look.albedo = ParticleAlbedo::PaletteGlow;
+        look.depth_fade = Some(0.25);
+        let mut lighting = [[0.0; 4]; 10];
+        lighting[9] = [9.0, 8.0, 7.0, 6.0];
+        let view = FreeCamera { position: RealPoint3d { x: 1.0, y: 2.0, z: 3.0 }, yaw: 0.3, pitch: -0.2, fov_y: 1.1, speed: 1.0 }.view([640, 360]);
+        let block = particle_block(&look, &lighting, 0.0, true, &view);
+        assert_eq!(block.len(), BLOCK_BYTES);
+        let float_at = |offset: usize| f32::from_le_bytes(block[offset..offset + 4].try_into().expect("four bytes"));
+        assert_eq!(float_at(0), ParticleAlbedo::PaletteGlow as i32 as f32);
+        assert_eq!(float_at(8), 1.0, "a multiply blends toward white");
+        assert_eq!(float_at(3 * 16 + 8), 0.25, "the fade range, with depth bound");
+        assert_eq!(float_at(BLOCK_BYTES - 16), 9.0);
+        assert_eq!(float_at(BLOCK_BYTES - 4), 6.0);
+        let no_depth = particle_block(&look, &lighting, 0.0, false, &view);
+        assert_eq!(f32::from_le_bytes(no_depth[56..60].try_into().expect("four bytes")), 0.0, "no depth, no fade");
+    }
+
+    /// `view_depth` gives back how far a point lies along the view from the
+    /// depth it writes, under both conventions; read under the other
+    /// convention it does not.
+    #[test]
+    fn view_depth_inverts_the_depth_each_convention_writes() {
+        let direct = FreeCamera { position: RealPoint3d { x: 10.0, y: -4.0, z: 2.0 }, yaw: 0.7, pitch: 0.1, fov_y: 1.0, speed: 1.0 }.view([800, 600]);
+        // A GL-form view: the same matrix with an OpenGL-style z row
+        // (near 0.1, far 500, reversed) and the fix-up.
+        let mut gl = direct;
+        gl.depth = DepthConvention::GlFixup;
+        let (near, far) = (0.1f32, 500.0f32);
+        gl.projection[2][2] = (far + near) / (far - near);
+        gl.projection[3][2] = 2.0 * far * near / (far - near);
+        for view in [direct, gl] {
+            let terms = depth_terms(&view);
+            for distance in [0.5f32, 3.0, 40.0, 250.0] {
+                let p: [f32; 3] = std::array::from_fn(|k| view.position[k] + view.forward[k] * distance + if k == 2 { 0.3 } else { 0.0 });
+                let clip = view.clip(p);
+                let ndc = clip[2] / clip[3];
+                let window = match view.depth {
+                    DepthConvention::Direct => ndc,
+                    DepthConvention::GlFixup => (ndc + 1.0) * 0.5,
+                };
+                let back = view_depth(terms, view.depth, window);
+                let along = view.depth_of(p);
+                assert!((back - along).abs() <= 1e-3 * along.max(1.0), "{:?} at {distance}: {back} for {along}", view.depth);
+                let other = match view.depth {
+                    DepthConvention::Direct => DepthConvention::GlFixup,
+                    DepthConvention::GlFixup => DepthConvention::Direct,
+                };
+                let wrong = view_depth(terms, other, window);
+                assert!((wrong - along).abs() > 1e-2, "{:?} read as {other:?} agrees at {distance}", view.depth);
+            }
+        }
+    }
+}

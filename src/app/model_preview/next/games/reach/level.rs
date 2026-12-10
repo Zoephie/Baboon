@@ -395,8 +395,7 @@ impl ReachStructureBuilder {
         let preview = RenderModelPreviewMaterial { shader_path: reference.path.clone(), shader_group: group, ..Default::default() };
         let resolved = crate::app::model_preview::materials::resolve_model_textures_with(reader, caches, std::slice::from_ref(&preview));
         let gen3 = resolved.first().and_then(|r| r.gen3.clone()).ok_or_else(|| format!("{}: no gen3 material", reference.path))?;
-        let tag = reader.load(&reference.path, &reference.group, group.to_be_bytes()).map_err(|e| format!("{}: {e}", reference.path))?;
-        let method = RenderMethod::from_tag(&tag).map_err(|e| format!("{}: {e:?}", reference.path))?;
+        let method = super::materials::reach_read_method(reader, &reference.path, &reference.group, group)?;
         Ok(Method { method, gen3 })
     }
 

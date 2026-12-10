@@ -590,10 +590,45 @@ mod tests {
         println!("  control: {structure} px differ with the structure left out");
         assert!(structure > (SIZE[0] * SIZE[1] / 100) as usize, "{scenario}: the structure's control agrees: {structure} px");
         if !part.placed.instances.is_empty() {
-            let (no_objects, _) = draw(&gpu, &mut caches, &frame, &scene.scene, &without(DrawableTags::OBJECT), &view);
-            let objects = differing(&picture, &no_objects);
-            println!("  control: {objects} px differ with the objects left out");
-            assert!(objects > 0, "{scenario}: the objects' control agrees");
+            // From the level's framing camera the objects are under the 30
+            // pixels Halo 3's object fade keeps (`FadeRange::halo3_object`),
+            // so each object is tested from a camera framing it alone
+            // (`aim_at_bounds`, as P2-F's 040_voi gate looks beside one):
+            // its instances must be in the culled set and leaving them out
+            // must change the picture. Structure may hide some; one must show.
+            let mut picks: Vec<PickId> = Vec::new();
+            for i in part.placed.instances.clone() {
+                let pick = scene.scene.instances[i as usize].pick;
+                if !picks.contains(&pick) {
+                    picks.push(pick);
+                }
+            }
+            let mut shown = 0;
+            for pick in picks.iter().take(8) {
+                let own: Vec<u32> = part.placed.instances.clone().filter(|&i| scene.scene.instances[i as usize].pick == *pick).collect();
+                let bounds = own
+                    .iter()
+                    .map(|&i| {
+                        let instance = &scene.scene.instances[i as usize];
+                        scene.scene.meshes[instance.mesh.0 as usize].desc.bounds.transformed(&instance.transform)
+                    })
+                    .fold(Aabb::EMPTY, Aabb::union);
+                let near = super::super::scene_build::aim_at_bounds(&bounds);
+                let mut state = blam_sim::visibility::visibility_collection::CameraClusterState::default();
+                let culled = super::super::debug_frame::visible_level(&level, &scene, &near, SIZE, true, &mut state).visible;
+                let in_set = culled.instances.iter().filter(|(i, _)| own.contains(i)).count();
+                let near_view = near.view(SIZE);
+                let (with, _) = draw(&gpu, &mut caches, &frame, &scene.scene, &culled, &near_view);
+                let rest = VisibleSet { instances: culled.instances.iter().copied().filter(|(i, _)| !own.contains(i)).collect(), objects: culled.objects.clone() };
+                let (without_it, _) = draw(&gpu, &mut caches, &frame, &scene.scene, &rest, &near_view);
+                let changed = differing(&with, &without_it);
+                println!("  object {pick:?}: {} instances, {in_set} in the culled set, {changed} px differ without it", own.len());
+                if changed > 0 {
+                    shown += 1;
+                }
+            }
+            println!("  control: {shown} of {} objects tested change the picture", picks.len().min(8));
+            assert!(shown > 0, "{scenario}: the objects' control agrees: no object changed its own view");
         }
         let fogged = part.layers.contains(&"reach screen fog");
         if fogged {
