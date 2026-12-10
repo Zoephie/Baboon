@@ -27,6 +27,7 @@
 //! same level shows the same particles every load.
 
 pub mod distortion;
+pub mod flare_occlusion;
 pub mod flocks;
 pub mod halo4_material;
 pub mod layer;

@@ -27,6 +27,8 @@
 //!   they reach, `render_lights`' diffuse layer (W9d);
 //! - [`shadows`]: objects' lightmap shadows, each caster's silhouette into
 //!   target 10, the blur, and the apply on what lies under it (G-H2b);
+//! - [`rest_pose`]: placed objects posed as they rest in a still level, the
+//!   engine's rule sampled through the object preview's animation (G-H2c);
 //! - [`level`]: a level's structure and sky as drawables (LV-2): their
 //!   vertices, and one material per resolved level pass with its values
 //!   from the level view (`next::level::halo2_compose` builds the scene).
@@ -40,6 +42,7 @@ pub mod level_frame;
 pub mod materials;
 pub mod object_frame;
 pub mod patchy_fog;
+pub mod rest_pose;
 pub mod screen;
 pub mod shaders;
 pub mod shadows;

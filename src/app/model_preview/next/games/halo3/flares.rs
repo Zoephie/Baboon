@@ -3,26 +3,36 @@
 //! visible. Owned by B-7.
 //!
 //! Sources (1-h3-level E.6.1): `lens` attachments of objects (sky scenery
-//! included: a "sun flare" is a `lens_flare` attached to the sky), and
-//! lights with a `Lens Flare` (`light_submit_lens_flares`, G `0x1803A046C`).
-//! Effect parts are B-8's.
+//! included: a "sun flare" is a `lens_flare` attached to the sky), lights
+//! with a `Lens Flare` (`light_submit_lens_flares`, G `0x1803A046C`, Ares
+//! `objects/lights.cpp:1643`), and (G-FL) the `lens_flare` parts of the
+//! effects objects' attachments start (`effect_generate_lens_flares`, Ares
+//! `effects/effects.cpp:5882`), as Ares' three `lens_flares_create` callers
+//! submit them. An object attachment that names a primary or secondary
+//! scale reads the object's function (Ares `render_objects.cpp:1806`); a
+//! still has none on, so its scale is 0 and no flare is created.
 //!
 //! Occlusion (E-6.2): the game draws a camera-facing quad at the flare
 //! (radius ÷ `2^occlusion inner radius scale`, pushed `occlusion offset
 //! distance` toward the viewer or along the marker's forward) against the
 //! depth buffer and counts the pixels that pass; `visible = clamp(pixels /
 //! expected, 0, 1)`, drawn when above 0.05, through the flare's `falloff
-//! function`. wgpu's occlusion queries are boolean, so the count is a
-//! resolve pass instead (proven in 3-wgpu-proof §3a, 108 of 108 exact): one
-//! fragment per flare tests N×N taps of the patch against the scene depth
-//! and writes passed / taps on screen. Depth here is reversed: a tap passes
-//! when the flare's depth is at least the scene's.
+//! function`; `expected` is the patch's whole rectangle, not clipped to the
+//! window (`lens_flare_render_internal`). wgpu's occlusion queries are
+//! boolean, so the count is a resolve pass instead (proven in 3-wgpu-proof
+//! §3a, 108 of 108 exact): one fragment per flare tests N×N taps of the
+//! patch against the scene depth (G-FL's shared
+//! `effects::flare_occlusion` taps) and writes passed / all taps, an
+//! off-screen tap counting as hidden. A still has one moment: the share is
+//! the same frame's, unsmoothed. Depth here is reversed: a tap passes when
+//! the flare's depth is at least the scene's.
 //!
 //! Not done: drawing the reflections (explicit shader 46, the 156-byte
 //! reflection walk with opacity feedback), the flare's distance and angle
 //! fades on the patch, and `rotate occlusion testing box`.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::tag_files::{TagProvider, TagRef};
@@ -30,10 +40,10 @@ use blam_tags::TagStruct;
 use blam_tags::tag_function::transition_function_evaluate;
 
 use super::lights::Halo3Lights;
-use super::objects::{Halo3LevelObjects, compose, dot3, elements, halo3_object_definition, has_flag, normalize3};
+use super::objects::{Halo3LevelObjects, compose, dot3, elements, halo3_object_definition, has_flag, normalize3, tag_ref};
 use crate::app::model_preview::common::flares::{OcclusionOffset, occlusion_inner_scale};
 use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
+use crate::app::model_preview::next::effects::flare_occlusion::flare_taps_wgsl;
 use crate::app::model_preview::next::gpu::{Gpu, GpuTexture, with_error_scope};
 use crate::app::model_preview::next::scene::bounds::{BoundingSphere, IDENTITY_TRANSFORM};
 
@@ -142,6 +152,8 @@ pub enum FlareOwner {
     Object { object: u32, attachment: u32 },
     /// A sky's scenery attachment (`ScenarioModel::skies` index).
     Sky { sky: u32, attachment: u32 },
+    /// A lens flare part of the effect an object's attachment starts.
+    Effect { object: u32, attachment: u32, part: u32 },
 }
 
 /// One flare in the level.
@@ -198,9 +210,91 @@ fn is_flare(r: &TagRef) -> bool {
     r.group == "lens_flare"
 }
 
+/// An object attachment's two scale function names (empty for none), in the
+/// order of B-7's `Halo3ObjectDefinition::attachments` (elements with a
+/// `type`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AttachmentScales {
+    pub primary: String,
+    pub secondary: String,
+}
+
+impl AttachmentScales {
+    /// Either scale names a function.
+    pub fn named(&self) -> bool {
+        !self.primary.is_empty() || !self.secondary.is_empty()
+    }
+}
+
+/// The attachments' scale names of object definition `tag`.
+fn attachment_scales(p: &mut dyn TagProvider, tag: &TagRef) -> Vec<AttachmentScales> {
+    let Ok(file) = p.read_tag(&tag.group, &tag.path) else { return Vec::new() };
+    let root = file.root();
+    elements(&root, "attachments")
+        .iter()
+        .filter(|e| tag_ref(e, "type").is_some())
+        .map(|e| AttachmentScales { primary: e.read_string_id("primary scale").unwrap_or_default(), secondary: e.read_string_id("secondary scale").unwrap_or_default() })
+        .collect()
+}
+
+/// A `lens_flare` part of an effect's first event.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EffectFlarePart {
+    pub flare: TagRef,
+    /// Its location's `marker name` (empty: the effect's own origin, here the
+    /// attachment's marker `[inferred]`).
+    pub marker: String,
+    /// The event has a duration (`event->duration != 0`), so the flare's age
+    /// input runs and its scale takes `1 − falloff(age)`.
+    pub lasts: bool,
+}
+
+/// The lens flare parts `effect_generate_lens_flares` (Ares
+/// `effects.cpp:5882`, `0x180302A20`) creates at the effect's start: a
+/// looping effect's first event `[inferred: the event playing at the still's
+/// moment, time 0]`, each part whose `type` is a `lens_flare` and whose
+/// `location` is valid, but not one `only in first person` (the camera
+/// mode `effect_location_get_next_instance` filters by).
+pub fn read_effect_flare_parts(root: &TagStruct<'_>) -> Vec<EffectFlarePart> {
+    let locations: Vec<String> = elements(root, "locations").iter().map(|l| l.read_string_id("marker name").unwrap_or_default()).collect();
+    let Some(event) = elements(root, "events").into_iter().next() else { return Vec::new() };
+    let lasts = event.read_real_bounds("duration bounds").upper != 0.0;
+    elements(&event, "parts")
+        .iter()
+        .filter_map(|part| {
+            let flare = tag_ref(part, "type").filter(is_flare)?;
+            if part.read_enum_option("camera mode").is_some_and(|m| m.starts_with("only in first person")) {
+                return None;
+            }
+            let location = usize::try_from(part.read_int_any("location")?).ok()?;
+            let marker = locations.get(location)?.clone();
+            Some(EffectFlarePart { flare, marker, lasts })
+        })
+        .collect()
+}
+
+fn effect_flare_parts(p: &mut dyn TagProvider, effect: &TagRef, warnings: &mut Vec<String>) -> Vec<EffectFlarePart> {
+    match p.read_tag("effect", &effect.path) {
+        Ok(file) => read_effect_flare_parts(&file.root()),
+        Err(error) => {
+            warnings.push(format!("effect {}: {error}", effect.path));
+            Vec::new()
+        }
+    }
+}
+
+/// An effect flare's scale at the still's moment (age 0): 1, times `1 −
+/// falloff(0)` when its event lasts (`effect_generate_lens_flares`, the
+/// flare's `falloff function` = `effect_falloff_function`).
+pub fn effect_flare_scale(falloff: u8, lasts: bool) -> f32 {
+    if lasts { 1.0 - transition_function_evaluate(falloff, 0.0) } else { 1.0 }
+}
+
 /// Every flare: lights' `Lens Flare`s (at the light's position and forward,
 /// tinted by its colour at `time`), objects' and skies' `lens_flare`
-/// attachments at their markers (skies at the origin, scale 1).
+/// attachments at their markers (skies at the origin, scale 1), and the
+/// lens flare parts of the effects objects' attachments start (G-FL). An
+/// object attachment naming a scale function makes none (module doc).
 pub fn halo3_flare_sources(level: &Level, objects: &Halo3LevelObjects, lights: &Halo3Lights, time: f32, p: &mut dyn TagProvider) -> Halo3Flares {
     let mut table = FlareTable::default();
     let mut out = Halo3Flares::default();
@@ -216,22 +310,54 @@ pub fn halo3_flare_sources(level: &Level, objects: &Halo3LevelObjects, lights: &
             scale: 1.0,
         });
     }
+    let mut scales: HashMap<u32, Vec<AttachmentScales>> = HashMap::new();
+    let mut effects: HashMap<String, Vec<EffectFlarePart>> = HashMap::new();
     for (object_index, object) in objects.objects.iter().enumerate() {
         let Some(definition) = objects.definition_of(object_index) else { continue };
+        let Some(definition_index) = object.definition else { continue };
+        let named = scales.entry(definition_index).or_insert_with(|| attachment_scales(p, &definition.tag)).clone();
         for (attachment_index, attachment) in definition.attachments.iter().enumerate() {
-            if !is_flare(&attachment.kind) {
-                continue;
+            // `render_object` (Ares `render_objects.cpp:1806`): a named
+            // primary or secondary scale reads the object's function, which a
+            // still has none of (inactive: 0), and a flare of scale 0 is not
+            // created. `effect_new_looping` likewise starts no effect for a
+            // named primary scale (`effects::scenery`'s rule).
+            let scaled = named.get(attachment_index).is_some_and(AttachmentScales::named);
+            if is_flare(&attachment.kind) {
+                if scaled {
+                    continue;
+                }
+                let Some(at) = objects.marker_frame(object_index, &attachment.marker) else { continue };
+                let Some(tag) = table.get(p, &attachment.kind.path, &mut out.warnings) else { continue };
+                out.sources.push(FlareSource {
+                    owner: FlareOwner::Object { object: object_index as u32, attachment: attachment_index as u32 },
+                    tag,
+                    position: [at[9], at[10], at[11]],
+                    forward: normalize3([at[0], at[1], at[2]]),
+                    tint: attachment.change_color.and_then(|c| object.change_colors.get(c).copied()).unwrap_or([1.0; 3]),
+                    scale: 1.0,
+                });
+            } else if attachment.kind.group == "effect" && named.get(attachment_index).is_none_or(|s| s.primary.is_empty()) {
+                let parts = effects.entry(attachment.kind.path.to_ascii_lowercase()).or_insert_with(|| effect_flare_parts(p, &attachment.kind, &mut out.warnings)).clone();
+                for (part_index, part) in parts.iter().enumerate() {
+                    let at = if part.marker.is_empty() { objects.marker_frame(object_index, &attachment.marker) } else { objects.marker_frame(object_index, &part.marker) };
+                    let Some(at) = at else { continue };
+                    let Some(tag) = table.get(p, &part.flare.path, &mut out.warnings) else { continue };
+                    let falloff = table.tags[tag as usize].falloff;
+                    let scale = effect_flare_scale(falloff, part.lasts);
+                    if scale <= 0.0 {
+                        continue;
+                    }
+                    out.sources.push(FlareSource {
+                        owner: FlareOwner::Effect { object: object_index as u32, attachment: attachment_index as u32, part: part_index as u32 },
+                        tag,
+                        position: [at[9], at[10], at[11]],
+                        forward: normalize3([at[0], at[1], at[2]]),
+                        tint: [1.0; 3],
+                        scale,
+                    });
+                }
             }
-            let Some(at) = objects.marker_frame(object_index, &attachment.marker) else { continue };
-            let Some(tag) = table.get(p, &attachment.kind.path, &mut out.warnings) else { continue };
-            out.sources.push(FlareSource {
-                owner: FlareOwner::Object { object: object_index as u32, attachment: attachment_index as u32 },
-                tag,
-                position: [at[9], at[10], at[11]],
-                forward: normalize3([at[0], at[1], at[2]]),
-                tint: attachment.change_color.and_then(|c| object.change_colors.get(c).copied()).unwrap_or([1.0; 3]),
-                scale: 1.0,
-            });
         }
     }
     for (sky_index, sky) in level.scenario.skies.iter().enumerate() {
@@ -281,17 +407,7 @@ pub struct FlareProbe {
 /// OpenGL's clip space and append `y = −y` (B-2), so row = (ndc y + 1) / 2 ×
 /// height; depth is `z / w` (direct) or `(z / w + 1) / 2` (the GL form).
 pub fn project(view: &View, p: [f32; 3]) -> Option<([f32; 2], f32)> {
-    let c = view.clip(p);
-    if c[3] <= 1e-6 {
-        return None;
-    }
-    let ndc = [c[0] / c[3], c[1] / c[3], c[2] / c[3]];
-    let depth = match view.depth {
-        DepthConvention::Direct => ndc[2],
-        DepthConvention::GlFixup => (ndc[2] + 1.0) * 0.5,
-    };
-    let [w, h] = view.size.map(|s| s as f32);
-    Some(([(ndc[0] + 1.0) * 0.5 * w, (ndc[1] + 1.0) * 0.5 * h], depth))
+    crate::app::model_preview::next::effects::flare_occlusion::project(view, p)
 }
 
 /// The patch of every flare that tests occlusion and is in front of the eye
@@ -342,43 +458,32 @@ pub fn flare_visibility(tag: &Halo3FlareTag, fraction: Option<f32>) -> f32 {
     transition_function_evaluate(tag.falloff, fraction)
 }
 
-const RESOLVE_WGSL: &str = r"
-struct Params { header: vec4<u32>, flares: array<vec4<f32>, 512> }
+/// The standalone resolve's source: one fragment per probe over a
+/// `count` × 1 viewport, the shared taps ([`flare_taps_wgsl`]).
+fn resolve_wgsl() -> String {
+    format!(
+        r"
+struct Params {{ header: vec4<u32>, flares: array<vec4<f32>, 512> }}
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var scene_depth: texture_depth_2d;
 
-@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {{
     let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
     return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
-}
+}}
 
-// N x N texel taps spread over the patch; a tap off the screen is not
-// counted, as a drawn patch's off-screen pixels are not. Reversed depth: a
-// tap passes when the patch is at least as near as the scene.
-@fragment fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+@fragment fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {{
     let index = u32(at.x);
-    if (index >= params.header.y) { return vec4<f32>(0.0, 0.0, 0.0, 0.0); }
+    if (index >= params.header.y) {{ return vec4<f32>(0.0, 0.0, 0.0, 0.0); }}
     let rect = params.flares[index * 2u];
     let depth = params.flares[index * 2u + 1u].x;
-    let dims = vec2<i32>(textureDimensions(scene_depth));
-    let n = params.header.x;
-    var passed = 0u;
-    var total = 0u;
-    for (var y = 0u; y < n; y++) {
-        for (var x = 0u; x < n; x++) {
-            let t = (vec2<f32>(f32(x), f32(y)) + 0.5) / f32(n) * 2.0 - 1.0;
-            let texel = vec2<i32>(floor(rect.xy + t * rect.zw));
-            if (all(texel >= vec2<i32>(0)) && all(texel < dims)) {
-                total++;
-                if (depth >= textureLoad(scene_depth, texel, 0)) { passed++; }
-            }
-        }
-    }
-    var fraction = 0.0;
-    if (total > 0u) { fraction = f32(passed) / f32(total); }
-    return vec4<f32>(fraction, f32(total) / f32(n * n), f32(passed), 1.0);
+    let taps = flare_occlusion_taps(rect.xy, rect.zw, depth, params.header.x);
+    return vec4<f32>(flare_occlusion_visible(taps), taps.y / taps.z, taps.x, 1.0);
+}}
+{taps}",
+        taps = flare_taps_wgsl("scene_depth", true)
+    )
 }
-";
 
 /// The occlusion resolve: a pipeline and its target.
 pub struct FlareResolve {
@@ -398,7 +503,7 @@ impl FlareResolve {
             let device = &gpu.device;
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("flare occlusion resolve"),
-                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(RESOLVE_WGSL)),
+                source: wgpu::ShaderSource::Wgsl(Cow::Owned(resolve_wgsl())),
             });
             let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("flare occlusion resolve"),
@@ -668,32 +773,16 @@ fn fs_resolve(i: VsOut) -> @location(0) vec4<f32> {{
         depth = ndc.z * 0.5 + 0.5;
     }}
     let center = vec2<f32>((ndc.x + 1.0) * 0.5 * draw.params.y, (ndc.y + 1.0) * 0.5 * draw.params.z);
-    let dims = vec2<i32>(textureDimensions(zbuffer));
-    let n = {taps}u;
-    var passed = 0u;
-    var total = 0u;
-    for (var y = 0u; y < n; y++) {{
-        for (var x = 0u; x < n; x++) {{
-            let t = (vec2<f32>(f32(x), f32(y)) + 0.5) / f32(n) * 2.0 - 1.0;
-            let texel = vec2<i32>(floor(center + t * extent));
-            if (all(texel >= vec2<i32>(0)) && all(texel < dims)) {{
-                total++;
-                if (depth >= textureLoad(zbuffer, texel, 0).r) {{
-                    passed++;
-                }}
-            }}
-        }}
-    }}
-    var fraction = 0.0;
-    if (total > 0u) {{
-        fraction = f32(passed) / f32(total);
-    }}
-    return vec4<f32>(fraction, f32(total) / f32(n * n), f32(passed), 1.0);
+    // Ares' share: passed pixels over the whole area (`expected_pixel_count`
+    // is the unclipped rectangle), so an off-screen tap counts as hidden.
+    let taps = flare_occlusion_taps(center, vec2<f32>(extent), depth, {taps}u);
+    return vec4<f32>(flare_occlusion_visible(taps), taps.y / taps.z, taps.x, 1.0);
 }}
-",
+{shared}",
         block = flare_block_wgsl(),
         count = MAX_FLARES,
         taps = RESOLVE_TAPS,
+        shared = flare_taps_wgsl("zbuffer", false),
     )
 }
 
@@ -985,6 +1074,25 @@ mod tests {
         assert!((flare_visibility(&flares.tags[0], Some(0.5)) - 0.5).abs() < 1e-6, "linear falloff");
     }
 
+    /// An effect flare at the still's moment: whole when its event has no
+    /// duration; `1 − falloff(0)` when it lasts: linear gives 1, `one`
+    /// (function 6, the table's row reads 255 at 0) gives 0, so that flare
+    /// is not created (the control that the falloff is read). An
+    /// attachment naming either scale is scaled (no flare in a still);
+    /// naming none is not (the control).
+    #[test]
+    fn effect_flares_and_named_scales_follow_the_engine() {
+        assert_eq!(effect_flare_scale(0, false), 1.0);
+        assert_eq!(effect_flare_scale(0, true), 1.0);
+        assert_eq!(effect_flare_scale(6, true), 0.0);
+        for f in 0..8u8 {
+            assert_eq!(effect_flare_scale(f, false), 1.0, "no duration: no age input");
+        }
+        assert!(AttachmentScales { primary: "power".into(), secondary: String::new() }.named());
+        assert!(AttachmentScales { primary: String::new(), secondary: "on".into() }.named());
+        assert!(!AttachmentScales::default().named());
+    }
+
     const OCCLUDER_WGSL: &str = r"
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
@@ -996,7 +1104,7 @@ mod tests {
     /// occluder at depth 0.5 over the left half of a 256² target; patches
     /// behind it (depth 0.25) read 0 over it, 1 clear of it, 0.5 straddling
     /// its edge; a patch in front of it (0.75) reads 1; a patch half off the
-    /// screen counts only its on-screen taps.
+    /// screen counts its off-screen taps as hidden (Ares' expected count).
     #[test]
     fn the_resolve_counts_the_hidden_share_of_each_patch() {
         let Some(gpu) = gpu_for("the_resolve_counts_the_hidden_share_of_each_patch") else { return };
@@ -1071,7 +1179,11 @@ mod tests {
         assert_eq!(fractions[1], 1.0, "clear");
         assert_eq!(fractions[2], 0.5, "half across the edge");
         assert_eq!(fractions[3], 1.0, "in front of the occluder");
-        assert_eq!(fractions[4], 1.0, "only on-screen taps count");
+        // Ares divides by the whole rectangle (`expected_pixel_count`, not
+        // clipped): the off-screen columns count as hidden. The control: the
+        // on-screen share alone (the old rule) would read 1.
+        assert!((fractions[4] - 0.875).abs() < 1e-6, "off-screen taps count as hidden: {}", fractions[4]);
+        assert_ne!(fractions[4], 1.0);
         assert!((texel(4)[1] - 0.875).abs() < 1e-6, "14 of 16 columns are on screen: {}", texel(4)[1]);
         assert_eq!(texel(5), [0.0; 4], "texels past the count stay clear");
     }

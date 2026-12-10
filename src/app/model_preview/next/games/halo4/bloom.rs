@@ -161,7 +161,7 @@ fn resolution_scale() -> f32 {
 
 /// One pass into a target of frame `/ divisor`, reading `inputs` textures
 /// then the scene: `body` follows `let uv = ...;`.
-fn pass_shader(label: &'static str, divisor: u32, inputs: u32, body: &str) -> ShaderStage {
+pub(super) fn pass_shader(label: &'static str, divisor: u32, inputs: u32, body: &str) -> ShaderStage {
     use std::fmt::Write as _;
     let mut source = String::new();
     for k in 0..inputs {
@@ -216,7 +216,7 @@ fn gaussian_shader(divisor: u32) -> ShaderStage {
 /// 11 `blur_11_horizontal`: five taps across at −4.1, −2.3, 0, 1.3, 3.1
 /// texels, each `tex2DOffsetLinear(.., −0.5, 0.5)`, weights 10, 120, 252,
 /// 120, 10 over 512.
-fn horizontal_shader(divisor: u32) -> ShaderStage {
+pub(super) fn horizontal_shader(divisor: u32) -> ShaderStage {
     let body = r#"    let t = texel(input0);
     return (10.0 / 512.0) * bilinear(input0, uv + vec2<f32>(-4.6, 0.5) * t) + (120.0 / 512.0) * bilinear(input0, uv + vec2<f32>(-2.8, 0.5) * t)
         + (252.0 / 512.0) * bilinear(input0, uv + vec2<f32>(-0.5, 0.5) * t) + (120.0 / 512.0) * bilinear(input0, uv + vec2<f32>(0.8, 0.5) * t)
@@ -226,7 +226,7 @@ fn horizontal_shader(divisor: u32) -> ShaderStage {
 
 /// 34 `kernel_5` (`ps_kernel`, X360 `0x822658A8`: x 0.5, y −4.1 .. 3.1),
 /// × `scale` (its colour × the resolution scale when `scaled`).
-fn kernel5_shader(divisor: u32, scale: [f32; 4], scaled: bool) -> ShaderStage {
+pub(super) fn kernel5_shader(divisor: u32, scale: [f32; 4], scaled: bool) -> ShaderStage {
     let body = format!(
         r#"    let t = texel(input0);
     let a = 0.01953125 * bilinear(input0, uv + vec2<f32>(0.5, -4.1) * t) + 0.234375 * bilinear(input0, uv + vec2<f32>(0.5, -2.3) * t)

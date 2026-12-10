@@ -12,7 +12,9 @@
 //!   a light is out of the list once the eye is past its `fade out
 //!   distance` (X `0x82B75BB0`), so its flare is too;
 //! - objects' and the sky's `lens_flare` attachments (the sky's at
-//!   `sun_flare`), as Halo 3's `halo3_flare_sources` finds them.
+//!   `sun_flare`), and the `lens_flare` parts of the effects objects'
+//!   attachments start (G-FL), as Halo 3's `halo3_flare_sources` finds them
+//!   `[inferred: Reach keeps Halo 3's three lens_flares_create callers]`.
 //!
 //! The tag is Reach's: a reflection's `radius` and `brightness` bounds are
 //! runtime fields the kit leaves 0 (every kit flare read so far); Reach
@@ -31,8 +33,9 @@
 //!
 //! What is Halo 3's and not read for Reach (`lens_flares_create`, occlusion
 //! and fade are open, 3-reach §9.11) `[inferred: Reach descends from it]`:
-//! the patch, the resolve's count, `k_minimum_visible_lens_flare`, the
-//! falloff function and the single reflection drawn. The kit's `lens_flare`
+//! the patch, the resolve's count (G-FL's shared taps, passed over the
+//! whole area as Ares' `expected_pixel_count`), `k_minimum_visible_lens_flare`,
+//! the falloff function and the single reflection drawn. The kit's `lens_flare`
 //! carries the fields Halo 3's reader names.
 
 use std::sync::Arc;

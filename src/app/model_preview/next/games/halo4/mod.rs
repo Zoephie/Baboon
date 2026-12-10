@@ -24,4 +24,5 @@ pub mod objects;
 pub mod patchy_fog;
 pub mod shaders;
 pub mod shadows;
+pub mod volume_fog;
 pub mod water;

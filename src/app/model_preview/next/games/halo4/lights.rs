@@ -21,9 +21,24 @@
 //! `Diffuse Contribution` (H4-A: def +198 / +199 → light datum +95 / +96,
 //! `MidnightLightFromDefinition` M 0x1408DD5A0), 1 or 0. The technique is
 //! H4-A's `screen_space_technique()` (gobo·1 + shadow·2 + spot·4 +
-//! specular·8, the same function) with the gobo and shadow bits dropped
-//! ([`drawn_technique`]): gobos and light shadows are not drawn here
-//! [deviation, named]. Forward spots are `super::forward_lights`'.
+//! specular·8, the same function) with the shadow bit dropped
+//! ([`drawn_technique`]): light shadow maps are not drawn here [deviation,
+//! named]. Forward spots are `super::forward_lights`'.
+//!
+//! # Gobos (`RenderSpotlight` X `0x83ADEC20`, screen-space branch)
+//!
+//! A spot naming a gobo bitmap (datum +160) binds image `frame mod count`
+//! (datum +192, 0 at creation: image 0) at sampler 4 (`gobo_sampler`)
+//! through `setup_gobo_sampler` (X `0x83AE3158`): `Tile Behavior` Clamp →
+//! clamp, Repeat → wrap, Mirror → mirror, filter trilinear (Ares'
+//! `e_sampler_address_mode` / `e_sampler_filter_mode` numbering). A gobo
+//! whose tag does not resolve is no gobo (the datum's index is −1), so the
+//! bit drops. The pixel stage (`gobo_specular.fx`) multiplies the light by
+//! `gobo.rgb` at `(r.y, r.x) / r.z`, `r = mul(float4(light→pixel, 1),
+//! rows 7–9)`; the rows are [`gobo_rows`] (`BuildGoboRotationMatrix` X
+//! `0x83AE1508` over the spot's matrix with its up turned by the gobo
+//! rotation). The GL preview's rows (`H4LitLight::constants`) leave out the
+//! rotation, aspect, repeat and offset; they are replaced here.
 //!
 //! The pixel stage rebuilds the world point from the pixel and the depth
 //! through the matrix in the constants' first four registers. The GL
@@ -33,9 +48,9 @@
 
 use std::sync::Arc;
 
-use blam_sim::structures::structure_lighting_info_halo4::{Halo4DynamicLight, Halo4LightType};
+use blam_sim::structures::structure_lighting_info_halo4::{Halo4DynamicLight, Halo4GoboTile, Halo4LightType};
 
-use super::level_frame::{H4Exposure, h4_level_frame_value};
+use super::level_frame::{H4Bitmap, H4Exposure, h4_level_frame_value};
 use super::materials::{normal_axis, write_mat3, ALBEDO_TARGET, NORMAL_TARGET};
 use super::shaders::H4Shaders;
 use crate::app::model_preview::common::math::{Rows, rows4_inverse, rows_product};
@@ -46,10 +61,10 @@ use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo2::screen::screen_layout;
-use crate::app::model_preview::next::games::halo3::level_frame::constant_texture;
+use crate::app::model_preview::next::games::halo3::level_frame::{BitmapSource, constant_texture};
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, patch_stage, write_member};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
-use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
+use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialPasses, PassRef, VertexKind};
 use crate::app::model_preview::next::stages::desc::TargetRef;
@@ -94,10 +109,92 @@ pub fn dynamic_lit_light(light: &Halo4DynamicLight) -> Option<H4LitLight> {
 }
 
 /// The technique a Dynamic light draws with here: H4-A's
-/// `screen_space_technique()` less the gobo (1) and shadow (2) bits, which
-/// this renderer does not draw.
-pub fn drawn_technique(light: &Halo4DynamicLight) -> usize {
-    usize::from(light.screen_space_technique() & 0b1100)
+/// `screen_space_technique()` less the shadow bit (2), which this renderer
+/// does not draw, and less the gobo bit (1) unless `gobo` (its bitmap was
+/// found: see [`H4Gobo::of`]).
+pub fn drawn_technique(light: &Halo4DynamicLight, gobo: bool) -> usize {
+    usize::from(light.screen_space_technique() & if gobo { 0b1101 } else { 0b1100 })
+}
+
+fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// `rotate_vector_about_axis` (X `0x82ADACC0`): `v` turned about the unit
+/// `axis` by the angle of `sine`, `cosine`: `c·v + (1 − c)(v·k)k − s(v × k)`.
+pub fn rotate_about_axis(v: [f32; 3], axis: [f32; 3], sine: f32, cosine: f32) -> [f32; 3] {
+    let along = (1.0 - cosine) * dot3(v, axis);
+    let across = cross3(v, axis);
+    std::array::from_fn(|k| cosine * v[k] + along * axis[k] - sine * across[k])
+}
+
+/// The gobo rows (`ps_screen_space_light_constants[7..10]`) of a
+/// screen-space spot (`RenderSpotlight` X `0x83ADEC20` builds the spot's
+/// matrix, `RenderSSLightInternal` X `0x83AE2910` passes it to
+/// `BuildGoboRotationMatrix` X `0x83AE1508`):
+///
+/// - up `U` = the light's up turned about its forward `F` by the gobo
+///   rotation (datum +164), left `L = U × F`;
+/// - `cot = 1 / tan(outer cone / 2)` (datum +108, the whole angle);
+/// - `x = cot · 1 · aspect · repeat x` (the 1 is the spot geometry's +8,
+///   `MidnightLightBuildRenderGeometry`), `y = cot · repeat y`;
+/// - rows `(½(F − U·x), offset x)`, `(½(F − L·y), offset y)`, `(F, 0)`.
+pub fn gobo_rows(light: &Halo4DynamicLight) -> [[f32; 4]; 3] {
+    let gobo = &light.definition.gobo_placement;
+    let forward = light.forward;
+    let up = rotate_about_axis(light.up, forward, gobo.rotation.sin(), gobo.rotation.cos());
+    let left = cross3(up, forward);
+    let cot = 1.0 / (light.definition.outer_cone.to_radians() * 0.5).tan();
+    let x = cot * gobo.aspect * gobo.repeat[0];
+    let y = cot * gobo.repeat[1];
+    let row = |side: [f32; 3], by: f32, w: f32| [0.5 * (forward[0] - side[0] * by), 0.5 * (forward[1] - side[1] * by), 0.5 * (forward[2] - side[2] * by), w];
+    [row(up, x, gobo.offset[0]), row(left, y, gobo.offset[1]), [forward[0], forward[1], forward[2], 0.0]]
+}
+
+/// A spot's gobo: its bitmap's image 0 under the tile behaviour's sampler,
+/// its rows, and the switch a test turns it off with.
+#[derive(Clone)]
+pub struct H4Gobo {
+    pub texture: MaterialTexture,
+    pub rows: [[f32; 4]; 3],
+    /// The spot's place and axis (where a camera frames it).
+    pub position: [f32; 3],
+    pub forward: [f32; 3],
+    /// On by default. Off, the gobo binds white: the light then draws as it
+    /// would without one (`gobo.rgb` = 1), the gates' "without" picture.
+    pub shown: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl H4Gobo {
+    /// The gobo of `light` when it is a spot naming a bitmap that `exists`
+    /// (the tag on disk); else none, as the game's −1 index.
+    pub fn of(light: &Halo4DynamicLight, source: &crate::core::source::TagSource, exists: impl Fn(&str) -> bool) -> Option<H4Gobo> {
+        if light.light_type != Halo4LightType::Spot {
+            return None;
+        }
+        let gobo = light.definition.gobo.as_ref()?;
+        if !exists(gobo.path.as_str()) {
+            return None;
+        }
+        let address = match light.definition.gobo_placement.tile {
+            Halo4GoboTile::Clamp => wgpu::AddressMode::ClampToEdge,
+            Halo4GoboTile::Repeat => wgpu::AddressMode::Repeat,
+            Halo4GoboTile::Mirror => wgpu::AddressMode::MirrorRepeat,
+        };
+        let sampler = SamplerState { address: [address; 3], filter: Filter::Trilinear, anisotropy: 1, border: None };
+        let bitmap = BitmapSource { source: source.clone(), path: gobo.path.clone(), image: 0, kind: crate::core::shader_interface::TextureKind::D2 };
+        Some(H4Gobo {
+            texture: H4Bitmap(bitmap).texture(sampler),
+            rows: gobo_rows(light),
+            position: light.position,
+            forward: light.forward,
+            shown: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        })
+    }
 }
 
 /// The matrix taking `(pixel x, pixel y, stored depth, 1)` to the world less
@@ -141,6 +238,17 @@ fn light_state(subtract: bool) -> PassState {
     }
 }
 
+/// The sampler slot a screen light's texture shares: the G-buffer and depth
+/// (point, clamped) 0, the gobo its own 2 (its tile behaviour's), the rest
+/// (white constants) 1.
+pub fn light_sampler_group(name: &str) -> u32 {
+    match name {
+        "depth_samplerTexture" | "albedo_samplerTexture" | "normal_samplerTexture" => 0,
+        "gobo_samplerTexture" => 2,
+        _ => 1,
+    }
+}
+
 /// One technique's pixel stage of explicit shader `index`, translated with
 /// the wgpu back end and patched for the renderer (the header in its block).
 pub fn light_pixel_stage(shaders: &mut H4Shaders, reader_source: &crate::core::source::TagSource, index: usize, technique: usize) -> Result<(ShaderStage, Arc<WgpuInterface>), String> {
@@ -156,7 +264,7 @@ pub fn light_pixel_stage(shaders: &mut H4Shaders, reader_source: &crate::core::s
     let groups: Vec<(String, u32)> = first
         .textures
         .iter()
-        .map(|(name, _)| (name.clone(), u32::from(!matches!(name.as_str(), "depth_samplerTexture" | "albedo_samplerTexture" | "normal_samplerTexture"))))
+        .map(|(name, _)| (name.clone(), light_sampler_group(name)))
         .collect();
     let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
     let translated = translate(&program, &shader.function, Stage::Pixel, &TranslateOptions { arguments: &shader.arguments, backend: Backend::Wgpu450, sampler_states: &states, ..TranslateOptions::default() })?;
@@ -175,6 +283,8 @@ pub struct H4ScreenLight {
     interface: Arc<WgpuInterface>,
     /// The level's view exposure (the colour's scale).
     exposure: Arc<H4Exposure>,
+    /// A spot's gobo (drawn when the technique has the gobo bit).
+    gobo: Option<H4Gobo>,
 }
 
 impl H4ScreenLight {
@@ -186,7 +296,19 @@ impl H4ScreenLight {
         let vertex = light_vertex_stage();
         let subtract = !light.color.iter().any(|channel| *channel > 0.0);
         let pass = PassRef { vertex: vertex.id(), fragment: Some(fragment.id()), layout: screen_layout().id(), interface: Some(interface.clone()), state: light_state(subtract) };
-        Ok(Self { light, vertex, fragment, pass, interface, exposure: Arc::new(H4Exposure::preview()) })
+        Ok(Self { light, vertex, fragment, pass, interface, exposure: Arc::new(H4Exposure::preview()), gobo: None })
+    }
+
+    /// The light projecting `gobo` (its technique must carry the gobo bit).
+    #[must_use]
+    pub fn with_gobo(mut self, gobo: Option<H4Gobo>) -> Self {
+        self.gobo = gobo;
+        self
+    }
+
+    /// Its gobo, when it projects one.
+    pub fn gobo(&self) -> Option<&H4Gobo> {
+        self.gobo.as_ref()
     }
 
     /// The light reading the level's shared view exposure.
@@ -209,7 +331,13 @@ impl H4ScreenLight {
         let row = |r: usize| [view.view[0][r], view.view[1][r], view.view[2][r]];
         let (_, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
         let exposure = self.exposure.dark_exposure();
-        let constants = wgpu_pixel_to_relative_world(&vp, view.size, self.light.position).map(|matrix| self.light.constants(&matrix, view.position, exposure));
+        let constants = wgpu_pixel_to_relative_world(&vp, view.size, self.light.position).map(|matrix| {
+            let mut constants = self.light.constants(&matrix, view.position, exposure);
+            if let Some(gobo) = &self.gobo {
+                constants[7..10].copy_from_slice(&gobo.rows);
+            }
+            constants
+        });
         for member in &block.members {
             match member.name.as_str() {
                 "ps_screen_space_light_constants" => {
@@ -251,8 +379,9 @@ impl MaterialPasses for H4ScreenLight {
     }
 
     /// The G-buffer and the depth by name (`depth_samplerTexture`,
-    /// `albedo_samplerTexture`, `normal_samplerTexture`), the white
-    /// stand-in for the rest (the gobo).
+    /// `albedo_samplerTexture`, `normal_samplerTexture`), the gobo
+    /// (`gobo_samplerTexture`) when it has one, the white stand-in for the
+    /// rest.
     fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
         let _ = draw;
         if entry != LIGHT {
@@ -266,6 +395,10 @@ impl MaterialPasses for H4ScreenLight {
                 "depth_samplerTexture" => MaterialTexture::frame(TargetRef::Depth, SamplerState::point_clamp()),
                 "albedo_samplerTexture" => MaterialTexture::frame(ALBEDO_TARGET, SamplerState::point_clamp()),
                 "normal_samplerTexture" => MaterialTexture::frame(NORMAL_TARGET, SamplerState::point_clamp()),
+                "gobo_samplerTexture" => match &self.gobo {
+                    Some(gobo) if gobo.shown.load(std::sync::atomic::Ordering::Relaxed) => gobo.texture.clone(),
+                    _ => constant_texture(binding.kind, [255; 4]),
+                },
                 _ => constant_texture(binding.kind, [255; 4]),
             })
             .collect();
@@ -323,12 +456,89 @@ mod tests {
         spot.definition.diffuse = true;
         spot.definition.shadows = true;
         assert_eq!(spot.screen_space_technique(), 2 | 4 | 8);
-        assert_eq!(drawn_technique(&spot), 4 | 8);
+        assert_eq!(drawn_technique(&spot, false), 4 | 8);
         let lit = dynamic_lit_light(&spot).unwrap();
         assert_eq!((lit.specular, lit.diffuse), (1.0, 1.0));
         spot.definition.specular = false;
-        assert_eq!(drawn_technique(&spot), 4);
-        assert_eq!(drawn_technique(&dynamic(true, [1.0; 3], Halo4LightType::Point)), 0);
+        assert_eq!(drawn_technique(&spot, false), 4);
+        assert_eq!(drawn_technique(&dynamic(true, [1.0; 3], Halo4LightType::Point), false), 0);
+        // The gobo bit: kept for a spot whose gobo was found, dropped when it
+        // was not (the control), never for a point.
+        spot.definition.gobo = Some(blam_sim::tag_files::TagRef { group: "bitmap".into(), path: "g".into() });
+        assert_eq!(drawn_technique(&spot, true), 1 | 4);
+        assert_eq!(drawn_technique(&spot, false), 4);
+        let mut point = dynamic(true, [1.0; 3], Halo4LightType::Point);
+        point.definition.gobo = spot.definition.gobo.clone();
+        assert_eq!(drawn_technique(&point, true), 0);
+    }
+
+    /// The gobo rows put the spot's axis at the gobo's centre `(½, ½)` and
+    /// the cone's edge along up at its border, as `gobo_specular.fx` reads
+    /// them (`r = rows · (d, 1)`, sampled at `(r.y, r.x) / r.z`). The
+    /// rotation turns the picture: a quarter turn moves the up edge onto
+    /// the other coordinate (the control: unturned it stays).
+    #[test]
+    fn gobo_rows_map_the_cone_onto_the_gobo() {
+        let mut spot = dynamic(true, [1.0; 3], Halo4LightType::Spot);
+        spot.definition.outer_cone = 90.0;
+        let read = |rows: &[[f32; 4]; 3], d: [f32; 3]| {
+            let r: [f32; 3] = std::array::from_fn(|k| rows[k][0] * d[0] + rows[k][1] * d[1] + rows[k][2] * d[2] + rows[k][3]);
+            [r[1] / r[2], r[0] / r[2]]
+        };
+        let rows = gobo_rows(&spot);
+        let centre = read(&rows, spot.forward);
+        assert!((centre[0] - 0.5).abs() < 1e-6 && (centre[1] - 0.5).abs() < 1e-6, "{centre:?}");
+        // 45° off the axis towards up (the half cone of a 90° spot): x = 0.
+        let edge = |up: [f32; 3]| std::array::from_fn::<f32, 3, _>(|k| spot.forward[k] + up[k]);
+        let at_up = read(&rows, edge(spot.up));
+        assert!(at_up[1].abs() < 1e-6 && (at_up[0] - 0.5).abs() < 1e-6, "{at_up:?}");
+        spot.definition.gobo_placement.rotation = std::f32::consts::FRAC_PI_2;
+        let turned = read(&gobo_rows(&spot), edge(spot.up));
+        assert!((turned[1] - 0.5).abs() < 1e-5 && (turned[0] - 0.5).abs() > 0.49, "{turned:?}");
+        // Offsets move the whole picture; repeat scales it.
+        spot.definition.gobo_placement = blam_sim::structures::structure_lighting_info_halo4::Halo4GoboPlacement { repeat: [2.0, 1.0], ..Default::default() };
+        let repeated = read(&gobo_rows(&spot), edge(spot.up));
+        assert!((repeated[1] + 0.5).abs() < 1e-5, "{repeated:?}");
+    }
+
+    /// With the Halo 4 kit: explicit 187's and 204's techniques with and
+    /// without the gobo bit translate for wgpu and validate in naga; the gobo
+    /// ones bind `gobo_samplerTexture`, in a sampler slot of its own.
+    #[test]
+    fn halo4_gobo_light_techniques_validate_in_naga() {
+        use crate::app::model_preview::harness::kit::kit_source;
+        use crate::core::game::GameId;
+        use crate::core::hlsl::wgpu_tests::naga_check;
+        let Some(source) = kit_source(GameId::Halo4) else {
+            eprintln!("halo4_gobo_light_techniques_validate_in_naga: kit skipped (no Halo 4 kit)");
+            return;
+        };
+        let mut shaders = H4Shaders::new(&source);
+        for index in [GOBO_SPECULAR, POINT_PHYSICALLY_CORRECT] {
+            for technique in [0usize, 1, 4, 5, 8, 9, 12, 13] {
+                let (stage, interface) = light_pixel_stage(&mut shaders, &source, index, technique).unwrap_or_else(|e| panic!("explicit {index} technique {technique}: {e}"));
+                let StageSource::Glsl { source: text, .. } = &stage.source else { panic!("a GLSL stage") };
+                if let Err(e) = naga_check(text, Stage::Pixel) {
+                    panic!("explicit {index} technique {technique}: {e}");
+                }
+                let gobo = interface.textures.iter().find(|t| t.name == "gobo_samplerTexture");
+                eprintln!("NOTE explicit {index} technique {technique}: {} textures, gobo bound {}", interface.textures.len(), gobo.is_some());
+                // The translator keeps a branch on a constant argument, so a
+                // technique without the bit may still declare the gobo.
+                assert!(gobo.is_some() || technique & 1 == 0, "explicit {index} technique {technique} reads no gobo");
+                if let Some(gobo) = gobo {
+                    let mut others = interface.textures.iter().filter(|t| t.name != "gobo_samplerTexture");
+                    assert!(others.all(|t| t.sampler_slot != gobo.sampler_slot), "the gobo shares its sampler slot");
+                }
+            }
+        }
+    }
+
+    /// `rotate_vector_about_axis`: a quarter turn of x about z is y.
+    #[test]
+    fn rotation_about_an_axis_is_right_handed() {
+        let v = rotate_about_axis([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], 1.0, 0.0);
+        assert!(v[0].abs() < 1e-6 && (v[1] - 1.0).abs() < 1e-6 && v[2].abs() < 1e-6, "{v:?}");
     }
 
     /// The pixel matrix inverts the view: the screen centre at a stored depth

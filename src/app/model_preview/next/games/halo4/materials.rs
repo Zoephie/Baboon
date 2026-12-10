@@ -392,6 +392,16 @@ impl H4Material {
         Ok(Self { gen3, passes, stages, object: Mutex::new(None), level: Mutex::new(None), node_maps: Mutex::new(None), entries })
     }
 
+    /// `entry`'s passes with `state` in place of [`Self::with_entries`]'
+    /// (the volume fog's passes 14 and 15 draw in fixed engine states).
+    #[must_use]
+    pub fn with_entry_state(mut self, entry: EntryName, state: crate::app::model_preview::next::gpu::PassState) -> Self {
+        for pass in self.passes.iter_mut().filter(|pass| pass.entry == entry) {
+            pass.pass.state.clone_from(&state);
+        }
+        self
+    }
+
     pub fn register(&self, cache: &mut ShaderCache) {
         for stage in &self.stages {
             cache.register(stage.clone());
@@ -516,8 +526,10 @@ impl H4Material {
                 }
                 name => {
                     let value = values.globals.get(name).or_else(|| drawn.get(name)).or_else(|| self.gen3.values.get(name));
-                    if let Some(value) = value {
-                        write_member(&mut bytes, member, &MemberValue::Value(value.clone()));
+                    match value {
+                        Some(Gen3Value::FloatArray(rows)) if member.ty == ValueType::Mat4x3 => write_mat4x3(&mut bytes, member, rows),
+                        Some(value) => write_member(&mut bytes, member, &MemberValue::Value(value.clone())),
+                        None => {}
                     }
                 }
             }
@@ -589,6 +601,23 @@ pub fn slot_states(slots: &[u32], own: &[(SamplerState, bool)]) -> Vec<SamplerSt
 pub fn normal_axis(camera_to_world: &[f32; 16]) -> [f32; 9] {
     let c = camera_to_world;
     [c[0], c[1], c[2], c[4], c[5], c[6], c[8], c[9], c[10]]
+}
+
+/// A `float4x3` member (GLSL `mat4x3`, std140: four columns of a vec3 in
+/// 16 bytes each, a column per HLSL row) from its HLSL rows (`rows[i]`'s
+/// first three).
+pub fn write_mat4x3(bytes: &mut [u8], member: &UniformMember, rows: &[[f32; 4]]) {
+    if member.ty != ValueType::Mat4x3 {
+        return;
+    }
+    for (row, values) in rows.iter().take(4).enumerate() {
+        for (column, value) in values.iter().take(3).enumerate() {
+            let at = member.offset as usize + row * 16 + column * 4;
+            if let Some(slot) = bytes.get_mut(at..at + 4) {
+                slot.copy_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
 }
 
 /// A `mat3` member, columns 16 bytes apart (std140), from GL's nine floats.

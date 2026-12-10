@@ -44,7 +44,11 @@
 //!   is measured in the vertex stage: 8 × 8 taps of the square against the
 //!   depth buffer, the share of the on-screen taps that pass, unfiltered
 //!   (the history's steady state); a square wholly off screen draws nothing
-//!   (the game requires a counted test). `no occlusion test` takes 1.
+//!   (the game requires a counted test). `no occlusion test` takes 1. The
+//!   taps are G-FL's shared loop (`effects::flare_occlusion`); the gen3
+//!   games and Halo 2 divide by every tap (their expected count is the
+//!   unclipped area), this layer by the taps on screen, CE's count not
+//!   being read.
 //!
 //! The sun glow (`sub_850360`, for `sun` flares and occlusion radius 50,
 //! drawn after the flares) is `sun_glow`. Not done: first-person flares,
@@ -65,6 +69,7 @@ use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::decode_image;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
+use crate::app::model_preview::next::effects::flare_occlusion::flare_taps_wgsl;
 use crate::app::model_preview::next::games::reach::screen_fog::screen_quad_layout;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
@@ -529,31 +534,16 @@ fn occlusion_share() -> f32 {
     if (draw.params.x > 0.5) {
         z = (z + 1.0) * 0.5;
     }
+    // The shared taps (effects::flare_occlusion), 8 x 8, over the square's
+    // pixels; this layer keeps the share of the taps on screen.
     let size = vec2<f32>(textureDimensions(scene_depth));
-    let centre = p.xy / p.w;
-    var seen = 0.0;
-    var on = 0.0;
-    let n = 8u;
-    for (var j = 0u; j < n; j = j + 1u) {
-        for (var i = 0u; i < n; i = i + 1u) {
-            let f = (vec2<f32>(f32(i), f32(j)) + vec2<f32>(0.5)) / f32(n) * 2.0 - vec2<f32>(1.0);
-            let ndc = centre + f * draw.square_extent.xy;
-            if (abs(ndc.x) > 1.0 || abs(ndc.y) > 1.0) {
-                continue;
-            }
-            // The stages turn y: the view's ndc y up is row (1 + y) / 2.
-            let pixel = vec2<i32>(vec2<f32>((ndc.x + 1.0) * 0.5, (ndc.y + 1.0) * 0.5) * size);
-            let clamped = clamp(pixel, vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1));
-            on = on + 1.0;
-            if (z >= textureLoad(scene_depth, clamped, 0).r) {
-                seen = seen + 1.0;
-            }
-        }
-    }
-    if (on == 0.0) {
+    let centre = (p.xy / p.w + vec2<f32>(1.0)) * 0.5 * size;
+    let half = draw.square_extent.xy * 0.5 * size;
+    let taps = flare_occlusion_taps(centre, half, z, 8u);
+    if (taps.y <= 0.0) {
         return -1.0;
     }
-    return seen / on;
+    return taps.x / taps.y;
 }
 
 @vertex
@@ -601,8 +591,14 @@ fn fs_flare(i: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// [`FLARE_WGSL`] with the shared occlusion taps it calls
+/// (`effects::flare_occlusion`).
+pub fn flare_wgsl() -> String {
+    format!("{FLARE_WGSL}{}", flare_taps_wgsl("scene_depth", false))
+}
+
 fn flare_stage_source(entry: &str) -> ShaderStage {
-    ShaderStage { label: "ce lens flare", source: StageSource::Wgsl(Arc::from(FLARE_WGSL)), entry: entry.to_owned() }
+    ShaderStage { label: "ce lens flare", source: StageSource::Wgsl(Arc::from(flare_wgsl())), entry: entry.to_owned() }
 }
 
 /// The widget sprite state: `SRCALPHA, ONE` into colour, no cull, no depth
@@ -995,7 +991,9 @@ mod tests {
         assert_eq!((sprites[1].color, sprites[1].tint), ([0.2, 0.4, 0.6], 0.3));
         let block = flare_block(&t, &source, 1, &v, 0.0);
         assert_eq!(block.len(), 112);
-        naga::front::wgsl::parse_str(FLARE_WGSL).expect("the flare WGSL parses");
+        let source = flare_wgsl();
+        let module = naga::front::wgsl::parse_str(&source).expect("the flare WGSL parses");
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).expect("the flare WGSL validates");
     }
 
     /// The occlusion square moves toward the viewer by its radius, or along

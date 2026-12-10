@@ -8,8 +8,9 @@
 //!   (`CopyMarkers`, M `0x140162460`; H4-A's
 //!   `Halo4LevelAssembly::lens_flares`), facing the flag's forward
 //!   ([`super::light_cones::cone_forward`]);
-//! - objects' and the sky's `lens_flare` attachments, as Halo 3's
-//!   `halo3_flare_sources` finds them.
+//! - objects' and the sky's `lens_flare` attachments and the `lens_flare`
+//!   parts of the effects objects' attachments start (G-FL), as Halo 3's
+//!   `halo3_flare_sources` finds them `[inferred for Halo 4]`.
 //!
 //! The tag is read as Reach's ([`reach_flare_tag`]): Halo 4's reflections
 //! keep Reach's `radius curve` and `brightness curve` (taken at scale 1), and
@@ -107,6 +108,65 @@ pub fn halo4_flare_sources(level: &Level, objects: &Halo3LevelObjects, flags: &[
         flares.sources.push(flag_source(flag, place as u32, tag));
     }
     flares
+}
+
+/// The owner's object for a flare of an effect at a `structure_meta` flag:
+/// no object.
+pub const FLAG_OWNER_OBJECT: u32 = u32::MAX;
+
+/// G-FL: the `lens_flare` parts of the effects `structure_meta` places at its
+/// cutscene flags (H4-A's `Halo4LevelAssembly::effects`), added to
+/// `flares`: each part of the effect's first event (`read_effect_flare_parts`,
+/// Halo 3's `effect_generate_lens_flares` rule, `[inferred for Halo 4]`) at
+/// its flag facing the flag's forward (an effect at a point has no markers:
+/// every location is its origin `[inferred]`), scaled `1 − falloff(0)` when
+/// its event lasts.
+pub fn halo4_effect_flag_flares(flares: &mut Halo3Flares, effects: &[Halo4AttachedAtFlag], p: &mut dyn TagProvider) {
+    use crate::app::model_preview::next::games::halo3::flares::{effect_flare_scale, read_effect_flare_parts};
+    for (place, flag) in effects.iter().enumerate() {
+        if flag.tag.group != "effect" {
+            continue;
+        }
+        let parts = match p.read_tag("effect", &flag.tag.path) {
+            Ok(file) => read_effect_flare_parts(&file.root()),
+            Err(error) => {
+                flares.warnings.push(format!("effect {}: {error}", flag.tag.path));
+                continue;
+            }
+        };
+        for (part_index, part) in parts.iter().enumerate() {
+            let known = flares.tags.iter().position(|t| t.path.eq_ignore_ascii_case(&part.flare.path));
+            let tag = match known {
+                Some(known) => known as u32,
+                None => match p.read_tag("lens_flare", &part.flare.path) {
+                    Ok(read) => {
+                        flares.tags.push(halo4_flare_tag(&part.flare.path, &read.root()));
+                        (flares.tags.len() - 1) as u32
+                    }
+                    Err(error) => {
+                        flares.warnings.push(format!("lens_flare {}: {error}", part.flare.path));
+                        continue;
+                    }
+                },
+            };
+            let Some(flare) = flares.tags.get(tag as usize) else { continue };
+            if flare.first_person_only {
+                continue;
+            }
+            let scale = effect_flare_scale(flare.falloff, part.lasts);
+            if scale <= 0.0 {
+                continue;
+            }
+            flares.sources.push(FlareSource {
+                owner: FlareOwner::Effect { object: FLAG_OWNER_OBJECT, attachment: place as u32, part: part_index as u32 },
+                tag,
+                position: flag.position,
+                forward: cone_forward(flag.facing),
+                tint: [1.0; 3],
+                scale,
+            });
+        }
+    }
 }
 
 /// Halo 4's slot for a stage Reach's flare layer gives (its flares are

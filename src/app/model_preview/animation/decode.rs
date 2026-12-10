@@ -118,7 +118,7 @@ fn lay_over(
 /// Worker half of the decode request: the extractor's exact composition
 /// recipe (`write_group_jma`), minus the file write, with what a held weapon
 /// lays over the clip.
-pub(super) fn decode_held_animation(
+pub(in crate::app::model_preview) fn decode_held_animation(
     source: &TagSource,
     entry: &TagEntry,
     animation_index: usize,

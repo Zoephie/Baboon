@@ -7,7 +7,7 @@ use blam_tags::paths::tag_ref_path;
 use blam_tags::{Animation, TagFile};
 
 /// Worker half of the list request.
-pub(super) fn list_model_animations(
+pub(in crate::app::model_preview) fn list_model_animations(
     source: &TagSource,
     entry: &TagEntry,
 ) -> Result<Vec<PreviewAnimationEntry>, String> {

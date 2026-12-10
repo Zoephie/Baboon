@@ -88,6 +88,10 @@
 //!     bloom's small add.
 //! 17. **Object shadows** (W1c, `games::halo4::shadows`): each seen
 //!     caster's variance shadow into the mask's G and B (stage 9).
+//! 18. **Volume fog** (G-H4e, `games::halo4::volume_fog`): instances whose
+//!     shader has `is_volume_fog`, drawn per view into surface 57 in stage
+//!     10 (`RenderFogVolumes` M `0x1408B5310`), blurred, and applied
+//!     (explicit 25, MCC's intensity × 32) at the head of the transparents.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -120,11 +124,15 @@ use crate::app::model_preview::next::games::halo4::level_frame::{
 use crate::app::model_preview::next::games::halo4::materials::{H4LevelGlobals, H4Material, h4_level_layout};
 use crate::app::model_preview::next::games::halo4::decorators::{H4SinglePassComposite, composite_quad, composite_stage, decorator_stage, h4_decorators_layer};
 use crate::app::model_preview::next::games::halo4::level_frame::{H4ExposedGlobals, H4Exposure, H4Slot, frame_targets};
-use crate::app::model_preview::next::games::halo4::flares::halo4_flare_sources;
-use crate::app::model_preview::next::games::halo4::forward_lights::{H4ForwardGlobals, H4ForwardLights, H4ForwardSpot, h4_forward_layer, h4_forward_spots};
+use crate::app::model_preview::next::games::halo4::flares::{halo4_effect_flag_flares, halo4_flare_sources};
+use crate::app::model_preview::next::games::halo4::forward_lights::{H4ForwardGlobals, H4ForwardLights, H4ForwardSpot, forward_gobo_textures, h4_forward_layer, h4_forward_spots};
 use crate::app::model_preview::next::games::halo4::materials::SPOTLIGHT;
 use crate::app::model_preview::next::games::halo4::shadows::{H4ObjectShadows, h4_object_shadows_layer};
 use crate::app::model_preview::next::games::halo4::water::{H4Water, h4_water_layer, water_scene_copy_target};
+use crate::app::model_preview::next::games::halo4::volume_fog::{
+    H4VolumeFog, H4VolumeFogApply, H4VolumeFogFix, H4VolumeFogFixPass, H4VolumeFogGlobals, H4VolumeFogPart, VOLUME_FOG_DEPTH, VOLUME_FOG_STENCIL, depth_pass_state,
+    stencil_pass_state, volume_fog_shaders, volume_fog_targets,
+};
 use crate::app::model_preview::next::games::halo4::bloom::{H4BloomLayer, H4BloomSettings, bloom_result, bloom_targets, is_bloom_stage, swap_bloom};
 use crate::app::model_preview::next::games::halo3::camera_fx::{CameraFxLayer, CameraFxValues, PaletteOverride, camera_fx_values};
 use crate::app::model_preview::next::games::halo3::level_frame::Halo3Layer;
@@ -161,8 +169,9 @@ pub struct Halo4ComposeStats {
     /// (forward, too dark, or their pass did not build).
     pub lights: usize,
     pub lights_left_out: usize,
-    /// Screen-space spots drawn with their gobo.
+    /// Screen-space spots drawn with their gobo, and forward spots with one.
     pub gobos: usize,
+    pub forward_gobos: usize,
     /// Screen fog passes built (of six).
     pub fog_passes: usize,
     /// Object instances placed, sky instances, object materials built and
@@ -218,6 +227,10 @@ pub struct Halo4ComposeStats {
     pub shadow_casters: usize,
     pub shadow_casters_drawn: usize,
     pub shadow_mirrors: usize,
+    /// Volume fog (G-H4e): instances with a volume-fog part, and the parts
+    /// not drawn (a cluster's, or a material that did not build).
+    pub volume_fog_parts: usize,
+    pub volume_fog_left_out: usize,
 }
 
 /// A Halo 4 level's game part of its [`LevelScene`].
@@ -268,6 +281,9 @@ pub struct Halo4Part {
     /// The object shadows (W1c): per view, each seen caster's generate,
     /// variance blurs and apply into the mask (stage 9).
     pub object_shadows: Option<H4ObjectShadows>,
+    /// The volume fog (G-H4e): stage 10's passes per part and the queued
+    /// apply, per view.
+    pub volume_fog: Option<H4VolumeFog>,
     pub stats: Halo4ComposeStats,
     pub notes: Vec<String>,
     pub timings: Vec<(&'static str, std::time::Duration)>,
@@ -278,6 +294,8 @@ pub struct Halo4Part {
 struct Built {
     resolved: Option<(Arc<Gen3Material>, String)>,
     by_entry: HashMap<(&'static str, H4Vertex), Option<MaterialId>>,
+    /// Whether its `material_shader` has flag bit 4 `is_volume_fog`.
+    volume_fog: bool,
 }
 
 /// The lit technique a part of `blend` draws with for lighting `entry`:
@@ -398,8 +416,29 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     let lighting = Arc::new(H4LevelLighting { bsps, instances: records, sharpen_falloff, analytic, exposure });
     // 12. The forward spots (W1c, `games::halo4::forward_lights`): known
     // before the materials, which then build `midnight_spotlight` too.
-    let spots: Arc<[H4ForwardSpot]> = Arc::from(assembly.map(|a| h4_forward_spots(a.bsps.iter().flat_map(|b| b.lights.iter()), &mut notes)).unwrap_or_default());
-    let globals: Arc<dyn H4LevelGlobals> = H4ForwardGlobals::wrap(lighting.clone(), &spots);
+    let found_spots = assembly.map(|a| h4_forward_spots(a.bsps.iter().flat_map(|b| b.lights.iter()), &mut notes)).unwrap_or_default();
+    // A gobo whose bitmap does not load is none (the game's −1 index).
+    let (found_spots, spot_gobos) = forward_gobo_textures(&found_spots, &tag_source, |path| crate::app::export::load_referenced_tag_from_source(&tag_source, path, "bitmap", *b"bitm").is_ok());
+    stats.forward_gobos = spot_gobos.iter().flatten().count();
+    let spots: Arc<[H4ForwardSpot]> = Arc::from(found_spots);
+    let spot_gobos: Arc<[Option<crate::app::model_preview::next::scene::material::MaterialTexture>]> = Arc::from(spot_gobos);
+    let globals: Arc<dyn H4LevelGlobals> = H4ForwardGlobals::wrap_with_gobos(lighting.clone(), &spots, &spot_gobos);
+
+    // Each BSP instance's world sphere (the tag's), by scene index: the
+    // volume fog's per-part constants (G-H4e, `games::halo4::volume_fog`).
+    let spheres: HashMap<u32, crate::app::model_preview::next::scene::bounds::BoundingSphere> = scene
+        .origins
+        .iter()
+        .enumerate()
+        .filter_map(|(index, origin)| {
+            let InstanceOrigin::Instance { bsp, index: instance } = *origin else { return None };
+            let info = level.bsps.iter().find(|b| b.index == bsp)?.structure.instances.get(usize::from(instance))?;
+            let c = info.world_sphere_center;
+            Some((index as u32, crate::app::model_preview::next::scene::bounds::BoundingSphere { center: [c.x, c.y, c.z], radius: info.world_sphere_radius }))
+        })
+        .collect();
+    let spheres = Arc::new(spheres);
+    let fog_globals: Arc<dyn H4LevelGlobals> = Arc::new(H4VolumeFogGlobals { inner: globals.clone(), spheres: spheres.clone() });
 
     // 2. Materials, resolved on first use.
     let mut built: HashMap<(u8, u16), Built> = HashMap::new();
@@ -422,9 +461,44 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
             if resolved.is_none() {
                 stats.materials_failed += 1;
             }
-            Built { resolved, by_entry: HashMap::new() }
+            // `c_material_shader::TestShaderFlag(shader, 4)` (M
+            // `render_instance_part` 0x14088D060).
+            let volume_fog = resolved.as_ref().is_some_and(|(_, shader)| {
+                reader
+                    .load(shader, "material_shader", *b"mats")
+                    .is_ok_and(|tag| blam_tags::material::MaterialShader::from_tag(&tag).flags & blam_tags::material::shader_flags::IS_VOLUME_FOG != 0)
+            });
+            Built { resolved, by_entry: HashMap::new(), volume_fog }
         });
         let (gen3, shader) = slot.resolved.clone()?;
+        if slot.volume_fog {
+            // Queued by `render_instance_part` alone: an instance's part is
+            // drawn by stage 10's passes 14 and 15 (entries 28 and 29), never
+            // in the albedo or among the transparents; a cluster's is not
+            // drawn.
+            if vertex != H4Vertex::Rigid {
+                stats.volume_fog_left_out += 1;
+                return None;
+            }
+            let id = (*slot.by_entry.entry(("volume_fog", vertex)).or_insert_with(|| {
+                let wanted = [(VOLUME_FOG_STENCIL, "volume_fog_stencil"), (VOLUME_FOG_DEPTH, "volume_fog_depth")];
+                match H4Material::with_entries(&mut shaders, &shader, gen3.clone(), &wanted, &[vertex], DepthConvention::Direct, false) {
+                    Ok(material) => {
+                        let material = material.with_entry_state(VOLUME_FOG_STENCIL, stencil_pass_state()).with_entry_state(VOLUME_FOG_DEPTH, depth_pass_state());
+                        material.set_level(fog_globals.clone());
+                        stats.built += 1;
+                        let id = MaterialId(scene.scene.materials.len() as u32);
+                        scene.scene.materials.push(MaterialEntry { passes: Arc::new(material) });
+                        Some(id)
+                    }
+                    Err(why) => {
+                        notes.push(format!("{shader} volume fog: {why}"));
+                        None
+                    }
+                }
+            }))?;
+            return Some((id, PartKind::Transparent, false));
+        }
         let (technique, deviation) = lit_technique(gen3.blend, entry, &mut |technique| shaders.has_technique(&shader, technique));
         let kind = if gen3.blend == Gen3Blend::Opaque { PartKind::Opaque } else { PartKind::Transparent };
         let id = (*slot.by_entry.entry((technique, vertex)).or_insert_with(|| {
@@ -538,6 +612,16 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         }
     }
     step("halo4 materials and meshes", &mut timings);
+    // The volume-fog materials, by id, with their resolves (each part's
+    // overlap fix reads its material's constants).
+    let fog_materials: HashMap<u32, Arc<Gen3Material>> = built
+        .values()
+        .filter(|b| b.volume_fog)
+        .flat_map(|b| {
+            let gen3 = b.resolved.as_ref().map(|(gen3, _)| gen3.clone());
+            b.by_entry.values().flatten().filter_map(move |id| gen3.clone().map(|gen3| (id.0, gen3)))
+        })
+        .collect();
 
     // Objects and the sky, lit by H4-A's samples.
     let mut flares = None;
@@ -562,9 +646,10 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         add_sky(level, &mut provider, &mut scene.scene, &mut builder, sky_light, &mut notes);
         stats.sky = scene.scene.instances.len() - first_instance as usize - stats.objects;
         name_layer(scene, layer, first_instance..scene.scene.instances.len() as u32, first_mesh);
-        let object_lighting: Arc<dyn H4LevelGlobals> = H4ForwardGlobals::wrap(
+        let object_lighting: Arc<dyn H4LevelGlobals> = H4ForwardGlobals::wrap_with_gobos(
             Arc::new(H4ExposedGlobals { inner: Arc::new(H4ObjectLighting { lights, sharpen_falloff: lighting.sharpen_falloff.clone() }), exposure: lighting.exposure.clone() }),
             &spots,
+            &spot_gobos,
         );
         builder.finish(&object_lighting);
         (stats.object_materials, stats.object_materials_failed) = builder.counts();
@@ -582,7 +667,8 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         step("halo4 object shadows", &mut timings);
 
         // 9. Lens flares: the flags' and the attachments'.
-        let sources = halo4_flare_sources(level, &objects, &assembly.lens_flares, &mut provider);
+        let mut sources = halo4_flare_sources(level, &objects, &assembly.lens_flares, &mut provider);
+        halo4_effect_flag_flares(&mut sources, &assembly.effects, &mut provider);
         notes.extend(sources.warnings.iter().take(20).map(|w| format!("flares: {w}")));
         stats.flare_sources = sources.sources.len();
         if !sources.sources.is_empty() {
@@ -711,6 +797,65 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
             None => notes.push("rasterizer_globals names no screen_atmospheric_fog".to_owned()),
         }
         step("halo4 screen fog", &mut timings);
+    }
+
+    // The atmosphere's per-view extras (patchy fog, volume fog, shafts),
+    // read once for the volume fog and step 16.
+    let fog_level = assembly.map(|assembly| {
+        let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+        let fog_level = Arc::new(blam_sim::sky_atm::patchy_fog_halo4::halo4_patchy_fog_load(&mut provider, &assembly.atmosphere));
+        notes.extend(fog_level.warnings.iter().take(10).map(|w| format!("patchy fog: {w}")));
+        fog_level
+    });
+
+    // 18. Volume fog (G-H4e, `games::halo4::volume_fog`): every instance
+    // with a volume-fog part, its overlap fix on its own quad, and the
+    // apply (explicit 25); drawn per view in stage 10 and queued among the
+    // transparents.
+    let mut volume_fog = None;
+    if let (Some(assembly), Some(fog_level)) = (assembly, fog_level.as_ref())
+        && !fog_materials.is_empty()
+    {
+        let fog_instances: Vec<u32> = (0..scene.scene.instances.len() as u32)
+            .filter(|&index| {
+                let mesh = scene.scene.instances[index as usize].mesh;
+                scene.scene.meshes.get(mesh.0 as usize).is_some_and(|m| m.desc.parts.iter().any(|part| fog_materials.contains_key(&part.material.0)))
+            })
+            .collect();
+        stats.volume_fog_parts = fog_instances.len();
+        let made = H4VolumeFogFixPass::new(&mut shaders, &tag_source).and_then(|fix| Ok((Arc::new(fix), Arc::new(H4VolumeFogApply::new(&mut shaders, &tag_source)?))));
+        match made {
+            Ok((fix, apply)) if !fog_instances.is_empty() => {
+                let (first_mesh, first_instance) = (scene.scene.meshes.len() as u32, scene.scene.instances.len() as u32);
+                let add_quad = |scene: &mut LevelScene, passes: Arc<dyn crate::app::model_preview::next::scene::MaterialPasses>| -> u32 {
+                    let material = MaterialId(scene.scene.materials.len() as u32);
+                    scene.scene.materials.push(MaterialEntry { passes });
+                    let mesh = MeshId(scene.scene.meshes.len() as u32);
+                    scene.scene.meshes.push(MeshEntry { desc: fog_quad(&[material]) });
+                    let quad = scene.scene.instances.len() as u32;
+                    scene.scene.instances.push(screen_instance(mesh));
+                    quad
+                };
+                let mut parts = Vec::with_capacity(fog_instances.len());
+                for index in fog_instances {
+                    let placed = &scene.scene.instances[index as usize];
+                    let desc = &scene.scene.meshes[placed.mesh.0 as usize].desc;
+                    let bounds = desc.bounds.transformed(&placed.transform);
+                    let gen3 = desc.parts.iter().find_map(|part| fog_materials.get(&part.material.0)).cloned();
+                    let (Some(gen3), Some(sphere)) = (gen3, spheres.get(&index).copied()) else { continue };
+                    let fix_quad = add_quad(scene, Arc::new(H4VolumeFogFix::new(&fix, gen3, sphere, lighting.exposure.clone())));
+                    parts.push(H4VolumeFogPart { instance: index, sphere, bounds, fix_quad });
+                }
+                let apply_quad = add_quad(scene, apply.clone());
+                name_layer(scene, VOLUME_FOG_LAYER, first_instance..scene.scene.instances.len() as u32, first_mesh);
+                let atmosphere_index = assembly.bsps.iter().map(|b| (b.index, b.atmosphere.clone())).collect();
+                let suns = assembly.bsps.iter().filter_map(|b| b.lighting.sun.map(|sun| (b.index, sun))).collect();
+                volume_fog = Some(H4VolumeFog::new(parts, apply, apply_quad, fog_level.clone(), assembly.atmosphere.clone(), atmosphere_index, suns));
+            }
+            Ok(_) => {}
+            Err(why) => notes.push(format!("volume fog (explicit 25): {why}")),
+        }
+        step("halo4 volume fog", &mut timings);
     }
 
     // 5. Decorators (stage 5) and the single-pass composite (stage 12).
@@ -867,13 +1012,10 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     let mut light_shafts = None;
     let mut atmosphere_targets = Vec::new();
     let mut shaft_shaders = Vec::new();
-    if let Some(assembly) = assembly {
+    if let (Some(assembly), Some(fog_level)) = (assembly, fog_level) {
         use crate::app::model_preview::next::games::halo4::light_shafts::{H4LightShafts, H4ShaftPass, ShaftPassKind, shaft_targets, shafted_add_shaders};
         use crate::app::model_preview::next::games::halo4::patchy_fog::{H4PatchyFogLayer, H4PatchyPass, PATCHY_APPLY, PATCHY_PREPASS, patchy_targets};
         use crate::app::model_preview::next::stages::desc::TargetRef;
-        let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
-        let fog_level = Arc::new(blam_sim::sky_atm::patchy_fog_halo4::halo4_patchy_fog_load(&mut provider, &assembly.atmosphere));
-        notes.extend(fog_level.warnings.iter().take(10).map(|w| format!("patchy fog: {w}")));
         let atmosphere_index: Vec<(u8, Vec<Option<u16>>)> = assembly.bsps.iter().map(|b| (b.index, b.atmosphere.clone())).collect();
         let suns: crate::app::model_preview::next::games::halo4::patchy_fog::BspSuns = assembly.bsps.iter().filter_map(|b| b.lighting.sun.map(|sun| (b.index, sun))).collect();
         let mut next_target = bloom_base + if bloom.is_some() { bloom_targets().len() as u32 } else { 0 };
@@ -993,6 +1135,12 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         frame.targets.extend(H4ObjectShadows::targets());
         frame.shaders.extend(shadows.shaders());
     }
+    if let Some(fog) = &volume_fog {
+        // Surfaces 57–59, and the downsample and blur passes.
+        fog.set_base(frame.targets.len() as u32);
+        frame.targets.extend(volume_fog_targets());
+        frame.shaders.extend(volume_fog_shaders());
+    }
     // The albedo draws' mode 16 reference: the structure's (M 0x14088BAD0).
     for stage in frame.stages.iter_mut().filter(|s| s.name == "albedo") {
         stage.stencil_reference = crate::app::model_preview::next::games::halo4::decorators::ALBEDO_STENCIL_REFERENCE;
@@ -1001,7 +1149,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     if stats.deviations > 0 {
         notes.push(format!("{} parts draw static_probe under the default lighting (vertex_color_lighting, or a technique the shader lacks)", stats.deviations));
     }
-    notes.push("not composed yet: volume fog, light shadow maps, object imposters, dynamic object shadows".to_owned());
+    notes.push("not composed yet: light shadow maps, object imposters, dynamic object shadows".to_owned());
     Halo4Part {
         frame,
         lights_quad,
@@ -1021,6 +1169,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         patchy_fog,
         light_shafts,
         object_shadows,
+        volume_fog,
         stats,
         notes,
         timings,
@@ -1072,6 +1221,17 @@ impl Halo4Part {
                 frame.stages.insert(at + k, stage);
             }
         }
+        let cluster_now = self.cluster.lock().ok().and_then(|held| *held);
+        let crate::app::model_preview::next::games::halo4::volume_fog::VolumeFogStages { volumes: fog_volumes, apply: fog_apply, .. } =
+            self.volume_fog.as_ref().map(|fog| fog.stages(&view, cluster_now)).unwrap_or_default();
+        if !fog_volumes.is_empty() {
+            // Stage 10: after the shadow mask (and its casters), before
+            // static lighting (`RenderFogVolumes`, M 0x1408B5310).
+            let at = frame.stages.iter().position(|s| s.name == "static lighting").unwrap_or(frame.stages.len());
+            for (k, stage) in fog_volumes.into_iter().enumerate() {
+                frame.stages.insert(at + k, stage);
+            }
+        }
         if let Some(imposters) = &self.imposters {
             // Stage 5, after the decorators and before the albedo (the
             // single-pass slot keeps the order given: M 0x1408B63C0).
@@ -1111,6 +1271,12 @@ impl Halo4Part {
             for (k, stage) in patchy.stages(view, cluster).into_iter().enumerate() {
                 frame.stages.insert(at + k, stage);
             }
+        }
+        if let Some(apply) = fog_apply {
+            // Queued at the nearest part's distance: after the patchy fog
+            // (1,500 wu ahead), at the head of the sorted transparents.
+            let at = frame.stages.iter().position(|s| s.name == "transparents").unwrap_or(frame.stages.len());
+            frame.stages.insert(at, apply);
         }
         if let (Some(bloom), Some(fx)) = (&self.bloom, &self.camera_fx) {
             // The camera cluster's camera fx bloom.
@@ -1157,6 +1323,7 @@ const DECALS_LAYER: u16 = 14;
 const PATCHY_LAYER: u16 = 15;
 const SHAFT_LAYER: u16 = 16;
 const SHADOW_LAYER: u16 = 13;
+const VOLUME_FOG_LAYER: u16 = 17;
 
 /// Stage 12's single-pass composite (explicit 144, stencil mode 25:
 /// `apply_lightmap_shadows_to_single_pass`, M `0x1408B55C0`) on its own quad,
@@ -3467,5 +3634,107 @@ mod tests {
         assert!(reads_lightmap_uvs("single_pass_per_pixel"));
         assert!(!reads_lightmap_uvs("static_per_vertex"));
         assert!(!reads_lightmap_uvs("static_probe"));
+    }
+
+    /// A camera outside `part`'s sphere looking at its centre, and one at
+    /// the same place turned away.
+    fn volume_fog_cameras(part: &crate::app::model_preview::next::games::halo4::volume_fog::H4VolumeFogPart) -> [crate::app::model_preview::next::camera::FreeCamera; 2] {
+        let c = part.sphere.center;
+        let back = part.sphere.radius.max(1.0) * 1.6;
+        let at = [c[0] - back * 0.8, c[1] - back * 0.6, c[2] + back * 0.15];
+        let away: [f32; 3] = std::array::from_fn(|k| 2.0 * at[k] - c[k]);
+        [camera_at(at, c), camera_at(at, away)]
+    }
+
+    /// With the Halo 4 kit: `ca_rattler` (its vista BSP's
+    /// `ca_rattler_volume_fog_01`, the atmosphere's volume fog 0.2) dresses
+    /// its volume-fog instances, and a camera framing one draws stage 10's
+    /// clear, the part's depth pass, its overlap fix and stencil zero, the
+    /// downsample and blur, and the apply, the apply reading surface 58.
+    /// The control: the camera turned away frames no part, and draws none.
+    #[test]
+    fn rattler_dresses_its_volume_fog() {
+        let Some(loaded) = load_halo4("levels\\dlc\\ca_rattler\\ca_rattler", "rattler_dresses_its_volume_fog") else { return };
+        let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
+        println!("ca_rattler: {:?}", halo4.stats);
+        for note in halo4.notes.iter().filter(|n| n.contains("volume fog")).take(10) {
+            println!("NOTE {note}");
+        }
+        assert!(halo4.stats.volume_fog_parts > 0, "no volume-fog instance dressed");
+        let fog = halo4.volume_fog.as_ref().expect("ca_rattler's volume fog builds");
+        assert!(!fog.parts.is_empty());
+        let [toward, away] = volume_fog_cameras(&fog.parts[0]);
+        let view = toward.view([640, 360]);
+        let blended = fog.blended(&view, None);
+        println!("  part 0 {:?}; blended {blended:?}", fog.parts[0].sphere);
+        assert!(blended.intensity > 0.0, "the start atmosphere has no volume fog");
+        let drawn = fog.stages(&view, None);
+        let names: Vec<&str> = drawn.volumes.iter().map(|s| s.name).collect();
+        println!("  {} parts ({} inside): {names:?}", drawn.parts, drawn.inside);
+        assert!(drawn.parts >= 1);
+        assert_eq!(names.first(), Some(&"volume fog clear"));
+        assert_eq!(names.iter().filter(|n| **n == "volume fog depth").count(), drawn.parts);
+        assert_eq!(names.iter().filter(|n| **n == "volume fog overlap fix").count(), drawn.parts);
+        assert_eq!(names.iter().filter(|n| **n == "volume fog stencil").count(), drawn.inside);
+        assert_eq!(&names[names.len() - 3..], &["volume fog downsample", "volume fog blur across", "volume fog blur down"]);
+        assert!(drawn.apply.is_some());
+        let none = fog.stages(&away.view([640, 360]), None);
+        assert!(none.volumes.is_empty() && none.apply.is_none(), "the turned camera frames {} parts", none.parts);
+        let frame = &halo4.frame;
+        assert_eq!(frame.targets.get(fog.base() as usize).map(|t| t.name), Some("volume_fog"));
+    }
+
+    /// With the Halo 4 kit and a GPU: from cameras framing `ca_rattler`'s
+    /// volume-fog instances, the volume fog changes the picture. The
+    /// control: stage 10 with no part drawn (clear, downsample, blur) and
+    /// the apply kept must equal the frame without volume fog (≤ 4 px): the
+    /// apply draws only what the parts laid in surface 57.
+    #[test]
+    fn rattler_volume_fog_changes_the_picture() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::camera::View;
+        use crate::app::model_preview::next::harness::device;
+        use crate::app::model_preview::next::stages::StageDesc;
+        let Some(loaded) = load_halo4("levels\\dlc\\ca_rattler\\ca_rattler", "rattler_volume_fog_changes_the_picture") else { return };
+        let gpu = device::gpu().expect("a windowless adapter");
+        let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
+        let fog = halo4.volume_fog.as_ref().expect("ca_rattler's volume fog builds");
+        let is_fog = |name: &str| name.starts_with("volume fog");
+        let insert = |frame: &mut FrameDesc, volumes: Vec<StageDesc>, apply: Option<StageDesc>| {
+            frame.stages.retain(|s| !is_fog(s.name));
+            let at = frame.stages.iter().position(|s| s.name == "static lighting").unwrap_or(frame.stages.len());
+            for (k, stage) in volumes.into_iter().enumerate() {
+                frame.stages.insert(at + k, stage);
+            }
+            if let Some(apply) = apply {
+                let at = frame.stages.iter().position(|s| s.name == "transparents").unwrap_or(frame.stages.len());
+                frame.stages.insert(at, apply);
+            }
+        };
+        let with = |frame: &mut FrameDesc, view: &View| {
+            let drawn = fog.stages(view, None);
+            insert(frame, drawn.volumes, drawn.apply);
+        };
+        let without = |frame: &mut FrameDesc, _: &View| frame.stages.retain(|s| !is_fog(s.name));
+        let no_parts = |frame: &mut FrameDesc, view: &View| {
+            let drawn = fog.stages(view, None);
+            let kept = drawn.volumes.into_iter().filter(|s| !matches!(s.name, "volume fog stencil" | "volume fog depth" | "volume fog overlap fix")).collect();
+            insert(frame, kept, drawn.apply);
+        };
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        let all = |_: u32| true;
+        let mut best = 0;
+        for (k, part) in fog.parts.iter().enumerate().take(4) {
+            const SIZE: [u32; 2] = [640, 360];
+            let [camera, _] = volume_fog_cameras(part);
+            let (on, stats) = level_shot_with_stats(&loaded, camera, &with, &all, &mut caches, SIZE);
+            let off = level_shot(&loaded, camera, &without, &all, &mut caches, SIZE);
+            let control = level_shot(&loaded, camera, &no_parts, &all, &mut caches, SIZE);
+            let (changed, agreed) = (differing(&on, &off), differing(&control, &off));
+            println!("  part {k} (instance {}) {:?}: volume fog changes {changed} px; no parts {agreed} px; {}", part.instance, part.sphere, stats_line(&stats));
+            assert!(agreed <= 4, "the apply changed the picture with no part drawn ({agreed} px)");
+            best = best.max(changed);
+        }
+        assert!(best >= 200, "no camera saw the volume fog change the picture (best {best} px)");
     }
 }

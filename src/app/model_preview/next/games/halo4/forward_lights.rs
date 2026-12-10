@@ -43,10 +43,20 @@
 //! attenuation end and, for an artistic light, 1 / max(end − start, ε)
 //! (ε `[inferred]` 1e-4, the GL preview's). The inner angle is clamped to the
 //! outer and the start to the end (`MidnightLightFromDefinition`). No shadow
-//! map and no gobo: `ps_dynamic_light_shadowing` and `ps_dynamic_light_gobo`
-//! are 0 `[deviation, named]` (the gobo bit is the same deviation as the
-//! screen-space lights'). `ApplyThrottles` fades the colour by the camera
-//! distance (the definition's camera fade, at a throttle of 1), per view.
+//! map: `ps_dynamic_light_shadowing` is 0 `[deviation, named]`.
+//! `ApplyThrottles` fades the colour by the camera distance (the
+//! definition's camera fade, at a throttle of 1), per view.
+//!
+//! A spot naming a gobo (`RenderSpotlight`'s forward branch, X
+//! `0x83ADEC20`) binds image 0 (the frame is 0 on this branch) at sampler 11
+//! (`ps_dynamic_light_texture`, `setup_gobo_sampler` X `0x83AE3158`: the
+//! screen-space lights' tile rule), sets `ps_dynamic_light_gobo`, and passes
+//! `BuildGoboRotationMatrix`'s three rows (the screen-space rows,
+//! [`super::lights::gobo_rows`]) as `ps_dynamic_light_gobo_rotation`
+//! (`SetLightPixelShaderConstantsInternal` c23–c25, a `float4x3` packed by
+//! column: register `j` is column `j`), which `add_spotlight_to_light_data`
+//! reads as `mul(float4(light→pixel, 1), rotation)`, sampled at `.yx / .z`.
+//! A gobo whose bitmap does not load is none.
 //!
 //! # How a draw knows its light
 //!
@@ -61,7 +71,7 @@
 
 use std::sync::Arc;
 
-use blam_sim::structures::structure_lighting_info_halo4::{Halo4DynamicLight, Halo4LightType};
+use blam_sim::structures::structure_lighting_info_halo4::{Halo4DynamicLight, Halo4GoboTile, Halo4LightType};
 
 use super::materials::{H4LevelGlobals, SPOTLIGHT};
 use crate::app::model_preview::gen3::shaders::Gen3Value;
@@ -119,6 +129,26 @@ pub struct H4ForwardSpot {
     pub ignore_objects: bool,
     /// The stli instance, for notes.
     pub instance: u32,
+    /// The gobo it projects (the compose clears it when the bitmap does not
+    /// load).
+    pub gobo: Option<H4ForwardGobo>,
+}
+
+/// A forward spot's gobo: its bitmap, tile behaviour and rows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct H4ForwardGobo {
+    pub path: String,
+    pub tile: Halo4GoboTile,
+    pub rows: [[f32; 4]; 3],
+}
+
+impl H4ForwardGobo {
+    /// `ps_dynamic_light_gobo_rotation` as the block's `float4x3` holds it:
+    /// its four HLSL rows, row `i` = `(rows[0][i], rows[1][i], rows[2][i])`
+    /// (the registers are its columns).
+    pub fn rotation(&self) -> Vec<[f32; 4]> {
+        (0..4).map(|i| [self.rows[0][i], self.rows[1][i], self.rows[2][i], 0.0]).collect()
+    }
 }
 
 impl H4ForwardSpot {
@@ -149,6 +179,7 @@ impl H4ForwardSpot {
             camera_fade: d.camera_fade,
             ignore_objects: d.ignore_dynamic_objects,
             instance: light.instance,
+            gobo: d.gobo.as_ref().map(|gobo| H4ForwardGobo { path: gobo.path.clone(), tile: d.gobo_placement.tile, rows: super::lights::gobo_rows(light) }),
         })
     }
 
@@ -330,20 +361,64 @@ pub fn spot_of(instance: Option<&Instance>) -> Option<usize> {
 pub struct H4ForwardGlobals {
     pub inner: Arc<dyn H4LevelGlobals>,
     pub spots: Arc<[H4ForwardSpot]>,
+    /// Per spot, its gobo's texture (`ps_dynamic_light_texture`).
+    pub gobos: Arc<[Option<MaterialTexture>]>,
 }
 
 impl H4ForwardGlobals {
     /// `inner` wrapped when the level has spots, else `inner` itself.
     pub fn wrap(inner: Arc<dyn H4LevelGlobals>, spots: &Arc<[H4ForwardSpot]>) -> Arc<dyn H4LevelGlobals> {
-        if spots.is_empty() { inner } else { Arc::new(Self { inner, spots: Arc::clone(spots) }) }
+        Self::wrap_with_gobos(inner, spots, &Arc::from(Vec::new()))
     }
+
+    /// [`Self::wrap`] with each spot's gobo texture ([`forward_gobo_textures`]).
+    pub fn wrap_with_gobos(inner: Arc<dyn H4LevelGlobals>, spots: &Arc<[H4ForwardSpot]>, gobos: &Arc<[Option<MaterialTexture>]>) -> Arc<dyn H4LevelGlobals> {
+        if spots.is_empty() { inner } else { Arc::new(Self { inner, spots: Arc::clone(spots), gobos: Arc::clone(gobos) }) }
+    }
+}
+
+/// The sampler `setup_gobo_sampler` (X `0x83AE3158`) gives a gobo:
+/// `Tile Behavior` Clamp → clamp, Repeat → wrap, Mirror → mirror; filter
+/// trilinear.
+pub fn gobo_sampler(tile: Halo4GoboTile) -> crate::app::model_preview::next::gpu::SamplerState {
+    let address = match tile {
+        Halo4GoboTile::Clamp => wgpu::AddressMode::ClampToEdge,
+        Halo4GoboTile::Repeat => wgpu::AddressMode::Repeat,
+        Halo4GoboTile::Mirror => wgpu::AddressMode::MirrorRepeat,
+    };
+    crate::app::model_preview::next::gpu::SamplerState { address: [address; 3], filter: crate::app::model_preview::next::gpu::Filter::Trilinear, anisotropy: 1, border: None }
+}
+
+/// The spots with each gobo whose bitmap does not load (`exists` false)
+/// cleared, and each remaining gobo's texture (image 0), by spot.
+pub fn forward_gobo_textures(
+    spots: &[H4ForwardSpot],
+    source: &crate::core::source::TagSource,
+    exists: impl Fn(&str) -> bool,
+) -> (Vec<H4ForwardSpot>, Vec<Option<MaterialTexture>>) {
+    use super::level_frame::H4Bitmap;
+    use crate::app::model_preview::next::games::halo3::level_frame::BitmapSource;
+    let mut kept = spots.to_vec();
+    let mut textures = Vec::with_capacity(spots.len());
+    for spot in &mut kept {
+        if spot.gobo.as_ref().is_some_and(|gobo| !exists(gobo.path.as_str())) {
+            spot.gobo = None;
+        }
+        textures.push(spot.gobo.as_ref().map(|gobo| {
+            let bitmap = BitmapSource { source: source.clone(), path: gobo.path.clone(), image: 0, kind: crate::core::shader_interface::TextureKind::D2 };
+            H4Bitmap(bitmap).texture(gobo_sampler(gobo.tile))
+        }));
+    }
+    (kept, textures)
 }
 
 /// A spot's own names (module doc); `None` for any other.
 pub fn spot_value(spot: &H4ForwardSpot, name: &str, eye: [f32; 3]) -> Option<Gen3Value> {
     match name {
         "ps_dynamic_lights" => Some(Gen3Value::FloatArray(spot.registers(spot.camera_fade(eye)).to_vec())),
-        "ps_dynamic_light_shadowing" | "ps_dynamic_light_gobo" => Some(Gen3Value::Integer(0)),
+        "ps_dynamic_light_shadowing" => Some(Gen3Value::Integer(0)),
+        "ps_dynamic_light_gobo" => Some(Gen3Value::Integer(i32::from(spot.gobo.is_some()))),
+        "ps_dynamic_light_gobo_rotation" => spot.gobo.as_ref().map(|gobo| Gen3Value::FloatArray(gobo.rotation())),
         _ => None,
     }
 }
@@ -359,6 +434,11 @@ impl H4LevelGlobals for H4ForwardGlobals {
     }
 
     fn texture(&self, name: &str, instance: Option<&Instance>) -> Option<MaterialTexture> {
+        if name == "ps_dynamic_light_texture"
+            && let Some(texture) = spot_of(instance).and_then(|k| self.gobos.get(k)).and_then(Option::as_ref)
+        {
+            return Some(texture.clone());
+        }
         self.inner.texture(name, instance)
     }
 }
@@ -420,7 +500,7 @@ mod tests {
         assert!((r[3][1] - 1.0 / (15f32.to_radians().cos() - cutoff)).abs() < 1e-3);
         assert_eq!(r[3][2], ANGLE_FALLOFF_POWER);
         assert_eq!(r[4], [100.0, 10.0, 1.0 / 8.0, 0.0]);
-        let closed = H4ForwardSpot { inner: spot.outer, ..spot };
+        let closed = H4ForwardSpot { inner: spot.outer, ..spot.clone() };
         assert_eq!(closed.registers(1.0)[3][1], f32::MAX);
         assert_eq!(spot.registers(0.5)[2][0], 1.0, "the camera fade scales the colour");
     }
@@ -450,6 +530,32 @@ mod tests {
         assert_eq!(never.camera_fade(eye(500.0)), 1.0);
     }
 
+    /// A spot naming a gobo sets `ps_dynamic_light_gobo` and hands its rows
+    /// to the `float4x3` by column (HLSL row `i` holds element `i` of each
+    /// row); one whose bitmap does not load is cleared (the control), and
+    /// so reads no gobo.
+    #[test]
+    fn a_forward_gobo_sets_its_bit_and_rotation() {
+        let mut lit = light(Halo4LightType::Spot, false, true);
+        lit.definition.gobo = Some(blam_sim::tag_files::TagRef { group: "bitmap".into(), path: "levels\\g".into() });
+        let spot = H4ForwardSpot::of(&lit).expect("a spot");
+        let gobo = spot.gobo.clone().expect("the gobo is read");
+        assert_eq!(gobo.rows, super::super::lights::gobo_rows(&lit));
+        let rotation = gobo.rotation();
+        assert_eq!(rotation.len(), 4);
+        assert_eq!(rotation[3], [gobo.rows[0][3], gobo.rows[1][3], gobo.rows[2][3], 0.0]);
+        assert_eq!(rotation[0][2], gobo.rows[2][0]);
+        assert_eq!(spot_value(&spot, "ps_dynamic_light_gobo", [0.0; 3]), Some(Gen3Value::Integer(1)));
+        assert!(matches!(spot_value(&spot, "ps_dynamic_light_gobo_rotation", [0.0; 3]), Some(Gen3Value::FloatArray(rows)) if rows.len() == 4));
+        let source = crate::core::source::TagSource::SingleFile { path: std::path::PathBuf::from("/nowhere") };
+        let (kept, textures) = forward_gobo_textures(std::slice::from_ref(&spot), &source, |_| false);
+        assert!(kept[0].gobo.is_none() && textures[0].is_none());
+        assert_eq!(spot_value(&kept[0], "ps_dynamic_light_gobo", [0.0; 3]), Some(Gen3Value::Integer(0)));
+        assert_eq!(spot_value(&kept[0], "ps_dynamic_light_gobo_rotation", [0.0; 3]), None);
+        let (kept, textures) = forward_gobo_textures(std::slice::from_ref(&spot), &source, |_| true);
+        assert!(kept[0].gobo.is_some() && textures[0].is_some());
+    }
+
     /// A duplicate answers its spot's constants; the original instance (the
     /// control) is handed to the level's globals.
     #[test]
@@ -477,6 +583,7 @@ mod tests {
         let view = View::default();
         assert!(matches!(globals.global("ps_dynamic_lights", &view, Some(&duplicate)), Some(Gen3Value::FloatArray(rows)) if rows.len() == 5));
         assert_eq!(globals.global("ps_dynamic_light_shadowing", &view, Some(&duplicate)), Some(Gen3Value::Integer(0)));
+        assert_eq!(globals.global("ps_dynamic_light_gobo", &view, Some(&duplicate)), Some(Gen3Value::Integer(0)), "no gobo named");
         assert_eq!(globals.global("ps_dynamic_lights", &view, Some(&original)), Some(Gen3Value::Integer(7)), "the original reads the level's");
         assert_eq!(spot_of(Some(&duplicate)), Some(1));
         assert_eq!(spot_of(Some(&original)), None);
