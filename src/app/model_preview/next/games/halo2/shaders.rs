@@ -1,0 +1,469 @@
+//! Halo 2's dx9 passes as wgpu stages (H2-B): the GL preview's own vertex
+//! stage text (`dx9/stage`, `Dx9VertexStage::source`) and its translated
+//! pixel stage (`shader_translate::h2`, the `Dx9DrawPass`'s fragment),
+//! rewritten for the binding convention (`core/shader_interface.rs`) and
+//! linked into one pass with one uniform block.
+//!
+//! What the rewrite does, and nothing more, so the GL preview stays the
+//! pixel oracle of the same text:
+//!
+//! - **Uniforms.** Every loose `uniform` of either stage becomes a member of
+//!   one std140 block (`hlsl_Params`, group 0 binding 0), declared alike in
+//!   both stages, with the executor's 96-byte header first
+//!   ([`HEADER_MEMBERS`]): view-projection, eye, params.
+//! - **Attributes and varyings.** The vertex stage's `a_*` inputs sit at the
+//!   fixed locations of their semantics (`core::hlsl::wgpu`), its `v_*`
+//!   outputs at the locations the pixel stage's inputs have
+//!   ([`H2_VARYINGS`], the same table `shader_translate::h2` uses). The GL
+//!   prelude's own outputs (`v_uv`, `v_normal`, ...), which no pass reads,
+//!   become private globals.
+//! - **Clip space.** `gl_Position = clip_position(...)` becomes
+//!   [`BABOON_CLIP`]: under the object view's `GlFixup` (header `params.x`)
+//!   the GL preview's own projection with the reversed-depth fix-up
+//!   `z = (w - z) / 2`; under the level view's `Direct` depth the header's
+//!   view-projection. Then the pass's decal bias (`baboon_depth_bias`, the
+//!   GL `polygon_offset` of `depth_bias × DEPTH_UNITS`, which moves window
+//!   depth by `depth_bias`; reversed depth moves it the other way), then the
+//!   y turn every renderer stage makes (FrontFace `Cw`). Varyings computed
+//!   from `gl_Position` afterwards (the texaccum and frame-copy reads) so
+//!   read top-down texture coordinates, as wgpu's targets are.
+//!
+//! Refused: a decorator's own vertex source, PRT stages (their cluster
+//! stream is not in the object mesh), and the shadow stages (their matrix is
+//! the GL preview's self shadow, not ported).
+
+use std::fmt::Write as _;
+use std::sync::Arc;
+
+use crate::app::model_preview::dx9::passes::{Dx9DrawPass, PASS_GLSL_VERSION};
+use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
+use crate::core::hlsl::wgpu::{Layout, attribute_location, uniform_block, varying_location};
+use crate::core::shader_interface::{Attribute, ValueType, WgpuInterface};
+use crate::core::shader_translate::wgpu_pixel_stage;
+
+/// Each `v_` varying's semantic: the vertex stage's `oD0`, `oD1`, `oT0`..`oT7`
+/// and fog, as `shader_translate::h2` names the pixel stage's inputs.
+pub const H2_VARYINGS: [(&str, &str); 11] = [
+    ("v_color0", "COLOR0"),
+    ("v_color1", "COLOR1"),
+    ("v_tc0", "TEXCOORD0"),
+    ("v_tc1", "TEXCOORD1"),
+    ("v_tc2", "TEXCOORD2"),
+    ("v_tc3", "TEXCOORD3"),
+    ("v_tc4", "TEXCOORD4"),
+    ("v_tc5", "TEXCOORD5"),
+    ("v_tc6", "TEXCOORD6"),
+    ("v_tc7", "TEXCOORD7"),
+    ("v_fog", "FOG0"),
+];
+
+/// The GL prelude's attributes (`renderer/shaders/model.vert`) by semantic:
+/// the preview's own vertex, which [`h2_skinned_layout`](super::materials::h2_skinned_layout) lays out.
+pub const H2_ATTRIBUTES: [(&str, &str); 7] = [
+    ("a_position", "POSITION0"),
+    ("a_normal", "NORMAL0"),
+    ("a_texcoord", "TEXCOORD0"),
+    ("a_tangent", "TANGENT0"),
+    ("a_binormal", "BINORMAL0"),
+    ("a_node_indices", "BLENDINDICES0"),
+    ("a_node_weights", "BLENDWEIGHT0"),
+];
+
+/// The header the executor writes first in every block
+/// (`stages/executor.rs`, `header`), as block members.
+pub const HEADER_MEMBERS: [(&str, ValueType); 3] =
+    [("baboon_draw_view_projection", ValueType::Mat4), ("baboon_draw_eye", ValueType::Vec4), ("baboon_draw_params", ValueType::Vec4)];
+const _: () = assert!(HEADER_BYTES == 64 + 16 + 16, "HEADER_MEMBERS must cover the executor's header exactly");
+
+/// The member carrying the pass's decal bias (window depth, GL's sign).
+pub const DEPTH_BIAS_MEMBER: &str = "baboon_depth_bias";
+
+/// The line that opens the linked block.
+const BLOCK_OPENING: &str = "layout(std140, set = 0, binding = 0) uniform hlsl_Params {";
+
+/// What replaces `clip_position` (see the module doc). Placed just before
+/// the vertex stage's `main`, after the prelude's `clip_position`.
+pub const BABOON_CLIP: &str = "\
+vec4 baboon_clip(vec3 p) {
+    vec4 clip;
+    if (baboon_draw_params.x > 0.5) {
+        clip = clip_position(p);
+        clip.z = (clip.w - clip.z) * 0.5;
+    } else {
+        clip = baboon_draw_view_projection * vec4(p, 1.0);
+    }
+    clip.z -= baboon_depth_bias * clip.w;
+    clip.y = -clip.y;
+    return clip;
+}
+";
+
+/// A pass's two stages and the one interface they share.
+#[derive(Debug, Clone)]
+pub struct H2Stages {
+    pub vertex: ShaderStage,
+    pub fragment: ShaderStage,
+    pub interface: Arc<WgpuInterface>,
+}
+
+/// Why `stage` cannot be drawn on wgpu yet, if it cannot.
+pub fn refused_stage(stage: Dx9VertexStage) -> Option<&'static str> {
+    match stage {
+        Dx9VertexStage::Prt | Dx9VertexStage::PrtDetail => Some("a PRT stage (its cluster stream is not ported)"),
+        Dx9VertexStage::ShadowCaster | Dx9VertexStage::ShadowMask => Some("a self-shadow stage (not ported)"),
+        Dx9VertexStage::Decorator(_) => Some("a decorator's own vertex source (not ported)"),
+        _ if is_ce(stage) => Some("a Halo CE stage"),
+        _ => None,
+    }
+}
+
+/// Halo CE's stages, which share the enum.
+fn is_ce(stage: Dx9VertexStage) -> bool {
+    matches!(
+        stage,
+        Dx9VertexStage::CeModel
+            | Dx9VertexStage::CeTransparent
+            | Dx9VertexStage::CeTransparentReflection
+            | Dx9VertexStage::CeTransparentObject
+            | Dx9VertexStage::CeTransparentViewer
+            | Dx9VertexStage::CeTransparentScreen
+            | Dx9VertexStage::CeGlassLit
+            | Dx9VertexStage::CeGlassFlat
+            | Dx9VertexStage::CeMeter
+            | Dx9VertexStage::CeWaterOpacity
+            | Dx9VertexStage::CePlasma
+            | Dx9VertexStage::CeActiveCamo
+            | Dx9VertexStage::DetailObject(_)
+    )
+}
+
+/// `pass` as linked wgpu stages, or why not.
+pub fn pass_stages(pass: &Dx9DrawPass) -> Result<H2Stages, String> {
+    if let Some(why) = refused_stage(pass.stage) {
+        return Err(format!("{:?}: {why}", pass.stage));
+    }
+    if pass.vertex_source.is_some() {
+        return Err(format!("{:?}: a vertex stage translated from its tag (not ported)", pass.stage));
+    }
+    link(&pass.stage.source(PASS_GLSL_VERSION), pass.fragment.glsl())
+}
+
+/// A GL vertex stage, its uniforms taken out.
+#[derive(Debug, Default)]
+struct VertexParts {
+    /// The text after the `#version` line, rewritten (no block yet).
+    body: String,
+    members: Vec<(String, Layout)>,
+    attributes: Vec<Attribute>,
+}
+
+fn value_type(ty: &str) -> Option<ValueType> {
+    Some(match ty {
+        "float" => ValueType::Float,
+        "vec2" => ValueType::Vec2,
+        "vec3" => ValueType::Vec3,
+        "vec4" => ValueType::Vec4,
+        "mat4" => ValueType::Mat4,
+        _ => return None,
+    })
+}
+
+fn glsl_type(ty: ValueType) -> Result<&'static str, String> {
+    Ok(match ty {
+        ValueType::Float => "float",
+        ValueType::Vec2 => "vec2",
+        ValueType::Vec3 => "vec3",
+        ValueType::Vec4 => "vec4",
+        ValueType::Mat4 => "mat4",
+        other => return Err(format!("a block member of {other:?}")),
+    })
+}
+
+/// `uniform <ty> <name>;` or `uniform <ty> <name>[N];` as a member.
+fn uniform_member(rest: &str) -> Result<(String, Layout), String> {
+    let (ty, name) = rest.trim_end_matches(';').trim().split_once(' ').ok_or_else(|| format!("unreadable uniform: {rest}"))?;
+    let value = value_type(ty).ok_or_else(|| format!("a uniform of {ty}: {rest}"))?;
+    match name.split_once('[') {
+        Some((name, count)) => {
+            let count: u32 = count.trim_end_matches(']').parse().map_err(|_| format!("unreadable uniform array: {rest}"))?;
+            if value != ValueType::Vec4 {
+                return Err(format!("a uniform array of {ty}: {rest}"));
+            }
+            Ok((name.to_owned(), Layout::Array(Box::new(Layout::Value(value)), count)))
+        }
+        None => Ok((name.trim().to_owned(), Layout::Value(value))),
+    }
+}
+
+/// The GL vertex text's parts (see the module doc).
+fn vertex_parts(gl: &str) -> Result<VertexParts, String> {
+    let mut parts = VertexParts::default();
+    let mut lines = gl.lines();
+    lines.next().filter(|line| line.starts_with("#version")).ok_or("the vertex stage has no #version line")?;
+    let (mut clips, mut mains) = (0, 0);
+    for line in lines {
+        let code = line.trim();
+        if let Some(rest) = code.strip_prefix("uniform ") {
+            parts.members.push(uniform_member(rest)?);
+            continue;
+        }
+        if let Some(rest) = code.strip_prefix("in ") {
+            let (ty, name) = rest.trim_end_matches(';').split_once(' ').ok_or_else(|| format!("unreadable input: {line}"))?;
+            let semantic = H2_ATTRIBUTES
+                .iter()
+                .find(|(known, _)| *known == name)
+                .map(|(_, semantic)| *semantic)
+                .ok_or_else(|| format!("no vertex stream feeds {name}"))?;
+            let location = attribute_location(semantic).ok_or_else(|| format!("no location for {semantic}"))?;
+            let value = value_type(ty).filter(|value| *value != ValueType::Mat4).ok_or_else(|| format!("an input of {ty}"))?;
+            let _ = writeln!(parts.body, "layout(location = {location}) {code}");
+            parts.attributes.push(Attribute { semantic: semantic.to_owned(), location, ty: value });
+            continue;
+        }
+        if let Some(rest) = code.strip_prefix("out ") {
+            let (ty, name) = rest.trim_end_matches(';').split_once(' ').ok_or_else(|| format!("unreadable output: {line}"))?;
+            match H2_VARYINGS.iter().find(|(known, _)| *known == name) {
+                Some((_, semantic)) => {
+                    let location = varying_location(semantic).ok_or_else(|| format!("no location for {semantic}"))?;
+                    let _ = writeln!(parts.body, "layout(location = {location}) {code}");
+                }
+                // The prelude's own outputs: written by no stage's `main`.
+                None => {
+                    let _ = writeln!(parts.body, "{ty} {name};");
+                }
+            }
+            continue;
+        }
+        if code.starts_with("void main()") {
+            parts.body.push_str(BABOON_CLIP);
+            mains += 1;
+        }
+        if line.contains("gl_Position = clip_position(") {
+            parts.body.push_str(&line.replace("gl_Position = clip_position(", "gl_Position = baboon_clip("));
+            parts.body.push('\n');
+            clips += 1;
+            continue;
+        }
+        parts.body.push_str(line);
+        parts.body.push('\n');
+    }
+    if mains != 1 {
+        return Err(format!("the vertex stage has {mains} mains"));
+    }
+    if clips != 1 {
+        return Err(format!("the vertex stage writes its clip position {clips} times through clip_position"));
+    }
+    Ok(parts)
+}
+
+/// The pixel stage's members, as its interface reports them.
+fn pixel_members(interface: &WgpuInterface) -> Vec<(String, Layout)> {
+    interface
+        .block
+        .iter()
+        .flat_map(|block| &block.members)
+        .map(|member| {
+            let layout = if member.count > 1 {
+                Layout::Array(Box::new(Layout::Value(member.ty)), member.count)
+            } else {
+                Layout::Value(member.ty)
+            };
+            (member.name.clone(), layout)
+        })
+        .collect()
+}
+
+/// The block holding `members`, as both stages declare it.
+fn block_text(members: &[(String, Layout)]) -> Result<String, String> {
+    let mut text = format!("{BLOCK_OPENING}\n");
+    for (name, layout) in members {
+        match layout {
+            Layout::Value(ty) => {
+                let _ = writeln!(text, "    {} {name};", glsl_type(*ty)?);
+            }
+            Layout::Array(element, count) => match **element {
+                Layout::Value(ty) => {
+                    let _ = writeln!(text, "    {} {name}[{count}];", glsl_type(ty)?);
+                }
+                _ => return Err(format!("member {name}: an array of arrays")),
+            },
+            _ => return Err(format!("member {name}: not a value or an array of values")),
+        }
+    }
+    text.push_str("};\n");
+    Ok(text)
+}
+
+/// `pixel` (the wgpu pixel stage) with its block replaced by `block`, or
+/// `block` put after its `#version` line where it has none.
+fn with_block(pixel: &str, block: &str) -> Result<String, String> {
+    match pixel.find(BLOCK_OPENING) {
+        Some(start) => {
+            let close = pixel[start..].find("};\n").ok_or("the pixel stage's block never closes")? + start + 3;
+            Ok(format!("{}{block}{}", &pixel[..start], &pixel[close..]))
+        }
+        None => {
+            let line = pixel.find('\n').ok_or("an empty pixel stage")? + 1;
+            Ok(format!("{}{block}{}", &pixel[..line], &pixel[line..]))
+        }
+    }
+}
+
+/// Link a GL vertex stage and a GL pixel stage of `shader_translate::h2`'s
+/// shape into one wgpu pass (see the module doc).
+pub fn link(gl_vertex: &str, gl_pixel: &str) -> Result<H2Stages, String> {
+    let vertex = vertex_parts(gl_vertex)?;
+    let (pixel, pixel_interface) = wgpu_pixel_stage(gl_pixel, &H2_VARYINGS)?;
+    let mut members: Vec<(String, Layout)> = HEADER_MEMBERS.iter().map(|(name, ty)| ((*name).to_owned(), Layout::Value(*ty))).collect();
+    members.push((DEPTH_BIAS_MEMBER.to_owned(), Layout::Value(ValueType::Float)));
+    for (name, layout) in vertex.members.into_iter().chain(pixel_members(&pixel_interface)) {
+        match members.iter().find(|(known, _)| *known == name) {
+            Some((_, known)) if *known == layout => {}
+            Some(_) => return Err(format!("the two stages declare {name} differently")),
+            None => members.push((name, layout)),
+        }
+    }
+    let block = block_text(&members)?;
+    let vertex_text = format!("#version 450 core\n{block}{}", vertex.body);
+    let pixel_text = with_block(&pixel, &block)?;
+    let interface = WgpuInterface {
+        block: Some(uniform_block(&members)),
+        textures: pixel_interface.textures,
+        samplers: pixel_interface.samplers,
+        buffers: Vec::new(),
+        attributes: vertex.attributes,
+        varyings: pixel_interface.varyings,
+    };
+    Ok(H2Stages {
+        vertex: ShaderStage { label: "halo 2 vertex", source: StageSource::Glsl { source: Arc::from(vertex_text), fragment: false }, entry: "main".to_owned() },
+        fragment: ShaderStage { label: "halo 2 pixel", source: StageSource::Glsl { source: Arc::from(pixel_text), fragment: true }, entry: "main".to_owned() },
+        interface: Arc::new(interface),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VERTEX: &str = "#version 330\nin vec3 a_position;\nin vec2 a_texcoord;\nuniform vec3 u_center;\nuniform vec4 u_bones[6];\nout vec2 v_uv;\nvec4 clip_position(vec3 p) { return vec4(p - u_center, 1.0); }\ninvariant gl_Position;\nout vec4 v_tc0;\nout float v_fog;\nuniform vec4 u_texture_rows[10];\nvoid main() {\n    vec3 position = a_position;\n    gl_Position = clip_position(position);\n    v_tc0 = vec4(a_texcoord, 0.0, 1.0) * u_texture_rows[0];\n    v_fog = 1.0;\n}\n";
+
+    const PIXEL: &str = "#version 330\nin vec4 v_color0;\nin vec4 v_tc0;\nin float v_fog;\nout vec4 out_color;\nuniform vec4 c1;\nuniform sampler2D s0;\nvec4 pixel_main() {\n    return texture(s0, v_tc0.xy) * c1;\n}\nvoid main() { out_color = pixel_main(); }\n";
+
+    /// One block in both stages: the header first, then the bias, the
+    /// vertex stage's uniforms and the pixel stage's; inputs and outputs at
+    /// their semantics' locations; the prelude's own output a private
+    /// global; the clip write through `baboon_clip`, placed before `main`.
+    #[test]
+    fn a_pass_links_into_one_block_and_fixed_locations() {
+        let linked = link(VERTEX, PIXEL).unwrap();
+        let StageSource::Glsl { source: vertex, .. } = &linked.vertex.source else { panic!("GLSL") };
+        let StageSource::Glsl { source: pixel, .. } = &linked.fragment.source else { panic!("GLSL") };
+        let block_of = |text: &str| {
+            let start = text.find(BLOCK_OPENING).expect("a block");
+            text[start..start + text[start..].find("};\n").unwrap()].to_owned()
+        };
+        assert_eq!(block_of(vertex), block_of(pixel), "both stages declare the same block");
+        assert_eq!(pixel.matches(BLOCK_OPENING).count(), 1);
+        let block = linked.interface.block.as_ref().unwrap();
+        let names: Vec<&str> = block.members.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["baboon_draw_view_projection", "baboon_draw_eye", "baboon_draw_params", DEPTH_BIAS_MEMBER, "u_center", "u_bones", "u_texture_rows", "c1"]
+        );
+        assert_eq!(block.members[3].offset as usize, HEADER_BYTES, "the bias right after the header");
+        let bones = &block.members[5];
+        assert_eq!((bones.count, bones.stride), (6, 16));
+        assert!(vertex.contains("layout(location = 0) in vec3 a_position;"), "{vertex}");
+        assert!(vertex.contains("layout(location = 2) in vec2 a_texcoord;"));
+        assert!(vertex.contains("layout(location = 0) out vec4 v_tc0;"), "TEXCOORD0 is varying 0");
+        assert!(vertex.contains("layout(location = 15) out float v_fog;"));
+        assert!(vertex.contains("\nvec2 v_uv;\n"), "the prelude's output is a global");
+        assert!(vertex.contains("gl_Position = baboon_clip(position);"));
+        assert!(vertex.find("vec4 baboon_clip(").unwrap() < vertex.find("void main()").unwrap());
+        assert!(vertex.find("vec4 clip_position(").unwrap() < vertex.find("vec4 baboon_clip(").unwrap());
+        assert!(!vertex.contains("uniform vec3") && !vertex.contains("#version 330"));
+        assert_eq!(linked.interface.textures.len(), 1);
+        assert_eq!(linked.interface.attributes.len(), 2);
+    }
+
+    /// The controls: an attribute no stream feeds, a stage that never goes
+    /// through `clip_position`, and a uniform the two stages declare with
+    /// two types are refused.
+    #[test]
+    fn what_cannot_link_is_refused() {
+        assert!(link(&VERTEX.replace("a_texcoord", "a_prt_weights"), PIXEL).is_err());
+        assert!(link(&VERTEX.replace("gl_Position = clip_position(position);", "gl_Position = vec4(position, 1.0);"), PIXEL).is_err());
+        assert!(link(&VERTEX.replace("uniform vec3 u_center;", "uniform vec3 u_center;\nuniform vec3 c1;"), PIXEL).is_err());
+        assert!(refused_stage(Dx9VertexStage::Prt).is_some() && refused_stage(Dx9VertexStage::Lightmap).is_none());
+    }
+
+    /// The fix-up: under `GlFixup` near (z = -w) lands on 1 and far on 0; a
+    /// positive GL bias (farther) lowers reversed depth by the same amount.
+    #[test]
+    fn the_clip_fixup_reverses_depth_and_biases_it_away() {
+        let fix = |z: f32, w: f32, bias: f32| ((w - z) * 0.5 - bias * w) / w;
+        assert_eq!(fix(-2.0, 2.0, 0.0), 1.0);
+        assert_eq!(fix(2.0, 2.0, 0.0), 0.0);
+        let gl_window = |z: f32, w: f32| (z / w + 1.0) * 0.5;
+        assert!((fix(0.5, 2.0, 0.0) - (1.0 - gl_window(0.5, 2.0))).abs() < 1e-6, "wgpu depth is one minus GL's");
+        assert!((fix(0.5, 2.0, 0.001) - (fix(0.5, 2.0, 0.0) - 0.001)).abs() < 1e-6);
+        assert!(BABOON_CLIP.contains("clip.z = (clip.w - clip.z) * 0.5;") && BABOON_CLIP.contains("clip.y = -clip.y;"));
+    }
+
+    /// Every object pass of the kit's masterchief and warthog (the gate's
+    /// objects) that is not refused links, and both stages validate in naga:
+    /// the GL preview's own text is what the wgpu passes draw.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn kit_object_passes_link_and_validate_in_naga() {
+        use super::super::object_frame::{H2FrameOptions, h2_object_layers};
+        use crate::app::model_preview::harness::kit::kit_source;
+        use crate::core::game::GameId;
+        let Some(source) = kit_source(GameId::Halo2) else {
+            eprintln!("kit_object_passes_link_and_validate_in_naga: kit skipped (no Halo 2 kit)");
+            return;
+        };
+        let (mut linked, mut refused, mut failures) = (0usize, 0usize, Vec::new());
+        let mut seen = std::collections::HashSet::new();
+        // The layers the object frame draws (both lighting looks).
+        let mut layers: Vec<_> = h2_object_layers(H2FrameOptions { default_lights: true, prt: false }).into_iter().map(|(layer, _)| layer).collect();
+        layers.push(crate::app::model_preview::dx9::passes::Dx9Layer::ObjectLightmap);
+        for (model, kind) in super::super::object_frame::GATE_OBJECTS {
+            let frame = super::super::object_frame::tests::kit_frame(&source, model, kind);
+            for material in frame.textures.as_ref().unwrap().iter() {
+                for &layer in &layers {
+                    for pass in &material.dx9_layers[layer as usize] {
+                        if !seen.insert((pass.stage, pass.fragment.key())) {
+                            continue;
+                        }
+                        if refused_stage(pass.stage).is_some() || pass.vertex_source.is_some() {
+                            refused += 1;
+                            continue;
+                        }
+                        match pass_stages(pass).and_then(|stages| validate(&stages)) {
+                            Ok(()) => linked += 1,
+                            Err(why) => failures.push(format!("{model} {layer:?} {:?}: {why}", pass.stage)),
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("NOTE halo 2 object passes: {linked} linked and valid, {refused} refused, {} failed", failures.len());
+        assert!(linked > 0, "no pass linked");
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// Both stages through naga as wgpu takes them, and every writer a wgpu
+    /// back end uses (B-3's `naga_check`).
+    pub(super) fn validate(stages: &H2Stages) -> Result<(), String> {
+        use crate::core::hlsl::emit::Stage;
+        use crate::core::hlsl::wgpu_tests::naga_check;
+        for (stage, kind) in [(&stages.vertex, Stage::Vertex), (&stages.fragment, Stage::Pixel)] {
+            let StageSource::Glsl { source, .. } = &stage.source else { return Err("not GLSL".to_owned()) };
+            naga_check(source, kind).map_err(|why| format!("{kind:?}: {why}"))?;
+        }
+        Ok(())
+    }
+}

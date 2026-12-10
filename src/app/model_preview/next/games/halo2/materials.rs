@@ -1,0 +1,630 @@
+//! Halo 2's object materials on the wgpu renderer (H2-B): one
+//! [`H2PassMaterial`] per resolved dx9 pass (`Dx9DrawPass`, what the GL
+//! preview's worker resolved for the material), so the GL preview is the
+//! pixel oracle of every value.
+//!
+//! A Halo 2 shader draws several passes on each of its layers, and the
+//! executor asks a material for one pass per entry; so each pass is its own
+//! material, answering only its layer's entry, and the object scene gives
+//! each (batch, layer, pass) its own part, in the GL preview's order
+//! ([`object_frame`](super::object_frame)).
+//!
+//! What each pass binds is `RenderCore::bind_dx9_uniforms`'s and
+//! `draw_dx9_layer`'s, value for value:
+//!
+//! - the vertex stage's camera (`u_center`, `u_scale`, `u_angles`,
+//!   `u_clip_*`, `u_depth_*`, `u_perspective`), pose (`u_animated`,
+//!   `u_bones`), eye, view axes, texture rows and tints at the frame's clock,
+//!   the reflection scale, the lightmap vectors (`u_light_direct` is the
+//!   pass's own unless an object path's lightmap stage lights by the
+//!   object's light), and a drawing light's place and falloff;
+//! - each pixel constant `c<n>` as the pass holds it, animated, with the
+//!   owner's change colours, the camo amount and the light's colour put in,
+//!   and `zwriteout` = 1;
+//! - its blend (a constant-alpha factor becomes the constant colour with
+//!   alpha in every channel: wgpu has no constant-alpha factor), depth test
+//!   (reversed: `Less` is `Greater`), depth write, decal bias (in the vertex
+//!   stage, [`DEPTH_BIAS_MEMBER`]), channels and culling (`Frame` is the
+//!   view's: back faces unless Render Backfaces);
+//! - its textures: the material's decoded maps (a generated mip chain,
+//!   trilinear, repeating per the image's flags, a cube clamped, as
+//!   `upload_image` uploads them), the 64-texel normalization cube, the
+//!   texaccum target and the frame copy as the frame's own targets, and the
+//!   GL placeholders where a unit has nothing (white flat, black cube and
+//!   volume, a white volume for the falloff, white for a gel).
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use blam_tags::bitmap::SubresourceOrder;
+
+use super::shaders::{DEPTH_BIAS_MEMBER, H2Stages, pass_stages};
+use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
+use crate::app::model_preview::common::image::{Image, ImageTexels};
+use crate::app::model_preview::data::RenderModelPreviewVertex;
+use crate::app::model_preview::dx9::passes::{
+    DX9_REFLECTION_SCALE, Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Clock, Dx9Compare, Dx9Cull, Dx9DrawPass, Dx9Light,
+    Dx9TextureSource, normalization_face,
+};
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
+use crate::app::model_preview::next::games::halo3::materials::{SKINNED_STRIDE, next_level, skinned_layout};
+use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
+use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, TextureKind};
+use crate::app::model_preview::next::scene::material::MaterialTexture;
+use crate::app::model_preview::next::scene::mesh::VertexLayout;
+use crate::app::model_preview::next::scene::{EntryName, MaterialPasses, PassRef, VertexKind};
+use crate::app::model_preview::next::stages::desc::TargetRef;
+use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
+use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, UniformMember, ValueType, WgpuInterface};
+
+/// The texaccum target (`target_t`): the object and level frames' target 0.
+pub const TEXACCUM_TARGET: TargetRef = TargetRef::Frame(0);
+/// The copy of the frame behind the model (`sub_6BD480`, what
+/// `GLOBAL active camo` and the water refraction read): target 1.
+pub const FRAME_COPY_TARGET: TargetRef = TargetRef::Frame(1);
+/// Both targets' format: the GL preview's `RGBA8` scene texels, and the
+/// game's `R8G8B8A8_UNORM` (3-h2-carryover §3.4).
+pub const H2_TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// The preview's vertex at the fixed locations: Halo 3's skinned layout
+/// (position, normal, texcoord, tangent, binormal, node indices and
+/// weights, all floats), which is the GL preview's own vertex.
+pub fn h2_skinned_layout() -> VertexLayout {
+    skinned_layout()
+}
+
+/// The preview's vertices as [`h2_skinned_layout`] records, as the GL
+/// preview uploads them (a weightless vertex stays where the tag put it:
+/// `skinned_pose` skips it).
+pub fn h2_vertices(vertices: &[RenderModelPreviewVertex]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(vertices.len() * SKINNED_STRIDE as usize);
+    for vertex in vertices {
+        let floats = vertex
+            .position
+            .iter()
+            .chain(&vertex.normal)
+            .chain(&vertex.texcoord)
+            .chain(&vertex.tangent)
+            .chain(&vertex.binormal)
+            .chain(&vertex.node_indices)
+            .chain(&vertex.node_weights);
+        for value in floats {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    bytes
+}
+
+fn blend_factor(factor: Dx9BlendFactor) -> wgpu::BlendFactor {
+    match factor {
+        Dx9BlendFactor::Zero => wgpu::BlendFactor::Zero,
+        Dx9BlendFactor::One => wgpu::BlendFactor::One,
+        Dx9BlendFactor::SrcColor => wgpu::BlendFactor::Src,
+        Dx9BlendFactor::OneMinusSrcColor => wgpu::BlendFactor::OneMinusSrc,
+        Dx9BlendFactor::SrcAlpha => wgpu::BlendFactor::SrcAlpha,
+        Dx9BlendFactor::OneMinusSrcAlpha => wgpu::BlendFactor::OneMinusSrcAlpha,
+        Dx9BlendFactor::DstColor => wgpu::BlendFactor::Dst,
+        Dx9BlendFactor::OneMinusDstColor => wgpu::BlendFactor::OneMinusDst,
+        Dx9BlendFactor::DstAlpha => wgpu::BlendFactor::DstAlpha,
+        Dx9BlendFactor::OneMinusDstAlpha => wgpu::BlendFactor::OneMinusDstAlpha,
+        Dx9BlendFactor::SrcAlphaSaturate => wgpu::BlendFactor::SrcAlphaSaturated,
+        Dx9BlendFactor::ConstantColor | Dx9BlendFactor::ConstantAlpha => wgpu::BlendFactor::Constant,
+        Dx9BlendFactor::OneMinusConstantColor | Dx9BlendFactor::OneMinusConstantAlpha => wgpu::BlendFactor::OneMinusConstant,
+    }
+}
+
+/// `blend` as wgpu's state (the same function on colour and alpha, as
+/// `glBlendFunc` sets it; min and max take factors one), and the blend
+/// constant it reads: the stored ARGB as RGBA, or its alpha in every
+/// channel where a factor is a constant-alpha one.
+pub fn h2_blend(blend: Option<Dx9Blend>) -> (BlendKey, Option<[f64; 4]>) {
+    let Some(blend) = blend else { return (BlendKey::NONE, None) };
+    let operation = match blend.equation {
+        Dx9BlendEquation::Add => wgpu::BlendOperation::Add,
+        Dx9BlendEquation::Subtract => wgpu::BlendOperation::Subtract,
+        Dx9BlendEquation::ReverseSubtract => wgpu::BlendOperation::ReverseSubtract,
+        Dx9BlendEquation::Min => wgpu::BlendOperation::Min,
+        Dx9BlendEquation::Max => wgpu::BlendOperation::Max,
+    };
+    let extreme = matches!(operation, wgpu::BlendOperation::Min | wgpu::BlendOperation::Max);
+    let (src_factor, dst_factor) =
+        if extreme { (wgpu::BlendFactor::One, wgpu::BlendFactor::One) } else { (blend_factor(blend.source), blend_factor(blend.destination)) };
+    let component = wgpu::BlendComponent { src_factor, dst_factor, operation };
+    let [alpha, red, green, blue] = blend.constant.map(|value| f64::from(value) / 255.0);
+    let constant_alpha = |factor| matches!(factor, Dx9BlendFactor::ConstantAlpha | Dx9BlendFactor::OneMinusConstantAlpha);
+    let constant = if constant_alpha(blend.source) || constant_alpha(blend.destination) { [alpha; 4] } else { [red, green, blue, alpha] };
+    let reads_constant = !extreme && [src_factor, dst_factor].iter().any(|f| matches!(f, wgpu::BlendFactor::Constant | wgpu::BlendFactor::OneMinusConstant));
+    (BlendKey::new(Some(wgpu::BlendState { color: component, alpha: component })), reads_constant.then_some(constant))
+}
+
+/// A GL depth compare under reversed depth.
+pub fn reversed_compare(compare: Dx9Compare) -> wgpu::CompareFunction {
+    match compare {
+        Dx9Compare::Never => wgpu::CompareFunction::Never,
+        Dx9Compare::Less => wgpu::CompareFunction::Greater,
+        Dx9Compare::Equal => wgpu::CompareFunction::Equal,
+        Dx9Compare::LessOrEqual => wgpu::CompareFunction::GreaterEqual,
+        Dx9Compare::Greater => wgpu::CompareFunction::Less,
+        Dx9Compare::NotEqual => wgpu::CompareFunction::NotEqual,
+        Dx9Compare::GreaterOrEqual => wgpu::CompareFunction::LessEqual,
+        Dx9Compare::Always => wgpu::CompareFunction::Always,
+    }
+}
+
+/// `pass`'s own state, as `dx9_pass_state` sets it: GL writes no depth
+/// with its test off, so neither does this.
+pub fn h2_pass_state(pass: &Dx9DrawPass, show_backfaces: bool) -> (PassState, Option<[f64; 4]>) {
+    let (blend, constant) = h2_blend(pass.blend);
+    let (depth_compare, depth_write) = match pass.depth.compare {
+        Some(compare) => (CompareKey::new(reversed_compare(compare)), pass.depth.write),
+        None => (CompareKey::new(wgpu::CompareFunction::Always), false),
+    };
+    let mut mask = 0u8;
+    for (on, bit) in pass.channels.iter().zip([wgpu::ColorWrites::RED, wgpu::ColorWrites::GREEN, wgpu::ColorWrites::BLUE, wgpu::ColorWrites::ALPHA]) {
+        if *on {
+            mask |= bit.bits() as u8;
+        }
+    }
+    let cull = match pass.cull {
+        Dx9Cull::Frame if show_backfaces => CullKey::NONE,
+        Dx9Cull::Frame | Dx9Cull::Back => CullKey::BACK,
+        Dx9Cull::Front => CullKey::FRONT,
+        Dx9Cull::None => CullKey::NONE,
+    };
+    let state = PassState { blend: [blend; 4], depth_write, depth_compare, cull, write_mask: [mask, 0, 0, 0], ..PassState::default() };
+    (state, constant)
+}
+
+/// Where upload storage puts cube face `f` (`+X -X +Y -Y +Z -Z` in the
+/// image): the game's slots, `+X +Y -X -Y +Z -Z` (as B-5's uploads).
+const CUBE_STORAGE_ORDER: [usize; 6] = [0, 2, 1, 3, 4, 5];
+
+/// `rgba` and a generated chain to 1×1, as `glGenerateMipmap` box-filters.
+fn chain(rgba: &[u8], width: usize, height: usize) -> (Vec<u8>, u32) {
+    let mut bytes = rgba.to_vec();
+    let (mut level, mut w, mut h, mut mips) = (rgba.to_vec(), width, height, 1);
+    while w > 1 || h > 1 {
+        let (next, nw, nh) = next_level(&level, w, h, ImageTexels::Linear);
+        bytes.extend_from_slice(&next);
+        (level, w, h) = (next, nw, nh);
+        mips += 1;
+    }
+    (bytes, mips)
+}
+
+/// A decoded map, as `upload_image` uploads it: linear texels, a generated
+/// chain (a volume keeps one level here).
+struct H2ImageSource {
+    image: Arc<Image>,
+}
+
+impl TextureSource for H2ImageSource {
+    fn load(&self) -> Result<OwnedTexture, String> {
+        if !self.image.whole() {
+            return Err("an image short of its size".to_owned());
+        }
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let order = SubresourceOrder::ChainMajor;
+        Ok(match &*self.image {
+            Image::Flat(image) => {
+                let (bytes, mips) = chain(&image.rgba, image.width, image.height);
+                OwnedTexture::Raw { format, kind: TextureKind::D2, width: image.width as u32, height: image.height as u32, mips, order, bytes }
+            }
+            Image::Cube { size, faces } => {
+                let (mut bytes, mut mips) = (Vec::new(), 1);
+                for face in CUBE_STORAGE_ORDER {
+                    let (face_bytes, face_mips) = chain(&faces[face], *size, *size);
+                    bytes.extend(face_bytes);
+                    mips = face_mips;
+                }
+                OwnedTexture::Raw { format, kind: TextureKind::Cube, width: *size as u32, height: *size as u32, mips, order, bytes }
+            }
+            Image::Volume { width, height, depth, rgba } => OwnedTexture::Raw {
+                format,
+                kind: TextureKind::D3(*depth as u32),
+                width: *width as u32,
+                height: *height as u32,
+                mips: 1,
+                order,
+                bytes: rgba.clone(),
+            },
+        })
+    }
+}
+
+/// One texel of `rgba` in every layer of `kind`: the GL placeholders.
+struct SolidSource {
+    kind: InterfaceTextureKind,
+    rgba: [u8; 4],
+}
+
+impl TextureSource for SolidSource {
+    fn load(&self) -> Result<OwnedTexture, String> {
+        let kind = match self.kind {
+            InterfaceTextureKind::D2 => TextureKind::D2,
+            InterfaceTextureKind::D2Array => TextureKind::D2Array(1),
+            InterfaceTextureKind::Cube => TextureKind::Cube,
+            InterfaceTextureKind::D3 => TextureKind::D3(1),
+        };
+        let bytes = self.rgba.repeat(kind.layers() as usize);
+        Ok(OwnedTexture::Raw { format: wgpu::TextureFormat::Rgba8Unorm, kind, width: 1, height: 1, mips: 1, order: SubresourceOrder::ChainMajor, bytes })
+    }
+}
+
+/// The side of `upload_normalization_cube`'s faces.
+const NORMALIZATION_SIZE: usize = 64;
+
+/// The cube that normalizes a vector by sampling it (`normalization_face`).
+struct NormalizationSource;
+
+impl TextureSource for NormalizationSource {
+    fn load(&self) -> Result<OwnedTexture, String> {
+        let bytes = CUBE_STORAGE_ORDER.iter().flat_map(|&face| normalization_face(face, NORMALIZATION_SIZE)).collect();
+        let side = NORMALIZATION_SIZE as u32;
+        Ok(OwnedTexture::Raw {
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            kind: TextureKind::Cube,
+            width: side,
+            height: side,
+            mips: 1,
+            order: SubresourceOrder::ChainMajor,
+            bytes,
+        })
+    }
+}
+
+fn solid(kind: InterfaceTextureKind, rgba: [u8; 4]) -> MaterialTexture {
+    let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Point, anisotropy: 1, border: None };
+    MaterialTexture { key: TextureKey::new(&format!("<halo2 solid {kind:?} {rgba:?}>"), 0), sampler, source: Arc::new(SolidSource { kind, rgba }) }
+}
+
+/// What a dx9 unit is bound to in the GL preview, as a material texture.
+fn unit_texture(source: Option<&Dx9TextureSource>, kind: InterfaceTextureKind) -> MaterialTexture {
+    // A unit with nothing: `draw_dx9_layer`'s placeholder of its kind.
+    let placeholder = || match kind {
+        InterfaceTextureKind::D2 | InterfaceTextureKind::D2Array => solid(kind, [255; 4]),
+        _ => solid(kind, [0, 0, 0, 255]),
+    };
+    match source {
+        Some(Dx9TextureSource::Image(Some(image))) => {
+            let sampler = match &**image {
+                Image::Flat(flat) => {
+                    let wrap = |repeat: bool| if repeat { wgpu::AddressMode::Repeat } else { wgpu::AddressMode::ClampToEdge };
+                    SamplerState { address: [wrap(flat.repeat_x), wrap(flat.repeat_y), wgpu::AddressMode::Repeat], ..SamplerState::wrap() }
+                }
+                Image::Cube { .. } => SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], ..SamplerState::wrap() },
+                Image::Volume { .. } => SamplerState::wrap(),
+            };
+            let key = TextureKey::new(&format!("<halo2 image {:x}>", Arc::as_ptr(image) as usize), 0);
+            MaterialTexture { key, sampler, source: Arc::new(H2ImageSource { image: image.clone() }) }
+        }
+        Some(Dx9TextureSource::Normalization) => MaterialTexture {
+            key: TextureKey::new("<halo2 normalization cube>", 0),
+            sampler: SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None },
+            source: Arc::new(NormalizationSource),
+        },
+        Some(Dx9TextureSource::Texaccum) => MaterialTexture::frame(TEXACCUM_TARGET, SamplerState::point_clamp()),
+        Some(Dx9TextureSource::FrameCopy) => MaterialTexture::frame(FRAME_COPY_TARGET, SamplerState::point_clamp()),
+        Some(Dx9TextureSource::Falloff) if kind == InterfaceTextureKind::D3 => solid(kind, [255; 4]),
+        Some(Dx9TextureSource::Gel) if kind == InterfaceTextureKind::D2 => solid(kind, [255; 4]),
+        _ => placeholder(),
+    }
+}
+
+/// The textures `interface` binds (`s<slot>` each), in its order, from
+/// `pass`'s units.
+pub fn pass_textures(pass: &Dx9DrawPass, interface: &WgpuInterface) -> Vec<MaterialTexture> {
+    interface
+        .textures
+        .iter()
+        .map(|binding| {
+            let slot = binding.name.strip_prefix('s').and_then(|slot| slot.parse::<u32>().ok());
+            let unit = pass.textures.iter().find(|unit| Some(unit.slot) == slot).map(|unit| &unit.source);
+            unit_texture(unit, binding.kind)
+        })
+        .collect()
+}
+
+/// `values` written at `member`'s place in `bytes` (the block past the
+/// header): a value's components, or an array's elements on its stride.
+fn write_member(bytes: &mut [u8], member: &UniformMember, values: &[f32]) {
+    let Some(base) = (member.offset as usize).checked_sub(HEADER_BYTES) else { return };
+    let width = match member.ty {
+        ValueType::Float => 1,
+        ValueType::Vec2 => 2,
+        ValueType::Vec3 => 3,
+        ValueType::Vec4 => 4,
+        ValueType::Mat4 => 16,
+        _ => return,
+    };
+    let stride = if member.count > 1 { member.stride.max(16) as usize } else { 0 };
+    for (element, chunk) in values.chunks(width).take(member.count.max(1) as usize).enumerate() {
+        for (component, value) in chunk.iter().enumerate() {
+            let at = base + element * stride + component * 4;
+            if let Some(slot) = bytes.get_mut(at..at + 4) {
+                slot.copy_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
+}
+
+/// One resolved dx9 pass as a material (see the module doc).
+pub struct H2PassMaterial {
+    entry: EntryName,
+    pass: Dx9DrawPass,
+    /// The preview material whose pass it is (its owner's values).
+    material: usize,
+    light: Option<Dx9Light>,
+    stages: H2Stages,
+    pass_ref: PassRef,
+    textures: Vec<MaterialTexture>,
+    blend_constant: Option<[f64; 4]>,
+    /// The block past the header, as [`Self::bake`] last wrote it.
+    block: Mutex<Vec<u8>>,
+}
+
+impl H2PassMaterial {
+    /// `pass` of preview material `material`, drawn for `entry` (under
+    /// `light`, for a light's layer), or why it cannot draw.
+    pub fn new(pass: &Dx9DrawPass, material: usize, entry: EntryName, light: Option<Dx9Light>, show_backfaces: bool) -> Result<Self, String> {
+        let stages = pass_stages(pass)?;
+        let (state, blend_constant) = h2_pass_state(pass, show_backfaces);
+        let pass_ref = PassRef {
+            vertex: stages.vertex.id(),
+            fragment: Some(stages.fragment.id()),
+            layout: h2_skinned_layout().id(),
+            interface: Some(stages.interface.clone()),
+            state,
+        };
+        let textures = pass_textures(pass, &stages.interface);
+        let size = stages.interface.block.as_ref().map_or(0, |block| (block.size as usize).saturating_sub(HEADER_BYTES));
+        Ok(Self { entry, pass: pass.clone(), material, light, stages, pass_ref, textures, blend_constant, block: Mutex::new(vec![0; size]) })
+    }
+
+    pub fn entry(&self) -> EntryName {
+        self.entry
+    }
+
+    pub fn interface(&self) -> &WgpuInterface {
+        &self.stages.interface
+    }
+
+    /// The block's values for `frame` drawn at `size` (see the module doc).
+    pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
+        let Some(block) = self.stages.interface.block.as_ref() else { return };
+        let values = PassValues::of(&self.pass, self.material, self.light.as_ref(), frame, size);
+        let mut bytes = vec![0u8; (block.size as usize).saturating_sub(HEADER_BYTES)];
+        for member in &block.members {
+            if let Some(found) = values.value(&member.name) {
+                write_member(&mut bytes, member, &found);
+            }
+        }
+        *self.block.lock().unwrap_or_else(PoisonError::into_inner) = bytes;
+    }
+
+    /// The block as last baked (tests).
+    pub fn block_bytes(&self) -> Vec<u8> {
+        self.block.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+/// What a pass's members take for one frame.
+struct PassValues<'a> {
+    pass: &'a Dx9DrawPass,
+    frame: &'a ModelGpuFrame,
+    light: Option<&'a Dx9Light>,
+    size: [u32; 2],
+    eye: [f32; 3],
+    rows: [[f32; 4]; crate::app::model_preview::dx9::stage::DX9_TEXTURE_ROWS],
+    tints: ([f32; 4], [f32; 4]),
+    direct: [f32; 3],
+    constants: HashMap<u32, [f32; 4]>,
+}
+
+impl<'a> PassValues<'a> {
+    fn of(pass: &'a Dx9DrawPass, material: usize, light: Option<&'a Dx9Light>, frame: &'a ModelGpuFrame, size: [u32; 2]) -> Self {
+        let (outputs, change_colors) = (frame.outputs_of(material), frame.change_colors_of(material));
+        let clock = Dx9Clock { time: frame.time, values: frame.function_values_of(material) };
+        // `light_follows_camera` is Halo 2's default (no override).
+        let direct = if frame.default_lights || !pass.stage.is_lightmap() { pass.light_direct } else { frame.dx9_object_light().map(|value| -value) };
+        let mut constants = HashMap::new();
+        for (register, value) in &pass.constants {
+            let mut value = *value;
+            pass.animate_constant(*register, &mut value, clock);
+            if let Some(animation) = &pass.own_animation {
+                animation.constant(*register, &mut value, frame.time, &change_colors, &outputs);
+                if animation.eye_register() == Some(*register) {
+                    let [x, y, z] = unrotate_view_vector(frame.camera.yaw, frame.camera.pitch, [0.0, -1.0, 0.0]);
+                    value = [x, y, z, 1.0];
+                }
+            }
+            for (changed, component, channel) in &pass.change_colors {
+                if changed == register {
+                    value[*component] = change_colors[*channel][*component];
+                }
+            }
+            for (changed, component) in &pass.camo_amounts {
+                if changed == register {
+                    value[*component] = if frame.active_camo { 1.0 } else { 0.0 };
+                }
+            }
+            if let Some(light) = light {
+                for (changed, component) in &pass.light_colors {
+                    if changed == register {
+                        value[*component] = light.color[*component];
+                    }
+                }
+            }
+            constants.insert(*register, value);
+        }
+        Self {
+            pass,
+            frame,
+            light,
+            size,
+            eye: eye_position(&frame.camera),
+            rows: pass.texture_rows_at(clock, &outputs),
+            tints: pass.tints_at(clock),
+            direct,
+            constants,
+        }
+    }
+
+    /// Member `name`'s floats; `None` leaves it zero, as an unset GL uniform.
+    fn value(&self, name: &str) -> Option<Vec<f32>> {
+        let camera = &self.frame.camera;
+        let axis = |axis: [f32; 3]| unrotate_view_vector(camera.yaw, camera.pitch, axis).to_vec();
+        Some(match name {
+            "u_center" => camera.center.to_vec(),
+            "u_scale" => vec![camera.scale],
+            "u_angles" => vec![camera.yaw, camera.pitch],
+            "u_clip_scale" => camera.clip_scale.to_vec(),
+            "u_clip_offset" => camera.clip_offset.to_vec(),
+            "u_depth_scale" => vec![camera.depth_scale],
+            "u_depth_map" => camera.depth_map.to_vec(),
+            "u_perspective" => vec![camera.perspective],
+            "u_animated" => vec![if self.frame.bones.is_some() { 1.0 } else { 0.0 }],
+            "u_bones" => self.frame.bones.as_ref()?.as_flattened().to_vec(),
+            "u_eye" => self.eye.to_vec(),
+            "u_view_size" => vec![self.size[0] as f32, self.size[1] as f32],
+            "u_view_right" => axis([1.0, 0.0, 0.0]),
+            "u_view_up" => axis([0.0, 0.0, 1.0]),
+            "u_view_back" => axis([0.0, -1.0, 0.0]),
+            "u_texture_rows" => self.rows.as_flattened().to_vec(),
+            "u_tint_facing" => self.tints.0.to_vec(),
+            "u_tint_glancing" => self.tints.1.to_vec(),
+            "u_reflection_scale" => vec![DX9_REFLECTION_SCALE],
+            "u_light_direct" => self.direct.to_vec(),
+            "u_light_indirect" => self.pass.light_indirect.to_vec(),
+            "u_light_position" => self.light?.position.to_vec(),
+            "u_light_falloff" => vec![0.5 / self.light?.radius],
+            "zwriteout" => vec![1.0; 4],
+            _ if name == DEPTH_BIAS_MEMBER => vec![self.pass.depth_bias],
+            _ => {
+                let register = name.strip_prefix('c')?.parse::<u32>().ok()?;
+                self.constants.get(&register)?.to_vec()
+            }
+        })
+    }
+}
+
+impl MaterialPasses for H2PassMaterial {
+    /// The pass for its own entry, on the preview's vertex whatever `vertex`
+    /// the executor names.
+    fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+        let _ = vertex;
+        (entry == self.entry).then(|| self.pass_ref.clone())
+    }
+
+    fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
+        if entry == self.entry { self.textures.clone() } else { Vec::new() }
+    }
+
+    fn uniforms(&self, entry: EntryName) -> Vec<u8> {
+        if entry == self.entry { self.block_bytes() } else { Vec::new() }
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        [&self.stages.vertex, &self.stages.fragment].into_iter().find(|stage| stage.id() == id).cloned()
+    }
+
+    fn blend_constant(&self, entry: EntryName) -> Option<[f64; 4]> {
+        if entry == self.entry { self.blend_constant } else { None }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::model_preview::dx9::passes::Dx9Depth;
+    use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+
+    fn pass() -> Dx9DrawPass {
+        Dx9DrawPass::new(Dx9VertexStage::Default, String::from("#version 330\nvoid main() {}\n"), Dx9Depth::default())
+    }
+
+    /// GL's depth, reversed: `Less` passes nearer, which is greater here;
+    /// equal stays equal; a test that is off writes nothing even with its
+    /// mask on (GL's rule), and the channels become the write mask.
+    #[test]
+    fn pass_state_reverses_depth_and_keeps_gl_rules() {
+        let mut lit = pass();
+        lit.depth = Dx9Depth { compare: Some(Dx9Compare::LessOrEqual), write: true };
+        let (state, constant) = h2_pass_state(&lit, false);
+        assert_eq!(state.depth_compare.function(), wgpu::CompareFunction::GreaterEqual);
+        assert!(state.depth_write && constant.is_none());
+        assert_eq!((state.cull, state.write_mask[0]), (CullKey::BACK, 0xF));
+        assert_eq!(h2_pass_state(&lit, true).0.cull, CullKey::NONE, "Render Backfaces draws both sides of a frame-culled pass");
+        lit.depth = Dx9Depth { compare: Some(Dx9Compare::Equal), write: false };
+        lit.channels = [true, true, true, false];
+        let (equal, _) = h2_pass_state(&lit, false);
+        assert_eq!((equal.depth_compare.function(), equal.write_mask[0]), (wgpu::CompareFunction::Equal, 0x7));
+        lit.depth = Dx9Depth { compare: None, write: true };
+        let (off, _) = h2_pass_state(&lit, false);
+        assert_eq!(off.depth_compare.function(), wgpu::CompareFunction::Always);
+        assert!(!off.depth_write, "no depth test, no depth write");
+        // The control: the unreversed function is not what is set.
+        assert_ne!(reversed_compare(Dx9Compare::Less), wgpu::CompareFunction::Less);
+    }
+
+    /// A constant-colour blend reads the stored ARGB as RGBA; a
+    /// constant-alpha one reads alpha in every channel; min and max ignore
+    /// their factors; no blend is none.
+    #[test]
+    fn blends_map_their_factors_and_constants() {
+        let blend = |source, destination, equation| Dx9Blend { equation, source, destination, constant: [51, 102, 153, 204] };
+        let (key, constant) = h2_blend(Some(blend(Dx9BlendFactor::ConstantColor, Dx9BlendFactor::One, Dx9BlendEquation::Add)));
+        let state = key.state().unwrap();
+        assert_eq!(state.color.src_factor, wgpu::BlendFactor::Constant);
+        assert_eq!(constant, Some([0.4, 0.6, 0.8, 0.2]));
+        let (_, alpha) = h2_blend(Some(blend(Dx9BlendFactor::ConstantAlpha, Dx9BlendFactor::OneMinusConstantAlpha, Dx9BlendEquation::Add)));
+        assert_eq!(alpha, Some([0.2; 4]));
+        let (max, none) = h2_blend(Some(blend(Dx9BlendFactor::DstColor, Dx9BlendFactor::Zero, Dx9BlendEquation::Max)));
+        let max = max.state().unwrap();
+        assert_eq!((max.color.src_factor, max.color.dst_factor, max.color.operation), (wgpu::BlendFactor::One, wgpu::BlendFactor::One, wgpu::BlendOperation::Max));
+        assert!(none.is_none(), "max reads no constant");
+        let (multiply, _) = h2_blend(Some(blend(Dx9BlendFactor::DstColor, Dx9BlendFactor::Zero, Dx9BlendEquation::Add)));
+        assert_eq!(multiply.state().unwrap().alpha.src_factor, wgpu::BlendFactor::Dst, "alpha blends by the same function");
+        assert_eq!(h2_blend(None), (BlendKey::NONE, None));
+    }
+
+    /// Units bind what the GL preview binds: the frame's targets for the
+    /// texaccum and the copy, placeholders by kind, the normalization cube.
+    #[test]
+    fn units_bind_the_gl_previews_sources() {
+        let texaccum = unit_texture(Some(&Dx9TextureSource::Texaccum), InterfaceTextureKind::D2);
+        assert_eq!(texaccum.frame_target(), Some(TEXACCUM_TARGET));
+        let copy = unit_texture(Some(&Dx9TextureSource::FrameCopy), InterfaceTextureKind::D2);
+        assert_eq!(copy.frame_target(), Some(FRAME_COPY_TARGET));
+        let load = |texture: &MaterialTexture| match texture.source.load().unwrap() {
+            OwnedTexture::Raw { kind, bytes, .. } => (kind, bytes),
+            OwnedTexture::Bitmap { .. } => panic!("raw"),
+        };
+        assert_eq!(load(&unit_texture(Some(&Dx9TextureSource::Image(None)), InterfaceTextureKind::D2)), (TextureKind::D2, vec![255; 4]));
+        let (kind, bytes) = load(&unit_texture(None, InterfaceTextureKind::Cube));
+        assert_eq!((kind, &bytes[..4]), (TextureKind::Cube, &[0, 0, 0, 255][..]), "an unbound cube is black");
+        assert_eq!(load(&unit_texture(Some(&Dx9TextureSource::Falloff), InterfaceTextureKind::D3)).1, vec![255; 4], "the falloff is a white volume");
+        let (kind, bytes) = load(&unit_texture(Some(&Dx9TextureSource::Normalization), InterfaceTextureKind::Cube));
+        assert_eq!((kind, bytes.len()), (TextureKind::Cube, 6 * 64 * 64 * 4));
+        // Storage face 1 is +Y (GL face 2): its middle texel points up y.
+        let texel = 64 * 64 * 4 + (32 * 64 + 32) * 4;
+        assert!(bytes[texel + 1] > 250, "{:?}", &bytes[texel..texel + 4]);
+    }
+
+    /// Members land at their offsets past the header; arrays on their
+    /// stride; a member before the header end is never written.
+    #[test]
+    fn members_write_past_the_header() {
+        let mut bytes = vec![0u8; 64];
+        let float = |bytes: &[u8], at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        write_member(&mut bytes, &UniformMember { name: "c1".into(), ty: ValueType::Vec4, offset: 96 + 16, stride: 0, count: 1 }, &[1.0, 2.0, 3.0, 4.0]);
+        assert_eq!((float(&bytes, 16), float(&bytes, 28)), (1.0, 4.0));
+        write_member(&mut bytes, &UniformMember { name: "rows".into(), ty: ValueType::Vec4, offset: 96 + 32, stride: 16, count: 2 }, &[5.0, 0.0, 0.0, 0.0, 6.0]);
+        assert_eq!((float(&bytes, 32), float(&bytes, 48)), (5.0, 6.0));
+        let before = bytes.clone();
+        write_member(&mut bytes, &UniformMember { name: "header".into(), ty: ValueType::Vec4, offset: 80, stride: 0, count: 1 }, &[9.0; 4]);
+        assert_eq!(bytes, before, "header members are the executor's");
+    }
+}

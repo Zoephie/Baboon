@@ -1,0 +1,725 @@
+//! Halo 2's level frame on the wgpu renderer (H2-B): `render_scene`'s passes
+//! for scene type 1 (`M 0x69EEB0`, 1-h2-level §1.3) as a stage table, the
+//! depth-as-colour target the fog reads, and the full-screen passes that
+//! ship no source (atmospheric and sky fog, the bloom chain, gamma) through
+//! H2-X's translator ([`screen`](super::screen)), each with the engine's
+//! constants (3-h2-carryover §1.7, §3).
+//!
+//! The stages, in `render_scene`'s order (step numbers are 1-h2-level's):
+//!
+//! | Step | Stage | What draws |
+//! |---|---|---|
+//! | 0 | clear | the fog gather's clear colour, depth |
+//! | 1 | `h2 texaccum`, `h2 light albedo` | into `target_t` ([`TEXACCUM_TARGET`]) |
+//! | 2 | `h2 lightmap`, `h2 object lightmap` | structure by its lightmap implementation; objects by the object path's |
+//! | 3–4 | `h2 prt`, `h2 environment` | |
+//! | 5, 6 | `h2 decal layer`, `h2 decals 0` | the shader-system decal layer; decal layer 0 (lit alpha blend, pre-light) |
+//! | 8 | `h2 self-illumination` | |
+//! | 10–12 | `h2 decals 1`, `h2 overlay`, `h2 decals 2-6` | |
+//! | 13 | `h2 sky` | the sky, at the far plane |
+//! | 14 | `h2 fog layer` | planar fog's sections |
+//! | 14b | `z as target` | depth as three colour digits ([`z_target_stage`]) |
+//! | 15 | `h2 atmospheric fog`, `h2 sky fog` | full-screen, premultiplied over |
+//! | 16 | frame copy, `h2 water` | the refraction copy, then water |
+//! | 20–22 | `h2 transparent` | far to near |
+//! | 29 | bloom, gamma | `rasterizer_postprocess_scene` (`M 0x90CCA0`) |
+//!
+//! Lights (step 9), lightmap shadows (7), lens flares, weather, patchy fog,
+//! the self-illumination bloom layer and first-person models are not in the
+//! table yet (notes-h2-b-halo2.md). Halo 2 draws nothing of the world while
+//! the camera is outside every cluster ([`h2_world_visible`]); the level
+//! view's all-clusters toggle draws it anyway.
+
+use std::sync::Arc;
+
+use super::materials::{FRAME_COPY_TARGET, H2_TARGET_FORMAT, TEXACCUM_TARGET};
+use super::screen::{H2_SCREEN, H2ScreenMaterial, LINEAR_CLAMP, ScreenCoord, ScreenVertex, gradient_texture, screen_state, screen_stage};
+use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use crate::app::model_preview::next::camera::View;
+use crate::app::model_preview::next::gpu::pipeline::BlendKey;
+use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, SamplerState};
+use crate::app::model_preview::next::scene::material::MaterialTexture;
+use crate::app::model_preview::next::scene::{DrawableTags, EntryName, VisibleSet};
+use crate::app::model_preview::next::stages::desc::TargetRef;
+use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetSet};
+use crate::core::dxbc::{Library, Role};
+
+/// The full-screen roles the level frame draws.
+pub const SCREEN_ROLES: [Role; 7] =
+    [Role::FogAtmospheric, Role::FogSky, Role::BloomThreshold, Role::ScreenCopy, Role::BloomBlur4, Role::BloomComposite, Role::ScreenGamma];
+
+/// `target_z` (rasterizer target 3): depth as colour digits.
+pub const Z_TARGET: TargetRef = TargetRef::Frame(2);
+/// Target 39, `resolved`: the scene copied for the bloom and gamma to read.
+pub const RESOLVED_TARGET: TargetRef = TargetRef::Frame(3);
+/// Targets 5, 6, 7 and 8: `bloom_downsampled`, `bloom_downsampled2`,
+/// `bloom_primary`, `bloom_secondary`.
+pub const BLOOM_DOWNSAMPLED: TargetRef = TargetRef::Frame(4);
+pub const BLOOM_DOWNSAMPLED2: TargetRef = TargetRef::Frame(5);
+pub const BLOOM_PRIMARY: TargetRef = TargetRef::Frame(6);
+pub const BLOOM_SECONDARY: TargetRef = TargetRef::Frame(7);
+
+/// What the world stages select.
+pub const WORLD: DrawableTags =
+    DrawableTags::STRUCTURE.union(DrawableTags::INSTANCE).union(DrawableTags::OBJECT).union(DrawableTags::DECORATOR);
+
+/// Whether the frame draws the world: Halo 2 draws nothing while the camera
+/// is in no cluster (`CameraClusterState` is `None` before any leaf); the
+/// level view's all-clusters toggle draws it anyway.
+pub fn h2_world_visible(camera_cluster: Option<u16>, all_clusters: bool) -> bool {
+    camera_cluster.is_some() || all_clusters
+}
+
+/// A bloom target's size for a `scene`-sized frame: `side·A × side`, A the
+/// back buffer's width over its height (`rasterizer_targets_allocate`
+/// `M 0x9464F0`), the width truncated.
+pub fn bloom_size(scene: [u32; 2], side: u32) -> [u32; 2] {
+    let width = u64::from(side) * u64::from(scene[0]) / u64::from(scene[1].max(1));
+    [(width as u32).max(1), side]
+}
+
+/// The frame's own targets for a `scene`-sized frame, in [`TargetRef::Frame`]
+/// order: texaccum, frame copy, `target_z`, resolved, the four bloom targets.
+pub fn h2_level_targets(scene: [u32; 2]) -> Vec<TargetDesc> {
+    let target = |name, size| TargetDesc { name, format: H2_TARGET_FORMAT, size };
+    vec![
+        target("texaccum", None),
+        target("frame copy", None),
+        target("z as target", None),
+        target("resolved", None),
+        target("bloom downsampled", Some(bloom_size(scene, 480))),
+        target("bloom downsampled2", Some(bloom_size(scene, 240))),
+        target("bloom primary", Some(bloom_size(scene, 120))),
+        target("bloom secondary", Some(bloom_size(scene, 120))),
+    ]
+}
+
+/// The bloom's two numbers, `rasterizer_postprocess_scene`'s defaults
+/// (3-h2-carryover §3.1) and a fog or sky override.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct H2Bloom {
+    pub threshold: f32,
+    /// `b`, the composite's brightness.
+    pub brightness: f32,
+    /// Whether the self-illumination bloom layer (17) began this scene: the
+    /// frame's alpha then blooms grey (`F`).
+    pub selfibloomination: bool,
+}
+
+/// `rasterizer_bloom_default_threshold`.
+pub const BLOOM_THRESHOLD: f32 = 0.9;
+/// `clamp01((0.5 + 1) × 0.5 × 0.5)`: the two-point table's constant 0.5s.
+pub const BLOOM_BRIGHTNESS: f32 = 0.375;
+
+impl Default for H2Bloom {
+    fn default() -> Self {
+        Self { threshold: BLOOM_THRESHOLD, brightness: BLOOM_BRIGHTNESS, selfibloomination: false }
+    }
+}
+
+impl H2Bloom {
+    /// With an override of `amount` (above 0 applies), its threshold and
+    /// brightness: `lerp(default, override, amount)`.
+    pub fn overridden(amount: f32, threshold: f32, brightness: f32) -> Self {
+        let mut bloom = Self::default();
+        if amount > 0.0 {
+            bloom.threshold = BLOOM_THRESHOLD + (threshold - BLOOM_THRESHOLD) * amount;
+            bloom.brightness = BLOOM_BRIGHTNESS + (brightness - BLOOM_BRIGHTNESS) * amount;
+        }
+        bloom
+    }
+
+    fn f(self) -> f32 {
+        if self.selfibloomination { 1.0 } else { 0.0 }
+    }
+
+    /// Step 1's `constants` = `(F, 0, 0.125, threshold)` and `tex_size` =
+    /// the tap offset `(⌊W/w₇⌋·0.25/W, ⌊H/h₇⌋·0.25/H)`.
+    pub fn threshold_constants(self, scene: [u32; 2]) -> ([f32; 4], [f32; 2]) {
+        let primary = bloom_size(scene, 120);
+        let offset = |side: u32, small: u32| (side / small.max(1)) as f32 * 0.25 / side.max(1) as f32;
+        ([self.f(), 0.0, 0.125, self.threshold], [offset(scene[0], primary[0]), offset(scene[1], primary[1])])
+    }
+
+    /// Step 5's `brightness` = `(b, b, b, 1)` and `bloom_alpha_flag.x` = F.
+    pub fn composite_constants(self) -> ([f32; 4], f32) {
+        let b = self.brightness;
+        ([b, b, b, 1.0], self.f())
+    }
+}
+
+/// The four blur passes' kernels (`rasterizer_blur_target` `M 0x938F30`,
+/// mode 1, 4 taps) over a `size`d bloom target: taps at `(±0.5·s/w,
+/// ±0.5·s/h)` with `s` 1 and × 1.25 a pass (`1 + box`, box 0.25), colour
+/// weight 0.25 (the mean) and alpha weight 0.7 (`0.5 × 0.7` a tap: 1.4 ×
+/// the mean alpha).
+pub fn blur_kernels(size: [u32; 2]) -> [[[f32; 4]; 4]; 4] {
+    let mut kernels = [[[0.0; 4]; 4]; 4];
+    let mut scale = 1.0f32;
+    for kernel in &mut kernels {
+        let (dx, dy) = (0.5 * scale / size[0].max(1) as f32, 0.5 * scale / size[1].max(1) as f32);
+        for (tap, (sx, sy)) in kernel.iter_mut().zip([(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]) {
+            *tap = [sx * dx, sy * dy, 0.25, 0.7];
+        }
+        scale *= 1.25;
+    }
+    kernels
+}
+
+/// The gamma pass's `gamma_bright`: `(display_gamma + (gamma − 1),
+/// display_brightness)` (`rasterizer_gamma_brightness_pass` `M 0x944AC0`);
+/// a gamma below 0.1 is 1. A preview's display settings are (1, 0).
+pub fn gamma_constants(gamma: f32, display_gamma: f32, display_brightness: f32) -> [f32; 2] {
+    let gamma = if gamma < 0.1 { 1.0 } else { gamma };
+    [display_gamma + (gamma - 1.0), display_brightness]
+}
+
+/// What the atmospheric pass reads of `render_fog` (3-h2-carryover §1.7):
+/// each layer's colour, density and distance bounds, the sky fog's
+/// premultiplied colour and alpha, and the far and near clip.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct H2AtmosphericFog {
+    pub color: [f32; 3],
+    pub density: f32,
+    pub distance: [f32; 2],
+    pub secondary_color: [f32; 3],
+    pub secondary_density: f32,
+    pub secondary_distance: [f32; 2],
+    pub sky_color: [f32; 3],
+    pub sky_alpha: f32,
+    pub z_near: f32,
+    pub z_far: f32,
+}
+
+fn clamp01(value: f32) -> f32 {
+    value.clamp(0.0, 1.0)
+}
+
+impl H2AtmosphericFog {
+    /// `c0` = (clamp01(colour·density), clamp01(density)), `c1` the same for
+    /// the secondary layer, `c2` = clamp01(sky colour, alpha).
+    pub fn constants(&self) -> [[f32; 4]; 3] {
+        let layer = |color: [f32; 3], density: f32| {
+            let c = color.map(|channel| clamp01(channel * density));
+            [c[0], c[1], c[2], clamp01(density)]
+        };
+        let sky = self.sky_color.map(clamp01);
+        [layer(self.color, self.density), layer(self.secondary_color, self.secondary_density), [sky[0], sky[1], sky[2], clamp01(self.sky_alpha)]]
+    }
+
+    /// The pass's coordinates for a `size`d viewport: TEXCOORD0 the screen
+    /// UV, TEXCOORD1 and 2 `(z_far/(max−min), 0, −min/(max−min))` for each
+    /// layer (denominators floored at 1e-4), TEXCOORD3 the half-texel UV.
+    pub fn vertex(&self, size: [u32; 2]) -> ScreenVertex {
+        let depth = |[min, max]: [f32; 2]| {
+            let range = (max - min).max(1e-4);
+            ScreenCoord::constant([self.z_far / range, 0.0, -min / range])
+        };
+        let mut vertex = ScreenVertex::default();
+        vertex.coords[1] = depth(self.distance);
+        vertex.coords[2] = depth(self.secondary_distance);
+        vertex.coords[3] = ScreenCoord::half_texel(size[0], size[1]);
+        vertex
+    }
+}
+
+/// The depth-as-colour pass: each pixel's view depth over `z_far − z_near`
+/// as three base-256 digits (`r = ⌊d·256⌋/256`, `g = frac(⌊d·65536⌋/256)`,
+/// `b = frac(⌊d·16777216⌋/256)`), what every shader-system `.psh` writes as
+/// its second output under `MRT` (3-h2-carryover §1.5); where nothing was
+/// drawn, the clear value, white. Depth is the renderer's reversed infinite
+/// projection with near plane `near`: view depth = `near / depth`.
+pub fn z_target_stage(near: f32, z_far: f32, z_near: f32) -> ShaderStage {
+    let literal = |value: f32| if value.is_finite() { format!("{value:?}") } else { "0.0".to_owned() };
+    let source = format!(
+        r#"
+@group(0) @binding(0) var scene_depth: texture_2d<f32>;
+
+@fragment
+fn fs_h2_z_target(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
+    let depth = textureLoad(scene_depth, vec2<i32>(frag.xy), 0).r;
+    if (depth <= 0.0) {{
+        return vec4<f32>(1.0);
+    }}
+    let d = ({near} / depth) / {range};
+    let r = floor(d * 256.0) / 256.0;
+    let g = fract(floor(d * 65536.0) / 256.0);
+    let b = fract(floor(d * 16777216.0) / 256.0);
+    return vec4<f32>(r, g, b, 1.0);
+}}
+"#,
+        near = literal(near),
+        range = literal((z_far - z_near).max(1e-4)),
+    );
+    ShaderStage { label: "halo 2 z as target", source: StageSource::Wgsl(Arc::from(source)), entry: "fs_h2_z_target".to_owned() }
+}
+
+/// Every stage's entry, beside the object frame's shared ones.
+pub mod entries {
+    use super::EntryName;
+
+    pub const DECAL_LAYER: EntryName = EntryName("h2 decal layer");
+    pub const DECALS_PRELIGHT: EntryName = EntryName("h2 decals 0");
+    pub const DECALS_ALPHA_BLEND: EntryName = EntryName("h2 decals 1");
+    pub const DECALS_LATE: EntryName = EntryName("h2 decals 2-6");
+    pub const SKY: EntryName = EntryName("h2 sky");
+    pub const FOG_LAYER: EntryName = EntryName("h2 fog layer");
+    pub const WATER: EntryName = EntryName("h2 water");
+    pub const ATMOSPHERIC_FOG: EntryName = EntryName("h2 atmospheric fog");
+    pub const SKY_FOG: EntryName = EntryName("h2 sky fog");
+    pub const BLOOM_THRESHOLD: EntryName = EntryName("h2 bloom threshold");
+    pub const BLOOM_COPY: [EntryName; 2] = [EntryName("h2 bloom copy 1"), EntryName("h2 bloom copy 2")];
+    pub const BLOOM_BLUR: [EntryName; 4] = [EntryName("h2 bloom blur 0"), EntryName("h2 bloom blur 1"), EntryName("h2 bloom blur 2"), EntryName("h2 bloom blur 3")];
+    pub const BLOOM_COMPOSITE: EntryName = EntryName("h2 bloom composite");
+    pub const GAMMA: EntryName = EntryName("h2 gamma");
+}
+
+/// What the level frame draws beyond its fixed passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct H2LevelOptions {
+    /// The world stages draw ([`h2_world_visible`]).
+    pub world: bool,
+    pub sky: bool,
+    /// `render_fog`'s atmospheric pass runs (fog mode 1, 4, 5 or planar
+    /// separate).
+    pub atmospheric_fog: bool,
+    /// The sky fog pass runs (mode 2 or 3, sky fog alpha above 0).
+    pub sky_fog: bool,
+    pub bloom: bool,
+}
+
+impl Default for H2LevelOptions {
+    fn default() -> Self {
+        Self { world: true, sky: true, atmospheric_fog: false, sky_fog: false, bloom: true }
+    }
+}
+
+/// The level frame's stage table (see the module doc) for a `scene`-sized
+/// frame from `view`, `screen` being the screen quad's instance, cleared to
+/// `clear` (the fog gather's clear colour). `z_target` is the
+/// depth-as-colour stage's registered shader.
+pub fn h2_level_frame(view: &View, screen: u32, clear: [f32; 3], options: H2LevelOptions, z_target: ShaderStage) -> FrameDesc {
+    let depth = Some(TargetRef::Depth);
+    let on_picture = TargetSet { color: vec![TargetRef::Ldr], depth, inputs: Vec::new() };
+    let world = |name: &'static str, entry: EntryName, color: TargetRef, pass: PassFilter, order: DrawOrder| StageDesc {
+        name,
+        kind: StageKind::Draw,
+        targets: TargetSet { color: vec![color], depth, inputs: Vec::new() },
+        select: Select { tags: WORLD, pass },
+        entry,
+        order,
+        ..StageDesc::default()
+    };
+    let screen_view = Arc::new(StageView { view: view.clone(), visible: Some(VisibleSet { instances: vec![(screen, 1.0)], objects: Vec::new() }), viewport: None });
+    let screen_pass = |entry: EntryName, color: TargetRef, with_depth: bool| StageDesc {
+        name: entry.0,
+        kind: StageKind::Draw,
+        targets: TargetSet { color: vec![color], depth: if with_depth { depth } else { None }, inputs: Vec::new() },
+        select: Select { tags: H2_SCREEN, pass: PassFilter::All },
+        entry,
+        order: DrawOrder::StateSorted,
+        view: Some(screen_view.clone()),
+        ..StageDesc::default()
+    };
+    let [r, g, b] = clear.map(f64::from);
+    let mut stages = vec![StageDesc {
+        name: "clear",
+        kind: StageKind::Clear,
+        targets: on_picture,
+        clear: Some(ClearValues { color: Some([r, g, b, 1.0]), depth: Some(DEPTH_CLEAR), stencil: Some(0) }),
+        ..StageDesc::default()
+    }];
+    let shared = |name: &'static str| super::object_frame::layer_entry(layer_named(name), None).expect("an object frame layer");
+    if options.world {
+        let opaque = |name: &'static str, entry: EntryName| world(name, entry, TargetRef::Ldr, PassFilter::Opaque, DrawOrder::BackToFront);
+        stages.push(StageDesc {
+            clear: Some(ClearValues { color: Some([0.0, 0.0, 0.0, 1.0]), depth: None, stencil: None }),
+            ..world("h2 texaccum", shared("texaccum"), TEXACCUM_TARGET, PassFilter::Opaque, DrawOrder::BackToFront)
+        });
+        stages.push(world("h2 light albedo", shared("light albedo"), TEXACCUM_TARGET, PassFilter::Opaque, DrawOrder::BackToFront));
+        stages.push(opaque("h2 lightmap", shared("lightmap")));
+        stages.push(opaque("h2 object lightmap", shared("object lightmap")));
+        stages.push(opaque("h2 prt", shared("prt")));
+        stages.push(opaque("h2 environment", shared("environment")));
+        stages.push(opaque("h2 decal layer", entries::DECAL_LAYER));
+        stages.push(StageDesc { select: Select { tags: DrawableTags::DECAL, pass: PassFilter::All }, ..opaque("h2 decals 0", entries::DECALS_PRELIGHT) });
+        stages.push(opaque("h2 self-illumination", shared("self-illumination")));
+        stages.push(StageDesc { select: Select { tags: DrawableTags::DECAL, pass: PassFilter::All }, ..opaque("h2 decals 1", entries::DECALS_ALPHA_BLEND) });
+        stages.push(opaque("h2 overlay", shared("overlay")));
+        stages.push(StageDesc { select: Select { tags: DrawableTags::DECAL, pass: PassFilter::All }, ..opaque("h2 decals 2-6", entries::DECALS_LATE) });
+    }
+    if options.sky {
+        stages.push(StageDesc {
+            select: Select { tags: DrawableTags::SKY, pass: PassFilter::All },
+            ..world("h2 sky", entries::SKY, TargetRef::Ldr, PassFilter::All, DrawOrder::StateSorted)
+        });
+    }
+    if options.world {
+        stages.push(world("h2 fog layer", entries::FOG_LAYER, TargetRef::Ldr, PassFilter::All, DrawOrder::BackToFront));
+    }
+    stages.push(StageDesc {
+        name: "z as target",
+        kind: StageKind::FullScreen(z_target.id()),
+        targets: TargetSet { color: vec![Z_TARGET], depth: None, inputs: vec![TargetRef::Depth] },
+        ..StageDesc::default()
+    });
+    if options.atmospheric_fog {
+        stages.push(screen_pass(entries::ATMOSPHERIC_FOG, TargetRef::Ldr, true));
+    }
+    if options.sky_fog {
+        stages.push(screen_pass(entries::SKY_FOG, TargetRef::Ldr, true));
+    }
+    stages.push(StageDesc { name: "frame copy", kind: StageKind::Copy { from: TargetRef::Ldr.index(), to: FRAME_COPY_TARGET.index() }, ..StageDesc::default() });
+    if options.world {
+        stages.push(StageDesc {
+            select: Select { tags: DrawableTags::WATER, pass: PassFilter::All },
+            ..world("h2 water", entries::WATER, TargetRef::Ldr, PassFilter::All, DrawOrder::BackToFront)
+        });
+        stages.push(world("h2 transparent", shared("transparent"), TargetRef::Ldr, PassFilter::Transparent, DrawOrder::BackToFront));
+    }
+    let resolve = || StageDesc { name: "resolve", kind: StageKind::Copy { from: TargetRef::Ldr.index(), to: RESOLVED_TARGET.index() }, ..StageDesc::default() };
+    if options.bloom {
+        stages.push(resolve());
+        stages.push(screen_pass(entries::BLOOM_THRESHOLD, BLOOM_DOWNSAMPLED, false));
+        stages.push(screen_pass(entries::BLOOM_COPY[0], BLOOM_DOWNSAMPLED2, false));
+        stages.push(screen_pass(entries::BLOOM_COPY[1], BLOOM_PRIMARY, false));
+        for (pass, entry) in entries::BLOOM_BLUR.into_iter().enumerate() {
+            stages.push(screen_pass(entry, if pass % 2 == 0 { BLOOM_SECONDARY } else { BLOOM_PRIMARY }, false));
+        }
+        stages.push(screen_pass(entries::BLOOM_COMPOSITE, TargetRef::Ldr, false));
+    }
+    stages.push(resolve());
+    stages.push(screen_pass(entries::GAMMA, TargetRef::Ldr, false));
+    FrameDesc { targets: h2_level_targets(view.size), stages, shaders: vec![z_target] }
+}
+
+/// The object frame's layer called `name` (its entry minus `h2 `).
+fn layer_named(name: &str) -> crate::app::model_preview::dx9::passes::Dx9Layer {
+    use crate::app::model_preview::dx9::passes::Dx9Layer;
+    match name {
+        "texaccum" => Dx9Layer::Texaccum,
+        "light albedo" => Dx9Layer::LightAlbedo,
+        "lightmap" => Dx9Layer::Lightmap,
+        "object lightmap" => Dx9Layer::ObjectLightmap,
+        "prt" => Dx9Layer::Prt,
+        "environment" => Dx9Layer::Environment,
+        "self-illumination" => Dx9Layer::SelfIllumination,
+        "overlay" => Dx9Layer::Overlay,
+        "hologram" => Dx9Layer::Hologram,
+        _ => Dx9Layer::Transparent,
+    }
+}
+
+/// The full-screen passes' materials, in [`H2LevelScreens::entries`] order:
+/// what the screen quad's parts draw.
+pub struct H2LevelScreens {
+    pub materials: Vec<Arc<H2ScreenMaterial>>,
+    /// Roles the kit did not supply, with why: their stages draw nothing.
+    pub missing: Vec<String>,
+}
+
+/// Premultiplied over with the blend factor (`SRCBLEND = BLENDFACTOR`,
+/// `DESTBLEND = INVSRCALPHA`, factor `0x00FFFFFF`): the fog passes' blend.
+fn fog_blend() -> (BlendKey, [f64; 4]) {
+    let component = |src| wgpu::BlendComponent { src_factor: src, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
+    let blend = wgpu::BlendState { color: component(wgpu::BlendFactor::Constant), alpha: component(wgpu::BlendFactor::Constant) };
+    (BlendKey::new(Some(blend)), [1.0, 1.0, 1.0, 0.0])
+}
+
+/// The composite's `dst + src·(1 − dst)` (`SRCBLEND = INVDESTCOLOR`,
+/// `DESTBLEND = ONE`).
+fn screen_blend() -> BlendKey {
+    let component = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::OneMinusDst, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+    BlendKey::new(Some(wgpu::BlendState { color: component, alpha: component }))
+}
+
+impl H2LevelScreens {
+    /// Each pass's entry and role, in stage order.
+    pub fn entries() -> Vec<(EntryName, Role)> {
+        let mut list = vec![
+            (entries::ATMOSPHERIC_FOG, Role::FogAtmospheric),
+            (entries::SKY_FOG, Role::FogSky),
+            (entries::BLOOM_THRESHOLD, Role::BloomThreshold),
+            (entries::BLOOM_COPY[0], Role::ScreenCopy),
+            (entries::BLOOM_COPY[1], Role::ScreenCopy),
+        ];
+        list.extend(entries::BLOOM_BLUR.map(|entry| (entry, Role::BloomBlur4)));
+        list.extend([(entries::BLOOM_COMPOSITE, Role::BloomComposite), (entries::GAMMA, Role::ScreenGamma)]);
+        list
+    }
+
+    /// Every pass from `library` (a role the kit lacks is noted and its
+    /// stage draws nothing).
+    pub fn new(library: &Library) -> Self {
+        let (mut materials, mut missing) = (Vec::new(), Vec::new());
+        let point = SamplerState::point_clamp();
+        let frame = |target: TargetRef, sampler: SamplerState| MaterialTexture::frame(target, sampler);
+        for (entry, role) in Self::entries() {
+            let built = screen_stage(library, role).and_then(|stage| {
+                let (state, constant, textures) = match role {
+                    Role::FogAtmospheric => {
+                        let (blend, constant) = fog_blend();
+                        // Stage 0 = target 3, point; stage 2 = the gradient.
+                        let textures = stage.texture_slots.iter().map(|slot| if *slot == 0 { frame(Z_TARGET, point) } else { gradient_texture() }).collect();
+                        (screen_state(blend, wgpu::CompareFunction::Always), Some(constant), textures)
+                    }
+                    Role::FogSky => {
+                        let (blend, constant) = fog_blend();
+                        // `LESSEQUAL` at the far plane: where nothing drew.
+                        (screen_state(blend, wgpu::CompareFunction::GreaterEqual), Some(constant), Vec::new())
+                    }
+                    _ => {
+                        let source = match entry {
+                            entries::BLOOM_THRESHOLD | entries::GAMMA => RESOLVED_TARGET,
+                            e if e == entries::BLOOM_COPY[0] => BLOOM_DOWNSAMPLED,
+                            e if e == entries::BLOOM_COPY[1] => BLOOM_DOWNSAMPLED2,
+                            e if e == entries::BLOOM_BLUR[1] || e == entries::BLOOM_BLUR[3] => BLOOM_SECONDARY,
+                            _ => BLOOM_PRIMARY,
+                        };
+                        let sampler = if role == Role::ScreenGamma { point } else { LINEAR_CLAMP };
+                        let blend = if role == Role::BloomComposite { screen_blend() } else { BlendKey::NONE };
+                        (screen_state(blend, wgpu::CompareFunction::Always), None, stage.texture_slots.iter().map(|_| frame(source, sampler)).collect())
+                    }
+                };
+                H2ScreenMaterial::new(stage, entry, state, textures, constant)
+            });
+            match built {
+                Ok(material) => materials.push(Arc::new(material)),
+                Err(why) => missing.push(why),
+            }
+        }
+        Self { materials, missing }
+    }
+
+    /// Every pass's values for a `scene`-sized frame (see the module doc's
+    /// sources): the fog's, the bloom's, the gamma's.
+    pub fn update(&self, scene: [u32; 2], fog: &H2AtmosphericFog, bloom: H2Bloom, gamma: [f32; 2]) -> Result<(), String> {
+        let primary = bloom_size(scene, 120);
+        let kernels = blur_kernels(primary);
+        let screen = ScreenVertex::default();
+        for material in &self.materials {
+            match material.role() {
+                Role::FogAtmospheric => {
+                    let [c0, c1, c2] = fog.constants();
+                    material.set(
+                        &[("fog_atmospheric_color", &c0), ("fog_atmospheric_secondary_color", &c1), ("fog_sky_color", &c2)],
+                        &fog.vertex(scene),
+                    )?;
+                }
+                Role::FogSky => {
+                    let c0 = [fog.sky_color[0], fog.sky_color[1], fog.sky_color[2], fog.sky_alpha];
+                    material.set(&[("fog_sky_color", &c0)], &screen)?;
+                }
+                Role::BloomThreshold => {
+                    let (constants, offset) = bloom.threshold_constants(scene);
+                    material.set(&[("constants", &constants), ("tex_size", &offset)], &screen)?;
+                }
+                Role::BloomBlur4 => {
+                    let pass = material.blur_pass().unwrap_or(0);
+                    let kernel = kernels[pass].as_flattened().to_vec();
+                    material.set(&[("filter_kernel", &kernel)], &screen)?;
+                }
+                Role::BloomComposite => {
+                    let (brightness, flag) = bloom.composite_constants();
+                    material.set(&[("brightness", &brightness), ("bloom_alpha_flag", &[flag])], &screen)?;
+                }
+                Role::ScreenGamma => material.set(&[("gamma_bright", &gamma)], &screen)?,
+                _ => material.set(&[], &screen)?,
+            }
+        }
+        Ok(())
+    }
+}
+
+impl H2ScreenMaterial {
+    /// Which blur pass this material is, by its entry.
+    fn blur_pass(&self) -> Option<usize> {
+        use crate::app::model_preview::next::scene::{MaterialPasses, VertexKind};
+        entries::BLOOM_BLUR.iter().position(|entry| self.pass(*entry, VertexKind::World).is_some())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::model_preview::next::camera::FreeCamera;
+
+    fn frame(options: H2LevelOptions) -> FrameDesc {
+        let view = FreeCamera::default().view([1280, 720]);
+        h2_level_frame(&view, 7, [0.1, 0.2, 0.3], options, z_target_stage(0.01, 1024.0, 0.01))
+    }
+
+    /// `render_scene`'s order: texaccum before the lightmap, decal layer 0
+    /// before self-illumination, the sky after the overlay, the depth digits
+    /// before the fog that reads them, transparents after water, then the
+    /// bloom and gamma last; every screen pass draws only the quad.
+    #[test]
+    fn the_stages_follow_render_scene() {
+        let desc = frame(H2LevelOptions { atmospheric_fog: true, sky_fog: true, ..H2LevelOptions::default() });
+        let at = |name: &str| desc.stages.iter().position(|stage| stage.name == name).unwrap_or_else(|| panic!("no stage {name}"));
+        assert!(at("h2 texaccum") < at("h2 lightmap") && at("h2 lightmap") < at("h2 object lightmap"));
+        assert!(at("h2 decals 0") < at("h2 self-illumination") && at("h2 self-illumination") < at("h2 decals 1"));
+        assert!(at("h2 overlay") < at("h2 sky") && at("h2 sky") < at("z as target"));
+        assert!(at("z as target") < at("h2 atmospheric fog") && at("h2 atmospheric fog") < at("h2 sky fog"));
+        assert!(at("h2 water") < at("h2 transparent") && at("h2 transparent") < at("h2 bloom threshold"));
+        assert_eq!(desc.stages.last().unwrap().name, "h2 gamma");
+        for stage in desc.stages.iter().filter(|stage| stage.select.tags == H2_SCREEN) {
+            let visible = stage.view.as_ref().and_then(|own| own.visible.as_ref()).expect("a screen pass names its quad");
+            assert_eq!(visible.instances, [(7, 1.0)]);
+        }
+        let z = &desc.stages[at("z as target")];
+        assert_eq!((z.targets.color.as_slice(), z.targets.inputs.as_slice()), (&[Z_TARGET][..], &[TargetRef::Depth][..]));
+        assert_eq!(desc.shaders.len(), 1);
+        // The blur ping-pongs and ends in the primary target, which the
+        // composite reads.
+        let blur: Vec<TargetRef> = entries::BLOOM_BLUR.iter().map(|entry| desc.stages[at(entry.0)].targets.color[0]).collect();
+        assert_eq!(blur, [BLOOM_SECONDARY, BLOOM_PRIMARY, BLOOM_SECONDARY, BLOOM_PRIMARY]);
+    }
+
+    /// Outside every cluster the world stages go (the control: inside, or
+    /// with the toggle, they draw); the clear, sky and post passes stay.
+    #[test]
+    fn outside_every_cluster_the_world_draws_nothing() {
+        assert!(!h2_world_visible(None, false));
+        assert!(h2_world_visible(Some(3), false) && h2_world_visible(None, true));
+        let outside = frame(H2LevelOptions { world: h2_world_visible(None, false), ..H2LevelOptions::default() });
+        assert!(outside.stages.iter().all(|stage| stage.select.tags != WORLD), "no world stage outside");
+        assert!(outside.stages.iter().any(|stage| stage.name == "h2 sky"));
+        let inside = frame(H2LevelOptions::default());
+        assert!(inside.stages.iter().any(|stage| stage.select.tags == WORLD));
+    }
+
+    /// The bloom targets keep the back buffer's aspect at 480, 240 and 120
+    /// lines; the threshold's tap offset is a quarter of the downsample in
+    /// scene texels; the blur's taps widen by 1.25 a pass.
+    #[test]
+    fn bloom_constants_follow_rasterizer_bloom_postprocess() {
+        assert_eq!(bloom_size([1280, 720], 480), [853, 480]);
+        assert_eq!(bloom_size([1280, 720], 120), [213, 120]);
+        let bloom = H2Bloom::default();
+        let (constants, offset) = bloom.threshold_constants([1280, 720]);
+        assert_eq!(constants, [0.0, 0.0, 0.125, 0.9]);
+        assert_eq!(offset, [6.0 * 0.25 / 1280.0, 6.0 * 0.25 / 720.0], "⌊1280/213⌋ = 6, ⌊720/120⌋ = 6");
+        let kernels = blur_kernels([213, 120]);
+        assert_eq!(kernels[0][3], [0.5 / 213.0, 0.5 / 120.0, 0.25, 0.7]);
+        assert!((kernels[1][3][0] / kernels[0][3][0] - 1.25).abs() < 1e-6);
+        assert_eq!(bloom.composite_constants(), ([0.375, 0.375, 0.375, 1.0], 0.0));
+        let lit = H2Bloom { selfibloomination: true, ..bloom };
+        assert_eq!(lit.composite_constants().1, 1.0);
+        // An override halfway between.
+        let half = H2Bloom::overridden(0.5, 0.3, 0.2);
+        assert!((half.threshold - 0.6).abs() < 1e-6 && (half.brightness - 0.2875).abs() < 1e-6);
+        assert_eq!(H2Bloom::overridden(0.0, 0.3, 0.2), H2Bloom::default(), "no amount, no override");
+    }
+
+    /// Gamma at the preview's settings is the identity exponent; a gamma
+    /// under 0.1 reads 1.
+    #[test]
+    fn gamma_constants_follow_the_brightness_pass() {
+        assert_eq!(gamma_constants(1.0, 1.0, 0.0), [1.0, 0.0]);
+        assert_eq!(gamma_constants(0.05, 0.833, 0.1), [0.833, 0.1]);
+        assert_eq!(gamma_constants(1.5, 1.0, 0.0), [1.5, 0.0]);
+    }
+
+    /// The atmospheric pass's constants clamp the premultiplied colours, and
+    /// its depth coordinate maps the layer's bounds to 0..1 of `z_far`.
+    #[test]
+    fn atmospheric_fog_reads_render_fog() {
+        let fog = H2AtmosphericFog {
+            color: [0.5, 2.0, 1.0],
+            density: 0.8,
+            distance: [10.0, 110.0],
+            secondary_distance: [5.0, 5.0],
+            sky_color: [0.2, 0.3, 1.5],
+            sky_alpha: 0.4,
+            z_far: 1000.0,
+            ..H2AtmosphericFog::default()
+        };
+        let [c0, _, c2] = fog.constants();
+        assert_eq!(c0, [0.4, 1.0, 0.8, 0.8]);
+        assert_eq!(c2, [0.2, 0.3, 1.0, 0.4]);
+        let vertex = fog.vertex([1280, 720]);
+        let depth = vertex.coords[1].at([0.3, 0.7]);
+        assert_eq!(depth, [10.0, 0.0, -0.1]);
+        // At 60 units (d·z_far = 60) the factor is halfway.
+        assert!(((60.0 / 1000.0) * depth[0] + depth[2] - 0.5).abs() < 1e-6);
+        assert_eq!(vertex.coords[2].k[0], 1000.0 / 1e-4, "an empty range floors at 1e-4");
+    }
+
+    /// The depth digits decode back to the depth, and nothing drawn is
+    /// white.
+    #[test]
+    fn the_depth_digits_decode() {
+        let digits = |d: f64| {
+            let r = (d * 256.0).floor() / 256.0;
+            let g = ((d * 65536.0).floor() / 256.0).fract();
+            let b = ((d * 16_777_216.0).floor() / 256.0).fract();
+            r + g / 256.0 + b / 65536.0
+        };
+        for d in [0.0123, 0.5, 0.987_654] {
+            assert!((digits(d) - d).abs() < 1.0 / 16_777_216.0, "{d}");
+        }
+        let StageSource::Wgsl(text) = z_target_stage(0.01, 1024.0, 0.01).source else { panic!("WGSL") };
+        assert!(text.contains("return vec4<f32>(1.0);") && text.contains("16777216.0"));
+        let module = naga::front::wgsl::parse_str(&text).unwrap();
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap();
+    }
+
+    /// On the GPU, with the kit's own gamma blob: at the preview's settings
+    /// the pass gives back the picture it read (within a step: `exp2(log2)`);
+    /// the control, a gamma of 2, darkens a mid grey to about its square, so
+    /// the pass draws and its constant reaches it.
+    #[test]
+    fn the_kit_gamma_pass_keeps_the_picture_at_rest() {
+        use super::super::screen::{screen_instance, screen_quad};
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::gpu::SceneTargets;
+        use crate::app::model_preview::next::harness::device;
+        use crate::app::model_preview::next::harness::shot::shoot_into;
+        use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId, MeshEntry, MeshId, Scene};
+        use crate::app::model_preview::next::stages::run_frame;
+        let Some(root) = crate::core::test_kits::h2ek_tags().parent().map(std::path::Path::to_path_buf).filter(|root| root.join("halo2_tag_test.exe").is_file()) else {
+            eprintln!("the_kit_gamma_pass_keeps_the_picture_at_rest: kit skipped (no Halo 2 kit executables)");
+            return;
+        };
+        let Some(gpu) = device::gpu_for("the_kit_gamma_pass_keeps_the_picture_at_rest") else { return };
+        let library = crate::core::dxbc::scan::cached(&root);
+        let screens = H2LevelScreens::new(&library);
+        let gamma = screens.materials.iter().find(|material| material.role() == Role::ScreenGamma).expect("the kit's gamma pass").clone();
+        let size = [64, 48];
+        let scene = Scene {
+            meshes: vec![MeshEntry { desc: screen_quad(&[MaterialId(0)]) }],
+            instances: vec![screen_instance(MeshId(0))],
+            materials: vec![MaterialEntry { passes: gamma.clone() }],
+            ..Scene::default()
+        };
+        let view = FreeCamera::default().view(size);
+        let options = H2LevelOptions { world: false, sky: false, atmospheric_fog: false, sky_fog: false, bloom: false };
+        let grey = 0.5f32;
+        let desc = h2_level_frame(&view, 0, [grey; 3], options, z_target_stage(0.01, 1024.0, 0.01));
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        let targets = SceneTargets::new(gpu, size);
+        let mut draw = |constants: [f32; 2]| {
+            gamma.set(&[("gamma_bright", &constants)], &ScreenVertex::default()).unwrap();
+            let mut last = None;
+            for _ in 0..8 {
+                let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, &desc, &scene, &VisibleSet::default(), &mut caches, &view, encoder, &targets));
+                let settled = shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0;
+                last = Some(shot);
+                if settled {
+                    break;
+                }
+                caches.pipelines.wait_idle();
+            }
+            last.expect("a round")
+        };
+        let rest = draw(gamma_constants(1.0, 1.0, 0.0));
+        eprintln!("NOTE gamma: {} draws, errors {:?}", rest.stats.draws, rest.stats.errors);
+        assert!(rest.stats.draws >= 1 && rest.stats.errors.is_empty(), "{:?}", rest.stats.errors);
+        let clear = (grey * 255.0).round() as u8;
+        assert!(rest.ldr.chunks_exact(4).all(|pixel| pixel[..3].iter().all(|channel| channel.abs_diff(clear) <= 1)), "{:?}", &rest.ldr[..4]);
+        let control = draw(gamma_constants(2.0, 1.0, 0.0));
+        let dark = control.ldr[0];
+        assert!(dark.abs_diff(64) <= 2, "a gamma of 2 squares 0.5: {dark}");
+    }
+}
