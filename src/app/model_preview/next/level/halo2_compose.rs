@@ -38,9 +38,16 @@
 //! collision puts its origin in, drawing layer 3's implementation 2 with its
 //! own lighting record (H2-E's `object_lights`, `chocolate_mountain`).
 //!
-//! Not composed yet (notes-lv-2-halo2.md): runtime decals, water, planar fog
-//! sections, patchy fog, decorators, lights and lightmap shadows, lens
-//! flares, weather; objects' change colours, poses and functions.
+//! Decorators (H2-D, `games::halo2::decorators`): the scenario's placements,
+//! a model once per placement with its own rows, the quads and decals of a
+//! cell per set and cluster in one mesh, each in its group's cluster. Water
+//! (H2-D, `games::halo2::water`): the drawn definition's grid, one instance
+//! the `h2 water` stage draws on its own each view (the grid follows the
+//! camera; `render_water` is not cluster-gated).
+//!
+//! Not composed yet: patchy fog, lights and lightmap shadows, lens flares,
+//! weather; objects' change colours, poses and functions; the water's
+//! mirrored sky (its reflection binds the target's clear colour).
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -89,12 +96,14 @@ use crate::core::source::TagSource;
 pub const H2_Z_FAR: f32 = 1024.0;
 
 /// The composed layers' names, as [`InstanceOrigin::Layer`] numbers them.
-pub const LAYERS: [&str; 5] = ["halo2 structure", "halo2 skies", "halo2 screen", "halo2 objects", "halo2 decals"];
+pub const LAYERS: [&str; 7] = ["halo2 structure", "halo2 skies", "halo2 screen", "halo2 objects", "halo2 decals", "halo2 decorators", "halo2 water"];
 const STRUCTURE_LAYER: u16 = 0;
 const SKY_LAYER: u16 = 1;
 const SCREEN_LAYER: u16 = 2;
 const OBJECT_LAYER: u16 = 3;
 const DECAL_LAYER: u16 = 4;
+const DECORATOR_LAYER: u16 = 5;
+const WATER_LAYER: u16 = 6;
 
 /// The planar fog layer's two entries: implementation 0 (atmospheric and
 /// planar) is the level frame's `h2 fog layer` stage; implementation 1
@@ -178,6 +187,13 @@ pub struct Halo2Counts {
     pub object_models: usize,
     pub object_parts: usize,
     pub decals: usize,
+    /// Decorator placements read, drawn, their instances and materials.
+    pub decorator_placements: usize,
+    pub decorators_drawn: usize,
+    pub decorator_instances: usize,
+    pub decorator_materials: usize,
+    /// Water grids composed (0 or 1).
+    pub water: usize,
     /// Structure parts given the planar fog pass (both implementations).
     pub fog_parts: usize,
 }
@@ -198,6 +214,10 @@ pub struct Halo2Part {
     /// assembly's `decals`.
     pub decals: Range<u32>,
     pub decal_sources: Vec<usize>,
+    /// The decorators' instances.
+    pub decorators: Range<u32>,
+    /// The water grid's instance.
+    pub water: Option<u32>,
     /// Each structure copy in a cluster: instance, BSP, cluster (the planar
     /// fog layer's per-view split).
     pub structure_clusters: Vec<(u32, BspIndex, u16)>,
@@ -259,6 +279,13 @@ impl Halo2Part {
     /// when `fog` is false (a gate's look at the structure itself: High
     /// Charity's indoor sky fogs 80% past 24 wu).
     pub fn frame_with(&self, fog: bool) -> FrameDesc {
+        self.frame_options(fog, true)
+    }
+
+    /// [`Self::frame_with`], the water drawn only when `water` (a gate's
+    /// control). The `h2 water` stage draws the grid alone: it follows the
+    /// camera and no cluster holds it.
+    pub fn frame_options(&self, fog: bool, water: bool) -> FrameDesc {
         let inputs = self.frame_inputs();
         let view_fog = self.view_fog(&inputs);
         let mut settings = self.settings_for(&inputs, &view_fog);
@@ -291,6 +318,10 @@ impl Halo2Part {
                     frame.stages.insert(at, StageDesc { name: FOG_LAYER_NAMES[implementation], entry, view, ..stage.clone() });
                 }
             }
+        }
+        if let Some(stage) = frame.stages.iter_mut().find(|stage| stage.entry == entries::WATER) {
+            let instances = self.water.filter(|_| water).map(|i| vec![(i, 1.0)]).unwrap_or_default();
+            stage.view = Some(Arc::new(StageView { view: inputs.view, visible: Some(VisibleSet { instances, objects: Vec::new() }), viewport: None }));
         }
         frame
     }
@@ -707,6 +738,79 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     let decals = first_decal..out.scene.instances.len() as u32;
     timings.step("halo2 decals");
 
+    // Decorators: each placement through its set's passes, in its group's
+    // cluster (BSP: the level's first `[inferred: which BSP a group's
+    // cluster indexes was not read; the game draws the current BSP's]`).
+    let first_decorator = out.scene.instances.len() as u32;
+    if let Some(decorators) = &assembly.decorators {
+        use crate::app::model_preview::next::games::halo2::decorators::{H2DecoratorRows, decorator_drawables};
+        let rows: H2DecoratorRows = Arc::new(OnceLock::new());
+        let built = decorator_drawables(decorators, materials.resolver.reader(), &mut scene_materials, &rows, &mut notes);
+        let meshes: Vec<MeshId> = built.meshes.into_iter().map(|desc| push_mesh(out, DECORATOR_LAYER, &mut local_mesh, desc)).collect();
+        let mut own = HashMap::new();
+        if let Some(bsp) = level.bsps.first().map(|b| b.index) {
+            for placed in built.instances {
+                let instance = Instance {
+                    mesh: meshes[placed.mesh],
+                    transform: placed.transform,
+                    lighting: InstanceLighting::None,
+                    cubemap: None,
+                    fade: FadeRange::default(),
+                    cluster: Some((bsp, placed.cluster)),
+                    tags: DrawableTags::DECORATOR,
+                    pick: PickId::NONE,
+                };
+                let at = push_instance(out, DECORATOR_LAYER, instance);
+                if let Some(placement_rows) = placed.rows {
+                    own.insert(at, placement_rows);
+                }
+            }
+        }
+        let _ = rows.set(own);
+        counts.decorator_placements = built.placements;
+        counts.decorators_drawn = built.drawn;
+        counts.decorator_materials = built.materials;
+    }
+    let decorators = first_decorator..out.scene.instances.len() as u32;
+    counts.decorator_instances = decorators.len();
+    timings.step("halo2 decorators");
+
+    // Water: the first active BSP's drawn definition (`render_water` draws
+    // the global structure BSP's), its grid one instance.
+    let mut water_instance = None;
+    if let Some(water) = level.bsps.iter().find_map(|b| assembly.bsp(b.index).and_then(|a| a.water.clone())) {
+        use crate::app::model_preview::next::games::halo2::decorators::{H2TranslatedMaterial, TranslatedUse};
+        use crate::app::model_preview::next::games::halo2::water::{reflection_texture, water_mesh, water_pass};
+        let path = water.shader.as_ref().map(|s| s.path.clone()).unwrap_or_default();
+        let built = water_pass(materials.resolver.reader(), &path).and_then(|(pass, reflection)| {
+            let replace: Vec<(u32, MaterialTexture)> = reflection.iter().map(|&slot| (slot, reflection_texture(&water))).collect();
+            let usage = TranslatedUse::Water { water: Box::new(water.clone()), z_far: H2_Z_FAR };
+            H2TranslatedMaterial::new(&pass, entries::WATER, 1, usage, &replace)
+        });
+        match built {
+            Ok(material) => {
+                scene_materials.push(MaterialEntry { passes: Arc::new(material) });
+                let id = MaterialId(scene_materials.len() as u32 - 1);
+                let part = MeshPart { index_start: 0, index_count: 0, material: id, kind: PartKind::Opaque, sort: None };
+                let mesh = push_mesh(out, WATER_LAYER, &mut local_mesh, water_mesh(&water, vec![part]));
+                let instance = Instance {
+                    mesh,
+                    transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                    lighting: InstanceLighting::None,
+                    cubemap: None,
+                    fade: FadeRange::default(),
+                    cluster: None,
+                    tags: DrawableTags::WATER,
+                    pick: PickId::NONE,
+                };
+                water_instance = Some(push_instance(out, WATER_LAYER, instance));
+                counts.water = 1;
+            }
+            Err(why) => notes.push(format!("water {path}: {why}")),
+        }
+    }
+    timings.step("halo2 water");
+
     // 3. Skies.
     let mut skies = Vec::new();
     for (index, sky) in assembly.fog.skies.iter().enumerate() {
@@ -789,6 +893,8 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         objects,
         decals,
         decal_sources,
+        decorators,
+        water: water_instance,
         structure_clusters,
         fog_view,
         instances,
@@ -1088,11 +1194,14 @@ mod tests {
         const SIZE: [u32; 2] = [640, 360];
 
         fn draw(gpu: &crate::app::model_preview::next::gpu::Gpu, caches: &mut ResourceCaches, part: &Halo2Part, scene: &Scene, visible: &VisibleSet, view: &View, fog: bool) -> (Vec<u8>, FrameStats) {
+            draw_desc(gpu, caches, &part.frame_with(fog), scene, visible, view)
+        }
+
+        fn draw_desc(gpu: &crate::app::model_preview::next::gpu::Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, scene: &Scene, visible: &VisibleSet, view: &View) -> (Vec<u8>, FrameStats) {
             let targets = SceneTargets::new(gpu, SIZE);
-            let desc = part.frame_with(fog);
             let mut last = None;
             for _ in 0..24 {
-                let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, &desc, scene, visible, caches, view, encoder, &targets));
+                let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, desc, scene, visible, caches, view, encoder, &targets));
                 let settled = shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0;
                 last = Some((shot.ldr, shot.stats));
                 if settled {
@@ -1316,6 +1425,102 @@ mod tests {
                 assert_eq!(stats.pipelines_failed, 0, "{scenario}: decal pipelines failed");
                 assert!(in_view && changed > 0, "{scenario}: the decal facing the camera changed nothing");
             }
+            gate_decorators(scenario, &level, &scene, part, gpu, &mut caches);
+        }
+
+        /// Decorators (H2-D): a camera framing the first decorator instance
+        /// (3 wu back and 1.5 up from its bounds' centre, looking at it,
+        /// every cluster drawn) draws it with no failed pipeline; the
+        /// control, the same frame without the decorators, must differ.
+        fn gate_decorators(scenario: &str, level: &Level, scene: &LevelScene, part: &Halo2Part, gpu: &crate::app::model_preview::next::gpu::Gpu, caches: &mut ResourceCaches) {
+            let counts = part.counts;
+            println!(
+                "  decorators: {} placements, {} drawn, {} instances, {} materials",
+                counts.decorator_placements, counts.decorators_drawn, counts.decorator_instances, counts.decorator_materials
+            );
+            let Some(instance) = part.decorators.clone().next() else {
+                println!("  decorators: none in {scenario}");
+                return;
+            };
+            let placed = &scene.scene.instances[instance as usize];
+            let bounds = scene.scene.meshes[placed.mesh.0 as usize].desc.bounds;
+            let centre = crate::app::model_preview::next::scene::bounds::transform_point(&placed.transform, bounds.center());
+            let position = [centre[0] - 3.0, centre[1], centre[2] + 1.5];
+            let look = [3.0f32, 0.0, -1.5];
+            let length = (look[0] * look[0] + look[2] * look[2]).sqrt();
+            let camera = FreeCamera { position: point3d(position), yaw: 0.0, pitch: (look[2] / length).asin(), fov_y: 0.0, speed: 1.0 };
+            let mut state = CameraClusterState::default();
+            let seen = visible_level(level, scene, &camera, SIZE, true, &mut state);
+            let view = camera.view(SIZE);
+            part.set_frame_view(view, seen.start, true);
+            let in_view = seen.visible.instances.iter().any(|(i, _)| *i == instance);
+            let (with, stats) = draw(gpu, caches, part, &scene.scene, &seen.visible, &view, false);
+            let (bare, _) = draw(gpu, caches, part, &scene.scene, &without(&seen.visible, &part.decorators), &view, false);
+            let changed = differing(&with, &bare);
+            println!("  decorator view: instance {instance} in view {in_view}, {} draws, {} failed, errors {:?}; {changed} pixels change without the decorators", stats.draws, stats.pipelines_failed, stats.errors.iter().take(4).collect::<Vec<_>>());
+            if let Ok(dir) = std::env::var("BABOON_APP_SHOTS") {
+                let name = scenario.rsplit('\\').next().unwrap_or("halo2");
+                if let Some(image) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with.clone()) {
+                    let _ = image.save(std::path::Path::new(&dir).join(format!("level_h2_{name}_decorators.png")));
+                }
+            }
+            assert_eq!(stats.pipelines_failed, 0, "{scenario}: decorator pipelines failed: {:?}", stats.errors);
+            assert_eq!(stats.layout_mismatches, 0, "{scenario}: decorator layouts");
+            assert!(in_view && changed > 0, "{scenario}: the decorator framed changed nothing");
+        }
+
+        /// Water (H2-D): a camera 3 wu above the water's plane over the
+        /// first structure cluster, looking down a little, every cluster
+        /// drawn: the frame draws the grid with no failed pipeline; the
+        /// control, the frame with the water stage empty, must differ.
+        fn gate_water(scenario: &str) {
+            let tags = crate::core::test_kits::kit_tags(GameId::Halo2);
+            let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+            if !file.exists() {
+                crate::core::test_kits::skip_missing("BLAM_TEST_H2EK", &file);
+                return;
+            }
+            let Some(gpu) = device::gpu_for(scenario) else { return };
+            let definitions = crate::core::bundled::locate_definitions_root();
+            let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+            let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
+            let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
+            let source = LevelSource { tags_root: tags.clone(), game: GameId::Halo2, definitions_root: definitions };
+            let scene = build_halo2_level_scene(&level, &source, &assembly);
+            let part = scene.halo2.as_ref().expect("a Halo 2 part");
+            let water = level.bsps.iter().find_map(|b| assembly.bsp(b.index).and_then(|a| a.water.clone())).expect("a drawn water definition");
+            println!("{scenario}: water {:?} at height {}, fov {}, composed {}", water.shader.as_ref().map(|s| &s.path), water.height, water.fov, part.counts.water);
+            for note in part.notes.iter().filter(|n| n.starts_with("water")) {
+                println!("  note: {note}");
+            }
+            let instance = part.water.expect("the water grid composed");
+            let cluster = scene.origins.iter().position(|o| matches!(o, InstanceOrigin::Cluster { .. })).expect("a cluster");
+            let bounds = scene.scene.meshes[scene.scene.instances[cluster].mesh.0 as usize].desc.bounds;
+            let centre = bounds.center();
+            let camera = FreeCamera { position: point3d([centre[0], centre[1], water.height + 3.0]), yaw: 0.0, pitch: -0.3, fov_y: 0.0, speed: 1.0 };
+            let mut state = CameraClusterState::default();
+            let seen = visible_level(&level, &scene, &camera, SIZE, true, &mut state);
+            let view = camera.view(SIZE);
+            part.set_frame_view(view, seen.start, true);
+            let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+            let (with, stats) = draw_desc(gpu, &mut caches, &part.frame_options(false, true), &scene.scene, &seen.visible, &view);
+            let (bare, _) = draw_desc(gpu, &mut caches, &part.frame_options(false, false), &scene.scene, &seen.visible, &view);
+            let changed = differing(&with, &bare);
+            println!("  water view: instance {instance}, {} draws, {} failed, {} layout mismatches, errors {:?}; {changed} pixels change without the water", stats.draws, stats.pipelines_failed, stats.layout_mismatches, stats.errors.iter().take(4).collect::<Vec<_>>());
+            if let Ok(dir) = std::env::var("BABOON_APP_SHOTS") {
+                let name = scenario.rsplit('\\').next().unwrap_or("halo2");
+                if let Some(image) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with.clone()) {
+                    let _ = image.save(std::path::Path::new(&dir).join(format!("level_h2_{name}_water.png")));
+                }
+            }
+            assert_eq!(stats.pipelines_failed, 0, "{scenario}: water pipelines failed: {:?}", stats.errors);
+            assert_eq!(stats.layout_mismatches, 0, "{scenario}: water layout");
+            assert!(changed > 0, "{scenario}: the water changed nothing");
+        }
+
+        #[test]
+        fn zanzibar_draws_its_water() {
+            gate_water("scenarios\\multi\\zanzibar\\zanzibar");
         }
 
         #[test]

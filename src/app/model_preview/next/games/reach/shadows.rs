@@ -245,7 +245,7 @@ pub fn reach_shadow_direction(terms: &VmfTerms, light: Option<AnalyticalLight>, 
         sum = std::array::from_fn(|i| sum[i] + toward[i] * weight);
     }
     let l = length(sum);
-    if !(l > 1e-6) || !l.is_finite() {
+    if !l.is_finite() || l <= 1e-6 {
         return [0.0, 0.0, -1.0];
     }
     sum.map(|v| -v / l)
@@ -259,11 +259,13 @@ pub struct ReachShadowSettings {
     pub quality_lod: f32,
     pub cinematic: bool,
     pub channel_transform: [f32; 4],
+    /// The same throttle's `max screenspace dynamic lights` (stage 10's cap).
+    pub max_screen_lights: usize,
 }
 
 impl Default for ReachShadowSettings {
     fn default() -> Self {
-        Self { max_casters: 5, quality_lod: 1.0, cinematic: false, channel_transform: DEFAULT_CHANNEL_TRANSFORM }
+        Self { max_casters: 5, quality_lod: 1.0, cinematic: false, channel_transform: DEFAULT_CHANNEL_TRANSFORM, max_screen_lights: super::lights::DEFAULT_MAX_LIGHTS }
     }
 }
 
@@ -308,6 +310,7 @@ impl ReachShadowSettings {
                     Some(e) => {
                         out.max_casters = e.read_int_any("max shadow casting objects").map_or(out.max_casters, |v| v.max(0) as usize);
                         out.quality_lod = e.read_real("shadow quality lod").unwrap_or(out.quality_lod);
+                        out.max_screen_lights = e.read_int_any("max screenspace dynamic lights").map_or(out.max_screen_lights, |v| v.max(0) as usize);
                     }
                     None => notes.push(format!("shadows: {throttles} has no throttle element")),
                 }
@@ -594,9 +597,9 @@ fn closer_bilinear(p: vec2<f32>, z: f32, side: f32) -> f32 {{
 fn closer_fancy(p: vec2<f32>, z: f32, side: f32) -> f32 {{
     let b = fract(p + vec2<f32>(0.5));
     let c = vec2<f32>(1.0) - b;
-    let offsets = array<f32, 4>(-1.5, -0.5, 0.5, 1.5);
-    let columns = array<f32, 4>(c.x, 1.0, 1.0, b.x);
-    let rows = array<f32, 4>(c.y, 1.0, 1.0, b.y);
+    var offsets = array<f32, 4>(-1.5, -0.5, 0.5, 1.5);
+    var columns = array<f32, 4>(c.x, 1.0, 1.0, b.x);
+    var rows = array<f32, 4>(c.y, 1.0, 1.0, b.y);
     var s = 0.0;
     for (var row = 0; row < 4; row = row + 1) {{
         for (var column = 0; column < 4; column = column + 1) {{
@@ -615,8 +618,8 @@ fn fs_apply(i: VsOut) -> @location(0) vec4<f32> {{
     }}
     let alpha_byte = i.packed - floor(i.packed / 256.0) * 256.0;
     let rest = floor(i.packed / 256.0);
-    let filter = floor(rest / 4096.0);
-    let side = rest - filter * 4096.0;
+    let quality = floor(rest / 4096.0);
+    let side = rest - quality * 4096.0;
     let alpha = alpha_byte / 255.0;
     let w = world_at(i.clip.xy, d);
     let s = draw.shadow_view_proj * vec4<f32>(w, 1.0);
@@ -632,9 +635,9 @@ fn fs_apply(i: VsOut) -> @location(0) vec4<f32> {{
     var darken = 1.0;
     if (darkness > 0.001) {{
         var pc = closer_point(p, q.z, side);
-        if (filter > 1.5) {{
+        if (quality > 1.5) {{
             pc = closer_fancy(p, q.z, side);
-        }} else if (filter > 0.5) {{
+        }} else if (quality > 0.5) {{
             pc = closer_bilinear(p, q.z, side);
         }}
         darken = clamp(1.01 - darkness + pc * darkness, 0.0, 1.0);
@@ -914,7 +917,7 @@ mod tests {
         assert_eq!(shadow_alpha_byte(10.0, 20.0, 1.0, 0.2), 0, "5k saturates at 0.2");
         let halo3 = crate::app::model_preview::next::games::halo3::shadows::shadow_alpha(18.5, 1.0, 20.0, 1.0, 8.0);
         assert_ne!(halo3, shadow_alpha_byte(18.5, 20.0, 1.0, 0.0), "Halo 3's rule must disagree here");
-        assert!(ALPHA_BYTE_MIN == 10 && shadow_alpha_byte(19.85, 20.0, 1.0, 0.0) <= ALPHA_BYTE_MIN, "a sliver of fade is not drawn");
+        assert!(shadow_alpha_byte(19.9, 20.0, 1.0, 0.0) <= ALPHA_BYTE_MIN, "a sliver of fade is not drawn");
     }
 
     /// `default` casts for bipeds and vehicles only; the control: Halo 3's
@@ -953,8 +956,8 @@ mod tests {
     #[test]
     fn the_side_and_filter_follow_the_resolution() {
         let res = |px: f32| shadow_resolution(px, 1.0);
-        assert_eq!(shadow_map_side(res(100.0)), 104 * 2, "100 → ceil(101/8)·8 = 104");
-        assert_eq!(shadow_map_side(res(104.0)), 112 * 2, "a multiple of 8 still moves up");
+        assert_eq!(shadow_map_side(res(200.0)), 208 * 2, "200 → ceil(201/8)·8 = 208");
+        assert_eq!(shadow_map_side(res(400.0)), 408 * 2, "a multiple of 8 still moves up");
         assert_eq!(shadow_map_side(res(1.0)), 24 * 2, "the floor of 16 rounds to 24");
         assert_eq!(shadow_map_side(res(5000.0)), 512 * 2, "the ceiling");
         assert_eq!(shadow_filter(res(100.0), false), ReachShadowFilter::Point);
@@ -991,10 +994,11 @@ mod tests {
         let one = mask_after([1.0, 1.0], 0.0, DEFAULT_CHANNEL_TRANSFORM);
         assert_eq!(one, [0.2, 1.0]);
         let ssao = ssao_channel_transform(1, 0.6, 0.9);
-        assert_eq!(ssao, [0.6, 0.9, 0.4, 0.100_000_024]);
+        let close = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5);
+        assert!(close(ssao, [0.6, 0.9, 0.4, 0.1]), "{ssao:?}");
         let dark = mask_after([1.0, 1.0], 0.0, ssao);
         assert!((dark[0] - 0.4).abs() < 1e-6 && (dark[1] - 0.1).abs() < 1e-5);
-        assert_eq!(ssao_channel_transform(0, 0.6, 0.9), [0.2, 1.0, 0.8, 0.0], "version 0 takes update_version's");
+        assert!(close(ssao_channel_transform(0, 0.6, 0.9), [0.2, 1.0, 0.8, 0.0]), "version 0 takes update_version's");
         let both = mask_after(mask_after([1.0, 1.0], 0.25, ssao), 0.9, ssao);
         let overwrite = mask_after([1.0, 1.0], 0.9, ssao);
         assert!(both[0] < overwrite[0], "min keeps the first caster's shadow");

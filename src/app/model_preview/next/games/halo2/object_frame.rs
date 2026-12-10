@@ -505,6 +505,55 @@ pub(super) mod tests {
                 (union, matched)
             }
 
+            /// Mean ours − GL per channel, in steps, over every pixel either
+            /// picture draws (not only the misses, whose mean is at least a
+            /// step by selection).
+            fn mean_difference(gl: &[u8], ours: &[u8], background: [u8; 3]) -> [f64; 3] {
+                let drawn = |pixel: &[u8]| pixel[..3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1);
+                let (mut count, mut sum) = (0usize, [0i64; 3]);
+                for (a, b) in gl.chunks_exact(4).zip(ours.chunks_exact(4)) {
+                    if drawn(a) || drawn(b) {
+                        count += 1;
+                        for (c, total) in sum.iter_mut().enumerate() {
+                            *total += i64::from(b[c]) - i64::from(a[c]);
+                        }
+                    }
+                }
+                sum.map(|total| total as f64 / count.max(1) as f64)
+            }
+
+            /// The same frame with the maps' generated chains breaking exact
+            /// half ties down and to even (the GL driver's
+            /// `glGenerateMipmap` breaks them its own way; ours round up):
+            /// if the bias is the chain's, its mean moves with the rule.
+            #[allow(clippy::too_many_arguments)]
+            fn ties(model: &str, built: &H2ObjectScene, gpu: &Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, view: &View, gl: &[u8], ours: &[u8], background: [u8; 3]) {
+                use crate::app::model_preview::next::games::halo2::materials::MipTies;
+                let (union, matched) = drawn_match(gl, ours, background);
+                eprintln!(
+                    "NOTE {model}: mip ties Up (drawn): {:.2}% match, mean ours−GL over drawn {:.3?} steps",
+                    100.0 * matched as f64 / union.max(1) as f64,
+                    mean_difference(gl, ours, background)
+                );
+                for rule in [MipTies::Down, MipTies::Even] {
+                    let scene = Scene {
+                        meshes: built.scene.meshes.iter().map(|mesh| MeshEntry { desc: mesh.desc.clone() }).collect(),
+                        instances: built.scene.instances.clone(),
+                        objects: Vec::new(),
+                        materials: built.materials.iter().map(|(_, material)| MaterialEntry { passes: Arc::new(material.retied(rule)) }).collect(),
+                        constants: Default::default(),
+                        bounds: built.scene.bounds,
+                    };
+                    let (retied, _) = draw_in(gpu, caches, desc, &scene, view);
+                    let (union, matched) = drawn_match(gl, &retied, background);
+                    eprintln!(
+                        "NOTE {model}: mip ties {rule:?}: {:.2}% match, mean ours−GL over drawn {:.3?} steps",
+                        100.0 * matched as f64 / union.max(1) as f64,
+                        mean_difference(gl, &retied, background)
+                    );
+                }
+            }
+
             /// Where the misses are (LV-2, as B-5 broke Halo 3's down): the
             /// pixels only the GL picture draws, only ours draws, and both draw
             /// but differ; then per preview material, the differing pixels that
@@ -656,6 +705,7 @@ pub(super) mod tests {
                         100.0 * drawn
                     );
                     if drawn < DRAWN_MATCH {
+                        ties(model, &built, gpu, &mut caches, &desc, &view, &gl, &ours, background);
                         breakdown(model, &built, frame, gpu, &mut caches, &desc, &view, &gl, &ours, background);
                     }
                     let mut turned = frame.clone();

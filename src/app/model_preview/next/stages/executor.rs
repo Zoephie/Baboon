@@ -380,6 +380,8 @@ struct Prepared {
     instances: Range<u32>,
     /// The material's blend constant, if it has one.
     blend_constant: Option<[f64; 4]>,
+    /// The material's own stencil reference, if it has one.
+    stencil_reference: Option<u32>,
     /// The draw's storage group, when its pass reads storage buffers (the
     /// layout's group 2 then has their bindings; else the shared empty
     /// group is bound).
@@ -675,6 +677,7 @@ fn prepare_batch(
         indices: part.index_start..part.index_start + part.index_count,
         instances: batch.first..batch.first + batch.count,
         blend_constant: material.blend_constant(stage.entry),
+        stencil_reference: material.stencil_reference(stage.entry),
         storage,
     })
 }
@@ -924,6 +927,7 @@ pub fn run_frame(
             multiview_mask: None,
         });
         pass.set_stencil_reference(stage.stencil_reference);
+        let mut reference = stage.stencil_reference;
         // The stage's blend constant, and each material's own where it has
         // one. Always set at the start of the pass: wgpu refuses a draw whose
         // pipeline blends with the constant unless the pass has set one, even
@@ -942,6 +946,11 @@ pub fn run_frame(
             if wanted != constant {
                 pass.set_blend_constant(colour(wanted));
                 constant = wanted;
+            }
+            let wanted = draw.stencil_reference.unwrap_or(stage.stencil_reference);
+            if wanted != reference {
+                pass.set_stencil_reference(wanted);
+                reference = wanted;
             }
             pass.set_pipeline(&draw.pipeline);
             let Some(storage) = draw.storage.as_ref().or(groups.1.as_ref()) else { continue };
@@ -1163,6 +1172,7 @@ pub(crate) mod tests {
             depth_read_only: false,
             view: None,
             blend_constant: None,
+            stencil_reference: None,
         };
         let vis = all_visible(&scene);
         let run = |s: StageDesc| plan_frame(&FrameDesc { stages: vec![s], ..FrameDesc::default() }, &scene, &vis, &view_down_x(0.0), &formats());
@@ -1206,6 +1216,7 @@ pub(crate) mod tests {
             depth_read_only: false,
             view: None,
             blend_constant: None,
+            stencil_reference: None,
         };
         let frame = FrameDesc { stages: vec![stage], ..FrameDesc::default() };
         let plan = plan_frame(&frame, &scene, &all_visible(&scene), &view_down_x(0.0), &formats());

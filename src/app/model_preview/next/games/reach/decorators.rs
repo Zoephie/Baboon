@@ -92,21 +92,42 @@ pub fn decorator_shader_file(render_shader: u8) -> Option<&'static str> {
     })
 }
 
-/// The expanded vertex (module doc).
+/// The expanded vertex's attributes by DX11 semantic (the kit's
+/// `decorators.hlsl` declaration: `float4 position : POSITION0`, `float2
+/// texcoord : TEXCOORD0`, `float3 normal : NORMAL0`, `uint position :
+/// POSITION1`, `uint4 auxilary_info : COLOR2`, `float4 quaternion :
+/// NORMAL1`, `float4 color : COLOR1`), as fed.
+const DECORATOR_ATTRIBUTES: [(&str, VertexFormat, u32); 7] = [
+    ("POSITION0", VertexFormat::Float32x4, 0),
+    ("TEXCOORD0", VertexFormat::Float32x2, 16),
+    ("NORMAL0", VertexFormat::Float32x3, 24),
+    ("POSITION1", VertexFormat::Uint32, 36),
+    ("COLOR2", VertexFormat::Float32x4, 40),
+    ("NORMAL1", VertexFormat::Float32x4, 56),
+    ("COLOR1", VertexFormat::Unorm8x4, 72),
+];
+
+/// The expanded vertex (module doc), or the semantics the translator's
+/// fixed attribute table (`core::hlsl::wgpu::attribute_location`) does not
+/// place: an error the compose reports, never a panic.
+pub fn try_decorator_layout() -> Result<VertexLayout, String> {
+    let missing: Vec<&str> = DECORATOR_ATTRIBUTES.iter().filter(|(semantic, _, _)| crate::core::hlsl::wgpu::attribute_location(semantic).is_none()).map(|(semantic, _, _)| *semantic).collect();
+    if missing.is_empty() {
+        Ok(decorator_layout())
+    } else {
+        Err(format!("the decorator vertex's {} not in the translator's attribute table", missing.join(", ")))
+    }
+}
+
+/// The expanded vertex (module doc); a semantic the attribute table lacks is
+/// left out (see [`try_decorator_layout`], which reports it).
 pub fn decorator_layout() -> VertexLayout {
-    let at = |semantic: &str| crate::core::hlsl::wgpu::attribute_location(semantic).expect("a semantic of the fixed table");
-    let attribute = |semantic: &str, format, offset| VertexAttribute { location: at(semantic), format, offset };
     VertexLayout {
         stride: DECORATOR_STRIDE,
-        attributes: vec![
-            attribute("POSITION0", VertexFormat::Float32x4, 0),
-            attribute("TEXCOORD0", VertexFormat::Float32x2, 16),
-            attribute("NORMAL0", VertexFormat::Float32x3, 24),
-            attribute("POSITION1", VertexFormat::Uint32, 36),
-            attribute("COLOR2", VertexFormat::Float32x4, 40),
-            attribute("NORMAL1", VertexFormat::Float32x4, 56),
-            attribute("COLOR1", VertexFormat::Unorm8x4, 72),
-        ],
+        attributes: DECORATOR_ATTRIBUTES
+            .iter()
+            .filter_map(|&(semantic, format, offset)| crate::core::hlsl::wgpu::attribute_location(semantic).map(|location| VertexAttribute { location, format, offset }))
+            .collect(),
     }
 }
 
@@ -329,7 +350,13 @@ pub fn reach_decorators_layer(
 ) -> ReachDecoratorsBuilt {
     let mut out = ReachDecoratorsBuilt::default();
     let mut sets: Vec<Option<Option<SetDraw>>> = (0..decorators.definitions.len()).map(|_| None).collect();
-    let layout = decorator_layout();
+    let layout = match try_decorator_layout() {
+        Ok(layout) => layout,
+        Err(why) => {
+            out.notes.push(format!("decorators left out: {why}"));
+            return out;
+        }
+    };
     for bsp in &decorators.bsps {
         for (cluster, blocks) in bsp.clusters.iter().enumerate() {
             for block in blocks {
@@ -445,7 +472,8 @@ mod tests {
         assert_eq!(float(20), 1.0, "127 / 127");
         assert_eq!(float(24), -1.0, "-127 / 127");
         assert_eq!(&inputs[36..40], &[10, 20, 30, 140]);
-        let layout = decorator_layout();
+        let layout = try_decorator_layout().expect("every decorator semantic has a location");
+        assert_eq!(layout.attributes.len(), 7);
         let position1 = layout.attributes.iter().find(|a| a.offset == 36).unwrap();
         assert_eq!(position1.format, VertexFormat::Uint32);
         assert_eq!(decorator_shader_file(0), Some("decorator_wind_billboard"));

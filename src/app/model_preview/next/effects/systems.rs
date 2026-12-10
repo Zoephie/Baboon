@@ -256,6 +256,21 @@ impl ParticleSet {
         }
         out
     }
+
+    /// System `index`'s live emitters for `view` (world space), as the GL
+    /// preview reads them for a material of its own (`H4Game`'s
+    /// `Gen3Sprite::System` arm: `ParticleField::live_emitters` with the
+    /// owner's values, the pose, the view, the time and the onset), in the
+    /// systems' space (the caller carries `to_world` out by `transform`).
+    pub(in crate::app::model_preview) fn live_emitters(&mut self, index: usize, view: &ViewFrame) -> Vec<crate::app::model_preview::particles::LiveEmitter> {
+        let Some(system) = self.systems.get(index) else { return Vec::new() };
+        let local = self.local_view(view);
+        let values = self.values.get(&system.object);
+        let onset = self.onsets.of(system.object, system.scale_name(), values, self.time);
+        let bones = self.bones.as_deref().map(Vec::as_slice);
+        let at = crate::app::model_preview::particles::LiveFrame { values, bones, view: &local, time: self.time, onset };
+        self.field.live_emitters(index, system, at)
+    }
 }
 
 /// `corner` carried from the systems' space to the world by `transform`:

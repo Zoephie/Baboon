@@ -41,6 +41,8 @@ pub(in crate::app::model_preview) use halo2::{
     HALO_2_RIGID_CONSTANTS, bake_halo_2, halo_2_type_name, halo_2_vertex_constants,
     read_halo_2_set, scatter_halo_2,
 };
+#[cfg_attr(not(feature = "wgpu-preview"), allow(unused_imports))]
+pub(in crate::app::model_preview) use halo2::{ClassKind, Halo2Set, Record};
 pub(in crate::app::model_preview) use layout::{Layout, scatter};
 pub(in crate::app::model_preview) use lod::DetailLevels;
 pub(in crate::app::model_preview) use material::{

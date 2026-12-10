@@ -356,7 +356,13 @@ impl H4Material {
                 let vertex_id = stage_of(translated.vertex, Stage::Vertex)?;
                 let fragment = translated.fragment.map(|id| stage_of(id, Stage::Pixel)).transpose()?;
                 let blend = if entry == FRINGE { Gen3Blend::AlphaBlend } else { gen3.blend };
-                let state = pass_state(if entry == ALBEDO { ALBEDO } else { LIT }, blend, two_sided);
+                let mut state = pass_state(if entry == ALBEDO { ALBEDO } else { LIT }, blend, two_sided);
+                // Structure and objects laid over decorator-stamped albedo
+                // clear the decorator bit, so stage 12 composites only
+                // decorators still in view (H4-C, notes-h4-b-halo4.md).
+                if entry == ALBEDO && !gen3.decorator {
+                    state.stencil = super::decorators::albedo_stencil();
+                }
                 let pass = PassRef { vertex: vertex_id, fragment, layout: layout.id(), interface: Some(interface.clone()), state };
                 passes.push(EntryPass { entry, vertex: vertex_kind(vertex), draw: submit_draw(entry), pass, interface });
                 if !entries.iter().any(|(known, _): &(EntryName, String)| *known == entry) {

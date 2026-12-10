@@ -17,9 +17,13 @@
 //! physically correct unless the definition is Artistic; a spot by type
 //! (`Area` and `Sun` already Points); colour × intensity at age 0; the
 //! attenuation start and end; the cone angles, whole, degrees → radians.
-//! Specular contribution is not in H4-A's definition: 0 (no specular
-//! technique) [inferred]; diffuse 1. Forward (non-screen-space) lights,
-//! gobos and shadows are not drawn.
+//! Specular and diffuse are the definition's `Specular Contribution` and
+//! `Diffuse Contribution` (H4-A: def +198 / +199 → light datum +95 / +96,
+//! `MidnightLightFromDefinition` M 0x1408DD5A0), 1 or 0. The technique is
+//! H4-A's `screen_space_technique()` (gobo·1 + shadow·2 + spot·4 +
+//! specular·8, the same function) with the gobo and shadow bits dropped
+//! ([`drawn_technique`]): gobos and light shadows are not drawn here
+//! [deviation, named]. Forward (non-screen-space) lights are not drawn.
 //!
 //! The pixel stage rebuilds the world point from the pixel and the depth
 //! through the matrix in the constants' first four registers. The GL
@@ -73,8 +77,8 @@ pub fn dynamic_lit_light(light: &Halo4DynamicLight) -> Option<H4LitLight> {
     Some(H4LitLight {
         physical: !definition.artistic,
         spot: light.light_type == Halo4LightType::Spot,
-        specular: 0.0,
-        diffuse: 1.0,
+        specular: if definition.specular { 1.0 } else { 0.0 },
+        diffuse: if definition.diffuse { 1.0 } else { 0.0 },
         position: light.position,
         forward: light.forward,
         up: light.up,
@@ -84,6 +88,13 @@ pub fn dynamic_lit_light(light: &Halo4DynamicLight) -> Option<H4LitLight> {
         outer: definition.outer_cone.to_radians(),
         inner: definition.inner_cone.to_radians(),
     })
+}
+
+/// The technique a Dynamic light draws with here: H4-A's
+/// `screen_space_technique()` less the gobo (1) and shadow (2) bits, which
+/// this renderer does not draw.
+pub fn drawn_technique(light: &Halo4DynamicLight) -> usize {
+    usize::from(light.screen_space_technique() & 0b1100)
 }
 
 /// The matrix taking `(pixel x, pixel y, stored depth, 1)` to the world less
@@ -153,10 +164,11 @@ pub struct H4ScreenLight {
 }
 
 impl H4ScreenLight {
-    /// `light` drawn with its explicit shader's technique.
-    pub fn new(shaders: &mut H4Shaders, source: &crate::core::source::TagSource, light: H4LitLight) -> Result<Self, String> {
+    /// `light` drawn with its explicit shader's `technique` (by place:
+    /// [`drawn_technique`]).
+    pub fn new(shaders: &mut H4Shaders, source: &crate::core::source::TagSource, light: H4LitLight, technique: usize) -> Result<Self, String> {
         let index = if light.physical { POINT_PHYSICALLY_CORRECT } else { GOBO_SPECULAR };
-        let (fragment, interface) = light_pixel_stage(shaders, source, index, light.technique())?;
+        let (fragment, interface) = light_pixel_stage(shaders, source, index, technique)?;
         let vertex = light_vertex_stage();
         let subtract = !light.color.iter().any(|channel| *channel > 0.0);
         let pass = PassRef { vertex: vertex.id(), fragment: Some(fragment.id()), layout: screen_layout().id(), interface: Some(interface.clone()), state: light_state(subtract) };
@@ -280,6 +292,24 @@ mod tests {
         assert_eq!((lit.start, lit.end, lit.position), (1.0, 5.0, [1.0, 2.0, 3.0]));
         assert!(dynamic_lit_light(&dynamic(false, [1.0; 3], Halo4LightType::Point)).is_none(), "forward lights are not screen-space");
         assert!(dynamic_lit_light(&dynamic(true, [0.0; 3], Halo4LightType::Point)).is_none(), "too dark");
+        assert_eq!((lit.specular, lit.diffuse), (0.0, 0.0), "the definition's contributions, off");
+    }
+
+    /// The technique: spot 4 and specular 8 from H4-A's; the gobo and shadow
+    /// bits dropped (the control: specular off leaves the spot alone).
+    #[test]
+    fn the_technique_follows_the_definition() {
+        let mut spot = dynamic(true, [1.0; 3], Halo4LightType::Spot);
+        spot.definition.specular = true;
+        spot.definition.diffuse = true;
+        spot.definition.shadows = true;
+        assert_eq!(spot.screen_space_technique(), 2 | 4 | 8);
+        assert_eq!(drawn_technique(&spot), 4 | 8);
+        let lit = dynamic_lit_light(&spot).unwrap();
+        assert_eq!((lit.specular, lit.diffuse), (1.0, 1.0));
+        spot.definition.specular = false;
+        assert_eq!(drawn_technique(&spot), 4);
+        assert_eq!(drawn_technique(&dynamic(true, [1.0; 3], Halo4LightType::Point)), 0);
     }
 
     /// The pixel matrix inverts the view: the screen centre at a stored depth

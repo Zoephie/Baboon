@@ -264,12 +264,14 @@ pub(crate) fn replace_bindings(source: &str, bindings: &str) -> Result<String, S
 /// fixed location each, so a vertex type's buffer layout serves every stage
 /// that reads it. The commonest come first. 31 entries: Metal's
 /// `max_vertex_attributes`; a stage reading one past 15 needs the device's
-/// limit raised above WebGPU's default 16.
+/// limit raised above WebGPU's default 16. `COLOR2` (Reach's decorators,
+/// `auxilary_info`) holds the last slot: no Halo 3, ODST or Reach kit source
+/// reads `BLENDINDICES1`, which held it before.
 const ATTRIBUTES: [&str; 31] = [
     "POSITION0", "NORMAL0", "TEXCOORD0", "TANGENT0", "BINORMAL0", "BLENDINDICES0", "BLENDWEIGHT0", "COLOR0",
     "TEXCOORD1", "TEXCOORD2", "TEXCOORD3", "TEXCOORD4", "TEXCOORD5", "TEXCOORD6", "TEXCOORD7", "BLENDWEIGHT1",
     "POSITION1", "POSITION2", "POSITION3", "POSITION4", "POSITION5", "POSITION6", "POSITION7", "NORMAL1",
-    "NORMAL2", "NORMAL3", "NORMAL4", "BLENDWEIGHT2", "BLENDWEIGHT3", "COLOR1", "BLENDINDICES1",
+    "NORMAL2", "NORMAL3", "NORMAL4", "BLENDWEIGHT2", "BLENDWEIGHT3", "COLOR1", "COLOR2",
 ];
 
 /// Varyings by semantic: the vertex stage's output and the pixel stage's
@@ -455,7 +457,8 @@ mod tests {
     #[test]
     fn wgpu_locations_are_fixed_by_semantic() {
         assert_eq!(attribute_location("POSITION0"), Some(0));
-        assert_eq!(attribute_location("BLENDINDICES1"), Some(30));
+        assert_eq!(attribute_location("COLOR2"), Some(30));
+        assert_eq!(attribute_location("BLENDINDICES1"), None);
         assert_eq!(attribute_location("PSIZE0"), None);
         assert_eq!(varying_location("TEXCOORD0"), Some(0));
         assert_eq!(varying_location("FOG0"), Some(15));

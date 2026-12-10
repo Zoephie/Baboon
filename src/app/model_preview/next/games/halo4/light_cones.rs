@@ -8,7 +8,9 @@
 //!   by bit 10), a transparent element at the flag's position, sphere radius
 //!   `|size|`, drawn by
 //! - `LightConeInstance::RenderCallback` (M `0x1403AE0F0`): intensity `I` =
-//!   the element's (1 when ≤ 1e-4) × its `intensity curve` at the game time;
+//!   the element's (1 when ≤ 1e-4) × its `intensity curve` (`crvs`
+//!   `function`) at the game time in seconds, range 1 (`sub_1400C94C0`,
+//!   then the function's evaluate with 1.0 as its third argument);
 //!   with `far fade cutoff` (`licn` +84) > 1e-4, × clamp((cutoff − |camera −
 //!   flag|) / `far fade range` (+80), 0, 1); nothing when `I` ≤ 1e-4 or (flag
 //!   bit 0, `disabled in split-screen`) more than one view. The material
@@ -27,8 +29,8 @@
 //! `vs_size`), fades it by the view angle, and returns `ps_apply_exposure`
 //! of its texture times the colour under the material's blend.
 //!
-//! Not read here [deviations, named]: the intensity curve (`crvs`) is taken
-//! as 1 (a still view's time is not the game's); the atmosphere fog the
+//! The game time is the preview's clock. Not read here [deviations, named]:
+//! the atmosphere fog the
 //! effect constants could carry is off (`s_atmosphere_fog_enable` 0, as the
 //! GL preview's effects); the depth fade reads the level's depth through
 //! [`depth_constants`].
@@ -82,10 +84,11 @@ pub fn cone_forward(facing: [f32; 3]) -> [f32; 3] {
     [yaw.cos() * pitch.cos(), yaw.sin() * pitch.cos(), pitch.sin()]
 }
 
-/// `I` for a camera `distance` from the flag (module doc), the curve taken
-/// as 1; at or under 1e-4 the cone draws nothing.
-pub fn cone_intensity(intensity: f32, fades: &LightConeFades, distance: f32) -> f32 {
-    let mut i = if intensity <= 1e-4 { 1.0 } else { intensity };
+/// `I` for a camera `distance` from the flag (module doc), `curve` the
+/// intensity curve's value (1 without one); at or under 1e-4 the cone draws
+/// nothing.
+pub fn cone_intensity(intensity: f32, curve: f32, fades: &LightConeFades, distance: f32) -> f32 {
+    let mut i = (if intensity <= 1e-4 { 1.0 } else { intensity }) * curve;
     if fades.far_cutoff > 1e-4 {
         i *= ((fades.far_cutoff - distance) / fades.far_range).clamp(0.0, 1.0);
     }
@@ -94,10 +97,10 @@ pub fn cone_intensity(intensity: f32, fades: &LightConeFades, distance: f32) -> 
 
 /// The five vectors at id 0x790000 for `cone` seen from `eye`; `None` when
 /// it draws nothing.
-pub fn cone_constants(cone: &Halo4LightCone, fades: &LightConeFades, eye: [f32; 3]) -> Option<[[f32; 4]; 5]> {
+pub fn cone_constants(cone: &Halo4LightCone, curve: f32, fades: &LightConeFades, eye: [f32; 3]) -> Option<[[f32; 4]; 5]> {
     let [x, y, z] = cone.position;
     let distance = ((eye[0] - x).powi(2) + (eye[1] - y).powi(2) + (eye[2] - z).powi(2)).sqrt();
-    let i = cone_intensity(cone.intensity, fades, distance);
+    let i = cone_intensity(cone.intensity, curve, fades, distance);
     if i <= 1e-4 {
         return None;
     }
@@ -178,6 +181,8 @@ fn read_definition(shaders: &mut H4Shaders, source: &TagSource, path: &str) -> R
 pub struct H4LightConeMaterial {
     cone: Halo4LightCone,
     definition: Arc<ConeDefinition>,
+    /// The `intensity curve`'s function.
+    curve: Option<Arc<blam_tags::TagFunction>>,
 }
 
 impl H4LightConeMaterial {
@@ -186,7 +191,8 @@ impl H4LightConeMaterial {
         let view = draw.view;
         let mut bytes = vec![0u8; block.size as usize];
         // A cone that draws nothing collapses to no area (size 0).
-        let constants = cone_constants(&self.cone, &self.definition.fades, view.position).unwrap_or_else(|| {
+        let curve = self.curve.as_ref().map_or(1.0, |f| f.evaluate(draw.scene.constants.view.time, 1.0));
+        let constants = cone_constants(&self.cone, curve, &self.definition.fades, view.position).unwrap_or_else(|| {
             let mut none = [[0.0; 4]; 5];
             none[0] = [self.cone.position[0], self.cone.position[1], self.cone.position[2], 0.0];
             none[1] = [0.0, 0.0, 1.0, 0.0];
@@ -309,6 +315,8 @@ pub struct H4LightConesBuilt {
 pub fn h4_light_cones_layer(scene: &mut Scene, cones: &[Halo4LightCone], source: &TagSource, shaders: &mut H4Shaders) -> H4LightConesBuilt {
     let mut out = H4LightConesBuilt::default();
     let mut definitions: Vec<(String, Option<Arc<ConeDefinition>>)> = Vec::new();
+    let mut curves: Vec<(String, Option<Arc<blam_tags::TagFunction>>)> = Vec::new();
+    let reader = TagReader::new(source);
     for cone in cones {
         let Some(reference) = cone.light_cone.as_ref() else {
             out.left_out += 1;
@@ -327,8 +335,24 @@ pub fn h4_light_cones_layer(scene: &mut Scene, cones: &[Halo4LightCone], source:
             out.left_out += 1;
             continue;
         };
+        let curve = cone.intensity_curve.as_ref().and_then(|r| {
+            let key = r.path.to_ascii_lowercase();
+            if let Some((_, known)) = curves.iter().find(|(k, _)| *k == key) {
+                return known.clone();
+            }
+            let made = reader
+                .load(&r.path, "curve_scalar", *b"crvs")
+                .ok()
+                .and_then(|t| t.root().descend("function").and_then(|holder| crate::app::model_preview::common::named_function::tag_function_at(&holder, "function")))
+                .map(Arc::new);
+            if made.is_none() {
+                out.notes.push(format!("light cone intensity curve {} did not read: taken as 1", r.path));
+            }
+            curves.push((key, made.clone()));
+            made
+        });
         let material = MaterialId(scene.materials.len() as u32);
-        scene.materials.push(MaterialEntry { passes: Arc::new(H4LightConeMaterial { cone: cone.clone(), definition }) });
+        scene.materials.push(MaterialEntry { passes: Arc::new(H4LightConeMaterial { cone: cone.clone(), definition, curve }) });
         let radius = (cone.width * cone.width + cone.length * cone.length).sqrt();
         scene.meshes.push(MeshEntry { desc: cone_quad(material, cone.position, radius) });
         scene.instances.push(Instance {
@@ -370,13 +394,13 @@ mod tests {
     #[test]
     fn constants_follow_the_render_callback() {
         let fades = LightConeFades { angle_range: 90.0, angle_cutoff: 45.0, ..LightConeFades::default() };
-        let c = cone_constants(&cone(0.0), &fades, [0.0; 3]).unwrap();
+        let c = cone_constants(&cone(0.0), 1.0, &fades, [0.0; 3]).unwrap();
         assert_eq!(c[0], [10.0, 0.0, 0.0, 0.0]);
         assert_eq!(c[1], [1.0, 0.0, 0.0, 0.0], "yaw 0, pitch 0 looks down x");
         assert_eq!(c[2], [1.0, 0.5, 0.25, 0.5], "a ≤ 1e-4 intensity is 1; alpha unscaled");
         assert_eq!(c[3], [2.0, 4.0, 0.0, 0.0], "size = (width, length)");
         assert!((c[4][0] - std::f32::consts::FRAC_PI_2).abs() < 1e-6 && (c[4][1] - std::f32::consts::FRAC_PI_4).abs() < 1e-6);
-        let half = cone_constants(&cone(0.5), &fades, [0.0; 3]).unwrap();
+        let half = cone_constants(&cone(0.5), 1.0, &fades, [0.0; 3]).unwrap();
         assert_eq!(half[2][0], 0.5);
         let up = cone_forward([0.0, std::f32::consts::FRAC_PI_2, 0.0]);
         assert!(up[2] > 0.999, "pitch up looks up");
@@ -387,10 +411,13 @@ mod tests {
     #[test]
     fn the_far_fade_cuts_distant_cones() {
         let fades = LightConeFades { far_range: 10.0, far_cutoff: 50.0, ..LightConeFades::default() };
-        assert_eq!(cone_intensity(2.0, &fades, 30.0), 2.0);
-        assert_eq!(cone_intensity(2.0, &fades, 45.0), 1.0);
-        assert!(cone_constants(&cone(2.0), &fades, [70.0, 0.0, 0.0]).is_none(), "60 wu away: past the cutoff");
-        assert_eq!(cone_intensity(2.0, &LightConeFades::default(), 1e6), 2.0);
+        assert_eq!(cone_intensity(2.0, 1.0, &fades, 30.0), 2.0);
+        assert_eq!(cone_intensity(2.0, 1.0, &fades, 45.0), 1.0);
+        assert_eq!(cone_intensity(2.0, 0.25, &fades, 30.0), 0.5, "the curve scales it");
+        assert_eq!(cone_intensity(0.0, 0.25, &fades, 30.0), 0.25, "a ≤ 1e-4 intensity is 1 before the curve");
+        assert!(cone_constants(&cone(2.0), 0.0, &fades, [10.0, 0.0, 0.0]).is_none(), "a curve at 0 draws nothing");
+        assert!(cone_constants(&cone(2.0), 1.0, &fades, [70.0, 0.0, 0.0]).is_none(), "60 wu away: past the cutoff");
+        assert_eq!(cone_intensity(2.0, 1.0, &LightConeFades::default(), 1e6), 2.0);
     }
 
     /// The depth fade's constants give back a point's distance from its

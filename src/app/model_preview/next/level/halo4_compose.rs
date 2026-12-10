@@ -77,7 +77,7 @@ use crate::app::model_preview::next::games::halo4::light_cones::h4_light_cones_l
 use crate::app::model_preview::next::games::halo4::object_frame::{H4Composite, H4CompositeSettings};
 use crate::app::model_preview::next::games::halo4::fog::{FOG_PASSES, H4FogPass, fog_entries, fog_quad};
 use crate::app::model_preview::next::games::halo4::level_frame::FOG_TABLE_TARGET;
-use crate::app::model_preview::next::games::halo4::lights::{H4ScreenLight, LIGHT, dynamic_lit_light};
+use crate::app::model_preview::next::games::halo4::lights::{H4ScreenLight, LIGHT, drawn_technique, dynamic_lit_light};
 use crate::app::model_preview::next::games::halo4::objects::{H4ObjectLighting, H4ObjectMeshes, H4PassLight, level_object_lights};
 use crate::app::model_preview::next::games::halo4::shaders::{H4Shaders, H4Vertex};
 use crate::app::model_preview::next::games::halo3::objects::{Halo3ObjectInputs, Halo3ObjectModel, compose, halo3_level_objects, halo3_object_definition, halo3_place_object_meshes};
@@ -105,7 +105,7 @@ pub struct Halo4ComposeStats {
     /// (forward, too dark, or their pass did not build).
     pub lights: usize,
     pub lights_left_out: usize,
-    /// Screen fog passes built (of four).
+    /// Screen fog passes built (of six).
     pub fog_passes: usize,
     /// Object instances placed, sky instances, object materials built and
     /// failed, and `Level::objects` H4-A sampled (not default lighting).
@@ -121,6 +121,8 @@ pub struct Halo4ComposeStats {
     pub decorator_instances: usize,
     pub decorator_blocks_left_out: usize,
     pub single_pass_composite: bool,
+    /// The throttle's `decorator fade dist scale`, ×1000.
+    pub decorator_throttle_milli: i32,
     /// Light cones placed, and those left out (no tag, or the `licn` did not
     /// build).
     pub light_cones: usize,
@@ -144,6 +146,8 @@ pub struct Halo4Part {
     /// The camera's cluster (`VisibleLevel::start`), for the fog's
     /// atmosphere palette entry ([`Self::set_frame_cluster`]).
     pub cluster: std::sync::Mutex<Option<(u8, u16)>>,
+    /// The decorators' winds and clock: the camera's BSP picks the wind.
+    pub decorator_wind: Option<Arc<crate::app::model_preview::next::games::halo4::decorators::H4DecoratorWind>>,
     /// What the materials' draws read beyond themselves.
     pub lighting: Arc<H4LevelLighting>,
     pub stats: Halo4ComposeStats,
@@ -430,7 +434,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
                 stats.lights_left_out += 1;
                 continue;
             };
-            match H4ScreenLight::new(&mut shaders, &tag_source, lit) {
+            match H4ScreenLight::new(&mut shaders, &tag_source, lit, drawn_technique(light)) {
                 Ok(made) => built.push(made),
                 Err(why) => {
                     stats.lights_left_out += 1;
@@ -495,6 +499,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
 
     // 5. Decorators (stage 5) and the single-pass composite (stage 12).
     let mut layers = Vec::new();
+    let mut decorator_wind_held = None;
     if let Some(assembly) = assembly
         && assembly.decorators.bsps.iter().any(|b| b.placed > 0)
     {
@@ -505,13 +510,33 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         let definitions: Vec<_> = inputs.sets.iter().map(|set| (set.set.clone(), set.definition.clone())).collect();
         let (first_mesh, first_instance) = (scene.scene.meshes.len() as u32, scene.scene.instances.len() as u32);
         let sun_of = |bsp: u8| lighting.bsps.get(&bsp).and_then(|b| b.lighting.sun);
-        let built = h4_decorators_layer(&mut scene.scene, &assembly.decorators.bsps, &definitions, &mut provider, &tag_source, &mut shaders, &sun_of);
+        let throttle = decorator_throttle(&reader, level);
+        let wind = Arc::new(decorator_wind(&reader, &tag_source, level));
+        stats.decorator_throttle_milli = (throttle * 1000.0) as i32;
+        let built = h4_decorators_layer(&mut scene.scene, &assembly.decorators.bsps, &definitions, &mut provider, &tag_source, &mut shaders, &sun_of, throttle, &wind);
+        decorator_wind_held = Some(wind);
         name_layer(scene, 4, first_instance..scene.scene.instances.len() as u32, first_mesh);
         stats.decorator_blocks = built.blocks;
         stats.decorator_instances = built.instances;
         stats.decorator_blocks_left_out = built.left_out;
         notes.extend(built.notes.into_iter().take(20));
         if built.blocks > 0 {
+            // `rasterizer_stipple_initialize`'s pattern first (explicit 45).
+            match crate::app::model_preview::next::games::halo4::decorators::H4StipplePass::all(&mut shaders, &tag_source) {
+                Ok(passes) => {
+                    let first = scene.scene.materials.len() as u32;
+                    let ids: Vec<MaterialId> = (0..passes.len() as u32).map(|k| MaterialId(first + k)).collect();
+                    scene.scene.materials.extend(passes.into_iter().map(|pass| MaterialEntry { passes: Arc::new(pass) }));
+                    let mesh = MeshId(scene.scene.meshes.len() as u32);
+                    scene.scene.meshes.push(MeshEntry { desc: fog_quad(&ids) });
+                    scene.meshes.push(super::scene_build::MeshOrigin { bsp: 0, mesh: 0, layer: Some(7) });
+                    let quad = scene.scene.instances.len() as u32;
+                    scene.scene.instances.push(screen_instance(mesh));
+                    scene.origins.push(InstanceOrigin::Layer { layer: 7, pick: PickId::NONE });
+                    layers.push((H4Slot::Decorators, crate::app::model_preview::next::games::halo4::decorators::stipple_stage(quad)));
+                }
+                Err(why) => notes.push(format!("stencil stipple (explicit 45): {why}")),
+            }
             layers.push((H4Slot::Decorators, decorator_stage()));
             match H4SinglePassComposite::new(&mut shaders, &tag_source) {
                 Ok(made) => {
@@ -560,13 +585,17 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     let screen = scene.scene.instances.len() as u32;
     scene.scene.instances.push(screen_instance(quad));
     scene.origins.push(InstanceOrigin::Layer { layer: 0, pick: crate::app::model_preview::next::scene::PickId::NONE });
-    let frame = h4_level_frame(screen, DEFAULT_LIT_CLEAR, layers);
+    let mut frame = h4_level_frame(screen, DEFAULT_LIT_CLEAR, layers);
+    // The albedo draws' mode 16 reference: the structure's (M 0x14088BAD0).
+    for stage in frame.stages.iter_mut().filter(|s| s.name == "albedo") {
+        stage.stencil_reference = crate::app::model_preview::next::games::halo4::decorators::ALBEDO_STENCIL_REFERENCE;
+    }
     step("halo4 frame", &mut timings);
     if stats.deviations > 0 {
         notes.push(format!("{} parts draw static_probe under the default lighting (vertex_color_lighting, or a technique the shader lacks)", stats.deviations));
     }
     notes.push("not composed yet: decals, water, forward lights, patchy and volume fog, flares, camera fx per cluster".to_owned());
-    Halo4Part { frame, lights_quad, view: std::sync::Mutex::new(None), fog, cluster: std::sync::Mutex::new(None), lighting, stats, notes, timings }
+    Halo4Part { frame, lights_quad, view: std::sync::Mutex::new(None), fog, cluster: std::sync::Mutex::new(None), decorator_wind: decorator_wind_held, lighting, stats, notes, timings }
 }
 
 impl Halo4Part {
@@ -576,6 +605,11 @@ impl Halo4Part {
         if let Ok(mut held) = self.view.lock() {
             *held = Some(view);
         }
+        if let Some(wind) = &self.decorator_wind
+            && let Ok(mut held) = wind.view.lock()
+        {
+            *held = Some(view);
+        }
     }
 
     /// The cluster the camera stands in (BSP, cluster), `None` outside every
@@ -583,6 +617,11 @@ impl Halo4Part {
     pub fn set_frame_cluster(&self, cluster: Option<(u8, u16)>) {
         if let Ok(mut held) = self.cluster.lock() {
             *held = cluster;
+        }
+        if let Some(wind) = &self.decorator_wind
+            && let Ok(mut bsp) = wind.camera_bsp.lock()
+        {
+            *bsp = cluster.map(|(bsp, _)| bsp);
         }
     }
 
@@ -627,10 +666,12 @@ impl H4FogLayer {
     pub fn stages(&self, view: crate::app::model_preview::next::camera::View, cluster: Option<(u8, u16)>) -> Vec<crate::app::model_preview::next::stages::StageDesc> {
         use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, StageView, TargetRef, TargetSet};
         let eye = blam_tags::math::RealPoint3d { x: view.position[0], y: view.position[1], z: view.position[2] };
-        let (_, _, constants) = self.atmosphere.sample(self.palette_entry(cluster), eye, self.sun);
-        let Some((table, apply)) = fog_entries(&constants) else { return Vec::new() };
+        let (weights, blend, constants) = self.atmosphere.sample(self.palette_entry(cluster), eye, self.sun);
+        let functions = self.atmosphere.function_tables(&weights, &blend);
+        let Some((table, apply)) = fog_entries(&constants, functions.is_some()) else { return Vec::new() };
         for pass in &self.passes {
             pass.set_constants(constants);
+            pass.set_functions(functions.clone());
         }
         let visible = crate::app::model_preview::next::scene::VisibleSet { instances: vec![(self.quad, 1.0)], objects: Vec::new() };
         let stage_view = Arc::new(StageView { view, visible: Some(visible), viewport: None });
@@ -668,6 +709,66 @@ pub fn lights_stage(quad: u32, view: crate::app::model_preview::next::camera::Vi
         view: Some(Arc::new(StageView { view, visible: Some(visible), viewport: None })),
         ..StageDesc::default()
     }
+}
+
+/// The current throttle's `decorator fade dist scale` (`sub_1408883E0`):
+/// element 0 (one view) of the scenario's `performance throttles`, else of
+/// `rasterizer_globals.default performance throttles`, else the built-in 1.0
+/// (M `0x142492EB0` + 8).
+fn decorator_throttle(reader: &TagReader, level: &Level) -> f32 {
+    let scale = |path: &str| -> Option<f32> {
+        let tag = reader.load(path, "performance_throttles", *b"perf").ok()?;
+        let first = elements(tag.root(), "Performance Throttles").into_iter().next()?;
+        first.read_real("decorator fade dist scale")
+    };
+    let scenario = reader.load(&level.scenario.path, "scenario", *b"scnr").ok().and_then(|t| t.root().read_tag_ref_path("performance throttles")).filter(|p| !p.is_empty());
+    let globals = || {
+        reader.load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg").ok().and_then(|t| t.root().read_tag_ref_path("default performance throttles")).filter(|p| !p.is_empty())
+    };
+    match scenario.or_else(globals) {
+        Some(path) => scale(&path).unwrap_or(1.0),
+        None => 1.0,
+    }
+}
+
+/// The level's decorator winds (`get_wind_definition` M `0x1416B3960`): each
+/// scenario BSP entry's `wind` (+88), the globals' `default wind settings`,
+/// and their gust bitmaps (else `rasterizer_globals` default bitmap 10, as
+/// `setup_wind_constants` M `0x1416B39D0` binds it).
+fn decorator_wind(reader: &TagReader, source: &crate::core::source::TagSource, level: &Level) -> crate::app::model_preview::next::games::halo4::decorators::H4DecoratorWind {
+    use crate::app::model_preview::next::games::halo4::decorators::{H4DecoratorWind, H4Wind};
+    let read = |path: &str| reader.load(path, "wind", *b"wind").ok().map(|t| Arc::new(H4Wind::read(&t)));
+    let mut out = H4DecoratorWind::default();
+    if let Ok(scenario) = reader.load(&level.scenario.path, "scenario", *b"scnr") {
+        for (k, entry) in elements(scenario.root(), "structure bsps").iter().enumerate() {
+            if let Some(path) = entry.read_tag_ref_path("wind").filter(|p| !p.is_empty())
+                && let Some(wind) = read(&path)
+            {
+                out.by_bsp.push((k as u8, wind));
+            }
+        }
+    }
+    out.default = reader.load("globals\\globals", "globals", *b"matg").ok().and_then(|g| g.root().read_tag_ref_path("default wind settings")).filter(|p| !p.is_empty()).and_then(|p| read(&p));
+    let fallback = reader
+        .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
+        .ok()
+        .and_then(|g| elements(g.root(), "default bitmaps").get(10).and_then(|e| e.read_tag_ref_path("default bitmaps")))
+        .filter(|p| !p.is_empty());
+    let sampler = SamplerState { filter: crate::app::model_preview::next::gpu::Filter::Bilinear, ..SamplerState::wrap() };
+    let texture = |wind: &H4Wind| {
+        wind.gust_bitmap.clone().or_else(|| fallback.clone()).map(|path| BitmapSource { source: source.clone(), path, image: 0, kind: InterfaceTextureKind::D2 }.texture(sampler))
+    };
+    let mut textures = Vec::new();
+    for (bsp, wind) in &out.by_bsp {
+        if let Some(t) = texture(wind) {
+            textures.push((Some(*bsp), t));
+        }
+    }
+    if let Some(t) = out.default.as_deref().and_then(texture) {
+        textures.push((None, t));
+    }
+    out.textures = textures;
+    out
 }
 
 /// The root scenario then each merged child, in merge order: the tree the
@@ -842,6 +943,221 @@ mod tests {
         println!("ca_gore_valley: {} of {} objects lit by a sample; H4-A sampled {}", differing, lit.len(), part.stats.lit_objects);
         assert!(differing > 0, "every object took the default light: H4-A's samples did not reach the objects");
         assert!(unlit.iter().all(|l| *l == H4PassLight::DEFAULT), "the control: no samples, every object default");
+    }
+
+    /// With the Halo 4 kit: `ca_gore_valley`'s decorators dress as stage 5
+    /// draws (one per block, tagged `DECORATOR`) with the stage before the
+    /// albedo and explicit 144 after static lighting. The control: the same
+    /// level with H4-A's decorators emptied gets neither stage and no block.
+    #[test]
+    fn gore_valley_dresses_its_decorators() {
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        use blam_tags::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo4);
+        let file = tags.join("levels/multi/ca_gore_valley/ca_gore_valley.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H4EK", &file);
+            return;
+        }
+        let definitions_root = crate::core::bundled::locate_definitions_root();
+        let mut provider = super::super::provider::SourceProvider::loose(&tags, GameId::Halo4, &definitions_root);
+        let level = level_load(&mut provider, "levels\\multi\\ca_gore_valley\\ca_gore_valley", None, &CreationOptions::default()).expect("ca_gore_valley loads");
+        let mut assembly = halo4_level_assembly(&level, &mut provider);
+        let placed: usize = assembly.decorators.bsps.iter().map(|b| b.placed).sum();
+        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root };
+        let mut scene = super::super::scene_build::build_level_scene(&level);
+        let part = dress_halo4(&level, &mut scene, &source, Some(&assembly));
+        println!("ca_gore_valley decorators: {placed} placed by H4-A; {:?}", part.stats);
+        for note in part.notes.iter().filter(|n| n.contains("decorator") || n.contains("144")).take(20) {
+            println!("NOTE {note}");
+        }
+        assert!(placed > 0, "H4-A placed no decorator in ca_gore_valley");
+        assert!(part.stats.decorator_blocks > 0, "no decorator block dressed");
+        assert!(part.stats.single_pass_composite, "explicit 144 did not build");
+        let tagged = scene.scene.instances.iter().filter(|i| i.tags.intersects(DrawableTags::DECORATOR)).count();
+        assert_eq!(tagged, part.stats.decorator_blocks);
+        let names: Vec<&str> = part.frame.stages.iter().map(|s| s.name).collect();
+        let at = |name: &str| names.iter().position(|n| *n == name).unwrap_or_else(|| panic!("no {name} stage in {names:?}"));
+        assert!(at("clear") < at("decorators") && at("decorators") < at("albedo"));
+        assert!(at("clear") < at("stipple") && at("stipple") < at("decorators"), "the stipple pattern before the decorators");
+        assert!(at("static lighting") < at("single-pass composite") && at("single-pass composite") < at("transparents"));
+        assert_eq!(scene.meshes.len(), scene.scene.meshes.len());
+        assert_eq!(scene.origins.len(), scene.scene.instances.len());
+        for b in &mut assembly.decorators.bsps {
+            b.clusters.iter_mut().for_each(Vec::clear);
+            b.placed = 0;
+        }
+        let mut bare = super::super::scene_build::build_level_scene(&level);
+        let control = dress_halo4(&level, &mut bare, &source, Some(&assembly));
+        assert_eq!(control.stats.decorator_blocks, 0);
+        assert!(!control.frame.stages.iter().any(|s| s.name == "decorators" || s.name == "single-pass composite"), "the control has no decorator stage");
+    }
+
+    /// One frame of `loaded` from `camera`: `edit` changes the frame,
+    /// `keep` filters the visible instances. Redrawn until the pipelines
+    /// settle.
+    fn level_shot(
+        loaded: &super::super::load::LoadedLevel,
+        camera: crate::app::model_preview::next::camera::FreeCamera,
+        edit: &dyn Fn(&mut FrameDesc, &crate::app::model_preview::next::camera::View),
+        keep: &dyn Fn(u32) -> bool,
+        caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
+    ) -> Vec<u8> {
+        use crate::app::model_preview::next::gpu::SceneTargets;
+        use crate::app::model_preview::next::harness::{device, shot::shoot_into};
+        use crate::app::model_preview::next::level::debug_frame::{DebugColour, visible_level};
+        use crate::app::model_preview::next::stages::run_frame;
+        const SIZE: [u32; 2] = [640, 360];
+        let gpu = device::gpu().expect("a windowless adapter");
+        let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
+        let mut visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, true, &mut walk).visible;
+        visible.instances.retain(|(i, _)| keep(*i));
+        let view = camera.view(SIZE);
+        let mut frame = loaded.scene.frame(DebugColour::Game);
+        edit(&mut frame, &view);
+        let targets = SceneTargets::new(gpu, SIZE);
+        let mut last = Vec::new();
+        for _ in 0..12 {
+            let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, &frame, &loaded.scene.scene, &visible, caches, &view, encoder, &targets));
+            let settled = shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0;
+            if !shot.stats.errors.is_empty() {
+                println!("  errors {:?}", shot.stats.errors.iter().take(4).collect::<Vec<_>>());
+            }
+            last = shot.ldr;
+            if settled {
+                break;
+            }
+            caches.pipelines.wait_idle();
+        }
+        last
+    }
+
+    fn load_halo4(scenario: &str, test: &str) -> Option<Arc<super::super::load::LoadedLevel>> {
+        use crate::app::model_preview::next::harness::device;
+        use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
+        use crate::core::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo4);
+        let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H4EK", &file);
+            return None;
+        }
+        device::gpu_for(test)?;
+        let request = LevelRequest {
+            tags_root: tags,
+            game: GameId::Halo4,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: scenario.to_owned(),
+            document: None,
+            selection: None,
+        };
+        Some(load_level(request).expect("the level loads"))
+    }
+
+    fn differing(a: &[u8], b: &[u8]) -> usize {
+        a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(x, y)| x != y).count()
+    }
+
+    /// With the Halo 4 kit and a GPU: from cameras framing `ca_gore_valley`'s
+    /// decorator blocks, the decorators change the picture (stages 5 and 12
+    /// against neither). The control: stage 5 with nothing visible and stage
+    /// 12 kept must equal neither (stage 12 composites only what mode 9
+    /// stamped).
+    #[test]
+    fn gore_valley_decorators_change_the_picture() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::harness::device;
+        use crate::app::model_preview::next::level::debug_frame::engine_point;
+        use crate::app::model_preview::next::scene::VisibleSet;
+        use crate::app::model_preview::next::stages::StageView;
+        let Some(loaded) = load_halo4("levels\\multi\\ca_gore_valley\\ca_gore_valley", "gore_valley_decorators_change_the_picture") else { return };
+        let gpu = device::gpu().expect("a windowless adapter");
+        let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
+        println!("ca_gore_valley: {:?}", halo4.stats);
+        let scene = &loaded.scene.scene;
+        let blocks: Vec<[f32; 3]> = scene
+            .instances
+            .iter()
+            .filter(|i| i.tags.intersects(DrawableTags::DECORATOR))
+            .map(|i| {
+                let b = scene.meshes[i.mesh.0 as usize].desc.bounds;
+                [(b.min[0] + b.max[0]) / 2.0, (b.min[1] + b.max[1]) / 2.0, b.min[2]]
+            })
+            .collect();
+        assert!(!blocks.is_empty(), "no decorator block in the scene");
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        let all = |_: u32| true;
+        let neither = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| s.name != "decorators" && s.name != "single-pass composite");
+        let empty = |frame: &mut FrameDesc, view: &crate::app::model_preview::next::camera::View| {
+            for stage in frame.stages.iter_mut().filter(|s| s.name == "decorators") {
+                stage.view = Some(Arc::new(StageView { view: *view, visible: Some(VisibleSet::default()), viewport: None }));
+            }
+        };
+        let mut best = 0;
+        let step = (blocks.len() / 6).max(1);
+        for place in blocks.iter().step_by(step).take(6) {
+            let camera = FreeCamera { position: engine_point([place[0] - 4.0, place[1], place[2] + 1.5]), yaw: 0.0, pitch: -0.3, fov_y: 1.2, speed: 1.0 };
+            let with = level_shot(&loaded, camera, &|_, _| {}, &all, &mut caches);
+            let without = level_shot(&loaded, camera, &neither, &all, &mut caches);
+            let control = level_shot(&loaded, camera, &empty, &all, &mut caches);
+            let (changed, agreed) = (differing(&with, &without), differing(&control, &without));
+            println!("  at {place:?}: decorators change {changed} px; the empty control {agreed} px");
+            assert!(agreed <= 4, "stage 12 drew where stage 5 stamped nothing ({agreed} px)");
+            best = best.max(changed);
+        }
+        assert!(best >= 200, "no camera saw the decorators change the picture (best {best} px)");
+    }
+
+    /// With the Halo 4 kit and a GPU: `ca_warhouse`'s `structure_meta` light
+    /// cones change the picture from a camera framing one (the cone
+    /// instances kept against dropped). The control: the camera turned
+    /// round, the cone behind it, must see no change.
+    #[test]
+    fn warhouse_light_cones_change_the_picture() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::games::halo4::light_cones::LIGHT_CONE_PICK_KIND;
+        use crate::app::model_preview::next::harness::device;
+        use crate::app::model_preview::next::level::debug_frame::engine_point;
+        use crate::app::model_preview::next::scene::instance::Picked;
+        let Some(loaded) = load_halo4("levels\\multi\\ca_warhouse\\ca_warhouse", "warhouse_light_cones_change_the_picture") else { return };
+        let gpu = device::gpu().expect("a windowless adapter");
+        let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
+        println!("ca_warhouse: {:?}", halo4.stats);
+        for note in halo4.notes.iter().filter(|n| n.contains("light cone")).take(10) {
+            println!("NOTE {note}");
+        }
+        let scene = &loaded.scene.scene;
+        let is_cone = |i: u32| matches!(scene.instances[i as usize].pick.decode(), Picked::Other(kind, _) if kind == LIGHT_CONE_PICK_KIND);
+        let cones: Vec<[f32; 3]> = (0..scene.instances.len() as u32)
+            .filter(|i| is_cone(*i))
+            .map(|i| {
+                let b = scene.meshes[scene.instances[i as usize].mesh.0 as usize].desc.bounds;
+                std::array::from_fn(|k| (b.min[k] + b.max[k]) / 2.0)
+            })
+            .collect();
+        assert!(halo4.stats.light_cones > 0 && !cones.is_empty(), "no light cone placed in ca_warhouse");
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        let none = |_: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| {};
+        let all = |_: u32| true;
+        let no_cones = |i: u32| !is_cone(i);
+        let mut best = 0;
+        let step = (cones.len() / 6).max(1);
+        for place in cones.iter().step_by(step).take(6) {
+            for (offset, yaw) in [([-5.0, 0.0], 0.0f32), ([0.0, -5.0], std::f32::consts::FRAC_PI_2)] {
+                let position = engine_point([place[0] + offset[0], place[1] + offset[1], place[2]]);
+                let camera = FreeCamera { position, yaw, pitch: 0.0, fov_y: 1.2, speed: 1.0 };
+                let changed = differing(&level_shot(&loaded, camera, &none, &all, &mut caches), &level_shot(&loaded, camera, &none, &no_cones, &mut caches));
+                let behind = FreeCamera { yaw: yaw + std::f32::consts::PI, ..camera };
+                let control = differing(&level_shot(&loaded, behind, &none, &all, &mut caches), &level_shot(&loaded, behind, &none, &no_cones, &mut caches));
+                println!("  at {place:?} from {offset:?}: cones change {changed} px; turned round {control} px");
+                assert!(control <= 4, "a cone behind the camera changed the picture ({control} px)");
+                best = best.max(changed);
+            }
+        }
+        assert!(best >= 100, "no camera saw a light cone change the picture (best {best} px)");
     }
 
     /// The camera cluster picks its BSP's palette entry; outside every

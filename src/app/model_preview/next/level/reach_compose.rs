@@ -33,11 +33,18 @@
 //! sample 0`, a cluster's first list element, else the cluster's), the
 //! default cube where there is none.
 //!
-//! Not composed yet (named in [`ReachPart::notes`]): the shadow mask,
-//! `stli` lights and flares, decorators, water, runtime decals, bloom, and a
-//! camera-fx exposure that follows the camera.
+//! 5. **Lighting** (R-L, [`ReachLighting`]): object shadows into the mask
+//!    (`reach::shadows`, stage 7), the `stli` screen-space lights
+//!    (`reach::lights`, stage 10) and the lens flares (`reach::flares`, stage
+//!    16), each made per view from the last view
+//!    ([`ReachPart::set_frame_view`]); their targets (Halo 3's rig's three,
+//!    then the shadow map) after the frame's own.
+//!
+//! Not composed yet (named in [`ReachPart::notes`]): bloom, a camera-fx
+//! exposure that follows the camera, inlined and re-render `stli` lights,
+//! the shadow mask onto single-pass output (explicit 144).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use blam_sim::scenario::scenario_level_assembly_reach::{ReachLevelAssembly, reach_bloom_override_applies};
 use blam_sim::scenario::scenario_lightmap_reach::ReachInstanceLighting;
@@ -63,7 +70,13 @@ use crate::app::model_preview::next::games::halo3::shaders::Halo3Vertex;
 use crate::app::model_preview::next::games::reach::level::{
     BspBindings, ReachPartLighting, ReachStructureBuilder, StructureBuildStats, cluster_part_lighting, instance_part_lighting, reach_level_vertices,
 };
-use crate::app::model_preview::next::games::reach::level_frame::{LEVEL_TAGS, ReachSlot, reach_level_frame};
+use crate::app::model_preview::next::games::reach::flares::{ReachFlares, reach_flare_sources};
+use crate::app::model_preview::next::games::reach::level_frame::{ALBEDO_TARGET, LEVEL_TAGS, NORMAL_TARGET, ReachSlot, SHADOW_MASK_TARGET, frame_targets, reach_level_frame};
+use crate::app::model_preview::next::games::reach::lights::{LightTargets, ReachLights, reach_screen_lights};
+use crate::app::model_preview::next::games::reach::shadows::{ReachShadowSettings, ReachShadows, ShadowTargets, reach_shadow_objects};
+use crate::app::model_preview::next::camera::View;
+use crate::app::model_preview::next::games::halo3::level_frame::Halo3Layer;
+use crate::app::model_preview::next::stages::{TargetDesc, TargetRef};
 use crate::app::model_preview::next::games::reach::materials::{ReachCubemapTable, ReachMaterial};
 use crate::app::model_preview::next::games::reach::object_frame::{ReachCompositeSettings, albedo_decals_stage, reach_composite_stage};
 use crate::app::model_preview::next::games::reach::objects::{ReachObjectMeshes, level_object_lights, reach_pass_light};
@@ -75,6 +88,7 @@ use crate::app::model_preview::next::scene::{
     Aabb, DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, RegionMask, Scene, SortPoint,
 };
 use crate::app::model_preview::next::stages::{FrameDesc, StageDesc};
+use crate::app::model_preview::gen3::pipeline::stops_exposure;
 use crate::app::model_preview::reach::lighting::{ReachObjectLighting, reach_object_lighting};
 
 /// The pick kind of the composed sky (B-8's kinds are 3–6, the rig's 10–12).
@@ -110,16 +124,72 @@ pub struct ReachPart {
     pub notes: Vec<String>,
     /// Wall time per step.
     pub timings: Vec<(&'static str, std::time::Duration)>,
+    /// Shadows, `stli` lights and flares, made per view.
+    pub lighting: Option<Arc<ReachLighting>>,
+    /// The view the next frame draws from ([`Self::set_frame_view`]).
+    pub view: Mutex<Option<View>>,
+    /// The rain drops' instances (FX-R): added to every visible set after the cull.
+    pub rain: Vec<(u32, f32)>,
 }
 
 impl ReachPart {
-    /// The frame a Reach level draws in the game colouring.
+    /// The view the next frame's per-view stages draw from (the level view
+    /// calls it where it makes the frame's visible set).
+    pub fn set_frame_view(&self, view: View) {
+        if let Ok(mut held) = self.view.lock() {
+            *held = Some(view);
+        }
+    }
+
+    /// The frame a Reach level draws in the game colouring: with the last
+    /// view, the lighting's stages at their slots; the lighting's targets
+    /// after the frame's own whenever it is composed.
     pub fn frame(&self) -> FrameDesc {
-        let mut frame = reach_level_frame(self.composite.id(), self.stages.clone());
+        let view = self.view.lock().ok().and_then(|held| *held);
+        let mut stages = self.stages.clone();
+        if let (Some(lighting), Some(view)) = (&self.lighting, view.as_ref()) {
+            stages.extend(lighting.stages(view));
+        }
+        let mut frame = reach_level_frame(self.composite.id(), stages);
+        if self.lighting.is_some() {
+            frame.targets.extend(lighting_targets());
+        }
         frame.shaders.push(self.composite.clone());
         frame.shaders.extend(self.shaders.iter().cloned());
         frame
     }
+}
+
+/// Shadows, `stli` lights and flares (module doc, step 5).
+pub struct ReachLighting {
+    pub shadows: ReachShadows,
+    pub lights: ReachLights,
+    pub flares: ReachFlares,
+}
+
+impl ReachLighting {
+    /// `view`'s stages: the shadow maps and prisms (stage 7), the lights
+    /// (10), the flares (16).
+    pub fn stages(&self, view: &View) -> Vec<(ReachSlot, StageDesc)> {
+        let mut out = self.shadows.stages(view);
+        out.extend(self.lights.stages(view));
+        out.extend(self.flares.stages(view));
+        out
+    }
+}
+
+/// The lighting's targets after the frame's own: the rig's three (its
+/// object and light shadow maps, unused here, and the flare occlusion),
+/// then Reach's shadow map.
+pub fn lighting_targets() -> Vec<TargetDesc> {
+    let mut out = ReachFlares::targets();
+    out.push(ShadowTargets::map_desc());
+    out
+}
+
+/// Where the lighting's shadow map sits.
+pub fn shadow_map_target() -> TargetRef {
+    TargetRef::Frame(frame_targets().len() as u32 + ReachFlares::targets().len() as u32)
 }
 
 /// The parts of a Reach structure mesh: lightmap-only and water parts left
@@ -420,7 +490,64 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         }
     }
     timings.step("reach runtime decals and water");
-    notes.push("not composed yet: shadow mask, stli lights and flares, bloom".to_owned());
+
+    // Rain (stage 14): FX-R's drops for the rain the starting camera sees.
+    let rain_instances = {
+        use blam_sim::effects::rain_reach::{rain_occluders_load, reach_weather_load};
+        use crate::app::model_preview::next::effects::layer::particle_stage;
+        use crate::app::model_preview::next::effects::rain_reach::ReachRainLayer;
+        use crate::app::model_preview::next::stages::desc::TargetRef;
+        let mut warnings = Vec::new();
+        let weather = reach_weather_load(&mut provider, level, &mut warnings);
+        let occluders: Arc<[blam_sim::effects::rain_reach::RainOccluder]> = Arc::from(rain_occluders_load(&mut provider, level, &mut warnings));
+        let reader = crate::app::model_preview::load::TagReader::new(&tag_source);
+        let view = camera.view([1280, 720]);
+        let params = weather.sample(view.position);
+        let (first_instance, first_mesh) = (out.scene.instances.len() as u32, out.scene.meshes.len() as u32);
+        let rain = ReachRainLayer::build(&reader, params, weather.noise.as_ref().map(|n| n.path.as_str()), occluders, &view, stops, &mut out.scene);
+        name_layer(out, layers.len() as u16, first_instance..out.scene.instances.len() as u32, first_mesh);
+        layers.push("reach rain");
+        if !rain.instances().is_empty() {
+            stages.push((ReachSlot::Particles, particle_stage(TargetRef::Hdr, TargetRef::Depth)));
+        }
+        notes.extend(warnings.into_iter().map(|w| format!("rain: {w}")));
+        notes.extend(rain.notes.iter().cloned());
+        rain.instances()
+    };
+    timings.step("reach rain");
+
+    // 6. Lighting: flares (which read the objects), lights, then shadows
+    // (which take them).
+    let frame_count = frame_targets().len() as u32;
+    let (flare_sources, riding) = reach_flare_sources(level, &objects, assembly, &mut provider);
+    notes.extend(flare_sources.warnings.iter().map(|w| format!("flares: {w}")));
+    let (flare_base, flare_mesh) = (out.scene.instances.len() as u32, out.scene.meshes.len() as u32);
+    let (flares, flare_layer) = ReachFlares::new(flare_sources, riding, &tag_source, frame_count, flare_base);
+    merge_halo3_layer(out, flare_layer, flare_mesh, "reach lens flares", &mut layers);
+    notes.push(format!("flares: {} sources, {} quads", flares.flares.sources.len(), flares.quads()));
+    timings.step("reach lens flares");
+    let settings = ReachShadowSettings::read(level, &mut provider, &mut notes);
+    let (screen, counts) = reach_screen_lights(assembly);
+    let (first_instance, first_mesh) = (out.scene.instances.len() as u32, out.scene.meshes.len() as u32);
+    let light_targets = LightTargets { depth: TargetRef::Depth, albedo: ALBEDO_TARGET, normal: NORMAL_TARGET };
+    let screen_lights = ReachLights::build(&mut out.scene, screen, counts, light_targets, stops_exposure(stops)[0], settings.max_screen_lights);
+    name_layer(out, layers.len() as u16, first_instance..out.scene.instances.len() as u32, first_mesh);
+    layers.push("reach screen lights");
+    notes.push(format!("stli lights: {counts:?}; screen-space drawn (cap {}); inlined and re-render not drawn", settings.max_screen_lights));
+    timings.step("reach stli lights");
+    let shadow_objects = reach_shadow_objects(&objects, assembly, &mut provider, &mut notes);
+    let shadow_targets = ShadowTargets { depth: TargetRef::Depth, normal: NORMAL_TARGET, mask: SHADOW_MASK_TARGET, map: shadow_map_target() };
+    let (first_instance, first_mesh) = (out.scene.instances.len() as u32, out.scene.meshes.len() as u32);
+    let shadows = ReachShadows::build(&mut out.scene, objects, shadow_objects, settings, shadow_targets);
+    name_layer(out, layers.len() as u16, first_instance..out.scene.instances.len() as u32, first_mesh);
+    layers.push("reach shadows");
+    notes.push(format!("shadows: {:?}, settings {settings:?}", shadows.stats));
+    for material in structure_materials.iter().chain(&object_materials) {
+        material.set_shadow_mask(Some(SHADOW_MASK_TARGET));
+    }
+    timings.step("reach shadows");
+    let lighting = Some(Arc::new(ReachLighting { shadows, lights: screen_lights, flares }));
+    notes.push("not composed yet: bloom, inlined and re-render stli lights, the mask onto single-pass output".to_owned());
     notes.extend(structure.failures.iter().map(|f| format!("structure: {f}")));
     timings.step("reach camera fx");
     let materials: Vec<Arc<ReachMaterial>> = structure_materials.iter().chain(&object_materials).cloned().collect();
@@ -447,7 +574,31 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         layers,
         notes,
         timings: timings.done(),
+        lighting,
+        view: Mutex::new(None),
+        rain: rain_instances,
     }
+}
+
+/// Append Halo 3's `layer` (the rig's) to `out`, its ids moved past the
+/// scene's (as `Halo3Scene::add_layer`), named `name`; its meshes start at
+/// `first_mesh`.
+fn merge_halo3_layer(out: &mut LevelScene, layer: Halo3Layer, first_mesh: u32, name: &'static str, layers: &mut Vec<&'static str>) {
+    let (instance_base, material_base) = (out.scene.instances.len() as u32, out.scene.materials.len() as u32);
+    for mut mesh in layer.meshes {
+        for part in &mut mesh.desc.parts {
+            part.material = MaterialId(part.material.0 + material_base);
+        }
+        out.scene.bounds = out.scene.bounds.union(mesh.desc.bounds);
+        out.scene.meshes.push(mesh);
+    }
+    out.scene.materials.extend(layer.materials);
+    for mut instance in layer.instances {
+        instance.mesh.0 += first_mesh;
+        out.scene.instances.push(instance);
+    }
+    name_layer(out, layers.len() as u16, instance_base..out.scene.instances.len() as u32, first_mesh);
+    layers.push(name);
 }
 
 /// Name the instances `instances` and the meshes from `first_mesh` on as
@@ -588,6 +739,9 @@ mod tests {
             layers: Vec::new(),
             notes: Vec::new(),
             timings: Vec::new(),
+            lighting: None,
+            view: Mutex::new(None),
+            rain: Vec::new(),
         };
         let frame = part.frame();
         let names: Vec<_> = frame.stages.iter().map(|s| s.name).collect();
@@ -914,6 +1068,185 @@ mod tests {
                 let _ = image.save(&path);
             }
         }
+    }
+
+    /// `scenario` loaded, assembled and composed, or `None` (printed) where
+    /// the kit or a GPU is missing.
+    fn load_reach(scenario: &str) -> Option<(Level, LevelScene, Gpu)> {
+        let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);
+        let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &file);
+            return None;
+        }
+        let source = LevelSource { tags_root: tags.clone(), game: GameId::HaloReach, definitions_root: crate::core::bundled::locate_definitions_root() };
+        let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
+        let assembly = reach_level_assembly(&level, &mut provider);
+        let scene = build_reach_level_scene(&level, &source, &assembly);
+        for note in scene.reach.as_ref().map(|p| p.notes.as_slice()).unwrap_or_default().iter().filter(|n| n.starts_with("shadows") || n.starts_with("stli") || n.starts_with("flares")) {
+            println!("  note: {note}");
+        }
+        let Ok(gpu) = Gpu::windowless() else {
+            eprintln!("{scenario}: skip the frame: no wgpu adapter");
+            return None;
+        };
+        Some((level, scene, gpu))
+    }
+
+    /// A camera at `at` looking along `direction`.
+    fn looking(at: [f32; 3], direction: [f32; 3]) -> crate::app::model_preview::next::camera::FreeCamera {
+        let mut camera = super::super::scene_build::aim_at_bounds(&Aabb::from_points([at]));
+        let l = (direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]).sqrt().max(1e-6);
+        let d = direction.map(|c| c / l);
+        camera.position = super::super::scene_build::point3d(at);
+        camera.yaw = d[1].atan2(d[0]);
+        camera.pitch = d[2].clamp(-1.0, 1.0).asin();
+        camera
+    }
+
+    /// The frame from `camera` (its per-view stages made for it), and its
+    /// culled set and view.
+    fn framed(level: &Level, scene: &LevelScene, camera: &crate::app::model_preview::next::camera::FreeCamera) -> (FrameDesc, VisibleSet, View) {
+        let part = scene.reach.as_ref().expect("a Reach part");
+        let mut state = blam_sim::visibility::visibility_collection::CameraClusterState::default();
+        let visible = super::super::debug_frame::visible_level(level, scene, camera, SIZE, true, &mut state).visible;
+        let view = camera.view(SIZE);
+        part.set_frame_view(view);
+        (part.frame(), visible, view)
+    }
+
+    /// Each per-view stage named in `names` with its visible set emptied.
+    fn emptied(frame: &FrameDesc, names: &[&str]) -> FrameDesc {
+        let mut out = frame.clone();
+        for stage in out.stages.iter_mut().filter(|s| names.contains(&s.name)) {
+            if let Some(own) = stage.view.clone() {
+                stage.view = Some(Arc::new(crate::app::model_preview::next::stages::StageView { view: own.view, visible: Some(VisibleSet::default()), viewport: own.viewport }));
+            }
+        }
+        out
+    }
+
+    /// R-L's shadow gate (m35): for up to 6 casting roots, a camera framing
+    /// its shadow box; the frame with the shadow stages must differ from the
+    /// frame without them, and the control (the generate stages drawing
+    /// nothing, so the map is empty and every receiver lit) must not.
+    /// Needs the static passes to read the mask (the lead's materials lines).
+    #[test]
+    fn m35_object_shadows_darken_the_mask() {
+        let Some((level, scene, gpu)) = load_reach("levels\\solo\\m35\\m35") else { return };
+        let part = scene.reach.as_ref().expect("a Reach part");
+        let lighting = part.lighting.as_ref().expect("the lighting is composed");
+        let shadows = &lighting.shadows;
+        println!("m35 shadows: {:?}, settings {:?}", shadows.stats, shadows.settings);
+        assert!(shadows.stats.casting_objects > 0, "m35 places no casting root (bipeds, vehicles, `always`)");
+        let mut caches = ResourceCaches::new(&gpu, Budget { limit_bytes: u64::MAX });
+        let casters: Vec<u32> = (0..shadows.objects.objects.len() as u32).filter(|&i| shadows.caster_box(i).is_some()).take(6).collect();
+        let mut shown = 0;
+        for object in casters {
+            let b = shadows.caster_box(object).expect("a box");
+            let corners: Vec<[f32; 3]> = (0..8).map(|k| b.world([if k & 1 == 0 { -1.0 } else { 1.0 }, if k & 2 == 0 { -1.0 } else { 1.0 }, if k & 4 == 0 { -1.0 } else { 1.0 }])).collect();
+            let camera = super::super::scene_build::aim_at_bounds(&Aabb::from_points(corners));
+            let (frame, visible, view) = framed(&level, &scene, &camera);
+            let drawn = shadows.casters(&view);
+            let (with, stats) = draw(&gpu, &mut caches, &frame, &scene.scene, &visible, &view);
+            assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+            let mut bare = frame.clone();
+            bare.stages.retain(|s| s.name != "reach shadow generate" && s.name != "reach shadow apply");
+            let (without, _) = draw(&gpu, &mut caches, &bare, &scene.scene, &visible, &view);
+            let (empty, _) = draw(&gpu, &mut caches, &emptied(&frame, &["reach shadow generate"]), &scene.scene, &visible, &view);
+            let (changed, control) = (differing(&with, &without), differing(&empty, &without));
+            println!("  caster {object}: {} casters in view (scale {}), {changed} px darkened; empty-map control {control} px", drawn.casters.len(), drawn.fade_scale);
+            assert!(control <= 4, "with an empty map the mask must not change the picture ({control} px)");
+            if changed > 0 {
+                shown += 1;
+            }
+            if changed > 0
+                && shown == 1
+                && let Ok(dir) = std::env::var("BABOON_APP_SHOTS")
+                && let Some(image) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with)
+            {
+                let _ = image.save(std::path::Path::new(&dir).join("level_reach_m35_shadow.png"));
+            }
+        }
+        assert!(shown > 0, "no caster's shadow changed its own view");
+    }
+
+    /// R-L's light gate (20_sword_slayer, 106 screen-space `stli` lights):
+    /// for up to 8 lights, a camera two units behind it looking along its
+    /// forward; the frame with stage 10 must differ from the frame without
+    /// it, and the control (the same stage at fade 0) must not.
+    #[test]
+    fn sword_slayer_stli_lights_light_the_level() {
+        let Some((level, scene, gpu)) = load_reach("levels\\multi\\20_sword_slayer\\20_sword_slayer") else { return };
+        let part = scene.reach.as_ref().expect("a Reach part");
+        let lights = &part.lighting.as_ref().expect("the lighting is composed").lights;
+        println!("sword_slayer stli: {:?}, {} drawable, cap {}", lights.counts, lights.lights.len(), lights.max);
+        assert!(!lights.lights.is_empty(), "sword_slayer's screen-space lights were not made");
+        let mut caches = ResourceCaches::new(&gpu, Budget { limit_bytes: u64::MAX });
+        let mut shown = 0;
+        for light in lights.lights.iter().take(8) {
+            let at: [f32; 3] = std::array::from_fn(|i| light.position[i] - light.forward[i] * 2.0);
+            let camera = looking(at, light.forward);
+            let (frame, visible, view) = framed(&level, &scene, &camera);
+            assert!(frame.stages.iter().any(|s| s.name == "reach screen lights"), "a light 2 units away is in range");
+            let (with, stats) = draw(&gpu, &mut caches, &frame, &scene.scene, &visible, &view);
+            assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+            let mut bare = frame.clone();
+            bare.stages.retain(|s| s.name != "reach screen lights");
+            let (without, _) = draw(&gpu, &mut caches, &bare, &scene.scene, &visible, &view);
+            let mut dark = frame.clone();
+            for stage in dark.stages.iter_mut().filter(|s| s.name == "reach screen lights") {
+                if let Some(own) = stage.view.clone() {
+                    let instances = own.visible.as_ref().map_or(Vec::new(), |v| v.instances.iter().map(|&(i, _)| (i, 0.0)).collect());
+                    stage.view = Some(Arc::new(crate::app::model_preview::next::stages::StageView { view: own.view, visible: Some(VisibleSet { instances, objects: Vec::new() }), viewport: own.viewport }));
+                }
+            }
+            let (faded, _) = draw(&gpu, &mut caches, &dark, &scene.scene, &visible, &view);
+            let (changed, control) = (differing(&with, &without), differing(&faded, &without));
+            println!("  light {}/{}: {changed} px lit; fade-0 control {control} px", light.bsp, light.instance);
+            assert!(control <= 4, "a light at fade 0 must add nothing ({control} px)");
+            if changed > 0 {
+                shown += 1;
+            }
+        }
+        assert!(shown > 0, "no stli light changed its own view");
+    }
+
+    /// R-L's flare gate (m35: 88 `stli` instances name a lens flare): for up
+    /// to 8 light flares, a camera four units along the light's forward
+    /// looking back at it; the frame with stage 16 must differ from the frame
+    /// without it, and the control (the flare stages drawing nothing) must
+    /// not.
+    #[test]
+    fn m35_stli_flares_draw() {
+        let Some((level, scene, gpu)) = load_reach("levels\\solo\\m35\\m35") else { return };
+        let part = scene.reach.as_ref().expect("a Reach part");
+        let flares = &part.lighting.as_ref().expect("the lighting is composed").flares;
+        let from_lights = flares.riding.iter().filter(|r| r.is_some()).count();
+        println!("m35 flares: {} sources ({from_lights} on stli lights), {} tags, {} quads", flares.flares.sources.len(), flares.flares.tags.len(), flares.quads());
+        assert!(from_lights > 0, "m35's stli lights carry no flare");
+        let mut caches = ResourceCaches::new(&gpu, Budget { limit_bytes: u64::MAX });
+        let names = ["halo3 flare resolve", "halo3 flare draw"];
+        let mut shown = 0;
+        for (k, source) in flares.flares.sources.iter().enumerate().filter(|(k, _)| flares.riding.get(*k).is_some_and(Option::is_some)).take(8) {
+            let at: [f32; 3] = std::array::from_fn(|i| source.position[i] + source.forward[i] * 4.0);
+            let camera = looking(at, source.forward.map(|c| -c));
+            let (frame, visible, view) = framed(&level, &scene, &camera);
+            let (with, stats) = draw(&gpu, &mut caches, &frame, &scene.scene, &visible, &view);
+            assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+            let mut bare = frame.clone();
+            bare.stages.retain(|s| !names.contains(&s.name));
+            let (without, _) = draw(&gpu, &mut caches, &bare, &scene.scene, &visible, &view);
+            let (empty, _) = draw(&gpu, &mut caches, &emptied(&frame, &names), &scene.scene, &visible, &view);
+            let (changed, control) = (differing(&with, &without), differing(&empty, &without));
+            println!("  flare {k} ({}): {changed} px; empty control {control} px", flares.flares.tags[source.tag as usize].path);
+            assert!(control <= 4, "flare stages drawing nothing must change nothing ({control} px)");
+            if changed > 0 {
+                shown += 1;
+            }
+        }
+        assert!(shown > 0, "no stli flare changed its own view");
     }
 
     #[test]

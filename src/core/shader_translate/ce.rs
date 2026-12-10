@@ -276,11 +276,13 @@ impl<R: Fn(&str) -> Result<String, String>> FxPreprocessor<'_, R> {
                         self.stack.push((on, on));
                     }
                     "if" => {
-                        let on = simple_condition(&self.macros, name, words.next(), words.next(), trimmed)?;
+                        // Read only where it decides something: a dead region's
+                        // conditions never pick a branch.
+                        let on = if live { condition(&self.macros, trimmed["#if".len()..].trim(), trimmed)? } else { false };
                         self.stack.push((on, on));
                     }
                     "elif" => {
-                        let on = simple_condition(&self.macros, name, words.next(), words.next(), trimmed)?;
+                        let on = if enclosing { condition(&self.macros, trimmed["#elif".len()..].trim(), trimmed)? } else { false };
                         let (live, taken) = self.stack.last_mut().ok_or("#elif with no #if")?;
                         *live = !*taken && on;
                         *taken |= *live;
@@ -351,20 +353,124 @@ fn preprocess_with(
     if pre.stack.is_empty() { Ok(pre.out) } else { Err("Unfinished #if.".to_owned()) }
 }
 
-/// `#if NAME == value` or `!=`, the only conditions the kit's files use.
-/// A name left out reads 0.
-fn simple_condition(
-    macros: &HashMap<String, Macro>,
-    name: &str,
-    operator: Option<&str>,
-    other: Option<&str>,
-    line: &str,
-) -> Result<bool, String> {
-    let value = macros.get(name).map_or("0", |found| found.body.trim());
-    match operator {
-        Some("!=") => Ok(Some(value) != other),
-        Some("==") => Ok(Some(value) == other),
-        _ => Err(format!("Unsupported condition: {line}")),
+/// An `#if`/`#elif` condition: `||`, `&&`, `!`, parentheses, `defined(NAME)`
+/// or `defined NAME`, `NAME == value` / `!=` (compared as text, as the kit's
+/// files compare), and a bare name or number (true when it reads as a
+/// non-zero integer). A name left out reads 0.
+fn condition(macros: &HashMap<String, Macro>, text: &str, line: &str) -> Result<bool, String> {
+    let tokens = condition_tokens(text).ok_or_else(|| format!("Unsupported condition: {line}"))?;
+    let mut parser = ConditionParser { macros, tokens: &tokens, at: 0 };
+    let value = parser.or().ok_or_else(|| format!("Unsupported condition: {line}"))?;
+    if parser.at == tokens.len() { Ok(value) } else { Err(format!("Unsupported condition: {line}")) }
+}
+
+fn condition_tokens(text: &str) -> Option<Vec<String>> {
+    let bytes = text.as_bytes();
+    let mut tokens = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        if byte.is_ascii_whitespace() {
+            at += 1;
+        } else if byte.is_ascii_alphanumeric() || byte == b'_' {
+            let end = word_end(bytes, at);
+            tokens.push(text[at..end].to_owned());
+            at = end;
+        } else {
+            let two = text.get(at..at + 2).unwrap_or("");
+            if matches!(two, "||" | "&&" | "==" | "!=") {
+                tokens.push(two.to_owned());
+                at += 2;
+            } else if matches!(byte, b'!' | b'(' | b')') {
+                tokens.push((byte as char).to_string());
+                at += 1;
+            } else {
+                return None;
+            }
+        }
+    }
+    Some(tokens)
+}
+
+struct ConditionParser<'a> {
+    macros: &'a HashMap<String, Macro>,
+    tokens: &'a [String],
+    at: usize,
+}
+
+impl<'a> ConditionParser<'a> {
+    fn peek(&self) -> Option<&'a str> {
+        self.tokens.get(self.at).map(String::as_str)
+    }
+
+    fn next(&mut self) -> Option<&'a str> {
+        let token = self.tokens.get(self.at).map(String::as_str);
+        self.at += 1;
+        token
+    }
+
+    fn or(&mut self) -> Option<bool> {
+        let mut value = self.and()?;
+        while self.peek() == Some("||") {
+            self.at += 1;
+            value |= self.and()?;
+        }
+        Some(value)
+    }
+
+    fn and(&mut self) -> Option<bool> {
+        let mut value = self.unary()?;
+        while self.peek() == Some("&&") {
+            self.at += 1;
+            value &= self.unary()?;
+        }
+        Some(value)
+    }
+
+    fn unary(&mut self) -> Option<bool> {
+        if self.peek() == Some("!") {
+            self.at += 1;
+            return Some(!self.unary()?);
+        }
+        self.primary()
+    }
+
+    fn value_of(&self, word: &str) -> String {
+        self.macros.get(word).map_or_else(|| if word.chars().all(|c| c.is_ascii_digit()) { word.to_owned() } else { "0".to_owned() }, |found| found.body.trim().to_owned())
+    }
+
+    fn primary(&mut self) -> Option<bool> {
+        match self.next()? {
+            "(" => {
+                let value = self.or()?;
+                (self.next()? == ")").then_some(value)
+            }
+            "defined" => {
+                let parenthesised = self.peek() == Some("(");
+                if parenthesised {
+                    self.at += 1;
+                }
+                let name = self.next()?.to_owned();
+                if parenthesised && self.next()? != ")" {
+                    return None;
+                }
+                Some(self.macros.contains_key(&name))
+            }
+            word if word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') => {
+                let word = word.to_owned();
+                let value = self.value_of(&word);
+                match self.peek() {
+                    Some("==") | Some("!=") => {
+                        let equal = self.next()? == "==";
+                        let other = self.next()?.to_owned();
+                        let other = if self.macros.contains_key(&other) { self.value_of(&other) } else { other };
+                        Some((value == other) == equal)
+                    }
+                    _ => Some(value.parse::<i64>().is_ok_and(|number| number != 0)),
+                }
+            }
+            _ => None,
+        }
     }
 }
 
@@ -1054,6 +1160,32 @@ mod tests {
         assert_eq!(rename_shadowing_locals("half4 c3 = 1;", 2), "half4 c3 = 1;", "past the uniforms");
         assert_eq!(rename_shadowing_locals("r0 = c0;", 1), "r0 = c0;", "no local declared");
         assert_eq!(rename_shadowing_locals("half4 c0 = x; y = c0.r + z.c0;", 1), "half4 c0_local = x; y = c0_local.r + z.c0;");
+    }
+
+    /// `#if` conditions with `||`, `&&`, `!`, parentheses and `defined`
+    /// (`eff_common.h`'s `#if defined(HAS_SECOND_COLOR_MAP) || defined(ZSPRITE)`),
+    /// beside the comparisons the other files use; garbage is refused.
+    #[test]
+    fn if_conditions_take_defined_and_logic() {
+        let macros: HashMap<String, Macro> = [("ZSPRITE", "1"), ("CUBE", "1"), ("ZERO", "0")]
+            .into_iter()
+            .map(|(name, body)| (name.to_owned(), Macro { parameters: None, body: body.to_owned() }))
+            .collect();
+        let eval = |text: &str| condition(&macros, text, text);
+        assert_eq!(eval("defined(HAS_SECOND_COLOR_MAP) || defined(ZSPRITE)"), Ok(true));
+        assert_eq!(eval("defined(HAS_SECOND_COLOR_MAP) && defined(ZSPRITE)"), Ok(false));
+        assert_eq!(eval("!defined(HAS_SECOND_COLOR_MAP)"), Ok(true));
+        assert_eq!(eval("defined ZSPRITE && !(CUBE != 1)"), Ok(true));
+        assert_eq!(eval("CUBE == 1"), Ok(true));
+        assert_eq!(eval("MISSING != 1"), Ok(true));
+        assert_eq!(eval("ZERO"), Ok(false));
+        assert_eq!(eval("ZSPRITE"), Ok(true));
+        assert!(eval("defined(ZSPRITE) |").is_err());
+        assert!(eval("CUBE < 2").is_err());
+        let out = preprocess("#if defined(A) || defined(B)\nboth\n#else\nneither\n#endif\n", &[("B", "1")]).unwrap();
+        assert!(out.contains("both") && !out.contains("neither"), "{out}");
+        let out = preprocess("#if defined(A) || defined(B)\nboth\n#else\nneither\n#endif\n", &[]).unwrap();
+        assert!(out.contains("neither") && !out.contains("both"), "{out}");
     }
 
     #[test]

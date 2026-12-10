@@ -26,6 +26,9 @@ pub(crate) struct H4EffectMaterial {
     /// The first bitmap in postprocess order, which the particle reads its
     /// sprites and tight bounds from (`postprocess_frame_animation`).
     pub(crate) first_bitmap: Option<String>,
+    /// The `material_shader` it was translated from (the wgpu renderer translates it again).
+    #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
+    pub(crate) shader: String,
     /// The material's own parameters over the shader's defaults, by name.
     reals: std::collections::BTreeMap<String, f32>,
     bools: std::collections::BTreeMap<String, bool>,
@@ -126,6 +129,7 @@ fn resolve_with_shader(
         textures,
         blend_mode,
         first_bitmap,
+        shader: material.shader.clone(),
         reals,
         bools,
     })

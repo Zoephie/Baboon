@@ -9,14 +9,37 @@
 //! `[render shader]` (`rasterizer_globals.explicit shaders`, read through
 //! [`h4_explicit_path`]), entry 0 (the `_default` technique's `decorator`
 //! pass), z mode 0 (test and write), colour write 15 on target 0, blend 0,
-//! stencil mode 9, cull mode 1 for a two-sided set (`render flags` bit 0),
+//! cull mode 1 for a two-sided set (`render flags` bit 0),
 //! else 2; the set's `texture` at slot 0. The pixel stage returns
 //! `PackRGBk(texture × light)` into the albedo target: the light is in the
 //! vertex stage (the instance's baked RGBk plus the sun term), the exposure
 //! is stage 12's.
 //!
-//! Stencil mode 9 (`c_rasterizer_states::set_stencil_mode`, M `0x140857E90`,
-//! read): ALWAYS, pass REPLACE, read mask 0, write mask 0xA0, reference 0xA0.
+//! # Stencil (read in M)
+//!
+//! `render_decorators` sets mode 9, but each LOD draw replaces it:
+//! `c_decorator_lod_renderer::render` (M `0x1408F9E20`) calls
+//! `rasterizer_stipple_set_fade_byte(fade·255, 160, inverted)` (M
+//! `0x140909740`), which sets `set_stencil_mode_with_value(16 + 4·inverted,
+//! 0xA0 | (fade·255 >> 4))` (M `0x140858420`). Mode 16: GREATER_EQUAL, read
+//! mask 0x0F, write mask 0xF0, REPLACE; mode 20 the same with LESS_EQUAL (the
+//! depth-stencil builder M `0x140909010` takes bits 7–14 as the write mask,
+//! 15–22 the read mask). Bits 0–3 hold the stipple pattern
+//! (`rasterizer_stipple_initialize`, run before the frame's clear, which
+//! clears colour alone: flags 1), so the fade is a 16-level dissolve; bits
+//! 4–7 take 0xA. The structure clears them: `draw_visible_structure` (M
+//! `0x14088BAD0`) calls `set_fade_byte(255, 0, 0)` (mode 16, reference 0x0F),
+//! `render_instance_mesh_part` (M `0x14088CAC0`) `set_fade_byte(fade, 0xA0 if
+//! the material is single pass else 0, 0)`, objects their own value. Stage 12
+//! then composites where bit 7 is set: decorators and single-pass parts.
+//! Here the stipple stage ([`stipple_stage`], explicit 45's four passes)
+//! writes the pattern after the clear; each decorator draw takes mode 16 or
+//! 20 and its reference from the frame's view ([`lod_draw`]) — the
+//! reference per draw needs the executor change in the notes (Lead); until
+//! it lands every draw takes the stage's 0xAF (whole). The albedo stage
+//! draws at reference 0 ([`albedo_stencil`]): where the pattern is above 0
+//! its mode 16 test fails, so the structure's own reference (0x0F) is
+//! needed there too (Lead).
 //!
 //! The instance input (`s_decorator_instance_input`, DX11) is Reach's, so the
 //! vertex records are Reach's ([`reach::decorators`]'s `expand_block`, the
@@ -41,15 +64,39 @@
 //! - per block (id 0x490000): `instance_compression_offset/scale` = its
 //!   bounds' min and size.
 //!
-//! Left as the preview has them [inferred, deviations named]: the simple
-//! lights (`v_simple_light_count` 0, MCC's own state, 2-h4 §8.4); the wind
-//! still (`wind_data*` 0, the wind texture black: the sway is the clock's);
-//! `instance_data` 0, so the vertex index fade is whole (the game's
-//! `(N, n, N·b, 0.5/max(1, n − N·b))` only fades with decimation, which this
-//! renderer's per-block CPU expansion cannot index); only the `Base` model is
-//! drawn, out to `S · end point0` with `S` = 1 (the throttle's `decorator
-//! fade dist scale` and the fov scale are not read), the `Lod2..4` models are
-//! not; the block's own cull `(1 − early cull)(radius + S·end point3)`.
+//! # LOD (read: `render_decorators` M `0x1408FA170`)
+//!
+//! Per view `S = T / max(0.785, 1.718673·f)`: `T` the current throttle's
+//! `decorator fade dist scale` (`sub_1408883E0`: the scenario's
+//! `performance throttles` (+1896), else `rasterizer_globals.default
+//! performance throttles` (+1836), else the built-in 1.0; element 0 for one
+//! view; 0 draws no decorator), `f` =
+//! `rasterizer_camera_get_fov_pixel_linear_scale` (M `0x140849A30`) =
+//! `max(0.001, tan(vfov/2)·(1080/h + 1920/w, integer divisions)·0.5)`. A
+//! block is culled past `(1 − early cull)(radius + S·end point3)` (end 0:
+//! never) from its sphere's centre ([`block_culled`]); its LOD is the first
+//! `n` with `S·end n` > that distance (`end 0` = 0 on LOD 0: LOD 0 whole),
+//! faded by `1 − clamp((d − S·start n)/(S·end n − S·start n))`, with LOD
+//! `n + 1` also drawn (inverted) past `S·start n` ([`decorator_lod`]); each
+//! LOD draws its own model (`Base`, `Lod2..4`). A draw the view leaves out
+//! collapses (its compressions 0).
+//!
+//! # Wind (read: `sub_1403C2830` update, `sub_1416B39D0` setup)
+//!
+//! The camera BSP's `structure bsps[i].wind` (+88), else globals `default
+//! wind settings`; one state for the game, stepped by the frame time:
+//! `t += dt`; `direction(t)` degrees, `speed(t)`; `bend`, `oscillation`,
+//! `frequency` of the scaled speed; `scroll −= (sin, cos)·frequency·dt` in 20 bits;
+//! `wind_data = (scroll / 2²⁰, 1/gust size, 0)`, `wind_data2 = (sin·bend,
+//! cos·bend, oscillation, t)`; the gust bitmap (else `rasterizer_globals`
+//! default bitmap 10) on the wind texture ([`H4WindClock`]). The preview
+//! steps at 1/30 s; every function is evaluated at range 0.5, and the speed
+//! feeds the other three ÷ 6.818182 ÷ 200 (read).
+//!
+//! Left as the preview has them [deviations named]: the simple lights
+//! (`v_simple_light_count` 0, MCC's own state, 2-h4 §8.4); `instance_data` 0
+//! and no decimation (render flag 2: the game draws `int(N·a)` strip indices
+//! per instance, which the per-block CPU expansion cannot cut).
 //!
 //! # Stage 12: the single-pass composite (`apply_lightmap_shadows_to_single_pass`, M `0x1408B55C0`)
 //!
@@ -84,7 +131,6 @@ use crate::app::model_preview::next::games::halo3::materials::{MemberValue, patc
 use crate::app::model_preview::next::games::reach::decorators::{decorator_layout, expand_block, DECORATOR_STRIDE};
 use crate::app::model_preview::next::gpu::pipeline::{CompareKey, CullKey, StencilKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::instance::DistanceFade;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
 use crate::app::model_preview::next::scene::{
     Aabb, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind,
@@ -106,8 +152,12 @@ pub const DECORATOR_EXPLICIT: [usize; 7] = [47, 70, 71, 72, 73, 82, 203];
 /// `shadow_single_pass_apply`.
 pub const SINGLE_PASS_APPLY_EXPLICIT: usize = 144;
 
-/// Stencil mode 9's reference, and mode 25's.
-pub const DECORATOR_STENCIL_REFERENCE: u32 = 0xA0;
+/// The structure's mode 16 reference (`set_fade_byte(255, 0, 0)`: value 0,
+/// fade nibble 15), which passes over any stipple value.
+pub const ALBEDO_STENCIL_REFERENCE: u32 = 0x0F;
+
+/// A whole decorator's mode 16 reference (`0xA0 | 255 >> 4`), and mode 25's.
+pub const DECORATOR_STENCIL_REFERENCE: u32 = 0xAF;
 pub const COMPOSITE_STENCIL_REFERENCE: u32 = 0x80;
 
 /// The pick kind of a decorator block (kinds are 4 bits; the H4 sky is 14).
@@ -119,8 +169,9 @@ pub const DECORATOR_BYTES_LIMIT: u64 = 768 << 20;
 /// The vertex compression that multiplies `|q|² = scale/5` back.
 pub const VERTEX_SCALE: f32 = 5.0;
 
-/// Halo 4's stencil modes the decorators use (`set_stencil_mode`, M
-/// `0x140857E90`, read): 9 stamps, 25 tests; any other is none here.
+/// Halo 4's stencil modes the decorators use (read: `set_stencil_mode` M
+/// `0x140857E90` for 9 and 25, `set_stencil_mode_with_value` M `0x140858420`
+/// for 16 and 20); any other is none here.
 pub fn h4_stencil_mode(mode: u8) -> StencilKey {
     use wgpu::{CompareFunction as C, StencilOperation as O};
     let state = |compare, pass_op, read_mask, write_mask| {
@@ -129,19 +180,29 @@ pub fn h4_stencil_mode(mode: u8) -> StencilKey {
     };
     match mode {
         9 => state(C::Always, O::Replace, 0x00, 0xA0),
+        16 => state(C::GreaterEqual, O::Replace, 0x0F, 0xF0),
+        20 => state(C::LessEqual, O::Replace, 0x0F, 0xF0),
         25 => state(C::Equal, O::Keep, 0x80, 0x00),
         _ => StencilKey::NONE,
     }
 }
 
-/// The decorators' state: depth tested and written, stencil mode 9, back
+/// The stencil an ordinary albedo draw takes: mode 16, as the structure's
+/// `set_fade_byte(255, 0, 0)` (M `0x14088BAD0`) sets it, clearing bits 4–7
+/// where it draws, at [`ALBEDO_STENCIL_REFERENCE`] (the compose sets it on
+/// the albedo stage).
+pub fn albedo_stencil() -> StencilKey {
+    h4_stencil_mode(16)
+}
+
+/// The decorators' state: depth tested and written, stencil mode 16, back
 /// faces culled unless two sided, target 0 alone written, opaque (the
 /// shader clips at its 0.5 alpha test).
 pub fn decorator_state(two_sided: bool) -> PassState {
     PassState {
         depth_write: true,
         cull: if two_sided { CullKey::NONE } else { CullKey::BACK },
-        stencil: h4_stencil_mode(9),
+        stencil: h4_stencil_mode(16),
         write_mask: [wgpu::ColorWrites::ALL.bits() as u8, 0, 0, 0],
         ..PassState::default()
     }
@@ -159,8 +220,8 @@ pub fn composite_state() -> PassState {
     }
 }
 
-/// Stage 5's decorator draw: into the albedo with the depth, mode 9's
-/// reference.
+/// Stage 5's decorator draw: into the albedo with the depth, a whole
+/// decorator's mode 16 reference.
 pub fn decorator_stage() -> StageDesc {
     StageDesc {
         name: "decorators",
@@ -204,17 +265,307 @@ pub fn decorator_sun(baked: Option<([f32; 3], [f32; 3])>) -> ([f32; 4], [f32; 4]
     }
 }
 
-/// How far a block draws (module doc): the `Base` model out to `end
-/// point0` (`S` = 1), within the block's own cull; `None` draws at any
-/// distance (both ends 0).
-pub fn block_draw_distance(definition: &ReachDecoratorSetDefinition, early_cull: f32, radius: f32) -> Option<f32> {
-    let lod0 = definition.lods[0].end;
-    let end3 = definition.lods[3].end;
-    let cull = (end3 > 0.0).then(|| (1.0 - early_cull) * (radius + end3));
-    match (lod0 > 0.0, cull) {
-        (true, Some(cull)) => Some(lod0.min(cull)),
-        (true, None) => Some(lod0),
-        (false, cull) => cull,
+/// `rasterizer_camera_get_fov_pixel_linear_scale` for `view` (module doc):
+/// the vertical fov from the projection (`1 / [1][1]` = tan(vfov/2)).
+pub fn fov_pixel_linear_scale(view: &View) -> f32 {
+    let tan_half = 1.0 / view.projection[1][1].max(1e-6);
+    let [w, h] = view.size.map(|side| side.max(1) as i32);
+    let sum = 1080 / h + 1920 / w;
+    (tan_half * sum as f32 * 0.5).max(0.001)
+}
+
+/// `S` (module doc) for throttle `t` and fov scale `f`.
+pub fn lod_scale(t: f32, f: f32) -> f32 {
+    t / (1.718_672_9 * f).max(0.785)
+}
+
+/// The LOD fields of one set: start and end of each level, early cull.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct DecoratorLods {
+    pub starts: [f32; 4],
+    pub ends: [f32; 4],
+    pub early_cull: f32,
+}
+
+impl DecoratorLods {
+    pub fn of(definition: &ReachDecoratorSetDefinition, early_cull: f32) -> Self {
+        DecoratorLods { starts: std::array::from_fn(|k| definition.lods[k].start), ends: std::array::from_fn(|k| definition.lods[k].end), early_cull }
+    }
+}
+
+/// Whether a block at `distance` from the camera (its sphere's centre) is
+/// culled: `(1 − early cull)(radius + S·end3)`, `end3` 0 never.
+pub fn block_culled(lods: &DecoratorLods, radius: f32, distance: f32, s: f32) -> bool {
+    let end = if s * lods.ends[3] == 0.0 { f32::MAX } else { s * lods.ends[3] };
+    distance > (1.0 - lods.early_cull) * (radius + end)
+}
+
+/// `render_decorators`' LOD choice at `distance`: the level, its fade, and
+/// whether the next level draws too (inverted); `None` past the last end.
+pub fn decorator_lod(lods: &DecoratorLods, distance: f32, s: f32) -> Option<(usize, f32, bool)> {
+    let mut n = 0;
+    let end = loop {
+        let end = s * lods.ends[n];
+        if end == 0.0 && n == 0 {
+            return Some((0, 1.0, false));
+        }
+        if end > distance {
+            break end;
+        }
+        n += 1;
+        if n > 3 {
+            return None;
+        }
+    };
+    let start = s * lods.starts[n];
+    let fade = 1.0 - ((distance - start) / (end - start)).clamp(0.0, 1.0);
+    Some((n, fade, distance > start && n < 3))
+}
+
+/// How LOD `level` draws for `choice` (`c_decorator_lod_renderer::render`):
+/// `Some((inverted, reference))` for the chosen level (mode 16) and its next
+/// (mode 20, inverted), the reference `0xA0 | (fade·255 >> 4)`
+/// (`rasterizer_stipple_set_fade_byte(fade·255, 160, inverted)`); `None`
+/// for any other level.
+pub fn lod_draw(level: usize, choice: Option<(usize, f32, bool)>) -> Option<(bool, u32)> {
+    let (n, fade, next) = choice?;
+    let reference = 0xA0 | (((fade * 255.0) as i32).min(255) as u32 >> 4);
+    if level == n {
+        Some((false, reference))
+    } else if next && level == n + 1 {
+        Some((true, reference))
+    } else {
+        None
+    }
+}
+
+/// The stipple pattern `rasterizer_stipple_initialize` (M `0x140909420`)
+/// writes into stencil bits 0–3 with explicit 45 `stencil_stipple`, four
+/// passes (write masks 1, 2, 4, 8; `ps_block_size` 2, 2, 1, 1; `ps_odd_bits`
+/// 0, 1, 0, 1; mode 1: ALWAYS, REPLACE, reference 0xFF): at pixel `(x, y)`.
+pub fn stipple_pattern(x: u32, y: u32) -> u32 {
+    ((y >> 1) & 1) | ((((x ^ y) >> 1) & 1) << 1) | ((y & 1) << 2) | (((x ^ y) & 1) << 3)
+}
+
+/// The four stipple passes' `(write mask, ps_block_size, ps_odd_bits)`.
+pub const STIPPLE_PASSES: [(u32, f32, bool); 4] = [(1, 2.0, false), (2, 2.0, true), (4, 1.0, false), (8, 1.0, true)];
+
+/// The stipple stage's entry.
+pub const STIPPLE: EntryName = EntryName("halo4_stipple");
+
+/// One stipple pass's state: no colour, no depth, stencil mode 1 with its
+/// write mask.
+pub fn stipple_state(write_mask: u32) -> PassState {
+    use wgpu::{CompareFunction as C, StencilOperation as O};
+    let face = wgpu::StencilFaceState { compare: C::Always, fail_op: O::Keep, depth_fail_op: O::Keep, pass_op: O::Replace };
+    PassState {
+        depth_write: false,
+        depth_compare: CompareKey::new(C::Always),
+        stencil: StencilKey::new(&wgpu::StencilState { front: face, back: face, read_mask: 0, write_mask }),
+        cull: CullKey::NONE,
+        write_mask: [0; 4],
+        ..PassState::default()
+    }
+}
+
+/// One of explicit 45's four passes as a material on the screen quad.
+pub struct H4StipplePass {
+    pass: PassRef,
+    interface: Arc<WgpuInterface>,
+    stages: Vec<ShaderStage>,
+    block_size: f32,
+    odd_bits: bool,
+}
+
+impl H4StipplePass {
+    /// The four passes (one translation, four states).
+    pub fn all(shaders: &mut H4Shaders, source: &TagSource) -> Result<Vec<Self>, String> {
+        let reader = TagReader::new(source);
+        let vertex_path = h4_explicit_path(&reader, 45, ExplicitStage::Vertex)?;
+        let pixel_path = h4_explicit_path(&reader, 45, ExplicitStage::Pixel)?;
+        let (stages, vertex, fragment, interface) = translated_pass(shaders, &vertex_path, &pixel_path, "_default", ("screen", "screen"), &[], &[], "halo4 stencil stipple")?;
+        Ok(STIPPLE_PASSES
+            .iter()
+            .map(|&(mask, block_size, odd_bits)| H4StipplePass {
+                pass: PassRef { vertex, fragment: Some(fragment), layout: fog_layout().id(), interface: Some(interface.clone()), state: stipple_state(mask) },
+                interface: interface.clone(),
+                stages: stages.clone(),
+                block_size,
+                odd_bits,
+            })
+            .collect())
+    }
+}
+
+impl MaterialPasses for H4StipplePass {
+    fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+        let _ = vertex;
+        (entry == STIPPLE).then(|| self.pass.clone())
+    }
+
+    fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+        let _ = (entry, draw);
+        let Some(block) = self.interface.block.as_ref() else { return Vec::new() };
+        let mut bytes = vec![0u8; block.size as usize];
+        for member in &block.members {
+            match member.name.as_str() {
+                "ps_block_size" => write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::Floats([self.block_size; 4]))),
+                "ps_odd_bits" => write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::Integer(i32::from(self.odd_bits)))),
+                _ => {}
+            }
+        }
+        bytes
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        self.stages.iter().find(|stage| stage.id() == id).cloned()
+    }
+}
+
+/// The stipple stage on scene instance `quad` (four parts, one per pass),
+/// before the decorators: depth attached for its stencil, reference 0xFF.
+pub fn stipple_stage(quad: u32) -> StageDesc {
+    let visible = crate::app::model_preview::next::scene::VisibleSet { instances: vec![(quad, 1.0)], objects: Vec::new() };
+    StageDesc {
+        name: "stipple",
+        kind: StageKind::Draw,
+        targets: TargetSet { color: vec![ALBEDO_TARGET], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+        select: Select { tags: DrawableTags::SCREEN, pass: PassFilter::All },
+        entry: STIPPLE,
+        stencil_reference: 0xFF,
+        view: Some(Arc::new(StageView { view: View::default(), visible: Some(visible), viewport: None })),
+        ..StageDesc::default()
+    }
+}
+
+/// A `.wind` tag as the update reads it (+0 direction, +20 speed, +40 bend,
+/// +60 oscillation, +80 frequency, +100 gust size, +116 the gust bitmap).
+#[derive(Debug, Clone, Default)]
+pub struct H4Wind {
+    pub direction: Option<blam_tags::TagFunction>,
+    pub speed: Option<blam_tags::TagFunction>,
+    pub bend: Option<blam_tags::TagFunction>,
+    pub oscillation: Option<blam_tags::TagFunction>,
+    pub frequency: Option<blam_tags::TagFunction>,
+    pub gust_size: f32,
+    pub gust_bitmap: Option<String>,
+}
+
+impl H4Wind {
+    pub fn read(tag: &blam_tags::TagFile) -> Self {
+        let root = tag.root();
+        let function = |name: &str| root.descend(name).and_then(|holder| crate::app::model_preview::common::named_function::tag_function_at(&holder, "Mapping"));
+        H4Wind {
+            direction: function("direction"),
+            speed: function("speed"),
+            bend: function("bend"),
+            oscillation: function("oscillation"),
+            frequency: function("frequency"),
+            gust_size: root.read_real("gust size").unwrap_or(0.0),
+            gust_bitmap: root.read_tag_ref_path("gust noise bitmap").map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()),
+        }
+    }
+
+    fn eval(function: &Option<blam_tags::TagFunction>, input: f32) -> f32 {
+        function.as_ref().map_or(0.0, |f| f.evaluate(input, WIND_RANGE))
+    }
+}
+
+/// The range every wind function is evaluated at (`xmm2` = 0.5,
+/// `flt_141888C10`, before each call in M `0x1403C2830`).
+pub const WIND_RANGE: f32 = 0.5;
+
+/// The speed's scale before it feeds bend, oscillation and frequency: ÷
+/// 6.818182 ÷ 200 (M `0x1403C2957`, `0x1403C2962`).
+pub fn wind_speed_input(speed: f32) -> f32 {
+    speed / 6.818_182 / 200.0
+}
+
+/// The preview's wind step (the game's is its frame time).
+pub const WIND_STEP: f32 = 1.0 / 30.0;
+
+/// `s_wind_values` (module doc): the clock and the two 20-bit scrolls.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct H4WindClock {
+    pub time: f32,
+    pub scroll: [i32; 2],
+    /// The last update's `(sin, cos)` of the direction, bend, oscillation.
+    last: [f32; 4],
+}
+
+impl H4WindClock {
+    /// Step on to `time` (a clock that ran back starts over).
+    pub fn advance(&mut self, wind: &H4Wind, time: f32) {
+        if time < self.time {
+            *self = Self::default();
+        }
+        self.time = crate::app::model_preview::common::clock::resume_point(self.time, time, 0.0);
+        while self.time + WIND_STEP <= time {
+            self.step(wind, WIND_STEP);
+        }
+    }
+
+    /// One update of `dt` (M `0x1403C2830`).
+    pub fn step(&mut self, wind: &H4Wind, dt: f32) {
+        let dt = dt.min(1024.0);
+        self.time += dt;
+        let (sin, cos) = H4Wind::eval(&wind.direction, self.time).to_radians().sin_cos();
+        let speed = wind_speed_input(H4Wind::eval(&wind.speed, self.time));
+        let bend = H4Wind::eval(&wind.bend, speed);
+        let oscillation = H4Wind::eval(&wind.oscillation, speed);
+        let frequency = H4Wind::eval(&wind.frequency, speed);
+        const STEPS: f32 = 1_048_576.0;
+        for (scroll, along) in self.scroll.iter_mut().zip([sin, cos]) {
+            *scroll = ((STEPS - along * frequency * dt * STEPS) + *scroll as f32) as i32 & 0xF_FFFF;
+        }
+        self.last = [sin, cos, bend, oscillation];
+    }
+
+    /// `wind_data`, `wind_data2`.
+    pub fn constants(&self, wind: &H4Wind) -> [[f32; 4]; 2] {
+        let [sin, cos, bend, oscillation] = self.last;
+        let steps = 1.0 / 1_048_576.0;
+        [[self.scroll[0] as f32 * steps, self.scroll[1] as f32 * steps, 1.0 / wind.gust_size, 0.0], [sin * bend, cos * bend, oscillation, self.time]]
+    }
+}
+
+/// The level's winds and the one clock every decorator draw shares.
+#[derive(Default)]
+pub struct H4DecoratorWind {
+    /// Per BSP its `wind`; `default` the globals'.
+    pub by_bsp: Vec<(u8, Arc<H4Wind>)>,
+    pub default: Option<Arc<H4Wind>>,
+    /// The gust textures, by BSP then the default's.
+    pub textures: Vec<(Option<u8>, MaterialTexture)>,
+    /// The camera's BSP (`Halo4Part::set_frame_cluster`).
+    pub camera_bsp: std::sync::Mutex<Option<u8>>,
+    /// The frame's view (`Halo4Part::set_frame_view`): each decorator draw's
+    /// LOD, pass and stencil reference follow it.
+    pub view: std::sync::Mutex<Option<View>>,
+    clock: std::sync::Mutex<H4WindClock>,
+}
+
+impl H4DecoratorWind {
+    /// The camera BSP's wind, else the default; and its texture key.
+    fn current(&self) -> (Option<&Arc<H4Wind>>, Option<u8>) {
+        let bsp = *self.camera_bsp.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match bsp.and_then(|b| self.by_bsp.iter().find(|(known, _)| *known == b)) {
+            Some((b, wind)) => (Some(wind), Some(*b)),
+            None => (self.default.as_ref(), None),
+        }
+    }
+
+    /// `wind_data`, `wind_data2` at `time` (zero without a wind).
+    pub fn constants(&self, time: f32) -> [[f32; 4]; 2] {
+        let (Some(wind), _) = self.current() else { return [[0.0; 4]; 2] };
+        let mut clock = self.clock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        clock.advance(wind, time);
+        clock.constants(wind)
+    }
+
+    fn texture(&self) -> Option<MaterialTexture> {
+        let (_, bsp) = self.current();
+        self.textures.iter().find(|(b, _)| *b == bsp).map(|(_, t)| t.clone())
     }
 }
 
@@ -260,14 +611,49 @@ fn as_reach_block(block: &Halo4DecoratorBlock) -> ReachDecoratorBlock {
 /// compression, the set's and BSP's constants.
 pub struct H4DecoratorMaterial {
     pass: PassRef,
+    /// The same pass under mode 20 (the inverted next LOD).
+    inverted: PassRef,
     interface: Arc<WgpuInterface>,
     stages: Arc<[ShaderStage]>,
     texture: Option<MaterialTexture>,
     /// Constants by member name.
     values: Vec<(String, [f32; 4])>,
+    /// This draw's LOD level, the set's LODs, the block's sphere.
+    level: usize,
+    lods: DecoratorLods,
+    centre: [f32; 3],
+    radius: f32,
+    /// The current throttle's `decorator fade dist scale`.
+    throttle: f32,
+    wind: Arc<H4DecoratorWind>,
 }
 
 impl H4DecoratorMaterial {
+    /// How this draw shows from `view` ([`lod_draw`]); `None` hidden.
+    pub fn draw_now(&self, view: &View) -> Option<(bool, u32)> {
+        if self.throttle == 0.0 {
+            return None;
+        }
+        let s = lod_scale(self.throttle, fov_pixel_linear_scale(view));
+        let [x, y, z] = self.centre;
+        let p = view.position;
+        let distance = ((x - p[0]).powi(2) + (y - p[1]).powi(2) + (z - p[2]).powi(2)).sqrt();
+        if block_culled(&self.lods, self.radius, distance, s) {
+            return None;
+        }
+        lod_draw(self.level, decorator_lod(&self.lods, distance, s))
+    }
+
+    fn frame_view(&self) -> Option<View> {
+        *self.wind.view.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// This draw's stencil reference for the frame's view (a whole decorator
+    /// without one). For the executor's per-draw reference (notes, Lead).
+    pub fn stencil_reference_now(&self) -> u32 {
+        self.frame_view().and_then(|view| self.draw_now(&view)).map_or(DECORATOR_STENCIL_REFERENCE, |(_, reference)| reference)
+    }
+
     fn value(&self, name: &str, view: &View) -> Option<MemberValue> {
         match name {
             "vs_view_view_projection_matrix" => {
@@ -289,9 +675,16 @@ impl H4DecoratorMaterial {
 }
 
 impl MaterialPasses for H4DecoratorMaterial {
+    fn stencil_reference(&self, entry: EntryName) -> Option<u32> {
+        (entry == DECORATOR).then(|| self.stencil_reference_now())
+    }
+
+    /// Mode 16, or mode 20 where the frame's view draws this LOD as the
+    /// inverted next.
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         let _ = vertex;
-        (entry == DECORATOR).then(|| self.pass.clone())
+        let inverted = self.frame_view().and_then(|view| self.draw_now(&view)).is_some_and(|(inverted, _)| inverted);
+        (entry == DECORATOR).then(|| if inverted { self.inverted.clone() } else { self.pass.clone() })
     }
 
     fn merges_instances(&self, entry: EntryName) -> bool {
@@ -299,8 +692,8 @@ impl MaterialPasses for H4DecoratorMaterial {
         false
     }
 
-    /// The set's texture at `diffuse_texture`; black for the wind (held
-    /// still); white for anything else.
+    /// The set's texture at `diffuse_texture`; the wind's gust bitmap;
+    /// white for anything else.
     fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
         let _ = (entry, draw);
         let mut bindings: Vec<_> = self.interface.textures.iter().collect();
@@ -311,7 +704,7 @@ impl MaterialPasses for H4DecoratorMaterial {
                 if binding.name.contains("diffuse_texture") {
                     self.texture.clone().unwrap_or_else(|| constant_texture(binding.kind, [255; 4]))
                 } else if binding.name.contains("wind") {
-                    constant_texture(binding.kind, [0, 0, 0, 255])
+                    self.wind.texture().unwrap_or_else(|| constant_texture(binding.kind, [0, 0, 0, 255]))
                 } else {
                     constant_texture(binding.kind, [255; 4])
                 }
@@ -323,8 +716,17 @@ impl MaterialPasses for H4DecoratorMaterial {
         let _ = entry;
         let Some(block) = self.interface.block.as_ref() else { return Vec::new() };
         let mut bytes = vec![0u8; block.size as usize];
+        let drawn = self.draw_now(draw.view).is_some();
+        let [wind_data, wind_data2] = self.wind.constants(draw.scene.constants.view.time);
         for member in &block.members {
-            if let Some(value) = self.value(&member.name, draw.view) {
+            let value = match member.name.as_str() {
+                // A draw the view leaves out collapses to its instances' origin.
+                "vs_mesh_position_compression_scale" | "instance_compression_scale" if !drawn => Some(MemberValue::Value(Gen3Value::Floats([0.0; 4]))),
+                "wind_data" => Some(MemberValue::Value(Gen3Value::Floats(wind_data))),
+                "wind_data2" => Some(MemberValue::Value(Gen3Value::Floats(wind_data2))),
+                name => self.value(name, draw.view),
+            };
+            if let Some(value) = value {
                 write_member(&mut bytes, member, &value);
             }
         }
@@ -399,13 +801,15 @@ pub fn composite_quad(material: MaterialId) -> MeshDesc {
 
 /// A set's model, texture, pass and constants, made once.
 struct SetDraw {
-    geometry: DecoratorSubpartGeometry,
+    inverted: PassRef,
+    /// Per LOD (`Base`, `Lod2..4`): its model's subparts, where it has one.
+    geometries: [Option<DecoratorSubpartGeometry>; 4],
     pass: PassRef,
     interface: Arc<WgpuInterface>,
     stages: Arc<[ShaderStage]>,
     texture: Option<MaterialTexture>,
     values: Vec<(String, [f32; 4])>,
-    early_cull: f32,
+    lods: DecoratorLods,
 }
 
 /// What [`h4_decorators_layer`] added.
@@ -436,7 +840,13 @@ fn set_constants(p: &mut dyn TagProvider, set: &blam_sim::tag_files::TagRef) -> 
 fn set_draw(p: &mut dyn TagProvider, source: &TagSource, shaders: &mut H4Shaders, set: Option<&blam_sim::tag_files::TagRef>, definition: &ReachDecoratorSetDefinition) -> Result<SetDraw, String> {
     let model = definition.render_model.as_ref().ok_or("no render model")?;
     let tag = p.read_tag(&model.group, &model.path).map_err(|e| format!("{}: {e:?}", model.path))?;
-    let geometry = extract_decorator_subparts(&tag).ok_or_else(|| format!("{}: no decorator geometry", model.path))?;
+    let base = extract_decorator_subparts(&tag).ok_or_else(|| format!("{}: no decorator geometry", model.path))?;
+    drop(tag);
+    // A LOD draws only if its model reference is set (M 0x1408F9E20).
+    let mut geometries: [Option<DecoratorSubpartGeometry>; 4] = [Some(base), None, None, None];
+    for (k, lod) in definition.lod_models.iter().enumerate() {
+        geometries[k + 1] = lod.as_ref().and_then(|r| p.read_tag(&r.group, &r.path).ok()).and_then(|t| extract_decorator_subparts(&t));
+    }
     let index = *DECORATOR_EXPLICIT.get(usize::from(definition.render_shader)).ok_or_else(|| format!("render shader {} is no Halo 4 option", definition.render_shader))?;
     let reader = TagReader::new(source);
     let vertex_path = h4_explicit_path(&reader, index, ExplicitStage::Vertex)?;
@@ -444,6 +854,9 @@ fn set_draw(p: &mut dyn TagProvider, source: &TagSource, shaders: &mut H4Shaders
     let (stages, vertex, fragment, interface) =
         translated_pass(shaders, &vertex_path, &pixel_path, "_default", ("decorator", "decorator"), &["POSITION1"], &[], "halo4 decorator")?;
     let pass = PassRef { vertex, fragment: Some(fragment), layout: decorator_layout().id(), interface: Some(interface.clone()), state: decorator_state(definition.render_flags & 1 != 0) };
+    let mut inverted_state = pass.state.clone();
+    inverted_state.stencil = h4_stencil_mode(20);
+    let inverted = PassRef { state: inverted_state, ..pass.clone() };
     let sampler = SamplerState { filter: Filter::Trilinear, ..SamplerState::wrap() };
     let texture = definition.texture.as_ref().map(|t| BitmapSource { source: source.clone(), path: t.path.clone(), image: 0, kind: InterfaceTextureKind::D2 }.texture(sampler));
     let (mut values, early_cull) = set.map(|set| set_constants(p, set)).unwrap_or_default();
@@ -452,17 +865,18 @@ fn set_draw(p: &mut dyn TagProvider, source: &TagSource, shaders: &mut H4Shaders
         ("vs_mesh_position_compression_offset".to_owned(), [0.0; 4]),
         ("vs_mesh_uv_compression_scale_offset".to_owned(), [1.0, 1.0, 0.0, 0.0]),
         ("instance_data".to_owned(), [0.0; 4]),
-        ("wind_data".to_owned(), [0.0; 4]),
-        ("wind_data2".to_owned(), [0.0; 4]),
     ]);
-    Ok(SetDraw { geometry, pass, interface, stages: Arc::from(stages), texture, values, early_cull })
+    let lods = DecoratorLods::of(definition, early_cull);
+    Ok(SetDraw { geometries, inverted, pass, interface, stages: Arc::from(stages), texture, values, lods })
 }
 
-/// Every BSP's decorator blocks into `scene`: a mesh and material per block,
-/// in its cluster, tagged `DECORATOR`, culled by the block's bounds and
-/// faded out past [`block_draw_distance`]. `definitions` and `sets` are by
-/// input set (`halo4_decorator_inputs_load`'s order, which
-/// `Halo4BspDecorators::sets` indexes); `sun_of` gives a BSP's baked sun.
+/// Every BSP's decorator blocks into `scene`: a mesh and material per block
+/// and LOD model, in its cluster, tagged `DECORATOR`, each draw choosing per
+/// view whether it shows ([`H4DecoratorMaterial::drawn`]). `definitions` are
+/// by input set (`halo4_decorator_inputs_load`'s order, which
+/// `Halo4BspDecorators::sets` indexes); `sun_of` gives a BSP's baked sun;
+/// `throttle` the current `decorator fade dist scale`; `wind` the level's.
+#[allow(clippy::too_many_arguments)]
 pub fn h4_decorators_layer(
     scene: &mut Scene,
     bsps: &[Halo4BspDecorators],
@@ -471,6 +885,8 @@ pub fn h4_decorators_layer(
     source: &TagSource,
     shaders: &mut H4Shaders,
     sun_of: &dyn Fn(u8) -> Option<([f32; 3], [f32; 3])>,
+    throttle: f32,
+    wind: &Arc<H4DecoratorWind>,
 ) -> H4DecoratorsBuilt {
     let mut out = H4DecoratorsBuilt::default();
     let mut sets: Vec<Option<Option<SetDraw>>> = (0..definitions.len()).map(|_| None).collect();
@@ -493,62 +909,73 @@ pub fn h4_decorators_layer(
                 }
                 let Some(Some(draw)) = slot.as_ref() else { continue };
                 let Some(buffer) = bsp.buffers.get(usize::from(block.set)) else { continue };
-                let Some(vertices) = expand_block(&as_reach_block(block), buffer, &draw.geometry) else {
-                    out.notes.push(format!("BSP {} cluster {cluster}: a block names a subpart its model lacks", bsp.bsp));
-                    continue;
-                };
-                if vertices.is_empty() {
+                let mut placed = false;
+                for (level, geometry) in draw.geometries.iter().enumerate() {
+                    let Some(geometry) = geometry else { continue };
+                    let Some(vertices) = expand_block(&as_reach_block(block), buffer, geometry) else {
+                        out.notes.push(format!("BSP {} cluster {cluster} LOD {level}: a block names a subpart its model lacks", bsp.bsp));
+                        continue;
+                    };
+                    if vertices.is_empty() {
+                        continue;
+                    }
+                    if out.bytes + vertices.len() as u64 > DECORATOR_BYTES_LIMIT {
+                        out.left_out += 1;
+                        continue;
+                    }
+                    out.bytes += vertices.len() as u64;
+                    let count = vertices.len() as u32 / DECORATOR_STRIDE;
+                    let mut values = draw.values.clone();
+                    let [x, y, z] = block.bounds_min;
+                    let [sx, sy, sz] = block.bounds_size;
+                    values.push(("instance_compression_offset".to_owned(), [x, y, z, 1.0]));
+                    values.push(("instance_compression_scale".to_owned(), [sx, sy, sz, 1.0]));
+                    values.push(("vs_analytical_light_direction".to_owned(), direction));
+                    values.push(("vs_analytical_light_intensity".to_owned(), intensity));
+                    let material = MaterialId(scene.materials.len() as u32);
+                    scene.materials.push(MaterialEntry {
+                        passes: Arc::new(H4DecoratorMaterial {
+                            pass: draw.pass.clone(),
+                            inverted: draw.inverted.clone(),
+                            interface: Arc::clone(&draw.interface),
+                            stages: Arc::clone(&draw.stages),
+                            texture: draw.texture.clone(),
+                            values,
+                            level,
+                            lods: draw.lods,
+                            centre: block.center,
+                            radius: block.radius,
+                            throttle,
+                            wind: Arc::clone(wind),
+                        }),
+                    });
+                    // The block's bounds hold every placement's model box.
+                    let bounds = Aabb { min: [x, y, z], max: [x + sx, y + sy, z + sz] };
+                    scene.meshes.push(MeshEntry {
+                        desc: MeshDesc {
+                            layout: layout.clone(),
+                            vertices: Arc::from(vertices),
+                            indices: Arc::from((0..count).collect::<Vec<u32>>()),
+                            parts: vec![MeshPart { index_start: 0, index_count: count, material, kind: PartKind::Opaque, sort: None }],
+                            streams: Vec::new(),
+                            bounds,
+                        },
+                    });
+                    scene.instances.push(Instance {
+                        mesh: MeshId(scene.meshes.len() as u32 - 1),
+                        transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                        lighting: InstanceLighting::None,
+                        cubemap: None,
+                        fade: FadeRange::default(),
+                        cluster: Some((bsp.bsp, cluster as u16)),
+                        tags: DrawableTags::DECORATOR,
+                        pick: PickId::new(DECORATOR_PICK_KIND, out.blocks as u32),
+                    });
+                    placed = true;
+                }
+                if !placed {
                     continue;
                 }
-                if out.bytes + vertices.len() as u64 > DECORATOR_BYTES_LIMIT {
-                    out.left_out += 1;
-                    continue;
-                }
-                out.bytes += vertices.len() as u64;
-                let count = vertices.len() as u32 / DECORATOR_STRIDE;
-                let mut values = draw.values.clone();
-                let [x, y, z] = block.bounds_min;
-                let [sx, sy, sz] = block.bounds_size;
-                values.push(("instance_compression_offset".to_owned(), [x, y, z, 1.0]));
-                values.push(("instance_compression_scale".to_owned(), [sx, sy, sz, 1.0]));
-                values.push(("vs_analytical_light_direction".to_owned(), direction));
-                values.push(("vs_analytical_light_intensity".to_owned(), intensity));
-                let material = MaterialId(scene.materials.len() as u32);
-                scene.materials.push(MaterialEntry {
-                    passes: Arc::new(H4DecoratorMaterial {
-                        pass: draw.pass.clone(),
-                        interface: Arc::clone(&draw.interface),
-                        stages: Arc::clone(&draw.stages),
-                        texture: draw.texture.clone(),
-                        values,
-                    }),
-                });
-                // The block's bounds hold every placement's model box.
-                let bounds = Aabb { min: [x, y, z], max: [x + sx, y + sy, z + sz] };
-                scene.meshes.push(MeshEntry {
-                    desc: MeshDesc {
-                        layout: layout.clone(),
-                        vertices: Arc::from(vertices),
-                        indices: Arc::from((0..count).collect::<Vec<u32>>()),
-                        parts: vec![MeshPart { index_start: 0, index_count: count, material, kind: PartKind::Opaque, sort: None }],
-                        streams: Vec::new(),
-                        bounds,
-                    },
-                });
-                let fade = match block_draw_distance(definition, draw.early_cull, block.radius) {
-                    Some(disappear) => FadeRange { distance: Some(DistanceFade::Linear { begin: disappear - 1e-3, disappear }), ..FadeRange::default() },
-                    None => FadeRange::default(),
-                };
-                scene.instances.push(Instance {
-                    mesh: MeshId(scene.meshes.len() as u32 - 1),
-                    transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
-                    lighting: InstanceLighting::None,
-                    cubemap: None,
-                    fade,
-                    cluster: Some((bsp.bsp, cluster as u16)),
-                    tags: DrawableTags::DECORATOR,
-                    pick: PickId::new(DECORATOR_PICK_KIND, out.blocks as u32),
-                });
                 out.blocks += 1;
                 out.instances += usize::from(block.count);
             }
@@ -564,22 +991,53 @@ pub fn h4_decorators_layer(
 mod tests {
     use super::*;
 
-    /// Mode 9 stamps 0xA0 whatever is there; mode 25 then passes only where
-    /// bit 7 is set (the control: a pixel mode 9 never stamped, stencil 0,
-    /// and one stamped only bit 5, both fail).
+    /// A stencil `state` applied as D3D/wgpu apply it to `stored` at
+    /// reference `reference`: `Some(new value)` when the test passes.
+    fn apply(state: &wgpu::StencilState, reference: u32, stored: u32) -> Option<u32> {
+        let (r, v) = (reference & state.read_mask, stored & state.read_mask);
+        let pass = match state.front.compare {
+            wgpu::CompareFunction::Always => true,
+            wgpu::CompareFunction::Equal => r == v,
+            wgpu::CompareFunction::GreaterEqual => r >= v,
+            wgpu::CompareFunction::LessEqual => r <= v,
+            _ => unreachable!(),
+        };
+        pass.then(|| match state.front.pass_op {
+            wgpu::StencilOperation::Replace => (stored & !state.write_mask) | (reference & state.write_mask),
+            _ => stored,
+        })
+    }
+
+    /// A whole decorator (mode 16 at 0xAF) stamps bits 4–7 with 0xA, mode 25
+    /// then passes there; the structure (mode 16 at 0x0F, the albedo stage's
+    /// 0 here) clears them over a decorator (the control: it is not
+    /// composited), and a faded decorator under a stipple pattern above its
+    /// nibble fails (the dissolve).
     #[test]
-    fn mode_nine_stamps_what_mode_twenty_five_finds() {
-        let stamp = h4_stencil_mode(9).state();
-        assert_eq!(stamp.front.compare, wgpu::CompareFunction::Always);
-        assert_eq!(stamp.front.pass_op, wgpu::StencilOperation::Replace);
-        let stamped = (0x0Fu32 & !stamp.write_mask) | (DECORATOR_STENCIL_REFERENCE & stamp.write_mask);
+    fn decorators_stamp_what_stage_twelve_finds() {
+        let decorator = h4_stencil_mode(16).state();
+        assert_eq!((decorator.read_mask, decorator.write_mask), (0x0F, 0xF0));
+        let stamped = apply(&decorator, DECORATOR_STENCIL_REFERENCE, 0).expect("bits 0–3 0: a whole decorator draws");
+        assert_eq!(stamped, 0xA0);
         let test = h4_stencil_mode(25).state();
         assert_eq!((test.write_mask, test.front.compare), (0, wgpu::CompareFunction::Equal));
-        let passes = |value: u32| (value & test.read_mask) == (COMPOSITE_STENCIL_REFERENCE & test.read_mask);
-        assert!(passes(stamped), "a decorator pixel is composited");
-        assert!(!passes(0), "the control: an unstamped pixel keeps its static lighting");
-        assert!(!passes(0x20), "bit 5 alone is not a single-pass pixel");
-        assert_eq!(decorator_state(false).stencil, h4_stencil_mode(9));
+        assert!(apply(&test, COMPOSITE_STENCIL_REFERENCE, stamped).is_some(), "a decorator pixel is composited");
+        assert!(apply(&test, COMPOSITE_STENCIL_REFERENCE, 0).is_none(), "an unstamped pixel keeps its static lighting");
+        for reference in [0x0F, 0] {
+            let over = apply(&albedo_stencil().state(), reference, stamped).expect("the structure draws over it");
+            assert!(apply(&test, COMPOSITE_STENCIL_REFERENCE, over).is_none(), "structure over a decorator is not composited");
+        }
+        // Over the stipple pattern the structure needs its own 0x0F (the
+        // control: reference 0 fails where the pattern is above 0).
+        assert!(apply(&albedo_stencil().state(), ALBEDO_STENCIL_REFERENCE, 9).is_some());
+        assert!(apply(&albedo_stencil().state(), 0, 9).is_none());
+        assert_eq!((0..8).flat_map(|y| (0..8).map(move |x| stipple_pattern(x, y))).collect::<std::collections::BTreeSet<_>>().len(), 16, "the pattern holds all 16 levels");
+        assert_eq!((stipple_pattern(0, 0), stipple_pattern(1, 0), stipple_pattern(0, 1), stipple_pattern(0, 2)), (0, 8, 1 | 4 | 8, 1 | 2));
+        // A decorator faded to 0x7F (nibble 7) on stipple value 9 fails;
+        // the inverted next LOD (mode 20) passes there.
+        assert!(apply(&decorator, 0xA7, 9).is_none());
+        assert!(apply(&h4_stencil_mode(20).state(), 0xA7, 9).is_some());
+        assert_eq!(decorator_state(false).stencil, h4_stencil_mode(16));
         assert_eq!(decorator_state(true).cull, CullKey::NONE);
         assert_eq!(decorator_state(false).write_mask[1], 0, "only the albedo is written");
         assert_eq!(composite_state().depth_compare.function(), wgpu::CompareFunction::Always, "z mode 2: no depth test");
@@ -598,20 +1056,70 @@ mod tests {
         assert_eq!(decorator_sun(None), ([0.0, 0.0, 1.0, 1.0], [0.0; 4]));
     }
 
-    /// `Base` draws to `end point0`, within the block cull of `end point3`;
-    /// with neither, always (the control: a later LOD's end does not extend
-    /// the base model).
+    /// `render_decorators`' LOD choice: LOD 0 whole when its end is 0; else
+    /// the first level whose scaled end is past the distance, its fade, the
+    /// next level past its start; nothing past the last; the block cull (the
+    /// controls: a nearer block keeps LOD 0, a closer one is not culled).
     #[test]
-    fn the_base_model_draws_to_its_first_end() {
-        let mut def = ReachDecoratorSetDefinition::default();
-        assert_eq!(block_draw_distance(&def, 0.0, 2.0), None);
-        def.lods[0].end = 30.0;
-        def.lods[3].end = 100.0;
-        assert_eq!(block_draw_distance(&def, 0.0, 2.0), Some(30.0));
-        def.lods[0].end = 0.0;
-        assert_eq!(block_draw_distance(&def, 0.5, 2.0), Some(51.0), "(1 − early)(radius + end3)");
-        def.lods[0].end = 200.0;
-        assert_eq!(block_draw_distance(&def, 0.0, 2.0), Some(102.0));
+    fn lods_follow_render_decorators() {
+        let mut lods = DecoratorLods::default();
+        assert_eq!(decorator_lod(&lods, 1e6, 1.0), Some((0, 1.0, false)));
+        lods.starts = [10.0, 30.0, 60.0, 90.0];
+        lods.ends = [20.0, 50.0, 80.0, 100.0];
+        assert_eq!(decorator_lod(&lods, 5.0, 1.0), Some((0, 1.0, false)));
+        let (n, fade, next) = decorator_lod(&lods, 15.0, 1.0).unwrap();
+        assert_eq!((n, next), (0, true));
+        assert!((fade - 0.5).abs() < 1e-6);
+        assert_eq!(decorator_lod(&lods, 40.0, 1.0).map(|c| (c.0, c.2)), Some((1, true)));
+        assert_eq!(decorator_lod(&lods, 39.0, 2.0).map(|c| c.0), Some(0), "S 2 doubles every distance");
+        assert_eq!(decorator_lod(&lods, 120.0, 1.0), None);
+        assert!(block_culled(&lods, 2.0, 103.0, 1.0) && !block_culled(&lods, 2.0, 101.0, 1.0));
+        lods.early_cull = 0.5;
+        assert!(block_culled(&lods, 2.0, 52.0, 1.0));
+        // At fade 0.5 (byte 127, nibble 7) LOD 0 draws in mode 16 and LOD 1
+        // inverted in mode 20, both at 0xA7; LOD 2 not (the control).
+        let half = decorator_lod(&DecoratorLods { starts: [10.0, 0.0, 0.0, 0.0], ends: [20.0, 0.0, 0.0, 0.0], early_cull: 0.0 }, 15.0, 1.0);
+        assert_eq!(lod_draw(0, half), Some((false, 0xA7)));
+        assert_eq!(lod_draw(1, half), Some((true, 0xA7)));
+        assert_eq!(lod_draw(2, half), None);
+        assert_eq!(lod_draw(0, Some((0, 1.0, false))), Some((false, 0xAF)));
+        assert_eq!(lod_draw(1, Some((0, 1.0, false))), None);
+        assert_eq!(lod_draw(0, None), None);
+    }
+
+    /// `f` and `S`: a 1920×1080 view of 78° vertical fov gives tan(39°)
+    /// (both integer quotients 1); 1280×720 the same quotients (1 + 1); 800
+    /// wide and 600 high 1 + 2 (the control: a float division would differ).
+    #[test]
+    fn the_fov_scale_divides_as_integers() {
+        let view = |w, h| crate::app::model_preview::next::camera::FreeCamera { fov_y: 78f32.to_radians(), ..Default::default() }.view([w, h]);
+        let t = 39f32.to_radians().tan();
+        assert!((fov_pixel_linear_scale(&view(1920, 1080)) - t).abs() < 1e-4);
+        assert!((fov_pixel_linear_scale(&view(1280, 720)) - t).abs() < 1e-4);
+        assert!((fov_pixel_linear_scale(&view(800, 600)) - 1.5 * t).abs() < 1e-4);
+        assert!((lod_scale(1.0, t) - 1.0 / (1.718_672_9 * t)).abs() < 1e-5);
+        assert_eq!(lod_scale(1.0, 0.1), 1.0 / 0.785);
+    }
+
+    /// The wind's clock: with no functions it holds still and its first
+    /// constant carries `1/gust size`; the time steps to the view's and a
+    /// step is cut at 1024 s.
+    #[test]
+    fn the_wind_scrolls_against_its_direction() {
+        let still = H4Wind { gust_size: 4.0, ..H4Wind::default() };
+        let mut clock = H4WindClock::default();
+        clock.advance(&still, 1.0);
+        let [data, data2] = clock.constants(&still);
+        assert_eq!((data[0], data[1], data[2]), (0.0, 0.0, 0.25));
+        assert_eq!((data2[0], data2[1], data2[2]), (0.0, 0.0, 0.0));
+        assert!((data2[3] - 1.0).abs() < 0.04, "t: whole steps to 1 s");
+        // A step past 1024 s is cut to 1024 (`update`'s clamp).
+        let mut long = H4WindClock::default();
+        long.step(&still, 5000.0);
+        assert_eq!(long.time, 1024.0);
+        // The speed feeds the rest ÷ 6.818182 ÷ 200: 1363.6364 → 1.
+        assert!((wind_speed_input(1363.636_4) - 1.0).abs() < 1e-4);
+        assert_ne!(wind_speed_input(1.0), 1.0);
     }
 
     /// The explicit table is the game's seven, in `render shader` order.

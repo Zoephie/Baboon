@@ -21,10 +21,66 @@
 //!   world = forward·(1.5·d·x) + left·(1.5·d·widen·y) + up·z + (camera x,
 //!   camera y, height − d·`dynamic height bias`).
 //!
-//! `[inferred]`: the view's fov the matrix reads (`0x1B9C8C0`) is taken as
-//! the vertical one, and `sub_91C330` (×1.5 on the screen ratio) as false.
+//! Both points LV-2 left inferred are read (MCC `halo2_tag_test`, H2-D):
+//!
+//! - the view's fov (`0x1B9C8C0`, view `+40`) is the **vertical** one: the
+//!   lens flares (`sub_952F70`) turn it horizontal as `2·atan(tan(fov·½) ·
+//!   width/height)`, the rectangle's shorts being top, left, bottom, right;
+//! - `sub_91C330` (×1.5 on the screen ratio) is the resolution table's
+//!   widescreen flag (`rasterizer_settings.cpp`'s `g_supported_resolutions`
+//!   at `0xEB9AA0`, set by `sub_910280` from `sub_911F40`): nonzero for every
+//!   resolution but the 4:3 and 5:4 ones, an unlisted one included
+//!   ([`widescreen`]). The view's pixel size stands for the display
+//!   resolution `[inferred]`.
+//!
+//! **The draw** (`render_water` M `0x6B77A0`): the shader's render layer 3,
+//! its first pass, implementation 0 ([`water_pass`]), through classification
+//! 1 of the pass's vertex shader (`water`, `_XFORM` = c50–c52, the
+//! matrix above), with an all-zero lighting record. Its constants:
+//!
+//! - pixel c0–c2 (`render_water` itself): the 2×2 of a turn about world up
+//!   (`sub_4BA880`, axis `0xBABFB0` = (0, 0, 1)) by `atan2(forward.x,
+//!   forward.y) + rotate_offset` (the x87 `_CIatan2` of the camera forward's
+//!   x over its y), stored `(m00, m01, m10, m11)` = `(cos, sin, −sin, cos)`,
+//!   times the reflection bump scale, −refraction bump scale and fresnel
+//!   scale; c3 the horizon colour, `w` 1;
+//! - vertex c21–c25 (`render_water_set_constants` M `0x6B8060`, read from
+//!   its disassembly): **c21 = `xmmword_CC5BF0` = (1, −1, −1, ½)**, the
+//!   screen projection's signs (`oT1 = ((x + w), (w − y)) / 2w`); c22 =
+//!   `(center.x, −center.y, 1/extents.x, 1/extents.y)` (an extent ≤ 1e-4
+//!   kept as it is); c23 = the sun `(cos h·sin p, sin h·sin p, cos p)·½ + ½`,
+//!   `w` `0x3EFE76C9` (pitch from the zenith); c24 the fog ramp `(1/(f − n),
+//!   −n/(f − n), 0, 0)` with `n, f = fog near, far / farz × the view's far
+//!   clip` when farz, near, far and `far − near` all exceed 1e-4, else 0;
+//!   c25 the sun spot colour, `w` 1. [`water_vertex_rows`],
+//!   [`water_pixel_constants`].
+//! - Textures: extern 19 `GLOBAL water reflection` is target 21, cleared to
+//!   the horizon colour and the sky drawn into it mirrored about the plane;
+//!   extern 20 `GLOBAL water refraction` the frame copy. The mirrored sky is
+//!   not drawn: the reflection binds the target's clear colour alone (a
+//!   divergence, notes-lv-2-halo2.md).
+//!
+//! The `+ c[18 + n]` rows the vertex shader reads besides (c20, c23's
+//! neighbours) are the pass's texture rows, written before the water's own
+//! `[inferred: the order of the pass's row writes against
+//! render_water_set_constants']`.
+
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use blam_sim::render::render_water_halo2::Halo2Water;
+use blam_tags::TagStruct;
+use blam_tags::bitmap::SubresourceOrder;
+
+use super::decorators::{DecoratorVertex, decorator_layout};
+use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer, animation_function};
+use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
+use crate::app::model_preview::next::camera::View;
+use crate::app::model_preview::next::gpu::{Filter, SamplerState, TextureKind};
+use crate::app::model_preview::next::scene::material::MaterialTexture;
+use crate::app::model_preview::next::scene::{Aabb, MeshDesc, MeshPart};
 
 /// Vertices a grid row holds.
 pub const ROW: usize = 29;
@@ -83,6 +139,48 @@ pub struct WaterCamera {
     pub fov_y: f32,
     /// Width over height.
     pub aspect: f32,
+    /// The resolution's widescreen flag (`sub_91C330`, [`widescreen`]).
+    pub widescreen: bool,
+}
+
+impl WaterCamera {
+    /// `view`'s: its eye and forward, the vertical fov of its projection
+    /// (`2·atan(1 / p₁₁)`), its pixel ratio and flag.
+    pub fn of(view: &View) -> WaterCamera {
+        let p11 = view.projection[1][1];
+        let fov_y = if p11 != 0.0 { 2.0 * (1.0 / p11).atan() } else { 1.0 };
+        let [w, h] = view.size;
+        WaterCamera { position: view.position, forward: view.forward, fov_y, aspect: w as f32 / h.max(1) as f32, widescreen: widescreen(view.size) }
+    }
+}
+
+/// `g_supported_resolutions` (`0xEB9AA0`): width, height and flag; an
+/// unlisted resolution takes the last entry's flag, 3.
+pub const SUPPORTED_RESOLUTIONS: [(u32, u32, u32); 16] = [
+    (800, 600, 0),
+    (1024, 768, 0),
+    (1152, 720, 2),
+    (1280, 720, 1),
+    (1280, 960, 0),
+    (1280, 1024, 0),
+    (1280, 1080, 1),
+    (1408, 792, 1),
+    (1408, 1056, 0),
+    (1536, 864, 1),
+    (1600, 900, 1),
+    (1600, 1200, 0),
+    (1680, 1050, 2),
+    (1920, 1080, 1),
+    (1920, 1200, 2),
+    (3840, 2160, 1),
+];
+
+/// The flag an unlisted resolution reads (entry 16 of the table).
+pub const UNLISTED_RESOLUTION_FLAG: u32 = 3;
+
+/// `sub_911F40` → `sub_91C330`: whether the resolution's flag is nonzero.
+pub fn widescreen(size: [u32; 2]) -> bool {
+    SUPPORTED_RESOLUTIONS.iter().find(|(w, h, _)| [*w, *h] == size).map_or(UNLISTED_RESOLUTION_FLAG, |(_, _, flag)| *flag) != 0
 }
 
 /// The grid's placement for `camera` (module doc), as a scene transform:
@@ -100,7 +198,8 @@ pub fn water_transform(water: &Halo2Water, camera: &WaterCamera) -> [f32; 12] {
     let fov = if water.fov == 0.0 { 1.0 } else { water.fov };
     let aspect = if water.aspect == 0.0 { 4.0 / 3.0 } else { water.aspect };
     let slope = (fov * 0.5).tan() * aspect;
-    let view = (camera.fov_y * 0.5).min(0.780_685_8).tan() * camera.aspect;
+    let ratio = if camera.widescreen { camera.aspect * 1.5 } else { camera.aspect };
+    let view = (camera.fov_y * 0.5).min(0.780_685_8).tan() * ratio;
     let widen = if view > slope { view * 1.13 / slope } else { 1.0 };
     let (sx, sy) = (1.5 * d, 1.5 * d * widen);
     [
@@ -117,6 +216,185 @@ pub fn water_transform(water: &Halo2Water, camera: &WaterCamera) -> [f32; 12] {
         camera.position[1],
         water.height - d * water.dynamic_height_bias,
     ]
+}
+
+/// The first vertex constant `render_water_set_constants` writes.
+pub const WATER_FIRST_ROW: usize = 21;
+
+/// c21, `xmmword_CC5BF0`.
+pub const WATER_SCREEN_ROW: [f32; 4] = [1.0, -1.0, -1.0, 0.5];
+
+/// c23's `w`, `0x3EFE76C9`.
+pub const WATER_SUN_W: f32 = f32::from_bits(0x3EFE_76C9);
+
+/// The water's limit on its divisors (`dword_BAC9F8`).
+const WATER_EPSILON: f32 = 1e-4;
+
+/// `render_water_set_constants`' c21–c25 (module doc); `z_far` is the
+/// view's far clip (`0x1B9C8DC`).
+pub fn water_vertex_rows(water: &Halo2Water, z_far: f32) -> [[f32; 4]; 5] {
+    let eps = WATER_EPSILON;
+    let reciprocal = |v: f32| if v > eps { 1.0 / v } else { v };
+    let c22 = [water.center[0], -water.center[1], reciprocal(water.extents[0]), reciprocal(water.extents[1])];
+    let (sh, ch) = water.sun_dir_heading.sin_cos();
+    let (sp, cp) = water.sun_dir_pitch.sin_cos();
+    let c23 = [ch * sp * 0.5 + 0.5, sh * sp * 0.5 + 0.5, cp * 0.5 + 0.5, WATER_SUN_W];
+    let (near, far, farz) = (water.fog_near, water.fog_far, water.farz);
+    let c24 = if farz > eps && near > eps && far > eps && far - near > eps {
+        let (n, f) = (near / farz * z_far, far / farz * z_far);
+        [1.0 / (f - n), -(n / (f - n)), 0.0, 0.0]
+    } else {
+        [0.0; 4]
+    };
+    let [r, g, b] = water.sun_spot_color;
+    [WATER_SCREEN_ROW, c22, c23, c24, [r, g, b, 1.0]]
+}
+
+/// `render_water`'s pixel c0–c3 for a camera looking along `forward`
+/// (module doc).
+pub fn water_pixel_constants(water: &Halo2Water, forward: [f32; 3]) -> [[f32; 4]; 4] {
+    let angle = forward[0].atan2(forward[1]) + water.rotate_offset;
+    let (sin, cos) = angle.sin_cos();
+    let turn = [cos, sin, -sin, cos];
+    let scaled = |k: f32| turn.map(|v| v * k);
+    let [r, g, b] = water.horizon_color;
+    [scaled(water.reflection_bump_scale), scaled(-water.refraction_bump_scale), scaled(water.fresnel_scale), [r, g, b, 1.0]]
+}
+
+/// The grid as a mesh of the translated stages' vertex (only `POSITION0`
+/// read), drawn with `parts`; it follows the camera, so its bounds are the
+/// world's.
+pub fn water_mesh(water: &Halo2Water, parts: Vec<MeshPart>) -> MeshDesc {
+    let (vertices, indices) = water_grid(water);
+    let mut bytes = Vec::with_capacity(vertices.len() * super::decorators::DECORATOR_STRIDE as usize);
+    for position in &vertices {
+        DecoratorVertex { position: *position, ..DecoratorVertex::default() }.write(&mut bytes);
+    }
+    let count = indices.len() as u32;
+    let parts = parts.into_iter().map(|p| MeshPart { index_start: 0, index_count: count, ..p }).collect();
+    MeshDesc { layout: decorator_layout(), vertices: Arc::from(bytes), indices: Arc::from(indices), parts, streams: Vec::new(), bounds: Aabb { min: [-1.0e5; 3], max: [1.0e5; 3] } }
+}
+
+/// A 1×1 colour: the reflection target holding its clear colour.
+struct ClearColour([u8; 4]);
+
+impl TextureSource for ClearColour {
+    fn load(&self) -> Result<OwnedTexture, String> {
+        Ok(OwnedTexture::Raw { format: wgpu::TextureFormat::Rgba8Unorm, kind: TextureKind::D2, width: 1, height: 1, mips: 1, order: SubresourceOrder::ChainMajor, bytes: self.0.to_vec() })
+    }
+}
+
+/// The reflection target as the draw finds it without the mirrored sky:
+/// cleared to the horizon colour (`sub_4B7E50`, a byte a channel).
+pub fn reflection_texture(water: &Halo2Water) -> MaterialTexture {
+    let [r, g, b] = water.horizon_color.map(|c| (c.clamp(0.0, 1.0) * 255.0) as u8);
+    let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
+    MaterialTexture { key: TextureKey::new(&format!("<halo2 water reflection {r} {g} {b}>"), 0), sampler, source: Arc::new(ClearColour([r, g, b, 255])) }
+}
+
+/// The water's pass (`render_water`: layer 3, its first pass,
+/// implementation 0) with its vertex shader's classification 1 translated,
+/// and the texture stages bound to `GLOBAL water reflection`.
+pub(in crate::app::model_preview) fn water_pass(reader: &TagReader, shader_path: &str) -> Result<(Dx9DrawPass, Vec<u32>), String> {
+    use crate::app::model_preview::h2::shader::decorator_stage::{DecoratorSlot, decorator_vertex_source};
+    use crate::app::model_preview::h2::shader::{prepare_draw_pass, resolve_h2_layer_passes};
+    let shader = reader.load(shader_path, "shader", *b"shad").map_err(|e| format!("{shader_path}: {e}"))?;
+    let load = |p: &str, extension: &str, group: &[u8; 4]| reader.load(p, extension, *group).ok();
+    let passes = resolve_h2_layer_passes(&shader, load, Dx9Layer::Lightmap.tag_name(), 0)?;
+    let pass = passes.first().ok_or_else(|| format!("{shader_path}: no render layer 3 pass"))?;
+    let kit = reader.source.loose_root().ok_or("not a loose kit: no pixel shader sources")?;
+    let file = kit.join("rasterizer").join("pixel_shaders_dx9").join(pass.pixel_shader_file());
+    let psh = String::from_utf8_lossy(&std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?).into_owned();
+    // Classification 1 (`_XFORM` from c50–c52): `decorator_vertex_source`
+    // translates any vertex shader's element by its slot, Rigid being 1.
+    let source = decorator_vertex_source(reader, &pass.vertex_shader, DecoratorSlot::Rigid)?;
+    let stage = Dx9VertexStage::from_path(&pass.vertex_shader).unwrap_or(Dx9VertexStage::Default);
+    let root = shader.root();
+    let specular = root.read_real("lightmap specular brightness").unwrap_or(1.0);
+    let mut cases = HashMap::from(["specular", "lightmap"].map(|name| (format!("{name}_type"), root.read_int_any(&format!("{name} type")).unwrap_or(0) as i32)));
+    cases.insert("light_definition_specular_enabled".to_owned(), 1);
+    cases.insert("light_diffuse_contrast".to_owned(), Dx9Layer::Lightmap.diffuse_contrast());
+    let template = root.read_tag_ref_path("template").filter(|p| !p.is_empty()).and_then(|t| reader.load(&t, "shader_template", *b"stem").ok());
+    let scales = BitmapScales::read(root, template.as_ref().map(|t| t.root()));
+    let drawn = prepare_draw_pass(
+        pass,
+        &psh,
+        cases,
+        specular,
+        |p, kind| crate::app::model_preview::materials::decode_image(reader, p, kind, 0).map(Arc::new),
+        |name| scales.scale(name),
+        Some((stage, source)),
+    )
+    .map_err(|e| format!("{}: {e}", pass.path))?;
+    // The reflection's stages, by the pass tag's own extern names.
+    let mut reflection = Vec::new();
+    if let Ok(tag) = reader.load(&pass.path, "shader_pass", *b"spas") {
+        let implementation = tag.root().field("implementations").and_then(|f| f.as_block()).and_then(|b| b.element(pass.implementation));
+        if let Some(textures) = implementation.as_ref().and_then(|i| i.field("textures")).and_then(|f| f.as_block()) {
+            for (slot, texture) in textures.iter().enumerate() {
+                if texture.read_enum_option("source extern").as_deref() == Some("GLOBAL water reflection") {
+                    reflection.push(slot as u32);
+                }
+            }
+        }
+    }
+    Ok((drawn, reflection))
+}
+
+/// Each parameter's tiling: the shader's own animation over the
+/// template's `bitmap scale` (`level_resolve`'s rule, which is
+/// `resolve.rs`' `h2_bitmap_scale`).
+struct BitmapScales {
+    authored: HashMap<String, [Option<f32>; 2]>,
+    defaults: HashMap<String, f32>,
+}
+
+impl BitmapScales {
+    fn read(shader: TagStruct<'_>, template: Option<TagStruct<'_>>) -> Self {
+        let mut authored = HashMap::new();
+        if let Some(block) = shader.field("parameters").and_then(|f| f.as_block()) {
+            for parameter in block.iter() {
+                let Some(name) = parameter.read_string_id("name") else { continue };
+                if authored.contains_key(&name) {
+                    continue;
+                }
+                let Some(properties) = parameter.field("animation properties").and_then(|f| f.as_block()) else { continue };
+                let value_of = |kind: &str| {
+                    (0..properties.len())
+                        .filter_map(|index| properties.element(index))
+                        .find(|property| property.read_enum_option("type").as_deref() == Some(kind))
+                        .and_then(|property| Some(animation_function(&property)?.evaluate(0.0, 0.0)))
+                        .filter(|value| value.is_finite())
+                };
+                let uniform = value_of("bitmap scale uniform");
+                let axes = [value_of("bitmap scale x").or(uniform), value_of("bitmap scale y").or(uniform)];
+                if axes.iter().any(Option::is_some) {
+                    authored.insert(name, axes);
+                }
+            }
+        }
+        let mut defaults = HashMap::new();
+        if let Some(categories) = template.and_then(|t| t.field("categories")).and_then(|f| f.as_block()) {
+            for category in categories.iter() {
+                let Some(block) = category.field("parameters").and_then(|f| f.as_block()) else { continue };
+                for parameter in block.iter() {
+                    if let Some(name) = parameter.read_string_id("name") {
+                        defaults.entry(name).or_insert_with(|| parameter.read_real("bitmap scale").unwrap_or(0.0));
+                    }
+                }
+            }
+        }
+        Self { authored, defaults }
+    }
+
+    fn scale(&self, name: &str) -> [f32; 2] {
+        let positive = |scale: f32| (scale.is_finite() && scale > 0.0).then_some(scale);
+        let inherited = self.defaults.get(name).copied().and_then(positive).unwrap_or(1.0);
+        match self.authored.get(name) {
+            Some([x, y]) => [x.and_then(positive).unwrap_or(inherited), y.and_then(positive).unwrap_or(inherited)],
+            None => [inherited, inherited],
+        }
+    }
 }
 
 #[cfg(test)]
@@ -156,14 +434,106 @@ mod tests {
     #[test]
     fn the_matrix_follows_render_water_update_mesh() {
         let water = kit_like();
-        let camera = WaterCamera { position: [10.0, 20.0, 7.0], forward: [0.6, 0.0, -0.8], fov_y: 1.0, aspect: 16.0 / 9.0 };
+        let camera = WaterCamera { position: [10.0, 20.0, 7.0], forward: [0.6, 0.0, -0.8], fov_y: 1.0, aspect: 16.0 / 9.0, widescreen: false };
         let t = water_transform(&water, &camera);
         assert!((t[0] - 7.5).abs() < 1e-4 && t[2].abs() < 1e-6, "forward horizontal × 1.5·d (d = 5)");
         assert_eq!(&t[9..], &[10.0, 20.0, 2.0][..]);
         let narrow = water_transform(&water, &WaterCamera { fov_y: 0.3, aspect: 1.0, ..camera });
         assert!((narrow[4] - 7.5).abs() < 1e-4, "widen 1: left × 1.5·d");
         assert!(t[4] > narrow[4], "a wide view widens the grid");
+        // The widescreen flag widens by 1.5 on the ratio (the control: off
+        // above).
+        let wide = water_transform(&water, &WaterCamera { widescreen: true, ..camera });
+        assert!(wide[4] > t[4], "the widescreen ratio widens further");
         let biased = water_transform(&Halo2Water { dynamic_height_bias: 0.1, ..water.clone() }, &camera);
         assert!((biased[11] - 1.5).abs() < 1e-5);
+    }
+
+    /// c21 is `xmmword_CC5BF0`; c22 negates the centre's y and inverts the
+    /// extents (one under the limit kept); c23 measures the pitch from the
+    /// zenith (the control: pitch 0 puts the sun overhead, ½ + ½); c24 is
+    /// the linear ramp in view depth, zero when a term is missing.
+    #[test]
+    fn the_vertex_rows_follow_render_water_set_constants() {
+        let water = Halo2Water { center: [2.0, 3.0], extents: [4.0, 0.0], fog_near: 10.0, fog_far: 50.0, farz: 100.0, sun_spot_color: [0.1, 0.2, 0.3], ..kit_like() };
+        let rows = water_vertex_rows(&water, 1000.0);
+        assert_eq!(rows[0], [1.0, -1.0, -1.0, 0.5]);
+        assert_eq!(rows[1], [2.0, -3.0, 0.25, 0.0]);
+        assert_eq!(&rows[2][..3], &[0.5, 0.5, 1.0][..], "pitch 0: overhead");
+        assert!((rows[2][3] - 0.497).abs() < 1e-3);
+        let tilted = water_vertex_rows(&Halo2Water { sun_dir_pitch: std::f32::consts::FRAC_PI_2, ..water.clone() }, 1000.0);
+        assert!((tilted[2][0] - 1.0).abs() < 1e-5 && (tilted[2][2] - 0.5).abs() < 1e-5, "pitch ½π, heading 0: along +x");
+        // n = 100, f = 500: w = n → 0, w = f → 1.
+        let [a, b, _, _] = rows[3];
+        assert!((a * 100.0 + b).abs() < 1e-5 && (a * 500.0 + b - 1.0).abs() < 1e-5);
+        assert_eq!(water_vertex_rows(&Halo2Water { fog_near: 0.0, ..water.clone() }, 1000.0)[3], [0.0; 4]);
+        assert_eq!(rows[4], [0.1, 0.2, 0.3, 1.0]);
+    }
+
+    /// The pixel bump matrices turn by `atan2(forward.x, forward.y)` plus
+    /// the offset: looking along +y is no turn (the control: along +x a
+    /// quarter turn); the refraction's is negated.
+    #[test]
+    fn the_pixel_constants_follow_render_water() {
+        let water = Halo2Water { reflection_bump_scale: 2.0, refraction_bump_scale: 1.0, fresnel_scale: 3.0, horizon_color: [0.5, 0.25, 0.0], ..kit_like() };
+        let along_y = water_pixel_constants(&water, [0.0, 1.0, 0.0]);
+        assert!((along_y[0][0] - 2.0).abs() < 1e-6 && along_y[0][1].abs() < 1e-6);
+        assert!((along_y[1][0] + 1.0).abs() < 1e-6 && (along_y[2][3] - 3.0).abs() < 1e-6);
+        let along_x = water_pixel_constants(&water, [1.0, 0.0, 0.0]);
+        assert!((along_x[0][1] - 2.0).abs() < 1e-5 && (along_x[0][2] + 2.0).abs() < 1e-5, "{:?}", along_x[0]);
+        assert_eq!(along_y[3], [0.5, 0.25, 0.0, 1.0]);
+    }
+
+    /// The table: 4:3 and 5:4 resolutions are not widescreen, 16:9 and
+    /// 16:10 are, and an unlisted one is (flag 3).
+    #[test]
+    fn widescreen_follows_the_resolution_table() {
+        assert!(!widescreen([1024, 768]) && !widescreen([1280, 1024]));
+        assert!(widescreen([1920, 1080]) && widescreen([1680, 1050]));
+        assert!(widescreen([640, 360]) && widescreen([1000, 1000]));
+    }
+
+    /// The grid as a mesh: one vertex a grid point, the parts spanning
+    /// every index.
+    #[test]
+    fn the_mesh_holds_the_grid() {
+        let water = kit_like();
+        let (vertices, indices) = water_grid(&water);
+        let mesh = water_mesh(&water, Vec::new());
+        assert_eq!(mesh.vertices.len(), vertices.len() * super::super::decorators::DECORATOR_STRIDE as usize);
+        assert_eq!(mesh.indices.len(), indices.len());
+        let x = f32::from_le_bytes(mesh.vertices[0..4].try_into().unwrap());
+        assert_eq!(x, vertices[0][0]);
+    }
+
+    /// With `BLAM_TEST_H2EK`: Zanzibar's water shader resolves its layer-3
+    /// pass with the translated classification, binds the reflection at a
+    /// stage, and links through `link_translated` (the control: a shader
+    /// that does not exist is refused).
+    #[test]
+    fn kit_water_pass_links() {
+        use crate::core::game::GameId;
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo2) else {
+            eprintln!("kit_water_pass_links: kit skipped (no Halo 2 kit)");
+            return;
+        };
+        let reader = TagReader::new(&source);
+        let Ok(bsp) = reader.load("scenarios\\multi\\zanzibar\\zanzibar", "scenario_structure_bsp", *b"sbsp") else {
+            eprintln!("kit_water_pass_links: no zanzibar bsp");
+            return;
+        };
+        let water = Halo2Water::read(&bsp.root()).expect("zanzibar draws water definition 0");
+        let shader = water.shader.as_ref().expect("a water shader").path.clone();
+        let (pass, reflection) = water_pass(&reader, &shader).unwrap_or_else(|why| panic!("{why}"));
+        eprintln!("NOTE water {shader}: reflection stages {reflection:?}, {} textures", pass.textures.len());
+        assert!(!reflection.is_empty(), "the reflection extern is bound at a stage");
+        let stages = super::super::shaders::link_translated(pass.vertex_source.as_deref().expect("translated"), pass.fragment.glsl()).unwrap_or_else(|why| panic!("{why}"));
+        use crate::app::model_preview::next::cache::shaders::StageSource;
+        use crate::core::hlsl::emit::Stage;
+        for (stage, kind) in [(&stages.vertex, Stage::Vertex), (&stages.fragment, Stage::Pixel)] {
+            let StageSource::Glsl { source, .. } = &stage.source else { panic!("not GLSL") };
+            crate::core::hlsl::wgpu_tests::naga_check(source, kind).unwrap_or_else(|why| panic!("{kind:?}: {why}"));
+        }
+        assert!(water_pass(&reader, "shaders\\none\\such").is_err());
     }
 }

@@ -181,12 +181,50 @@ pub fn h2_pass_state(pass: &Dx9DrawPass, show_backfaces: bool) -> (PassState, Op
 /// image): the game's slots, `+X +Y -X -Y +Z -Z` (as B-5's uploads).
 const CUBE_STORAGE_ORDER: [usize; 6] = [0, 2, 1, 3, 4, 5];
 
+/// How a generated level rounds a box sum that falls exactly on a half
+/// (`sum % 4 == 2`). The GL preview's `glGenerateMipmap` breaks those ties
+/// its own way (lead's measurement, notes-lv-2-halo2.md): the gate draws
+/// with [`MipTies::Up`] and, below its bar, again with the other two, to
+/// show how much of the difference the chain carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MipTies {
+    /// `(sum + 2) / 4`, Halo 3's `next_level`: what draws.
+    Up,
+    /// `(sum + 1) / 4`.
+    Down,
+    /// To the even result.
+    Even,
+}
+
+/// `level` (`width` × `height` RGBA8) box-filtered to the next level,
+/// breaking ties by `ties`.
+fn next_level_tied(level: &[u8], width: usize, height: usize, ties: MipTies) -> (Vec<u8>, usize, usize) {
+    if ties == MipTies::Up {
+        return next_level(level, width, height, ImageTexels::Linear);
+    }
+    let (w, h) = ((width / 2).max(1), (height / 2).max(1));
+    let mut out = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let xs = [(2 * x).min(width - 1), (2 * x + 1).min(width - 1)];
+            let ys = [(2 * y).min(height - 1), (2 * y + 1).min(height - 1)];
+            for channel in 0..4 {
+                let sum: u32 = ys.iter().flat_map(|&sy| xs.iter().map(move |&sx| u32::from(level[(sy * width + sx) * 4 + channel]))).sum();
+                let (quotient, rest) = (sum / 4, sum % 4);
+                let up = rest > 2 || (rest == 2 && ties == MipTies::Even && quotient % 2 == 1);
+                out[(y * w + x) * 4 + channel] = (quotient + u32::from(up)) as u8;
+            }
+        }
+    }
+    (out, w, h)
+}
+
 /// `rgba` and a generated chain to 1×1, as `glGenerateMipmap` box-filters.
-fn chain(rgba: &[u8], width: usize, height: usize) -> (Vec<u8>, u32) {
+fn chain(rgba: &[u8], width: usize, height: usize, ties: MipTies) -> (Vec<u8>, u32) {
     let mut bytes = rgba.to_vec();
     let (mut level, mut w, mut h, mut mips) = (rgba.to_vec(), width, height, 1);
     while w > 1 || h > 1 {
-        let (next, nw, nh) = next_level(&level, w, h, ImageTexels::Linear);
+        let (next, nw, nh) = next_level_tied(&level, w, h, ties);
         bytes.extend_from_slice(&next);
         (level, w, h) = (next, nw, nh);
         mips += 1;
@@ -198,6 +236,7 @@ fn chain(rgba: &[u8], width: usize, height: usize) -> (Vec<u8>, u32) {
 /// chain (a volume keeps one level here).
 struct H2ImageSource {
     image: Arc<Image>,
+    ties: MipTies,
 }
 
 impl TextureSource for H2ImageSource {
@@ -209,13 +248,13 @@ impl TextureSource for H2ImageSource {
         let order = SubresourceOrder::ChainMajor;
         Ok(match &*self.image {
             Image::Flat(image) => {
-                let (bytes, mips) = chain(&image.rgba, image.width, image.height);
+                let (bytes, mips) = chain(&image.rgba, image.width, image.height, self.ties);
                 OwnedTexture::Raw { format, kind: TextureKind::D2, width: image.width as u32, height: image.height as u32, mips, order, bytes }
             }
             Image::Cube { size, faces } => {
                 let (mut bytes, mut mips) = (Vec::new(), 1);
                 for face in CUBE_STORAGE_ORDER {
-                    let (face_bytes, face_mips) = chain(&faces[face], *size, *size);
+                    let (face_bytes, face_mips) = chain(&faces[face], *size, *size, self.ties);
                     bytes.extend(face_bytes);
                     mips = face_mips;
                 }
@@ -281,7 +320,8 @@ fn solid(kind: InterfaceTextureKind, rgba: [u8; 4]) -> MaterialTexture {
 }
 
 /// What a dx9 unit is bound to in the GL preview, as a material texture.
-fn unit_texture(source: Option<&Dx9TextureSource>, kind: InterfaceTextureKind) -> MaterialTexture {
+/// A generated chain breaks ties by `ties`.
+fn unit_texture(source: Option<&Dx9TextureSource>, kind: InterfaceTextureKind, ties: MipTies) -> MaterialTexture {
     // A unit with nothing: `draw_dx9_layer`'s placeholder of its kind.
     let placeholder = || match kind {
         InterfaceTextureKind::D2 | InterfaceTextureKind::D2Array => solid(kind, [255; 4]),
@@ -297,8 +337,13 @@ fn unit_texture(source: Option<&Dx9TextureSource>, kind: InterfaceTextureKind) -
                 Image::Cube { .. } => SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], ..SamplerState::wrap() },
                 Image::Volume { .. } => SamplerState::wrap(),
             };
-            let key = TextureKey::new(&format!("<halo2 image {:x}>", Arc::as_ptr(image) as usize), 0);
-            MaterialTexture { key, sampler, source: Arc::new(H2ImageSource { image: image.clone() }) }
+            let address = Arc::as_ptr(image) as usize;
+            let name = match ties {
+                MipTies::Up => format!("<halo2 image {address:x}>"),
+                other => format!("<halo2 image {address:x} ties {other:?}>"),
+            };
+            let key = TextureKey::new(&name, 0);
+            MaterialTexture { key, sampler, source: Arc::new(H2ImageSource { image: image.clone(), ties }) }
         }
         Some(Dx9TextureSource::Normalization) => MaterialTexture {
             key: TextureKey::new("<halo2 normalization cube>", 0),
@@ -316,13 +361,18 @@ fn unit_texture(source: Option<&Dx9TextureSource>, kind: InterfaceTextureKind) -
 /// The textures `interface` binds (`s<slot>` each), in its order, from
 /// `pass`'s units.
 pub fn pass_textures(pass: &Dx9DrawPass, interface: &WgpuInterface) -> Vec<MaterialTexture> {
+    pass_textures_tied(pass, interface, MipTies::Up)
+}
+
+/// [`pass_textures`] with generated chains breaking ties by `ties`.
+fn pass_textures_tied(pass: &Dx9DrawPass, interface: &WgpuInterface, ties: MipTies) -> Vec<MaterialTexture> {
     interface
         .textures
         .iter()
         .map(|binding| {
             let slot = binding.name.strip_prefix('s').and_then(|slot| slot.parse::<u32>().ok());
             let unit = pass.textures.iter().find(|unit| Some(unit.slot) == slot).map(|unit| &unit.source);
-            unit_texture(unit, binding.kind)
+            unit_texture(unit, binding.kind, ties)
         })
         .collect()
 }
@@ -385,6 +435,23 @@ impl H2PassMaterial {
 
     pub fn entry(&self) -> EntryName {
         self.entry
+    }
+
+    /// This pass with its maps' generated chains breaking ties by `ties`
+    /// (the gate's measure of what the chain carries), its block as last
+    /// baked.
+    pub fn retied(&self, ties: MipTies) -> Self {
+        Self {
+            entry: self.entry,
+            pass: self.pass.clone(),
+            material: self.material,
+            light: self.light,
+            stages: self.stages.clone(),
+            pass_ref: self.pass_ref.clone(),
+            textures: pass_textures_tied(&self.pass, &self.stages.interface, ties),
+            blend_constant: self.blend_constant,
+            block: Mutex::new(self.block_bytes()),
+        }
     }
 
     pub fn interface(&self) -> &WgpuInterface {
@@ -600,23 +667,36 @@ mod tests {
     /// texaccum and the copy, placeholders by kind, the normalization cube.
     #[test]
     fn units_bind_the_gl_previews_sources() {
-        let texaccum = unit_texture(Some(&Dx9TextureSource::Texaccum), InterfaceTextureKind::D2);
+        let texaccum = unit_texture(Some(&Dx9TextureSource::Texaccum), InterfaceTextureKind::D2, MipTies::Up);
         assert_eq!(texaccum.frame_target(), Some(TEXACCUM_TARGET));
-        let copy = unit_texture(Some(&Dx9TextureSource::FrameCopy), InterfaceTextureKind::D2);
+        let copy = unit_texture(Some(&Dx9TextureSource::FrameCopy), InterfaceTextureKind::D2, MipTies::Up);
         assert_eq!(copy.frame_target(), Some(FRAME_COPY_TARGET));
         let load = |texture: &MaterialTexture| match texture.source.load().unwrap() {
             OwnedTexture::Raw { kind, bytes, .. } => (kind, bytes),
             OwnedTexture::Bitmap { .. } => panic!("raw"),
         };
-        assert_eq!(load(&unit_texture(Some(&Dx9TextureSource::Image(None)), InterfaceTextureKind::D2)), (TextureKind::D2, vec![255; 4]));
-        let (kind, bytes) = load(&unit_texture(None, InterfaceTextureKind::Cube));
+        assert_eq!(load(&unit_texture(Some(&Dx9TextureSource::Image(None)), InterfaceTextureKind::D2, MipTies::Up)), (TextureKind::D2, vec![255; 4]));
+        let (kind, bytes) = load(&unit_texture(None, InterfaceTextureKind::Cube, MipTies::Up));
         assert_eq!((kind, &bytes[..4]), (TextureKind::Cube, &[0, 0, 0, 255][..]), "an unbound cube is black");
-        assert_eq!(load(&unit_texture(Some(&Dx9TextureSource::Falloff), InterfaceTextureKind::D3)).1, vec![255; 4], "the falloff is a white volume");
-        let (kind, bytes) = load(&unit_texture(Some(&Dx9TextureSource::Normalization), InterfaceTextureKind::Cube));
+        assert_eq!(load(&unit_texture(Some(&Dx9TextureSource::Falloff), InterfaceTextureKind::D3, MipTies::Up)).1, vec![255; 4], "the falloff is a white volume");
+        let (kind, bytes) = load(&unit_texture(Some(&Dx9TextureSource::Normalization), InterfaceTextureKind::Cube, MipTies::Up));
         assert_eq!((kind, bytes.len()), (TextureKind::Cube, 6 * 64 * 64 * 4));
         // Storage face 1 is +Y (GL face 2): its middle texel points up y.
         let texel = 64 * 64 * 4 + (32 * 64 + 32) * 4;
         assert!(bytes[texel + 1] > 250, "{:?}", &bytes[texel..texel + 4]);
+    }
+
+    /// The tie rules differ only on a box sum that is an exact half: up is
+    /// Halo 3's `next_level`; down and even part from it there alone.
+    #[test]
+    fn mip_ties_part_only_on_exact_halves() {
+        // One 2×2 block per channel: sums 6 (tie, 1.5), 10 (tie, 2.5), 5 and 7.
+        let level = [1, 2, 1, 1, 2, 3, 1, 2, 1, 2, 2, 2, 2, 3, 1, 2];
+        let first = |ties| next_level_tied(&level, 2, 2, ties).0;
+        assert_eq!(first(MipTies::Up), next_level(&level, 2, 2, ImageTexels::Linear).0);
+        assert_eq!(first(MipTies::Up), vec![2, 3, 1, 2]);
+        assert_eq!(first(MipTies::Down), vec![1, 2, 1, 2]);
+        assert_eq!(first(MipTies::Even), vec![2, 2, 1, 2]);
     }
 
     /// Members land at their offsets past the header; arrays on their

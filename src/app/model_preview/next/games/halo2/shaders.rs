@@ -355,8 +355,8 @@ pub fn link(gl_vertex: &str, gl_pixel: &str) -> Result<H2Stages, String> {
 /// vertex's `TEXCOORD2` holds the incident radiosity, which the HLSL calls
 /// `COLOR1` (location 29, past WebGPU's 16): a stage reading `COLOR1` or
 /// `TEXCOORD2` (`isq select`) gets D3D's unfed default.
-pub const TRANSLATED_FED: [&str; 9] =
-    ["POSITION0", "NORMAL0", "TEXCOORD0", "TANGENT0", "BINORMAL0", "BLENDINDICES0", "BLENDWEIGHT0", "TEXCOORD1", "COLOR0"];
+pub const TRANSLATED_FED: [&str; 11] =
+    ["POSITION0", "NORMAL0", "TEXCOORD0", "TANGENT0", "BINORMAL0", "BLENDINDICES0", "BLENDWEIGHT0", "TEXCOORD1", "COLOR0", "TEXCOORD4", "TEXCOORD5"];
 
 /// What replaces a translated stage's `gl_Position = …`: the HLSL computes
 /// its clip position from the engine bank (`c[0..3]`, which the level

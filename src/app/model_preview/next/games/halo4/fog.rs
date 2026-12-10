@@ -15,22 +15,26 @@
 //!   `_fog_light_1_*`: `s_atmosphere_constant_6.y` the distance falloff,
 //!   `.z` 1/(nearby cutoff − 1)).
 //!
-//! The function-blended tables (techniques 2, 3) need the per-layer function
-//! arrays (`atmosphereGroundFunction`, `atmosphereSkyFunction`), which H4-A
-//! does not carry: a blend that asks for them draws the plain table instead
-//! [deviation, noted]. The apply's blend, `ONE, SRC_ALPHA` on colour (the
-//! pass returns `(inscatter, extinction) × exposure`) is [inferred: the MCC
-//! blend state for explicit 128's apply is not read].
+//! The function-blended tables (techniques 2, 3) read
+//! `atmosphereGroundFunction[64]` / `atmosphereSkyFunction[64]`, H4-A's
+//! `Halo4Atmosphere::function_tables` (`GenerateShaderFunctionTables` M
+//! `0x14090AE80`, ids 0x720000 / 0x720040): drawn when a weighted setting has
+//! a function, else the plain table. The apply's blend (`render_screen_atm_fog`
+//! M `0x140890280`, read by H4-A): blend mode 15, colour `ONE·src +
+//! SRC_ALPHA·dst` (ADD), alpha the same, RGB written; the table pass blend
+//! mode 0.
 //!
 //! Vertices: `s_screen_vertex` (position, texcoord, colour). The renderer
 //! turns every stage's y over, so each corner's texcoord is the picture's
 //! (v down) at its displayed place, and `ps_view_transform_inverse` folds
 //! that turn in: it takes `(position.xy as stored, stored depth, 1)` to the
-//! world.
+//! world. The table pass is not turned: its quad (`sub_1408C62C0`, M
+//! `0x140890280`'s) maps (−1, 1) to uv (0, 0) and (1, −1) to (1, 1), the D3D
+//! convention, so its rows stay where the source writes them.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use blam_sim::sky_atm::atmosphere_fog_halo4::Halo4ScreenFogConstants;
+use blam_sim::sky_atm::atmosphere_fog_halo4::{Halo4FogFunctionTables, Halo4ScreenFogConstants};
 
 use super::level_frame::{BILINEAR_CLAMP, FOG_TABLE_TARGET};
 use super::materials::{normal_axis, write_mat3};
@@ -51,23 +55,39 @@ use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialId, MaterialPasses, MeshDesc, MeshPart, PartKind, PassRef, VertexKind};
 use crate::app::model_preview::next::stages::desc::TargetRef;
 
-/// The table's entries (mixed, separate) and the apply's (plain, lit).
+/// The table's entries (mixed, separate; each plain or function-blended)
+/// and the apply's (plain, lit).
 pub const FOG_TABLE_MIXED: EntryName = EntryName("halo4_fog_table_mixed");
 pub const FOG_TABLE_SEPARATE: EntryName = EntryName("halo4_fog_table_separate");
+pub const FOG_TABLE_MIXED_FUNCTIONS: EntryName = EntryName("halo4_fog_table_mixed_functions");
+pub const FOG_TABLE_SEPARATE_FUNCTIONS: EntryName = EntryName("halo4_fog_table_separate_functions");
 pub const FOG_APPLY: EntryName = EntryName("halo4_fog_apply");
 pub const FOG_APPLY_LIT: EntryName = EntryName("halo4_fog_apply_lit");
 
-/// The four passes, with their technique places.
-pub const FOG_PASSES: [(EntryName, usize); 4] = [(FOG_TABLE_MIXED, 0), (FOG_TABLE_SEPARATE, 1), (FOG_APPLY, 4), (FOG_APPLY_LIT, 5)];
+/// The six passes, with their technique places (`FOG_TABLE_GENERATE(
+/// blendFunctions, mixedFog)` in the source's order).
+pub const FOG_PASSES: [(EntryName, usize); 6] = [
+    (FOG_TABLE_MIXED, 0),
+    (FOG_TABLE_SEPARATE, 1),
+    (FOG_TABLE_MIXED_FUNCTIONS, 2),
+    (FOG_TABLE_SEPARATE_FUNCTIONS, 3),
+    (FOG_APPLY, 4),
+    (FOG_APPLY_LIT, 5),
+];
 
 /// The entries one view draws for `constants`: none without fog
-/// (`fog_type` −1), else its table (bit 0 separate) then its apply (bit 2
-/// the fog light).
-pub fn fog_entries(constants: &Halo4ScreenFogConstants) -> Option<(EntryName, EntryName)> {
+/// (`fog_type` −1), else its table (bit 0 separate; function-blended when
+/// the view has `functions`) then its apply (bit 2 the fog light).
+pub fn fog_entries(constants: &Halo4ScreenFogConstants, functions: bool) -> Option<(EntryName, EntryName)> {
     if constants.fog_type < 0 {
         return None;
     }
-    let table = if constants.fog_type & 1 != 0 { FOG_TABLE_SEPARATE } else { FOG_TABLE_MIXED };
+    let table = match (constants.fog_type & 1 != 0, functions) {
+        (true, false) => FOG_TABLE_SEPARATE,
+        (false, false) => FOG_TABLE_MIXED,
+        (true, true) => FOG_TABLE_SEPARATE_FUNCTIONS,
+        (false, true) => FOG_TABLE_MIXED_FUNCTIONS,
+    };
     let apply = if constants.fog_type & 4 != 0 { FOG_APPLY_LIT } else { FOG_APPLY };
     Some((table, apply))
 }
@@ -144,6 +164,7 @@ pub struct H4FogPass {
     pass: PassRef,
     interface: Arc<crate::core::shader_interface::WgpuInterface>,
     constants: Mutex<Halo4ScreenFogConstants>,
+    functions: Mutex<Option<Halo4FogFunctionTables>>,
 }
 
 impl H4FogPass {
@@ -181,7 +202,7 @@ impl H4FogPass {
             }
         };
         let pass = PassRef { vertex, fragment, layout: fog_layout().id(), interface: Some(interface.clone()), state };
-        Ok(Self { entry, table, stages, pass, interface, constants: Mutex::new(Halo4ScreenFogConstants::default()) })
+        Ok(Self { entry, table, stages, pass, interface, constants: Mutex::new(Halo4ScreenFogConstants::default()), functions: Mutex::new(None) })
     }
 
     pub fn entry(&self) -> EntryName {
@@ -193,11 +214,17 @@ impl H4FogPass {
         *self.constants.lock().unwrap_or_else(PoisonError::into_inner) = constants;
     }
 
+    /// This view's function tables (`None`: the view has none).
+    pub fn set_functions(&self, functions: Option<Halo4FogFunctionTables>) {
+        *self.functions.lock().unwrap_or_else(PoisonError::into_inner) = functions;
+    }
+
     fn block(&self, view: &View) -> Vec<u8> {
         let Some(block) = self.interface.block.as_ref() else { return Vec::new() };
         let mut bytes = vec![0u8; block.size as usize];
         let constants = *self.constants.lock().unwrap_or_else(PoisonError::into_inner);
         let rows = atmosphere_constants(&constants, self.table);
+        let functions = self.functions.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let vp = view.view_projection();
         let row = |r: usize| [view.view[0][r], view.view[1][r], view.view[2][r]];
         let (_, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
@@ -220,6 +247,12 @@ impl H4FogPass {
                 // The quad on the near plane: reversed depth's far is 0, any
                 // value inside the clip volume does (no depth is attached).
                 "vs_near_fog_projected_depth" => {}
+                "atmosphereGroundFunction" | "atmosphereSkyFunction" => {
+                    if let Some(tables) = &functions {
+                        let table = if name == "atmosphereSkyFunction" { &tables.sky } else { &tables.ground };
+                        write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::FloatArray(table.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect())));
+                    }
+                }
                 "s_atmosphere_fog_enable" => write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::Integer(1))),
                 "s_atmosphere_fog_light_enable" => write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::Integer(i32::from(constants.fog_light.is_some())))),
                 name => {
@@ -285,10 +318,14 @@ mod tests {
     /// apply (the control: a mixed unlit fog picks neither).
     #[test]
     fn fog_type_picks_the_techniques() {
-        assert_eq!(fog_entries(&constants(-1, false)), None);
-        assert_eq!(fog_entries(&constants(0, false)), Some((FOG_TABLE_MIXED, FOG_APPLY)));
-        assert_eq!(fog_entries(&constants(1 | 4, true)), Some((FOG_TABLE_SEPARATE, FOG_APPLY_LIT)));
-        assert_eq!(FOG_PASSES.iter().map(|(_, t)| *t).collect::<Vec<_>>(), [0, 1, 4, 5]);
+        assert_eq!(fog_entries(&constants(-1, false), false), None);
+        assert_eq!(fog_entries(&constants(0, false), false), Some((FOG_TABLE_MIXED, FOG_APPLY)));
+        assert_eq!(fog_entries(&constants(1 | 4, true), false), Some((FOG_TABLE_SEPARATE, FOG_APPLY_LIT)));
+        // With function tables the blended twins (techniques 2, 3); the
+        // control above: without, the plain ones.
+        assert_eq!(fog_entries(&constants(0, false), true), Some((FOG_TABLE_MIXED_FUNCTIONS, FOG_APPLY)));
+        assert_eq!(fog_entries(&constants(1, false), true), Some((FOG_TABLE_SEPARATE_FUNCTIONS, FOG_APPLY)));
+        assert_eq!(FOG_PASSES.iter().map(|(_, t)| *t).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
     }
 
     /// The table reads the LUT and the three layers in 4–9; the apply the

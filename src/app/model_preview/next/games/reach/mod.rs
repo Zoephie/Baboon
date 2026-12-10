@@ -4,14 +4,19 @@
 //! matched against the GL preview ([`object_frame`]), the level frame's
 //! stage table and lightmap rules ([`level_frame`], [`lightmaps`]), and a
 //! level's structure ([`level`]) and placed objects ([`objects`]) for the
-//! level view (LV-R, `next/level/reach_compose.rs`).
+//! level view (LV-R, `next/level/reach_compose.rs`), with its object
+//! shadows ([`shadows`]), `stli` screen-space lights ([`lights`]) and lens
+//! flares ([`flares`]).
 
 pub mod decorators;
+pub mod flares;
 pub mod level;
 pub mod level_frame;
 pub mod lightmaps;
+pub mod lights;
 pub mod materials;
 pub mod object_frame;
 pub mod objects;
 pub mod screen_fog;
 pub mod shaders;
+pub mod shadows;

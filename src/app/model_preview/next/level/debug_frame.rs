@@ -158,12 +158,20 @@ pub fn visible_level(
     all_clusters: bool,
     state: &mut CameraClusterState,
 ) -> VisibleLevel {
-    let visible = walk_level(level, scene, camera, size, all_clusters, state);
+    let mut visible = walk_level(level, scene, camera, size, all_clusters, state);
+    // Reach's rain follows the camera: its drops join every visible set.
+    if let Some(reach) = &scene.reach {
+        visible.visible.instances.retain(|(i, _)| !reach.rain.iter().any(|(r, _)| r == i));
+        visible.visible.instances.extend(reach.rain.iter().copied());
+    }
     if let Some(halo2) = &scene.halo2 {
         halo2.set_frame_view(camera.view(size), visible.start, all_clusters);
     }
     if let Some(ce) = &scene.ce {
         ce.update(level, &camera.view(size));
+    }
+    if let Some(reach) = &scene.reach {
+        reach.set_frame_view(camera.view(size));
     }
     if let Some(halo4) = &scene.halo4 {
         halo4.set_frame_view(camera.view(size));

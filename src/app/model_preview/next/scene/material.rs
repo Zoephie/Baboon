@@ -203,6 +203,13 @@ pub trait MaterialPasses: Send + Sync {
         None
     }
 
+    /// A per-draw stencil reference for `entry` (Halo 4's decorator LOD
+    /// fade); `None` takes the stage's.
+    fn stencil_reference(&self, entry: EntryName) -> Option<u32> {
+        let _ = entry;
+        None
+    }
+
     /// The layer its transparent parts sort in.
     fn sort_layer(&self) -> SortLayer {
         SortLayer::NORMAL

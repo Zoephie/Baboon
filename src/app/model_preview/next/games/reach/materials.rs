@@ -485,6 +485,7 @@ pub struct ReachMaterial {
     /// A level's cubemaps; `None` binds the material's own (the default
     /// cube, as the object view does).
     cubemaps: Mutex<Option<Arc<ReachCubemapTable>>>,
+    shadow_mask: Mutex<Option<crate::app::model_preview::next::stages::desc::TargetRef>>,
 }
 
 impl std::fmt::Debug for ReachMaterial {
@@ -501,6 +502,11 @@ pub fn decal_entries(entry_points: &[String], after_lighting: bool) -> Option<Ve
 }
 
 impl ReachMaterial {
+    /// The level frame's shadow mask the lit passes read (`shadow_mask.fx`); `None` reads none.
+    pub fn set_shadow_mask(&self, mask: Option<crate::app::model_preview::next::stages::desc::TargetRef>) {
+        *self.shadow_mask.lock().unwrap_or_else(PoisonError::into_inner) = mask;
+    }
+
     /// `method` with `gen3`, the GL preview's material for it: its passes
     /// ([`reach_entries`], or [`decal_entries`] for a decal) translated on
     /// the skinned vertex, patched for `depth`. `show_backfaces` (the
@@ -575,7 +581,7 @@ impl ReachMaterial {
             entries.push((entry, name.to_owned()));
         }
         let albedo_decal = decal && !gen3.after_lighting;
-        Ok(Self { gen3, passes, stages, object: Mutex::new(None), node_maps: Mutex::new(None), lights: Mutex::new(None), entries, level, albedo_decal, stops: AtomicU32::new(0), dynamic: Vec::new(), cubemaps: Mutex::new(None) })
+        Ok(Self { gen3, passes, stages, object: Mutex::new(None), node_maps: Mutex::new(None), lights: Mutex::new(None), entries, level, albedo_decal, stops: AtomicU32::new(0), dynamic: Vec::new(), cubemaps: Mutex::new(None), shadow_mask: Mutex::new(None) })
     }
 
     pub fn register(&self, cache: &mut ShaderCache) {
@@ -743,6 +749,7 @@ impl ReachMaterial {
         let (view_matrix, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
         let level = self.level.as_deref();
         let stops = f32::from_bits(self.stops.load(Ordering::Relaxed));
+        let shadow_mask = *self.shadow_mask.lock().unwrap_or_else(PoisonError::into_inner);
         let globals = self
             .uniform_names()
             .into_iter()
@@ -750,6 +757,7 @@ impl ReachMaterial {
                 let value = match name {
                     "g_exposure" => Some(Gen3Value::Floats(stops_exposure(stops))),
                     "g_alt_exposure" => Some(Gen3Value::Floats(stops_alt_exposure(stops))),
+                    "shadow_mask_enabled" if shadow_mask.is_some() => Some(Gen3Value::Integer(1)),
                     _ => level.and_then(|level| level_uniform(name, level, lighting)).or_else(|| reach_level_global(name, view, light)),
                 };
                 value.map(|value| (name.to_owned(), value))
@@ -779,7 +787,11 @@ impl ReachMaterial {
             .iter()
             .map(|binding| {
                 let dynamic = cubemap.filter(|_| self.dynamic.contains(&binding.name)).cloned();
-                let lightmap = dynamic.or_else(|| self.level.as_deref().and_then(|level| level_texture(&binding.name, level)));
+                let mask = (engine_name(&binding.name) == "shadow_mask_texture")
+                    .then(|| *self.shadow_mask.lock().unwrap_or_else(PoisonError::into_inner))
+                    .flatten()
+                    .map(|target| MaterialTexture::frame(target, crate::app::model_preview::next::gpu::SamplerState::point_clamp()));
+                let lightmap = dynamic.or(mask).or_else(|| self.level.as_deref().and_then(|level| level_texture(&binding.name, level)));
                 let bound = match lightmap {
                     Some(texture) => (texture.key, texture.source, texture.sampler),
                     None => bound_texture(&self.gen3, &binding.name, binding.kind, self.animated_frame(&binding.name, values)),

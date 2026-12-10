@@ -26,7 +26,9 @@
 //! same level shows the same particles every load.
 
 pub mod flocks;
+pub mod halo4_material;
 pub mod layer;
+pub mod rain_reach;
 pub mod material;
 pub mod scenery;
 pub mod shader;
