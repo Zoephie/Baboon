@@ -1,0 +1,789 @@
+//! Halo 3's object frame on the wgpu renderer (B-5): the GL preview's gen3
+//! pipeline for an object (`gen3::pipeline::stages`, `Gen3State::draw`) as a
+//! [`FrameDesc`], and the object preview's model built into a [`Scene`] of
+//! [`Halo3Material`]s, so the GL preview is its pixel oracle.
+//!
+//! The stages, in `Gen3State::draw`'s order:
+//!
+//! 1. **albedo** (`albedo_pass`): opaque parts' `albedo` entry into the albedo
+//!    and normal targets, cleared to zero, laying depth.
+//! 2. **static lighting** (`static_lighting`): opaque parts' lit entry into
+//!    the accumulation (the HDR target), cleared to zero, meeting the albedo
+//!    pass's depth; the lit passes read the albedo targets.
+//! 3. **transparents** (`blended_transparents`): blended parts' lit entry, far
+//!    to near.
+//! 4. **composite** (`H3Game::draw_composite`, `h3/shaders/composite.frag`):
+//!    the accumulation through exposure, the hue and saturation matrix, the
+//!    contrast and the tone curve, sRGB-encoded, laid premultiplied over the
+//!    background on the LDR target.
+//!
+//! Not ported here (each is a GL step the plain look of `PIXEL_SET` does not
+//! run, or one listed in the B-5 notes): albedo decals, the self shadow and
+//! its apply, the object's dynamic lights, screen lights, sprites and
+//! effects, camo, the shield impact, bloom, the PRT passes, and the
+//! frame-end screen shaders.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use super::materials::{ALBEDO, ALBEDO_TARGET, Halo3Material, Halo3ObjectValues, LIT, NORMAL_TARGET, SKINNED_STRIDE, skinned_layout};
+use super::shaders::Halo3Shaders;
+use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
+use crate::app::model_preview::data::{RenderModelPreviewMaterial, RenderModelPreviewVertex};
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+use crate::app::model_preview::gen3::pipeline::{HALF_LENS, camera_to_world, plain_frame_values, view_projection};
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::next::cache::ResourceCaches;
+use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
+use crate::app::model_preview::next::cache::textures::TextureKey;
+use crate::app::model_preview::next::camera::projection::DepthConvention;
+use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
+use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, Gpu, PassState, ShaderId};
+use crate::app::model_preview::next::scene::bounds::Aabb;
+use crate::app::model_preview::next::scene::{
+    DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart,
+    PartKind, PickId, Scene, SortPoint, VisibleSet,
+};
+use crate::app::model_preview::next::stages::desc::TargetRef;
+use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetSet};
+use crate::core::source::TagSource;
+use blam_tags::render_method::RenderMethod;
+
+/// The albedo target: `Gen3Targets`' `RGBA16F`.
+pub const ALBEDO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// The normal target. The GL preview's is `RGBA16F` too, but the executor
+/// keys a frame's own targets by format and size (`FrameBuffers::target`),
+/// so two of one format would be one texture; 32-bit float keeps every value
+/// the 16-bit target would (see the B-5 notes).
+pub const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+
+/// The node slots Halo 3's `Nodes` holds when no pass of the object reads
+/// them: `float4 Nodes[70][3]`.
+const DEFAULT_NODE_SLOTS: usize = 70;
+
+/// What the composite reads of the screen effects: `H3Game::draw_composite`'s
+/// uniforms.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CompositeSettings {
+    pub exposure: f32,
+    pub contrast: f32,
+    /// `hue_saturation`, rows as `Gen3ScreenSettings::color_matrix` gives them
+    /// (a colour on the left of it).
+    pub hue_saturation: [[f32; 4]; 4],
+    pub view_scale: f32,
+}
+
+impl CompositeSettings {
+    /// As `draw_composite` reads `screen`.
+    pub fn from_screen(screen: &Gen3ScreenSettings) -> Self {
+        Self {
+            exposure: screen.exposure(),
+            contrast: screen.gamma(),
+            hue_saturation: screen.color_matrix(),
+            view_scale: screen.view_scale(HALF_LENS),
+        }
+    }
+}
+
+impl Default for CompositeSettings {
+    /// No screen effect (`set_defaults`).
+    fn default() -> Self {
+        Self::from_screen(&Gen3ScreenSettings::default())
+    }
+}
+
+/// `final_composite`'s `tone_curve_constants` at a white point of one, as
+/// `h3/composite.rs` computes them.
+const fn tone_curve() -> [f32; 4] {
+    let scale = 1.493_801_6;
+    [1.493_801_6 / scale, 1.004_149_4 * scale, 0.0, -0.15 * scale * scale * scale]
+}
+
+/// `value` as a WGSL float literal that reads back the same `f32`.
+fn literal(value: f32) -> String {
+    if value.is_finite() { format!("{value:?}") } else { "0.0".to_owned() }
+}
+
+/// The composite's fragment stage for `settings`: `composite.frag` in WGSL,
+/// its uniforms written in as constants (a full-screen stage binds only its
+/// input targets), reading the accumulation at the texel the GL preview's
+/// `texture` call samples at its centre.
+pub fn composite_stage(settings: &CompositeSettings) -> ShaderStage {
+    let m = settings.hue_saturation;
+    let column = |c: usize| format!("vec4<f32>({}, {}, {}, {})", literal(m[0][c]), literal(m[1][c]), literal(m[2][c]), literal(m[3][c]));
+    let [limit, first, second, third] = tone_curve().map(literal);
+    let source = format!(
+        r#"
+@group(0) @binding(0) var accumulation: texture_2d<f32>;
+
+const TONE: vec4<f32> = vec4<f32>({limit}, {first}, {second}, {third});
+const HUE: mat4x4<f32> = mat4x4<f32>({c0}, {c1}, {c2}, {c3});
+
+@fragment
+fn fs_halo3_composite(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
+    let size = vec2<f32>(textureDimensions(accumulation));
+    var place = frag.xy / size;
+    // A wider lens frames the same picture smaller, about the middle.
+    place = (place - vec2<f32>(0.5)) * {view_scale} + vec2<f32>(0.5);
+    var accumulated = vec4<f32>(0.0);
+    if (place.x >= 0.0 && place.x <= 1.0 && place.y >= 0.0 && place.y <= 1.0) {{
+        let texel = min(vec2<i32>(floor(place * size)), vec2<i32>(size) - vec2<i32>(1));
+        accumulated = textureLoad(accumulation, texel, 0);
+    }}
+    var blend = accumulated.rgb * {exposure};
+    blend = (vec4<f32>(blend, 1.0) * HUE).rgb;
+    let luminance = dot(blend, vec3<f32>(0.333));
+    if (luminance > 0.0) {{
+        blend = blend * (pow(luminance, {contrast}) / luminance);
+    }}
+    let clamped = min(blend, TONE.xxx);
+    var toned = ((clamped * TONE.w + TONE.z) * clamped + TONE.y) * clamped;
+    // The game's surfaces are sRGB, so this happens as it writes.
+    toned = clamp(toned, vec3<f32>(0.0), vec3<f32>(1.0));
+    let encoded = mix(12.92 * toned, 1.055 * pow(toned, vec3<f32>(1.0 / 2.4)) - 0.055, step(vec3<f32>(0.0031308), toned));
+    return vec4<f32>(encoded, accumulated.a);
+}}
+"#,
+        c0 = column(0),
+        c1 = column(1),
+        c2 = column(2),
+        c3 = column(3),
+        view_scale = literal(settings.view_scale),
+        exposure = literal(settings.exposure),
+        contrast = literal(settings.contrast),
+    );
+    ShaderStage { label: "halo3 composite", source: StageSource::Wgsl(Arc::from(source)), entry: "fs_halo3_composite".to_owned() }
+}
+
+/// The composite's state: `premultiplied_over` (`ONE, ONE_MINUS_SRC_ALPHA`,
+/// no depth), every channel written.
+pub fn composite_state() -> PassState {
+    let over = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    };
+    PassState {
+        blend: [BlendKey::new(Some(wgpu::BlendState { color: over, alpha: over })); 4],
+        depth_write: false,
+        cull: CullKey::NONE,
+        write_mask: [wgpu::ColorWrites::ALL.bits() as u8; 4],
+        ..PassState::default()
+    }
+}
+
+/// Halo 3's object frame (see the module doc), compositing with the stage
+/// `composite` ([`composite_stage`]'s id) over `background` (the theme's
+/// panel fill, as the GL preview clears to it).
+pub fn halo3_object_frame(composite: ShaderId, background: [f32; 3]) -> FrameDesc {
+    let accumulation = TargetSet { color: vec![TargetRef::Hdr], depth: Some(TargetRef::Depth), inputs: Vec::new() };
+    let objects = |pass| Select { tags: DrawableTags::OBJECT, pass };
+    let [r, g, b] = background.map(f64::from);
+    FrameDesc {
+        targets: vec![TargetDesc { name: "albedo", format: ALBEDO_FORMAT, size: None }, TargetDesc { name: "normal", format: NORMAL_FORMAT, size: None }],
+        stages: vec![
+            StageDesc {
+                name: "albedo",
+                kind: StageKind::Draw,
+                targets: TargetSet { color: vec![TargetRef::Frame(0), TargetRef::Frame(1)], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+                clear: Some(ClearValues { color: Some([0.0; 4]), depth: Some(DEPTH_CLEAR), stencil: Some(0) }),
+                select: objects(PassFilter::Opaque),
+                entry: ALBEDO,
+                order: DrawOrder::StateSorted,
+                state_override: None,
+                stencil_reference: 0,
+                depth_read_only: false,
+                view: None,
+            },
+            StageDesc {
+                name: "static lighting",
+                kind: StageKind::Draw,
+                targets: accumulation.clone(),
+                clear: Some(ClearValues { color: Some([0.0; 4]), depth: None, stencil: None }),
+                select: objects(PassFilter::Opaque),
+                entry: LIT,
+                order: DrawOrder::StateSorted,
+                state_override: None,
+                stencil_reference: 0,
+                depth_read_only: false,
+                view: None,
+            },
+            StageDesc {
+                name: "transparents",
+                kind: StageKind::Draw,
+                targets: accumulation,
+                clear: None,
+                select: objects(PassFilter::Transparent),
+                entry: LIT,
+                order: DrawOrder::BackToFront,
+                state_override: None,
+                stencil_reference: 0,
+                depth_read_only: false,
+                view: None,
+            },
+            StageDesc {
+                name: "composite",
+                kind: StageKind::FullScreen(composite),
+                targets: TargetSet { color: vec![TargetRef::Ldr], depth: None, inputs: vec![TargetRef::Hdr] },
+                clear: Some(ClearValues { color: Some([r, g, b, 1.0]), depth: None, stencil: None }),
+                select: Select { tags: DrawableTags::ALL, pass: PassFilter::All },
+                entry: EntryName(""),
+                order: DrawOrder::StateSorted,
+                state_override: Some(composite_state()),
+                stencil_reference: 0,
+                depth_read_only: false,
+                view: None,
+            },
+        ],
+        shaders: Vec::new(),
+    }
+}
+
+/// The frame's albedo and normal targets into the texture cache under the
+/// keys the lit passes' `albedo_texture` and `normal_texture` name, pinned
+/// and outside the budget: the same textures the executor renders the
+/// albedo stage into (`FrameBuffers::target`, by format and the scene
+/// targets' `size`). Call before each `run_frame` of the object frame.
+pub fn bind_frame_targets(gpu: &Gpu, caches: &mut ResourceCaches, size: [u32; 2]) {
+    for (name, format) in [(ALBEDO_TARGET, ALBEDO_FORMAT), (NORMAL_TARGET, NORMAL_FORMAT)] {
+        let target = caches.meshes.frame.target(gpu, format, size);
+        let key = TextureKey::new(name, 0);
+        caches.textures.store.insert(key.clone(), target, 0);
+        caches.textures.store.pin(&key);
+    }
+}
+
+/// `View`: forward, left, up and the eye in its columns, rowed for HLSL
+/// (`gen3::pipeline::uniforms::view_matrix`, which is private to its module).
+fn view_matrix(frame: &ModelGpuFrame) -> [f32; 16] {
+    let (yaw, pitch) = (frame.camera.yaw, frame.camera.pitch);
+    let forward = unrotate_view_vector(yaw, pitch, [0.0, 1.0, 0.0]);
+    let left = unrotate_view_vector(yaw, pitch, [-1.0, 0.0, 0.0]);
+    let up = unrotate_view_vector(yaw, pitch, [0.0, 0.0, 1.0]);
+    let eye = eye_position(&frame.camera);
+    let mut matrix = [0.0; 16];
+    for row in 0..3 {
+        matrix[row * 4] = forward[row];
+        matrix[row * 4 + 1] = left[row];
+        matrix[row * 4 + 2] = up[row];
+        matrix[row * 4 + 3] = eye[row];
+    }
+    matrix[15] = 1.0;
+    matrix
+}
+
+/// The preview's vertices as [`skinned_layout`] records. A vertex with no
+/// weight rides the spare node `spare` (the GL preview's `NODE_WEIGHTS`
+/// patch: weights `(1, 0, 0, 0)` on `STILL_NODE_SLOT`); an index the slots
+/// cannot hold is refused.
+fn skinned_vertices(vertices: &[RenderModelPreviewVertex], spare: usize) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::with_capacity(vertices.len() * SKINNED_STRIDE as usize);
+    for vertex in vertices {
+        for value in vertex.position.iter().chain(&vertex.normal).chain(&vertex.texcoord).chain(&vertex.tangent).chain(&vertex.binormal) {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        let weights = vertex.node_weights;
+        if weights.iter().sum::<f32>() <= 0.0 {
+            for value in [spare as f32; 4].into_iter().chain([1.0f32, 0.0, 0.0, 0.0]) {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            continue;
+        }
+        for (index, weight) in vertex.node_indices.iter().zip(weights) {
+            let node = index.max(0.0) as usize;
+            if weight > 0.0 && node >= spare {
+                return Err(format!("node {node} is past the {spare} nodes Halo 3's `Nodes` holds before its spare"));
+            }
+            bytes.extend_from_slice(&(node.min(spare) as f32).to_le_bytes());
+        }
+        for value in weights {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    Ok(bytes)
+}
+
+/// `material`'s render method, read from the kit.
+fn read_method(reader: &TagReader, material: &RenderModelPreviewMaterial) -> Result<RenderMethod, String> {
+    let extension = blam_tags::paths::group_tag_to_extension(material.shader_group)
+        .ok_or_else(|| format!("no extension for group {:08x}", material.shader_group))?;
+    let tag = reader.load(&material.shader_path, extension, material.shader_group.to_be_bytes()).map_err(|error| error.to_string())?;
+    RenderMethod::from_tag(&tag).map_err(|error| format!("{error:?}"))
+}
+
+/// An object preview's model as a scene of Halo 3 materials.
+pub struct Halo3ObjectScene {
+    pub scene: Scene,
+    /// Each scene material, with the preview material it draws.
+    pub materials: Vec<(usize, Arc<Halo3Material>)>,
+    /// What was left out, and why.
+    pub notes: Vec<String>,
+}
+
+/// The model `frame` shows (its visible batches, the GL preview's resolved
+/// materials) as one skinned mesh placed once, tagged `OBJECT`: each
+/// material with a gen3 shader becomes a [`Halo3Material`] built for
+/// `depth`; a batch whose material has none, or whose material does not
+/// build, is left out and noted.
+pub(in crate::app::model_preview) fn halo3_object_scene(source: &TagSource, frame: &ModelGpuFrame, shaders: &mut Halo3Shaders, depth: DepthConvention) -> Result<Halo3ObjectScene, String> {
+    let textures = frame.textures.as_ref().ok_or("the preview's materials are not resolved")?;
+    let reader = TagReader::new(source);
+    let mut notes = Vec::new();
+    let mut materials: Vec<(usize, Arc<Halo3Material>)> = Vec::new();
+    let mut by_preview: HashMap<usize, MaterialId> = HashMap::new();
+    for (index, resolved) in textures.iter().enumerate() {
+        let (Some(gen3), Some(preview)) = (resolved.gen3.clone(), frame.preview.materials.get(index)) else {
+            continue;
+        };
+        let built = read_method(&reader, preview).and_then(|method| Halo3Material::new(shaders, &method, gen3, depth, frame.show_backfaces));
+        match built {
+            Ok(material) => {
+                by_preview.insert(index, MaterialId(materials.len() as u32));
+                materials.push((index, Arc::new(material)));
+            }
+            Err(why) => notes.push(format!("{}: {why}", preview.shader_path)),
+        }
+    }
+    if frame.prt && frame.preview.gen3.prt.is_some() {
+        notes.push("PRT: the parts draw with their plain lit entry; static_prt_* are not ported".to_owned());
+    }
+    let mut parts = Vec::new();
+    let mut left_out = 0;
+    for &batch in &frame.visible_batches {
+        let Some(batch) = frame.preview.batches.get(batch) else { continue };
+        let Some(&material) = by_preview.get(&usize::from(batch.material_index)) else {
+            left_out += 1;
+            continue;
+        };
+        let blended = materials[material.0 as usize].1.blended();
+        parts.push(MeshPart {
+            index_start: batch.index_start,
+            index_count: batch.index_count,
+            material,
+            kind: if blended { PartKind::Transparent } else { PartKind::Opaque },
+            sort: batch.sort_position.map(|place| SortPoint { position: place.point }),
+        });
+    }
+    if left_out > 0 {
+        notes.push(format!("{left_out} visible batches have no Halo 3 material and are left out"));
+    }
+    let slots = materials.iter().find_map(|(_, material)| material.node_slots()).unwrap_or(DEFAULT_NODE_SLOTS);
+    let vertices = skinned_vertices(&frame.preview.vertices, slots.saturating_sub(1))?;
+    let bounds = Aabb { min: frame.preview.bounds_min, max: frame.preview.bounds_max };
+    let mesh = MeshDesc {
+        layout: skinned_layout(),
+        vertices: Arc::from(vertices),
+        indices: Arc::from(frame.preview.indices.as_slice()),
+        parts,
+        streams: Vec::new(),
+        bounds,
+    };
+    let scene = Scene {
+        meshes: vec![MeshEntry { desc: mesh }],
+        instances: vec![Instance {
+            mesh: MeshId(0),
+            transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+            lighting: InstanceLighting::None,
+            cubemap: None,
+            fade: FadeRange::default(),
+            cluster: None,
+            tags: DrawableTags::OBJECT,
+            pick: PickId::object(0),
+        }],
+        objects: Vec::new(),
+        materials: materials
+            .iter()
+            .map(|(_, material)| MaterialEntry { passes: material.clone() })
+            .collect(),
+        constants: Default::default(),
+        bounds,
+    };
+    Ok(Halo3ObjectScene { scene, materials, notes })
+}
+
+impl Halo3ObjectScene {
+    /// Every material's stages into `cache`.
+    pub fn register(&self, cache: &mut ShaderCache) {
+        for (_, material) in &self.materials {
+            material.register(cache);
+        }
+    }
+
+    /// The one placement, drawn whole: the object view draws its object
+    /// whatever its bounds (a posed object can leave its bind-pose box).
+    pub fn visible(&self) -> VisibleSet {
+        VisibleSet { instances: vec![(0, 1.0)], objects: Vec::new() }
+    }
+
+    /// Every material's uniforms and maps for `frame` drawn at `size`, as
+    /// the GL preview's `draw_pass` resolves them: the camera's matrices, the
+    /// pose, the owner's change colours and function values, the engine's
+    /// globals (`plain_frame_values`), and `bound_sphere` from the preview's
+    /// bounds (the GL preview's fallback for an object with no sphere).
+    pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
+        let size = size.map(|side| side as i32);
+        let (low, high) = (frame.preview.bounds_min, frame.preview.bounds_max);
+        let center: [f32; 3] = std::array::from_fn(|axis| (low[axis] + high[axis]) * 0.5);
+        let reach: [f32; 3] = std::array::from_fn(|axis| high[axis] - center[axis]);
+        let radius = (reach[0] * reach[0] + reach[1] * reach[1] + reach[2] * reach[2]).sqrt();
+        let pose = frame.bones.as_deref().cloned().unwrap_or_default();
+        for (index, material) in &self.materials {
+            let globals = material
+                .uniform_names()
+                .into_iter()
+                .filter_map(|name| plain_frame_values(frame, name, size, 0.0).map(|value| (name.to_owned(), value)))
+                .collect();
+            let values = Halo3ObjectValues {
+                view_projection: view_projection(&frame.camera),
+                view: view_matrix(frame),
+                camera_to_world: camera_to_world(frame),
+                pose: pose.clone(),
+                transform: None,
+                change_colors: frame.change_colors_of(*index),
+                globals,
+                bound_sphere: [center[0], center[1], center[2], radius],
+                time: frame.time,
+                owner: frame.preview.materials.get(*index).map_or(0, |material| material.object),
+            };
+            material.bake(&values, frame.function_values_of(*index));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The frame is the GL pipeline's order, its albedo stage writes both
+    /// targets of distinct formats (so the executor makes two textures), and
+    /// the composite reads the accumulation onto the LDR target cleared to
+    /// the background.
+    #[test]
+    fn the_object_frame_follows_the_gl_pipeline() {
+        let frame = halo3_object_frame(ShaderId(7), [0.1, 0.2, 0.3]);
+        let names: Vec<_> = frame.stages.iter().map(|stage| stage.name).collect();
+        assert_eq!(names, ["albedo", "static lighting", "transparents", "composite"]);
+        assert_ne!(frame.targets[0].format, frame.targets[1].format, "the executor keys frame targets by format");
+        assert_eq!(frame.stages[0].entry, ALBEDO);
+        assert_eq!(frame.stages[1].entry, LIT);
+        assert_eq!(frame.stages[2].order, DrawOrder::BackToFront);
+        let composite = &frame.stages[3];
+        assert!(matches!(composite.kind, StageKind::FullScreen(ShaderId(7))));
+        assert_eq!(composite.targets.inputs, [TargetRef::Hdr]);
+        assert_eq!(composite.clear.and_then(|clear| clear.color), Some([0.1f32 as f64, 0.2f32 as f64, 0.3f32 as f64, 1.0]));
+    }
+
+    /// The default composite is the identity colour matrix at unit exposure
+    /// and contrast, and its tone curve takes white to white as
+    /// `h3/composite.rs` pins; another exposure is another stage.
+    #[test]
+    fn the_composite_carries_its_settings() {
+        let settings = CompositeSettings::default();
+        assert_eq!((settings.exposure, settings.contrast, settings.view_scale), (1.0, 1.0, 1.0));
+        assert_eq!(settings.hue_saturation[0], [1.0, 0.0, 0.0, 0.0]);
+        let [limit, first, second, third] = tone_curve();
+        let toned = |value: f32| {
+            let value = value.min(limit);
+            ((value * third + second) * value + first) * value
+        };
+        assert!((toned(1.0) - 1.0).abs() < 1e-4);
+        let stage = composite_stage(&settings);
+        let brighter = composite_stage(&CompositeSettings { exposure: 2.0, ..settings });
+        assert_ne!(stage.id(), brighter.id());
+        let StageSource::Wgsl(text) = &stage.source else { panic!("a WGSL stage") };
+        assert!(text.contains("fn fs_halo3_composite") && !text.contains("inf") && !text.contains("NaN"));
+        assert_eq!(literal(0.1), "0.1");
+    }
+
+    fn vertex(indices: [f32; 4], weights: [f32; 4]) -> RenderModelPreviewVertex {
+        RenderModelPreviewVertex {
+            position: [1.0, 2.0, 3.0],
+            normal: [0.0, 0.0, 1.0],
+            texcoord: [0.5, 0.25],
+            tangent: [1.0, 0.0, 0.0],
+            binormal: [0.0, 1.0, 0.0],
+            node_indices: indices,
+            node_weights: weights,
+        }
+    }
+
+    /// Records are 88 bytes; a weightless vertex rides the spare node at
+    /// full weight; a weighted index at or past the spare is refused.
+    #[test]
+    fn vertices_pack_with_a_spare_for_the_weightless() {
+        let bytes = skinned_vertices(&[vertex([3.0, 1.0, 0.0, 0.0], [0.75, 0.25, 0.0, 0.0]), vertex([0.0; 4], [0.0; 4])], 69).unwrap();
+        assert_eq!(bytes.len(), 2 * SKINNED_STRIDE as usize);
+        let float = |bytes: &[u8], at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        assert_eq!((float(&bytes, 56), float(&bytes, 60), float(&bytes, 64)), (3.0, 1.0, 0.0));
+        assert_eq!(float(&bytes, 72), 0.75);
+        let second = &bytes[SKINNED_STRIDE as usize..];
+        assert_eq!((float(second, 56), float(second, 68)), (69.0, 69.0));
+        assert_eq!(float(second, 72), 1.0);
+        assert!(skinned_vertices(&[vertex([69.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0])], 69).is_err());
+        assert!(skinned_vertices(&[vertex([80.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0])], 69).is_ok(), "an unweighted index is never read");
+    }
+}
+
+/// The gate (B-5): each Halo 3 object of the GL preview's `PIXEL_SET` drawn
+/// by the GL preview and by this frame, from the same loaded frame and
+/// camera, in the `plain` look with PRT off (not ported), compared pixel by
+/// pixel. A pixel matches when every channel is within one 8-bit step: the
+/// pictures are read back as bytes, so a float rounding that lands on the
+/// neighbouring byte is the finest difference this can see (the proof
+/// round's 1e-3 compared float targets). The first run at 1e-3 found
+/// 10,062 of phantom's 10,214 misses at exactly 1 byte, GL brighter and
+/// darker alike. Over the pixels either picture draws (not the cleared
+/// background), at least [`DRAWN_MATCH`] must match; the fraction over the
+/// whole picture is printed beside it.
+/// The control, which must fail the same threshold, is the frame drawn with
+/// the camera turned 0.3 radians: a mis-posed object.
+#[cfg(all(test, target_os = "macos"))]
+mod gate {
+    use super::*;
+    use crate::app::model_preview::harness::kit::kit_source;
+    use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shoot, shot_frame};
+    use crate::app::model_preview::next::cache::Budget;
+    use crate::app::model_preview::next::camera::View;
+    use crate::app::model_preview::next::gpu::SceneTargets;
+    use crate::app::model_preview::next::harness::device;
+    use crate::app::model_preview::next::harness::gates::compare;
+    use crate::app::model_preview::next::harness::shot::shoot_into;
+    use crate::app::model_preview::next::stages::{FrameStats, run_frame};
+    use crate::core::game::GameId;
+
+    /// The share of drawn pixels that must match.
+    const DRAWN_MATCH: f64 = 0.98;
+    /// A pixel matches within this, per channel, in 0..1: one byte step
+    /// (1/255) with room for the comparison's own float rounding.
+    const TOLERANCE: f32 = 1.5 / 255.0;
+
+    const OBJECTS: [(&str, &str); 2] = [("objects\\characters\\masterchief\\masterchief", "biped"), ("objects\\vehicles\\phantom\\phantom", "vehicle")];
+
+    /// The object frame's caches for `built`, its stages registered, and
+    /// the frame compositing over `background`.
+    fn caches_for(gpu: &Gpu, built: &Halo3ObjectScene, background: [f32; 3]) -> (ResourceCaches, FrameDesc) {
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        built.register(&mut caches.shaders);
+        let composite = caches.shaders.register(composite_stage(&CompositeSettings::default()));
+        (caches, halo3_object_frame(composite, background))
+    }
+
+    /// `scene` drawn by `desc` from `view`, redrawn until a frame draws with
+    /// nothing waiting and nothing pending (as `harness::shot::shoot`).
+    fn draw_scene(gpu: &Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, scene: &Scene, view: &View) -> (Vec<u8>, FrameStats) {
+        let targets = SceneTargets::new(gpu, SHOT_SIZE);
+        let visible = VisibleSet { instances: vec![(0, 1.0)], objects: Vec::new() };
+        let mut last = None;
+        for _ in 0..8 {
+            bind_frame_targets(gpu, caches, targets.size);
+            let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, desc, scene, &visible, caches, view, encoder, &targets));
+            // Settled only once a frame drew with nothing waiting: a frame
+            // whose pipelines finished just after it skipped those draws.
+            let settled = shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0;
+            last = Some((shot.ldr, shot.stats));
+            if settled {
+                break;
+            }
+            caches.pipelines.wait_idle();
+        }
+        last.expect("at least one round")
+    }
+
+    /// `built`'s scene with the parts of scene material `left` taken out.
+    fn without(built: &Halo3ObjectScene, left: u32) -> Scene {
+        let desc = &built.scene.meshes[0].desc;
+        let parts = desc.parts.iter().filter(|part| part.material.0 != left).cloned().collect();
+        Scene {
+            meshes: vec![MeshEntry { desc: MeshDesc { parts, ..desc.clone() } }],
+            instances: built.scene.instances.clone(),
+            objects: Vec::new(),
+            materials: built.materials.iter().map(|(_, material)| MaterialEntry { passes: material.clone() }).collect(),
+            constants: Default::default(),
+            bounds: built.scene.bounds,
+        }
+    }
+
+    /// The largest channel difference of two pixels, in bytes.
+    fn pixel_diff(a: &[u8], b: &[u8]) -> u8 {
+        a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0)
+    }
+
+    /// Where the drawn pixels that do not match lie, printed: a histogram
+    /// of their largest channel difference; whether the GL picture is the
+    /// brighter (light the wgpu frame does not draw: object lights, effects);
+    /// and, by scene material, how many of its pixels differ and how many of
+    /// those sit on an edge (a neighbour owned by another material or by
+    /// nothing: rasterization). A pixel's owner is the material whose
+    /// removal changes the wgpu picture there (`owners`, one per pixel;
+    /// `u32::MAX` for none).
+    fn breakdown(model: &str, built: &Halo3ObjectScene, frame: &ModelGpuFrame, gl: &[u8], ours: &[u8], owners: &[u32], background: [u8; 3]) {
+        let [width, height] = SHOT_SIZE.map(|side| side as usize);
+        let drawn = |pixel: &[u8]| pixel[..3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1);
+        let tolerance = (TOLERANCE * 255.0).floor() as u8;
+        let mut histogram = [0usize; 6];
+        let (mut brighter, mut darker) = (0usize, 0usize);
+        // Per owner: pixels owned, differing, differing on an edge, largest difference.
+        let mut by_owner: HashMap<u32, [usize; 4]> = HashMap::new();
+        for y in 0..height {
+            for x in 0..width {
+                let at = y * width + x;
+                let (a, b) = (&gl[at * 4..at * 4 + 4], &ours[at * 4..at * 4 + 4]);
+                let owner = owners[at];
+                let entry = by_owner.entry(owner).or_insert([0; 4]);
+                entry[0] += 1;
+                if !(drawn(a) || drawn(b)) {
+                    continue;
+                }
+                let diff = pixel_diff(a, b);
+                if diff <= tolerance {
+                    continue;
+                }
+                let bucket = match diff {
+                    1 => 0,
+                    2 => 1,
+                    3..=4 => 2,
+                    5..=8 => 3,
+                    9..=16 => 4,
+                    _ => 5,
+                };
+                histogram[bucket] += 1;
+                let sum = |pixel: &[u8]| pixel[..3].iter().map(|&c| u32::from(c)).sum::<u32>();
+                if sum(a) > sum(b) {
+                    brighter += 1;
+                } else {
+                    darker += 1;
+                }
+                let edge = (y.saturating_sub(1)..(y + 2).min(height))
+                    .any(|ny| (x.saturating_sub(1)..(x + 2).min(width)).any(|nx| owners[ny * width + nx] != owner));
+                entry[1] += 1;
+                if edge {
+                    entry[2] += 1;
+                }
+                entry[3] = entry[3].max(usize::from(diff));
+            }
+        }
+        eprintln!(
+            "NOTE {model}: differing drawn pixels by largest byte difference: 1: {}, 2: {}, 3-4: {}, 5-8: {}, 9-16: {}, 17+: {}; GL brighter {brighter}, darker {darker}",
+            histogram[0], histogram[1], histogram[2], histogram[3], histogram[4], histogram[5]
+        );
+        let mut rows: Vec<_> = by_owner.into_iter().filter(|(_, counts)| counts[1] > 0).collect();
+        rows.sort_by_key(|(_, counts)| std::cmp::Reverse(counts[1]));
+        for (owner, [owned, differing, edge, largest]) in rows.into_iter().take(20) {
+            let name = built
+                .materials
+                .get(owner as usize)
+                .and_then(|(index, material)| Some(format!("{} {:?}", frame.preview.materials.get(*index)?.shader_path, material.entries())))
+                .unwrap_or_else(|| "(no wgpu material: background, or what only GL draws)".to_owned());
+            eprintln!("NOTE {model}:   {differing} differ ({edge} on edges, largest {largest}) of {owned} pixels: {name}");
+        }
+    }
+
+    /// How many pixels either picture draws, and how many of those match.
+    fn drawn_match(gl: &[u8], wgpu: &[u8], background: [u8; 3]) -> (usize, usize) {
+        let drawn = |pixel: &[u8]| pixel[..3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1);
+        let mut union = 0;
+        let mut matched = 0;
+        for (a, b) in gl.chunks_exact(4).zip(wgpu.chunks_exact(4)) {
+            if drawn(a) || drawn(b) {
+                union += 1;
+                if a.iter().zip(b).all(|(x, y)| f32::from(x.abs_diff(*y)) / 255.0 <= TOLERANCE) {
+                    matched += 1;
+                }
+            }
+        }
+        (union, matched)
+    }
+
+    #[test]
+    fn halo3_objects_match_the_gl_preview() {
+        let Some(source) = kit_source(GameId::Halo3) else {
+            eprintln!("halo3_objects_match_the_gl_preview: kit skipped (no Halo 3 kit)");
+            return;
+        };
+        let Some(gpu) = device::gpu_for("halo3_objects_match_the_gl_preview") else {
+            return;
+        };
+        let mut failures = Vec::new();
+        for (model, kind) in OBJECTS {
+            let shot = Shot { model: model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(kind.to_owned()) };
+            let mut options = ShotOptions::new(GameId::Halo3);
+            options.no_prt = true;
+            let gl = shoot(&source, &[(shot.clone(), options.clone())]).remove(0).pixels;
+            let loaded = shot_frame(&source, &shot, &options);
+            let frame = &loaded.frame;
+            let mut shaders = Halo3Shaders::new(&source);
+            let built = match halo3_object_scene(&source, frame, &mut shaders, DepthConvention::GlFixup) {
+                Ok(built) => built,
+                Err(why) => {
+                    failures.push(format!("{model}: the scene did not build: {why}"));
+                    continue;
+                }
+            };
+            for note in &built.notes {
+                eprintln!("NOTE {model}: {note}");
+            }
+            eprintln!("NOTE {model}: {} materials, {} parts, {} object lights in the preview", built.materials.len(), built.scene.meshes[0].desc.parts.len(), frame.preview.h3.lights.len());
+            built.bake(frame, SHOT_SIZE);
+            let background = frame.background;
+            let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+            let (mut caches, desc) = caches_for(gpu, &built, background);
+            let (ours, stats) = draw_scene(gpu, &mut caches, &desc, &built.scene, &view);
+            eprintln!(
+                "NOTE {model}: {} draws, {} waiting, {} failed, {} without pass, {} layout mismatches, {} missing textures, errors {:?}",
+                stats.draws, stats.draws_waiting, stats.pipelines_failed, stats.parts_without_pass, stats.layout_mismatches, stats.missing_textures, stats.errors
+            );
+            let background_bytes = background.map(|channel| (channel * 255.0).round() as u8);
+            let whole = compare(&gl, &ours, TOLERANCE);
+            let (union, matched) = drawn_match(&gl, &ours, background_bytes);
+            let drawn = matched as f64 / union.max(1) as f64;
+            eprintln!(
+                "NOTE {model}: {} of {} pixels within {TOLERANCE} ({:.2}%), largest {:.4}; drawn: {matched} of {union} ({:.2}%)",
+                whole.pixels - whole.differing,
+                whole.pixels,
+                100.0 * (whole.pixels - whole.differing) as f64 / whole.pixels as f64,
+                whole.max,
+                100.0 * drawn
+            );
+            // The control: the same frame from a camera turned 0.3 radians.
+            let mut turned = frame.clone();
+            turned.camera.yaw += 0.3;
+            built.bake(&turned, SHOT_SIZE);
+            let (control, _) = draw_scene(gpu, &mut caches, &desc, &built.scene, &View::from_model_camera(&turned.camera, SHOT_SIZE));
+            built.bake(frame, SHOT_SIZE);
+            let (control_union, control_matched) = drawn_match(&gl, &control, background_bytes);
+            let control_drawn = control_matched as f64 / control_union.max(1) as f64;
+            eprintln!("NOTE {model}: control (turned 0.3 rad) drawn match {:.2}%", 100.0 * control_drawn);
+            // Who owns each pixel: the first material whose removal changes it.
+            if stats.draws > 0 && drawn < 1.0 {
+                let mut owners = vec![u32::MAX; ours.len() / 4];
+                for material in 0..built.materials.len() as u32 {
+                    let (missing, _) = draw_scene(gpu, &mut caches, &desc, &without(&built, material), &view);
+                    for (at, owner) in owners.iter_mut().enumerate() {
+                        if *owner == u32::MAX && ours[at * 4..at * 4 + 4] != missing[at * 4..at * 4 + 4] {
+                            *owner = material;
+                        }
+                    }
+                }
+                breakdown(model, &built, frame, &gl, &ours, &owners, background_bytes);
+            }
+            if stats.draws == 0 {
+                failures.push(format!("{model}: the wgpu picture drew nothing ({} parts, {} materials)", built.scene.meshes[0].desc.parts.len(), built.materials.len()));
+                continue;
+            }
+            if stats.pipelines_failed > 0 || !stats.errors.is_empty() {
+                failures.push(format!("{model}: {} pipelines failed: {:?}", stats.pipelines_failed, stats.errors));
+            }
+            if union < 1000 {
+                failures.push(format!("{model}: only {union} pixels drawn"));
+            }
+            if drawn < DRAWN_MATCH {
+                failures.push(format!("{model}: {:.2}% of drawn pixels match, under {:.0}%", 100.0 * drawn, 100.0 * DRAWN_MATCH));
+            }
+            if control_drawn >= DRAWN_MATCH {
+                failures.push(format!("{model}: the turned control matched {:.2}%: the gate cannot tell a wrong picture", 100.0 * control_drawn));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+}
