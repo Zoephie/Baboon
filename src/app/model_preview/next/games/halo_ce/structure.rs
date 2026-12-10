@@ -556,6 +556,18 @@ fn neutral(function: &str) -> [u8; 4] {
 /// cull it covered 95,695 px.
 pub const STRUCTURE_CULL: CullKey = CullKey::FRONT;
 
+/// A Direct3D cull applied to the BSP's own index order under the y turn
+/// every translated stage takes (the object path's GL stages included): back
+/// and front swap, none stays. The transparent structure passes, resolved
+/// through the object path (which keeps the model meshes' `BACK`), take it.
+pub fn turned_cull(cull: CullKey) -> CullKey {
+    match cull {
+        CullKey::BACK => CullKey::FRONT,
+        CullKey::FRONT => CullKey::BACK,
+        other => other,
+    }
+}
+
 /// The fog pass's state (1-ce §5.4): blend ONE, INVSRCALPHA, RGB written,
 /// depth EQUAL and not written, back faces culled (CCW in D3D's winding).
 pub fn fog_pass_state() -> PassState {
@@ -1109,7 +1121,12 @@ impl CeStructureBuilder {
         passes
             .iter()
             .map(|pass| {
-                let made = CePassMaterial::new(pass.clone(), entry, layout, false)?.with_sort_layer(layer).with_water_fog(water_fog);
+                // The pass's Direct3D cull on the BSP's index order (models,
+                // built from the preview's own winding, keep theirs).
+                let made = CePassMaterial::new(pass.clone(), entry, layout, false)?
+                    .with_state(|state| state.cull = turned_cull(state.cull))
+                    .with_sort_layer(layer)
+                    .with_water_fog(water_fog);
                 if let Some(fog) = &fog {
                     made.set_fog(Arc::clone(fog));
                 }
@@ -1183,6 +1200,7 @@ impl CeStructureBuilder {
             depth_write: false,
             depth_compare: CompareKey::new(wgpu::CompareFunction::GreaterEqual),
             write_mask: [rgb_mask; 4],
+            cull: STRUCTURE_CULL,
             ..PassState::opaque()
         };
         let still = UvAnimation { function: PeriodicFunction::One, period: 1.0, scale: 0.0 };
@@ -1601,6 +1619,20 @@ pub(in crate::app::model_preview) fn ce_level_part(level: &Level, source: &TagSo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Under the y turn a Direct3D cull on the BSP's order is the other wgpu
+    /// face; no cull stays none; the opaque passes' rule is the turned
+    /// `D3DCULL_CCW` (control: the unturned rule, `BACK`, is not it).
+    #[test]
+    fn structure_culls_turn_with_the_y_flip() {
+        assert_eq!(turned_cull(CullKey::BACK), CullKey::FRONT);
+        assert_eq!(turned_cull(CullKey::FRONT), CullKey::BACK);
+        assert_eq!(turned_cull(CullKey::NONE), CullKey::NONE);
+        assert_eq!(STRUCTURE_CULL, turned_cull(CullKey::BACK));
+        assert_ne!(STRUCTURE_CULL, CullKey::BACK);
+        assert_eq!(mirror_pass_state().cull, STRUCTURE_CULL);
+        assert_eq!(fog_pass_state().cull, STRUCTURE_CULL);
+    }
 
     /// 76-byte records: the rendered vertex then the lightmap vertex; the
     /// layout feeds both streams' semantics at their fixed locations.

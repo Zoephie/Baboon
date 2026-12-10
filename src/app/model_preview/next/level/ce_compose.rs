@@ -1072,6 +1072,159 @@ mod tests {
         assert!(changed > 200, "the mirror changed only {changed} pixels");
     }
 
+    /// Transparent structure culls as the game does on the BSP's own index
+    /// order (CE kit and a GPU): on the first kit level with a culled
+    /// transparent structure pass, its largest triangle wound as the tag
+    /// winds (clockwise from the front, left-hand along the stored normal),
+    /// seen from its front, alone in a scene of its own over a white clear,
+    /// drawn as dst × red with depth ALWAYS: with the pass's own cull it
+    /// covers pixels; with the unturned Direct3D rule (the control, what the
+    /// object path gave before) it covers none.
+    #[test]
+    fn ce_transparent_structure_draws_its_front() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::games::halo_ce::structure::turned_cull;
+        use crate::app::model_preview::next::gpu::{BlendKey, CompareKey, CullKey, PassState, SceneTargets};
+        use crate::app::model_preview::next::harness::device;
+        use crate::app::model_preview::next::harness::shot::shoot_into;
+        use crate::app::model_preview::next::scene::Scene;
+        use crate::app::model_preview::next::scene::material::MaterialEntry;
+        use crate::app::model_preview::next::scene::mesh::MeshPart;
+        use crate::app::model_preview::next::stages::desc::{ClearValues, PassFilter, Select, TargetSet};
+        use crate::app::model_preview::next::stages::run_frame;
+        let float = |bytes: &[u8], at: usize| bytes.get(at..at + 4).map_or(0.0, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        let entries = [TRANSPARENT, IMMEDIATE, TRANSPARENT_WATER, MIRROR_GLASS];
+        for (scenario, name) in LEVELS {
+            let Some((_, scene)) = compose(scenario) else { return };
+            let Some(gpu) = device::gpu_for(name) else { return };
+            let ce = scene.ce.as_ref().expect("a CE part");
+            // (area, instance, mesh, part, triangle, entry, cull)
+            // (area, instance, mesh part, pass, triangle, entry, cull)
+            type Candidate = (f32, u32, usize, usize, [u32; 3], EntryName, CullKey);
+            let mut best: Option<Candidate> = None;
+            let (mut tag_wound, mut other_wound) = (0u32, 0u32);
+            for (i, instance) in scene.scene.instances.iter().enumerate().take(ce.structure_instances as usize) {
+                let desc = &scene.scene.meshes[instance.mesh.0 as usize].desc;
+                if desc.layout.stride != 88 {
+                    continue;
+                }
+                for (p, part) in desc.parts.iter().enumerate() {
+                    let material = &scene.scene.materials[part.material.0 as usize].passes;
+                    let Some((entry, pass)) = entries.iter().find_map(|&e| material.pass(e, VertexKind::World).map(|pass| (e, pass))) else { continue };
+                    if pass.state.cull == CullKey::NONE {
+                        continue;
+                    }
+                    let range = part.index_start as usize..(part.index_start + part.index_count) as usize;
+                    for tri in desc.indices.get(range).unwrap_or_default().as_chunks::<3>().0 {
+                        let at = |v: u32, offset: usize| [0, 1, 2].map(|k| float(&desc.vertices, v as usize * 88 + offset + 4 * k));
+                        let (a, b, c) = (at(tri[0], 0), at(tri[1], 0), at(tri[2], 0));
+                        let crossed = cross(sub(b, a), sub(c, a));
+                        if dot(crossed, at(tri[0], 12)) >= 0.0 {
+                            other_wound += 1;
+                            continue;
+                        }
+                        tag_wound += 1;
+                        let area = dot(crossed, crossed).sqrt();
+                        if best.is_none_or(|found| area > found.0) {
+                            best = Some((area, i as u32, instance.mesh.0 as usize, p, [tri[0], tri[1], tri[2]], entry, pass.state.cull));
+                        }
+                    }
+                }
+            }
+            eprintln!("NOTE {name}: transparent structure triangles in culled passes: {tag_wound} wound as the tag (left-hand along the normal), {other_wound} not");
+            let Some((_, instance, mesh, part_index, tri, entry, cull)) = best else { continue };
+            let desc = &scene.scene.meshes[mesh].desc;
+            let at = |v: u32, offset: usize| [0, 1, 2].map(|k| float(&desc.vertices, v as usize * 88 + offset + 4 * k));
+            let corners = tri.map(|v| at(v, 0));
+            let centre = [0, 1, 2].map(|k| (corners[0][k] + corners[1][k] + corners[2][k]) / 3.0);
+            let n = normalize(at(tri[0], 12));
+            let reach = corners.iter().map(|p| dot(sub(*p, centre), sub(*p, centre)).sqrt()).fold(0.0f32, f32::max);
+            let from = normalize([n[0] + 0.35 * n[2].abs(), n[1] + 0.2 * n[2].abs(), n[2]]);
+            let camera = camera_at(centre, from, (reach * 2.0).clamp(0.5, 6.0));
+            let view = camera.view(SIZE);
+            // The scene cut to that one triangle.
+            let mut cut = Scene {
+                meshes: scene.scene.meshes.clone(),
+                instances: scene.scene.instances.clone(),
+                objects: scene.scene.objects.clone(),
+                materials: scene.scene.materials.iter().map(|m| MaterialEntry { passes: Arc::clone(&m.passes) }).collect(),
+                constants: scene.scene.constants.clone(),
+                bounds: scene.scene.bounds,
+            };
+            let part = MeshPart { index_start: 0, index_count: 3, ..desc.parts[part_index].clone() };
+            cut.meshes[mesh].desc.indices = Arc::from(tri.to_vec());
+            cut.meshes[mesh].desc.parts = vec![part];
+            let pass_state = scene.scene.materials[desc.parts[part_index].material.0 as usize].passes.pass(entry, VertexKind::World).expect("found above").state;
+            let red = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::Constant, operation: wgpu::BlendOperation::Add };
+            let frame_with = |cull: Option<CullKey>| {
+                let targets = TargetSet { color: vec![TargetRef::Ldr], depth: Some(TargetRef::Depth), inputs: Vec::new() };
+                let mut stages = vec![StageDesc {
+                    name: "clear",
+                    kind: StageKind::Clear,
+                    targets: targets.clone(),
+                    clear: Some(ClearValues { color: Some([1.0, 1.0, 1.0, 1.0]), depth: Some(crate::app::model_preview::next::gpu::DEPTH_CLEAR), stencil: Some(0) }),
+                    ..StageDesc::default()
+                }];
+                if let Some(cull) = cull {
+                    stages.push(StageDesc {
+                        name: "triangle",
+                        kind: StageKind::Draw,
+                        targets,
+                        select: Select { tags: DrawableTags::STRUCTURE, pass: PassFilter::All },
+                        entry,
+                        state_override: Some(PassState {
+                            blend: [BlendKey::new(Some(wgpu::BlendState { color: red, alpha: red })); 4],
+                            depth_compare: CompareKey::new(wgpu::CompareFunction::Always),
+                            depth_write: false,
+                            write_mask: [wgpu::ColorWrites::ALL.bits() as u8; 4],
+                            cull,
+                            ..pass_state.clone()
+                        }),
+                        blend_constant: Some([1.0, 0.0, 0.0, 1.0]),
+                        view: Some(Arc::new(StageView { view, visible: Some(VisibleSet { instances: vec![(instance, 1.0)], objects: Vec::new() }), viewport: None })),
+                        ..StageDesc::default()
+                    });
+                }
+                // The level frame's own targets (water samples the frame
+                // copy, type-2 glass the mirror), here never drawn to.
+                let mut frame_targets = vec![crate::app::model_preview::next::stages::desc::TargetDesc { name: "frame copy", format: wgpu::TextureFormat::Rgba8Unorm, size: None }];
+                frame_targets.extend(mirror_targets());
+                FrameDesc { targets: frame_targets, stages, shaders: Vec::new() }
+            };
+            let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+            let targets = SceneTargets::new(gpu, SIZE);
+            let all = VisibleSet { instances: (0..cut.instances.len() as u32).map(|i| (i, 1.0)).collect(), objects: Vec::new() };
+            let mut shoot = |frame: &FrameDesc| {
+                let mut last = None;
+                for _ in 0..8 {
+                    let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, frame, &cut, &all, &mut caches, &view, encoder, &targets));
+                    let settled = shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0;
+                    last = Some((shot.ldr, shot.stats));
+                    if settled {
+                        break;
+                    }
+                    caches.pipelines.wait_idle();
+                }
+                last.expect("a round")
+            };
+            let (white, _) = shoot(&frame_with(None));
+            let covered = |picture: &[u8]| picture.as_chunks::<4>().0.iter().zip(white.as_chunks::<4>().0).filter(|(a, b)| a[..3].iter().zip(&b[..3]).any(|(p, q)| p.abs_diff(*q) > 2)).count();
+            let (own, own_stats) = shoot(&frame_with(Some(cull)));
+            let (old, _) = shoot(&frame_with(Some(turned_cull(cull))));
+            let (own_px, old_px) = (covered(&own), covered(&old));
+            eprintln!(
+                "NOTE {name}: transparent structure triangle (instance {instance}, part {part_index}, entry {:?}, cull {cull:?}): {} draws, its cull covers {own_px} px, the unturned rule {old_px} px",
+                entry.0, own_stats.draws
+            );
+            assert!(own_stats.pipelines_failed == 0 && own_stats.errors.is_empty(), "{:?}", own_stats.errors);
+            assert_eq!(cull, turned_cull(CullKey::BACK), "the object path's BACK, turned for the BSP's order");
+            assert!(own_px > 50, "{name}: the triangle's front draws with the pass's cull ({own_px} px)");
+            assert_eq!(old_px, 0, "{name}: the unturned rule culls the triangle's front");
+            return;
+        }
+        eprintln!("NOTE no kit level had a culled transparent structure pass; nothing checked");
+    }
+
     /// The gates (CE kit and a GPU), on a10, a30, b30, b40 and bloodgulch:
     /// each level composes structure, objects and decals and draws its
     /// frame with no failed pipeline and no validation error; from a camera
