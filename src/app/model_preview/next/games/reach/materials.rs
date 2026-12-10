@@ -57,7 +57,7 @@ use crate::app::model_preview::next::games::halo3::materials::{
     ALBEDO, BoundTexture, MemberValue, camera_matrices, level_global, material_texture, node_rows, pass_state, patch_stage, sampler_groups, write_member,
 };
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Vertex;
-use crate::app::model_preview::next::gpu::{DepthBiasKey, PassState, ShaderId};
+use crate::app::model_preview::next::gpu::{BlendKey, CullKey, DepthBiasKey, PassState, ShaderId};
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer, StorageData};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, InstanceLighting, MaterialPasses, PassRef, VertexKind};
@@ -80,6 +80,45 @@ pub const DECAL: EntryName = EntryName("reach_albedo_decal");
 /// A re-render light's draw: the method's `dynamic_light` pass, whichever of
 /// [`super::lights::DYNAMIC_LIGHT_ENTRIES`] the stage asks for.
 pub const DYNAMIC_LIGHT: EntryName = EntryName("reach_dynamic_light");
+
+/// The object view's self shadow map (`render_fullscreen_shadow_buffer`'s
+/// `render_shadow_generate`, the GL preview's `generate_shadow_depth`): an
+/// opaque, non-decal material with a `shadow_generate` pass draws its parts'
+/// depth from the light ([`ReachMaterial::add_object_shadow_generate`]).
+pub const OBJECT_SHADOW_GENERATE: EntryName = EntryName("reach_object_shadow_generate");
+
+/// The object view's active camo (`render_active_camo_object_context`, the
+/// GL preview's `Gen3State::draw_camo`): a material's `active_camo` pass,
+/// its return rewritten as the GL preview's (`reach::camo::camo_pass`: the
+/// light it samples written back encoded, squared and down three stops, so
+/// the composite's `pow(8x, ½)` gives the picture back), over the lit object
+/// under [`camo_state`], reading what the object hides at
+/// `scene_ldr_texture` ([`ReachMaterial::set_scene_behind`]) and, for this
+/// draw alone, `k_vs_active_camo_factor` and `p_lighting_constant_9` (which
+/// `k_ps_active_camo_factor` is initialised from) as the camo's factor
+/// ([`ReachObjectValues::camo_factor`]; `ReachGame::camo`).
+pub const CAMO: EntryName = EntryName("reach_object_camo");
+
+/// The camo pass's state (`camo_state`): the blended parts' state (depth
+/// tested, not written) with `SRC_ALPHA, ONE_MINUS_SRC_ALPHA` on colour and
+/// alpha; opaque camo (full transparency, `ReachCamoDraw::opaque`) draws
+/// with no blend, depth written. Culled as the model is.
+pub fn camo_state(opaque: bool, two_sided: bool) -> PassState {
+    let cull = if two_sided { CullKey::NONE } else { CullKey::BACK };
+    if opaque {
+        return PassState { cull, ..PassState::opaque() };
+    }
+    let alpha = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
+    PassState { cull, ..PassState::blended(BlendKey::new(Some(wgpu::BlendState { color: alpha, alpha }))) }
+}
+
+/// The GL preview's camo rewrite (`reach::camo::camo_pass`) of a translated
+/// `active_camo` pixel stage; an error when its text no longer ends as the
+/// rewrite expects (the GL preview notes "active camo not drawn").
+pub fn camo_rewrite(pixel: &str) -> Result<String, String> {
+    let pass = crate::app::model_preview::gen3::shaders::Gen3Pass { fullscreen: false, vertex: String::new(), pixel: pixel.to_owned(), uniforms: Vec::new(), textures: Vec::new() };
+    crate::app::model_preview::reach::camo::camo_pass(&pass).map(|pass| pass.pixel)
+}
 
 /// `_z_buffer_mode_decals`' bias on the reversed float depth: the slope is
 /// the GL preview's (`DECAL_SLOPE_BIAS` −0.5, negated), the constant Halo 3's
@@ -141,7 +180,7 @@ pub fn dynamic_light_entry(entry_points: &[String]) -> Option<&'static str> {
 }
 
 /// Whether uniform `name` is the static passes' `simple_lights` rows.
-fn is_simple_lights(name: &str) -> bool {
+pub(super) fn is_simple_lights(name: &str) -> bool {
     name == "simple_lights" || name.ends_with(".simple_lights") || name.ends_with("_simple_lights")
 }
 
@@ -482,6 +521,14 @@ pub struct ReachObjectValues {
     pub time: f32,
     pub owner: u8,
     pub functions: Option<FunctionValues>,
+    /// The self shadow map's `View_Projection` (rowed as `view_projection`,
+    /// in OpenGL's clip depth), which an [`OBJECT_SHADOW_GENERATE`] draw
+    /// reads in place of the camera's; `None` with no shadow drawn.
+    pub shadow_view_projection: Option<[f32; 16]>,
+    /// The camo's factor (`ReachCamoDraw::factor`), which a [`CAMO`] draw
+    /// reads as `k_vs_active_camo_factor` and `p_lighting_constant_9`;
+    /// `None` with no camo drawn.
+    pub camo_factor: Option<[f32; 4]>,
 }
 
 #[derive(Debug, Clone)]
@@ -562,6 +609,8 @@ pub struct ReachMaterial {
     shadow_mask: Mutex<Option<crate::app::model_preview::next::stages::desc::TargetRef>>,
     /// The level's inline and re-render lights ([`Self::set_simple_lights`]).
     simple_lights: Mutex<SimpleLightBindings>,
+    /// What the object hides, for its camo pass's `scene_ldr_texture`.
+    scene_behind: Mutex<Option<crate::app::model_preview::next::stages::desc::TargetRef>>,
 }
 
 impl std::fmt::Debug for ReachMaterial {
@@ -617,6 +666,75 @@ impl ReachMaterial {
     /// re-render lights (the [`DYNAMIC_LIGHT`] draws) and their shadow map.
     pub fn set_simple_lights(&self, inline: Option<Arc<super::lights::ReachInlineLights>>, rerender: Option<Arc<super::lights::ReachRerenderLights>>, map: Option<crate::app::model_preview::next::stages::desc::TargetRef>) {
         *self.simple_lights.lock().unwrap_or_else(PoisonError::into_inner) = SimpleLightBindings { inline, rerender, map };
+    }
+
+    /// Add the object view's self shadow pass ([`OBJECT_SHADOW_GENERATE`])
+    /// under `state`, if the GL preview's `shadow_casters` would take this
+    /// material: opaque, not a decal, with a `shadow_generate` pass. The pass
+    /// is depth only: the vertex stage of the material's albedo pass (else
+    /// its lit pass), the same skinned transform `shadow_generate` runs, with
+    /// no fragment stage (the GL preview masks every colour channel off).
+    /// Whether it was added.
+    pub fn add_object_shadow_generate(&mut self, state: PassState) -> bool {
+        if self.gen3.blend != Gen3Blend::Opaque || self.gen3.decal || self.albedo_decal || self.gen3.shadow_generate.is_none() || self.entry_pass(OBJECT_SHADOW_GENERATE).is_some() {
+            return false;
+        }
+        let Some(source) = self.entry_pass(ALBEDO).or_else(|| self.entry_pass(LIT)).cloned() else {
+            return false;
+        };
+        let pass = PassRef { vertex: source.pass.vertex, fragment: None, layout: source.pass.layout, interface: source.pass.interface, state };
+        self.passes.push(EntryPass { entry: OBJECT_SHADOW_GENERATE, pass, interface: source.interface });
+        self.entries.push((OBJECT_SHADOW_GENERATE, "shadow_generate".to_owned()));
+        true
+    }
+
+    /// Whether it draws into the object view's self shadow map.
+    pub fn casts_object_shadow(&self) -> bool {
+        self.entry_pass(OBJECT_SHADOW_GENERATE).is_some()
+    }
+
+    /// The target holding what the object hides, which its camo pass reads
+    /// at `scene_ldr_texture` (the GL preview's `behind`, sampled nearest).
+    pub fn set_scene_behind(&self, target: Option<crate::app::model_preview::next::stages::desc::TargetRef>) {
+        *self.scene_behind.lock().unwrap_or_else(PoisonError::into_inner) = target;
+    }
+
+    /// Add `method`'s `active_camo` pass at [`CAMO`] (the GL preview's
+    /// `prepare` takes it for any method whose rmdf has the entry), on the
+    /// skinned vertex, its pixel stage rewritten ([`camo_rewrite`]), under
+    /// [`camo_state`] (`opaque` as `ReachCamoDraw::opaque`; foliage or
+    /// `show_backfaces` both faces). Whether it was added; an error (the
+    /// rewrite's, or the translation's) leaves the material as it was.
+    pub fn add_camo(&mut self, shaders: &mut ReachShaders, method: &RenderMethod, depth: DepthConvention, show_backfaces: bool, opaque: bool) -> Result<bool, String> {
+        let definition = shaders.definition(&method.definition_path).ok_or_else(|| format!("{} did not read", method.definition_path))?;
+        if !definition.entry_points.iter().any(|entry| entry == "active_camo") || self.entry_pass(CAMO).is_some() {
+            return Ok(false);
+        }
+        let options: Vec<usize> = method.options.iter().map(|option| (*option).max(0) as usize).collect();
+        let groups = sampler_groups(&self.gen3);
+        let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
+        let spec = ReachVertexSpec::skinned();
+        let (vertex, fragment, interface, mut stages) = translate_entry(shaders, &definition, &options, "active_camo", &spec, depth, &states)?;
+        let fragment = fragment.ok_or_else(|| format!("{}: active_camo has no pixel stage", definition.path))?;
+        let at = stages.iter().position(|stage| stage.id() == fragment).ok_or_else(|| format!("{}: active_camo's pixel stage was not kept", definition.path))?;
+        let (rewritten, is_fragment) = match &stages[at].source {
+            StageSource::Glsl { source, fragment } => (camo_rewrite(source).map_err(|why| format!("{}: {why}", definition.path))?, *fragment),
+            StageSource::Wgsl(_) => return Err(format!("{}: active_camo is not GLSL", definition.path)),
+        };
+        let (label, entry) = (stages[at].label, stages[at].entry.clone());
+        stages[at] = ShaderStage { label, source: StageSource::Glsl { source: Arc::from(rewritten), fragment: is_fragment }, entry };
+        let fragment = stages[at].id();
+        let two_sided = show_backfaces || method.group_tag == FOLIAGE_GROUP;
+        let pass = PassRef { vertex, fragment: Some(fragment), layout: spec.layout.id(), interface: Some(interface.clone()), state: camo_state(opaque, two_sided) };
+        self.stages.extend(stages);
+        self.passes.push(EntryPass { entry: CAMO, pass, interface });
+        self.entries.push((CAMO, "active_camo".to_owned()));
+        Ok(true)
+    }
+
+    /// Whether it draws the object's camo ([`Self::add_camo`]).
+    pub fn has_camo(&self) -> bool {
+        self.entry_pass(CAMO).is_some()
     }
 
     /// Whether it draws re-render lights ([`Self::add_dynamic_light`]).
@@ -705,7 +823,7 @@ impl ReachMaterial {
             entries.push((entry, name.to_owned()));
         }
         let albedo_decal = decal && !gen3.after_lighting;
-        Ok(Self { gen3, passes, stages, object: Mutex::new(None), node_maps: Mutex::new(None), lights: Mutex::new(None), entries, level, albedo_decal, stops: AtomicU32::new(0), dynamic: Vec::new(), cubemaps: Mutex::new(None), shadow_mask: Mutex::new(None), simple_lights: Mutex::new(SimpleLightBindings::default()) })
+        Ok(Self { gen3, passes, stages, object: Mutex::new(None), node_maps: Mutex::new(None), lights: Mutex::new(None), entries, level, albedo_decal, stops: AtomicU32::new(0), dynamic: Vec::new(), cubemaps: Mutex::new(None), shadow_mask: Mutex::new(None), simple_lights: Mutex::new(SimpleLightBindings::default()), scene_behind: Mutex::new(None) })
     }
 
     pub fn register(&self, cache: &mut ShaderCache) {
@@ -924,6 +1042,8 @@ impl ReachMaterial {
             time: draw.scene.constants.view.time,
             owner: 0,
             functions: None,
+            shadow_view_projection: None,
+            camo_factor: None,
         })
     }
 
@@ -941,6 +1061,14 @@ impl ReachMaterial {
                     .then(|| *self.shadow_mask.lock().unwrap_or_else(PoisonError::into_inner))
                     .flatten()
                     .map(|target| MaterialTexture::frame(target, crate::app::model_preview::next::gpu::SamplerState::point_clamp()));
+                // The camo's view of what the object hides (`draw_pass`:
+                // `SCENE_LDR_TEXTURE` reads `behind`, made `NEAREST`).
+                let mask = mask.or_else(|| {
+                    (engine_name(&binding.name) == "scene_ldr_texture")
+                        .then(|| *self.scene_behind.lock().unwrap_or_else(PoisonError::into_inner))
+                        .flatten()
+                        .map(|target| MaterialTexture::frame(target, crate::app::model_preview::next::gpu::SamplerState::point_clamp()))
+                });
                 // A re-render light's draw: its map (point, clamped) and a
                 // white gel.
                 let light = if !dynamic_light {
@@ -1022,7 +1150,25 @@ impl MaterialPasses for ReachMaterial {
         let Some(block) = self.entry_pass(canonical(entry)).and_then(|pass| pass.interface.block.as_ref()) else { return Vec::new() };
         let maps = self.node_maps.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let map = maps.as_deref().and_then(|maps| maps.get(&(draw.mesh.0, draw.part)));
-        self.block_bytes(block, &self.draw_values(draw, entry), map.map(|map| &map[..]))
+        let mut values = self.draw_values(draw, entry);
+        // The shadow map is drawn from the light (`generate_shadow_depth`
+        // sets `shadow_view_projection` over the camera's for its draws).
+        if canonical(entry) == OBJECT_SHADOW_GENERATE
+            && let Some(view_projection) = values.shadow_view_projection
+        {
+            values = Arc::new(ReachObjectValues { view_projection, ..(*values).clone() });
+        }
+        // `ReachGame::camo`'s pass values, for the camo's own draw alone.
+        if canonical(entry) == CAMO
+            && let Some(factor) = values.camo_factor
+        {
+            let mut globals = values.globals.clone();
+            for name in ["k_vs_active_camo_factor", "p_lighting_constant_9"] {
+                globals.insert(name.to_owned(), Gen3Value::Floats(factor));
+            }
+            values = Arc::new(ReachObjectValues { globals, ..(*values).clone() });
+        }
+        self.block_bytes(block, &values, map.map(|map| &map[..]))
     }
 
     fn stage(&self, id: ShaderId) -> Option<ShaderStage> {

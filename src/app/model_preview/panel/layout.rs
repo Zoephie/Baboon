@@ -70,19 +70,34 @@ pub(in crate::app) fn draw_model_preview_panel(
     if !is_model {
         return;
     }
-    // Under wgpu the new renderer's panel, before any GL load or viewport.
+    // Under wgpu a scenario is the new renderer's level panel, before any GL
+    // load or viewport. Every other tag keeps this panel, its viewport
+    // drawn by the new renderer (`next::host::object_view`), which reads the
+    // kit's render methods from the source said here.
     #[cfg(feature = "wgpu-preview")]
     if crate::app::model_preview::next::host::active(ui.ctx()) {
-        return crate::app::model_preview::next::host::draw_panel(ui, &crate::app::model_preview::next::host::panel::PanelTag {
-            key: &entry.key,
-            display_path: &entry.display_path,
-            group_tag: entry.group_tag,
-            group_name: names.name_for(entry.group_tag),
-            game: source_game,
-            tag,
-            tags_root: edit.tags_root,
-            definitions_root: edit.definitions_root,
-        });
+        use crate::app::model_preview::next::host::{object_view, panel};
+        let group_name = names.name_for(entry.group_tag);
+        if panel::is_scenario(entry.group_tag, group_name) {
+            return crate::app::model_preview::next::host::draw_panel(ui, &panel::PanelTag {
+                key: &entry.key,
+                display_path: &entry.display_path,
+                group_tag: entry.group_tag,
+                group_name,
+                game: source_game,
+                tag,
+                tags_root: edit.tags_root,
+                definitions_root: edit.definitions_root,
+            });
+        }
+        if let (Some(tags_root), Some(definitions_root)) = (edit.tags_root, edit.definitions_root) {
+            let source = object_view::PreviewSource {
+                tags_root: tags_root.to_path_buf(),
+                game: source_game,
+                definitions_root: definitions_root.to_path_buf(),
+            };
+            object_view::set_preview_source(ui.ctx(), &entry.key, source);
+        }
     }
 
     let supports_textures = model_preview_supports_textures(source_game);

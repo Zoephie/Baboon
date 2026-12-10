@@ -23,23 +23,52 @@
 //!   the composite is a material on the screen quad (H2-B's `screen_quad`),
 //!   drawn by a stage selecting [`DrawableTags::SCREEN`].
 //!
-//! Not ported here (the GL steps the gate's plain look does not run): the
-//! self shadow and its mask, inline and screen-space lights, flares,
-//! tracers and particles (dropped from the gate's frame), holograms, camo,
-//! the shield, bloom.
+//! The GL steps past the plain look ([`H4ObjectFeatures`], SW-H4), each
+//! added by [`H4ObjectScene::frame_desc`] where the GL preview runs it:
+//!
+//! - **self shadow** (`H4Game::self_shadow`, between the albedo and the
+//!   static lighting): `super::object_shadow`, its mask read by the lit
+//!   passes;
+//! - **object lights** (`H4Game::screen_lights`, after the static lighting):
+//!   the attached `light`s and `cheap_light`s, `super::object_lights`;
+//! - **bloom** (`H4Game::bloom`, after everything that lights the scene):
+//!   `super::object_bloom`, added by the composite;
+//! - **shield** (`H4Game::draw_shield`, after the transparents):
+//!   `super::object_shield` (SW-H4b);
+//! - **particles** (the gen3 sprite steps' `Gen3Sprite::System`, after the
+//!   shield): `super::object_effects` (SW-H4b);
+//! - **active camo** (`H4Game::draw_camo`, after the composite): the
+//!   `active_camo` entries ([`super::materials::CAMO`]) over a copy of the
+//!   picture, `super::object_camo` (SW-H4b); fully transparent, the object
+//!   itself draws nothing ([`H4ObjectScene::visible`] leaves it out).
+//!
+//! Not ported (the GL steps still missing; each named in notes-sw-h4b.md):
+//! flares (`H4Game::late_sprites` → `draw_flares`), tracers
+//! (`own_sorted_sprites`' `Gen3Sprite::Tracer`, the trails), light volumes
+//! and gen3 cheap emitters and strips on the object, and holograms
+//! (`RenderHolograms`: `after_albedo` → `generate_holograms` /
+//! `composite_holograms`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use blam_tags::bitmap::SubresourceOrder;
 
+use super::bloom::{H4BloomChain, bloom_result, bloom_targets};
 use super::materials::{FRINGE, H4_SKINNED_STRIDE, H4Material, H4ObjectValues, LIT, h4_skinned_layout, tangent_sign};
+use super::object_bloom::{H4BloomCurve, OBJECT_BLOOM, h4_object_bloom_chain};
+use super::object_camo::{H4ObjectCamo, H4ObjectLevel, camo_globals, camo_target};
+use super::object_effects::{H4ObjectParticles, object_particle_stage};
+use super::object_lights::{H4ObjectLights, lights_stage};
+use super::object_shadow::{H4SelfShadow, SHADOWED_LIGHTMAP_SCALE, self_shadow_targets};
+use super::object_shield::{H4ObjectShield, shield_stage, shows_shield};
 use super::shaders::H4Shaders;
 use crate::app::model_preview::common::image::Image;
 use crate::app::model_preview::data::RenderModelPreviewVertex;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
 use crate::app::model_preview::gen3::pipeline::{HALF_LENS, camera_to_world, view_projection};
+use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::h4::composite::h4_grading_scale_offset;
 use crate::app::model_preview::h4::lighting::{H4_DARK_MULTIPLIER, H4_FILMIC_CURVE, h4_filmic_params, h4_frame_values};
 use crate::app::model_preview::h4::pass_hooks::h4_hologram_node;
@@ -243,6 +272,13 @@ impl TextureSource for GradingSource {
 /// clamped.
 const GRADING_SAMPLER: SamplerState = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
 
+/// The lookup as a texture (the composite's and the bloom curve's: one
+/// cache key per image).
+pub fn grading_texture(grading: Option<Arc<Image>>) -> MaterialTexture {
+    let key = TextureKey::new(&format!("<halo4 grading {:x}>", grading.as_ref().map_or(0, |image| Arc::as_ptr(image) as usize)), 0);
+    MaterialTexture { key, sampler: GRADING_SAMPLER, source: Arc::new(GradingSource { image: grading }) }
+}
+
 /// Halo 4's composite as a material on the screen quad.
 pub struct H4Composite {
     vertex: ShaderStage,
@@ -274,11 +310,10 @@ impl H4Composite {
             interface: Some(Arc::new(composite_interface_with(bloom.is_some()))),
             state: composite_state(),
         };
-        let key = TextureKey::new(&format!("<halo4 grading {:x}>", grading.as_ref().map_or(0, |image| Arc::as_ptr(image) as usize)), 0);
         let mut textures = vec![
             MaterialTexture::frame(TargetRef::Hdr, SamplerState::point_clamp()),
             MaterialTexture::frame(TargetRef::Depth, SamplerState::point_clamp()),
-            MaterialTexture { key, sampler: GRADING_SAMPLER, source: Arc::new(GradingSource { image: grading }) },
+            grading_texture(grading),
         ];
         if let Some(bloom) = bloom {
             // The bloom surfaces are sampled linear and clamped.
@@ -393,20 +428,85 @@ fn material_shader(reader: &TagReader, path: &str) -> Result<String, String> {
     if material.shader.is_empty() { Err("the material names no material shader".to_owned()) } else { Ok(material.shader) }
 }
 
+/// The object frame's own targets (albedo, normal) before a feature's.
+pub const OBJECT_FRAME_TARGETS: u32 = 2;
+
+/// Which of the GL preview's object steps past the plain look the scene
+/// draws (see the module doc).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct H4ObjectFeatures {
+    pub self_shadow: bool,
+    pub lights: bool,
+    pub bloom: bool,
+    /// The full camo (SW-H4b).
+    pub camo: bool,
+    /// The shield impact (SW-H4b).
+    pub shield: bool,
+    /// The object's particle systems (SW-H4b).
+    pub particles: bool,
+}
+
+impl H4ObjectFeatures {
+    /// The plain look: none of them.
+    pub const PLAIN: Self = Self { self_shadow: false, lights: false, bloom: false, camo: false, shield: false, particles: false };
+
+    /// As the GL preview decides them for `frame`: the self shadow when the
+    /// preview's is on and the object casts one (`H4Game::self_shadow`:
+    /// not under full camo, which leaves no lit base); the lights when the
+    /// object has any (each is shown or hidden per frame); the bloom when
+    /// the preview's is on (`Gen3Frame::bloomed`); the camo when the
+    /// preview's is on and `globals` has one (`H4Game::split`); the shield
+    /// when the object has one that shows at the frame's damage
+    /// (`draw_shield`); the particles when the object has systems.
+    pub(in crate::app::model_preview) fn of(frame: &ModelGpuFrame) -> Self {
+        let h4 = &frame.preview.h4;
+        let camo_hides_base = frame.active_camo && h4.camo.as_ref().is_some_and(|camo| !camo.draw(1.0, frame.time).has_base);
+        Self {
+            self_shadow: frame.self_shadow && h4.shadow_caster.is_some() && !camo_hides_base,
+            lights: !h4.lights.is_empty() || !h4.cheap_lights.is_empty(),
+            bloom: frame.bloom,
+            camo: frame.active_camo && h4.camo.is_some(),
+            shield: shows_shield(frame),
+            particles: !frame.preview.particles.is_empty(),
+        }
+    }
+}
+
+/// The object frame's bloom: its chain from frame target `base`, and the
+/// graded curve's material when the preview has a lookup.
+pub struct H4ObjectBloom {
+    pub base: u32,
+    pub chain: H4BloomChain,
+    pub curve: Option<Arc<H4BloomCurve>>,
+}
+
 /// An object preview's model as a scene of Halo 4 materials, the screen
-/// quad and its composite last.
+/// quad and its composite, then what the features draw.
 pub struct H4ObjectScene {
     pub scene: Scene,
     /// Each object material, with the preview material it draws.
     pub materials: Vec<(usize, Arc<H4Material>)>,
     pub composite: Arc<H4Composite>,
     pub notes: Vec<String>,
+    pub features: H4ObjectFeatures,
+    pub lights: Option<H4ObjectLights>,
+    pub shadow: Option<H4SelfShadow>,
+    pub bloom: Option<H4ObjectBloom>,
+    pub shield: Option<H4ObjectShield>,
+    pub particles: Option<H4ObjectParticles>,
+    pub camo: Option<H4ObjectCamo>,
+    /// Full camo leaves no lit base: the object itself draws nothing
+    /// (`H4Game::split`).
+    pub hides_object: bool,
+    /// The features' scene instances (past the object and the screen quad).
+    extra: Vec<u32>,
 }
 
 /// The model `frame` shows as one skinned mesh placed once, tagged `OBJECT`,
 /// each material an [`H4Material`] built for `depth`; a batch whose material
 /// does not build is left out and noted. The screen quad (instance 1) draws
-/// the composite for `settings`.
+/// the composite for `settings`. The features are the GL preview's for
+/// `frame` ([`H4ObjectFeatures::of`]).
 pub(in crate::app::model_preview) fn h4_object_scene(
     source: &TagSource,
     frame: &ModelGpuFrame,
@@ -414,17 +514,45 @@ pub(in crate::app::model_preview) fn h4_object_scene(
     depth: DepthConvention,
     settings: &H4CompositeSettings,
 ) -> Result<H4ObjectScene, String> {
+    h4_object_scene_with(source, frame, shaders, depth, settings, H4ObjectFeatures::of(frame))
+}
+
+/// [`h4_object_scene`] drawing `features` (a gate's control turns one off).
+pub(in crate::app::model_preview) fn h4_object_scene_with(
+    source: &TagSource,
+    frame: &ModelGpuFrame,
+    shaders: &mut H4Shaders,
+    depth: DepthConvention,
+    settings: &H4CompositeSettings,
+    features: H4ObjectFeatures,
+) -> Result<H4ObjectScene, String> {
     let textures = frame.textures.as_ref().ok_or("the preview's materials are not resolved")?;
     let reader = TagReader::new(source);
     let mut notes = Vec::new();
     let mut materials: Vec<(usize, Arc<H4Material>)> = Vec::new();
     let mut by_preview: HashMap<usize, MaterialId> = HashMap::new();
+    // The camo at full (`H4Game::split`'s `camo.draw(1.0, time)`).
+    let camo_draw = if features.camo { frame.preview.h4.camo.as_ref().map(|camo| camo.draw(1.0, frame.time)) } else { None };
+    let mut camo_notes = Vec::new();
     for (index, resolved) in textures.iter().enumerate() {
         let (Some(gen3), Some(preview)) = (resolved.gen3.clone(), frame.preview.materials.get(index)) else {
             continue;
         };
-        match material_shader(&reader, &preview.shader_path).and_then(|shader| H4Material::object(shaders, &shader, gen3, depth, frame.show_backfaces)) {
-            Ok(material) => {
+        let built = material_shader(&reader, &preview.shader_path).and_then(|shader| H4Material::object(shaders, &shader, gen3, depth, frame.show_backfaces).map(|material| (shader, material)));
+        match built {
+            Ok((shader, material)) => {
+                // The camo's entries, where the GL preview's material has a
+                // camo pass.
+                let material = match camo_draw {
+                    Some(draw) => {
+                        let (material, why) = material.with_camo(shaders, &shader, depth, frame.show_backfaces, draw.has_base);
+                        if let Some(why) = why {
+                            camo_notes.push(why);
+                        }
+                        material
+                    }
+                    None => material,
+                };
                 by_preview.insert(index, MaterialId(materials.len() as u32));
                 materials.push((index, Arc::new(material)));
             }
@@ -453,6 +581,7 @@ pub(in crate::app::model_preview) fn h4_object_scene(
     }
     let slots = materials.iter().find_map(|(_, material)| material.node_slots()).unwrap_or(DEFAULT_NODE_SLOTS);
     let spare = slots.saturating_sub(1);
+    let mut node_maps = None;
     let (vertices, indices, parts) = if names_past(&frame.preview.vertices, spare) {
         // The preview names the skeleton's nodes; the skinning matrices
         // hold one mesh's map at a time, so each part gets its own map.
@@ -462,6 +591,7 @@ pub(in crate::app::model_preview) fn h4_object_scene(
         for (_, material) in &materials {
             material.set_node_maps(Some(Arc::clone(&maps)));
         }
+        node_maps = Some(maps);
         notes.push(format!("{} nodes: each part skinned through its own node map", frame.preview.nodes.len()));
         (h4_skinned_vertices(&split.vertices, spare)?, split.indices, split.parts)
     } else {
@@ -470,31 +600,164 @@ pub(in crate::app::model_preview) fn h4_object_scene(
     let bounds = Aabb { min: frame.preview.bounds_min, max: frame.preview.bounds_max };
     let mesh = MeshDesc { layout: h4_skinned_layout(), vertices: Arc::from(vertices), indices: Arc::from(indices), parts, streams: Vec::new(), bounds };
     let grading = frame.preview.h4.color_grading.as_ref().map(|(image, ..)| Arc::clone(image));
-    let composite = Arc::new(H4Composite::new(settings, grading));
+
+    // The features' frame targets follow the frame's own: the self shadow's
+    // four, then the bloom's seven.
+    let mut next_target = OBJECT_FRAME_TARGETS;
+    let mut shadow = None;
+    let caster = |id: MaterialId| H4SelfShadow::caster_of(&materials, id);
+    if features.self_shadow {
+        if H4SelfShadow::casts(&mesh, &caster) {
+            shadow = H4SelfShadow::new(frame, next_target, &mesh.layout, slots, node_maps.clone());
+        } else {
+            notes.push("the self shadow has no opaque part with a shadow_generate pass to cast".to_owned());
+        }
+        if shadow.is_some() {
+            next_target += self_shadow_targets().len() as u32;
+        }
+    }
+    let bloom_base = features.bloom.then_some(next_target);
+    if features.bloom {
+        next_target += bloom_targets().len() as u32;
+    }
+    // The camo's copy of the picture, where some part has a camo pass.
+    let hides_object = camo_draw.is_some_and(|draw| !draw.has_base);
+    let camo_draw = camo_draw.filter(|_| materials.iter().any(|(_, material)| material.has_camo()));
+    if features.camo && camo_draw.is_none() {
+        notes.push(format!("no part has a camo pass: {camo_notes:?}"));
+    }
+    let camo_target_index = camo_draw.map(|_| next_target);
+    let composite = Arc::new(match bloom_base {
+        Some(base) => H4Composite::with_bloom(settings, grading.clone(), bloom_result(base)),
+        None => H4Composite::new(settings, grading.clone()),
+    });
     let composite_id = MaterialId(materials.len() as u32);
     let mut scene_materials: Vec<MaterialEntry> = materials.iter().map(|(_, material)| MaterialEntry { passes: material.clone() }).collect();
     scene_materials.push(MaterialEntry { passes: composite.clone() });
-    let scene = Scene {
-        meshes: vec![MeshEntry { desc: mesh }, MeshEntry { desc: screen_quad(&[composite_id]) }],
-        instances: vec![
-            Instance {
-                mesh: MeshId(0),
-                transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
-                lighting: InstanceLighting::None,
-                cubemap: None,
-                fade: FadeRange::default(),
-                cluster: None,
-                tags: DrawableTags::OBJECT,
-                pick: PickId::object(0),
-            },
-            screen_instance(MeshId(1)),
-        ],
-        objects: Vec::new(),
-        materials: scene_materials,
-        constants: Default::default(),
-        bounds,
+    let mut meshes = vec![MeshEntry { desc: mesh }, MeshEntry { desc: screen_quad(&[composite_id]) }];
+    let mut instances = vec![
+        Instance {
+            mesh: MeshId(0),
+            transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+            lighting: InstanceLighting::None,
+            cubemap: None,
+            fade: FadeRange::default(),
+            cluster: None,
+            tags: DrawableTags::OBJECT,
+            pick: PickId::object(0),
+        },
+        screen_instance(MeshId(1)),
+    ];
+    let mut extra = Vec::new();
+
+    // The self shadow: the object's mirror for the generate, the apply's
+    // quad, and the mask the lit passes read.
+    if let Some(shadow) = shadow.as_mut() {
+        let generate = MaterialId(scene_materials.len() as u32);
+        scene_materials.push(MaterialEntry { passes: shadow.generate.clone() });
+        let apply = MaterialId(scene_materials.len() as u32);
+        scene_materials.push(MaterialEntry { passes: shadow.apply.clone() });
+        let (mirror, quad) = H4SelfShadow::meshes(&meshes[0].desc, &caster, generate, apply);
+        let first_mesh = meshes.len() as u32;
+        meshes.push(MeshEntry { desc: mirror });
+        meshes.push(MeshEntry { desc: quad });
+        let at = instances.len() as u32;
+        instances.extend(H4SelfShadow::instances(MeshId(first_mesh), MeshId(first_mesh + 1)));
+        shadow.place(at, at + 1);
+        extra.extend([at, at + 1]);
+    }
+
+    // What the passes read beyond their material: the mask, the camo's copy.
+    let level = H4ObjectLevel { mask: shadow.as_ref().map(H4SelfShadow::mask), camo_scene: camo_target_index.map(TargetRef::Frame) };
+    if level.answers() {
+        let level = level.shared();
+        for (_, material) in &materials {
+            material.set_level(Arc::clone(&level));
+        }
+    }
+
+    // The object's lights: a slot each on their quad.
+    let lights = if features.lights { H4ObjectLights::new(shaders, source, frame, &mut notes) } else { None };
+    if let Some(lights) = &lights {
+        let first = scene_materials.len() as u32;
+        scene_materials.extend(lights.slots.iter().map(|slot| MaterialEntry { passes: slot.clone() }));
+        let mesh = MeshId(meshes.len() as u32);
+        meshes.push(MeshEntry { desc: lights.quad(first) });
+        extra.push(instances.len() as u32);
+        instances.push(H4ObjectLights::instance(mesh));
+        notes.push(format!("{} light slots, passes {:?}", lights.slots.len(), lights.keys()));
+    }
+
+    // The bloom: its chain, and the graded curve's quad where there is a
+    // lookup (the GL preview's `graded` branch).
+    let bloom = bloom_base.map(|base| {
+        let graded = matches!(grading.as_deref(), Some(Image::Volume { .. }));
+        let chain = h4_object_bloom_chain(&OBJECT_BLOOM, base, graded);
+        let curve = graded.then(|| Arc::new(H4BloomCurve::new(&OBJECT_BLOOM, base, grading_texture(grading.clone()), settings.grading_scale, settings.grading_offset)));
+        if let Some(curve) = &curve {
+            let id = MaterialId(scene_materials.len() as u32);
+            scene_materials.push(MaterialEntry { passes: curve.clone() });
+            let mesh = MeshId(meshes.len() as u32);
+            meshes.push(MeshEntry { desc: screen_quad(&[id]) });
+            extra.push(instances.len() as u32);
+            instances.push(H4BloomCurve::instance(mesh));
+        }
+        H4ObjectBloom { base, chain, curve }
+    });
+
+    let mut scene = Scene { meshes, instances, objects: Vec::new(), materials: scene_materials, constants: Default::default(), bounds };
+
+    // The shield: its own mesh of the parts that take it.
+    let shield = if features.shield { H4ObjectShield::new(source, frame, shaders, depth, MaterialId(scene.materials.len() as u32), &mut notes) } else { None };
+    if let Some(shield) = &shield {
+        scene.materials.push(MaterialEntry { passes: shield.material.clone() });
+        let mesh = MeshId(scene.meshes.len() as u32);
+        scene.meshes.push(MeshEntry { desc: shield.mesh.clone() });
+        extra.push(scene.instances.len() as u32);
+        scene.instances.push(H4ObjectShield::instance(mesh));
+        notes.push(format!("the shield on {} parts", shield.mesh.parts.len()));
+    }
+
+    // The particles: the layer's quads and the own-material slots.
+    let particles = if features.particles { H4ObjectParticles::attach(frame, &mut scene, shaders, depth, &mut notes) } else { None };
+
+    // The camo: the object's mirror, its parts drawing their camo entries.
+    let camo = match (camo_draw, camo_target_index) {
+        (Some(draw), Some(scene_target)) => {
+            let mesh = scene.meshes.len() as u32;
+            scene.meshes.push(MeshEntry { desc: H4ObjectCamo::mirror_mesh(&scene.meshes[0].desc) });
+            let mirror = scene.instances.len() as u32;
+            scene.instances.push(H4ObjectCamo::instance(MeshId(mesh)));
+            extra.push(mirror);
+            // The mirror's parts take the object's node maps.
+            if let Some(maps) = &node_maps {
+                let mut extended: NodeMaps = (**maps).clone();
+                extended.extend(maps.iter().filter(|((owner, _), _)| *owner == 0).map(|((_, part), map)| ((mesh, *part), Arc::clone(map))));
+                let extended = Arc::new(extended);
+                for (_, material) in &materials {
+                    material.set_node_maps(Some(Arc::clone(&extended)));
+                }
+            }
+            notes.push(format!("camo: {} parts with a camo pass, lit base {}", materials.iter().filter(|(_, material)| material.has_camo()).count(), draw.has_base));
+            Some(H4ObjectCamo { draw, scene_target, mirror })
+        }
+        _ => None,
     };
-    Ok(H4ObjectScene { scene, materials, composite, notes })
+
+    Ok(H4ObjectScene { scene, materials, composite, notes, features, lights, shadow, bloom, shield, particles, camo, hides_object, extra })
+}
+
+/// `new` inserted into `stages` right after the stage named `after` (at the
+/// end when there is none).
+fn insert_after(stages: &mut Vec<StageDesc>, after: &str, new: Vec<StageDesc>) {
+    let at = stages.iter().position(|stage| stage.name == after).map_or(stages.len(), |at| at + 1);
+    stages.splice(at..at, new);
+}
+
+/// `new` inserted into `stages` right before the stage named `before`.
+fn insert_before(stages: &mut Vec<StageDesc>, before: &str, new: Vec<StageDesc>) {
+    let at = stages.iter().position(|stage| stage.name == before).unwrap_or(stages.len());
+    stages.splice(at..at, new);
 }
 
 impl H4ObjectScene {
@@ -503,24 +766,96 @@ impl H4ObjectScene {
             material.register(cache);
         }
         self.composite.register(cache);
+        if let Some(lights) = &self.lights {
+            lights.register(cache);
+        }
+        if let Some(shadow) = &self.shadow {
+            shadow.register(cache);
+        }
+        if let Some(curve) = self.bloom.as_ref().and_then(|bloom| bloom.curve.as_ref()) {
+            curve.register(cache);
+        }
+        if let Some(shield) = &self.shield {
+            shield.material.register(cache);
+        }
+        if let Some(particles) = &self.particles {
+            particles.register(cache);
+        }
     }
 
-    /// The object and the screen quad.
+    /// The object (unless full camo hides it), the screen quad, and the
+    /// features' instances.
     pub fn visible(&self) -> VisibleSet {
-        VisibleSet { instances: vec![(0, 1.0), (1, 1.0)], objects: Vec::new() }
+        let mut instances = if self.hides_object { vec![(1, 1.0)] } else { vec![(0, 1.0), (1, 1.0)] };
+        instances.extend(self.extra.iter().map(|&at| (at, 1.0)));
+        if let Some(particles) = &self.particles {
+            instances.extend(particles.instances());
+        }
+        VisibleSet { instances, objects: Vec::new() }
+    }
+
+    /// The frame this scene draws over `background`: [`h4_object_frame`]
+    /// with the features' stages where the GL preview runs them (the self
+    /// shadow after the albedo, the lights after the static lighting, the
+    /// shield then the particles after the fringe, the bloom before the
+    /// composite, the camo after it) and their targets and full-screen
+    /// shaders. With no feature it is [`h4_object_frame`].
+    pub fn frame_desc(&self, background: [f32; 3]) -> FrameDesc {
+        let mut frame = h4_object_frame(background);
+        if let Some(shadow) = &self.shadow {
+            debug_assert_eq!(frame.targets.len() as u32, shadow.base, "the self shadow's targets follow the frame's own");
+            frame.targets.extend(self_shadow_targets());
+            frame.shaders.extend(shadow.shaders());
+            insert_after(&mut frame.stages, "albedo", shadow.stages());
+        }
+        if self.lights.is_some() {
+            insert_after(&mut frame.stages, "static lighting", vec![lights_stage()]);
+        }
+        if let Some(bloom) = &self.bloom {
+            debug_assert_eq!(frame.targets.len() as u32, bloom.base, "the bloom's targets follow the self shadow's");
+            frame.targets.extend(bloom_targets());
+            frame.shaders.extend(bloom.chain.shaders.iter().cloned());
+            insert_before(&mut frame.stages, "composite", bloom.chain.stages.clone());
+        }
+        let mut late = Vec::new();
+        if self.shield.is_some() {
+            late.push(shield_stage());
+        }
+        if self.particles.is_some() {
+            late.push(object_particle_stage());
+        }
+        insert_after(&mut frame.stages, "fringe", late);
+        if let Some(camo) = &self.camo {
+            debug_assert_eq!(frame.targets.len() as u32, camo.scene_target, "the camo's copy follows the bloom's targets");
+            frame.targets.push(camo_target());
+            insert_after(&mut frame.stages, "composite", camo.stages());
+        }
+        frame
     }
 
     /// Every material's values for `frame` drawn at `size`, as `draw_pass`
-    /// resolves them for Halo 4: the engine's globals (`h4_frame_values`),
-    /// the camera's matrices, the pose, the owner's change colours and
-    /// functions, the hologram rig's node.
+    /// resolves them for Halo 4: the engine's globals (`h4_frame_values`;
+    /// under a self shadow the GL preview's `lit_values` floor), the camera's
+    /// matrices, the pose, the owner's change colours and functions, the
+    /// hologram rig's node, the camo's constants; then the lights, the self
+    /// shadow's pose and camera, the shield's values, the particles run to
+    /// the frame's time.
     pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
+        let pixels = size;
         let size = size.map(|side| side as i32);
         let pose = frame.bones.as_deref().cloned().unwrap_or_default();
         let node = h4_hologram_node(frame);
+        let camo = self.camo.as_ref().map(|camo| camo_globals(&camo.draw, pixels));
         for (index, material) in &self.materials {
-            let globals =
+            let mut globals: HashMap<String, Gen3Value> =
                 material.uniform_names().into_iter().filter_map(|name| h4_frame_values(frame, name, size, 0.0).map(|value| (name.to_owned(), value))).collect();
+            if self.shadow.is_some() {
+                globals.insert("ps_bsp_lightmap_scale_constants".to_owned(), Gen3Value::Floats(SHADOWED_LIGHTMAP_SCALE));
+            }
+            // `draw_camo`'s constants, which only the camo passes name.
+            for (name, value) in camo.iter().flatten() {
+                globals.insert((*name).to_owned(), value.clone());
+            }
             material.set_object(H4ObjectValues {
                 view_projection: view_projection(&frame.camera),
                 camera_to_world: camera_to_world(frame),
@@ -534,6 +869,18 @@ impl H4ObjectScene {
                 functions: frame.function_values_of(*index).cloned(),
                 hologram_node: node,
             });
+        }
+        if let Some(lights) = &self.lights {
+            lights.bake(frame);
+        }
+        if let Some(shadow) = &self.shadow {
+            shadow.bake(frame);
+        }
+        if let Some(shield) = &self.shield {
+            shield.material.bake(frame, pixels);
+        }
+        if let Some(particles) = &self.particles {
+            particles.bake(frame, pixels);
         }
     }
 }
@@ -613,6 +960,31 @@ mod tests {
         assert!((GradingSource { image: Some(Arc::new(cube)) }).load().is_err());
     }
 
+    /// The features' stages go where the GL preview runs them: after the
+    /// stage named, or before it (the shield then the particles after the
+    /// fringe, before the bloom; the camo after the composite); a missing
+    /// name puts them last (the control: the plain frame keeps its order). The frame's own targets
+    /// are the two the features' bases count from.
+    #[test]
+    fn feature_stages_go_where_the_gl_preview_runs_them() {
+        let frame = h4_object_frame([0.0; 3]);
+        assert_eq!(frame.targets.len() as u32, OBJECT_FRAME_TARGETS);
+        let named = |name: &'static str| StageDesc { name, ..StageDesc::default() };
+        let mut stages = frame.stages.clone();
+        insert_after(&mut stages, "albedo", vec![named("shadow a"), named("shadow b")]);
+        insert_after(&mut stages, "static lighting", vec![named("lights")]);
+        insert_before(&mut stages, "composite", vec![named("bloom")]);
+        insert_after(&mut stages, "fringe", vec![shield_stage(), object_particle_stage()]);
+        insert_after(&mut stages, "composite", vec![named("camo")]);
+        insert_after(&mut stages, "nowhere", vec![named("last")]);
+        let names: Vec<_> = stages.iter().map(|stage| stage.name).collect();
+        assert_eq!(
+            names,
+            ["albedo", "shadow a", "shadow b", "static lighting", "lights", "transparents", "fringe", "halo4 shield", "particles", "bloom", "composite", "camo", "last"]
+        );
+        assert_eq!(H4ObjectFeatures::default(), H4ObjectFeatures::PLAIN);
+    }
+
     fn vertex(binormal: [f32; 3], indices: [f32; 4], weights: [f32; 4]) -> RenderModelPreviewVertex {
         RenderModelPreviewVertex {
             position: [1.0, 2.0, 3.0],
@@ -674,6 +1046,10 @@ mod gate {
 
     const OBJECTS: [(&str, &str); 2] =
         [("objects\\characters\\storm_masterchief\\storm_masterchief", "biped"), ("objects\\vehicles\\human\\storm_warthog\\storm_warthog", "vehicle")];
+
+    /// What the plain look leaves out of both pictures.
+    const PLAIN_DROPPED: [&str; 10] =
+        ["h4.lights", "h4.cheap_lights", "h4.flares", "h4.tracers", "particles", "gen3.cheap_emitters", "gen3.flares", "gen3.light_volumes", "gen3.strips", "gen3.screen_effects"];
 
     fn draw_scene(gpu: &Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, scene: &Scene, visible: &VisibleSet, view: &View) -> (Vec<u8>, FrameStats) {
         let targets = SceneTargets::new(gpu, SHOT_SIZE);
@@ -755,20 +1131,7 @@ mod gate {
         for (model, kind) in OBJECTS {
             let shot = Shot { model: model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(kind.to_owned()) };
             let mut options = ShotOptions::new(GameId::Halo4);
-            options.dropped = [
-                "h4.lights",
-                "h4.cheap_lights",
-                "h4.flares",
-                "h4.tracers",
-                "particles",
-                "gen3.cheap_emitters",
-                "gen3.flares",
-                "gen3.light_volumes",
-                "gen3.strips",
-                "gen3.screen_effects",
-            ]
-            .map(str::to_owned)
-            .to_vec();
+            options.dropped = PLAIN_DROPPED.map(str::to_owned).to_vec();
             let gl = shoot(&source, &[(shot.clone(), options.clone())]).remove(0).pixels;
             let loaded = shot_frame(&source, &shot, &options);
             let frame = &loaded.frame;
@@ -841,5 +1204,241 @@ mod gate {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// The composite's settings for `frame`'s lookup, as the plain gate's.
+    fn composite_settings(frame: &ModelGpuFrame) -> H4CompositeSettings {
+        let grading = frame.preview.h4.color_grading.as_ref().and_then(|(image, ..)| match &**image {
+            Image::Volume { width, height, depth, .. } => Some([*width, *height, *depth]),
+            _ => None,
+        });
+        H4CompositeSettings::new(&Gen3ScreenSettings::default(), grading)
+    }
+
+    /// One feature's gate (SW-H4): over `candidates`, the GL preview's
+    /// picture with the feature on against this frame's with it on (it must
+    /// match as the plain gate's does), with it off (the control: it must
+    /// not, on at least one candidate, or no candidate shows the feature)
+    /// and from a camera turned 0.3 radians (it must not match). A
+    /// candidate the feature is not on for (`holds`) is skipped and said.
+    struct FeatureGate {
+        name: &'static str,
+        candidates: &'static [(&'static str, &'static str)],
+        /// The shot's options with the feature on, given the kit and the
+        /// shot (a gate that frames its candidate reads it first).
+        on: fn(&TagSource, &Shot, &mut ShotOptions),
+        off: fn(H4ObjectFeatures) -> H4ObjectFeatures,
+        holds: fn(&H4ObjectFeatures) -> bool,
+    }
+
+    /// One picture of this frame: its pixels, stats, and the scene's notes
+    /// with how many light slots drew.
+    fn feature_picture(
+        source: &TagSource,
+        gpu: &Gpu,
+        caches: &mut ResourceCaches,
+        frame: &ModelGpuFrame,
+        features: H4ObjectFeatures,
+    ) -> Result<(Vec<u8>, FrameStats, Vec<String>), String> {
+        let mut shaders = H4Shaders::new(source);
+        let settings = composite_settings(frame);
+        let built = h4_object_scene_with(source, frame, &mut shaders, DepthConvention::GlFixup, &settings, features)?;
+        built.register(&mut caches.shaders);
+        built.bake(frame, SHOT_SIZE);
+        let desc = built.frame_desc(frame.background);
+        let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+        let (pixels, stats) = draw_scene(gpu, caches, &desc, &built.scene, &built.visible(), &view);
+        let mut notes = built.notes.clone();
+        if let Some(lights) = &built.lights {
+            notes.push(format!("{} of {} light slots drew", lights.slots.iter().filter(|slot| slot.light().is_some()).count(), lights.slots.len()));
+        }
+        notes.push(format!("{} stages: {:?}", desc.stages.len(), desc.stages.iter().map(|stage| stage.name).collect::<Vec<_>>()));
+        Ok((pixels, stats, notes))
+    }
+
+    fn run_feature_gate(gate: &FeatureGate) {
+        let Some(source) = kit_source(GameId::Halo4) else {
+            eprintln!("{}: kit skipped (no Halo 4 kit)", gate.name);
+            return;
+        };
+        let Some(gpu) = device::gpu_for(gate.name) else {
+            return;
+        };
+        let mut failures = Vec::new();
+        let mut shown = 0;
+        for &(model, kind) in gate.candidates {
+            let shot = Shot { model: model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(kind.to_owned()) };
+            let mut options = ShotOptions::new(GameId::Halo4);
+            options.dropped = PLAIN_DROPPED.map(str::to_owned).to_vec();
+            (gate.on)(&source, &shot, &mut options);
+            let gl = shoot(&source, &[(shot.clone(), options.clone())]).remove(0).pixels;
+            let loaded = shot_frame(&source, &shot, &options);
+            let frame = &loaded.frame;
+            let features = H4ObjectFeatures::of(frame);
+            if !(gate.holds)(&features) {
+                eprintln!("NOTE {}: {model}: the feature is not on for it ({features:?}): skipped", gate.name);
+                continue;
+            }
+            let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
+            let share = |pixels: &[u8]| {
+                let (union, matched) = drawn_match(&gl, pixels, background);
+                (union, matched as f64 / union.max(1) as f64)
+            };
+            let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+            let (ours, stats, notes) = match feature_picture(&source, gpu, &mut caches, frame, features) {
+                Ok(picture) => picture,
+                Err(why) => {
+                    failures.push(format!("{model}: the scene did not build: {why}"));
+                    continue;
+                }
+            };
+            for note in &notes {
+                eprintln!("NOTE {} {model}: {note}", gate.name);
+            }
+            eprintln!(
+                "NOTE {} {model}: {} draws, {} waiting, {} failed, {} without pass, {} missing textures, errors {:?}",
+                gate.name, stats.draws, stats.draws_waiting, stats.pipelines_failed, stats.parts_without_pass, stats.missing_textures, stats.errors
+            );
+            let off = feature_picture(&source, gpu, &mut caches, frame, (gate.off)(features)).map(|(pixels, ..)| pixels);
+            let mut turned = frame.clone();
+            turned.camera.yaw += 0.3;
+            let turned = feature_picture(&source, gpu, &mut caches, &turned, features).map(|(pixels, ..)| pixels);
+            let (union, drawn) = share(&ours);
+            let off_drawn = off.as_deref().map_or(1.0, |pixels| share(pixels).1);
+            let turned_drawn = turned.as_deref().map_or(1.0, |pixels| share(pixels).1);
+            eprintln!(
+                "NOTE {} {model}: drawn match {:.2}% of {union}; feature off {:.2}%; turned 0.3 rad {:.2}%",
+                gate.name,
+                100.0 * drawn,
+                100.0 * off_drawn,
+                100.0 * turned_drawn
+            );
+            if stats.draws == 0 {
+                failures.push(format!("{model}: the wgpu picture drew nothing"));
+                continue;
+            }
+            if stats.pipelines_failed > 0 || !stats.errors.is_empty() {
+                failures.push(format!("{model}: {} pipelines failed: {:?}", stats.pipelines_failed, stats.errors));
+            }
+            if union < 1000 {
+                failures.push(format!("{model}: only {union} pixels drawn"));
+            }
+            if drawn < DRAWN_MATCH {
+                failures.push(format!("{model}: {:.2}% of drawn pixels match with the feature on, under {:.0}%", 100.0 * drawn, 100.0 * DRAWN_MATCH));
+            }
+            if turned_drawn >= DRAWN_MATCH {
+                failures.push(format!("{model}: the turned control matched {:.2}%: the gate cannot tell a wrong picture", 100.0 * turned_drawn));
+            }
+            if off.is_err() || turned.is_err() {
+                failures.push(format!("{model}: a control did not build"));
+            }
+            if off_drawn < DRAWN_MATCH {
+                shown += 1;
+            } else {
+                eprintln!("NOTE {} {model}: with the feature off the picture still matches: it shows too little here", gate.name);
+            }
+        }
+        if shown == 0 {
+            failures.push("no candidate shows the feature: its off control never disagreed".to_owned());
+        }
+        assert!(failures.is_empty(), "{}: {}", gate.name, failures.join("\n"));
+    }
+
+    /// The self shadow (`H2_SHOT_SHADOW`): a biped (normal test), a weapon
+    /// (the blob), a vehicle.
+    #[test]
+    fn halo4_object_self_shadow_matches_the_gl_preview() {
+        run_feature_gate(&FeatureGate {
+            name: "halo4_object_self_shadow_matches_the_gl_preview",
+            candidates: &[
+                ("objects\\characters\\storm_masterchief\\storm_masterchief", "biped"),
+                ("objects\\weapons\\rifle\\storm_assault_rifle\\storm_assault_rifle", "weapon"),
+                ("objects\\vehicles\\human\\storm_warthog\\storm_warthog", "vehicle"),
+            ],
+            on: |_, _, options| options.shadow = true,
+            off: |features| H4ObjectFeatures { self_shadow: false, ..features },
+            holds: |features| features.self_shadow,
+        });
+    }
+
+    /// The bloom (`H2_SHOT_BLOOM`), its curve graded by the lookup.
+    #[test]
+    fn halo4_object_bloom_matches_the_gl_preview() {
+        run_feature_gate(&FeatureGate {
+            name: "halo4_object_bloom_matches_the_gl_preview",
+            candidates: &[("objects\\characters\\storm_masterchief\\storm_masterchief", "biped"), ("objects\\vehicles\\human\\storm_warthog\\storm_warthog", "vehicle")],
+            on: |_, _, options| options.bloom = true,
+            off: |features| H4ObjectFeatures { bloom: false, ..features },
+            holds: |features| features.bloom,
+        });
+    }
+
+    /// The object's own lights: the forge lights (a physically correct
+    /// point each, lit from the first frame: `h4::lights`' kit test), with
+    /// the plain look's other drops.
+    #[test]
+    fn halo4_object_lights_match_the_gl_preview() {
+        run_feature_gate(&FeatureGate {
+            name: "halo4_object_lights_match_the_gl_preview",
+            candidates: &[("objects\\levels\\forge\\ff_light_white\\ff_light_white", "crate"), ("objects\\levels\\forge\\ff_light_red\\ff_light_red", "crate")],
+            on: |_, _, options| options.dropped.retain(|name| name != "h4.lights" && name != "h4.cheap_lights"),
+            off: |features| H4ObjectFeatures { lights: false, ..features },
+            holds: |features| features.lights,
+        });
+    }
+
+    /// Full camo (`H2_SHOT_CAMO`): the kit's camo at full is fully
+    /// transparent, so the object draws only as camo over the picture
+    /// behind it, the nearest part alone (the depth stage). The feature-off
+    /// control draws the object lit.
+    #[test]
+    fn halo4_object_camo_matches_the_gl_preview() {
+        run_feature_gate(&FeatureGate {
+            name: "halo4_object_camo_matches_the_gl_preview",
+            candidates: &[("objects\\characters\\storm_masterchief\\storm_masterchief", "biped"), ("objects\\characters\\storm_elite_ai\\storm_elite_ai", "biped")],
+            on: |_, _, options| options.camo = true,
+            off: |features| H4ObjectFeatures { camo: false, ..features },
+            holds: |features| features.camo,
+        });
+    }
+
+    /// The shield impact at half damage (`current_shield_damage` forced to
+    /// 0.5: `h4::shield`'s kit test shows both bipeds' shields there).
+    #[test]
+    fn halo4_object_shield_matches_the_gl_preview() {
+        run_feature_gate(&FeatureGate {
+            name: "halo4_object_shield_matches_the_gl_preview",
+            candidates: &[("objects\\characters\\storm_masterchief\\storm_masterchief", "biped"), ("objects\\characters\\storm_elite_ai\\storm_elite_ai", "biped")],
+            on: |_, _, options| options.forced.push((crate::app::model_preview::gen3::pipeline::SHIELD_DAMAGE.to_owned(), 0.5)),
+            off: |features| H4ObjectFeatures { shield: false, ..features },
+            holds: |features| features.shield,
+        });
+    }
+
+    /// The object's particles: FX-4's gated smoke and its reported sparks
+    /// (`effects::halo4_material`'s object gate), at 2 s, framed as that
+    /// gate frames them (8 units out from a focus two units up), with the
+    /// plain look's other drops.
+    #[test]
+    fn halo4_object_particles_match_the_gl_preview() {
+        run_feature_gate(&FeatureGate {
+            name: "halo4_object_particles_match_the_gl_preview",
+            candidates: &[
+                ("fx\\reach\\fx_library\\ambient\\smoke\\smoke_light_large\\smoke_light_large", "effect_scenery"),
+                ("fx\\reach\\fx_library\\ambient\\sparks\\sparks_small_frequent\\sparks_small_frequent", "effect_scenery"),
+            ],
+            on: |source, shot, options| {
+                use crate::app::model_preview::common::camera::{PERSPECTIVE_FOV_Y, preview_center_radius};
+                options.dropped.retain(|name| name != "particles");
+                options.time = 2.0;
+                let probe = shot_frame(source, shot, options);
+                let (_, radius) = preview_center_radius(&probe.frame.preview);
+                let fit = 1.1 * radius / (PERSPECTIVE_FOV_Y * 0.5).tan();
+                options.scale = Some(fit / 8.0);
+                options.focus = Some([0.0, 0.0, 2.0]);
+            },
+            off: |features| H4ObjectFeatures { particles: false, ..features },
+            holds: |features| features.particles,
+        });
     }
 }

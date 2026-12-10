@@ -67,6 +67,55 @@ pub const FRINGE: EntryName = EntryName("halo4_fringe");
 /// A forward spot's re-draw (`RenderSpotlightInternal`, pass 5: the
 /// `midnight_spotlight` technique; `super::forward_lights`).
 pub const SPOTLIGHT: EntryName = EntryName("halo4_spotlight");
+/// The object view's full camo (`c_render_active_camo::render_object_callback`,
+/// MCC 0x140914160): the `active_camo` technique over the finished picture,
+/// `alpha_blend` (SW-H4b, `super::object_camo`).
+pub const CAMO: EntryName = EntryName("halo4_camo");
+/// The camo's depth-only draw when nothing of the object is under it (the GL
+/// preview's `draw_camo` with no lit base: colour masked, depth written).
+pub const CAMO_DEPTH: EntryName = EntryName("halo4_camo_depth");
+
+/// `camo depth bias function`'s constant in the GL preview's 24-bit units
+/// (`h4::camo_pass`, `-2e-5 · 2^24`), the pull toward the eye turned for the
+/// reversed depth (positive). A float depth's unit shrinks with the depth it
+/// is at, so this pulls less than GL's wherever the depth is under 0.5
+/// `[deviation, named in notes-sw-h4b.md: drawn only where the camo leaves a
+/// lit base, which the kit's full camo does not]`.
+pub const CAMO_DEPTH_BIAS: i32 = 335;
+
+/// The camo pass's state (`draw_camo`): `SRC_ALPHA, ONE_MINUS_SRC_ALPHA` on
+/// colour and alpha alike (`glBlendFunc`), depth tested and not written,
+/// culled as the model is; over a lit base, pulled toward the eye by
+/// [`CAMO_DEPTH_BIAS`].
+pub fn camo_state(two_sided: bool, has_base: bool) -> crate::app::model_preview::next::gpu::PassState {
+    use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey, DepthBiasKey};
+    let over = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
+    crate::app::model_preview::next::gpu::PassState {
+        cull: if two_sided { CullKey::NONE } else { CullKey::BACK },
+        bias: if has_base { DepthBiasKey::new(CAMO_DEPTH_BIAS, 0.0) } else { DepthBiasKey::NONE },
+        ..crate::app::model_preview::next::gpu::PassState::blended(BlendKey::new(Some(wgpu::BlendState { color: over, alpha: over })))
+    }
+}
+
+/// The camo's depth-only draw (`draw_camo` with no lit base): depth tested
+/// and written, no blend, every colour channel masked, culled as the model
+/// is.
+pub fn camo_depth_state(two_sided: bool) -> crate::app::model_preview::next::gpu::PassState {
+    use crate::app::model_preview::next::gpu::pipeline::CullKey;
+    crate::app::model_preview::next::gpu::PassState {
+        depth_write: true,
+        cull: if two_sided { CullKey::NONE } else { CullKey::BACK },
+        write_mask: [0; 4],
+        ..crate::app::model_preview::next::gpu::PassState::default()
+    }
+}
+
+/// The camo's read of what lies behind, as the emitter writes it, and the
+/// GL preview's patch of it (`gen3/shaders/pass.rs`, `TRUE_SCENE_COLOR`):
+/// the game reads its light ahead of the tone curve, the preview's copy has
+/// been through it, so the curve `1.5x − 0.5x³` is undone.
+const TRUE_SCENE_COLOR: &str = "vec3 l_true_scene_color = l_ldr_color.xyz;";
+const TRUE_SCENE_COLOR_UNDONE: &str = "vec3 l_true_scene_color = 2.0 * sin(asin(clamp(l_ldr_color.xyz, 0.0, 1.0)) / 3.0);";
 
 /// The forward spot's state (`RenderSpotlightInternal` X `0x83AE0488`): z
 /// tested, not written (z mode 5), colour added (`SetBlendReturnColor` for a
@@ -158,6 +207,12 @@ const LEVEL_SEMANTICS: Fed = &[
     ("TEXCOORD1", &[ValueType::Vec2]),
 ];
 
+/// Why a pass's attributes cannot be fed from [`h4_skinned_layout`] (an
+/// explicit pass drawn on the object's vertices: the shield).
+pub fn skinned_attributes_fed(interface: &WgpuInterface) -> Result<(), String> {
+    attributes_fed(interface, SKINNED_SEMANTICS)
+}
+
 /// Why a pass's attributes cannot be fed from a layout feeding `fed`.
 fn attributes_fed(interface: &WgpuInterface, fed: Fed) -> Result<(), String> {
     for attribute in &interface.attributes {
@@ -215,6 +270,50 @@ pub fn engine_sampler_groups(base: u32) -> Vec<(String, u32)> {
     let point = ENGINE_POINT.iter().map(|name| ((*name).to_owned(), base));
     let bilinear = ENGINE_BILINEAR.iter().map(|name| ((*name).to_owned(), base + 1));
     point.chain(bilinear).collect()
+}
+
+/// The sampler states a material's passes share slots by: its own maps',
+/// then the engine's two ([`engine_sampler_groups`]).
+fn material_sampler_groups(gen3: &Gen3Material) -> Vec<(String, u32)> {
+    let mut groups = sampler_groups(gen3);
+    let base = groups.iter().map(|(_, id)| id + 1).max().unwrap_or(0);
+    groups.extend(engine_sampler_groups(base));
+    groups
+}
+
+/// `technique`'s pass of `shader` on `vertex` (fed from `layout`, which
+/// feeds `fed`), each stage patched for `depth` (the pixel stage's shadow
+/// mask and camo reads as the GL preview patches them) and kept in `stages`
+/// once: its vertex and fragment stage ids and its interface.
+#[allow(clippy::too_many_arguments)]
+fn translate_entry(
+    shaders: &mut H4Shaders,
+    shader: &str,
+    technique: &str,
+    vertex: H4Vertex,
+    layout: &VertexLayout,
+    fed: Fed,
+    states: &[(&str, u32)],
+    depth: DepthConvention,
+    stages: &mut Vec<ShaderStage>,
+) -> Result<(ShaderId, Option<ShaderId>, Arc<WgpuInterface>), String> {
+    let translated = shaders.technique_pass(shader, technique, vertex, layout.id(), states)?;
+    let interface = translated.interface.clone().ok_or_else(|| format!("{technique}: a pass without an interface"))?;
+    attributes_fed(&interface, fed).map_err(|why| format!("{shader} {technique}: {why}"))?;
+    let mut stage_of = |id, kind: Stage| -> Result<ShaderId, String> {
+        let kept = shaders.stage(id).ok_or_else(|| format!("{technique}: a stage the translator did not keep"))?;
+        let text = patch_stage(&kept.source, kind, depth).map_err(|why| format!("{shader} {technique}: {why}"))?;
+        let text = if kind == Stage::Pixel { text.replace(SHADOW_MASK_FETCH, SHADOW_MASK_CLAMPED).replace(TRUE_SCENE_COLOR, TRUE_SCENE_COLOR_UNDONE) } else { text };
+        let stage = ShaderStage { label: "halo4 material", source: StageSource::Glsl { source: Arc::from(text), fragment: kind == Stage::Pixel }, entry: "main".to_owned() };
+        let id = stage.id();
+        if !stages.iter().any(|known| known.id() == id) {
+            stages.push(stage);
+        }
+        Ok(id)
+    };
+    let vertex_id = stage_of(translated.vertex, Stage::Vertex)?;
+    let fragment = translated.fragment.map(|id| stage_of(id, Stage::Pixel)).transpose()?;
+    Ok((vertex_id, fragment, interface))
 }
 
 /// A Halo 4 material's entries, from what the GL preview's resolve made of it
@@ -350,30 +449,13 @@ impl H4Material {
         depth: DepthConvention,
         two_sided: bool,
     ) -> Result<Self, String> {
-        let mut groups = sampler_groups(&gen3);
-        let base = groups.iter().map(|(_, id)| id + 1).max().unwrap_or(0);
-        groups.extend(engine_sampler_groups(base));
+        let groups = material_sampler_groups(&gen3);
         let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
         let (mut passes, mut stages, mut entries) = (Vec::new(), Vec::new(), Vec::new());
         for &vertex in vertices {
             let (layout, fed) = if vertex == H4Vertex::Skinned { (h4_skinned_layout(), SKINNED_SEMANTICS) } else { (h4_level_layout(), LEVEL_SEMANTICS) };
             for &(entry, technique) in wanted {
-                let translated = shaders.technique_pass(shader, technique, vertex, layout.id(), &states)?;
-                let interface = translated.interface.clone().ok_or_else(|| format!("{technique}: a pass without an interface"))?;
-                attributes_fed(&interface, fed).map_err(|why| format!("{shader} {technique}: {why}"))?;
-                let mut stage_of = |id, kind: Stage| -> Result<ShaderId, String> {
-                    let kept = shaders.stage(id).ok_or_else(|| format!("{technique}: a stage the translator did not keep"))?;
-                    let text = patch_stage(&kept.source, kind, depth).map_err(|why| format!("{shader} {technique}: {why}"))?;
-                    let text = if kind == Stage::Pixel { text.replace(SHADOW_MASK_FETCH, SHADOW_MASK_CLAMPED) } else { text };
-                    let stage = ShaderStage { label: "halo4 material", source: StageSource::Glsl { source: Arc::from(text), fragment: kind == Stage::Pixel }, entry: "main".to_owned() };
-                    let id = stage.id();
-                    if !stages.iter().any(|known: &ShaderStage| known.id() == id) {
-                        stages.push(stage);
-                    }
-                    Ok(id)
-                };
-                let vertex_id = stage_of(translated.vertex, Stage::Vertex)?;
-                let fragment = translated.fragment.map(|id| stage_of(id, Stage::Pixel)).transpose()?;
+                let (vertex_id, fragment, interface) = translate_entry(shaders, shader, technique, vertex, &layout, fed, &states, depth, &mut stages)?;
                 let blend = if entry == FRINGE { Gen3Blend::AlphaBlend } else { gen3.blend };
                 let mut state = if entry == SPOTLIGHT { spotlight_state(two_sided) } else { pass_state(if entry == ALBEDO { ALBEDO } else { LIT }, blend, two_sided) };
                 // Structure and objects laid over decorator-stamped albedo
@@ -390,6 +472,48 @@ impl H4Material {
             }
         }
         Ok(Self { gen3, passes, stages, object: Mutex::new(None), level: Mutex::new(None), node_maps: Mutex::new(None), entries })
+    }
+
+    /// An object material with its full camo (SW-H4b): the shader's
+    /// `active_camo` technique on the skinned vertex as [`CAMO`] (in
+    /// [`camo_state`]) and [`CAMO_DEPTH`] (in [`camo_depth_state`]), as the
+    /// GL preview's `material.camo` (`resolve`: `shader.pass("active_camo")`).
+    /// A shader without the technique, or whose pass does not translate,
+    /// keeps the material as it was and says why: the GL preview draws no
+    /// camo for such a part either.
+    pub fn with_camo(mut self, shaders: &mut H4Shaders, shader: &str, depth: DepthConvention, two_sided: bool, has_base: bool) -> (Self, Option<String>) {
+        const TECHNIQUE: &str = "active_camo";
+        if !shaders.has_technique(shader, TECHNIQUE) {
+            return (self, Some(format!("{shader}: no {TECHNIQUE} technique")));
+        }
+        let groups = material_sampler_groups(&self.gen3);
+        let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
+        let layout = h4_skinned_layout();
+        let mut stages = std::mem::take(&mut self.stages);
+        let made = translate_entry(shaders, shader, TECHNIQUE, H4Vertex::Skinned, &layout, SKINNED_SEMANTICS, &states, depth, &mut stages);
+        self.stages = stages;
+        match made {
+            Ok((vertex, fragment, interface)) => {
+                for (entry, state) in [(CAMO, camo_state(two_sided, has_base)), (CAMO_DEPTH, camo_depth_state(two_sided))] {
+                    let pass = PassRef { vertex, fragment, layout: layout.id(), interface: Some(interface.clone()), state };
+                    self.passes.push(EntryPass { entry, vertex: VertexKind::Skinned, draw: H4Draw::Lit, pass, interface: interface.clone() });
+                    self.entries.push((entry, TECHNIQUE.to_owned()));
+                }
+                (self, None)
+            }
+            Err(why) => (self, Some(why)),
+        }
+    }
+
+    /// Whether its parts cast the object's self shadow: opaque, not a decal,
+    /// with a `shadow_generate` pass (the GL preview's `shadow_casters`).
+    pub fn casts_shadow(&self) -> bool {
+        self.gen3.blend == Gen3Blend::Opaque && !self.gen3.decal && self.gen3.shadow_generate.is_some()
+    }
+
+    /// Whether it has a camo pass ([`Self::with_camo`]).
+    pub fn has_camo(&self) -> bool {
+        self.passes.iter().any(|pass| pass.entry == CAMO)
     }
 
     /// `entry`'s passes with `state` in place of [`Self::with_entries`]'
@@ -801,11 +925,48 @@ mod tests {
         assert_eq!(old[1], anisotropic, "the old rule mixes slots");
     }
 
-    /// Entries per kind: the albedo's by draw, the fringe's under its own.
+    /// Entries per kind: the albedo's by draw, the fringe's under its own;
+    /// the camo reads the lit draw's (the GL preview's hooks: neither albedo
+    /// nor fringe).
     #[test]
     fn each_entry_reads_its_own_submit_draw() {
         assert_eq!(submit_draw(ALBEDO), H4Draw::Albedo);
         assert_eq!(submit_draw(LIT), H4Draw::Lit);
         assert_eq!(submit_draw(FRINGE), H4Draw::Fringe);
+        assert_eq!(submit_draw(CAMO), H4Draw::Lit);
+    }
+
+    /// The camo's blend is `glBlendFunc(SRC_ALPHA, ONE_MINUS_SRC_ALPHA)` on
+    /// alpha too (the control: wgpu's `ALPHA_BLENDING` keeps `One` on alpha,
+    /// another state), it writes no depth, and only over a lit base is it
+    /// pulled toward the eye; its depth draw writes depth and no colour.
+    #[test]
+    fn the_camo_states_follow_draw_camo() {
+        let over = camo_state(false, false);
+        let blend = over.blend[0].state().expect("a blend");
+        assert_eq!(blend.color, blend.alpha);
+        assert_eq!(blend.alpha.src_factor, wgpu::BlendFactor::SrcAlpha);
+        assert_ne!(Some(blend), Some(wgpu::BlendState::ALPHA_BLENDING));
+        assert!(!over.depth_write);
+        assert_eq!(over.bias, crate::app::model_preview::next::gpu::pipeline::DepthBiasKey::NONE);
+        let based = camo_state(false, true);
+        assert_eq!(based.bias.state().constant, CAMO_DEPTH_BIAS);
+        assert!(CAMO_DEPTH_BIAS > 0, "toward the eye in reversed depth");
+        assert_ne!(camo_state(true, false).cull, over.cull);
+        let depth = camo_depth_state(false);
+        assert!(depth.depth_write && depth.write_mask == [0; 4]);
+    }
+
+    /// The camo's read of the picture behind is patched as the GL preview
+    /// patches it (the curve undone), and the patch finds what it replaces.
+    #[test]
+    fn the_camo_read_undoes_the_tone_curve() {
+        let text = format!("void main() {{\n    {TRUE_SCENE_COLOR}\n}}\n");
+        let patched = text.replace(TRUE_SCENE_COLOR, TRUE_SCENE_COLOR_UNDONE);
+        assert!(patched.contains("asin(") && !patched.contains(TRUE_SCENE_COLOR));
+        // 1.5x − 0.5x³ at the undone value gives the stored byte back.
+        let stored: f32 = 0.6;
+        let undone = 2.0 * (stored.asin() / 3.0).sin();
+        assert!((1.5 * undone - 0.5 * undone.powi(3) - stored).abs() < 1e-5);
     }
 }

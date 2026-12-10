@@ -17,17 +17,23 @@
 //!    contrast and the tone curve, sRGB-encoded, laid premultiplied over the
 //!    background on the LDR target.
 //!
-//! Not ported here (each is a GL step the plain look of `PIXEL_SET` does not
-//! run, or one listed in the B-5 notes): albedo decals, the self shadow and
-//! its apply, the object's dynamic lights, screen lights, sprites and
-//! effects, camo, the shield impact, bloom, the PRT passes, and the
-//! frame-end screen shaders.
+//! This is the plain look. [`super::object_features`] (SW-H3, SW-H3b) builds
+//! on it: albedo decals, the self shadow and its apply
+//! ([`super::self_shadow`]), the object's dynamic lights, particles and
+//! bloom ([`halo3_object_scene_with`] builds the materials those need,
+//! [`Halo3ObjectScene::bake_lit`] hands them the frame's lights and self
+//! shadow), and SW-H3c's PRT parts and active camo. Not ported anywhere
+//! yet: the shield impact, the frame-end screen shaders, and the sprite
+//! features (flares, light volumes, strips, leaves, distortion); Halo 3
+//! draws no screen lights (`H3Game` keeps `Gen3Game::screen_lights`' empty
+//! default).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::materials::{ALBEDO, Halo3Material, Halo3ObjectValues, LIT, SKINNED_STRIDE, skinned_layout};
+use super::materials::{ALBEDO, Halo3Material, Halo3MaterialExtras, Halo3ObjectValues, Halo3PassLight, Halo3PrtPart, LIT, SKINNED_STRIDE, prt_slot, prt_stream, skinned_layout};
 use super::objects::{Halo3ObjectLight, Halo3ObjectModel};
+use super::self_shadow::Halo3SelfShadow;
 use super::shaders::Halo3Shaders;
 use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
 use crate::app::model_preview::data::{RenderModelPreviewMaterial, RenderModelPreviewVertex};
@@ -107,13 +113,45 @@ fn literal(value: f32) -> String {
 /// input targets), reading the accumulation at the texel the GL preview's
 /// `texture` call samples at its centre.
 pub fn composite_stage(settings: &CompositeSettings) -> ShaderStage {
+    composite_stage_bloomed(settings, false)
+}
+
+/// [`composite_stage`], adding the bloom (its second input, read filtered
+/// at the same place) to the accumulation ahead of the exposure, as
+/// `composite.frag` adds `texture(bloom, place)` (SW-H3's frame with bloom).
+pub fn composite_stage_bloomed(settings: &CompositeSettings, bloom: bool) -> ShaderStage {
     let m = settings.hue_saturation;
     let column = |c: usize| format!("vec4<f32>({}, {}, {}, {})", literal(m[0][c]), literal(m[1][c]), literal(m[2][c]), literal(m[3][c]));
     let [limit, first, second, third] = tone_curve().map(literal);
+    let (bloom_binding, bloom_read) = if bloom {
+        (
+            r#"@group(0) @binding(1) var bloom: texture_2d<f32>;
+
+// GL's LINEAR filter with CLAMP_TO_EDGE, at a coordinate of the picture's
+// own orientation (the bloom is drawn the same way up).
+fn bloom_at(uv: vec2<f32>) -> vec3<f32> {
+    let size = vec2<i32>(textureDimensions(bloom));
+    let p = uv * vec2<f32>(size) - vec2<f32>(0.5);
+    let base = floor(p);
+    let f = p - base;
+    let i0 = vec2<i32>(base);
+    let hi = size - vec2<i32>(1);
+    let a = textureLoad(bloom, clamp(i0, vec2<i32>(0), hi), 0).rgb;
+    let b = textureLoad(bloom, clamp(i0 + vec2<i32>(1, 0), vec2<i32>(0), hi), 0).rgb;
+    let c = textureLoad(bloom, clamp(i0 + vec2<i32>(0, 1), vec2<i32>(0), hi), 0).rgb;
+    let d = textureLoad(bloom, clamp(i0 + vec2<i32>(1, 1), vec2<i32>(0), hi), 0).rgb;
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+"#,
+            " + bloom_at(place)",
+        )
+    } else {
+        ("", "")
+    };
     let source = format!(
         r#"
 @group(0) @binding(0) var accumulation: texture_2d<f32>;
-
+{bloom_binding}
 const TONE: vec4<f32> = vec4<f32>({limit}, {first}, {second}, {third});
 const HUE: mat4x4<f32> = mat4x4<f32>({c0}, {c1}, {c2}, {c3});
 
@@ -128,7 +166,7 @@ fn fs_halo3_composite(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f
         let texel = min(vec2<i32>(floor(place * size)), vec2<i32>(size) - vec2<i32>(1));
         accumulated = textureLoad(accumulation, texel, 0);
     }}
-    var blend = accumulated.rgb * {exposure};
+    var blend = (accumulated.rgb{bloom_read}) * {exposure};
     blend = (vec4<f32>(blend, 1.0) * HUE).rgb;
     let luminance = dot(blend, vec3<f32>(0.333));
     if (luminance > 0.0) {{
@@ -306,6 +344,13 @@ pub struct Halo3ObjectScene {
     pub materials: Vec<(usize, Arc<Halo3Material>)>,
     /// What was left out, and why.
     pub notes: Vec<String>,
+    /// The node slots the mesh's vertices index, the last the spare (what
+    /// the self shadow's block holds the pose in).
+    pub node_slots: usize,
+    /// How many parts draw a PRT pass in place of their lit pass (SW-H3c;
+    /// 0 without the frame's PRT). Their material entries come after
+    /// [`Self::materials`]' own in the scene.
+    pub prt_parts: usize,
 }
 
 /// The model `frame` shows (its visible batches, the GL preview's resolved
@@ -314,40 +359,80 @@ pub struct Halo3ObjectScene {
 /// `depth`; a batch whose material has none, or whose material does not
 /// build, is left out and noted.
 pub(in crate::app::model_preview) fn halo3_object_scene(source: &TagSource, frame: &ModelGpuFrame, shaders: &mut Halo3Shaders, depth: DepthConvention) -> Result<Halo3ObjectScene, String> {
+    halo3_object_scene_with(source, frame, shaders, depth, Halo3MaterialExtras::default())
+}
+
+/// [`halo3_object_scene`] with the materials built for `extras` (SW-H3's
+/// featured frame: decals and the object lights' passes).
+pub(in crate::app::model_preview) fn halo3_object_scene_with(
+    source: &TagSource,
+    frame: &ModelGpuFrame,
+    shaders: &mut Halo3Shaders,
+    depth: DepthConvention,
+    extras: Halo3MaterialExtras,
+) -> Result<Halo3ObjectScene, String> {
     let textures = frame.textures.as_ref().ok_or("the preview's materials are not resolved")?;
     let reader = TagReader::new(source);
     let mut notes = Vec::new();
+    // `gen3_lit_pass`: the frame's PRT (`frame.prt`, the preview's
+    // coefficients), which the materials then read beside the vertex.
+    let asked_prt = extras.prt;
+    let prt = asked_prt.then(|| frame.preview.gen3.prt.as_ref().filter(|_| frame.prt)).flatten();
+    let prt = match prt {
+        Some(prt) if prt.vertices.len() != frame.preview.vertices.len() => {
+            notes.push(format!("PRT: {} coefficient vertices for {} vertices; the parts draw their lit pass", prt.vertices.len(), frame.preview.vertices.len()));
+            None
+        }
+        other => other,
+    };
+    let extras = Halo3MaterialExtras { prt: prt.is_some(), ..extras };
     let mut materials: Vec<(usize, Arc<Halo3Material>)> = Vec::new();
     let mut by_preview: HashMap<usize, MaterialId> = HashMap::new();
     for (index, resolved) in textures.iter().enumerate() {
         let (Some(gen3), Some(preview)) = (resolved.gen3.clone(), frame.preview.materials.get(index)) else {
             continue;
         };
-        let built = read_method(&reader, preview).and_then(|method| Halo3Material::new(shaders, &method, gen3, depth, frame.show_backfaces));
+        let built = read_method(&reader, preview).and_then(|method| Halo3Material::new_with(shaders, &method, gen3, depth, frame.show_backfaces, extras));
         match built {
             Ok(material) => {
+                notes.extend(material.skipped().iter().map(|why| format!("{}: {why}", preview.shader_path)));
                 by_preview.insert(index, MaterialId(materials.len() as u32));
                 materials.push((index, Arc::new(material)));
             }
             Err(why) => notes.push(format!("{}: {why}", preview.shader_path)),
         }
     }
-    if frame.prt && frame.preview.gen3.prt.is_some() {
-        notes.push("PRT: the parts draw with their plain lit entry; static_prt_* are not ported".to_owned());
-    }
     let mut parts = Vec::new();
     let mut left_out = 0;
+    // A PRT part's own material entry, by (material, slot), after the
+    // materials' own (`Halo3PrtPart`).
+    let mut prt_entries: Vec<(MaterialId, usize, EntryName)> = Vec::new();
+    let mut prt_parts = 0;
     for &batch in &frame.visible_batches {
         let Some(batch) = frame.preview.batches.get(batch) else { continue };
         let Some(&material) = by_preview.get(&usize::from(batch.material_index)) else {
             left_out += 1;
             continue;
         };
-        let blended = materials[material.0 as usize].1.blended();
+        let built = &materials[material.0 as usize].1;
+        let blended = built.blended();
+        let vertex = frame.preview.indices.get(batch.index_start as usize).copied().unwrap_or(0);
+        let slot = prt.and_then(|prt| prt_slot(prt.kind_at(vertex)));
+        let drawn = match slot.and_then(|slot| built.prt_entry(slot).map(|entry| (slot, entry))) {
+            Some((slot, entry)) => {
+                prt_parts += 1;
+                let at = prt_entries.iter().position(|(of, known, _)| *of == material && *known == slot).unwrap_or_else(|| {
+                    prt_entries.push((material, slot, entry));
+                    prt_entries.len() - 1
+                });
+                MaterialId((materials.len() + at) as u32)
+            }
+            None => material,
+        };
         parts.push(MeshPart {
             index_start: batch.index_start,
             index_count: batch.index_count,
-            material,
+            material: drawn,
             kind: if blended { PartKind::Transparent } else { PartKind::Opaque },
             sort: batch.sort_position.map(|place| SortPoint { position: place.point }),
         });
@@ -355,17 +440,27 @@ pub(in crate::app::model_preview) fn halo3_object_scene(source: &TagSource, fram
     if left_out > 0 {
         notes.push(format!("{left_out} visible batches have no Halo 3 material and are left out"));
     }
+    if prt.is_some() {
+        notes.push(format!("PRT: {prt_parts} parts draw static_prt_* ({} material slots)", prt_entries.len()));
+    } else if frame.prt && frame.preview.gen3.prt.is_some() && !asked_prt {
+        notes.push("PRT: the parts draw with their plain lit entry (the materials were not built with static_prt_*)".to_owned());
+    }
     let slots = materials.iter().find_map(|(_, material)| material.node_slots()).unwrap_or(DEFAULT_NODE_SLOTS);
     let vertices = skinned_vertices(&frame.preview.vertices, slots.saturating_sub(1))?;
     let bounds = Aabb { min: frame.preview.bounds_min, max: frame.preview.bounds_max };
+    let streams = prt.map(|prt| vec![prt_stream(Some(prt_bytes(&prt.vertices)))]).unwrap_or_default();
     let mesh = MeshDesc {
         layout: skinned_layout(),
         vertices: Arc::from(vertices),
         indices: Arc::from(frame.preview.indices.as_slice()),
         parts,
-        streams: Vec::new(),
+        streams,
         bounds,
     };
+    let own: Vec<MaterialEntry> = materials.iter().map(|(_, material)| MaterialEntry { passes: material.clone() }).collect();
+    let prt_own = prt_entries.iter().map(|&(material, _, entry)| MaterialEntry {
+        passes: Arc::new(Halo3PrtPart { material: Arc::clone(&materials[material.0 as usize].1), entry }),
+    });
     let scene = Scene {
         meshes: vec![MeshEntry { desc: mesh }],
         instances: vec![Instance {
@@ -379,14 +474,17 @@ pub(in crate::app::model_preview) fn halo3_object_scene(source: &TagSource, fram
             pick: PickId::object(0),
         }],
         objects: Vec::new(),
-        materials: materials
-            .iter()
-            .map(|(_, material)| MaterialEntry { passes: material.clone() })
-            .collect(),
+        materials: own.into_iter().chain(prt_own).collect(),
         constants: Default::default(),
         bounds,
     };
-    Ok(Halo3ObjectScene { scene, materials, notes })
+    Ok(Halo3ObjectScene { scene, materials, notes, node_slots: slots, prt_parts })
+}
+
+/// The PRT coefficients as the stream's bytes: nine little-endian floats a
+/// vertex, as `Gen3PrtStream` uploads them.
+fn prt_bytes(vertices: &[[f32; crate::app::model_preview::gen3::prt::COEFFICIENTS]]) -> Arc<[u8]> {
+    vertices.iter().flatten().flat_map(|value| value.to_le_bytes()).collect()
 }
 
 impl Halo3ObjectScene {
@@ -409,6 +507,20 @@ impl Halo3ObjectScene {
     /// globals (`plain_frame_values`), and `bound_sphere` from the preview's
     /// bounds (the GL preview's fallback for an object with no sphere).
     pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
+        self.bake_lit(frame, size, &Arc::from([]));
+    }
+
+    /// [`Self::bake`], the materials' `dynamic_light` passes drawing
+    /// `lights` (the frame's lit object lights, in stage order), and their
+    /// self shadow passes the frame's self shadow
+    /// ([`Halo3SelfShadow::of_frame`]: off unless `frame.self_shadow`).
+    pub(in crate::app::model_preview) fn bake_lit(&self, frame: &ModelGpuFrame, size: [u32; 2], lights: &Arc<[Halo3PassLight]>) {
+        let self_shadow = Halo3SelfShadow::of_frame(frame, self.node_slots);
+        // Where the featured frame keeps what the object hides, when it
+        // draws camo (`Halo3ObjectFeatures::of`'s rule).
+        let shadowed = frame.self_shadow && self.materials.iter().any(|(_, material)| material.casts_self_shadow());
+        let camo = frame.active_camo && self.materials.iter().any(|(_, material)| material.draws_camo());
+        let behind = camo.then(|| super::object_features::camo_behind_target(shadowed));
         let size = size.map(|side| side as i32);
         let (low, high) = (frame.preview.bounds_min, frame.preview.bounds_max);
         let center: [f32; 3] = std::array::from_fn(|axis| (low[axis] + high[axis]) * 0.5);
@@ -433,6 +545,9 @@ impl Halo3ObjectScene {
                 time: frame.time,
                 owner: frame.preview.materials.get(*index).map_or(0, |material| material.object),
                 functions: frame.function_values_of(*index).cloned(),
+                lights: Arc::clone(lights),
+                self_shadow,
+                behind,
             };
             material.set_object(values);
         }

@@ -49,17 +49,18 @@ use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode, RenderMethod
 use super::shaders::{Halo3Shaders, Halo3Vertex};
 use crate::app::model_preview::common::image::{Image, ImageTexels, Sampler};
 use crate::app::model_preview::functions::FunctionValues;
-use crate::app::model_preview::gen3::shaders::{Gen3Animated, Gen3Blend, Gen3Definition, Gen3Material, Gen3Texture, Gen3Value};
+use crate::app::model_preview::gen3::shaders::{Gen3Animated, Gen3Blend, Gen3Definition, Gen3Material, Gen3Texture, Gen3Value, SCENE_LDR_TEXTURE};
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
 use crate::app::model_preview::next::camera::projection::DepthConvention;
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
+use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey, DepthBiasKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, TextureKind};
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
 use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::gpu::ShaderId;
-use crate::app::model_preview::next::scene::{DrawContext, EntryName, InstanceLighting, MaterialPasses, PassRef, VertexKind};
+use crate::app::model_preview::next::gpu::{ShaderId, VertexLayoutId};
+use crate::app::model_preview::next::scene::mesh::{StreamKind, layout_id_with};
+use crate::app::model_preview::next::scene::{DrawContext, EntryName, InstanceLighting, MaterialPasses, PassRef, StreamDesc, StreamStep, VertexKind};
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
 use crate::core::hlsl::emit::Stage;
@@ -77,6 +78,134 @@ pub const LIT: EntryName = EntryName("halo3_object_lit");
 pub const ALBEDO_TARGET: TargetRef = TargetRef::Frame(0);
 /// The frame target they read as `normal_texture` (target 1).
 pub const NORMAL_TARGET: TargetRef = TargetRef::Frame(1);
+
+/// A pre-lighting decal's pass (`render_albedo_decals`): its `default`
+/// entry over the albedo target, after the albedo pass, before the lights.
+pub const DECAL: EntryName = EntryName("halo3_albedo_decal");
+
+/// Where the `dynamic_light` pass is kept; a frame draws it through
+/// [`DYNAMIC_LIGHTS`], one entry per light.
+const DYNAMIC_LIGHT: EntryName = EntryName("halo3_dynamic_light");
+
+/// The most object lights a frame draws one at a time.
+pub const MAX_DYNAMIC_LIGHTS: usize = 16;
+
+/// The `dynamic_light` pass lit by the frame's light `i`
+/// ([`Halo3ObjectValues::lights`]): `submit_visibility_and_render`'s
+/// additive pass per light (the GL preview's `h3::light_pass`). One entry
+/// per light, so one material answers each light's stage with its own rows.
+pub const DYNAMIC_LIGHTS: [EntryName; MAX_DYNAMIC_LIGHTS] = [
+    EntryName("halo3_dynamic_light_0"),
+    EntryName("halo3_dynamic_light_1"),
+    EntryName("halo3_dynamic_light_2"),
+    EntryName("halo3_dynamic_light_3"),
+    EntryName("halo3_dynamic_light_4"),
+    EntryName("halo3_dynamic_light_5"),
+    EntryName("halo3_dynamic_light_6"),
+    EntryName("halo3_dynamic_light_7"),
+    EntryName("halo3_dynamic_light_8"),
+    EntryName("halo3_dynamic_light_9"),
+    EntryName("halo3_dynamic_light_10"),
+    EntryName("halo3_dynamic_light_11"),
+    EntryName("halo3_dynamic_light_12"),
+    EntryName("halo3_dynamic_light_13"),
+    EntryName("halo3_dynamic_light_14"),
+    EntryName("halo3_dynamic_light_15"),
+];
+
+/// The sampler the `dynamic_light` pass reads the light's gel through
+/// (`draw_pass`: `state.light.gel`).
+const GEL_TEXTURE: &str = "UserParameterTexture_dynamic_light_gel_texture";
+
+/// An opaque method's PRT lit passes (`compile_passes`' `prt` slots:
+/// `static_prt_ambient`, `_linear`, `_quadratic`), which a part draws in
+/// place of its lit pass where its mesh's `PRT vertex type` names one
+/// (`gen3_lit_pass`, `render_mesh_part_default`). A part reaches them
+/// through [`Halo3PrtPart`], which answers [`LIT`] with its slot's pass.
+pub const PRT_ENTRIES: [EntryName; 3] =
+    [EntryName("halo3_static_prt_ambient"), EntryName("halo3_static_prt_linear"), EntryName("halo3_static_prt_quadratic")];
+
+/// The render-method entry each of [`PRT_ENTRIES`] translates.
+const PRT_SOURCES: [&str; 3] = ["static_prt_ambient", "static_prt_linear", "static_prt_quadratic"];
+
+/// The `active_camo` pass (`render_active_camo_object_context`): every part
+/// of a material with the entry, over what the object hides.
+pub const ACTIVE_CAMO: EntryName = EntryName("halo3_active_camo");
+
+/// What a material builds beyond the plain look's albedo and lit passes
+/// (SW-H3; the level and the plain object frame build neither).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Halo3MaterialExtras {
+    /// Decal methods: a pre-lighting decal's [`DECAL`] pass, a post-lighting
+    /// one's lit pass among the others (`static_lighting`'s partition),
+    /// biased as `_z_buffer_mode_decals`. Without, a decal is refused.
+    pub decals: bool,
+    /// An opaque method's `dynamic_light` pass ([`DYNAMIC_LIGHTS`]), as
+    /// `compile_passes` builds it.
+    pub dynamic_light: bool,
+    /// The self shadow's caster and apply passes
+    /// ([`super::self_shadow::SELF_SHADOW_GENERATE`] and `_APPLY`), which
+    /// every gen3 material takes (`finish_dx9_layers`' shadow passes).
+    pub self_shadow: bool,
+    /// The PRT passes ([`PRT_ENTRIES`], SW-H3c). Every pass of the material
+    /// then reads the mesh with the PRT stream beside it
+    /// ([`prt_layout_id`]), so set it only for a mesh that carries one
+    /// ([`super::object_frame::halo3_object_scene_with`] sets it from the
+    /// frame).
+    pub prt: bool,
+    /// The `active_camo` pass ([`ACTIVE_CAMO`], SW-H3c).
+    pub camo: bool,
+}
+
+impl Halo3MaterialExtras {
+    /// Everything the featured object frame draws (the object view's
+    /// materials; the scene turns `prt` off where the frame shows none).
+    pub const FEATURED: Self = Self { decals: true, dynamic_light: true, self_shadow: true, prt: true, camo: true };
+}
+
+/// The PRT stream beside the skinned vertex, as `Gen3PrtStream` uploads it:
+/// nine floats a vertex (`[f32; COEFFICIENTS]`, 36 bytes), read as
+/// `BLENDWEIGHT1` (four from the first, for the linear shader's
+/// `prt_c0_c3`), `BLENDWEIGHT2` and `BLENDWEIGHT3` (three each, 12 and 24
+/// bytes in), the GL preview's `PRT_ATTRIBUTES` at the wgpu back end's
+/// fixed locations.
+pub fn prt_stream_layout() -> VertexLayout {
+    let at = |semantic: &str| crate::core::hlsl::wgpu::attribute_location(semantic).expect("a semantic of the fixed table");
+    VertexLayout {
+        stride: PRT_STRIDE,
+        attributes: vec![
+            VertexAttribute { location: at("BLENDWEIGHT1"), format: VertexFormat::Float32x4, offset: 0 },
+            VertexAttribute { location: at("BLENDWEIGHT2"), format: VertexFormat::Float32x3, offset: 12 },
+            VertexAttribute { location: at("BLENDWEIGHT3"), format: VertexFormat::Float32x3, offset: 24 },
+        ],
+    }
+}
+
+/// Bytes of one PRT stream vertex: nine floats.
+pub const PRT_STRIDE: u32 = 36;
+
+/// The PRT stream as a mesh binds it, per vertex beside the skinned vertex
+/// (`bytes`: [`PRT_STRIDE`] a vertex, parallel to the mesh's vertices).
+pub fn prt_stream(bytes: Option<Arc<[u8]>>) -> StreamDesc {
+    StreamDesc { kind: Some(StreamKind::Prt), layout: prt_stream_layout(), bytes, step: Some(StreamStep::Vertex) }
+}
+
+/// The layout id of the skinned vertex with the PRT stream bound beside it:
+/// what every pass of a material built with [`Halo3MaterialExtras::prt`]
+/// names (the executor skips a pass whose layout is not its mesh's).
+pub fn prt_layout_id() -> VertexLayoutId {
+    layout_id_with(&skinned_layout(), [&prt_stream(None)])
+}
+
+/// One object light as a `dynamic_light` pass reads it (the GL preview's
+/// `PassLight`): `simple_lights`' first light, `Shadow_Projection` (a plain
+/// column matrix into the gel's 0 to 1), and the gel.
+#[derive(Debug, Clone)]
+pub struct Halo3PassLight {
+    pub rows: [[f32; 4]; 5],
+    pub projection: [f32; 16],
+    pub gel: Option<Arc<Image>>,
+}
 
 /// The header members put first in a translated block: the executor's
 /// view-projection, eye and params (`stages/executor.rs`, `header`).
@@ -159,11 +288,22 @@ const SKINNED_SEMANTICS: [(&str, &[ValueType]); 7] = [
     ("BLENDWEIGHT0", &[ValueType::Vec4]),
 ];
 
-/// Why a pass's attributes cannot be fed from [`skinned_layout`], if they
-/// cannot.
-fn attributes_fed(interface: &WgpuInterface) -> Result<(), String> {
+/// The semantics [`prt_stream_layout`] adds, with the types a stage may read
+/// them as (`static_prt_ambient_vs` reads its one coefficient as a `float`,
+/// the linear one four, the quadratic three of each: the stream's first
+/// attribute is four wide, a narrower input takes its first).
+const PRT_SEMANTICS: [(&str, &[ValueType]); 3] = [
+    ("BLENDWEIGHT1", &[ValueType::Float, ValueType::Vec2, ValueType::Vec3, ValueType::Vec4]),
+    ("BLENDWEIGHT2", &[ValueType::Float, ValueType::Vec2, ValueType::Vec3]),
+    ("BLENDWEIGHT3", &[ValueType::Float, ValueType::Vec2, ValueType::Vec3]),
+];
+
+/// Why a pass's attributes cannot be fed from [`skinned_layout`] (with the
+/// PRT stream beside it when `prt`), if they cannot.
+fn attributes_fed(interface: &WgpuInterface, prt: bool) -> Result<(), String> {
+    let prt_semantics: &[(&str, &[ValueType])] = if prt { &PRT_SEMANTICS } else { &[] };
     for attribute in &interface.attributes {
-        let Some((_, types)) = SKINNED_SEMANTICS.iter().find(|(semantic, _)| *semantic == attribute.semantic) else {
+        let Some((_, types)) = SKINNED_SEMANTICS.iter().chain(prt_semantics).find(|(semantic, _)| *semantic == attribute.semantic) else {
             return Err(format!("it reads {}, which the skinned vertex has not", attribute.semantic));
         };
         if !types.contains(&attribute.ty) {
@@ -228,6 +368,88 @@ pub fn pass_state(entry: EntryName, blend: Gen3Blend, two_sided: bool) -> PassSt
     PassState { cull, write_mask: [mask; 4], ..PassState::blended(BlendKey::new(blend_state(blend))) }
 }
 
+/// `_z_buffer_mode_decals`' pull toward the eye on the renderer's reversed
+/// float depth (the level decals' constant, `decals::DECAL_FLOAT_BIAS`;
+/// the GL preview's `polygon_offset(-0.5, -0.000005 · 2^24)` has no float
+/// equivalent), slope 0.5 toward the eye.
+pub fn decal_bias() -> DepthBiasKey {
+    DepthBiasKey::new(super::decals::DECAL_FLOAT_BIAS, 0.5)
+}
+
+/// A pre-lighting decal's state, as `albedo_decals` sets GL for Halo 3:
+/// the method's blend (`gen3_set_blend`) into the albedo target with every
+/// channel written (`keeps_mask` is Reach's alone), the normal target masked
+/// whole (`color_mask_draw_buffer(1, false, ..)`: only Halo 4's normal decals
+/// write it), depth tested and not written, biased, culled as the model is.
+pub fn decal_pass_state(blend: Gen3Blend, two_sided: bool) -> PassState {
+    let cull = if two_sided { CullKey::NONE } else { CullKey::BACK };
+    PassState {
+        blend: [BlendKey::new(blend_state(blend)), BlendKey::NONE, BlendKey::NONE, BlendKey::NONE],
+        depth_write: false,
+        cull,
+        bias: decal_bias(),
+        write_mask: [wgpu::ColorWrites::ALL.bits() as u8, 0, 0, 0],
+        ..PassState::default()
+    }
+}
+
+/// A light's `dynamic_light` pass, as `dynamic_lights` sets GL: `ONE, ONE`
+/// on colour and alpha, every channel written, depth tested and not written.
+pub fn dynamic_light_state(two_sided: bool) -> PassState {
+    let cull = if two_sided { CullKey::NONE } else { CullKey::BACK };
+    let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+    PassState {
+        cull,
+        write_mask: [wgpu::ColorWrites::ALL.bits() as u8; 4],
+        ..PassState::blended(BlendKey::new(Some(wgpu::BlendState { color: add, alpha: add })))
+    }
+}
+
+/// The camo pass, as `camo_state(false, ..)` sets GL for Halo 3 (whose
+/// `Gen3Game::camo` is `active_camo.then_some(false)`: never the opaque
+/// kind): `blended_material_state` with `SRC_ALPHA, ONE_MINUS_SRC_ALPHA`
+/// on colour and alpha (`blend_func` sets both), every channel written,
+/// depth tested (`LEQUAL`, reversed here) and not written, culled as the
+/// model is (`render_active_camo_object_context`, halo3.dll 0x1806E4150).
+pub fn camo_pass_state(two_sided: bool) -> PassState {
+    let cull = if two_sided { CullKey::NONE } else { CullKey::BACK };
+    PassState { cull, write_mask: [wgpu::ColorWrites::ALL.bits() as u8; 4], ..PassState::blended(BlendKey::new(blend_state(Gen3Blend::AlphaBlend))) }
+}
+
+/// `gen3_lit_pass`'s slot for a part whose mesh baked `kind`: ambient,
+/// linear and quadratic are [`PRT_ENTRIES`] 0, 1 and 2; none draws the lit
+/// pass.
+pub fn prt_slot(kind: crate::app::model_preview::gen3::prt::Gen3PrtKind) -> Option<usize> {
+    use crate::app::model_preview::gen3::prt::Gen3PrtKind;
+    match kind {
+        Gen3PrtKind::Ambient => Some(0),
+        Gen3PrtKind::Linear => Some(1),
+        Gen3PrtKind::Quadratic => Some(2),
+        Gen3PrtKind::None => None,
+    }
+}
+
+/// The text the GL preview's `pass_of` clamps after (`PRT_RAVI`): a
+/// vertex's occlusion ratio, which only dims.
+const PRT_RAVI: &str = "v_TEXCOORD7 = hlsl_result.prt_ravi_diff;";
+
+/// `pass_of`'s `PRT_RAVI` patch on a translated vertex stage: the ratio
+/// clamped to 1 right after it is written (the GL preview's own: the default
+/// probe is lit nearly from one side, so on knobbly geometry a ratio of 100
+/// would interpolate across pixels that are properly lit).
+pub fn clamp_prt_ravi(stage: &str) -> String {
+    stage.replace(PRT_RAVI, "v_TEXCOORD7 = hlsl_result.prt_ravi_diff;\n    v_TEXCOORD7.x = min(v_TEXCOORD7.x, 1.0);")
+}
+
+/// The pass `entry` keeps its translation under, and the frame light it
+/// draws (a [`DYNAMIC_LIGHTS`] entry), if any.
+fn kept_entry(entry: EntryName) -> (EntryName, Option<usize>) {
+    match DYNAMIC_LIGHTS.iter().position(|known| *known == entry) {
+        Some(light) => (DYNAMIC_LIGHT, Some(light)),
+        None => (entry, None),
+    }
+}
+
 /// The GL preview's sampler for a texture (`gen3_apply_sampler`, and
 /// `upload_image_linear` where the bake names none: a flat map wraps as its
 /// image says, a cube clamps, a volume repeats, all trilinear).
@@ -270,7 +492,7 @@ fn baked_sampler(sampler: Sampler) -> SamplerState {
 }
 
 /// sRGB-encoded byte to linear light.
-fn srgb_to_linear(byte: u8) -> f32 {
+pub(super) fn srgb_to_linear(byte: u8) -> f32 {
     let c = f32::from(byte) / 255.0;
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
@@ -494,6 +716,21 @@ pub fn material_texture(gen3: &Gen3Material, name: &str, kind: InterfaceTextureK
     (key, Arc::new(SolidSource { kind }), sampler)
 }
 
+/// A light's gel as the GL preview uploads it (`upload_image_linear` of
+/// the gel, sRGB, no stored levels, no bake sampler: wrapped as the image
+/// says, trilinear over a generated chain).
+fn gel_texture(gel: &Arc<Image>) -> BoundTexture {
+    let key = TextureKey::new(&format!("<halo3 gel {:x}>", Arc::as_ptr(gel) as usize), 0);
+    let wrap = |repeat: bool| if repeat { wgpu::AddressMode::Repeat } else { wgpu::AddressMode::ClampToEdge };
+    let address = match &**gel {
+        Image::Flat(image) => [wrap(image.repeat_x), wrap(image.repeat_y), wgpu::AddressMode::Repeat],
+        Image::Cube { .. } => [wgpu::AddressMode::ClampToEdge; 3],
+        Image::Volume { .. } => [wgpu::AddressMode::Repeat; 3],
+    };
+    let sampler = SamplerState { address, filter: Filter::Trilinear, anisotropy: 1, border: None };
+    (key, Arc::new(ImageSource { image: Arc::clone(gel), texels: ImageTexels::Srgb, mips: None }), sampler)
+}
+
 /// The sampler states a material's textures share slots by (S-2's
 /// `states`): each texture of the material named with the id of its state,
 /// the same id for equal states. Textures the material has not (the frame's
@@ -630,6 +867,17 @@ pub struct Halo3ObjectValues {
     pub owner: u8,
     /// The owner's function values, which animations read.
     pub functions: Option<FunctionValues>,
+    /// The frame's object lights, lit this frame, in the order the
+    /// [`DYNAMIC_LIGHTS`] entries draw them (empty: none).
+    pub lights: Arc<[Halo3PassLight]>,
+    /// The frame's self shadow, which the self shadow passes read (`None`:
+    /// off).
+    pub self_shadow: Option<super::self_shadow::Halo3SelfShadow>,
+    /// The frame target holding what the object hides (`Gen3Targets::behind`,
+    /// copied before the object drew), which `scene_ldr_texture` and a
+    /// material's screen maps read (`draw_pass`'s texture loop): the camo
+    /// frame's (SW-H3c); `None` binds the plain fallback.
+    pub behind: Option<TargetRef>,
 }
 
 /// What a level object's draws read beyond the view and the probe (B-7's
@@ -773,6 +1021,10 @@ pub struct Halo3Material {
     objects: Mutex<Option<Arc<[Halo3LevelObjectState]>>>,
     /// Translated entries by name, for reports.
     entries: Vec<(EntryName, String)>,
+    /// The self shadow's passes, if built ([`Halo3MaterialExtras::self_shadow`]).
+    self_shadow: Option<super::self_shadow::SelfShadowPasses>,
+    /// Why each PRT or camo pass asked for was left out.
+    skipped: Vec<String>,
 }
 
 impl std::fmt::Debug for Halo3Material {
@@ -798,13 +1050,28 @@ impl Halo3Material {
     /// for it: its albedo pass (opaque methods with one) and its lit pass,
     /// translated on the skinned vertex, patched for `depth`, with their
     /// stages kept for [`Self::register`]. `two_sided` draws both faces
-    /// (Render Backfaces).
+    /// (Render Backfaces). A decal is refused ([`Self::new_with`] builds it).
     pub fn new(
         shaders: &mut Halo3Shaders,
         method: &RenderMethod,
         gen3: Arc<Gen3Material>,
         depth: DepthConvention,
         two_sided: bool,
+    ) -> Result<Self, String> {
+        Self::new_with(shaders, method, gen3, depth, two_sided, Halo3MaterialExtras::default())
+    }
+
+    /// [`Self::new`], with the passes `extras` asks for as `compile_passes`
+    /// builds them: a decal's `default` entry (as [`DECAL`] before the
+    /// lights, or as its lit pass after them: `render_pass`), and an opaque
+    /// method's `dynamic_light` entry ([`DYNAMIC_LIGHTS`]).
+    pub fn new_with(
+        shaders: &mut Halo3Shaders,
+        method: &RenderMethod,
+        gen3: Arc<Gen3Material>,
+        depth: DepthConvention,
+        two_sided: bool,
+        extras: Halo3MaterialExtras,
     ) -> Result<Self, String> {
         let definition = shaders
             .definition(&method.definition_path)
@@ -813,50 +1080,132 @@ impl Halo3Material {
         if definition.name == "screen" {
             return Err("a screen shader draws over the picture, which the object frame does not".to_owned());
         }
-        if definition.is_decal() {
-            return Err("a decal draws into the albedo target (`render_albedo_decals`), which the object frame does not yet".to_owned());
+        let decal = definition.is_decal();
+        if decal && !extras.decals {
+            return Err("a decal draws into the albedo target (`render_albedo_decals`), which this frame does not".to_owned());
         }
         let lit = lit_entry(&definition).ok_or_else(|| format!("{} has no lit entry", definition.path))?;
         let opaque = gen3.blend == Gen3Blend::Opaque;
-        let mut wanted = vec![(LIT, lit)];
-        if opaque && definition.entry_points.iter().any(|known| known == "albedo") {
-            wanted.insert(0, (ALBEDO, "albedo"));
+        let has = |entry: &str| definition.entry_points.iter().any(|known| known == entry);
+        let mut wanted: Vec<(EntryName, &str, PassState)> = Vec::new();
+        if opaque && has("albedo") {
+            wanted.push((ALBEDO, "albedo", pass_state(ALBEDO, gen3.blend, two_sided)));
+        }
+        if decal && !definition.after_lighting(&options) {
+            // `render_albedo_decals` draws the lit pass over the albedo.
+            wanted.push((DECAL, lit, decal_pass_state(gen3.blend, two_sided)));
+        } else {
+            let mut state = pass_state(LIT, gen3.blend, two_sided);
+            // A post-lighting decal that blends draws among the
+            // transparents with the decals' offset (`blended_transparents`);
+            // an opaque one with the opaque parts, unbiased.
+            if decal && !opaque {
+                state.bias = decal_bias();
+            }
+            wanted.push((LIT, lit, state));
+        }
+        if extras.dynamic_light && opaque && has("dynamic_light") {
+            wanted.push((DYNAMIC_LIGHT, "dynamic_light", dynamic_light_state(two_sided)));
+        }
+        if extras.prt && opaque {
+            // `compile_passes`' `prt` slots: an opaque method's entries, lit
+            // as its lit pass is (`static_lighting` draws them in its place).
+            for (entry, source) in PRT_ENTRIES.into_iter().zip(PRT_SOURCES) {
+                if has(source) {
+                    wanted.push((entry, source, pass_state(LIT, gen3.blend, two_sided)));
+                }
+            }
+        }
+        if extras.camo && has("active_camo") {
+            // `compile_passes` builds it for any method with the entry,
+            // blended ones too (`draw_camo_batches` draws every part).
+            wanted.push((ACTIVE_CAMO, "active_camo", camo_pass_state(two_sided)));
         }
         let groups = sampler_groups(&gen3);
         let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
-        let layout = skinned_layout().id();
+        let layout = if extras.prt { prt_layout_id() } else { skinned_layout().id() };
         let mut passes = Vec::new();
         let mut stages = Vec::new();
         let mut entries = Vec::new();
-        for (entry, name) in wanted {
-            let translated = shaders.method_pass(&definition, &options, name, Halo3Vertex::Skinned, &states)?;
-            let interface = translated.interface.clone().ok_or_else(|| format!("{name}: a pass without an interface"))?;
-            attributes_fed(&interface).map_err(|why| format!("{} {name}: {why}", definition.path))?;
-            let mut stage_of = |id, kind: Stage| -> Result<_, String> {
-                let kept = shaders.stage(id).ok_or_else(|| format!("{name}: a stage S-2 did not keep"))?;
-                let text = patch_stage(&kept.source, kind, depth).map_err(|why| format!("{} {name}: {why}", definition.path))?;
-                let stage = ShaderStage {
-                    label: "halo3 object",
-                    source: StageSource::Glsl { source: Arc::from(text), fragment: kind == Stage::Pixel },
-                    entry: "main".to_owned(),
+        let mut skipped = Vec::new();
+        for (entry, name, state) in wanted {
+            let prt = PRT_ENTRIES.contains(&entry);
+            let mut own_stages = Vec::new();
+            let build = || -> Result<EntryPass, String> {
+                let translated = shaders.method_pass(&definition, &options, name, Halo3Vertex::Skinned, &states)?;
+                let interface = translated.interface.clone().ok_or_else(|| format!("{name}: a pass without an interface"))?;
+                attributes_fed(&interface, extras.prt).map_err(|why| format!("{} {name}: {why}", definition.path))?;
+                let mut stage_of = |id, kind: Stage| -> Result<_, String> {
+                    let kept = shaders.stage(id).ok_or_else(|| format!("{name}: a stage S-2 did not keep"))?;
+                    let mut text = patch_stage(&kept.source, kind, depth).map_err(|why| format!("{} {name}: {why}", definition.path))?;
+                    if prt && kind == Stage::Vertex {
+                        text = clamp_prt_ravi(&text);
+                    }
+                    let stage = ShaderStage {
+                        label: "halo3 object",
+                        source: StageSource::Glsl { source: Arc::from(text), fragment: kind == Stage::Pixel },
+                        entry: "main".to_owned(),
+                    };
+                    let id = stage.id();
+                    own_stages.push(stage);
+                    Ok(id)
                 };
-                let id = stage.id();
-                stages.push(stage);
-                Ok(id)
+                let vertex = stage_of(translated.vertex, Stage::Vertex)?;
+                let fragment = translated.fragment.map(|id| stage_of(id, Stage::Pixel)).transpose()?;
+                let pass = PassRef { vertex, fragment, layout, interface: Some(interface.clone()), state };
+                Ok(EntryPass { entry, pass, interface })
             };
-            let vertex = stage_of(translated.vertex, Stage::Vertex)?;
-            let fragment = translated.fragment.map(|id| stage_of(id, Stage::Pixel)).transpose()?;
-            let pass = PassRef {
-                vertex,
-                fragment,
-                layout,
-                interface: Some(interface.clone()),
-                state: pass_state(entry, gen3.blend, two_sided),
-            };
-            passes.push(EntryPass { entry, pass, interface });
-            entries.push((entry, name.to_owned()));
+            match build() {
+                Ok(pass) => {
+                    passes.push(pass);
+                    stages.append(&mut own_stages);
+                    entries.push((entry, name.to_owned()));
+                }
+                // The PRT and camo passes are SW-H3c's additions: one that
+                // does not translate leaves the part to its lit pass (and the
+                // camo undrawn), noted, rather than the whole material out.
+                Err(why) if prt || entry == ACTIVE_CAMO => skipped.push(why),
+                Err(why) => return Err(why),
+            }
         }
-        Ok(Self { gen3, passes, stages, object: Mutex::new(None), lights: Mutex::new(None), objects: Mutex::new(None), entries })
+        let self_shadow = extras.self_shadow.then(|| super::self_shadow::SelfShadowPasses::new(depth, two_sided).with_layout(layout));
+        if let Some(own) = &self_shadow {
+            stages.extend(own.stages().into_iter().cloned());
+        }
+        Ok(Self { gen3, passes, stages, object: Mutex::new(None), lights: Mutex::new(None), objects: Mutex::new(None), entries, self_shadow, skipped })
+    }
+
+    /// Whether it draws as a pre-lighting decal ([`DECAL`]).
+    pub fn decal(&self) -> bool {
+        self.entry_pass(DECAL).is_some()
+    }
+
+    /// Whether it draws the object's lights ([`DYNAMIC_LIGHTS`]).
+    pub fn lights_dynamically(&self) -> bool {
+        self.entry_pass(DYNAMIC_LIGHT).is_some()
+    }
+
+    /// Whether it draws the self shadow's passes.
+    pub fn casts_self_shadow(&self) -> bool {
+        self.self_shadow.is_some()
+    }
+
+    /// Whether it draws the camo pass ([`ACTIVE_CAMO`]).
+    pub fn draws_camo(&self) -> bool {
+        self.entry_pass(ACTIVE_CAMO).is_some()
+    }
+
+    /// The PRT entry its parts of PRT slot `slot` draw in place of [`LIT`]
+    /// (`gen3_lit_pass`: the slot's pass where the method built one).
+    pub fn prt_entry(&self, slot: usize) -> Option<EntryName> {
+        let entry = *PRT_ENTRIES.get(slot)?;
+        self.entry_pass(entry).map(|_| entry)
+    }
+
+    /// Why each PRT or camo pass asked for was left out (the part then
+    /// draws its lit pass; the camo, nothing).
+    pub fn skipped(&self) -> &[String] {
+        &self.skipped
     }
 
     /// The material's stages into `cache`, which must hold them before a
@@ -903,9 +1252,21 @@ impl Halo3Material {
     }
 
     /// `name`'s value, in `draw_pass`'s order: the camera's matrices and the
-    /// nodes first, then the object's change colour, the engine's globals,
-    /// the material's own value, and its animations over whichever won.
-    fn value(&self, name: &str, values: &Halo3ObjectValues) -> Option<MemberValue> {
+    /// nodes first, the light a `dynamic_light` pass draws (`light`), then the
+    /// object's change colour, the engine's globals, the material's own
+    /// value, and its animations over whichever won.
+    fn value(&self, name: &str, values: &Halo3ObjectValues, light: Option<&Halo3PassLight>) -> Option<MemberValue> {
+        match (name, light) {
+            // `draw_pass`: the light's rows, else nothing (Halo 3 has no
+            // inline lights in the object view).
+            ("simple_lights", Some(light)) => return Some(MemberValue::Value(Gen3Value::FloatArray(light.rows.to_vec()))),
+            ("simple_lights", None) => return None,
+            ("Shadow_Projection", Some(light)) => return Some(MemberValue::Matrix(light.projection)),
+            ("Shadow_Projection", None) => return None,
+            // The dynamic pass borrows this constant for its gel's xform.
+            ("p_lighting_constant_4", Some(_)) => return Some(MemberValue::Value(Gen3Value::Floats([1.0, 1.0, 0.0, 0.0]))),
+            _ => {}
+        }
         match name {
             "View_Projection" => return Some(MemberValue::Matrix(values.view_projection)),
             "View" => return Some(MemberValue::Matrix(values.view)),
@@ -931,8 +1292,8 @@ impl Halo3Material {
         value.map(MemberValue::Value)
     }
 
-    /// `block` as this material fills it for `values`.
-    fn block_bytes(&self, block: &UniformBlock, values: &Halo3ObjectValues) -> Vec<u8> {
+    /// `block` as this material fills it for `values`, lit by `light`.
+    fn block_bytes(&self, block: &UniformBlock, values: &Halo3ObjectValues, light: Option<&Halo3PassLight>) -> Vec<u8> {
         let mut bytes = vec![0u8; block.size as usize];
         for member in &block.members {
             if member.name == "Nodes" {
@@ -940,7 +1301,7 @@ impl Halo3Material {
                 write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::FloatArray(rows)));
                 continue;
             }
-            if let Some(value) = self.value(&member.name, values) {
+            if let Some(value) = self.value(&member.name, values, light) {
                 write_member(&mut bytes, member, &value);
             }
         }
@@ -1002,18 +1363,34 @@ impl Halo3Material {
             time: draw.scene.constants.view.time,
             owner: 0,
             functions: own.functions,
+            lights: Arc::from([]),
+            self_shadow: None,
+            behind: None,
         })
     }
 
     /// `interface`'s textures in binding order, each with the sampler of the
     /// slot its position names (the executor binds texture `i`'s sampler at
     /// sampler binding `i`, which the shader reads as slot `i`).
-    fn pass_textures(&self, interface: &WgpuInterface, values: &Halo3ObjectValues) -> Vec<MaterialTexture> {
+    fn pass_textures(&self, interface: &WgpuInterface, values: &Halo3ObjectValues, light: Option<&Halo3PassLight>) -> Vec<MaterialTexture> {
         let mut bindings: Vec<_> = interface.textures.iter().collect();
         bindings.sort_by_key(|binding| binding.binding);
         let resolved: Vec<(BoundTexture, u32)> = bindings
             .iter()
             .map(|binding| {
+                if binding.name == GEL_TEXTURE
+                    && let Some(gel) = light.and_then(|light| light.gel.as_ref())
+                {
+                    return (gel_texture(gel), binding.sampler_slot);
+                }
+                // `draw_pass`: `scene_ldr_texture` and the material's screen
+                // maps read `behind`, as is (`Gen3Targets` makes it NEAREST).
+                if let Some(behind) = values.behind
+                    && (binding.name == SCENE_LDR_TEXTURE || self.gen3.screen_maps.iter().any(|map| binding.name.ends_with(map.as_str())))
+                {
+                    let texture = MaterialTexture::frame(behind, SamplerState::point_clamp());
+                    return ((texture.key, texture.source, texture.sampler), binding.sampler_slot);
+                }
                 let frame = self.animated_frame(&binding.name, values);
                 (material_texture(&self.gen3, &binding.name, binding.kind, frame), binding.sampler_slot)
             })
@@ -1042,8 +1419,16 @@ impl Halo3Material {
             .map(|animation| animation.frame(count, values.time, values.owner, values.functions.as_ref()))
     }
 
+    /// The pass `entry` draws (a [`DYNAMIC_LIGHTS`] entry: the
+    /// `dynamic_light` pass).
     fn entry_pass(&self, entry: EntryName) -> Option<&EntryPass> {
-        self.passes.iter().find(|pass| pass.entry == entry)
+        let (kept, _) = kept_entry(entry);
+        self.passes.iter().find(|pass| pass.entry == kept)
+    }
+
+    /// The frame light `entry` draws, among `values`' lights.
+    fn entry_light(entry: EntryName, values: &Halo3ObjectValues) -> Option<Halo3PassLight> {
+        kept_entry(entry).1.and_then(|light| values.lights.get(light).cloned())
     }
 }
 
@@ -1052,6 +1437,9 @@ impl MaterialPasses for Halo3Material {
     /// executor names: an object's mesh is the skinned vertex.
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         let _ = vertex;
+        if super::self_shadow::SelfShadowPasses::answers(entry) {
+            return self.self_shadow.as_ref().and_then(|own| own.pass(entry));
+        }
         self.entry_pass(entry).map(|pass| pass.pass.clone())
     }
 
@@ -1062,15 +1450,25 @@ impl MaterialPasses for Halo3Material {
     }
 
     fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
+        if super::self_shadow::SelfShadowPasses::answers(entry) {
+            return super::self_shadow::SelfShadowPasses::textures(entry);
+        }
         let Some(pass) = self.entry_pass(entry) else { return Vec::new() };
-        self.pass_textures(&pass.interface, &self.draw_values(draw))
+        let values = self.draw_values(draw);
+        let light = Self::entry_light(entry, &values);
+        self.pass_textures(&pass.interface, &values, light.as_ref())
     }
 
     /// The pass's block after the executor's header (which the patched
     /// block declares first).
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+        if super::self_shadow::SelfShadowPasses::answers(entry) {
+            return super::self_shadow::SelfShadowPasses::uniforms(&self.draw_values(draw));
+        }
         let Some(block) = self.entry_pass(entry).and_then(|pass| pass.interface.block.as_ref()) else { return Vec::new() };
-        self.block_bytes(block, &self.draw_values(draw))
+        let values = self.draw_values(draw);
+        let light = Self::entry_light(entry, &values);
+        self.block_bytes(block, &values, light.as_ref())
     }
 
     fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
@@ -1079,6 +1477,53 @@ impl MaterialPasses for Halo3Material {
 
     fn sort_layer(&self) -> SortLayer {
         SortLayer(self.gen3.sort_layer as u8)
+    }
+}
+
+/// A material as the parts of one PRT slot draw it (`gen3_lit_pass`): the
+/// lit entry answered with the slot's PRT pass, every other entry as the
+/// material answers it. The scene gives such parts their own material entry
+/// over the same [`Halo3Material`], so one bake reaches both.
+pub struct Halo3PrtPart {
+    pub material: Arc<Halo3Material>,
+    /// The slot's entry ([`PRT_ENTRIES`]), which the material has.
+    pub entry: EntryName,
+}
+
+impl Halo3PrtPart {
+    /// What a part of PRT slot `slot` draws for `entry`.
+    pub fn answers(entry: EntryName, slot: usize) -> EntryName {
+        if entry == LIT { PRT_ENTRIES.get(slot).copied().unwrap_or(LIT) } else { entry }
+    }
+
+    fn mapped(&self, entry: EntryName) -> EntryName {
+        if entry == LIT { self.entry } else { entry }
+    }
+}
+
+impl MaterialPasses for Halo3PrtPart {
+    fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+        self.material.pass(self.mapped(entry), vertex)
+    }
+
+    fn merges_instances(&self, entry: EntryName) -> bool {
+        self.material.merges_instances(self.mapped(entry))
+    }
+
+    fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
+        self.material.draw_textures(self.mapped(entry), draw)
+    }
+
+    fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+        self.material.draw_uniforms(self.mapped(entry), draw)
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        self.material.stage(id)
+    }
+
+    fn sort_layer(&self) -> SortLayer {
+        self.material.sort_layer()
     }
 }
 
@@ -1279,6 +1724,45 @@ mod tests {
         assert_eq!(pass_state(ALBEDO, Gen3Blend::Opaque, false), opaque);
     }
 
+    fn pass_light(x: f32) -> Halo3PassLight {
+        Halo3PassLight { rows: [[x, 0.0, 0.0, 0.0]; 5], projection: [0.0; 16], gel: None }
+    }
+
+    /// Every light entry draws the one `dynamic_light` pass with its own
+    /// light of the frame; a light past the frame's, or any other entry,
+    /// draws none.
+    #[test]
+    fn light_entries_share_the_dynamic_pass() {
+        assert_eq!(kept_entry(DYNAMIC_LIGHTS[3]), (DYNAMIC_LIGHT, Some(3)));
+        assert_eq!(kept_entry(LIT), (LIT, None));
+        assert_eq!(kept_entry(DECAL), (DECAL, None));
+        let values = Halo3ObjectValues { lights: Arc::from(vec![pass_light(1.0), pass_light(2.0)]), ..Default::default() };
+        assert_eq!(Halo3Material::entry_light(DYNAMIC_LIGHTS[1], &values).map(|light| light.rows[0][0]), Some(2.0));
+        assert!(Halo3Material::entry_light(DYNAMIC_LIGHTS[2], &values).is_none(), "past the frame's lights");
+        assert!(Halo3Material::entry_light(LIT, &values).is_none());
+        let names: std::collections::HashSet<_> = DYNAMIC_LIGHTS.iter().map(|entry| entry.0).collect();
+        assert_eq!(names.len(), MAX_DYNAMIC_LIGHTS, "one name a light");
+    }
+
+    /// A pre-lighting decal blends into the albedo target alone (every
+    /// channel), writes no depth and is pulled toward the eye; an opaque one
+    /// overwrites; a light's pass adds on colour and alpha without depth.
+    #[test]
+    fn decal_and_light_states_follow_the_gl_preview() {
+        let all = wgpu::ColorWrites::ALL.bits() as u8;
+        let decal = decal_pass_state(Gen3Blend::AlphaBlend, false);
+        assert_eq!(decal.write_mask, [all, 0, 0, 0]);
+        assert!(!decal.depth_write && decal.bias == decal_bias() && decal.bias != DepthBiasKey::NONE);
+        assert!(decal.blend[0] != BlendKey::NONE && decal.blend[1] == BlendKey::NONE && decal.cull == CullKey::BACK);
+        let opaque = decal_pass_state(Gen3Blend::Opaque, true);
+        assert!(opaque.blend[0] == BlendKey::NONE && opaque.cull == CullKey::NONE);
+        let light = dynamic_light_state(false);
+        let add = light.blend[0].state().expect("a blend");
+        assert_eq!((add.color.src_factor, add.color.dst_factor, add.alpha.dst_factor), (wgpu::BlendFactor::One, wgpu::BlendFactor::One, wgpu::BlendFactor::One));
+        assert!(!light.depth_write && light.write_mask == [all; 4]);
+        assert_eq!(light.bias, DepthBiasKey::NONE, "the control: only decals are biased");
+    }
+
     /// `View` and `Camera_To_World` from a camera looking down +y with +z up:
     /// left is -x (as `view_matrix` unrotates it), right +x, backward -y.
     #[test]
@@ -1318,10 +1802,73 @@ mod tests {
         assert_eq!(layout.attributes[0].location, 0, "POSITION0 is location 0");
         let attribute = |semantic: &str, ty| crate::core::shader_interface::Attribute { semantic: semantic.to_owned(), location: 0, ty };
         let fed = WgpuInterface { attributes: vec![attribute("POSITION0", ValueType::Vec3), attribute("BLENDINDICES0", ValueType::Vec4)], ..Default::default() };
-        assert!(attributes_fed(&fed).is_ok());
+        assert!(attributes_fed(&fed, false).is_ok());
         let colour = WgpuInterface { attributes: vec![attribute("COLOR0", ValueType::Vec4)], ..Default::default() };
-        assert!(attributes_fed(&colour).is_err());
+        assert!(attributes_fed(&colour, false).is_err());
         let uint_indices = WgpuInterface { attributes: vec![attribute("BLENDINDICES0", ValueType::UVec4)], ..Default::default() };
-        assert!(attributes_fed(&uint_indices).is_err(), "integer indices would need an integer stream");
+        assert!(attributes_fed(&uint_indices, false).is_err(), "integer indices would need an integer stream");
+        // The PRT coefficients only with the stream beside the vertex.
+        let prt = WgpuInterface { attributes: vec![attribute("POSITION0", ValueType::Vec3), attribute("BLENDWEIGHT1", ValueType::Float)], ..Default::default() };
+        assert!(attributes_fed(&prt, true).is_ok());
+        assert!(attributes_fed(&prt, false).is_err(), "the control: no stream, no coefficients");
+    }
+
+    /// The PRT stream follows `Gen3PrtStream`: nine floats a vertex, the
+    /// first attribute four wide at 0, the others three wide 12 and 24 bytes
+    /// in, at the back end's `BLENDWEIGHT1..3` locations, none of them the
+    /// skinned vertex's; with it bound the layout id differs from the bare
+    /// vertex's (the executor would skip a pass naming the wrong one).
+    #[test]
+    fn the_prt_stream_follows_gen3_prt_stream() {
+        let layout = prt_stream_layout();
+        assert_eq!(layout.stride as usize, std::mem::size_of::<[f32; crate::app::model_preview::gen3::prt::COEFFICIENTS]>());
+        let offsets: Vec<u32> = layout.attributes.iter().map(|a| a.offset).collect();
+        assert_eq!(offsets, [0, 12, 24]);
+        assert_eq!(layout.attributes[0].format, VertexFormat::Float32x4);
+        let at = |semantic: &str| crate::core::hlsl::wgpu::attribute_location(semantic).unwrap();
+        assert_eq!(layout.attributes.iter().map(|a| a.location).collect::<Vec<_>>(), [at("BLENDWEIGHT1"), at("BLENDWEIGHT2"), at("BLENDWEIGHT3")]);
+        let skinned: Vec<u32> = skinned_layout().attributes.iter().map(|a| a.location).collect();
+        assert!(layout.attributes.iter().all(|a| !skinned.contains(&a.location)));
+        assert!(layout.attributes.iter().all(|a| a.offset + a.format.size() <= layout.stride));
+        assert_ne!(prt_layout_id(), skinned_layout().id());
+        assert_eq!(prt_layout_id(), layout_id_with(&skinned_layout(), [&prt_stream(Some(Arc::from(vec![0u8; 36])))]));
+    }
+
+    /// The camo pass blends `SRC_ALPHA, ONE_MINUS_SRC_ALPHA` on colour and
+    /// alpha, tests depth without writing it and culls as the model does
+    /// (`camo_state(false, ..)`); the PRT passes take the lit pass's state.
+    #[test]
+    fn camo_and_prt_states_follow_the_gl_preview() {
+        let camo = camo_pass_state(false);
+        assert!(!camo.depth_write);
+        assert_eq!(camo.cull, CullKey::BACK);
+        assert_eq!(camo.blend[0], BlendKey::new(blend_state(Gen3Blend::AlphaBlend)));
+        assert_eq!(camo.write_mask[0], wgpu::ColorWrites::ALL.bits() as u8);
+        assert_eq!(camo_pass_state(true).cull, CullKey::NONE);
+        assert_ne!(camo.blend[0], pass_state(LIT, Gen3Blend::Opaque, false).blend[0], "the control: the lit pass does not blend");
+    }
+
+    /// `pass_of`'s clamp follows the occlusion ratio's write and leaves a
+    /// stage without one as it was.
+    #[test]
+    fn the_prt_ratio_is_clamped_as_the_gl_preview_clamps_it() {
+        let stage = "void main() {\n    v_TEXCOORD7 = hlsl_result.prt_ravi_diff;\n}\n";
+        let clamped = clamp_prt_ravi(stage);
+        assert!(clamped.contains("v_TEXCOORD7 = hlsl_result.prt_ravi_diff;\n    v_TEXCOORD7.x = min(v_TEXCOORD7.x, 1.0);"), "{clamped}");
+        assert_eq!(clamp_prt_ravi("void main() {}\n"), "void main() {}\n");
+    }
+
+    /// A PRT part answers the lit entry with its slot's pass and every other
+    /// entry as its material does; its slot follows `gen3_lit_pass`.
+    #[test]
+    fn prt_slots_follow_gen3_lit_pass() {
+        use crate::app::model_preview::gen3::prt::Gen3PrtKind;
+        assert_eq!(prt_slot(Gen3PrtKind::Ambient), Some(0));
+        assert_eq!(prt_slot(Gen3PrtKind::Linear), Some(1));
+        assert_eq!(prt_slot(Gen3PrtKind::Quadratic), Some(2));
+        assert_eq!(prt_slot(Gen3PrtKind::None), None);
+        assert_eq!(Halo3PrtPart::answers(LIT, 1), PRT_ENTRIES[1]);
+        assert_eq!(Halo3PrtPart::answers(ALBEDO, 1), ALBEDO);
+        assert_eq!(Halo3PrtPart::answers(ACTIVE_CAMO, 2), ACTIVE_CAMO);
     }
 }

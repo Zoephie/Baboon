@@ -49,13 +49,21 @@ pub fn install(ctx: &egui::Context, render_state: Option<&egui_wgpu::RenderState
     let Some(render_state) = render_state else {
         return;
     };
-    let gpu = Gpu::from_render_state(render_state);
-    let target_format = render_state.target_format;
+    let resources = install_on(ctx, Gpu::from_render_state(render_state), render_state.target_format);
+    render_state.renderer.write().callback_resources.insert(resources);
+}
+
+/// Install the renderer on `gpu`, its last pass drawing into
+/// `target_format`: the [`Host`] into egui memory, and the viewport's GPU
+/// resources returned for the caller to put in its egui-wgpu renderer's
+/// `CallbackResources` (the app's from its render state, a test's from its
+/// own `egui_wgpu::Renderer`).
+pub fn install_on(ctx: &egui::Context, gpu: Gpu, target_format: wgpu::TextureFormat) -> ViewportResources {
     let resources = ViewportResources::new(&gpu, target_format);
     let failure = resources.failure().map(str::to_owned);
-    render_state.renderer.write().callback_resources.insert(resources);
     let host = Arc::new(Host { gpu, target_format, failure });
     ctx.data_mut(|data| data.insert_temp(host_id(), host));
+    resources
 }
 
 /// Whether the renderer is installed: the app runs on wgpu.

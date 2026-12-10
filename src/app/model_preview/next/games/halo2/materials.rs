@@ -32,14 +32,30 @@
 //!   64-texel normalization cube, the
 //!   texaccum target and the frame copy as the frame's own targets, and the
 //!   GL placeholders where a unit has nothing (white flat, black cube and
-//!   volume, a white volume for the falloff, white for a gel).
+//!   volume, a white volume for the falloff, white for a gel);
+//! - a PRT pass's clusters (`u_prt`) and their light (`u_prt_light`),
+//!   `H2Binds::bind_own_vertex_lighting`'s, through the GL preview's own
+//!   PRT stage (its inputs are rows of `shaders::H2_ATTRIBUTES`, SW-H2b)
+//!   and the model's [`h2_prt_stream`] bound beside the vertex (SW-H2);
+//! - a self-shadow pass's light matrix (`u_shadow_matrix`,
+//!   `dx9::shadow::shadow_matrix` toward `ShadowStyle::dx9`'s light) and the
+//!   mask's map ([`SHADOW_MAP_TARGET`], point and clamped as `make_shadow_map`
+//!   samples it); its stencil (`draw_dx9_shadow`'s marking, the shadowed
+//!   layers' tests) by [`H2PassMaterial::with_stencil`] (SW-H2b);
+//! - a gel light's rows (`u_gel_rows`, `H2GelRows::rows`) and its gel on the
+//!   `Gel` unit and the mask's `u_gel_map` (SW-H2b).
+//!
+//! A light layer's pass keeps its light (and a gel light's its rows) behind
+//! a lock: an object's own light moves it each frame
+//! ([`H2PassMaterial::set_light`], [`H2PassMaterial::set_gel_rows`]) before
+//! the pass bakes (SW-H2).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use blam_tags::bitmap::SubresourceOrder;
 
-use super::shaders::{DEPTH_BIAS_MEMBER, H2Stages, pass_stages};
+use super::shaders::{DEPTH_BIAS_MEMBER, H2_ATTRIBUTES, H2Stages, pass_stages};
 use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
 use crate::app::model_preview::common::image::Image;
 use crate::app::model_preview::data::RenderModelPreviewVertex;
@@ -47,18 +63,21 @@ use crate::app::model_preview::dx9::passes::{
     DX9_REFLECTION_SCALE, Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Clock, Dx9Compare, Dx9Cull, Dx9DrawPass, Dx9Light,
     Dx9TextureSource, normalization_face,
 };
+use crate::app::model_preview::dx9::shadow::{ShadowStyle, shadow_matrix};
+use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
 use crate::app::model_preview::gl::texture::mip_below;
 use crate::app::model_preview::next::games::halo3::materials::{SKINNED_STRIDE, skinned_layout};
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
-use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, TextureKind};
+use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey, StencilKey};
+use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, TextureKind, VertexLayoutId};
 use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::mesh::VertexLayout;
+use crate::app::model_preview::next::scene::mesh::{StreamDesc, StreamKind, StreamStep, VertexAttribute, VertexFormat, VertexLayout};
 use crate::app::model_preview::next::scene::{EntryName, MaterialPasses, PassRef, VertexKind};
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
+use crate::core::hlsl::wgpu::attribute_location;
 use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, UniformMember, ValueType, WgpuInterface};
 
 /// The texaccum target (`target_t`): the object and level frames' target 0.
@@ -66,6 +85,39 @@ pub const TEXACCUM_TARGET: TargetRef = TargetRef::Frame(0);
 /// The copy of the frame behind the model (`sub_6BD480`, what
 /// `GLOBAL active camo` and the water refraction read): target 1.
 pub const FRAME_COPY_TARGET: TargetRef = TargetRef::Frame(1);
+/// The self shadow's map (`make_shadow_map`'s, SW-H2b): the object frame's
+/// target 2, depth only, [`SHADOW_MAP_SIDE`] square. The level frame's
+/// target 2 is its own (`target_z`); no level pass reads this one.
+pub const SHADOW_MAP_TARGET: TargetRef = TargetRef::Frame(2);
+/// `SHADOW_MAP_SIZE`, the GL preview's map side.
+pub const SHADOW_MAP_SIDE: u32 = crate::app::model_preview::dx9::shadow::SHADOW_MAP_SIZE as u32;
+/// The map's format: depth, sampled as an unfilterable float.
+pub const SHADOW_MAP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// `draw_dx9_shadow`'s marking (`ALWAYS`, ref 1, `KEEP KEEP REPLACE`):
+/// every pixel the mask draws takes the stage's reference.
+pub fn stencil_mark() -> StencilKey {
+    let face = wgpu::StencilFaceState {
+        compare: wgpu::CompareFunction::Always,
+        fail_op: wgpu::StencilOperation::Keep,
+        depth_fail_op: wgpu::StencilOperation::Keep,
+        pass_op: wgpu::StencilOperation::Replace,
+    };
+    StencilKey::new(&wgpu::StencilState { front: face, back: face, read_mask: 0xff, write_mask: 0xff })
+}
+
+/// The shadowed layers' test (`EQUAL`, `KEEP` everything): a pass draws
+/// only where the stencil holds the stage's reference.
+pub fn stencil_equal() -> StencilKey {
+    let face = wgpu::StencilFaceState {
+        compare: wgpu::CompareFunction::Equal,
+        fail_op: wgpu::StencilOperation::Keep,
+        depth_fail_op: wgpu::StencilOperation::Keep,
+        pass_op: wgpu::StencilOperation::Keep,
+    };
+    StencilKey::new(&wgpu::StencilState { front: face, back: face, read_mask: 0xff, write_mask: 0 })
+}
+
 /// Both targets' format: the GL preview's `RGBA8` scene texels, and the
 /// game's `R8G8B8A8_UNORM` (3-h2-carryover §3.4).
 pub const H2_TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -97,6 +149,52 @@ pub fn h2_vertices(vertices: &[RenderModelPreviewVertex]) -> Vec<u8> {
         }
     }
     bytes
+}
+
+/// The PRT stages' two inputs (`dx9/stage/shaders/prt.glsl`: the cluster,
+/// then the four PCA weights, the GL preview's attributes 14 and 15, fed by
+/// `H2PrtStream`): rows of [`H2_ATTRIBUTES`] (SW-H2b) at the level's
+/// world-lightmap locations, which no object stage reads, so they are free
+/// beside the object vertex for the mesh's [`h2_prt_stream`].
+pub const PRT_INPUTS: [&str; 2] = ["a_prt_cluster", "a_prt_weights"];
+
+/// The fixed location [`H2_ATTRIBUTES`] gives input `name`.
+fn h2_input_location(name: &str) -> u32 {
+    let semantic = H2_ATTRIBUTES.iter().find(|(known, _)| *known == name).map(|(_, semantic)| *semantic).expect("an H2 attribute");
+    attribute_location(semantic).expect("a fixed location")
+}
+
+/// The PRT stream's layout: the cluster (one float) and the weights (four),
+/// 20 bytes a vertex, as `H2PrtStream` uploads them, at [`PRT_INPUTS`]'
+/// locations.
+pub fn h2_prt_layout() -> VertexLayout {
+    VertexLayout {
+        stride: 20,
+        attributes: vec![
+            VertexAttribute { location: h2_input_location(PRT_INPUTS[0]), format: VertexFormat::Float32, offset: 0 },
+            VertexAttribute { location: h2_input_location(PRT_INPUTS[1]), format: VertexFormat::Float32x4, offset: 4 },
+        ],
+    }
+}
+
+/// The model's PRT stream, bound per vertex beside [`h2_vertices`]: each
+/// vertex's cluster and weights, a vertex with none (past the PRT's own,
+/// as `H2Prt::pad` pads) zero, as the GL preview's stream.
+pub fn h2_prt_stream(prt: &[[f32; 5]], vertices: usize) -> StreamDesc {
+    let mut bytes = Vec::with_capacity(vertices * 20);
+    for at in 0..vertices {
+        for value in prt.get(at).copied().unwrap_or([0.0; 5]) {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    StreamDesc { kind: Some(StreamKind::Prt), layout: h2_prt_layout(), bytes: Some(Arc::from(bytes)), step: Some(StreamStep::Vertex) }
+}
+
+/// An object pass's stages: [`pass_stages`], which links PRT stages
+/// itself since SW-H2b (their inputs are [`H2_ATTRIBUTES`] rows, fed by the
+/// mesh's [`h2_prt_stream`]).
+pub fn object_pass_stages(pass: &Dx9DrawPass) -> Result<H2Stages, String> {
+    pass_stages(pass)
 }
 
 fn blend_factor(factor: Dx9BlendFactor) -> wgpu::BlendFactor {
@@ -372,6 +470,15 @@ fn solid(kind: InterfaceTextureKind, rgba: [u8; 4]) -> MaterialTexture {
 /// an image with the levels its bitmap stores (`mips`), or a generated
 /// chain breaking ties by `ties`.
 fn unit_texture(source: Option<&Dx9TextureSource>, mips: Option<&Arc<[Image]>>, kind: InterfaceTextureKind, ties: MipTies) -> MaterialTexture {
+    unit_texture_with(source, mips, kind, ties, None)
+}
+
+/// [`unit_texture`], a `Gel` unit bound to `gel` where a gel light gives
+/// one (`draw_dx9_layer`'s `gel_now`; the white placeholder without).
+fn unit_texture_with(source: Option<&Dx9TextureSource>, mips: Option<&Arc<[Image]>>, kind: InterfaceTextureKind, ties: MipTies, gel: Option<&Arc<Image>>) -> MaterialTexture {
+    if let (Some(Dx9TextureSource::Gel), Some(gel), InterfaceTextureKind::D2) = (source, gel, kind) {
+        return unit_texture(Some(&Dx9TextureSource::Image(Some(Arc::clone(gel)))), None, kind, ties);
+    }
     // A unit with nothing: `draw_dx9_layer`'s placeholder of its kind.
     let placeholder = || match kind {
         InterfaceTextureKind::D2 | InterfaceTextureKind::D2Array => solid(kind, [255; 4]),
@@ -423,13 +530,26 @@ pub fn pass_textures(pass: &Dx9DrawPass, interface: &WgpuInterface) -> Vec<Mater
 
 /// [`pass_textures`] with generated chains breaking ties by `ties`.
 fn pass_textures_tied(pass: &Dx9DrawPass, interface: &WgpuInterface, ties: MipTies) -> Vec<MaterialTexture> {
+    pass_textures_with(pass, interface, ties, None)
+}
+
+/// [`pass_textures_tied`] with a gel light's `gel`: on the `Gel` unit and
+/// the gel mask's `u_gel_map` (`GEL_UNIT`). The self shadow's mask reads
+/// the map (`u_shadow_map`, `SHADOW_MAP_UNIT`) as the frame's
+/// [`SHADOW_MAP_TARGET`].
+fn pass_textures_with(pass: &Dx9DrawPass, interface: &WgpuInterface, ties: MipTies, gel: Option<&Arc<Image>>) -> Vec<MaterialTexture> {
     interface
         .textures
         .iter()
         .map(|binding| {
+            match binding.name.as_str() {
+                "u_shadow_map" => return MaterialTexture::frame(SHADOW_MAP_TARGET, SamplerState::point_clamp()),
+                "u_gel_map" => return unit_texture_with(Some(&Dx9TextureSource::Gel), None, binding.kind, ties, gel),
+                _ => {}
+            }
             let slot = binding.name.strip_prefix('s').and_then(|slot| slot.parse::<u32>().ok());
             let unit = pass.textures.iter().find(|unit| Some(unit.slot) == slot);
-            unit_texture(unit.map(|unit| &unit.source), unit.and_then(|unit| unit.mips.as_ref()), binding.kind, ties)
+            unit_texture_with(unit.map(|unit| &unit.source), unit.and_then(|unit| unit.mips.as_ref()), binding.kind, ties, gel)
         })
         .collect()
 }
@@ -463,7 +583,14 @@ pub struct H2PassMaterial {
     pass: Dx9DrawPass,
     /// The preview material whose pass it is (its owner's values).
     material: usize,
-    light: Option<Dx9Light>,
+    /// The light a light layer's pass draws under: a default light, or an
+    /// object's own light, which [`Self::set_light`] moves every frame.
+    light: Mutex<Option<Dx9Light>>,
+    /// A gel light's rows (`u_gel_rows`), which [`Self::set_gel_rows`]
+    /// moves every frame (SW-H2b).
+    gel_rows: Mutex<Option<[[f32; 4]; 4]>>,
+    /// The gel its textures bind, a gel light's.
+    gel: Option<Arc<Image>>,
     stages: H2Stages,
     pass_ref: PassRef,
     textures: Vec<MaterialTexture>,
@@ -476,18 +603,84 @@ impl H2PassMaterial {
     /// `pass` of preview material `material`, drawn for `entry` (under
     /// `light`, for a light's layer), or why it cannot draw.
     pub fn new(pass: &Dx9DrawPass, material: usize, entry: EntryName, light: Option<Dx9Light>, show_backfaces: bool) -> Result<Self, String> {
-        let stages = pass_stages(pass)?;
+        Self::on_layout(pass, material, entry, light, show_backfaces, h2_skinned_layout().id())
+    }
+
+    /// [`Self::new`] for a mesh whose layout id is `layout` (the object
+    /// vertex with the PRT stream bound beside it, when PRT is on), and a
+    /// PRT stage through [`object_pass_stages`].
+    pub fn on_layout(pass: &Dx9DrawPass, material: usize, entry: EntryName, light: Option<Dx9Light>, show_backfaces: bool, layout: VertexLayoutId) -> Result<Self, String> {
+        Self::with_gel(pass, material, entry, light, show_backfaces, layout, None)
+    }
+
+    /// [`Self::on_layout`] for a gel light's pass, binding its `gel`
+    /// (SW-H2b).
+    pub fn with_gel(
+        pass: &Dx9DrawPass,
+        material: usize,
+        entry: EntryName,
+        light: Option<Dx9Light>,
+        show_backfaces: bool,
+        layout: VertexLayoutId,
+        gel: Option<&Arc<Image>>,
+    ) -> Result<Self, String> {
+        let stages = object_pass_stages(pass)?;
         let (state, blend_constant) = h2_pass_state(pass, show_backfaces);
-        let pass_ref = PassRef {
-            vertex: stages.vertex.id(),
-            fragment: Some(stages.fragment.id()),
-            layout: h2_skinned_layout().id(),
-            interface: Some(stages.interface.clone()),
-            state,
-        };
-        let textures = pass_textures(pass, &stages.interface);
+        let pass_ref = PassRef { vertex: stages.vertex.id(), fragment: Some(stages.fragment.id()), layout, interface: Some(stages.interface.clone()), state };
+        let textures = pass_textures_with(pass, &stages.interface, MipTies::Up, gel);
         let size = stages.interface.block.as_ref().map_or(0, |block| (block.size as usize).saturating_sub(HEADER_BYTES));
-        Ok(Self { entry, pass: pass.clone(), material, light, stages, pass_ref, textures, blend_constant, block: Mutex::new(vec![0; size]) })
+        Ok(Self {
+            entry,
+            pass: pass.clone(),
+            material,
+            light: Mutex::new(light),
+            gel_rows: Mutex::new(None),
+            gel: gel.cloned(),
+            stages,
+            pass_ref,
+            textures,
+            blend_constant,
+            block: Mutex::new(vec![0; size]),
+        })
+    }
+
+    /// The light its next [`Self::bake`] draws under (an object light's
+    /// place, size and colour this frame).
+    pub fn set_light(&self, light: Dx9Light) {
+        *self.light.lock().unwrap_or_else(PoisonError::into_inner) = Some(light);
+    }
+
+    /// The light it draws under, if a light layer's.
+    pub fn light(&self) -> Option<Dx9Light> {
+        *self.light.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The gel rows its next [`Self::bake`] draws under (a gel light's
+    /// frustum this frame, `H2GelRows::rows`).
+    pub fn set_gel_rows(&self, rows: [[f32; 4]; 4]) {
+        *self.gel_rows.lock().unwrap_or_else(PoisonError::into_inner) = Some(rows);
+    }
+
+    /// The gel rows it draws under, if a gel light's.
+    pub fn gel_rows(&self) -> Option<[[f32; 4]; 4]> {
+        *self.gel_rows.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// This pass under `stencil` (the self shadow's marking or test, SW-H2b;
+    /// the stage sets the reference).
+    pub fn with_stencil(mut self, stencil: StencilKey) -> Self {
+        self.pass_ref.state.stencil = stencil;
+        self
+    }
+
+    /// Its pass state (tests).
+    pub fn state(&self) -> &PassState {
+        &self.pass_ref.state
+    }
+
+    /// The layer's pass it draws.
+    pub fn draw_pass(&self) -> &Dx9DrawPass {
+        &self.pass
     }
 
     pub fn entry(&self) -> EntryName {
@@ -502,10 +695,12 @@ impl H2PassMaterial {
             entry: self.entry,
             pass: self.pass.clone(),
             material: self.material,
-            light: self.light,
+            light: Mutex::new(self.light()),
+            gel_rows: Mutex::new(self.gel_rows()),
+            gel: self.gel.clone(),
             stages: self.stages.clone(),
             pass_ref: self.pass_ref.clone(),
-            textures: pass_textures_tied(&self.pass, &self.stages.interface, ties),
+            textures: pass_textures_with(&self.pass, &self.stages.interface, ties, self.gel.as_ref()),
             blend_constant: self.blend_constant,
             block: Mutex::new(self.block_bytes()),
         }
@@ -518,7 +713,9 @@ impl H2PassMaterial {
     /// The block's values for `frame` drawn at `size` (see the module doc).
     pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
         let Some(block) = self.stages.interface.block.as_ref() else { return };
-        let values = PassValues::of(&self.pass, self.material, self.light.as_ref(), frame, size);
+        let light = self.light();
+        let mut values = PassValues::of(&self.pass, self.material, light.as_ref(), frame, size);
+        values.gel_rows = self.gel_rows();
         let mut bytes = vec![0u8; (block.size as usize).saturating_sub(HEADER_BYTES)];
         for member in &block.members {
             if let Some(found) = values.value(&member.name) {
@@ -551,6 +748,8 @@ struct PassValues<'a> {
     tints: ([f32; 4], [f32; 4]),
     direct: [f32; 3],
     constants: HashMap<u32, [f32; 4]>,
+    /// A gel light's rows, else none (`gel_now` unset: never written).
+    gel_rows: Option<[[f32; 4]; 4]>,
 }
 
 impl<'a> PassValues<'a> {
@@ -599,6 +798,7 @@ impl<'a> PassValues<'a> {
             tints: pass.tints_at(clock),
             direct,
             constants,
+            gel_rows: None,
         }
     }
 
@@ -630,6 +830,33 @@ impl<'a> PassValues<'a> {
             "u_light_indirect" => self.pass.light_indirect.to_vec(),
             "u_light_position" => self.light?.position.to_vec(),
             "u_light_falloff" => vec![0.5 / self.light?.radius],
+            // `H2Binds::bind_own_vertex_lighting`: the object's clusters
+            // lit by the object path's light (shadowed under a light, as
+            // the self shadow's second draw), else the model's own; its
+            // direction alike.
+            "u_prt" => {
+                let prt = self.frame.preview.h2.prt.as_ref()?;
+                let clusters = match &self.frame.h2.prt_clusters {
+                    Some([lit, shadowed]) => {
+                        if self.light.is_some() {
+                            shadowed
+                        } else {
+                            lit
+                        }
+                    }
+                    None => &prt.clusters,
+                };
+                clusters.as_flattened().to_vec()
+            }
+            "u_prt_light" => {
+                let prt = self.frame.preview.h2.prt.as_ref()?;
+                if self.frame.h2.prt_clusters.is_some() { self.frame.dx9_object_light().to_vec() } else { prt.light.to_vec() }
+            }
+            // `bind_dx9_uniforms`: the self shadow's light matrix, toward
+            // `ShadowStyle::dx9`'s light (the key light under the default
+            // lights, else the object path's).
+            "u_shadow_matrix" => shadow_matrix(&self.frame.preview, ShadowStyle::dx9(self.frame).toward).to_vec(),
+            "u_gel_rows" => self.gel_rows?.as_flattened().to_vec(),
             "zwriteout" => vec![1.0; 4],
             _ if name == DEPTH_BIAS_MEMBER => vec![self.pass.depth_bias],
             _ => {
@@ -672,7 +899,7 @@ mod tests {
     use crate::app::model_preview::gl::texture::generated_mips;
     use crate::app::model_preview::next::games::halo3::materials::next_level;
     use crate::app::model_preview::dx9::passes::Dx9Depth;
-    use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+    use crate::app::model_preview::next::cache::shaders::StageSource;
 
     fn pass() -> Dx9DrawPass {
         Dx9DrawPass::new(Dx9VertexStage::Default, String::from("#version 330\nvoid main() {}\n"), Dx9Depth::default())
@@ -832,5 +1059,101 @@ mod tests {
         let before = bytes.clone();
         write_member(&mut bytes, &UniformMember { name: "header".into(), ty: ValueType::Vec4, offset: 80, stride: 0, count: 1 }, &[9.0; 4]);
         assert_eq!(bytes, before, "header members are the executor's");
+    }
+
+    /// A translated pixel stage of `shader_translate::h2`'s shape.
+    const PIXEL: &str = "#version 330\nin vec4 v_color0;\nin vec4 v_tc0;\nin float v_fog;\nout vec4 out_color;\nuniform vec4 c1;\nuniform sampler2D s0;\nvec4 pixel_main() {\n    return texture(s0, v_tc0.xy) * v_color0 * c1;\n}\nvoid main() { out_color = pixel_main(); }\n";
+
+    /// A PRT stage links (SW-H2, through `H2_ATTRIBUTES` since SW-H2b): its
+    /// cluster and weights inputs sit at the locations the PRT stream's
+    /// layout feeds, apart from the object vertex's; the stage reads `u_prt`
+    /// and `u_prt_light` from the block and validates in naga. The control:
+    /// the level's link refuses the same pass (its vertex has no stream).
+    #[test]
+    fn a_prt_stage_links_beside_its_stream() {
+        use crate::app::model_preview::next::scene::mesh::layout_id_with;
+        let pass = Dx9DrawPass::new(Dx9VertexStage::Prt, PIXEL.to_owned(), Dx9Depth::default());
+        assert!(super::super::shaders::level_pass_stages(&pass).is_err(), "the control: the level's link refuses PRT");
+        let stages = object_pass_stages(&pass).unwrap();
+        let StageSource::Glsl { source: vertex, .. } = &stages.vertex.source else { panic!("GLSL") };
+        let layout = h2_prt_layout();
+        let [cluster, weights] = [layout.attributes[0].location, layout.attributes[1].location];
+        assert!(vertex.contains(&format!("layout(location = {cluster}) in float a_prt_cluster;")), "{vertex}");
+        assert!(vertex.contains(&format!("layout(location = {weights}) in vec4 a_prt_weights;")));
+        assert_eq!((cluster, weights), (h2_input_location("a_lightmap_texcoord"), h2_input_location("a_incident_radiosity")), "the world lightmap inputs' places");
+        let object: Vec<u32> = h2_skinned_layout().attributes.iter().map(|a| a.location).collect();
+        assert!(!object.contains(&cluster) && !object.contains(&weights), "the stream's locations are free beside the object vertex");
+        let block = stages.interface.block.as_ref().unwrap();
+        let prt = block.members.iter().find(|m| m.name == "u_prt").expect("u_prt in the block");
+        assert_eq!(prt.count as usize, crate::app::model_preview::h2::prt::H2_PRT_REGISTERS);
+        assert!(block.members.iter().any(|m| m.name == "u_prt_light"));
+        crate::core::hlsl::wgpu_tests::naga_check(vertex, crate::core::hlsl::emit::Stage::Vertex).unwrap();
+        // The stream: 20 bytes a vertex, zero past the PRT's own vertices.
+        let stream = h2_prt_stream(&[[2.0, 0.5, 0.25, 0.125, 1.0]], 2);
+        let bytes = stream.bytes.as_ref().unwrap();
+        assert_eq!(bytes.len(), 40);
+        assert_eq!(f32::from_le_bytes(bytes[0..4].try_into().unwrap()), 2.0);
+        assert_eq!(f32::from_le_bytes(bytes[8..12].try_into().unwrap()), 0.25);
+        assert!(bytes[20..].iter().all(|byte| *byte == 0));
+        assert_ne!(layout_id_with(&h2_skinned_layout(), [&stream]), h2_skinned_layout().id(), "the mesh with the stream has its own layout id");
+        // An ordinary stage still goes through the shared link.
+        let plain = Dx9DrawPass::new(Dx9VertexStage::Default, PIXEL.to_owned(), Dx9Depth::default());
+        assert!(object_pass_stages(&plain).is_ok());
+    }
+
+    /// An object light's material takes its light each frame, and a
+    /// re-tied copy keeps it; a pass built with no light has none.
+    #[test]
+    fn an_object_lights_material_moves_with_its_light() {
+        let pass = Dx9DrawPass::new(Dx9VertexStage::Default, PIXEL.to_owned(), Dx9Depth::default());
+        let unlit = H2PassMaterial::new(&pass, 0, EntryName("unlit"), None, false).unwrap();
+        assert_eq!(unlit.light(), None);
+        let built = H2PassMaterial::new(&pass, 0, EntryName("lit"), Some(crate::app::model_preview::dx9::passes::SHADOWED_LIGHT), false).unwrap();
+        let moved = Dx9Light { position: [1.0, 2.0, 3.0], color: [0.5; 3], specular: [0.25; 3], radius: 4.0 };
+        built.set_light(moved);
+        assert_eq!(built.light(), Some(moved));
+        assert_eq!(built.retied(MipTies::Down).light(), Some(moved));
+    }
+
+    /// The self shadow's and gel lights' bindings (SW-H2b): the mask samples
+    /// the frame's shadow map point-clamped; a gel light's pass binds its gel
+    /// on the `Gel` unit (else the white placeholder) and takes its rows each
+    /// frame; the stencil states mark (always, replace) and test (equal,
+    /// keep, no write). The controls: without a gel the unit stays white, and
+    /// a pass built without a stencil has none.
+    #[test]
+    fn shadow_and_gel_passes_bind_their_sources() {
+        use crate::app::model_preview::dx9::passes::dx9_shadow_passes;
+        let [_, (_, mask)] = dx9_shadow_passes();
+        let built = H2PassMaterial::new(&mask, 0, EntryName("mask"), None, false).unwrap();
+        let map = built.textures(EntryName("mask"));
+        assert_eq!(map.len(), 1);
+        assert_eq!(map[0].frame_target(), Some(SHADOW_MAP_TARGET));
+        assert_eq!(built.state().stencil, StencilKey::NONE, "the control: no stencil until asked");
+        let marked = built.with_stencil(stencil_mark());
+        let mark = marked.state().stencil.state();
+        assert_eq!((mark.front.compare, mark.front.pass_op, mark.write_mask), (wgpu::CompareFunction::Always, wgpu::StencilOperation::Replace, 0xff));
+        let test = stencil_equal().state();
+        assert_eq!((test.front.compare, test.front.pass_op, test.write_mask), (wgpu::CompareFunction::Equal, wgpu::StencilOperation::Keep, 0));
+        // A gel unit: the gel where given, the white placeholder without.
+        let gel = Arc::new(Image::Flat(crate::app::model_preview::materials::TextureImage {
+            rgba: vec![10, 20, 30, 255].into(),
+            width: 1,
+            height: 1,
+            repeat_x: false,
+            repeat_y: false,
+            scale: [1.0, 1.0],
+        }));
+        let with = unit_texture_with(Some(&Dx9TextureSource::Gel), None, InterfaceTextureKind::D2, MipTies::Up, Some(&gel));
+        let without = unit_texture_with(Some(&Dx9TextureSource::Gel), None, InterfaceTextureKind::D2, MipTies::Up, None);
+        assert_ne!(with.key, without.key);
+        let OwnedTexture::Raw { bytes, .. } = without.source.load().unwrap() else { panic!("raw") };
+        assert_eq!(bytes, vec![255u8; 4]);
+        let pass = Dx9DrawPass::new(Dx9VertexStage::LightGel, PIXEL.to_owned(), Dx9Depth::default());
+        let light = H2PassMaterial::with_gel(&pass, 0, EntryName("gel"), Some(crate::app::model_preview::dx9::passes::SHADOWED_LIGHT), false, h2_skinned_layout().id(), Some(&gel)).unwrap();
+        assert_eq!(light.gel_rows(), None);
+        let rows = [[1.0, 0.0, 0.0, 0.5], [0.0, 1.0, 0.0, 0.5], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.5, 0.0]];
+        light.set_gel_rows(rows);
+        assert_eq!(light.retied(MipTies::Down).gel_rows(), Some(rows));
     }
 }

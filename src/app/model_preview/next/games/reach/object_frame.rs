@@ -22,10 +22,15 @@
 //!   paint and emblem decals draw here; while they were left out, the gate's
 //!   misses sat on the helmet and knee materials they lie on.
 //!
-//! Not ported here (the GL steps the gate's plain look does not run): the
-//! self shadow and its mask, inline and screen-space lights (dropped from the
-//! gate's frame), camo, the shield impact, bloom, the screen noise (no area
-//! screen effect at rest: `noise_params` is the identity), PRT passes and
+//! The self shadow, the object's lights (inline and screen space) and the
+//! bloom are SW-RE's, in [`super::object_features`]
+//! ([`super::object_features::reach_object_frame_with`] adds their stages to
+//! this frame; [`ReachObjectScene::bake_with`] hands the materials the inline
+//! lights and the mask), with the particles and the camo (SW-REb; the camo's
+//! passes are added here, by [`ReachMaterial::add_camo`], when the preview's
+//! camo is on). Not ported (see that module's doc): the shield impact, the
+//! screen noise (no area screen effect at rest: `noise_params` is the
+//! identity), PRT passes, the sprites other than particle systems, and
 //! frame-end screen shaders.
 
 use std::collections::HashMap;
@@ -353,6 +358,21 @@ fn read_method(reader: &TagReader, material: &RenderModelPreviewMaterial) -> Res
     super::materials::reach_read_method(reader, &material.shader_path, extension, material.shader_group)
 }
 
+/// What the object's features hand its passes for one frame
+/// ([`ReachObjectScene::bake_with`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ObjectFrameGlobals {
+    /// `build_simple_light_draw_list`'s rows (`reach::lights::inline_rows`).
+    pub inline_lights: Vec<[[f32; 4]; 5]>,
+    /// Whether the self shadow's mask was drawn this frame.
+    pub shadow_mask: bool,
+    /// The shadow map's `View_Projection` for the casters' depth pass.
+    pub shadow_view_projection: Option<[f32; 16]>,
+    /// The camo's factor for the [`super::materials::CAMO`] draws
+    /// (`ReachGame::camo`), when the camo draws this frame.
+    pub camo_factor: Option<[f32; 4]>,
+}
+
 /// An object preview's model as a scene of Reach materials.
 pub struct ReachObjectScene {
     pub scene: Scene,
@@ -370,12 +390,27 @@ pub(in crate::app::model_preview) fn reach_object_scene(source: &TagSource, fram
     let mut notes = Vec::new();
     let mut materials: Vec<(usize, Arc<ReachMaterial>)> = Vec::new();
     let mut by_preview: HashMap<usize, MaterialId> = HashMap::new();
+    // `ReachGame::camo`: with the preview's camo on and `globals`' curves
+    // read, every material with an `active_camo` pass draws it, opaque at
+    // full transparency.
+    let camo = frame.preview.reach.camo.as_ref().filter(|_| frame.active_camo).map(|camo| camo.draw(1.0));
     for (index, resolved) in textures.iter().enumerate() {
         let (Some(gen3), Some(preview)) = (resolved.gen3.clone(), frame.preview.materials.get(index)) else {
             continue;
         };
-        match read_method(&reader, preview).and_then(|method| ReachMaterial::new(shaders, &method, gen3, depth, frame.show_backfaces)) {
-            Ok(material) => {
+        let made = read_method(&reader, preview).and_then(|method| ReachMaterial::new(shaders, &method, gen3, depth, frame.show_backfaces).map(|material| (method, material)));
+        match made {
+            Ok((method, mut material)) => {
+                // The self shadow's casters (`shadow_casters`), for a caster
+                // object (`reach_shadow_caster`).
+                if let Some(caster) = frame.preview.reach.shadow_caster {
+                    material.add_object_shadow_generate(super::object_features::object_shadow_generate_state(caster.depth_bias, caster.slope_bias, frame.show_backfaces));
+                }
+                if let Some(draw) = camo
+                    && let Err(why) = material.add_camo(shaders, &method, depth, frame.show_backfaces, draw.opaque)
+                {
+                    notes.push(format!("{}: active camo not drawn: {why}", preview.shader_path));
+                }
                 by_preview.insert(index, MaterialId(materials.len() as u32));
                 materials.push((index, Arc::new(material)));
             }
@@ -461,6 +496,16 @@ impl ReachObjectScene {
     /// owner's change colours and functions, and `bound_sphere` from the
     /// preview's bounds.
     pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2], screen: &Gen3ScreenSettings) {
+        self.bake_with(frame, size, screen, &ObjectFrameGlobals::default());
+    }
+
+    /// [`Self::bake`] with what the object's features hand the passes
+    /// (`ReachGame::inline_lights` and `lit_values`): the inline lights as
+    /// `simple_light_count` and `simple_lights` (`ReachPassHooks`), the self
+    /// shadow's mask enabled (`shadow_mask_enabled`, for every material but a
+    /// pre-lighting decal, which the GL preview draws before the mask is
+    /// made), and the shadow map's camera for the casters' depth.
+    pub(in crate::app::model_preview) fn bake_with(&self, frame: &ModelGpuFrame, size: [u32; 2], screen: &Gen3ScreenSettings, extra: &ObjectFrameGlobals) {
         let size = size.map(|side| side as i32);
         let stops = screen.stops();
         let (low, high) = (frame.preview.bounds_min, frame.preview.bounds_max);
@@ -473,7 +518,15 @@ impl ReachObjectScene {
                 .uniform_names()
                 .into_iter()
                 .filter_map(|name| {
-                    let value = if name == "simple_light_count" { Some(Gen3Value::Integer(0)) } else { reach_frame_values(frame, name, size, stops) };
+                    let value = if name == "simple_light_count" {
+                        Some(Gen3Value::Integer(extra.inline_lights.len() as i32))
+                    } else if super::materials::is_simple_lights(name) && !extra.inline_lights.is_empty() {
+                        Some(Gen3Value::FloatArray(extra.inline_lights.iter().flatten().copied().collect()))
+                    } else if name == "shadow_mask_enabled" && extra.shadow_mask && !material.albedo_decal() {
+                        Some(Gen3Value::Integer(1))
+                    } else {
+                        reach_frame_values(frame, name, size, stops)
+                    };
                     value.map(|value| (name.to_owned(), value))
                 })
                 .collect();
@@ -489,6 +542,8 @@ impl ReachObjectScene {
                 time: frame.time,
                 owner: frame.preview.materials.get(*index).map_or(0, |material| material.object),
                 functions: frame.function_values_of(*index).cloned(),
+                shadow_view_projection: extra.shadow_view_projection,
+                camo_factor: extra.camo_factor,
             });
         }
     }

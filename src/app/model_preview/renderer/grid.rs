@@ -11,7 +11,7 @@ use eframe::egui;
 /// the line-list vertices and the index where the axis vertices begin —
 /// minor lines first, then two vertices of the X axis, then two of the Y
 /// axis — so the axes can draw in their own colors.
-pub(super) fn grid_line_vertices(
+pub(in crate::app::model_preview) fn grid_line_vertices(
     preview: &RenderModelPreview,
 ) -> (Vec<RenderModelPreviewVertex>, usize) {
     let (bounds_center, radius) = preview_center_radius(preview);
@@ -65,12 +65,12 @@ pub(in crate::app::model_preview) fn preview_background(visuals: &egui::Visuals)
     [r, g, b].map(|channel| channel as f32 / 255.0)
 }
 
-pub(super) fn background_is_dark(background: [f32; 3]) -> bool {
+pub(in crate::app::model_preview) fn background_is_dark(background: [f32; 3]) -> bool {
     background.iter().sum::<f32>() / 3.0 < 0.5
 }
 
 /// Minor grid lines: a step off the background, toward the contrast.
-pub(super) fn grid_line_color(background: [f32; 3]) -> [f32; 3] {
+pub(in crate::app::model_preview) fn grid_line_color(background: [f32; 3]) -> [f32; 3] {
     const STEP: f32 = 0.11;
     let step = if background_is_dark(background) {
         STEP

@@ -1,6 +1,7 @@
 //! The egui widget over the GL picture: input, the camera it moves, and the
 //! overlays drawn on top (error reports, markers, the armature, the
-//! bounding sphere).
+//! bounding sphere). Under wgpu the picture is the new renderer's
+//! (`next::host::object_view`), and the overlays draw over it the same.
 
 use crate::app::ui_kit::style::foundation_input_edge;
 use crate::app::{
@@ -72,30 +73,38 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     let posing = state.pose.on && !data.preview.nodes.is_empty();
     let inspected =
         inspect::pick_inspected(ui, &response, data, posing, &frame, &camera, camera_settling);
-    let repaint = ui.ctx().clone();
-    painter.add(egui::PaintCallback {
-        rect,
-        callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |info, painter| {
-            if let Some(request) = &snapshot {
-                super::renderer::paint_snapshot(painter, request);
-            }
-            paint_model_gl(&info, painter, &frame);
-            // A flare's occlusion comes back a frame late, as the games read
-            // it: the pane paints on demand, so it asks for the frame that
-            // brings the result in, until the result settles.
-            if super::gl::occlusion::take_owed() {
-                repaint.request_repaint_after(std::time::Duration::from_millis(16));
-            }
-        })),
-    });
+    // Under wgpu the new renderer draws the picture (`next::host::object_view`);
+    // the overlays below draw over it as over the GL picture.
+    let failure = match paint_on_wgpu(ui, rect, response.id, data, &frame, snapshot.as_ref()) {
+        Some(failure) => failure.map(|message| format!("The new renderer could not draw this: {message}")),
+        None => {
+            let repaint = ui.ctx().clone();
+            let frame = Arc::clone(&frame);
+            painter.add(egui::PaintCallback {
+                rect,
+                callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |info, painter| {
+                    if let Some(request) = &snapshot {
+                        super::renderer::paint_snapshot(painter, request);
+                    }
+                    paint_model_gl(&info, painter, &frame);
+                    // A flare's occlusion comes back a frame late, as the games read
+                    // it: the pane paints on demand, so it asks for the frame that
+                    // brings the result in, until the result settles.
+                    if super::gl::occlusion::take_owed() {
+                        repaint.request_repaint_after(std::time::Duration::from_millis(16));
+                    }
+                })),
+            });
+            model_gl_failure(data.geometry_id).map(|message| format!("Drawing this crashed: {message}"))
+        }
+    };
     painter.rect_stroke(
         rect,
         0.0,
         Stroke::new(1.0_f32, foundation_input_edge()),
         egui::StrokeKind::Middle,
     );
-    if let Some(message) = model_gl_failure(data.geometry_id) {
-        let note = format!("Drawing this crashed: {message}");
+    if let Some(note) = &failure {
         let color = ui.visuals().error_fg_color;
         painter.text(
             rect.center(),
@@ -136,7 +145,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     }
     // A frame whose drawing crashed is not kept, so the camera stays off: a
     // snapshot would only run the crashing paint again, three times over.
-    if model_gl_failure(data.geometry_id).is_none() {
+    if failure.is_none() {
         keep_snapshot_source(ui, state, shown, rect, painter.layer_id(), helpers_from);
     } else {
         state.snapshot_source = None;
@@ -145,6 +154,61 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     if let Some(face) = &inspected {
         inspect::draw_inspected(ui, &painter, data, face, rect);
     }
+}
+
+/// Under wgpu, `frame` painted into `rect` by the new renderer as view `view`
+/// (`next::host::object_view`), with the tab's kit as the panel said it:
+/// what went wrong, if anything. `None` under GL, which paints the GL
+/// callback instead. `requested`, the snapshot asked for, is drawn by
+/// SW-2's `host::snapshot` through the view's draws.
+#[cfg(feature = "wgpu-preview")]
+fn paint_on_wgpu(
+    ui: &Ui,
+    rect: egui::Rect,
+    view: egui::Id,
+    data: &ModelPreviewData,
+    frame: &Arc<super::frame::ModelGpuFrame>,
+    requested: Option<&Arc<super::snapshot::SnapshotRequest>>,
+) -> Option<Option<String>> {
+    use super::next::host::object_view;
+    if !super::next::host::active(ui.ctx()) {
+        return None;
+    }
+    let source = object_view::preview_source(ui.ctx(), &data.source_key).map(|source| source.source());
+    // A snapshot asked for: SW-2's `host::snapshot` draws it in the paint
+    // callback, before the view's frame, with the view's own draws.
+    let snapshot = requested.cloned().map(|request| {
+        use super::next::gpu::Gpu;
+        use super::next::host::snapshot::{SnapshotDraw, SnapshotDrawn, font_atlas, paint_snapshot};
+        let font = font_atlas(ui.ctx());
+        Arc::new(move |cx: &mut object_view::SnapshotCx<'_>| {
+            let (draws, caches) = (cx.draws, &mut *cx.caches);
+            paint_snapshot(cx.gpu, &request, Some(&font), &mut |gpu: &Gpu, draw: &SnapshotDraw<'_>, encoder: &mut wgpu::CommandEncoder| {
+                let stats = object_view::draw_with_frame(gpu, draws, draw.frame, caches, encoder, draw.targets);
+                // The frames' composites are at the default settings, whose
+                // zoom is 1: a tile leaves nothing out.
+                Ok(SnapshotDrawn { stats, view_scale_left: 1.0 })
+            });
+        }) as object_view::SnapshotHook
+    });
+    let report = object_view::draw_object_view(ui, rect, frame, object_view::ObjectViewInput { view, source, snapshot });
+    if !report.drawing && report.building {
+        crate::app::shell::loading::paint_loading_rings(ui, rect);
+    }
+    Some(report.failure_text())
+}
+
+/// Under GL: nothing; the GL callback paints.
+#[cfg(not(feature = "wgpu-preview"))]
+fn paint_on_wgpu(
+    _ui: &Ui,
+    _rect: egui::Rect,
+    _view: egui::Id,
+    _data: &ModelPreviewData,
+    _frame: &Arc<super::frame::ModelGpuFrame>,
+    _snapshot: Option<&Arc<super::snapshot::SnapshotRequest>>,
+) -> Option<Option<String>> {
+    None
 }
 
 /// What the viewport's overlays draw over and read the pointer from: its

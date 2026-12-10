@@ -542,6 +542,115 @@ pub fn reach_bloom_chain(settings: &ReachBloomSettings) -> ReachBloomChain {
     chain
 }
 
+/// `sub_1407C4D90 || sub_1407C4E10` (the GL preview's
+/// `reach::bloom::high_resolution`): a frame large enough that the small
+/// surfaces take their fixed sizes — above 720 lines in landscape, above
+/// 1152 columns in portrait.
+pub fn bloom_high_resolution([width, height]: [u32; 2]) -> bool {
+    if width > height { height > 720 } else { width > 1152 }
+}
+
+/// The GL preview's `divided`: `floor(side / divisor + 0.5)`, at least 1 (as
+/// [`TargetDesc::divided`] rounds).
+fn bloom_divided(frame: [u32; 2], divisor: f32) -> [u32; 2] {
+    frame.map(|side| ((side as f32 / divisor + 0.5).floor() as u32).max(1))
+}
+
+/// `sub_140848A60`'s sizes at `frame` (`reach::bloom::surface_sizes`):
+/// `accum_LDR_temp` (½), then `aux_small`, `aux_tiny` and `aux_mini` — fixed
+/// on the high resolution path, else ¼, 1/16 and 1/64 of the frame.
+pub fn bloom_surface_sizes(frame: [u32; 2]) -> [[u32; 2]; 4] {
+    let temp = bloom_divided(frame, 2.0);
+    if bloom_high_resolution(frame) {
+        [temp, BLOOM_SMALL_SIZE, BLOOM_TINY_SIZE, BLOOM_MINI_SIZE]
+    } else {
+        [temp, bloom_divided(frame, 4.0), bloom_divided(frame, 16.0), bloom_divided(frame, 64.0)]
+    }
+}
+
+/// 29 `downsample_2x2` into `accum_LDR_temp` (the GL preview's pass 0): the
+/// lit target sampled bilinearly at the temp texel's centre, alpha 1.
+fn downsample_shader(size: [u32; 2]) -> ShaderStage {
+    bloom_shader("reach bloom downsample", size, false, "    return vec4<f32>(bilinear0(uv).rgb, 1.0);")
+}
+
+/// 159 `downsample_2x2_block_bloom` straight into `aux_small` (the low
+/// resolution path, the GL preview's pass 1 over `accum_LDR_temp`): the temp
+/// sampled bilinearly at the small texel's centre, saturated, then
+/// [`bloom_curve`].
+fn low_curve_shader(size: [u32; 2], settings: &ReachBloomSettings) -> ShaderStage {
+    let body = format!(
+        r#"    let s = clamp(bilinear0(uv), vec4<f32>(0.0), vec4<f32>(1.0));
+    let c = s.rgb * 8.0;
+    let intensity = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+    let bloom = c * ({highlight} * intensity + {inherent});
+    return min(vec4<f32>(bloom, intensity) * 0.25, vec4<f32>(8.0));"#,
+        highlight = wgsl_float(settings.highlight),
+        inherent = wgsl_float(settings.inherent),
+    );
+    bloom_shader("reach bloom low curve", size, false, &body)
+}
+
+/// The bloom levels' targets for a frame of `frame` ([`bloom_surface_sizes`]),
+/// in [`BLOOM_SMALL`]..=[`BLOOM_MINI2`] order, then `accum_LDR_temp` (which
+/// only the low resolution path draws into; a 1×1 stand-in on the high).
+pub fn bloom_targets_at(frame: [u32; 2]) -> Vec<TargetDesc> {
+    let bloom = |name, size| TargetDesc { name, format: wgpu::TextureFormat::Rgba16Float, size: Some(size) };
+    let [temp, small, tiny, mini] = bloom_surface_sizes(frame);
+    let temp = if bloom_high_resolution(frame) { [1, 1] } else { temp };
+    vec![
+        bloom("aux_small", small),
+        bloom("aux_small2", small),
+        bloom("aux_tiny", tiny),
+        bloom("aux_tiny2", tiny),
+        bloom("aux_mini", mini),
+        bloom("aux_mini2", mini),
+        bloom("accum_LDR_temp", temp),
+    ]
+}
+
+/// [`reach_bloom_chain`] for a frame of `frame`: on the high resolution path
+/// that chain itself; below it, the GL preview's low path
+/// (`ReachBloom::build`'s `else`): the lit target halved into `temp`
+/// (`accum_LDR_temp`), the curve from there straight into `aux_small` (no
+/// `aux_bloom_tmp`, no copy), then the same gaussians, blurs and adds at the
+/// levels' divided sizes.
+pub fn reach_bloom_chain_at(settings: &ReachBloomSettings, frame: [u32; 2], temp: TargetRef) -> ReachBloomChain {
+    if bloom_high_resolution(frame) {
+        return reach_bloom_chain(settings);
+    }
+    let ones = [1.0; 4];
+    let [temp_size, small, tiny, mini] = bloom_surface_sizes(frame);
+    let passes: Vec<(&'static str, ShaderStage, TargetRef, Vec<TargetRef>)> = vec![
+        ("reach bloom downsample", downsample_shader(temp_size), temp, vec![TargetRef::Hdr]),
+        ("reach bloom curve", low_curve_shader(small, settings), BLOOM_SMALL, vec![temp]),
+        ("reach bloom tiny", gaussian_shader(tiny), BLOOM_TINY, vec![BLOOM_SMALL]),
+        ("reach bloom mini", gaussian_shader(mini), BLOOM_MINI, vec![BLOOM_TINY]),
+        ("reach bloom large across", horizontal_shader(mini), BLOOM_MINI2, vec![BLOOM_MINI]),
+        ("reach bloom large down", kernel5_shader(mini, settings.scaled(0)), BLOOM_MINI, vec![BLOOM_MINI2]),
+        ("reach bloom medium add", add_alpha1_shader(tiny, settings.scaled(1)), BLOOM_TINY2, vec![BLOOM_TINY, BLOOM_MINI]),
+        ("reach bloom medium across", horizontal_shader(tiny), BLOOM_TINY, vec![BLOOM_TINY2]),
+        ("reach bloom medium down", kernel5_shader(tiny, ones), BLOOM_TINY2, vec![BLOOM_TINY]),
+        ("reach bloom small add", add_shader(small, settings.scaled(2)), BLOOM_SMALL2, vec![BLOOM_SMALL, BLOOM_TINY2]),
+        ("reach bloom small across", horizontal_shader(small), BLOOM_SMALL, vec![BLOOM_SMALL2]),
+        ("reach bloom small down", kernel5_shader(small, ones), BLOOM_SMALL2, vec![BLOOM_SMALL]),
+    ];
+    let mut chain = ReachBloomChain { stages: Vec::with_capacity(passes.len()), shaders: Vec::new() };
+    for (name, shader, color, inputs) in passes {
+        chain.stages.push(StageDesc {
+            name,
+            kind: StageKind::FullScreen(shader.id()),
+            targets: TargetSet { color: vec![color], depth: None, inputs },
+            select: Select { tags: DrawableTags(0), pass: PassFilter::All },
+            ..StageDesc::default()
+        });
+        if !chain.shaders.iter().any(|known| known.id() == shader.id()) {
+            chain.shaders.push(shader);
+        }
+    }
+    chain
+}
+
 /// The names of the bloom chain's stages (a gate's probe removes them).
 pub fn is_bloom_stage(name: &str) -> bool {
     name.starts_with("reach bloom ")
@@ -713,6 +822,42 @@ mod tests {
         let bare = reach_level_frame(ShaderId(3), Vec::new());
         assert!(bare.stages.iter().all(|s| !is_bloom_stage(s.name)));
         assert_eq!(bare.stages.last().map(|s| s.targets.inputs.len()), Some(2));
+    }
+
+    /// Below 720 lines the chain takes the GL preview's low path: the frame
+    /// halved into the temp, the curve from there into `aux_small`, every
+    /// level the frame divided (GL `surface_sizes([1000, 700])`: ½ 500×350,
+    /// ¼ 250×175, 1/16 63×44, 1/64 16×11), every shader valid WGSL. The
+    /// control: a frame above 720 lines is the fixed chain, unchanged.
+    #[test]
+    fn a_small_frame_takes_the_low_resolution_bloom() {
+        let temp = TargetRef::Frame(11);
+        let settings = ReachBloomSettings::default();
+        assert_eq!(bloom_surface_sizes([1000, 700]), [[500, 350], [250, 175], [63, 44], [16, 11]]);
+        assert_eq!(bloom_surface_sizes([1920, 1080]), [[960, 540], BLOOM_SMALL_SIZE, BLOOM_TINY_SIZE, BLOOM_MINI_SIZE]);
+        assert!(!bloom_high_resolution([1280, 720]) && bloom_high_resolution([1000, 760]) && bloom_high_resolution([1200, 1300]));
+        let low = reach_bloom_chain_at(&settings, [1000, 700], temp);
+        let names: Vec<_> = low.stages.iter().map(|s| s.name).collect();
+        assert_eq!(names[..3], ["reach bloom downsample", "reach bloom curve", "reach bloom tiny"]);
+        assert_eq!(low.stages.len(), 12);
+        assert_eq!(low.stages[0].targets.inputs, [TargetRef::Hdr]);
+        assert_eq!(low.stages[0].targets.color, [temp]);
+        assert_eq!(low.stages[1].targets.inputs, [temp]);
+        assert_eq!(low.stages[11].targets.color, [BLOOM_RESULT]);
+        assert!(low.stages.iter().all(|s| is_bloom_stage(s.name)));
+        for shader in &low.shaders {
+            let StageSource::Wgsl(source) = &shader.source else { panic!("wgsl") };
+            let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}: {e}\n{source}", shader.label));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{}: {e:?}", shader.label));
+        }
+        let targets = bloom_targets_at([1000, 700]);
+        assert_eq!(targets.iter().map(|t| t.size).collect::<Vec<_>>(), [Some([250, 175]), Some([250, 175]), Some([63, 44]), Some([63, 44]), Some([16, 11]), Some([16, 11]), Some([500, 350])]);
+        let high = reach_bloom_chain_at(&settings, [1000, 760], temp);
+        let fixed = reach_bloom_chain(&settings);
+        assert_eq!(high.stages.iter().map(|s| s.name).collect::<Vec<_>>(), fixed.stages.iter().map(|s| s.name).collect::<Vec<_>>());
+        assert_eq!(bloom_targets_at([1000, 760])[6].size, Some([1, 1]), "the high path draws no temp");
     }
 
     /// The curve's CPU twin at the default tag (highlight 0.1, inherent 0):

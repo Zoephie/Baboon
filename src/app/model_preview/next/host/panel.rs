@@ -11,7 +11,10 @@
 //!   portal walk reaches; a click names the cluster, instance and part
 //!   under it. While the level loads, or when it could not, the view shows
 //!   the synthetic scene under a note.
-//! - Any other previewable tab says it is not on the new renderer yet.
+//! - Any other previewable tab never comes here: `layout.rs` sends only
+//!   scenarios, and draws every other tag in the GL preview's own panel with
+//!   its picture from `object_view` (SW-1). One that came anyway (a caller
+//!   that does not check) says it is not on the new renderer.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};

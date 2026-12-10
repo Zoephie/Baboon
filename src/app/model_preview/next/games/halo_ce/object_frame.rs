@@ -9,27 +9,51 @@
 //! the scene target cleared to the background (RGBA8, alpha 1); the frame
 //! copied (`copy_dx9_frame`); the shaders' opaque layer
 //! (`Dx9Layer::Lightmap`, every pass of each visible batch in batch
-//! order); then the transparents sorted far to near from each part's
-//! centroid on its node (`draw_ce_transparents`). Halo CE has no bloom, no
-//! tone map and no composite: the passes draw the picture itself, so the
-//! stages here draw straight into the LDR target.
+//! order), or with Active Camo on and a material whose camo passes build
+//! (`dx9_camo_on`), the camo layer (`Dx9Layer::ActiveCamo`) in its place;
+//! then the transparents sorted far to near from each part's centroid on
+//! its node, with the object's sprite groups sorted in among them
+//! (`draw_ce_transparents`; [`super::object_sprites`]), or drawn after
+//! them in their own order when the batches carry no sort point
+//! (`draw_own_sprites`). Halo CE has no bloom, no tone map and no
+//! composite: the passes draw the picture itself, so the stages here draw
+//! straight into the LDR target.
 //!
-//! Not ported here (the gate drops each from both pictures or does not
-//! turn it on): the slots' own draw of a material with no linked passes
-//! (left out and noted), active camo (`Dx9Layer::ActiveCamo`), the self
-//! shadow, effects, their sprites and lights, flares, antennas, flags,
-//! light volumes, lightning, glows, particle systems. The object path
-//! without the default lights (`Dx9Layer::ObjectLightmap`, empty for CE:
-//! its materials then draw through the slots) is left out the same way.
+//! [`ce_object_scene_with_features`] adds what moves (SW-CE): the flags'
+//! cloth stepped to the frame (`move_ce_flags`, into the mesh's vertices,
+//! so a scene with flags is built again each frame), and the sprite slots
+//! [`CeObjectScene::bake_at`] deals each frame's effects, particle systems,
+//! glows, contrails, lightning, antennas and light volumes to; the lights
+//! the effects make light the passes that frame (`ce_point_lights_with`);
+//! then, last (SW-SP), the lens flares of the object's lights and of the
+//! lights its effects made (`draw_flares`, [`super::object_flares`]) in
+//! their own stage, the depth read for their occlusion.
+//! [`ce_object_scene`] is the model alone.
+//!
+//! Not ported here (the gates drop each from both pictures or do not turn
+//! it on): the slots' own draw of a material with no linked passes (left
+//! out and noted; with camo on, a material without camo passes too). The
+//! self shadow changes nothing of a CE model in the
+//! GL preview: `draw_dx9_shadow` draws the `ShadowCaster` and `ShadowMask`
+//! layers and redraws `ObjectLightmap`, `LightDiffuse` and `LightSpecular`
+//! under its stencil, and CE's shaders fill none of them (only
+//! `Lightmap`, `ActiveCamo` and `Transparent`). The object path without
+//! the default lights (`Dx9Layer::ObjectLightmap`, empty for CE: its
+//! materials then draw through the slots) is left out.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::materials::{CeObjectValues, CePassMaterial, DECAL, FRAME_COPY, OPAQUE, TRANSPARENT};
+use super::object_flares::{CE_OBJECT_FLARES, CE_OBJECT_FLARES_STAGE, ce_flare_quads};
+use super::object_sprites::{CeSpriteFeed, CeSpriteSlots, SPRITES, add_sprite_slots};
+use super::sprite_quads::{QuadSlots, add_quad_slots, quad_stage};
+use crate::app::model_preview::ce::lights::CeLight;
 use super::stages::OBJECT_BONES;
 use crate::app::model_preview::data::RenderModelPreviewVertex;
 use crate::app::model_preview::dx9::draw::sort_points;
-use crate::app::model_preview::dx9::passes::Dx9Layer;
+use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer};
+use crate::app::model_preview::dx9::stage::CE_POINT_LIGHT_ROWS;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::next::cache::shaders::ShaderCache;
 use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
@@ -43,8 +67,10 @@ use crate::app::model_preview::next::stages::desc::{ClearValues, DrawOrder, Pass
 use crate::app::model_preview::next::stages::{FrameDesc, StageDesc};
 
 /// Halo CE's object frame: cleared to `background`, the frame copied, the
-/// opaque passes, the blended passes of the opaque layer, then the
-/// transparents back to front, all into the LDR target.
+/// opaque passes, the blended passes of the opaque layer, the transparents
+/// back to front (the sprite groups sorted in), then the sprite groups that
+/// are not sorted in, in their own order, then the lens flares (the depth
+/// attached read-only), all into the LDR target.
 pub fn ce_object_frame(background: [f32; 3]) -> FrameDesc {
     let [r, g, b] = background.map(f64::from);
     let scene = TargetSet { color: vec![TargetRef::Ldr], depth: Some(TargetRef::Depth), inputs: Vec::new() };
@@ -72,6 +98,8 @@ pub fn ce_object_frame(background: [f32; 3]) -> FrameDesc {
             draw("opaque", OPAQUE, PassFilter::Opaque, DrawOrder::StateSorted),
             draw("decals", DECAL, PassFilter::Opaque, DrawOrder::StateSorted),
             draw("transparents", TRANSPARENT, PassFilter::Transparent, DrawOrder::BackToFront),
+            draw("sprites", SPRITES, PassFilter::Transparent, DrawOrder::BackToFront),
+            quad_stage(CE_OBJECT_FLARES_STAGE, CE_OBJECT_FLARES),
         ],
         shaders: Vec::new(),
     }
@@ -110,14 +138,83 @@ pub struct CeObjectScene {
     /// Each scene material, with the preview material it draws.
     pub materials: Vec<(usize, Arc<CePassMaterial>)>,
     pub notes: Vec<String>,
+    /// The sprite slots, in a scene built with the object's features.
+    pub sprites: Option<CeSpriteSlots>,
+    /// The lens flares' slots, likewise (SW-SP).
+    pub flares: Option<QuadSlots>,
 }
 
 /// The model `frame` shows as one mesh placed once, tagged `OBJECT`: each
-/// visible batch a part per pass of its material's opaque layer and of its
-/// transparent layer, in pass order. A material whose passes do not all
-/// build is left out (the GL preview draws it through its slots then) and
-/// noted.
+/// visible batch a part per pass of its material's opaque layer (the camo
+/// layer when camouflaged) and of its transparent layer, in pass order. A
+/// material whose passes do not all build is left out (the GL preview draws
+/// it through its slots then) and noted.
 pub(in crate::app::model_preview) fn ce_object_scene(frame: &ModelGpuFrame) -> Result<CeObjectScene, String> {
+    build_object_scene(frame, None)
+}
+
+/// [`ce_object_scene`] with what the object brings that moves (module
+/// doc): its flags stepped to the frame into the mesh, and the sprite slots
+/// (`SPRITES` drawn in their own stage, or `TRANSPARENT` sorted in when the
+/// batches carry sort points: `ce_sorts_transparents`). The flags' and the
+/// sprites' simulations run on in the slots' feed from frame to frame.
+pub(in crate::app::model_preview) fn ce_object_scene_with_features(frame: &ModelGpuFrame) -> Result<CeObjectScene, String> {
+    ce_object_scene_after(frame, None)
+}
+
+/// [`ce_object_scene_with_features`] built again over `previous` (a scene
+/// with flags is built each frame, their cloth in its mesh): its feed, and
+/// so its flags', effects' and widgets' simulations, carry on into the new
+/// scene, as the GL preview's slot keeps them, unless the frame's sorting
+/// of the groups changed.
+pub(in crate::app::model_preview) fn ce_object_scene_after(frame: &ModelGpuFrame, previous: Option<&CeObjectScene>) -> Result<CeObjectScene, String> {
+    let sorted_in = crate::app::model_preview::ce::draw::ce_sorts_transparents(frame);
+    let feed = previous
+        .and_then(|scene| scene.sprites.as_ref())
+        .map(|slots| Arc::clone(&slots.feed))
+        .filter(|feed| feed.sorted_in() == sorted_in)
+        .unwrap_or_else(|| Arc::new(CeSpriteFeed::new(sorted_in)));
+    let mut scratch = Scene::default();
+    let slots = add_sprite_slots(&mut scratch, if sorted_in { TRANSPARENT } else { SPRITES }, feed);
+    let flares = add_quad_slots(&mut scratch, CE_OBJECT_FLARES, "ce object flares");
+    let mut built = build_object_scene(frame, Some(&slots))?;
+    // The slots after the model: its instance first, as the GL preview's
+    // sort takes the parts before the groups.
+    let material_base = built.scene.materials.len() as u32;
+    let mesh_base = built.scene.meshes.len() as u32;
+    let instance_base = built.scene.instances.len() as u32;
+    let Scene { meshes, instances, materials, .. } = scratch;
+    built.scene.materials.extend(materials);
+    for mut mesh in meshes {
+        for part in &mut mesh.desc.parts {
+            part.material = MaterialId(part.material.0 + material_base);
+        }
+        built.scene.meshes.push(mesh);
+    }
+    for mut instance in instances {
+        instance.mesh = MeshId(instance.mesh.0 + mesh_base);
+        built.scene.instances.push(instance);
+    }
+    built.sprites = Some(CeSpriteSlots { instance: instance_base + slots.instance, ..slots });
+    built.flares = Some(QuadSlots { instance: instance_base + flares.instance, ..flares });
+    Ok(built)
+}
+
+/// The camo layer's passes of each material whose camo passes all build,
+/// `None` for the rest: `dx9_material_ready(.., ActiveCamo)`.
+fn camo_passes(frame: &ModelGpuFrame, layout_id: crate::app::model_preview::next::gpu::VertexLayoutId) -> Vec<Option<Vec<Dx9DrawPass>>> {
+    let Some(textures) = frame.textures.as_ref() else { return Vec::new() };
+    textures
+        .iter()
+        .map(|resolved| {
+            let passes = &resolved.dx9_layers[Dx9Layer::ActiveCamo as usize];
+            let builds = !passes.is_empty() && passes.iter().all(|pass| CePassMaterial::new(pass.clone(), OPAQUE, layout_id, frame.show_backfaces).is_ok());
+            builds.then(|| passes.clone())
+        })
+        .collect()
+}
+
+fn build_object_scene(frame: &ModelGpuFrame, features: Option<&CeSpriteSlots>) -> Result<CeObjectScene, String> {
     let textures = frame.textures.as_ref().ok_or("the preview's materials are not resolved")?;
     let layout = skinned_layout();
     let layout_id = layout.id();
@@ -126,16 +223,27 @@ pub(in crate::app::model_preview) fn ce_object_scene(frame: &ModelGpuFrame) -> R
     // Per preview material: its opaque passes' scene materials, then its
     // transparent passes'.
     let mut by_preview: HashMap<usize, (Vec<MaterialId>, Vec<MaterialId>)> = HashMap::new();
-    if frame.active_camo {
-        notes.push("active camo is not ported: the materials draw uncamouflaged".to_owned());
+    // `dx9_camo_on`: camo on, and some material's camo passes build.
+    let camo = if frame.active_camo { camo_passes(frame, layout_id) } else { Vec::new() };
+    let camouflaged = camo.iter().any(Option::is_some);
+    if frame.active_camo && !camouflaged {
+        notes.push("active camo is on but no material's camo passes build: the materials draw uncamouflaged".to_owned());
     }
     let opaque_layer = frame.dx9_lightmap_layer();
     for (index, resolved) in textures.iter().enumerate() {
         let outputs = frame.outputs_of(index);
-        let shows = |pass: &&crate::app::model_preview::dx9::passes::Dx9DrawPass| pass.numeric.as_ref().is_none_or(|numeric| numeric.shows(&outputs));
+        let shows = |pass: &&Dx9DrawPass| pass.numeric.as_ref().is_none_or(|numeric| numeric.shows(&outputs));
         let mut built = (Vec::new(), Vec::new());
         let mut failed = None;
-        let opaque = resolved.dx9_layers[opaque_layer as usize].iter().filter(shows).map(|pass| (pass, if pass.blend.is_some() { DECAL } else { OPAQUE }, false));
+        let opaque_passes: &[Dx9DrawPass] = if camouflaged {
+            // A material with no camo passes draws only its transparents
+            // while camouflaged (they replace its slot), or else keeps to
+            // the slots (left out here).
+            camo.get(index).and_then(Option::as_ref).map_or(&[][..], Vec::as_slice)
+        } else {
+            resolved.dx9_layers[opaque_layer as usize].as_slice()
+        };
+        let opaque = opaque_passes.iter().filter(shows).map(|pass| (pass, if pass.blend.is_some() { DECAL } else { OPAQUE }, false));
         let transparent = resolved.dx9_layers[Dx9Layer::Transparent as usize].iter().filter(shows).map(|pass| (pass, TRANSPARENT, true));
         let mut made = Vec::new();
         for (pass, entry, is_transparent) in opaque.chain(transparent) {
@@ -188,10 +296,33 @@ pub(in crate::app::model_preview) fn ce_object_scene(frame: &ModelGpuFrame) -> R
             parts.extend(transparent.iter().map(|&material| part(material, PartKind::Transparent, sort)));
         }
     }
+    if parts.is_empty() && left_out > 0 {
+        // Nothing of the model would draw: the GL preview draws it all
+        // through its slots, which the host's plain object draw stands for.
+        return Err(format!("none of the {left_out} visible batches has CE passes"));
+    }
     if left_out > 0 {
         notes.push(format!("{left_out} visible batches have no CE passes here and are left out"));
     }
-    let vertices = object_vertices(&frame.preview.vertices)?;
+    // `move_ce_flags`: each flag's vertices as its cloth stands now, over
+    // the loaded ones (`rewrite_vertices`: a run past the mesh is not
+    // written).
+    let moved = features.map(|slots| slots.feed.with_simulations(|simulations| simulations.move_flags(frame))).unwrap_or_default();
+    let vertices = if moved.is_empty() {
+        object_vertices(&frame.preview.vertices)?
+    } else {
+        let mut vertices = frame.preview.vertices.clone();
+        for (first, cloth) in moved {
+            if first + cloth.len() > vertices.len() {
+                continue;
+            }
+            for (vertex, (position, normal)) in vertices[first..].iter_mut().zip(cloth) {
+                vertex.position = position;
+                vertex.normal = normal;
+            }
+        }
+        object_vertices(&vertices)?
+    };
     let bounds = Aabb { min: frame.preview.bounds_min, max: frame.preview.bounds_max };
     let mesh = MeshDesc { layout, vertices: Arc::from(vertices), indices: Arc::from(frame.preview.indices.as_slice()), parts, streams: Vec::new(), bounds };
     let scene = Scene {
@@ -211,7 +342,7 @@ pub(in crate::app::model_preview) fn ce_object_scene(frame: &ModelGpuFrame) -> R
         constants: Default::default(),
         bounds,
     };
-    Ok(CeObjectScene { scene, materials, notes })
+    Ok(CeObjectScene { scene, materials, notes, sprites: None, flares: None })
 }
 
 impl CeObjectScene {
@@ -219,10 +350,38 @@ impl CeObjectScene {
         for (_, material) in &self.materials {
             material.register(cache);
         }
+        for material in self.sprites.iter().flat_map(|slots| &slots.materials) {
+            material.register(cache);
+        }
+        if let Some(flares) = &self.flares {
+            flares.register(cache);
+        }
     }
 
+    /// The model, and the sprite slots when the scene has them (they follow
+    /// the effects: no bounds to cull by).
     pub fn visible(&self) -> VisibleSet {
-        VisibleSet { instances: vec![(0, 1.0)], objects: Vec::new() }
+        VisibleSet { instances: (0..self.scene.instances.len() as u32).map(|instance| (instance, 1.0)).collect(), objects: Vec::new() }
+    }
+
+    /// [`Self::bake`] for a view `size` pixels across, with the object's
+    /// features: the sprite slots' feed stepped to `frame` and dealt its
+    /// runs, the passes lit by the lights the effects made this frame, and
+    /// the lens flares of the object's lights and of those (`draw_flares`).
+    pub(in crate::app::model_preview) fn bake_at(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
+        let points = self.sprites.as_ref().and_then(|slots| {
+            slots.feed.bake(frame, size[0]);
+            slots.feed.points()
+        });
+        if let Some(flares) = &self.flares {
+            let made: Vec<CeLight> = self
+                .sprites
+                .as_ref()
+                .map(|slots| slots.feed.with_simulations(|simulations| simulations.frame_lights.iter().map(|(_, _, light)| light.clone()).collect()))
+                .unwrap_or_default();
+            flares.feed.set(&ce_flare_quads(frame, &made));
+        }
+        self.bake_lit(frame, points.as_deref());
     }
 
     /// Every material's object values for `frame`, as `bind_dx9_uniforms`
@@ -230,6 +389,13 @@ impl CeObjectScene {
     /// the pose, outputs, change colours, functions and time, the camera's
     /// light where the light follows the camera, the owner's point lights.
     pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame) {
+        self.bake_lit(frame, None);
+    }
+
+    /// [`Self::bake`] with `points` in place of the frame's point lights
+    /// (`CePointBinds::now`: the effects' lights with the object's).
+    fn bake_lit(&self, frame: &ModelGpuFrame, points: Option<&[[[f32; 4]; CE_POINT_LIGHT_ROWS]]>) {
+        let points = points.unwrap_or(frame.ce.points.as_slice());
         for (index, material) in &self.materials {
             let object = frame.preview.materials.get(*index).map_or(0, |known| known.object);
             material.set_object(CeObjectValues {
@@ -240,7 +406,7 @@ impl CeObjectScene {
                 time: Some(frame.time),
                 active_camo: frame.active_camo,
                 light_direct: frame.light_follows_camera.then(|| frame.dx9_object_light().map(|value| -value)),
-                points: frame.ce.points.get(usize::from(object)).copied().unwrap_or_default(),
+                points: points.get(usize::from(object)).copied().unwrap_or_default(),
                 lighting: None,
                 sky: false,
                 object_functions: None,
@@ -254,16 +420,20 @@ impl CeObjectScene {
 mod tests {
     use super::*;
 
-    /// Cleared, copied, opaque, decals, then transparents back to front,
-    /// all into the LDR target; the copy goes into the frame's own target.
+    /// Cleared, copied, opaque, decals, transparents back to front, then the
+    /// sprites not sorted in, then the flares reading the depth, all into
+    /// the LDR target; the copy goes into the frame's own target.
     #[test]
     fn the_ce_object_frame_draws_into_the_ldr_target() {
         let frame = ce_object_frame([0.1, 0.2, 0.3]);
         let names: Vec<_> = frame.stages.iter().map(|stage| stage.name).collect();
-        assert_eq!(names, ["clear", "frame copy", "opaque", "decals", "transparents"]);
+        assert_eq!(names, ["clear", "frame copy", "opaque", "decals", "transparents", "sprites", "flares"]);
+        assert!(frame.stages[6].depth_read_only && frame.stages[6].entry == CE_OBJECT_FLARES, "the flares read the depth they are hidden by");
+        assert!(!frame.stages[5].depth_read_only);
         assert!(matches!(frame.stages[1].kind, StageKind::Copy { from: 1, to: 3 }));
         assert_eq!(frame.stages[4].order, DrawOrder::BackToFront);
-        assert_eq!((frame.stages[2].entry, frame.stages[3].entry, frame.stages[4].entry), (OPAQUE, DECAL, TRANSPARENT));
+        assert_eq!(frame.stages[5].order, DrawOrder::BackToFront, "ties keep the groups' own order");
+        assert_eq!((frame.stages[2].entry, frame.stages[3].entry, frame.stages[4].entry, frame.stages[5].entry), (OPAQUE, DECAL, TRANSPARENT, SPRITES));
         assert!(frame.stages.iter().skip(2).all(|stage| stage.targets.color == [TargetRef::Ldr]));
         assert_eq!(frame.targets[0].format, wgpu::TextureFormat::Rgba8Unorm, "the copy is the LDR target's format");
     }
@@ -324,9 +494,10 @@ mod gate {
     const DROPPED: [&str; 9] =
         ["ce.lights", "ce.antennas", "ce.effects", "ce.contrails", "ce.light_volumes", "ce.lightning", "ce.glows", "ce.flags", "ce.particle_systems"];
 
-    fn draw_scene(gpu: &Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, scene: &Scene, view: &View) -> (Vec<u8>, FrameStats) {
+    fn draw_scene(gpu: &Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, built: &CeObjectScene, view: &View) -> (Vec<u8>, FrameStats) {
         let targets = SceneTargets::new(gpu, SHOT_SIZE);
-        let visible = VisibleSet { instances: vec![(0, 1.0)], objects: Vec::new() };
+        let visible = built.visible();
+        let scene = &built.scene;
         let mut last = None;
         for _ in 0..8 {
             let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, desc, scene, &visible, caches, view, encoder, &targets));
@@ -396,7 +567,7 @@ mod gate {
             let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
             built.register(&mut caches.shaders);
             let desc = ce_object_frame(background);
-            let (ours, stats) = draw_scene(gpu, &mut caches, &desc, &built.scene, &view);
+            let (ours, stats) = draw_scene(gpu, &mut caches, &desc, &built, &view);
             eprintln!(
                 "NOTE {model}: {} draws, {} waiting, {} failed, {} without pass, {} layout mismatches, {} missing textures, errors {:?}",
                 stats.draws, stats.draws_waiting, stats.pipelines_failed, stats.parts_without_pass, stats.layout_mismatches, stats.missing_textures, stats.errors
@@ -415,7 +586,7 @@ mod gate {
             let mut turned = frame.clone();
             turned.camera.yaw += 0.3;
             built.bake(&turned);
-            let (control, _) = draw_scene(gpu, &mut caches, &desc, &built.scene, &View::from_model_camera(&turned.camera, SHOT_SIZE));
+            let (control, _) = draw_scene(gpu, &mut caches, &desc, &built, &View::from_model_camera(&turned.camera, SHOT_SIZE));
             built.bake(frame);
             let (control_union, control_matched) = drawn_match(&gl, &control, background_bytes);
             let control_drawn = control_matched as f64 / control_union.max(1) as f64;
@@ -436,6 +607,251 @@ mod gate {
             if control_drawn >= DRAWN_MATCH {
                 failures.push(format!("{model}: the turned control matched {:.2}%: the gate cannot tell a wrong picture", 100.0 * control_drawn));
             }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// A pixel's channels all within [`TOLERANCE`].
+    fn mismatched(gl: &[u8], wgpu: &[u8]) -> usize {
+        gl.as_chunks::<4>().0.iter().zip(wgpu.as_chunks::<4>().0.iter()).filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| f32::from(x.abs_diff(*y)) / 255.0 > TOLERANCE)).count()
+    }
+
+    /// One feature gate: `model` shot by the GL preview with `keep` among
+    /// [`DROPPED`] kept (and `tweak`'s options), against this frame with
+    /// the object's features (`ce_object_scene_with_features`, baked by
+    /// `bake_at`) and, the control, `control`'s scene with the feature off.
+    /// Passes when at least [`DRAWN_MATCH`] of the drawn pixels match and
+    /// the control mismatches at least 50 pixels and twice as many as the
+    /// feature picture does. Returns the failures.
+    fn feature_gate(
+        source: &crate::core::source::TagSource,
+        gpu: &Gpu,
+        (model, kind): (&str, &str),
+        keep: &[&str],
+        tweak: impl Fn(&mut ShotOptions),
+        control: impl Fn(&ModelGpuFrame) -> Result<CeObjectScene, String>,
+    ) -> Vec<String> {
+        let mut failures = Vec::new();
+        let shot = Shot { model: model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(kind.to_owned()) };
+        let mut options = ShotOptions::new(GameId::HaloCe);
+        options.dropped = DROPPED.iter().filter(|feature| !keep.contains(feature)).map(|feature| (*feature).to_owned()).collect();
+        tweak(&mut options);
+        let gl = shoot(source, &[(shot.clone(), options.clone())]).remove(0).pixels;
+        let loaded = shot_frame(source, &shot, &options);
+        let frame = &loaded.frame;
+        let label = format!("{model} {keep:?}");
+        let built = match ce_object_scene_with_features(frame) {
+            Ok(built) => built,
+            Err(why) => return vec![format!("{label}: the scene did not build: {why}")],
+        };
+        for note in &built.notes {
+            eprintln!("NOTE {label}: {note}");
+        }
+        let background = frame.background;
+        let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+        let desc = ce_object_frame(background);
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        built.register(&mut caches.shaders);
+        built.bake_at(frame, SHOT_SIZE);
+        let (runs, sprites, left_out) = built.sprites.as_ref().map_or((0, 0, 0), |slots| slots.feed.counts());
+        let (ours, stats) = draw_scene(gpu, &mut caches, &desc, &built, &view);
+        eprintln!(
+            "NOTE {label}: {runs} sprite runs ({sprites} sprites, {left_out} past the slots), {} draws, {} failed, errors {:?}",
+            stats.draws, stats.pipelines_failed, stats.errors
+        );
+        let off = match control(frame) {
+            Ok(off) => off,
+            Err(why) => return vec![format!("{label}: the control scene did not build: {why}")],
+        };
+        off.register(&mut caches.shaders);
+        off.bake(frame);
+        let (without, _) = draw_scene(gpu, &mut caches, &desc, &off, &view);
+        let background_bytes = background.map(|channel| (channel * 255.0).round() as u8);
+        let (union, matched) = drawn_match(&gl, &ours, background_bytes);
+        let drawn = matched as f64 / union.max(1) as f64;
+        let (ours_off, control_off) = (mismatched(&gl, &ours), mismatched(&gl, &without));
+        eprintln!("NOTE {label}: drawn {matched} of {union} ({:.2}%); {ours_off} pixels off; the feature off: {control_off} pixels off", 100.0 * drawn);
+        if stats.pipelines_failed > 0 || !stats.errors.is_empty() {
+            failures.push(format!("{label}: {} pipelines failed: {:?}", stats.pipelines_failed, stats.errors));
+        }
+        if drawn < DRAWN_MATCH {
+            failures.push(format!("{label}: {:.2}% of drawn pixels match, under {:.0}%", 100.0 * drawn, 100.0 * DRAWN_MATCH));
+        }
+        if control_off < 50 || control_off < 2 * ours_off {
+            failures.push(format!("{label}: the feature off is {control_off} pixels off against {ours_off}: the gate cannot see the feature"));
+        }
+        failures
+    }
+
+    /// Kit objects that each show one feature, against the GL preview: an
+    /// antenna (the scorpion's), a glow (the energy sword's), a light volume
+    /// (the baton's), lightning and an effect (the monitor's tendril and
+    /// glow rings), attached particle systems (the steam jets), a flag (the
+    /// flag's cloth, settled and stepped); and Active Camo (the cyborg). The
+    /// control of each is the same frame with the feature off.
+    #[test]
+    fn ce_object_features_match_the_gl_preview() {
+        let Some(source) = kit_source(GameId::HaloCe) else {
+            eprintln!("ce_object_features_match_the_gl_preview: kit skipped (no Halo CE kit)");
+            return;
+        };
+        let Some(gpu) = device::gpu_for("ce_object_features_match_the_gl_preview") else {
+            return;
+        };
+        let at = |time: f32| move |options: &mut ShotOptions| options.time = time;
+        let mut failures = Vec::new();
+        let features: [((&str, &str), &str, f32); 7] = [
+            (("vehicles\\scorpion\\scorpion", "vehicle"), "ce.antennas", 0.0),
+            (("weapons\\energy sword\\energy sword", "weapon"), "ce.glows", 2.0),
+            (("scenery\\baton\\baton", "scenery"), "ce.light_volumes", 0.0),
+            (("characters\\monitor\\monitor", "biped"), "ce.lightning", 0.5),
+            (("characters\\monitor\\monitor", "biped"), "ce.effects", 2.0),
+            (("scenery\\emitters\\steam jets\\steam jets", "scenery"), "ce.particle_systems", 3.0),
+            (("weapons\\flag\\flag", "weapon"), "ce.flags", 1.0),
+        ];
+        for (object, feature, time) in features {
+            failures.extend(feature_gate(&source, gpu, object, &[feature], at(time), ce_object_scene));
+        }
+        // Active Camo: the camo layer in place of the opaque one; the control
+        // draws the frame uncamouflaged.
+        let camo = |options: &mut ShotOptions| options.camo = true;
+        let uncamouflaged = |frame: &ModelGpuFrame| {
+            let mut plain = frame.clone();
+            plain.active_camo = false;
+            ce_object_scene(&plain)
+        };
+        failures.extend(feature_gate(&source, gpu, ("characters\\cyborg\\cyborg", "biped"), &[], camo, uncamouflaged));
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// Kit objects whose `light` attachments name a lens flare (SW-SP): the
+    /// landing beacons', the banshee's cockpit and wing lights, the plasma
+    /// grenade's; each at the time it is shot.
+    const FLARE_OBJECTS: [((&str, &str), f32); 4] = [
+        (("scenery\\landing beacon\\landing beacon", "scenery"), 0.0),
+        (("scenery\\blue landing beacon\\blue landing beacon", "scenery"), 0.0),
+        (("vehicles\\banshee\\banshee", "vehicle"), 0.0),
+        (("weapons\\plasma grenade\\plasma grenade", "equipment"), 0.0),
+    ];
+
+    /// The fewest pixels the flares must change for their gate to judge
+    /// them.
+    const MIN_FLARE_PIXELS: usize = 100;
+
+    /// The share of `pixels` where `ours` is within [`TOLERANCE`] of `gl`.
+    fn match_over(gl: &[u8], ours: &[u8], pixels: &[usize]) -> f64 {
+        let within = |at: usize| gl[at * 4..at * 4 + 4].iter().zip(&ours[at * 4..at * 4 + 4]).all(|(x, y)| f32::from(x.abs_diff(*y)) / 255.0 <= TOLERANCE);
+        pixels.iter().filter(|&&at| within(at)).count() as f64 / pixels.len().max(1) as f64
+    }
+
+    /// One object's flare gate: the GL preview's picture with its lights
+    /// kept (every other CE feature dropped) against this frame with the
+    /// flares (`ce_object_scene_with_features`, `bake_at`). Passes when at
+    /// least [`DRAWN_MATCH`] of the drawn pixels match, and over the pixels
+    /// the flares change (ours against the same frame without the flare
+    /// stage, at least [`MIN_FLARE_PIXELS`]) ours match at least as well and
+    /// the flare-less control does not, nor the picture from a camera turned
+    /// 0.3 radians. `Ok(false)` when the object draws no flare to judge
+    /// (none lit, or all hidden), said.
+    fn flare_gate(source: &crate::core::source::TagSource, gpu: &Gpu, (model, kind): (&str, &str), time: f32) -> Result<bool, Vec<String>> {
+        let label = format!("{model} flares");
+        let shot = Shot { model: model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(kind.to_owned()) };
+        let mut options = ShotOptions::new(GameId::HaloCe);
+        options.dropped = DROPPED.iter().filter(|feature| **feature != "ce.lights").map(|feature| (*feature).to_owned()).collect();
+        options.time = time;
+        let loaded = shot_frame(source, &shot, &options);
+        let frame = &loaded.frame;
+        let built = ce_object_scene_with_features(frame).map_err(|why| vec![format!("{label}: the scene did not build: {why}")])?;
+        built.bake_at(frame, SHOT_SIZE);
+        let (runs, quads, left_out) = built.flares.as_ref().map_or((0, 0, 0), |flares| flares.feed.counts());
+        eprintln!("NOTE {label}: {} lights, {runs} flare runs ({quads} sprites, {left_out} past the slots)", frame.preview.ce.lights.len());
+        if quads == 0 {
+            eprintln!("NOTE {label}: no flare sprite at t={time}: not gated");
+            return Ok(false);
+        }
+        let gl = shoot(source, &[(shot.clone(), options.clone())]).remove(0).pixels;
+        let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+        let desc = ce_object_frame(frame.background);
+        let mut off = desc.clone();
+        off.stages.retain(|stage| stage.name != CE_OBJECT_FLARES_STAGE);
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        built.register(&mut caches.shaders);
+        let (ours, stats) = draw_scene(gpu, &mut caches, &desc, &built, &view);
+        let (without, _) = draw_scene(gpu, &mut caches, &off, &built, &view);
+        let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
+        let (union, matched) = drawn_match(&gl, &ours, background);
+        let drawn = matched as f64 / union.max(1) as f64;
+        let tolerance = (TOLERANCE * 255.0).floor() as u8;
+        let feature: Vec<usize> =
+            (0..ours.len() / 4).filter(|&at| ours[at * 4..at * 4 + 4].iter().zip(&without[at * 4..at * 4 + 4]).any(|(x, y)| x.abs_diff(*y) > tolerance)).collect();
+        let (on_match, off_match) = (match_over(&gl, &ours, &feature), match_over(&gl, &without, &feature));
+        let mut turned = frame.clone();
+        turned.camera.yaw += 0.3;
+        built.bake_at(&turned, SHOT_SIZE);
+        let (control, _) = draw_scene(gpu, &mut caches, &desc, &built, &View::from_model_camera(&turned.camera, SHOT_SIZE));
+        built.bake_at(frame, SHOT_SIZE);
+        let (control_union, control_matched) = drawn_match(&gl, &control, background);
+        let control_drawn = control_matched as f64 / control_union.max(1) as f64;
+        eprintln!(
+            "NOTE {label}: {} draws, {} failed, errors {:?}; drawn {matched} of {union} ({:.2}%); the flares change {} pixels: ours {:.2}%, without them {:.2}%; turned control {:.2}%",
+            stats.draws,
+            stats.pipelines_failed,
+            stats.errors,
+            100.0 * drawn,
+            feature.len(),
+            100.0 * on_match,
+            100.0 * off_match,
+            100.0 * control_drawn
+        );
+        if feature.len() < MIN_FLARE_PIXELS {
+            eprintln!("NOTE {label}: the flares change only {} pixels, under {MIN_FLARE_PIXELS} (hidden or faint): not gated", feature.len());
+            return Ok(false);
+        }
+        let mut failures = Vec::new();
+        if stats.pipelines_failed > 0 || !stats.errors.is_empty() {
+            failures.push(format!("{label}: {} pipelines failed: {:?}", stats.pipelines_failed, stats.errors));
+        }
+        if drawn < DRAWN_MATCH {
+            failures.push(format!("{label}: {:.2}% of drawn pixels match, under {:.0}%", 100.0 * drawn, 100.0 * DRAWN_MATCH));
+        }
+        if on_match < DRAWN_MATCH {
+            failures.push(format!("{label}: {:.2}% of the pixels the flares change match, under {:.0}%", 100.0 * on_match, 100.0 * DRAWN_MATCH));
+        }
+        if off_match >= DRAWN_MATCH {
+            failures.push(format!("{label}: without the flares {:.2}% of their pixels match: the gate cannot tell them", 100.0 * off_match));
+        }
+        if control_drawn >= DRAWN_MATCH {
+            failures.push(format!("{label}: the turned control matched {:.2}%: the gate cannot tell a wrong picture", 100.0 * control_drawn));
+        }
+        if failures.is_empty() { Ok(true) } else { Err(failures) }
+    }
+
+    /// The object lights' lens flares (SW-SP, `draw_flares`) against the GL
+    /// preview, on every [`FLARE_OBJECTS`] object that draws one (none is a
+    /// failure: the gate would see nothing).
+    #[test]
+    fn ce_object_flares_match_the_gl_preview() {
+        let Some(source) = kit_source(GameId::HaloCe) else {
+            eprintln!("ce_object_flares_match_the_gl_preview: kit skipped (no Halo CE kit)");
+            return;
+        };
+        let Some(gpu) = device::gpu_for("ce_object_flares_match_the_gl_preview") else {
+            return;
+        };
+        let (mut failures, mut gated) = (Vec::new(), 0);
+        for (object, time) in FLARE_OBJECTS {
+            match flare_gate(&source, gpu, object, time) {
+                Ok(true) => gated += 1,
+                Ok(false) => {}
+                Err(why) => {
+                    gated += 1;
+                    failures.extend(why);
+                }
+            }
+        }
+        eprintln!("NOTE flares: {gated} of {} objects gated", FLARE_OBJECTS.len());
+        if gated == 0 {
+            failures.push("no candidate object draws a lens flare: the gate saw nothing".to_owned());
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }

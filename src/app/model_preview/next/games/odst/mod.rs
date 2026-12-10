@@ -18,6 +18,7 @@
 
 pub mod camera_fx;
 pub mod frame;
+pub mod object_frame;
 pub mod objects;
 pub mod shaders;
 pub mod stipple;

@@ -5,6 +5,7 @@
 pub mod desc;
 pub mod executor;
 pub mod plain;
+pub mod plain_object;
 pub mod sort;
 
 pub use desc::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetRef, TargetSet};

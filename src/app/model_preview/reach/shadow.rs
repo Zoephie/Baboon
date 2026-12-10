@@ -6,10 +6,16 @@ use blam_tags::TagFile;
 use crate::app::model_preview::common::fields::{has_flag, object_block};
 use crate::app::model_preview::common::math::{cross, dot, unit_or_unchanged};
 
-/// `c_rasterizer_states`' shadow generate biases when the model sets none
-/// (MCC .data 0x1420305C0/C4).
-const DEFAULT_DEPTH_BIAS: f32 = 0.003;
+/// `model_postprocess`' biases for a model whose `shadow slope scale bias` is
+/// 0 (X 0x831E9CF8, MCC reach_tag_test 0x140283E60): 0.002 and 1.414. The
+/// slope is never 0 after it, so `render_third_person_shadows` (X
+/// 0x82735130) always takes the model's pair over `c_rasterizer_states`'
+/// own defaults (MCC .data 0x1420305C0/C4, 0.003).
+const DEFAULT_DEPTH_BIAS: f32 = 0.002;
 const DEFAULT_SLOPE_BIAS: f32 = 1.414;
+/// `model_postprocess` turns a set slope from the field's degrees into the
+/// radians the device's slope-scaled bias takes (81° → 1.414).
+const DEGREES_TO_RADIANS: f32 = std::f32::consts::PI / 180.0;
 /// MCC's high quality shadows: twice the resolution.
 const HIGH_QUALITY: i32 = 2;
 /// The shadow surface MCC's resolutions are a share of.
@@ -37,13 +43,14 @@ pub(crate) fn reach_shadow_caster(object: &TagFile, model: &TagFile) -> Option<R
         .unwrap_or_default();
     let group = object.group().tag.to_be_bytes();
     casts(&mode, group).then_some(())?;
-    // `render_third_person_shadows`: the model's own pair, if it sets a slope.
+    // `render_third_person_shadows`: the model's own pair as
+    // `model_postprocess` left it (a set slope in radians).
     let root = model.root();
     let slope = root.read_real("shadow slope scale bias").unwrap_or(0.0);
     Some(if slope != 0.0 {
         ReachShadowCaster {
             depth_bias: root.read_real("shadow depth compare bias").unwrap_or(0.0),
-            slope_bias: slope,
+            slope_bias: slope * DEGREES_TO_RADIANS,
         }
     } else {
         ReachShadowCaster {
@@ -297,8 +304,10 @@ mod tests {
         );
     }
 
-    /// With `BLAM_TEST_HREK`: the Spartan casts on its model's own biases,
-    /// and the assault rifle, a weapon left at `default`, does not.
+    /// With `BLAM_TEST_HREK`: the Spartan casts on its model's own biases
+    /// (its slope's 81° handed over as 1.414 rad, `model_postprocess`; the
+    /// raw 81 is the control), and the assault rifle, a weapon left at
+    /// `default`, does not.
     #[test]
     fn the_kits_spartan_casts_and_its_rifle_does_not() {
         use crate::app::export::geometry::load_referenced_tag_from_source;
@@ -313,13 +322,10 @@ mod tests {
             &load(spartan, "biped", b"bipd"),
             &load(spartan, "model", b"hlmt"),
         );
-        assert_eq!(
-            caster,
-            Some(ReachShadowCaster {
-                depth_bias: 0.002,
-                slope_bias: 81.0
-            })
-        );
+        let caster = caster.expect("the spartan casts");
+        assert_eq!(caster.depth_bias, 0.002);
+        assert!((caster.slope_bias - 1.413_716_7).abs() < 1e-5, "{}", caster.slope_bias);
+        assert_ne!(caster.slope_bias, 81.0, "the raw degrees: the control");
         let rifle = "objects\\weapons\\rifle\\assault_rifle\\assault_rifle";
         assert_eq!(
             reach_shadow_caster(

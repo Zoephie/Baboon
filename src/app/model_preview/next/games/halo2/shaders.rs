@@ -28,9 +28,21 @@
 //!   from `gl_Position` afterwards (the texaccum and frame-copy reads) so
 //!   read top-down texture coordinates, as wgpu's targets are.
 //!
-//! Refused: a decorator's own vertex source, PRT stages (their cluster
-//! stream is not in the object mesh), and the shadow stages (their matrix is
-//! the GL preview's self shadow, not ported).
+//! - **PRT** (SW-H2b): the PRT stages' cluster and weights inputs are rows
+//!   of [`H2_ATTRIBUTES`] (`TEXCOORD1`, `TEXCOORD2`: the level's world
+//!   lightmap inputs' locations, which no object stage reads), fed by the
+//!   object mesh's PRT stream (`materials::h2_prt_stream`). The level path
+//!   ([`level_pass_stages`]) refuses them: the level vertex carries no PRT
+//!   stream.
+//! - **Self shadow** (SW-H2b, `dx9::shadow`): the caster's own clip write
+//!   (`gl_Position = u_shadow_matrix * …`, after the camera's) goes through
+//!   [`BABOON_SHADOW_CLIP`] (reversed depth, the y turn) into the shadow
+//!   map; the mask's read of the map is turned back into GL's depth
+//!   ([`SHADOW_MASK_READ`]), the map storing reversed depth.
+//! - **Gel mask** (`h2/shaders/gel_mask.frag`): its output `color` gets
+//!   location 0.
+//!
+//! Refused: a decorator's own vertex source and Halo CE's stages.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -64,7 +76,11 @@ pub const H2_VARYINGS: [(&str, &str); 11] = [
 /// The last three are the level's world lightmap stages' (LV-2,
 /// `h2::shader::level_resolve`): the lightmap UV, the incident radiosity and
 /// the bucket colour, which `structure::h2_level_layout` lays out.
-pub const H2_ATTRIBUTES: [(&str, &str); 10] = [
+/// The last two are the PRT stages' cluster and weights (`dx9/stage/shaders/
+/// prt.glsl`, the GL preview's attributes 14 and 15, fed by `H2PrtStream`),
+/// at the level's lightmap UV and radiosity locations, which no object stage
+/// reads (SW-H2b; SW-H2 renamed them in `materials` instead).
+pub const H2_ATTRIBUTES: [(&str, &str); 12] = [
     ("a_position", "POSITION0"),
     ("a_normal", "NORMAL0"),
     ("a_texcoord", "TEXCOORD0"),
@@ -75,6 +91,8 @@ pub const H2_ATTRIBUTES: [(&str, &str); 10] = [
     ("a_lightmap_texcoord", "TEXCOORD1"),
     ("a_incident_radiosity", "TEXCOORD2"),
     ("a_lightmap_color", "COLOR0"),
+    ("a_prt_cluster", "TEXCOORD1"),
+    ("a_prt_weights", "TEXCOORD2"),
 ];
 
 /// The header the executor writes first in every block
@@ -114,6 +132,30 @@ vec4 baboon_clip(vec3 p) {
 }
 ";
 
+/// What the self-shadow caster's clip write goes through (SW-H2b): the GL
+/// preview's orthographic light clip (`dx9::shadow::shadow_matrix`, `w` 1)
+/// with GL's window depth `(z + 1) / 2` stored reversed, `(w − z) / 2`, so
+/// the caster's `LessOrEqual` (reversed `GreaterEqual`) over a map cleared
+/// to 0 keeps the nearest, and the renderer's y turn, so the map's rows lie
+/// as GL's (row 0 at the light's bottom, read at `v` 0).
+pub const BABOON_SHADOW_CLIP: &str = "\
+vec4 baboon_shadow_clip(vec4 clip) {
+    clip.z = (clip.w - clip.z) * 0.5;
+    clip.y = -clip.y;
+    return clip;
+}
+";
+
+/// The caster stage's clip write, as `Dx9VertexStage::ShadowCaster` writes it.
+pub const SHADOW_CASTER_WRITE: &str = "gl_Position = u_shadow_matrix * vec4(position, 1.0);";
+
+/// The mask's read of the map (`dx9/passes/shaders/shadow_mask.frag`), and
+/// what replaces it: the map holds reversed depth, the mask compares GL's.
+pub const SHADOW_MASK_READ: (&str, &str) = ("texture(u_shadow_map, place.xy).r", "(1.0 - texture(u_shadow_map, place.xy).r)");
+
+/// The gel mask's output (`h2/shaders/gel_mask.frag`), and its placed form.
+pub const GEL_MASK_OUTPUT: (&str, &str) = ("out vec4 color;", "layout(location = 0) out vec4 color;");
+
 /// A pass's two stages and the one interface they share.
 #[derive(Debug, Clone)]
 pub struct H2Stages {
@@ -125,8 +167,6 @@ pub struct H2Stages {
 /// Why `stage` cannot be drawn on wgpu yet, if it cannot.
 pub fn refused_stage(stage: Dx9VertexStage) -> Option<&'static str> {
     match stage {
-        Dx9VertexStage::Prt | Dx9VertexStage::PrtDetail => Some("a PRT stage (its cluster stream is not ported)"),
-        Dx9VertexStage::ShadowCaster | Dx9VertexStage::ShadowMask => Some("a self-shadow stage (not ported)"),
         Dx9VertexStage::Decorator(_) => Some("a decorator's own vertex source (not ported)"),
         _ if is_ce(stage) => Some("a Halo CE stage"),
         _ => None,
@@ -161,7 +201,27 @@ pub fn pass_stages(pass: &Dx9DrawPass) -> Result<H2Stages, String> {
     if pass.vertex_source.is_some() {
         return Err(format!("{:?}: a vertex stage translated from its tag (not ported)", pass.stage));
     }
-    link(&pass.stage.source(PASS_GLSL_VERSION), pass.fragment.glsl())
+    let mut vertex = pass.stage.source(PASS_GLSL_VERSION);
+    let mut pixel = pass.fragment.glsl().to_string();
+    match pass.stage {
+        Dx9VertexStage::ShadowCaster => {
+            if vertex.matches(SHADOW_CASTER_WRITE).count() != 1 {
+                return Err("the shadow caster's clip write is not the GL preview's".to_owned());
+            }
+            vertex = vertex.replace(SHADOW_CASTER_WRITE, "gl_Position = baboon_shadow_clip(u_shadow_matrix * vec4(position, 1.0));");
+        }
+        Dx9VertexStage::ShadowMask => {
+            if pixel.matches(SHADOW_MASK_READ.0).count() != 1 {
+                return Err("the shadow mask's map read is not the GL preview's".to_owned());
+            }
+            pixel = pixel.replace(SHADOW_MASK_READ.0, SHADOW_MASK_READ.1);
+        }
+        _ => {}
+    }
+    if pixel.contains("uniform sampler2D u_gel_map;") {
+        pixel = pixel.replace(GEL_MASK_OUTPUT.0, GEL_MASK_OUTPUT.1);
+    }
+    link(&vertex, &pixel)
 }
 
 /// A level pass (LV-2) as linked wgpu stages: [`pass_stages`], and a world
@@ -170,6 +230,9 @@ pub fn pass_stages(pass: &Dx9DrawPass) -> Result<H2Stages, String> {
 /// `clip_position` like every written-out stage); a decorator's translated
 /// stage through [`link_translated`].
 pub fn level_pass_stages(pass: &Dx9DrawPass) -> Result<H2Stages, String> {
+    if matches!(pass.stage, Dx9VertexStage::Prt | Dx9VertexStage::PrtDetail) {
+        return Err(format!("{:?}: a PRT stage (the level vertex carries no PRT stream)", pass.stage));
+    }
     match pass.vertex_source.as_deref() {
         Some(source) if source.starts_with("#version") && source.contains("gl_Position = clip_position(") => {
             if let Some(why) = refused_stage(pass.stage) {
@@ -270,6 +333,9 @@ fn vertex_parts(gl: &str) -> Result<VertexParts, String> {
         }
         if code.starts_with("void main()") {
             parts.body.push_str(BABOON_CLIP);
+            if gl.contains("baboon_shadow_clip(") {
+                parts.body.push_str(BABOON_SHADOW_CLIP);
+            }
             mains += 1;
         }
         if line.contains("gl_Position = clip_position(") {
@@ -537,10 +603,11 @@ mod tests {
     /// two types are refused.
     #[test]
     fn what_cannot_link_is_refused() {
-        assert!(link(&VERTEX.replace("a_texcoord", "a_prt_weights"), PIXEL).is_err());
+        assert!(link(&VERTEX.replace("a_texcoord", "a_bucket_weights"), PIXEL).is_err());
         assert!(link(&VERTEX.replace("gl_Position = clip_position(position);", "gl_Position = vec4(position, 1.0);"), PIXEL).is_err());
         assert!(link(&VERTEX.replace("uniform vec3 u_center;", "uniform vec3 u_center;\nuniform vec3 c1;"), PIXEL).is_err());
-        assert!(refused_stage(Dx9VertexStage::Prt).is_some() && refused_stage(Dx9VertexStage::Lightmap).is_none());
+        assert!(refused_stage(Dx9VertexStage::CeModel).is_some() && refused_stage(Dx9VertexStage::Lightmap).is_none());
+        assert!(refused_stage(Dx9VertexStage::Prt).is_none() && refused_stage(Dx9VertexStage::ShadowMask).is_none(), "SW-H2b links PRT and the self shadow");
     }
 
     /// A world lightmap stage (LV-2) links with its three extra attributes
@@ -624,6 +691,46 @@ mod tests {
         eprintln!("NOTE {linked} decorator classifications linked and valid");
     }
 
+    /// The self shadow's stages (SW-H2b) link from the GL preview's own
+    /// text: the caster's clip write goes through `baboon_shadow_clip`
+    /// (defined before `main`), the mask reads the map turned back into GL's
+    /// depth, and both validate in naga; the gel mask's output is placed.
+    /// The controls: a caster whose write is not the GL preview's, and a
+    /// mask whose read is not, are refused; the shadow clip stores GL's
+    /// near (`z` −1) as reversed 1 and far as 0.
+    #[test]
+    fn self_shadow_and_gel_stages_link_and_validate() {
+        use crate::app::model_preview::dx9::passes::dx9_shadow_passes;
+        use crate::core::hlsl::emit::Stage;
+        use crate::core::hlsl::wgpu_tests::naga_check;
+        let [(_, caster), (_, mask)] = dx9_shadow_passes();
+        let linked = pass_stages(&caster).unwrap_or_else(|why| panic!("caster: {why}"));
+        let StageSource::Glsl { source: vertex, .. } = &linked.vertex.source else { panic!("GLSL") };
+        assert!(vertex.contains("gl_Position = baboon_shadow_clip(u_shadow_matrix * vec4(position, 1.0));"), "{vertex}");
+        assert!(vertex.find("vec4 baboon_shadow_clip(").unwrap() < vertex.find("void main()").unwrap());
+        assert!(linked.interface.block.as_ref().unwrap().members.iter().any(|m| m.name == "u_shadow_matrix"));
+        validate(&linked).unwrap_or_else(|why| panic!("caster: {why}"));
+        let linked = pass_stages(&mask).unwrap_or_else(|why| panic!("mask: {why}"));
+        let StageSource::Glsl { source: pixel, .. } = &linked.fragment.source else { panic!("GLSL") };
+        assert!(pixel.contains(SHADOW_MASK_READ.1), "{pixel}");
+        assert!(linked.interface.textures.iter().any(|t| t.name == "u_shadow_map"));
+        validate(&linked).unwrap_or_else(|why| panic!("mask: {why}"));
+        let StageSource::Glsl { source: plain, .. } = &pass_stages(&mask).unwrap().vertex.source else { panic!("GLSL") };
+        assert!(!plain.contains("vec4 baboon_shadow_clip("), "only the caster carries the shadow clip");
+        let (_, gel) = crate::app::model_preview::h2::lighting::gel_mask_pass();
+        let linked = pass_stages(&gel).unwrap_or_else(|why| panic!("gel mask: {why}"));
+        let StageSource::Glsl { source: pixel, .. } = &linked.fragment.source else { panic!("GLSL") };
+        assert!(pixel.contains(GEL_MASK_OUTPUT.1), "{pixel}");
+        validate(&linked).unwrap_or_else(|why| panic!("gel mask: {why}"));
+        naga_check(pixel, Stage::Pixel).unwrap();
+        // The controls: a mask that reads no map is not the GL preview's.
+        let wrong = Dx9DrawPass::new(Dx9VertexStage::ShadowMask, String::from("#version 330\nvoid main() {}\n"), mask.depth);
+        assert!(pass_stages(&wrong).is_err());
+        let clip = |z: f32| (1.0 - z) * 0.5;
+        assert_eq!((clip(-1.0), clip(1.0)), (1.0, 0.0));
+        assert!(BABOON_SHADOW_CLIP.contains("clip.z = (clip.w - clip.z) * 0.5;") && BABOON_SHADOW_CLIP.contains("clip.y = -clip.y;"));
+    }
+
     /// The fix-up: under `GlFixup` near (z = -w) lands on 1 and far on 0; a
     /// positive GL bias (farther) lowers reversed depth by the same amount.
     #[test]
@@ -653,8 +760,21 @@ mod tests {
         let (mut linked, mut refused, mut failures) = (0usize, 0usize, Vec::new());
         let mut seen = std::collections::HashSet::new();
         // The layers the object frame draws (both lighting looks).
-        let mut layers: Vec<_> = h2_object_layers(H2FrameOptions { default_lights: true, prt: false }).into_iter().map(|(layer, _)| layer).collect();
-        layers.push(crate::app::model_preview::dx9::passes::Dx9Layer::ObjectLightmap);
+        use crate::app::model_preview::dx9::passes::Dx9Layer;
+        let mut layers: Vec<_> = h2_object_layers(H2FrameOptions { default_lights: true, prt: false, self_shadow: false }).into_iter().map(|(layer, _)| layer).collect();
+        // The object path's lightmap, and SW-H2b's: PRT, the self shadow, the
+        // gel lights and the bloom layers.
+        layers.extend([
+            Dx9Layer::ObjectLightmap,
+            Dx9Layer::Prt,
+            Dx9Layer::ShadowCaster,
+            Dx9Layer::ShadowMask,
+            Dx9Layer::GelMask,
+            Dx9Layer::LightGel,
+            Dx9Layer::LightFrustum,
+            Dx9Layer::Bloom,
+            Dx9Layer::HologramBloom,
+        ]);
         for (model, kind) in super::super::object_frame::GATE_OBJECTS {
             let frame = super::super::object_frame::tests::kit_frame(&source, model, kind);
             for material in frame.textures.as_ref().unwrap().iter() {

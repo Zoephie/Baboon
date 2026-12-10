@@ -1,10 +1,19 @@
 //! Hosting in egui: the renderer installed from egui's wgpu render state,
-//! the panel that replaces the GL preview's under wgpu, and its viewport
-//! (route A: a paint callback rendering into the renderer's own targets).
-//! Owned by B-4.
+//! the scenario panel that replaces the GL preview's under wgpu, and its
+//! viewport (route A: a paint callback rendering into the renderer's own
+//! targets). Owned by B-4.
+//!
+//! Every other previewable tag keeps the GL preview's panel under wgpu, its
+//! picture drawn by [`object_view`] through the per-game object frames
+//! ([`object_draws`]) in place of the GL paint callback (SW-1).
 
 pub mod egui;
+#[cfg(all(test, any(target_os = "macos", windows)))]
+mod object_gate;
+pub mod object_draws;
+pub mod object_view;
 pub mod panel;
+pub mod snapshot;
 pub mod state;
 pub mod viewport;
 

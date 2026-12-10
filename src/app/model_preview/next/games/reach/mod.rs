@@ -17,6 +17,7 @@ pub mod lightmaps;
 pub mod lights;
 pub mod materials;
 pub mod object_frame;
+pub mod object_features;
 pub mod objects;
 pub mod patchy;
 pub mod patchy_fog;

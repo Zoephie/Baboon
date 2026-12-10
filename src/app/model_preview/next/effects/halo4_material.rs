@@ -442,7 +442,7 @@ fn map_sampler(texture: &Gen3Texture, array: bool) -> SamplerState {
 
 /// The sampler states the material's maps share slots by: each map named
 /// with the id of its (flat) sampler state.
-fn sampler_groups(textures: &[Gen3Texture]) -> Vec<(String, u32)> {
+pub(in crate::app::model_preview) fn sampler_groups(textures: &[Gen3Texture]) -> Vec<(String, u32)> {
     let mut states: Vec<SamplerState> = Vec::new();
     textures
         .iter()
@@ -460,7 +460,7 @@ fn sampler_groups(textures: &[Gen3Texture]) -> Vec<(String, u32)> {
 /// The texture binding `name` of `kind` reads (`H4EffectGl::bind_textures`):
 /// the frame's depth for the soft fade (the placeholder without one), the
 /// material's map, or the fallback.
-fn bound_texture(textures: &[Gen3Texture], name: &str, kind: InterfaceTextureKind, depth: Option<TargetRef>) -> MaterialTexture {
+pub(in crate::app::model_preview) fn bound_texture(textures: &[Gen3Texture], name: &str, kind: InterfaceTextureKind, depth: Option<TargetRef>) -> MaterialTexture {
     if name.starts_with("psDepthSampler") {
         return match depth {
             Some(target) => MaterialTexture::frame(target, SamplerState::point_clamp()),
@@ -843,6 +843,13 @@ impl H4Feed {
                 (None, StorageData::new(Arc::from(state_bytes(None, capacity).0)))
             }
         }
+    }
+
+    /// Forget the draws kept for the last view, so the next ask builds them
+    /// again from the set (after the set is run to a later time: the object
+    /// view's bake, SW-H4b).
+    pub fn invalidate(&self) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).view = None;
     }
 
     /// Particles past their slots' capacity at the last view drawn.

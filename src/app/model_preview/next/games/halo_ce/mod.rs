@@ -22,6 +22,7 @@ pub mod level_objects;
 pub mod level_view;
 pub mod materials;
 pub mod object_frame;
+pub mod object_sprites;
 pub mod receivers;
 pub mod shadows;
 pub mod sky_animation;

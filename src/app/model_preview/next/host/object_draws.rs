@@ -1,0 +1,637 @@
+//! What the object view draws for a frame of the GL preview (SW-1): the
+//! game's object frame (`next/games/*/object_frame.rs`) when the GL preview
+//! would draw the game's passes, else SW-2's plain look, then SW-2's
+//! overlays; and the key that says when they must be built again.
+//!
+//! The choice follows the GL preview's: `renderer::game::Route::of` picks
+//! the drawing by the preview's game (Halo 3 and ODST share one; a gen3 tag
+//! of no game draws as Halo 3's; anything else of no game, Chimp's meshes and
+//! Campaign Evolved, draws plainly), and each game draws its own passes only
+//! with Game Shaders on, the materials resolved and a textured look. Every
+//! other look is the plain one.
+//!
+//! Each game's builder and frame is called as its gate calls it (the scene
+//! for `DepthConvention::GlFixup`, the view from the model camera), so what
+//! the gates prove of the frames holds here: Halo 3's (and ODST's) featured
+//! frame with decals, the object's lights and the bloom (SW-H3's
+//! `halo3_featured_object_frame`), the Halo 3 and Reach composites at the
+//! default screen settings, Halo 4's at the default settings with the
+//! preview's grading volume.
+//!
+//! The plain look is SW-2's `plain_object_frame` over `plain_object_scene`.
+//! Over a game's frame SW-2's helpers draw as a second draw on the plain
+//! scene (`helper_stages`: the wireframe over, the collision and physics
+//! overlays, the material editor's hover), depth-tested against the game's
+//! depth, which the targets keep between the two. With the grid shown the
+//! grid draws there too, first [differs from GL, which lays the grid before
+//! the game's passes and the composite over it: here a translucent part
+//! that lays no depth has the grid drawn over it].
+
+use std::sync::{Arc, PoisonError, RwLock};
+
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::data::RenderModelPreview;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage};
+use crate::app::model_preview::next::camera::projection::DepthConvention;
+use crate::app::model_preview::next::games::halo2::object_frame::{H2ObjectScene, h2_object_scene_with};
+use crate::app::model_preview::next::games::halo3::materials::{Halo3MaterialExtras, Halo3PassLight};
+use crate::app::model_preview::next::games::halo3::object_features::{Halo3ObjectFeatures, halo3_featured_object_frame, halo3_frame_lights, halo3_object_particles};
+use crate::app::model_preview::next::effects::layer::EffectsLayer;
+use crate::app::model_preview::next::camera::View;
+use crate::app::model_preview::next::stages::TargetRef;
+use crate::app::model_preview::common::camera::eye_position;
+use crate::app::model_preview::next::games::halo3::object_frame::{CompositeSettings, Halo3ObjectScene, halo3_object_scene_with};
+use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
+use crate::app::model_preview::next::games::halo4::object_frame::{H4CompositeSettings, H4ObjectScene, h4_object_scene};
+use crate::app::model_preview::next::games::halo4::shaders::H4Shaders;
+use crate::app::model_preview::next::games::halo_ce::object_frame::{CeObjectScene, ce_object_frame, ce_object_scene_after};
+use crate::app::model_preview::next::games::reach::object_features::{ObjectFeatureSwitches, ReachObjectFeatures};
+use crate::app::model_preview::next::games::reach::object_frame::{ReachCompositeSettings, ReachObjectScene, reach_object_scene};
+use crate::app::model_preview::next::games::reach::shaders::ReachShaders;
+use crate::app::model_preview::next::scene::{Scene, VisibleSet};
+use crate::app::model_preview::next::stages::FrameDesc;
+use crate::app::model_preview::next::stages::plain_object::{PlainObjectScene, grid_stage, helper_stages, plain_object_frame, plain_object_scene};
+use crate::app::model_preview::state::ModelRenderMode;
+use crate::core::game::GameId;
+use crate::core::source::TagSource;
+
+use super::object_view::ObjectDraw;
+
+/// Which drawing a preview goes to: `renderer::game::Route` (private to the
+/// GL renderer), mirrored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::app::model_preview) enum ObjectRoute {
+    /// Halo 3's and ODST's, and a gen3 tag's of no game.
+    Halo3,
+    Reach,
+    Halo4,
+    HaloCe,
+    Halo2,
+    /// No game's passes: Chimp's meshes, Campaign Evolved, Halo 2
+    /// Anniversary, Halo 5.
+    Plain,
+}
+
+/// `Route::of`: by the preview's game, then (no game) by its tag's
+/// generation.
+pub(in crate::app::model_preview) fn route(preview: &RenderModelPreview) -> ObjectRoute {
+    match preview.game {
+        Some(GameId::Halo3 | GameId::Halo3Odst) => ObjectRoute::Halo3,
+        Some(GameId::HaloReach) => ObjectRoute::Reach,
+        Some(GameId::Halo4) => ObjectRoute::Halo4,
+        Some(GameId::HaloCe) => ObjectRoute::HaloCe,
+        Some(GameId::Halo2) => ObjectRoute::Halo2,
+        _ if preview.generation == Some(blam_tags::game::Game::Halo3) => ObjectRoute::Halo3,
+        _ => ObjectRoute::Plain,
+    }
+}
+
+/// Whether `frame` draws through its game's passes, as the GL preview
+/// decides: Game Shaders on, the materials resolved, a textured look.
+pub(in crate::app::model_preview) fn draws_game_passes(frame: &ModelGpuFrame) -> bool {
+    frame.game_shaders && frame.textures.is_some() && frame.render_mode.uses_textures() && route(&frame.preview) != ObjectRoute::Plain
+}
+
+/// What the object view's draws are built from: when any of it changes they
+/// are built again; everything else (the camera, the pose, time, function
+/// values) only bakes.
+#[derive(Debug, Clone, PartialEq)]
+pub(in crate::app::model_preview) struct ObjectSceneKey {
+    pub geometry_id: u64,
+    pub mesh_id: u64,
+    pub textures_id: u64,
+    pub visible: Vec<usize>,
+    pub overlay: Vec<usize>,
+    pub highlight: Vec<usize>,
+    pub render_mode: ModelRenderMode,
+    /// Game Shaders, default lights, PRT, camo, self shadow, bloom,
+    /// backfaces, grid, light follows camera, and whether a source was given.
+    pub flags: [bool; 10],
+    /// Halo CE's and Halo 2's numeric passes: whether each shows at the
+    /// owner's outputs now (`PassVisibility::shows`, which the CE and Halo 2
+    /// builders filter parts by).
+    pub shown_passes: Vec<bool>,
+    /// The frame's time, where the scene is built every frame: a Halo CE
+    /// object with flags (their cloth is in the mesh; `notes-sw-ce.md`).
+    pub every_frame: Option<u32>,
+}
+
+/// `frame`'s key, `has_source` saying whether the view was given the kit.
+pub(in crate::app::model_preview) fn scene_key(frame: &ModelGpuFrame, has_source: bool) -> ObjectSceneKey {
+    let shown_passes = match (route(&frame.preview), frame.textures.as_ref()) {
+        (ObjectRoute::HaloCe | ObjectRoute::Halo2, Some(textures)) => textures
+            .iter()
+            .enumerate()
+            .flat_map(|(index, material)| {
+                let outputs = frame.outputs_of(index);
+                material
+                    .dx9_layers
+                    .iter()
+                    .flatten()
+                    .filter_map(move |pass| pass.numeric.as_ref().map(|numeric| numeric.shows(&outputs)))
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    ObjectSceneKey {
+        geometry_id: frame.geometry_id,
+        mesh_id: frame.mesh_id,
+        textures_id: frame.textures_id,
+        visible: frame.visible_batches.clone(),
+        overlay: frame.overlay_batches.clone(),
+        highlight: frame.highlight.clone(),
+        render_mode: frame.render_mode,
+        flags: [
+            frame.game_shaders,
+            frame.default_lights,
+            frame.prt,
+            frame.active_camo,
+            frame.self_shadow,
+            frame.bloom,
+            frame.show_backfaces,
+            frame.show_grid,
+            frame.light_follows_camera,
+            has_source,
+        ],
+        shown_passes,
+        every_frame: rebuilds_every_frame(frame).then(|| frame.time.to_bits()),
+    }
+}
+
+/// Whether `frame`'s draws are built again every frame: a Halo CE object
+/// with flags drawn through its game's passes (SW-CE: the flags' cloth is
+/// stepped into the mesh at each build, the previous scene's simulations
+/// carried on).
+pub(in crate::app::model_preview) fn rebuilds_every_frame(frame: &ModelGpuFrame) -> bool {
+    route(&frame.preview) == ObjectRoute::HaloCe && !frame.preview.ce.flags.is_empty() && draws_game_passes(frame)
+}
+
+/// The draws for `frame`, in order, and the notes of what was left out: the
+/// game's object frame then SW-2's helpers over it, or the plain look (a
+/// game frame that does not build, or builds no part, falls back to the
+/// plain look and says why). `source` is the tab's kit; without it the
+/// games that read render methods from the kit (Halo 3, ODST, Reach, Halo
+/// 4) draw plainly. `previous` are the draws built before for the same
+/// view, whose simulations a Halo CE scene carries on.
+pub(in crate::app::model_preview) fn build_object_draws(
+    source: Option<&TagSource>,
+    frame: &ModelGpuFrame,
+    previous: &[Arc<dyn ObjectDraw>],
+) -> Result<(Vec<Arc<dyn ObjectDraw>>, Vec<String>), String> {
+    let mut notes = Vec::new();
+    let game = match game_draw(source, frame, previous) {
+        Some(Ok(draw)) if draw.scene().meshes.first().is_some_and(|mesh| !mesh.desc.parts.is_empty()) => Some(draw),
+        Some(Ok(draw)) => {
+            notes.extend(draw.notes().iter().cloned());
+            notes.push(format!("the {} frame drew no part of this model: drawn plainly", draw.name()));
+            None
+        }
+        Some(Err(why)) => {
+            notes.push(format!("the game frame did not build ({why}): drawn plainly"));
+            None
+        }
+        None => {
+            if draws_game_passes(frame) && source.is_none() {
+                notes.push("no editing kit to read the shaders from: drawn plainly".to_owned());
+            }
+            None
+        }
+    };
+    let plain = plain_object_scene(frame);
+    let draws: Vec<Arc<dyn ObjectDraw>> = match game {
+        Some(game) => {
+            let helpers = HelperDraw::new(plain, frame);
+            let mut draws = vec![game];
+            if !helpers.stages_empty {
+                draws.push(Arc::new(helpers));
+            }
+            draws
+        }
+        None => vec![Arc::new(PlainDraw { plain })],
+    };
+    for draw in &draws {
+        notes.extend(draw.notes().iter().cloned());
+    }
+    Ok((draws, notes))
+}
+
+/// The game's object frame for `frame`, or `None` where the GL preview would
+/// not draw the game's passes (or the game needs the kit and there is none).
+fn game_draw(source: Option<&TagSource>, frame: &ModelGpuFrame, previous: &[Arc<dyn ObjectDraw>]) -> Option<Result<Arc<dyn ObjectDraw>, String>> {
+    if !draws_game_passes(frame) {
+        return None;
+    }
+    let depth = DepthConvention::GlFixup;
+    let draw: Result<Arc<dyn ObjectDraw>, String> = match route(&frame.preview) {
+        ObjectRoute::Plain => return None,
+        ObjectRoute::HaloCe => {
+            let before = previous.iter().find_map(|draw| draw.as_any().downcast_ref::<CeDraw>()).map(|draw| &draw.built);
+            ce_object_scene_after(frame, before).map(|built| Arc::new(CeDraw { built }) as Arc<dyn ObjectDraw>)
+        }
+        ObjectRoute::Halo2 => h2_object_scene_with(frame, source).map(|built| Arc::new(H2Draw { built }) as Arc<dyn ObjectDraw>),
+        ObjectRoute::Halo3 => {
+            let source = source?;
+            let mut shaders = Halo3Shaders::new(source);
+            let extras = Halo3MaterialExtras::FEATURED;
+            halo3_object_scene_with(source, frame, &mut shaders, depth, extras).map(|mut built| {
+                // The object's particle systems in the scene, as SW-H3's
+                // `halo3_object_particles` says to attach them; sorted from
+                // the frame's camera at a nominal size (a set's quads follow
+                // the view's frame, not its size).
+                let particles = halo3_object_particles(frame).map(|set| {
+                    let view = View::from_model_camera(&frame.camera, PARTICLE_VIEW_SIZE);
+                    EffectsLayer::attach(vec![set], &mut built.scene, &view, Some(TargetRef::Depth))
+                });
+                if let Some(layer) = &particles {
+                    built.notes.extend(layer.notes.iter().cloned());
+                }
+                Arc::new(Halo3Draw { built, settings: CompositeSettings::default(), lights: RwLock::new(Arc::from(Vec::new())), particles }) as Arc<dyn ObjectDraw>
+            })
+        }
+        ObjectRoute::Reach => {
+            let source = source?;
+            let mut shaders = ReachShaders::new(source);
+            let screen = Gen3ScreenSettings::default();
+            reach_object_scene(source, frame, &mut shaders, depth).map(|mut built| {
+                let features = ReachObjectFeatures::build(&mut built, frame, ObjectFeatureSwitches::of_frame(frame));
+                let composite = features.composite_stage(&ReachCompositeSettings::from_screen(&screen));
+                Arc::new(ReachDraw { built, features, composite, screen }) as Arc<dyn ObjectDraw>
+            })
+        }
+        ObjectRoute::Halo4 => {
+            let source = source?;
+            let mut shaders = H4Shaders::new(source);
+            let grading = frame.preview.h4.color_grading.as_ref().and_then(|(image, ..)| match &**image {
+                Image::Volume { width, height, depth, .. } => Some([*width, *height, *depth]),
+                _ => None,
+            });
+            let settings = H4CompositeSettings::new(&Gen3ScreenSettings::default(), grading);
+            h4_object_scene(source, frame, &mut shaders, depth, &settings).map(|built| Arc::new(H4Draw { built }) as Arc<dyn ObjectDraw>)
+        }
+    };
+    Some(draw)
+}
+
+/// Halo 3's (and ODST's) object frame: SW-H3's featured frame (decals, the
+/// object's lights, particles' stage, bloom as the frame asks) composited
+/// at the default screen settings. The lights are the frame's own
+/// (`halo3_frame_lights`), handed to the materials at each bake; the frame
+/// has a stage per light, so it follows their count.
+struct Halo3Draw {
+    built: Halo3ObjectScene,
+    settings: CompositeSettings,
+    /// The lights of the last bake.
+    lights: RwLock<Arc<[Halo3PassLight]>>,
+    /// The object's particle systems, attached to the scene, advanced to
+    /// each baked frame's time.
+    particles: Option<EffectsLayer>,
+}
+
+/// The view size particle sets are attached at.
+const PARTICLE_VIEW_SIZE: [u32; 2] = [1024, 768];
+
+impl ObjectDraw for Halo3Draw {
+    fn name(&self) -> &'static str {
+        "Halo 3"
+    }
+    fn scene(&self) -> &Scene {
+        &self.built.scene
+    }
+    fn visible(&self) -> VisibleSet {
+        let mut visible = self.built.visible();
+        if let Some(layer) = &self.particles {
+            visible.instances.extend(layer.instances());
+        }
+        visible
+    }
+    fn register(&self, cache: &mut ShaderCache) {
+        self.built.register(cache);
+    }
+    fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
+        if let Some(layer) = &self.particles {
+            let eye = eye_position(&frame.camera);
+            for feed in &layer.feeds {
+                feed.with_set(|set| {
+                    set.bones.clone_from(&frame.bones);
+                    set.advance_to(frame.time, eye);
+                });
+            }
+        }
+        let lights = halo3_frame_lights(frame);
+        self.built.bake_lit(frame, size, &lights);
+        *self.lights.write().unwrap_or_else(PoisonError::into_inner) = lights;
+    }
+    fn frame_desc(&self, frame: &ModelGpuFrame, size: [u32; 2]) -> FrameDesc {
+        let lights = self.lights.read().unwrap_or_else(PoisonError::into_inner).len();
+        halo3_featured_object_frame(&Halo3ObjectFeatures::of(&self.built, frame, lights), &self.settings, frame.background, size)
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn notes(&self) -> &[String] {
+        &self.built.notes
+    }
+}
+
+/// Reach's object frame with its features (SW-RE's `ReachObjectFeatures`:
+/// the self shadow, the object's lights, the bloom, as the frame asks),
+/// composited at the default screen settings.
+struct ReachDraw {
+    built: ReachObjectScene,
+    features: ReachObjectFeatures,
+    composite: ShaderStage,
+    screen: Gen3ScreenSettings,
+}
+
+impl ObjectDraw for ReachDraw {
+    fn name(&self) -> &'static str {
+        "Reach"
+    }
+    fn scene(&self) -> &Scene {
+        &self.built.scene
+    }
+    fn visible(&self) -> VisibleSet {
+        self.features.visible()
+    }
+    fn register(&self, cache: &mut ShaderCache) {
+        self.built.register(cache);
+    }
+    fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
+        self.features.bake(&self.built, frame, size, &self.screen);
+    }
+    fn frame_desc(&self, frame: &ModelGpuFrame, size: [u32; 2]) -> FrameDesc {
+        let mut desc = self.features.frame_at(self.composite.id(), frame.background, size);
+        desc.shaders.push(self.composite.clone());
+        desc
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn notes(&self) -> &[String] {
+        &self.built.notes
+    }
+}
+
+/// Halo 4's object frame with its features (the self shadow, lights and
+/// bloom `h4_object_scene` builds as the frame asks): the object, the screen
+/// quad its composite draws on, and the features' instances.
+struct H4Draw {
+    built: H4ObjectScene,
+}
+
+impl ObjectDraw for H4Draw {
+    fn name(&self) -> &'static str {
+        "Halo 4"
+    }
+    fn scene(&self) -> &Scene {
+        &self.built.scene
+    }
+    fn visible(&self) -> VisibleSet {
+        self.built.visible()
+    }
+    fn register(&self, cache: &mut ShaderCache) {
+        self.built.register(cache);
+    }
+    fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
+        self.built.bake(frame, size);
+    }
+    fn frame_desc(&self, frame: &ModelGpuFrame, _size: [u32; 2]) -> FrameDesc {
+        self.built.frame_desc(frame.background)
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn notes(&self) -> &[String] {
+        &self.built.notes
+    }
+}
+
+/// Halo 2's object frame; its passes need no registering.
+struct H2Draw {
+    built: H2ObjectScene,
+}
+
+impl ObjectDraw for H2Draw {
+    fn name(&self) -> &'static str {
+        "Halo 2"
+    }
+    fn scene(&self) -> &Scene {
+        &self.built.scene
+    }
+    fn visible(&self) -> VisibleSet {
+        self.built.visible()
+    }
+    fn register(&self, _cache: &mut ShaderCache) {}
+    fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
+        self.built.bake(frame, size);
+    }
+    fn frame_desc(&self, frame: &ModelGpuFrame, size: [u32; 2]) -> FrameDesc {
+        self.built.frame_desc_sized(frame, size)
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn notes(&self) -> &[String] {
+        &self.built.notes
+    }
+}
+
+/// Halo CE's object frame with what the object brings that moves
+/// (`ce_object_scene_after`: its flags and sprite slots, stepped at each
+/// bake by `bake_at`, their simulations carried from the previous scene).
+struct CeDraw {
+    built: CeObjectScene,
+}
+
+impl ObjectDraw for CeDraw {
+    fn name(&self) -> &'static str {
+        "Halo CE"
+    }
+    fn scene(&self) -> &Scene {
+        &self.built.scene
+    }
+    fn visible(&self) -> VisibleSet {
+        self.built.visible()
+    }
+    fn register(&self, cache: &mut ShaderCache) {
+        self.built.register(cache);
+    }
+    fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
+        self.built.bake_at(frame, size);
+    }
+    fn frame_desc(&self, frame: &ModelGpuFrame, _size: [u32; 2]) -> FrameDesc {
+        ce_object_frame(frame.background)
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn notes(&self) -> &[String] {
+        &self.built.notes
+    }
+}
+
+/// SW-2's plain look: the whole frame when no game shades the object.
+struct PlainDraw {
+    plain: PlainObjectScene,
+}
+
+impl ObjectDraw for PlainDraw {
+    fn name(&self) -> &'static str {
+        "plain"
+    }
+    fn scene(&self) -> &Scene {
+        &self.plain.scene
+    }
+    fn visible(&self) -> VisibleSet {
+        self.plain.visible()
+    }
+    fn register(&self, _cache: &mut ShaderCache) {}
+    fn bake(&self, frame: &ModelGpuFrame, _size: [u32; 2]) {
+        self.plain.bake(frame);
+    }
+    fn frame_desc(&self, frame: &ModelGpuFrame, _size: [u32; 2]) -> FrameDesc {
+        plain_object_frame(frame)
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn notes(&self) -> &[String] {
+        &self.plain.notes
+    }
+}
+
+/// SW-2's helpers over a game's frame, on the plain scene: the grid (when
+/// shown), then `helper_stages`. Nothing here clears: it draws over the
+/// game's LDR against its depth.
+struct HelperDraw {
+    plain: PlainObjectScene,
+    /// Neither the grid nor any helper draws: the draw is left out.
+    stages_empty: bool,
+}
+
+impl HelperDraw {
+    fn new(plain: PlainObjectScene, frame: &ModelGpuFrame) -> Self {
+        let stages_empty = Self::stages(frame).is_empty();
+        Self { plain, stages_empty }
+    }
+
+    fn stages(frame: &ModelGpuFrame) -> Vec<crate::app::model_preview::next::stages::StageDesc> {
+        let mut stages = Vec::new();
+        if frame.show_grid {
+            stages.push(grid_stage());
+        }
+        stages.extend(helper_stages(frame));
+        stages
+    }
+}
+
+impl ObjectDraw for HelperDraw {
+    fn name(&self) -> &'static str {
+        "helpers"
+    }
+    fn scene(&self) -> &Scene {
+        &self.plain.scene
+    }
+    fn visible(&self) -> VisibleSet {
+        self.plain.visible()
+    }
+    fn register(&self, _cache: &mut ShaderCache) {}
+    fn bake(&self, frame: &ModelGpuFrame, _size: [u32; 2]) {
+        self.plain.bake(frame);
+    }
+    fn frame_desc(&self, frame: &ModelGpuFrame, _size: [u32; 2]) -> FrameDesc {
+        FrameDesc { targets: Vec::new(), stages: Self::stages(frame), shaders: Vec::new() }
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn notes(&self) -> &[String] {
+        &self.plain.notes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::model_preview::data::model_preview_data;
+    use crate::app::model_preview::frame::build_frame;
+    use crate::app::model_preview::state::ModelPreviewState;
+    use eframe::egui;
+
+    /// Each game's preview goes to its own frame, as the GL preview's
+    /// `Route::of`; a gen3 tag of no game to Halo 3's; anything else of no
+    /// game (Chimp's meshes, Campaign Evolved) to the plain look.
+    #[test]
+    fn a_preview_routes_as_the_gl_preview_routes_it() {
+        use blam_tags::game::Game;
+        let route_of = |game: Option<GameId>, generation: Option<Game>| route(&RenderModelPreview { game, generation, ..Default::default() });
+        assert_eq!(route_of(Some(GameId::Halo3), Some(Game::Halo3)), ObjectRoute::Halo3);
+        assert_eq!(route_of(Some(GameId::Halo3Odst), Some(Game::Halo3)), ObjectRoute::Halo3);
+        assert_eq!(route_of(Some(GameId::HaloReach), Some(Game::Halo3)), ObjectRoute::Reach);
+        assert_eq!(route_of(Some(GameId::Halo4), Some(Game::Halo3)), ObjectRoute::Halo4);
+        assert_eq!(route_of(Some(GameId::HaloCe), Some(Game::Halo1)), ObjectRoute::HaloCe);
+        assert_eq!(route_of(Some(GameId::Halo2), None), ObjectRoute::Halo2);
+        assert_eq!(route_of(None, Some(Game::Halo3)), ObjectRoute::Halo3);
+        assert_eq!(route_of(None, None), ObjectRoute::Plain);
+        assert_eq!(route_of(Some(GameId::CampaignEvolved), Some(Game::Halo3)), ObjectRoute::Plain);
+    }
+
+    fn frame_of(state: &ModelPreviewState, time: f32) -> ModelGpuFrame {
+        let data = model_preview_data("a.model".to_owned(), "a".to_owned(), RenderModelPreview { game: Some(GameId::Halo3), ..Default::default() }, Vec::new());
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+        build_frame(&data, state, rect, time, [0.1, 0.2, 0.3], &[])
+    }
+
+    /// The camera, the time and the background only bake: the key is the
+    /// same. What the builders read (the batches drawn, the look, Game
+    /// Shaders, the source) changes it.
+    #[test]
+    fn only_what_the_builders_read_rebuilds() {
+        let state = ModelPreviewState::default();
+        let frame = frame_of(&state, 1.0);
+        let key = scene_key(&frame, true);
+        let turned = ModelPreviewState { yaw: state.yaw + 0.5, scale: state.scale * 2.0, ..ModelPreviewState::default() };
+        let mut later = frame_of(&turned, 9.0);
+        later.geometry_id = frame.geometry_id;
+        later.mesh_id = frame.mesh_id;
+        later.textures_id = frame.textures_id;
+        later.background = [0.9, 0.9, 0.9];
+        assert_eq!(scene_key(&later, true), key, "camera, time and background only bake");
+        let mut fewer = frame.clone();
+        fewer.visible_batches.push(7);
+        assert_ne!(scene_key(&fewer, true), key, "another batch drawn rebuilds");
+        let mut plain = frame.clone();
+        plain.game_shaders = !plain.game_shaders;
+        assert_ne!(scene_key(&plain, true), key, "Game Shaders rebuilds");
+        assert_ne!(scene_key(&frame, false), key, "a source given or taken rebuilds");
+        let mut wire = frame.clone();
+        wire.render_mode = ModelRenderMode::Wireframe;
+        assert_ne!(scene_key(&wire, true), key, "another look rebuilds");
+    }
+
+    /// A game's passes draw only with Game Shaders on, the materials
+    /// resolved and a textured look; a preview of no game never.
+    #[test]
+    fn game_passes_need_game_shaders_textures_and_a_textured_look() {
+        let state = ModelPreviewState { game_shaders: true, render_mode: ModelRenderMode::Textured, ..Default::default() };
+        let mut frame = frame_of(&state, 0.0);
+        frame.textures = Some(Arc::new(Vec::new()));
+        frame.game_shaders = true;
+        frame.render_mode = ModelRenderMode::Textured;
+        assert!(draws_game_passes(&frame));
+        let mut off = frame.clone();
+        off.game_shaders = false;
+        assert!(!draws_game_passes(&off));
+        let mut solid = frame.clone();
+        solid.render_mode = ModelRenderMode::Solid;
+        assert!(!draws_game_passes(&solid));
+        let mut unresolved = frame.clone();
+        unresolved.textures = None;
+        assert!(!draws_game_passes(&unresolved));
+        let mut chimp = frame.clone();
+        Arc::make_mut(&mut chimp.preview).game = None;
+        assert!(!draws_game_passes(&chimp));
+    }
+}

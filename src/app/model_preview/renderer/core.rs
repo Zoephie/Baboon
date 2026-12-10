@@ -1027,10 +1027,10 @@ fn never_replaced(_: &RenderCore, _: usize) -> bool {
 }
 
 /// How strongly collision and physics faces cover what is behind them.
-const OVERLAY_FACE_OPACITY: f32 = 0.5;
+pub(in crate::app::model_preview) const OVERLAY_FACE_OPACITY: f32 = 0.5;
 
 /// How strongly the Material Editor's highlight covers the parts it lights.
-const HIGHLIGHT_FILL_OPACITY: f32 = 0.45;
+pub(in crate::app::model_preview) const HIGHLIGHT_FILL_OPACITY: f32 = 0.45;
 
 /// The context's version, renderer and vendor as the driver names them, and
 /// its profile: what decides which of the games' shaders it can run.

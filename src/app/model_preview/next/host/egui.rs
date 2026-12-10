@@ -19,9 +19,13 @@
 //! already holds sRGB-encoded values and the last pass copies them; on an
 //! sRGB surface it decodes them first (`target_format.is_srgb()`).
 //!
+//! An object view (SW-1, `object_view`) draws through the same targets with
+//! its own callback, `ObjectCallback`: `prepare_object` runs its draws (the
+//! per-game object frames) in order, and `paint` blits as for a level.
+//!
 //! Route B (snapshots through a registered native texture) is not built yet.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use eframe::egui_wgpu;
@@ -36,6 +40,7 @@ use crate::app::model_preview::next::camera::FreeCamera;
 use crate::app::model_preview::next::level::scene_build::LevelScene;
 use crate::app::model_preview::next::scene::VisibleSet;
 use crate::app::model_preview::next::stages::{FrameDesc, FrameStats, run_frame};
+use super::object_view::{ObjectFrame, draw_object};
 
 /// The HDR target's format.
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -157,6 +162,13 @@ pub struct ViewportResources {
     /// What the last level frame did (draws, instances, draws waiting on a
     /// pipeline still being built).
     last_stats: Option<FrameStats>,
+    /// The object views' draws whose stages are registered (SW-1).
+    registered_draws: HashSet<u64>,
+    /// Object draws that met a validation error, and the error: they draw
+    /// no more.
+    failed_draws: HashMap<u64, String>,
+    /// What each object view's last frame did, by view.
+    object_stats: HashMap<u64, FrameStats>,
 }
 
 const SHADER: &str = r"
@@ -330,7 +342,19 @@ impl ViewportResources {
         };
         let pipelines = with_error_scope(gpu, || Pipelines::make(gpu, target_format, depth_format))
             .map_err(|error| error.to_string());
-        Self { gpu: gpu.clone(), depth_format, pipelines, views: HashMap::new(), target_failure: None, caches: None, level_failure: None, last_stats: None }
+        Self {
+            gpu: gpu.clone(),
+            depth_format,
+            pipelines,
+            views: HashMap::new(),
+            target_failure: None,
+            caches: None,
+            level_failure: None,
+            last_stats: None,
+            registered_draws: HashSet::new(),
+            failed_draws: HashMap::new(),
+            object_stats: HashMap::new(),
+        }
     }
 }
 
@@ -563,29 +587,12 @@ impl ViewportResources {
     /// Render `call`'s view into its targets on `encoder`: the scene into
     /// HDR and depth, then the tone map into LDR.
     pub fn prepare(&mut self, call: &ViewCallback, encoder: &mut wgpu::CommandEncoder) {
-        let (Ok(pipelines), None) = (&self.pipelines, &self.target_failure) else {
+        if !self.ensure_view(call.view, call.size_px, call.frame_nr) {
             return;
-        };
-        // Views not drawn for a while let go of their targets.
-        self.views.retain(|_, view| view.last_frame + VIEW_KEEP_FRAMES >= call.frame_nr);
-        let max = self.gpu.limits.max_texture_dimension_2d.max(1);
-        let size = [call.size_px[0].clamp(1, max), call.size_px[1].clamp(1, max)];
-        if self.views.get(&call.view).is_none_or(|view| view.targets.size != size) {
-            match with_error_scope(&self.gpu, || self.make_view(pipelines, size)) {
-                Ok(view) => {
-                    self.views.insert(call.view, view);
-                }
-                Err(error) => {
-                    self.target_failure = Some(error.to_string());
-                    self.views.clear();
-                    return;
-                }
-            }
         }
-        let Some(view) = self.views.get_mut(&call.view) else {
+        let (Ok(pipelines), Some(view)) = (&self.pipelines, self.views.get(&call.view)) else {
             return;
         };
-        view.last_frame = call.frame_nr;
         self.gpu.queue.write_buffer(&view.uniforms, 0, &call.uniforms.bytes());
         // A level: B-2's executor draws the frame, its last stage the LDR.
         if let Some(level) = &call.level {
@@ -657,6 +664,94 @@ impl ViewportResources {
             pass.set_bind_group(0, &view.tonemap_group, &[]);
             pass.draw(0..3, 0..1);
         }
+    }
+
+    /// Make sure view `id` has targets of `size_px` (clamped to the device),
+    /// letting go of views not drawn for a while, and mark it drawn in
+    /// `frame_nr`. False when nothing can be drawn: the pipelines or a
+    /// view's targets failed.
+    fn ensure_view(&mut self, id: u64, size_px: [u32; 2], frame_nr: u64) -> bool {
+        let (Ok(pipelines), None) = (&self.pipelines, &self.target_failure) else {
+            return false;
+        };
+        // Views not drawn for a while let go of their targets.
+        self.views.retain(|_, view| view.last_frame + VIEW_KEEP_FRAMES >= frame_nr);
+        let alive = &self.views;
+        self.object_stats.retain(|view, _| alive.contains_key(view));
+        let max = self.gpu.limits.max_texture_dimension_2d.max(1);
+        let size = [size_px[0].clamp(1, max), size_px[1].clamp(1, max)];
+        if self.views.get(&id).is_none_or(|view| view.targets.size != size) {
+            match with_error_scope(&self.gpu, || self.make_view(pipelines, size)) {
+                Ok(view) => {
+                    self.views.insert(id, view);
+                }
+                Err(error) => {
+                    self.target_failure = Some(error.to_string());
+                    self.views.clear();
+                    return false;
+                }
+            }
+        }
+        match self.views.get_mut(&id) {
+            Some(view) => {
+                view.last_frame = frame_nr;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Render an object view's draws (SW-1, `object_view`) into view
+    /// `view`'s targets on `encoder`, each draw's stages registered the first
+    /// time it draws, and write what the frame did to the object's report.
+    /// A draw that met a validation error draws no more; another model's
+    /// draws are not stopped by it.
+    pub(in crate::app::model_preview) fn prepare_object(&mut self, object: &ObjectFrame, view: u64, size_px: [u32; 2], frame_nr: u64, encoder: &mut wgpu::CommandEncoder) {
+        if !self.ensure_view(view, size_px, frame_nr) {
+            object.set_report(None, Some(self.failure().unwrap_or("the view's targets could not be made").to_owned()), 0);
+            return;
+        }
+        if let Some(failure) = self.failed_draws.get(&object.draws_id) {
+            object.set_report(None, Some(failure.clone()), 0);
+            return;
+        }
+        let gpu = &self.gpu;
+        let caches = self.caches.get_or_insert_with(|| ResourceCaches::new(gpu, Budget::default()));
+        if self.registered_draws.insert(object.draws_id) {
+            for draw in object.draws.iter() {
+                draw.register(&mut caches.shaders);
+            }
+        }
+        let Some(targets) = self.views.get(&view).map(|view| &view.targets) else {
+            return;
+        };
+        match with_error_scope(gpu, || draw_object(gpu, object, caches, encoder, targets)) {
+            Ok(stats) => {
+                caches.end_frame();
+                object.set_report(Some(stats.clone()), None, caches.pipelines.pending());
+                self.object_stats.insert(view, stats);
+            }
+            Err(error) => {
+                let failure = error.to_string();
+                object.set_report(None, Some(failure.clone()), 0);
+                self.failed_draws.insert(object.draws_id, failure);
+            }
+        }
+    }
+
+    /// What object view `view`'s last frame did.
+    pub fn object_stats(&self, view: u64) -> Option<&FrameStats> {
+        self.object_stats.get(&view)
+    }
+
+    /// The views with targets alive.
+    pub fn view_ids(&self) -> Vec<u64> {
+        self.views.keys().copied().collect()
+    }
+
+    /// Whether the pipelines the caches were asked for are all built.
+    pub fn pipelines_idle(&self) -> bool {
+        self.pipelines_pending() == 0
     }
 
     /// Draw `view`'s LDR target into egui's pass, over the viewport egui set
