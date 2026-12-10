@@ -985,12 +985,15 @@ fn draw_footer(ui: &mut Ui, state: &HudPreviewState, hovered: Option<(usize, usi
     };
     let [width, height] = built.globals.curvature(state.mode).virtual_size;
     let mut text = format!("{}  ·  {width} × {height} virtual", mode_label(state.mode));
-    if let Some((collection, widget)) = hovered.or(state.selected) {
-        let collection = &built.hud.collections[collection];
+    // A widget picked on another HUD may not be on this one.
+    if let Some((collection, widget)) = hovered.or(state.selected)
+        && let Some(collection) = built.hud.collections.get(collection)
+        && let Some(widget) = collection.widgets.get(widget)
+    {
         text.push_str("    ");
         text.push_str(&collection.base.name);
         text.push_str(" › ");
-        text.push_str(&collection.widgets[widget].base.name);
+        text.push_str(&widget.base.name);
     }
     ui.painter().text(
         rect.left_center() + Vec2::new(8.0, 0.0),
@@ -1088,11 +1091,13 @@ fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {
 
     let mut states = game_states.clone();
     states.insert(state.mode.condition().to_owned());
-    // Another HUD, or other weapons, start with every layer shown.
+    // Another HUD, or other weapons, start with every layer shown and
+    // none picked.
     let layers_of = (built.hud_path.clone(), built.weapons.clone());
     if state.layers_of.as_ref() != Some(&layers_of) {
         state.hidden = HiddenLayers::default();
         state.expanded.clear();
+        state.selected = None;
         state.layers_of = Some(layers_of);
     }
     let HudPreviewState { selected, hidden, expanded, open_request, .. } = state;

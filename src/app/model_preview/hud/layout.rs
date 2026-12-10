@@ -364,8 +364,9 @@ pub(crate) struct Extent {
 
 /// Where a widget of `size` lands: hung from its anchor by its origin,
 /// scaled, turned about its origin and moved by `pose`. A mirrored copy is
-/// the widget reflected across its parent's point on that axis: its size,
-/// offsets and turn all mirror.
+/// the widget reflected about the point it hangs from (its anchor moved by
+/// its offsets): its size, turn and animation's slide mirror, its offsets
+/// don't.
 pub(crate) fn widget_transform(
     collection: Option<&Placement>,
     widget: Option<&Placement>,
@@ -376,9 +377,10 @@ pub(crate) fn widget_transform(
     slide_keeps_scale: bool,
 ) -> Affine {
     // The anchor, and the widget's whole offset from it: its collection's
-    // and its own. A mirror reflects all of it about the anchor, so the
-    // motion tracker's halves, whose offsets cancel their collection's,
-    // meet on the sensor.
+    // and its own. A mirror reflects the widget about where that puts it,
+    // measured in game: the binoculars' frame, one quarter hung 139 above
+    // the crosshair, closes round that point, and the warning flashes and
+    // the plasma launcher's scope masks form whole shapes where they sit.
     let mut parent = [0.0, 0.0];
     let mut offset = [0.0, 0.0];
     let mut scale = [1.0, 1.0];
@@ -402,15 +404,16 @@ pub(crate) fn widget_transform(
     }
     let mut position = [0.0, 0.0];
     for axis in 0..2 {
-        // An animation's slide is divided by the widget's scale (a half-sized
-        // widget slides twice as far), unless the animation is flagged "do
-        // not adjust position for scale": measured in game.
-        let slide = if slide_keeps_scale || scale[axis] == 0.0 { 1.0 } else { scale[axis].abs() };
-        offset[axis] += pose.offset[axis] / slide;
+        // An animation's slide is divided by the widget's whole scale, its
+        // animation's too (a half-sized widget slides twice as far), unless
+        // the animation is flagged "do not adjust position for scale":
+        // measured in game, and the boot-up's wipes, a quarter height at
+        // the end, slide off the screen.
         scale[axis] *= pose.scale[axis];
+        let slide = if slide_keeps_scale || scale[axis] == 0.0 { 1.0 } else { scale[axis].abs() };
         let sign = if mirror[axis] { -1.0 } else { 1.0 };
         scale[axis] *= sign;
-        position[axis] = parent[axis] + sign * offset[axis];
+        position[axis] = parent[axis] + offset[axis] + sign * pose.offset[axis] / slide;
     }
     // A reflection on one axis turns the other way.
     let rotation = if mirror[0] != mirror[1] { -pose.rotation } else { pose.rotation };
@@ -681,9 +684,9 @@ mod tests {
         assert_eq!(at(&widget, [true, false]), [660.0, 340.0, 640.0, 360.0]);
         let parented = placement("parent", [-1.0, -1.0], [5.0, 0.0]);
         assert_eq!(at(&parented, [false, false]), [1297.0, 31.0, 1317.0, 51.0]);
-        // Its mirrored copy reflects its whole offset, its collection's too,
+        // Its mirrored copy reflects about where its offsets hang it, not
         // about the anchor.
-        assert_eq!(at(&parented, [true, false]), [1263.0, 31.0, 1243.0, 51.0]);
+        assert_eq!(at(&parented, [true, false]), [1297.0, 31.0, 1277.0, 51.0]);
         // An origin of 2 hangs it a whole height further: past the edge,
         // the fraction carries on, as test widgets in game show.
         let past = placement("center", [1.0, 2.0], [0.0, 0.0]);
