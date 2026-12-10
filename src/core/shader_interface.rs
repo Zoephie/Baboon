@@ -9,9 +9,6 @@
 //! - Group 2: storage buffers.
 //! - Group 3: the per-draw instance buffer.
 
-// Scaffold (P0): B-3 fills these and B-2 reads them; remove once used.
-#![allow(dead_code)]
-
 /// The pass's uniform block.
 pub const UNIFORM_GROUP: u32 = 0;
 /// Textures and samplers.

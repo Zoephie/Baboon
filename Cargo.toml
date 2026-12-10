@@ -57,6 +57,12 @@ wgpu = { version = "30", optional = true, features = ["glsl"] }
 [features]
 wgpu-preview = ["dep:wgpu", "eframe/wgpu", "dep:blam-sim", "dep:blam-tags-definitions"]
 
+# The shader emitters' wgpu back end is validated in naga, as wgpu 30 would
+# read it, without a GPU (docs/scenario-preview-build.md section 3). naga
+# 30.0.0's GLSL front end compiles only beside `wgsl-in` or `spv-in`.
+[dev-dependencies]
+naga = { version = "=30.0.0", features = ["glsl-in", "wgsl-in", "msl-out", "spv-out", "hlsl-out", "wgsl-out"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 xcb = "1.7"
 
