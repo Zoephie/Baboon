@@ -156,6 +156,8 @@ pub(in crate::app) struct HudPreviewState {
     title_safe: bool,
     /// Draw the outline of where the game stretches the HUD.
     hud_area: bool,
+    /// A grid in the HUD's virtual pixels, bent as the widgets are.
+    grid: HudGrid,
     /// The widget picked, by collection and widget.
     selected: Option<(usize, usize)>,
     sidebar_width: f32,
@@ -216,6 +218,7 @@ impl Default for HudPreviewState {
             boot_held: None,
             title_safe: false,
             hud_area: false,
+            grid: HudGrid::Off,
             selected: None,
             sidebar_width: 280.0,
             built: None,
@@ -302,6 +305,21 @@ impl HudPreviewState {
     /// For screenshots: an object page's `index`th HUD.
     pub(in crate::app) fn pick_hud_for_shot(&mut self, index: usize) {
         self.choice = index;
+    }
+
+    /// For screenshots: picks the first widget named `name`.
+    pub(in crate::app) fn select_for_shot(&mut self, name: &str) {
+        let Some(built) = &self.built else {
+            return;
+        };
+        self.selected = built.hud.collections.iter().enumerate().find_map(|(index, collection)| {
+            collection.widgets.iter().position(|widget| widget.base.name == name).map(|widget| (index, widget))
+        });
+    }
+
+    /// For screenshots: the grid, a line every `spacing` virtual pixels.
+    pub(in crate::app) fn grid_for_shot(&mut self, spacing: f32) {
+        self.grid = if spacing >= 20.0 { HudGrid::Twenty } else { HudGrid::Ten };
     }
 
     /// For screenshots: both guides on, over the theme's background.
@@ -773,7 +791,37 @@ fn draw_view_menu(ui: &mut Ui, state: &mut HudPreviewState) {
             "Where the game stretches the HUD's virtual screen, as the HUD globals' safe frame and curvature set it. \
              Anchors such as top right sit on its edges.",
         );
+        crate::app::browser::context_menu_separator(ui);
+        ui.label(RichText::new("Grid").strong().color(text_dark()));
+        ui.horizontal(|ui| {
+            for (grid, label, hover) in [
+                (HudGrid::Off, "Off", "No grid."),
+                (HudGrid::Ten, "10×10", "A line every 10 virtual pixels, the units placement offsets count in."),
+                (HudGrid::Twenty, "20×20", "A line every 20 virtual pixels, the units placement offsets count in."),
+            ] {
+                ui.selectable_value(&mut state.grid, grid, label).on_hover_text(hover);
+            }
+        });
     });
+}
+
+/// The preview's grid: a line every so many of the HUD's virtual pixels,
+/// out from the middle of the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HudGrid {
+    Off,
+    Ten,
+    Twenty,
+}
+
+impl HudGrid {
+    fn spacing(self) -> Option<f32> {
+        match self {
+            Self::Off => None,
+            Self::Ten => Some(10.0),
+            Self::Twenty => Some(20.0),
+        }
+    }
 }
 
 /// The largest rect of the screen's shape that fits in `area`, centred.
@@ -901,6 +949,9 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
     // The screen's edge, as the bitmap preview's, so it shows on any
     // background.
     painter.rect_stroke(rect, 0.0, Stroke::new(1.0, grid_line()), egui::StrokeKind::Inside);
+    if let Some(spacing) = state.grid.spacing() {
+        draw_grid(&painter, &scene, rect, spacing, state.curved);
+    }
     if state.title_safe {
         let safe = Rect::from_center_size(rect.center(), rect.size() * 0.9);
         draw_guide(&painter, &scene, rect, safe, state.curved, hud_title_safe_guide());
@@ -910,26 +961,67 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
         let area = Rect::from_min_size(rect.min + Vec2::new(left, top), Vec2::new(width, height));
         draw_guide(&painter, &scene, rect, area, state.curved, hud_area_guide());
     }
-    let stroke_color = ui.visuals().selection.stroke.color;
-    let mark = |index: usize, width: f32| {
-        let corners = outline(&scene, rect, index);
-        let mut closed = corners.to_vec();
-        closed.push(corners[0]);
-        painter.add(egui::Shape::line(closed, Stroke::new(width, stroke_color)));
-        let (collection, widget) = widget_of(index);
-        let name = &built.hud.collections[collection].widgets[widget].base.name;
-        let top_left = Rect::from_points(&corners).left_top();
-        painter.text(top_left - Vec2::new(0.0, 2.0), Align2::LEFT_BOTTOM, name, FontId::proportional(11.0), stroke_color);
+    // The preview's own marks are white with a hard black shadow below and
+    // to the right, so they stand apart from the HUD's blues whatever lies
+    // under them.
+    let (mark_color, shadow_color) = (egui::Color32::WHITE, egui::Color32::BLACK); // fixed: marks over the game's own colours, not the theme's
+    const SHADOW: Vec2 = Vec2::new(1.5, 1.5);
+    // Draws `shapes` twice: in shadow, nudged, then in white on top.
+    let shadowed = |shapes: &dyn Fn(Vec2, egui::Color32) -> Vec<egui::Shape>| {
+        painter.extend(shapes(SHADOW, shadow_color));
+        painter.extend(shapes(Vec2::ZERO, mark_color));
+    };
+    // Outlines each copy of a widget (mirrored ones draw several) and names
+    // it once, above them all.
+    let mark = |widget: (usize, usize), width: f32| {
+        let outlines: Vec<[Pos2; 4]> =
+            (0..scene.quads.len()).filter(|index| widget_of(*index) == widget).map(|index| outline(&scene, rect, index)).collect();
+        let Some(bounds) = outlines.iter().map(|corners| Rect::from_points(corners)).reduce(|all, one| all.union(one)) else {
+            return;
+        };
+        let name = &built.hud.collections[widget.0].widgets[widget.1].base.name;
+        let font = FontId::proportional(11.0);
+        shadowed(&|nudge, color| {
+            let mut shapes: Vec<egui::Shape> = outlines
+                .iter()
+                .map(|corners| {
+                    let mut closed: Vec<Pos2> = corners.iter().map(|corner| *corner + nudge).collect();
+                    closed.push(closed[0]);
+                    egui::Shape::line(closed, Stroke::new(width, color))
+                })
+                .collect();
+            let galley = painter.layout_no_wrap(name.clone(), font.clone(), color);
+            let at = bounds.left_top() + nudge - Vec2::new(0.0, 3.0 + galley.size().y);
+            shapes.push(egui::Shape::galley(at, galley, color));
+            shapes
+        });
     };
     if let Some(selected) = state.selected {
-        for index in (0..scene.quads.len()).filter(|index| widget_of(*index) == selected) {
-            mark(index, 2.0);
+        mark(selected, 2.0);
+        // Its origin, the point it hangs and turns by: a ring with a cross,
+        // once however many mirrored copies share it.
+        let mut drawn: Vec<Pos2> = Vec::new();
+        for quad in scene.quads.iter().filter(|quad| (quad.collection, quad.widget) == selected) {
+            let [x, y] = scene.project(quad.origin, [rect.width(), rect.height()], quad.flat);
+            let at = rect.min + Vec2::new(x, y);
+            if drawn.iter().any(|done| done.distance(at) < 1.0) {
+                continue;
+            }
+            drawn.push(at);
+            shadowed(&|nudge, color| {
+                let (at, stroke) = (at + nudge, Stroke::new(1.5, color));
+                vec![
+                    egui::Shape::circle_stroke(at, 5.0, stroke),
+                    egui::Shape::line_segment([at - Vec2::new(9.0, 0.0), at + Vec2::new(9.0, 0.0)], stroke),
+                    egui::Shape::line_segment([at - Vec2::new(0.0, 9.0), at + Vec2::new(0.0, 9.0)], stroke),
+                ]
+            });
         }
     }
     if let Some(index) = hovered
         && Some(widget_of(index)) != state.selected
     {
-        mark(index, 1.0);
+        mark(widget_of(index), 1.0);
     }
     hovered.map(widget_of)
 }
@@ -962,6 +1054,66 @@ fn draw_guide(painter: &egui::Painter, scene: &HudScene, rect: Rect, bounds: Rec
     }
     points.push(points[0]);
     painter.add(egui::Shape::line(points, stroke));
+}
+
+/// A line every `spacing` virtual pixels, out from the middle of the
+/// screen, each taken through the curvature as a widget there would be
+/// (unless `curved` is off): the middle lines stronger, the virtual
+/// screen's edge outlined, and the lines carried on fainter past it to the
+/// edge of the picture.
+fn draw_grid(painter: &egui::Painter, scene: &HudScene, rect: Rect, spacing: f32, curved: bool) {
+    // Each step of a line is this many virtual pixels, at most.
+    const STEP: f32 = 8.0;
+    let painter = painter.with_clip_rect(rect);
+    let screen = [rect.width(), rect.height()];
+    let virtual_size = scene.curvature.virtual_size;
+    let middle = virtual_size.map(|side| side * 0.5);
+    // How far past its edges the virtual screen reaches the picture's: the
+    // margin round the safe area, in virtual pixels, with room for the
+    // bend.
+    let [left, top, area_width, area_height] = safe_area(screen, &scene.curvature);
+    let margin = [left / area_width * virtual_size[0], top / area_height * virtual_size[1]].map(|side| side * 1.25 + spacing);
+    let inside_stroke = Stroke::new(1.0, grid_line().gamma_multiply(0.3));
+    let outside_stroke = Stroke::new(1.0, grid_line().gamma_multiply(0.14));
+    let middle_stroke = Stroke::new(1.0, grid_line());
+    let on_page = |point: [f32; 2]| {
+        let [x, y] = scene.project(point, screen, !curved);
+        rect.min + Vec2::new(x, y)
+    };
+    // Draws the line at `at` across `axis`, from `from` to `to` along it.
+    let line = |axis: usize, at: f32, from: f32, to: f32, stroke: Stroke| {
+        if to <= from {
+            return;
+        }
+        let steps = ((to - from) / STEP).ceil().max(1.0) as usize;
+        let points = (0..=steps)
+            .map(|index| {
+                let run = from + (to - from) * index as f32 / steps as f32;
+                on_page(if axis == 0 { [at, run] } else { [run, at] })
+            })
+            .collect();
+        painter.add(egui::Shape::line(points, stroke));
+    };
+    for axis in 0..2 {
+        let (extent, along) = (virtual_size[axis], virtual_size[1 - axis]);
+        let reach = middle[axis] + margin[axis];
+        let steps = (reach / spacing).floor() as i32;
+        for step in -steps..=steps {
+            let at = middle[axis] + step as f32 * spacing;
+            let (start, end) = (-margin[1 - axis], along + margin[1 - axis]);
+            if !(0.0..=extent).contains(&at) {
+                line(axis, at, start, end, outside_stroke);
+                continue;
+            }
+            line(axis, at, start, 0.0, outside_stroke);
+            line(axis, at, along, end, outside_stroke);
+            line(axis, at, 0.0, along, if step == 0 { middle_stroke } else { inside_stroke });
+        }
+    }
+    // The virtual screen's edge.
+    for (axis, at) in [(0, 0.0), (0, virtual_size[0]), (1, 0.0), (1, virtual_size[1])] {
+        line(axis, at, 0.0, virtual_size[1 - axis], middle_stroke);
+    }
 }
 
 /// Quad `index`'s corners on the page.

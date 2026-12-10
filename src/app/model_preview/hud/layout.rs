@@ -433,6 +433,8 @@ pub(crate) struct LaidOut {
     pub(crate) collection: usize,
     pub(crate) widget: usize,
     pub(crate) transform: Affine,
+    /// Its origin, the point it hangs and turns by, on the virtual screen.
+    pub(crate) origin: [f32; 2],
     pub(crate) alpha: f32,
     /// The part of its sprite it shows, when its animation picks one.
     pub(crate) texture: Option<[f32; 4]>,
@@ -532,19 +534,27 @@ pub(crate) fn lay_out(
             let size: [f32; 2] = std::array::from_fn(|axis| {
                 if mirrors.iter().any(|mirror| mirror[axis]) { reach[axis] } else { size[axis] }
             });
+            // The origin as a share of the sprite, where `widget_transform`
+            // hangs it.
+            let origin = placement.map_or([0.0; 2], |placement| placement.origin);
+            let pivot: [f32; 2] = std::array::from_fn(|axis| {
+                if size[axis] > 0.0 { 0.5 + origin[axis] * 0.5 * reach[axis] / size[axis] } else { 0.5 }
+            });
             for mirror in mirrors {
+                let transform = widget_transform(
+                    collection_placement,
+                    placement,
+                    Extent { size, reach },
+                    *mirror,
+                    curvature,
+                    &posed,
+                    widget.base.active_animation.as_ref().is_some_and(|animation| animation.slide_keeps_scale),
+                );
                 quads.push(LaidOut {
                     collection: collection_index,
                     widget: widget_index,
-                    transform: widget_transform(
-                        collection_placement,
-                        placement,
-                        Extent { size, reach },
-                        *mirror,
-                        curvature,
-                        &posed,
-                        widget.base.active_animation.as_ref().is_some_and(|animation| animation.slide_keeps_scale),
-                    ),
+                    transform,
+                    origin: transform.apply(pivot),
                     alpha: posed.alpha,
                     texture: posed.texture,
                     extend: extended_edges(widget, placement.map_or([0.0; 2], |placement| placement.origin)),

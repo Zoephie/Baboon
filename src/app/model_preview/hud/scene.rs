@@ -173,6 +173,8 @@ pub(crate) struct HudQuad {
     pub(crate) image: Option<WidgetImage>,
     /// Where its sprite lands on the virtual screen.
     pub(crate) transform: Affine,
+    /// Its origin on the virtual screen.
+    pub(crate) origin: [f32; 2],
     /// Its animation's fade.
     pub(crate) alpha: f32,
     pub(crate) colors: [[f32; 4]; 6],
@@ -491,6 +493,7 @@ pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>
             Some(HudQuad {
                 collection: quad.collection,
                 widget: quad.widget,
+                origin: quad.origin,
                 shader,
                 image: image_of(&(quad.collection, quad.widget)).cloned().map(|mut image| {
                     // The animation's window, inside the sprite's own.

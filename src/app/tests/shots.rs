@@ -1190,7 +1190,7 @@ fn app_shots_of_a_hud_preview() {
     let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
     let dir = std::path::PathBuf::from(dir);
     let tag = std::env::var("BABOON_SHOT_TAG").unwrap_or_else(|_| "ui/chud/assault_rifle.chud_definition".to_owned());
-    let mut h = Harness::recording();
+    let mut h = Harness::recording().with_theme(std::env::var_os("BABOON_SHOT_DARK").is_some());
     h.frame(Vec::new());
     let subtree = tag.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned();
     let entries = install_kit_subtree(&mut h, &root, GameId::HaloReach, &subtree);
@@ -1239,6 +1239,10 @@ fn app_shots_of_a_hud_preview() {
     // `BABOON_SHOT_PRIMARY` and `BABOON_SHOT_BACKPACK` name a biped's
     // weapons, by tag path.
     hud.hold_for_shot(["BABOON_SHOT_PRIMARY", "BABOON_SHOT_BACKPACK"].map(|name| std::env::var(name).ok()));
+    // `BABOON_SHOT_GRID=10` or `20` draws the grid.
+    if let Some(spacing) = value("BABOON_SHOT_GRID") {
+        hud.grid_for_shot(spacing);
+    }
     if std::env::var_os("BABOON_SHOT_GUIDES").is_some() {
         hud.show_guides_for_shot();
     }
@@ -1251,6 +1255,13 @@ fn app_shots_of_a_hud_preview() {
     {
         let hud = &mut h.app.views[id].caches.model_previews.get_mut(&key).unwrap().hud;
         hud.layers_for_shot(&open, &hide);
+        h.idle(5);
+    }
+    // `BABOON_SHOT_SELECT` picks a widget by name, to show its outline
+    // and origin.
+    if let Ok(name) = std::env::var("BABOON_SHOT_SELECT") {
+        let hud = &mut h.app.views[id].caches.model_previews.get_mut(&key).unwrap().hud;
+        hud.select_for_shot(&name);
         h.idle(5);
     }
     // `BABOON_SHOT_WHEEL` ("x,y,points") turns the wheel over a point, as
