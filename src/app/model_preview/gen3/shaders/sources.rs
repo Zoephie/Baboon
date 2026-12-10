@@ -163,7 +163,7 @@ impl Gen3Sources {
     }
 
     /// [`Self::compile`] with `target`'s backend and sampler states.
-    fn compile_for(
+    pub(in crate::app::model_preview) fn compile_for(
         &mut self,
         target: TranslateOptions<'_>,
         defines: &[(String, String)],
@@ -283,9 +283,10 @@ impl Gen3Sources {
         options: &[usize],
         entry: &str,
         vertex_type: usize,
+        own_albedo: bool,
     ) -> Result<(Translated, Translated), String> {
         let target = TranslateOptions { backend, sampler_states, ..TranslateOptions::default() };
-        self.stages(definition, options, entry, vertex_type, false, target)
+        self.stages(definition, options, entry, vertex_type, own_albedo, target)
     }
 
     fn stages(

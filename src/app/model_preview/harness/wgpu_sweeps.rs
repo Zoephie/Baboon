@@ -12,7 +12,7 @@ use super::kit::{kit_root, kit_source_at, tags_under};
 use crate::app::model_preview::gen3::shaders::{Gen3Sources, VERTEX_RIGID, VERTEX_SKINNED, read_h3_definition};
 use crate::app::model_preview::h4::materials::shaders::{H4_DEFINES, H4ShaderSource};
 use crate::core::game::GameId;
-use crate::core::hlsl::emit::{Backend, Stage, TranslateOptions, Translated, translate};
+use crate::core::hlsl::emit::{Backend, Stage, TranslateOptions, Translated, link, translate};
 use crate::core::hlsl::parse::Program;
 use crate::core::hlsl::wgpu_tests::{block_disagreement, interface_mismatch, naga_check};
 use std::collections::BTreeMap;
@@ -62,15 +62,21 @@ impl Tally {
         );
     }
 
-    /// One pair: both stages through naga, the interfaces met.
-    fn pair(&mut self, vertex: &Translated, pixel: &Translated, what: &str) {
+    /// One pair: linked, both stages through naga, the interfaces met.
+    fn pair(&mut self, vertex: &Translated, pixel: &Translated, states: &[(&str, u32)], what: &str) {
+        let linked = match link(vertex, pixel, states) {
+            Ok(linked) => linked,
+            Err(error) => {
+                Self::note(&mut self.interface, &error, what);
+                return;
+            }
+        };
         let mut ok = true;
-        for (translated, stage) in [(vertex, Stage::Vertex), (pixel, Stage::Pixel)] {
-            match naga_check(&translated.source, stage) {
+        for (source, stage) in [(&linked.vertex, Stage::Vertex), (&linked.pixel, Stage::Pixel)] {
+            match naga_check(source, stage) {
                 Ok(module) => {
                     self.stages += 1;
-                    let interface = translated.interface.as_ref().expect("a wgpu translation reports its interface");
-                    if let Some(error) = block_disagreement(&module, interface) {
+                    if let Some(error) = block_disagreement(&module, &linked.interface) {
                         Self::note(&mut self.interface, &error, what);
                         ok = false;
                     }
@@ -125,27 +131,35 @@ fn sweep_gen3(game: GameId, limit: usize) -> Option<Tally> {
             for entry in &definition.entry_points {
                 for vertex_type in [VERTEX_RIGID, VERTEX_SKINNED] {
                     let what = format!("{template} {entry} {vertex_type}");
-                    if sources.translate_entry_for(Backend::Gl410, &[], &definition, &options, entry, vertex_type).is_err() {
+                    if sources.translate_entry_for(Backend::Gl410, &[], &definition, &options, entry, vertex_type, false).is_err() {
                         tally.opengl_refuses += 1;
                         continue;
                     }
+                    // Both stages' textures, from the OpenGL translation, for a pass past 16 samplers.
+                    let (gl_vertex, gl_pixel) = sources
+                        .translate_entry_for(Backend::Gl410, &[], &definition, &options, entry, vertex_type, false)
+                        .expect("translated above");
+                    let mut textures = gl_vertex.textures;
+                    textures.extend(gl_pixel.textures);
+                    let shared = one_state(&textures);
+                    let mut states: &[(&str, u32)] = &[];
                     let mut translated =
-                        sources.translate_entry_for(Backend::Wgpu450, &[], &definition, &options, entry, vertex_type);
+                        sources.translate_entry_for(Backend::Wgpu450, states, &definition, &options, entry, vertex_type, false);
                     if let Err(error) = &translated
                         && sampler_limited(error)
                     {
                         tally.sampler_limited += 1;
-                        // Both stages' textures, from the OpenGL translation.
-                        let (vertex, pixel) = sources
-                            .translate_entry_for(Backend::Gl410, &[], &definition, &options, entry, vertex_type)
-                            .expect("translated above");
-                        let mut textures = vertex.textures;
-                        textures.extend(pixel.textures);
-                        let states = one_state(&textures);
-                        translated = sources.translate_entry_for(Backend::Wgpu450, &states, &definition, &options, entry, vertex_type);
+                        states = &shared;
+                        translated = sources.translate_entry_for(Backend::Wgpu450, states, &definition, &options, entry, vertex_type, false);
                     }
                     match translated {
-                        Ok((vertex, pixel)) => tally.pair(&vertex, &pixel, &what),
+                        Ok((vertex, pixel)) => match link(&vertex, &pixel, states) {
+                            Err(error) if sampler_limited(&error) && states.is_empty() => {
+                                tally.sampler_limited += 1;
+                                tally.pair(&vertex, &pixel, &shared, &what);
+                            }
+                            _ => tally.pair(&vertex, &pixel, states, &what),
+                        },
                         Err(error) => Tally::note(&mut tally.translation, &error, &what),
                     }
                 }
@@ -199,6 +213,11 @@ fn sweep_h4(limit: usize) -> Option<Tally> {
                         tally.opengl_refuses += 1;
                         continue;
                     }
+                    let pixel = opengl.as_ref().expect("translated above");
+                    let mut textures = h4_stage(&program, technique, &pass, Stage::Vertex, gl).map(|vertex| vertex.textures).unwrap_or_default();
+                    textures.extend(pixel.textures.iter().cloned());
+                    let shared = one_state(&textures);
+                    let mut states: &[(&str, u32)] = &[];
                     let mut stages = (
                         h4_stage(&program, technique, &pass, Stage::Vertex, wgpu),
                         h4_stage(&program, technique, &pass, Stage::Pixel, wgpu),
@@ -207,18 +226,21 @@ fn sweep_h4(limit: usize) -> Option<Tally> {
                         && sampler_limited(error)
                     {
                         tally.sampler_limited += 1;
-                        let pixel = opengl.as_ref().expect("translated above");
-                        let mut textures = h4_stage(&program, technique, &pass, Stage::Vertex, gl).map(|vertex| vertex.textures).unwrap_or_default();
-                        textures.extend(pixel.textures.iter().cloned());
-                        let states = one_state(&textures);
-                        let shared = TranslateOptions { sampler_states: &states, ..wgpu };
+                        states = &shared;
+                        let options = TranslateOptions { sampler_states: states, ..wgpu };
                         stages = (
-                            h4_stage(&program, technique, &pass, Stage::Vertex, shared),
-                            h4_stage(&program, technique, &pass, Stage::Pixel, shared),
+                            h4_stage(&program, technique, &pass, Stage::Vertex, options),
+                            h4_stage(&program, technique, &pass, Stage::Pixel, options),
                         );
                     }
                     match stages {
-                        (Ok(vertex), Ok(pixel)) => tally.pair(&vertex, &pixel, &what),
+                        (Ok(vertex), Ok(pixel)) => match link(&vertex, &pixel, states) {
+                            Err(error) if sampler_limited(&error) && states.is_empty() => {
+                                tally.sampler_limited += 1;
+                                tally.pair(&vertex, &pixel, &shared, &what);
+                            }
+                            _ => tally.pair(&vertex, &pixel, states, &what),
+                        },
                         (Err(error), _) | (_, Err(error)) => Tally::note(&mut tally.translation, &error, &what),
                     }
                 }

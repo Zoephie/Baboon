@@ -12,7 +12,12 @@
 
 use std::collections::HashMap;
 
-use crate::core::shader_interface::{MAX_SAMPLERS, UniformBlock, UniformMember, ValueType};
+use std::fmt::Write as _;
+
+use crate::core::shader_interface::{
+    self, MAX_SAMPLERS, SamplerBinding, StorageBinding, TextureBinding, TextureKind, UniformBlock, UniformMember,
+    ValueType, WgpuInterface,
+};
 
 /// A uniform's shape in the block, after the wgpu back end's rewrites: no
 /// `bool` (a `uint` stands for it) and no array of scalars or 2-vectors.
@@ -121,6 +126,138 @@ pub(crate) fn uniform_block(members: &[(String, Layout)]) -> UniformBlock {
         end = at + size;
     }
     UniformBlock { size: round_up(end, 16), members: flat }
+}
+
+/// The line that opens a stage's bindings in its source, and the one that
+/// closes them: what [`link`](super::emit::link) writes again for a pair.
+pub(crate) const BINDINGS_BEGIN: &str = "// wgpu bindings\n";
+pub(crate) const BINDINGS_END: &str = "// end of wgpu bindings\n";
+
+/// One member of a stage's uniform block, enough to declare it again in
+/// the other stage of a pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BlockMember {
+    /// The uniform's name, as the interface reports it.
+    pub(crate) name: String,
+    /// Its declaration inside the block (`    vec4 hlsl_u_x[5];\n`).
+    pub(crate) line: String,
+    pub(crate) layout: Layout,
+}
+
+/// What a wgpu stage binds, as declarations: both stages of a pass must
+/// agree on every binding, so a pass declares the union of its two stages'
+/// in each ([`link`](super::emit::link)). A stage alone declares its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct WgpuBindings {
+    /// The struct definitions the block's members need (`T_` and `U_`), by
+    /// name, dependencies first.
+    pub(crate) structs: Vec<(String, String)>,
+    pub(crate) block: Vec<BlockMember>,
+    /// Textures in binding order: name, kind, the GLSL texture type.
+    pub(crate) textures: Vec<(String, TextureKind, &'static str)>,
+    /// Storage buffers in binding order.
+    pub(crate) buffers: Vec<String>,
+}
+
+impl WgpuBindings {
+    /// Both stages' bindings, `self`'s first: a member, texture or buffer
+    /// both declare must be declared alike.
+    // Read by `emit::link`: the scenario preview's pass assembly and the wgpu sweeps.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn union(&self, other: &Self) -> Result<Self, String> {
+        let mut union = self.clone();
+        for (name, text) in &other.structs {
+            match union.structs.iter().find(|(known, _)| known == name) {
+                Some((_, known)) if known != text => return Err(format!("the struct {name} differs between the stages")),
+                Some(_) => {}
+                None => union.structs.push((name.clone(), text.clone())),
+            }
+        }
+        for member in &other.block {
+            match union.block.iter().find(|known| known.name == member.name) {
+                Some(known) if known != member => {
+                    return Err(format!("the uniform {} differs between the stages", member.name));
+                }
+                Some(_) => {}
+                None => union.block.push(member.clone()),
+            }
+        }
+        for texture in &other.textures {
+            match union.textures.iter().find(|known| known.0 == texture.0) {
+                Some(known) if known != texture => return Err(format!("the texture {} differs between the stages", texture.0)),
+                Some(_) => {}
+                None => union.textures.push(texture.clone()),
+            }
+        }
+        for buffer in &other.buffers {
+            if !union.buffers.contains(buffer) {
+                union.buffers.push(buffer.clone());
+            }
+        }
+        Ok(union)
+    }
+
+    /// The declarations, between [`BINDINGS_BEGIN`] and [`BINDINGS_END`],
+    /// by the binding convention, and the interface they make (without
+    /// attributes and varyings). `states` share sampler slots
+    /// ([`SamplerSlots`]); each texture's sampler is the macro
+    /// `hlsl_s_<texture>`, which the stage's sampling calls name. Structs
+    /// `source` already defines are not written again.
+    pub(crate) fn declare(&self, states: &[(&str, u32)], source: &str) -> Result<(String, WgpuInterface), String> {
+        let mut text = String::from(BINDINGS_BEGIN);
+        let mut interface = WgpuInterface::default();
+        for (name, definition) in &self.structs {
+            if !source.contains(&format!("struct {name} {{")) {
+                text.push_str(definition);
+            }
+        }
+        if !self.block.is_empty() {
+            let _ = writeln!(text, "layout(std140, set = {}, binding = 0) uniform hlsl_Params {{", shader_interface::UNIFORM_GROUP);
+            let mut members = Vec::with_capacity(self.block.len());
+            for member in &self.block {
+                text.push_str(&member.line);
+                members.push((member.name.clone(), member.layout.clone()));
+            }
+            text.push_str("};\n");
+            interface.block = Some(uniform_block(&members));
+        }
+        let group = shader_interface::TEXTURE_GROUP;
+        let mut slots = SamplerSlots::new(states);
+        for (index, (name, kind, glsl)) in self.textures.iter().enumerate() {
+            let binding = shader_interface::texture_binding(index as u32);
+            let slot = slots.slot(name);
+            let _ = writeln!(text, "layout(set = {group}, binding = {binding}) uniform {glsl} {name};");
+            let _ = writeln!(text, "#define hlsl_s_{name} hlsl_sampler{slot}");
+            interface.textures.push(TextureBinding { name: name.clone(), kind: *kind, binding, sampler_slot: slot });
+        }
+        slots.check(self.textures.len())?;
+        for slot in 0..slots.count() {
+            let binding = shader_interface::sampler_binding(slot);
+            let _ = writeln!(text, "layout(set = {group}, binding = {binding}) uniform sampler hlsl_sampler{slot};");
+            interface.samplers.push(SamplerBinding { slot, binding });
+        }
+        for (binding, name) in self.buffers.iter().enumerate() {
+            let binding = binding as u32;
+            let _ = writeln!(
+                text,
+                "layout(std430, set = {}, binding = {binding}) readonly buffer hlsl_buffer_{name} {{ uint {name}[]; }};",
+                shader_interface::STORAGE_GROUP
+            );
+            interface.buffers.push(StorageBinding { name: name.clone(), binding });
+        }
+        text.push_str(BINDINGS_END);
+        Ok((text, interface))
+    }
+}
+
+/// `source` with its bindings (between [`BINDINGS_BEGIN`] and
+/// [`BINDINGS_END`]) replaced by `bindings`.
+// Read by `emit::link`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn replace_bindings(source: &str, bindings: &str) -> Result<String, String> {
+    let begin = source.find(BINDINGS_BEGIN).ok_or("a wgpu stage without its bindings")?;
+    let end = source[begin..].find(BINDINGS_END).ok_or("a wgpu stage whose bindings do not close")? + begin + BINDINGS_END.len();
+    Ok(format!("{}{bindings}{}", &source[..begin], &source[end..]))
 }
 
 /// Vertex attributes by semantic (canonical, upper case: `TEXCOORD0`): one

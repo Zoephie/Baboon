@@ -14,11 +14,13 @@ pub(crate) const VERTEX_RIGID: usize = 1;
 pub(crate) const VERTEX_SKINNED: usize = 2;
 
 /// tool's tables of entry point, vertex type and deform names, in the order
-/// of [`VERTEX_TYPE_OPTIONS`].
-pub(super) const VERTEX_TYPES: [(&str, &str); 3] = [
+/// of [`VERTEX_TYPE_OPTIONS`], then the flat types decals draw on.
+pub(super) const VERTEX_TYPES: [(&str, &str); 5] = [
     ("s_world_vertex", "deform_world"),
     ("s_rigid_vertex", "deform_rigid"),
     ("s_skinned_vertex", "deform_skinned"),
+    ("s_flat_world_vertex", "deform_flat_world"),
+    ("s_flat_rigid_vertex", "deform_flat_rigid"),
 ];
 
 /// Reach's `shared pixel shader compilation`, and what its tags' layouts
@@ -68,7 +70,7 @@ pub(crate) struct Gen3Definition {
     pub(crate) name: String,
     /// The tag path it was read from: what tells two definitions of one
     /// file name in different folders apart.
-    pub(super) path: String,
+    pub(crate) path: String,
     dialect: RenderMethodDialect,
     /// The file it compiles, as an `#include` names it: Halo 3's `shader.fx`,
     /// Reach's `templated\shader.fx`.

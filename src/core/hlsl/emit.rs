@@ -12,10 +12,8 @@ use super::parse::{
     Direction, Expression, Function, Interpolation, Program, Scalar, Statement, TextureKind, Type, Variable,
 };
 use super::pre::number_value;
-use super::wgpu::{Layout, SamplerSlots, attribute_location, uniform_block, varying_location};
-use crate::core::shader_interface::{
-    self, Attribute, SamplerBinding, StorageBinding, TextureBinding, ValueType, Varying, WgpuInterface,
-};
+use super::wgpu::{BlockMember, Layout, WgpuBindings, attribute_location, replace_bindings, varying_location};
+use crate::core::shader_interface::{self, Attribute, ValueType, Varying, WgpuInterface};
 use std::fmt::Write as _;
 
 /// Which GLSL a translation writes.
@@ -71,6 +69,10 @@ pub(crate) struct Translated {
     // Read by the scenario preview's renderer (B-2) once it consumes translations.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) interface: Option<WgpuInterface>,
+    /// Under [`Backend::Wgpu450`], the bindings the source declares, which
+    /// [`link`] declares again in both stages of a pass.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) bindings: Option<WgpuBindings>,
 }
 
 /// The helpers GLSL lacks. Unused ones cost nothing.
@@ -318,16 +320,24 @@ struct Emitter<'a> {
 #[derive(Default)]
 struct WgpuState<'a> {
     /// Block member declarations by source position, with the name the
-    /// interface reports and the member's std140 shape.
-    block: Vec<(usize, String, String, Layout)>,
+    /// interface reports, the member's std140 shape and the uniform's type.
+    block: Vec<(usize, BlockMember, Type)>,
     /// The `U_` structs written for uniform structs that need conversion.
     layout_structs: HashSet<Arc<str>>,
     /// Each texture value's sampler, by the texture's GLSL text: a global
-    /// texture's shared slot, a parameter's own sampler parameter.
+    /// texture's `hlsl_s_<name>` (a macro naming its slot's sampler), a
+    /// parameter's own sampler parameter.
     samplers_of: HashMap<String, String>,
-    /// Texture declarations in binding order: name, kind, sampler slot.
-    textures: Vec<(String, TextureKind, u32)>,
-    slots: SamplerSlots<'a>,
+    /// Texture declarations in binding order.
+    textures: Vec<(String, TextureKind)>,
+    /// The texture values (by GLSL text) a sampling, load or size call
+    /// reads, directly or through a parameter the callee reads.
+    sampled: HashSet<String>,
+    /// Per function (by index), whether each parameter is passed: a
+    /// texture parameter its body never reads is dropped.
+    kept: HashMap<usize, Vec<bool>>,
+    /// [`TranslateOptions::sampler_states`].
+    states: &'a [(&'a str, u32)],
     buffers: Vec<String>,
     attributes: Vec<Attribute>,
     varyings: Vec<Varying>,
@@ -389,7 +399,7 @@ pub(crate) fn translate(
         temporaries: 0,
         returns: Type::Void,
         backend,
-        wgpu: WgpuState { slots: SamplerSlots::new(sampler_states), ..WgpuState::default() },
+        wgpu: WgpuState { states: sampler_states, ..WgpuState::default() },
     };
     let name = emitter.function(index).map_err(|error| format!("{entry}: {error}"))?;
     let (attributes, main) = emitter.main_function(&program.functions[index], &name, arguments)?;
@@ -413,7 +423,12 @@ pub(crate) fn translate(
     for text in &emitter.struct_text {
         source.push_str(text);
     }
-    let interface = if wgpu { Some(emitter.wgpu_declarations(&mut source)?) } else { None };
+    let (interface, bindings) = if wgpu {
+        let (interface, bindings) = emitter.wgpu_declarations(&mut source)?;
+        (Some(interface), Some(bindings))
+    } else {
+        (None, None)
+    };
     for (_, line) in &emitter.global_lines {
         source.push_str(line);
     }
@@ -431,7 +446,49 @@ pub(crate) fn translate(
         interface.varyings = std::mem::take(&mut emitter.wgpu.varyings);
         interface
     });
-    Ok(Translated { source, uniforms: emitter.uniforms, textures: emitter.textures, attributes, interface })
+    Ok(Translated { source, uniforms: emitter.uniforms, textures: emitter.textures, attributes, interface, bindings })
+}
+
+/// A pass's two wgpu stages, each declaring the bindings of both, so the
+/// two agree on every uniform, texture, sampler and buffer binding.
+// The scenario preview's pass assembly (`next::games`, behind `wgpu-preview`) and the wgpu sweeps link pairs.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone)]
+pub(crate) struct LinkedPass {
+    pub(crate) vertex: String,
+    pub(crate) pixel: String,
+    /// The pass's interface: the union's bindings, the vertex stage's
+    /// attributes and the pixel stage's varyings.
+    pub(crate) interface: WgpuInterface,
+}
+
+/// `vertex` and `pixel`, both translated with [`Backend::Wgpu450`], as one
+/// pass: each stage declares the union of both stages' bindings (the vertex
+/// stage's first), so a uniform both read sits at one offset and a texture
+/// both sample at one binding; `states` share sampler slots across the two
+/// ([`TranslateOptions::sampler_states`]). The interface's attributes are
+/// the vertex stage's and its varyings the pixel stage's inputs.
+// The scenario preview's pass assembly (`next::games`, behind `wgpu-preview`) and the wgpu sweeps link pairs.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn link(vertex: &Translated, pixel: &Translated, states: &[(&str, u32)]) -> Result<LinkedPass, String> {
+    let (Some(vertex_bindings), Some(pixel_bindings)) = (&vertex.bindings, &pixel.bindings) else {
+        return Err("only wgpu stages link".to_owned());
+    };
+    let union = vertex_bindings.union(pixel_bindings)?;
+    let mut sources = Vec::with_capacity(2);
+    let mut interface = WgpuInterface::default();
+    for stage in [vertex, pixel] {
+        // Structs the stage defines outside its old bindings stay; the rest come with the new ones.
+        let bare = replace_bindings(&stage.source, "")?;
+        let (text, declared) = union.declare(states, &bare)?;
+        sources.push(replace_bindings(&stage.source, &text)?);
+        interface = declared;
+    }
+    interface.attributes = vertex.interface.as_ref().map(|interface| interface.attributes.clone()).unwrap_or_default();
+    interface.varyings = pixel.interface.as_ref().map(|interface| interface.varyings.clone()).unwrap_or_default();
+    let pixel_source = sources.pop().unwrap_or_default();
+    let vertex_source = sources.pop().unwrap_or_default();
+    Ok(LinkedPass { vertex: vertex_source, pixel: pixel_source, interface })
 }
 
 /// How many times `identifier` appears in `text` as a whole word.
@@ -709,9 +766,8 @@ impl<'a> Emitter<'a> {
             Type::Texture(kind) if self.backend == Backend::Wgpu450 => {
                 // Declared with the block, by binding (`wgpu_declarations`).
                 wgpu_texture_kind(*kind)?;
-                let slot = self.wgpu.slots.slot(&uniform);
-                self.wgpu.samplers_of.insert(uniform.clone(), format!("hlsl_sampler{slot}"));
-                self.wgpu.textures.push((uniform.clone(), *kind, slot));
+                self.wgpu.samplers_of.insert(uniform.clone(), format!("hlsl_s_{uniform}"));
+                self.wgpu.textures.push((uniform.clone(), *kind));
                 self.textures.push((uniform.clone(), *kind));
                 let code = Code::new(uniform, ty);
                 self.globals.insert(index, code.clone());
@@ -795,11 +851,13 @@ impl<'a> Emitter<'a> {
     fn block_member(&mut self, index: usize, uniform: &str, ty: &Type) -> Result<(), String> {
         let shape = self.std140(ty)?;
         if !shape.converted {
-            self.wgpu.block.push((index, format!("    {};\n", declaration(ty, uniform)), uniform.to_owned(), shape.layout));
+            let line = format!("    {};\n", declaration(ty, uniform));
+            self.wgpu.block.push((index, BlockMember { name: uniform.to_owned(), line, layout: shape.layout }, ty.clone()));
             return Ok(());
         }
         let member = format!("hlsl_u_{uniform}");
-        self.wgpu.block.push((index, format!("    {} {member}{};\n", shape.base, shape.suffix), uniform.to_owned(), shape.layout));
+        let line = format!("    {} {member}{};\n", shape.base, shape.suffix);
+        self.wgpu.block.push((index, BlockMember { name: uniform.to_owned(), line, layout: shape.layout }, ty.clone()));
         self.global_lines.push((index, format!("{};\n", declaration(ty, uniform))));
         let mut copy = String::new();
         self.copy_from_std140(ty, uniform, &member, &mut copy)?;
@@ -956,50 +1014,49 @@ impl<'a> Emitter<'a> {
 
     /// The wgpu block, textures, samplers and storage buffers, declared into
     /// `source` by the binding convention, and the interface they make.
-    fn wgpu_declarations(&mut self, source: &mut String) -> Result<WgpuInterface, String> {
-        self.wgpu.slots.check(self.wgpu.textures.len())?;
-        let mut interface = WgpuInterface::default();
+    fn wgpu_declarations(&mut self, source: &mut String) -> Result<(WgpuInterface, WgpuBindings), String> {
         self.wgpu.block.sort_by_key(|(at, ..)| *at);
-        if !self.wgpu.block.is_empty() {
-            let _ = writeln!(
-                source,
-                "layout(std140, set = {}, binding = 0) uniform hlsl_Params {{",
-                shader_interface::UNIFORM_GROUP
-            );
-            let mut members = Vec::with_capacity(self.wgpu.block.len());
-            for (_, line, name, layout) in &self.wgpu.block {
-                source.push_str(line);
-                members.push((name.clone(), layout.clone()));
+        let mut bindings = WgpuBindings::default();
+        let block = std::mem::take(&mut self.wgpu.block);
+        let mut names = Vec::new();
+        for (_, member, ty) in &block {
+            self.block_structs(ty, &mut names)?;
+            bindings.block.push(member.clone());
+        }
+        for name in names {
+            for glsl in [format!("T_{name}"), format!("U_{name}")] {
+                let header = format!("struct {glsl} {{\n");
+                if let Some(text) = self.struct_text.iter().find(|text| text.starts_with(&header)) {
+                    bindings.structs.push((glsl, text.clone()));
+                }
             }
-            source.push_str("};\n");
-            interface.block = Some(uniform_block(&members));
         }
-        let group = shader_interface::TEXTURE_GROUP;
-        for (index, (name, kind, slot)) in self.wgpu.textures.iter().enumerate() {
-            let binding = shader_interface::texture_binding(index as u32);
-            let _ = writeln!(source, "layout(set = {group}, binding = {binding}) uniform {} {name};", texture_type(*kind));
-            interface.textures.push(TextureBinding {
-                name: name.clone(),
-                kind: wgpu_texture_kind(*kind)?,
-                binding,
-                sampler_slot: *slot,
-            });
+        // Only what something reads: fxc strips the rest (`function_text_of`).
+        for (name, kind) in self.wgpu.textures.iter().filter(|(name, _)| self.wgpu.sampled.contains(name)) {
+            bindings.textures.push((name.clone(), wgpu_texture_kind(*kind)?, texture_type(*kind)));
         }
-        for slot in 0..self.wgpu.slots.count() {
-            let binding = shader_interface::sampler_binding(slot);
-            let _ = writeln!(source, "layout(set = {group}, binding = {binding}) uniform sampler hlsl_sampler{slot};");
-            interface.samplers.push(SamplerBinding { slot, binding });
+        bindings.buffers.clone_from(&self.wgpu.buffers);
+        let (text, interface) = bindings.declare(self.wgpu.states, source.as_str())?;
+        source.push_str(&text);
+        Ok((interface, bindings))
+    }
+
+    /// The structs a block member of type `ty` needs, dependencies first.
+    fn block_structs(&mut self, ty: &Type, names: &mut Vec<Arc<str>>) -> Result<(), String> {
+        match ty {
+            Type::Array(element, _) => self.block_structs(element, names),
+            Type::Named(name) if pair_kind(name).is_none() => {
+                for field in self.struct_fields(name)? {
+                    let field_type = self.resolved(field)?;
+                    self.block_structs(&field_type, names)?;
+                }
+                if !names.contains(name) {
+                    names.push(name.clone());
+                }
+                Ok(())
+            }
+            _ => Ok(()),
         }
-        for (binding, name) in self.wgpu.buffers.iter().enumerate() {
-            let binding = binding as u32;
-            let _ = writeln!(
-                source,
-                "layout(std430, set = {}, binding = {binding}) readonly buffer hlsl_buffer_{name} {{ uint {name}[]; }};",
-                shader_interface::STORAGE_GROUP
-            );
-            interface.buffers.push(StorageBinding { name: name.clone(), binding });
-        }
-        Ok(interface)
     }
 
     /// The texture `text` as a sampling call takes it: itself for OpenGL,
@@ -1357,7 +1414,7 @@ impl<'a> Emitter<'a> {
         let saved_before = std::mem::take(&mut self.before);
         let saved_after = std::mem::take(&mut self.after);
         let saved_returns = std::mem::replace(&mut self.returns, function.returns.clone());
-        let written = self.function_text_of(function, &name);
+        let written = self.function_text_of(function, &name, index);
         self.scopes = saved_scopes;
         self.before = saved_before;
         self.after = saved_after;
@@ -1369,15 +1426,24 @@ impl<'a> Emitter<'a> {
         Ok(name)
     }
 
-    fn function_text_of(&mut self, function: &Function, name: &str) -> Result<String, String> {
+    /// `function` written as `name`. Under wgpu a texture parameter its
+    /// body never reads is left out, as fxc strips a resource nothing
+    /// samples (the shipped Halo 3 pixel shaders bind at most 14 samplers,
+    /// 3-wgpu-proof.md section 3f): Halo 3's terrain passes every material's
+    /// `detail_bump` to `calc_bumpmap`, which reads it only while fewer than
+    /// four materials are active (`terrain_new_fx`, `DETAIL_BUMP_ENABLED`).
+    fn function_text_of(&mut self, function: &Function, name: &str, index: usize) -> Result<String, String> {
         self.use_type(&function.returns)?;
         let mut scope = HashMap::new();
-        let mut parameters = Vec::new();
+        // Each parameter's declaration, and for a wgpu texture its name.
+        let mut parameters: Vec<(String, Option<String>)> = Vec::new();
+        let mut positions = Vec::new();
         for parameter in &function.parameters {
             let ty = self.resolved(&parameter.variable)?;
             self.use_type(&ty)?;
             if ty == Type::Sampler {
                 scope.insert(parameter.variable.name.clone(), Code::new("", Type::Sampler));
+                positions.push(None);
                 continue;
             }
             let glsl = format!("l_{}", parameter.variable.name);
@@ -1392,7 +1458,8 @@ impl<'a> Emitter<'a> {
                 }
                 if let Ok(kind) = texture_kind(&ty) {
                     let sampler = format!("{glsl}_s");
-                    parameters.push(format!("in {} {glsl}, in sampler {sampler}", texture_type(kind)));
+                    positions.push(Some(parameters.len()));
+                    parameters.push((format!("in {} {glsl}, in sampler {sampler}", texture_type(kind)), Some(glsl.clone())));
                     self.wgpu.samplers_of.insert(glsl.clone(), sampler);
                     scope.insert(parameter.variable.name.clone(), Code::new(glsl, ty));
                     continue;
@@ -1403,13 +1470,13 @@ impl<'a> Emitter<'a> {
                 Direction::Out => "out",
                 Direction::InOut => "inout",
             };
-            parameters.push(format!("{direction} {}", declaration(&ty, &glsl)));
+            positions.push(Some(parameters.len()));
+            parameters.push((format!("{direction} {}", declaration(&ty, &glsl)), None));
             scope.insert(parameter.variable.name.clone(), Code::new(glsl, ty));
         }
         self.scopes.push(scope);
-        let mut text =
-            format!("{} {name}({}) {{\n", glsl_base(&function.returns), parameters.join(", "));
-        self.statements(&function.body, &mut text)?;
+        let mut body = String::new();
+        self.statements(&function.body, &mut body)?;
         // naga refuses a function that can reach its end without a value
         // (3-wgpu-proof.md section 1.3: 23 gen3 stages).
         if self.backend == Backend::Wgpu450
@@ -1418,13 +1485,20 @@ impl<'a> Emitter<'a> {
         {
             let returns = function.returns.clone();
             match self.zero(&returns) {
-                Ok(zero) => { let _ = writeln!(text, "return {zero};"); }
-                Err(_) => { let _ = writeln!(text, "{} hlsl_ret; return hlsl_ret;", glsl_base(&returns)); }
+                Ok(zero) => { let _ = writeln!(body, "return {zero};"); }
+                Err(_) => { let _ = writeln!(body, "{} hlsl_ret; return hlsl_ret;", glsl_base(&returns)); }
             }
         }
-        text.push_str("}\n");
         self.scopes.pop();
-        Ok(text)
+        let kept: Vec<bool> = parameters
+            .iter()
+            .map(|(_, texture)| texture.as_ref().is_none_or(|texture| self.wgpu.sampled.contains(texture)))
+            .collect();
+        let declared: Vec<&str> =
+            parameters.iter().zip(&kept).filter(|(_, kept)| **kept).map(|((text, _), _)| text.as_str()).collect();
+        let by_parameter = positions.iter().map(|position| position.is_none_or(|at| kept[at])).collect();
+        self.wgpu.kept.insert(index, by_parameter);
+        Ok(format!("{} {name}({}) {{\n{body}}}\n", glsl_base(&function.returns), declared.join(", ")))
     }
 
     fn statements(&mut self, statements: &[Statement], text: &mut String) -> Result<(), String> {
@@ -2065,8 +2139,13 @@ impl<'a> Emitter<'a> {
             }
             let wgpu = self.backend == Backend::Wgpu450;
             if wgpu && parameter.direction == Direction::In && texture_kind(&ty).is_ok() {
+                // A texture the callee never reads is not passed (`function_text_of`).
+                if !self.wgpu.kept.get(&index).and_then(|kept| kept.get(at)).copied().unwrap_or(true) {
+                    continue;
+                }
                 let texture = self.convert(value, &ty)?.text;
                 let sampler = self.sampler_of(&texture)?.to_owned();
+                self.wgpu.sampled.insert(texture.clone());
                 passed.push(format!("{texture}, {sampler}"));
             } else if parameter.direction == Direction::In {
                 passed.push(self.convert(value, &ty)?.text);
@@ -2341,6 +2420,9 @@ impl<'a> Emitter<'a> {
                 let (texture, coordinate) = two(values)?;
                 let kind = texture_kind(&texture.ty)?;
                 let coordinate = self.coordinate(coordinate, kind)?;
+                if self.backend == Backend::Wgpu450 {
+                    self.wgpu.sampled.insert(texture.text.clone());
+                }
                 let texture = self.sampled(&texture.text, kind)?;
                 Ok(Code::new(format!("texture({texture}, {})", coordinate.text), vec4()))
             }
@@ -2497,6 +2579,9 @@ impl<'a> Emitter<'a> {
         let texture = object.text;
         if kind == TextureKind::Bytes {
             return self.load_words(&texture, name, values);
+        }
+        if self.backend == Backend::Wgpu450 {
+            self.wgpu.sampled.insert(texture.clone());
         }
         let mut parts = values.into_iter();
         let mut next = |what: &str| parts.next().ok_or_else(|| format!("{name} needs {what}"));

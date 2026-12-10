@@ -147,6 +147,7 @@ impl H4Shader {
                             textures: Vec::new(),
                             attributes: Vec::new(),
                             interface: None,
+                            bindings: None,
                         }
                     }
                     Err(_) => return None,

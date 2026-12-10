@@ -12,6 +12,7 @@
 //! - [`camera`]: free and orbit cameras, the reversed-depth projection (B-2).
 //! - [`host`]: hosting in egui: install, the panel and its viewport (B-4).
 //! - [`level`]: a scenario's level loaded and drawn (B-4, stage 2).
+//! - [`games`]: per-game passes and frames (Phase 2).
 
 // Scaffold (P0): nothing reaches the new renderer until B-4 installs it from
 // the app, so its items and the re-exports below go unused; remove this once
@@ -20,6 +21,7 @@
 
 pub mod cache;
 pub mod camera;
+pub mod games;
 pub mod gpu;
 #[cfg(test)]
 mod harness;

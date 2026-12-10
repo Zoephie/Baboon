@@ -7,7 +7,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use super::emit::{Backend, Stage, TranslateOptions, Translated, translate};
+use super::emit::{Backend, Stage, TranslateOptions, Translated, link, translate};
 use super::parse::parse;
 use super::pre::Preprocessor;
 use crate::core::shader_interface::{Interpolation, ValueType, WgpuInterface};
@@ -242,4 +242,59 @@ fn wgpu_naga_gets_a_return_on_every_path_and_plain_out_arguments() {
     assert!(done.source.contains("T_pair hlsl_p1 = T_pair(vec4(0), vec4(0));"), "{}", done.source);
     let gl = translated(source, "main_ps", Stage::Pixel, &TranslateOptions::default()).unwrap();
     assert!(!gl.source.contains("return vec4(0);"), "the OpenGL text is unchanged");
+}
+
+/// A pass's stages read different uniforms and textures; linked, each
+/// declares both stages' bindings, so a uniform both read sits at one
+/// offset and a texture at one binding. Unlinked, the shared uniform sits at
+/// different offsets: what the link is for. A uniform the two stages type
+/// differently cannot link.
+#[test]
+fn wgpu_a_linked_pass_agrees_on_every_binding() {
+    let source = "float4x4 view; float4 tint; float fade[3]; Texture2D a; Texture2D b; SamplerState s;\n\
+        struct v2p { float4 p : SV_Position; float2 uv : TEXCOORD0; };\n\
+        v2p main_vs(float3 p : POSITION, float2 uv : TEXCOORD0) { v2p o; o.p = mul(float4(p, 1), view) * fade[1]; o.uv = uv + a.SampleLevel(s, uv, 0).xy; return o; }\n\
+        float4 main_ps(v2p i) : SV_Target { return b.Sample(s, i.uv) * tint * fade[2]; }\n";
+    let vertex = wgpu(source, "main_vs", Stage::Vertex);
+    let pixel = wgpu(source, "main_ps", Stage::Pixel);
+    let offset_of = |translated: &Translated, name: &str| {
+        translated.interface.as_ref().unwrap().block.as_ref().unwrap().members.iter().find(|member| member.name == name).map(|member| member.offset)
+    };
+    assert_ne!(offset_of(&vertex, "fade"), offset_of(&pixel, "fade"), "each stage alone lays out only its own");
+    let linked = link(&vertex, &pixel, &[]).unwrap();
+    for (text, stage) in [(&linked.vertex, Stage::Vertex), (&linked.pixel, Stage::Pixel)] {
+        let module = naga_check(text, stage).unwrap_or_else(|error| panic!("{error}\n{text}"));
+        assert_eq!(block_disagreement(&module, &linked.interface), None, "{text}");
+        assert!(text.contains("uniform texture2D a;") && text.contains("uniform texture2D b;"), "{text}");
+    }
+    let names: Vec<&str> = linked.interface.textures.iter().map(|texture| texture.name.as_str()).collect();
+    assert_eq!(names, ["a", "b"]);
+    assert_eq!(linked.interface.attributes.len(), 2);
+    assert_eq!(linked.interface.varyings.len(), 1);
+    let shared = link(&vertex, &pixel, &[("a", 0), ("b", 0)]).unwrap();
+    assert_eq!(shared.interface.samplers.len(), 1);
+    naga_check(&shared.pixel, Stage::Pixel).unwrap();
+    let clash = wgpu("float4 tint; float4 main_ps(float2 uv : TEXCOORD0) : SV_Target { return tint; }\n", "main_ps", Stage::Pixel);
+    let other = wgpu("float tint; float4 main_vs(float3 p : POSITION) : SV_Position { return float4(p, tint); }\n", "main_vs", Stage::Vertex);
+    let error = link(&other, &clash, &[]).unwrap_err();
+    assert!(error.contains("tint"), "{error}");
+}
+
+/// A texture passed to a function that never reads it (terrain's
+/// `detail_bump` with four materials active) is neither bound nor passed on
+/// wgpu, as fxc strips it; one the callee reads still is. OpenGL keeps
+/// declaring both, as before.
+#[test]
+fn wgpu_a_texture_nothing_samples_is_not_bound() {
+    let source = "Texture2D used; Texture2D unused; SamplerState s;\n\
+        float4 look(Texture2D a, Texture2D b, float2 uv) { return a.Sample(s, uv); }\n\
+        float4 main_ps(float2 uv : TEXCOORD0) : SV_Target { return look(used, unused, uv); }\n";
+    let done = checked(source, "main_ps", Stage::Pixel);
+    let interface = done.interface.unwrap();
+    let names: Vec<&str> = interface.textures.iter().map(|texture| texture.name.as_str()).collect();
+    assert_eq!(names, ["used"]);
+    assert!(!done.source.contains("unused"), "{}", done.source);
+    assert!(done.source.contains("in texture2D l_a, in sampler l_a_s, in vec2 l_uv)"), "{}", done.source);
+    let gl = translated(source, "main_ps", Stage::Pixel, &TranslateOptions::default()).unwrap();
+    assert!(gl.source.contains("uniform sampler2D unused;"), "{}", gl.source);
 }
