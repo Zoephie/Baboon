@@ -1,0 +1,16 @@
+{
+  "reversed_depth": {
+    "sha256": "e39f37364f105cc7cf72e516ef13d0202e933e1b8813f018f1c47d6e3fd8ae81",
+    "size": [
+      256,
+      256
+    ]
+  },
+  "textured_quad": {
+    "sha256": "e8c822101071ef2b61a0f56d2168e798442a7bee95aac415b447698e0b96876a",
+    "size": [
+      160,
+      120
+    ]
+  }
+}

@@ -53,6 +53,8 @@ impl Gpu {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
             compatible_surface: None,
+            // Keep the adapter's real limits: the device asks for them all.
+            apply_limit_buckets: false,
         }))
         .map_err(|_| GpuError::NoAdapter)?;
         let (device, queue) = block_on(adapter.request_device(&Self::device_descriptor(&adapter)))

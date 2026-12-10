@@ -28,7 +28,8 @@
 //! `max(depth >> level, 1)` slices a level (Ares
 //! `bitmap_mipmap_calculate_pixel_count`).
 
-use blam_tags::bitmap::{BitmapFormat, P8Palette, SubresourceOrder, mip_extent, subresource_offset};
+use blam_tags::bitmap::format::mip_extent;
+use blam_tags::bitmap::{BitmapFormat, P8Palette, SubresourceOrder};
 
 use super::device::Gpu;
 use super::errors::{UploadError, with_error_scope};
@@ -151,7 +152,6 @@ fn plan(gpu: &Gpu, up: &TextureUpload<'_>) -> Result<Plan, UploadError> {
 fn block_ok(gpu: &Gpu, format: wgpu::TextureFormat, kind: TextureKind, width: u32, height: u32) -> bool {
     let (bw, bh) = format.block_dimensions();
     let feature = match (format, kind) {
-        (wgpu::TextureFormat::Astc { .. }, _) => return false,
         (_, TextureKind::D3(_)) => wgpu::Features::TEXTURE_COMPRESSION_BC_SLICED_3D | format.required_features(),
         _ => format.required_features(),
     };
@@ -223,7 +223,7 @@ pub fn upload_raw(
     let shape = Shape::new(kind, width, height, mips, order);
     upload_subresources(gpu, format, &shape, |level, w, h, slices, offset| {
         slice(bytes, offset, level_bytes(w, h) as usize * slices as usize, level).map(<[u8]>::to_vec)
-    }, level_bytes)
+    }, &level_bytes)
 }
 
 /// A level's byte count in a raw wgpu format.
@@ -376,11 +376,8 @@ fn stored_offset(shape: &Shape, layers: u32, slot: u32, level: u32, level_bytes:
 /// The engine's own offsets, to keep [`stored_offset`] honest in tests.
 #[cfg(test)]
 fn engine_offset(format: BitmapFormat, shape: &Shape, layers: u32, slot: u32, level: u32) -> u64 {
-    subresource_offset(format, shape.width, shape.height, shape.stored_mips, layers, shape.order, slot, level)
+    blam_tags::bitmap::subresource_offset(format, shape.width, shape.height, shape.stored_mips, layers, shape.order, slot, level)
 }
-
-#[cfg(not(test))]
-const _: fn(BitmapFormat, u32, u32, u32, u32, SubresourceOrder, u32, u32) -> u64 = subresource_offset;
 
 #[cfg(test)]
 mod tests {
