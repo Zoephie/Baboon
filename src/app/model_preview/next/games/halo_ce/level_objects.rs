@@ -13,8 +13,9 @@
 //!   object's `render_lighting`: ambient, two distant lights (c21–c25 of
 //!   `model.vsh`, the GL preview's rows 4–7; [`CeLighting`]).
 //! - The sky (pass 1, `render_sky` MCC `0x831FC0`, 1-ce §4.3): the camera
-//!   cluster's sky when it has a model; default node orientations (the
-//!   animated sky's overlay is not applied); placed at `camera + (p −
+//!   cluster's sky when it has a model; its node orientations the default
+//!   ones with the sky's `animations` overlays applied on the scene clock
+//!   (`sky_animation`, G-CE2); placed at `camera + (p −
 //!   camera) / 1024`; drawn immediately in part order with the depth test
 //!   off (geometry flag bit 3) and each pass's own blend, white lighting.
 //!
@@ -35,8 +36,8 @@
 //! (`dynamic_lights`) and the two that reach it light it (c15–c20); a
 //! shadow caster gets a mirror mesh for its shadow map (`shadows`).
 //!
-//! Not here (noted): the bind pose (no animation), the animated sky's node
-//! overlay, a pass's `numeric` show test at the object's outputs (taken at
+//! Not here (noted): the bind pose for objects (no animation), a pass's
+//! `numeric` show test at the object's outputs (taken at
 //! rest, outputs 0, when the shared mesh is built).
 
 use std::collections::HashMap;
@@ -50,6 +51,7 @@ use blam_sim::tag_files::TagProvider as _;
 
 use super::dynamic_lights::{CeDynamicLight, CeLightLooks, ce_object_lights, ce_object_point_lights};
 use super::materials::CeObjectFunctionState;
+use super::sky_animation::{CeSkyAnimation, SkyAnimationRead};
 use super::shadows::{CasterInput, CeShadowMapMaterial, shadow_map_source};
 use crate::app::model_preview::ce::functions::{CeObjectFunctions, read_ce_modifier_shader, read_ce_object_functions};
 use crate::app::model_preview::ce::markers::{CeMarker, CeObjectMarkers};
@@ -107,6 +109,8 @@ pub struct CeLevelObjects {
     /// Per scenario sky with a model that built: its index and its scene
     /// instances.
     pub skies: Vec<(u16, Vec<u32>)>,
+    /// The skies whose `animations` the game applies: index and overlays.
+    pub sky_animations: Vec<(u16, Arc<CeSkyAnimation>)>,
     /// The placed objects' dynamic lights, in the world.
     pub(in crate::app::model_preview) lights: Vec<Arc<CeDynamicLight>>,
     /// The shadow casters' inputs (`shadows::ce_place_shadows` places them).
@@ -302,6 +306,17 @@ impl<'a> CeObjectBuilder<'a> {
         let made = self.make_mesh(scene, path, sky, key.2, overlay.as_ref());
         self.meshes.insert(key, made);
         made
+    }
+
+    /// The reader every model and shader is read through.
+    pub fn reader(&self) -> &TagReader {
+        &self.reader
+    }
+
+    /// `path`'s model's nodes as the object preview loads them (the order
+    /// its vertices' node indices name).
+    pub fn nodes(&mut self, path: &str) -> Option<Vec<crate::app::model_preview::data::RenderModelPreviewNode>> {
+        Some(self.model(path)?.preview.nodes.clone())
     }
 
     /// The markers of `path`'s model under its first permutations
@@ -637,10 +652,38 @@ pub(in crate::app::model_preview) fn ce_place_level_objects(
 
     // Skies, after the objects' materials took the table (a sky's values
     // are its own).
-    let first_sky_material = builder.materials.len();
     for (sky_index, sky) in assembly.skies.iter().enumerate() {
-        let Some(model) = sky.as_ref().and_then(|sky| sky.model.as_ref()) else { continue };
+        let Some(sky) = sky.as_ref() else { continue };
+        let Some(model) = sky.model.as_ref() else { continue };
+        let first_material = builder.materials.len();
         let Some(mesh) = builder.mesh(scene, &model.path, true) else { continue };
+        // Its animations (`render_sky`): the overlays the game applies, on
+        // this sky's own materials (a model another sky built first keeps
+        // that sky's).
+        let animation = match (&sky.animation_graph, sky.animations.is_empty()) {
+            (Some(graph), false) => match builder.nodes(&model.path).map(|nodes| CeSkyAnimation::read(&builder.reader, &model.path, &graph.path, &sky.animations, &nodes)) {
+                Some(Ok(SkyAnimationRead::Animated(animation))) => Some(Arc::from(animation)),
+                Some(Ok(SkyAnimationRead::Still(why))) => {
+                    out.notes.push(format!("{}: its animations apply nothing ({why})", sky.tag.path));
+                    None
+                }
+                Some(Err(why)) => {
+                    out.notes.push(format!("{}: animation graph {}: {why}", sky.tag.path, graph.path));
+                    None
+                }
+                None => None,
+            },
+            _ => None,
+        };
+        for material in &builder.materials[first_material..] {
+            material.set_object(CeObjectValues { sky: true, sky_animation: animation.clone(), ..CeObjectValues::default() });
+        }
+        if let Some(animation) = animation {
+            if builder.materials.len() == first_material {
+                out.notes.push(format!("{}: its model's materials were built for another sky first: drawn with that sky's pose", sky.tag.path));
+            }
+            out.sky_animations.push((sky_index as u16, animation));
+        }
         let instance = scene.instances.len() as u32;
         scene.instances.push(Instance {
             mesh,
@@ -653,9 +696,6 @@ pub(in crate::app::model_preview) fn ce_place_level_objects(
             pick: PickId::new(SKY_PICK_KIND, sky_index as u32),
         });
         out.skies.push((sky_index as u16, vec![instance]));
-    }
-    for material in &builder.materials[first_sky_material..] {
-        material.set_object(CeObjectValues { sky: true, ..CeObjectValues::default() });
     }
     out.models = builder.meshes.values().filter(|mesh| mesh.is_some()).count();
     out.materials.clone_from(&builder.materials);

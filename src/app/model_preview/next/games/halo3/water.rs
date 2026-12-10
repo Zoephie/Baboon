@@ -15,18 +15,21 @@
 //! water source keeps that PC vertex (`water_fx` defines
 //! `PC_WATER_TESSELLATION` under `pc`), so S-2 translates it as is.
 //!
-//! The renderer has one vertex stream and no per-instance attributes, so
-//! each patch vertex carries its triangle's 39 + 18 floats and its own `bc`
-//! (240 bytes): [`pack_water_part_patch`] expands each triangle into the
-//! engine's 136 vertices and 675 indices ([`water_patch`]). With the
-//! tessellation switch off (`render_water_tessllation_on` false, 1-h3
-//! B.6.2) every patch vertex is a barycentric blend of the corners, so the
-//! base triangle is the same surface (B.6.1) and [`pack_water_part`] draws
-//! it as three vertices. `get_vertex` interpolates `v1·bc.z + v2·bc.y +
+//! The renderer draws it the same way: one shared patch mesh (`bc` per
+//! vertex, [`water_patch_layout`]) with the part's triangles beside it as a
+//! per-instance stream (228 bytes a triangle, [`water_instance_layout`],
+//! [`pack_water_part_instances`]), each part `675` indices × its triangles
+//! as GPU instances ([`WaterPatchMesh`]). With the tessellation switch off
+//! (`render_water_tessllation_on` false, 1-h3 B.6.2) every patch vertex is a
+//! barycentric blend of the corners, so the base triangle is the same
+//! surface (B.6.1): the patch is then the base triangle's three corners
+//! ([`WaterPatchMesh::flat`]). `get_vertex` interpolates `v1·bc.z + v2·bc.y +
 //! v3·bc.x` (`water_shading_fx:33-44`), so corner 1 takes `bc = (0, 0, 1)`.
-//! Expanding on the CPU costs 32,640 vertex bytes a triangle (riverworld's
-//! 2,607: about 85 MB); instancing the triangle data would cost 228 (the
-//! renderer has no per-instance streams yet: notes-w5.md).
+//! The CPU expansion ([`pack_water_part_patch`]: each patch vertex carrying
+//! its triangle's 57 floats and its `bc`, 240 bytes, [`water_layout`]) cost
+//! 32,640 bytes a triangle (riverworld's 2,607: about 85 MB); it stays as
+//! the reference the instanced draw is checked against
+//! ([`WaterSetup::expanded`]).
 //!
 //! # Where the data is (1-h3 B.1.1-B.1.2)
 //!
@@ -76,10 +79,13 @@
 //! [`RippleState`] ports the CPU side: game events become 116-byte
 //! particles in a 2,048 ring, `ripple_update_cs`'s step, and the 300-tick
 //! activity window that gates `k_is_water_interaction`. The two GPU passes
-//! (`ripple_apply` into an 800² height target, `ripple_slope` into the
-//! slope target the water samples) need frame targets and an instanced
-//! draw the frame does not have: [`WaterSetup::ripple_slope`] names the
-//! slope target once one exists; until then interaction stays off.
+//! (`animate_water`: `ripple_apply`, 8,192 instances of a strip reading the
+//! ring, into the 800² height surface; `ripple_slope` into the slope surface
+//! the water samples) are [`ripple_passes`] and [`ripple_stages`], drawn
+//! where the frame names both surfaces ([`WaterSetup::ripple_height`],
+//! [`WaterSetup::ripple_slope`], [`ripple_target_descs`]). Nothing in a static
+//! level adds a ripple, so the water never reads them (interaction stays
+//! off, as the engine's is for calm water).
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -92,15 +98,15 @@ use blam_tags::TagStruct;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::gpu::pipeline::{CompareKey, CullKey};
-use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
+use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, VertexLayoutId};
 use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
-use crate::app::model_preview::next::scene::mesh::VertexFormat;
+use crate::app::model_preview::next::scene::mesh::{StreamStep, VertexFormat, layout_id_with};
 use crate::app::model_preview::next::scene::{
     DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc,
-    MeshEntry, MeshId, MeshPart, PartKind, PassRef, PickId, Scene, StorageData, VertexKind, VertexLayout,
+    MeshEntry, MeshId, MeshPart, PartKind, PassRef, PickId, Scene, StorageData, StreamDesc, VertexKind, VertexLayout,
 };
-use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageDesc, StageKind, TargetRef};
+use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetRef};
 use crate::core::shader_interface::{UniformMember, ValueType, WgpuInterface};
 use crate::core::source::TagSource;
 
@@ -224,14 +230,42 @@ pub fn water_layout() -> VertexLayout {
 /// corner 2 `bc.y`, corner 3 `bc.x`.
 pub const CORNER_BC: [[f32; 3]; 3] = [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]];
 
-/// A water part's vertices: per triangle, three vertices each carrying
-/// the triangle's packed corners and its own `bc`. `part` is the part's
+/// Bytes of one triangle of the per-instance stream: its 39 + 18 floats
+/// (`render_water_part`'s streams 0 and 2, 156 + 72 bytes).
+pub const WATER_TRIANGLE_BYTES: u32 = 228;
+
+/// The per-instance stream: [`water_layout`]'s triangle attributes
+/// (`POSITION0..7`, `TEXCOORD0..1`, `NORMAL0..4`) at their offsets, one
+/// element a triangle.
+pub fn water_instance_layout() -> VertexLayout {
+    let mut layout = water_layout();
+    layout.attributes.retain(|a| a.offset < WATER_TRIANGLE_BYTES);
+    layout.stride = WATER_TRIANGLE_BYTES;
+    layout
+}
+
+/// The patch's own stream (`render_water_part`'s stream 1): `bc` at
+/// `TEXCOORD2`, per vertex.
+pub fn water_patch_layout() -> VertexLayout {
+    VertexLayout { stride: 12, attributes: vec![attribute("TEXCOORD2", VertexFormat::Float32x3, 0)] }
+}
+
+/// The layout id water's passes name: the patch with the triangles beside
+/// it, per instance ([`layout_id_with`]).
+pub fn water_instanced_layout_id() -> VertexLayoutId {
+    let stream = StreamDesc { layout: water_instance_layout(), step: Some(StreamStep::Instance), ..StreamDesc::default() };
+    layout_id_with(&water_patch_layout(), [&stream])
+}
+
+/// A water part's per-instance stream: per triangle, its three corners
+/// packed (stream 0: position, texcoord, tangent, binormal, lightmap uv;
+/// then stream 2: `local info`, `base texcoord`). `part` is the part's
 /// index in `mesh` (and in `water.starts`).
-pub fn pack_water_part(mesh: &LevelMesh, part: usize, water: &MeshWater) -> Result<Vec<u8>, String> {
+pub fn pack_water_part_instances(mesh: &LevelMesh, part: usize, water: &MeshWater) -> Result<Vec<u8>, String> {
     let record = mesh.parts.get(part).ok_or_else(|| format!("part {part} is not in the mesh"))?;
     let start = *water.starts.get(part).ok_or_else(|| format!("part {part} has no water indices start"))? as usize;
     let corners = record.index_count as usize;
-    let mut bytes = Vec::with_capacity(corners * WATER_VERTEX_BYTES as usize);
+    let mut bytes = Vec::with_capacity(corners / 3 * WATER_TRIANGLE_BYTES as usize);
     for triangle in 0..corners / 3 {
         let mut stream0: Vec<f32> = Vec::with_capacity(39);
         let mut stream2: Vec<f32> = Vec::with_capacity(18);
@@ -259,9 +293,27 @@ pub fn pack_water_part(mesh: &LevelMesh, part: usize, water: &MeshWater) -> Resu
             stream2.extend_from_slice(&water_vertex.local_info);
             stream2.extend_from_slice(&water_vertex.base_texcoord);
         }
+        push_f32s(&mut bytes, &stream0);
+        push_f32s(&mut bytes, &stream2);
+    }
+    Ok(bytes)
+}
+
+/// A per-instance element's three corner positions (floats 0, 13, 26).
+pub fn triangle_corners(record: &[u8]) -> [[f32; 3]; 3] {
+    let f = |k: usize| f32::from_le_bytes(record[4 * k..4 * k + 4].try_into().expect("four bytes"));
+    std::array::from_fn(|c| [f(13 * c), f(13 * c + 1), f(13 * c + 2)])
+}
+
+/// A water part's vertices, expanded on the CPU: per triangle, three
+/// vertices each carrying the triangle's packed corners
+/// ([`pack_water_part_instances`]) and its own `bc`.
+pub fn pack_water_part(mesh: &LevelMesh, part: usize, water: &MeshWater) -> Result<Vec<u8>, String> {
+    let triangles = pack_water_part_instances(mesh, part, water)?;
+    let mut bytes = Vec::with_capacity(triangles.len() / WATER_TRIANGLE_BYTES as usize * 3 * WATER_VERTEX_BYTES as usize);
+    for record in triangles.chunks_exact(WATER_TRIANGLE_BYTES as usize) {
         for bc in CORNER_BC {
-            push_f32s(&mut bytes, &stream0);
-            push_f32s(&mut bytes, &stream2);
+            bytes.extend_from_slice(record);
             push_f32s(&mut bytes, &bc);
         }
     }
@@ -343,6 +395,62 @@ pub fn pack_water_part_patch(mesh: &LevelMesh, part: usize, water: &MeshWater) -
 /// cluster).
 pub fn displacement_reach(water: &MeshWater) -> f32 {
     2.0 * water.vertices.iter().map(|v| v.local_info[0].abs()).fold(0.0, f32::max)
+}
+
+/// The patch every triangle of a water part is drawn as, shared by every
+/// part's mesh (one upload of its arrays per part's mesh, 1.6 KB + 2.7 KB):
+/// the engine's (`c_water_renderer::initialize`) where the part displaces,
+/// else the base triangle.
+#[derive(Debug, Clone)]
+pub struct WaterPatchMesh {
+    /// `bc` per vertex ([`water_patch_layout`]).
+    pub vertices: Arc<[u8]>,
+    pub indices: Arc<[u32]>,
+}
+
+impl WaterPatchMesh {
+    /// A patch of these `bc` and indices.
+    pub fn of(patch: &[[f32; 3]], indices: &[u16]) -> Self {
+        let mut vertices = Vec::with_capacity(patch.len() * 12);
+        for bc in patch {
+            push_f32s(&mut vertices, bc);
+        }
+        Self { vertices: Arc::from(vertices), indices: indices.iter().map(|&i| u32::from(i)).collect() }
+    }
+
+    /// The engine's patch: [`water_patch`], 136 vertices and 675 indices.
+    pub fn engine() -> Self {
+        let (patch, indices) = water_patch();
+        Self::of(&patch, &indices)
+    }
+
+    /// The base triangle: its corners' `bc` ([`CORNER_BC`]), one triangle
+    /// wound as the part's.
+    pub fn flat() -> Self {
+        Self::of(&CORNER_BC, &[0, 1, 2])
+    }
+
+    /// The bytes its arrays hold.
+    pub fn bytes(&self) -> u64 {
+        self.vertices.len() as u64 + self.indices.len() as u64 * 4
+    }
+
+    /// A part's mesh: this patch, `triangles` ([`pack_water_part_instances`])
+    /// as its per-instance stream, one part of `material`; its bounds the
+    /// triangles' corners padded by `pad` (the displacement's reach).
+    pub fn mesh(&self, triangles: Vec<u8>, material: MaterialId, pad: f32) -> MeshDesc {
+        let bounds = Aabb::from_points(triangles.chunks_exact(WATER_TRIANGLE_BYTES as usize).flat_map(|record| {
+            triangle_corners(record).into_iter().flat_map(move |p| [p.map(|x| x - pad), p.map(|x| x + pad)])
+        }));
+        MeshDesc {
+            layout: water_patch_layout(),
+            vertices: Arc::clone(&self.vertices),
+            indices: Arc::clone(&self.indices),
+            parts: vec![MeshPart { index_start: 0, index_count: self.indices.len() as u32, material, kind: PartKind::Opaque, sort: None }],
+            streams: vec![StreamDesc::per_instance(water_instance_layout(), Arc::from(triangles))],
+            bounds,
+        }
+    }
 }
 
 /// The state water draws in (1-h3 B.4 "State for pass 7"), above water.
@@ -721,8 +829,20 @@ pub struct WaterSetup {
     /// sets it every frame). `None`: the camera is never under water.
     pub state: Option<Arc<Halo3LevelState>>,
     pub ripples: Option<Arc<Mutex<RippleState>>>,
-    /// `_surface_aux_water_interaction_slope`, once the frame has it.
+    /// `_surface_aux_water_interaction_slope`, once the frame has it
+    /// ([`ripple_target_descs`]).
     pub ripple_slope: Option<TargetRef>,
+    /// `_surface_aux_water_interaction_height`, which `ripple_apply` draws
+    /// and `ripple_slope` reads. With both surfaces, `ripples` and the
+    /// shaders, the layer adds the ripple passes ([`ripple_passes`]).
+    pub ripple_height: Option<TargetRef>,
+    /// The ripple pattern ([`ripple_pattern`]): its source, path and array
+    /// size.
+    pub ripple_pattern: Option<(TagSource, String, f32)>,
+    /// Draw each part expanded on the CPU (every patch vertex carrying its
+    /// triangle, [`water_layout`]) instead of instanced: the reference the
+    /// instanced draw is checked against. Off in every frame.
+    pub expanded: bool,
 }
 
 /// [`WaterSetup`] and the last underwater test, shared by a layer's
@@ -976,6 +1096,14 @@ pub struct UnderwaterFogMaterial {
     frame: Arc<WaterFrame>,
 }
 
+impl UnderwaterFogMaterial {
+    /// `inner` (an underwater pass answering [`UNDERWATER_FOG_ENTRY`], its
+    /// textures set) drawn while `frame`'s camera is under water.
+    pub fn new(inner: ExplicitMaterial, frame: Arc<WaterFrame>) -> Self {
+        Self { inner, frame }
+    }
+}
+
 impl MaterialPasses for UnderwaterFogMaterial {
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         self.frame.camera_underwater()?;
@@ -1014,24 +1142,40 @@ impl MaterialPasses for UnderwaterFogMaterial {
 /// material draws only with the camera under water. Returns the stages its
 /// pass names.
 pub fn underwater_fog(scene: &mut Scene, shaders: &mut Halo3Shaders, frame: &Arc<WaterFrame>, targets: &LayerTargets) -> Result<Vec<ShaderStage>, String> {
-    let layout = VertexLayout { stride: 16, attributes: Vec::new() };
     let shader = Halo3Explicit::WaterRipple(WaterRippleEntry::Underwater);
-    let mut fog = ExplicitMaterial::explicit(shaders, shader, layout.id(), underwater_fog_state(), UNDERWATER_FOG_ENTRY, SortLayer::NORMAL)?;
+    let mut fog = ExplicitMaterial::explicit(shaders, shader, screen_strip_layout().id(), underwater_fog_state(), UNDERWATER_FOG_ENTRY, SortLayer::NORMAL)?;
     fog.textures = underwater_fog_textures(&fog.texture_names(), targets);
     let stages = fog.stages.clone();
+    push_underwater_fog(scene, fog, frame);
+    Ok(stages)
+}
+
+/// The layout of a strip whose corners come from `SV_VertexID`: no
+/// attributes (the underwater fog, the ripple slope and apply).
+pub fn screen_strip_layout() -> VertexLayout {
+    VertexLayout { stride: 16, attributes: Vec::new() }
+}
+
+/// One four-corner strip (`draw_vertices(strip, 0, 4)`) as two triangles
+/// of `material`, its vertices only counted (`SV_VertexID` 0..3).
+fn screen_strip(material: MaterialId) -> MeshDesc {
+    MeshDesc {
+        layout: screen_strip_layout(),
+        vertices: Arc::from(vec![0u8; 64]),
+        indices: Arc::from(vec![0u32, 1, 2, 2, 1, 3]),
+        parts: vec![MeshPart { index_start: 0, index_count: 6, material, kind: PartKind::Opaque, sort: None }],
+        streams: Vec::new(),
+        bounds: Aabb::from_points([[-1.0; 3], [1.0; 3]]),
+    }
+}
+
+/// Push a drawable the frame always holds (tagged water and sky: every
+/// visible set keeps it) of `desc` with `material`'s passes.
+fn push_screen_drawable(scene: &mut Scene, passes: Arc<dyn MaterialPasses>, desc: impl FnOnce(MaterialId) -> MeshDesc) {
     let material = MaterialId(scene.materials.len() as u32);
-    scene.materials.push(MaterialEntry { passes: Arc::new(UnderwaterFogMaterial { inner: fog, frame: Arc::clone(frame) }) });
+    scene.materials.push(MaterialEntry { passes });
     let mesh = MeshId(scene.meshes.len() as u32);
-    scene.meshes.push(MeshEntry {
-        desc: MeshDesc {
-            layout,
-            vertices: Arc::from(vec![0u8; 64]),
-            indices: Arc::from(vec![0u32, 1, 2, 2, 1, 3]),
-            parts: vec![MeshPart { index_start: 0, index_count: 6, material, kind: PartKind::Opaque, sort: None }],
-            streams: Vec::new(),
-            bounds: Aabb::from_points([[-1.0; 3], [1.0; 3]]),
-        },
-    });
+    scene.meshes.push(MeshEntry { desc: desc(material) });
     let pick = PickId::new(pick_kind::WATER, scene.instances.len() as u32);
     scene.instances.push(Instance {
         mesh,
@@ -1043,7 +1187,264 @@ pub fn underwater_fog(scene: &mut Scene, shaders: &mut Halo3Shaders, frame: &Arc
         tags: DrawableTags::WATER.union(DrawableTags::SKY),
         pick,
     });
-    Ok(stages)
+}
+
+/// Add an underwater fog quad drawing `fog` (its pass answering
+/// [`UNDERWATER_FOG_ENTRY`] on [`screen_strip_layout`], its textures set) to
+/// `scene`: one strip of four corners from `SV_VertexID`, tagged water and
+/// sky; its material draws only with `frame`'s camera under water. Halo 3's
+/// [`underwater_fog`] and Reach's (explicit 58 `shadow_apply`) share it.
+pub fn push_underwater_fog(scene: &mut Scene, fog: ExplicitMaterial, frame: &Arc<WaterFrame>) {
+    push_screen_drawable(scene, Arc::new(UnderwaterFogMaterial::new(fog, Arc::clone(frame))), screen_strip);
+}
+
+// ---------------------------------------------------------------- ripple passes
+
+/// The frame entries the ripple passes answer.
+pub const RIPPLE_APPLY_ENTRY: EntryName = EntryName("halo3_ripple_apply");
+pub const RIPPLE_SLOPE_ENTRY: EntryName = EntryName("halo3_ripple_slope");
+/// The interaction surfaces' side (Ares `rasterizer_render_targets.cpp:170-171`).
+pub const RIPPLE_BUFFER_SIZE: u32 = 800;
+/// `ripple_apply`'s `draw_instanced_vertices(strip, 4, 8192)`: four
+/// instances a particle (each a quarter of its 16 corners).
+pub const RIPPLE_APPLY_INSTANCES: u32 = 8192;
+/// `default bitmaps` element `_default_2d_texture_ripple_pattern` (Ares
+/// `rasterizer_global_definitions.h`).
+pub const DEFAULT_RIPPLE_PATTERN: usize = 11;
+/// Bytes of one particle in the translated pass's storage buffer: the
+/// 116-byte `s_ripple` (bools as 4-byte words) laid out std430, whose
+/// `float2` members align the struct to 8 (116 rounds to 120).
+pub const RIPPLE_STORAGE_STRIDE: usize = 120;
+
+/// The two surfaces the ripple passes draw into, as frame targets:
+/// `_surface_aux_water_interaction_height` (800², `R16G16_FLOAT`) and
+/// `_surface_aux_water_interaction_slope` (800², `R8G8B8A8_UNORM`). The
+/// level frame lists them and names them in [`WaterSetup::ripple_height`]
+/// and [`WaterSetup::ripple_slope`].
+pub fn ripple_target_descs() -> [TargetDesc; 2] {
+    [
+        TargetDesc { name: "aux water interaction height", format: wgpu::TextureFormat::Rg16Float, size: Some([RIPPLE_BUFFER_SIZE; 2]) },
+        TargetDesc { name: "aux water interaction slope", format: wgpu::TextureFormat::Rgba8Unorm, size: Some([RIPPLE_BUFFER_SIZE; 2]) },
+    ]
+}
+
+/// `ripple_apply`'s state: z off, cull off, every channel, additive.
+pub fn ripple_apply_state() -> PassState {
+    let mut state = PassState {
+        depth_write: false,
+        depth_compare: CompareKey::new(wgpu::CompareFunction::Always),
+        cull: CullKey::NONE,
+        write_mask: [wgpu::ColorWrites::ALL.bits() as u8; 4],
+        ..PassState::default()
+    };
+    state.blend[0] = super::level_frame::blend_key(crate::app::model_preview::gen3::shaders::Gen3Blend::Additive);
+    state
+}
+
+/// `ripple_slope`'s state: z off, cull off, every channel, opaque.
+pub fn ripple_slope_state() -> PassState {
+    PassState { blend: PassState::default().blend, ..ripple_apply_state() }
+}
+
+/// The ripple passes (`c_player_view::animate_water`: `ripple_apply` then
+/// `ripple_slope`), ahead of the scene copy: the particles into `height`
+/// (cleared to 0 first, no depth), then its slope into `slope`.
+pub fn ripple_stages(height: TargetRef, slope: TargetRef) -> Vec<LayerStage> {
+    use crate::app::model_preview::next::stages::desc::{ClearValues, TargetSet};
+    let stage = |name, target, entry, clear| LayerStage {
+        slot: FrameSlot::Water,
+        stage: StageDesc {
+            name,
+            kind: StageKind::Draw,
+            targets: TargetSet { color: vec![target], depth: None, inputs: Vec::new() },
+            clear,
+            select: Select { tags: DrawableTags::WATER, pass: PassFilter::All },
+            entry,
+            order: DrawOrder::StateSorted,
+            ..StageDesc::default()
+        },
+    };
+    vec![
+        stage("halo3 ripple apply", height, RIPPLE_APPLY_ENTRY, Some(ClearValues { color: Some([0.0; 4]), depth: None, stencil: None })),
+        stage("halo3 ripple slope", slope, RIPPLE_SLOPE_ENTRY, None),
+    ]
+}
+
+/// The ring as the translated `vs_ripple_buffer` reads it: each particle's
+/// 116 bytes at a [`RIPPLE_STORAGE_STRIDE`] step.
+pub fn ripple_storage_bytes(state: &RippleState) -> Vec<u8> {
+    let mut bytes = vec![0u8; state.particles.len() * RIPPLE_STORAGE_STRIDE];
+    for (particle, slot) in state.particles.iter().zip(bytes.chunks_exact_mut(RIPPLE_STORAGE_STRIDE)) {
+        slot[..RIPPLE_PARTICLE_BYTES].copy_from_slice(&particle.bytes());
+    }
+    bytes
+}
+
+/// A ripple pass's material: `water_ripple`'s `albedo` (apply) or
+/// `dynamic_light` (slope) entry, its block the water constants
+/// (`k_vs_camera_position`, `k_vs_ripple_pattern_count`,
+/// `k_ripple_buffer_radius`, `k_ripple_buffer_center`), then the explicit
+/// material's globals; apply reads the ripple ring as its storage buffer.
+/// Both draw every frame they are in (MCC skips them while no ripple is
+/// active, `render_player_view.cpp:1407`; the water reads their output only
+/// while interacting, so the picture is the same).
+pub struct RippleMaterial {
+    inner: ExplicitMaterial,
+    frame: Arc<WaterFrame>,
+    /// The pattern's array size (`ripple_tex_def.get_array_size()`).
+    pattern_count: f32,
+}
+
+impl RippleMaterial {
+    pub fn new(inner: ExplicitMaterial, frame: Arc<WaterFrame>, pattern_count: f32) -> Self {
+        Self { inner, frame, pattern_count }
+    }
+
+    /// The values it writes over the explicit material's, seen from `view`.
+    pub fn values(&self, view: &View, seconds: f32) -> Vec<(&'static str, BlockValue)> {
+        let mut values = self.frame.constants(view, seconds);
+        let p = view.position;
+        values.push(("k_vs_camera_position", BlockValue::vec4([p[0], p[1], p[2], 0.0])));
+        values.push(("k_vs_ripple_pattern_count", BlockValue::vec4([self.pattern_count, 0.0, 0.0, 0.0])));
+        values
+    }
+}
+
+impl MaterialPasses for RippleMaterial {
+    fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+        self.inner.pass(entry, vertex)
+    }
+
+    fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
+        self.inner.textures(entry)
+    }
+
+    fn merges_instances(&self, entry: EntryName) -> bool {
+        let _ = entry;
+        false
+    }
+
+    fn draw_block(&self, entry: EntryName, draw: &DrawContext<'_>) -> Option<Vec<u8>> {
+        if entry != self.inner.entry {
+            return None;
+        }
+        let interface = draw.pass.interface.as_deref()?;
+        let globals = self.frame.setup.state.as_ref().map(|state| state.view()).unwrap_or_default();
+        let seconds = draw.scene.constants.view.time;
+        let values = self.values(draw.view, seconds);
+        Some(write_block(interface, |name| {
+            values.iter().find(|(known, _)| *known == name).map(|(_, v)| v.clone()).or_else(|| self.inner.member(name, draw.view, seconds, &globals))
+        }))
+    }
+
+    fn draw_storage(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<StorageData> {
+        let wants = draw.pass.interface.as_deref().is_some_and(|i| !i.buffers.is_empty());
+        if entry != RIPPLE_APPLY_ENTRY || !wants {
+            return Vec::new();
+        }
+        let ring = self.frame.setup.ripples.as_ref().map_or_else(RippleState::default, |r| r.lock().unwrap_or_else(PoisonError::into_inner).clone());
+        vec![StorageData::new(Arc::from(ripple_storage_bytes(&ring)))]
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        self.inner.stage(id)
+    }
+
+    fn sort_layer(&self) -> SortLayer {
+        self.inner.sort_layer()
+    }
+}
+
+/// `ripple_apply`'s mesh: the four-corner strip drawn as
+/// [`RIPPLE_APPLY_INSTANCES`] GPU instances (a per-instance stream of no
+/// attributes, so `SV_InstanceID` runs 0..8191 whatever the draw's record).
+pub fn ripple_apply_mesh(material: MaterialId) -> MeshDesc {
+    MeshDesc { streams: vec![ripple_instance_stream()], ..screen_strip(material) }
+}
+
+fn ripple_instance_stream() -> StreamDesc {
+    StreamDesc::per_instance(VertexLayout { stride: 4, attributes: Vec::new() }, Arc::from(vec![0u8; 4 * RIPPLE_APPLY_INSTANCES as usize]))
+}
+
+/// The layout id `ripple_apply`'s pass names: the strip and its instance
+/// count stream.
+pub fn ripple_apply_layout_id() -> VertexLayoutId {
+    layout_id_with(&screen_strip_layout(), [&ripple_instance_stream()])
+}
+
+/// The ripple slope's textures by name: `tex_ripple_buffer_height` the
+/// height target (clamp, bilinear: `ripple_slope`).
+pub fn ripple_slope_textures(names: &[String], height: TargetRef) -> Vec<MaterialTexture> {
+    names
+        .iter()
+        .map(|name| match name.strip_prefix("GlobalTexture_").or_else(|| name.strip_prefix("LocalTexture_")).unwrap_or(name.as_str()) {
+            "tex_ripple_buffer_height" => MaterialTexture::frame(height, bilinear_clamp()),
+            other => missing_texture(other),
+        })
+        .collect()
+}
+
+/// The ripple pattern (`rasterizer_globals` `default bitmaps[11]`) and its
+/// array size (its first image's depth; 1 where unread).
+pub fn ripple_pattern(p: &mut dyn TagProvider) -> Option<(String, f32)> {
+    let globals = p.read_tag("rasterizer_globals", "globals\\rasterizer_globals").ok()?;
+    let root = globals.root();
+    let element = root.field_path("default bitmaps").and_then(|f| f.as_block())?.element(DEFAULT_RIPPLE_PATTERN)?;
+    let path = element.read_tag_ref_path("default bitmaps").filter(|path| !path.is_empty())?;
+    let depth = p
+        .read_tag("bitmap", &path)
+        .ok()
+        .and_then(|bitmap| bitmap.root().field_path("images").and_then(|f| f.as_block()).and_then(|b| b.element(0)).and_then(|e| e.read_int_any("depth")))
+        .map_or(1.0, |d| d.max(1) as f32);
+    Some((path, depth))
+}
+
+/// Add the two ripple passes' drawables to `scene` (the ripple slope always;
+/// the apply where its pass translates), reading `frame`'s ripples and
+/// writing `height` and `slope`; `pattern` is [`ripple_pattern`]'s. Returns
+/// the stages their passes name and what could not be made.
+pub fn ripple_passes(
+    scene: &mut Scene,
+    shaders: &mut Halo3Shaders,
+    frame: &Arc<WaterFrame>,
+    height: TargetRef,
+    pattern: Option<(TagSource, String, f32)>,
+) -> (Vec<ShaderStage>, Vec<String>) {
+    let (mut stages, mut notes) = (Vec::new(), Vec::new());
+    let apply = Halo3Explicit::WaterRipple(WaterRippleEntry::Apply);
+    match ExplicitMaterial::explicit(shaders, apply, ripple_apply_layout_id(), ripple_apply_state(), RIPPLE_APPLY_ENTRY, SortLayer::NORMAL) {
+        Ok(mut material) => {
+            let count = pattern.as_ref().map_or(1.0, |(_, _, count)| *count);
+            material.textures = material
+                .texture_names()
+                .iter()
+                .map(|name| match (name.strip_prefix("GlobalTexture_").or_else(|| name.strip_prefix("LocalTexture_")).unwrap_or(name.as_str()), &pattern) {
+                    // `ripple_apply`: clamp, bilinear, a 2D array.
+                    ("tex_ripple_pattern", Some((source, path, _))) => BitmapSource {
+                        source: source.clone(),
+                        path: path.clone(),
+                        image: 0,
+                        kind: crate::core::shader_interface::TextureKind::D2Array,
+                    }
+                    .texture(bilinear_clamp()),
+                    (other, _) => missing_texture(other),
+                })
+                .collect();
+            stages.extend(material.stages.iter().cloned());
+            push_screen_drawable(scene, Arc::new(RippleMaterial::new(material, Arc::clone(frame), count)), ripple_apply_mesh);
+        }
+        Err(error) => notes.push(format!("ripple apply: {error}")),
+    }
+    let slope = Halo3Explicit::WaterRipple(WaterRippleEntry::Slope);
+    match ExplicitMaterial::explicit(shaders, slope, screen_strip_layout().id(), ripple_slope_state(), RIPPLE_SLOPE_ENTRY, SortLayer::NORMAL) {
+        Ok(mut material) => {
+            material.textures = ripple_slope_textures(&material.texture_names(), height);
+            stages.extend(material.stages.iter().cloned());
+            push_screen_drawable(scene, Arc::new(RippleMaterial::new(material, Arc::clone(frame), 1.0)), screen_strip);
+        }
+        Err(error) => notes.push(format!("ripple slope: {error}")),
+    }
+    (stages, notes)
 }
 
 // ---------------------------------------------------------------- the layer
@@ -1070,8 +1471,10 @@ pub fn halo3_water_layer_with(
     let frame = Arc::new(WaterFrame::new(setup));
     let mut scene = Scene::default();
     let mut output = halo3_water_with(&mut scene, level, inputs, materials, targets, &frame);
+    let parts = output.instances;
     let mut stages = Vec::new();
-    let fog = match shaders {
+    let mut shaders = shaders;
+    let fog = match shaders.as_deref_mut() {
         Some(shaders) if !frame.setup.volumes.instances.is_empty() => match underwater_fog(&mut scene, shaders, &frame, targets) {
             Ok(made) => {
                 stages = made;
@@ -1086,9 +1489,27 @@ pub fn halo3_water_layer_with(
         },
         _ => false,
     };
+    // The ripple passes, where the frame has the two surfaces, water and a
+    // ripple source (MCC runs them only while a ripple is active; with no
+    // source none ever is).
+    let mut ripples = Vec::new();
+    let source = frame.setup.ripples.is_some() && parts > 0;
+    if let (Some(shaders), Some(height), Some(slope), true) = (shaders, frame.setup.ripple_height, frame.setup.ripple_slope, source) {
+        let before = scene.instances.len();
+        let (made, notes) = ripple_passes(&mut scene, shaders, &frame, height, frame.setup.ripple_pattern.clone());
+        stages.extend(made);
+        output.notes.extend(notes);
+        let added = scene.instances.len() - before;
+        output.instances += added;
+        output.meshes += added;
+        if added > 0 {
+            ripples = ripple_stages(height, slope);
+        }
+    }
     output.notes.extend(frame.setup.volumes.warnings.iter().cloned());
     if output.instances > 0 {
-        output.stages = water_stages_with(targets, fog);
+        ripples.extend(water_stages_with(targets, fog));
+        output.stages = ripples;
     }
     Layer::from_output("halo3 water", scene, output, stages)
 }
@@ -1107,7 +1528,9 @@ pub fn halo3_water(scene: &mut Scene, level: &Level, inputs: &WaterInputs, mater
 
 /// Add every active BSP's water parts to `scene`, one mesh per part placed
 /// in its cluster: the engine's patches where the switch is on and the
-/// method's pass can displace, else the base triangles. No stages.
+/// method's pass can displace, else the base triangles, each the shared
+/// [`WaterPatchMesh`] instanced by the part's triangles (or expanded on the
+/// CPU with [`WaterSetup::expanded`]). No stages.
 pub fn halo3_water_with(
     scene: &mut Scene,
     level: &Level,
@@ -1117,9 +1540,12 @@ pub fn halo3_water_with(
     frame: &Arc<WaterFrame>,
 ) -> LayerOutput {
     let mut out = LayerOutput::default();
+    let expanded = frame.setup.expanded;
     let layout = water_layout();
-    let layout_id = layout.id();
+    let layout_id = if expanded { layout.id() } else { water_instanced_layout_id() };
     let stride = WATER_VERTEX_BYTES as usize;
+    let patches = [WaterPatchMesh::flat(), WaterPatchMesh::engine()];
+    let mut patch_used = [false; 2];
     let mut made: std::collections::HashMap<(BspIndex, u16), Option<(MaterialId, bool)>> = std::collections::HashMap::new();
     for bsp in &level.bsps {
         for water_part in &bsp.structure.water {
@@ -1154,39 +1580,51 @@ pub fn halo3_water_with(
                 out.notes.push(format!("water: bsp {} material {} gave no material", bsp.index, record.material));
                 continue;
             };
-            let packed = if tessellated {
-                pack_water_part_patch(mesh, part, water)
+            let pad = if tessellated { displacement_reach(water) } else { 0.0 };
+            let desc = if expanded {
+                let packed = if tessellated {
+                    pack_water_part_patch(mesh, part, water)
+                } else {
+                    pack_water_part(mesh, part, water).map(|bytes| {
+                        let count = (bytes.len() / stride) as u32;
+                        (bytes, (0..count).collect())
+                    })
+                };
+                packed.map(|(bytes, indices)| {
+                    let bounds = Aabb::from_points(bytes.chunks_exact(stride).flat_map(|vertex| {
+                        let p = interpolated_position(vertex);
+                        [p.map(|x| x - pad), p.map(|x| x + pad)]
+                    }));
+                    out.bytes += bytes.len() as u64 + indices.len() as u64 * 4;
+                    let index_count = indices.len() as u32;
+                    MeshDesc {
+                        layout: layout.clone(),
+                        vertices: Arc::from(bytes),
+                        indices: Arc::from(indices),
+                        parts: vec![MeshPart { index_start: 0, index_count, material, kind: PartKind::Opaque, sort: None }],
+                        streams: Vec::new(),
+                        bounds,
+                    }
+                })
             } else {
-                pack_water_part(mesh, part, water).map(|bytes| {
-                    let count = (bytes.len() / stride) as u32;
-                    (bytes, (0..count).collect())
+                pack_water_part_instances(mesh, part, water).map(|triangles| {
+                    out.bytes += triangles.len() as u64;
+                    patch_used[usize::from(tessellated)] = true;
+                    patches[usize::from(tessellated)].mesh(triangles, material, pad)
                 })
             };
-            let (bytes, indices) = match packed {
-                Ok(packed) => packed,
+            let desc = match desc {
+                Ok(desc) => desc,
                 Err(error) => {
                     out.notes.push(format!("water: bsp {} mesh {} part {part}: {error}", bsp.index, water_part.mesh));
                     continue;
                 }
             };
-            let pad = if tessellated { displacement_reach(water) } else { 0.0 };
-            let bounds = Aabb::from_points(bytes.chunks_exact(stride).flat_map(|vertex| {
-                let p = interpolated_position(vertex);
-                [p.map(|x| x - pad), p.map(|x| x + pad)]
-            }));
-            out.bytes += bytes.len() as u64 + indices.len() as u64 * 4;
-            let index_count = indices.len() as u32;
+            if desc.stream_instances() == Some(0) {
+                continue;
+            }
             let mesh_id = MeshId(scene.meshes.len() as u32);
-            scene.meshes.push(MeshEntry {
-                desc: MeshDesc {
-                    layout: layout.clone(),
-                    vertices: Arc::from(bytes),
-                    indices: Arc::from(indices),
-                    parts: vec![MeshPart { index_start: 0, index_count, material, kind: PartKind::Opaque, sort: None }],
-                    streams: Vec::new(),
-                    bounds,
-                },
-            });
+            scene.meshes.push(MeshEntry { desc });
             scene.instances.push(Instance {
                 mesh: mesh_id,
                 transform: IDENTITY_TRANSFORM,
@@ -1201,6 +1639,8 @@ pub fn halo3_water_with(
             out.instances += 1;
         }
     }
+    // Each patch's arrays, once per part's mesh on the GPU but counted once.
+    out.bytes += patches.iter().zip(patch_used).filter(|(_, used)| *used).map(|(patch, _)| patch.bytes()).sum::<u64>();
     out
 }
 
@@ -1683,7 +2123,7 @@ mod tests {
         let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
         let inputs = water_inputs_load(&mut provider, &loaded.level);
         let (mut parts, mut triangles, mut conflicts, mut shifted_conflicts) = (0usize, 0usize, 0usize, 0usize);
-        let mut patch_bytes = 0usize;
+        let (mut patch_bytes, mut instance_bytes) = (0usize, 0usize);
         for bsp in &loaded.level.bsps {
             for water_part in &bsp.structure.water {
                 let mesh = &bsp.geometry.meshes[usize::from(water_part.mesh)];
@@ -1697,6 +2137,9 @@ mod tests {
                 assert_eq!(patch.len(), part_triangles * PATCH_VERTICES * WATER_VERTEX_BYTES as usize);
                 assert_eq!(patch_indices.len(), part_triangles * PATCH_INDICES);
                 patch_bytes += patch.len() + patch_indices.len() * 4;
+                let instances = pack_water_part_instances(mesh, part, water).expect("packs as instances");
+                assert_eq!(instances.len(), part_triangles * WATER_TRIANGLE_BYTES as usize);
+                instance_bytes += instances.len();
                 let record = &mesh.parts[part];
                 let pairs = |offset: usize| {
                     let mut seen: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
@@ -1719,7 +2162,8 @@ mod tests {
             }
         }
         println!(
-            "riverworld water: {parts} parts, {triangles} triangles, {conflicts} conflicts, {shifted_conflicts} one triangle off; {patch_bytes} bytes as patches"
+            "riverworld water: {parts} parts, {triangles} triangles, {conflicts} conflicts, {shifted_conflicts} one triangle off; {patch_bytes} bytes as expanded patches, {instance_bytes} as per-instance streams (+ {} for the shared patch)",
+            WaterPatchMesh::engine().bytes()
         );
         assert!(parts > 0, "riverworld has water parts");
         assert_eq!(conflicts, 0, "a mesh vertex maps to one water vertex");
@@ -2251,5 +2695,267 @@ mod tests {
         assert!(WaterSwitches::for_game(GameId::Halo3).tessellation && WaterSwitches::for_game(GameId::Halo3Odst).tessellation);
         assert!(!WaterSwitches::for_game(GameId::HaloReach).tessellation);
         assert!(WaterSwitches::for_game(GameId::HaloReach).interaction);
+    }
+
+    /// The per-instance stream is the expansion's triangle data: each
+    /// 228-byte element is the first 228 bytes of each of its triangle's
+    /// expanded vertices (whose last 12 are `bc`), and its layout is the
+    /// expansion's without `bc` at the same locations and offsets; the
+    /// patch layout carries `bc` alone, at the expansion's location. A part's
+    /// mesh shares the patch's arrays, draws its triangles as GPU instances
+    /// and names the instanced layout id. The controls: the bare patch
+    /// layout's id is not the instanced one (a pass naming it draws nothing),
+    /// and the flat patch's corners interpolate to the triangle's corners in
+    /// order (a reversed `bc` would not).
+    #[test]
+    fn instances_carry_the_expanded_triangles_beside_a_shared_patch() {
+        let (mesh, water) = mesh();
+        let instances = pack_water_part_instances(&mesh, 0, &water).unwrap();
+        let expanded = pack_water_part(&mesh, 0, &water).unwrap();
+        let (triangle, vertex) = (WATER_TRIANGLE_BYTES as usize, WATER_VERTEX_BYTES as usize);
+        assert_eq!(instances.len(), 2 * triangle);
+        for t in 0..2 {
+            for k in 0..3 {
+                assert_eq!(&expanded[(3 * t + k) * vertex..][..triangle], &instances[t * triangle..][..triangle], "triangle {t} vertex {k}");
+            }
+        }
+        let full = water_layout();
+        let instance = water_instance_layout();
+        let patch = water_patch_layout();
+        assert_eq!(instance.attributes.len() + patch.attributes.len(), full.attributes.len());
+        assert!(instance.attributes.iter().all(|a| full.attributes.contains(a)));
+        assert_eq!(patch.attributes[0].location, full.attributes.iter().find(|a| a.offset == WATER_TRIANGLE_BYTES).unwrap().location, "bc at TEXCOORD2");
+        let shared = WaterPatchMesh::engine();
+        let a = shared.mesh(instances.clone(), MaterialId(0), 0.0);
+        let b = shared.mesh(instances, MaterialId(0), 6.0);
+        assert!(Arc::ptr_eq(&a.vertices, &b.vertices) && Arc::ptr_eq(&a.indices, &b.indices), "one patch for every part");
+        assert_eq!((a.vertices.len(), a.indices.len(), a.parts[0].index_count), (PATCH_VERTICES * 12, PATCH_INDICES, PATCH_INDICES as u32));
+        assert_eq!(a.stream_instances(), Some(2));
+        assert_eq!(a.layout_id(), water_instanced_layout_id());
+        assert_ne!(patch.id(), water_instanced_layout_id(), "control: the bare patch layout");
+        assert_eq!((a.bounds.min, a.bounds.max), ([0.0, 0.0, 0.0], [1.0, 1.0, 0.5]));
+        assert_eq!((b.bounds.min[2], b.bounds.max[2]), (-6.0, 6.5), "padded by the displacement's reach");
+        let flat = WaterPatchMesh::flat();
+        let floats: Vec<f32> = flat.vertices.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+        let corners = triangle_corners(&expanded[..triangle]);
+        for k in 0..3 {
+            let bc = &floats[3 * k..3 * k + 3];
+            let p: [f32; 3] = std::array::from_fn(|n| corners[0][n] * bc[2] + corners[1][n] * bc[1] + corners[2][n] * bc[0]);
+            assert_eq!(p, corners[k], "flat corner {k}");
+            let reversed: [f32; 3] = std::array::from_fn(|n| corners[0][n] * bc[0] + corners[1][n] * bc[1] + corners[2][n] * bc[2]);
+            if k != 1 {
+                assert_ne!(reversed, corners[k], "control: reversed bc moves corner {k}");
+            }
+        }
+        assert_eq!(&*flat.indices, &[0, 1, 2]);
+    }
+
+    /// Riverworld's water drawn with its translated passes: instanced (the
+    /// shared patch and a per-instance stream per part, what every frame
+    /// draws) and expanded on the CPU ([`WaterSetup::expanded`]) give the
+    /// same picture from a camera framing the first part, from above or
+    /// below (whichever shows it). Prints both layers' bytes. The must-fail
+    /// control: the frame without the water draw differs (the water is in
+    /// view, so agreement is not two empty pictures).
+    #[test]
+    fn riverworld_water_draws_the_same_instanced_and_expanded() {
+        use super::super::level_frame::Halo3LayerMaterials;
+        use super::super::transparents::gpu_test::{SIZE, clear_stage, encode_stage, gpu, setup};
+        use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::gpu::{read_back_rgba8, with_error_scope};
+        use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use crate::app::model_preview::next::scene::cull::cull;
+        use crate::app::model_preview::next::stages::desc::{ClearValues, FrameDesc, TargetDesc};
+        use crate::app::model_preview::next::stages::executor::run_frame;
+        use crate::core::game::GameId;
+        let Some(root) = kit_root(GameId::Halo3) else { return };
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("levels/multi/riverworld/riverworld.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let Some(gpu) = gpu() else { return };
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let request = LevelRequest {
+            tags_root: tags.clone(),
+            game: GameId::Halo3,
+            definitions_root: definitions.clone(),
+            scenario: "levels\\multi\\riverworld\\riverworld".to_owned(),
+            document: None,
+            selection: None,
+        };
+        let loaded = load_level(request).expect("riverworld loads");
+        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let inputs = water_inputs_load(&mut provider, &loaded.level);
+        let source = kit_source_at(&root, GameId::Halo3);
+        let state = Arc::new(Halo3LevelState::default());
+        let targets = LayerTargets { albedo: vec![TargetRef::Frame(1)], lit: vec![TargetRef::Hdr], depth: TargetRef::Depth, scene_copy: TargetRef::Frame(0) };
+        let build = |expanded: bool| {
+            let mut materials = Halo3LayerMaterials::new(&source, &definitions, Arc::clone(&state));
+            let setup = WaterSetup { switches: WaterSwitches::for_game(GameId::Halo3), expanded, ..WaterSetup::default() };
+            let mut scene = Scene::default();
+            let out = halo3_water_with(&mut scene, &loaded.level, &inputs, &mut materials, &targets, &Arc::new(WaterFrame::new(setup)));
+            (scene, out)
+        };
+        let (instanced, instanced_out) = build(false);
+        let (expanded, expanded_out) = build(true);
+        let materials = instanced.materials.len();
+        println!(
+            "riverworld water: {} parts; instanced {} bytes, expanded {} bytes; {materials} materials; notes {:?}",
+            instanced_out.instances,
+            instanced_out.bytes,
+            expanded_out.bytes,
+            instanced_out.notes.iter().take(3).collect::<Vec<_>>()
+        );
+        assert!(instanced_out.instances > 0 && instanced_out.instances == expanded_out.instances, "the same parts either way");
+        // Flat parts expand to 720 bytes a triangle, patched ones to 32,640;
+        // instanced, either is 228.
+        assert!(instanced_out.bytes * 3 < expanded_out.bytes, "instancing must cut the bytes");
+        let (out, mut caches) = setup(&gpu);
+        let target = |name| TargetDesc { name, format: wgpu::TextureFormat::Rgba16Float, size: None };
+        let frame = |water: bool| {
+            // A grey-blue scene (not black), so the copy the water refracts
+            // and tints has something to change.
+            let mut clear = clear_stage(vec![TargetRef::Hdr]);
+            clear.clear = clear.clear.map(|c| ClearValues { color: Some([0.2, 0.3, 0.4, 1.0]), ..c });
+            let mut stages = vec![clear];
+            stages.extend(water_stages(&targets).into_iter().map(|s| s.stage).filter(|s| water || !matches!(s.kind, StageKind::Draw)));
+            stages.push(encode_stage());
+            FrameDesc { targets: vec![target("water copy"), target("water unused")], stages, ..FrameDesc::default() }
+        };
+        let mut draw = |scene: &Scene, frame: &FrameDesc, view: &View| {
+            let vis = cull(scene, view, None);
+            for _ in 0..200 {
+                let stats = with_error_scope(&gpu, || {
+                    let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                    let stats = run_frame(&gpu, frame, scene, &vis, &mut caches, view, &mut enc, &out);
+                    gpu.queue.submit([enc.finish()]);
+                    stats
+                })
+                .unwrap_or_else(|error| panic!("wgpu refused the frame: {error}"));
+                if stats.draws_waiting == 0 {
+                    gpu.wait_idle();
+                    assert_eq!(stats.pipelines_failed, 0, "{:?}", stats.errors);
+                    return (read_back_rgba8(&gpu, &out.ldr), stats);
+                }
+                caches.pipelines.wait_idle();
+            }
+            panic!("pipelines never finished");
+        };
+        let differing = |a: &[u8], b: &[u8], tol: u8| a.chunks(4).zip(b.chunks(4)).filter(|(x, y)| x[..3].iter().zip(&y[..3]).any(|(p, q)| p.abs_diff(*q) > tol)).count();
+        let bounds = instanced.meshes[0].desc.bounds;
+        let centre = bounds.center();
+        let reach = bounds.radius().max(1.0) * 1.5;
+        let mut shown = None;
+        for pitch in [-0.9f32, 0.9] {
+            let (sp, cp) = pitch.sin_cos();
+            let look = [cp, 0.0, sp];
+            let position: [f32; 3] = std::array::from_fn(|k| centre[k] - look[k] * reach);
+            let camera = FreeCamera { position: blam_tags::math::RealPoint3d { x: position[0], y: position[1], z: position[2] }, yaw: 0.0, pitch, fov_y: 1.2, speed: 1.0 };
+            let view = camera.view(SIZE);
+            let (with_water, stats) = draw(&instanced, &frame(true), &view);
+            let (without, _) = draw(&instanced, &frame(false), &view);
+            let water = differing(&with_water, &without, 2);
+            println!("  pitch {pitch}: {} draws, {} triangles, {water} px of water; errors {:?}", stats.draws, stats.triangles, stats.errors);
+            if water > 100 {
+                shown = Some((view, with_water, stats));
+                break;
+            }
+        }
+        let (view, with_instanced, stats) = shown.expect("the control: the first part's water shows from above or below");
+        assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+        let (with_expanded, expanded_stats) = draw(&expanded, &frame(true), &view);
+        let apart = differing(&with_instanced, &with_expanded, 2);
+        println!("  instanced vs expanded: {apart} px differ; triangles {} vs {}", stats.triangles, expanded_stats.triangles);
+        assert_eq!(stats.triangles, expanded_stats.triangles, "the same triangles drawn");
+        assert_eq!(apart, 0, "instanced water draws the expanded picture");
+    }
+
+    /// The ripple passes as `animate_water` runs them: apply into the height
+    /// surface (cleared first, no depth, additive, z and cull off), then
+    /// slope into the slope surface (opaque), both selecting the water's
+    /// screen drawables; the surfaces are 800², `R16G16_FLOAT` and RGBA8.
+    /// The apply mesh draws 8,192 GPU instances of the strip through a
+    /// stream of no attributes, and names that layout (the control: the
+    /// bare strip's id is another). The storage ring puts each particle's
+    /// 116 bytes at a 120-byte step, the gaps zero.
+    #[test]
+    fn ripple_passes_follow_animate_water() {
+        let stages = ripple_stages(TargetRef::Frame(4), TargetRef::Frame(5));
+        assert_eq!(stages.iter().map(|s| s.stage.entry).collect::<Vec<_>>(), vec![RIPPLE_APPLY_ENTRY, RIPPLE_SLOPE_ENTRY]);
+        assert_eq!((stages[0].stage.targets.color.clone(), stages[0].stage.targets.depth), (vec![TargetRef::Frame(4)], None));
+        assert_eq!(stages[0].stage.clear.and_then(|c| c.color), Some([0.0; 4]), "ripple_apply clears the height first");
+        assert_eq!((stages[1].stage.targets.color.clone(), stages[1].stage.clear), (vec![TargetRef::Frame(5)], None));
+        let (apply, slope) = (ripple_apply_state(), ripple_slope_state());
+        assert_eq!((apply.cull, apply.depth_write, apply.depth_compare), (CullKey::NONE, false, CompareKey::new(wgpu::CompareFunction::Always)));
+        assert_ne!(apply.blend[0], slope.blend[0], "apply adds, slope replaces");
+        assert_eq!(slope.blend[0], PassState::default().blend[0]);
+        let [height, slope_target] = ripple_target_descs();
+        assert_eq!((height.format, height.size, slope_target.format, slope_target.size), (wgpu::TextureFormat::Rg16Float, Some([800, 800]), wgpu::TextureFormat::Rgba8Unorm, Some([800, 800])));
+        let mesh = ripple_apply_mesh(MaterialId(0));
+        assert_eq!(mesh.stream_instances(), Some(RIPPLE_APPLY_INSTANCES));
+        assert_eq!(mesh.layout_id(), ripple_apply_layout_id());
+        assert_ne!(screen_strip_layout().id(), ripple_apply_layout_id(), "control: the strip alone");
+        assert_eq!(screen_strip(MaterialId(0)).stream_instances(), None, "the slope draws one instance per record");
+        let mut ring = RippleState::default();
+        ring.particles[1].life = 7.0;
+        ring.particles[1].func_foam = 3;
+        let bytes = ripple_storage_bytes(&ring);
+        assert_eq!(bytes.len(), MAXIMUM_RIPPLE_PARTICLES * RIPPLE_STORAGE_STRIDE);
+        assert_eq!(&bytes[RIPPLE_STORAGE_STRIDE..RIPPLE_STORAGE_STRIDE + RIPPLE_PARTICLE_BYTES], &ring.particles[1].bytes()[..]);
+        assert_eq!(f32_at(&bytes[RIPPLE_STORAGE_STRIDE..], 4), 7.0, "life at byte 16");
+        assert!(bytes[RIPPLE_STORAGE_STRIDE + RIPPLE_PARTICLE_BYTES..2 * RIPPLE_STORAGE_STRIDE].iter().all(|&b| b == 0));
+        assert_ne!(&bytes[..RIPPLE_PARTICLE_BYTES], &bytes[RIPPLE_STORAGE_STRIDE..RIPPLE_STORAGE_STRIDE + RIPPLE_PARTICLE_BYTES], "control: particles differ");
+    }
+
+    /// The kit's `ripple_slope` (`water_ripple` `dynamic_light`) drawn by
+    /// its translated pass reads the height surface and writes the slope
+    /// surface as the source says: a flat height `h` (red) with foam `f`
+    /// (green) gives `((h + 1) / 2, 0.5, 0.5, f)` at the centre. The control:
+    /// another height gives another red. Prints whether `ripple_apply`
+    /// translated (its pass is added only then).
+    #[test]
+    fn the_kit_ripple_slope_reads_the_height_surface() {
+        use super::super::transparents::gpu_test::{draw, gpu, setup};
+        use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
+        use crate::app::model_preview::next::gpu::read_back_rgba8;
+        use crate::app::model_preview::next::stages::desc::{ClearValues, FrameDesc, TargetSet};
+        use crate::core::game::GameId;
+        let Some(root) = kit_root(GameId::Halo3) else { return };
+        let Some(gpu) = gpu() else { return };
+        let source = kit_source_at(&root, GameId::Halo3);
+        let (out, mut caches) = setup(&gpu);
+        let frame = Arc::new(WaterFrame::new(WaterSetup::default()));
+        let mut shaders = Halo3Shaders::new(&source);
+        let mut scene = Scene::default();
+        let (_, notes) = ripple_passes(&mut scene, &mut shaders, &frame, TargetRef::Frame(0), None);
+        println!("ripple passes: {} drawables; notes {notes:?}", scene.instances.len());
+        assert!(!notes.iter().any(|n| n.starts_with("ripple slope")), "the slope translates: {notes:?}");
+        let mut run = |h: f32, foam: f32| {
+            let clear = StageDesc {
+                name: "height",
+                kind: StageKind::Clear,
+                targets: TargetSet { color: vec![TargetRef::Frame(0)], depth: None, inputs: Vec::new() },
+                clear: Some(ClearValues { color: Some([f64::from(h), f64::from(foam), 0.0, 0.0]), depth: None, stencil: None }),
+                ..StageDesc::default()
+            };
+            let slope = ripple_stages(TargetRef::Frame(0), TargetRef::Frame(1)).remove(1).stage;
+            let desc = FrameDesc { targets: ripple_target_descs().to_vec(), stages: vec![clear, slope], ..FrameDesc::default() };
+            let (_, stats) = draw(&gpu, &mut caches, &scene, &desc, &out);
+            let target = caches.meshes.frame.target_nth(&gpu, wgpu::TextureFormat::Rgba8Unorm, [RIPPLE_BUFFER_SIZE; 2], 0);
+            let picture = read_back_rgba8(&gpu, &target);
+            let at = ((400 * RIPPLE_BUFFER_SIZE + 400) * 4) as usize;
+            (<[u8; 4]>::try_from(&picture[at..at + 4]).unwrap(), stats)
+        };
+        let (high, stats) = run(0.6, 0.25);
+        let (flat, _) = run(0.0, 0.25);
+        println!("slope at the centre: h 0.6 -> {high:?}, h 0 -> {flat:?}; {} draws, errors {:?}", stats.draws, stats.errors);
+        assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+        let near = |a: u8, b: u8| a.abs_diff(b) <= 3;
+        assert!(near(high[0], 204) && near(high[1], 128) && near(high[2], 128) && near(high[3], 64), "(h + 1) / 2, flat slope, foam: {high:?}");
+        assert!(near(flat[0], 128), "control: another height, another red: {flat:?}");
     }
 }

@@ -11,13 +11,18 @@ use crate::app::model_preview::next::gpu::{FrameUniforms, Gpu, GpuTexture};
 use crate::app::model_preview::next::scene::MeshDesc;
 
 /// A mesh definition's identity: the address and length of its shared
-/// vertex and index arrays. The cache entry holds both arrays, so neither
-/// address can be reused while the entry lives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// vertex and index arrays, and of its streams' bytes (meshes that share one
+/// patch's vertices and indices, each with its own per-instance stream, are
+/// different meshes). The cache entry holds every array, so no address can
+/// be reused while the entry lives.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MeshKey {
     vertices: usize,
     indices: usize,
     len: usize,
+    /// Each stream's (address, length); 0, 0 for one with no bytes. Empty for
+    /// a mesh with no streams.
+    streams: Vec<(usize, usize)>,
 }
 
 impl MeshKey {
@@ -26,6 +31,7 @@ impl MeshKey {
             vertices: desc.vertices.as_ptr() as usize,
             indices: desc.indices.as_ptr() as usize,
             len: desc.vertices.len() ^ (desc.indices.len() << 1),
+            streams: desc.streams.iter().map(|s| s.bytes.as_ref().map_or((0, 0), |b| (b.as_ptr() as usize, b.len()))).collect(),
         }
     }
 }
@@ -38,7 +44,7 @@ pub struct GpuMesh {
     /// stream has no bytes).
     pub streams: Vec<Option<wgpu::Buffer>>,
     pub bytes: u64,
-    _keep: (Arc<[u8]>, Arc<[u32]>),
+    _keep: (Arc<[u8]>, Arc<[u32]>, Vec<Arc<[u8]>>),
 }
 
 /// What a frame streams to the GPU, kept from frame to frame.
@@ -141,7 +147,41 @@ impl MeshCache {
             .collect();
         let bytes = vertices.size() + indices.size() + streams.iter().flatten().map(wgpu::Buffer::size).sum::<u64>();
         self.uploads += 1;
-        let mesh = Arc::new(GpuMesh { vertices, indices, streams, bytes, _keep: (desc.vertices.clone(), desc.indices.clone()) });
+        let kept_streams: Vec<Arc<[u8]>> = desc.streams.iter().filter_map(|s| s.bytes.clone()).collect();
+        let mesh = Arc::new(GpuMesh { vertices, indices, streams, bytes, _keep: (desc.vertices.clone(), desc.indices.clone(), kept_streams) });
         self.store.insert(key, mesh, bytes).clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::model_preview::next::scene::bounds::Aabb;
+    use crate::app::model_preview::next::scene::{StreamDesc, VertexLayout};
+
+    /// Two meshes sharing one patch's vertices and indices, each with its
+    /// own per-instance stream, are two keys; the same arrays and stream are
+    /// one. The control: a mesh with no streams keys as before (the arrays
+    /// alone), so it still equals its clone.
+    #[test]
+    fn meshes_sharing_a_patch_key_apart_by_their_streams() {
+        let vertices: Arc<[u8]> = Arc::from(vec![0u8; 36]);
+        let indices: Arc<[u32]> = Arc::from(vec![0u32, 1, 2]);
+        let mesh = |streams: Vec<StreamDesc>| MeshDesc {
+            layout: VertexLayout::plain(),
+            vertices: vertices.clone(),
+            indices: indices.clone(),
+            parts: Vec::new(),
+            streams,
+            bounds: Aabb { min: [0.0; 3], max: [1.0; 3] },
+        };
+        let a: Arc<[u8]> = Arc::from(vec![1u8; 72]);
+        let b: Arc<[u8]> = Arc::from(vec![1u8; 72]);
+        let with_a = mesh(vec![StreamDesc::per_instance(VertexLayout::plain(), a.clone())]);
+        let with_b = mesh(vec![StreamDesc::per_instance(VertexLayout::plain(), b)]);
+        assert_ne!(MeshKey::of(&with_a), MeshKey::of(&with_b), "one patch, two streams: two meshes");
+        assert_eq!(MeshKey::of(&with_a), MeshKey::of(&mesh(vec![StreamDesc::per_instance(VertexLayout::plain(), a)])));
+        assert_eq!(MeshKey::of(&mesh(Vec::new())), MeshKey::of(&mesh(Vec::new())));
+        assert_ne!(MeshKey::of(&mesh(Vec::new())), MeshKey::of(&with_a));
     }
 }

@@ -64,7 +64,11 @@
 //!
 //! Weather (W9b, `games::halo2::weather`): every weather palette entry a
 //! cluster names, its systems' still fields drawn by an `h2 weather` stage
-//! before the transparents for the entries the view's clusters name.
+//! before the transparents for the entries the view's clusters name. Their
+//! background plates (G-H2, `games::halo2::weather_plates`): one screen quad
+//! and `weather.rain_snow` material per plate element, given the first
+//! frame's values per view and drawn by an `h2 weather plates` stage right
+//! before the particles.
 //!
 //! Lens flares (W9c, `games::halo2::lens_flares`): every scenario sky's
 //! lights with a `lens flare`, one material and placeholder instance per
@@ -76,10 +80,12 @@
 //! lights), each redrawing the structure copies and objects its sphere
 //! meets with their shaders' diffuse light layer (render layer 12) through
 //! receiver instances listed with their sources, in an `h2 light diffuse`
-//! stage right after self-illumination (`render_scene` step 9).
+//! stage right after self-illumination (`render_scene` step 9), each
+//! light's albedo layer (render layer 14) in an `h2 light albedo (lights)`
+//! stage before it (G-H2).
 //!
-//! Not composed yet: frustum lights, lightmap shadows, background weather
-//! plates, objects' poses (notes-w9d.md). The water's reflection
+//! Not composed yet: frustum lights, lightmap shadows, objects' poses
+//! (notes-g-h2.md). The water's reflection
 //! target is cleared to the horizon colour and the view's sky drawn into it
 //! from the mirrored camera before the water stage.
 
@@ -109,7 +115,9 @@ use crate::app::model_preview::next::games::halo2::level::{
     DEFAULT_LIGHTMAP, H2FogShared, H2FogView, H2InstanceData, H2Instances, H2ObjectState, H2LevelPassMaterial, H2Placement, bitmap_texture, fog_rows, h2_level_layout, lightmap_texture, model_vertex_bytes,
     structure_vertex_bytes,
 };
-use crate::app::model_preview::next::games::halo2::dynamic_lights::{H2DynamicLight, H2LightReceiver, LIGHT_DIFFUSE, LIGHT_RECEIVER, light_reaches, light_stage_at, receivers_in_view};
+use crate::app::model_preview::next::games::halo2::dynamic_lights::{
+    H2DynamicLight, H2LightReceiver, LIGHT_ALBEDO, LIGHT_DIFFUSE, LIGHT_RECEIVER, light_reaches, light_stage_at, receivers_in_view,
+};
 use crate::app::model_preview::next::games::halo2::level_frame::{
     H2AtmosphericFog, H2Bloom, H2LevelOptions, H2LevelScreens, entries, gamma_constants, h2_level_frame, h2_world_visible, z_target_stage,
 };
@@ -193,6 +201,8 @@ pub struct H2FrameToggles {
     pub bloom: bool,
     /// The weather particles (W9b).
     pub weather: bool,
+    /// The weather's background plates (G-H2).
+    pub weather_plates: bool,
     /// The sky's lens flares (W9c).
     pub lens_flares: bool,
     /// The dynamic lights' diffuse layer (W9d).
@@ -205,7 +215,19 @@ pub struct H2FrameToggles {
 
 impl Default for H2FrameToggles {
     fn default() -> Self {
-        Self { fog: true, water: true, decorators: true, patchy: true, bloom: true, weather: true, lens_flares: true, lights: true, bloom_override: None, patchy_density: None }
+        Self {
+            fog: true,
+            water: true,
+            decorators: true,
+            patchy: true,
+            bloom: true,
+            weather: true,
+            weather_plates: true,
+            lens_flares: true,
+            lights: true,
+            bloom_override: None,
+            patchy_density: None,
+        }
     }
 }
 
@@ -295,6 +317,9 @@ pub struct Halo2Counts {
     /// built (one material and instance each) and the systems left out.
     pub weather_entries: usize,
     pub weather_systems: usize,
+    /// Background plate elements built (one screen material and instance
+    /// each, G-H2).
+    pub weather_plates: usize,
     /// Sky lights with a lens flare (every sky), and the reflections built
     /// (one material and instance each, W9c).
     pub lens_flare_lights: usize,
@@ -355,6 +380,8 @@ pub struct Halo2Part {
     pub weather: Vec<(usize, u32)>,
     pub cluster_weather: HashMap<(BspIndex, u16), usize>,
     pub weather_shared: Arc<crate::app::model_preview::next::games::halo2::weather::H2WeatherShared>,
+    /// Each background plate element and its screen quad's instance (G-H2).
+    pub weather_plates: Vec<(crate::app::model_preview::next::games::halo2::weather_plates::H2WeatherPlate, u32)>,
     pub portals: Arc<blam_sim::visibility::visibility_collection::PortalGraph>,
     /// Each lens flare reflection's sky (scenario sky index) and instance
     /// (W9c).
@@ -586,7 +613,7 @@ impl Halo2Part {
         }
         self.add_late_layers(&mut frame, &inputs, &view_fog, &settings, toggles);
         if toggles.weather && settings.options.world {
-            self.add_weather(&mut frame, &inputs);
+            self.add_weather(&mut frame, &inputs, toggles.weather_plates);
         }
         if toggles.lens_flares && settings.options.world {
             self.add_lens_flares(&mut frame, &inputs, &view_fog);
@@ -625,11 +652,14 @@ impl Halo2Part {
     /// instances drawn by an `h2 weather` stage before the transparents. The
     /// visible clusters are the camera cluster's stored PVS row
     /// (`[deviation]`: the game walks collection 0's clusters, the portal
-    /// walk's; the level view's walk does not reach the frame).
-    pub fn add_weather(&self, frame: &mut FrameDesc, inputs: &H2FrameInputs) -> bool {
+    /// walk's; the level view's walk does not reach the frame). With
+    /// `plates`, the drawn entries' background plates (G-H2) get this view's
+    /// values and an `h2 weather plates` stage right before the particles.
+    pub fn add_weather(&self, frame: &mut FrameDesc, inputs: &H2FrameInputs, plates: bool) -> bool {
         use blam_sim::render::render_weather_halo2::weather_cluster_weights;
         use crate::app::model_preview::next::games::halo2::weather::weather_stage_at;
-        let Some(camera) = inputs.camera.filter(|_| !self.weather.is_empty()) else {
+        use crate::app::model_preview::next::games::halo2::weather_plates::plates_stage_at;
+        let Some(camera) = inputs.camera.filter(|_| !self.weather.is_empty() || !self.weather_plates.is_empty()) else {
             self.weather_shared.set(&[]);
             return false;
         };
@@ -641,7 +671,23 @@ impl Halo2Part {
         let weights = weather_cluster_weights(&self.portals, camera, inputs.view.position, &visible, &weather_of);
         self.weather_shared.set(&weights);
         let instances: Vec<u32> = self.weather.iter().filter(|(palette, _)| weights.iter().any(|(p, _)| p == palette)).map(|&(_, i)| i).collect();
-        weather_stage_at(frame, inputs.view, instances)
+        let particles = weather_stage_at(frame, inputs.view, instances);
+        if plates {
+            let mut drawn = Vec::new();
+            for (plate, instance) in self.weather_plates.iter().filter(|(plate, _)| weights.iter().any(|(p, _)| *p == plate.palette)) {
+                match plate.update(&inputs.view, H2_Z_FAR) {
+                    Ok(()) => drawn.push(*instance),
+                    Err(why) => {
+                        let mut last = self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if let Some((_, failed @ None)) = last.as_mut() {
+                            *failed = Some(why);
+                        }
+                    }
+                }
+            }
+            plates_stage_at(frame, inputs.view, drawn);
+        }
+        particles
     }
 
     /// The view's patchy fog: `render_fog`'s values with the planar fog's
@@ -882,7 +928,8 @@ impl Materials {
         for (k, level_pass) in shader.passes.iter().enumerate() {
             let entry: Option<EntryName> = match (request.level_use, level_pass.layer) {
                 (H2LevelUse::Sky, _) => Some(entries::SKY),
-                // Render layer 12 (W9d).
+                // Render layer 14 (G-H2), then 12 (W9d).
+                (H2LevelUse::Light { .. }, Dx9Layer::LightAlbedo) => Some(LIGHT_ALBEDO),
                 (H2LevelUse::Light { .. }, _) => Some(LIGHT_DIFFUSE),
                 // Template layer `bloom`: render layer 17.
                 (_, Dx9Layer::Bloom) => Some(entries::SELFIBLOOMINATION),
@@ -1622,6 +1669,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     // placeholder instance the `h2 weather` stage draws alone.
     let weather_shared = Arc::new(crate::app::model_preview::next::games::halo2::weather::H2WeatherShared::default());
     let mut weather = Vec::new();
+    let mut weather_plates = Vec::new();
     let mut cluster_weather: HashMap<(BspIndex, u16), usize> = HashMap::new();
     {
         use blam_sim::render::render_weather_halo2::{halo2_cluster_weather, halo2_weather_system_load, weather_field};
@@ -1649,13 +1697,27 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
                         continue;
                     }
                 };
-                if system.plates > 0 {
-                    notes.push(format!("weather {}: {} background plates not drawn", reference.path, system.plates));
-                }
                 let Some(library) = &library else {
                     notes.push("weather: no kit executables, no weather blobs".to_owned());
                     break;
                 };
+                // The background plates (G-H2): one screen quad each, drawn
+                // by the plates' stage alone.
+                for (k, plate) in system.background_plates.iter().enumerate() {
+                    use crate::app::model_preview::next::games::halo2::weather_plates::H2WeatherPlate;
+                    match H2WeatherPlate::new(library, &tag_source, entry, plate.clone()) {
+                        Ok(built) => {
+                            let passes: Arc<dyn MaterialPasses> = built.material.clone();
+                            out.scene.materials.push(MaterialEntry { passes });
+                            let id = MaterialId(out.scene.materials.len() as u32 - 1);
+                            let mesh = push_mesh(out, WEATHER_LAYER, &mut local_mesh, screen_quad(&[id]));
+                            let instance = push_instance(out, WEATHER_LAYER, screen_instance(mesh));
+                            weather_plates.push((built, instance));
+                            counts.weather_plates += 1;
+                        }
+                        Err(why) => notes.push(format!("weather {} plate {k}: {why}", reference.path)),
+                    }
+                }
                 for (k, particles) in system.systems.iter().enumerate() {
                     let field: Arc<[_]> = Arc::from(weather_field(&system, particles, 0x5EED_0000 ^ ((entry as u32) << 8) ^ (k as u32)));
                     match H2WeatherMaterial::new(library, &tag_source, entry, particles.clone(), field, system.fade_radius, Arc::clone(&weather_shared)) {
@@ -1784,6 +1846,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         weather,
         cluster_weather,
         weather_shared,
+        weather_plates,
         portals: Arc::new(level.portals.clone()),
         lens_flares,
         lights,
@@ -2716,7 +2779,13 @@ mod tests {
         /// failed pipeline and changes the picture against the frame
         /// without weather. The control: the same stage with its instance
         /// list emptied changes nothing.
-        fn gate_weather(scenario: &str) {
+        /// With `plates` (G-H2) the same gate for the background plates: the
+        /// level's plates build, the `h2 weather plates` stage sits right
+        /// before the particles, draws with no failed pipeline and changes
+        /// the picture against the frame without plates; the control: the
+        /// plates' stage with its list emptied changes nothing. The particle
+        /// gate draws without plates, so each looks at its own stage.
+        fn gate_weather(scenario: &str, plates: bool) {
             let tags = crate::core::test_kits::kit_tags(GameId::Halo2);
             let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
             if !file.exists() {
@@ -2737,6 +2806,16 @@ mod tests {
             }
             assert!(part.counts.weather_entries > 0, "{scenario}: no cluster names weather");
             assert!(part.counts.weather_systems > 0, "{scenario}: no weather system built");
+            println!("  {} background plates built", part.counts.weather_plates);
+            if plates {
+                assert!(part.counts.weather_plates > 0, "{scenario}: no background plate built");
+            }
+            let (on, off_toggles, stage_name) = if plates {
+                (H2FrameToggles::default(), H2FrameToggles { weather_plates: false, ..H2FrameToggles::default() }, "h2 weather plates")
+            } else {
+                let on = H2FrameToggles { weather_plates: false, ..H2FrameToggles::default() };
+                (on, H2FrameToggles { weather: false, ..on }, "h2 weather")
+            };
             let mut chosen = None;
             for (i, origin) in scene.origins.iter().enumerate() {
                 let InstanceOrigin::Cluster { bsp, cluster } = origin else { continue };
@@ -2757,17 +2836,23 @@ mod tests {
             }
             let Some((camera, visible)) = chosen else { panic!("{scenario}: no cluster centre in a cluster that names weather") };
             let view = camera.view(SIZE);
-            let desc = part.frame_toggled(H2FrameToggles::default());
+            let desc = part.frame_toggled(on);
             let at = |name: &str| desc.stages.iter().position(|stage| stage.name == name);
-            let (weather, transparent) = (at("h2 weather"), at("h2 transparent"));
-            println!("  weather view at {:?}: stage {weather:?}, transparent {transparent:?}", camera.position);
-            let (Some(weather), Some(transparent)) = (weather, transparent) else { panic!("{scenario}: no weather stage") };
-            assert_eq!(weather + 1, transparent, "{scenario}: the weather draws right before the transparents");
+            let (weather, transparent) = (at(stage_name), at("h2 transparent"));
+            println!("  weather view at {:?}: stage {stage_name} {weather:?}, transparent {transparent:?}", camera.position);
+            let (Some(weather), Some(transparent)) = (weather, transparent) else { panic!("{scenario}: no {stage_name} stage") };
+            if plates {
+                let next = desc.stages[weather + 1].name;
+                assert!(next == "h2 weather" || weather + 1 == transparent, "{scenario}: the plates draw right before the particles (then {next})");
+                assert_eq!(at("h2 weather").is_some(), next == "h2 weather");
+            } else {
+                assert_eq!(weather + 1, transparent, "{scenario}: the weather draws right before the transparents");
+            }
             let mut caches = caches_for(gpu);
             let (with, stats) = draw_desc(gpu, &mut caches, &desc, &scene.scene, &visible.visible, &view);
-            let (off, _) = draw_desc(gpu, &mut caches, &part.frame_toggled(H2FrameToggles { weather: false, ..H2FrameToggles::default() }), &scene.scene, &visible.visible, &view);
-            let mut emptied = part.frame_toggled(H2FrameToggles::default());
-            if let Some(stage) = emptied.stages.iter_mut().find(|stage| stage.name == "h2 weather") {
+            let (off, _) = draw_desc(gpu, &mut caches, &part.frame_toggled(off_toggles), &scene.scene, &visible.visible, &view);
+            let mut emptied = part.frame_toggled(on);
+            if let Some(stage) = emptied.stages.iter_mut().find(|stage| stage.name == stage_name) {
                 stage.view = Some(Arc::new(StageView { view, visible: Some(VisibleSet { instances: Vec::new(), objects: Vec::new() }), viewport: None }));
             }
             let (empty, _) = draw_desc(gpu, &mut caches, &emptied, &scene.scene, &visible.visible, &view);
@@ -2776,23 +2861,37 @@ mod tests {
             if let Ok(dir) = std::env::var("BABOON_APP_SHOTS") {
                 let name = scenario.rsplit('\\').next().unwrap_or("halo2");
                 if let Some(image) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with) {
-                    let _ = image.save(std::path::Path::new(&dir).join(format!("level_h2_{name}_weather.png")));
+                    let suffix = if plates { "weather_plates" } else { "weather" };
+                    let _ = image.save(std::path::Path::new(&dir).join(format!("level_h2_{name}_{suffix}.png")));
                 }
             }
             assert_eq!(stats.pipelines_failed, 0, "{scenario}: weather pipelines failed: {:?}", stats.errors);
             assert_eq!(stats.layout_mismatches, 0, "{scenario}: weather layouts");
-            assert!(changed > 0, "{scenario}: the weather changed nothing");
-            assert_eq!(empty_changed, 0, "{scenario}: an empty weather stage changed the picture");
+            assert!(changed > 0, "{scenario}: {stage_name} changed nothing");
+            assert_eq!(empty_changed, 0, "{scenario}: an empty {stage_name} stage changed the picture");
         }
 
         #[test]
         fn sentinelwalls_06a_draws_its_snow() {
-            gate_weather("scenarios\\solo\\06a_sentinelwalls\\06a_sentinelwalls");
+            gate_weather("scenarios\\solo\\06a_sentinelwalls\\06a_sentinelwalls", false);
         }
 
         #[test]
         fn deltacliffs_08a_draws_its_rain() {
-            gate_weather("scenarios\\solo\\08a_deltacliffs\\08a_deltacliffs");
+            gate_weather("scenarios\\solo\\08a_deltacliffs\\08a_deltacliffs", false);
+        }
+
+        /// G-H2: 06a's `snow_heavy`/`snow_light` plates (snow sheets, the
+        /// depth blend from 10 wu).
+        #[test]
+        fn sentinelwalls_06a_draws_its_weather_plates() {
+            gate_weather("scenarios\\solo\\06a_sentinelwalls\\06a_sentinelwalls", true);
+        }
+
+        /// G-H2: 08a's `dcr_rain_heavy` plates (rain cloud sheets).
+        #[test]
+        fn deltacliffs_08a_draws_its_weather_plates() {
+            gate_weather("scenarios\\solo\\08a_deltacliffs\\08a_deltacliffs", true);
         }
 
         /// Lens flares (W9c): the level's sky lights with a flare build their
@@ -2914,7 +3013,7 @@ mod tests {
         /// stage with its instance list emptied changes nothing, and the
         /// frame toggled off has no light stage.
         fn gate_lights(scenario: &str) {
-            use crate::app::model_preview::next::games::halo2::dynamic_lights::LIGHT_STAGE;
+            use crate::app::model_preview::next::games::halo2::dynamic_lights::{LIGHT_ALBEDO_STAGE, LIGHT_STAGE};
             let tags = crate::core::test_kits::kit_tags(GameId::Halo2);
             let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
             if !file.exists() {
@@ -2988,8 +3087,11 @@ mod tests {
             let Some((camera, visible, desc, with, off, changed)) = chosen else { panic!("{scenario}: no light changed the picture from its own position") };
             let view = camera.view(SIZE);
             let at = |name: &str| desc.stages.iter().position(|stage| stage.name == name);
-            let (lights_at, selfillum) = (at(LIGHT_STAGE), at("h2 self-illumination"));
-            assert!(selfillum.is_some() && lights_at == selfillum.map(|s| s + 1), "{scenario}: the light stage follows self-illumination ({lights_at:?}, {selfillum:?})");
+            let (albedo_at, lights_at, selfillum) = (at(LIGHT_ALBEDO_STAGE), at(LIGHT_STAGE), at("h2 self-illumination"));
+            assert!(
+                selfillum.is_some() && albedo_at == selfillum.map(|s| s + 1) && lights_at == selfillum.map(|s| s + 2),
+                "{scenario}: the albedo then the diffuse stage follow self-illumination ({albedo_at:?}, {lights_at:?}, {selfillum:?})"
+            );
             assert!(changed > 0);
             if let Ok(dir) = std::env::var("BABOON_APP_SHOTS") {
                 let name = scenario.rsplit('\\').next().unwrap_or("halo2");
@@ -3002,7 +3104,7 @@ mod tests {
             // The controls: an emptied light stage changes nothing; toggled
             // off, no light stage.
             let mut emptied = desc.clone();
-            if let Some(stage) = emptied.stages.iter_mut().find(|stage| stage.name == LIGHT_STAGE) {
+            for stage in emptied.stages.iter_mut().filter(|stage| stage.name == LIGHT_STAGE || stage.name == LIGHT_ALBEDO_STAGE) {
                 stage.view = Some(Arc::new(StageView { view, visible: Some(VisibleSet { instances: Vec::new(), objects: Vec::new() }), viewport: None }));
             }
             let (empty, _) = draw_desc(gpu, &mut caches, &emptied, &scene.scene, &visible.visible, &view);

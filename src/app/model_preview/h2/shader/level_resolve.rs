@@ -101,8 +101,9 @@ pub(in crate::app::model_preview) enum H2LevelUse {
     /// `diffuse`) of the light's `diffuse contrast` (0 default, 1 high, 2
     /// low, 3 very low), at a sphere light's implementation. Layer 13
     /// (specular) is never drawn for a sphere outside a cinematic
-    /// (`rasterizer_light_begin` M `0x947870` zeroes its colour), and layer
-    /// 14 (albedo, into the texaccum target) is not composed.
+    /// (`rasterizer_light_begin` M `0x947870` zeroes its colour). Layer 14
+    /// (`lightaccum albedo`, template layer `light albedo`, into the
+    /// texaccum target) comes first (G-H2).
     Light { contrast: u8 },
 }
 
@@ -133,10 +134,10 @@ impl H2LevelUse {
             ],
             Self::Sky => &[Dx9Layer::Transparent],
             Self::Light { contrast } => match contrast {
-                1 => &[Dx9Layer::LightDiffuseHigh],
-                2 => &[Dx9Layer::LightDiffuseLow],
-                3 => &[Dx9Layer::LightDiffuseVeryLow],
-                _ => &[Dx9Layer::LightDiffuse],
+                1 => &[Dx9Layer::LightAlbedo, Dx9Layer::LightDiffuseHigh],
+                2 => &[Dx9Layer::LightAlbedo, Dx9Layer::LightDiffuseLow],
+                3 => &[Dx9Layer::LightAlbedo, Dx9Layer::LightDiffuseVeryLow],
+                _ => &[Dx9Layer::LightAlbedo, Dx9Layer::LightDiffuse],
             },
         }
     }
@@ -594,11 +595,11 @@ mod tests {
         assert!(H2LevelUse::Structure.layers().contains(&Dx9Layer::Lightmap) && !H2LevelUse::Structure.layers().contains(&Dx9Layer::ObjectLightmap));
         assert!(H2LevelUse::Object.layers().contains(&Dx9Layer::ObjectLightmap));
         assert_eq!(H2LevelUse::Sky.layers(), [Dx9Layer::Transparent]);
-        // The light uses list their contrast's diffuse layer alone; the
-        // control: no other use lists a light layer (the GL dump's lists
-        // stay as they were).
-        assert_eq!(H2LevelUse::Light { contrast: 0 }.layers(), [Dx9Layer::LightDiffuse]);
-        assert_eq!(H2LevelUse::Light { contrast: 3 }.layers(), [Dx9Layer::LightDiffuseVeryLow]);
+        // The light uses list the albedo layer (14) then their contrast's
+        // diffuse layer; the control: no other use lists a light layer (the
+        // GL dump's lists stay as they were).
+        assert_eq!(H2LevelUse::Light { contrast: 0 }.layers(), [Dx9Layer::LightAlbedo, Dx9Layer::LightDiffuse]);
+        assert_eq!(H2LevelUse::Light { contrast: 3 }.layers(), [Dx9Layer::LightAlbedo, Dx9Layer::LightDiffuseVeryLow]);
         let light_layer = |l: &Dx9Layer| matches!(l, Dx9Layer::LightDiffuse | Dx9Layer::LightDiffuseHigh | Dx9Layer::LightDiffuseLow | Dx9Layer::LightDiffuseVeryLow | Dx9Layer::LightSpecular);
         assert!(![H2LevelUse::Structure, H2LevelUse::Object, H2LevelUse::Sky].iter().any(|u| u.layers().iter().any(light_layer)));
         assert!(is_object_lighting_extern("LIGHTMAP object direct color") && !is_object_lighting_extern("LIGHTMAP"));
@@ -646,7 +647,7 @@ mod tests {
         for shader in alternatives {
             let light = resolver.shader(shader, H2LevelUse::Light { contrast: 0 }, H2LightmapMode::Default);
             eprintln!("NOTE {shader} light: {} passes, notes {:?}", light.passes.len(), light.notes);
-            assert!(light.passes.iter().all(|p| p.layer == Dx9Layer::LightDiffuse));
+            assert!(light.passes.iter().all(|p| matches!(p.layer, Dx9Layer::LightDiffuse | Dx9Layer::LightAlbedo)));
             if light.passes.iter().any(|p| p.extern_textures.iter().any(|(_, name)| name == "LIGHT falloff")) {
                 lit += 1;
             }

@@ -23,14 +23,19 @@
 //! | 16 | frame copy, `h2 water` | the refraction copy, then water |
 //! | 20–22 | `h2 transparent`, `fx frame copy`, `particles` | far to near; effect scenery's particles when [`H2LevelOptions::particles`] |
 //! | 17 / 24 | `h2 patchy fog layers`, `h2 patchy fog` | added by `halo2_compose` ([`super::patchy_fog`]) |
-//! | 19 | `h2 weather` | added by `halo2_compose` ([`super::weather`]), before the transparents |
+//! | 19 | `h2 weather plates`, `h2 weather` | added by `halo2_compose` ([`super::weather_plates`], [`super::weather`]), before the transparents |
+//! | 9 | `h2 light albedo (lights)`, `h2 light diffuse` | added by `halo2_compose` ([`super::dynamic_lights`]), after self-illumination |
 //! | 25 | `h2 selfibloomination clear`, `h2 selfibloomination` | added by `halo2_compose`: alpha cleared to 0, render layer 17 |
 //! | 26 | `h2 lens flares` | added by `halo2_compose` ([`super::lens_flares`]), before the postprocess |
 //! | 29 | bloom, gamma | `rasterizer_postprocess_scene` (`M 0x90CCA0`) |
 //!
 //! Weather (step 19, `h2 weather`) is added by `halo2_compose`
-//! ([`super::weather`]). Lights (step 9), lightmap shadows (7) and
-//! first-person models are not in the table yet (notes-w9c.md). Halo 2 draws nothing of the world while
+//! ([`super::weather`]). Lightmap shadows (7) and first-person models are
+//! not in the table yet (notes-g-h2.md). The step-1 `h2 light albedo` stage
+//! is the GL preview's single fill (`[deviation]`: the game draws layer 14
+//! per light only; one kit template, `tex_bump_one_change_color`, has the
+//! layer, and it has no texaccum layer whose output the fill could replace;
+//! that its lightmap pass reads no texaccum is `[inferred]`). Halo 2 draws nothing of the world while
 //! the camera is outside every cluster ([`h2_world_visible`]); the level
 //! view's all-clusters toggle draws it anyway.
 

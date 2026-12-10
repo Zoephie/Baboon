@@ -42,11 +42,11 @@
 //! sky and objects (`level_objects`), decals, detail objects, the fog screen
 //! (22, `fog_screen`) and lens flares (23, `flares`); FX draws the weather.
 //! Object shadows (7, `shadows`) and the dynamic lights' diffuse pass (8,
-//! `dynamic_lights`) redraw structure triangles through their own
-//! materials, reading each environment's [`CeEnvironmentLook`]. Left out:
+//! `dynamic_lights`) and their specular pass (12, `specular_lights`)
+//! redraw structure triangles through their own materials, reading each
+//! environment's [`CeEnvironmentLook`]. Left out:
 //! the specular-lightmap pass (inert in MCC, 3-ce §C.2.2: omitted on
-//! purpose), the dynamic lights' specular pass (12, see `dynamic_lights`),
-//! the colour-correction blit (no kit scenario sets it).
+//! purpose), the colour-correction blit (no kit scenario sets it).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -93,7 +93,7 @@ use crate::core::hlsl::wgpu::attribute_location;
 use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, UniformBlock, WgpuInterface};
 use crate::core::shader_translate::SamplerKind;
 use crate::core::shader_translate::Target;
-use crate::core::shader_translate::ce::{TranslatedFxShader, translate_fx_for};
+use crate::core::shader_translate::ce::{TranslatedFxShader, translate_fx_entry_for, translate_fx_for};
 use crate::core::source::TagSource;
 
 /// Opaque structure's lightmap pass (pass 5).
@@ -249,7 +249,20 @@ impl CeStructureShaders {
         if let Some(found) = self.linked.get(&key) {
             return found.clone();
         }
-        let made = self.make(vertex, pixel, false);
+        let made = self.make(vertex, pixel, false, None);
+        self.linked.insert(key, made.clone());
+        made
+    }
+
+    /// [`Self::pass`] keeping only entry `entry` of a pixel file holding
+    /// several (`env_spec_light_*.psh`: `main_T0_P0` spot, `main_T0_P1`
+    /// point), called by its own name.
+    pub fn pass_entry(&mut self, vertex: &'static str, pixel: &str, entry: &str) -> Result<Arc<CeLinkedPass>, String> {
+        let key = (vertex, format!("{pixel}#{entry}"));
+        if let Some(found) = self.linked.get(&key) {
+            return found.clone();
+        }
+        let made = self.make(vertex, pixel, false, Some(entry));
         self.linked.insert(key, made.clone());
         made
     }
@@ -262,7 +275,7 @@ impl CeStructureShaders {
         if let Some(found) = self.linked.get(&key) {
             return found.clone();
         }
-        let made = self.make(vertex, pixel, true);
+        let made = self.make(vertex, pixel, true, None);
         self.linked.insert(key, made.clone());
         made
     }
@@ -273,20 +286,28 @@ impl CeStructureShaders {
         self.vertex.entry(vertex).or_insert_with(|| kit_vertex_stage(vsh, vertex)).clone()
     }
 
-    fn make(&mut self, vertex: &'static str, pixel: &str, writes: bool) -> Result<Arc<CeLinkedPass>, String> {
+    fn make(&mut self, vertex: &'static str, pixel: &str, writes: bool, selected: Option<&str>) -> Result<Arc<CeLinkedPass>, String> {
         let vsh = &self.vsh;
         let vertex_text = self.vertex.entry(vertex).or_insert_with(|| kit_vertex_stage(vsh, vertex)).clone()?;
         let fx = &self.fx;
+        let key = selected.map_or_else(|| pixel.to_owned(), |entry| format!("{pixel}#{entry}"));
         let shader = self
             .pixel
-            .entry(pixel.to_owned())
+            .entry(key)
             .or_insert_with(|| {
                 let read = |name: &str| read_source(fx, name);
-                translate_fx_for(Target::Wgpu450, pixel, "#version 330\n", &[], read).map(Arc::new)
+                match selected {
+                    Some(entry) => translate_fx_entry_for(Target::Wgpu450, pixel, entry, "#version 330\n", &[], read).map(Arc::new),
+                    None => translate_fx_for(Target::Wgpu450, pixel, "#version 330\n", &[], read).map(Arc::new),
+                }
             })
             .clone()?;
         let interface = shader.interface.clone().ok_or("the CE translator gave no wgpu interface")?;
-        let entry = if writes { shader.entry_writing("pixel_main(i, fx_out)") } else { shader.entry("pixel_main(i)") };
+        let entry = match selected {
+            Some(entry) => shader.entry(&format!("{entry}(i)")),
+            None if writes => shader.entry_writing("pixel_main(i, fx_out)"),
+            None => shader.entry("pixel_main(i)"),
+        };
         let LinkedStages { vertex: vertex_text, pixel: pixel_text, block, interface } =
             link(&vertex_text, &entry, &interface).map_err(|why| format!("{vertex} + {pixel}: {why}"))?;
         Ok(Arc::new(CeLinkedPass {
@@ -454,14 +475,32 @@ pub(super) fn put_component(bytes: &mut [u8], block: &UniformBlock, register: u3
 
 /// What the passes that redraw an environment's triangles for a light or a
 /// shadow read from its shader: the bump map (none under `bump map is
-/// specular mask`), its scale, `material color` (black → white) and the
-/// base map's animation.
+/// specular mask`), its scale, `material color` (black → white), the
+/// base map's animation and its specular properties.
 #[derive(Clone)]
 pub struct CeEnvironmentLook {
     pub(super) bump: Option<Arc<Image>>,
     pub(super) bump_scale: f32,
     pub(super) material_color: [f32; 3],
     pub(super) animation: [UvAnimation; 2],
+    pub(super) specular: CeSpecularLook,
+}
+
+/// An environment's `specular properties`, as the dynamic lights' specular
+/// pass reads them (`rasterizer_environment_specular_light_draw` MCC
+/// `0x84D510`): `brightness` (+656; 0 draws nothing), `perpendicular color`
+/// (+680) and `parallel color` (+692), the specular `overbright` flag (+636
+/// bit 0: `c_multiplier` 4, else 2), and texture 0: the `bump map` (+308)
+/// read as normals, or under `bump map is specular mask` (+40 bit 1, the
+/// `_flat` effect) as the mask.
+#[derive(Clone, Default)]
+pub struct CeSpecularLook {
+    pub(super) brightness: f32,
+    pub(super) perpendicular: [f32; 3],
+    pub(super) parallel: [f32; 3],
+    pub(super) overbright: bool,
+    pub(super) mask: bool,
+    pub(super) map: Option<Arc<Image>>,
 }
 
 /// An opaque `shader_environment` on structure: its lightmap and diffuse
@@ -933,7 +972,17 @@ impl CeStructureBuilder {
                 }
             }
         }
-        let look = CeEnvironmentLook { bump, bump_scale: one("bump map scale"), material_color, animation };
+        let brightness = root.read_real("brightness").unwrap_or(0.0);
+        let specular = CeSpecularLook {
+            brightness,
+            perpendicular: rgb(root, "perpendicular color"),
+            parallel: rgb(root, "parallel color"),
+            overbright: flags.has("overbright"),
+            mask: flags.has("bump map is specular mask"),
+            // Read only for an environment the pass draws.
+            map: if brightness > 0.0 { ref_path(root, "bump map").filter(|path| !path.is_empty()).and_then(|path| self.image(&path, SamplerKind::Texture2D, 0)) } else { None },
+        };
+        let look = CeEnvironmentLook { bump, bump_scale: one("bump map scale"), material_color, animation, specular };
         Ok(CeStructureMaterial { passes, shader: shader.to_owned(), look })
     }
 
@@ -1247,7 +1296,7 @@ impl CeStructureBuilder {
         };
         // The glass's own bump; no material colour or animation of its own
         // (the receivers' passes read these).
-        let look = CeEnvironmentLook { bump, bump_scale: scale, material_color: [1.0; 3], animation: [still; 2] };
+        let look = CeEnvironmentLook { bump, bump_scale: scale, material_color: [1.0; 3], animation: [still; 2], specular: CeSpecularLook::default() };
         Ok(Some(CeStructureMaterial { passes: vec![pass], shader: shader.to_owned(), look }))
     }
 }

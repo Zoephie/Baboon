@@ -118,6 +118,27 @@ const _: () = assert!(SHADOW_PICK_KIND != 0 && SHADOW_PICK_KIND < 16);
 /// The apply's entry.
 pub const H4_SHADOW_APPLY: EntryName = EntryName("halo4_shadow_apply");
 
+/// Where a probing apply ([`H4ObjectShadows::set_probe`]) writes (0, 0, 0,
+/// 0), the mask's darkest, in place of its darkening: on every fragment
+/// its box rasterizes, past the depth test (`depth > 0`), past the light
+/// camera's x and y (the box's sides), past its z range (the box's ends),
+/// or past the darkness cut (`darkness > 0.001`). `Off` draws as the game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum ShadowApplyProbe {
+    Off = 0,
+    Rasterized = 1,
+    PastDepth = 2,
+    PastSides = 3,
+    PastEnds = 4,
+    PastDarkness = 5,
+}
+
+impl ShadowApplyProbe {
+    /// Every checkpoint, in fragment order.
+    pub const CHECKPOINTS: [Self; 5] = [Self::Rasterized, Self::PastDepth, Self::PastSides, Self::PastEnds, Self::PastDarkness];
+}
+
 /// `ObjectShadowType` (the GL preview's `ShadowType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum H4ShadowType {
@@ -277,6 +298,8 @@ pub struct H4ObjectShadows {
     base: Arc<AtomicU32>,
     /// The blur shaders (register through `FrameDesc::shaders`).
     shaders: Vec<ShaderStage>,
+    /// The applies' diagnostic probe ([`Self::set_probe`]).
+    probe: Arc<AtomicU32>,
 }
 
 impl H4ObjectShadows {
@@ -302,6 +325,14 @@ impl H4ObjectShadows {
 
     pub fn shaders(&self) -> Vec<ShaderStage> {
         self.shaders.clone()
+    }
+
+    /// A diagnostic for gates (0, the default, draws as the game): every
+    /// apply writes (0, 0, 0, 0) instead of its darkening at a checkpoint of
+    /// the fragment stage, so a gate counting the pixels each changes finds
+    /// the step that drops them. See [`ShadowApplyProbe`].
+    pub fn set_probe(&self, probe: ShadowApplyProbe) {
+        self.probe.store(probe as u32, Ordering::Relaxed);
     }
 
     /// The casters `view` draws: those whose box it sees, nearest first, at
@@ -468,6 +499,8 @@ pub fn apply_source() -> String {
     // x: the normal test; y: the shadow alpha; zw: the fade.
     settings: vec4<f32>,
     vsm: vec4<f32>,
+    // x: the diagnostic probe ([`ShadowApplyProbe`]); 0 draws as the game.
+    probe: vec4<f32>,
 }};
 @group(0) @binding(0) var<uniform> draw: Draw;
 @group(1) @binding(0) var zbuffer: texture_2d<f32>;
@@ -495,16 +528,29 @@ fn moments_at(p: vec2<f32>) -> vec2<f32> {{
 
 @fragment
 fn fs_apply(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
+    let probe = i32(draw.probe.x + 0.5);
+    if (probe == 1) {{
+        return vec4<f32>(0.0);
+    }}
     let pix = vec2<i32>(frag.xy);
     let depth = textureLoad(zbuffer, pix, 0).r;
     if (depth <= 0.0) {{
         discard;
     }}
+    if (probe == 2) {{
+        return vec4<f32>(0.0);
+    }}
     let w = world_at(frag.xy, depth);
     let s = draw.shadow_view_proj * vec4<f32>(w, 1.0);
     let c = s.xyz / s.w;
+    if (probe == 3 && abs(c.x) <= 1.0 && abs(c.y) <= 1.0) {{
+        return vec4<f32>(0.0);
+    }}
     if (abs(c.x) > 1.0 || abs(c.y) > 1.0 || c.z < 0.0 || c.z > 1.0) {{
         discard;
+    }}
+    if (probe == 4) {{
+        return vec4<f32>(0.0);
     }}
     let t = 1.0 - c.z;
     var falloff = max(t * draw.settings.z + draw.settings.w, 0.0);
@@ -515,6 +561,12 @@ fn fs_apply(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     let normal = vec3<f32>(expanded * sqrt(max(4.0 - 4.0 * f, 0.0)), 1.0 - 2.0 * f);
     if (draw.settings.x > 0.5) {{
         darkness *= clamp(0.65 + dot(normal, draw.shadow_dir.xyz) * 5.0, 0.0, 1.0);
+    }}
+    if (probe == 5) {{
+        if (darkness <= 0.001) {{
+            discard;
+        }}
+        return vec4<f32>(0.0);
     }}
     var darken = 1.0;
     if (darkness > 0.001) {{
@@ -594,14 +646,17 @@ pub struct H4ShadowApplyMaterial {
     direction: [f32; 3],
     knockout: f32,
     normal_test: bool,
+    /// The layer's diagnostic probe ([`H4ObjectShadows::set_probe`]).
+    probe: Arc<AtomicU32>,
     vertex: ShaderStage,
     fragment: ShaderStage,
 }
 
 impl H4ShadowApplyMaterial {
-    pub fn new(caster: &H4Caster, source: &Arc<str>, base: &Arc<AtomicU32>) -> Self {
+    pub fn new(caster: &H4Caster, source: &Arc<str>, base: &Arc<AtomicU32>, probe: &Arc<AtomicU32>) -> Self {
         Self {
             base: Arc::clone(base),
+            probe: Arc::clone(probe),
             shadow_view_proj: caster.view.view_projection(),
             direction: caster.direction,
             knockout: caster.knockout,
@@ -648,6 +703,7 @@ impl MaterialPasses for H4ShadowApplyMaterial {
         values.extend([d[0], d[1], d[2], self.knockout]);
         values.extend([if self.normal_test { 1.0 } else { 0.0 }, 1.0, FADE[0], FADE[1]]);
         values.extend([VSM[0], VSM[1], VSM[2], 0.0]);
+        values.extend([self.probe.load(Ordering::Relaxed) as f32, 0.0, 0.0, 0.0]);
         values.iter().flat_map(|v| v.to_le_bytes()).collect()
     }
 }
@@ -674,6 +730,7 @@ pub fn h4_object_shadows_layer(scene: &mut Scene, objects: &Halo3LevelObjects, l
     let across: Arc<str> = Arc::from(across_source());
     let down: Arc<str> = Arc::from(down_source());
     let base = Arc::new(AtomicU32::new(0));
+    let probe = Arc::new(AtomicU32::new(0));
     let shaders = vec![wgsl_stage("halo4 shadow variance across", &across, "fs_across"), wgsl_stage("halo4 shadow variance down", &down, "fs_down")];
     // Each object instance by its object.
     let mut by_object: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
@@ -768,7 +825,7 @@ pub fn h4_object_shadows_layer(scene: &mut Scene, objects: &Halo3LevelObjects, l
             mirrors,
             volume: 0,
         };
-        scene.materials.push(MaterialEntry { passes: Arc::new(H4ShadowApplyMaterial::new(&caster, &source, &base)) });
+        scene.materials.push(MaterialEntry { passes: Arc::new(H4ShadowApplyMaterial::new(&caster, &source, &base, &probe)) });
         let material = MaterialId(scene.materials.len() as u32 - 1);
         scene.meshes.push(MeshEntry { desc: cube_mesh(material) });
         caster.volume = scene.instances.len() as u32;
@@ -787,7 +844,7 @@ pub fn h4_object_shadows_layer(scene: &mut Scene, objects: &Halo3LevelObjects, l
     if built.drawn < built.casters {
         built.notes.push(format!("object shadows: {} of {} casters have no drawn mesh", built.casters - built.drawn, built.casters));
     }
-    (H4ObjectShadows { casters, base, shaders }, built)
+    (H4ObjectShadows { casters, base, shaders, probe }, built)
 }
 
 #[cfg(test)]

@@ -244,6 +244,7 @@ impl CeObjectScene {
                 lighting: None,
                 sky: false,
                 object_functions: None,
+                sky_animation: None,
             });
         }
     }

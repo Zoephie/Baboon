@@ -19,6 +19,8 @@
 //!   kit's fog blobs, fed by the engine's animation (W9);
 //! - [`weather`]: the weather particles through the kit's weather blobs,
 //!   fed by the engine's still field (W9b);
+//! - [`weather_plates`]: the weather's background plates through the kit's
+//!   `weather.rain_snow` blob, one full-screen pass a plate (G-H2);
 //! - [`lens_flares`]: the sky's lens flares through the kit's flare blob,
 //!   fed by the engine's sprites (W9c);
 //! - [`dynamic_lights`]: the scenario's and objects' sphere lights on what
@@ -40,3 +42,4 @@ pub mod screen;
 pub mod shaders;
 pub mod water;
 pub mod weather;
+pub mod weather_plates;

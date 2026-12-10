@@ -1778,6 +1778,46 @@ mod tests {
         last
     }
 
+    /// One frame of `loaded` from `camera` (edited by `edit`), read back as
+    /// its depth and stencil after the last stage, with the visible
+    /// instances it drew. Redrawn until the pipelines settle.
+    fn level_depth_stencil(
+        loaded: &super::super::load::LoadedLevel,
+        camera: crate::app::model_preview::next::camera::FreeCamera,
+        edit: &dyn Fn(&mut FrameDesc, &crate::app::model_preview::next::camera::View),
+        caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
+        size: [u32; 2],
+    ) -> (Vec<f32>, Vec<u8>, Vec<u32>) {
+        use crate::app::model_preview::next::gpu::SceneTargets;
+        use crate::app::model_preview::next::gpu::readback::{read_back, read_back_depth};
+        use crate::app::model_preview::next::harness::{device, shot::shoot_into};
+        use crate::app::model_preview::next::level::debug_frame::{DebugColour, visible_level};
+        use crate::app::model_preview::next::stages::run_frame;
+        let gpu = device::gpu().expect("a windowless adapter");
+        let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
+        let visible = visible_level(&loaded.level, &loaded.scene, &camera, size, true, &mut walk).visible;
+        let view = camera.view(size);
+        let mut frame = loaded.scene.frame(DebugColour::Game);
+        edit(&mut frame, &view);
+        let targets = SceneTargets::new(gpu, size);
+        for _ in 0..12 {
+            let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, &frame, &loaded.scene.scene, &visible, caches, &view, encoder, &targets));
+            if shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0 {
+                break;
+            }
+            caches.pipelines.wait_idle();
+        }
+        let depth = read_back_depth(gpu, &targets.depth);
+        let stencil = read_back(gpu, &targets.depth.texture, wgpu::TextureAspect::StencilOnly, 0, 0);
+        (depth, stencil, visible.instances.iter().map(|(i, _)| *i).collect())
+    }
+
+    /// Vertex `v`'s position (three floats at the record's start).
+    fn engine_mesh_position(vertices: &[u8], stride: usize, v: usize) -> [f32; 3] {
+        let f = |at: usize| vertices.get(at..at + 4).map_or(0.0, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        [f(v * stride), f(v * stride + 4), f(v * stride + 8)]
+    }
+
     fn load_halo4(scenario: &str, test: &str) -> Option<Arc<super::super::load::LoadedLevel>> {
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
@@ -2273,16 +2313,18 @@ mod tests {
         }
         let scene = &loaded.scene.scene;
         let decal_tags = DrawableTags::DECAL.union(DrawableTags::DECAL_LIT);
-        // Each decal's centre and its first vertex's normal (bytes 16..28).
-        let decals: Vec<([f32; 3], [f32; 3])> = scene
+        // Each decal's scene instance, its centre and its first vertex's
+        // normal (bytes 16..28).
+        let decals: Vec<(u32, [f32; 3], [f32; 3])> = scene
             .instances
             .iter()
-            .filter(|i| i.tags.intersects(decal_tags))
-            .map(|i| {
+            .enumerate()
+            .filter(|(_, i)| i.tags.intersects(decal_tags))
+            .map(|(k, i)| {
                 let desc = &scene.meshes[i.mesh.0 as usize].desc;
                 let b = desc.bounds;
                 let f = |at: usize| f32::from_le_bytes(desc.vertices[at..at + 4].try_into().unwrap());
-                (std::array::from_fn(|k| (b.min[k] + b.max[k]) / 2.0), [f(16), f(20), f(24)])
+                (k as u32, std::array::from_fn(|k| (b.min[k] + b.max[k]) / 2.0), [f(16), f(20), f(24)])
             })
             .collect();
         assert!(halo4.stats.decals > 0 && !decals.is_empty(), "no decal placed in ca_warhouse");
@@ -2319,9 +2361,43 @@ mod tests {
             probe_depth(frame, view);
             neither(frame, view);
         };
+        // The same clear with the stencil cleared too: mode 10 skips bit 5
+        // (a decorator's or imposter's stamp), which a depth clear keeps.
+        let probe_both = |frame: &mut FrameDesc, view: &View| {
+            probe_depth(frame, view);
+            for stage in frame.stages.iter_mut().filter(|s| s.name == "decal probe depth") {
+                if let Some(clear) = stage.clear.as_mut() {
+                    clear.stencil = Some(0);
+                }
+            }
+        };
+        let probe_both_without = |frame: &mut FrameDesc, view: &View| {
+            probe_both(frame, view);
+            neither(frame, view);
+        };
+        // Both shots without the instance imposters (stage 5, mode 9 stamps
+        // bit 5 and writes depth before the albedo), counting what they drew.
+        let imposters_drawn = std::cell::Cell::new(0usize);
+        let no_imposters = |frame: &mut FrameDesc, _: &View| {
+            if let Some(stage) = frame.stages.iter().find(|s| s.name == "instance imposters") {
+                imposters_drawn.set(stage.view.as_ref().and_then(|v| v.visible.as_ref()).map_or(0, |v| v.instances.len()));
+            }
+            frame.stages.retain(|s| s.name != "instance imposters");
+        };
+        let no_imposters_neither = |frame: &mut FrameDesc, view: &View| {
+            no_imposters(frame, view);
+            neither(frame, view);
+        };
+        // The frame cut after the decal stage: its depth and stencil are what
+        // the decals were tested against (they write neither).
+        let cut_after_decals = |frame: &mut FrameDesc, _: &View| {
+            if let Some(at) = frame.stages.iter().position(|s| s.name == "decals") {
+                frame.stages.truncate(at + 1);
+            }
+        };
         let mut best = 0;
         let step = (decals.len() / 6).max(1);
-        for (centre, n) in decals.iter().step_by(step).take(6) {
+        for &(index, centre, n) in decals.iter().step_by(step).take(6) {
             const SIZE: [u32; 2] = [640, 360];
             let eye = [centre[0] + 2.5 * n[0], centre[1] + 2.5 * n[1], centre[2] + 2.5 * n[2]];
             let camera = FreeCamera { position: engine_point(eye), yaw: (-n[1]).atan2(-n[0]), pitch: (-n[2]).clamp(-1.0, 1.0).asin().clamp(-1.5, 1.5), fov_y: 1.2, speed: 1.0 };
@@ -2334,6 +2410,68 @@ mod tests {
             let probe_on = level_shot(&loaded, camera, &probe_depth, &all, &mut caches, SIZE);
             let probe_off = level_shot(&loaded, camera, &probe_without, &all, &mut caches, SIZE);
             println!("    probe: the decal stages over the depth cleared to a surface at 5 wu change {} px", differing(&probe_on, &probe_off));
+            let both_on = level_shot(&loaded, camera, &probe_both, &all, &mut caches, SIZE);
+            let both_off = level_shot(&loaded, camera, &probe_both_without, &all, &mut caches, SIZE);
+            println!("    probe: the same with the stencil cleared too change {} px", differing(&both_on, &both_off));
+            imposters_drawn.set(0);
+            let bare_on = level_shot(&loaded, camera, &no_imposters, &all, &mut caches, SIZE);
+            let bare_off = level_shot(&loaded, camera, &no_imposters_neither, &all, &mut caches, SIZE);
+            println!(
+                "    probe: without the instance imposter stage ({} imposters in it) the decals change {} px; the imposters change the frame by {} px",
+                imposters_drawn.get(),
+                differing(&bare_on, &bare_off),
+                differing(&bare_on, &with)
+            );
+            // Diagnostic: what the decal stage tests this decal against, over
+            // the pixels its vertices span (projected), against its own
+            // depth at its centre (reversed: larger is nearer), and the
+            // nearest other drawn triangle along the eye ray (CPU pick).
+            let (depth, stencil, visible) = level_depth_stencil(&loaded, camera, &cut_after_decals, &mut caches, SIZE);
+            let view = camera.view(SIZE);
+            let pixel = |p: [f32; 3]| {
+                let c = view.clip(p);
+                (c[3] > 0.0).then_some(((c[0] / c[3] + 1.0) * 0.5 * SIZE[0] as f32, (c[1] / c[3] + 1.0) * 0.5 * SIZE[1] as f32, c[2] / c[3]))
+            };
+            let own = pixel(centre).map_or(f32::NAN, |p| p.2);
+            let desc = &scene.meshes[scene.instances[index as usize].mesh.0 as usize].desc;
+            let stride = desc.layout.stride as usize;
+            let corners: Vec<(f32, f32, f32)> = (0..desc.vertices.len() / stride.max(1)).filter_map(|v| pixel(engine_mesh_position(&desc.vertices, stride, v))).collect();
+            let (mut total, mut stamped, mut nearer, mut blank) = (0usize, 0usize, 0usize, 0usize);
+            let mut nearest = 0.0f32;
+            if !corners.is_empty() {
+                let x0 = corners.iter().map(|c| c.0).fold(f32::MAX, f32::min).floor().max(0.0) as usize;
+                let x1 = (corners.iter().map(|c| c.0).fold(f32::MIN, f32::max).ceil() as usize).min(SIZE[0] as usize);
+                let y0 = corners.iter().map(|c| c.1).fold(f32::MAX, f32::min).floor().max(0.0) as usize;
+                let y1 = (corners.iter().map(|c| c.1).fold(f32::MIN, f32::max).ceil() as usize).min(SIZE[1] as usize);
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let at = y * SIZE[0] as usize + x;
+                        total += 1;
+                        stamped += usize::from(stencil[at] & 0x20 != 0);
+                        blank += usize::from(depth[at] <= 0.0);
+                        nearer += usize::from(depth[at] > own * 1.0001);
+                        nearest = nearest.max(depth[at]);
+                    }
+                }
+            }
+            println!(
+                "    at the decal's {total} px: stencil bit 5 on {stamped}, scene depth nearer than the decal's centre ({own:.6}, {:.3} wu) on {nearer} (nearest {nearest:.6}, {:.3} wu), nothing drawn on {blank}",
+                view.projection[3][2] / own,
+                view.projection[3][2] / nearest.max(1e-12)
+            );
+            let eye = view.position;
+            let to: [f32; 3] = std::array::from_fn(|k| centre[k] - eye[k]);
+            let length = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt().max(1e-6);
+            let direction = to.map(|v| v / length);
+            let others: Vec<u32> = visible.iter().copied().filter(|&i| !scene.instances[i as usize].tags.intersects(decal_tags)).collect();
+            let decal_hit = crate::app::model_preview::next::level::picking::pick(&loaded.scene, &[index], eye, direction);
+            let occluder = crate::app::model_preview::next::level::picking::pick(&loaded.scene, &others, eye, direction);
+            println!(
+                "    eye ray: the decal at {:?} wu (in the visible set: {}); nearest other: {:?}",
+                decal_hit.map(|h| h.distance),
+                visible.contains(&index),
+                occluder.map(|h| (h.instance, h.origin, scene.instances[h.instance as usize].tags, h.distance))
+            );
             assert!(agreed <= 4, "a decal stage with nothing visible changed the picture ({agreed} px)");
             best = best.max(changed);
         }
@@ -2591,6 +2729,7 @@ mod tests {
         use crate::app::model_preview::next::scene::VisibleSet;
         use crate::app::model_preview::next::stages::desc::TargetRef;
         use crate::app::model_preview::next::stages::{ClearValues, StageView};
+        use crate::app::model_preview::next::games::halo4::shadows::ShadowApplyProbe;
         let Some(loaded) = load_halo4("levels\\multi\\ca_gore_valley\\ca_gore_valley", "gore_valley_object_shadows_change_the_picture") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
@@ -2672,6 +2811,19 @@ mod tests {
             println!("    probes: the mask's G and B cleared to 0 change {} px; the applies drawn onto the accumulation change {} px", differing(&dark, &bare), differing(&applied, &with));
             let zeroed = level_shot(&loaded, camera, &zero_moments, &all, &mut caches, SIZE);
             println!("    probe: the moments zeroed change {} px against the bare frame", differing(&zeroed, &bare));
+            // Diagnostic: each apply writes the mask's darkest at one
+            // checkpoint of its fragment stage; the pixels each changes
+            // against the bare frame name the step that drops them.
+            let b = &caster.bounds;
+            println!("    direction {:?}, box centre {:?}, half lengths {:?}", caster.direction, b.center, b.extents);
+            let mut steps = Vec::new();
+            for probe in ShadowApplyProbe::CHECKPOINTS {
+                shadows.set_probe(probe);
+                let probed = level_shot(&loaded, camera, &|_, _| {}, &all, &mut caches, SIZE);
+                steps.push(format!("{probe:?} {}", differing(&probed, &bare)));
+            }
+            shadows.set_probe(ShadowApplyProbe::Off);
+            println!("    apply checkpoints (px against the bare frame): {}", steps.join(", "));
             assert!(agreed <= 4, "the shadow stages changed the picture with no apply ({agreed} px)");
             best = best.max(changed);
         }

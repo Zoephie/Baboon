@@ -93,6 +93,10 @@ pub(in crate::app::model_preview) struct CeObjectValues {
     /// out each draw at the draw's time ([`CeObjectFunctionState`]) in place
     /// of [`Self::outputs`].
     pub object_functions: Option<Arc<CeObjectFunctionState>>,
+    /// An animated sky's overlays (`render_sky` MCC `0x831FC0`): with them,
+    /// the bones are worked out each draw at the draw's time in place of
+    /// [`Self::bones`] (`sky_animation`).
+    pub sky_animation: Option<Arc<super::sky_animation::CeSkyAnimation>>,
 }
 
 /// A level object's functions at rest (`object_compute_function_values`,
@@ -177,6 +181,7 @@ impl Default for CeObjectValues {
             lighting: None,
             sky: false,
             object_functions: None,
+            sky_animation: None,
         }
     }
 }
@@ -733,7 +738,11 @@ impl CePassMaterial {
         for (row, values) in object_rows(&transform).iter().enumerate() {
             put(&mut bytes, block, "u_object", row as u32, values);
         }
-        if let Some(bones) = &values.bones {
+        let time = values.time.unwrap_or(draw.scene.constants.view.time);
+        // An animated sky's pose at this draw's time (the scene clock: a
+        // still view holds one moment), else the fixed bones.
+        let animated = values.sky_animation.as_ref().map(|animation| animation.bones_at(time));
+        if let Some(bones) = animated.as_ref().or(values.bones.as_ref()) {
             put(&mut bytes, block, "u_animated", 0, &[1.0]);
             for (row, value) in bones.iter().enumerate().take(super::stages::OBJECT_BONES * 3) {
                 put(&mut bytes, block, "u_bones", row as u32, value);
@@ -759,7 +768,6 @@ impl CePassMaterial {
                 put(&mut bytes, block, "u_ce_point", row as u32, value);
             }
         }
-        let time = values.time.unwrap_or(draw.scene.constants.view.time);
         let clock = Dx9Clock { time, values: values.functions.as_ref() };
         // The object's outputs at this draw's time (its functions run on the
         // scene clock), else the fixed ones.

@@ -92,6 +92,11 @@ pub fn pick(scene: &LevelScene, visible: &[u32], origin: [f32; 3], direction: [f
         // their layer and pick id (`InstanceOrigin::Layer`).
         let Some(&instance_origin) = scene.origins.get(i as usize) else { continue };
         let desc = &scene.scene.meshes[instance.mesh.0 as usize].desc;
+        // A mesh drawn through a per-instance stream (water's shared patch)
+        // holds `bc` in its vertices, not positions: not picked here.
+        if desc.stream_instances().is_some() {
+            continue;
+        }
         if desc.bounds.is_empty() {
             continue;
         }

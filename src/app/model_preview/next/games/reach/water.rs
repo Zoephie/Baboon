@@ -37,21 +37,28 @@
 //! The kit's `water.hlsl` keeps the PC vertex (`PC_WATER_TESSELLATION`):
 //! `POSITION0..7`, `TEXCOORD0..2` (three corners of 14 floats: position,
 //! texcoord, tangent, binormal, lightmap uv, raw vertex index),
-//! `NORMAL0..1` (three base texcoords), `TEXCOORD3` (`bc`). The renderer has
-//! no per-instance stream, so each vertex carries its triangle's 48 floats
-//! and its own `bc` (204 bytes, [`reach_water_layout`]):
+//! `NORMAL0..1` (three base texcoords), `TEXCOORD3` (`bc`). The renderer
+//! draws it as MCC does: one shared patch (`bc` per vertex,
+//! [`reach_water_patch_layout`]) and the part's triangles beside it as a
+//! per-instance stream (192 bytes a triangle: streams 0 and 2,
+//! [`reach_water_instance_layout`], [`pack_reach_water_instances`]), each
+//! part 675 indices × its triangles as GPU instances:
 //!
-//! - a tessellated part is the engine's patch per triangle
-//!   ([`pack_reach_water_patches`]: 136 vertices, 675 indices), the vertex
+//! - a tessellated part instances the engine's patch
+//!   (`water_patch_barycentrics`: 136 vertices, 675 indices), the vertex
 //!   shader displacing it;
-//! - any other part is its base triangles ([`pack_reach_water_triangles`]):
+//! - any other part instances the base triangle ([`WaterPatchMesh::flat`]):
 //!   undisplaced, every patch vertex is a barycentric blend of the corners,
 //!   the same surface.
 //!
-//! Patches cost 30,444 bytes a triangle (forge_halo's 5,716: about 174 MB
-//! if every part tessellates); instancing would cost 192 and one shared
-//! patch (notes-r-w.md). Above [`PATCH_BUDGET_BYTES`] a level's tessellated
-//! parts draw flat instead, and say so.
+//! The CPU expansion (each vertex carrying its triangle's 48 floats and its
+//! `bc`, 204 bytes, [`reach_water_layout`]: [`pack_reach_water_patches`],
+//! [`pack_reach_water_triangles`]) cost 30,444 bytes a patched triangle
+//! (forge_halo's 5,716: about 174 MB); it stays as the reference the
+//! instanced draw is checked against (`WaterSetup::expanded`). Above
+//! [`PATCH_BUDGET_BYTES`] of the mode's bytes a level's tessellated parts
+//! draw flat instead, and say so (instanced, forge_halo's water is about
+//! 1.1 MB).
 //!
 //! The materials are B-8's layer materials over the water render methods
 //! (the Halo 3 layer path, whose passes take `View_Projection` with y
@@ -61,9 +68,13 @@
 //! cluster (`level::reach_level_bindings`), the cluster's cubemap at
 //! `dynamic_environment_map_0`, the scene copy and the depth.
 //!
-//! Left out: the underwater fog quad (explicit 58 entry 11; the constants
-//! and the cull follow the camera under water), the ripple passes (no
-//! event source), the inline `simple_lights` (water reads 0). MCC writes
+//! Under water (the camera inside a water volume) the frame draws the
+//! underwater fog quad between the copy and the water (explicit 58,
+//! `water_ripple`'s `shadow_apply`, renamed from `underwater_vs/ps`;
+//! [`reach_underwater_fog`], through Halo 3's
+//! [`push_underwater_fog`](crate::app::model_preview::next::games::halo3::water::push_underwater_fog)).
+//! Left out: the ripple passes (no event source), the inline
+//! `simple_lights` (water reads 0). MCC writes
 //! depth (z mode 0); here the depth is attached read-only, since the water
 //! samples it.
 
@@ -85,17 +96,21 @@ use crate::app::model_preview::next::games::halo3::level_frame::{BlockValue, ble
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Vertex;
 use crate::app::model_preview::next::games::halo3::shadows::invert4;
 use crate::app::model_preview::next::games::halo3::transparents::{
-    FrameSlot, Layer, LayerMaterial, LayerMaterials, LayerOutput, LayerStage, LayerTargets, MethodRef, attribute, missing_texture, pick_kind, push_f32s,
+    ExplicitMaterial, FrameSlot, Layer, LayerMaterial, LayerMaterials, LayerOutput, LayerStage, LayerTargets, MethodRef, attribute, missing_texture, pick_kind,
+    push_f32s,
 };
-use crate::app::model_preview::next::games::halo3::water::{CORNER_BC, WaterFrame, overlay_block, ripple_buffer_center};
+use crate::app::model_preview::next::games::halo3::water::{
+    CORNER_BC, UNDERWATER_FOG_ENTRY, WaterFrame, WaterPatchMesh, overlay_block, push_underwater_fog, ripple_buffer_center, screen_strip_layout, underwater_fog_state,
+    underwater_fog_textures,
+};
 use crate::app::model_preview::next::gpu::pipeline::CullKey;
-use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
+use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, VertexLayoutId};
 use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
-use crate::app::model_preview::next::scene::mesh::VertexFormat;
+use crate::app::model_preview::next::scene::mesh::{StreamStep, VertexFormat, layout_id_with};
 use crate::app::model_preview::next::scene::{
     DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PassRef, PickId, Scene,
-    StorageData, VertexKind, VertexLayout,
+    StorageData, StreamDesc, VertexKind, VertexLayout,
 };
 use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageDesc, StageKind, TargetRef};
 use crate::core::source::TagSource;
@@ -124,9 +139,19 @@ pub const PATCH_BUDGET_BYTES: u64 = 256 << 20;
 /// `k_ripple_buffer_radius` (M `0x141845918`, 10.0).
 pub const RIPPLE_BUFFER_RADIUS: f32 = 10.0;
 
-/// Bytes one triangle drawn as a patch costs.
+/// Bytes of one triangle of the per-instance stream: its record (42
+/// floats, stream 0's 168 bytes) and base texcoords (6, stream 2's 24).
+pub const REACH_WATER_TRIANGLE_BYTES: u32 = 4 * (3 * WATER_VERTEX_FLOATS as u32 + 6);
+
+/// Bytes one triangle drawn as a patch costs, expanded on the CPU.
 pub const fn patch_bytes_per_triangle() -> u64 {
     PATCH_VERTICES as u64 * REACH_WATER_VERTEX_BYTES as u64 + WATER_PATCH_INDEX_COUNT as u64 * 4
+}
+
+/// Bytes one triangle drawn as a patch costs, instanced: its stream element
+/// (the patch is shared).
+pub const fn instanced_bytes_per_triangle() -> u64 {
+    REACH_WATER_TRIANGLE_BYTES as u64
 }
 
 /// `s_vertex_type_water_shading` under `PC_WATER_TESSELLATION` (kit
@@ -145,6 +170,79 @@ pub fn reach_water_layout() -> VertexLayout {
     attributes.push(attribute("NORMAL1", Float32x2, 184));
     attributes.push(attribute("TEXCOORD3", Float32x3, 192));
     VertexLayout { stride: REACH_WATER_VERTEX_BYTES, attributes }
+}
+
+/// The per-instance stream: [`reach_water_layout`]'s triangle attributes
+/// (`POSITION0..7`, `TEXCOORD0..2`, `NORMAL0..1`) at their offsets, one
+/// element a triangle.
+pub fn reach_water_instance_layout() -> VertexLayout {
+    let mut layout = reach_water_layout();
+    layout.attributes.retain(|a| a.offset < REACH_WATER_TRIANGLE_BYTES);
+    layout.stride = REACH_WATER_TRIANGLE_BYTES;
+    layout
+}
+
+/// The patch's stream (MCC's stream 1): `bc` at `TEXCOORD3`, per vertex.
+pub fn reach_water_patch_layout() -> VertexLayout {
+    VertexLayout { stride: 12, attributes: vec![attribute("TEXCOORD3", VertexFormat::Float32x3, 0)] }
+}
+
+/// The layout id Reach water's passes name: the patch with the triangles
+/// beside it, per instance.
+pub fn reach_water_instanced_layout_id() -> VertexLayoutId {
+    let stream = StreamDesc { layout: reach_water_instance_layout(), step: Some(StreamStep::Instance), ..StreamDesc::default() };
+    layout_id_with(&reach_water_patch_layout(), [&stream])
+}
+
+/// `part`'s per-instance stream: per triangle its record and base
+/// texcoords.
+pub fn pack_reach_water_instances(part: &WaterPart) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(part.triangles.len() * REACH_WATER_TRIANGLE_BYTES as usize);
+    for (record, base) in part.triangles.iter().zip(&part.base_texcoords) {
+        push_f32s(&mut bytes, record);
+        push_f32s(&mut bytes, base);
+    }
+    bytes
+}
+
+/// The engine's patch as a shared [`WaterPatchMesh`]
+/// (`water_patch_barycentrics`).
+pub fn reach_engine_patch() -> WaterPatchMesh {
+    let (patch, indices) = water_patch_barycentrics();
+    WaterPatchMesh::of(&patch, &indices)
+}
+
+/// A part's mesh: `patch`, `triangles` ([`pack_reach_water_instances`]) as
+/// its per-instance stream, one part of `material`, bounded by `bounds`.
+pub fn reach_water_mesh(patch: &WaterPatchMesh, triangles: Vec<u8>, material: MaterialId, bounds: Aabb) -> MeshDesc {
+    MeshDesc {
+        layout: reach_water_patch_layout(),
+        vertices: Arc::clone(&patch.vertices),
+        indices: Arc::clone(&patch.indices),
+        parts: vec![MeshPart { index_start: 0, index_count: patch.indices.len() as u32, material, kind: PartKind::Opaque, sort: None }],
+        streams: vec![StreamDesc::per_instance(reach_water_instance_layout(), Arc::from(triangles))],
+        bounds,
+    }
+}
+
+/// Vertex `index` of a water mesh's first triangle (instance 0) as the
+/// vertex shader places it before displacement: an instanced mesh's patch
+/// `bc` over its first stream element, an expanded mesh's own vertex. `None`
+/// for a mesh of neither water layout.
+pub fn reach_water_vertex_position(desc: &MeshDesc, index: usize) -> Option<[f32; 3]> {
+    let f = |bytes: &[u8], k: usize| bytes.get(4 * k..4 * k + 4).map(|b| f32::from_le_bytes(b.try_into().expect("four bytes")));
+    if desc.layout_id() == reach_water_instanced_layout_id() {
+        let record = desc.streams.first()?.bytes.as_deref()?;
+        let corner = |c: usize| -> Option<[f32; 3]> { Some([f(record, WATER_VERTEX_FLOATS * c)?, f(record, WATER_VERTEX_FLOATS * c + 1)?, f(record, WATER_VERTEX_FLOATS * c + 2)?]) };
+        let vertices = &desc.vertices[..];
+        let bc = [f(vertices, 3 * index)?, f(vertices, 3 * index + 1)?, f(vertices, 3 * index + 2)?];
+        return Some(barycentric_interpolate([corner(0)?, corner(1)?, corner(2)?], bc));
+    }
+    if desc.layout_id() == reach_water_layout().id() {
+        let stride = REACH_WATER_VERTEX_BYTES as usize;
+        return desc.vertices.get(index * stride..(index + 1) * stride).map(reach_water_position);
+    }
+    None
 }
 
 fn push_vertex(bytes: &mut Vec<u8>, record: &[f32], base: &[f32; 6], bc: &[f32; 3]) {
@@ -229,8 +327,29 @@ pub fn reach_water_state(blend_mode: u8, underwater: bool) -> PassState {
 /// The scene copy (the lit colour into [`LayerTargets::scene_copy`]) and the
 /// water parts into the lit target, depth read-only.
 pub fn reach_water_stages(targets: &LayerTargets) -> Vec<LayerStage> {
+    reach_water_stages_with(targets, false)
+}
+
+/// [`reach_water_stages`], with the underwater fog between the copy and the
+/// water when `fog` (`render_water`: the copy, `render_underwater_fog`, then
+/// the parts).
+pub fn reach_water_stages_with(targets: &LayerTargets, fog: bool) -> Vec<LayerStage> {
     let lit = targets.lit.first().copied().unwrap_or(targets.depth);
-    vec![
+    let fog = fog.then(|| LayerStage {
+        slot: FrameSlot::Water,
+        stage: StageDesc {
+            name: "reach underwater fog",
+            kind: StageKind::Draw,
+            targets: targets.set(&targets.lit),
+            select: Select { tags: DrawableTags::WATER, pass: PassFilter::All },
+            entry: UNDERWATER_FOG_ENTRY,
+            order: DrawOrder::StateSorted,
+            // The fog `Load`s the depth.
+            depth_read_only: true,
+            ..StageDesc::default()
+        },
+    });
+    let mut stages = vec![
         LayerStage {
             slot: FrameSlot::Water,
             stage: StageDesc {
@@ -254,7 +373,41 @@ pub fn reach_water_stages(targets: &LayerTargets) -> Vec<LayerStage> {
                 ..StageDesc::default()
             },
         },
-    ]
+    ];
+    if let Some(fog) = fog {
+        stages.insert(1, fog);
+    }
+    stages
+}
+
+/// Reach's underwater fog from explicit 58's `shadow_apply` pass
+/// (`underwater_vs/ps`: the strip's corners from `SV_VertexID`, the scene
+/// copy at `tex_ldr_buffer` and the depth at `tex_depth_buffer`, the water
+/// constants, `g_exposure`), with `stage` the kept text of a stage the pass
+/// names: an [`ExplicitMaterial`] for [`reach_water_layer_with`].
+pub fn reach_underwater_fog(
+    pass: &PassRef,
+    stage: impl Fn(ShaderId) -> Option<(Arc<str>, bool)>,
+    globals: Option<Arc<crate::app::model_preview::next::games::halo3::level_frame::Halo3LevelState>>,
+    targets: &LayerTargets,
+) -> Result<ExplicitMaterial, String> {
+    use crate::app::model_preview::next::cache::shaders::StageSource;
+    let mut stages = Vec::new();
+    let mut keep = |id: ShaderId| -> Result<ShaderId, String> {
+        let (source, fragment) = stage(id).ok_or("reach underwater fog: a stage the shaders did not keep")?;
+        let kept = ShaderStage { label: "reach underwater fog", source: StageSource::Glsl { source, fragment }, entry: "main".to_owned() };
+        let id = kept.id();
+        stages.push(kept);
+        Ok(id)
+    };
+    let vertex = keep(pass.vertex)?;
+    let fragment = pass.fragment.map(&mut keep).transpose()?;
+    let pass = PassRef { vertex, fragment, layout: screen_strip_layout().id(), interface: pass.interface.clone(), state: underwater_fog_state() };
+    let mut fog = ExplicitMaterial::new(pass, UNDERWATER_FOG_ENTRY, Vec::new(), SortLayer::NORMAL);
+    fog.textures = underwater_fog_textures(&fog.texture_names(), targets);
+    fog.stages = stages;
+    fog.globals = globals;
+    Ok(fog)
 }
 
 /// Clamped, bilinear (`submit_extern_texture`).
@@ -448,12 +601,29 @@ pub fn reach_water_layer(
     targets: &LayerTargets,
     setup: &ReachWaterSetup,
 ) -> (Layer, ReachWaterStats) {
+    reach_water_layer_with(level, assembly, p, materials, targets, setup, None)
+}
+
+/// [`reach_water_layer`], and with `fog` ([`reach_underwater_fog`]) and any
+/// water volume, the underwater fog quad and its stage.
+pub fn reach_water_layer_with(
+    level: &Level,
+    assembly: &ReachLevelAssembly,
+    p: &mut dyn TagProvider,
+    materials: &mut dyn LayerMaterials,
+    targets: &LayerTargets,
+    setup: &ReachWaterSetup,
+    fog: Option<ExplicitMaterial>,
+) -> (Layer, ReachWaterStats) {
     let mut scene = Scene::default();
     let mut out = LayerOutput::default();
     let mut stats = ReachWaterStats::default();
+    let expanded = setup.frame.setup.expanded;
     let layout = reach_water_layout();
-    let layout_id = layout.id();
+    let layout_id = if expanded { layout.id() } else { reach_water_instanced_layout_id() };
     let stride = REACH_WATER_VERTEX_BYTES as usize;
+    let patches = [WaterPatchMesh::flat(), reach_engine_patch()];
+    let mut patch_used = [false; 2];
     let switch = setup.frame.setup.switches.tessellation;
     // `render_water_refraction` is on and a visible part makes the copy.
     let refraction = true;
@@ -485,7 +655,8 @@ pub fn reach_water_layer(
             plan.push((bsp, water, part.material, method, lighting, tessellated));
         }
     }
-    let patches_fit = tessellated_triangles * patch_bytes_per_triangle() <= PATCH_BUDGET_BYTES;
+    let per_triangle = if expanded { patch_bytes_per_triangle() } else { instanced_bytes_per_triangle() };
+    let patches_fit = tessellated_triangles * per_triangle <= PATCH_BUDGET_BYTES;
     let mut made: HashMap<(u8, u16, ReachPartLighting, bool), Option<MaterialId>> = HashMap::new();
     for (bsp, water, material_index, method, lighting, wants_patches) in plan {
         if water.triangles.is_empty() {
@@ -527,34 +698,43 @@ pub fn reach_water_layer(
             }
         };
         let Some(material) = material else { continue };
-        let packed = if tessellated {
-            pack_reach_water_patches(water)
-        } else {
-            let bytes = pack_reach_water_triangles(water);
-            let count = (bytes.len() / stride) as u32;
-            Ok((bytes, (0..count).collect()))
-        };
-        let (bytes, indices) = match packed {
-            Ok(packed) => packed,
-            Err(error) => {
-                out.notes.push(format!("water: bsp {} mesh {} part {}: {error}", bsp.index, water.mesh, water.part));
-                continue;
-            }
-        };
         let bounds = Aabb::from_points(water.triangles.iter().flat_map(|t| [0, 1, 2].map(|c| [t[WATER_VERTEX_FLOATS * c], t[WATER_VERTEX_FLOATS * c + 1], t[WATER_VERTEX_FLOATS * c + 2]])));
-        out.bytes += bytes.len() as u64 + indices.len() as u64 * 4;
-        let index_count = indices.len() as u32;
-        let mesh = MeshId(scene.meshes.len() as u32);
-        scene.meshes.push(MeshEntry {
-            desc: MeshDesc {
+        let desc = if expanded {
+            let packed = if tessellated {
+                pack_reach_water_patches(water)
+            } else {
+                let bytes = pack_reach_water_triangles(water);
+                let count = (bytes.len() / stride) as u32;
+                Ok((bytes, (0..count).collect()))
+            };
+            let (bytes, indices) = match packed {
+                Ok(packed) => packed,
+                Err(error) => {
+                    out.notes.push(format!("water: bsp {} mesh {} part {}: {error}", bsp.index, water.mesh, water.part));
+                    continue;
+                }
+            };
+            out.bytes += bytes.len() as u64 + indices.len() as u64 * 4;
+            let index_count = indices.len() as u32;
+            MeshDesc {
                 layout: layout.clone(),
                 vertices: Arc::from(bytes),
                 indices: Arc::from(indices),
                 parts: vec![MeshPart { index_start: 0, index_count, material, kind: PartKind::Opaque, sort: None }],
                 streams: Vec::new(),
                 bounds,
-            },
-        });
+            }
+        } else {
+            let triangles = pack_reach_water_instances(water);
+            if triangles.is_empty() {
+                continue;
+            }
+            out.bytes += triangles.len() as u64;
+            patch_used[usize::from(tessellated)] = true;
+            reach_water_mesh(&patches[usize::from(tessellated)], triangles, material, bounds)
+        };
+        let mesh = MeshId(scene.meshes.len() as u32);
+        scene.meshes.push(MeshEntry { desc });
         let per_vertex = water.cluster.and_then(|c| bsp.lighting.clusters.get(usize::from(c)).copied().flatten());
         let instance_lighting = match (lighting, per_vertex) {
             (ReachPartLighting::PerVertex { .. }, Some(binding)) => InstanceLighting::PerVertex { bsp: bsp.index, offset: binding.offset as u32 },
@@ -585,18 +765,31 @@ pub fn reach_water_layer(
         out.meshes += 1;
         out.instances += 1;
     }
+    // Each shared patch's arrays, counted once.
+    out.bytes += patches.iter().zip(patch_used).filter(|(_, used)| *used).map(|(patch, _)| patch.bytes()).sum::<u64>();
     if stats.over_budget > 0 {
         out.notes.push(format!(
-            "water: {} tessellated parts drawn flat: {tessellated_triangles} triangles of patches pass the {} MiB budget (instancing: notes-r-w.md)",
+            "water: {} tessellated parts drawn flat: {tessellated_triangles} triangles of patches pass the {} MiB budget",
             stats.over_budget,
             PATCH_BUDGET_BYTES >> 20
         ));
     }
     out.notes.extend(setup.frame.setup.volumes.warnings.iter().cloned());
+    let mut shaders = Vec::new();
+    let fog = match fog {
+        Some(fog) if !setup.frame.setup.volumes.instances.is_empty() => {
+            shaders.clone_from(&fog.stages);
+            push_underwater_fog(&mut scene, fog, &setup.frame);
+            out.instances += 1;
+            out.meshes += 1;
+            true
+        }
+        _ => false,
+    };
     if out.instances > 0 {
-        out.stages = reach_water_stages(targets);
+        out.stages = reach_water_stages_with(targets, fog);
     }
-    (Layer::from_output("reach water", scene, out, Vec::new()), stats)
+    (Layer::from_output("reach water", scene, out, shaders), stats)
 }
 
 #[cfg(test)]
@@ -742,5 +935,65 @@ mod tests {
         assert_eq!(stages.len(), 2);
         assert!(matches!(stages[0].stage.kind, StageKind::Copy { from: 0, to: 6 }), "the lit colour into the copy first");
         assert!(stages[1].stage.depth_read_only && stages[1].stage.select.tags == DrawableTags::WATER && stages[1].stage.entry == REACH_WATER_ENTRY);
+        // Under water: copy, fog, water (`render_water`'s order); the control
+        // without the fog keeps two.
+        let targets = LayerTargets { albedo: Vec::new(), lit: vec![TargetRef::Hdr], depth: TargetRef::Depth, scene_copy: TargetRef::Frame(3) };
+        let fogged = reach_water_stages_with(&targets, true);
+        let entries: Vec<EntryName> = fogged.iter().map(|s| s.stage.entry).collect();
+        assert_eq!(entries, vec![REACH_WATER_ENTRY, UNDERWATER_FOG_ENTRY, REACH_WATER_ENTRY]);
+        assert!(matches!(fogged[0].stage.kind, StageKind::Copy { .. }) && fogged[1].stage.depth_read_only);
+        assert_eq!(reach_water_stages_with(&targets, false).len(), 2);
+    }
+
+    /// The per-instance stream is the expansion's triangle data: each
+    /// 192-byte element is the first 192 bytes of each expanded vertex of its
+    /// triangle (the last 12 are `bc`), its layout the expansion's without
+    /// `bc` at the same locations, and the patch's layout `bc` alone at
+    /// `TEXCOORD3`. A part's mesh shares the engine patch's arrays, draws
+    /// its triangles as GPU instances, names the instanced layout id, and its
+    /// patch vertices land on the triangle as the expanded vertices do
+    /// (`reach_water_vertex_position`). Controls: the bare patch layout's id
+    /// is another; a mesh of neither water layout has no water position.
+    #[test]
+    fn instances_carry_the_expanded_triangles_beside_a_shared_patch() {
+        let corners = [[0.0, 0.0, 1.0], [6.0, 0.0, 1.0], [0.0, 3.0, 1.0]];
+        let mut water = part(corners);
+        water.triangles.push(water.triangles[0]);
+        water.base_texcoords.push([0.7; 6]);
+        let instances = pack_reach_water_instances(&water);
+        let expanded = pack_reach_water_triangles(&water);
+        let (triangle, vertex) = (REACH_WATER_TRIANGLE_BYTES as usize, REACH_WATER_VERTEX_BYTES as usize);
+        assert_eq!((triangle, instances.len()), (192, 2 * 192));
+        for t in 0..2 {
+            for k in 0..3 {
+                assert_eq!(&expanded[(3 * t + k) * vertex..][..triangle], &instances[t * triangle..][..triangle], "triangle {t} vertex {k}");
+            }
+        }
+        let full = reach_water_layout();
+        let (instance, patch) = (reach_water_instance_layout(), reach_water_patch_layout());
+        assert_eq!(instance.attributes.len() + patch.attributes.len(), full.attributes.len());
+        assert!(instance.attributes.iter().all(|a| full.attributes.contains(a)));
+        assert_eq!(patch.attributes[0].location, full.attributes.iter().find(|a| a.offset == REACH_WATER_TRIANGLE_BYTES).unwrap().location);
+        let engine = reach_engine_patch();
+        let bounds = Aabb::from_points(corners);
+        let a = reach_water_mesh(&engine, instances.clone(), MaterialId(0), bounds);
+        let b = reach_water_mesh(&engine, instances, MaterialId(0), bounds);
+        assert!(Arc::ptr_eq(&a.vertices, &b.vertices) && Arc::ptr_eq(&a.indices, &b.indices), "one patch for every part");
+        assert_eq!((a.vertices.len(), a.indices.len()), (PATCH_VERTICES * 12, WATER_PATCH_INDEX_COUNT));
+        assert_eq!(a.stream_instances(), Some(2));
+        assert_eq!(a.layout_id(), reach_water_instanced_layout_id());
+        assert_ne!(patch.id(), reach_water_instanced_layout_id(), "control: the bare patch layout");
+        // Patch vertex k lies where the expanded patch's vertex k does.
+        let (patched, _) = pack_reach_water_patches(&water).unwrap();
+        for k in 0..PATCH_VERTICES {
+            let want = reach_water_position(&patched[k * vertex..][..vertex]);
+            let got = reach_water_vertex_position(&a, k).unwrap();
+            assert!(want.iter().zip(got).all(|(w, g)| (w - g).abs() < 1e-5), "vertex {k}: {got:?} vs {want:?}");
+        }
+        let flat = MeshDesc { layout: full.clone(), vertices: Arc::from(expanded), indices: Arc::from(vec![0u32, 1, 2]), parts: Vec::new(), streams: Vec::new(), bounds };
+        assert_eq!(reach_water_vertex_position(&flat, 1), Some(corners[1]));
+        let other = MeshDesc { layout: VertexLayout::plain(), ..flat };
+        assert_eq!(reach_water_vertex_position(&other, 1), None, "control: not a water mesh");
+        assert!(instanced_bytes_per_triangle() * 100 < patch_bytes_per_triangle());
     }
 }

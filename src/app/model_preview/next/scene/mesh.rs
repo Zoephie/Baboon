@@ -97,9 +97,14 @@ impl VertexLayout {
 
     /// The layout as a pipeline's vertex buffer.
     pub fn buffer_desc(&self) -> VertexBufferDesc {
+        self.buffer_desc_stepped(StreamStep::Vertex)
+    }
+
+    /// The layout as a pipeline's vertex buffer read once per `step`.
+    pub fn buffer_desc_stepped(&self, step: StreamStep) -> VertexBufferDesc {
         VertexBufferDesc {
             stride: u64::from(self.stride),
-            step: wgpu::VertexStepMode::Vertex,
+            step: step.wgpu(),
             attributes: self
                 .attributes
                 .iter()
@@ -121,13 +126,65 @@ pub enum StreamKind {
     Prt,
 }
 
-/// An extra vertex stream: lightmap UV, per-vertex probe, PRT, in its own
-/// buffer beside the mesh's vertices.
+/// How often a bound stream advances: once a vertex, or once an instance
+/// of the draw (`D3DSTREAMSOURCE_INSTANCEDATA`, `D3D11_INPUT_PER_INSTANCE_DATA`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StreamStep {
+    Vertex,
+    Instance,
+}
+
+impl StreamStep {
+    pub fn wgpu(self) -> wgpu::VertexStepMode {
+        match self {
+            Self::Vertex => wgpu::VertexStepMode::Vertex,
+            Self::Instance => wgpu::VertexStepMode::Instance,
+        }
+    }
+}
+
+/// An extra vertex stream: lightmap UV, per-vertex probe, PRT, or a
+/// per-instance stream, in its own buffer beside the mesh's vertices.
+///
+/// A stream with a `step` is bound: draws set it at vertex buffer slot
+/// 1, 2, ... in [`MeshDesc::streams`] order among the bound ones, its
+/// attributes join the pipeline's (their locations must not repeat the
+/// mesh layout's), and it is part of the mesh's layout id
+/// ([`MeshDesc::layout_id`]). A stream with no step is uploaded only.
+///
+/// A mesh with a bound [`StreamStep::Instance`] stream draws each part as
+/// that many GPU instances ([`MeshDesc::stream_instances`]: the engine's
+/// `DrawIndexedInstanced(index count, instances)`), not one per instance
+/// record: its passes must not read the instance records (group 3) by
+/// `instance_index`, which then counts the stream's elements.
 #[derive(Debug, Clone, Default)]
 pub struct StreamDesc {
     pub kind: Option<StreamKind>,
     pub layout: VertexLayout,
     pub bytes: Option<Arc<[u8]>>,
+    pub step: Option<StreamStep>,
+}
+
+impl StreamDesc {
+    /// A bound per-instance stream of `bytes` in `layout`.
+    pub fn per_instance(layout: VertexLayout, bytes: Arc<[u8]>) -> Self {
+        Self { kind: None, layout, bytes: Some(bytes), step: Some(StreamStep::Instance) }
+    }
+}
+
+/// The id of a mesh layout `layout` with `streams` beside it: the layout's
+/// own id when none is bound (every mesh without a bound stream keeps the id
+/// it had), else a hash of the layout and each bound stream's layout and
+/// step, in order. A pass names it as its `PassRef::layout`.
+pub fn layout_id_with<'a>(layout: &VertexLayout, streams: impl IntoIterator<Item = &'a StreamDesc>) -> VertexLayoutId {
+    let bound: Vec<(&VertexLayout, StreamStep)> = streams.into_iter().filter_map(|s| s.step.map(|step| (&s.layout, step))).collect();
+    if bound.is_empty() {
+        return layout.id();
+    }
+    let mut hasher = std::hash::DefaultHasher::new();
+    layout.hash(&mut hasher);
+    bound.hash(&mut hasher);
+    VertexLayoutId(hasher.finish() as u32)
 }
 
 /// What a part draws as.
@@ -169,6 +226,41 @@ pub struct MeshDesc {
     pub bounds: Aabb,
 }
 
+impl MeshDesc {
+    /// The bound streams ([`StreamDesc::step`]), in slot order (slot 1 first),
+    /// with their index in [`Self::streams`].
+    pub fn bound_streams(&self) -> impl Iterator<Item = (usize, &StreamDesc)> {
+        self.streams.iter().enumerate().filter(|(_, s)| s.step.is_some())
+    }
+
+    /// The layout id its passes must name: [`layout_id_with`] of its layout
+    /// and streams.
+    pub fn layout_id(&self) -> VertexLayoutId {
+        layout_id_with(&self.layout, &self.streams)
+    }
+
+    /// The pipeline's vertex buffers: the layout's (per vertex), then each
+    /// bound stream's at its step.
+    pub fn buffer_descs(&self) -> Vec<VertexBufferDesc> {
+        let mut buffers = vec![self.layout.buffer_desc()];
+        buffers.extend(self.bound_streams().filter_map(|(_, s)| s.step.map(|step| s.layout.buffer_desc_stepped(step))));
+        buffers
+    }
+
+    /// The GPU instances each part draws when a per-instance stream is
+    /// bound: the fewest whole elements any such stream holds (`None` with
+    /// none bound: one GPU instance per instance record).
+    pub fn stream_instances(&self) -> Option<u32> {
+        self.bound_streams()
+            .filter(|(_, s)| s.step == Some(StreamStep::Instance))
+            .map(|(_, s)| {
+                let bytes = s.bytes.as_ref().map_or(0, |b| b.len());
+                (bytes / s.layout.stride.max(1) as usize) as u32
+            })
+            .min()
+    }
+}
+
 /// A scene's mesh.
 #[derive(Debug, Clone)]
 pub struct MeshEntry {
@@ -200,5 +292,49 @@ mod tests {
         assert_eq!(desc.attributes[2].offset, 24);
         let sum: u32 = a.attributes.iter().map(|x| x.format.size()).sum();
         assert_eq!(sum, a.stride, "the plain layout is packed");
+    }
+
+    fn corners_layout() -> VertexLayout {
+        let attribute = |location, offset| VertexAttribute { location, format: VertexFormat::Float32x3, offset };
+        VertexLayout { stride: 36, attributes: vec![attribute(1, 0), attribute(2, 12), attribute(3, 24)] }
+    }
+
+    fn bc_mesh(streams: Vec<StreamDesc>) -> MeshDesc {
+        MeshDesc {
+            layout: VertexLayout { stride: 12, attributes: vec![VertexAttribute { location: 0, format: VertexFormat::Float32x3, offset: 0 }] },
+            vertices: Arc::from(vec![0u8; 36]),
+            indices: Arc::from(vec![0u32, 1, 2]),
+            parts: Vec::new(),
+            streams,
+            bounds: Aabb { min: [0.0; 3], max: [1.0; 3] },
+        }
+    }
+
+    /// A mesh with no bound stream keeps its layout's id and one vertex
+    /// buffer (every mesh before streams were bound); a bound per-instance
+    /// stream changes the id, adds a per-instance buffer, and counts its
+    /// whole elements. Controls: the same stream per vertex is another id;
+    /// an unbound stream changes nothing and draws per record.
+    #[test]
+    fn bound_streams_join_the_layout_id_and_the_buffers() {
+        let plain = bc_mesh(Vec::new());
+        assert_eq!(plain.layout_id(), plain.layout.id());
+        assert_eq!(plain.buffer_descs().len(), 1);
+        assert_eq!(plain.stream_instances(), None);
+        let unbound = bc_mesh(vec![StreamDesc { kind: Some(StreamKind::Prt), layout: corners_layout(), bytes: Some(Arc::from(vec![0u8; 72])), step: None }]);
+        assert_eq!(unbound.layout_id(), plain.layout_id(), "an unbound stream is not read");
+        assert_eq!((unbound.buffer_descs().len(), unbound.stream_instances()), (1, None));
+        // Two whole elements and a stray byte.
+        let instanced = bc_mesh(vec![StreamDesc::per_instance(corners_layout(), Arc::from(vec![0u8; 73]))]);
+        assert_ne!(instanced.layout_id(), plain.layout_id());
+        assert_eq!(instanced.layout_id(), layout_id_with(&instanced.layout, &[StreamDesc { bytes: None, ..StreamDesc::per_instance(corners_layout(), Arc::from(Vec::new())) }]), "the id needs no bytes");
+        let buffers = instanced.buffer_descs();
+        assert_eq!(buffers.len(), 2);
+        assert_eq!((buffers[0].step, buffers[1].step), (wgpu::VertexStepMode::Vertex, wgpu::VertexStepMode::Instance));
+        assert_eq!((buffers[1].stride, buffers[1].attributes.len()), (36, 3));
+        assert_eq!(instanced.stream_instances(), Some(2));
+        let per_vertex = bc_mesh(vec![StreamDesc { step: Some(StreamStep::Vertex), ..StreamDesc::per_instance(corners_layout(), Arc::from(vec![0u8; 72])) }]);
+        assert_ne!(per_vertex.layout_id(), instanced.layout_id(), "the step is part of the id");
+        assert_eq!(per_vertex.stream_instances(), None);
     }
 }

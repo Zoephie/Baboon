@@ -14,7 +14,7 @@ pub use constants::{BspConstants, ClusterConstants, ConstantSets, InstanceConsta
 pub use cull::{VisibilityRegionView, VisibleSet, cull};
 pub use instance::{DrawableTags, FadeRange, Instance, InstanceLighting, PickId};
 pub use material::{DrawContext, EntryName, MaterialEntry, MaterialId, MaterialPasses, PassRef, StorageData, VertexKind};
-pub use mesh::{MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, SortPoint, StreamDesc, VertexLayout};
+pub use mesh::{MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, SortPoint, StreamDesc, StreamStep, VertexLayout};
 pub use object::{FunctionSlot, ModelId, ObjectId, ObjectInstance, ObjectLighting, PoseId, RegionMask};
 
 /// A frame's whole scene.

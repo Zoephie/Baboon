@@ -1359,18 +1359,10 @@ mod tests {
         let instance = scene.scene.instances.get(i as usize)?;
         let desc = &scene.scene.meshes.get(instance.mesh.0 as usize)?.desc;
         let part = desc.parts.first()?;
-        // A water vertex carries its triangle's three corners at POSITION0..
-        // (every vertex of a triangle the same): its own point is the corners
-        // blended by its `bc` (`reach_water_position`).
-        let water = desc.layout.id() == crate::app::model_preview::next::games::reach::water::reach_water_layout().id();
         let at = |k: u32| -> Option<[f32; 3]> {
             let index = *desc.indices.get((part.index_start + k) as usize)? as usize;
-            let p = if water {
-                let stride = desc.layout.stride as usize;
-                crate::app::model_preview::next::games::reach::water::reach_water_position(desc.vertices.get(index * stride..(index + 1) * stride)?)
-            } else {
-                super::super::scene_build::mesh_vertex_position(desc, index)
-            };
+            let p = crate::app::model_preview::next::games::reach::water::reach_water_vertex_position(desc, index)
+                .unwrap_or_else(|| super::super::scene_build::mesh_vertex_position(desc, index));
             Some(crate::app::model_preview::next::scene::bounds::transform_point(&instance.transform, p))
         };
         let (a, b, c) = (at(0)?, at(1)?, at(2)?);

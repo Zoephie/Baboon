@@ -970,6 +970,76 @@ pub(crate) fn translate_fx_for(
     defines: &[(&str, &str)],
     read: impl Fn(&str) -> Result<String, String>,
 ) -> Result<TranslatedFxShader, String> {
+    translate_fx_selecting(target, file, None, version_declaration, defines, read)
+}
+
+/// [`translate_fx_for`] keeping only entry `entry` of a file holding several
+/// (`main_T0_P0`, `main_T0_P1`: the game binds one per technique and pass):
+/// the file's other entries (`main`, `main_*`) are left out, so a texture
+/// register two declarations share (`env_spec_light_*.psh`: `Texture1_CUBE`
+/// and `Texture1_3D` at `t1`) binds the one the kept code samples. The
+/// caller calls `entry(…)` by the entry's own name.
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
+pub(crate) fn translate_fx_entry_for(
+    target: Target,
+    file: &str,
+    entry: &str,
+    version_declaration: &str,
+    defines: &[(&str, &str)],
+    read: impl Fn(&str) -> Result<String, String>,
+) -> Result<TranslatedFxShader, String> {
+    translate_fx_selecting(target, file, Some(entry), version_declaration, defines, read)
+}
+
+/// A `Texture2D`/`TextureCube`/`Texture3D` declaration, and where its
+/// uniform goes among the others (its place in the file, so a file whose
+/// registers are all distinct translates as it always did).
+struct DeclaredTexture {
+    name: String,
+    slot: u32,
+    kind: SamplerKind,
+    glsl_type: &'static str,
+    /// Byte offset in the uniform declarations at the declaration.
+    at: usize,
+    used: bool,
+}
+
+/// `body` with each declared texture's `Name.Sample(` as
+/// `Texture{slot}.Sample(` (the form the statement translation turns into
+/// `texture(s{slot}`), marking the textures it samples.
+fn name_texture_samples(body: &str, textures: &mut [DeclaredTexture]) -> String {
+    let calls = |text: &str, call: &str| -> Vec<usize> {
+        text.match_indices(call)
+            .map(|(at, _)| at)
+            .filter(|&at| at == 0 || !(text.as_bytes()[at - 1].is_ascii_alphanumeric() || text.as_bytes()[at - 1] == b'_'))
+            .collect()
+    };
+    for texture in textures.iter_mut() {
+        texture.used |= !calls(body, &format!("{}.Sample(", texture.name)).is_empty();
+    }
+    let mut out = body.to_owned();
+    for texture in textures.iter() {
+        let (call, plain) = (format!("{}.Sample(", texture.name), format!("Texture{}.Sample(", texture.slot));
+        if call == plain {
+            continue;
+        }
+        for at in calls(&out, &call).into_iter().rev() {
+            out.replace_range(at..at + call.len(), &plain);
+        }
+    }
+    out
+}
+
+/// [`translate_fx_for`], keeping every function (`entry` `None`) or only
+/// entry `entry` of the file's `main`/`main_*` (with every helper).
+fn translate_fx_selecting(
+    target: Target,
+    file: &str,
+    entry: Option<&str>,
+    version_declaration: &str,
+    defines: &[(&str, &str)],
+    read: impl Fn(&str) -> Result<String, String>,
+) -> Result<TranslatedFxShader, String> {
     // wgpu's text is rewritten from OpenGL's (`wgpu_pixel_stage`).
     let version_declaration = if target == Target::Wgpu450 { "#version 330\n" } else { version_declaration };
     let source = prepare(&read(file)?);
@@ -981,6 +1051,7 @@ pub(crate) fn translate_fx_for(
     let mut code = String::new();
     let mut input = None;
     let mut registers: Vec<RegisterConstant> = Vec::new();
+    let mut textures: Vec<DeclaredTexture> = Vec::new();
     let mut lines = source.lines().map(str::trim).filter(|line| !line.is_empty());
     while let Some(line) = lines.next() {
         if line.starts_with("SamplerState ") || line == ";" || line == "};" {
@@ -1008,10 +1079,12 @@ pub(crate) fn translate_fx_for(
         ]
         .into_iter()
         .find_map(|(prefix, kind, name)| Some((line.strip_prefix(prefix)?, kind, name)));
-        if let Some((rest, kind, name)) = texture {
+        if let Some((rest, kind, glsl_type)) = texture {
             let slot = register_of(rest, 't').ok_or_else(|| format!("Unreadable texture: {line}"))?;
-            samplers.push(SamplerBinding { slot, kind });
-            let _ = writeln!(uniforms, "uniform {name} s{slot};");
+            let name = rest.split(|c: char| c == ':' || c.is_whitespace()).next().unwrap_or("").to_owned();
+            // Its uniform is written once the kept code says which of a
+            // shared register's declarations it samples.
+            textures.push(DeclaredTexture { name, slot, kind, glsl_type, at: uniforms.len(), used: false });
             continue;
         }
         if let Some(rest) = line.strip_prefix("static const int ") {
@@ -1063,10 +1136,12 @@ pub(crate) fn translate_fx_for(
         if lines.next() != Some("{") {
             return Err(format!("Unsupported declaration: {line}"));
         }
+        let function = signature.split('(').next().unwrap_or("").split_whitespace().last().unwrap_or("");
+        let other_entry =
+            entry.is_some_and(|wanted| function != wanted && (function == "main" || function.starts_with("main_")));
         // Calls pass their numbers as floats, and anything compares to one.
         let signature = signature.replace("uniform const int", "float").replace("const int", "float");
-        code.push_str(&translate_statement(&renamed(&signature.replace("uniform const", "const")), None));
-        code.push_str(" {\n");
+        let header = translate_statement(&renamed(&signature.replace("uniform const", "const")), None);
         let mut body = String::new();
         let mut depth = 1usize;
         for statement in lines.by_ref() {
@@ -1078,9 +1153,44 @@ pub(crate) fn translate_fx_for(
             body.push_str(statement);
             body.push('\n');
         }
-        let body = rename_shadowing_locals(&body, constants.len());
+        if other_entry {
+            continue;
+        }
+        let body = name_texture_samples(&rename_shadowing_locals(&body, constants.len()), &mut textures);
+        code.push_str(&header);
+        code.push_str(" {\n");
         translate_body(&body, &registers, &mut HashMap::new(), &mut code);
         code.push_str("}\n");
+    }
+
+    // One binding per register: a register two declarations share binds the
+    // one the kept code samples (the first when it samples neither). Each
+    // kept uniform goes where its declaration stood.
+    let mut bound: Vec<usize> = Vec::new();
+    for (index, texture) in textures.iter().enumerate() {
+        match bound.iter().position(|&kept| textures[kept].slot == texture.slot) {
+            None => bound.push(index),
+            Some(at) if texture.used => {
+                let kept = &textures[bound[at]];
+                if kept.used {
+                    return Err(format!(
+                        "{file}: t{} holds {} and {}, and the code samples both",
+                        texture.slot, kept.name, texture.name
+                    ));
+                }
+                bound[at] = index;
+            }
+            Some(_) => {}
+        }
+    }
+    bound.sort_unstable();
+    for &index in &bound {
+        let texture = &textures[index];
+        samplers.push(SamplerBinding { slot: texture.slot, kind: texture.kind });
+    }
+    for &index in bound.iter().rev() {
+        let texture = &textures[index];
+        uniforms.insert_str(texture.at, &format!("uniform {} s{};\n", texture.glsl_type, texture.slot));
     }
 
     let mut glsl = version_declaration.to_owned();
@@ -1399,6 +1509,73 @@ mod tests {
         };
         let error = translate_fx("main.h", "", &[], read).unwrap_err();
         assert!(error.contains("c40"), "{error}");
+    }
+
+    /// `env_spec_light_*.psh`'s shape: `Texture1_CUBE` and `Texture1_3D` both
+    /// at `t1`, a spot entry sampling the cube and a point entry sampling the
+    /// volume. Selecting the point entry binds the volume alone and drops
+    /// the spot entry; the control: keeping both entries samples both
+    /// declarations of `t1`, which is refused rather than declared twice.
+    const SHARED_REGISTER: &str = "SamplerState TexS0 : register(s0);\n\
+        Texture2D Texture0 : register(t0);\n\
+        SamplerState TexS1 : register(s1);\n\
+        TextureCube Texture1_CUBE : register(t1);\n\
+        Texture3D Texture1_3D : register(t1);\n\
+        struct PS_INPUT {\n   float4 Pos : SV_POSITION;\n   float4 T0 : TEXCOORD0;\n   float4 T1 : TEXCOORD1;\n};\n\
+        cbuffer _cb0 {\n   half4 c_multiplier;\n}\n\
+        half4 scale(half4 v)\n{\nreturn v * c_multiplier.z;\n}\n\
+        half4 main_T0_P0(PS_INPUT i) : SV_TARGET\n{\n\
+        half3 t1 = Texture1_CUBE.Sample(TexS1, i.T1.xyz).rgb;\n\
+        return scale(half4(t1, 1));\n};\n\
+        half4 main_T0_P1(PS_INPUT i) : SV_TARGET\n{\n\
+        half3 t0 = Texture0.Sample(TexS0, i.T0.xy).rgb;\n\
+        half3 t1 = Texture1_3D.Sample(TexS1, i.T1.xyz).rgb;\n\
+        return scale(half4(t0 * t1, 1));\n};\n";
+
+    #[test]
+    fn a_selected_entry_binds_the_texture_its_code_samples() {
+        let read = |name: &str| match name {
+            "spec.psh" => Ok(SHARED_REGISTER.to_owned()),
+            other => Err(format!("no {other}")),
+        };
+        let shader = translate_fx_entry_for(Target::Gl330, "spec.psh", "main_T0_P1", "#version 330\n", &[], read).unwrap();
+        let glsl = shader.entry("main_T0_P1(i)");
+        assert!(glsl.contains("uniform sampler3D s1;"), "{glsl}");
+        assert!(!glsl.contains("uniform samplerCube"), "{glsl}");
+        assert!(!glsl.contains("main_T0_P0"), "the other entry is left out: {glsl}");
+        assert!(glsl.contains("vec4 scale(vec4 v)"), "helpers stay: {glsl}");
+        assert!(glsl.contains("texture(s1, i.T1.xyz)") && !glsl.contains("Texture1_3D"), "{glsl}");
+        assert_eq!(
+            shader.samplers,
+            [SamplerBinding { slot: 0, kind: SamplerKind::Texture2D }, SamplerBinding { slot: 1, kind: SamplerKind::Volume }]
+        );
+        // The spot entry binds the cube, and samples no t0, which stays bound.
+        let spot = translate_fx_entry_for(Target::Gl330, "spec.psh", "main_T0_P0", "#version 330\n", &[], read).unwrap();
+        let glsl = spot.entry("main_T0_P0(i)");
+        assert!(glsl.contains("uniform samplerCube s1;") && !glsl.contains("sampler3D"), "{glsl}");
+        // Must disagree: every entry kept samples both declarations of t1.
+        let error = translate_fx("spec.psh", "#version 330\n", &[], read).unwrap_err();
+        assert!(error.contains("t1 holds Texture1_CUBE and Texture1_3D"), "{error}");
+    }
+
+    /// A file whose registers are all its own translates exactly as before
+    /// the shared-register rule: texture uniforms keep their place among
+    /// the others, in declaration order, and selection is opt-in.
+    #[test]
+    fn distinct_registers_keep_their_uniforms_in_place() {
+        let shader = translate_fx("main.h", "#version 330\n", &[], read).unwrap();
+        let glsl = shader.entry("Shade(i, mode_add)");
+        let (s0, s3, c0) = (
+            glsl.find("uniform sampler2D s0;").unwrap(),
+            glsl.find("uniform samplerCube s3;").unwrap(),
+            glsl.find("uniform vec4 c0;").unwrap(),
+        );
+        assert!(s0 < s3 && s3 < c0, "textures stay before the cbuffer that follows them: {glsl}");
+        assert_eq!(
+            shader.samplers,
+            [SamplerBinding { slot: 0, kind: SamplerKind::Texture2D }, SamplerBinding { slot: 3, kind: SamplerKind::Cube }]
+        );
+        assert_eq!(name_texture_samples("x = BTexture1.Sample(s, t);", &mut []), "x = BTexture1.Sample(s, t);");
     }
 
     /// The fixture for wgpu, with an entry point, through naga.

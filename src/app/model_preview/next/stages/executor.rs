@@ -13,6 +13,11 @@
 //! pipeline (a draw whose pipeline is still being built is skipped and
 //! counted), and records the stages in order.
 //!
+//! A mesh with a bound per-instance stream ([`StreamDesc`](crate::app::model_preview::next::scene::StreamDesc))
+//! draws each part as its stream's elements, instances `0..n`
+//! (`DrawIndexedInstanced(index count, n)`), its streams bound at vertex
+//! buffer slots 1, 2, ... after its vertices; its records are not read.
+//!
 //! A stage can draw from its own camera ([`StageView`]: the header, the
 //! order and the materials' [`DrawContext`] take its view, and it can name
 //! its own instances and viewport), set a stencil reference, and attach the
@@ -313,7 +318,7 @@ fn take_in_order(items: Vec<Item>, order: &[usize]) -> Vec<Item> {
 /// (a stage with its own view draws its own view and visible set).
 pub fn plan_frame(frame: &FrameDesc, scene: &Scene, vis: &VisibleSet, view: &View, formats: &TargetFormats) -> FramePlan {
     let mut plan = FramePlan::default();
-    let layouts: Vec<VertexLayoutId> = scene.meshes.iter().map(|mesh| mesh.desc.layout.id()).collect();
+    let layouts: Vec<VertexLayoutId> = scene.meshes.iter().map(|mesh| mesh.desc.layout_id()).collect();
     for stage in &frame.stages {
         let mut planned = PlannedStage::default();
         if matches!(stage.kind, StageKind::Draw) {
@@ -377,7 +382,11 @@ struct Prepared {
     textures: wgpu::BindGroup,
     offset: u32,
     indices: Range<u32>,
+    /// The GPU instances: the batch's records, or `0..n` for a mesh with a
+    /// per-instance stream.
     instances: Range<u32>,
+    /// The bound streams' buffers, at vertex buffer slots 1, 2, ...
+    streams: Vec<usize>,
     /// The material's blend constant, if it has one.
     blend_constant: Option<[f64; 4]>,
     /// The material's own stencil reference, if it has one.
@@ -512,6 +521,19 @@ fn prepare_batch(
     let mesh_entry = &cx.scene.meshes[batch.mesh.0 as usize];
     let part = &mesh_entry.desc.parts[batch.part as usize];
     let material = &cx.scene.materials[batch.material.0 as usize].passes;
+    // A bound stream must have its bytes; a per-instance stream draws its
+    // elements, the records unread (one draw for the batch: its passes read
+    // no record, so every record would draw the same picture).
+    let streams: Vec<usize> = mesh_entry.desc.bound_streams().map(|(i, _)| i).collect();
+    if let Some((i, _)) = mesh_entry.desc.bound_streams().find(|(_, s)| s.bytes.is_none()) {
+        stats.error(format!("stage {}: mesh {} binds stream {i}, which has no bytes", stage.name, batch.mesh.0));
+        return None;
+    }
+    let instances = match mesh_entry.desc.stream_instances() {
+        Some(0) => return None,
+        Some(n) => 0..n,
+        None => batch.first..batch.first + batch.count,
+    };
     // A material's own stages, registered the first time they are needed.
     for id in [Some(batch.pass.vertex), batch.pass.fragment].into_iter().flatten() {
         if caches.shaders.stage(id).is_none()
@@ -619,7 +641,7 @@ fn prepare_batch(
             None => None,
         };
         let (color_formats, depth_format) = stage.targets.formats(cx.formats);
-        let buffers = vec![mesh_entry.desc.layout.buffer_desc()];
+        let buffers = mesh_entry.desc.buffer_descs();
         let groups = layout.groups.clone();
         let label = format!("{}: {}", stage.name, vertex.label);
         pipeline(caches, &key, stats, move || PipelineDesc {
@@ -685,7 +707,7 @@ fn prepare_batch(
     let offset = caches.meshes.frame.uniforms.push(&block);
     stats.draws += 1;
     stats.instances += u64::from(batch.count);
-    stats.triangles += u64::from(part.index_count / 3) * u64::from(batch.count);
+    stats.triangles += u64::from(part.index_count / 3) * u64::from(instances.end - instances.start);
     Some(Prepared {
         pipeline,
         layout,
@@ -693,7 +715,8 @@ fn prepare_batch(
         textures: texture_group,
         offset,
         indices: part.index_start..part.index_start + part.index_count,
-        instances: batch.first..batch.first + batch.count,
+        instances,
+        streams,
         blend_constant: material.blend_constant(stage.entry),
         stencil_reference: material.stencil_reference(stage.entry),
         storage,
@@ -977,6 +1000,11 @@ pub fn run_frame(
             pass.set_bind_group(STORAGE_GROUP, storage, &[]);
             pass.set_bind_group(INSTANCE_GROUP, &groups.2, &[]);
             pass.set_vertex_buffer(0, draw.mesh.vertices.slice(..));
+            for (slot, &stream) in draw.streams.iter().enumerate() {
+                if let Some(Some(buffer)) = draw.mesh.streams.get(stream) {
+                    pass.set_vertex_buffer(slot as u32 + 1, buffer.slice(..));
+                }
+            }
             pass.set_index_buffer(draw.mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(draw.indices.clone(), 0, draw.instances.clone());
         }
@@ -1203,6 +1231,42 @@ pub(crate) mod tests {
         assert_eq!(plan.parts_without_pass, 2);
     }
 
+    /// A mesh with a bound per-instance stream is drawn by passes naming its
+    /// layout with the stream ([`MeshDesc::layout_id`]); a pass naming the
+    /// bare per-vertex layout is a mismatch (the control), and a cube with
+    /// no stream is still matched by its layout's own id.
+    #[test]
+    fn a_per_instance_stream_is_part_of_the_layout_passes_match() {
+        use crate::app::model_preview::next::scene::StreamDesc;
+        let mut instanced = cube(MaterialId(1), PartKind::Opaque, 1.0);
+        instanced.desc.streams = vec![StreamDesc::per_instance(VertexLayout { stride: 16, attributes: Vec::new() }, Arc::from(vec![0u8; 48]))];
+        let with_stream = instanced.desc.layout_id();
+        assert_eq!(instanced.desc.stream_instances(), Some(3));
+        let bare = cube(MaterialId(2), PartKind::Opaque, 1.0);
+        let mut scene = Scene::default();
+        scene.materials = vec![
+            material([1.0; 4]),
+            MaterialEntry { passes: Arc::new(Picky { layout: with_stream }) },
+            MaterialEntry { passes: Arc::new(Picky { layout: VertexLayout::plain().id() }) },
+        ];
+        let mut mismatched = instanced.clone();
+        mismatched.desc.parts[0].material = MaterialId(2);
+        scene.meshes = vec![instanced, bare, mismatched];
+        scene.instances = (0..3).map(|m| place(m, scale_translation(1.0, [10.0, m as f32, 0.0]), m)).collect();
+        let stage = StageDesc {
+            kind: StageKind::Draw,
+            targets: TargetSet { color: vec![TargetRef::Hdr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+            select: Select { tags: DrawableTags::ALL, pass: PassFilter::All },
+            entry: plain::MATERIAL,
+            ..StageDesc::default()
+        };
+        let vis = all_visible(&scene);
+        let plan = plan_frame(&FrameDesc { stages: vec![stage], ..FrameDesc::default() }, &scene, &vis, &view_down_x(0.0), &formats());
+        let meshes: Vec<u32> = plan.stages[0].batches.iter().map(|b| b.mesh.0).collect();
+        assert_eq!(meshes, vec![0, 1], "the instanced mesh and the bare cube draw");
+        assert_eq!(plan.layout_mismatches, 1, "the control: the bare layout does not read the stream");
+    }
+
     #[test]
     fn transparents_draw_by_layer_then_far_to_near() {
         let mut scene = Scene {
@@ -1390,7 +1454,7 @@ mod gpu_gates {
     use crate::app::model_preview::next::scene::material::{MaterialEntry, MaterialPasses, MaterialTexture};
     use crate::app::model_preview::next::scene::{EntryName, VertexKind};
     use crate::app::model_preview::next::stages::desc::{ClearValues, PassFilter, Select, StageView, TargetDesc, TargetSet};
-    use crate::app::model_preview::next::scene::mesh::PartKind;
+    use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshEntry, MeshPart, PartKind, VertexLayout};
     use crate::app::model_preview::next::stages::plain::{PlainColour, PlainMaterial, plain_frame};
     use blam_tags::bitmap::SubresourceOrder;
     use blam_tags::math::RealPoint3d;
@@ -2153,5 +2217,193 @@ struct Record { row0: vec4<f32>, row1: vec4<f32>, row2: vec4<f32>, fade: vec4<f3
         assert!(blue[2] > 200 && blue[0] < 30 && blue[1] < 30, "the second material's blue: {blue:?}");
         assert!(none[1] < 100 && none[2] < 100, "control: not drawn without its buffer: {none:?}");
         assert!(refused.errors.iter().any(|e| e.contains("storage buffers")), "{:?}", refused.errors);
+    }
+
+    /// A WGSL pass that places each vertex by the patch's `bc` (location 0)
+    /// over its triangle's corners (1-3, `get_vertex`'s blend) and colours it
+    /// by location 4: what the water vertex reads, small. The same source
+    /// serves a mesh carrying everything per vertex and a patch mesh with a
+    /// per-instance stream; `layout` is the one its meshes have.
+    struct PatchColour {
+        vertex: crate::app::model_preview::next::cache::shaders::ShaderStage,
+        fragment: crate::app::model_preview::next::cache::shaders::ShaderStage,
+        layout: VertexLayoutId,
+    }
+
+    const PATCH_COLOUR_WGSL: &str = r"
+struct Draw { view_proj: mat4x4<f32>, eye: vec4<f32>, params: vec4<f32> };
+@group(0) @binding(0) var<uniform> draw: Draw;
+struct Out { @builtin(position) clip: vec4<f32>, @location(0) colour: vec4<f32> };
+@vertex fn vs(@location(0) bc: vec3<f32>, @location(1) a: vec3<f32>, @location(2) b: vec3<f32>, @location(3) c: vec3<f32>, @location(4) colour: vec4<f32>) -> Out {
+    let p = a * bc.z + b * bc.y + c * bc.x;
+    var clip = draw.view_proj * vec4<f32>(p, 1.0);
+    if (draw.params.x > 0.5) { clip.z = (clip.z + clip.w) * 0.5; }
+    clip.y = -clip.y;
+    var o: Out;
+    o.clip = clip;
+    o.colour = colour;
+    return o;
+}
+@fragment fn fs(i: Out) -> @location(0) vec4<f32> { return i.colour; }
+";
+
+    impl PatchColour {
+        fn new(layout: VertexLayoutId) -> Self {
+            use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+            let source: Arc<str> = Arc::from(PATCH_COLOUR_WGSL);
+            let stage = |entry: &str| ShaderStage { label: "patch colour", source: StageSource::Wgsl(source.clone()), entry: entry.to_owned() };
+            Self { vertex: stage("vs"), fragment: stage("fs"), layout }
+        }
+    }
+
+    impl MaterialPasses for PatchColour {
+        fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<crate::app::model_preview::next::scene::PassRef> {
+            let _ = vertex;
+            (entry == plain::MATERIAL).then(|| crate::app::model_preview::next::scene::PassRef {
+                vertex: self.vertex.id(),
+                fragment: Some(self.fragment.id()),
+                layout: self.layout,
+                interface: None,
+                state: plain::opaque_state(),
+            })
+        }
+
+        fn stage(&self, id: crate::app::model_preview::next::gpu::ShaderId) -> Option<crate::app::model_preview::next::cache::shaders::ShaderStage> {
+            [&self.vertex, &self.fragment].into_iter().find(|s| s.id() == id).cloned()
+        }
+    }
+
+    /// Two triangles in front of the camera, red and green: each one's three
+    /// corners and colour (13 floats).
+    fn patch_triangles() -> Vec<[f32; 13]> {
+        let triangle = |corners: [[f32; 3]; 3], colour: [f32; 4]| {
+            let mut t = [0.0f32; 13];
+            for (k, c) in corners.iter().enumerate() {
+                t[3 * k..3 * k + 3].copy_from_slice(c);
+            }
+            t[9..].copy_from_slice(&colour);
+            t
+        };
+        vec![
+            triangle([[5.0, -2.0, -1.0], [5.0, -0.2, -1.0], [5.0, -1.1, 1.0]], [1.0, 0.0, 0.0, 1.0]),
+            triangle([[5.0, 0.2, -1.0], [5.0, 2.0, -1.0], [5.0, 1.1, 1.0]], [0.0, 1.0, 0.0, 1.0]),
+        ]
+    }
+
+    /// The corners and colour at locations 1-4, from byte `at`.
+    fn triangle_attributes(at: u32) -> Vec<crate::app::model_preview::next::scene::mesh::VertexAttribute> {
+        use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat};
+        let mut attributes: Vec<VertexAttribute> = (0..3).map(|k| VertexAttribute { location: 1 + k, format: VertexFormat::Float32x3, offset: at + 12 * k }).collect();
+        attributes.push(VertexAttribute { location: 4, format: VertexFormat::Float32x4, offset: at + 36 });
+        attributes
+    }
+
+    fn floats(values: &[f32]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    /// One scene of one mesh drawn with a [`PatchColour`] of its layout id.
+    fn patch_scene(desc: MeshDesc) -> Scene {
+        let layout = desc.layout_id();
+        Scene {
+            materials: vec![MaterialEntry { passes: Arc::new(PatchColour::new(layout)) }],
+            meshes: vec![MeshEntry { desc }],
+            instances: vec![place(0, scale_translation(1.0, [0.0; 3]), 0)],
+            ..Scene::default()
+        }
+    }
+
+    /// The engine's water patch per triangle, expanded on the CPU: each patch
+    /// vertex carries its triangle's corners and colour, then its `bc`.
+    fn expanded_patches(triangles: &[[f32; 13]]) -> MeshDesc {
+        use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat};
+        let (patch, patch_indices) = crate::app::model_preview::next::games::halo3::water::water_patch();
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        for (t, triangle) in triangles.iter().enumerate() {
+            let first = (t * patch.len()) as u32;
+            for bc in &patch {
+                vertices.extend(floats(triangle));
+                vertices.extend(floats(bc));
+            }
+            indices.extend(patch_indices.iter().map(|&i| first + u32::from(i)));
+        }
+        let mut attributes = triangle_attributes(0);
+        attributes.push(VertexAttribute { location: 0, format: VertexFormat::Float32x3, offset: 52 });
+        let index_count = indices.len() as u32;
+        MeshDesc {
+            layout: VertexLayout { stride: 64, attributes },
+            vertices: Arc::from(vertices),
+            indices: Arc::from(indices),
+            parts: vec![MeshPart { index_start: 0, index_count, material: MaterialId(0), kind: PartKind::Opaque, sort: None }],
+            streams: Vec::new(),
+            bounds: Aabb { min: [4.9, -2.1, -1.1], max: [5.1, 2.1, 1.1] },
+        }
+    }
+
+    /// One shared patch (`bc` per vertex) and the triangles as a
+    /// per-instance stream.
+    fn instanced_patches(triangles: &[[f32; 13]]) -> MeshDesc {
+        use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat};
+        use crate::app::model_preview::next::scene::StreamDesc;
+        let (patch, patch_indices) = crate::app::model_preview::next::games::halo3::water::water_patch();
+        let vertices: Vec<u8> = patch.iter().flat_map(|bc| floats(&bc[..])).collect();
+        let indices: Vec<u32> = patch_indices.iter().map(|&i| u32::from(i)).collect();
+        let stream: Vec<u8> = triangles.iter().flat_map(|t| floats(&t[..])).collect();
+        let index_count = indices.len() as u32;
+        MeshDesc {
+            layout: VertexLayout { stride: 12, attributes: vec![VertexAttribute { location: 0, format: VertexFormat::Float32x3, offset: 0 }] },
+            vertices: Arc::from(vertices),
+            indices: Arc::from(indices),
+            parts: vec![MeshPart { index_start: 0, index_count, material: MaterialId(0), kind: PartKind::Opaque, sort: None }],
+            streams: vec![StreamDesc::per_instance(VertexLayout { stride: 52, attributes: triangle_attributes(0) }, Arc::from(stream))],
+            bounds: Aabb { min: [4.9, -2.1, -1.1], max: [5.1, 2.1, 1.1] },
+        }
+    }
+
+    /// The per-instance stream draws what the CPU expansion draws: two
+    /// triangles of water patches, as 272 vertices carrying everything, and
+    /// as one 136-vertex patch with a two-element per-instance stream, give
+    /// the same picture to the bit, and both triangles show. Must-fail
+    /// controls: the stream holding only the first triangle (an executor
+    /// that drew one GPU instance per record, the scene's one, would draw
+    /// that) differs, and so does the expansion with the second triangle
+    /// recoloured.
+    #[test]
+    fn instanced_patches_draw_what_expanded_patches_draw() {
+        let Some(gpu) = gpu() else { return };
+        let out = targets(&gpu);
+        let mut caches = ResourceCaches::new(&gpu, Budget::UNLIMITED);
+        let view = ahead();
+        let frame = FrameDesc { stages: vec![colour_stage("patches", DrawableTags::ALL, true), encode_stage()], ..FrameDesc::default() };
+        let mut run = |desc: MeshDesc| {
+            let scene = patch_scene(desc);
+            let stats = frame_once(&gpu, &mut caches, &scene, &frame, &view, &cull(&scene, &view, None), &out);
+            (read_back_rgba8(&gpu, &out.ldr), stats)
+        };
+        let triangles = patch_triangles();
+        let (expanded, expanded_stats) = run(expanded_patches(&triangles));
+        let (instanced, instanced_stats) = run(instanced_patches(&triangles));
+        let (one, _) = run(instanced_patches(&triangles[..1]));
+        let mut recoloured = triangles.clone();
+        recoloured[1][9..].copy_from_slice(&[0.0, 0.0, 1.0, 1.0]);
+        let (other, _) = run(expanded_patches(&recoloured));
+        let (red, green) = (dominant(&expanded, 0), dominant(&expanded, 1));
+        println!(
+            "patches: expanded {red} red, {green} green px ({} triangles); instanced {} triangles, {} px differ; one-instance control {} px, recoloured control {} px; errors {:?}",
+            expanded_stats.triangles,
+            instanced_stats.triangles,
+            differing(&expanded, &instanced, 0),
+            differing(&expanded, &one, 0),
+            differing(&expanded, &other, 0),
+            instanced_stats.errors
+        );
+        assert!(instanced_stats.errors.is_empty(), "{:?}", instanced_stats.errors);
+        assert!(red > 200 && green > 200, "both triangles show: {red} red, {green} green");
+        assert_eq!(instanced_stats.triangles, expanded_stats.triangles, "675 indices a patch, two patches either way");
+        assert_eq!(instanced_stats.triangles, 2 * 225);
+        assert_eq!(differing(&expanded, &instanced, 0), 0, "the instanced patches draw the expanded picture");
+        assert!(differing(&expanded, &one, 0) > 200, "control: one GPU instance leaves the green triangle out");
+        assert!(differing(&expanded, &other, 0) > 200, "control: the comparison sees a recoloured triangle");
     }
 }

@@ -31,10 +31,14 @@
 //!   `globals.rasterizer data.distance attenuation`, M `0x917510` case 9)
 //!   and `LIGHT diffuse color` (the colour × brightness).
 //!
-//! Every light's diffuse passes go in one `h2 light diffuse` stage: the
-//! passes add (their own blend), so the per-light order does not change the
-//! sum. Not composed (labelled): layer 14 (each light's albedo into the
-//! texaccum target), frustum lights (their gel passes, layer 12
+//! Every light's albedo passes go in one `h2 light albedo (lights)` stage
+//! (layer 14, template layer `light albedo`, into the texaccum target; G-H2)
+//! and every light's diffuse passes in the `h2 light diffuse` stage right
+//! after it: the albedo a surface writes does not depend on the light, and
+//! the diffuse passes add (their own blend), so the game's per-light order
+//! (albedo, diffuse, next light) gives the same targets. Of the kit's
+//! templates only `tex_bump_one_change_color` has a `light albedo` layer.
+//! Not composed (labelled): frustum lights (their gel passes, layer 12
 //! implementation 3), the light shadows (layers 10 and 11), lights made by
 //! effects, and the light's own projected-size cut (`render_lights` drops
 //! a light whose projected size is at most 0.07: not applied).
@@ -45,6 +49,7 @@ use blam_sim::objects::object_attachments_halo2::{Halo2LightDefinition, Halo2Lig
 use blam_sim::scenario::scenario_constants::BspIndex;
 
 use super::level::H2DrawLight;
+use super::materials::TEXACCUM_TARGET;
 use crate::app::model_preview::data::RenderModelPreviewMarker;
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::next::gpu::{Filter, SamplerState};
@@ -57,6 +62,9 @@ use crate::app::model_preview::next::stages::{DrawOrder, FrameDesc, PassFilter, 
 /// The diffuse light layer's entry and stage.
 pub const LIGHT_DIFFUSE: EntryName = EntryName("h2 light diffuse");
 pub const LIGHT_STAGE: &str = "h2 light diffuse";
+/// Each light's albedo layer (render layer 14): entry and stage (G-H2).
+pub const LIGHT_ALBEDO: EntryName = EntryName("h2 light albedo (lights)");
+pub const LIGHT_ALBEDO_STAGE: &str = "h2 light albedo (lights)";
 /// The receivers: drawn only by the light stage.
 pub const LIGHT_RECEIVER: DrawableTags = DrawableTags::LIGHT_VOLUME;
 /// Their pick kind (as Halo 3's and Halo CE's light receivers).
@@ -167,24 +175,36 @@ pub fn receivers_in_view(lights: &[BoundingSphere], receivers: &[H2LightReceiver
         .collect()
 }
 
-/// `render_lights` (step 9): the `h2 light diffuse` stage right after the
-/// self-illumination stage (step 8), drawing `visible` (the receivers this
-/// view draws, [`receivers_in_view`]) seen from `view`: their light parts,
-/// opaque, back to front. The stage names its instances itself, because the
-/// frame's culled set never holds a receiver (module doc). `false` when the
-/// frame has no self-illumination stage (no world) or the level has no
-/// receiver (`visible` `None`).
+/// `render_lights` (step 9): right after the self-illumination stage (step
+/// 8), the `h2 light albedo (lights)` stage (layer 14 into the texaccum
+/// target) then the `h2 light diffuse` stage, both drawing `visible` (the
+/// receivers this view draws, [`receivers_in_view`]) seen from `view`: their
+/// light parts, opaque, back to front. The stages name their instances
+/// themselves, because the frame's culled set never holds a receiver
+/// (module doc). `false` when the frame has no self-illumination stage (no
+/// world) or the level has no receiver (`visible` `None`).
 pub fn light_stage_at(frame: &mut FrameDesc, view: View, visible: Option<Vec<(u32, f32)>>) -> bool {
     let Some(at) = frame.stages.iter().position(|stage| stage.name == "h2 self-illumination") else { return false };
     let Some(instances) = visible else { return false };
+    let own = Some(Arc::new(StageView { view, visible: Some(VisibleSet { instances, objects: Vec::new() }), viewport: None }));
     frame.stages.insert(at + 1, StageDesc {
+        name: LIGHT_ALBEDO_STAGE,
+        kind: StageKind::Draw,
+        targets: TargetSet { color: vec![TEXACCUM_TARGET], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+        select: Select { tags: LIGHT_RECEIVER, pass: PassFilter::Opaque },
+        entry: LIGHT_ALBEDO,
+        order: DrawOrder::BackToFront,
+        view: own.clone(),
+        ..StageDesc::default()
+    });
+    frame.stages.insert(at + 2, StageDesc {
         name: LIGHT_STAGE,
         kind: StageKind::Draw,
         targets: TargetSet { color: vec![TargetRef::Ldr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
         select: Select { tags: LIGHT_RECEIVER, pass: PassFilter::Opaque },
         entry: LIGHT_DIFFUSE,
         order: DrawOrder::BackToFront,
-        view: Some(Arc::new(StageView { view, visible: Some(VisibleSet { instances, objects: Vec::new() }), viewport: None })),
+        view: own,
         ..StageDesc::default()
     });
     true
@@ -236,8 +256,10 @@ mod tests {
         assert!(attachment_marker(&markers, "exhaust").is_none());
     }
 
-    /// The stage goes right after self-illumination, naming the receivers
-    /// it was given; the control: with no receiver nothing is staged.
+    /// The albedo stage goes right after self-illumination, into the
+    /// texaccum target, and the diffuse stage right after it, both naming
+    /// the receivers they were given; the control: with no receiver nothing
+    /// is staged.
     #[test]
     fn the_light_stage_follows_self_illumination() {
         use super::super::level_frame::{H2LevelOptions, h2_level_frame, z_target_stage};
@@ -246,14 +268,18 @@ mod tests {
         let mut frame = h2_level_frame(&view, 0, [0.0; 3], options, z_target_stage(0.01, 1024.0, 0.01));
         let selfillum = frame.stages.iter().position(|s| s.name == "h2 self-illumination").expect("self-illumination");
         assert!(light_stage_at(&mut frame, view, Some(vec![(7, 1.0)])));
-        let stage = &frame.stages[selfillum + 1];
+        let albedo = &frame.stages[selfillum + 1];
+        assert_eq!((albedo.name, albedo.entry, albedo.targets.color.as_slice()), (LIGHT_ALBEDO_STAGE, LIGHT_ALBEDO, &[TEXACCUM_TARGET][..]));
+        let named = albedo.view.as_ref().and_then(|v| v.visible.as_ref()).map(|v| v.instances.clone());
+        assert_eq!(named, Some(vec![(7, 1.0)]));
+        let stage = &frame.stages[selfillum + 2];
         assert_eq!(stage.name, LIGHT_STAGE);
         assert_eq!(stage.select.tags, LIGHT_RECEIVER);
         let named = stage.view.as_ref().and_then(|v| v.visible.as_ref()).map(|v| v.instances.clone());
         assert_eq!(named, Some(vec![(7, 1.0)]), "the stage names its receivers (the cull never keeps one)");
         let mut empty = h2_level_frame(&view, 0, [0.0; 3], options, z_target_stage(0.01, 1024.0, 0.01));
         assert!(!light_stage_at(&mut empty, view, None));
-        assert!(!empty.stages.iter().any(|s| s.name == LIGHT_STAGE));
+        assert!(!empty.stages.iter().any(|s| s.name == LIGHT_STAGE || s.name == LIGHT_ALBEDO_STAGE));
     }
 
     /// A receiver in view of a light in view is drawn; the controls: one

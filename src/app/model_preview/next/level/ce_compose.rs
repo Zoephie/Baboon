@@ -41,8 +41,11 @@
 //!   diffuse pass (8, `games::halo_ce::dynamic_lights`): the structure
 //!   triangles in each object-attached dynamic light's sphere, added; both
 //!   between the lightmaps (5) and the decal layers 2–3 (9), in the main
-//!   view and the mirror's (W10b). Objects run their functions on the scene
-//!   clock, draw their `modifier shader` over every part and take the two
+//!   view and the mirror's (W10b); the dynamic lights' specular pass (12,
+//!   `games::halo_ce::specular_lights`): the same lights' specular
+//!   environments in their sphere at twice the radius, after decal layers
+//!   primary and secondary, before the reflection mask (G-CE). Objects run
+//!   their functions on the scene clock, draw their `modifier shader` over every part and take the two
 //!   dynamic lights that reach them (`games::halo_ce::level_objects`).
 //!
 //! The colour-correction blit (`_rasterizer_windows_end` MCC `0x83F9B0`,
@@ -50,8 +53,7 @@
 //! which no kit scenario does: it is left out, and a level that sets it is
 //! noted. A mirror in view renders the frame again from the mirrored camera
 //! into the mirror target, sampled by `dynamic mirror` environments' pass
-//! 13. Not composed yet: the dynamic lights' specular pass (12, see
-//! `games::halo_ce::dynamic_lights`), the sun glow after the flares
+//! 13. Not composed yet: the sun glow after the flares
 //! (`rasterizer_lens_flares_draw` → `sub_850360`), the animated sky's node
 //! overlay, and attachments other than lights (effects and particle systems
 //! come through W11's effect scenery).
@@ -94,6 +96,7 @@ use crate::app::model_preview::next::games::halo_ce::flares::{CeFlares, ce_flare
 use crate::app::model_preview::next::games::halo_ce::fog_screen::{PlacedFogScreen, ce_fog_screen_stage, ce_place_fog_screen};
 use crate::app::model_preview::next::games::halo_ce::dynamic_lights::{CeLightReceivers, LIGHT_DIFFUSE, LIGHT_RECEIVER, ce_place_light_receivers};
 use crate::app::model_preview::next::games::halo_ce::shadows::{CeShadows, casts_in, ce_place_shadows, ce_shadow_stages};
+use crate::app::model_preview::next::games::halo_ce::specular_lights::{CeSpecularReceivers, LIGHT_SPECULAR, ce_place_specular_receivers};
 use crate::app::model_preview::next::scene::VisibleSet;
 use crate::app::model_preview::load::TagReader;
 use blam_sim::structures::structure_bsp_constants::ClusterReference;
@@ -102,7 +105,8 @@ use blam_sim::structures::structure_bsp_constants::ClusterReference;
 pub const DECAL_PICK_KIND: u8 = 8;
 
 /// Layer names, by `InstanceOrigin::Layer::layer`.
-pub const CE_LAYERS: [&str; 9] = ["objects and skies", "decals", "weather", "detail objects", "fog screen", "lens flares", "effect scenery", "object shadows", "dynamic lights"];
+pub const CE_LAYERS: [&str; 10] =
+    ["objects and skies", "decals", "weather", "detail objects", "fog screen", "lens flares", "effect scenery", "object shadows", "dynamic lights", "specular lights"];
 
 /// What the Halo CE frame adds to a level's scene.
 pub struct CePart {
@@ -130,6 +134,8 @@ pub struct CePart {
     pub shadows: CeShadows,
     /// The dynamic lights' structure receivers (pass 8).
     pub(in crate::app::model_preview) lights: CeLightReceivers,
+    /// The dynamic lights' specular receivers (pass 12).
+    pub(in crate::app::model_preview) specular: CeSpecularReceivers,
     /// The scene's instance count (a mirror view draws every one).
     pub instance_count: u32,
     /// The opaque environments as built (the mirror gate's probes read
@@ -203,6 +209,13 @@ impl CePart {
             for (k, stage) in lit.into_iter().enumerate() {
                 frame.stages.insert(at + k, stage);
             }
+        }
+        // The dynamic lights' specular pass (12): after the diffuse texture
+        // (10) and decal layers primary and secondary (11), whose alpha it
+        // blends by, before the reflections (13) and their mask.
+        if !self.specular.instances.is_empty() {
+            let at = frame.stages.iter().position(|s| s.name == "reflection mask").unwrap_or(frame.stages.len());
+            frame.stages.insert(at, ce_specular_stage(values.view, &self.specular.instances));
         }
         // A mirror in view (`render_player_frame` MCC `0x826C30`, 3-ce
         // §D.5): the whole frame first from the mirrored camera into the
@@ -284,6 +297,22 @@ pub fn ce_light_stage(view: View, instances: &[u32]) -> StageDesc {
         targets: TargetSet { color: vec![TargetRef::Ldr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
         select: Select { tags: LIGHT_RECEIVER, pass: PassFilter::All },
         entry: LIGHT_DIFFUSE,
+        order: DrawOrder::StateSorted,
+        view: Some(Arc::new(StageView { view, visible: Some(VisibleSet { instances: instances.iter().map(|&i| (i, 1.0)).collect(), objects: Vec::new() }), viewport: None })),
+        ..StageDesc::default()
+    }
+}
+
+/// The dynamic lights' specular stage (pass 12): every light's specular
+/// receivers from `view`, each through its (light, environment) material.
+pub fn ce_specular_stage(view: View, instances: &[u32]) -> StageDesc {
+    use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, TargetSet};
+    StageDesc {
+        name: "specular lights",
+        kind: StageKind::Draw,
+        targets: TargetSet { color: vec![TargetRef::Ldr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+        select: Select { tags: LIGHT_RECEIVER, pass: PassFilter::All },
+        entry: LIGHT_SPECULAR,
         order: DrawOrder::StateSorted,
         view: Some(Arc::new(StageView { view, visible: Some(VisibleSet { instances: instances.iter().map(|&i| (i, 1.0)).collect(), objects: Vec::new() }), viewport: None })),
         ..StageDesc::default()
@@ -483,6 +512,8 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
     let mut flares = CeFlares::default();
     let mut shadows = CeShadows::default();
     let mut lights = CeLightReceivers::default();
+    let mut specular = CeSpecularReceivers::default();
+    let mut specular_instances = 0u32..0;
     let mut shadow_instances = 0u32..0;
     let mut light_instances = 0u32..0;
     let mut structure_instances = 0;
@@ -509,6 +540,9 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
             let first_light = part.scene.instances.len() as u32;
             lights = ce_place_light_receivers(&mut builder, &mut part.scene, &part.structure_ids, &part.structure, structure_instances, &objects.lights);
             light_instances = first_light..part.scene.instances.len() as u32;
+            let first_specular = part.scene.instances.len() as u32;
+            specular = ce_place_specular_receivers(&mut builder, &mut part.scene, &part.structure_ids, &part.structure, structure_instances, &objects.lights);
+            specular_instances = first_specular..part.scene.instances.len() as u32;
             timings.step("ce object shadows and dynamic lights");
             decals = ce_place_decals(&mut builder, &assembly.decals.meshes, &mut part.scene, |i| PickId::new(DECAL_PICK_KIND, i));
             timings.step("ce decals");
@@ -548,6 +582,14 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
     notes.extend(flares.notes.iter().cloned());
     notes.extend(shadows.notes.iter().cloned());
     notes.extend(lights.notes.iter().cloned());
+    notes.extend(specular.notes.iter().cloned());
+    notes.push(format!(
+        "specular lights: {} of {} lights reach a specular environment ({} spot), {} triangles",
+        specular.per_light.iter().filter(|instances| !instances.is_empty()).count(),
+        specular.per_light.len(),
+        specular.spots,
+        specular.triangles.iter().sum::<usize>()
+    ));
     notes.push(format!(
         "objects: {} with functions, {} under a modifier shader, {} dynamic lights ({} reach structure, {} triangles), {} shadow casters (object, triangles: {:?})",
         objects.values.iter().filter(|v| v.object_functions.is_some()).count(),
@@ -582,6 +624,8 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
             7
         } else if light_instances.contains(&index) {
             8
+        } else if specular_instances.contains(&index) {
+            9
         } else {
             0
         }
@@ -647,6 +691,7 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
         flares,
         shadows,
         lights,
+        specular,
         instance_count: part.scene.instances.len() as u32,
         structure_materials: part.structure.clone(),
         notes,
@@ -797,7 +842,7 @@ mod tests {
                 assert!(matches!(scene.origins[i], InstanceOrigin::Layer { layer: 7, .. }), "object shadows");
             }
             if instance.tags.intersects(DrawableTags::LIGHT_VOLUME) {
-                assert!(matches!(scene.origins[i], InstanceOrigin::Layer { layer: 8, .. }), "dynamic lights");
+                assert!(matches!(scene.origins[i], InstanceOrigin::Layer { layer: 8 | 9, .. }), "dynamic lights and their specular pass");
             }
         }
     }
@@ -2157,5 +2202,101 @@ mod tests {
             return;
         }
         assert!(drawn, "{lights} dynamic lights, and none lit a level's pixels");
+    }
+
+    /// The specular light gate (CE kit and a GPU): on the first kit level
+    /// with a dynamic light that reaches a specular environment, a camera
+    /// on the light's side of one of its specular receivers, looking at it
+    /// (eye and light on one side, where the highlight peaks; objects left
+    /// out), gets the specular stage before the reflection mask, and the
+    /// frame without it is darker (more than 8 pixels differ, the summed
+    /// colour rises); the control, the stage cut to that receiver and the
+    /// camera turned away, changes nothing.
+    #[test]
+    fn ce_specular_lights_highlight_the_structure() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::gpu::SceneTargets;
+        use crate::app::model_preview::next::harness::device;
+        let Some(gpu) = device::gpu_for("ce_specular_lights_highlight_the_structure") else { return };
+        let sum = |pixels: &[u8]| pixels.as_chunks::<4>().0.iter().map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2])).sum::<u64>();
+        let (mut levels, mut reaching, mut drawn) = (0, 0usize, false);
+        'levels: for (scenario, name) in LEVELS {
+            let Some((level, scene)) = compose(scenario) else { continue };
+            levels += 1;
+            let ce = scene.ce.as_ref().expect("a CE part");
+            reaching += ce.specular.per_light.iter().filter(|r| !r.is_empty()).count();
+            let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+            let targets = SceneTargets::new(gpu, SIZE);
+            let mut tried = 0;
+            for (light, receivers) in ce.objects.lights.iter().zip(&ce.specular.per_light) {
+                if tried >= 8 {
+                    break;
+                }
+                for &receiver in receivers.iter().take(2) {
+                    tried += 1;
+                    let bounds = scene.scene.meshes[scene.scene.instances[receiver as usize].mesh.0 as usize].desc.bounds;
+                    let centre = bounds.center();
+                    let toward = sub(light.position, centre);
+                    let distance = dot(toward, toward).sqrt();
+                    let from = if distance > 1e-3 { normalize(toward) } else { [0.0, 0.0, 1.0] };
+                    let camera = camera_at(centre, from, distance.max(1.5));
+                    let view = camera.view(SIZE);
+                    let eye = [camera.position.x, camera.position.y, camera.position.z];
+                    ce.view.set(blam_sim::scenario::scenario_level_assembly_halo1::halo1_camera_cluster(&level, eye), &view);
+                    let mut frame = ce.frame();
+                    frame.stages.retain(|s| s.name != "objects" && s.name != "object decals");
+                    let at = frame.stages.iter().position(|s| s.name == "specular lights").expect("the specular stage");
+                    let mask = frame.stages.iter().position(|s| s.name == "reflection mask").expect("the reflection mask stage");
+                    assert!(at < mask, "{name}: pass 12 before pass 13");
+                    let (with, stats) = settled_frame(gpu, &mut caches, &targets, &scene, &frame, &view);
+                    assert!(stats.pipelines_failed == 0 && stats.errors.is_empty() && stats.layout_mismatches == 0, "{name}: {:?}", stats.errors);
+                    let mut bare = frame.clone();
+                    bare.stages.retain(|s| s.name != "specular lights");
+                    let (without, _) = settled_frame(gpu, &mut caches, &targets, &scene, &bare, &view);
+                    let changed = differing_pixels(&with, &without);
+                    eprintln!("NOTE {name}: specular of {} on object {} (radius {}, colour {:?}): {changed} pixels", light.definition.tag.path, light.object, light.radius(0.0), light.color(0.0));
+                    if changed <= 8 {
+                        continue;
+                    }
+                    assert!(sum(&with) > sum(&without), "{name}: a highlight adds");
+                    // The control: only this receiver, the camera turned away.
+                    let away = crate::app::model_preview::next::camera::FreeCamera { yaw: camera.yaw + std::f32::consts::PI, pitch: -camera.pitch, ..camera };
+                    let away_view = away.view(SIZE);
+                    ce.view.set(blam_sim::scenario::scenario_level_assembly_halo1::halo1_camera_cluster(&level, eye), &away_view);
+                    let mut turned = ce.frame();
+                    turned.stages.retain(|s| s.name != "objects" && s.name != "object decals");
+                    for stage in &mut turned.stages {
+                        if stage.name == "specular lights" {
+                            *stage = ce_specular_stage(away_view, &[receiver]);
+                        }
+                    }
+                    let (lit, _) = settled_frame(gpu, &mut caches, &targets, &scene, &turned, &away_view);
+                    let mut turned_bare = turned.clone();
+                    turned_bare.stages.retain(|s| s.name != "specular lights");
+                    let (unlit, _) = settled_frame(gpu, &mut caches, &targets, &scene, &turned_bare, &away_view);
+                    let behind = differing_pixels(&lit, &unlit);
+                    eprintln!("NOTE {name}: turned away, the specular receiver changes {behind} pixels");
+                    assert_eq!(behind, 0, "{name}: a receiver behind the eye draws nothing");
+                    if let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") {
+                        let dir = std::path::PathBuf::from(dir);
+                        let _ = std::fs::create_dir_all(&dir);
+                        if let Some(picture) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with) {
+                            let _ = picture.save(dir.join(format!("level_ce_{name}_specular.png")));
+                        }
+                    }
+                    drawn = true;
+                    break 'levels;
+                }
+            }
+        }
+        if levels == 0 {
+            eprintln!("ce_specular_lights_highlight_the_structure: kit skipped");
+            return;
+        }
+        if reaching == 0 {
+            eprintln!("NOTE ce_specular_lights_highlight_the_structure: no kit level has a dynamic light reaching a specular environment");
+            return;
+        }
+        assert!(drawn, "{reaching} lights reach specular environments, and none highlighted a level's pixels");
     }
 }

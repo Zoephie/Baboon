@@ -30,12 +30,8 @@
 //!   colour, c1 the shader's `material color`. Blend ONE, ONE on RGB, alpha
 //!   test above 0 (in the shader), depth EQUAL, not written, culled CCW.
 //!
-//! Not here: the specular pass (12, `lights_render_specular` MCC `0x7FC880`:
-//! `environment_specular_light.vsh` + `fx/env_spec_light_bumped/_flat.psh`'s
-//! entry `main_T0_P1` for point lights, which declares two textures at `t1`;
-//! the CE translator takes one `main` and one texture a register, so it
-//! needs the translator first; what it reads is in notes-w10b.md), lights
-//! made by effects, and the cluster partition the game draws lights from
+//! The specular pass (12) is `specular_lights`. Not here: lights made by
+//! effects, and the cluster partition the game draws lights from
 //! (every light reaches every surface in its sphere here; the game's
 //! `sub_7F9760` limits it to the clusters its sphere touches, a superset of
 //! what its attenuation lets show).
