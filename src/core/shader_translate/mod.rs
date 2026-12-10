@@ -11,6 +11,12 @@ pub(crate) mod h2;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
+use crate::core::hlsl::wgpu::{Layout, uniform_block, varying_location};
+use crate::core::shader_interface::{
+    Interpolation, SamplerBinding as WgpuSampler, TEXTURE_GROUP, TextureBinding, TextureKind, UNIFORM_GROUP, ValueType,
+    Varying, WgpuInterface, sampler_binding, texture_binding,
+};
+
 /// How a pass's alpha test compares, as the game's shader defines name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AlphaCompare {
@@ -36,6 +42,138 @@ pub(crate) enum SamplerKind {
 pub(crate) struct SamplerBinding {
     pub(crate) slot: u32,
     pub(crate) kind: SamplerKind,
+}
+
+/// Which GLSL the Halo CE and Halo 2 translators write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Target {
+    /// OpenGL, under the `#version` line the caller gives (the preview's
+    /// `#version 330`).
+    Gl330,
+    /// `#version 450` for naga and wgpu: the uniforms in one std140 block,
+    /// textures and samplers apart, every stage input at its fixed location
+    /// ([`crate::core::shader_interface`]).
+    Wgpu450,
+}
+
+/// The `DX11_` sampling helpers as macros: a wgpu texture is two values, a
+/// texture and a sampler, which a function cannot take as one `sampler2D`
+/// argument. `to2`/`to3` make the same truncation the overloads made.
+const WGPU_SAMPLING_MACROS: &str = "\
+#define DX11_tex2D(s, c) texture(s, to2(c))
+#define DX11_tex2Dproj(s, c) texture(s, (c).xy / (c).w)
+#define DX11_texCUBE(s, c) texture(s, to3(c))
+";
+
+/// A pixel stage the CE or Halo 2 translator wrote for OpenGL, rewritten for
+/// wgpu, with what it binds. `varyings` names each `v_` input's semantic.
+///
+/// The OpenGL text has a fixed shape these translators write and nothing
+/// else: one `#version` line, `in vec4 v_<name>;` inputs, one `out vec4
+/// out_color;`, `uniform` lines of a float vector, a float or a `vec4` array,
+/// and `uniform sampler2D sN;` textures sampled only through `texture(sN,`
+/// or the `DX11_` helpers. Each texture becomes `sN_t` with its own sampler
+/// slot (at most 8 a pass, so no sharing is needed) and `sN` a macro
+/// pairing the two, so every use reads as before.
+pub(crate) fn wgpu_pixel_stage(glsl: &str, varyings: &[(&str, &str)]) -> Result<(String, WgpuInterface), String> {
+    let mut interface = WgpuInterface::default();
+    let mut members: Vec<(String, Layout)> = Vec::new();
+    let mut block_lines = String::new();
+    let mut resources = String::new();
+    let mut body = String::new();
+    let mut lines = glsl.lines();
+    lines.next().filter(|line| line.starts_with("#version")).ok_or("no #version line")?;
+    for line in lines {
+        let code = line.trim();
+        if let Some(rest) = code.strip_prefix("in ") {
+            let (ty, name) = rest.trim_end_matches(';').split_once(' ').ok_or_else(|| format!("unreadable input: {line}"))?;
+            let semantic = varyings
+                .iter()
+                .find(|(known, _)| *known == name)
+                .map(|(_, semantic)| *semantic)
+                .ok_or_else(|| format!("no semantic for {name}"))?;
+            let location = varying_location(semantic).ok_or_else(|| format!("no location for {semantic}"))?;
+            let value = match ty {
+                "float" => ValueType::Float,
+                "vec4" => ValueType::Vec4,
+                other => return Err(format!("input of {other}")),
+            };
+            let _ = writeln!(body, "layout(location = {location}) {code}");
+            interface.varyings.push(Varying {
+                semantic: semantic.to_owned(),
+                location,
+                ty: value,
+                interpolation: Interpolation::Smooth,
+            });
+            continue;
+        }
+        if code == "out vec4 out_color;" {
+            body.push_str("layout(location = 0) out vec4 out_color;\n");
+            continue;
+        }
+        let Some(rest) = code.strip_prefix("uniform ") else {
+            if let Some(helper) = code.strip_prefix("vec4 DX11_")
+                && helper.contains("sampler")
+            {
+                continue;
+            }
+            body.push_str(line);
+            body.push('\n');
+            continue;
+        };
+        let (ty, name) = rest.trim_end_matches(';').split_once(' ').ok_or_else(|| format!("unreadable uniform: {line}"))?;
+        let kind = match ty {
+            "sampler2D" => Some((TextureKind::D2, "texture2D", "sampler2D")),
+            "samplerCube" => Some((TextureKind::Cube, "textureCube", "samplerCube")),
+            "sampler3D" => Some((TextureKind::D3, "texture3D", "sampler3D")),
+            _ => None,
+        };
+        if let Some((kind, texture, combined)) = kind {
+            let index = interface.textures.len() as u32;
+            let (binding, sampler) = (texture_binding(index), sampler_binding(index));
+            let _ = write!(
+                resources,
+                "layout(set = {TEXTURE_GROUP}, binding = {binding}) uniform {texture} {name}_t;\n\
+                 layout(set = {TEXTURE_GROUP}, binding = {sampler}) uniform sampler {name}_smp;\n\
+                 #define {name} {combined}({name}_t, {name}_smp)\n"
+            );
+            interface.textures.push(TextureBinding { name: name.to_owned(), kind, binding, sampler_slot: index });
+            interface.samplers.push(WgpuSampler { slot: index, binding: sampler });
+            continue;
+        }
+        let (name, count) = match name.split_once('[') {
+            Some((name, count)) => {
+                (name, Some(count.trim_end_matches(']').parse::<u32>().map_err(|_| format!("unreadable uniform: {line}"))?))
+            }
+            None => (name, None),
+        };
+        let value = match ty {
+            "float" => ValueType::Float,
+            "vec2" => ValueType::Vec2,
+            "vec3" => ValueType::Vec3,
+            "vec4" => ValueType::Vec4,
+            other => return Err(format!("uniform of {other}")),
+        };
+        let layout = match count {
+            None => Layout::Value(value),
+            Some(count) if value == ValueType::Vec4 => Layout::Array(Box::new(Layout::Value(value)), count),
+            Some(_) => return Err(format!("uniform array of {ty}")),
+        };
+        let _ = writeln!(block_lines, "    {rest}");
+        members.push((name.to_owned(), layout));
+    }
+    let mut out = String::from("#version 450 core\n");
+    if !members.is_empty() {
+        let _ = write!(
+            out,
+            "layout(std140, set = {UNIFORM_GROUP}, binding = 0) uniform hlsl_Params {{\n{block_lines}}};\n"
+        );
+        interface.block = Some(uniform_block(&members));
+    }
+    out.push_str(&resources);
+    out.push_str(WGPU_SAMPLING_MACROS);
+    out.push_str(&body);
+    Ok((out, interface))
 }
 
 /// HLSL behaviour GLSL has no direct spelling for. `hlsl_any` keeps `any` of

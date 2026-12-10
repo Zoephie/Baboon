@@ -37,6 +37,7 @@ impl Gen3Sources {
             uniforms: Vec::new(),
             textures: Vec::new(),
             attributes: Vec::new(),
+            interface: None,
         };
         // `pass_of` merges the stages' uniforms and textures, which the
         // pixel stage alone has here, but it also rewrites the vertex source

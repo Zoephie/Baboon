@@ -9,8 +9,8 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    HELPERS, SamplerBinding, SamplerKind, convert_assignments, float_literal, promoting_helpers,
-    strip_block_comments, translate_statement, word_end,
+    HELPERS, SamplerBinding, SamplerKind, Target, convert_assignments, float_literal, promoting_helpers,
+    strip_block_comments, translate_statement, wgpu_pixel_stage, word_end,
 };
 use std::fmt::Write as _;
 
@@ -32,7 +32,16 @@ pub(crate) struct TranslatedFxShader {
     /// `cbuffer` members in order: each is the uniform `c{index}`.
     pub(crate) constants: Vec<String>,
     pub(crate) samplers: Vec<SamplerBinding>,
+    /// What the stage binds and reads, for [`Target::Wgpu450`]. The entry
+    /// point [`TranslatedFxShader::entry`] adds declares nothing more.
+    pub(crate) interface: Option<crate::core::shader_interface::WgpuInterface>,
 }
+
+/// Each input's semantic, as the CE vertex stages write them.
+const WGPU_VARYINGS: [(&str, &str); 7] = [
+    ("v_color0", "COLOR0"), ("v_color1", "COLOR1"), ("v_tc0", "TEXCOORD0"), ("v_tc1", "TEXCOORD1"),
+    ("v_tc2", "TEXCOORD2"), ("v_tc3", "TEXCOORD3"), ("v_tc4", "TEXCOORD4"),
+];
 
 impl TranslatedFxShader {
     /// The whole fragment shader, returning `call`.
@@ -715,6 +724,20 @@ pub(crate) fn translate_fx(
     defines: &[(&str, &str)],
     read: impl Fn(&str) -> Result<String, String>,
 ) -> Result<TranslatedFxShader, String> {
+    translate_fx_for(Target::Gl330, file, version_declaration, defines, read)
+}
+
+/// [`translate_fx`] for `target`. `version_declaration` is OpenGL's; wgpu's
+/// stage is `#version 450`.
+pub(crate) fn translate_fx_for(
+    target: Target,
+    file: &str,
+    version_declaration: &str,
+    defines: &[(&str, &str)],
+    read: impl Fn(&str) -> Result<String, String>,
+) -> Result<TranslatedFxShader, String> {
+    // wgpu's text is rewritten from OpenGL's (`wgpu_pixel_stage`).
+    let version_declaration = if target == Target::Wgpu450 { "#version 330\n" } else { version_declaration };
     let source = prepare(&read(file)?);
     let source = preprocess_with(&source, file, defines, &read)?;
 
@@ -837,7 +860,11 @@ pub(crate) fn translate_fx(
     glsl.push_str(DOT_TRUNCATING);
     glsl.push_str(&code);
     let input = input.ok_or("The shader declares no input.")?;
-    Ok(TranslatedFxShader { glsl, input, constants, samplers })
+    if target == Target::Wgpu450 {
+        let (glsl, interface) = wgpu_pixel_stage(&glsl, &WGPU_VARYINGS)?;
+        return Ok(TranslatedFxShader { glsl, input, constants, samplers, interface: Some(interface) });
+    }
+    Ok(TranslatedFxShader { glsl, input, constants, samplers, interface: None })
 }
 
 #[cfg(test)]
@@ -1036,5 +1063,75 @@ mod tests {
         };
         let error = translate_fx("main.h", "", &[], read).unwrap_err();
         assert!(error.contains("c40"), "{error}");
+    }
+
+    /// The fixture for wgpu, with an entry point, through naga.
+    #[test]
+    fn wgpu_an_fx_shader_is_bound_by_the_convention() {
+        let shader = translate_fx_for(Target::Wgpu450, "main.h", "", &[], read).unwrap();
+        let glsl = shader.entry_tested("Shade(i, 1.0)", Some(0.5));
+        crate::core::hlsl::wgpu_tests::naga_check(&glsl, crate::core::hlsl::emit::Stage::Pixel)
+            .unwrap_or_else(|error| panic!("{error}\n{glsl}"));
+        let interface = shader.interface.unwrap();
+        assert_eq!(interface.textures.iter().map(|texture| texture.name.as_str()).collect::<Vec<_>>(), ["s0", "s3"]);
+        assert!(interface.block.unwrap().members.iter().any(|member| member.name == "c0"));
+    }
+
+    /// With `BLAM_TEST_HCEEK` (the kit's tags folder) and
+    /// `glslangValidator`, every file in the kit's `shaders/fx` (and
+    /// `chicago_shader.psh` with and without `USE_CUBE`) whose OpenGL stage
+    /// compiles also translates for wgpu and passes naga: the wgpu target
+    /// owes what the OpenGL one delivers.
+    #[test]
+    fn wgpu_every_kit_fx_file_validates_in_naga() {
+        let Ok(root) = std::env::var("BLAM_TEST_HCEEK") else {
+            eprintln!("skipping: BLAM_TEST_HCEEK is not set");
+            return;
+        };
+        if std::process::Command::new("glslangValidator").arg("--version").output().is_err() {
+            eprintln!("skipping: glslangValidator is not on PATH");
+            return;
+        }
+        let scratch = crate::core::test_kits::unique_temp_dir("ce_wgpu_fx");
+        let opengl_compiles = |glsl: &str| {
+            let file = scratch.join("shader.frag");
+            std::fs::write(&file, glsl).unwrap();
+            std::process::Command::new("glslangValidator").arg(&file).output().unwrap().status.success()
+        };
+        let directory = std::path::Path::new(&root).join("../shaders/fx");
+        let read = |name: &str| {
+            std::fs::read(directory.join(name)).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).map_err(|error| error.to_string())
+        };
+        let (mut validated, mut failures) = (0usize, Vec::new());
+        let mut files: Vec<String> = std::fs::read_dir(&directory)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        let mut runs: Vec<(&str, &[(&str, &str)])> = files.iter().map(|file| (file.as_str(), &[][..])).collect();
+        runs.push(("chicago_shader.psh", &[("USE_CUBE", "0")]));
+        runs.push(("chicago_shader.psh", &[("USE_CUBE", "1")]));
+        let mut opengl = 0;
+        for (file, defines) in runs {
+            match translate_fx(file, "#version 330\n", defines, read) {
+                Ok(shader) if opengl_compiles(&shader.entry("vec4(0.0)")) => opengl += 1,
+                _ => continue,
+            }
+            let glsl = match translate_fx_for(Target::Wgpu450, file, "", defines, read) {
+                Ok(shader) => shader.entry("vec4(0.0)"),
+                Err(error) => {
+                    failures.push(format!("{file}: {error}"));
+                    continue;
+                }
+            };
+            match crate::core::hlsl::wgpu_tests::naga_check(&glsl, crate::core::hlsl::emit::Stage::Pixel) {
+                Ok(_) => validated += 1,
+                Err(error) => failures.push(format!("{file}: {}", error.lines().take(3).collect::<Vec<_>>().join(" "))),
+            }
+        }
+        eprintln!("NOTE CE WGPU {validated} of {opengl} OpenGL-compiling stages validated ({} files), {} failed", files.len(), failures.len());
+        assert!(validated > 0, "nothing translated under {}", directory.display());
+        assert!(failures.is_empty(), "{} failed:\n{}", failures.len(), failures.join("\n"));
     }
 }

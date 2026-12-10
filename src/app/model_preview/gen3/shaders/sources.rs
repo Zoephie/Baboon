@@ -6,7 +6,7 @@ use super::definition::{Gen3Definition, VERTEX_SKINNED, entry_functions, read_h3
 use super::dialect::RenderMethodDialect;
 use super::pass::{Gen3Pass, SCREEN_VERTEX, pass_of};
 use super::{Preprocessor, Stage, TagSource, Translated, parse};
-use crate::core::hlsl::emit::{TranslateOptions, translate};
+use crate::core::hlsl::emit::{Backend, TranslateOptions, translate};
 use crate::core::hlsl::parse::Program;
 use crate::core::hlsl::pre::Lines;
 use std::collections::HashMap;
@@ -124,6 +124,7 @@ impl Gen3Sources {
         vertex_type: usize,
         stage: Stage,
         own_albedo: bool,
+        target: TranslateOptions<'_>,
     ) -> Result<Translated, String> {
         let mut defines = base_defines(self.dialect, vertex_type, stage);
         defines.push(("entry_point".to_owned(), entry.to_owned()));
@@ -138,7 +139,8 @@ impl Gen3Sources {
         ));
         let main = format!("#include \"{}\"\n", definition.source_file);
         let (vertex, pixel) = entry_functions(self.dialect, entry);
-        self.compile(
+        self.compile_for(
+            target,
             &defines,
             &main,
             if stage == Stage::Vertex {
@@ -157,7 +159,20 @@ impl Gen3Sources {
         entry: &str,
         stage: Stage,
     ) -> Result<Translated, String> {
-        translate(&self.program(defines, main)?, entry, stage, &TranslateOptions::default())
+        self.compile_for(TranslateOptions::default(), defines, main, entry, stage)
+    }
+
+    /// [`Self::compile`] with `target`'s backend and sampler states.
+    fn compile_for(
+        &mut self,
+        target: TranslateOptions<'_>,
+        defines: &[(String, String)],
+        main: &str,
+        entry: &str,
+        stage: Stage,
+    ) -> Result<Translated, String> {
+        let options = TranslateOptions { backend: target.backend, sampler_states: target.sampler_states, ..TranslateOptions::default() };
+        translate(&self.program(defines, main)?, entry, stage, &options)
     }
 
     /// [`Self::compile`], with the vertex inputs `integer_inputs` names fed
@@ -220,7 +235,7 @@ impl Gen3Sources {
         definition: &Gen3Definition,
         options: &[usize],
     ) -> Result<Arc<Gen3Pass>, String> {
-        let (vertex, pixel) = self.stages(definition, options, "default", VERTEX_SKINNED, false)?;
+        let (vertex, pixel) = self.stages(definition, options, "default", VERTEX_SKINNED, false, TranslateOptions::default())?;
         let mut pass = pass_of(vertex, pixel);
         SCREEN_VERTEX.clone_into(&mut pass.vertex);
         pass.fullscreen = true;
@@ -236,7 +251,7 @@ impl Gen3Sources {
         entry: &str,
         vertex_type: usize,
     ) -> Result<Gen3Pass, String> {
-        let (vertex, pixel) = self.stages(definition, options, entry, vertex_type, false)?;
+        let (vertex, pixel) = self.stages(definition, options, entry, vertex_type, false, TranslateOptions::default())?;
         Ok(pass_of(vertex, pixel))
     }
 
@@ -251,7 +266,26 @@ impl Gen3Sources {
         entry: &str,
         vertex_type: usize,
     ) -> Result<(Translated, Translated), String> {
-        self.stages(definition, options, entry, vertex_type, false)
+        self.stages(definition, options, entry, vertex_type, false, TranslateOptions::default())
+    }
+
+    /// [`Self::translate_entry`]'s two stages for `backend`, with
+    /// `sampler_states` ([`TranslateOptions::sampler_states`]), as translated
+    /// (before any of [`pass_of`]'s OpenGL patches): what the scenario
+    /// preview's wgpu passes start from.
+    // The scenario preview's pass assembly (Phase 2) calls it; until then, the wgpu sweep.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn translate_entry_for(
+        &mut self,
+        backend: Backend,
+        sampler_states: &[(&str, u32)],
+        definition: &Gen3Definition,
+        options: &[usize],
+        entry: &str,
+        vertex_type: usize,
+    ) -> Result<(Translated, Translated), String> {
+        let target = TranslateOptions { backend, sampler_states, ..TranslateOptions::default() };
+        self.stages(definition, options, entry, vertex_type, false, target)
     }
 
     fn stages(
@@ -261,6 +295,7 @@ impl Gen3Sources {
         entry: &str,
         vertex_type: usize,
         own_albedo: bool,
+        target: TranslateOptions<'_>,
     ) -> Result<(Translated, Translated), String> {
         let vertex = self.stage(
             definition,
@@ -269,6 +304,7 @@ impl Gen3Sources {
             vertex_type,
             Stage::Vertex,
             own_albedo,
+            target,
         )?;
         let pixel_type = definition.pixel_vertex_type;
         let pixel = self.stage(
@@ -278,6 +314,7 @@ impl Gen3Sources {
             pixel_type,
             Stage::Pixel,
             own_albedo,
+            target,
         )?;
         Ok((vertex, pixel))
     }
@@ -309,7 +346,7 @@ impl Gen3Sources {
             return pass.clone().map_err(|error| error.to_string());
         }
         let pass = self
-            .stages(definition, options, entry, VERTEX_SKINNED, own_albedo)
+            .stages(definition, options, entry, VERTEX_SKINNED, own_albedo, TranslateOptions::default())
             .map(|(vertex, pixel)| Arc::new(pass_of(vertex, pixel)))
             .map_err(Arc::<str>::from);
         self.passes.insert(key, pass.clone());

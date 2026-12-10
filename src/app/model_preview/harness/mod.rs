@@ -15,6 +15,7 @@ mod gl_state;
 pub(in crate::app::model_preview) mod counters;
 pub(in crate::app::model_preview) mod frame_cost;
 pub(in crate::app::model_preview) mod kit;
+mod wgpu_sweeps;
 
 /// Why [`gl::link::link`](super::gl::link::link) refused a vertex and pixel
 /// pair, split for a sweep's report.
