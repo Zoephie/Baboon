@@ -380,6 +380,10 @@ struct Prepared {
     instances: Range<u32>,
     /// The material's blend constant, if it has one.
     blend_constant: Option<[f64; 4]>,
+    /// The draw's storage group, when its pass reads storage buffers (the
+    /// layout's group 2 then has their bindings; else the shared empty
+    /// group is bound).
+    storage: Option<wgpu::BindGroup>,
 }
 
 /// A full-screen stage ready to record.
@@ -577,7 +581,15 @@ fn prepare_batch(
         };
         slots.push(resolved);
     }
-    let layout = caches.shaders.standard_layout_for(gpu, &kinds, unfilterable);
+    // The storage buffers the pass reads: its interface's, or as many as a
+    // WGSL pass's material gives.
+    let storage = material.draw_storage(stage.entry, &draw);
+    let wanted = batch.pass.interface.as_ref().map_or(storage.len(), |interface| interface.buffers.len());
+    if storage.len() < wanted {
+        stats.error(format!("stage {}: a pass reads {wanted} storage buffers, its material gives {}", stage.name, storage.len()));
+        return None;
+    }
+    let layout = caches.shaders.standard_layout_with(gpu, &kinds, unfilterable, wanted as u32);
     let key = key_with_layout(&batch.key, unfilterable);
     let pipeline = if caches.pipelines.peek(&key).is_some() {
         pipeline(caches, &key, stats, PipelineDesc::default)?
@@ -637,6 +649,14 @@ fn prepare_batch(
         layout: &layout.groups[1],
         entries: &entries,
     });
+    let storage = (wanted > 0).then(|| {
+        let entries: Vec<wgpu::BindGroupEntry<'_>> = storage[..wanted]
+            .iter()
+            .enumerate()
+            .map(|(i, data)| wgpu::BindGroupEntry { binding: i as u32, resource: data.buffer(&gpu.device).as_entire_binding() })
+            .collect();
+        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("pass storage"), layout: &layout.groups[2], entries: &entries })
+    });
     let block = material.draw_block(stage.entry, &draw).unwrap_or_else(|| {
         let mut block = inputs.header.to_vec();
         block.extend_from_slice(&material.draw_uniforms(stage.entry, &draw));
@@ -655,6 +675,7 @@ fn prepare_batch(
         indices: part.index_start..part.index_start + part.index_count,
         instances: batch.first..batch.first + batch.count,
         blend_constant: material.blend_constant(stage.entry),
+        storage,
     })
 }
 
@@ -703,12 +724,20 @@ fn prepare_full_screen(cx: &Context<'_>, stage: &StageDesc, fragment: crate::app
 }
 
 /// Groups 0, 2 and 3 of a standard layout: the uniform ring at a dynamic
-/// offset, the empty storage group, the records.
-fn shared_groups(gpu: &Gpu, layout: &StandardLayout, uniforms: &wgpu::Buffer, binding_size: u64, records: &wgpu::Buffer) -> [wgpu::BindGroup; 3] {
+/// offset, the empty storage group (`None` where the layout's storage group
+/// has bindings: each draw then binds its own), the records.
+fn shared_groups(
+    gpu: &Gpu,
+    layout: &StandardLayout,
+    uniforms: &wgpu::Buffer,
+    binding_size: u64,
+    records: &wgpu::Buffer,
+    empty_storage: bool,
+) -> (wgpu::BindGroup, Option<wgpu::BindGroup>, wgpu::BindGroup) {
     let make = |label: &str, layout: &wgpu::BindGroupLayout, entries: &[wgpu::BindGroupEntry<'_>]| {
         gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(label), layout, entries })
     };
-    [
+    (
         make(
             "pass uniforms",
             &layout.groups[0],
@@ -721,9 +750,9 @@ fn shared_groups(gpu: &Gpu, layout: &StandardLayout, uniforms: &wgpu::Buffer, bi
                 }),
             }],
         ),
-        make("pass storage", &layout.groups[2], &[]),
+        empty_storage.then(|| make("pass storage", &layout.groups[2], &[])),
         make("instance records", &layout.groups[3], &[wgpu::BindGroupEntry { binding: 0, resource: records.as_entire_binding() }]),
-    ]
+    )
 }
 
 fn load<T>(clear: Option<T>) -> wgpu::LoadOp<T> {
@@ -818,12 +847,12 @@ pub fn run_frame(
     let records = caches.meshes.frame.write_records(gpu, &plan.records).clone();
     let uniforms = caches.meshes.frame.uniforms.buffer().cloned();
     let binding_size = caches.meshes.frame.uniforms.binding_size();
-    let mut shared: HashMap<usize, [wgpu::BindGroup; 3]> = HashMap::new();
+    let mut shared: HashMap<usize, (wgpu::BindGroup, Option<wgpu::BindGroup>, wgpu::BindGroup)> = HashMap::new();
     if let Some(uniforms) = &uniforms {
         for draw in draws.iter().flatten() {
             shared
                 .entry(Arc::as_ptr(&draw.layout) as usize)
-                .or_insert_with(|| shared_groups(gpu, &draw.layout, uniforms, binding_size, &records));
+                .or_insert_with(|| shared_groups(gpu, &draw.layout, uniforms, binding_size, &records, draw.storage.is_none()));
         }
     }
 
@@ -915,10 +944,11 @@ pub fn run_frame(
                 constant = wanted;
             }
             pass.set_pipeline(&draw.pipeline);
-            pass.set_bind_group(UNIFORM_GROUP, &groups[0], &[draw.offset]);
+            let Some(storage) = draw.storage.as_ref().or(groups.1.as_ref()) else { continue };
+            pass.set_bind_group(UNIFORM_GROUP, &groups.0, &[draw.offset]);
             pass.set_bind_group(TEXTURE_GROUP, &draw.textures, &[]);
-            pass.set_bind_group(STORAGE_GROUP, &groups[1], &[]);
-            pass.set_bind_group(INSTANCE_GROUP, &groups[2], &[]);
+            pass.set_bind_group(STORAGE_GROUP, storage, &[]);
+            pass.set_bind_group(INSTANCE_GROUP, &groups.2, &[]);
             pass.set_vertex_buffer(0, draw.mesh.vertices.slice(..));
             pass.set_index_buffer(draw.mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(draw.indices.clone(), 0, draw.instances.clone());
@@ -1936,20 +1966,20 @@ mod gpu_gates {
         assert!(merged_draws < draws, "merged draws fewer");
     }
 
-    /// A plain material with its own blend constant.
+    /// A plain white material with its own blend constant.
     struct OwnConstant([f64; 4]);
 
     impl MaterialPasses for OwnConstant {
         fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<crate::app::model_preview::next::scene::PassRef> {
-            PlainMaterial::new([1.0, 0.0, 0.0, 1.0]).pass(entry, vertex)
+            PlainMaterial::new([1.0; 4]).pass(entry, vertex)
         }
 
         fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
-            PlainMaterial::new([1.0, 0.0, 0.0, 1.0]).textures(entry)
+            PlainMaterial::new([1.0; 4]).textures(entry)
         }
 
         fn uniforms(&self, entry: EntryName) -> Vec<u8> {
-            PlainMaterial::new([1.0, 0.0, 0.0, 1.0]).uniforms(entry)
+            PlainMaterial::new([1.0; 4]).uniforms(entry)
         }
 
         fn blend_constant(&self, entry: EntryName) -> Option<[f64; 4]> {
@@ -1958,9 +1988,11 @@ mod gpu_gates {
         }
     }
 
-    /// A red box drawn with colour = constant (`Constant`, `Zero`): green
-    /// under the stage's constant, black (wgpu's 0) without one, blue where
-    /// the material's own constant replaces the stage's.
+    /// A white box drawn with colour = source × constant (`Constant`,
+    /// `Zero`): green under the stage's constant, black (wgpu's 0) without
+    /// one, blue where the material's own constant replaces the stage's.
+    /// (The box must be white: a red one times green is black whatever the
+    /// constant, which is how this gate once failed with every case black.)
     #[test]
     fn a_stage_blend_constant_is_what_constant_blends_read() {
         let Some(gpu) = gpu() else { return };
@@ -1990,12 +2022,109 @@ mod gpu_gates {
             pixel(&read_back_rgba8(&gpu, &out.ldr), SIZE[0] / 2, SIZE[1] / 2)
         };
         let green = [0.0, 1.0, 0.0, 1.0];
-        let set = run(&mut caches, material([1.0, 0.0, 0.0, 1.0]), Some(green));
-        let unset = run(&mut caches, material([1.0, 0.0, 0.0, 1.0]), None);
+        let set = run(&mut caches, material([1.0; 4]), Some(green));
+        let unset = run(&mut caches, material([1.0; 4]), None);
         let own = run(&mut caches, MaterialEntry { passes: Arc::new(OwnConstant([0.0, 0.0, 1.0, 1.0])) }, Some(green));
         println!("stage constant {set:?}, none {unset:?}, the material's own {own:?}");
-        assert!(set[1] > 200 && set[0] < 30 && set[2] < 30, "the stage's constant (green): {set:?}");
+        // The plain pass shades the face toward the eye by 0.72 (sRGB 222).
+        assert!(set[1] > 150 && set[0] < 30 && set[2] < 30, "the stage's constant (green): {set:?}");
         assert!(unset.iter().take(3).all(|&c| c < 30), "no constant: wgpu's 0 (black): {unset:?}");
-        assert!(own[2] > 200 && own[0] < 30 && own[1] < 30, "the material's constant (blue): {own:?}");
+        assert!(own[2] > 150 && own[0] < 30 && own[1] < 30, "the material's constant (blue): {own:?}");
+    }
+
+    /// A WGSL pass that colours by `colour[0]` of a storage buffer in the
+    /// storage group, its interface naming that one buffer.
+    struct StorageColour {
+        vertex: crate::app::model_preview::next::cache::shaders::ShaderStage,
+        fragment: crate::app::model_preview::next::cache::shaders::ShaderStage,
+        storage: Option<crate::app::model_preview::next::scene::StorageData>,
+    }
+
+    const STORAGE_COLOUR_WGSL: &str = r"
+struct Draw { view_proj: mat4x4<f32>, eye: vec4<f32>, params: vec4<f32> };
+@group(0) @binding(0) var<uniform> draw: Draw;
+@group(2) @binding(0) var<storage, read> colour: array<vec4<f32>>;
+struct Record { row0: vec4<f32>, row1: vec4<f32>, row2: vec4<f32>, fade: vec4<f32>, ids: vec4<u32> };
+@group(3) @binding(0) var<storage, read> records: array<Record>;
+@vertex fn vs(@location(0) p: vec3<f32>, @builtin(instance_index) i: u32) -> @builtin(position) vec4<f32> {
+    let r = records[i];
+    let q = vec4<f32>(p, 1.0);
+    var c = draw.view_proj * vec4<f32>(dot(r.row0, q), dot(r.row1, q), dot(r.row2, q), 1.0);
+    if (draw.params.x > 0.5) { c.z = (c.z + c.w) * 0.5; }
+    c.y = -c.y;
+    return c;
+}
+@fragment fn fs() -> @location(0) vec4<f32> { return colour[0]; }
+";
+
+    impl StorageColour {
+        fn new(rgba: Option<[f32; 4]>) -> Self {
+            use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+            let source: Arc<str> = Arc::from(STORAGE_COLOUR_WGSL);
+            let stage = |entry: &str| ShaderStage { label: "storage colour", source: StageSource::Wgsl(source.clone()), entry: entry.to_owned() };
+            let storage = rgba.map(|c| {
+                let bytes: Vec<u8> = c.iter().flat_map(|v| v.to_le_bytes()).collect();
+                crate::app::model_preview::next::scene::StorageData::new(Arc::from(bytes))
+            });
+            Self { vertex: stage("vs"), fragment: stage("fs"), storage }
+        }
+    }
+
+    impl MaterialPasses for StorageColour {
+        fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<crate::app::model_preview::next::scene::PassRef> {
+            let _ = vertex;
+            let interface = crate::core::shader_interface::WgpuInterface {
+                buffers: vec![crate::core::shader_interface::StorageBinding { name: "colour".into(), binding: 0 }],
+                ..Default::default()
+            };
+            (entry == plain::MATERIAL).then(|| crate::app::model_preview::next::scene::PassRef {
+                vertex: self.vertex.id(),
+                fragment: Some(self.fragment.id()),
+                layout: crate::app::model_preview::next::scene::VertexLayout::plain().id(),
+                interface: Some(Arc::new(interface)),
+                state: plain::opaque_state(),
+            })
+        }
+
+        fn stage(&self, id: crate::app::model_preview::next::gpu::ShaderId) -> Option<crate::app::model_preview::next::cache::shaders::ShaderStage> {
+            [&self.vertex, &self.fragment].into_iter().find(|s| s.id() == id).cloned()
+        }
+
+        fn draw_storage(&self, entry: EntryName, draw: &crate::app::model_preview::next::scene::DrawContext<'_>) -> Vec<crate::app::model_preview::next::scene::StorageData> {
+            let _ = (entry, draw);
+            self.storage.iter().cloned().collect()
+        }
+    }
+
+    /// A material's storage buffer reaches its pass (group 2): the box is
+    /// the buffer's green, then its blue from a second material. Control: a
+    /// material that gives no buffer to a pass naming one is not drawn (the
+    /// background stays) and the frame says why.
+    #[test]
+    fn a_materials_storage_buffer_is_what_its_pass_reads() {
+        let Some(gpu) = gpu() else { return };
+        let out = targets(&gpu);
+        let mut caches = ResourceCaches::new(&gpu, Budget::UNLIMITED);
+        let view = ahead();
+        let run = |caches: &mut ResourceCaches, rgba: Option<[f32; 4]>| {
+            let scene = Scene {
+                materials: vec![MaterialEntry { passes: Arc::new(StorageColour::new(rgba)) }],
+                meshes: vec![cube(MaterialId(0), PartKind::Opaque, 2.0)],
+                instances: vec![place(0, scale_translation(1.0, [5.0, 0.0, 0.0]), 0)],
+                ..Scene::default()
+            };
+            let frame = FrameDesc { stages: vec![colour_stage("storage", DrawableTags::ALL, true), encode_stage()], ..FrameDesc::default() };
+            let stats = frame_once(&gpu, caches, &scene, &frame, &view, &cull(&scene, &view, None), &out);
+            (pixel(&read_back_rgba8(&gpu, &out.ldr), SIZE[0] / 2, SIZE[1] / 2), stats)
+        };
+        let (green, stats) = run(&mut caches, Some([0.0, 1.0, 0.0, 1.0]));
+        let (blue, _) = run(&mut caches, Some([0.0, 0.0, 1.0, 1.0]));
+        let (none, refused) = run(&mut caches, None);
+        println!("storage: green {green:?} ({} draws), blue {blue:?}, none {none:?} errors {:?}", stats.draws, refused.errors);
+        assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+        assert!(green[1] > 200 && green[0] < 30 && green[2] < 30, "the buffer's green: {green:?}");
+        assert!(blue[2] > 200 && blue[0] < 30 && blue[1] < 30, "the second material's blue: {blue:?}");
+        assert!(none[1] < 100 && none[2] < 100, "control: not drawn without its buffer: {none:?}");
+        assert!(refused.errors.iter().any(|e| e.contains("storage buffers")), "{:?}", refused.errors);
     }
 }

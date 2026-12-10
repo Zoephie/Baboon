@@ -561,7 +561,7 @@ use crate::app::model_preview::next::scene::{
 use crate::app::model_preview::next::stages::{ClearValues, StageDesc, TargetRef};
 
 /// Flare quads, drawn only by the flare stages.
-pub const FLARE: DrawableTags = DrawableTags(1 << 12);
+pub const FLARE: DrawableTags = DrawableTags::FLARE;
 /// The occlusion resolve, into the occlusion target.
 pub const FLARE_RESOLVE: EntryName = EntryName("halo3_flare_resolve");
 /// Reflection 0, added into the lit target.

@@ -64,7 +64,40 @@ impl DrawableTags {
     pub const DECAL_LIT: DrawableTags = DrawableTags(1 << 7);
     /// Patchy fog's sheets, drawn in the transparents' sort (B-8).
     pub const PATCHY_FOG: DrawableTags = DrawableTags(1 << 8);
+    /// Halo 3's caster mirrors, drawn only by shadow-generate stages (B-7).
+    pub const SHADOW_CASTER: DrawableTags = DrawableTags(1 << 9);
+    /// Halo 3's shadow boxes, drawn only by shadow-apply stages (B-7).
+    pub const SHADOW_VOLUME: DrawableTags = DrawableTags(1 << 10);
+    /// Halo 3's expensive lights' volumes (B-7).
+    pub const LIGHT_VOLUME: DrawableTags = DrawableTags(1 << 11);
+    /// Halo 3's flare quads (B-7).
+    pub const FLARE: DrawableTags = DrawableTags(1 << 12);
+    /// Halo 3's bump-modulating post-albedo decals' second draw (B-8).
+    /// It was `1 << 9` beside the caster mirrors' `1 << 9`, so the decal
+    /// bump stage gathered every mirror; every bit is named here now.
+    pub const DECAL_BUMP: DrawableTags = DrawableTags(1 << 13);
+    /// What a level's rig adds only for its own stages: never drawn by the
+    /// frame's stages, never picked.
+    pub const RIG: DrawableTags =
+        Self::SHADOW_CASTER.union(Self::SHADOW_VOLUME).union(Self::LIGHT_VOLUME).union(Self::FLARE);
     pub const ALL: DrawableTags = DrawableTags(u32::MAX);
+    /// Every named bit, for the test that keeps them apart.
+    pub const NAMED: [DrawableTags; 14] = [
+        Self::STRUCTURE,
+        Self::INSTANCE,
+        Self::SKY,
+        Self::OBJECT,
+        Self::DECAL,
+        Self::WATER,
+        Self::DECORATOR,
+        Self::DECAL_LIT,
+        Self::PATCHY_FOG,
+        Self::SHADOW_CASTER,
+        Self::SHADOW_VOLUME,
+        Self::LIGHT_VOLUME,
+        Self::FLARE,
+        Self::DECAL_BUMP,
+    ];
 
     pub const fn union(self, other: DrawableTags) -> DrawableTags {
         DrawableTags(self.0 | other.0)
@@ -217,6 +250,20 @@ mod tests {
     use super::*;
     use crate::app::model_preview::next::camera::FreeCamera;
     use blam_tags::math::RealPoint3d;
+
+    /// Every named tag is one bit and no two share it (the decal bump bit
+    /// once sat on the caster mirrors'); the rig's set holds only the rig's.
+    #[test]
+    fn drawable_tag_bits_are_apart() {
+        let mut seen = 0u32;
+        for tag in DrawableTags::NAMED {
+            assert_eq!(tag.0.count_ones(), 1, "{tag:?}");
+            assert_eq!(seen & tag.0, 0, "{tag:?} shares a bit");
+            seen |= tag.0;
+        }
+        assert!(!DrawableTags::RIG.intersects(DrawableTags::DECAL_BUMP.union(DrawableTags::OBJECT).union(DrawableTags::STRUCTURE)));
+        assert!(DrawableTags::RIG.intersects(DrawableTags::FLARE));
+    }
 
     #[test]
     fn drawable_tags_are_distinct_bits() {

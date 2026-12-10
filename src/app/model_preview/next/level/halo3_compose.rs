@@ -14,6 +14,17 @@
 //!    runtime decals (albedo pass 0, static lighting pass 1), decorators
 //!    (the albedo stage's first draw), patchy fog (in the transparents'
 //!    sort).
+//! 3. B-7's lighting rig ([`Halo3LightingRig`]) over everything above:
+//!    caster mirrors, shadow boxes, expensive-light volumes and flare quads
+//!    as a layer, and per view ([`Halo3Frame::per_view`]) its stages: per
+//!    caster a shadow map and its apply (`c_lightmap_shadows_view::render`,
+//!    Ares `render/render_lightmap_shadows.cpp`), per expensive light its
+//!    shadow map and volume (`c_lights_view`, `render/render_lights.cpp`),
+//!    and the flares' occlusion resolve and draw; the rig's three targets
+//!    after the frame's own ([`Halo3Frame::targets`]). The lights' scale is
+//!    `m_light_intensity_scale = illum_render_scale × g_render_light_intensity
+//!    (1) × scripted (1)` (Ares `render_view.inl:143`, set from
+//!    `get_illum_render_scale` in `render_player_view.cpp:1109`).
 //!
 //! The host draws an immutable `Arc<LevelScene>`, so what changes each
 //! frame changes through interior mutability: the level state's view
@@ -42,12 +53,16 @@ use crate::app::model_preview::next::games::halo3::level_frame::{
     Halo3LayerMaterials, Halo3LevelState, Halo3Scene, Halo3Slot, LevelSource, STATIC_LIGHTING, TRANSPARENT, halo3_view_projection,
     layer_targets,
 };
-use crate::app::model_preview::next::games::halo3::materials::LIT;
+use crate::app::model_preview::next::games::halo3::materials::{Halo3LevelObjectState, LIT};
 use crate::app::model_preview::next::games::halo3::object_frame::Halo3ObjectMeshes;
 use crate::app::model_preview::next::games::halo3::objects::{
     Halo3ObjectInputs, Halo3ObjectModel, PlacedObjects, halo3_level_objects, halo3_place_object_meshes,
 };
+use crate::app::model_preview::next::games::halo3::flares::{Halo3Flares, halo3_flare_sources};
+use crate::app::model_preview::next::games::halo3::lights::{Halo3Lights, LightCaps, halo3_level_lights, structure_marker_light_palettes_load};
+use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
+use crate::app::model_preview::next::games::halo3::shadows::{Halo3LightingRig, RigFrame, RigTargets, ShadowSettings};
 use crate::app::model_preview::next::games::halo3::sky;
 use crate::app::model_preview::next::games::halo3::transparents::{
     Layer, PatchyFog, PatchyFogGlobals, PatchyFogSetting, PatchyFogWeighted, patchy_fog_constants, patchy_fog_layer,
@@ -57,7 +72,7 @@ use crate::app::model_preview::next::gpu::ShaderId;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::{DrawableTags, EntryName, MaterialPasses, PassRef, RegionMask, Scene, VertexKind};
 use crate::app::model_preview::next::scene::mesh::MeshId;
-use crate::app::model_preview::next::stages::StageDesc;
+use crate::app::model_preview::next::stages::{StageDesc, TargetDesc};
 
 /// Drawables of each kind in a scene (instances by tag).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -173,6 +188,31 @@ pub struct Halo3Frame {
     /// own view; expensive lights), added to the frame at their slots by
     /// `LevelScene::frame` from the level view's last view.
     pub per_view: Vec<PerViewStages>,
+    /// Targets the per-view stages draw into, appended to the frame's own
+    /// when it has exactly the count given (the rig's: object shadow, light
+    /// shadow, flare occlusion after `halo3_frame`'s seven).
+    pub targets: Option<(u32, Vec<TargetDesc>)>,
+}
+
+/// The lighting rig and what its stages are made from each view.
+pub struct LevelRig {
+    pub rig: Halo3LightingRig,
+    pub objects: Halo3LevelObjects,
+    pub lights: Halo3Lights,
+    pub flares: Halo3Flares,
+    /// The scene index of the rig layer's first instance.
+    pub base: u32,
+}
+
+impl LevelRig {
+    /// This view's rig stages: shadows (default throttles), expensive
+    /// lights at the view's light scale, flares.
+    pub fn stages(&self, view: &View, state: &Halo3LevelState) -> Vec<(Halo3Slot, StageDesc)> {
+        let caps = LightCaps { intensity_scale: state.view().camera_fx.illum_scale(), ..LightCaps::default() };
+        let shadows = ShadowSettings::default();
+        let frame = RigFrame { objects: &self.objects, lights: &self.lights, view, shadows: &shadows, caps: &caps, flares: true };
+        self.rig.frame_stages(self.base, &frame)
+    }
 }
 
 /// A source of per-view stages (see [`Halo3Frame::per_view`]).
@@ -231,6 +271,8 @@ pub struct Halo3Composed {
     pub shaders: Vec<ShaderStage>,
     /// What was left out, and why.
     pub notes: Vec<String>,
+    /// The lighting rig, also captured by `frame.per_view`.
+    pub rig: Option<Arc<LevelRig>>,
 }
 
 fn add(scene: &mut Halo3Scene, layer: Layer, notes: &mut Vec<String>) {
@@ -256,9 +298,13 @@ pub fn compose_halo3_layers(
     let objects = halo3_level_objects(level, &Halo3ObjectInputs { lighting: &lighting, cubemaps: &cubemaps }, &mut provider);
     out.notes.extend(objects.warnings.iter().cloned());
     let first_material = scene.scene.materials.len();
+    let (first_instance, first_mesh) = (scene.scene.instances.len() as u32, scene.scene.meshes.len() as u32);
     {
         let mut shaders = Halo3Shaders::new(&tag_source);
-        let mut meshes = Halo3ObjectMeshes::new(&tag_source, &mut shaders, DepthConvention::Direct, Some(Arc::from(objects.lights.clone())));
+        // Each object's change colours, sphere and device values reach its
+        // draws through its instance's pick id (B-5's shared materials).
+        let mut meshes = Halo3ObjectMeshes::new(&tag_source, &mut shaders, DepthConvention::Direct, Some(Arc::from(objects.lights.clone())))
+            .with_objects(Halo3LevelObjectState::of(&objects));
         let mut build = |s: &mut Scene, m: &Halo3ObjectModel, r: &RegionMask| -> Vec<(MeshId, [f32; 12])> { meshes.build(s, m, r) };
         out.placed = halo3_place_object_meshes(&mut scene.scene, &objects, &mut build);
         out.notes.extend(meshes.notes.iter().cloned());
@@ -266,7 +312,7 @@ pub fn compose_halo3_layers(
     for entry in &mut scene.scene.materials[first_material..] {
         entry.passes = Arc::new(ObjectEntries { inner: Arc::clone(&entry.passes) });
     }
-    scene.layers.push("halo3 objects");
+    scene.record_span("halo3 objects", first_instance, first_mesh);
 
     // 2. B-8's layers.
     let targets = layer_targets();
@@ -310,6 +356,24 @@ pub fn compose_halo3_layers(
     }
     out.notes.extend(materials.failures.iter().cloned());
     out.shaders = std::mem::take(&mut materials.stages);
+
+    // 3. B-7's lighting rig, over every caster above.
+    let (palettes, palette_warnings) = structure_marker_light_palettes_load(level, &mut provider);
+    out.notes.extend(palette_warnings);
+    let lights = halo3_level_lights(level, &palettes, Some(&objects), &mut provider);
+    out.notes.extend(lights.warnings.iter().cloned());
+    let flares = halo3_flare_sources(level, &objects, &lights, 0.0, &mut provider);
+    out.notes.extend(flares.warnings.iter().cloned());
+    let targets = RigTargets::halo3();
+    let base_targets = targets.base;
+    let mut rig = Halo3LightingRig::new(&scene.scene, &objects, &lights, &flares, &tag_source, targets);
+    let base = scene.scene.instances.len() as u32;
+    scene.add_layer(rig.take_layer());
+    let rig = Arc::new(LevelRig { rig, objects, lights, flares, base });
+    out.frame.targets = Some((base_targets, RigTargets::descs()));
+    let (made, state) = (Arc::clone(&rig), Arc::clone(state));
+    out.frame.per_view.push(Box::new(move |view: &View| made.stages(view, &state)));
+    out.rig = Some(rig);
     out
 }
 

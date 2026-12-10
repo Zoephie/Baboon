@@ -51,7 +51,7 @@ impl ShaderStage {
 /// The bind group layouts of a pass under the binding convention.
 pub struct StandardLayout {
     /// Groups 0 (uniform block, dynamic offset), 1 (textures and
-    /// samplers), 2 (storage, empty here) and 3 (instance records).
+    /// samplers), 2 (storage buffers, when the pass reads any) and 3 (instance records).
     pub groups: [Arc<wgpu::BindGroupLayout>; 4],
 }
 
@@ -59,7 +59,7 @@ pub struct StandardLayout {
 #[derive(Default)]
 pub struct ShaderCache {
     stages: HashMap<ShaderId, ShaderStage>,
-    layouts: HashMap<(Vec<TextureKind>, u64), Arc<StandardLayout>>,
+    layouts: HashMap<(Vec<TextureKind>, u64, u32), Arc<StandardLayout>>,
     full_screen: HashMap<usize, Arc<wgpu::BindGroupLayout>>,
 }
 
@@ -93,7 +93,13 @@ impl ShaderCache {
     /// sampler) when bit `i` of `unfilterable` is set: a depth target or a
     /// 32-bit float target sampled as a material texture. Made on first use.
     pub fn standard_layout_for(&mut self, gpu: &Gpu, textures: &[TextureKind], unfilterable: u64) -> Arc<StandardLayout> {
-        let key = (textures.to_vec(), unfilterable);
+        self.standard_layout_with(gpu, textures, unfilterable, 0)
+    }
+
+    /// [`Self::standard_layout_for`] with `storage` read-only storage
+    /// buffers in group 2 (bindings 0..storage).
+    pub fn standard_layout_with(&mut self, gpu: &Gpu, textures: &[TextureKind], unfilterable: u64, storage: u32) -> Arc<StandardLayout> {
+        let key = (textures.to_vec(), unfilterable, storage);
         if let Some(found) = self.layouts.get(&key) {
             return found.clone();
         }
@@ -151,7 +157,15 @@ impl ShaderCache {
             })
             .collect();
         let texture_group = make("pass textures", &texture_entries);
-        let storage = make("pass storage", &[]);
+        let storage_entries: Vec<wgpu::BindGroupLayoutEntry> = (0..storage)
+            .map(|binding| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            })
+            .collect();
+        let storage = make("pass storage", &storage_entries);
         let records = make(
             "instance records",
             &[wgpu::BindGroupLayoutEntry {

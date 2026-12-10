@@ -184,6 +184,17 @@ pub trait MaterialPasses: Send + Sync {
         self.uniforms(entry)
     }
 
+    /// The read-only storage buffers one draw of `entry` binds in the
+    /// storage group (`STORAGE_GROUP`), buffer `i` at binding `i`: a
+    /// translated pass's `ByteAddressBuffer`s in its interface's order
+    /// (`WgpuInterface::buffers`), or a WGSL pass's own. None by default; a
+    /// pass whose interface names more than the material gives is not
+    /// drawn (an error in the frame's stats).
+    fn draw_storage(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<StorageData> {
+        let _ = (entry, draw);
+        Vec::new()
+    }
+
     /// The blend constant `entry`'s draws blend with
     /// (`BlendFactor::Constant`, e.g. a decal's `to_constant` alpha); `None`
     /// takes the stage's ([`StageDesc::blend_constant`](crate::app::model_preview::next::stages::StageDesc::blend_constant)).
@@ -201,6 +212,42 @@ pub trait MaterialPasses: Send + Sync {
     /// (`add_element`'s `offset`, Ares `render_transparents.cpp:160`).
     fn sort_offset(&self) -> f32 {
         0.0
+    }
+}
+
+/// One storage buffer's contents, and the GPU buffer made from them the
+/// first time a draw binds it (kept here, so a material's buffer uploads
+/// once; a scene and its materials belong to one device).
+#[derive(Clone)]
+pub struct StorageData {
+    pub bytes: Arc<[u8]>,
+    gpu: Arc<std::sync::OnceLock<wgpu::Buffer>>,
+}
+
+impl std::fmt::Debug for StorageData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StorageData").field("bytes", &self.bytes.len()).field("uploaded", &self.gpu.get().is_some()).finish()
+    }
+}
+
+impl StorageData {
+    pub fn new(bytes: Arc<[u8]>) -> Self {
+        Self { bytes, gpu: Arc::default() }
+    }
+
+    /// The bytes as a storage buffer, padded to whole words (at least one):
+    /// made on `device` the first time.
+    pub fn buffer(&self, device: &wgpu::Device) -> &wgpu::Buffer {
+        self.gpu.get_or_init(|| {
+            let mut padded = self.bytes.to_vec();
+            padded.resize(padded.len().max(4).next_multiple_of(4), 0);
+            use wgpu::util::DeviceExt as _;
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("material storage"),
+                contents: &padded,
+                usage: wgpu::BufferUsages::STORAGE,
+            })
+        })
     }
 }
 

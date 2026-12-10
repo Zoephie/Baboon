@@ -360,9 +360,9 @@ use crate::app::model_preview::next::scene::{
 use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetRef, TargetSet};
 
 /// Mirrors of the scene's casters, drawn only by shadow-generate stages.
-pub const SHADOW_CASTER: DrawableTags = DrawableTags(1 << 9);
+pub const SHADOW_CASTER: DrawableTags = DrawableTags::SHADOW_CASTER;
 /// Shadow boxes, drawn only by shadow-apply stages.
-pub const SHADOW_VOLUME: DrawableTags = DrawableTags(1 << 10);
+pub const SHADOW_VOLUME: DrawableTags = DrawableTags::SHADOW_VOLUME;
 /// The depth-only pass of a shadow map.
 pub const SHADOW_GENERATE: EntryName = EntryName("halo3_shadow_generate");
 /// The box pass that darkens the lit targets.
@@ -1379,11 +1379,40 @@ mod tests {
         frame
     }
 
-    /// Red of HDR pixel at world `p`.
+    /// Red of HDR pixel at world `p`, which must be on screen (a pixel past
+    /// the right edge would read the next row's first ones).
     fn red_at(shot: &crate::app::model_preview::next::harness::shot::Shot, view: &View, p: [f32; 3]) -> f32 {
         let (pixel, _) = super::super::flares::project(view, p).expect("in front");
+        let on_screen = (0.0..view.size[0] as f32).contains(&pixel[0]) && (0.0..view.size[1] as f32).contains(&pixel[1]);
+        assert!(on_screen, "{p:?} lands at {pixel:?}, off the {:?} screen", view.size);
         let (x, y) = (pixel[0] as usize, pixel[1] as usize);
         crate::app::model_preview::next::gpu::readback::half_to_f32(shot.hdr[(y * view.size[0] as usize + x) * 4])
+    }
+
+    /// `harness::shot::shoot`, redrawn until a frame drew with no pipeline
+    /// waiting. `shoot` stops once no pipeline is *pending* after a frame,
+    /// which its read-back leaves time for: the workers finish while the
+    /// first frame (which drew nothing but its clears) is read back, and
+    /// that empty frame is returned. Every gate here then read the clear
+    /// colour (0.02) or, against a drawn frame, the whole scene as "added".
+    fn shoot(scene: &Scene, frame: &FrameDesc, view: &View) -> crate::app::model_preview::next::harness::shot::Shot {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        let gpu = crate::app::model_preview::next::harness::device::gpu().expect("a windowless adapter");
+        let targets = crate::app::model_preview::next::gpu::SceneTargets::new(gpu, view.size);
+        let mut caches = ResourceCaches::new(gpu, Budget::UNLIMITED);
+        let visible = crate::app::model_preview::next::scene::cull(scene, view, None);
+        for _ in 0..16 {
+            let shot = crate::app::model_preview::next::harness::shot::shoot_into(gpu, &targets, |encoder| {
+                crate::app::model_preview::next::stages::run_frame(gpu, frame, scene, &visible, &mut caches, view, encoder, &targets)
+            });
+            if shot.stats.draws_waiting == 0 {
+                assert_eq!(shot.stats.pipelines_failed, 0, "{:?}", shot.stats.errors);
+                assert!(shot.stats.draws > 0, "the frame draws");
+                return shot;
+            }
+            caches.pipelines.wait_idle();
+        }
+        panic!("pipelines never finished");
     }
 
     struct Gate {
@@ -1419,8 +1448,10 @@ mod tests {
         let stages: Vec<StageDesc> = g.rig.frame_stages(g.base, &frame_in).into_iter().map(|(_, s)| s).collect();
         assert_eq!(stages.len(), 2, "one caster: generate and apply");
         let under = [0.0, -0.3, 0.0];
-        let open = [3.0, -0.3, 0.0];
-        let shot = crate::app::model_preview::next::harness::shot::shoot(&g.scene, &gate_frame(&g.rig, stages.clone()), &view, view.size);
+        // Beside the box (its half width 0.87), on screen: (3, −0.3, 0)
+        // projected past the right edge (x 275 of 256).
+        let open = [1.5, -0.3, 0.0];
+        let shot = shoot(&g.scene, &gate_frame(&g.rig, stages.clone()), &view);
         println!("shadow gate: errors {:?}, frame textures {}", shot.stats.errors, shot.stats.frame_textures);
         let (dark, light) = (red_at(&shot, &view, under), red_at(&shot, &view, open));
         println!("shadow gate: under the cube {dark}, open ground {light}");
@@ -1432,7 +1463,7 @@ mod tests {
         if let Some(view) = &mut empty[0].view {
             Arc::make_mut(view).visible = Some(VisibleSet { instances: Vec::new(), objects: Vec::new() });
         }
-        let shot = crate::app::model_preview::next::harness::shot::shoot(&g.scene, &gate_frame(&g.rig, empty), &view, view.size);
+        let shot = shoot(&g.scene, &gate_frame(&g.rig, empty), &view);
         let (dark, light) = (red_at(&shot, &view, under), red_at(&shot, &view, open));
         println!("shadow gate control (empty map): under {dark}, open {light}");
         assert!(dark > 0.9 * light, "with nothing in the map nothing is darkened");
@@ -1510,8 +1541,8 @@ mod tests {
             let frame_in = RigFrame { objects: &objects, lights: &lights, view: &view, shadows: &settings, caps: &caps, flares: false };
             let stages: Vec<StageDesc> = g.rig.frame_stages(g.base, &frame_in).into_iter().map(|(_, s)| s).collect();
             assert_eq!(stages.len(), if casting { 2 } else { 1 });
-            let base = crate::app::model_preview::next::harness::shot::shoot(&g.scene, &gate_frame(&g.rig, Vec::new()), &view, view.size);
-            let shot = crate::app::model_preview::next::harness::shot::shoot(&g.scene, &gate_frame(&g.rig, stages), &view, view.size);
+            let base = shoot(&g.scene, &gate_frame(&g.rig, Vec::new()), &view);
+            let shot = shoot(&g.scene, &gate_frame(&g.rig, stages), &view);
             assert!(shot.stats.errors.is_empty(), "{:?}", shot.stats.errors);
             let diff = |p| red_at(&shot, &view, p) - red_at(&base, &view, p);
             added.push((diff(under), diff(lit)));
@@ -1547,7 +1578,9 @@ mod tests {
             brightness: [1.0; 2],
             legacy: false,
         };
-        let open = [2.0, -1.0, 1.0];
+        // On screen with its whole quad (x ≈ 206 of 256, half size ≈ 19
+        // pixels); (2, −1, 1) sat on the right edge.
+        let open = [1.2, -1.0, 1.0];
         let hidden = [0.0, 0.0, 1.0];
         let source = |p: [f32; 3], i: u32| FlareSource { owner: FlareOwner::Light(i), tag: 0, position: p, forward: [1.0, 0.0, 0.0], tint: [1.0; 3], scale: 1.0 };
         let flares = Halo3Flares { tags: vec![tag], sources: vec![source(open, 0), source(hidden, 1)], warnings: Vec::new() };
@@ -1560,8 +1593,8 @@ mod tests {
         let frame_in = RigFrame { objects: &objects, lights: &Default::default(), view: &view, shadows: &settings, caps: &caps, flares: true };
         let stages: Vec<StageDesc> = g.rig.frame_stages(g.base, &frame_in).into_iter().map(|(_, s)| s).collect();
         assert_eq!(stages.len(), 2, "resolve and draw");
-        let base = crate::app::model_preview::next::harness::shot::shoot(&g.scene, &gate_frame(&g.rig, Vec::new()), &view, view.size);
-        let shot = crate::app::model_preview::next::harness::shot::shoot(&g.scene, &gate_frame(&g.rig, stages), &view, view.size);
+        let base = shoot(&g.scene, &gate_frame(&g.rig, Vec::new()), &view);
+        let shot = shoot(&g.scene, &gate_frame(&g.rig, stages), &view);
         assert!(shot.stats.errors.is_empty(), "{:?}", shot.stats.errors);
         let diff = |p| red_at(&shot, &view, p) - red_at(&base, &view, p);
         let (seen, behind) = (diff(open), diff(hidden));

@@ -22,7 +22,10 @@ use blam_tags::game::GameId;
 use eframe::egui;
 
 use super::provider::SourceProvider;
-use super::scene_build::{LevelScene, build_level_scene_with};
+use super::scene_build::{LevelScene, build_level_scene_with, build_odst_level_scene};
+use blam_sim::scenario::scenario_level_assembly_odst::{
+    OdstLevelAssembly, odst_add_script_placed_objects, odst_level_assembly_with, odst_script_facts_load,
+};
 use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 
 /// What to load.
@@ -53,6 +56,29 @@ pub struct LoadedLevel {
     pub elapsed: Duration,
     /// Tags read, in order.
     pub reads: Vec<String>,
+    /// An ODST level's own: its vision mode and VISR classes (O-E), and the
+    /// script-placed objects added when asked.
+    pub odst: Option<OdstLoaded>,
+}
+
+/// What an ODST load keeps beyond Halo 3's assembly.
+pub struct OdstLoaded {
+    pub vision_mode: Option<blam_sim::scenario::scenario_level_assembly_odst::VisionModeInUse>,
+    pub visr_classes: Vec<blam_sim::scenario::scenario_level_assembly_odst::VisrClass>,
+    /// `None` when script-placed objects were not asked for.
+    pub script_placed: Option<blam_sim::scenario::scenario_level_assembly_odst::ScriptPlaced>,
+    pub warnings: Vec<String>,
+}
+
+/// How a level loads beyond what [`LevelRequest`] names.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LevelOptions {
+    /// ODST: add the `not automatically` placements the scenario's scripts
+    /// create (`odst_add_script_placed_objects`; the h100 hub's). Off by
+    /// default: Halo 3's Sapien hides placements that are not placed
+    /// automatically, and no ODST Sapien database exists to say otherwise,
+    /// so a level opens as Sapien would.
+    pub script_placed: bool,
 }
 
 /// What a load sends back.
@@ -85,21 +111,42 @@ pub fn describe_level_error(error: &LevelError) -> String {
 
 /// Load `request` now, on this thread.
 pub fn load_level(request: LevelRequest) -> LevelLoadResult {
+    load_level_with(request, LevelOptions::default())
+}
+
+/// [`load_level`] with `options`.
+pub fn load_level_with(request: LevelRequest, options: LevelOptions) -> LevelLoadResult {
     let started = Instant::now();
     let LevelRequest { tags_root, game, definitions_root, scenario, document, selection } = request;
     let mut provider = SourceProvider::loose(&tags_root, game, &definitions_root);
     if let Some(document) = document {
         provider = provider.with_document("scenario", &scenario, document);
     }
-    let level = level_load(&mut provider, &scenario, selection, &CreationOptions::default())
+    let mut level = level_load(&mut provider, &scenario, selection, &CreationOptions::default())
         .map_err(|error| describe_level_error(&error))?;
     // The game frame's assembly (every builder: object lighting, decals,
     // decorators), materials and layers are read and translated here, on
     // the worker.
     let source = LevelSource { tags_root, game, definitions_root };
-    let assembly = (level.scenario.game == GameId::Halo3)
-        .then(|| halo3_level_assembly_with(&level, &mut provider, &AssemblyOptions::default()));
-    let scene = Arc::new(build_level_scene_with(&level, assembly.as_ref().map(|a| (&source, a))));
+    let (assembly, scene, odst) = if level.scenario.game == GameId::Halo3Odst {
+        // ODST (O-E): the scripts' placements first when asked (before the
+        // assembly, which lights and places them), then ODST's assembly.
+        let mut warnings = Vec::new();
+        let script_placed = options.script_placed.then(|| {
+            let facts = odst_script_facts_load(&mut provider, &scenario, &mut warnings);
+            odst_add_script_placed_objects(&mut level, &facts)
+        });
+        let odst = odst_level_assembly_with(&level, &mut provider, &AssemblyOptions::default());
+        let scene = build_odst_level_scene(&level, &source, &odst);
+        let OdstLevelAssembly { assembly, vision_mode, visr_classes } = odst;
+        (Some(assembly), scene, Some(OdstLoaded { vision_mode, visr_classes, script_placed, warnings }))
+    } else {
+        let assembly = (level.scenario.game == GameId::Halo3)
+            .then(|| halo3_level_assembly_with(&level, &mut provider, &AssemblyOptions::default()));
+        let scene = build_level_scene_with(&level, assembly.as_ref().map(|a| (&source, a)));
+        (assembly, scene, None)
+    };
+    let scene = Arc::new(scene);
     Ok(Arc::new(LoadedLevel {
         id: NEXT_LEVEL_ID.fetch_add(1, Ordering::Relaxed),
         level,
@@ -108,6 +155,7 @@ pub fn load_level(request: LevelRequest) -> LevelLoadResult {
         selection,
         elapsed: started.elapsed(),
         reads: std::mem::take(&mut provider.reads),
+        odst,
     }))
 }
 
@@ -157,8 +205,19 @@ mod tests {
             loaded.elapsed
         );
         assert!(!loaded.level.bsps.is_empty());
+        // Every mesh and instance is named, the composed layers' too (they
+        // were not, once B-10 composed them: 505 of 1,022 meshes named).
         assert_eq!(scene.meshes.len(), scene.scene.meshes.len());
         assert_eq!(scene.origins.len(), scene.scene.instances.len());
+        let layer_instances = scene.origins.iter().filter(|o| matches!(o, super::super::scene_build::InstanceOrigin::Layer { .. })).count();
+        let layer_meshes = scene.meshes.iter().filter(|m| m.layer.is_some()).count();
+        println!("guardian: {layer_instances} layer instances, {layer_meshes} layer meshes");
+        assert!(layer_instances > 0 && layer_meshes > 0, "guardian's layers are named");
+        for (origin, instance) in scene.origins.iter().zip(&scene.scene.instances) {
+            if let super::super::scene_build::InstanceOrigin::Layer { pick, .. } = origin {
+                assert_eq!(*pick, instance.pick, "a layer origin carries its instance's pick id");
+            }
+        }
         assert!(scene.scene.instances.iter().any(|i| i.cluster.is_some()));
         assert!(!scene.scene.bounds.is_empty());
         // A scenario that is not there fails, rather than loading nothing.
@@ -455,9 +514,18 @@ mod tests {
         assert!(state.atmosphere.is_some(), "guardian names a sky_atm_parameters");
         assert!(state.camera_fx.scenario.is_some(), "guardian names a camera_fx_settings");
         // Every structure part: a pass for its stage's entry on its vertex
-        // type, reading the mesh's own layout.
+        // type, reading the mesh's own layout. Only the structure's: the
+        // composed layers' parts answer their own stages' entries (decals,
+        // decorators, water, the rig's), not albedo and static lighting;
+        // counting them here (as this gate did once B-10 composed them) read
+        // 1,424 of 1,957. They are checked below against the stages that
+        // select them.
+        use super::super::scene_build::InstanceOrigin;
         let (mut parts, mut answered, mut mismatched) = (0usize, 0usize, 0usize);
-        for instance in &scene.scene.instances {
+        for (instance, origin) in scene.scene.instances.iter().zip(&scene.origins) {
+            if matches!(origin, InstanceOrigin::Layer { .. }) {
+                continue;
+            }
             let mesh = &scene.scene.meshes[instance.mesh.0 as usize].desc;
             let vertex = vertex_kind(instance.tags);
             for part in &mesh.parts {
@@ -471,9 +539,35 @@ mod tests {
                 mismatched += passes.iter().filter(|p| p.layout != mesh.layout.id()).count();
             }
         }
-        println!("guardian halo3: {answered} of {parts} parts answer every entry of their stages");
+        println!("guardian halo3: {answered} of {parts} structure parts answer every entry of their stages");
         assert_eq!(mismatched, 0, "a pass must read its mesh's own layout");
         assert!(answered * 10 >= parts * 9, "{answered} of {parts} parts drawn");
+        // Layer parts: answered by some stage of the game frame that
+        // selects them (rig parts by the rig's own stages, not here), on
+        // their own layout.
+        let frame = scene.frame(crate::app::model_preview::next::level::debug_frame::DebugColour::Game);
+        let (mut layer_parts, mut layer_answered, mut layer_mismatched) = (0usize, 0usize, 0usize);
+        for (instance, origin) in scene.scene.instances.iter().zip(&scene.origins) {
+            if !matches!(origin, InstanceOrigin::Layer { .. }) || instance.tags.intersects(crate::app::model_preview::next::scene::DrawableTags::RIG) {
+                continue;
+            }
+            let mesh = &scene.scene.meshes[instance.mesh.0 as usize].desc;
+            for part in &mesh.parts {
+                layer_parts += 1;
+                let material = &scene.scene.materials[part.material.0 as usize].passes;
+                let passes: Vec<_> = frame
+                    .stages
+                    .iter()
+                    .filter(|s| s.select.tags.intersects(instance.tags) && s.select.pass.admits(part.kind))
+                    .filter_map(|s| material.pass(s.entry, vertex_kind(instance.tags)))
+                    .collect();
+                layer_answered += usize::from(!passes.is_empty());
+                layer_mismatched += passes.iter().filter(|p| p.layout != mesh.layout.id()).count();
+            }
+        }
+        println!("guardian halo3: {layer_answered} of {layer_parts} layer parts answer a stage that selects them");
+        assert!(layer_parts > 0, "guardian composes layers");
+        assert_eq!(layer_mismatched, 0, "a layer pass must read its mesh's own layout");
         // The debug colourings still answer, on the same vertices.
         let first = &scene.scene.instances[0];
         let material = &scene.scene.materials[scene.scene.meshes[first.mesh.0 as usize].desc.parts[0].material.0 as usize].passes;
@@ -679,5 +773,119 @@ mod tests {
     #[test]
     fn voi_intro_composes_objects_decals_and_decorators() {
         composition_gate("levels\\solo\\040_voi\\040_voi", Some("intro"));
+    }
+
+    /// An ODST level for the ODST gates, or `None` (the kit is skipped).
+    fn odst_level(scenario: &str, options: LevelOptions) -> Option<Arc<LoadedLevel>> {
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3Odst);
+        let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_ODSTEK", &file);
+            return None;
+        }
+        let request = LevelRequest {
+            tags_root: tags,
+            game: GameId::Halo3Odst,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: scenario.to_owned(),
+            document: None,
+            selection: None,
+        };
+        Some(load_level_with(request, options).unwrap_or_else(|error| panic!("{scenario}: {error}")))
+    }
+
+    /// ODST's level view: sc100 loads through O-E's assembly into the ODST
+    /// frame, its opaque structure wrapped for the `stipple` fade, VISR
+    /// built and off. Drawn from its starting camera: everything built, no
+    /// pipeline failed, a lit picture. Must-differ control: VISR shown
+    /// changes the picture (and adds its stage); hidden again, the stage
+    /// goes.
+    #[test]
+    fn sc100_draws_through_the_odst_frame() {
+        use crate::app::model_preview::next::level::debug_frame::DebugColour;
+        use crate::app::model_preview::next::level::scene_build::starting_camera;
+        let Some(loaded) = odst_level("levels\\atlas\\sc100\\sc100", LevelOptions::default()) else { return };
+        let halo3 = loaded.scene.halo3.as_ref().expect("an ODST level has its game frame");
+        let odst = halo3.odst.as_ref().expect("an ODST level has its ODST part");
+        let extra = loaded.odst.as_ref().expect("the ODST load's own");
+        println!(
+            "sc100: {} materials, {} wrapped for the fade, VISR {}, vision mode {:?}, {} VISR classes, layers {:?}, load {:?}",
+            halo3.stats.materials,
+            odst.wrapped,
+            odst.visr.is_some(),
+            extra.vision_mode.as_ref().map(|v| v.tag.path.clone()),
+            extra.visr_classes.len(),
+            halo3.layers,
+            loaded.elapsed
+        );
+        for note in odst.notes.iter().take(15) {
+            println!("  NOTE {note}");
+        }
+        assert!(odst.wrapped > 0, "the opaque structure takes ODST's fade");
+        assert!(odst.visr.is_some(), "sc100's vision mode reads");
+        assert!(!odst.visr_shown(), "VISR is off until asked");
+        assert!(extra.script_placed.is_none(), "script-placed objects are off by default");
+        let Ok(gpu) = crate::app::model_preview::next::gpu::Gpu::windowless() else {
+            eprintln!("skip: no wgpu adapter");
+            return;
+        };
+        let mut resources = crate::app::model_preview::next::host::egui::ViewportResources::new(&gpu, wgpu::TextureFormat::Rgba8Unorm);
+        let camera = starting_camera(&loaded.scene.scene);
+        let (plain, _) = draw_as(&gpu, &mut resources, &loaded, camera, true, 1, DebugColour::Game);
+        let stats = resources.last_stats().cloned().unwrap_or_default();
+        let stages = |loaded: &LoadedLevel| loaded.scene.frame(DebugColour::Game).stages.iter().map(|s| s.name).collect::<Vec<_>>();
+        let without = stages(&loaded);
+        println!(
+            "sc100 odst frame ({}): {} stages, {} draws, {} without pass, {} missing textures, {} colours, errors {:?}",
+            gpu.adapter_key(),
+            stats.stages,
+            stats.draws,
+            stats.parts_without_pass,
+            stats.missing_textures,
+            distinct(&plain),
+            stats.errors
+        );
+        assert!(stats.draws > 0, "the ODST frame drew nothing");
+        assert_eq!(stats.pipelines_failed, 0, "{:?}", stats.errors);
+        assert_eq!(stats.layout_mismatches, 0);
+        assert!(distinct(&plain) >= 32, "a flat picture ({} colours)", distinct(&plain));
+        odst.set_visr(true);
+        let (visr, _) = draw_as(&gpu, &mut resources, &loaded, camera, true, 2, DebugColour::Game);
+        let with = stages(&loaded);
+        let differing = plain.as_chunks::<4>().0.iter().zip(visr.as_chunks::<4>().0).filter(|(a, b)| a != b).count();
+        println!("sc100 VISR: {} stages (off {}), {differing} px differ", with.len(), without.len());
+        odst.set_visr(false);
+        assert!(with.len() > without.len(), "VISR adds its stage: {with:?}");
+        assert!(differing > plain.len() / 4 / 20, "VISR must change the picture");
+        assert_eq!(stages(&loaded), without, "hidden again, VISR's stage goes");
+        if let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") {
+            let dir = std::path::PathBuf::from(dir);
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = image::RgbaImage::from_raw(GATE_SIZE[0], GATE_SIZE[1], plain).map(|image| image.save(dir.join("level_sc100_odst.png")));
+            let _ = image::RgbaImage::from_raw(GATE_SIZE[0], GATE_SIZE[1], visr).map(|image| image.save(dir.join("level_sc100_visr.png")));
+        }
+    }
+
+    /// The h100 hub: script-placed objects are a toggle, off by default.
+    /// On, O-E's scan adds the hub's scripted placements to the level (more
+    /// objects, each added one counted); off, the level is Sapien's
+    /// automatic placements alone (must disagree).
+    #[test]
+    fn h100_script_placed_objects_are_a_toggle() {
+        let Some(off) = odst_level("levels\\atlas\\h100\\h100", LevelOptions::default()) else { return };
+        let Some(on) = odst_level("levels\\atlas\\h100\\h100", LevelOptions { script_placed: true }) else { return };
+        let placed = on.odst.as_ref().and_then(|o| o.script_placed.as_ref()).expect("asked for");
+        println!(
+            "h100: {} objects off, {} on; script-placed: {} candidates, {} added, {} folders, {} missing folders",
+            off.level.objects.len(),
+            on.level.objects.len(),
+            placed.candidates,
+            placed.added,
+            placed.folders.len(),
+            placed.missing_folders.len()
+        );
+        assert!(off.odst.as_ref().is_some_and(|o| o.script_placed.is_none()), "off adds nothing");
+        assert!(placed.added > 0, "the hub's scripts create objects");
+        assert_eq!(on.level.objects.len(), off.level.objects.len() + placed.added, "each added object is in the level");
     }
 }

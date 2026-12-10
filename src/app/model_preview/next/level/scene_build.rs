@@ -27,7 +27,8 @@
 //! instances do not fade.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, RwLock};
 
 use blam_sim::geometry::geometry_definitions::LevelMesh;
 use blam_sim::physics::collisions::LeafLocator;
@@ -40,7 +41,7 @@ use blam_tags::render_model::GeometryPartType;
 use crate::app::model_preview::next::scene::bounds::transform_point;
 use crate::app::model_preview::next::scene::{
     Aabb, DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry,
-    MeshId, MeshPart, PartKind, PickId, Scene, SortPoint, VertexLayout,
+    MeshId, MeshPart, PartKind, PickId, Scene, SortPoint, VertexLayout, VisibleSet,
 };
 
 use super::debug_frame::{DebugColour, debug_frame, material_colour};
@@ -51,6 +52,10 @@ use crate::app::model_preview::next::games::halo3::level_frame::{
 };
 use crate::app::model_preview::next::games::halo3::lightmaps::Halo3Lighting;
 use blam_sim::scenario::scenario_level_assembly::Halo3LevelAssembly;
+use blam_sim::scenario::scenario_level_assembly_odst::OdstLevelAssembly;
+use crate::app::model_preview::next::games::halo3::camera_fx::CameraFxLayer;
+use crate::app::model_preview::next::games::halo3::level_frame::BuiltMethod;
+use crate::app::model_preview::next::games::odst::visr::VisrOverlay;
 use crate::app::model_preview::next::stages::{FrameDesc, StageDesc};
 use crate::app::model_preview::next::camera::FreeCamera;
 use crate::app::model_preview::next::stages::plain::PlainMaterial;
@@ -58,22 +63,29 @@ use crate::app::model_preview::next::stages::plain::PlainMaterial;
 /// Bytes per vertex: position (3), normal (3), lightmap texcoord (2).
 pub const LEVEL_VERTEX_STRIDE: usize = 32;
 
-/// Where a scene instance came from in the level; its [`PickId`] is its
-/// index in [`LevelScene::origins`].
+/// Where a scene instance came from in the level. A structure instance's
+/// [`PickId`] is its index in [`LevelScene::origins`]; a layer's carries
+/// its own kind and index (objects `PickId::object`, B-8's kinds 3–6, the
+/// rig's 10–12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstanceOrigin {
     /// A cluster's own mesh.
     Cluster { bsp: BspIndex, cluster: u16 },
     /// A placed instance of an instance definition (`instances[index]`).
     Instance { bsp: BspIndex, index: u16 },
+    /// A drawable a composed layer added (`Halo3Part::layers[layer]`):
+    /// an object, decal, decorator group, water, patchy fog or the rig's.
+    Layer { layer: u16, pick: PickId },
 }
 
 /// Where a scene mesh came from: its BSP and its index in that BSP's
-/// `LevelGeometry.meshes`.
+/// `LevelGeometry.meshes`, or for a layer's mesh (`layer` set) its index
+/// among that layer's meshes (`bsp` 0).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MeshOrigin {
     pub bsp: BspIndex,
     pub mesh: u16,
+    pub layer: Option<u16>,
 }
 
 /// A level's scene and what each part of it came from.
@@ -115,6 +127,10 @@ pub struct Halo3Part {
     pub notes: Vec<String>,
     /// Layer names, in the order added.
     pub layers: Vec<&'static str>,
+    /// The lighting rig (its stages come through `frame.per_view`).
+    pub rig: Option<Arc<super::halo3_compose::LevelRig>>,
+    /// An ODST level's additions.
+    pub odst: Option<OdstPart>,
 }
 
 impl LevelScene {
@@ -125,16 +141,36 @@ impl LevelScene {
         match (&self.halo3, colour) {
             (Some(halo3), DebugColour::Game) => {
                 let post = halo3.state.view().camera_fx.post_chain();
-                match halo3.state.frame_view().filter(|_| !halo3.frame.per_view.is_empty()) {
-                    Some(view) => {
-                        let mut stages = halo3.stages.clone();
-                        for made in &halo3.frame.per_view {
-                            stages.extend(made(&view));
-                        }
-                        halo3_frame(&post, &stages, &halo3.shaders)
+                let view = halo3.state.frame_view();
+                let mut stages = halo3.stages.clone();
+                if let Some(view) = &view {
+                    for made in &halo3.frame.per_view {
+                        stages.extend(made(view));
                     }
-                    None => halo3_frame(&post, &halo3.stages, &halo3.shaders),
                 }
+                let mut frame = match &halo3.odst {
+                    // ODST: the fade stages from the last culled set, VISR
+                    // when shown (`odst::frame::odst_frame`).
+                    Some(odst) => {
+                        use crate::app::model_preview::next::games::odst::frame::{OdstFrameExtras, odst_frame};
+                        use crate::app::model_preview::next::games::odst::stipple::StippleSets;
+                        let visible = odst.visible.read().ok().and_then(|v| v.clone());
+                        let sets = visible.as_ref().map(StippleSets::split);
+                        let visr = odst.visr.as_ref().filter(|_| odst.visr_shown());
+                        let extras = OdstFrameExtras { view: view.as_ref(), stipple: sets.as_ref(), visr };
+                        odst_frame(&post, &stages, &halo3.shaders, &extras).0
+                    }
+                    None => halo3_frame(&post, &stages, &halo3.shaders),
+                };
+                // The per-view stages' own targets (the rig's), after the
+                // frame's; a frame of another size leaves them out (its
+                // stages then report the missing target).
+                if let Some((base, targets)) = &halo3.frame.targets
+                    && frame.targets.len() == *base as usize
+                {
+                    frame.targets.extend(targets.iter().cloned());
+                }
+                frame
             }
             (_, colour) => debug_frame(colour),
         }
@@ -267,7 +303,7 @@ pub fn build_level_scene(level: &Level) -> LevelScene {
         let first_mesh = scene.meshes.len() as u32;
         for (index, mesh) in bsp.geometry.meshes.iter().enumerate() {
             scene.meshes.push(MeshEntry { desc: mesh_desc(mesh, base_material) });
-            meshes.push(MeshOrigin { bsp: bsp.index, mesh: index as u16 });
+            meshes.push(MeshOrigin { bsp: bsp.index, mesh: index as u16, layer: None });
         }
         let mesh_id = |mesh: u16| (usize::from(mesh) < bsp.geometry.meshes.len()).then(|| MeshId(first_mesh + u32::from(mesh)));
         let mut push = |scene: &mut Scene, instance: Instance, origin: InstanceOrigin| {
@@ -367,9 +403,104 @@ pub fn build_level_scene_with(level: &Level, halo3: Option<(&LevelSource, &Halo3
     if let Some((source, assembly)) = halo3
         && level.scenario.game == blam_tags::game::GameId::Halo3
     {
-        dress_halo3(level, &mut scene, source, assembly);
+        dress_halo3(level, &mut scene, source, assembly, None);
     }
     scene
+}
+
+/// An ODST level's scene: dressed as Halo 3's from O-E's assembly (its
+/// Halo 3 part with ODST's object lighting and decorators), its opaque
+/// structure materials wrapped in O-B's `OdstEntries` (the `stipple` fade),
+/// VISR ready (off), camera fx by ODST's rule each view.
+pub fn build_odst_level_scene(level: &Level, source: &LevelSource, odst: &OdstLevelAssembly) -> LevelScene {
+    let mut scene = build_level_scene(level);
+    if level.scenario.game == blam_tags::game::GameId::Halo3Odst {
+        dress_halo3(level, &mut scene, source, &odst.assembly, Some(odst));
+    }
+    scene
+}
+
+/// What an ODST level adds to its Halo 3 part.
+pub struct OdstPart {
+    /// VISR as a still view shows it, when the vision mode read.
+    pub visr: Option<VisrOverlay>,
+    /// The vision mode's `camera fx overlay`, applied while VISR shows.
+    pub overlay: Option<CameraFxLayer>,
+    /// The panel's VISR toggle (off by default).
+    pub show_visr: AtomicBool,
+    /// The level view's last culled set, split by fade for the `stipple`
+    /// stages when the frame is built.
+    pub visible: RwLock<Option<VisibleSet>>,
+    /// Opaque structure materials wrapped in `OdstEntries`.
+    pub wrapped: usize,
+    /// Wrapping or VISR that did not build, and why.
+    pub notes: Vec<String>,
+}
+
+impl OdstPart {
+    pub fn visr_shown(&self) -> bool {
+        self.show_visr.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Show or hide VISR (the panel's toggle).
+    pub fn set_visr(&self, on: bool) {
+        self.show_visr.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Wrap each opaque material of `built` in `OdstEntries`, its pre-pass
+/// translated from its method; the dither is `rasterizer_globals`' default
+/// bitmap 9. Returns how many were wrapped.
+fn odst_wrap(materials: &mut [MaterialEntry], built: &[Option<BuiltMethod>], source: &LevelSource, state: &Arc<Halo3LevelState>, notes: &mut Vec<String>) -> usize {
+    use blam_sim::tag_files::TagProvider as _;
+    use crate::app::model_preview::next::games::odst::shaders::OdstShaders;
+    use crate::app::model_preview::next::games::odst::stipple::{OdstEntries, dither_bitmap_path, dither_texture, stipple_passes};
+    let tag_source = source.tag_source();
+    let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+    let dither = match provider.read_tag("rasterizer_globals", "globals\\rasterizer_globals") {
+        Ok(tag) => dither_bitmap_path(tag.root()).map(|path| dither_texture(&tag_source, &path)),
+        Err(error) => {
+            notes.push(format!("odst: rasterizer_globals: {error:?}"));
+            None
+        }
+    };
+    let Some(dither) = dither else {
+        notes.push("odst: no dither bitmap (default bitmaps[9]); faded instances draw whole".to_owned());
+        return 0;
+    };
+    let mut shaders = OdstShaders::new(&tag_source);
+    let mut wrapped = 0;
+    for (entry, method) in materials.iter_mut().zip(built) {
+        let Some(method) = method.as_ref().filter(|m| !m.transparent) else { continue };
+        match stipple_passes(&mut shaders, &method.definition, &method.options, &method.vertices, method.layout) {
+            Ok(passes) => {
+                entry.passes = Arc::new(OdstEntries::new(Arc::clone(&entry.passes), passes, dither.clone(), Arc::clone(state)));
+                wrapped += 1;
+            }
+            Err(why) => notes.push(format!("odst stipple: {}: {why}", method.definition.path)),
+        }
+    }
+    wrapped
+}
+
+/// VISR and its camera fx overlay from O-E's vision mode.
+fn odst_visr(source: &LevelSource, odst: &OdstLevelAssembly, notes: &mut Vec<String>) -> (Option<VisrOverlay>, Option<CameraFxLayer>) {
+    use blam_sim::tag_files::TagProvider as _;
+    use crate::app::model_preview::next::games::odst::visr::VisionMode;
+    let Some(mode) = &odst.vision_mode else {
+        notes.push("odst: no vision mode; VISR cannot show".to_owned());
+        return (None, None);
+    };
+    let overlay = mode.camera_fx_overlay.as_ref().map(|c| CameraFxLayer::from_tag(&c.settings));
+    let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+    let visr = match provider.read_tag(&mode.tag.group, &mode.tag.path) {
+        Ok(tag) => Some(VisrOverlay::still(VisionMode::from_root(tag.root()))),
+        Err(error) => {
+            notes.push(format!("odst: {}: {error:?}", mode.tag.path));
+            None
+        }
+    };
+    (visr, overlay)
 }
 
 /// What a part of a Halo 3 mesh draws as: its material, its kind, its
@@ -394,7 +525,7 @@ fn halo3_parts(mesh: &LevelMesh, mut material: impl FnMut(&blam_sim::geometry::g
 /// each placed instance as `instance_lighting` decides, with its own
 /// lightmap texcoords (per pixel) or lighting stream (per vertex) where it
 /// has them; instances lit alike share one mesh's GPU buffers.
-fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assembly: &Halo3LevelAssembly) {
+fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assembly: &Halo3LevelAssembly, odst: Option<&OdstLevelAssembly>) {
     use blam_sim::scenario::scenario_lightmap::{LightmapRecordKind, cluster_part_lighting, instance_lighting};
     use crate::app::model_preview::next::scene::VertexKind;
 
@@ -421,6 +552,9 @@ fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assemb
     for (i, instance) in instances.iter_mut().enumerate() {
         let Some(origin) = out.origins.get(i).copied() else { continue };
         let (bsp_index, mesh_index) = match origin {
+            // Layer drawables (objects, decals, decorators, water) are built
+            // by their layers, not from the structure.
+            InstanceOrigin::Layer { .. } => continue,
             InstanceOrigin::Cluster { bsp, cluster } => {
                 let Some(b) = level.bsps.iter().find(|b| b.index == bsp) else { continue };
                 let Some(mesh) = b.structure.clusters.get(usize::from(cluster)).and_then(|c| c.mesh) else { continue };
@@ -446,10 +580,11 @@ fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assemb
             .clone();
         let push = |meshes: &mut Vec<MeshEntry>, origins: &mut Vec<MeshOrigin>, desc: MeshDesc| {
             meshes.push(MeshEntry { desc });
-            origins.push(MeshOrigin { bsp: bsp_index, mesh: mesh_index });
+            origins.push(MeshOrigin { bsp: bsp_index, mesh: mesh_index, layer: None });
             MeshId(meshes.len() as u32 - 1)
         };
         match origin {
+            InstanceOrigin::Layer { .. } => continue,
             InstanceOrigin::Cluster { cluster, .. } => {
                 let record = lightmap.and_then(|l| l.clusters.get(usize::from(cluster)));
                 // The MCC-only per-vertex cluster branch: its block, sized to the mesh.
@@ -562,7 +697,13 @@ fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assemb
         }
     }
     let material_origin = builder.origins();
-    let (materials, mut shaders, stats) = builder.finish();
+    let (mut materials, mut shaders, stats, built) = builder.finish_with_methods();
+    let odst = odst.map(|odst| {
+        let mut notes = Vec::new();
+        let wrapped = odst_wrap(&mut materials, &built, source, &state, &mut notes);
+        let (visr, overlay) = odst_visr(source, odst, &mut notes);
+        OdstPart { visr, overlay, show_visr: AtomicBool::new(false), visible: RwLock::new(None), wrapped, notes }
+    });
     out.scene.instances = instances;
     out.scene.meshes = meshes;
     out.meshes = mesh_origins;
@@ -575,6 +716,9 @@ fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assemb
     };
     let composed = super::halo3_compose::compose_halo3_layers(level, assembly, source, &state, &mut composed_scene);
     out.scene = composed_scene.scene;
+    // Name every layer instance and mesh, so the origins cover the scene
+    // (picking names layer drawables by them).
+    name_layers(out, &composed_scene.spans);
     for stage in composed_scene.shaders.into_iter().chain(composed.shaders) {
         if !shaders.iter().any(|s| s.id() == stage.id()) {
             shaders.push(stage);
@@ -591,7 +735,28 @@ fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assemb
         placed: composed.placed,
         notes: composed.notes,
         layers: composed_scene.layers,
+        rig: composed.rig,
+        odst,
     });
+}
+
+/// Extend `out`'s origins over the layers `spans` place (each span's
+/// instances and meshes follow the ones already named).
+fn name_layers(out: &mut LevelScene, spans: &[crate::app::model_preview::next::games::halo3::level_frame::LayerSpan]) {
+    for (layer, span) in spans.iter().enumerate() {
+        let layer = u16::try_from(layer).unwrap_or(u16::MAX);
+        for i in span.instances.clone() {
+            if out.origins.len() == i as usize {
+                let pick = out.scene.instances[i as usize].pick;
+                out.origins.push(InstanceOrigin::Layer { layer, pick });
+            }
+        }
+        for (local, m) in span.meshes.clone().enumerate() {
+            if out.meshes.len() == m as usize {
+                out.meshes.push(MeshOrigin { bsp: 0, mesh: u16::try_from(local).unwrap_or(u16::MAX), layer: Some(layer) });
+            }
+        }
+    }
 }
 
 /// The camera a level view starts with. Sapien's own initial camera is

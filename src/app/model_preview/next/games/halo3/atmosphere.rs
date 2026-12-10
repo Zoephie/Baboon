@@ -22,14 +22,24 @@
 //! The β vectors are tool output (E-F's `sky_atm_parameters_postprocess`):
 //! read a tag through it first.
 //!
-//! The blended path's cluster gathering (`structure_clusters_in_sphere` and
-//! the portal distances, D.2.2 B.1–B.2) needs two portal helpers the engine
-//! does not have yet, so [`cluster_weights`] takes the clusters and their
-//! distances from the caller; the level view hands it the camera's cluster
-//! alone at distance 0 (the multiplayer fast path's result, D.2.2 A).
+//! The blended path's cluster gathering (`compute_cluster_weights`, Ares
+//! `sky_atm/atmosphere.cpp:528`, MCC `0x1803ADE40` in Ares's build):
+//! [`clusters_around`] walks `structure_clusters_in_sphere` (E-D's, in
+//! blam-sim) from the camera's cluster over `max(20, 3R)`, at most 100,
+//! and measures each with `structure_compute_cluster_distances` (Ares
+//! `structures/structures.cpp:469`): 0 for the camera's cluster, else the
+//! distance to its nearest portal (`structure_distance_to_portal`, Ares
+//! `0x1803BA1F0`), the least over a seam-connected set, which the set's
+//! clusters share. The multiplayer fast path (a multiplayer game whose
+//! scenario has at most one `atmosphere` palette entry) weighs the camera's
+//! cluster alone.
 
-use blam_sim::sky_atm::atmosphere::{AtmosphereSetting, SkyAtmParameters};
 use blam_sim::render::camera_fx_settings::parameter_flag;
+use blam_sim::sky_atm::atmosphere::{AtmosphereSetting, SkyAtmParameters};
+use blam_sim::structures::cluster_partitions::structure_clusters_in_sphere;
+use blam_sim::structures::structure_bsp_constants::ClusterReference;
+use blam_sim::visibility::visibility_collection::{Portal, PortalGraph};
+use blam_tags::math::RealPoint3d;
 
 /// `log2(e)`, which the constants carry (`k_log2_e`).
 pub const LOG2_E: f32 = std::f32::consts::LOG2_E;
@@ -157,6 +167,75 @@ pub fn cluster_weights(atmosphere: &LevelAtmosphere, clusters: &[(Option<usize>,
         }
     }
     weights
+}
+
+/// The most clusters `compute_cluster_weights` gathers.
+pub const MAX_BLENDED_CLUSTERS: usize = 100;
+
+/// `structure_distance_to_portal`: the distance from `p` to the portal's
+/// disc (its centroid, plane normal and bounding radius): across the plane
+/// inside the radius, else to the disc's rim.
+pub fn distance_to_portal(portal: &Portal, p: [f32; 3]) -> f32 {
+    let n = [portal.plane.i, portal.plane.j, portal.plane.k];
+    let c = [portal.centroid.x, portal.centroid.y, portal.centroid.z];
+    let v: [f32; 3] = std::array::from_fn(|i| p[i] - c[i]);
+    let along = v[0] * n[0] + v[1] * n[1] + v[2] * n[2];
+    let across: [f32; 3] = std::array::from_fn(|i| v[i] - n[i] * along);
+    let across_sq = across[0] * across[0] + across[1] * across[1] + across[2] * across[2];
+    if across_sq <= portal.radius * portal.radius {
+        along.abs()
+    } else {
+        let rim = across_sq.sqrt() - portal.radius;
+        (along * along + rim * rim).sqrt()
+    }
+}
+
+/// `structure_distance_to_closest_portal`: the least over the cluster's
+/// portals (`f32::MAX` with none).
+fn distance_to_closest_portal(g: &PortalGraph, cluster: ClusterReference, p: [f32; 3]) -> f32 {
+    let Some(bsp) = g.bsp(cluster.bsp) else { return f32::MAX };
+    let Some(k) = bsp.clusters.get(usize::from(cluster.cluster)) else { return f32::MAX };
+    k.portals.iter().filter_map(|&i| bsp.portals.get(usize::from(i))).map(|portal| distance_to_portal(portal, p)).fold(f32::MAX, f32::min)
+}
+
+/// `structure_compute_cluster_distances`: each cluster's distance from `p`
+/// (0 for `start`), a seam-connected set taking its least, shared by every
+/// member listed after the first.
+pub fn cluster_distances(g: &PortalGraph, start: ClusterReference, p: [f32; 3], clusters: &[ClusterReference]) -> Vec<f32> {
+    let mut class: std::collections::HashMap<ClusterReference, usize> = std::collections::HashMap::new();
+    let mut out = vec![0.0f32; clusters.len()];
+    for (index, &cluster) in clusters.iter().enumerate() {
+        if let Some(&first) = class.get(&cluster) {
+            out[index] = out[first];
+            continue;
+        }
+        // `structure_find_closest_cluster_distance_by_seams`: marks the set
+        // from this cluster, each member's own distance, the least kept.
+        let mut least = f32::MAX;
+        let mut stack = vec![cluster];
+        class.insert(cluster, index);
+        while let Some(c) = stack.pop() {
+            let d = if c == start { 0.0 } else { distance_to_closest_portal(g, c, p) };
+            least = least.min(d);
+            for next in g.seams.connected_cluster_references(c, false) {
+                if let std::collections::hash_map::Entry::Vacant(slot) = class.entry(next) {
+                    slot.insert(index);
+                    stack.push(next);
+                }
+            }
+        }
+        out[index] = least;
+    }
+    out
+}
+
+/// The clusters `compute_cluster_weights` blends from `start` with the eye
+/// at `eye`, each with its distance.
+pub fn clusters_around(g: &PortalGraph, start: ClusterReference, eye: [f32; 3], search_radius: f32) -> Vec<(ClusterReference, f32)> {
+    let centre = RealPoint3d { x: eye[0], y: eye[1], z: eye[2] };
+    let clusters = structure_clusters_in_sphere(g, start, centre, (search_radius * 3.0).max(20.0), MAX_BLENDED_CLUSTERS);
+    let distances = cluster_distances(g, start, eye, &clusters);
+    clusters.into_iter().zip(distances).collect()
 }
 
 /// The sun a setting blends in: `(intensity rgb, direction toward the sun)`.
@@ -406,6 +485,55 @@ mod tests {
 
     /// The weights: full inside F, falling as a power to 0 at R; a cluster
     /// without a setting dilutes the rest.
+    /// A portal in the plane x = 0, centred at the origin, radius 2,
+    /// between clusters 0 and 1 of BSP 0; cluster 2 has no portal.
+    fn two_rooms() -> PortalGraph {
+        use blam_sim::visibility::visibility_collection::{BspPortals, ClusterPortals, PortalFlags};
+        use blam_tags::math::RealPlane3d;
+        let portal = Portal {
+            back: 0,
+            front: 1,
+            plane: RealPlane3d { i: 1.0, j: 0.0, k: 0.0, d: 0.0 },
+            vertices: vec![RealPoint3d { x: 0.0, y: -2.0, z: -2.0 }, RealPoint3d { x: 0.0, y: 2.0, z: -2.0 }, RealPoint3d { x: 0.0, y: 2.0, z: 2.0 }, RealPoint3d { x: 0.0, y: -2.0, z: 2.0 }],
+            flags: PortalFlags::default(),
+            centroid: RealPoint3d::default(),
+            radius: 2.0,
+        };
+        let cluster = |portals: Vec<u16>| ClusterPortals { portals, ..ClusterPortals::default() };
+        PortalGraph {
+            bsps: vec![BspPortals { index: 0, portals: vec![portal], clusters: vec![cluster(vec![0]), cluster(vec![0]), cluster(Vec::new())], ..BspPortals::default() }],
+            ..PortalGraph::default()
+        }
+    }
+
+    /// `structure_distance_to_portal`: across the plane inside the disc,
+    /// to the rim outside it; the camera's cluster is 0 away, a neighbour
+    /// its portal's distance, a cluster with no portal unreachable
+    /// (`f32::MAX`). Gathered through the portal the sphere reaches, the
+    /// blend then weighs the neighbour by its distance.
+    #[test]
+    fn clusters_around_the_eye_are_measured_to_their_portals() {
+        let g = two_rooms();
+        let portal = &g.bsps[0].portals[0];
+        assert_eq!(distance_to_portal(portal, [-3.0, 1.0, 0.0]), 3.0, "inside the disc: the plane distance");
+        assert!((distance_to_portal(portal, [-3.0, 6.0, 0.0]) - 5.0).abs() < 1e-5, "outside: 3 across, 4 past the rim");
+        let at = |cluster: u16| ClusterReference { bsp: 0, cluster };
+        let eye = [-3.0, 0.0, 0.0];
+        let d = cluster_distances(&g, at(0), eye, &[at(0), at(1), at(2)]);
+        assert_eq!(d[0], 0.0);
+        assert_eq!(d[1], 3.0);
+        assert_eq!(d[2], f32::MAX);
+        let found = clusters_around(&g, at(0), eye, 25.0);
+        let mut clusters: Vec<u16> = found.iter().map(|(c, _)| c.cluster).collect();
+        clusters.sort_unstable();
+        assert_eq!(clusters, vec![0, 1], "the sphere reaches room 1 through the portal, never room 2");
+        // Room 0 takes setting 0, room 1 setting 1, F 0, R 25, P 1.
+        let atmosphere = LevelAtmosphere { search_radius: 25.0, falloff_start: 0.0, falloff_power: 1.0, settings: vec![AtmosphereValues::default(); 2], ..Default::default() };
+        let weighed: Vec<(Option<usize>, f32)> = found.iter().map(|(c, d)| (Some(usize::from(c.cluster)), *d)).collect();
+        let w = cluster_weights(&atmosphere, &weighed);
+        assert!((w[0] - 1.0 / (1.0 + 22.0 / 25.0)).abs() < 1e-5 && w[1] > 0.4, "{w:?}");
+    }
+
     #[test]
     fn cluster_weights_fall_off_and_dilute() {
         assert_eq!(single_cluster_weight(3.0, 5.0, 2.0, 25.0), 1.0);

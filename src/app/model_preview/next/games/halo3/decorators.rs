@@ -20,9 +20,15 @@
 //! The renderer has one vertex stream, so each group is expanded on the CPU:
 //! every instance repeats its mesh's triangles (the subpart's strip as a
 //! list, `extract_decorator_subparts`), each vertex carrying the instance's
-//! 16 bytes as the PC shader reads them (`TEXCOORD1` the position words as
-//! `uint4`, the mesh byte and motion byte in `w`; `TEXCOORD2` the
-//! quaternion, `TEXCOORD3` the colour, both bytes normalised). The model's
+//! 16 bytes as the PC shader reads them (`TEXCOORD1` the four position
+//! words, the mesh byte and motion byte in `w`; `TEXCOORD2` the
+//! quaternion, `TEXCOORD3` the colour, both bytes normalised). The shader's
+//! `uint4 instance_position_int` is fed as four floats holding the words'
+//! values: the translator declares every vertex input a float unless the
+//! caller names it an integer (`gen3`'s `compile_for` does not pass
+//! integer inputs through), and the shader's first use of it is
+//! `float4 instance_position = instance_position_int`, which a float of a
+//! 16-bit word reproduces exactly. The model's
 //! vertices are already decompressed, so the vertex compression is
 //! `(×2, +0)` and the texture compression the identity. One mesh and one
 //! material per group (its constants differ), placed in its cluster; the
@@ -63,12 +69,13 @@ pub const DECORATOR_ENTRY: EntryName = EntryName("halo3_decorator");
 pub const DECORATOR_BYTES_LIMIT: u64 = 768 << 20;
 
 /// Bytes per expanded decorator vertex.
-pub const DECORATOR_VERTEX_BYTES: u32 = 48;
+pub const DECORATOR_VERTEX_BYTES: u32 = 56;
 
 /// The PC decorator vertex (`decorators_hlsl` `default_vs`): `POSITION`
 /// (read as `float4`), `TEXCOORD0`, `NORMAL`, then the instance's
-/// `uint4 instance_position_int : TEXCOORD1`, quaternion `TEXCOORD2` and
-/// colour `TEXCOORD3`.
+/// `uint4 instance_position_int : TEXCOORD1` (as four floats of the
+/// words' values; module docs), quaternion `TEXCOORD2` and colour
+/// `TEXCOORD3`.
 pub fn decorator_layout() -> VertexLayout {
     VertexLayout {
         stride: DECORATOR_VERTEX_BYTES,
@@ -76,9 +83,9 @@ pub fn decorator_layout() -> VertexLayout {
             attribute("POSITION0", VertexFormat::Float32x3, 0),
             attribute("TEXCOORD0", VertexFormat::Float32x2, 12),
             attribute("NORMAL0", VertexFormat::Float32x3, 20),
-            attribute("TEXCOORD1", VertexFormat::Uint16x4, 32),
-            attribute("TEXCOORD2", VertexFormat::Unorm8x4, 40),
-            attribute("TEXCOORD3", VertexFormat::Unorm8x4, 44),
+            attribute("TEXCOORD1", VertexFormat::Float32x4, 32),
+            attribute("TEXCOORD2", VertexFormat::Unorm8x4, 48),
+            attribute("TEXCOORD3", VertexFormat::Unorm8x4, 52),
         ],
     }
 }
@@ -155,7 +162,8 @@ pub fn lod_constants(start_fade: f32, end_fade: f32, size: [u32; 2]) -> [f32; 4]
 }
 
 /// A group's vertices: every instance's mesh triangles, each vertex with the
-/// instance's 16 bytes. `None` when an instance names a mesh the model lacks.
+/// instance's 16 bytes (its four position words widened to floats). `None`
+/// when an instance names a mesh the model lacks.
 pub fn expand_group(group: &DecoratorGroup, buffer: &[u8], geometry: &DecoratorSubpartGeometry) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     for i in 0..usize::from(group.count) {
@@ -165,10 +173,21 @@ pub fn expand_group(group: &DecoratorGroup, buffer: &[u8], geometry: &DecoratorS
         for &index in triangles {
             let v = geometry.vertices.get(index as usize)?;
             push_f32s(&mut bytes, &[v.position.x, v.position.y, v.position.z, v.texcoord.x, v.texcoord.y, v.normal.i, v.normal.j, v.normal.k]);
-            bytes.extend_from_slice(&instance);
+            bytes.extend_from_slice(&instance_words(&instance));
+            bytes.extend_from_slice(&instance[8..16]);
         }
     }
     Some(bytes)
+}
+
+/// An instance's four position words (`uint16`, little-endian) as the
+/// floats `TEXCOORD1` feeds.
+pub fn instance_words(instance: &[u8; 16]) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    for (word, slot) in instance[..8].chunks_exact(2).zip(out.chunks_exact_mut(4)) {
+        slot.copy_from_slice(&f32::from(u16::from_le_bytes([word[0], word[1]])).to_le_bytes());
+    }
+    out
 }
 
 /// The state decorators draw in (module table).
@@ -415,7 +434,19 @@ mod tests {
         let bytes = expand_group(&group, &buffer, &geometry()).unwrap();
         let stride = DECORATOR_VERTEX_BYTES as usize;
         assert_eq!(bytes.len(), (6 + 3) * stride, "mesh 1's six corners, then mesh 0's three");
-        let instance_of = |vertex: usize| -> [u8; 16] { bytes[vertex * stride + 32..vertex * stride + 48].try_into().unwrap() };
+        // The instance back from a vertex: the four floats as `uint16`
+        // words (each a whole number below 65536), then the eight bytes.
+        let instance_of = |vertex: usize| -> [u8; 16] {
+            let at = vertex * stride;
+            let mut out = [0u8; 16];
+            for k in 0..4 {
+                let f = f32::from_le_bytes(bytes[at + 32 + 4 * k..at + 36 + 4 * k].try_into().unwrap());
+                assert!(f.fract() == 0.0 && (0.0..65536.0).contains(&f), "{f}");
+                out[2 * k..2 * k + 2].copy_from_slice(&(f as u16).to_le_bytes());
+            }
+            out[8..].copy_from_slice(&bytes[at + 48..at + 56]);
+            out
+        };
         assert_eq!(instance_of(0), a);
         assert_eq!(instance_of(5), a);
         assert_eq!(instance_of(6), b);
@@ -441,7 +472,13 @@ mod tests {
         let end = layout.attributes.iter().map(|a| a.offset + a.format.size()).max().unwrap();
         assert_eq!(end, DECORATOR_VERTEX_BYTES);
         let position = layout.attributes.iter().find(|a| a.offset == 32).unwrap();
-        assert_eq!(position.format, VertexFormat::Uint16x4, "uint4 instance_position_int");
+        assert_eq!(position.format, VertexFormat::Float32x4, "instance_position_int, fed as floats");
+        // The words keep their values (not normalised, not signed).
+        let mut instance = [0u8; 16];
+        instance[..8].copy_from_slice(&[0xFF, 0xFF, 0x00, 0x80, 0x01, 0x00, 0x28, 0x01]);
+        let words = instance_words(&instance);
+        let float = |k: usize| f32::from_le_bytes(words[4 * k..4 * k + 4].try_into().unwrap());
+        assert_eq!([float(0), float(1), float(2), float(3)], [65535.0, 32768.0, 1.0, 296.0]);
     }
 
     #[test]

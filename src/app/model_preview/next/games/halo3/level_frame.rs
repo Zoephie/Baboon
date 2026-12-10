@@ -157,12 +157,37 @@ pub struct Halo3Scene {
     pub shaders: Vec<ShaderStage>,
     /// Layer names, in the order added.
     pub layers: Vec<&'static str>,
+    /// Where each layer's instances and meshes sit in the scene, in the
+    /// order added (the level names and picks them by it).
+    pub spans: Vec<LayerSpan>,
+}
+
+/// A layer's instances and meshes in the scene.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LayerSpan {
+    pub name: &'static str,
+    pub instances: std::ops::Range<u32>,
+    pub meshes: std::ops::Range<u32>,
 }
 
 impl Halo3Scene {
+    /// Record what was pushed into the scene since `instances`/`meshes`
+    /// (the counts before) as the layer `name`: for content added without
+    /// [`Self::add_layer`] (the placed objects).
+    pub fn record_span(&mut self, name: &'static str, instances: u32, meshes: u32) {
+        let span = LayerSpan {
+            name,
+            instances: instances..self.scene.instances.len() as u32,
+            meshes: meshes..self.scene.meshes.len() as u32,
+        };
+        self.spans.push(span);
+        self.layers.push(name);
+    }
+
     /// Append `layer`, its mesh and material ids moved past the scene's.
     pub fn add_layer(&mut self, layer: Halo3Layer) {
         let mesh_base = self.scene.meshes.len() as u32;
+        let instance_base = self.scene.instances.len() as u32;
         let material_base = self.scene.materials.len() as u32;
         for mut mesh in layer.meshes {
             for part in &mut mesh.desc.parts {
@@ -179,7 +204,7 @@ impl Halo3Scene {
         self.scene.objects.extend(layer.objects);
         self.stages.extend(layer.stages);
         self.shaders.extend(layer.shaders);
-        self.layers.push(layer.name);
+        self.record_span(layer.name, instance_base, mesh_base);
     }
 }
 
@@ -567,6 +592,9 @@ pub struct Halo3LevelState {
     view: RwLock<Halo3ViewGlobals>,
     /// The level view's last camera view.
     frame_view: RwLock<Option<View>>,
+    /// `compute_cluster_weights`' fast path: a multiplayer scenario with at
+    /// most one `atmosphere` palette entry weighs the camera's cluster alone.
+    pub single_cluster_atmosphere: bool,
 }
 
 impl Halo3LevelState {
@@ -616,14 +644,26 @@ impl Halo3LevelState {
     /// (`compute_cluster_weights` + `populate_atmosphere_parameters`,
     /// `setup_camera_fx_parameters`, `setup_default_lighting`).
     pub fn view_for(&self, level: &Level, camera: Option<ClusterReference>, visible: &[ClusterReference]) -> Halo3ViewGlobals {
+        self.view_at(level, camera, visible, None)
+    }
+
+    /// [`Self::view_for`] with the eye at `eye`: the atmosphere blends the
+    /// clusters around it (`compute_cluster_weights`' blended path,
+    /// `atmosphere::clusters_around`), unless the fast path holds; without
+    /// an eye, the camera's cluster alone.
+    pub fn view_at(&self, level: &Level, camera: Option<ClusterReference>, visible: &[ClusterReference], eye: Option<[f32; 3]>) -> Halo3ViewGlobals {
         let selections = camera.and_then(|c| self.clusters.iter().find(|(bsp, _)| *bsp == c.bsp).map(|(_, s)| (s, usize::from(c.cluster))));
         let sun = sky::camera_bsp_sun(level, &self.skies, camera.map(|c| c.bsp));
-        // `get_atmosphere_setting` is NULL with no camera BSP, or no setting.
-        let setting = selections.and_then(|(s, c)| s.atmosphere.get(c).copied().flatten());
-        let atmosphere = match (&self.atmosphere, setting) {
-            (Some(atmosphere), Some(k)) => {
-                let weights = atmosphere::cluster_weights(atmosphere, &[(Some(usize::from(k)), 0.0)]);
-                atmosphere::atmosphere_constants(&atmosphere::accumulate(atmosphere, &weights, sun))
+        let atmosphere = match (&self.atmosphere, camera) {
+            (Some(atmosphere), Some(start)) => {
+                let clusters = self.atmosphere_clusters(level, atmosphere, start, eye);
+                let weights = atmosphere::cluster_weights(atmosphere, &clusters);
+                if weights.iter().all(|&w| w <= 0.0) {
+                    // `get_atmosphere_setting` NULL everywhere: no setting.
+                    atmosphere::DISABLED
+                } else {
+                    atmosphere::atmosphere_constants(&atmosphere::accumulate(atmosphere, &weights, sun))
+                }
             }
             _ => atmosphere::DISABLED,
         };
@@ -649,9 +689,41 @@ impl Halo3LevelState {
         }
     }
 
+    /// Each cluster the view's atmosphere weighs, as `(its setting, its
+    /// distance)`: `get_atmosphere_setting` per cluster (E-H's selections).
+    fn atmosphere_clusters(&self, level: &Level, atmosphere: &LevelAtmosphere, start: ClusterReference, eye: Option<[f32; 3]>) -> Vec<(Option<usize>, f32)> {
+        let setting = |c: ClusterReference| {
+            self.clusters
+                .iter()
+                .find(|(bsp, _)| *bsp == c.bsp)
+                .and_then(|(_, s)| s.atmosphere.get(usize::from(c.cluster)).copied().flatten())
+                .map(usize::from)
+        };
+        match eye.filter(|_| !self.single_cluster_atmosphere) {
+            Some(eye) => atmosphere::clusters_around(&level.portals, start, eye, atmosphere.search_radius)
+                .into_iter()
+                .map(|(c, d)| (setting(c), d))
+                .collect(),
+            None => vec![(setting(start), 0.0)],
+        }
+    }
+
     /// Update the per-view values ([`Self::view_for`]).
     pub fn update_view(&self, level: &Level, camera: Option<ClusterReference>, visible: &[ClusterReference]) {
-        let values = self.view_for(level, camera, visible);
+        self.update_view_at(level, camera, visible, None);
+    }
+
+    /// Replace the view's camera fx (an ODST level's, which reads the vision
+    /// overlay and drops the palette's bloom override: `odst_view_camera_fx`).
+    pub fn set_camera_fx(&self, values: CameraFxValues) {
+        if let Ok(mut view) = self.view.write() {
+            view.camera_fx = values;
+        }
+    }
+
+    /// Update the per-view values with the eye's position ([`Self::view_at`]).
+    pub fn update_view_at(&self, level: &Level, camera: Option<ClusterReference>, visible: &[ClusterReference], eye: Option<[f32; 3]>) {
+        let values = self.view_at(level, camera, visible, eye);
         if let Ok(mut view) = self.view.write() {
             *view = values;
         }
@@ -1325,9 +1397,19 @@ impl Halo3MaterialBuilder {
 
     /// Every requested material, built: the scene's materials in request
     /// order, and every stage their passes name.
-    pub fn finish(mut self) -> (Vec<MaterialEntry>, Vec<ShaderStage>, Halo3BuildStats) {
+    pub fn finish(self) -> (Vec<MaterialEntry>, Vec<ShaderStage>, Halo3BuildStats) {
+        let (materials, stages, stats, _) = self.finish_with_methods();
+        (materials, stages, stats)
+    }
+
+    /// [`Self::finish`], with each material's render method as built (its
+    /// definition, options, vertex types and layout), `None` where its
+    /// method did not read: what ODST's fade pre-pass is translated from
+    /// (`odst::stipple::stipple_passes`).
+    pub fn finish_with_methods(mut self) -> (Vec<MaterialEntry>, Vec<ShaderStage>, Halo3BuildStats, Vec<Option<BuiltMethod>>) {
         let requests = std::mem::take(&mut self.requests);
         let mut materials = Vec::with_capacity(requests.len());
+        let mut built = Vec::with_capacity(requests.len());
         let mut stages: Vec<ShaderStage> = Vec::new();
         for request in &requests {
             let layout = if request.key.per_vertex_layout { per_vertex_layout() } else { base_layout() };
@@ -1362,6 +1444,13 @@ impl Halo3MaterialBuilder {
                     }
                 }
             }
+            built.push(method.as_ref().map(|m| BuiltMethod {
+                definition: Arc::clone(&m.definition),
+                options: m.options.clone(),
+                vertices: request.vertices.clone(),
+                layout: layout.id(),
+                transparent,
+            }));
             materials.push(MaterialEntry {
                 passes: Arc::new(Halo3LevelMaterial {
                     lighting: request.key.lighting,
@@ -1378,8 +1467,20 @@ impl Halo3MaterialBuilder {
             });
         }
         self.stats.materials = materials.len();
-        (materials, stages, self.stats)
+        (materials, stages, self.stats, built)
     }
+}
+
+/// A level material's render method as the builder built it.
+#[derive(Clone)]
+pub struct BuiltMethod {
+    pub definition: Arc<Gen3Definition>,
+    pub options: Vec<usize>,
+    /// The vertex types its instances draw on.
+    pub vertices: Vec<VertexKind>,
+    pub layout: crate::app::model_preview::next::gpu::VertexLayoutId,
+    /// Blended: not an opaque pass ODST's fade wraps.
+    pub transparent: bool,
 }
 
 /// `method` resolved (`what` names it in errors): its definition's shader
@@ -1799,6 +1900,16 @@ pub fn halo3_level_state(level: &Level, assembly: &Halo3LevelAssembly, source: &
         })
         .collect();
     let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+    // `game_is_multiplayer() && atmosphere_palette.count <= 1` (Ares
+    // `atmosphere.cpp:540`): the preview plays a scenario as its `type`.
+    let multiplayer = match blam_sim::tag_files::TagProvider::read_tag(&mut provider, "scenario", &level.scenario.path) {
+        Ok(tag) => tag.root().read_enum_name("type").is_some_and(|t| t.eq_ignore_ascii_case("multiplayer")),
+        Err(error) => {
+            warnings.push(format!("{}: the scenario's type: {error:?}", level.scenario.path));
+            false
+        }
+    };
+    state.single_cluster_atmosphere = multiplayer && assembly.atmosphere_palette.len() <= 1;
     state.skies = sky::sky_lights(level, &mut provider, warnings);
     if let Some(atmosphere) = &state.atmosphere {
         // A custom setting's sun is the camera BSP's sky's; the first BSP's

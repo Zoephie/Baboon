@@ -456,6 +456,8 @@ pub struct Halo3ObjectMeshes<'a> {
     shaders: &'a mut Halo3Shaders,
     depth: DepthConvention,
     lights: Option<Arc<[Halo3ObjectLight]>>,
+    /// Per level object, its draws' own values ([`Self::with_objects`]).
+    objects: Option<Arc<[super::materials::Halo3LevelObjectState]>>,
     names: Option<std::rc::Rc<crate::core::format::TagNameIndex>>,
     /// Each render method built, by path: its scene material and whether it
     /// blends, or `None` where it did not build.
@@ -469,7 +471,14 @@ impl<'a> Halo3ObjectMeshes<'a> {
     /// `shaders` for `depth` (a level view: `Direct`), its materials lit by
     /// `lights` (B-7's `Halo3LevelObjects::lights`, by probe index).
     pub fn new(source: &'a TagSource, shaders: &'a mut Halo3Shaders, depth: DepthConvention, lights: Option<Arc<[Halo3ObjectLight]>>) -> Self {
-        Self { source, shaders, depth, lights, names: None, materials: HashMap::new(), notes: Vec::new() }
+        Self { source, shaders, depth, lights, objects: None, names: None, materials: HashMap::new(), notes: Vec::new() }
+    }
+
+    /// Every material built reads each level object's change colours,
+    /// sphere and function values from `objects` (by object index).
+    pub fn with_objects(mut self, objects: Arc<[super::materials::Halo3LevelObjectState]>) -> Self {
+        self.objects = Some(objects);
+        self
     }
 
     /// `model` under `regions` into `scene`: its mesh and any material not
@@ -541,6 +550,9 @@ impl<'a> Halo3ObjectMeshes<'a> {
                         Ok(made) => {
                             if let Some(lights) = &self.lights {
                                 made.set_lights(Arc::clone(lights));
+                            }
+                            if let Some(objects) = &self.objects {
+                                made.set_objects(Arc::clone(objects));
                             }
                             let blended = made.blended();
                             scene.materials.push(MaterialEntry { passes: Arc::new(made) });

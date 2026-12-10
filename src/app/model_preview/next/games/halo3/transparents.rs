@@ -69,8 +69,8 @@ pub const DECAL_LIT: DrawableTags = DrawableTags::DECAL_LIT;
 /// The patchy fog quad.
 pub const PATCHY_FOG: DrawableTags = DrawableTags::PATCHY_FOG;
 /// Post-albedo decals that bump-modulate: their second draw, into the
-/// normal target (Ares `decals.cpp:3329`). A B-8 bit, past B-9's.
-pub const DECAL_BUMP: DrawableTags = DrawableTags(1 << 9);
+/// normal target (Ares `decals.cpp:3329`).
+pub const DECAL_BUMP: DrawableTags = DrawableTags::DECAL_BUMP;
 
 /// What picking names for a B-8 drawable: the kind in [`PickId`]'s top bits
 /// (B-2 uses 1 and 2).

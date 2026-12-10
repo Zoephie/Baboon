@@ -299,6 +299,12 @@ pub fn describe_pick(level: &Level, scene: &LevelScene, picked: &Picked) -> Stri
             let name = bsp_of(bsp).and_then(|b| b.structure.instances.get(usize::from(index))).map(|i| i.name.as_str()).unwrap_or("");
             if name.is_empty() { format!("instance {index}") } else { format!("instance {index} '{name}'") }
         }
+        // A layer drawable (object, decal, decorator, water): its material
+        // is not a BSP's, so it is named by its layer and pick id.
+        InstanceOrigin::Layer { layer, pick } => {
+            let name = scene.halo3.as_ref().and_then(|h| h.layers.get(usize::from(layer)).copied()).unwrap_or("layer");
+            return format!("{cluster} · {name} · {:?}", pick.decode());
+        }
     };
     let material = scene
         .material_base

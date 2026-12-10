@@ -162,7 +162,19 @@ pub fn visible_level(
     // The game frame's per-view values follow the camera's cluster and the
     // sky its clusters see.
     if let Some(halo3) = &scene.halo3 {
-        halo3.state.update_view(level, visible.start, &visible.clusters);
+        let eye = camera.position;
+        halo3.state.update_view_at(level, visible.start, &visible.clusters, Some([eye.x, eye.y, eye.z]));
+        if let Some(odst) = &halo3.odst {
+            // ODST's camera fx (the vision overlay first while VISR shows,
+            // no palette bloom override), and the culled set the fade
+            // stages split.
+            use crate::app::model_preview::next::games::odst::frame::odst_view_camera_fx;
+            let overlay = odst.overlay.as_ref().filter(|_| odst.visr_shown() && odst.visr.as_ref().is_some_and(|v| v.overlays_camera_fx()));
+            halo3.state.set_camera_fx(odst_view_camera_fx(&halo3.state, visible.start, overlay));
+            if let Ok(mut held) = odst.visible.write() {
+                *held = Some(visible.visible.clone());
+            }
+        }
         let view = camera.view(size);
         halo3.state.set_frame_view(view);
         halo3.frame.update(&halo3.state, &view);

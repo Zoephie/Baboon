@@ -725,7 +725,7 @@ use super::level_frame::{Halo3Layer, Halo3Slot};
 use crate::app::model_preview::next::stages::TargetRef;
 
 /// Expensive lights' volumes, drawn only by light-apply stages.
-pub const LIGHT_VOLUME: DrawableTags = DrawableTags(1 << 11);
+pub const LIGHT_VOLUME: DrawableTags = DrawableTags::LIGHT_VOLUME;
 /// The volume pass that adds a light.
 pub const LIGHT_APPLY: EntryName = EntryName("halo3_light_apply");
 /// The light pass's shadow comparison bias (`render_lights`' z mode 4:

@@ -461,13 +461,13 @@ impl TextureSource for SolidSource {
 
 /// A texture as a pass binds it: its key, where its pixels come from, and
 /// the sampler state it asks for.
-type BoundTexture = (TextureKey, Arc<dyn TextureSource>, SamplerState);
+pub type BoundTexture = (TextureKey, Arc<dyn TextureSource>, SamplerState);
 
 /// The texture a pass's sampler `name` reads, the GL preview's way
 /// (`draw_pass`'s texture loop): the albedo pass's targets, the material's
 /// own map (the image an animation picks, as `uploaded_key` does), or the
 /// fallback for its kind.
-fn material_texture(gen3: &Gen3Material, name: &str, kind: InterfaceTextureKind, frame: Option<usize>) -> BoundTexture {
+pub fn material_texture(gen3: &Gen3Material, name: &str, kind: InterfaceTextureKind, frame: Option<usize>) -> BoundTexture {
     let target = match name {
         "albedo_texture" | "ps_view_albedo" => Some(ALBEDO_TARGET),
         "normal_texture" | "ps_view_normal" => Some(NORMAL_TARGET),
@@ -498,7 +498,7 @@ fn material_texture(gen3: &Gen3Material, name: &str, kind: InterfaceTextureKind,
 /// `states`): each texture of the material named with the id of its state,
 /// the same id for equal states. Textures the material has not (the frame's
 /// targets, fallbacks) are left out and get slots of their own.
-fn sampler_groups(gen3: &Gen3Material) -> Vec<(String, u32)> {
+pub fn sampler_groups(gen3: &Gen3Material) -> Vec<(String, u32)> {
     let mut states: Vec<SamplerState> = Vec::new();
     gen3.textures
         .iter()
@@ -632,6 +632,57 @@ pub struct Halo3ObjectValues {
     pub functions: Option<FunctionValues>,
 }
 
+/// What a level object's draws read beyond the view and the probe (B-7's
+/// `Halo3LevelObject`): its change colours (the permutation it was given),
+/// its world bounding sphere (`bound_sphere`), and its function values —
+/// a device's `position` and `power` at rest, by those names, which the
+/// render method's animations read where they name them `[inferred: the
+/// object's own function block is not evaluated; a device's exports are
+/// taken as its inputs]`.
+#[derive(Debug, Clone)]
+pub struct Halo3LevelObjectState {
+    pub change_colors: [[f32; 3]; 4],
+    pub bound_sphere: [f32; 4],
+    pub functions: Option<FunctionValues>,
+}
+
+impl Halo3LevelObjectState {
+    /// Each of `objects`' values, by object index.
+    pub fn of(objects: &super::objects::Halo3LevelObjects) -> Arc<[Self]> {
+        objects
+            .objects
+            .iter()
+            .map(|o| {
+                let c = o.sphere.center;
+                Self {
+                    change_colors: o.change_colors,
+                    bound_sphere: [c[0], c[1], c[2], o.sphere.radius],
+                    functions: o.device.map(|d| FunctionValues::from([("position".to_owned(), d.position), ("power".to_owned(), d.power)])),
+                }
+            })
+            .collect()
+    }
+}
+
+impl Halo3LevelObjectState {
+    /// The values of the object `pick` names, else the default (a draw
+    /// that is no object's, or past the table).
+    pub fn for_pick(objects: &[Self], pick: Option<crate::app::model_preview::next::scene::PickId>) -> Self {
+        match pick.map(|p| p.decode()) {
+            Some(crate::app::model_preview::next::scene::instance::Picked::Object(index)) => objects.get(index as usize).cloned().unwrap_or_default(),
+            _ => Self::default(),
+        }
+    }
+}
+
+impl Default for Halo3LevelObjectState {
+    /// White change colours, a unit sphere at the origin, no functions
+    /// (what a draw with no object takes).
+    fn default() -> Self {
+        Self { change_colors: [[1.0; 3]; 4], bound_sphere: [0.0, 0.0, 0.0, 1.0], functions: None }
+    }
+}
+
 /// `View`: forward, left, up and the eye in its columns, rowed for HLSL
 /// (`gen3::pipeline::uniforms::view_matrix`); and `Camera_To_World`: right,
 /// up, backward and the eye (`camera_to_world`), from `forward`, `up` and
@@ -717,6 +768,9 @@ pub struct Halo3Material {
     object: Mutex<Option<Arc<Halo3ObjectValues>>>,
     /// The level's object probes, by `InstanceLighting::Probe` index.
     lights: Mutex<Option<Arc<[Halo3ObjectLight]>>>,
+    /// The level's per-object values, by the object index a draw's
+    /// instance names (`PickId::object`).
+    objects: Mutex<Option<Arc<[Halo3LevelObjectState]>>>,
     /// Translated entries by name, for reports.
     entries: Vec<(EntryName, String)>,
 }
@@ -802,7 +856,7 @@ impl Halo3Material {
             passes.push(EntryPass { entry, pass, interface });
             entries.push((entry, name.to_owned()));
         }
-        Ok(Self { gen3, passes, stages, object: Mutex::new(None), lights: Mutex::new(None), entries })
+        Ok(Self { gen3, passes, stages, object: Mutex::new(None), lights: Mutex::new(None), objects: Mutex::new(None), entries })
     }
 
     /// The material's stages into `cache`, which must hold them before a
@@ -906,8 +960,17 @@ impl Halo3Material {
         *self.lights.lock().unwrap_or_else(PoisonError::into_inner) = Some(lights);
     }
 
+    /// A level's per-object values (by object index, as the draws'
+    /// instances name their object through `PickId::object`): each draw of
+    /// an object takes its change colours, bounding sphere and function
+    /// values.
+    pub fn set_objects(&self, objects: Arc<[Halo3LevelObjectState]>) {
+        *self.objects.lock().unwrap_or_else(PoisonError::into_inner) = Some(objects);
+    }
+
     /// What one draw reads: the object view's values if set, else the
-    /// level's from the draw's view, its instance's placement and probe.
+    /// level's from the draw's view, its instance's placement and probe,
+    /// and its object's own values.
     fn draw_values(&self, draw: &DrawContext<'_>) -> Arc<Halo3ObjectValues> {
         if let Some(object) = self.object.lock().unwrap_or_else(PoisonError::into_inner).clone() {
             return object;
@@ -925,18 +988,20 @@ impl Halo3Material {
         let row = |r: usize| [view.view[0][r], view.view[1][r], view.view[2][r]];
         let (view_matrix, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
         let globals = self.uniform_names().into_iter().filter_map(|name| level_global(name, view, light).map(|value| (name.to_owned(), value))).collect();
+        let objects = self.objects.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let own = Halo3LevelObjectState::for_pick(objects.as_deref().unwrap_or(&[]), instance.map(|i| i.pick));
         Arc::new(Halo3ObjectValues {
             view_projection,
             view: view_matrix,
             camera_to_world,
             pose: Vec::new(),
             transform: instance.map(|instance| instance.transform),
-            change_colors: [[1.0; 3]; 4],
+            change_colors: own.change_colors,
             globals,
-            bound_sphere: [0.0, 0.0, 0.0, 1.0],
+            bound_sphere: own.bound_sphere,
             time: draw.scene.constants.view.time,
             owner: 0,
-            functions: None,
+            functions: own.functions,
         })
     }
 
@@ -1053,6 +1118,54 @@ mod tests {
         assert_eq!(fix(-2.0, 2.0), 1.0, "near (z = -w) is 1");
         assert_eq!(fix(2.0, 2.0), 0.0, "far (z = w) is 0");
         assert!(fix(0.0, 2.0) > fix(1.0, 2.0), "nearer is greater");
+    }
+
+    /// Each level object's values come from its own entry: a device's
+    /// position and power by name, its change colours and world sphere; a
+    /// draw naming another kind (a structure instance) or an object past
+    /// the table takes the default.
+    #[test]
+    fn a_level_draw_takes_its_own_objects_values() {
+        use super::super::objects::{DeviceRest, Halo3LevelObject, Halo3LevelObjects};
+        use crate::app::model_preview::next::scene::PickId;
+        use crate::app::model_preview::next::scene::bounds::BoundingSphere;
+        let object = |colour: f32, device: Option<DeviceRest>| Halo3LevelObject {
+            created: 0,
+            placement: 0,
+            kind: blam_sim::objects::object_placement::ObjectType::Machine,
+            definition: None,
+            model: None,
+            name: None,
+            variant: String::new(),
+            regions: Default::default(),
+            change_colors: [[colour, 0.0, 0.0], [1.0; 3], [1.0; 3], [1.0; 3]],
+            transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+            sphere: BoundingSphere { center: [colour, 2.0, 3.0], radius: 4.0 },
+            parent: None,
+            root: 0,
+            bsps: blam_sim::scenario::scenario_constants::BspMask::EMPTY,
+            cluster: None,
+            device,
+            light: 0,
+            casts_shadow: false,
+            cubemap: None,
+            fade: Default::default(),
+            instance: None,
+        };
+        let objects = Halo3LevelObjects {
+            objects: vec![object(0.25, None), object(0.5, Some(DeviceRest { position: 0.75, power: 1.0, reversed: false }))],
+            ..Default::default()
+        };
+        let states = Halo3LevelObjectState::of(&objects);
+        let second = Halo3LevelObjectState::for_pick(&states, Some(PickId::object(1)));
+        assert_eq!(second.change_colors[0], [0.5, 0.0, 0.0]);
+        assert_eq!(second.bound_sphere, [0.5, 2.0, 3.0, 4.0]);
+        let functions = second.functions.expect("a device's values");
+        assert_eq!((functions["position"], functions["power"]), (0.75, 1.0));
+        assert!(Halo3LevelObjectState::for_pick(&states, Some(PickId::object(0))).functions.is_none(), "no device, no functions");
+        let structure = Halo3LevelObjectState::for_pick(&states, Some(PickId::instance(1)));
+        assert_eq!(structure.change_colors, [[1.0; 3]; 4], "a structure instance 1 is not object 1");
+        assert_eq!(Halo3LevelObjectState::for_pick(&states, Some(PickId::object(7))).bound_sphere, [0.0, 0.0, 0.0, 1.0]);
     }
 
     fn member(name: &str, ty: ValueType, offset: u32, count: u32) -> UniformMember {

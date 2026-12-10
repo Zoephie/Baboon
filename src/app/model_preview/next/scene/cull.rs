@@ -19,6 +19,10 @@
 //!
 //! Without a region every instance and object is tested against the view
 //! frustum instead.
+//!
+//! Instances tagged [`DrawableTags::RIG`] (Halo 3's caster mirrors, shadow
+//! boxes, light volumes, flare quads) are never culled in: only the stages
+//! that draw them do, each with its own visible set.
 
 use std::collections::HashMap;
 
@@ -113,6 +117,9 @@ pub fn cull(scene: &Scene, view: &View, region: Option<&VisibilityRegionView>) -
     let Some(region) = region else {
         let frustum = view.frustum();
         for (index, instance) in scene.instances.iter().enumerate() {
+            if instance.tags.intersects(DrawableTags::RIG) {
+                continue;
+            }
             let Some(sphere) = instance_sphere(scene, index as u32) else { continue };
             if !instance.tags.intersects(DrawableTags::SKY) && sphere_test(&frustum, &sphere) == SphereTest::Outside {
                 continue;
@@ -134,6 +141,9 @@ pub fn cull(scene: &Scene, view: &View, region: Option<&VisibilityRegionView>) -
     // are tested against its volumes.
     let mut by_cluster: HashMap<(u8, u16), Vec<u32>> = HashMap::new();
     for (index, instance) in scene.instances.iter().enumerate() {
+        if instance.tags.intersects(DrawableTags::RIG) {
+            continue;
+        }
         if let Some(cluster) = instance.cluster {
             by_cluster.entry(cluster).or_default().push(index as u32);
         }
@@ -147,6 +157,9 @@ pub fn cull(scene: &Scene, view: &View, region: Option<&VisibilityRegionView>) -
         }
         let Some(sphere) = instance_sphere(scene, index) else { return };
         let instance = &scene.instances[i];
+        if instance.tags.intersects(DrawableTags::RIG) {
+            return;
+        }
         if !instance.tags.intersects(DrawableTags::STRUCTURE) && !seen_through(volumes, &sphere) {
             return;
         }
@@ -266,6 +279,25 @@ mod tests {
         let visible = cull(&scene, &view(), None);
         assert_eq!(ids(&visible), vec![0, 3, 4, 5]);
         assert!(visible.instances.iter().all(|(_, a)| *a == 1.0));
+    }
+
+    /// The rig's instances are left to their own stages, with or without a
+    /// region; the same instance tagged as an object is culled in (control).
+    #[test]
+    fn rig_instances_are_never_culled_in() {
+        let mut scene = Scene { meshes: vec![unit_mesh()], ..Scene::default() };
+        scene.instances = vec![
+            instance([10.0, 0.0, 0.0], DrawableTags::OBJECT, Some((0, 1))),
+            instance([10.0, 0.0, 0.0], DrawableTags::SHADOW_CASTER, Some((0, 1))),
+            instance([10.0, 0.0, 0.0], DrawableTags::FLARE, None),
+        ];
+        assert_eq!(ids(&cull(&scene, &view(), None)), vec![0]);
+        let region = VisibilityRegionView {
+            clusters: vec![RegionCluster { cluster: (0, 1), volumes: Vec::new(), instances: vec![1, 2], objects: Vec::new() }],
+        };
+        assert_eq!(ids(&cull(&scene, &view(), Some(&region))), vec![0]);
+        scene.instances[1].tags = DrawableTags::OBJECT;
+        assert_eq!(ids(&cull(&scene, &view(), None)), vec![0, 1]);
     }
 
     #[test]

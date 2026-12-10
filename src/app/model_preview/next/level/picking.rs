@@ -12,7 +12,7 @@
 use blam_sim::structures::structure_bsp_constants::ClusterReference;
 
 use super::scene_build::{InstanceOrigin, LevelScene, MeshOrigin, mesh_vertex_position};
-use crate::app::model_preview::next::scene::MaterialId;
+use crate::app::model_preview::next::scene::{DrawableTags, MaterialId};
 use crate::app::model_preview::next::scene::bounds::{max_axis_scale, transform_point};
 
 /// What is under the cursor.
@@ -82,8 +82,14 @@ pub fn pick(scene: &LevelScene, visible: &[u32], origin: [f32; 3], direction: [f
     let mut best: Option<Picked> = None;
     for &i in visible {
         let Some(instance) = scene.scene.instances.get(i as usize) else { continue };
-        // A layer's drawables (objects, decals, water, decorators) come
-        // after the level's own and have no origin to name yet.
+        // The rig's mirrors, boxes, volumes and quads are drawn only by its
+        // own stages (a mirror keeps its original's pick id); patchy fog is
+        // a quad over the screen.
+        if instance.tags.intersects(DrawableTags::RIG.union(DrawableTags::PATCHY_FOG)) {
+            continue;
+        }
+        // Layer drawables (objects, decals, water, decorators) are named by
+        // their layer and pick id (`InstanceOrigin::Layer`).
         let Some(&instance_origin) = scene.origins.get(i as usize) else { continue };
         let desc = &scene.scene.meshes[instance.mesh.0 as usize].desc;
         if desc.bounds.is_empty() {
@@ -107,7 +113,7 @@ pub fn pick(scene: &LevelScene, visible: &[u32], origin: [f32; 3], direction: [f
                     instance: i,
                     origin: instance_origin,
                     cluster: instance.cluster.map(|(bsp, cluster)| ClusterReference { bsp, cluster }),
-                    mesh: scene.meshes.get(instance.mesh.0 as usize).copied().unwrap_or(MeshOrigin { bsp: 0, mesh: 0 }),
+                    mesh: scene.meshes.get(instance.mesh.0 as usize).copied().unwrap_or(MeshOrigin { bsp: 0, mesh: 0, layer: None }),
                     part: p as u16,
                     material: scene.pick_material(part.material),
                     point: std::array::from_fn(|k| origin[k] + direction[k] * distance),
@@ -169,7 +175,7 @@ mod tests {
         };
         LevelScene {
             scene: Scene { meshes: vec![entry], instances: vec![at(0.0, 3), at(2.0, 7)], ..Default::default() },
-            meshes: vec![MeshOrigin { bsp: 0, mesh: 4 }],
+            meshes: vec![MeshOrigin { bsp: 0, mesh: 4, layer: None }],
             origins: vec![InstanceOrigin::Cluster { bsp: 0, cluster: 3 }, InstanceOrigin::Cluster { bsp: 0, cluster: 7 }],
             material_base: Vec::new(),
             cluster_counts: Vec::new(),
@@ -185,7 +191,7 @@ mod tests {
         let hit = pick(&scene, &[0, 1], [0.25, 0.25, 10.0], down).expect("a hit");
         assert_eq!(hit.instance, 1);
         assert_eq!(hit.cluster, Some(ClusterReference { bsp: 0, cluster: 7 }));
-        assert_eq!(hit.mesh, MeshOrigin { bsp: 0, mesh: 4 });
+        assert_eq!(hit.mesh, MeshOrigin { bsp: 0, mesh: 4, layer: None });
         assert_eq!(hit.material, MaterialId(5));
         assert!((hit.distance - 8.0).abs() < 1e-5);
         // With the near one not visible, the far one is named instead.
@@ -193,5 +199,37 @@ mod tests {
         assert_eq!(hidden.cluster, Some(ClusterReference { bsp: 0, cluster: 3 }));
         // Beside both, nothing.
         assert!(pick(&scene, &[0, 1], [5.0, 5.0, 10.0], down).is_none());
+    }
+
+    /// A layer's drawable is named by its layer and pick id; a rig mirror
+    /// in front of it (the caster copy that keeps its original's pick id)
+    /// is passed over, as is patchy fog's screen quad. Control: the same
+    /// mirror tagged as an object is the hit.
+    #[test]
+    fn layer_drawables_are_named_and_the_rigs_are_passed_over() {
+        let mut scene = stacked();
+        let layer_instance = |z: f32, tags: DrawableTags, pick: PickId| Instance {
+            transform: translation([0.0, 0.0, z]),
+            tags,
+            pick,
+            ..scene.scene.instances[0].clone()
+        };
+        let object = PickId::object(9);
+        let extra = [
+            layer_instance(4.0, DrawableTags::OBJECT, object),
+            layer_instance(6.0, DrawableTags::SHADOW_CASTER, object),
+            layer_instance(7.0, DrawableTags::PATCHY_FOG.union(DrawableTags::SKY), PickId::new(6, 0)),
+        ];
+        for (k, instance) in extra.into_iter().enumerate() {
+            scene.scene.instances.push(instance);
+            scene.origins.push(InstanceOrigin::Layer { layer: k as u16, pick: scene.scene.instances.last().unwrap().pick });
+        }
+        let down = [0.0, 0.0, -1.0];
+        let hit = pick(&scene, &[0, 1, 2, 3, 4], [0.25, 0.25, 10.0], down).expect("a hit");
+        assert_eq!(hit.instance, 2, "the object, not the mirror above it nor the fog");
+        assert_eq!(hit.origin, InstanceOrigin::Layer { layer: 0, pick: object });
+        scene.scene.instances[3].tags = DrawableTags::OBJECT;
+        let hit = pick(&scene, &[0, 1, 2, 3, 4], [0.25, 0.25, 10.0], down).expect("a hit");
+        assert_eq!(hit.instance, 3, "control: an object there is the hit");
     }
 }
