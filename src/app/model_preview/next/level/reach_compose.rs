@@ -1386,6 +1386,28 @@ mod tests {
             }
             let (unoccluded, _) = draw(&gpu, &mut caches, &open, &scene.scene, &visible, &view);
             println!("    occlusion probe (every flare seen whole): {} px", differing(&unoccluded, &without));
+            // The resolve against an empty depth (cleared to far right before
+            // it): every on-screen patch passes. Px here and none in the real
+            // frame means the scene's depth hides the patch; none here either
+            // means the resolve itself misreads.
+            let resolve_at = frame.stages.iter().position(|s| s.name == "halo3 flare resolve");
+            if let Some(at) = resolve_at {
+                let mut cleared = frame.clone();
+                cleared.stages.insert(
+                    at,
+                    StageDesc {
+                        name: "probe depth clear",
+                        kind: crate::app::model_preview::next::stages::StageKind::Clear,
+                        targets: crate::app::model_preview::next::stages::TargetSet { color: Vec::new(), depth: Some(crate::app::model_preview::next::stages::TargetRef::Depth), inputs: Vec::new() },
+                        clear: Some(crate::app::model_preview::next::stages::ClearValues { color: None, depth: Some(crate::app::model_preview::next::gpu::DEPTH_CLEAR), stencil: None }),
+                        ..StageDesc::default()
+                    },
+                );
+                let (far, _) = draw(&gpu, &mut caches, &cleared, &scene.scene, &visible, &view);
+                let tag = &flares.flares.tags[source.tag as usize];
+                let to_flare = (0..3).map(|c| (source.position[c] - view.position[c]).powi(2)).sum::<f32>().sqrt();
+                println!("    empty-depth probe: {} px; radius {:?}, inner share {}, offset {:?}, {to_flare} wu away", differing(&far, &without), tag.radius, tag.inner_share, tag.offset_direction);
+            }
             println!("    {present} flare stages naming {listed} quads, draws {} vs {} without, {} without pass, {} missing textures", stats.draws, bare_stats.draws, stats.parts_without_pass, stats.missing_textures);
             println!("  flare {k} ({}): {changed} px; empty control {control} px", flares.flares.tags[source.tag as usize].path);
             assert!(control <= 4, "flare stages drawing nothing must change nothing ({control} px)");

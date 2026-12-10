@@ -222,6 +222,8 @@ pub struct Halo2Part {
     /// The water grid's instance and its definition.
     pub water: Option<u32>,
     pub water_definition: Option<blam_sim::render::render_water_halo2::Halo2Water>,
+    /// Whether the water's alpha clear is on the screen quad.
+    pub water_alpha_clear: bool,
     /// The decorators' octree, and each leaf's instances (the gather).
     pub decorator_octree: Option<blam_sim::decorators::decorators_halo2::Halo2Decorators>,
     pub decorator_cells: HashMap<u16, Vec<u32>>,
@@ -381,6 +383,22 @@ impl Halo2Part {
                     frame.stages.insert(at + k, stage);
                 }
             }
+        }
+        // `render_water`'s alpha clear, right before the draw (render layer 6
+        // is never filled here: `water::H2WaterAlphaClear`).
+        if let (true, Some(at)) = (water && self.water.is_some() && self.water_alpha_clear, frame.stages.iter().position(|stage| stage.entry == entries::WATER)) {
+            use crate::app::model_preview::next::games::halo2::screen::H2_SCREEN;
+            use crate::app::model_preview::next::games::halo2::water::ALPHA_CLEAR;
+            frame.stages.insert(at, StageDesc {
+                name: "h2 water alpha clear",
+                kind: StageKind::Draw,
+                targets: TargetSet { color: vec![crate::app::model_preview::next::stages::TargetRef::Ldr], depth: None, inputs: Vec::new() },
+                select: Select { tags: H2_SCREEN, pass: PassFilter::All },
+                entry: ALPHA_CLEAR,
+                order: DrawOrder::StateSorted,
+                view: Some(Arc::new(StageView { view: inputs.view, visible: Some(VisibleSet { instances: vec![(self.screen_instance, 1.0)], objects: Vec::new() }), viewport: None })),
+                ..StageDesc::default()
+            });
         }
         if let Some(stage) = frame.stages.iter_mut().find(|stage| stage.entry == entries::WATER) {
             let instances = self.water.filter(|_| water).map(|i| vec![(i, 1.0)]).unwrap_or_default();
@@ -851,6 +869,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     // Water: the first active BSP's drawn definition (`render_water` draws
     // the global structure BSP's), its grid one instance.
     let mut water_instance = None;
+    let mut alpha_clear: Option<MaterialId> = None;
     if let Some(water) = level.bsps.iter().find_map(|b| assembly.bsp(b.index).and_then(|a| a.water.clone())) {
         use crate::app::model_preview::next::games::halo2::decorators::{H2TranslatedMaterial, TranslatedUse};
         use crate::app::model_preview::next::games::halo2::water::{reflection_texture, water_mesh, water_pass};
@@ -878,6 +897,19 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
                 };
                 water_instance = Some(push_instance(out, WATER_LAYER, instance));
                 counts.water = 1;
+                // `render_water`'s alpha clear (render layer 6, `water edge
+                // blend`, empty: the level draws none of that layer).
+                match crate::app::model_preview::next::games::halo2::water::H2WaterAlphaClear::new() {
+                    Ok(clear) => {
+                        scene_materials.push(MaterialEntry { passes: Arc::new(clear) });
+                        alpha_clear = Some(MaterialId(scene_materials.len() as u32 - 1));
+                    }
+                    Err(why) => notes.push(format!("water alpha clear: {why}")),
+                }
+                let edge_blend = assembly.shaders.iter().filter_map(|shader| shader.template.as_ref().map(|t| t.path.clone())).find(|template| crate::app::model_preview::next::games::halo2::water::template_has_water_edge_blend(materials.resolver.reader(), template));
+                if let Some(template) = edge_blend {
+                    notes.push(format!("water: {template} fills render layer 6 (water edge blend), which the game draws before the water in place of the alpha clear; not ported, the clear is drawn"));
+                }
             }
             Err(why) => notes.push(format!("water {path}: {why}")),
         }
@@ -946,6 +978,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         None => notes.push("no halo2_tag_test.exe beside the tags folder: no fog, bloom or gamma passes".to_owned()),
     }
     counts.screen_passes = screen_materials.len();
+    screen_materials.extend(alpha_clear);
     let quad = push_mesh(out, SCREEN_LAYER, &mut local_mesh, screen_quad(&screen_materials));
     let screen = push_instance(out, SCREEN_LAYER, screen_instance(quad));
     timings.step("halo2 screen passes");
@@ -968,6 +1001,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         decal_sources,
         decorators,
         water: water_instance,
+        water_alpha_clear: alpha_clear.is_some(),
         water_definition: level.bsps.iter().find_map(|b| assembly.bsp(b.index).and_then(|a| a.water.clone())).filter(|_| water_instance.is_some()),
         decorator_octree: assembly.decorators.clone().filter(|_| !decorator_cells.is_empty()),
         decorator_cells,

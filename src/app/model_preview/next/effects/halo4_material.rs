@@ -1879,6 +1879,30 @@ mod gate {
                 alones.push(one);
             }
             layer_report(model, &gl, &ours, &hdr, &alones, background);
+            // The slots' sort offsets reversed (so the systems draw in the
+            // other order): if this matches GL, the order is what differs.
+            let mut swapped = copy_scene(&scene);
+            let offsets: Vec<f32> = parts.materials().iter().map(|material| material.sort_offset).collect();
+            for (at, &(instance, _)) in parts.instances().iter().enumerate() {
+                let mesh = swapped.instances[instance as usize].mesh;
+                let id = swapped.meshes[mesh.0 as usize].desc.parts[0].material;
+                let old = &parts.materials()[at];
+                let flipped = H4ParticleMaterial {
+                    shared: Arc::clone(&old.shared),
+                    feed: Arc::clone(&old.feed),
+                    system: old.system,
+                    slot: old.slot,
+                    object: old.object,
+                    sort_layer: old.sort_layer,
+                    sort_offset: offsets[offsets.len() - 1 - at],
+                    values: Mutex::new(old.values.lock().unwrap_or_else(PoisonError::into_inner).clone()),
+                };
+                swapped.materials[id.0 as usize] = MaterialEntry { passes: Arc::new(flipped) };
+            }
+            let (reordered, _) = draw_scene(gpu, &mut caches, &desc, &swapped, &visible, &view);
+            let (swap_union, swap_matched) = drawn_match(&gl, &reordered, background);
+            eprintln!("NOTE {model}: sort offsets {offsets:?} reversed: {:.2}% match", 100.0 * swap_matched as f64 / swap_union.max(1) as f64);
+            breakdown(model, "reversed", &gl, &reordered, background);
         }
         let dropped: usize = parts.feeds.iter().map(|feed| feed.dropped()).sum();
         if dropped > 0 {

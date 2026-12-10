@@ -63,6 +63,18 @@
 //!   clear and sky stage before the water. Extern 20 `GLOBAL water
 //!   refraction` is the frame copy.
 //!
+//! - The alpha clear (`render_water`, before the draw): when render layer 6
+//!   holds no primitive this view (`sub_6CFC20(6)`), `rasterizer_clear_target
+//!   (0x10, 0x00FFFFFF)` draws a full-screen quad writing alpha only (render
+//!   state 168, mask bit 3), alpha 0 ([`H2WaterAlphaClear`]). Render layer 6
+//!   is the template layer `water edge blend` (`shader_template_layer_to_
+//!   render_layer` M `0x6C4020`: 14 → 6). The water's custom blend (add,
+//!   `dstalpha inverse`, `dstalpha`) then shows the water where alpha is 0.
+//!   The level resolver draws no `water edge blend` layer (`H2LevelUse::
+//!   Structure`'s list), so layer 6 is always empty here; a level whose
+//!   shaders carry that layer ([`template_has_water_edge_blend`]) would skip
+//!   the clear in the game and draw it (not ported; `Halo2Part` notes it).
+//!
 //! The `+ c[18 + n]` rows the vertex shader reads besides (c20, c23's
 //! neighbours) are the pass's texture rows, written before the water's own
 //! `[inferred: the order of the pass's row writes against
@@ -307,6 +319,74 @@ pub fn mirrored_view(view: &View, height: f32) -> View {
     out
 }
 
+/// The alpha clear's entry, drawn on the screen quad right before the water.
+pub const ALPHA_CLEAR: crate::app::model_preview::next::scene::EntryName = crate::app::model_preview::next::scene::EntryName("h2 water alpha clear");
+
+/// The full-screen quad's vertex (`screen::screen_layout`: the corner in
+/// {0,1}² at location 0, `POSITION0`), through the translated link.
+const ALPHA_CLEAR_VERTEX: &str = "#version 410 core\nuniform vec4 c[208];\nin vec4 a_POSITION0;\nvoid main() {\n    gl_Position = vec4(a_POSITION0.xy * 2.0 - 1.0, 0.0, 1.0);\n}\n";
+
+/// Its colour: `0x00FFFFFF`, of which only alpha is written.
+const ALPHA_CLEAR_PIXEL: &str = "#version 330\nout vec4 out_color;\nvec4 pixel_main() {\n    return vec4(1.0, 1.0, 1.0, 0.0);\n}\nvoid main() { out_color = pixel_main(); }\n";
+
+/// `rasterizer_clear_target(0x10, 0x00FFFFFF)` as `render_water` calls it
+/// (module doc): the screen quad, alpha 0, alpha the only channel written,
+/// no depth test.
+pub struct H2WaterAlphaClear {
+    stages: super::shaders::H2Stages,
+}
+
+impl H2WaterAlphaClear {
+    pub fn new() -> Result<Self, String> {
+        Ok(Self { stages: super::shaders::link_translated(ALPHA_CLEAR_VERTEX, ALPHA_CLEAR_PIXEL)? })
+    }
+
+    /// Alpha only, unblended, depth always, no cull.
+    pub fn state() -> crate::app::model_preview::next::gpu::pipeline::PassState {
+        use crate::app::model_preview::next::gpu::pipeline::{CompareKey, CullKey, PassState};
+        PassState { depth_write: false, depth_compare: CompareKey::new(wgpu::CompareFunction::Always), cull: CullKey::NONE, write_mask: [wgpu::ColorWrites::ALPHA.bits() as u8, 0, 0, 0], ..PassState::default() }
+    }
+}
+
+impl crate::app::model_preview::next::scene::MaterialPasses for H2WaterAlphaClear {
+    fn pass(&self, entry: crate::app::model_preview::next::scene::EntryName, vertex: crate::app::model_preview::next::scene::VertexKind) -> Option<crate::app::model_preview::next::scene::PassRef> {
+        let _ = vertex;
+        (entry == ALPHA_CLEAR).then(|| crate::app::model_preview::next::scene::PassRef {
+            vertex: self.stages.vertex.id(),
+            fragment: Some(self.stages.fragment.id()),
+            layout: super::screen::screen_layout().id(),
+            interface: Some(self.stages.interface.clone()),
+            state: Self::state(),
+        })
+    }
+
+    fn textures(&self, entry: crate::app::model_preview::next::scene::EntryName) -> Vec<MaterialTexture> {
+        let _ = entry;
+        Vec::new()
+    }
+
+    /// The block past the header, zero: no bias, no pin, the bank unread.
+    fn uniforms(&self, entry: crate::app::model_preview::next::scene::EntryName) -> Vec<u8> {
+        if entry != ALPHA_CLEAR {
+            return Vec::new();
+        }
+        let size = self.stages.interface.block.as_ref().map_or(0, |block| block.size as usize);
+        vec![0u8; size.saturating_sub(crate::app::model_preview::next::stages::executor::HEADER_BYTES)]
+    }
+
+    fn stage(&self, id: crate::app::model_preview::next::gpu::ShaderId) -> Option<crate::app::model_preview::next::cache::shaders::ShaderStage> {
+        [&self.stages.vertex, &self.stages.fragment].into_iter().find(|stage| stage.id() == id).cloned()
+    }
+}
+
+/// Whether the template `template` has a pass on the `water edge blend`
+/// layer (LOD 0's `pass[i].layer`), which fills render layer 6.
+pub(in crate::app::model_preview) fn template_has_water_edge_blend(reader: &TagReader, template: &str) -> bool {
+    let Ok(tag) = reader.load(template, "shader_template", *b"stem") else { return false };
+    let Some(lod) = tag.root().field("LODs").and_then(|f| f.as_block()).and_then(|b| b.element(0)) else { return false };
+    lod.field("pass").and_then(|f| f.as_block()).is_some_and(|passes| passes.iter().any(|p| p.read_enum_option("layer").as_deref() == Some("water edge blend")))
+}
+
 /// The water's pass (`render_water`: layer 3, its first pass,
 /// implementation 0) with its vertex shader's classification 1 translated,
 /// and the texture stages bound to `GLOBAL water reflection`.
@@ -515,6 +595,21 @@ mod tests {
         assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3), "{a:?} {b:?}");
         assert!((view.clip(q)[1] - b[1]).abs() > 1e-2);
         assert_eq!(super::super::level_frame::h2_level_targets([64, 64]).len(), WATER_REFLECTION_INDEX);
+    }
+
+    /// The alpha clear links and validates, and writes alpha alone,
+    /// unblended (the control: the water's own state blends).
+    #[test]
+    fn the_alpha_clear_writes_alpha_only() {
+        use crate::app::model_preview::next::cache::shaders::StageSource;
+        let clear = H2WaterAlphaClear::new().unwrap_or_else(|why| panic!("{why}"));
+        for (stage, kind) in [(&clear.stages.vertex, crate::core::hlsl::emit::Stage::Vertex), (&clear.stages.fragment, crate::core::hlsl::emit::Stage::Pixel)] {
+            let StageSource::Glsl { source, .. } = &stage.source else { panic!("GLSL") };
+            crate::core::hlsl::wgpu_tests::naga_check(source, kind).unwrap_or_else(|why| panic!("{kind:?}: {why}"));
+        }
+        let state = H2WaterAlphaClear::state();
+        assert_eq!(state.write_mask[0], wgpu::ColorWrites::ALPHA.bits() as u8);
+        assert_eq!(state.blend[0], crate::app::model_preview::next::gpu::pipeline::BlendKey::NONE);
     }
 
     /// The table: 4:3 and 5:4 resolutions are not widescreen, 16:9 and

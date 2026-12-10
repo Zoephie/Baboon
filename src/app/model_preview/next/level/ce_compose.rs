@@ -743,8 +743,18 @@ mod tests {
         };
         let (with, stats) = draw(&frame);
         eprintln!(
-            "NOTE {name}: {} draws, {} failed, {} layout mismatches, {} missing textures, {} frame textures, errors {:?}",
-            stats.draws, stats.pipelines_failed, stats.layout_mismatches, stats.missing_textures, stats.frame_textures, stats.errors
+            "NOTE {name}: {} draws ({} instances, {} triangles), {} waiting, {} pipelines pending, {} failed, {} without pass, {} layout mismatches, {} missing textures, {} frame textures, errors {:?}",
+            stats.draws,
+            stats.instances,
+            stats.triangles,
+            stats.draws_waiting,
+            stats.pipelines_pending,
+            stats.pipelines_failed,
+            stats.parts_without_pass,
+            stats.layout_mismatches,
+            stats.missing_textures,
+            stats.frame_textures,
+            stats.errors
         );
         assert!(stats.pipelines_failed == 0 && stats.errors.is_empty() && stats.layout_mismatches == 0, "{:?}", stats.errors);
         let mut plain = frame.clone();
@@ -767,6 +777,19 @@ mod tests {
                 ..StageDesc::default()
             });
             let (mirror_image, _) = draw(&shown);
+            // The reflection stage's own share of the frame's counts: the
+            // frame without that one stage, against the whole frame.
+            let mut without_stage = frame.clone();
+            without_stage.stages.retain(|s| s.name != stage);
+            let (_, less) = draw(&without_stage);
+            eprintln!(
+                "NOTE {name}: probe: {stage} prepares {} draws ({} instances, {} triangles), {} waiting, {} frame textures",
+                stats.draws.saturating_sub(less.draws),
+                stats.instances.saturating_sub(less.instances),
+                stats.triangles.saturating_sub(less.triangles),
+                stats.draws_waiting.saturating_sub(less.draws_waiting),
+                stats.frame_textures.saturating_sub(less.frame_textures)
+            );
             let pixels = (mirror_image.len() / 4).max(1) as f64;
             let mean: Vec<f64> = (0..3).map(|k| mirror_image.chunks_exact(4).map(|p| f64::from(p[k])).sum::<f64>() / pixels).collect();
             let first = mirror_image.get(..4).map(<[u8]>::to_vec).unwrap_or_default();

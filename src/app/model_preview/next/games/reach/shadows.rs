@@ -34,9 +34,9 @@
 //! - **Direction** (`calculate_shadow_direction`, X `0x827401A8`, 2-reach
 //!   §2.6 step 4): `−normalize(L·m·brightness(L) + dir0·brightness(c0) +
 //!   dir1·brightness(c1))` of the object's raw sample, down when degenerate.
-//! - **Bias**: the model's `shadow depth compare bias` / `shadow slope scale
-//!   bias` when the slope is not 0, else 0.003 / 1.414
-//!   (`g_shadow_generate_*`, X `0x851B6210`, `0x851B61C4`).
+//! - **Bias** (`model_postprocess`, X `0x831E9CF8`): the model's `shadow
+//!   depth compare bias` and `shadow slope scale bias` turned from degrees to
+//!   radians (81° → 1.414); a slope of 0 takes 0.002 / 1.414.
 //! - **Apply** (`render_shadow_apply`, X `0x82736498`; kit
 //!   `shadows\shadow_apply*.hlsl`): into the mask, **blend 17 (min)**, colour
 //!   writes 9 (R, A), no depth; `CHANNEL_TRANSFORM` = the scenario's `global
@@ -354,6 +354,15 @@ struct ModelShadow {
     slope_bias: f32,
 }
 
+/// `model_postprocess` (X `0x831E9CF8`) for the shadow biases, at run time:
+/// a `shadow slope scale bias` of 0 takes 1.414 and a depth bias of 0.002;
+/// otherwise the slope, stored in degrees (the field's unit, default 81), is
+/// turned to radians (`× π / 180`), the value `set_z_buffer_mode(3)` hands
+/// the device as its slope-scaled bias. `(depth, slope)`.
+pub fn model_shadow_biases(slope_degrees: f32, depth: f32) -> (f32, f32) {
+    if slope_degrees == 0.0 { (0.002, DEFAULT_SLOPE_BIAS) } else { (depth, slope_degrees * (std::f32::consts::PI / 180.0)) }
+}
+
 /// `model_postprocess_lod` (X `0x831EA968`) for the shadow fade distance:
 /// with neither `disappear distance` nor `begin fade distance` set, the
 /// disappear is `max(100 · runtime bounding radius, 25)` (2.5 with no
@@ -395,7 +404,7 @@ fn model_shadow(p: &mut dyn TagProvider, group: &str, path: &str) -> Option<Mode
     let tag = p.read_tag("model", &model).ok()?;
     let root = tag.root();
     let slope = root.read_real("shadow slope scale bias").unwrap_or(0.0);
-    let (depth_bias, slope_bias) = if slope != 0.0 { (root.read_real("shadow depth compare bias").unwrap_or(0.0), slope) } else { (DEFAULT_DEPTH_BIAS, DEFAULT_SLOPE_BIAS) };
+    let (depth_bias, slope_bias) = model_shadow_biases(slope, root.read_real("shadow depth compare bias").unwrap_or(0.0));
     let disappear = root.read_real("disappear distance").unwrap_or(0.0);
     let begin = root.read_real("begin fade distance").unwrap_or(0.0);
     let shadow = root.read_real("shadow fade distance").unwrap_or(0.0);
@@ -972,6 +981,17 @@ mod tests {
         assert_eq!(model_shadow_fade_distance(0.0, 75.0, 30.0, 1.0), 30.0, "a set value stands");
         assert_eq!(shadow_alpha_byte(20.0, 0.0, 1.0, 0.0), 0, "the raw 0: the control");
         assert!(shadow_alpha_byte(20.0, model_shadow_fade_distance(0.0, 75.0, 0.0, 1.0), 1.0, 0.0) > ALPHA_BYTE_MIN);
+    }
+
+    /// The slope is stored in degrees and handed over in radians: the kit's 81
+    /// is the engine's 1.414 (the control: the raw 81, 57 times the bias,
+    /// pushed the caster's depth past its receivers).
+    #[test]
+    fn the_slope_bias_turns_from_degrees_to_radians() {
+        let (depth, slope) = model_shadow_biases(81.0, 0.002);
+        assert!((slope - 1.413_716_7).abs() < 1e-5 && depth == 0.002);
+        assert_eq!(model_shadow_biases(0.0, 0.5), (0.002, DEFAULT_SLOPE_BIAS));
+        assert_ne!(slope, 81.0, "the raw degrees: the control");
     }
 
     /// `default` casts for bipeds and vehicles only; the control: Halo 3's
