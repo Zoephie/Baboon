@@ -578,9 +578,10 @@ mod tests {
     /// every instance's transition distance: picture A draws every instance whole without imposters (what
     /// the imposters stand for), B the game's way (instances faded out,
     /// imposters in), C the instances faded out and no imposters. The
-    /// imposters change the picture (B ≠ C), and B is nearer A than C is:
-    /// they stand where the geometry stood (the control: misplaced or empty
-    /// imposters leave B no nearer A than C).
+    /// imposters change the picture (B ≠ C), some of their pixels lie on the
+    /// geometry's (A ≠ C), and on those pixels B is nearer A than C is: they
+    /// stand where the geometry stood (the control: misplaced or empty
+    /// imposters leave B no nearer A than C there).
     ///
     /// The compose builds the layer and the fades (`dress_reach` step 5b) and
     /// `ReachPart::frame` adds the stage: B is that frame, A and C the same
@@ -686,10 +687,28 @@ mod tests {
         };
         let (b_c, a_b, a_c) = (differing(&game, &holes), differing(&whole, &game), differing(&whole, &holes));
         let (d_b, d_c) = (distance(&whole, &game), distance(&whole, &holes));
+        // Where the geometry stood: the pixels the whole instances changed
+        // (A ≠ C). The last run's counts (B ≠ C 26 px, A ≠ C 28, A ≠ B 43)
+        // put at least 15 of the 26 imposter pixels where A shows no
+        // instance (A ≠ B ≤ (A ≠ C) + imposter pixels off the geometry): an
+        // imposter's hull is coarser than its instance, and a pixel it adds
+        // beside the instance is no evidence of where it stands. On the
+        // geometry's own pixels the imposters must bring the picture nearer
+        // A than the holes leave it (the controls: a misplaced imposter
+        // covers none of them, an empty one changes none, and either leaves
+        // the two distances equal).
+        let (pa, pb, pc) = (whole.as_chunks::<4>().0, game.as_chunks::<4>().0, holes.as_chunks::<4>().0);
+        let colour = |x: &[u8; 4], y: &[u8; 4]| (0..3).map(|c| u64::from(x[c].abs_diff(y[c]))).sum::<u64>();
+        let on: Vec<usize> = (0..pa.len()).filter(|&k| pa[k][..3] != pc[k][..3]).collect();
+        let (on_b, on_c) = (on.iter().map(|&k| colour(&pa[k], &pb[k])).sum::<u64>(), on.iter().map(|&k| colour(&pa[k], &pc[k])).sum::<u64>());
+        let covered = on.iter().filter(|&&k| pb[k][..3] != pc[k][..3]).count();
+        let beside = (0..pa.len()).filter(|&k| pa[k][..3] == pc[k][..3] && pb[k][..3] != pc[k][..3]).count();
         println!("sword_slayer from outside: {shown} imposters shown, {fading} instances fade; imposters change {b_c} px; whole vs imposters {a_b} px (distance {d_b}), whole vs holes {a_c} px (distance {d_c})");
+        println!("  on the {} geometry px: imposters cover {covered}, colour distance to the whole {on_b} vs the holes' {on_c}; {beside} imposter px beside the geometry", on.len());
         assert!(shown > 100, "the far view shows {shown} imposters");
         assert!(b_c > 0, "the imposters changed nothing");
-        assert!(d_b < d_c, "the imposters stand no nearer the geometry than holes do (colour distance {d_b} vs {d_c}; {a_b} vs {a_c} px)");
+        assert!(covered > 0, "no imposter pixel lies on its geometry's pixels ({beside} beside them)");
+        assert!(on_b < on_c, "on the geometry's pixels the imposters stand no nearer the whole picture than holes do (colour distance {on_b} vs {on_c}; {covered} of {} px covered)", on.len());
     }
 
     /// Reach fades every instance over its build distance; Halo 4 only in a

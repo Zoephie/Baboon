@@ -263,7 +263,7 @@ fn bilinear_clamp() -> SamplerState {
 }
 
 fn engine_name(name: &str) -> &str {
-    name.strip_prefix("GlobalTexture_").unwrap_or(name)
+    name.strip_prefix("GlobalTexture_").or_else(|| name.strip_prefix("LocalTexture_")).unwrap_or(name)
 }
 
 /// Whether a part is drawn as displaced patches (the part function's

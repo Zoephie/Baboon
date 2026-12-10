@@ -68,6 +68,7 @@ use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
+use crate::app::model_preview::next::games::halo3::level_frame::constant_texture;
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, material_texture, sampler_groups, write_member};
 use crate::app::model_preview::next::gpu::pipeline::CullKey;
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
@@ -295,6 +296,13 @@ impl MaterialPasses for H4WaterMaterial {
                     return (MaterialTexture::frame(copy, BILINEAR_CLAMP), true);
                 }
                 if name.contains("tex_depth_buffer") {
+                    // The depth pass writes the depth target and has no pixel
+                    // stage: the shared layout's binding takes a constant
+                    // there (the executor refuses a stage sampling the depth
+                    // it writes, and drops the draw).
+                    if entry == WATER_DEPTH_ENTRY {
+                        return (MaterialTexture { sampler: SamplerState::point_clamp(), ..constant_texture(binding.kind, [0; 4]) }, true);
+                    }
                     return (MaterialTexture::frame(TargetRef::Depth, SamplerState::point_clamp()), true);
                 }
                 let frame = self.gen3.h4().and_then(|submit| submit.frame(name, &object));

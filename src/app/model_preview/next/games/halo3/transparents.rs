@@ -878,8 +878,7 @@ pub fn patchy_fog_layer(
     let mut textures = Vec::new();
     let bilinear_wrap = SamplerState { filter: crate::app::model_preview::next::gpu::Filter::Bilinear, ..SamplerState::wrap() };
     for name in &material.texture_names() {
-        // The translator names global samplers `GlobalTexture_<name>`.
-        let texture = match name.strip_prefix("GlobalTexture_").unwrap_or(name.as_str()) {
+        let texture = match explicit_sampler_name(name) {
             "tex_noise" => materials.bitmap(&bitmap, bilinear_wrap),
             // Sampler 1: `_surface_depth_stencil`, clamp, point.
             "tex_scene_depth" => Some(MaterialTexture::frame(targets.depth, SamplerState::point_clamp())),
@@ -912,6 +911,18 @@ pub fn patchy_fog_layer(
         pick: PickId::new(pick_kind::PATCHY_FOG, 0),
     });
     Some((layer, PatchyFog { mesh: MeshId(0), material, globals, state: PatchyFogState::default() }))
+}
+
+/// An explicit shader's sampler by its source name. The translator names a
+/// global sampler `GlobalTexture_<name>`, and a local one (a
+/// `LOCAL_SAMPLER_2D*` struct, whose pair collapses to its texture) by its
+/// texture, `LocalTexture_<name>` (`global_localsampler.fx`'s DX11
+/// `DECLARE_LOCAL_SAMPLER*`). Patchy fog's `tex_noise` and
+/// `tex_scene_depth` are local: matched with the global prefix alone, both
+/// bound white, and a white depth (1, the near plane in the reversed
+/// buffer) put every sheet behind the scene, so the fog drew nothing.
+pub fn explicit_sampler_name(name: &str) -> &str {
+    name.strip_prefix("GlobalTexture_").or_else(|| name.strip_prefix("LocalTexture_")).unwrap_or(name)
 }
 
 /// A texture the frame could not give: a key no source loads, so the cache
@@ -1153,6 +1164,16 @@ mod tests {
         let sort = quad.parts[0].sort.unwrap().position;
         assert!((v.depth_of(sort) - 40.0).abs() < 1e-3);
         assert_eq!(quad.parts[0].kind, PartKind::Transparent);
+    }
+
+    /// Local and global samplers both answer by their source name; other
+    /// names pass through (the control: a name with neither prefix).
+    #[test]
+    fn explicit_samplers_answer_by_their_source_name() {
+        assert_eq!(explicit_sampler_name("LocalTexture_tex_scene_depth"), "tex_scene_depth");
+        assert_eq!(explicit_sampler_name("LocalTexture_tex_noise"), "tex_noise");
+        assert_eq!(explicit_sampler_name("GlobalTexture_depth_buffer"), "depth_buffer");
+        assert_eq!(explicit_sampler_name("tex_noise_LocalTexture_"), "tex_noise_LocalTexture_");
     }
 
     #[test]

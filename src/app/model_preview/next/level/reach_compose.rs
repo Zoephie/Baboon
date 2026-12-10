@@ -748,7 +748,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     timings.step("reach patchy fog");
 
     // 5a. Decorators (stage 4): R-E's blocks with the sets' own shaders.
-    let mut decorator_stops = None;
+    let decorator_stops;
     {
         let sun = assembly.skies.first().and_then(|s| s.sun).unwrap_or(([0.0, 0.0, 1.0], [0.0; 3]));
         let (first_instance, first_mesh) = (out.scene.instances.len() as u32, out.scene.meshes.len() as u32);
@@ -1690,6 +1690,20 @@ mod tests {
         (count, bytes.as_chunks::<4>().0.iter().map(|p| p[0]).min().unwrap_or(255))
     }
 
+    /// The shadow mask's texels at 0 in both R and A after `frame` drew:
+    /// where a [`ShadowProbe`](crate::app::model_preview::next::games::reach::shadows::ShadowProbe)
+    /// wrote (a shadow's darkest is R 0.7 under the default transform, so
+    /// the shadow itself never reads 0 in R; the SSAO's min leaves R over 0
+    /// at its sharpest).
+    fn mask_zero_texels(gpu: &Gpu, caches: &mut ResourceCaches, frame: &FrameDesc) -> usize {
+        use crate::app::model_preview::next::gpu::readback::read_back;
+        let ordinals = frame.target_ordinals(SIZE);
+        let t = &frame.targets[2];
+        let mask = caches.meshes.frame.target_nth(gpu, t.format, t.size_at(SIZE), ordinals[2]);
+        let bytes = read_back(gpu, &mask.texture, wgpu::TextureAspect::All, 0, 0);
+        bytes.as_chunks::<4>().0.iter().filter(|p| p[0] == 0 && p[3] == 0).count()
+    }
+
     /// Each per-view stage named in `names` with its visible set emptied.
     fn emptied(frame: &FrameDesc, names: &[&str]) -> FrameDesc {
         let mut out = frame.clone();
@@ -1701,9 +1715,9 @@ mod tests {
         out
     }
 
-    /// R-L's shadow gate (20_sword_slayer: 5 casting roots): for up to 6 casting roots, a camera framing
-    /// its shadow box; the frame with the shadow stages must differ from the
-    /// frame without them, and the control (the generate stages drawing
+    /// R-L's shadow gate (20_sword_slayer: 5 casting roots): per casting root
+    /// until one shows, a camera that sees a receiver inside its shadow box;
+    /// the frame with the shadow stages must differ from the frame without them, and the control (the generate stages drawing
     /// nothing, so the map is empty and every receiver lit) must not.
     /// Needs the static passes to read the mask (the lead's materials lines).
     #[test]
@@ -1716,9 +1730,19 @@ mod tests {
         println!("sword_slayer shadows: {:?}, settings {:?}", shadows.stats, shadows.settings);
         assert!(shadows.stats.casting_objects > 0, "sword_slayer places no casting root (bipeds, vehicles, `always`)");
         let mut caches = ResourceCaches::new(&gpu, Budget { limit_bytes: u64::MAX });
-        let casters: Vec<u32> = (0..shadows.objects.objects.len() as u32).filter(|&i| shadows.caster_box(i).is_some()).take(6).collect();
+        // Every casting root with a box, until one darkens its own view: the
+        // last run's first four (two wall-mounted security cameras, a
+        // shotgun, a fourth) had no receiver inside their boxes (the
+        // Distance probe's nearest receiver lay outside each box; the
+        // InBox probe wrote no 0 texel), so taking the first six could
+        // leave out the casters whose shadows land on something.
+        let casters: Vec<u32> = (0..shadows.objects.objects.len() as u32).filter(|&i| shadows.caster_box(i).is_some()).collect();
+        println!("  {} casting roots with a box", casters.len());
         let mut shown = 0;
         for object in casters {
+            if shown > 0 {
+                break;
+            }
             let b = shadows.caster_box(object).expect("a box");
             let corners: Vec<[f32; 3]> = (0..8).map(|k| b.world([if k & 1 == 0 { -1.0 } else { 1.0 }, if k & 2 == 0 { -1.0 } else { 1.0 }, if k & 4 == 0 { -1.0 } else { 1.0 }])).collect();
             // The framing camera stands ~2.6 box radii out, past the shadow
@@ -1741,8 +1765,11 @@ mod tests {
             // max(|f.x|, |f.y|), as Halo 3's), so the camera moves: the framing
             // direction, then from above, then four 45° downward views; the
             // first that sees a receiver inside the box is used.
+            // Along the box's own forward first (from behind the caster, as
+            // the light sees it: whatever lies inside the box is in view
+            // unless the small caster itself covers it).
             let s = std::f32::consts::FRAC_1_SQRT_2;
-            let mut directions = vec![[cy * cp, sy * cp, sp], [0.0, 0.0, -1.0]];
+            let mut directions = vec![b.forward, [cy * cp, sy * cp, sp], [0.0, 0.0, -1.0]];
             directions.extend((0..4).map(|k| {
                 let a = k as f32 * std::f32::consts::FRAC_PI_2;
                 [a.cos() * s, a.sin() * s, -s]
@@ -1755,7 +1782,12 @@ mod tests {
                 shadows.set_probe(ShadowProbe::InBox);
                 let _ = draw(&gpu, &mut caches, &candidate.0, &scene.scene, &candidate.1, &candidate.2);
                 shadows.set_probe(ShadowProbe::Off);
-                let (inside, _) = mask_texels(&gpu, &mut caches, &candidate.0);
+                // The probe writes 0 (R and A) on a receiver inside the box;
+                // the SSAO's darkening of the same mask (texels under 1
+                // elsewhere) is not a receiver inside the box. The last run
+                // counted every texel under 1, so the SSAO alone picked
+                // camera 0 for every caster.
+                let inside = mask_zero_texels(&gpu, &mut caches, &candidate.0);
                 println!("    camera {k} along {d:?}: {inside} receiver px inside the box");
                 if inside > 0 || chosen.is_none() {
                     chosen = Some(candidate);
@@ -2107,7 +2139,9 @@ mod tests {
     /// design's two fogs). Per fog, a camera above its surface looking down
     /// at its middle: the frame with the planar fog stage must differ from
     /// the frame without it, and the control (the stage's own instance list
-    /// emptied) must not; a camera inside the fog draws it full screen.
+    /// emptied) must not; a camera inside the fog draws it full screen, and
+    /// when no camera above showed the fog, cameras inside it looking down
+    /// are measured the same way (beaver creek's fogs lie under floors).
     #[test]
     fn beaver_creek_planar_fog_changes_the_picture() {
         let Some((level, scene, gpu)) = load_reach("levels\\dlc\\cex_beaver_creek\\cex_beaver_creek") else { return };
@@ -2122,9 +2156,10 @@ mod tests {
             let centre: [f32; 3] = std::array::from_fn(|i| fog.vertices.iter().map(|v| v[i]).sum::<f32>() / fog.vertices.len() as f32);
             let n = fog.normal;
             let mut best = 0;
-            for height in [6.0f32, 15.0, 30.0] {
-                let at: [f32; 3] = std::array::from_fn(|i| centre[i] + n[i] * height + if i == 0 { height } else { 0.0 });
-                let (frame, visible, view) = framed(&level, &scene, &looking(at, std::array::from_fn(|i| centre[i] - at[i])));
+            // One camera: the frame with the fog stages against the frame
+            // without them, the control with their instance lists emptied.
+            let mut measure = |at: [f32; 3], direction: [f32; 3], what: &str| -> usize {
+                let (frame, visible, view) = framed(&level, &scene, &looking(at, direction));
                 let (with, stats) = draw(&gpu, &mut caches, &frame, &scene.scene, &visible, &view);
                 assert!(stats.errors.is_empty(), "{:?}", stats.errors);
                 let mut bare = frame.clone();
@@ -2132,21 +2167,39 @@ mod tests {
                 let (without, _) = draw(&gpu, &mut caches, &bare, &scene.scene, &visible, &view);
                 let (empty, _) = draw(&gpu, &mut caches, &emptied(&frame, &names), &scene.scene, &visible, &view);
                 let (changed, control) = (differing(&with, &without), differing(&empty, &without));
-                println!("  fog {:?} from {height} wu: {changed} px fogged; empty control {control} px; {} without pass", fog.name, stats.parts_without_pass);
+                let (stages, _) = stage_report(&frame, &names);
+                println!("  fog {:?} {what}: {changed} px fogged; empty control {control} px; {stages} fog stages; {} without pass", fog.name, stats.parts_without_pass);
                 assert!(control <= 4, "a planar fog stage drawing nothing must change nothing ({control} px)");
-                best = best.max(changed);
-                if changed > 0 {
+                changed
+            };
+            for height in [6.0f32, 15.0, 30.0] {
+                let at: [f32; 3] = std::array::from_fn(|i| centre[i] + n[i] * height + if i == 0 { height } else { 0.0 });
+                best = best.max(measure(at, std::array::from_fn(|i| centre[i] - at[i]), &format!("from {height} wu above")));
+                if best > 0 {
                     break;
                 }
             }
-            if best > 0 {
-                shown += 1;
-            }
-            // Inside the fog: its quad full screen.
+            // Inside the fog, under its surface: its quad full screen
+            // (`check_object_against_visible_fogs`). Beaver creek's two fogs
+            // fill pits under the bases' floors (the floor at z -0.2 covers
+            // each fog's surface at -0.354; the pit's bottom is at -4.64), so
+            // no camera above the surface sees them: these cameras look down
+            // into the pit from just under the surface.
             let inside: [f32; 3] = std::array::from_fn(|i| centre[i] - n[i] * 0.5);
             if fog.contains(inside, 0.1) {
                 let (frame, ..) = framed(&level, &scene, &looking(inside, [1.0, 0.0, 0.0]));
                 assert!(frame.stages.iter().any(|s| s.name == "reach planar fog full screen"), "a camera in the fog draws it full screen");
+                if best == 0 {
+                    for (k, direction) in [[0.3f32, 0.0, -1.0], [-0.3, 0.2, -1.0], [1.0, 0.0, -0.3]].into_iter().enumerate() {
+                        best = best.max(measure(inside, direction, &format!("inside, looking down ({k})")));
+                        if best > 0 {
+                            break;
+                        }
+                    }
+                }
+            }
+            if best > 0 {
+                shown += 1;
             }
         }
         assert!(shown > 0, "no planar fog changed its own view");

@@ -2260,8 +2260,10 @@ mod tests {
         use crate::app::model_preview::next::camera::FreeCamera;
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
+        use crate::app::model_preview::next::camera::View;
         use crate::app::model_preview::next::scene::VisibleSet;
-        use crate::app::model_preview::next::stages::StageView;
+        use crate::app::model_preview::next::stages::desc::TargetRef;
+        use crate::app::model_preview::next::stages::{ClearValues, StageDesc, StageKind, StageView, TargetSet};
         let Some(loaded) = load_halo4("levels\\multi\\ca_warhouse\\ca_warhouse", "warhouse_decals_change_the_picture") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
@@ -2293,6 +2295,30 @@ mod tests {
                 stage.view = Some(Arc::new(StageView { view: *view, visible: Some(VisibleSet::default()), viewport: None }));
             }
         };
+        // Diagnostic, not gated: the depth target cleared just before the
+        // decal stage to a surface twice as far as the decal (`near / 5`
+        // under the reversed infinite projection, the decal at `near / 2.5`).
+        // A decal rasterized at its own depth passes the test against it; one
+        // whose depth is 0, NaN or past 5 wu does not. Read against the same
+        // clear with no decal stage: it tells an occluder from a decal drawn
+        // at the wrong depth.
+        let probe_depth = |frame: &mut FrameDesc, view: &View| {
+            let depth = view.projection[3][2] / 5.0;
+            if let Some(at) = frame.stages.iter().position(|s| s.name == "decals") {
+                let clear = StageDesc {
+                    name: "decal probe depth",
+                    kind: StageKind::Clear,
+                    targets: TargetSet { color: Vec::new(), depth: Some(TargetRef::Depth), inputs: Vec::new() },
+                    clear: Some(ClearValues { color: None, depth: Some(depth), stencil: None }),
+                    ..StageDesc::default()
+                };
+                frame.stages.insert(at, clear);
+            }
+        };
+        let probe_without = |frame: &mut FrameDesc, view: &View| {
+            probe_depth(frame, view);
+            neither(frame, view);
+        };
         let mut best = 0;
         let step = (decals.len() / 6).max(1);
         for (centre, n) in decals.iter().step_by(step).take(6) {
@@ -2305,6 +2331,9 @@ mod tests {
             let (changed, agreed) = (differing(&with, &without), differing(&control, &without));
             println!("  decal at {centre:?} facing {n:?}: changes {changed} px; the empty control {agreed} px");
             println!("    with: {}\n    without: {}", stats_line(&with_stats), stats_line(&without_stats));
+            let probe_on = level_shot(&loaded, camera, &probe_depth, &all, &mut caches, SIZE);
+            let probe_off = level_shot(&loaded, camera, &probe_without, &all, &mut caches, SIZE);
+            println!("    probe: the decal stages over the depth cleared to a surface at 5 wu change {} px", differing(&probe_on, &probe_off));
             assert!(agreed <= 4, "a decal stage with nothing visible changed the picture ({agreed} px)");
             best = best.max(changed);
         }
@@ -2498,7 +2527,8 @@ mod tests {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::scene::VisibleSet;
-        use crate::app::model_preview::next::stages::StageView;
+        use crate::app::model_preview::next::stages::desc::TargetRef;
+        use crate::app::model_preview::next::stages::{ClearValues, StageView};
         let Some(loaded) = load_halo4("levels\\multi\\ca_gore_valley\\ca_gore_valley", "gore_valley_object_shadows_change_the_picture") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
@@ -2510,6 +2540,28 @@ mod tests {
         let empty = |frame: &mut FrameDesc, view: &crate::app::model_preview::next::camera::View| {
             for stage in frame.stages.iter_mut().filter(|s| s.name == "halo4 shadow apply") {
                 stage.view = Some(Arc::new(StageView { view: *view, visible: Some(VisibleSet::default()), viewport: None }));
+            }
+        };
+        let dark_mask = |frame: &mut FrameDesc, view: &crate::app::model_preview::next::camera::View| {
+            without(frame, view);
+            for stage in frame.stages.iter_mut().filter(|s| s.name == "shadow mask") {
+                stage.clear = Some(ClearValues { color: Some([0.0, 0.0, 0.0, 1.0]), depth: None, stencil: None });
+            }
+        };
+        let applies_lit = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| {
+            let applies: Vec<_> = frame
+                .stages
+                .iter()
+                .filter(|s| s.name == "halo4 shadow apply")
+                .cloned()
+                .map(|mut s| {
+                    s.targets.color = vec![TargetRef::Hdr];
+                    s
+                })
+                .collect();
+            let at = frame.stages.iter().position(|s| s.name == "static lighting").map_or(frame.stages.len(), |i| i + 1);
+            for (k, stage) in applies.into_iter().enumerate() {
+                frame.stages.insert(at + k, stage);
             }
         };
         let step = (shadows.casters.len() / 6).max(1);
@@ -2525,6 +2577,15 @@ mod tests {
             let seen = shadows.visible(&camera.view(SIZE)).len();
             println!("  caster {} at {c:?} (blob {}, knockout {:.2}, {seen} casters in view): shadows change {changed} px; the empty apply {agreed} px", caster.object, caster.blob, caster.knockout);
             println!("    with: {}\n    without: {}", stats_line(&with_stats), stats_line(&bare_stats));
+            // Diagnostics, not gated: whether the lit passes read the mask's
+            // G and B at all (the mask cleared with them at 0, no shadow
+            // stage, against the bare frame), and whether the applies darken
+            // any pixel (each drawn again onto the accumulation after static
+            // lighting, the last caster's moments, against the frame with
+            // shadows).
+            let dark = level_shot(&loaded, camera, &dark_mask, &all, &mut caches, SIZE);
+            let applied = level_shot(&loaded, camera, &applies_lit, &all, &mut caches, SIZE);
+            println!("    probes: the mask's G and B cleared to 0 change {} px; the applies drawn onto the accumulation change {} px", differing(&dark, &bare), differing(&applied, &with));
             assert!(agreed <= 4, "the shadow stages changed the picture with no apply ({agreed} px)");
             best = best.max(changed);
         }

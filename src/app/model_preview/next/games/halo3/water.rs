@@ -454,7 +454,7 @@ pub fn water_frame_textures(targets: &LayerTargets) -> Vec<(String, MaterialText
 pub fn underwater_fog_textures(names: &[String], targets: &LayerTargets) -> Vec<MaterialTexture> {
     names
         .iter()
-        .map(|name| match name.strip_prefix("GlobalTexture_").unwrap_or(name.as_str()) {
+        .map(|name| match name.strip_prefix("GlobalTexture_").or_else(|| name.strip_prefix("LocalTexture_")).unwrap_or(name.as_str()) {
             "tex_ldr_buffer" => MaterialTexture::frame(targets.scene_copy, bilinear_clamp()),
             "tex_depth_buffer" => MaterialTexture::frame(targets.depth, SamplerState::point_clamp()),
             other => missing_texture(other),
@@ -919,7 +919,7 @@ impl MaterialPasses for WaterMaterial {
         let Some(interface) = draw.pass.interface.as_deref() else { return textures };
         let interacting = self.frame.interacting(draw.scene.constants.view.time);
         for (i, binding) in interface.textures.iter().enumerate() {
-            let name = binding.name.strip_prefix("GlobalTexture_").unwrap_or(&binding.name);
+            let name = binding.name.strip_prefix("GlobalTexture_").or_else(|| binding.name.strip_prefix("LocalTexture_")).unwrap_or(&binding.name);
             let replacement = match name {
                 // `render_method_submit`'s lightmap externs, clamped and
                 // bilinear as the structure's (B-6).

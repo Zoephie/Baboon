@@ -1529,6 +1529,25 @@ pub struct BuiltMethod {
 
 /// `method` resolved (`what` names it in errors): its definition's shader
 /// source, options, parameters as uniforms and textures, fog and sort layer.
+/// `bitmaps`' textures named with a sampler state id, equal states one id
+/// (names sorted, so a method's pass key is stable).
+fn method_sampler_groups(bitmaps: &MethodBitmaps) -> Vec<(String, u32)> {
+    let mut names: Vec<&String> = bitmaps.keys().collect();
+    names.sort();
+    let mut states: Vec<SamplerState> = Vec::new();
+    names
+        .into_iter()
+        .map(|name| {
+            let state = bitmaps[name].2;
+            let id = states.iter().position(|known| *known == state).unwrap_or_else(|| {
+                states.push(state);
+                states.len() - 1
+            });
+            (name.clone(), id as u32)
+        })
+        .collect()
+}
+
 fn resolve_method(reader: &TagReader, shaders: &mut Halo3Shaders, what: &str, method: &RenderMethod) -> Result<Method, String> {
     let rmdf = reader
         .render_method_definition(&method.definition_path)
@@ -1703,7 +1722,12 @@ impl Halo3LayerMaterials {
     fn make(&mut self, method: &super::transparents::MethodRef<'_>, vertex: Halo3Vertex, entry: &str) -> Result<Halo3LayerMethodMaterial, String> {
         let (what, method) = self.read(method)?;
         let resolved = resolve_method(&self.reader, &mut self.shaders, &what, &method)?;
-        let made = self.shaders.method_pass(&resolved.definition, &resolved.options, entry, vertex, &[])?;
+        // The method's bitmaps share sampler slots by equal state (as
+        // `materials::sampler_groups`), so a pass of many maps (Reach's
+        // water: 17 textures) stays within a stage's 16 samplers.
+        let groups = method_sampler_groups(&resolved.bitmaps);
+        let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
+        let made = self.shaders.method_pass(&resolved.definition, &resolved.options, entry, vertex, &states)?;
         let interface = made.interface.clone().ok_or_else(|| format!("{what} {entry}: a pass without an interface"))?;
         let mut stages = Vec::new();
         let mut stage_of = |id: ShaderId, shaders: &Halo3Shaders| -> Result<ShaderId, String> {

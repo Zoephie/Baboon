@@ -24,7 +24,7 @@ use eframe::egui;
 use super::provider::SourceProvider;
 use super::scene_build::{LevelScene, build_level_scene_with, build_odst_level_scene};
 use blam_sim::scenario::scenario_level_assembly_odst::{
-    OdstLevelAssembly, odst_add_script_placed_objects, odst_level_assembly_with, odst_script_facts_load,
+    OdstLevelAssembly, odst_level_assembly_with,
 };
 use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 
@@ -56,8 +56,7 @@ pub struct LoadedLevel {
     pub elapsed: Duration,
     /// Tags read, in order.
     pub reads: Vec<String>,
-    /// An ODST level's own: its vision mode and VISR classes (O-E), and the
-    /// script-placed objects added when asked.
+    /// An ODST level's own: its vision mode and VISR classes (O-E).
     pub odst: Option<OdstLoaded>,
     /// Wall time per load step (engine load, assembly, scene and its
     /// dressing's own steps), in order.
@@ -68,20 +67,7 @@ pub struct LoadedLevel {
 pub struct OdstLoaded {
     pub vision_mode: Option<blam_sim::scenario::scenario_level_assembly_odst::VisionModeInUse>,
     pub visr_classes: Vec<blam_sim::scenario::scenario_level_assembly_odst::VisrClass>,
-    /// `None` when script-placed objects were not asked for.
-    pub script_placed: Option<blam_sim::scenario::scenario_level_assembly_odst::ScriptPlaced>,
     pub warnings: Vec<String>,
-}
-
-/// How a level loads beyond what [`LevelRequest`] names.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct LevelOptions {
-    /// ODST: add the `not automatically` placements the scenario's scripts
-    /// create (`odst_add_script_placed_objects`; the h100 hub's). Off by
-    /// default: Halo 3's Sapien hides placements that are not placed
-    /// automatically, and no ODST Sapien database exists to say otherwise,
-    /// so a level opens as Sapien would.
-    pub script_placed: bool,
 }
 
 /// What a load sends back.
@@ -112,13 +98,10 @@ pub fn describe_level_error(error: &LevelError) -> String {
     format!("{error:?}")
 }
 
-/// Load `request` now, on this thread.
+/// Load `request` now, on this thread. A level opens as the game has it
+/// with no scripts running: what its scenario places, nothing a script
+/// would create (the owner's decision, 2026-12-10).
 pub fn load_level(request: LevelRequest) -> LevelLoadResult {
-    load_level_with(request, LevelOptions::default())
-}
-
-/// [`load_level`] with `options`.
-pub fn load_level_with(request: LevelRequest, options: LevelOptions) -> LevelLoadResult {
     let started = Instant::now();
     let LevelRequest { tags_root, game, definitions_root, scenario, document, selection } = request;
     let mut provider = SourceProvider::loose(&tags_root, game, &definitions_root);
@@ -126,7 +109,7 @@ pub fn load_level_with(request: LevelRequest, options: LevelOptions) -> LevelLoa
         provider = provider.with_document("scenario", &scenario, document);
     }
     let mut timings = super::scene_build::Timings::start();
-    let mut level = level_load(&mut provider, &scenario, selection, &CreationOptions::default())
+    let level = level_load(&mut provider, &scenario, selection, &CreationOptions::default())
         .map_err(|error| describe_level_error(&error))?;
     timings.step("engine level_load");
     // The game frame's assembly (every builder: object lighting, decals,
@@ -134,20 +117,14 @@ pub fn load_level_with(request: LevelRequest, options: LevelOptions) -> LevelLoa
     // the worker.
     let source = LevelSource { tags_root, game, definitions_root };
     let (assembly, mut scene, odst) = if level.scenario.game == GameId::Halo3Odst {
-        // ODST (O-E): the scripts' placements first when asked (before the
-        // assembly, which lights and places them), then ODST's assembly.
-        let mut warnings = Vec::new();
-        let script_placed = options.script_placed.then(|| {
-            let facts = odst_script_facts_load(&mut provider, &scenario, &mut warnings);
-            odst_add_script_placed_objects(&mut level, &facts)
-        });
-        timings.step("odst script-placed objects");
+        // ODST (O-E): ODST's assembly over what the scenario places.
+        let warnings = Vec::new();
         let odst = odst_level_assembly_with(&level, &mut provider, &AssemblyOptions::default());
         timings.step("odst level assembly (engine)");
         let scene = build_odst_level_scene(&level, &source, &odst);
         timings.step("scene build and dressing");
         let OdstLevelAssembly { assembly, vision_mode, visr_classes } = odst;
-        (Some(assembly), scene, Some(OdstLoaded { vision_mode, visr_classes, script_placed, warnings }))
+        (Some(assembly), scene, Some(OdstLoaded { vision_mode, visr_classes, warnings }))
     } else if level.scenario.game == GameId::HaloReach {
         let assembly = blam_sim::scenario::scenario_level_assembly_reach::reach_level_assembly(&level, &mut provider);
         timings.step("reach level assembly (engine)");
@@ -855,7 +832,7 @@ mod tests {
     }
 
     /// An ODST level for the ODST gates, or `None` (the kit is skipped).
-    fn odst_level(scenario: &str, options: LevelOptions) -> Option<Arc<LoadedLevel>> {
+    fn odst_level(scenario: &str) -> Option<Arc<LoadedLevel>> {
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3Odst);
         let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
         if !file.exists() {
@@ -870,7 +847,7 @@ mod tests {
             document: None,
             selection: None,
         };
-        Some(load_level_with(request, options).unwrap_or_else(|error| panic!("{scenario}: {error}")))
+        Some(load_level(request).unwrap_or_else(|error| panic!("{scenario}: {error}")))
     }
 
     /// ODST's level view: sc100 loads through O-E's assembly into the ODST
@@ -883,7 +860,7 @@ mod tests {
     fn sc100_draws_through_the_odst_frame() {
         use crate::app::model_preview::next::level::debug_frame::DebugColour;
         use crate::app::model_preview::next::level::scene_build::starting_camera;
-        let Some(loaded) = odst_level("levels\\atlas\\sc100\\sc100", LevelOptions::default()) else { return };
+        let Some(loaded) = odst_level("levels\\atlas\\sc100\\sc100") else { return };
         let halo3 = loaded.scene.halo3.as_ref().expect("an ODST level has its game frame");
         let odst = halo3.odst.as_ref().expect("an ODST level has its ODST part");
         let extra = loaded.odst.as_ref().expect("the ODST load's own");
@@ -906,7 +883,6 @@ mod tests {
         assert!(odst.wrapped > 0, "the opaque structure takes ODST's fade");
         assert!(odst.visr.is_some(), "sc100's vision mode reads");
         assert!(!odst.visr_shown(), "VISR is off until asked");
-        assert!(extra.script_placed.is_none(), "script-placed objects are off by default");
         let Ok(gpu) = crate::app::model_preview::next::gpu::Gpu::windowless() else {
             eprintln!("skip: no wgpu adapter");
             return;
@@ -964,28 +940,5 @@ mod tests {
             let _ = image::RgbaImage::from_raw(GATE_SIZE[0], GATE_SIZE[1], plain).map(|image| image.save(dir.join("level_sc100_odst.png")));
             let _ = image::RgbaImage::from_raw(GATE_SIZE[0], GATE_SIZE[1], visr).map(|image| image.save(dir.join("level_sc100_visr.png")));
         }
-    }
-
-    /// The h100 hub: script-placed objects are a toggle, off by default.
-    /// On, O-E's scan adds the hub's scripted placements to the level (more
-    /// objects, each added one counted); off, the level is Sapien's
-    /// automatic placements alone (must disagree).
-    #[test]
-    fn h100_script_placed_objects_are_a_toggle() {
-        let Some(off) = odst_level("levels\\atlas\\h100\\h100", LevelOptions::default()) else { return };
-        let Some(on) = odst_level("levels\\atlas\\h100\\h100", LevelOptions { script_placed: true }) else { return };
-        let placed = on.odst.as_ref().and_then(|o| o.script_placed.as_ref()).expect("asked for");
-        println!(
-            "h100: {} objects off, {} on; script-placed: {} candidates, {} added, {} folders, {} missing folders",
-            off.level.objects.len(),
-            on.level.objects.len(),
-            placed.candidates,
-            placed.added,
-            placed.folders.len(),
-            placed.missing_folders.len()
-        );
-        assert!(off.odst.as_ref().is_some_and(|o| o.script_placed.is_none()), "off adds nothing");
-        assert!(placed.added > 0, "the hub's scripts create objects");
-        assert_eq!(on.level.objects.len(), off.level.objects.len() + placed.added, "each added object is in the level");
     }
 }

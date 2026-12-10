@@ -297,7 +297,8 @@ pub fn halo3_decorators(
                                 .texture_names()
                                 .iter()
                                 .map(|name| {
-                                    let found = if name.strip_prefix("GlobalTexture_").unwrap_or(name.as_str()) == "diffuse_texture" { model.texture.as_deref().and_then(|t| materials.bitmap(t, bilinear)) } else { materials.frame_texture(name) };
+                                    // `LOCAL_SAMPLER_2D(diffuse_texture, 0)`: `LocalTexture_diffuse_texture`.
+                                    let found = if super::transparents::explicit_sampler_name(name) == "diffuse_texture" { model.texture.as_deref().and_then(|t| materials.bitmap(t, bilinear)) } else { materials.frame_texture(name) };
                                     found.unwrap_or_else(|| super::transparents::missing_texture(name))
                                 })
                                 .collect();

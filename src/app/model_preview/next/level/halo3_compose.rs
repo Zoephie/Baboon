@@ -56,7 +56,6 @@
 //! `debug_frame::visible_level`.
 
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use blam_sim::cubemaps::cubemap::ClusterCubemaps;
 use blam_sim::decorators::decorator_bake::decorator_bake_inputs_load;
@@ -217,7 +216,6 @@ pub struct PatchyFogDraw {
     pub fog: PatchyFog,
     pub settings: Vec<PatchyFogSetting>,
     pub built: View,
-    last: Option<Instant>,
 }
 
 /// What a Halo 3 level updates each frame (the decorators and every
@@ -301,9 +299,11 @@ impl Halo3Frame {
     pub fn update(&self, state: &Halo3LevelState, view: &View) {
         let Some(fog) = &self.patchy_fog else { return };
         let Ok(mut fog) = fog.lock() else { return };
-        let now = Instant::now();
-        let dt = fog.last.map_or(0.0, |t| now.duration_since(t).as_secs_f32().min(0.25));
-        fog.last = Some(now);
+        // A still view holds one moment (the preview's rule for every
+        // animated layer): the wind does not drift the sheets between draws,
+        // only the camera's own movement does. Wall-clock time made two
+        // draws of one frame differ by 30,000 px on guardian.
+        let dt = 0.0;
         let weights = setting_weights(state, fog.settings.len());
         let weighted = PatchyFogWeighted::accumulate(&fog.settings, &weights);
         let draws = weighted.draws(&fog.fog.globals);
@@ -476,7 +476,7 @@ pub fn compose_halo3_layers(
                 if let Some((layer, mut fog)) = patchy_fog_layer(&mut explicit, &mut materials, &targets, Some(Arc::clone(state)), globals, &built, &mut out.notes) {
                     fog.mesh = MeshId(fog.mesh.0 + first_mesh);
                     add(scene, layer, &mut out.notes);
-                    out.frame.patchy_fog = Some(Mutex::new(PatchyFogDraw { fog, settings, built, last: None }));
+                    out.frame.patchy_fog = Some(Mutex::new(PatchyFogDraw { fog, settings, built }));
                 }
             }
             Err(error) => out.notes.push(format!("patchy fog: {}: {error:?}", skya.tag.path)),
@@ -992,7 +992,18 @@ mod tests {
         fn patchy_fog_cameras(loaded: &LoadedLevel) -> Vec<FreeCamera> {
             let Some(halo3) = loaded.scene.halo3.as_ref() else { return Vec::new() };
             let Some(settings) = halo3.frame.patchy_fog.as_ref().and_then(|fog| fog.lock().ok().map(|fog| fog.settings.clone())) else { return Vec::new() };
-            let fogged = |setting: u16| settings.get(usize::from(setting)).filter(|s| s.enabled && s.patchy && s.sheet_density > 0.001);
+            // The pass reads the scene depth and the fog bitmap: a missing
+            // one binds white, and a white depth (the near plane) leaves
+            // every sheet behind the scene (`explicit_sampler_name`).
+            if let Some(fog) = halo3.frame.patchy_fog.as_ref().and_then(|fog| fog.lock().ok()) {
+                let textures = &fog.fog.material.textures;
+                let keys: Vec<String> = textures.iter().map(|t| format!("{}#{}", t.key.tag, t.key.image)).collect();
+                println!("  patchy fog binds {keys:?}");
+                let depth = crate::app::model_preview::next::stages::TargetRef::Depth;
+                assert!(textures.iter().any(|t| t.frame_target() == Some(depth)), "patchy fog does not bind the scene depth: {keys:?}");
+                assert!(!textures.iter().any(|t| t.key.tag.starts_with("<frame:")), "patchy fog binds a missing texture: {keys:?}");
+            }
+            let fogged =|setting: u16| settings.get(usize::from(setting)).filter(|s| s.enabled && s.patchy && s.sheet_density > 0.001);
             let start = crate::app::next::level::scene_build::starting_camera(&loaded.scene.scene);
             let scene = &loaded.scene.scene;
             let mut cameras: Vec<(f32, FreeCamera)> = Vec::new();

@@ -152,7 +152,7 @@ pub struct CeFlareReflection {
     pub lower: [f32; 4],
     pub upper: [f32; 4],
     pub interpolation: RgbInterpolation,
-    pub animation_function: PeriodicFunction,
+    pub(in crate::app::model_preview) animation_function: PeriodicFunction,
     pub animation_period: f32,
     pub animation_phase: f32,
 }

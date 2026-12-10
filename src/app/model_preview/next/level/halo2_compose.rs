@@ -109,7 +109,7 @@ use crate::app::model_preview::next::games::halo2::level::{
     DEFAULT_LIGHTMAP, H2FogShared, H2FogView, H2InstanceData, H2Instances, H2ObjectState, H2LevelPassMaterial, H2Placement, bitmap_texture, fog_rows, h2_level_layout, lightmap_texture, model_vertex_bytes,
     structure_vertex_bytes,
 };
-use crate::app::model_preview::next::games::halo2::dynamic_lights::{H2DynamicLight, LIGHT_DIFFUSE, LIGHT_RECEIVER, light_reaches, light_stage_at};
+use crate::app::model_preview::next::games::halo2::dynamic_lights::{H2DynamicLight, H2LightReceiver, LIGHT_DIFFUSE, LIGHT_RECEIVER, light_reaches, light_stage_at, receivers_in_view};
 use crate::app::model_preview::next::games::halo2::level_frame::{
     H2AtmosphericFog, H2Bloom, H2LevelOptions, H2LevelScreens, entries, gamma_constants, h2_level_frame, h2_world_visible, z_target_stage,
 };
@@ -362,6 +362,9 @@ pub struct Halo2Part {
     /// The dynamic lights placed and their receivers' instances (W9d).
     pub lights: Vec<H2DynamicLight>,
     pub light_receivers: Range<u32>,
+    /// Each receiver's light, sphere and fade: the light stage picks those
+    /// a view draws ([`receivers_in_view`]).
+    pub receivers: Vec<H2LightReceiver>,
     /// The decorators' octree, and each leaf's instances (the gather).
     pub decorator_octree: Option<blam_sim::decorators::decorators_halo2::Halo2Decorators>,
     pub decorator_cells: HashMap<u16, Vec<u32>>,
@@ -591,9 +594,19 @@ impl Halo2Part {
         // `render_lights` (step 9, W9d): the receivers' diffuse light layer
         // right after self-illumination.
         if toggles.lights && settings.options.world {
-            light_stage_at(&mut frame, self.light_receivers.len());
+            light_stage_at(&mut frame, inputs.view, self.receivers_in_view(&inputs.view));
         }
         frame
+    }
+
+    /// The receivers `view` draws (`dynamic_lights::receivers_in_view`);
+    /// `None` when the level has none.
+    pub fn receivers_in_view(&self, view: &View) -> Option<Vec<(u32, f32)>> {
+        if self.receivers.is_empty() {
+            return None;
+        }
+        let spheres: Vec<_> = self.lights.iter().map(H2DynamicLight::sphere).collect();
+        Some(receivers_in_view(&spheres, &self.receivers, view))
     }
 
     /// `render_sky_submit_lens_flares` then `lens_flares_draw` (step 26,
@@ -803,23 +816,21 @@ pub fn build_halo2_level_scene(level: &Level, source: &LevelSource, assembly: &H
 }
 
 /// A structure copy's section (W9d): the copy, its BSP and section, its
-/// mesh, and the cluster buckets it is listed in.
+/// mesh.
 struct StructureSource {
     copy: u32,
     bsp: BspIndex,
     kind: SectionKind,
     mesh: MeshId,
-    keys: Vec<(BspIndex, u16)>,
 }
 
-/// An object drawn (W9d): its index, instance, mesh, placement, cluster, its
-/// own state and its model's light data.
+/// An object drawn (W9d): its index, instance, mesh, placement, its own
+/// state and its model's light data.
 struct ObjectRecord {
     object: usize,
     instance: u32,
     mesh: MeshId,
     transform: [f32; 12],
-    cluster: Option<(BspIndex, u16)>,
     state: Option<Arc<H2ObjectState>>,
     light: Arc<ModelLightData>,
 }
@@ -1051,7 +1062,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         for key in listed.get(&(i as u32)).into_iter().flatten() {
             out.bucket_instances.entry(*key).or_default().push(copy);
         }
-        structure_sources.push(StructureSource { copy, bsp, kind, mesh, keys: listed.get(&(i as u32)).cloned().unwrap_or_default() });
+        structure_sources.push(StructureSource { copy, bsp, kind, mesh });
         // The section's page (`cluster/instance render info[i].bitmap index`).
         let page = lightmap_bitmap(loaded).zip(first.lightmap_image).filter(|_| mode == H2LightmapMode::PerPixel);
         let lightmap = page.map(|(path, image)| lightmap_texture(&tag_source, &path, usize::from(image)));
@@ -1135,7 +1146,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
             });
         let state = (change.is_some() || functions.is_some()).then(|| Arc::new(H2ObjectState::new(change, functions, geometry_id)));
         counts.object_functions += usize::from(state.as_ref().is_some_and(|s| s.functions.is_some()));
-        object_records.push(ObjectRecord { object: i, instance: at, mesh, transform, cluster, state: state.clone(), light: light_data });
+        object_records.push(ObjectRecord { object: i, instance: at, mesh, transform, state: state.clone(), light: light_data });
         data.insert(at, H2InstanceData { lightmap: None, lighting, object: state, light: None });
         counts.objects += 1;
     }
@@ -1149,8 +1160,11 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     // Dynamic lights (W9d, `games::halo2::dynamic_lights`): the scenario's
     // light volumes and the objects' light attachments that shine, each
     // drawing its diffuse layer on the structure copies and objects its
-    // sphere meets, through receiver instances listed with their sources.
+    // sphere meets, through receiver instances the light stage names per
+    // view (rig-tagged: the frame's cull never keeps one, so they are not
+    // listed in the cluster buckets).
     let lights = place_dynamic_lights(level, source, &object_records, &mut counts, &mut notes);
+    let mut receivers: Vec<H2LightReceiver> = Vec::new();
     let first_receiver = out.scene.instances.len() as u32;
     if !lights.is_empty() {
         use crate::app::model_preview::next::games::halo2::dynamic_lights::falloff_sampler;
@@ -1163,7 +1177,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     }
     // Each (source mesh, contrast)'s light mesh, built once.
     let mut light_meshes: HashMap<(MeshId, u8), Option<MeshId>> = HashMap::new();
-    for light in &lights {
+    for (light_index, light) in lights.iter().enumerate() {
         let draw_light = Some(light.draw_light());
         let contrast = light.definition.diffuse_contrast;
         let (center, radius) = (light.position, light.shine.radius);
@@ -1185,10 +1199,10 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
                 }
             };
             let Some(light_mesh) = light_mesh else { continue };
+            let sphere = out.scene.meshes[light_mesh.0 as usize].local_sphere().transformed(&instance.transform);
+            let fade = instance.fade;
             let receiver = push_instance(out, LIGHT_LAYER, Instance { mesh: light_mesh, tags: LIGHT_RECEIVER, ..instance });
-            for key in &source_section.keys {
-                out.bucket_instances.entry(*key).or_default().push(receiver);
-            }
+            receivers.push(H2LightReceiver { instance: receiver, light: light_index, sphere, fade });
             data.insert(receiver, H2InstanceData { light: draw_light, ..H2InstanceData::default() });
             reached += 1;
         }
@@ -1212,10 +1226,10 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
             };
             let Some(light_mesh) = light_mesh else { continue };
             let instance = out.scene.instances[record.instance as usize].clone();
+            let sphere = out.scene.meshes[light_mesh.0 as usize].local_sphere().transformed(&instance.transform);
+            let fade = instance.fade;
             let receiver = push_instance(out, LIGHT_LAYER, Instance { mesh: light_mesh, tags: LIGHT_RECEIVER, ..instance });
-            if let Some(key) = record.cluster {
-                out.bucket_instances.entry(key).or_default().push(receiver);
-            }
+            receivers.push(H2LightReceiver { instance: receiver, light: light_index, sphere, fade });
             data.insert(receiver, H2InstanceData { light: draw_light, ..H2InstanceData::default() });
             reached += 1;
         }
@@ -1774,6 +1788,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         lens_flares,
         lights,
         light_receivers,
+        receivers,
         water_definition: level.bsps.iter().find_map(|b| assembly.bsp(b.index).and_then(|a| a.water.clone())).filter(|_| water_instance.is_some()),
         decorator_octree: assembly.decorators.clone().filter(|_| !decorator_cells.is_empty()),
         decorator_cells,
@@ -2931,6 +2946,7 @@ mod tests {
             assert!(c.dynamic_lights > 0, "{scenario}: no dynamic light placed");
             assert!(c.light_receivers > 0, "{scenario}: no light reaches a receiver");
             assert!(part.light_receivers.clone().all(|i| scene.scene.instances[i as usize].tags == LIGHT_RECEIVER), "receivers are tagged for the light stage alone");
+            assert_eq!(part.receivers.len(), c.light_receivers, "each receiver is listed for the light stage");
             let mut caches = caches_for(gpu);
             let mut chosen = None;
             'lights: for light in part.lights.iter().take(12) {
@@ -2938,16 +2954,29 @@ mod tests {
                     let camera = FreeCamera { position: point3d(light.position), yaw, pitch: -0.5, fov_y: 0.0, speed: 1.0 };
                     let mut state = CameraClusterState::default();
                     let visible = visible_level(&level, &scene, &camera, SIZE, false, &mut state);
-                    if visible.start.is_none() || !visible.visible.instances.iter().any(|(i, _)| part.light_receivers.contains(i)) {
+                    let view = camera.view(SIZE);
+                    // The cull never keeps a receiver (rig-tagged): the
+                    // light stage names those of this view itself.
+                    assert!(!visible.visible.instances.iter().any(|(i, _)| part.light_receivers.contains(i)), "a receiver reached the culled set");
+                    let staged = part.receivers_in_view(&view).unwrap_or_default();
+                    if visible.start.is_none() || staged.is_empty() {
+                        println!("  light at {:?} yaw {yaw}: start {:?}, {} receivers in view", light.position, visible.start, staged.len());
                         continue;
                     }
-                    let view = camera.view(SIZE);
                     part.set_frame_view(view, visible.start, false);
                     let desc = part.frame_toggled(H2FrameToggles::default());
                     let (with, stats) = draw_desc(gpu, &mut caches, &desc, &scene.scene, &visible.visible, &view);
                     let (off, _) = draw_desc(gpu, &mut caches, &part.frame_toggled(H2FrameToggles { lights: false, ..H2FrameToggles::default() }), &scene.scene, &visible.visible, &view);
                     let changed = differing(&with, &off);
-                    println!("  light at {:?} (radius {}, colour {:?}) yaw {yaw}: {changed} pixels change, {} failed", light.position, light.shine.radius, light.shine.diffuse, stats.pipelines_failed);
+                    println!(
+                        "  light at {:?} (radius {}, colour {:?}) yaw {yaw}: {} receivers in view, {changed} pixels change, {} draws, {} failed",
+                        light.position,
+                        light.shine.radius,
+                        light.shine.diffuse,
+                        staged.len(),
+                        stats.draws,
+                        stats.pipelines_failed
+                    );
                     assert_eq!(stats.pipelines_failed, 0, "{scenario}: light pipelines failed: {:?}", stats.errors);
                     assert_eq!(stats.layout_mismatches, 0, "{scenario}: light layouts");
                     if changed > 0 {

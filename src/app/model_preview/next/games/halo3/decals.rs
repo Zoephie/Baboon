@@ -143,6 +143,15 @@ pub fn decal_blend(options: &[(String, String)]) -> Gen3Blend {
     HALO3_BLENDS[blam_tags::render_method::BlendDialect::Halo3.mode_index(name)]
 }
 
+/// The decals' constant bias on the reversed float depth: one wgpu step is
+/// `2^(e − 23)` of the fragment's depth, so 8192 steps pull a decal about
+/// 0.1% of its distance toward the camera (1 cm at 10 wu). The game's
+/// −0.000005 of a fixed 24-bit range has no float equivalent, and the
+/// engine-clipped decal triangles are not bit-coplanar with the structure's
+/// decompressed positions: without it 45 of 48 guardian cameras saw no
+/// decal pixel (measured: 0 → 8192 steps turns them on; 100 does not).
+pub const DECAL_FLOAT_BIAS: i32 = 8192;
+
 fn decal_stencil() -> StencilKey {
     let face = wgpu::StencilFaceState {
         compare: wgpu::CompareFunction::Equal,
@@ -160,7 +169,7 @@ fn decal_base(blend: [BlendKey; 4], write_mask: [u8; 4]) -> PassState {
         depth_write: false,
         stencil: decal_stencil(),
         cull: CullKey::NONE,
-        bias: DepthBiasKey::new(0, 0.5),
+        bias: DepthBiasKey::new(DECAL_FLOAT_BIAS, 0.5),
         write_mask,
         ..PassState::default()
     }

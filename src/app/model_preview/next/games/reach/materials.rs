@@ -81,14 +81,19 @@ pub const DECAL: EntryName = EntryName("reach_albedo_decal");
 /// [`super::lights::DYNAMIC_LIGHT_ENTRIES`] the stage asks for.
 pub const DYNAMIC_LIGHT: EntryName = EntryName("reach_dynamic_light");
 
-/// `_z_buffer_mode_decals`' bias as the GL preview sets it
-/// (`polygon_offset(DECAL_SLOPE_BIAS = -0.5, DECAL_DEPTH_BIAS (-0.000005) ×
-/// DEPTH_UNITS)`, `gen3/pipeline/blend.rs`), negated for reversed depth: one
-/// wgpu step is one float step at the fragment's depth, so the constant is
-/// GL's in steps (as `halo_ce::materials::pass_state` maps it).
+/// `_z_buffer_mode_decals`' bias on the reversed float depth: the slope is
+/// the GL preview's (`DECAL_SLOPE_BIAS` −0.5, negated), the constant Halo 3's
+/// measured float bias ([`DECAL_FLOAT_BIAS`](crate::app::model_preview::next::games::halo3::decals::DECAL_FLOAT_BIAS),
+/// 8192 steps, about 0.1% of the fragment's distance). The game's
+/// −0.000005 of a fixed 24-bit range has no float equivalent: taken as GL
+/// steps (−0.000005 × 2^24 = 84) it is about 1e-5 of the distance, and the
+/// lead measured on Halo 3 that decal geometry not bit-coplanar with the
+/// surface under it needs more than 100 steps (0 → 8192 turned 45 of 48
+/// cameras' decals on). Reach's structure decal parts are separate
+/// vertices over the same surfaces, so they take the same constant [not
+/// measured on a Reach kit].
 pub fn decal_bias() -> DepthBiasKey {
-    let units = 0.000_005 * crate::app::model_preview::common::camera::DEPTH_UNITS;
-    DepthBiasKey::new(units.round() as i32, 0.5)
+    DepthBiasKey::new(crate::app::model_preview::next::games::halo3::decals::DECAL_FLOAT_BIAS, 0.5)
 }
 
 /// The state a decal's `default` draws under (`albedo_decals`): its blend,
@@ -423,7 +428,7 @@ pub fn mapped_pose(pose: &[[f32; 4]], map: &[usize]) -> Vec<[f32; 4]> {
 /// `name` with `GlobalTexture_` (the translator's prefix for an engine
 /// texture) taken off.
 fn engine_name(name: &str) -> &str {
-    name.strip_prefix("GlobalTexture_").unwrap_or(name)
+    name.strip_prefix("GlobalTexture_").or_else(|| name.strip_prefix("LocalTexture_")).unwrap_or(name)
 }
 
 /// The lightmap texture a structure pass's binding `name` reads, if it is
@@ -1132,7 +1137,9 @@ mod tests {
         assert!(!leave.depth_write);
         assert_eq!(leave.write_mask, [wgpu::ColorWrites::COLOR.bits() as u8, 0, 0, 0]);
         let bias = leave.bias.state();
-        assert_eq!((bias.constant, bias.slope_scale), (84, 0.5), "GL's -0.000005 × 2^24 and -0.5, reversed");
+        assert_eq!((bias.constant, bias.slope_scale), (crate::app::model_preview::next::games::halo3::decals::DECAL_FLOAT_BIAS, 0.5), "Halo 3's float bias and GL's -0.5, reversed");
+        let gl_steps = (0.000_005 * crate::app::model_preview::common::camera::DEPTH_UNITS).round() as i32;
+        assert_ne!(bias.constant, gl_steps, "GL's 24-bit constant in float steps (84) is the control: too small on float depth");
         let modulate = decal_state(Gen3Blend::Multiply, false, true);
         assert_eq!(modulate.write_mask[0], wgpu::ColorWrites::ALL.bits() as u8);
         let lit = pass_state(LIT, Gen3Blend::AlphaBlend, false);
