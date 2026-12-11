@@ -225,6 +225,7 @@ pub fn decorator_stage(targets: &LayerTargets) -> LayerStage {
             depth_read_only: false,
             view: None,
             blend_constant: None,
+            scissor: None,
         },
     }
 }

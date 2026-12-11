@@ -755,13 +755,14 @@ mod gate {
             "halo3_object_flares_match_the_gl_preview",
             GameId::Halo3,
             &[
-                SpriteCase { model: "objects\\vehicles\\warthog\\warthog", kind: "vehicle", keep: &["gen3.flares"], force: flare_scales, time: 0.0 },
+                SpriteCase { model: "objects\\vehicles\\warthog\\warthog", kind: "vehicle", keep: &["gen3.flares"], force: flare_scales, time: 0.0, aim: None },
                 SpriteCase {
                     model: "objects\\levels\\multi\\s3d_edge\\sentinel_edge\\sentinel_constructor_edge",
                     kind: "creature",
                     keep: &["gen3.flares"],
                     force: flare_scales,
                     time: 0.0,
+                    aim: None,
                 },
             ],
             &attach,

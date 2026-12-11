@@ -1101,6 +1101,7 @@ fn draw_stage(name: &'static str, tags: DrawableTags, entry: EntryName, targets:
         depth_read_only: false,
         view: None,
         blend_constant: None,
+        scissor: None,
     }
 }
 

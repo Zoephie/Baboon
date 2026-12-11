@@ -379,6 +379,11 @@ pub(in crate::app::model_preview) mod sprite_gate {
         pub(in crate::app::model_preview) force: fn(&ModelGpuFrame) -> Vec<String>,
         /// The shot's time.
         pub(in crate::app::model_preview) time: f32,
+        /// Where both pictures look, read off the loaded frame: the point
+        /// orbited (the model's space) and the zoom (times the fit); none
+        /// fits the whole object. A feature too small to see in the
+        /// object's fit (Halo 3's leaves) is looked at where it is.
+        pub(in crate::app::model_preview) aim: Option<fn(&ModelGpuFrame) -> Option<([f32; 3], f32)>>,
     }
 
     /// The case's GL picture and the feature-on, feature-off and turned
@@ -437,6 +442,7 @@ pub(in crate::app::model_preview) mod sprite_gate {
     ) -> Result<SpriteOutcome, String> {
         let shot = Shot { model: case.model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(case.kind.to_owned()) };
         let mut options = ShotOptions::new(game);
+        let mut notes_aim = None;
         options.no_prt = true;
         options.time = case.time;
         options.dropped = SPRITES.iter().filter(|feature| !case.keep.contains(feature)).map(|feature| (*feature).to_owned()).collect();
@@ -446,6 +452,12 @@ pub(in crate::app::model_preview) mod sprite_gate {
             if !options.forced.iter().any(|(known, _)| *known == name) {
                 options.forced.push((name, 1.0));
             }
+        }
+        if let Some(aim) = case.aim {
+            let (focus, scale) = aim(&first.frame).ok_or_else(|| format!("{}: nothing of the feature to look at", case.model))?;
+            options.focus = Some(focus);
+            options.scale = Some(scale);
+            notes_aim = Some(format!("looking at {focus:?}, {scale} times the fit"));
         }
         let gl = shoot(source, &[(shot.clone(), options.clone())]).remove(0).pixels;
         let loaded = shot_frame(source, &shot, &options);
@@ -459,6 +471,7 @@ pub(in crate::app::model_preview) mod sprite_gate {
         let mut notes = built.notes.clone();
         notes.extend(attached.notes.iter().cloned());
         notes.push(format!("forced {:?}", options.forced));
+        notes.extend(notes_aim);
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         built.register(&mut caches.shaders);
         let background = frame.background;
@@ -479,8 +492,10 @@ pub(in crate::app::model_preview) mod sprite_gate {
             let (_, _, targets) = draw_visible(gpu, &mut caches, &plain, &built.scene, &built.visible(), &view);
             between(gpu, &targets, &view);
         }
-        let things = (attached.drawn)();
         let (ours, stats, _) = draw_visible(gpu, &mut caches, &desc, &built.scene, &visible, &view);
+        // After the draw: a feed that makes its corners for the view it is
+        // drawn from (the strips' and leaves') has none until then.
+        let things = (attached.drawn)();
         let (union, drawn) = drawn_match(&gl, &ours, background_bytes);
         let mut off_desc = plain.clone();
         if let Some(off_stages) = &attached.off_stages {
@@ -620,8 +635,9 @@ mod gate {
                     keep: &["gen3.light_volumes"],
                     force: volume_scales,
                     time: 0.0,
+                    aim: None,
                 },
-                SpriteCase { model: "objects\\characters\\masterchief\\masterchief", kind: "biped", keep: &["gen3.light_volumes"], force: volume_scales, time: 0.0 },
+                SpriteCase { model: "objects\\characters\\masterchief\\masterchief", kind: "biped", keep: &["gen3.light_volumes"], force: volume_scales, time: 0.0, aim: None },
             ],
             &attach,
         );

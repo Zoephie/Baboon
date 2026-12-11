@@ -25,6 +25,7 @@ pub mod object_camo;
 pub mod object_effects;
 pub mod object_flares;
 pub mod object_frame;
+pub mod object_holograms;
 pub mod object_imposters;
 pub mod object_lights;
 pub mod object_shadow;

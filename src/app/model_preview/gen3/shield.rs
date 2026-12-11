@@ -14,7 +14,9 @@ use crate::app::model_preview::common::random::hashed_real;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::gen3::shaders::Gen3Texture;
-use crate::app::model_preview::materials::decode_image;
+use crate::app::model_preview::common::image::Sampler;
+use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
+use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 use crate::app::model_preview::renderer::RenderCore;
 use super::pipeline::gen3_set_cull;
 use super::shaders::Gen3Pass;
@@ -44,6 +46,45 @@ pub(crate) const PLASMA: [&str; 2] = [
 /// What the preview's depth reads back as world distance with.
 pub(crate) const DEPTH_DECODE: &str = "reach_shield_depth_decode";
 pub(crate) const WORLD_SCALE: &str = "reach_shield_world_scale";
+
+/// The sampler every gen3 shield pass sets on its noise maps (SH-GAME):
+/// wrapped, `_sampler_filter_bilinear` (linear within a level, the nearest
+/// level, no blend between levels: D3D11 `MIN_MAG_LINEAR_MIP_POINT`), no
+/// LOD clamp, no bias.
+/// - Halo 3 / ODST: `c_object_renderer::render_shield_impact_mesh_part`
+///   (Ares `render/render_objects.cpp`, MCC 0x1806E43C0) sets samplers 0
+///   and 1 to wrap and `_sampler_filter_bilinear`; Ares'
+///   `d3d11_sampler_state_cache` maps that to `MIN_MAG_LINEAR_MIP_POINT`
+///   with `D3D11_DEFAULT`'s LOD range.
+/// - Reach: `c_render_shield::render_object_internal` (X360 0x82790E30,
+///   MCC `haloreach.dll` 0x180280334) calls `setup_texture(.., wrap, 2)`
+///   on samplers 0, 1 and the oscillation maps' 20, 21; the 360's filter
+///   2 sets MIN and MAG linear, MIP point; MCC's filter table
+///   (0x180A34370) gives 2 `0x14`, `MIN_MAG_LINEAR_MIP_POINT`, and the
+///   sampler cache (0x1802A19C4) leaves the LOD range open.
+/// - Halo 4: `render_object_internal` (X360 0x83AE5FD8, MCC
+///   `halo4_tag_test` 0x1408EE840) the same on 0, 1, 23, 24; MCC's table
+///   (0x141B87880) gives 2 `0x14` too.
+pub(crate) const NOISE_SAMPLER: Sampler = Sampler {
+    address: [BitmapAddressMode::Wrap; 2],
+    filter: BitmapFilterMode::Bilinear,
+};
+
+/// A shield noise map as the game makes and samples it (SH-GAME): the
+/// bitmap's own texture (`read_gen3_bitmap`: its format's texels and its
+/// stored levels, never a generated chain; `c_rasterizer_texture_ref::
+/// allocate_2d_texture` creates `mipmap count + 1` levels, Ares MCC
+/// 0x1806D7DA0, Reach X360 0x826ACBB0, Halo 4 X360 0x83B00698) under
+/// [`NOISE_SAMPLER`]. Both renderers take these levels and this sampler
+/// from the [`Gen3Texture`]: the GL preview through `upload_image_linear`,
+/// the wgpu one through `gen3_texture` / `bound_texture`. Before, the GL
+/// preview built the chain with `glGenerateMipmap` and wgpu with
+/// `mip_below`, both sampled trilinear: the plasma's `pow(1 − |n1 − n2|,
+/// ≤60)` turned the two chains' rounding into whole steps.
+pub(crate) fn noise_texture(reader: &TagReader, bitmap: &str, uniform: &str) -> Option<Gen3Texture> {
+    let (image, texels, mips) = read_gen3_bitmap(reader, bitmap, 0, SamplerKind::Texture2D)?;
+    Some(Gen3Texture::sampled(uniform, image, texels, mips, Some(NOISE_SAMPLER)))
+}
 
 /// A translated depth fade's decode of the game's reversed depth, as each
 /// game's translator spells it.
@@ -248,10 +289,9 @@ impl ShieldSettings {
             else {
                 continue;
             };
-            let Some(image) = decode_image(reader, &bitmap, SamplerKind::Texture2D, 0) else {
-                continue;
-            };
-            textures.push(Gen3Texture::plain(uniform, Arc::new(image)));
+            if let Some(texture) = noise_texture(reader, &bitmap, uniform) {
+                textures.push(texture);
+            }
         }
         Some(Self {
             procedural: flagged(PROCEDURAL_UV),
@@ -660,5 +700,62 @@ mod tests {
         let state = state.with_vitality(1.0);
         assert_eq!(ShieldChannel::lookup("shield_vitality", &state), Some(1.0));
         assert_eq!(ShieldChannel::lookup("other", &state), Some(0.0));
+    }
+
+    /// SH-GAME, with the Halo 3, Reach and Halo 4 kits: each shield noise
+    /// map carries its bitmap's stored levels (never `None`, which would
+    /// have both renderers generate a chain), its format's texels and the
+    /// shield pass's sampler (`NOISE_SAMPLER`), as the game makes and
+    /// samples it. Reach's `spartan_3p`: the 512² plasma 9 past the top, the
+    /// 256² oscillation 8, linear texels. Halo 4's incineration
+    /// `ground_3p`: `plasma_energy_03` stops at 3 past its 512² top (`max
+    /// mipmap level` 4), the control that the chain is the stored one and
+    /// not one to 1×1 (a generated chain would hold 9). Halo 3's global
+    /// settings: `cloud_1` / `cloud_2` 8 each, their xRGB curve read sRGB
+    /// (the control against Reach's linear).
+    #[test]
+    fn shield_noise_takes_the_stored_levels_and_the_pass_sampler() {
+        use crate::app::model_preview::common::image::ImageTexels;
+        use crate::app::model_preview::harness::kit::kit_source;
+        use crate::core::game::GameId;
+        let counts = |textures: &[Gen3Texture]| -> Vec<(String, Option<usize>)> {
+            textures.iter().map(|texture| (texture.uniform.clone(), texture.mips.as_ref().map(|mips| mips.len()))).collect()
+        };
+        let named = |name: &str, levels: usize| (name.to_owned(), Some(levels));
+        let sampled = |textures: &[Gen3Texture]| textures.iter().all(|texture| texture.sampler == Some(NOISE_SAMPLER));
+        if let Some(source) = kit_source(GameId::HaloReach) {
+            let reader = TagReader::new(&source);
+            let settings = ShieldSettings::read(&reader, "fx\\shield_impacts\\spartan_3p").expect("spartan_3p");
+            let read = counts(&settings.textures);
+            eprintln!("Reach spartan_3p noise levels: {read:?}");
+            assert_eq!(read, [named(PLASMA[0], 9), named(PLASMA[1], 9), named(OSCILLATION[0], 8), named(OSCILLATION[1], 8)]);
+            assert!(sampled(&settings.textures));
+            assert!(settings.textures.iter().all(|texture| texture.texels == ImageTexels::Linear));
+        } else {
+            eprintln!("Reach kit not set: skipped");
+        }
+        if let Some(source) = kit_source(GameId::Halo4) {
+            let reader = TagReader::new(&source);
+            let path = "objects\\weapons\\support_high\\storm_forerunner_incineration_launcher\\fx\\parts\\ground_3p";
+            let settings = ShieldSettings::read(&reader, path).expect("ground_3p");
+            let read = counts(&settings.textures);
+            eprintln!("Halo 4 ground_3p noise levels: {read:?}");
+            assert_eq!(read, [named(PLASMA[0], 9), named(PLASMA[1], 3), named(OSCILLATION[0], 8), named(OSCILLATION[1], 8)]);
+            assert!(sampled(&settings.textures));
+        } else {
+            eprintln!("Halo 4 kit not set: skipped");
+        }
+        if let Some(source) = kit_source(GameId::Halo3) {
+            let reader = TagReader::with_game_shaders(&source, true);
+            let settings = crate::app::model_preview::gen3::materials::read_shield_settings(&reader, "globals\\global_shield_impact_settings")
+                .expect("the global shield settings");
+            let read = counts(&settings.textures);
+            eprintln!("Halo 3 global noise levels: {read:?}");
+            assert_eq!(read, [named("shield_impact_noise_texture1", 8), named("shield_impact_noise_texture2", 8)]);
+            assert!(sampled(&settings.textures));
+            assert!(settings.textures.iter().all(|texture| texture.texels == ImageTexels::Srgb));
+        } else {
+            eprintln!("Halo 3 kit not set: skipped");
+        }
     }
 }

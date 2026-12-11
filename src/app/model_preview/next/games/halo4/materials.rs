@@ -12,8 +12,10 @@
 //!   fringe: `single_pass_single_probe` again, under `alpha_blend`
 //!   (`material_submit_volatile_per_shader`, X360 0x83B08008). A level part
 //!   takes the entry its lightmap gives it (`level_frame::structure_entry`).
-//!   Decals and holograms are refused here (they draw into the albedo target
-//!   and through `RenderHolograms`, which these frames do not run).
+//!   Decals are refused here (they draw into the albedo target, which these
+//!   frames do not run). A hologram is refused by [`h4_entries`]; the object
+//!   frame draws it through `RenderHolograms`' three passes instead
+//!   ([`H4Material::hologram`], [`h4_hologram_entries`], S4-H4).
 //! - **Values** (`draw_pass`'s order for a Halo 4 material): the matrices
 //!   `H4PassHooks::set_matrix` sets (`vs_view_view_projection_matrix`,
 //!   `vs_view_camera_to_world_matrix`, `ps_camera_to_world_matrix`,
@@ -74,6 +76,75 @@ pub const CAMO: EntryName = EntryName("halo4_camo");
 /// The camo's depth-only draw when nothing of the object is under it (the GL
 /// preview's `draw_camo` with no lit base: colour masked, depth written).
 pub const CAMO_DEPTH: EntryName = EntryName("halo4_camo_depth");
+/// `RenderHolograms`' pass 0, "hologram opaque" (`handle_object_part`, X360
+/// 0x83B2EB80): every hologram not on layer 3, blending off, depth written,
+/// into the hologram surface (S4-H4, `super::object_holograms`).
+pub const HOLOGRAM_OPAQUE: EntryName = EntryName("halo4_hologram_opaque");
+/// Its pass 2, "hologram blend": blended holograms whose own blend is not
+/// opaque, through `alpha_blend_max`, depth tested and not written.
+pub const HOLOGRAM_BLEND: EntryName = EntryName("halo4_hologram_blend");
+/// Its pass 3, "hologram postbloom": layer-3 holograms under their own baked
+/// blend, after the hologram bloom.
+pub const HOLOGRAM_POST_BLOOM: EntryName = EntryName("halo4_hologram_post_bloom");
+
+/// The technique every hologram pass draws (`resolve`'s `lit` for a
+/// hologram: `single_pass_single_probe`).
+const HOLOGRAM_TECHNIQUE: &str = "single_pass_single_probe";
+
+/// The state a hologram pass draws under (`RenderHolograms`, X360
+/// 0x829B63C8, as the GL preview's `generate_holograms` sets GL): pass 0
+/// opaque, depth tested `LEQUAL` (reversed here) and written; pass 2
+/// `alpha_blend_max` (22): colour `SRC_ALPHA, ONE_MINUS_SRC_ALPHA`, alpha
+/// the larger (`MAX`, factors one, which wgpu requires), every channel
+/// written, depth tested and not written; pass 3 the material's own baked
+/// blend (`blend`, `gen3_set_blend`: alpha masked where it only adds),
+/// depth tested and not written. Back faces are culled unless `two_sided`
+/// (`gen3_set_cull`) in every pass.
+pub fn hologram_state(entry: EntryName, blend: Option<Gen3Blend>, two_sided: bool) -> crate::app::model_preview::next::gpu::PassState {
+    use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
+    if entry == HOLOGRAM_BLEND {
+        let color = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
+        let alpha = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Max };
+        return crate::app::model_preview::next::gpu::PassState {
+            cull: if two_sided { CullKey::NONE } else { CullKey::BACK },
+            ..crate::app::model_preview::next::gpu::PassState::blended(BlendKey::new(Some(wgpu::BlendState { color, alpha })))
+        };
+    }
+    if entry == HOLOGRAM_POST_BLOOM {
+        return pass_state(LIT, blend.unwrap_or(Gen3Blend::AlphaBlend), two_sided);
+    }
+    pass_state(LIT, Gen3Blend::Opaque, two_sided)
+}
+
+/// A hologram's entries (S4-H4), as `RenderHolograms` sorts its parts
+/// (`handle_object_part`): layer 3 (`PostPass`) draws only in pass 3, and
+/// only under a blend of its own; any other draws pass 0, and pass 2 too
+/// when it is a blended hologram whose own blend is not opaque. Refused for
+/// a material the GL preview does not draw through `RenderHolograms`
+/// (`draws_as_hologram`: a hologram whose screen materials were read), or a
+/// layer-3 hologram whose own blend is opaque (it draws nothing).
+pub fn h4_hologram_entries(gen3: &Gen3Material) -> Result<Vec<(EntryName, &'static str)>, String> {
+    let submit = gen3.h4().ok_or("not a Halo 4 material")?;
+    if !crate::app::model_preview::h4::holograms::draws_as_hologram(gen3) {
+        return Err("not a hologram drawn through `RenderHolograms`".to_owned());
+    }
+    let blend = submit.hologram_blend();
+    let mut entries = Vec::new();
+    if gen3.sort_layer == crate::app::model_preview::common::sprites::GlobalSortLayer::PostPass {
+        if blend.is_some() {
+            entries.push((HOLOGRAM_POST_BLOOM, HOLOGRAM_TECHNIQUE));
+        }
+    } else {
+        entries.push((HOLOGRAM_OPAQUE, HOLOGRAM_TECHNIQUE));
+        if submit.is_blended_hologram() && blend.is_some() {
+            entries.push((HOLOGRAM_BLEND, HOLOGRAM_TECHNIQUE));
+        }
+    }
+    if entries.is_empty() {
+        return Err("a layer-3 hologram whose own blend is opaque draws nothing (`handle_object_part`)".to_owned());
+    }
+    Ok(entries)
+}
 
 /// `camo depth bias function`'s constant in the GL preview's 24-bit units
 /// (`h4::camo_pass`, `-2e-5 · 2^24`), the pull toward the eye turned for the
@@ -400,6 +471,9 @@ pub struct H4Material {
     /// Each part's node map, by (mesh, part) (R-B's `NodeMaps`).
     node_maps: Mutex<Option<Arc<crate::app::model_preview::next::games::reach::materials::NodeMaps>>>,
     entries: Vec<(EntryName, String)>,
+    /// Drawn through `RenderHolograms` ([`Self::hologram`]): it casts no
+    /// self shadow (`H4Game::split` takes holograms out before the shadow).
+    hologram: bool,
 }
 
 impl std::fmt::Debug for H4Material {
@@ -414,6 +488,12 @@ fn submit_draw(entry: EntryName) -> H4Draw {
         H4Draw::Albedo
     } else if entry == FRINGE {
         H4Draw::Fringe
+    } else if entry == HOLOGRAM_OPAQUE {
+        H4Draw::HologramOpaque
+    } else if entry == HOLOGRAM_BLEND {
+        H4Draw::HologramBlend
+    } else if entry == HOLOGRAM_POST_BLOOM {
+        H4Draw::HologramPostBloom
     } else {
         H4Draw::Lit
     }
@@ -471,7 +551,27 @@ impl H4Material {
                 }
             }
         }
-        Ok(Self { gen3, passes, stages, object: Mutex::new(None), level: Mutex::new(None), node_maps: Mutex::new(None), entries })
+        Ok(Self { gen3, passes, stages, object: Mutex::new(None), level: Mutex::new(None), node_maps: Mutex::new(None), entries, hologram: false })
+    }
+
+    /// The object view's hologram (S4-H4): `shader`'s
+    /// `single_pass_single_probe` on the skinned vertex as each of
+    /// [`h4_hologram_entries`], in [`hologram_state`], reading the submit's
+    /// hologram draws (the clip and the rig, `H4Submit::draw_values`).
+    pub fn hologram(shaders: &mut H4Shaders, shader: &str, gen3: Arc<Gen3Material>, depth: DepthConvention, two_sided: bool) -> Result<Self, String> {
+        let wanted = h4_hologram_entries(&gen3)?;
+        let blend = gen3.h4().and_then(|submit| submit.hologram_blend());
+        let mut material = Self::with_entries(shaders, shader, gen3, &wanted, &[H4Vertex::Skinned], depth, two_sided)?;
+        for pass in &mut material.passes {
+            pass.pass.state = hologram_state(pass.entry, blend, two_sided);
+        }
+        material.hologram = true;
+        Ok(material)
+    }
+
+    /// Whether it draws through `RenderHolograms` ([`Self::hologram`]).
+    pub fn is_hologram(&self) -> bool {
+        self.hologram
     }
 
     /// An object material with its full camo (SW-H4b): the shader's
@@ -508,7 +608,7 @@ impl H4Material {
     /// Whether its parts cast the object's self shadow: opaque, not a decal,
     /// with a `shadow_generate` pass (the GL preview's `shadow_casters`).
     pub fn casts_shadow(&self) -> bool {
-        self.gen3.blend == Gen3Blend::Opaque && !self.gen3.decal && self.gen3.shadow_generate.is_some()
+        !self.hologram && self.gen3.blend == Gen3Blend::Opaque && !self.gen3.decal && self.gen3.shadow_generate.is_some()
     }
 
     /// Whether it has a camo pass ([`Self::with_camo`]).
@@ -934,6 +1034,37 @@ mod tests {
         assert_eq!(submit_draw(LIT), H4Draw::Lit);
         assert_eq!(submit_draw(FRINGE), H4Draw::Fringe);
         assert_eq!(submit_draw(CAMO), H4Draw::Lit);
+        assert_eq!(submit_draw(HOLOGRAM_OPAQUE), H4Draw::HologramOpaque);
+        assert_eq!(submit_draw(HOLOGRAM_BLEND), H4Draw::HologramBlend);
+        assert_eq!(submit_draw(HOLOGRAM_POST_BLOOM), H4Draw::HologramPostBloom);
+    }
+
+    /// The hologram passes' states (`generate_holograms`): pass 0 opaque and
+    /// depth-writing; pass 2 `alpha_blend_max`, its alpha the larger with
+    /// both factors one (wgpu refuses `MAX` with any other) and its colour
+    /// an alpha blend, depth not written; pass 3 the material's own blend
+    /// (the control: an additive one masks alpha, an alpha blend does not).
+    /// All cull back faces unless two-sided.
+    #[test]
+    fn the_hologram_states_follow_generate_holograms() {
+        use crate::app::model_preview::next::gpu::pipeline::CullKey;
+        let opaque = hologram_state(HOLOGRAM_OPAQUE, Some(Gen3Blend::Additive), false);
+        assert!(opaque.depth_write && opaque.blend[0].state().is_none());
+        assert_eq!(opaque.cull, CullKey::BACK);
+        let max = hologram_state(HOLOGRAM_BLEND, None, false);
+        let blend = max.blend[0].state().expect("alpha_blend_max blends");
+        assert_eq!(blend.alpha.operation, wgpu::BlendOperation::Max);
+        assert_eq!((blend.alpha.src_factor, blend.alpha.dst_factor), (wgpu::BlendFactor::One, wgpu::BlendFactor::One));
+        assert_eq!((blend.color.src_factor, blend.color.dst_factor, blend.color.operation), (wgpu::BlendFactor::SrcAlpha, wgpu::BlendFactor::OneMinusSrcAlpha, wgpu::BlendOperation::Add));
+        assert!(!max.depth_write);
+        assert_eq!(max.write_mask[0], wgpu::ColorWrites::ALL.bits() as u8);
+        assert_eq!(hologram_state(HOLOGRAM_BLEND, None, true).cull, CullKey::NONE);
+        let additive = hologram_state(HOLOGRAM_POST_BLOOM, Some(Gen3Blend::Additive), false);
+        let alpha = hologram_state(HOLOGRAM_POST_BLOOM, Some(Gen3Blend::AlphaBlend), false);
+        assert!(!additive.depth_write && additive.blend[0].state().is_some());
+        assert_eq!(additive.write_mask[0], wgpu::ColorWrites::COLOR.bits() as u8);
+        assert_eq!(alpha.write_mask[0], wgpu::ColorWrites::ALL.bits() as u8);
+        assert_ne!(additive.blend, alpha.blend);
     }
 
     /// The camo's blend is `glBlendFunc(SRC_ALPHA, ONE_MINUS_SRC_ALPHA)` on

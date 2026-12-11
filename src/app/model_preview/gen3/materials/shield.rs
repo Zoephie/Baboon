@@ -1,8 +1,9 @@
 //! A gen3 material's shield settings.
 
-use crate::app::model_preview::{materials::{ResolveCaches, decode_image}, load::TagReader};
+use crate::app::model_preview::{materials::ResolveCaches, load::TagReader};
+use crate::app::model_preview::gen3::shield::noise_texture;
 use super::{
-    Gen3Shield, Gen3ShieldSettings, Gen3Sources, Gen3Texture, Gen3Value, SamplerKind,
+    Gen3Shield, Gen3ShieldSettings, Gen3Sources, Gen3Texture, Gen3Value,
     has_flag,
 };
 use std::sync::Arc;
@@ -92,7 +93,7 @@ pub(in crate::app::model_preview) fn read_shield_settings(
         "shield_impact_ambient_color",
         tinted("Impact Ambient Color", "Impact Ambient Intensity 2"),
     );
-    let mut textures = Vec::new();
+    let mut textures: Vec<Gen3Texture> = Vec::new();
     for (field, uniform) in [
         (
             "Shield Impact Noise Texture 1",
@@ -105,16 +106,19 @@ pub(in crate::app::model_preview) fn read_shield_settings(
     ] {
         // A noise texture unset or unreadable leaves its sampler to the
         // placeholder, as other unbound maps are, rather than losing the
-        // whole shield.
-        let Some(image) = root
+        // whole shield. Read as the game makes and samples it
+        // (`noise_texture`, SH-GAME): the bitmap's stored levels and texels
+        // (the kit's `cloud_1` / `cloud_2`: 256², dxt5, `mipmap count` 8, a
+        // whole chain, curve xRGB so sRGB, as Ares'
+        // `c_rasterizer_texture_ref::allocate` reads it), wrapped and
+        // `_sampler_filter_bilinear` (`render_shield_impact_mesh_part`).
+        if let Some(texture) = root
             .read_tag_ref_path(field)
             .filter(|bitmap| !bitmap.is_empty())
-            .and_then(|bitmap| decode_image(reader, &bitmap, SamplerKind::Texture2D, 0))
-        else {
-            continue;
-        };
-        let image = Arc::new(image);
-        textures.push(Gen3Texture::plain(uniform, image));
+            .and_then(|bitmap| noise_texture(reader, &bitmap, uniform))
+        {
+            textures.push(texture);
+        }
     }
     Some(Arc::new(Gen3ShieldSettings {
         procedural: has_flag(root, "flags", "use procedural uv generation"),

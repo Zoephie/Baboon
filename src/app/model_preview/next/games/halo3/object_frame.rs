@@ -236,6 +236,7 @@ pub fn halo3_object_frame(composite: ShaderId, background: [f32; 3]) -> FrameDes
                 depth_read_only: false,
                 view: None,
                 blend_constant: None,
+                scissor: None,
             },
             StageDesc {
                 name: "static lighting",
@@ -250,6 +251,7 @@ pub fn halo3_object_frame(composite: ShaderId, background: [f32; 3]) -> FrameDes
                 depth_read_only: false,
                 view: None,
                 blend_constant: None,
+                scissor: None,
             },
             StageDesc {
                 name: "transparents",
@@ -264,6 +266,7 @@ pub fn halo3_object_frame(composite: ShaderId, background: [f32; 3]) -> FrameDes
                 depth_read_only: false,
                 view: None,
                 blend_constant: None,
+                scissor: None,
             },
             StageDesc {
                 name: "composite",
@@ -278,6 +281,7 @@ pub fn halo3_object_frame(composite: ShaderId, background: [f32; 3]) -> FrameDes
                 depth_read_only: false,
                 view: None,
                 blend_constant: None,
+                scissor: None,
             },
         ],
         shaders: Vec::new(),

@@ -242,6 +242,7 @@ pub fn decal_stages(targets: &LayerTargets) -> Vec<LayerStage> {
         depth_read_only: false,
         view: None,
         blend_constant: None,
+        scissor: None,
     };
     vec![
         LayerStage { slot: FrameSlot::AlbedoDecals, stage: stage("halo3 decals post albedo", DrawableTags::DECAL, DECAL_ALBEDO_ENTRY, targets.albedo.as_slice()) },

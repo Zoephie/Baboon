@@ -1192,7 +1192,7 @@ impl ReachObjectFeatures {
             visible.extend(flares.instances());
         }
         if let Some(post) = &self.post {
-            post.bake(frame);
+            post.bake_at(frame, size);
             visible.extend(post.instances());
         }
         *self.visible.lock().unwrap_or_else(PoisonError::into_inner) = visible;
@@ -1711,6 +1711,16 @@ mod gate {
     const SCREEN_OBJECTS: [(&str, &str, [f32; 3], f32); 1] =
         [("objects\\levels\\solo\\m45\\m45_corvette_holo_globe\\m45_corvette_holo_globe", "scenery", [0.0; 3], 1.0)];
 
+    /// The moment both sides show. The globe's one screen effect has a delay
+    /// of 0 and a lifetime of 1.1 s, and Reach's `is_visible` (the 360's
+    /// 0x83033AB0, `Gen3ScreenDefinition::active`'s `strict_delay`) waits
+    /// past a delay of 0 too: at its birth (time 0, where the switch rounds
+    /// shot it) the effect is not yet on, in the game as in both previews,
+    /// so the GL picture changed 0 pixels. Under a 60th of a second its
+    /// noise frame stays 1 on our side (`object_screen::noise_frame_at`),
+    /// the GL renderer's first composite, which the effects-on shot is.
+    const SCREEN_TIME: f32 = 0.01;
+
     /// The area screen effects (S2-RE, [`ObjectScreen`]): the GL preview with
     /// the object's screen effects against this frame's screen composite
     /// (settings sampled per frame, the noise at the GL preview's first
@@ -1734,6 +1744,7 @@ mod gate {
             let shot = Shot { model: model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(kind.to_owned()) };
             let mut on = ShotOptions::new(GameId::HaloReach);
             on.no_prt = true;
+            on.time = SCREEN_TIME;
             on.dropped = vec!["reach.lights".to_owned(), "reach.cheap_lights".to_owned(), PARTICLES.to_owned()];
             // The eye `eye` units from `focus` (the shot's scale divides the
             // fit's eye distance, as the Halo 4 particle gate frames).

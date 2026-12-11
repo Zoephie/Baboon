@@ -24,20 +24,27 @@
 //! depth target read-only. Materials can sample the frame's own targets
 //! ([`MaterialTexture::frame`](crate::app::model_preview::next::scene::material::MaterialTexture::frame)),
 //! and answer per draw from the view and the instances drawn.
+//!
+//! A stage can cut its draws to a scissor rectangle ([`StageDesc::scissor`],
+//! [`stage_scissor`]). A copy between two targets with a depth aspect is
+//! made by render passes ([`StageKind::Copy`]): the depth written as
+//! fragment depth, the stencil one bit a pass, since wgpu copies a
+//! depth-stencil texture only whole, within one format, into a `COPY_DST`
+//! texture.
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-use super::desc::{DrawOrder, FrameDesc, StageDesc, StageKind, TargetFormats, TargetRef};
+use super::desc::{DrawOrder, FrameDesc, StageDesc, StageKind, TargetFormats, TargetRef, TargetSet};
 use super::plain;
 use super::sort::{SortKey, back_to_front};
 use crate::app::model_preview::next::cache::ResourceCaches;
 use crate::app::model_preview::next::cache::meshes::GpuMesh;
-use crate::app::model_preview::next::cache::shaders::StandardLayout;
+use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource, StandardLayout};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
-use crate::app::model_preview::next::gpu::pipeline::{PolygonKey, StencilKey};
+use crate::app::model_preview::next::gpu::pipeline::{CompareKey, PolygonKey, StencilKey};
 use crate::app::model_preview::next::gpu::{
     Filter, Gpu, GpuTexture, PassState, PipelineDesc, PipelineKey, PipelineState, SamplerState, SceneTargets, TargetSetId,
     VertexLayoutId,
@@ -425,6 +432,13 @@ impl Context<'_> {
         }
     }
 
+    /// Whether copying `from` to `to` is a depth copy: both targets exist
+    /// and have a depth aspect.
+    fn depth_copy(&self, from: TargetRef, to: TargetRef) -> bool {
+        let depth = |target| self.target(target).is_some_and(|t| t.format.has_depth_aspect());
+        depth(from) && depth(to)
+    }
+
     /// The view a pass samples `target` through: its depth aspect alone
     /// for a depth-stencil format.
     fn sample_view(&self, target: TargetRef) -> Option<&wgpu::TextureView> {
@@ -767,6 +781,237 @@ fn prepare_full_screen(cx: &Context<'_>, stage: &StageDesc, fragment: crate::app
     Some(PreparedFullScreen { pipeline, inputs })
 }
 
+/// A depth copy ready to record: the depth pass and, where both targets
+/// have a stencil aspect, the eight one-bit stencil passes.
+struct PreparedDepthCopy {
+    depth: Arc<wgpu::RenderPipeline>,
+    depth_inputs: wgpu::BindGroup,
+    /// Bit `b`'s pipeline at `b` (write mask `1 << b`), and the source's
+    /// stencil view.
+    stencil: Option<(Vec<Arc<wgpu::RenderPipeline>>, wgpu::BindGroup)>,
+}
+
+/// The full-screen triangle of a depth copy; its instance index is the
+/// stencil bit a stencil pass copies.
+macro_rules! depth_copy_vertex {
+    () => {
+        r#"
+struct CopyOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) @interpolate(flat) bit: u32,
+};
+
+@vertex fn vs_copy(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> CopyOut {
+    let corner = vec2<f32>(f32((v << 1u) & 2u), f32(v & 2u));
+    var out: CopyOut;
+    out.position = vec4<f32>(corner * 2.0 - 1.0, 0.0, 1.0);
+    out.bit = i;
+    return out;
+}
+"#
+    };
+}
+
+/// The depth pass: the source's depth, texel for texel, as fragment depth.
+const DEPTH_COPY_WGSL: &str = concat!(
+    depth_copy_vertex!(),
+    r#"
+@group(0) @binding(0) var source_depth: texture_2d<f32>;
+
+@fragment fn fs_copy_depth(i: CopyOut) -> @builtin(frag_depth) f32 {
+    return textureLoad(source_depth, vec2<i32>(i.position.xy), 0).x;
+}
+"#
+);
+
+/// A stencil pass: kept (and the pass's reference written under its
+/// one-bit write mask) where the source's stencil has the instance's bit.
+const STENCIL_COPY_WGSL: &str = concat!(
+    depth_copy_vertex!(),
+    r#"
+@group(0) @binding(0) var source_stencil: texture_2d<u32>;
+
+@fragment fn fs_copy_stencil(i: CopyOut) {
+    let stencil = textureLoad(source_stencil, vec2<i32>(i.position.xy), 0).x;
+    if ((stencil >> i.bit) & 1u) == 0u {
+        discard;
+    }
+}
+"#
+);
+
+struct DepthCopyShaders {
+    depth_vertex: ShaderStage,
+    depth: ShaderStage,
+    stencil_vertex: ShaderStage,
+    stencil: ShaderStage,
+}
+
+static DEPTH_COPY_SHADERS: LazyLock<DepthCopyShaders> = LazyLock::new(|| {
+    let stage = |label: &'static str, source: &str, entry: &str| ShaderStage { label, source: StageSource::Wgsl(Arc::from(source)), entry: entry.to_owned() };
+    DepthCopyShaders {
+        depth_vertex: stage("depth copy", DEPTH_COPY_WGSL, "vs_copy"),
+        depth: stage("depth copy", DEPTH_COPY_WGSL, "fs_copy_depth"),
+        stencil_vertex: stage("stencil copy", STENCIL_COPY_WGSL, "vs_copy"),
+        stencil: stage("stencil copy", STENCIL_COPY_WGSL, "fs_copy_stencil"),
+    }
+});
+
+/// The pass states of a depth copy: depth written, always passing; and
+/// stencil bit `bit` replaced with the reference, always passing, depth
+/// neither tested nor written.
+fn depth_copy_state() -> PassState {
+    PassState { depth_write: true, depth_compare: CompareKey::new(wgpu::CompareFunction::Always), ..PassState::default() }
+}
+
+fn stencil_copy_state(bit: u32) -> PassState {
+    let face = wgpu::StencilFaceState {
+        compare: wgpu::CompareFunction::Always,
+        fail_op: wgpu::StencilOperation::Keep,
+        depth_fail_op: wgpu::StencilOperation::Replace,
+        pass_op: wgpu::StencilOperation::Replace,
+    };
+    let stencil = wgpu::StencilState { front: face, back: face, read_mask: 0xff, write_mask: 1 << bit };
+    PassState {
+        depth_write: false,
+        depth_compare: CompareKey::new(wgpu::CompareFunction::Always),
+        stencil: StencilKey::new(&stencil),
+        ..PassState::default()
+    }
+}
+
+/// The pipelines and inputs of a copy from `from` to `to`, both with a
+/// depth aspect. `None` while a pipeline is built (counted as waiting) or
+/// when the copy cannot be made (an error).
+fn prepare_depth_copy(cx: &Context<'_>, stage: &StageDesc, from: TargetRef, to: TargetRef, caches: &ResourceCaches, stats: &mut FrameStats) -> Option<PreparedDepthCopy> {
+    let name = stage.name;
+    let (Some(source), Some(dest)) = (cx.target(from), cx.target(to)) else {
+        stats.error(format!("stage {name} copies between targets that differ or are missing"));
+        return None;
+    };
+    if from == to || source.size != dest.size {
+        stats.error(format!("stage {name} copies between targets that differ or are missing"));
+        return None;
+    }
+    if !source.texture.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) || !dest.texture.usage().contains(wgpu::TextureUsages::RENDER_ATTACHMENT) {
+        stats.error(format!("stage {name} copies depth from a target it cannot sample or into one it cannot render to"));
+        return None;
+    }
+    let Some(depth_view) = cx.sample_view(from) else {
+        stats.error(format!("stage {name} copies from a target the frame does not have"));
+        return None;
+    };
+    let gpu = cx.gpu;
+    let layout = |label: &str, sample_type| {
+        Arc::new(gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some(label),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture { sample_type, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                count: None,
+            }],
+        }))
+    };
+    let inputs = |label: &str, layout: &wgpu::BindGroupLayout, view: &wgpu::TextureView| {
+        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) }],
+        })
+    };
+    let targets = TargetSet { color: Vec::new(), depth: Some(to), inputs: Vec::new() }.id(cx.formats);
+    let depth_format = Some(dest.format);
+    let request = |vertex: &ShaderStage, fragment: &ShaderStage, state: PassState, group: &Arc<wgpu::BindGroupLayout>, stats: &mut FrameStats| {
+        let key = PipelineKey { vertex: vertex.id(), fragment: Some(fragment.id()), layout: VertexLayoutId(0), targets, state };
+        let (vertex, fragment, group, label) = (vertex.clone(), fragment.clone(), group.clone(), name.to_owned());
+        pipeline(caches, &key, stats, move || PipelineDesc {
+            label,
+            vertex: vertex.desc(),
+            fragment: Some(fragment.desc()),
+            buffers: Vec::new(),
+            bind_group_layouts: vec![Some(group)],
+            color_formats: Vec::new(),
+            depth_format,
+            state: PassState::default(),
+            sample_count: 1,
+        })
+    };
+    let shaders = &*DEPTH_COPY_SHADERS;
+    let depth_layout = layout("depth copy source", wgpu::TextureSampleType::Float { filterable: false });
+    // Every pipeline is requested before any is waited for, so they build
+    // together.
+    let depth = request(&shaders.depth_vertex, &shaders.depth, depth_copy_state(), &depth_layout, &mut *stats);
+    let both_stencil = source.format.has_stencil_aspect() && dest.format.has_stencil_aspect();
+    let stencil = both_stencil.then(|| {
+        let stencil_layout = layout("stencil copy source", wgpu::TextureSampleType::Uint);
+        let pipelines: Vec<Option<Arc<wgpu::RenderPipeline>>> =
+            (0..8).map(|bit| request(&shaders.stencil_vertex, &shaders.stencil, stencil_copy_state(bit), &stencil_layout, &mut *stats)).collect();
+        let view = source.texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("stencil copy source"),
+            aspect: wgpu::TextureAspect::StencilOnly,
+            ..wgpu::TextureViewDescriptor::default()
+        });
+        (pipelines, inputs("stencil copy source", &stencil_layout, &view))
+    });
+    let depth = depth?;
+    let stencil = match stencil {
+        Some((pipelines, group)) => Some((pipelines.into_iter().collect::<Option<Vec<_>>>()?, group)),
+        None => None,
+    };
+    Some(PreparedDepthCopy { depth, depth_inputs: inputs("depth copy source", &depth_layout, depth_view), stencil })
+}
+
+/// Record a prepared depth copy into `dest`: its depth cleared then written
+/// everywhere; its stencil cleared and copied bit by bit where the copy
+/// has stencil passes, else kept.
+fn record_depth_copy(enc: &mut wgpu::CommandEncoder, name: &str, dest: &GpuTexture, copy: &PreparedDepthCopy) {
+    let stencil_ops = dest.format.has_stencil_aspect().then(|| wgpu::Operations {
+        load: if copy.stencil.is_some() { wgpu::LoadOp::Clear(0) } else { wgpu::LoadOp::Load },
+        store: wgpu::StoreOp::Store,
+    });
+    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(name),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &dest.view,
+            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
+            stencil_ops,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(&copy.depth);
+    pass.set_bind_group(0, &copy.depth_inputs, &[]);
+    pass.draw(0..3, 0..1);
+    if let Some((pipelines, inputs)) = &copy.stencil {
+        pass.set_stencil_reference(0xff);
+        for (bit, pipeline) in (0u32..).zip(pipelines) {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, inputs, &[]);
+            pass.draw(0..3, bit..bit + 1);
+        }
+    }
+}
+
+/// The rectangle a stage's draws are cut to, `[x, y, width, height]`: its
+/// scissor clamped to its targets of `size`, met with its viewport (which
+/// scissors to itself); `None` is the whole target. An empty rectangle
+/// (width or height 0) draws nothing.
+pub fn stage_scissor(scissor: Option<[u32; 4]>, viewport: Option<[u32; 4]>, size: [u32; 2]) -> Option<[u32; 4]> {
+    let ends = |[x, y, w, h]: [u32; 4]| [x, y, x.saturating_add(w), y.saturating_add(h)];
+    let Some([x0, y0, x1, y1]) = scissor.map(ends) else { return viewport };
+    let [mut x0, mut y0, mut x1, mut y1] = [x0.min(size[0]), y0.min(size[1]), x1.min(size[0]), y1.min(size[1])];
+    if let Some([vx0, vy0, vx1, vy1]) = viewport.map(ends) {
+        x0 = x0.max(vx0);
+        y0 = y0.max(vy0);
+        x1 = x1.min(vx1);
+        y1 = y1.min(vy1);
+    }
+    Some([x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)])
+}
+
 /// Groups 0, 2 and 3 of a standard layout: the uniform ring at a dynamic
 /// offset, the empty storage group (`None` where the layout's storage group
 /// has bindings: each draw then binds its own), the records.
@@ -862,6 +1107,7 @@ pub fn run_frame(
 
     let mut draws: Vec<Vec<Prepared>> = Vec::with_capacity(frame.stages.len());
     let mut full_screen: Vec<Option<PreparedFullScreen>> = Vec::with_capacity(frame.stages.len());
+    let mut depth_copies: Vec<Option<PreparedDepthCopy>> = Vec::with_capacity(frame.stages.len());
     for ((stage, planned), header) in frame.stages.iter().zip(&plan.stages).zip(&headers) {
         let own_view = stage_view(stage, view, vis).0;
         let lines = stage.state_override.as_ref().is_some_and(|s| s.polygon == PolygonKey::LINE);
@@ -870,6 +1116,7 @@ pub fn run_frame(
         }
         let mut prepared = Vec::new();
         let mut screen = None;
+        let mut depth_copy = None;
         match &stage.kind {
             StageKind::Draw => {
                 for batch in &planned.batches {
@@ -881,10 +1128,17 @@ pub fn run_frame(
                 }
             }
             StageKind::FullScreen(fragment) => screen = prepare_full_screen(&cx, stage, *fragment, caches, &mut stats),
-            StageKind::Copy { .. } | StageKind::Clear => {}
+            StageKind::Copy { from, to } => {
+                let (from, to) = (TargetRef::from_index(*from), TargetRef::from_index(*to));
+                if cx.depth_copy(from, to) {
+                    depth_copy = prepare_depth_copy(&cx, stage, from, to, caches, &mut stats);
+                }
+            }
+            StageKind::Clear => {}
         }
         draws.push(prepared);
         full_screen.push(screen);
+        depth_copies.push(depth_copy);
     }
 
     caches.meshes.frame.uniforms.flush(gpu);
@@ -902,7 +1156,17 @@ pub fn run_frame(
 
     for (s, stage) in frame.stages.iter().enumerate() {
         if let StageKind::Copy { from, to } = stage.kind {
-            let (from, to) = (cx.target(TargetRef::from_index(from)), cx.target(TargetRef::from_index(to)));
+            let (from, to) = (TargetRef::from_index(from), TargetRef::from_index(to));
+            if cx.depth_copy(from, to) {
+                // Made by render passes; not yet (pipelines pending, counted)
+                // or never (the error is reported) without its preparation.
+                if let (Some(copy), Some(dest)) = (&depth_copies[s], cx.target(to)) {
+                    record_depth_copy(enc, stage.name, dest, copy);
+                    stats.stages += 1;
+                }
+                continue;
+            }
+            let (from, to) = (cx.target(from), cx.target(to));
             match (from, to) {
                 (Some(from), Some(to)) if from.format == to.format && from.size == to.size => {
                     enc.copy_texture_to_texture(
@@ -979,9 +1243,16 @@ pub fn run_frame(
         let mut constant = stage_constant;
         if let Some([x, y, w, h]) = viewport {
             pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
+        }
+        // The viewport scissors to itself; the stage's own scissor, clamped
+        // to the targets, cuts it further. Empty, the pass only clears.
+        let scissor = sizes.first().and_then(|size| stage_scissor(stage.scissor, viewport, [size[0], size[1]]));
+        let empty = scissor.is_some_and(|[_, _, w, h]| w == 0 || h == 0);
+        if let (Some([x, y, w, h]), false) = (scissor, empty) {
             pass.set_scissor_rect(x, y, w, h);
         }
-        for draw in &draws[s] {
+        let stage_draws: &[Prepared] = if empty { &[] } else { &draws[s] };
+        for draw in stage_draws {
             let Some(groups) = shared.get(&(Arc::as_ptr(&draw.layout) as usize)) else {
                 // No uniform buffer was made (no draw pushed a block): the
                 // draw cannot bind its groups, so it is reported, not counted
@@ -1017,7 +1288,7 @@ pub fn run_frame(
             pass.set_index_buffer(draw.mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(draw.indices.clone(), 0, draw.instances.clone());
         }
-        if let Some(screen) = &full_screen[s] {
+        if let (Some(screen), false) = (&full_screen[s], empty) {
             pass.set_pipeline(&screen.pipeline);
             pass.set_bind_group(0, &screen.inputs, &[]);
             pass.draw(0..3, 0..1);
@@ -1227,6 +1498,7 @@ pub(crate) mod tests {
             depth_read_only: false,
             view: None,
             blend_constant: None,
+            scissor: None,
         };
         let vis = all_visible(&scene);
         let run = |s: StageDesc| plan_frame(&FrameDesc { stages: vec![s], ..FrameDesc::default() }, &scene, &vis, &view_down_x(0.0), &formats());
@@ -1308,6 +1580,7 @@ pub(crate) mod tests {
             depth_read_only: false,
             view: None,
             blend_constant: None,
+            scissor: None,
         };
         let frame = FrameDesc { stages: vec![stage], ..FrameDesc::default() };
         let plan = plan_frame(&frame, &scene, &all_visible(&scene), &view_down_x(0.0), &formats());
@@ -1441,6 +1714,19 @@ pub(crate) mod tests {
         assert_ne!(key_with_layout(&key, 1), key, "an unfilterable texture is another layout");
         assert_ne!(key_with_layout(&key, 1), key_with_layout(&key, 2));
         assert_eq!(key_with_layout(&key, 2), key_with_layout(&key, 2));
+    }
+
+    #[test]
+    fn scissors_clamp_to_the_targets_and_meet_the_viewport() {
+        let size = [256, 144];
+        assert_eq!(stage_scissor(None, None, size), None, "no scissor, no viewport: the whole target");
+        assert_eq!(stage_scissor(Some([10, 20, 30, 40]), None, size), Some([10, 20, 30, 40]));
+        assert_eq!(stage_scissor(Some([200, 100, 1000, 1000]), None, size), Some([200, 100, 56, 44]), "clamped, as GL's box past the framebuffer clips");
+        assert_eq!(stage_scissor(Some([300, 0, 10, 10]), None, size), Some([256, 0, 0, 10]), "wholly outside: empty");
+        assert_eq!(stage_scissor(None, Some([0, 0, 32, 32]), size), Some([0, 0, 32, 32]), "the viewport scissors to itself, as before");
+        assert_eq!(stage_scissor(Some([16, 16, 64, 64]), Some([0, 0, 32, 32]), size), Some([16, 16, 16, 16]), "met with the viewport");
+        assert_eq!(stage_scissor(Some([40, 40, 8, 8]), Some([0, 0, 32, 32]), size), Some([40, 40, 0, 0]), "apart from the viewport: empty");
+        assert_eq!(stage_scissor(Some([u32::MAX, 0, u32::MAX, 5]), None, size), Some([256, 0, 0, 5]), "no overflow");
     }
 }
 
@@ -2416,5 +2702,160 @@ struct Out { @builtin(position) clip: vec4<f32>, @location(0) colour: vec4<f32> 
         assert_eq!(differing(&expanded, &instanced, 0), 0, "the instanced patches draw the expanded picture");
         assert!(differing(&expanded, &one, 0) > 200, "control: one GPU instance leaves the green triangle out");
         assert!(differing(&expanded, &other, 0) > 200, "control: the comparison sees a recoloured triangle");
+    }
+
+    /// A box filling the view, drawn by a stage with a scissor: red exactly
+    /// inside the rectangle and the clear colour outside (the clear is not
+    /// scissored). The control, no scissor, is red outside too. A rectangle
+    /// running past the targets is clamped to them, not refused.
+    #[test]
+    fn a_scissored_stage_writes_only_inside_its_rectangle() {
+        let Some(gpu) = gpu() else { return };
+        let out = targets(&gpu);
+        let mut caches = ResourceCaches::new(&gpu, Budget::UNLIMITED);
+        let scene = Scene {
+            materials: vec![material([1.0, 0.0, 0.0, 1.0])],
+            meshes: vec![cube(MaterialId(0), PartKind::Opaque, 20.0)],
+            instances: vec![place(0, scale_translation(1.0, [12.0, 0.0, 0.0]), 0)],
+            ..Scene::default()
+        };
+        let view = ahead();
+        let vis = cull(&scene, &view, None);
+        let frame = |scissor| FrameDesc {
+            stages: vec![StageDesc { scissor, ..colour_stage("scissored box", DrawableTags::ALL, true) }, encode_stage()],
+            ..FrameDesc::default()
+        };
+        // Red pixels inside and outside `[x, y, w, h]`.
+        let red = |picture: &[u8], [x, y, w, h]: [u32; 4]| {
+            let (mut inside, mut outside) = (0usize, 0usize);
+            for py in 0..SIZE[1] {
+                for px in 0..SIZE[0] {
+                    let p = pixel(picture, px, py);
+                    if p[0] > 150 && p[1] < 100 && p[2] < 100 {
+                        if (x..x + w).contains(&px) && (y..y + h).contains(&py) {
+                            inside += 1;
+                        } else {
+                            outside += 1;
+                        }
+                    }
+                }
+            }
+            (inside, outside)
+        };
+        let rect = [64, 32, 96, 48];
+        let cut_stats = frame_once(&gpu, &mut caches, &scene, &frame(Some(rect)), &view, &vis, &out);
+        let cut = read_back_rgba8(&gpu, &out.ldr);
+        frame_once(&gpu, &mut caches, &scene, &frame(None), &view, &vis, &out);
+        let whole = read_back_rgba8(&gpu, &out.ldr);
+        let clamped_stats = frame_once(&gpu, &mut caches, &scene, &frame(Some([200, 100, 1000, 1000])), &view, &vis, &out);
+        let clamped = read_back_rgba8(&gpu, &out.ldr);
+        let ((cut_in, cut_out), (whole_in, whole_out)) = (red(&cut, rect), red(&whole, rect));
+        let (clamped_in, clamped_out) = red(&clamped, [200, 100, SIZE[0] - 200, SIZE[1] - 100]);
+        println!(
+            "scissored: {cut_in} red inside, {cut_out} outside; control (no scissor): {whole_in} inside, {whole_out} outside; clamped: {clamped_in} inside, {clamped_out} outside; errors {:?} {:?}",
+            cut_stats.errors, clamped_stats.errors
+        );
+        assert!(cut_stats.errors.is_empty() && clamped_stats.errors.is_empty(), "{:?} {:?}", cut_stats.errors, clamped_stats.errors);
+        assert_eq!(cut_in, 96 * 48, "red fills the rectangle");
+        assert_eq!(cut_out, 0, "and nothing outside it");
+        assert_eq!(whole_in, 96 * 48, "control: the box covers the rectangle");
+        assert!(whole_out > 20_000, "control: without the scissor the box fills the view ({whole_out})");
+        assert_eq!((clamped_in, clamped_out), (56 * 44, 0), "a rectangle past the targets is cut to them");
+    }
+
+    /// A box writes depth and stencil 32 into a `Depth32FloatStencil8` frame
+    /// target; copy stages carry it into a `Depth32Float` target and into
+    /// another `Depth32FloatStencil8` one, which read back bit for bit equal
+    /// to it (the depth, and the stencil where both have one). The control
+    /// replaces the copies with clears: the uncopied targets differ. A copy
+    /// into a depth target of another size is still refused.
+    #[test]
+    fn a_depth_copy_round_trips_the_written_depth_and_stencil() {
+        use crate::app::model_preview::next::gpu::readback::read_back;
+        let Some(gpu) = gpu() else { return };
+        if !gpu.has(wgpu::Features::DEPTH32FLOAT_STENCIL8) {
+            println!("SKIPPED: the adapter has no Depth32FloatStencil8");
+            return;
+        }
+        let out = targets(&gpu);
+        let mut caches = ResourceCaches::new(&gpu, Budget::UNLIMITED);
+        let scene = Scene {
+            materials: vec![material([0.0, 0.0, 1.0, 1.0])],
+            meshes: vec![cube(MaterialId(0), PartKind::Opaque, 2.0)],
+            instances: vec![place(0, scale_translation(1.0, [5.0, 0.0, 0.0]), 0)],
+            ..Scene::default()
+        };
+        let view = ahead();
+        let vis = cull(&scene, &view, None);
+        let (source, depth_copy, stencil_copy, small) = (TargetRef::Frame(0), TargetRef::Frame(1), TargetRef::Frame(2), TargetRef::Frame(3));
+        let targets = vec![
+            TargetDesc { name: "source depth", format: DEPTH_FORMAT, size: None },
+            TargetDesc { name: "depth copy", format: wgpu::TextureFormat::Depth32Float, size: None },
+            TargetDesc { name: "depth and stencil copy", format: DEPTH_FORMAT, size: None },
+            TargetDesc { name: "small depth", format: wgpu::TextureFormat::Depth32Float, size: Some([64, 64]) },
+        ];
+        let face = wgpu::StencilFaceState {
+            compare: wgpu::CompareFunction::Always,
+            fail_op: wgpu::StencilOperation::Keep,
+            depth_fail_op: wgpu::StencilOperation::Keep,
+            pass_op: wgpu::StencilOperation::Replace,
+        };
+        let writer = StageDesc {
+            targets: TargetSet { color: vec![TargetRef::Hdr], depth: Some(source), inputs: Vec::new() },
+            state_override: Some(PassState {
+                stencil: StencilKey::new(&wgpu::StencilState { front: face, back: face, read_mask: 0xff, write_mask: 0xff }),
+                ..plain::opaque_state()
+            }),
+            stencil_reference: 32,
+            ..colour_stage("depth and stencil writer", DrawableTags::ALL, true)
+        };
+        let copy = |name: &'static str, to: TargetRef| StageDesc { name, kind: StageKind::Copy { from: source.index(), to: to.index() }, ..StageDesc::default() };
+        let clear = |name: &'static str, to: TargetRef| StageDesc {
+            name,
+            targets: TargetSet { color: Vec::new(), depth: Some(to), inputs: Vec::new() },
+            clear: Some(ClearValues { color: None, depth: Some(0.0), stencil: Some(0) }),
+            ..StageDesc::default()
+        };
+        let frame = |stages: Vec<StageDesc>| FrameDesc { targets: targets.clone(), stages, shaders: Vec::new() };
+        let ordinals = frame(Vec::new()).target_ordinals(SIZE);
+        let read = |caches: &mut ResourceCaches, index: usize, aspect| {
+            let t = &targets[index];
+            let texture = caches.meshes.frame.target_nth(&gpu, t.format, t.size_at(SIZE), ordinals[index]);
+            read_back(&gpu, &texture.texture, aspect, 0, 0)
+        };
+        let differ = |a: &[u8], b: &[u8]| {
+            assert_eq!(a.len(), b.len());
+            a.iter().zip(b).filter(|(x, y)| x != y).count()
+        };
+        let (depth, stencil) = (wgpu::TextureAspect::DepthOnly, wgpu::TextureAspect::StencilOnly);
+
+        let control = frame_once(&gpu, &mut caches, &scene, &frame(vec![writer.clone(), clear("uncopied", depth_copy), clear("uncopied with stencil", stencil_copy)]), &view, &vis, &out);
+        let uncopied = [read(&mut caches, 1, depth), read(&mut caches, 2, depth), read(&mut caches, 2, stencil)];
+        let stats = frame_once(&gpu, &mut caches, &scene, &frame(vec![writer.clone(), copy("copy", depth_copy), copy("copy with stencil", stencil_copy)]), &view, &vis, &out);
+        let (source_depth, source_stencil) = (read(&mut caches, 0, depth), read(&mut caches, 0, stencil));
+        let copied = [read(&mut caches, 1, depth), read(&mut caches, 2, depth), read(&mut caches, 2, stencil)];
+        let refused = frame_once(&gpu, &mut caches, &scene, &frame(vec![writer, copy("too small", small)]), &view, &vis, &out);
+
+        let box_depth = source_depth.chunks(4).filter(|d| d.iter().any(|&b| b != 0)).count();
+        let box_stencil = source_stencil.iter().filter(|&&s| s == 32).count();
+        let diffs = |set: &[Vec<u8>; 3]| [differ(&set[0], &source_depth), differ(&set[1], &source_depth), differ(&set[2], &source_stencil)];
+        println!(
+            "source: {box_depth} depth texels written, {box_stencil} stencil 32; bytes differing (depth, depth+stencil depth, stencil): copied {:?}, uncopied {:?}; stages {} (errors {:?}), control errors {:?}, refused {:?}",
+            diffs(&copied),
+            diffs(&uncopied),
+            stats.stages,
+            stats.errors,
+            control.errors,
+            refused.errors
+        );
+        assert!(stats.errors.is_empty() && control.errors.is_empty(), "{:?} {:?}", stats.errors, control.errors);
+        assert_eq!(stats.stages, 3, "the writer and both copies ran");
+        assert!(box_depth > 100 && box_depth < (SIZE[0] * SIZE[1]) as usize, "the box writes depth over part of the target ({box_depth})");
+        assert_eq!(box_stencil, box_depth, "and stencil 32 where it writes depth");
+        assert_eq!(diffs(&copied), [0, 0, 0], "Depth32FloatStencil8 into Depth32Float and into itself: depth and stencil bit for bit");
+        let [depth_left, both_left, stencil_left] = diffs(&uncopied);
+        assert!(depth_left > 100 && both_left > 100, "control: the uncopied targets keep their cleared depth ({depth_left}, {both_left})");
+        assert_eq!(stencil_left, box_stencil, "control: and their cleared stencil");
+        assert!(refused.errors.iter().any(|e| e.contains("too small") && e.contains("differ")), "a copy between sizes is refused: {:?}", refused.errors);
     }
 }

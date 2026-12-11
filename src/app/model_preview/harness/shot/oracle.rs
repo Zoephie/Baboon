@@ -80,7 +80,8 @@ pub(in crate::app::model_preview) fn sha256_hex(bytes: &[u8]) -> String {
 
 /// The shot and options as the manifest keeps them and the case name hashes.
 pub(in crate::app::model_preview) fn describe(shot: &Shot, options: &ShotOptions) -> String {
-    format!("{shot:?} {options:?}")
+    // A field added later prints nothing at its default, so recorded cases keep their hashes.
+    format!("{shot:?} {options:?}").replace(", screen_effect: None", "")
 }
 
 /// The case's file name, without `.png`: the model's last path segment and

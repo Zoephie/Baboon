@@ -134,11 +134,23 @@ mod tests {
     }
 }
 
-/// The distortion gate: the Flood ship reactor pylon's shield scenery,
-/// whose `shield_active` effect is the kit's object effect with distortion
-/// particles (found by its tag names; the gate says if none distorts). The
-/// GL picture keeps the particles; the off control draws them without the
+/// The distortion gate: the human man cannon (`man_cannon_01`), whose
+/// attached `man_cannon_01` effect (scale `one`, at its `sfx` marker) runs
+/// `fx\particles\distortion\distortion_shimmer` (`specialized_rendering`
+/// distortion) over the cannon's pad among smoke, a light beam and spray,
+/// so the lean bends textured geometry and other particles. The GL
+/// picture keeps the particles; the off control draws them without the
 /// distortion.
+///
+/// Not the Flood ship reactor pylon's shield (`reactor_pylon_shield`, the
+/// round-3 case): both of its `shield_active` systems are flagged `don't
+/// render system` (0x0180), which the game never submits
+/// (`c_particle_system::submit`'s `!get_invisible()`, Ares
+/// `effects/particle_system.cpp`), so its distortion bends nothing in the
+/// game, in the GL preview or here (switch failures 4: the off control
+/// matched 100%). The man cannon was found by a kit sweep: every
+/// `.particle` whose `specialized_rendering` is not `none`, the effects
+/// naming one, and the objects attaching those.
 #[cfg(all(test, target_os = "macos"))]
 mod gate {
     use std::sync::Arc;
@@ -191,7 +203,7 @@ mod gate {
         run_sprite_cases(
             "halo3_object_distortion_matches_the_gl_preview",
             GameId::Halo3,
-            &[SpriteCase { model: "objects\\levels\\solo\\060_floodship\\reactor_pylon_shield\\reactor_pylon_shield", kind: "scenery", keep: &["particles"], force: nothing, time: 1.0 }],
+            &[SpriteCase { model: "objects\\gear\\human\\industrial\\man_cannon_01\\man_cannon_01", kind: "scenery", keep: &["particles"], force: nothing, time: 2.0, aim: None }],
             &attach,
         );
     }

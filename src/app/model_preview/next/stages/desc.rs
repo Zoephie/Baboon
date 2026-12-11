@@ -182,7 +182,17 @@ pub enum StageKind {
     /// One full-screen triangle with this fragment shader, reading the
     /// target set's inputs.
     FullScreen(ShaderId),
-    /// Copy target `from` to `to` ([`TargetRef::index`] numbers).
+    /// Copy target `from` to `to` ([`TargetRef::index`] numbers), one size.
+    /// Colour targets copy texel for texel (`copy_texture_to_texture`, one
+    /// format). Two targets that both have a depth aspect, of one format or
+    /// not (`Depth32FloatStencil8` into `Depth32Float`, or into another
+    /// `Depth32FloatStencil8`), are copied by render passes: the depth
+    /// aspect always (written as fragment depth, exact between 32-bit float
+    /// formats), the stencil aspect too where both have one (else the
+    /// destination's stencil is kept). wgpu copies a depth-stencil texture
+    /// only whole, between one format, and into a `COPY_DST` texture (the
+    /// scene depth is not); the render copy needs the source sampleable and
+    /// the destination an attachment, which every target is.
     Copy { from: u32, to: u32 },
     /// Only clear.
     Clear,
@@ -243,6 +253,17 @@ pub struct StageDesc {
     /// begins; `None` leaves wgpu's 0. A material's own
     /// (`MaterialPasses::blend_constant`) replaces it for its draws.
     pub blend_constant: Option<[f64; 4]>,
+    /// The pixels the stage draws into, `[x, y, width, height]`, top-left
+    /// origin (wgpu's; GL's scissor `y` is `height - (y + h)` here), in the
+    /// stage's targets; `None` draws anywhere. Set with `set_scissor_rect`
+    /// after the pass begins, so every draw of a [`StageKind::Draw`] stage
+    /// and a [`StageKind::FullScreen`] stage's triangle are cut to it.
+    /// Clamped to the targets (as GL's scissor box past the framebuffer just
+    /// clips) and intersected with [`StageView::viewport`] where both are
+    /// set; empty after that, the stage clears but draws nothing. A clear is
+    /// never scissored (wgpu's load-op clears the whole target), and a
+    /// [`StageKind::Copy`] ignores it.
+    pub scissor: Option<[u32; 4]>,
 }
 
 impl Default for StageDesc {
@@ -261,6 +282,7 @@ impl Default for StageDesc {
             depth_read_only: false,
             view: None,
             blend_constant: None,
+            scissor: None,
         }
     }
 }

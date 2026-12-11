@@ -334,7 +334,9 @@ fn chain(rgba: &[u8], width: usize, height: usize, ties: MipTies) -> (Vec<u8>, u
     (bytes, mips)
 }
 
-/// A volume's levels to 1×1×1 (SW-H2CE), as the GL preview has them:
+/// A volume's levels to 1×1×1 (SW-H2CE), for a volume whose bitmap's
+/// levels are not known (Halo CE's; a Halo 2 volume takes its stored ones,
+/// SH-GAME), as the GL preview has them:
 /// `upload_image_linear` uploads a volume's top alone and asks GL for the
 /// rest (`finish(TEXTURE_3D, true)`: `glGenerateMipmap`, sampled
 /// `LINEAR_MIPMAP_LINEAR`). Each texel the mean of its 2×2×2 block, an odd
@@ -390,6 +392,19 @@ fn stored_flat_levels(stored: &[Image]) -> Option<Vec<&[u8]>> {
         .collect()
 }
 
+/// The volume levels `stored` holds past the top, as RGBA8 bytes one after
+/// the other, when every one is a whole volume level (`upload_image_linear`'s
+/// test for taking them over the driver's chain).
+fn stored_volume_levels(stored: &[Image]) -> Option<Vec<&[u8]>> {
+    stored
+        .iter()
+        .map(|level| match level {
+            Image::Volume { width, height, depth, rgba } if level.whole() => Some(&rgba[..width * height * depth * 4]),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Cube face `face`'s levels past the top in `stored`, when every one is a
 /// whole cube level.
 fn stored_face_levels(stored: &[Image], face: usize) -> Option<Vec<&[u8]>> {
@@ -416,8 +431,9 @@ fn top_and_levels(top: &[u8], width: usize, height: usize, stored: Option<Vec<&[
 }
 
 /// A decoded map, as `upload_dx9_image` uploads it: linear texels, the
-/// levels its bitmap stores (`mips`, from `h2_stored_mips`), else a
-/// generated chain (a volume's by [`volume_chain`], as GL generates it).
+/// levels its bitmap stores (`mips`, from `h2_stored_mips`, a volume's
+/// too), else a generated chain (a volume's by [`volume_chain`], as GL
+/// generates it).
 struct H2ImageSource {
     image: Arc<Image>,
     mips: Option<Arc<[Image]>>,
@@ -451,7 +467,20 @@ impl TextureSource for H2ImageSource {
                 OwnedTexture::Raw { format, kind: TextureKind::Cube, width: *size as u32, height: *size as u32, mips, order, bytes }
             }
             Image::Volume { width, height, depth, rgba } => {
-                let (bytes, mips) = volume_chain(rgba, *width, *height, *depth);
+                // SH-GAME: the levels the bitmap stores (`h2_stored_mips`:
+                // the shields' 32³ `plasma_shield_noise` keeps 5 past the
+                // top, created and sampled as stored, `halo2_tag_test`
+                // 0x90AEE0), as the GL preview uploads them; `volume_chain`
+                // only where none are known (Halo CE's, GL's
+                // `glGenerateMipmap` there).
+                let (bytes, mips) = match stored.and_then(stored_volume_levels) {
+                    Some(levels) => {
+                        let mut bytes = rgba[..width * height * depth * 4].to_vec();
+                        levels.iter().for_each(|level| bytes.extend_from_slice(level));
+                        (bytes, levels.len() as u32 + 1)
+                    }
+                    None => volume_chain(rgba, *width, *height, *depth),
+                };
                 OwnedTexture::Raw { format, kind: TextureKind::D3(*depth as u32), width: *width as u32, height: *height as u32, mips, order, bytes }
             }
         })
@@ -1068,6 +1097,34 @@ mod tests {
                 assert_eq!((kind, mips), (TextureKind::D3(2), 3), "the control: the top alone would be one level");
                 assert_eq!(loaded, bytes);
             }
+            OwnedTexture::Bitmap { .. } => panic!("raw"),
+        }
+    }
+
+    /// SH-GAME: a volume whose bitmap stores its levels (`h2_stored_mips`:
+    /// the shields' `plasma_shield_noise`) loads those, level for level, as
+    /// the game creates it and the GL preview uploads it. The control: one
+    /// stored level cut short is no chain, and `volume_chain` stands in.
+    #[test]
+    fn a_volume_loads_its_stored_levels() {
+        let top: Vec<u8> = (0..16u8).flat_map(|at| [at * 10, 0, 255, 3]).collect();
+        let image = Arc::new(Image::Volume { width: 4, height: 2, depth: 2, rgba: top.clone() });
+        let level = |width: usize, height: usize, depth: usize, value: u8| Image::Volume { width, height, depth, rgba: vec![value; width * height * depth * 4] };
+        let stored: Arc<[Image]> = Arc::from(vec![level(2, 1, 1, 77), level(1, 1, 1, 9)]);
+        match (H2ImageSource { image: Arc::clone(&image), mips: Some(stored), ties: MipTies::Up }).load().unwrap() {
+            OwnedTexture::Raw { mips, bytes, kind, .. } => {
+                assert_eq!((kind, mips), (TextureKind::D3(2), 3));
+                assert_eq!(&bytes[..64], &top[..]);
+                assert_eq!(&bytes[64..72], &[77; 8], "the stored level 1, not the 2×2×2 means");
+                assert_eq!(&bytes[72..], &[9; 4]);
+            }
+            OwnedTexture::Bitmap { .. } => panic!("raw"),
+        }
+        // The control.
+        let short = Image::Volume { width: 2, height: 1, depth: 1, rgba: vec![77; 4] };
+        let cut: Arc<[Image]> = Arc::from(vec![short, level(1, 1, 1, 9)]);
+        match (H2ImageSource { image, mips: Some(cut), ties: MipTies::Up }).load().unwrap() {
+            OwnedTexture::Raw { bytes, .. } => assert_eq!(bytes, volume_chain(&top, 4, 2, 2).0),
             OwnedTexture::Bitmap { .. } => panic!("raw"),
         }
     }

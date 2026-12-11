@@ -112,6 +112,9 @@ pub(in crate::app::model_preview) struct ShotOptions {
     pub(in crate::app::model_preview) only_material: Option<String>,
     /// A decorator set's patch and its cards' settings.
     pub(in crate::app::model_preview) decorator_layout: crate::app::model_preview::decorators::Layout,
+    /// An `area_screen_effect` whose blurring definitions are laid over the model's centre,
+    /// running from 0 s (`Gen3ScreenEffectAt::blurring_at`; tests only).
+    pub(in crate::app::model_preview) screen_effect: Option<String>,
 }
 
 impl ShotOptions {
@@ -152,6 +155,7 @@ impl ShotOptions {
             without_material: None,
             only_material: None,
             decorator_layout: Default::default(),
+            screen_effect: None,
         }
     }
 
@@ -224,6 +228,7 @@ impl ShotOptions {
             without_material: None,
             only_material: None,
             decorator_layout: Default::default(),
+            screen_effect: None,
         }
     }
 }
@@ -241,7 +246,7 @@ pub(in crate::app::model_preview) struct Shot {
 
 /// `H2_SHOT_OBJECT`'s kinds: each kind's name, its object tag's extension
 /// and group, and whether `h4_kit_sweep`'s `H4_KIT_OBJECTS` takes it.
-pub(super) const OBJECT_KINDS: [(&str, &str, &[u8; 4], bool); 14] = [
+pub(super) const OBJECT_KINDS: [(&str, &str, &[u8; 4], bool); 15] = [
     ("biped", "biped", b"bipd", true),
     ("scenery", "scenery", b"scen", true),
     ("machine", "device_machine", b"mach", true),
@@ -253,6 +258,7 @@ pub(super) const OBJECT_KINDS: [(&str, &str, &[u8; 4], bool); 14] = [
     ("vehicle", "vehicle", b"vehi", true),
     ("effect_scenery", "effect_scenery", b"efsc", true),
     ("projectile", "projectile", b"proj", true),
+    ("creature", "creature", b"crea", false),
     ("imposter", "imposter_model", b"impo", false),
     ("decorator_set", "decorator_set", b"dctr", false),
     ("detail_object_collection", "detail_object_collection", b"dobc", false),
@@ -543,6 +549,14 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
                 .ends_with(name.as_str())
         })
     });
+    #[cfg(all(test, target_os = "macos"))]
+    if let Some(path) = &options.screen_effect {
+        let (center, _) = preview_center_radius(&data.preview);
+        let reader = crate::app::model_preview::load::TagReader::new(source);
+        let effect = crate::app::model_preview::gen3::effects::screen::Gen3ScreenEffectAt::blurring_at(&reader, path, center)
+            .unwrap_or_else(|| panic!("{path}: no blurring definition"));
+        Arc::make_mut(&mut frame.preview).gen3.screen_effects.push(effect);
+    }
     ShotFrame { data, state, frame, rect }
 }
 

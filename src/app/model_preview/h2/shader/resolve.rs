@@ -527,9 +527,11 @@ pub(in crate::app::model_preview) fn cached_h2_map(
 ///
 /// A map decoded below its tag's size (`decode_thumbnail` takes the largest
 /// level within `MAX_TEXTURE_EDGE`) continues from the level it is. `None`
-/// where the stored levels would not continue `image` (a volume, a cube not
+/// where the stored levels would not continue `image` (a cube or volume not
 /// at its tag's size, a level that does not decode at its size): both
-/// renderers then build `gl::texture::generated_mips`' chain.
+/// renderers then build a chain (`gl::texture::generated_mips`', a volume's
+/// `volume_chain` / `glGenerateMipmap`). A volume's stored levels are read
+/// too (SH-GAME), as the game samples them.
 pub(in crate::app::model_preview) fn h2_stored_mips(
     reader: &TagReader,
     path: &str,
@@ -575,6 +577,36 @@ pub(in crate::app::model_preview) fn h2_stored_mips(
                     };
                     let faces = [face(0)?, face(1)?, face(2)?, face(3)?, face(4)?, face(5)?];
                     Some(Image::Cube { size: edge, faces })
+                })
+                .collect()
+        }
+        // A volume's levels lie level-major, each its slices one after
+        // another (`volume_level_bytes`). SH-GAME: the shields'
+        // `rasterizer\plasma_shield_noise` (32³ a8y8, `mipmap count` 5, its
+        // 74,898 bytes the whole chain) is created at its stored levels
+        // (`halo2_tag_test` 0x90AEE0: `CreateTexture3D`, `MipLevels` the
+        // bitmap's count + 1) and sampled across them trilinear (its pass
+        // names no filter state, so the shader compiler 0x6DD230 takes
+        // table 0xCC1DA4's row for no extern: −1, linear, for mag, min and
+        // mip alike). Before, both renderers generated a chain.
+        Image::Volume { width: top_width, height: top_height, depth: top_depth, .. }
+            if stored.is_volume()
+                && *top_width == width as usize
+                && *top_height == height as usize
+                && *top_depth == stored.depth() as usize =>
+        {
+            let format = stored.format().ok()?;
+            let depth = stored.depth();
+            (1..levels)
+                .map(|level| {
+                    let (width, height, depth) = (side(width, level), side(height, level), side(depth, level));
+                    let mut rgba = Vec::with_capacity(width * height * depth * 4);
+                    for slice in 0..depth as u32 {
+                        let data = stored.volume_level_bytes(level, slice).ok()?;
+                        let texels = blam_tags::bitmap::decode::decode_to_rgba8(format, width as u32, height as u32, data, bitmap.p8_palette()).ok()?;
+                        rgba.extend(texels);
+                    }
+                    Some(Image::Volume { width, height, depth, rgba })
                 })
                 .collect()
         }
@@ -633,5 +665,39 @@ mod stored_mip_tests {
         let differing = stored.rgba.iter().zip(made.rgba.iter()).filter(|(a, b)| a != b).count();
         eprintln!("metal_dirty level 1: {differing} of {} bytes differ from the generated", stored.rgba.len());
         assert!(differing > stored.rgba.len() / 8, "the stored level is its own, not a box filter");
+    }
+
+    /// SH-GAME, with the Halo 2 kit: the shields' 32³ `plasma_shield_noise`
+    /// carries its 5 stored levels (16³ down to 1³, each a whole volume), as
+    /// the game creates and samples it. The control: a decode that is not at
+    /// the tag's size (a depth of 16) is not continued by them, and reads
+    /// none, so both renderers fall back to a chain of their own.
+    #[test]
+    fn the_shield_noise_volume_carries_its_stored_levels() {
+        let Some(source) = kit_source(GameId::Halo2) else {
+            eprintln!("Halo 2 kit not set: skipped");
+            return;
+        };
+        let reader = TagReader::new(&source);
+        let mut caches = ResolveCaches::default();
+        let path = "rasterizer\\plasma_shield_noise";
+        let (image, mips) = cached_h2_map(&reader, &mut caches, path, SamplerKind::Volume).expect(path);
+        let mips = mips.expect("the noise's stored levels");
+        let shapes: Vec<_> = mips
+            .iter()
+            .map(|level| match level {
+                Image::Volume { width, height, depth, .. } => (*width, *height, *depth),
+                _ => (0, 0, 0),
+            })
+            .collect();
+        eprintln!("plasma_shield_noise: {} volume levels past the top: {shapes:?}", mips.len());
+        assert_eq!(shapes, [(16, 16, 16), (8, 8, 8), (4, 4, 4), (2, 2, 2), (1, 1, 1)]);
+        assert!(mips.iter().all(Image::whole));
+        // The control.
+        let Image::Volume { width, height, rgba, .. } = &*image else {
+            panic!("the noise decodes as a volume");
+        };
+        let half = Image::Volume { width: *width, height: *height, depth: 16, rgba: rgba[..width * height * 16 * 4].to_vec() };
+        assert!(h2_stored_mips(&reader, path, &half).is_none());
     }
 }

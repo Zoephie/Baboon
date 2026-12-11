@@ -589,9 +589,9 @@ mod gate {
     #[test]
     fn reach_object_flares_match_the_gl_preview() {
         let cases = [
-            Case { model: "objects\\vehicles\\human\\warthog\\warthog", kind: "vehicle", forced: &[("brakelights", 1.0)], time: None },
-            Case { model: "fx\\fx_library\\ambient\\lens_flares\\light_steady\\light_steady_blue_sm", kind: "effect_scenery", forced: &[], time: Some(2.0) },
-            Case { model: "levels\\dlc\\cex_beaver_creek\\fx\\sun_flare", kind: "effect_scenery", forced: &[], time: Some(2.0) },
+            Case { model: "objects\\vehicles\\human\\warthog\\warthog", kind: "vehicle", forced: &[("brakelights", 1.0)], time: None, framed: None },
+            Case { model: "fx\\fx_library\\ambient\\lens_flares\\light_steady\\light_steady_blue_sm", kind: "effect_scenery", forced: &[], time: Some(2.0), framed: None },
+            Case { model: "levels\\dlc\\cex_beaver_creek\\fx\\sun_flare", kind: "effect_scenery", forced: &[], time: Some(2.0), framed: None },
         ];
         gate("reach_object_flares_match_the_gl_preview", GEN3_FLARES, &cases, |turned| Ours { switches: ObjectFeatureSwitches::default(), sprites: SpriteKinds::NONE, flares: true, post: false, turned });
     }

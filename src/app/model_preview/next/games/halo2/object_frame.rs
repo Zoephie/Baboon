@@ -1646,11 +1646,13 @@ pub(super) mod tests {
             use crate::app::model_preview::harness::shot::{shoot, shot_frame};
             use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
             use crate::app::model_preview::next::camera::View;
-            use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
+            use crate::app::model_preview::next::gpu::{Gpu, SceneTargets, read_back_rgba8};
             use crate::app::model_preview::next::harness::device;
             use crate::app::model_preview::next::harness::gates::compare;
             use crate::app::model_preview::next::harness::shot::shoot_into;
-            use crate::app::model_preview::next::games::halo2::level_frame::{H2Bloom, bloom_size, blur_kernels, entries};
+            use crate::app::model_preview::next::games::halo2::level_frame::{H2Bloom, RESOLVED_TARGET, bloom_size, blur_kernels, entries};
+            use crate::app::model_preview::next::games::halo2::object_screen::BLOOM_PASSES;
+            use crate::core::dxbc::Role;
             use crate::app::model_preview::next::stages::plain_object::{grid_stage, plain_object_scene};
             use crate::app::model_preview::next::stages::{FrameStats, run_frame};
 
@@ -2422,8 +2424,6 @@ pub(super) mod tests {
                 /// least sub-texel precision, which GPUs' filters keep;
                 /// else exact.
                 stepped: bool,
-                /// How a pass's values are stored into a step.
-                store: Store,
             }
 
             /// How the reference stores a value into an RGBA8 step: to the
@@ -2456,7 +2456,7 @@ pub(super) mod tests {
             impl BloomPlane {
                 fn from_rgba8(bytes: &[u8], size: [u32; 2], stepped: bool) -> Self {
                     let texels = bytes.as_chunks::<4>().0.iter().map(|pixel| pixel.map(|channel| f32::from(channel) / 255.0)).collect();
-                    Self { size: [size[0] as usize, size[1] as usize], texels, stepped, store: Store::Nearest }
+                    Self { size: [size[0] as usize, size[1] as usize], texels, stepped }
                 }
 
                 /// Bilinear and clamped to the edge (the chain's
@@ -2488,34 +2488,27 @@ pub(super) mod tests {
                             texels.push(pixel((column as f32 + 0.5) / width as f32, (row as f32 + 0.5) / height as f32).map(|value| store.apply(value)));
                         }
                     }
-                    Self { size: [width, height], texels, stepped, store }
+                    Self { size: [width, height], texels, stepped }
                 }
             }
 
-            /// The game's bloom chain on the CPU (SF-H2CE), over `input` (the
-            /// picture as the resolve copies it, `scene` pixels, RGBA8),
-            /// from 3-h2-carryover §3.2 and `core::dxbc::formulas` (each
-            /// pass's formula checked there against the kit's DXBC), with
-            /// the object frame's values (`H2Bloom`'s defaults, `F` =
-            /// `selfibloomination`): the threshold's four diagonal taps into
-            /// `bloom_downsampled` (480 lines), two plain copies down to
-            /// `bloom_primary` (240, 120 lines), `blurs` of the four-tap
-            /// blurs (`blur_kernels`: colour the mean, alpha 0.5 × 0.7 a
-            /// tap), every target RGBA8 bilinear and clamped; then the
-            /// composite `2·(blur.rgb·b + blur.a·F)` blended `dst + src·(1 −
-            /// dst)`, colour only. The game runs four blurs; fewer is the
-            /// gate's wrong chain.
-            fn bloom_reference(input: &[u8], scene: [u32; 2], selfibloomination: bool, blurs: usize, stepped: bool) -> Vec<u8> {
-                bloom_reference_stored(input, scene, selfibloomination, blurs, stepped, Store::Nearest)
+            /// The game's half-texel UV offset of the threshold and the
+            /// composite (S4-H2, `level_frame::bloom_vertex`): half a scene
+            /// pixel in u, and half a scene row toward the picture's bottom,
+            /// −v in these rows.
+            fn half_texel(scene: [u32; 2]) -> [f32; 2] {
+                [0.5 / scene[0].max(1) as f32, -0.5 / scene[1].max(1) as f32]
             }
 
-            /// [`bloom_reference`] with every pass's values, and the
-            /// composite's, stored as `store` says.
-            fn bloom_reference_stored(input: &[u8], scene: [u32; 2], selfibloomination: bool, blurs: usize, stepped: bool, store: Store) -> Vec<u8> {
+            /// The chain's step 1 (`bloom_vertex`'s threshold): the
+            /// resolved scene's four diagonal taps about the scene's
+            /// half-texel UV into `bloom_downsampled` (480 lines).
+            fn threshold_pass(resolved: &BloomPlane, scene: [u32; 2], selfibloomination: bool, store: Store) -> BloomPlane {
                 let bloom = H2Bloom { selfibloomination, ..H2Bloom::default() };
-                let resolved = BloomPlane::from_rgba8(input, scene, stepped);
                 let (c0, offset) = bloom.threshold_constants(scene);
-                let downsampled = BloomPlane::pass(bloom_size(scene, 480), stepped, store, |u, v| {
+                let half = half_texel(scene);
+                BloomPlane::pass(bloom_size(scene, 480), resolved.stepped, store, |u, v| {
+                    let (u, v) = (u + half[0], v + half[1]);
                     let mut mean = [0.0f32; 4];
                     for (dx, dy) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
                         let tap = resolved.sample(u + dx * offset[0], v + dy * offset[1]);
@@ -2525,39 +2518,85 @@ pub(super) mod tests {
                     }
                     let rgb = |k: usize| ((mean[k] - c0[3]) * 4.0).clamp(0.0, 1.0) + mean[k] * mean[3] * c0[0] * c0[1];
                     [rgb(0), rgb(1), rgb(2), 2.0 * mean[3] * c0[2] * c0[0]]
-                });
-                let downsampled2 = BloomPlane::pass(bloom_size(scene, 240), stepped, store, |u, v| downsampled.sample(u, v));
-                let primary_size = bloom_size(scene, 120);
-                let mut primary = BloomPlane::pass(primary_size, stepped, store, |u, v| downsampled2.sample(u, v));
-                for kernel in blur_kernels(primary_size).iter().take(blurs) {
-                    let source = primary;
-                    primary = BloomPlane::pass(primary_size, stepped, store, |u, v| {
-                        let mut out = [0.0f32; 4];
-                        for row in kernel {
-                            let tap = source.sample(u + row[0], v + row[1]);
-                            for (channel, value) in out.iter_mut().zip(tap).take(3) {
-                                *channel += value * row[2];
-                            }
-                            out[3] += tap[3] * row[3] * 0.5;
+                })
+            }
+
+            /// A plain copy (steps 2 and 3) of `source` into a `size`d
+            /// target at the corner's UV.
+            fn copy_pass(source: &BloomPlane, size: [u32; 2], store: Store) -> BloomPlane {
+                BloomPlane::pass(size, source.stepped, store, |u, v| source.sample(u, v))
+            }
+
+            /// One four-tap blur (step 4) of `source` with `kernel`: colour
+            /// the weighted taps, alpha `0.5 × w` a tap.
+            fn blur_pass(source: &BloomPlane, kernel: &[[f32; 4]; 4], store: Store) -> BloomPlane {
+                let size = [source.size[0] as u32, source.size[1] as u32];
+                BloomPlane::pass(size, source.stepped, store, |u, v| {
+                    let mut out = [0.0f32; 4];
+                    for row in kernel {
+                        let tap = source.sample(u + row[0], v + row[1]);
+                        for (channel, value) in out.iter_mut().zip(tap).take(3) {
+                            *channel += value * row[2];
                         }
-                        out
-                    });
-                }
+                        out[3] += tap[3] * row[3] * 0.5;
+                    }
+                    out
+                })
+            }
+
+            /// The composite (step 5) of `primary` over `input` (the
+            /// picture, `scene` pixels) at the scene's half-texel UV:
+            /// `2·(blur.rgb·b + blur.a·F)` blended `dst + src·(1 − dst)`,
+            /// colour only, stored as `store` says.
+            fn composite_pass(input: &[u8], scene: [u32; 2], primary: &BloomPlane, selfibloomination: bool, store: Store) -> Vec<u8> {
+                let bloom = H2Bloom { selfibloomination, ..H2Bloom::default() };
                 let (brightness, flag) = bloom.composite_constants();
+                let half = half_texel(scene);
                 let [width, height] = [scene[0] as usize, scene[1] as usize];
                 let mut out = input.to_vec();
                 for row in 0..height {
                     for column in 0..width {
-                        let blurred = primary.sample((column as f32 + 0.5) / width as f32, (row as f32 + 0.5) / height as f32);
+                        let blurred = primary.sample((column as f32 + 0.5) / width as f32 + half[0], (row as f32 + 0.5) / height as f32 + half[1]);
                         let at = (row * width + column) * 4;
                         for (k, byte) in out[at..at + 3].iter_mut().enumerate() {
                             let source = (2.0 * (blurred[k] * brightness[k] + blurred[3] * brightness[3] * flag)).clamp(0.0, 1.0);
                             let destination = f32::from(input[at + k]) / 255.0;
-                            *byte = (primary.store.apply(destination + source * (1.0 - destination)) * 255.0).round() as u8;
+                            *byte = (store.apply(destination + source * (1.0 - destination)) * 255.0).round() as u8;
                         }
                     }
                 }
                 out
+            }
+
+            /// The game's bloom chain on the CPU (SF-H2CE), over `input` (the
+            /// picture as the resolve copies it, `scene` pixels, RGBA8),
+            /// from 3-h2-carryover §3.2 and `core::dxbc::formulas` (each
+            /// pass's formula checked there against the kit's DXBC), with
+            /// the object frame's values (`H2Bloom`'s defaults, `F` =
+            /// `selfibloomination`): [`threshold_pass`] into
+            /// `bloom_downsampled` (480 lines), two [`copy_pass`]es down to
+            /// `bloom_primary` (240, 120 lines), `blurs` [`blur_pass`]es
+            /// (`blur_kernels`), every target RGBA8 bilinear and clamped;
+            /// then [`composite_pass`]. The threshold and the composite read
+            /// at the scene's half-texel UV (S4-H2, `halo2_tag_test`'s
+            /// `sub_9457A0`). The game runs four blurs; fewer is the gate's
+            /// wrong chain.
+            fn bloom_reference(input: &[u8], scene: [u32; 2], selfibloomination: bool, blurs: usize, stepped: bool) -> Vec<u8> {
+                bloom_reference_stored(input, scene, selfibloomination, blurs, stepped, Store::Nearest)
+            }
+
+            /// [`bloom_reference`] with every pass's values, and the
+            /// composite's, stored as `store` says.
+            fn bloom_reference_stored(input: &[u8], scene: [u32; 2], selfibloomination: bool, blurs: usize, stepped: bool, store: Store) -> Vec<u8> {
+                let resolved = BloomPlane::from_rgba8(input, scene, stepped);
+                let downsampled = threshold_pass(&resolved, scene, selfibloomination, store);
+                let downsampled2 = copy_pass(&downsampled, bloom_size(scene, 240), store);
+                let primary_size = bloom_size(scene, 120);
+                let mut primary = copy_pass(&downsampled2, primary_size, store);
+                for kernel in blur_kernels(primary_size).iter().take(blurs) {
+                    primary = blur_pass(&primary, kernel, store);
+                }
+                composite_pass(input, scene, &primary, selfibloomination, store)
             }
 
             /// Whether `a` and `b` agree in colour at pixel `at`, within the
@@ -2642,16 +2681,151 @@ pub(super) mod tests {
                 }
             }
 
+            /// Frame target `target` of `desc` as the last draw left it, RGBA8,
+            /// and its size (the executor's frame buffers keep each target by
+            /// format, size and ordinal: `FrameDesc::target_ordinals`).
+            fn read_frame_target(gpu: &Gpu, caches: &ResourceCaches, desc: &FrameDesc, target: TargetRef) -> Option<(Vec<u8>, [u32; 2])> {
+                let TargetRef::Frame(index) = target else {
+                    return None;
+                };
+                let size = desc.target_size(index, SHOT_SIZE)?;
+                let format = desc.targets.get(index as usize)?.format;
+                let nth = *desc.target_ordinals(SHOT_SIZE).get(index as usize)?;
+                let (_, _, _, texture) = caches.meshes.frame.targets.iter().find(|(f, s, n, _)| *f == format && *s == size && *n == nth)?;
+                Some((read_back_rgba8(gpu, texture), size))
+            }
+
+            /// A reference plane's texels as RGBA8 bytes (already on steps).
+            fn plane_bytes(plane: &BloomPlane) -> Vec<u8> {
+                plane.texels.iter().flat_map(|texel| texel.map(|value| (value * 255.0).round() as u8)).collect()
+            }
+
+            /// Over the texels either of `a` and `b` lights (a channel above
+            /// the tolerance), how many there are and the share agreeing in
+            /// all four channels (alpha carries the bloom's grey term).
+            fn lit_match(a: &[u8], b: &[u8]) -> (usize, f64) {
+                let tolerance = (TOLERANCE * 255.0).floor() as u8;
+                let lit: Vec<usize> = (0..a.len() / 4).filter(|&at| a[at * 4..at * 4 + 4].iter().chain(&b[at * 4..at * 4 + 4]).any(|&value| value > tolerance)).collect();
+                let within = lit.iter().filter(|&&at| a[at * 4..at * 4 + 4].iter().zip(&b[at * 4..at * 4 + 4]).all(|(x, y)| x.abs_diff(*y) <= tolerance)).count();
+                (lit.len(), within as f64 / lit.len().max(1) as f64)
+            }
+
+            /// Each pass of our chain against the game's formula worked on
+            /// the CPU over OUR OWN input to that pass (S4-H2): the
+            /// threshold over the picture the resolve copied (`input`), each
+            /// later pass over the target our previous pass wrote (read back
+            /// from the frame cut after it), the composite over our final
+            /// `bloom primary` and `input`, compared with `ours`. One pass
+            /// is one formula and one RGBA8 store, so the tolerance holds
+            /// there without the chain's gain (alpha × 0.25, × 1.4 four
+            /// times, × 2 in the composite: a step stored differently
+            /// anywhere upstream lands as up to 8 steps): at least
+            /// [`DRAWN_MATCH`] of the texels either side lights (fewer than
+            /// [`MIN_FEATURE_PIXELS`]: said, not judged), against the better
+            /// of exact and 1/256-step bilinear weights. A wrong formula,
+            /// sampler, target size, kernel, texture coordinate or wiring
+            /// (a pass reading another target) fails its pass. Returns the
+            /// failures.
+            fn bloom_pass_gate(model: &str, gpu: &Gpu, caches: &mut ResourceCaches, at: (&FrameDesc, &H2ObjectScene, &View), input: &[u8], ours: &[u8], selfibloomination: bool) -> Vec<String> {
+                let (desc, built, view) = at;
+                let mut failures = Vec::new();
+                let mut written: Vec<(TargetRef, Vec<u8>, [u32; 2])> = Vec::new();
+                let kernels = blur_kernels(bloom_size(SHOT_SIZE, 120));
+                let mut blur = 0;
+                for (entry, role, color, source) in BLOOM_PASSES {
+                    let (source_bytes, source_size): (&[u8], [u32; 2]) = if source == RESOLVED_TARGET {
+                        (input, SHOT_SIZE)
+                    } else if let Some((_, bytes, size)) = written.iter().rev().find(|(target, _, _)| *target == source) {
+                        (bytes.as_slice(), *size)
+                    } else {
+                        failures.push(format!("{model}: {}: nothing wrote its source {source:?} before it", entry.0));
+                        break;
+                    };
+                    if role == Role::BloomComposite {
+                        let mut best = (0, 0.0, false);
+                        for stepped in [false, true] {
+                            let primary = BloomPlane::from_rgba8(source_bytes, source_size, stepped);
+                            let reference = composite_pass(input, SHOT_SIZE, &primary, selfibloomination, Store::Nearest);
+                            let changed: Vec<usize> = (0..ours.len() / 4).filter(|&at| !rgb_within(ours, input, at) || !rgb_within(&reference, input, at)).collect();
+                            let share = rgb_match_over(&reference, ours, &changed);
+                            if share >= best.1 {
+                                best = (changed.len(), share, stepped);
+                            }
+                        }
+                        let (count, share, stepped) = best;
+                        eprintln!("NOTE {model}: pass {}: {:.2}% of {count} changed pixels ({} weights)", entry.0, 100.0 * share, if stepped { "1/256-step" } else { "exact" });
+                        if count >= MIN_FEATURE_PIXELS && share < DRAWN_MATCH {
+                            failures.push(format!("{model}: pass {}: {:.2}% of {count} changed pixels match the game's formula over our own input, under {:.0}%", entry.0, 100.0 * share, 100.0 * DRAWN_MATCH));
+                        }
+                        continue;
+                    }
+                    let Some(at) = desc.stages.iter().position(|stage| stage.entry == entry) else {
+                        failures.push(format!("{model}: no stage draws {}", entry.0));
+                        break;
+                    };
+                    let mut cut = desc.clone();
+                    cut.stages.truncate(at + 1);
+                    draw_scene(gpu, caches, &cut, built, view);
+                    let Some((bytes, size)) = read_frame_target(gpu, caches, &cut, color) else {
+                        failures.push(format!("{model}: {}: its target {color:?} could not be read", entry.0));
+                        break;
+                    };
+                    // The game's target sizes: the threshold's 480 lines,
+                    // a blur its source's, a copy whatever it is drawn into.
+                    let expected = match role {
+                        Role::BloomThreshold => bloom_size(SHOT_SIZE, 480),
+                        Role::BloomBlur4 => source_size,
+                        _ => size,
+                    };
+                    if expected != size {
+                        failures.push(format!("{model}: pass {}: our target is {size:?}, the game's {expected:?}", entry.0));
+                    }
+                    let kernel = kernels[blur.min(kernels.len() - 1)];
+                    if role == Role::BloomBlur4 {
+                        blur += 1;
+                    }
+                    let mut best = (0, 0.0, false);
+                    for stepped in [false, true] {
+                        let plane = BloomPlane::from_rgba8(source_bytes, source_size, stepped);
+                        let reference = match role {
+                            Role::BloomThreshold => threshold_pass(&plane, SHOT_SIZE, selfibloomination, Store::Nearest),
+                            Role::BloomBlur4 => blur_pass(&plane, &kernel, Store::Nearest),
+                            _ => copy_pass(&plane, size, Store::Nearest),
+                        };
+                        if reference.texels.len() * 4 != bytes.len() {
+                            continue;
+                        }
+                        let (count, share) = lit_match(&bytes, &plane_bytes(&reference));
+                        if share >= best.1 {
+                            best = (count, share, stepped);
+                        }
+                    }
+                    let (count, share, stepped) = best;
+                    eprintln!("NOTE {model}: pass {}: {:.2}% of {count} lit texels ({} weights)", entry.0, 100.0 * share, if stepped { "1/256-step" } else { "exact" });
+                    if count >= MIN_FEATURE_PIXELS && share < DRAWN_MATCH {
+                        failures.push(format!("{model}: pass {}: {:.2}% of {count} lit texels match the game's formula over our own input, under {:.0}%", entry.0, 100.0 * share, 100.0 * DRAWN_MATCH));
+                    }
+                    written.push((color, bytes, size));
+                }
+                failures
+            }
+
             /// One object's bloom gate (SF-H2CE; the lead's decision: the GL
             /// preview's Halo 2 bloom is its own GLSL, known not to be the
             /// game's, research 3-h2-carryover §3.2, so the object bloom is
-            /// not gated against it). Ours with the bloom against
-            /// [`bloom_reference`] run on ours cut before the chain: over the
-            /// pixels either changes from that input (at least
-            /// [`MIN_FEATURE_PIXELS`]) at least [`DRAWN_MATCH`] agree, and the
+            /// not gated against it). Ours with the bloom against the game's
+            /// chain (S4-H2): [`bloom_pass_gate`], every pass against the
+            /// game's formula over our own input to it; over the pixels the
+            /// bloom changes (at least [`MIN_FEATURE_PIXELS`]), ours inside
+            /// [`bloom_reference`]'s rounding band (stored down and up
+            /// everywhere) at [`DRAWN_MATCH`], and against the chain itself
+            /// at [`DRAWN_MATCH`] where that band is within the tolerance
+            /// (the end-to-end share over every changed pixel is said: the
+            /// chain's gain carries any rounding of its stores past the
+            /// tolerance, and the game defines no one rounding). The
             /// reference with one blur in place of four (a wrong chain) must
-            /// not; for the hologram, the reference without the hologram
-            /// bloom layer must not either. The frame with the bloom OFF is
+            /// not match; for the hologram, the reference without the
+            /// hologram bloom layer must not either. The frame with the bloom OFF is
             /// still gated against the GL preview's shot with Bloom off (at
             /// least [`DRAWN_MATCH`] of the drawn pixels; the camera turned
             /// 0.3 rad must fail). `Ok(false)` when the bloom changes too few
@@ -2773,8 +2947,48 @@ pub(super) mod tests {
                     eprintln!("NOTE {model}: the bloom changes only {} pixels, under {MIN_FEATURE_PIXELS}: not gated against the chain", changed.len());
                     return if failures.is_empty() { Ok(false) } else { Err(failures) };
                 }
-                if on < DRAWN_MATCH {
-                    failures.push(format!("{model}: {:.2}% of the pixels the bloom changes match the game's chain, under {:.0}%", 100.0 * on, 100.0 * DRAWN_MATCH));
+                // S4-H2: the end-to-end share (`on`) is said, not gated. The
+                // game defines each pass (one formula, one RGBA8 store, read
+                // in `halo2_tag_test`), not the eight stores' rounding: with
+                // the alpha path's gain a step stored either way upstream
+                // moves the picture by up to 8 steps, and D3D11 leaves each
+                // store and each filter's weights that much room. So: every
+                // pass against the game's formula over our own input; ours
+                // inside the chain's rounding band (the chain stored down
+                // and up everywhere); and, where that band is no wider than
+                // the tolerance (the game's picture defined to it), ours
+                // against the chain itself. Controls: the one-blur chain and
+                // the chain without the hologram layer must disagree (the
+                // one-blur chain's band is said, a wide band's measure).
+                failures.extend(bloom_pass_gate(model, gpu, &mut caches, (&desc, &built, &view), &input, &ours, selfibloomination));
+                let tolerance = (TOLERANCE * 255.0).floor() as u8;
+                let band_of = |blurs: usize| {
+                    (
+                        bloom_reference_stored(&input, SHOT_SIZE, selfibloomination, blurs, stepped, Store::Down),
+                        bloom_reference_stored(&input, SHOT_SIZE, selfibloomination, blurs, stepped, Store::Up),
+                    )
+                };
+                let inside = |(low, high): &(Vec<u8>, Vec<u8>), at: usize| (0..3).all(|k| ours[at * 4 + k].saturating_add(tolerance) >= low[at * 4 + k] && ours[at * 4 + k] <= high[at * 4 + k].saturating_add(tolerance));
+                let band = band_of(4);
+                let band_share = changed.iter().filter(|&&at| inside(&band, at)).count() as f64 / changed.len().max(1) as f64;
+                let wrong_band = band_of(1);
+                let wrong_band_share = changed.iter().filter(|&&at| inside(&wrong_band, at)).count() as f64 / changed.len().max(1) as f64;
+                let defined: Vec<usize> = changed.iter().copied().filter(|&at| (0..3).all(|k| band.1[at * 4 + k].saturating_sub(band.0[at * 4 + k]) <= tolerance)).collect();
+                let chain = bloom_reference(&input, SHOT_SIZE, selfibloomination, 4, stepped);
+                let defined_share = rgb_match_over(&chain, &ours, &defined);
+                eprintln!(
+                    "NOTE {model}: ours inside the chain's rounding band over {:.2}% of {} changed pixels (one blur's band {:.2}%); where the band is within the tolerance ({} pixels) ours matches the chain {:.2}%",
+                    100.0 * band_share,
+                    changed.len(),
+                    100.0 * wrong_band_share,
+                    defined.len(),
+                    100.0 * defined_share
+                );
+                if band_share < DRAWN_MATCH {
+                    failures.push(format!("{model}: ours inside the chain's rounding band over {:.2}% of the pixels the bloom changes, under {:.0}%", 100.0 * band_share, 100.0 * DRAWN_MATCH));
+                }
+                if defined.len() >= MIN_FEATURE_PIXELS && defined_share < DRAWN_MATCH {
+                    failures.push(format!("{model}: where the chain's band is within the tolerance, {:.2}% of {} pixels match the game's chain, under {:.0}%", 100.0 * defined_share, defined.len(), 100.0 * DRAWN_MATCH));
                 }
                 if control >= DRAWN_MATCH {
                     failures.push(format!("{model}: the chain with one blur matches {:.2}%: the gate cannot tell a wrong chain", 100.0 * control));
@@ -2998,28 +3212,62 @@ pub(super) mod tests {
                 assert!(failures.is_empty(), "{}", failures.join("\n"));
             }
 
-            /// Kit objects with particle systems (the last run's notes: the
-            /// masterchief's 7, Tartarus' 5, the flak cannon's 2, the
-            /// scarab's rear gun's 12), each shot at t=2; every one drew 0
-            /// of its systems at rest (F3-H2CE: "0 particle parts, 0
-            /// systems"), so the cigar is added, shot at t=0.5 and t=2: its
-            /// constant smoke is the only Halo 2 particles the GL pixel gate
-            /// (`gates/pixels.rs`) finds drawn at rest.
-            const PARTICLE_OBJECTS: [(&str, &str, f32); 6] = [
-                ("objects\\characters\\masterchief\\masterchief", "biped", 2.0),
-                ("objects\\characters\\brute\\tartarus\\brute_tartarus", "biped", 2.0),
-                ("objects\\weapons\\support_high\\flak_cannon\\flak_cannon", "weapon", 2.0),
-                ("scenarios\\objects\\covenant\\military\\scarab\\scarab_rear_gun\\scarab_rear_gun", "vehicle", 2.0),
-                ("objects\\cinematics\\cigar\\cigar", "scenery", 0.5),
-                ("objects\\cinematics\\cigar\\cigar", "scenery", 2.0),
+            /// Kit objects with particle systems, each shot at a time and,
+            /// where its systems' LOD needs it, from an eye that far (world
+            /// units) off a point beside it ([`particle_framing`]).
+            ///
+            /// S4-H2, the last run's cause: no candidate drew anything, in
+            /// the GL preview either (ours without the feature matched GL
+            /// 100%). The cigar's `constant_smoke` system is "independent of
+            /// camera mode", so its LOD gets the near pair (`h2_baked_lod`:
+            /// near 0, feather in 1 at its rate), and both its emission rate
+            /// and its alpha are multiplied by `system lod` (the emitter's
+            /// output modifier input 7, tag read): `calc_lod_amount` (tag_test
+            /// `sub_5D7990`) is `distance / 1` under a world unit, and the
+            /// default framing of a 0.015-unit cigar puts the eye about 0.03
+            /// units off (`eye = 1.1·r / tan 30° / scale`), so lod ≈ 0.03 and
+            /// nothing shows, as in the game. Its particles are also tiny
+            /// (0.01–0.075 units) and few (rate ≤ 0.5). So the cigar is shot
+            /// from 1.2 units, and two effect sceneries whose systems are
+            /// bigger are added from 3 units, inside their LOD (feather in 1,
+            /// out at 10 − 2.5 and 15 − 5): `fire_basic_large` (fire, 0.5
+            /// units, and fiery smoke) and `smoke_thin_medium` (0.2–0.8
+            /// units). The masterchief's, Tartarus', the flak cannon's and
+            /// the scarab rear gun's systems are their events' (none at
+            /// rest): kept, said when they show nothing.
+            const PARTICLE_OBJECTS: [(&str, &str, f32, Option<f32>); 7] = [
+                ("objects\\characters\\masterchief\\masterchief", "biped", 2.0, None),
+                ("objects\\characters\\brute\\tartarus\\brute_tartarus", "biped", 2.0, None),
+                ("objects\\weapons\\support_high\\flak_cannon\\flak_cannon", "weapon", 2.0, None),
+                ("scenarios\\objects\\covenant\\military\\scarab\\scarab_rear_gun\\scarab_rear_gun", "vehicle", 2.0, None),
+                ("objects\\cinematics\\cigar\\cigar", "scenery", 2.0, Some(1.2)),
+                ("effects\\scenery\\fires\\fire_basic_large", "scenery", 2.0, Some(3.0)),
+                ("effects\\scenery\\smoke\\smoke_thin_medium", "scenery", 3.0, Some(3.0)),
             ];
+
+            /// The scale and focus that put the eye `eye` world units from
+            /// the orbit point, and that point a quarter of `eye` beside the
+            /// object's centre along model x (S4-H2): the eye's world
+            /// distance goes as `1 / scale` (`eye_position`), so a probe at
+            /// the default scale gives it; the point is off the centre so the
+            /// gate's control, the camera turned 0.3 rad about it, moves a
+            /// plume rising through the centre (about the centre it would
+            /// stay on the turn's axis).
+            fn particle_framing(source: &TagSource, look: &Shot, options: &ShotOptions, eye: f32) -> (f32, [f32; 3]) {
+                let probe = shot_frame(source, look, options).frame;
+                let center = probe.camera.center;
+                let at = eye_position(&probe.camera);
+                let fit = (0..3).map(|k| (at[k] - center[k]).powi(2)).sum::<f32>().sqrt();
+                eprintln!("NOTE {}: the default framing's eye is {fit} units off; shot from {eye}", look.model);
+                (fit / eye.max(1e-3), [center[0] + 0.25 * eye, center[1], center[2]])
+            }
 
             /// The object's particle systems (SW-H2CE, `draw_dx9_particles`)
             /// against the GL preview on every [`PARTICLE_OBJECTS`] object
             /// whose systems show (none is a failure); one whose systems
             /// draw nothing or too little to judge is said and not gated.
             /// The feature's control: the same scene without the particle
-            /// stage.
+            /// stage (and the gate's camera turned 0.3 rad).
             #[test]
             fn halo2_particle_systems_match_the_gl_preview() {
                 let Some(source) = kit_source(GameId::Halo2) else {
@@ -3030,10 +3278,22 @@ pub(super) mod tests {
                     return;
                 };
                 let (mut failures, mut gated) = (Vec::new(), 0);
-                for (model, kind, time) in PARTICLE_OBJECTS {
-                    let set = |options: &mut ShotOptions| {
+                for (model, kind, time, eye) in PARTICLE_OBJECTS {
+                    let base = |options: &mut ShotOptions| {
                         options.dropped.retain(|path| path != "particles");
                         options.time = time;
+                    };
+                    let framing = eye.map(|eye| {
+                        let (look, mut options) = shot(model, kind);
+                        base(&mut options);
+                        particle_framing(&source, &look, &options, eye)
+                    });
+                    let set = |options: &mut ShotOptions| {
+                        base(options);
+                        if let Some((scale, focus)) = framing {
+                            options.scale = Some(scale);
+                            options.focus = Some(focus);
+                        }
                     };
                     let shot = match feature_shot(&source, model, kind, &set) {
                         Ok(shot) => shot,
@@ -3046,7 +3306,8 @@ pub(super) mod tests {
                         eprintln!("NOTE {model}: {} particle systems, none drawn here: not gated", shot.frame.preview.particles.len());
                         continue;
                     };
-                    eprintln!("NOTE {model}: {} particle parts, {} systems of {}; {:?}", layer.instances().len(), layer.counts.drawn, layer.counts.systems, layer.notes);
+                    let eye_at = eye_position(&shot.frame.camera);
+                    eprintln!("NOTE {model}: {} particle parts, {} systems of {}, eye at {eye_at:?}; {:?}", layer.instances().len(), layer.counts.drawn, layer.counts.systems, layer.notes);
                     let features = shot.built.features_sized(&shot.frame, SHOT_SIZE);
                     let off = h2_object_frame_with(shot.frame.background, shot.built.options, &H2FrameFeatures { particles: false, ..features });
                     let found = gate_feature(gpu, &format!("{model} particles"), &shot, Off::Desc(Box::new(off)));

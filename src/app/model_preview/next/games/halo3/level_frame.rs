@@ -283,6 +283,7 @@ fn draw_stage(name: &'static str, color: Vec<TargetRef>, pass: PassFilter, entry
         depth_read_only: false,
         view: None,
         blend_constant: None,
+        scissor: None,
     }
 }
 
@@ -300,6 +301,7 @@ fn full_screen(name: &'static str, shader: ShaderId, color: TargetRef, inputs: V
         depth_read_only: false,
         view: None,
         blend_constant: None,
+        scissor: None,
     }
 }
 
@@ -331,6 +333,7 @@ pub fn halo3_frame(post: &PostChain, layers: &[(Halo3Slot, StageDesc)], layer_sh
         depth_read_only: false,
         view: None,
         blend_constant: None,
+        scissor: None,
     }];
     stages.extend(at(Halo3Slot::AlbedoFirst));
     stages.push(draw_stage("halo3 albedo", vec![ALBEDO_TARGET, NORMAL_TARGET], PassFilter::Opaque, ALBEDO, DrawOrder::FrontToBack));

@@ -110,7 +110,8 @@ pub(in crate::app::model_preview) unsafe fn upload_image(
 /// generates none, and the wgpu path (`games::halo2::materials`) uploads
 /// the same levels, so a chain the driver built (its own rule for exact
 /// ½ ties) would be the one input the two paths could not share. A
-/// volume takes no levels here, and generates as before.
+/// volume takes its stored levels too (SH-GAME: Halo 2's shield noise); a
+/// volume with none known generates as before.
 ///
 /// # Safety
 ///
@@ -350,10 +351,9 @@ pub(in crate::app::model_preview) unsafe fn upload_image_linear(
     let mips = mips.unwrap_or_default();
     let (format, kind) = gl_format(texels);
     let format = format as i32;
-    // A flat or cube image's stored mips stand in for generated ones: with
-    // them, the max level set below stops sampling at the last, so generating
-    // the chain first only to write over it was most of an upload's time. A
-    // volume takes no stored mips, and always generates.
+    // An image's stored mips stand in for generated ones: with them, the max
+    // level set below stops sampling at the last, so generating the chain
+    // first only to write over it was most of an upload's time.
     // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     let finish = |target, generate: bool| unsafe {
         if generate {
@@ -493,7 +493,30 @@ pub(in crate::app::model_preview) unsafe fn upload_image_linear(
                     kind,
                     glow::PixelUnpackData::Slice(Some(&signed_bytes(rgba, texels))),
                 );
-                finish(glow::TEXTURE_3D, true);
+                // A volume's stored levels (Halo 2's `h2_stored_mips`,
+                // SH-GAME) as the game creates them; with none known, the
+                // driver's chain as before.
+                finish(glow::TEXTURE_3D, !stored);
+                for (level, mip) in mips.iter().enumerate() {
+                    if let Image::Volume { width, height, depth, rgba } = mip {
+                        let rgba = signed_bytes(rgba, texels);
+                        gl.tex_image_3d(
+                            glow::TEXTURE_3D,
+                            level as i32 + 1,
+                            format,
+                            *width as i32,
+                            *height as i32,
+                            *depth as i32,
+                            0,
+                            glow::RGBA,
+                            kind,
+                            glow::PixelUnpackData::Slice(Some(&rgba)),
+                        );
+                    }
+                }
+                if stored {
+                    gl.tex_parameter_i32(glow::TEXTURE_3D, glow::TEXTURE_MAX_LEVEL, mips.len() as i32);
+                }
                 if let Some(sampler) = sampler {
                     gen3_apply_sampler(gl, glow::TEXTURE_3D, sampler);
                 }

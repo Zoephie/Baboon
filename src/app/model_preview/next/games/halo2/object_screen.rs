@@ -19,7 +19,10 @@
 //!   self-illumination flag `F` on when the object has a bloom layer
 //!   (`selfibloomination`, template layer `bloom`) or its hologram bloom.
 //!   The composite writes colour only (`h2/bloom.rs` `add_state`: inverse
-//!   destination colour and one, alpha kept).
+//!   destination colour and one, alpha kept). The threshold and the
+//!   composite read at the scene's half-texel UV, the copies and the blurs
+//!   at the corner (S4-H2, `level_frame::bloom_vertex`, read in
+//!   `halo2_tag_test`).
 //!
 //! `[deviation: the GL preview's bloom (`h2/bloom.rs`) is its own GLSL, a
 //! quarter-size target and two nine-tap Gaussian blurs; this chain is the
@@ -29,7 +32,7 @@
 
 use std::sync::Arc;
 
-use super::level_frame::{BLOOM_DOWNSAMPLED, BLOOM_DOWNSAMPLED2, BLOOM_PRIMARY, BLOOM_SECONDARY, H2Bloom, RESOLVED_TARGET, bloom_size, blur_kernels, entries};
+use super::level_frame::{BLOOM_DOWNSAMPLED, BLOOM_DOWNSAMPLED2, BLOOM_PRIMARY, BLOOM_SECONDARY, H2Bloom, RESOLVED_TARGET, bloom_size, bloom_vertex, blur_kernels, entries};
 use super::materials::H2_TARGET_FORMAT;
 use super::screen::{H2_SCREEN, H2ScreenMaterial, LINEAR_CLAMP, ScreenVertex, screen_layout, screen_stage, screen_state};
 use super::shaders::{H2Stages, link_translated};
@@ -174,7 +177,7 @@ impl H2ObjectBloom {
             match material.role() {
                 Role::BloomThreshold => {
                     let (constants, offset) = bloom.threshold_constants(scene);
-                    material.set(&[("constants", &constants), ("tex_size", &offset)], &screen)?;
+                    material.set(&[("constants", &constants), ("tex_size", &offset)], &bloom_vertex(Role::BloomThreshold, scene))?;
                 }
                 Role::BloomBlur4 => {
                     let kernel = kernels[blur.min(kernels.len() - 1)].as_flattened().to_vec();
@@ -183,7 +186,7 @@ impl H2ObjectBloom {
                 }
                 Role::BloomComposite => {
                     let (brightness, flag) = bloom.composite_constants();
-                    material.set(&[("brightness", &brightness), ("bloom_alpha_flag", &[flag])], &screen)?;
+                    material.set(&[("brightness", &brightness), ("bloom_alpha_flag", &[flag])], &bloom_vertex(Role::BloomComposite, scene))?;
                 }
                 _ => material.set(&[], &screen)?,
             }

@@ -493,6 +493,7 @@ pub fn transparents_stage(targets: &LayerTargets, entry: EntryName) -> LayerStag
             depth_read_only: true,
             view: None,
             blend_constant: None,
+            scissor: None,
         },
     }
 }

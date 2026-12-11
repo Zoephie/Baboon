@@ -24,18 +24,18 @@
 //!   result with the alpha kept (`color_mask(.., false)`): the GL's blend,
 //!   done in the shader. The kernel is symmetric, so the GL's bottom-up rows
 //!   read the same taps.
-//! - **Screen shaders.** Each `shader_screen` at the frame's end draws its
-//!   material's lit pass full screen (`Gen3Pass::fullscreen`) over a fresh
-//!   copy of the picture, at the definition's falloff as the material's
-//!   `alpha`. Those passes are translated render methods: the Halo 3
-//!   materials (`materials.rs`, `shaders.rs`) would have to build a
-//!   `shader_screen`'s full-screen pass, which this package's new files
-//!   cannot. They are counted and noted ([`Halo3ScreenEffects::screen_shaders`]);
-//!   `notes-of-h3.md` has the plan.
-
+//! - **Screen shaders** (S4-SCREEN, [`super::object_screen_shaders`]): each
+//!   `shader_screen` at the frame's end (ODST's; Halo 3's definitions name
+//!   none) draws its material's `default` pass over the picture, before the
+//!   blur, at the definition's falloff as the material's `alpha`, over a
+//!   fresh copy of the picture: [`Halo3ScreenEffects::with_shaders`] carries
+//!   them, [`Halo3ScreenEffects::bake_shaders`] places them each bake, and
+//!   [`Halo3ScreenEffects::add_shader_stages`] puts their slots after the
+//!   composite ([`add_screen_stages`] then puts the blur after them).
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::object_frame::CompositeSettings;
+use super::object_screen_shaders::{Halo3ScreenShaders, is_screen_shader_stage};
 use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
@@ -56,13 +56,21 @@ struct Sampled {
     shaders: Vec<Gen3ScreenShader>,
 }
 
-/// The object's screen effects as last sampled (module doc).
+/// The object's screen effects as last sampled (module doc), with its
+/// screen shaders when it has any.
 #[derive(Default)]
 pub struct Halo3ScreenEffects {
     state: Mutex<Sampled>,
+    shaders: Option<Halo3ScreenShaders>,
 }
 
 impl Halo3ScreenEffects {
+    /// Effects drawing `shaders` at the frame's end
+    /// ([`Halo3ScreenShaders::attach`]; none: no screen shader drawn).
+    pub fn with_shaders(shaders: Option<Halo3ScreenShaders>) -> Self {
+        Self { state: Mutex::default(), shaders }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Sampled> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -93,10 +101,34 @@ impl Halo3ScreenEffects {
         self.settings().blur()
     }
 
-    /// The `shader_screen`s drawing at the frame's end, which this frame
-    /// leaves out (module doc).
+    /// The `shader_screen`s drawing at the frame's end that the last bake
+    /// left undrawn: every one without screen shader materials, else those
+    /// [`Self::bake_shaders`] placed none for.
     pub fn screen_shaders(&self) -> usize {
-        self.lock().shaders.iter().filter(|shader| shader.at_frame_end()).count()
+        let ends = self.lock().shaders.iter().filter(|shader| shader.at_frame_end()).count();
+        self.shaders.as_ref().map_or(ends, |own| own.shaders.undrawn())
+    }
+
+    /// The screen shaders placed for the last sample's list, with the
+    /// engine's globals at `size` (call after [`Self::sample`]).
+    pub(in crate::app::model_preview) fn bake_shaders(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
+        if let Some(own) = &self.shaders {
+            let shaders = self.lock().shaders.clone();
+            own.bake(frame, &shaders, size);
+        }
+    }
+
+    /// The screen shaders' triangles the last bake draws.
+    pub fn shader_instances(&self) -> Vec<(u32, f32)> {
+        self.shaders.as_ref().map(|own| own.shaders.instances()).unwrap_or_default()
+    }
+
+    /// The screen shaders' slots after the composite of `desc` (before
+    /// [`add_screen_stages`], which puts the blur after them).
+    pub fn add_shader_stages(&self, desc: &mut FrameDesc) {
+        if let Some(own) = &self.shaders {
+            own.insert_stages(desc);
+        }
     }
 }
 
@@ -176,14 +208,22 @@ pub fn blur_shader(spread: [f32; 2], cover: f32) -> ShaderStage {
 }
 
 /// The frame's end into `desc` (module doc): with a blur, the picture's
-/// copy target after the frame's own, then after the composite the copy and
-/// the blur over the LDR target. Nothing without one.
+/// copy target after the frame's own, then after the composite (and the
+/// screen shaders' slots) the copy and the blur over the LDR target.
+/// Nothing without one.
 pub fn add_screen_stages(desc: &mut FrameDesc, blur: Option<([f32; 2], f32)>) {
     let Some((spread, cover)) = blur else { return };
     let copy = TargetRef::Frame(desc.targets.len() as u32);
     desc.targets.push(TargetDesc { name: SCREEN_COPY, format: wgpu::TextureFormat::Rgba8Unorm, size: None });
     let shader = blur_shader(spread, cover);
-    let at = desc.stages.iter().position(|stage| stage.name == "composite").map_or(desc.stages.len(), |at| at + 1);
+    // After the composite, and after the screen shaders' slots
+    // (`render_screen_shaders` before `render_postprocess_blur`).
+    let at = desc
+        .stages
+        .iter()
+        .rposition(|stage| is_screen_shader_stage(stage.name))
+        .or_else(|| desc.stages.iter().position(|stage| stage.name == "composite"))
+        .map_or(desc.stages.len(), |at| at + 1);
     let stages = [
         StageDesc { name: SCREEN_BLUR_COPY, kind: StageKind::Copy { from: TargetRef::Ldr.index(), to: copy.index() }, ..StageDesc::default() },
         StageDesc { name: SCREEN_BLUR, kind: StageKind::FullScreen(shader.id()), targets: TargetSet { color: vec![TargetRef::Ldr], depth: None, inputs: vec![copy] }, ..StageDesc::default() },
@@ -268,6 +308,22 @@ mod tests {
         add_screen_stages(&mut unblurred, None);
         assert_eq!(unblurred.stages.len(), plain.stages.len());
         assert_eq!(unblurred.targets.len(), plain.targets.len());
+    }
+
+    /// With screen shader slots after the composite, the blur goes after
+    /// them (`render_screen_shaders`, then the blur). The control: without
+    /// slots it follows the composite.
+    #[test]
+    fn the_blur_follows_the_screen_shaders() {
+        use super::super::object_screen_shaders::{ENCODE_STAGES, ScreenShaderTargets, insert_slot_stages};
+        let mut frame = halo3_featured_object_frame(&Halo3ObjectFeatures::default(), &CompositeSettings::default(), [0.0; 3], [64, 64]);
+        let composite = frame.stages.iter().position(|stage| stage.name == "composite").unwrap();
+        let targets = ScreenShaderTargets { copy: TargetRef::Frame(frame.targets.len() as u32), light: TargetRef::Frame(frame.targets.len() as u32 + 1) };
+        let end = insert_slot_stages(&mut frame, composite + 1, 1, targets);
+        add_screen_stages(&mut frame, Some(([0.5, 0.5], 1.0)));
+        assert_eq!(frame.stages[end - 1].name, ENCODE_STAGES[0]);
+        assert_eq!(frame.stages[end].name, SCREEN_BLUR_COPY);
+        assert_eq!(frame.stages[end + 1].name, SCREEN_BLUR);
     }
 
     /// Over stripes of stored 0 and 1 (white at even columns), a blur a

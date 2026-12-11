@@ -49,6 +49,7 @@ use crate::app::model_preview::next::games::halo3::object_distortion::add_halo3_
 use crate::app::model_preview::next::games::halo3::object_flares::Halo3ObjectFlares;
 use crate::app::model_preview::next::games::halo3::object_frame::{Halo3ObjectScene, halo3_object_scene_with};
 use crate::app::model_preview::next::games::halo3::object_screen::{Halo3ScreenEffects, add_screen_stages};
+use crate::app::model_preview::next::games::halo3::object_screen_shaders::Halo3ScreenShaders;
 use crate::app::model_preview::next::games::halo3::object_strips::Halo3ObjectStrips;
 use crate::app::model_preview::next::games::halo3::object_volumes::Halo3ObjectVolumes;
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
@@ -57,6 +58,7 @@ use crate::app::model_preview::next::games::halo4::shaders::H4Shaders;
 use crate::app::model_preview::next::games::halo_ce::object_frame::{CeObjectScene, ce_object_frame, ce_object_scene_after};
 use crate::app::model_preview::next::games::reach::object_features::{ObjectFeatureSwitches, ReachObjectFeatures};
 use crate::app::model_preview::next::games::reach::object_frame::{ReachCompositeSettings, ReachObjectScene, reach_object_scene};
+use crate::app::model_preview::next::games::reach::object_screen_shaders::ReachScreenShaders;
 use crate::app::model_preview::next::games::reach::shaders::ReachShaders;
 use crate::app::model_preview::next::scene::{Scene, VisibleSet};
 use crate::app::model_preview::next::stages::FrameDesc;
@@ -295,7 +297,12 @@ fn game_draw(source: Option<&TagSource>, frame: &ModelGpuFrame, previous: &[Arc<
                 built.notes.extend(volumes.notes.iter().cloned());
                 built.notes.extend(strips.iter().flat_map(|strips| strips.notes.iter().cloned()));
                 built.notes.extend(flares.iter().flat_map(|flares| flares.notes.iter().cloned()));
-                Arc::new(Halo3Draw { built, lights: RwLock::new(Arc::from(Vec::new())), particles, volumes, strips, flares, screen: Halo3ScreenEffects::default() }) as Arc<dyn ObjectDraw>
+                // The frame-end screen shaders (S4-SCREEN), drawn after the
+                // composite and before the blur.
+                let screen_shaders = Halo3ScreenShaders::attach(source, &mut shaders, &mut built.scene, frame, depth);
+                built.notes.extend(screen_shaders.iter().flat_map(|own| own.shaders.notes.iter().cloned()));
+                let screen = Halo3ScreenEffects::with_shaders(screen_shaders);
+                Arc::new(Halo3Draw { built, lights: RwLock::new(Arc::from(Vec::new())), particles, volumes, strips, flares, screen }) as Arc<dyn ObjectDraw>
             })
         }
         ObjectRoute::Reach => {
@@ -303,7 +310,13 @@ fn game_draw(source: Option<&TagSource>, frame: &ModelGpuFrame, previous: &[Arc<
             let mut shaders = ReachShaders::new(source);
             let screen = Gen3ScreenSettings::default();
             reach_object_scene(source, frame, &mut shaders, depth).map(|mut built| {
-                let features = ReachObjectFeatures::build(&mut built, frame, ObjectFeatureSwitches::of_frame(frame));
+                let mut features = ReachObjectFeatures::build(&mut built, frame, ObjectFeatureSwitches::of_frame(frame));
+                // The frame-end screen shaders (S4-SCREEN), drawn by the post.
+                if let Some(post) = features.post.as_mut() {
+                    let attached = ReachScreenShaders::attach(source, &mut shaders, &mut built.scene, frame, depth);
+                    built.notes.extend(attached.iter().flat_map(|own| own.shaders.notes.iter().cloned()));
+                    post.set_screen_shaders(attached);
+                }
                 let composite = features.composite_stage(&ReachCompositeSettings::from_screen(&screen));
                 Arc::new(ReachDraw { built, features, composite, screen }) as Arc<dyn ObjectDraw>
             })
@@ -368,6 +381,7 @@ impl ObjectDraw for Halo3Draw {
         if let Some(flares) = &self.flares {
             visible.instances.extend(flares.visible());
         }
+        visible.instances.extend(self.screen.shader_instances());
         visible
     }
     fn register(&self, cache: &mut ShaderCache) {
@@ -384,6 +398,7 @@ impl ObjectDraw for Halo3Draw {
             }
         }
         self.screen.sample(frame);
+        self.screen.bake_shaders(frame, size);
         self.volumes.bake(frame);
         if let Some(strips) = &self.strips {
             let tracks = |strip: &Arc<Gen3StripAt>| -> Vec<(u64, [f32; 3])> {
@@ -410,6 +425,7 @@ impl ObjectDraw for Halo3Draw {
         if let Some(flares) = &self.flares {
             flares.add_flare_stage(&mut desc);
         }
+        self.screen.add_shader_stages(&mut desc);
         add_screen_stages(&mut desc, self.screen.blur());
         desc
     }

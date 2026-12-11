@@ -157,6 +157,24 @@ impl H2Bloom {
     }
 }
 
+/// The vertex side of the bloom pass `role` for a `scene`-sized frame
+/// (S4-H2, read in `halo2_tag_test`): the threshold and the composite are
+/// drawn by `rasterizer_fullscreen_pass_to_target` (`M 0x944F70`) with its
+/// last argument set, so its bounds are the scene's `(0, W, 0, H)`
+/// (`sub_90C700(0)`) and its texture coordinate is `sub_944A00`'s stage 1,
+/// the half-texel UV of the scene (`sub_9457A0`), in both passes, whatever
+/// the target's size; the copies (`rasterizer_copy_to_target` `M 0x90C150`,
+/// `sub_945B20` over the full window) and the blurs (`sub_945140` →
+/// `sub_9386D0`) take the corner itself. As this renderer's rows hold it:
+/// [`ScreenCoord::half_texel_turned`].
+pub fn bloom_vertex(role: Role, scene: [u32; 2]) -> ScreenVertex {
+    let mut vertex = ScreenVertex::default();
+    if matches!(role, Role::BloomThreshold | Role::BloomComposite) {
+        vertex.coords[0] = ScreenCoord::half_texel_turned(scene[0], scene[1]);
+    }
+    vertex
+}
+
 /// The four blur passes' kernels (`rasterizer_blur_target` `M 0x938F30`,
 /// mode 1, 4 taps) over a `size`d bloom target: taps at `(±0.5·s/w,
 /// ±0.5·s/h)` with `s` 1 and × 1.25 a pass (`1 + box`, box 0.25), colour
@@ -563,7 +581,7 @@ impl H2LevelScreens {
                 }
                 Role::BloomThreshold => {
                     let (constants, offset) = bloom.threshold_constants(scene);
-                    material.set(&[("constants", &constants), ("tex_size", &offset)], &screen)?;
+                    material.set(&[("constants", &constants), ("tex_size", &offset)], &bloom_vertex(Role::BloomThreshold, scene))?;
                 }
                 Role::BloomBlur4 => {
                     let pass = material.blur_pass().unwrap_or(0);
@@ -572,7 +590,7 @@ impl H2LevelScreens {
                 }
                 Role::BloomComposite => {
                     let (brightness, flag) = bloom.composite_constants();
-                    material.set(&[("brightness", &brightness), ("bloom_alpha_flag", &[flag])], &screen)?;
+                    material.set(&[("brightness", &brightness), ("bloom_alpha_flag", &[flag])], &bloom_vertex(Role::BloomComposite, scene))?;
                 }
                 Role::ScreenGamma => material.set(&[("gamma_bright", &gamma)], &screen)?,
                 _ => material.set(&[], &screen)?,
@@ -713,6 +731,23 @@ mod tests {
         let half = H2Bloom::overridden(0.5, 0.3, 0.2);
         assert!((half.threshold - 0.6).abs() < 1e-6 && (half.brightness - 0.2875).abs() < 1e-6);
         assert_eq!(H2Bloom::overridden(0.0, 0.3, 0.2), H2Bloom::default(), "no amount, no override");
+    }
+
+    /// S4-H2: the threshold and the composite read the scene's half-texel
+    /// UV (half a scene pixel right and toward the picture's bottom, which
+    /// is −v in these rows), even into the 480-line target; the copies and
+    /// the blurs read the corner. The control: a blur's coordinate is the
+    /// screen UV.
+    #[test]
+    fn bloom_passes_take_the_games_texture_coordinates() {
+        let scene = [1000, 760];
+        for role in [Role::BloomThreshold, Role::BloomComposite] {
+            let at = bloom_vertex(role, scene).coords[0].at([0.0, 0.0]);
+            assert!((at[0] - 0.5 / 1000.0).abs() < 1e-9 && (at[1] + 0.5 / 760.0).abs() < 1e-9, "{role:?}: {at:?}");
+        }
+        for role in [Role::ScreenCopy, Role::BloomBlur4] {
+            assert_eq!(bloom_vertex(role, scene).coords[0], ScreenCoord::screen(), "{role:?}");
+        }
     }
 
     /// Gamma at the preview's settings is the identity exponent; a gamma

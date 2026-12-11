@@ -33,6 +33,7 @@ pub(crate) struct Gen3Texture {
 impl Gen3Texture {
     /// One of the engine's own textures: `image` as it is, linear, its mips
     /// generated, no sampler asked for and no frames.
+    #[cfg(test)]
     pub(crate) fn plain(uniform: impl Into<String>, image: Arc<Image>) -> Self {
         Self::sampled(uniform, image, ImageTexels::Linear, None, None)
     }

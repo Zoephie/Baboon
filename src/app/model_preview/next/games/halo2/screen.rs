@@ -79,6 +79,17 @@ impl ScreenCoord {
         Self { a: [1.0, 0.0, 0.0], b: [0.0, 1.0, 0.0], k: [0.5 / width.max(1) as f32, 0.5 / height.max(1) as f32, 0.0] }
     }
 
+    /// The game's half-texel UV (`M 0x9457A0`: `corner + 0.5 / bounds`,
+    /// the bounds a `width`×`height` viewport) as this renderer's targets
+    /// hold it (S4-H2). The game's rows run top-down, so its `+½` texel in
+    /// v reaches half a row toward the picture's bottom; the targets here
+    /// keep GL's rows (bottom-up: every shader turns y, `camera/projection.rs`
+    /// finding 7) while a screen pass maps memory rows onto UV rows, so the
+    /// same half row toward the bottom is `−½` in v. u is unturned.
+    pub fn half_texel_turned(width: u32, height: u32) -> Self {
+        Self { a: [1.0, 0.0, 0.0], b: [0.0, 1.0, 0.0], k: [0.5 / width.max(1) as f32, -0.5 / height.max(1) as f32, 0.0] }
+    }
+
     /// The same value at every corner.
     pub const fn constant(k: [f32; 3]) -> Self {
         Self { a: [0.0; 3], b: [0.0; 3], k }
@@ -500,6 +511,11 @@ mod tests {
         assert_eq!(ScreenCoord::screen().at([1.0, 0.0]), [1.0, 0.0, 0.0]);
         let half = ScreenCoord::half_texel(100, 50).at([0.0, 1.0]);
         assert!((half[0] - 0.005).abs() < 1e-7 && (half[1] - 1.01).abs() < 1e-6 && half[2] == 0.0, "{half:?}");
+        // S4-H2: the turned half texel moves u the same way and v the
+        // other (the control: the plain half texel's v).
+        let turned = ScreenCoord::half_texel_turned(100, 50).at([0.0, 1.0]);
+        assert!((turned[0] - 0.005).abs() < 1e-7 && (turned[1] - 0.99).abs() < 1e-6 && turned[2] == 0.0, "{turned:?}");
+        assert!((turned[1] - half[1]).abs() > 0.015);
         assert_eq!(ScreenCoord::constant([2.0, 0.0, -0.5]).at([1.0, 1.0]), [2.0, 0.0, -0.5]);
         let bytes = ScreenVertex { depth: 0.25, ..ScreenVertex::default() }.bytes();
         assert_eq!(bytes.len(), ScreenVertex::BYTES);

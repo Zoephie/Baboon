@@ -333,6 +333,7 @@ pub fn plain_frame(colour: PlainColour, wireframe: bool) -> FrameDesc {
             depth_read_only: false,
             view: None,
             blend_constant: None,
+            scissor: None,
         },
         StageDesc {
             name: "unlit colour",
@@ -347,6 +348,7 @@ pub fn plain_frame(colour: PlainColour, wireframe: bool) -> FrameDesc {
             depth_read_only: false,
             view: None,
             blend_constant: None,
+            scissor: None,
         },
         StageDesc {
             name: "transparents",
@@ -361,6 +363,7 @@ pub fn plain_frame(colour: PlainColour, wireframe: bool) -> FrameDesc {
             depth_read_only: false,
             view: None,
             blend_constant: None,
+            scissor: None,
         },
     ];
     if wireframe {
@@ -377,6 +380,7 @@ pub fn plain_frame(colour: PlainColour, wireframe: bool) -> FrameDesc {
             depth_read_only: false,
             view: None,
             blend_constant: None,
+            scissor: None,
         });
     }
     stages.push(StageDesc {
@@ -392,6 +396,7 @@ pub fn plain_frame(colour: PlainColour, wireframe: bool) -> FrameDesc {
         depth_read_only: false,
         view: None,
         blend_constant: None,
+        scissor: None,
     });
     FrameDesc { targets: Vec::new(), stages, shaders: Vec::new() }
 }

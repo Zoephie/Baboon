@@ -8,10 +8,15 @@
 //! material; then `SpriteStage::Rest`):
 //!
 //! - **Light volumes** (`SpritePass::draw_volume`, `c_light_volume_gpu`'s
-//!   preview port `Gen3LightVolumeAt::quads`): sorted with the particle
-//!   systems and strips far to near, so each is a part of the particle stage
-//!   (`next::effects::layer::particle_stage`, tagged `PARTICLES`, its sort
-//!   layer the volume's, sorting from its origin). One camera-facing quad a
+//!   preview port `Gen3LightVolumeAt::quads`): sorted among the blended
+//!   parts far to near (`blended_transparents` draws, before each blended
+//!   part, every sorted sprite farther than it: `draw_sprites(FartherThan(
+//!   distance))`), so each is a transparent part of the transparents stage
+//!   ([`VOLUME_TAGS`] answering [`VOLUME_ENTRY`], its sort layer the
+//!   volume's, sorting from its origin), which then attaches the depth read
+//!   only (its fade samples it; GL's blended parts write none). A nearer
+//!   blended part (the Forge grav lift's `stunt_ramp_glass`, alpha blended)
+//!   lies over the volume, as in GL `[S4-RE]`. One camera-facing quad a
 //!   profile, the volume's colour, under `gen3_set_blend(blend)` with the
 //!   widgets' depth state (tested, not written, both faces). The fragment is
 //!   `flare.frag`'s: the map, or Reach's `circular` disc (`pow(saturate(c −
@@ -78,7 +83,7 @@ use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey,
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::effects::layer::particle_stage;
 use crate::app::model_preview::next::effects::material::{CornerFeed, MaterialFeed, ParticleMaterial, map_texture};
-use crate::app::model_preview::next::effects::shader::{PARTICLE_ENTRY, depth_terms, pack_corners, particle_layout};
+use crate::app::model_preview::next::effects::shader::{depth_terms, pack_corners, particle_layout};
 use crate::app::model_preview::next::effects::systems::view_frame_of;
 use crate::app::model_preview::next::games::halo3::materials::pass_state;
 use crate::app::model_preview::next::games::halo_ce::materials::image_texture;
@@ -99,8 +104,15 @@ pub const ANTENNAS_STAGE: &str = "reach object antennas";
 /// The cheap particles' entry and stage.
 pub const CHEAP: EntryName = EntryName("reach object cheap particles");
 pub const CHEAP_STAGE: &str = "reach object cheap particles";
-/// The stage the volumes and strips draw in (`particle_stage`'s name).
+/// The stage the strips draw in (`particle_stage`'s name).
 pub const PARTICLES_STAGE: &str = "particles";
+/// The light volumes' entry: the transparents stage's (module doc).
+pub const VOLUME_ENTRY: EntryName = super::materials::LIT;
+/// The light volumes' tag: the object's, which the transparents stage
+/// selects (its other stages ask entries a volume does not answer).
+pub const VOLUME_TAGS: DrawableTags = DrawableTags::OBJECT;
+/// The stage the light volumes sort in.
+pub const TRANSPARENTS_STAGE: &str = "transparents";
 /// The tag the antennas and cheap particles carry: the object's own, whose
 /// other stages ask them for entries they do not answer.
 pub const SPRITE_TAGS: DrawableTags = DrawableTags::OBJECT;
@@ -310,12 +322,19 @@ impl QuadPart {
     }
 
     /// This frame's quads, each one colour; those past the room left out.
-    fn set(&self, quads: &[AntennaQuad], circular: [f32; 2], fade: f32) {
+    /// Whether it has any to draw: with none it must not draw at all, as
+    /// its records' binding then holds no whole `Record` (wgpu refuses a
+    /// storage binding smaller than one element: the switch round's
+    /// teleporter, a volume with no quads at the shot's time).
+    #[must_use]
+    fn set(&self, quads: &[AntennaQuad], circular: [f32; 2], fade: f32) -> bool {
         let mut floats = Vec::with_capacity(quads.len().min(self.room) * 6 * QUAD_RECORD_FLOATS);
         for quad in quads.iter().take(self.room) {
             quad_records(&quad.corners, quad.color, circular, fade, &mut floats);
         }
+        let any = !floats.is_empty();
         *self.records.lock().unwrap_or_else(PoisonError::into_inner) = floats_bytes(&floats);
+        any
     }
 
     fn clear(&self) {
@@ -720,8 +739,8 @@ impl ReachObjectSprites {
                 let count = at.quads(values, bones, &view, frame.time, 0.0, 0.0).len();
                 let room = (count * 2).max(QUAD_ROOM);
                 let map = map_texture(at.bitmap(), at.sampler());
-                let part = Arc::new(QuadPart::new(PARTICLE_ENTRY, QuadBlend::Gen3(at.blend()), map, sort_layer_of(at.sort_layer()), room));
-                let instance = add_placeholder(scene, part.clone(), (room * 6) as u32, at.origin(bones), DrawableTags::PARTICLES);
+                let part = Arc::new(QuadPart::new(VOLUME_ENTRY, QuadBlend::Gen3(at.blend()), map, sort_layer_of(at.sort_layer()), room));
+                let instance = add_placeholder(scene, part.clone(), (room * 6) as u32, at.origin(bones), VOLUME_TAGS);
                 volumes.push((index, part, instance));
             }
         }
@@ -802,9 +821,10 @@ impl ReachObjectSprites {
         Some(Self { volumes, antennas, strips, cheap, simulations: Mutex::new(SpriteSimulations::default()), visible: Mutex::new(Vec::new()), notes: own })
     }
 
-    /// Whether the frame needs the particle stage for the volumes and strips.
+    /// Whether the frame needs the particle stage, for the strips (the
+    /// volumes sort in the transparents).
     pub fn needs_particle_stage(&self) -> bool {
-        !self.volumes.is_empty() || self.strips.is_some()
+        self.strips.is_some()
     }
 
     /// `frame`'s sprites at the area screen effects' `stops` (module doc):
@@ -825,8 +845,9 @@ impl ReachObjectSprites {
             let values = frame.function_values_of_object(at.object);
             let onset = simulations.onsets.of(at.object, at.scale_name(), values, frame.time);
             let quads = at.quads(values, bones, &view, frame.time, onset, stops);
-            part.set(&quads, at.circular().unwrap_or([0.0; 2]), at.depth_fade().unwrap_or(0.0));
-            visible.push((*instance, 1.0));
+            if part.set(&quads, at.circular().unwrap_or([0.0; 2]), at.depth_fade().unwrap_or(0.0)) {
+                visible.push((*instance, 1.0));
+            }
         }
         if let Some((feed, instances)) = &self.strips {
             feed.state.lock().unwrap_or_else(PoisonError::into_inner).advance(frame, stops);
@@ -840,8 +861,9 @@ impl ReachObjectSprites {
                     continue;
                 };
                 let tip = tips.get(*index).copied().flatten();
-                part.set(&antenna.quads(bones, &view, tip), [0.0; 2], 0.0);
-                visible.push((*instance, 1.0));
+                if part.set(&antenna.quads(bones, &view, tip), [0.0; 2], 0.0) {
+                    visible.push((*instance, 1.0));
+                }
             }
         }
         if let Some((part, instance)) = &self.cheap {
@@ -880,11 +902,17 @@ impl ReachObjectSprites {
         self.strips.as_ref().map_or(0, |(feed, _)| feed.drawn_corners())
     }
 
-    /// The sprites' stages into `frame`: the particle stage where the
-    /// volumes or strips need one and the frame has none (after the shield,
-    /// the camo or the transparents), then the antennas and the cheap
-    /// particles after it (`SpriteStage::Rest`'s order).
+    /// The sprites' stages into `frame`: the transparents' depth read only
+    /// where volumes sort among them; the particle stage where the strips
+    /// need one and the frame has none (after the shield, the camo or the
+    /// transparents), then the antennas and the cheap particles after it
+    /// (`SpriteStage::Rest`'s order).
     pub fn insert_stages(&self, frame: &mut FrameDesc) {
+        if !self.volumes.is_empty()
+            && let Some(transparents) = frame.stages.iter_mut().find(|stage| stage.name == TRANSPARENTS_STAGE)
+        {
+            transparents.depth_read_only = true;
+        }
         if self.needs_particle_stage() && position(frame, PARTICLES_STAGE).is_none() {
             let at = after_scene(frame);
             frame.stages.insert(at, particle_stage(TargetRef::Hdr, TargetRef::Depth));
@@ -997,8 +1025,8 @@ mod tests {
     /// premultiplied with every channel written.
     #[test]
     fn states_follow_the_gl_draws() {
-        let additive = quad_state(PARTICLE_ENTRY, QuadBlend::Gen3(Gen3Blend::Additive));
-        let alpha = quad_state(PARTICLE_ENTRY, QuadBlend::Gen3(Gen3Blend::AlphaBlend));
+        let additive = quad_state(VOLUME_ENTRY, QuadBlend::Gen3(Gen3Blend::Additive));
+        let alpha = quad_state(VOLUME_ENTRY, QuadBlend::Gen3(Gen3Blend::AlphaBlend));
         assert_eq!(additive.write_mask[0], wgpu::ColorWrites::COLOR.bits() as u8);
         assert_eq!(alpha.write_mask[0], wgpu::ColorWrites::ALL.bits() as u8);
         for state in [&additive, &alpha] {
@@ -1037,22 +1065,27 @@ mod tests {
         assert!(part.pass(ANTENNAS, VertexKind::World).is_some());
         assert!(part.pass(CHEAP, VertexKind::World).is_none(), "the control: another entry");
         let quad = AntennaQuad { corners: [[0.0; 5]; 4], color: [1.0; 4] };
-        part.set(&[quad, quad], [0.0; 2], 0.0);
+        assert!(part.set(&[quad, quad], [0.0; 2], 0.0), "quads to draw");
         let bytes = part.records.lock().unwrap().bytes.len();
         assert_eq!(bytes, 6 * QUAD_RECORD_FLOATS * 4, "one quad of room");
+        // No quads: nothing to draw (its binding would hold no whole record).
+        assert!(!part.set(&[], [0.0; 2], 0.0));
+        assert!(part.records.lock().unwrap().bytes.is_empty());
+        assert!(part.set(&[quad], [0.0; 2], 0.0));
         part.clear();
         assert!(part.records.lock().unwrap().bytes.is_empty());
     }
 
     /// The stages: the particle stage added after the transparents where the
-    /// volumes need one, the antennas and cheap particles after it; with a
-    /// particle stage already there, they follow it.
+    /// strips need one, the antennas and cheap particles after it; with a
+    /// particle stage already there, they follow it. Volumes add no stage:
+    /// they make the transparents' depth read only.
     #[test]
     fn the_sprite_stages_follow_the_particles() {
         let stage = |name| StageDesc { name, ..StageDesc::default() };
         let names = |frame: &FrameDesc| frame.stages.iter().map(|stage| stage.name).collect::<Vec<_>>();
         let sprites = ReachObjectSprites {
-            volumes: vec![(0, Arc::new(QuadPart::new(PARTICLE_ENTRY, QuadBlend::Gen3(Gen3Blend::Additive), MaterialTexture::frame(TargetRef::Hdr, SamplerState::point_clamp()), SortLayer::NORMAL, 1)), 0)],
+            volumes: vec![(0, Arc::new(QuadPart::new(VOLUME_ENTRY, QuadBlend::Gen3(Gen3Blend::Additive), MaterialTexture::frame(TargetRef::Hdr, SamplerState::point_clamp()), SortLayer::NORMAL, 1)), 0)],
             antennas: vec![(0, Arc::new(QuadPart::new(ANTENNAS, QuadBlend::Antenna, MaterialTexture::frame(TargetRef::Hdr, SamplerState::point_clamp()), SortLayer::NORMAL, 1)), 1)],
             strips: None,
             cheap: None,
@@ -1062,8 +1095,10 @@ mod tests {
         };
         let mut frame = FrameDesc { stages: vec![stage("albedo"), stage("transparents"), stage("composite")], ..FrameDesc::default() };
         sprites.insert_stages(&mut frame);
-        assert_eq!(names(&frame), ["albedo", "transparents", "particles", ANTENNAS_STAGE, "composite"]);
-        assert_eq!(after_sprites(&frame), 4);
+        assert_eq!(names(&frame), ["albedo", "transparents", ANTENNAS_STAGE, "composite"], "volumes add no particle stage");
+        assert!(frame.stages[1].depth_read_only, "the volumes sample the transparents' depth");
+        assert!(!frame.stages[0].depth_read_only, "the control: the albedo keeps writing it");
+        assert_eq!(after_sprites(&frame), 3);
         let mut with = FrameDesc { stages: vec![stage("transparents"), stage("reach object shield"), stage("particles"), stage("composite")], ..FrameDesc::default() };
         sprites.insert_stages(&mut with);
         assert_eq!(names(&with), ["transparents", "reach object shield", "particles", ANTENNAS_STAGE, "composite"], "the control: no second particle stage");
@@ -1091,7 +1126,6 @@ pub(super) mod gate {
     use crate::app::model_preview::next::games::reach::object_features::{ObjectFeatureSwitches, ReachObjectFeatures};
     use crate::app::model_preview::next::games::reach::object_flares::ReachObjectFlares;
     use crate::app::model_preview::next::games::reach::object_frame::{ReachCompositeSettings, reach_object_scene};
-    use crate::app::model_preview::next::games::reach::object_post::ReachObjectPost;
     use crate::app::model_preview::next::games::reach::shaders::ReachShaders;
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
     use crate::app::model_preview::next::harness::device;
@@ -1157,11 +1191,15 @@ pub(super) mod gate {
     pub fn ours(source: &crate::core::source::TagSource, gpu: &Gpu, frame: &ModelGpuFrame, ours: Ours) -> Result<(Vec<u8>, FrameStats, usize, Vec<String>), String> {
         let mut shaders = ReachShaders::new(source);
         let mut built = reach_object_scene(source, frame, &mut shaders, DepthConvention::GlFixup)?;
-        let features = ReachObjectFeatures::build(&mut built, frame, ours.switches);
+        let mut features = ReachObjectFeatures::build(&mut built, frame, ours.switches);
+        // The features build, insert and bake their own post; without it
+        // the frame draws none (a second post here would draw on both sides).
+        if !ours.post {
+            features.post = None;
+        }
         let mut notes = Vec::new();
         let sprites = ReachObjectSprites::build(&mut built.scene, frame, ours.sprites, &mut notes);
         let flares = if ours.flares { ReachObjectFlares::build(&mut built.scene, frame, &mut notes) } else { None };
-        let post = if ours.post { ReachObjectPost::build(&mut built, frame, ours.switches.camo && ours.switches.bloom, &mut notes) } else { None };
         let screen = Gen3ScreenSettings::default();
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         built.register(&mut caches.shaders);
@@ -1171,9 +1209,6 @@ pub(super) mod gate {
             sprites.insert_stages(&mut desc);
         }
         let flare_cut = flares.as_ref().map(|flares| flares.insert_stages(&mut desc));
-        if let Some(post) = &post {
-            post.insert_stages(&mut desc);
-        }
         let mut shown = frame.clone();
         if ours.turned {
             shown.camera.yaw += 0.3;
@@ -1190,10 +1225,8 @@ pub(super) mod gate {
             flares.bake(&shown, SHOT_SIZE);
             visible.instances.extend(flares.instances());
         }
-        if let Some(post) = &post {
-            post.bake(&shown);
+        if let Some(post) = &features.post {
             notes.push(format!("frame-end screen shaders not drawn: {}", post.frame_end_shaders()));
-            visible.instances.extend(post.instances());
         }
         let extra = visible.instances.len() - before;
         let view = View::from_model_camera(&shown.camera, SHOT_SIZE);
@@ -1265,7 +1298,22 @@ pub(super) mod gate {
         pub forced: &'static [(&'static str, f32)],
         /// The shot's time; none keeps the harness's.
         pub time: Option<f32>,
+        /// The point the camera orbits and the eye's distance from it in
+        /// world units; none keeps the preview's fit. An effect scenery's
+        /// model is the 1 cm `fx_anchor`, whose fit puts the eye inside the
+        /// effect and its depth window (scaled by the fit) clips what lies
+        /// a few units out: the switch round's beams filled the screen (the
+        /// turned control matched) or showed nothing, its sparks nothing.
+        /// Off the vertical axis, so the turned control's yaw moves what
+        /// lies along it (a skyward beam would stay put).
+        pub framed: Option<([f32; 3], f32)>,
     }
+
+    /// The effect sceneries' framing ([`Case::framed`]): the eye eight units
+    /// from a point a unit up and off the vertical axis through the object
+    /// (`next::effects::gate`'s distance, as
+    /// `reach_object_particles_match_the_gl_preview` frames).
+    pub const EFFECT_FRAMING: Option<([f32; 3], f32)> = Some(([1.0, 1.0, 1.0], 8.0));
 
     /// `feature` (a `LEFT_OUT` path) gated on `cases`: the GL preview with it
     /// against without, ours built by `parts` from the frame with it, and
@@ -1289,6 +1337,15 @@ pub(super) mod gate {
             }
             off.dropped = LEFT_OUT.iter().map(|path| (*path).to_owned()).collect();
             off.forced = case.forced.iter().map(|(name, value)| ((*name).to_owned(), *value)).collect();
+            if let Some((focus, eye)) = case.framed {
+                use crate::app::model_preview::common::camera::{PERSPECTIVE_FOV_Y, preview_center_radius};
+                let probe = shot_frame(&source, &shot, &off);
+                let (_, radius) = preview_center_radius(&probe.frame.preview);
+                let fit = 1.1 * radius / (PERSPECTIVE_FOV_Y * 0.5).tan();
+                off.scale = Some(fit / eye);
+                off.focus = Some(focus);
+                eprintln!("NOTE {name} {}: the eye {eye} units from {focus:?} (scale {:.3})", case.model, fit / eye);
+            }
             let mut on = off.clone();
             on.dropped.retain(|path| path != feature);
             let pictures = gl_pictures(&source, &[(shot.clone(), on.clone()), (shot.clone(), off.clone())]);
@@ -1352,8 +1409,8 @@ pub(super) mod gate {
     #[test]
     fn reach_object_antennas_match_the_gl_preview() {
         let cases = [
-            Case { model: "objects\\vehicles\\human\\warthog\\warthog", kind: "vehicle", forced: &[], time: None },
-            Case { model: "objects\\vehicles\\human\\scorpion\\scorpion", kind: "vehicle", forced: &[], time: None },
+            Case { model: "objects\\vehicles\\human\\warthog\\warthog", kind: "vehicle", forced: &[], time: None, framed: None },
+            Case { model: "objects\\vehicles\\human\\scorpion\\scorpion", kind: "vehicle", forced: &[], time: None, framed: None },
         ];
         gate("reach_object_antennas_match_the_gl_preview", ANTENNA_PATH, &cases, sprites_of(SpriteKinds { antennas: true, ..SpriteKinds::NONE }));
     }
@@ -1363,31 +1420,41 @@ pub(super) mod gate {
     #[test]
     fn reach_object_light_volumes_match_the_gl_preview() {
         let cases = [
-            Case { model: "objects\\vehicles\\human\\warthog\\warthog", kind: "vehicle", forced: &[("driver_seat_power", 1.0)], time: None },
-            Case { model: "objects\\levels\\forge\\ff_grav_lift\\ff_grav_lift", kind: "crate", forced: &[], time: Some(2.0) },
-            Case { model: "objects\\levels\\forge\\ff_teleporter_sender\\ff_teleporter_sender", kind: "crate", forced: &[], time: Some(2.0) },
+            Case { model: "objects\\vehicles\\human\\warthog\\warthog", kind: "vehicle", forced: &[("driver_seat_power", 1.0)], time: None, framed: None },
+            Case { model: "objects\\levels\\forge\\ff_grav_lift\\ff_grav_lift", kind: "crate", forced: &[], time: Some(2.0), framed: None },
+            Case { model: "objects\\levels\\forge\\ff_teleporter_sender\\ff_teleporter_sender", kind: "crate", forced: &[], time: Some(2.0), framed: None },
         ];
         gate("reach_object_light_volumes_match_the_gl_preview", GEN3_LIGHT_VOLUMES, &cases, sprites_of(SpriteKinds { volumes: true, ..SpriteKinds::NONE }));
     }
 
     /// Beams on effect scenery (a still's contrails draw nothing on either
-    /// side; the beams draw whole).
+    /// side; the beams draw whole), framed from outside ([`EFFECT_FRAMING`]).
     #[test]
     fn reach_object_strips_match_the_gl_preview() {
         let cases = [
-            Case { model: "levels\\dlc\\cex_hangemhigh\\fx\\ca_heh_beam", kind: "effect_scenery", forced: &[], time: Some(2.0) },
-            Case { model: "levels\\dlc\\cex_beaver_creek\\fx\\laser_emitter_skyward", kind: "effect_scenery", forced: &[], time: Some(2.0) },
-            Case { model: "levels\\dlc\\cex_beaver_creek\\fx\\laser_emitter", kind: "effect_scenery", forced: &[], time: Some(2.0) },
+            Case { model: "levels\\dlc\\cex_hangemhigh\\fx\\ca_heh_beam", kind: "effect_scenery", forced: &[], time: Some(2.0), framed: EFFECT_FRAMING },
+            Case { model: "levels\\dlc\\cex_beaver_creek\\fx\\laser_emitter_skyward", kind: "effect_scenery", forced: &[], time: Some(2.0), framed: EFFECT_FRAMING },
+            Case { model: "levels\\dlc\\cex_beaver_creek\\fx\\laser_emitter", kind: "effect_scenery", forced: &[], time: Some(2.0), framed: EFFECT_FRAMING },
         ];
         gate("reach_object_strips_match_the_gl_preview", GEN3_STRIPS, &cases, sprites_of(SpriteKinds { strips: true, ..SpriteKinds::NONE }));
     }
 
-    /// Cheap particles on effect scenery whose effects emit them.
+    /// Cheap particles on effect scenery whose effects emit them, framed
+    /// from outside ([`EFFECT_FRAMING`]): m52's electrical fire (its
+    /// `electrical_sparks` emitter runs 0.1 s from the start, in parallel,
+    /// its sparks live 1.5 to 4 s at 20 units a second), m45's huge space
+    /// junk (`space_debris_huge`, 100 s, chips living 8 to 10 s). Every kit
+    /// effect scenery with a model whose own effect carries a
+    /// `cheap_particle_emitter` (found by `blam-tag-shell deps` over the
+    /// 492 of them) is one of these, `invasion_bomb_exp` or
+    /// `sparks_electrical_medium` (random delay of 1 to 5 s). The switch
+    /// round's `small_fire_drips` has no model (`object/model` none): the
+    /// shot cannot load it.
     #[test]
     fn reach_object_cheap_particles_match_the_gl_preview() {
         let cases = [
-            Case { model: "levels\\solo\\m52\\fx\\city_damage_fx\\building_electrical_fire", kind: "effect_scenery", forced: &[], time: Some(2.0) },
-            Case { model: "levels\\solo\\m45\\fx\\ambient\\dripping_fire\\small_fire_drips", kind: "effect_scenery", forced: &[], time: Some(2.0) },
+            Case { model: "levels\\solo\\m52\\fx\\city_damage_fx\\building_electrical_fire", kind: "effect_scenery", forced: &[], time: Some(2.0), framed: EFFECT_FRAMING },
+            Case { model: "levels\\solo\\m45\\fx\\space_junk_huge", kind: "effect_scenery", forced: &[], time: Some(2.0), framed: EFFECT_FRAMING },
         ];
         gate("reach_object_cheap_particles_match_the_gl_preview", GEN3_CHEAP_EMITTERS, &cases, sprites_of(SpriteKinds { cheap: true, ..SpriteKinds::NONE }));
     }

@@ -499,6 +499,7 @@ pub fn water_stages_with(targets: &LayerTargets, fog: bool) -> Vec<LayerStage> {
             depth_read_only: false,
             view: None,
             blend_constant: None,
+            scissor: None,
         },
     }];
     if fog {
@@ -534,6 +535,7 @@ pub fn water_stages_with(targets: &LayerTargets, fog: bool) -> Vec<LayerStage> {
             depth_read_only: true,
             view: None,
             blend_constant: None,
+            scissor: None,
         },
     });
     stages

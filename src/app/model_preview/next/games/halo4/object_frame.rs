@@ -45,13 +45,18 @@
 //!   `Gen3Sprite::Volume` and `Gen3Sprite::Tracer`): through their own
 //!   materials' passes, in the particle stage among the particles,
 //!   `super::object_strips` (S2-H4).
+//! - **trailing tracers** and **lens flares**: `super::object_tracers`,
+//!   `super::object_flares` (OF-H4).
+//! - **holograms** (`RenderHolograms`: `after_albedo` → `generate_holograms`
+//!   right after the albedo, `blended` → `composite_holograms` among the
+//!   transparents): `super::object_holograms` (S4-H4). A hologram part is in
+//!   the object's mesh with no sort point; only the hologram stages ask its
+//!   material's entries.
 //!
 //! Not ported (the GL steps still missing; each named in notes-s2-h4.md):
-//! flares (`H4Game::late_sprites` → `draw_flares`: explicit shader 46 with
-//! the occlusion count feeding each reflection's opacity on the CPU),
-//! trailing tracers (the trail simulation), gen3 cheap emitters and strips
-//! on the object, and holograms (`RenderHolograms`: `after_albedo` →
-//! `generate_holograms` / `composite_holograms`).
+//! gen3 cheap emitters and strips on the object; under full camo with no
+//! lit base the GL preview draws the holograms as camo (`H4Game::split`),
+//! which this frame does not (they are left out).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -64,6 +69,7 @@ use super::object_bloom::{H4BloomCurve, OBJECT_BLOOM, h4_object_bloom_chain};
 use super::object_camo::{H4ObjectCamo, H4ObjectLevel, camo_globals, camo_target};
 use super::object_effects::{H4ObjectParticles, object_particle_stage};
 use super::object_flares::{FLARE_STAGE, H4ObjectFlares, add_flares};
+use super::object_holograms::{H4ObjectHolograms, hologram_targets};
 use super::object_lights::{H4ObjectLights, lights_stage};
 use super::object_shadow::{H4SelfShadow, SHADOWED_LIGHTMAP_SCALE, self_shadow_targets};
 use super::object_shield::{H4ObjectShield, shield_stage, shows_shield};
@@ -430,7 +436,7 @@ fn names_past(vertices: &[RenderModelPreviewVertex], spare: usize) -> bool {
 }
 
 /// The `material_shader` a Halo 4 `material` names.
-fn material_shader(reader: &TagReader, path: &str) -> Result<String, String> {
+pub(super) fn material_shader(reader: &TagReader, path: &str) -> Result<String, String> {
     let tag = reader.load(path, "material", *b"mat ").map_err(|error| error.to_string())?;
     let material = blam_tags::material::Material::from_tag(&tag);
     if material.shader.is_empty() { Err("the material names no material shader".to_owned()) } else { Ok(material.shader) }
@@ -458,11 +464,13 @@ pub struct H4ObjectFeatures {
     pub trails: bool,
     /// The object's lens flares (OF-H4).
     pub flares: bool,
+    /// The object's holograms (S4-H4).
+    pub holograms: bool,
 }
 
 impl H4ObjectFeatures {
     /// The plain look: none of them.
-    pub const PLAIN: Self = Self { self_shadow: false, lights: false, bloom: false, camo: false, shield: false, particles: false, strips: false, trails: false, flares: false };
+    pub const PLAIN: Self = Self { self_shadow: false, lights: false, bloom: false, camo: false, shield: false, particles: false, strips: false, trails: false, flares: false, holograms: false };
 
     /// As the GL preview decides them for `frame`: the self shadow when the
     /// preview's is on and the object casts one (`H4Game::self_shadow`:
@@ -473,7 +481,10 @@ impl H4ObjectFeatures {
     /// when the object has one that shows at the frame's damage
     /// (`draw_shield`); the particles when the object has systems; the
     /// strips when it has a light volume with a Halo 4 material or a
-    /// point-to-point tracer (`own_sorted_sprites`, `draw_own_sprite`).
+    /// point-to-point tracer (`own_sorted_sprites`, `draw_own_sprite`); the
+    /// holograms when a visible batch's material draws through
+    /// `RenderHolograms` (`H4Game::split`'s `draws_as_hologram`) and full
+    /// camo leaves a lit base (with none, `split` hands them to the camo).
     pub(in crate::app::model_preview) fn of(frame: &ModelGpuFrame) -> Self {
         let h4 = &frame.preview.h4;
         let camo_hides_base = frame.active_camo && h4.camo.as_ref().is_some_and(|camo| !camo.draw(1.0, frame.time).has_base);
@@ -488,8 +499,17 @@ impl H4ObjectFeatures {
             trails: h4.tracers.iter().any(|at| at.trails()),
             // The GL preview draws none without explicit 46.
             flares: !h4.flares.is_empty() && h4.flare_pass.is_some(),
+            holograms: !camo_hides_base && shows_holograms(frame),
         }
     }
+}
+
+/// Whether a visible batch of `frame` draws through `RenderHolograms`.
+fn shows_holograms(frame: &ModelGpuFrame) -> bool {
+    let Some(textures) = frame.textures.as_ref() else { return false };
+    frame.visible_batches.iter().filter_map(|&batch| frame.preview.batches.get(batch)).any(|batch| {
+        textures.get(usize::from(batch.material_index)).and_then(|resolved| resolved.gen3.as_deref()).is_some_and(crate::app::model_preview::h4::holograms::draws_as_hologram)
+    })
 }
 
 /// The object frame's bloom: its chain from frame target `base`, and the
@@ -520,6 +540,8 @@ pub struct H4ObjectScene {
     pub trails: Option<H4ObjectTrails>,
     /// The lens flares, resolved against the frame's depth (OF-H4).
     pub flares: Option<H4ObjectFlares>,
+    /// The holograms, their targets after every other feature's (S4-H4).
+    pub holograms: Option<H4ObjectHolograms>,
     pub camo: Option<H4ObjectCamo>,
     /// Full camo leaves no lit base: the object itself draws nothing
     /// (`H4Game::split`).
@@ -560,25 +582,36 @@ pub(in crate::app::model_preview) fn h4_object_scene_with(
     // The camo at full (`H4Game::split`'s `camo.draw(1.0, time)`).
     let camo_draw = if features.camo { frame.preview.h4.camo.as_ref().map(|camo| camo.draw(1.0, frame.time)) } else { None };
     let mut camo_notes = Vec::new();
+    // The preview materials built as holograms.
+    let mut hologram_materials = Vec::new();
     for (index, resolved) in textures.iter().enumerate() {
         let (Some(gen3), Some(preview)) = (resolved.gen3.clone(), frame.preview.materials.get(index)) else {
             continue;
         };
-        let built = material_shader(&reader, &preview.shader_path).and_then(|shader| H4Material::object(shaders, &shader, gen3, depth, frame.show_backfaces).map(|material| (shader, material)));
+        let hologram = features.holograms && crate::app::model_preview::h4::holograms::draws_as_hologram(&gen3);
+        let built = material_shader(&reader, &preview.shader_path).and_then(|shader| {
+            let material = if hologram { H4Material::hologram(shaders, &shader, gen3, depth, frame.show_backfaces) } else { H4Material::object(shaders, &shader, gen3, depth, frame.show_backfaces) };
+            material.map(|material| (shader, material))
+        });
         match built {
             Ok((shader, material)) => {
                 // The camo's entries, where the GL preview's material has a
                 // camo pass.
+                // A hologram takes no camo where the camo leaves a lit base
+                // (`H4Game::split` copies the batches the holograms left).
                 let material = match camo_draw {
-                    Some(draw) => {
+                    Some(draw) if !material.is_hologram() => {
                         let (material, why) = material.with_camo(shaders, &shader, depth, frame.show_backfaces, draw.has_base);
                         if let Some(why) = why {
                             camo_notes.push(why);
                         }
                         material
                     }
-                    None => material,
+                    _ => material,
                 };
+                if material.is_hologram() {
+                    hologram_materials.push(index);
+                }
                 by_preview.insert(index, MaterialId(materials.len() as u32));
                 materials.push((index, Arc::new(material)));
             }
@@ -593,13 +626,15 @@ pub(in crate::app::model_preview) fn h4_object_scene_with(
             left_out += 1;
             continue;
         };
-        let blended = materials[material.0 as usize].1.blended();
+        let (blended, hologram) = (materials[material.0 as usize].1.blended(), materials[material.0 as usize].1.is_hologram());
         parts.push(MeshPart {
             index_start: batch.index_start,
             index_count: batch.index_count,
             material,
             kind: if blended { PartKind::Transparent } else { PartKind::Opaque },
-            sort: batch.sort_position.map(|place| SortPoint { position: place.point }),
+            // A hologram part draws in the holograms' passes in its order
+            // (`object_holograms::hologram_stages`).
+            sort: if hologram { None } else { batch.sort_position.map(|place| SortPoint { position: place.point }) },
         });
     }
     if left_out > 0 {
@@ -697,7 +732,9 @@ pub(in crate::app::model_preview) fn h4_object_scene_with(
     let level = H4ObjectLevel { mask: shadow.as_ref().map(H4SelfShadow::mask), camo_scene: camo_target_index.map(TargetRef::Frame) };
     if level.answers() {
         let level = level.shared();
-        for (_, material) in &materials {
+        // The holograms draw before the mask is made (`after_albedo` runs
+        // before `self_shadow`), and read the stand-in.
+        for (_, material) in materials.iter().filter(|(_, material)| !material.is_hologram()) {
             material.set_level(Arc::clone(&level));
         }
     }
@@ -778,7 +815,16 @@ pub(in crate::app::model_preview) fn h4_object_scene_with(
     let flare_target = TargetRef::Frame(camo_target_index.map_or(next_target, |at| at + 1));
     let flares = if features.flares { H4ObjectFlares::attach(frame, &mut scene, flare_target, &mut notes) } else { None };
 
-    Ok(H4ObjectScene { scene, materials, composite, notes, features, lights, shadow, bloom, shield, particles, strips, trails, flares, camo, hides_object, extra })
+    // The holograms' targets after the flares' result.
+    let hologram_base = camo_target_index.map_or(next_target, |at| at + 1) + u32::from(flares.is_some());
+    let holograms = if hologram_materials.is_empty() { None } else { H4ObjectHolograms::attach(source, frame, &mut scene, shaders, hologram_base, &hologram_materials, &mut notes) };
+    if let Some(holograms) = &holograms {
+        extra.extend(holograms.instances);
+    } else if features.holograms {
+        notes.push(format!("holograms: none drawn ({} hologram materials built)", hologram_materials.len()));
+    }
+
+    Ok(H4ObjectScene { scene, materials, composite, notes, features, lights, shadow, bloom, shield, particles, strips, trails, flares, holograms, camo, hides_object, extra })
 }
 
 /// `new` inserted into `stages` right after the stage named `after` (at the
@@ -823,6 +869,9 @@ impl H4ObjectScene {
         }
         if let Some(flares) = &self.flares {
             flares.register(cache);
+        }
+        if let Some(holograms) = &self.holograms {
+            holograms.register(cache);
         }
     }
 
@@ -895,6 +944,15 @@ impl H4ObjectScene {
         if let Some(flares) = &self.flares {
             add_flares(&mut frame, flares.result());
         }
+        // The holograms' generate right after the albedo, ahead of the self
+        // shadow (`after_albedo` runs before `self_shadow`); their composite
+        // is a part of the transparents.
+        if let Some(holograms) = &self.holograms {
+            debug_assert_eq!(frame.targets.len() as u32, holograms.base, "the holograms' targets follow every other feature's");
+            frame.targets.extend(hologram_targets());
+            frame.shaders.extend(holograms.shaders());
+            insert_after(&mut frame.stages, "albedo", holograms.stages());
+        }
         frame
     }
 
@@ -923,7 +981,9 @@ impl H4ObjectScene {
         for (index, material) in &self.materials {
             let mut globals: HashMap<String, Gen3Value> =
                 material.uniform_names().into_iter().filter_map(|name| h4_frame_values(frame, name, size, 0.0).map(|value| (name.to_owned(), value))).collect();
-            if self.shadow.is_some() {
+            // `lit_values` sets the shadowed floor after the self shadow,
+            // which the holograms draw before.
+            if self.shadow.is_some() && !material.is_hologram() {
                 globals.insert("ps_bsp_lightmap_scale_constants".to_owned(), Gen3Value::Floats(SHADOWED_LIGHTMAP_SCALE));
             }
             // `draw_camo`'s constants, which only the camo passes name.
@@ -964,6 +1024,9 @@ impl H4ObjectScene {
         }
         if let Some(flares) = &self.flares {
             flares.bake(frame, pixels);
+        }
+        if let Some(holograms) = &self.holograms {
+            holograms.bake(frame, pixels);
         }
     }
 }
@@ -1696,6 +1759,28 @@ mod gate {
             off: |features| H4ObjectFeatures { strips: false, ..features },
             holds: |features| features.strips,
             own_stages: &[],
+        });
+    }
+
+    /// The holograms (S4-H4): three cinematic hologram sceneries whose
+    /// materials are `srf_halogram` (`RenderHolograms`' parts), in the plain
+    /// look (the GL preview always draws holograms; `holds` skips one whose
+    /// materials do not draw as holograms, and says so). The feature-off
+    /// control leaves the holograms out; the second control drops the
+    /// combine, so the composite adds nothing, and must disagree too.
+    #[test]
+    fn halo4_object_holograms_match_the_gl_preview() {
+        run_feature_gate(&FeatureGate {
+            name: "halo4_object_holograms_match_the_gl_preview",
+            candidates: &[
+                ("objects\\cinematics\\hologram_pelican\\hologram_pelican", "scenery"),
+                ("objects\\cinematics\\hologram_knight\\hologram_knight", "scenery"),
+                ("objects\\cinematics\\hologram_halo_ring\\hologram_halo_ring", "scenery"),
+            ],
+            on: |_, _, _| {},
+            off: |features| H4ObjectFeatures { holograms: false, ..features },
+            holds: |features| features.holograms,
+            own_stages: &[super::super::object_holograms::COMBINE_STAGE],
         });
     }
 

@@ -832,8 +832,21 @@ mod kit {
     use crate::core::source::TagSource;
 
     /// The Jackal (its sniper eye: `h4::flares`' kit test) and the forge's
-    /// white light.
-    const CANDIDATES: [(&str, &str); 2] = [("objects\\characters\\storm_jackal\\storm_jackal", "biped"), ("objects\\levels\\forge\\ff_light_white\\ff_light_white", "crate")];
+    /// white light, each with the yaw it is shot from.
+    ///
+    /// The Jackal is seen from in front (S4-H4): its eye flares face the
+    /// way it does (+x, the marker's forward) and go out past their 25°
+    /// cone (`H4FlareAt::draws`, `cutoff`). At the shared yaw of 0.6 the eye
+    /// sits at (−sin 0.6, −cos 0.6), behind its left shoulder, so neither
+    /// picture drew a flare (switch-failures-4: 0 patches, 0 of 25
+    /// reflections, the flares changed 0 pixels, flares off matched as
+    /// well as on). Yaw −π/2 puts the eye on +x (`eye_position`: view
+    /// (0, −d, 0) unrotated); 0.15 off it keeps the turned control (0.3 rad
+    /// more) a different picture.
+    const CANDIDATES: [(&str, &str, f32); 2] = [
+        ("objects\\characters\\storm_jackal\\storm_jackal", "biped", -std::f32::consts::FRAC_PI_2 + 0.15),
+        ("objects\\levels\\forge\\ff_light_white\\ff_light_white", "crate", 0.6),
+    ];
 
     fn options() -> ShotOptions {
         let mut options = ShotOptions::new(GameId::Halo4);
@@ -841,8 +854,8 @@ mod kit {
         options
     }
 
-    fn shot(model: &str, kind: &str) -> Shot {
-        Shot { model: model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(kind.to_owned()) }
+    fn shot(model: &str, kind: &str, yaw: f32) -> Shot {
+        Shot { model: model.to_owned(), shaders: true, lights: true, yaw, pitch: 0.1, kind: Some(kind.to_owned()) }
     }
 
     /// The GPU's twin (`occluded` of the opacity-1 draws) is the GL
@@ -856,8 +869,8 @@ mod kit {
         };
         let mut compared = 0;
         let mut failures = Vec::new();
-        for (model, kind) in CANDIDATES {
-            let loaded = shot_frame(&source, &shot(model, kind), &options());
+        for (model, kind, yaw) in CANDIDATES {
+            let loaded = shot_frame(&source, &shot(model, kind, yaw), &options());
             let frame = &loaded.frame;
             let camera = &frame.camera;
             let eyes = camera_view_frame(camera);
@@ -970,8 +983,8 @@ mod kit {
         let Some(gpu) = device::gpu_for(NAME) else { return };
         let mut failures = Vec::new();
         let mut shown = 0;
-        for (model, kind) in CANDIDATES {
-            let shot = shot(model, kind);
+        for (model, kind, yaw) in CANDIDATES {
+            let shot = shot(model, kind, yaw);
             let options = options();
             let gl = shoot(&source, &[(shot.clone(), options.clone())]).remove(0).pixels;
             let loaded = shot_frame(&source, &shot, &options);

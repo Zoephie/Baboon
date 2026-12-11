@@ -23,6 +23,7 @@ pub mod object_post;
 pub mod object_features;
 pub mod object_flares;
 pub mod object_screen;
+pub mod object_screen_shaders;
 pub mod object_shield;
 pub mod object_sprites;
 pub mod objects;

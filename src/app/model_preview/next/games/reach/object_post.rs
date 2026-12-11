@@ -28,19 +28,22 @@
 //!   The settings are sampled here as the GL frame samples them
 //!   (`gen3_screen_settings`, its own onsets).
 //!
-//! Not ported `[named]`: the frame-end screen shaders
-//! (`Gen3ScreenShader::at_frame_end`, each a `shader_screen` material's lit
-//! pass over the picture at its alpha): they need a Reach material built
-//! for the screen vertex (`notes-of-re.md` has the plan); a frame whose
-//! effects carry one says so in [`ReachObjectPost::frame_end_shaders`]. The
-//! camo light is not leaned by distortions (the object frame applies none).
-
+//! - **The frame-end screen shaders** (S4-SCREEN,
+//!   [`super::object_screen_shaders`]): each `shader_screen` the sampled
+//!   effects carry at the frame's end, drawn after the composite and before
+//!   the blur (`Gen3ScreenShader::at_frame_end`, `finish_picture`'s loop);
+//!   attached by [`ReachObjectPost::set_screen_shaders`] (the scene builder
+//!   has the kit and the translator), placed each bake.
+//!
+//! The camo light is not leaned by distortions (the object frame applies
+//! none).
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::level_frame::is_bloom_stage;
 use super::lights::screen_triangle;
 use super::materials::CAMO;
 use super::object_frame::ReachObjectScene;
+use super::object_screen_shaders::ReachScreenShaders;
 use super::object_sprites::{position, put_target};
 use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::effects::EffectOnsets;
@@ -197,8 +200,15 @@ pub struct ReachObjectPost {
     onsets: Mutex<EffectOnsets>,
     visible: Mutex<Vec<(u32, f32)>>,
     frame_end: Mutex<usize>,
+    /// The frame-end screen shaders ([`Self::set_screen_shaders`]).
+    screen_shaders: Option<ReachScreenShaders>,
     pub notes: Vec<String>,
 }
+
+/// The size [`ReachObjectPost::bake`] gives the screen shaders' globals
+/// when its caller names none (the host passes its own through
+/// [`ReachObjectPost::bake_at`]).
+pub const UNSIZED_BAKE: [u32; 2] = [1920, 1080];
 
 impl ReachObjectPost {
     /// The post stages for `frame`'s object in `built`: the blur where it
@@ -230,13 +240,29 @@ impl ReachObjectPost {
         }
         let own = vec![format!("post: blur {}, camo bloom source {camo_bloom}", blur.is_some())];
         notes.extend(own.iter().cloned());
-        Some(Self { blur, camo_bloom, onsets: Mutex::new(EffectOnsets::default()), visible: Mutex::new(Vec::new()), frame_end: Mutex::new(0), notes: own })
+        Some(Self { blur, camo_bloom, onsets: Mutex::new(EffectOnsets::default()), visible: Mutex::new(Vec::new()), frame_end: Mutex::new(0), screen_shaders: None, notes: own })
+    }
+
+    /// The frame-end screen shaders it draws
+    /// ([`ReachScreenShaders::attach`] over the same scene); their notes
+    /// join its own.
+    pub fn set_screen_shaders(&mut self, shaders: Option<ReachScreenShaders>) {
+        if let Some(own) = &shaders {
+            self.notes.extend(own.shaders.notes.iter().cloned());
+        }
+        self.screen_shaders = shaders;
+    }
+
+    /// [`Self::bake_at`] at [`UNSIZED_BAKE`].
+    pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame) {
+        self.bake_at(frame, UNSIZED_BAKE);
     }
 
     /// `frame`'s screen settings sampled (the GL frame's
     /// `gen3_screen_settings`, with onsets of its own), the blur set from
-    /// them.
-    pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame) {
+    /// them and the screen shaders placed for their list (globals at
+    /// `size`).
+    pub(in crate::app::model_preview) fn bake_at(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
         let mut visible = Vec::new();
         if let Some((blur, instance)) = &self.blur {
             let mut onsets = self.onsets.lock().unwrap_or_else(PoisonError::into_inner);
@@ -244,7 +270,15 @@ impl ReachObjectPost {
             let view = camera_view_frame(&frame.camera);
             let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
             let (screen, shaders) = gen3_screen_settings(&frame.preview.gen3.screen_effects, values, &mut onsets, bones, &view, frame.time);
-            *self.frame_end.lock().unwrap_or_else(PoisonError::into_inner) = shaders.iter().filter(|shader| shader.at_frame_end()).count();
+            let undrawn = match &self.screen_shaders {
+                Some(own) => {
+                    own.bake(frame, &shaders, size, screen.stops());
+                    visible.extend(own.instances());
+                    own.undrawn()
+                }
+                None => shaders.iter().filter(|shader| shader.at_frame_end()).count(),
+            };
+            *self.frame_end.lock().unwrap_or_else(PoisonError::into_inner) = undrawn;
             if let Some(([across, down], cover)) = screen.blur() {
                 *blur.values.lock().unwrap_or_else(PoisonError::into_inner) = [across, down, cover, 0.0];
                 visible.push((*instance, 1.0));
@@ -258,15 +292,17 @@ impl ReachObjectPost {
         self.visible.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// The frame-end screen shaders the last bake's settings carry, which
-    /// are not drawn (module doc).
+    /// The frame-end screen shaders the last bake's settings carry that no
+    /// screen shader material drew (all of them without
+    /// [`Self::set_screen_shaders`]).
     pub fn frame_end_shaders(&self) -> usize {
         *self.frame_end.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The post stages into `frame` (module doc): the camo light after the
     /// camo, its source before the bloom (whose stages then read it), and
-    /// the blur's copy and draw after the composite.
+    /// after the composite the screen shaders' slots, then the blur's copy
+    /// and draw.
     pub fn insert_stages(&self, frame: &mut FrameDesc) {
         let first_bloom = frame.stages.iter().position(|stage| is_bloom_stage(stage.name));
         if self.camo_bloom
@@ -289,11 +325,16 @@ impl ReachObjectPost {
             }
             frame.shaders.push(shader);
         }
-        if self.blur.is_some()
-            && let Some(at) = position(frame, "composite")
-        {
-            put_target(frame, POST_BEHIND, TargetDesc { name: "reach object blur behind", format: wgpu::TextureFormat::Rgba8Unorm, size: None });
-            frame.stages.splice(at + 1..at + 1, [blur_copy_stage(), blur_stage()]);
+        if let Some(at) = position(frame, "composite") {
+            // `render_screen_shaders`, then the blur.
+            let mut after = at + 1;
+            if let Some(own) = &self.screen_shaders {
+                after = own.insert_stages(frame, after);
+            }
+            if self.blur.is_some() {
+                put_target(frame, POST_BEHIND, TargetDesc { name: "reach object blur behind", format: wgpu::TextureFormat::Rgba8Unorm, size: None });
+                frame.stages.splice(after..after, [blur_copy_stage(), blur_stage()]);
+            }
         }
     }
 }
@@ -417,6 +458,7 @@ mod tests {
             onsets: Mutex::new(EffectOnsets::default()),
             visible: Mutex::new(Vec::new()),
             frame_end: Mutex::new(0),
+            screen_shaders: None,
             notes: Vec::new(),
         };
         let mut frame = base();
@@ -439,6 +481,43 @@ mod tests {
         assert_eq!(plain.stages.len(), 5);
     }
 
+    /// With screen shaders, their slot's copy, under, draw and encode come
+    /// right after the composite, then the blur's copy and draw
+    /// (`render_screen_shaders`, then the blur); their targets at the fixed
+    /// slots in their formats. The control: without them the blur follows
+    /// the composite.
+    #[test]
+    fn the_screen_shaders_come_before_the_blur() {
+        use super::super::object_screen_shaders::{SCREEN_SHADER_COPY, SCREEN_SHADER_LIGHT};
+        use crate::app::model_preview::next::games::halo3::object_screen_shaders::{COPY_STAGES, DRAW_STAGES, ENCODE_STAGES, SCREEN_COPY_FORMAT, SCREEN_LIGHT_FORMAT, ScreenShaders, UNDER_STAGES};
+        let stage = |name| StageDesc { name, ..StageDesc::default() };
+        let base = || FrameDesc { stages: vec![stage("transparents"), stage("composite")], ..FrameDesc::default() };
+        let post = |shaders: bool| ReachObjectPost {
+            blur: Some((Arc::new(ReachBlur { values: Mutex::new([0.0; 4]), layout: screen_triangle(MaterialId(0)).layout.id(), vertex: blur_stage_source("vs_blur"), fragment: blur_stage_source("fs_blur") }), 0)),
+            camo_bloom: false,
+            onsets: Mutex::new(EffectOnsets::default()),
+            visible: Mutex::new(Vec::new()),
+            frame_end: Mutex::new(0),
+            screen_shaders: shaders.then(|| ReachScreenShaders { shaders: ScreenShaders::with_slots(1) }),
+            notes: Vec::new(),
+        };
+        let mut frame = base();
+        post(true).insert_stages(&mut frame);
+        let names: Vec<_> = frame.stages.iter().map(|stage| stage.name).collect();
+        assert_eq!(names, ["transparents", "composite", COPY_STAGES[0], UNDER_STAGES[0], DRAW_STAGES[0], ENCODE_STAGES[0], BLUR_COPY_STAGE, BLUR_STAGE]);
+        let slot = |target: TargetRef| match target {
+            TargetRef::Frame(index) => index as usize,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(frame.targets[slot(SCREEN_SHADER_COPY)].format, SCREEN_COPY_FORMAT);
+        assert_eq!(frame.targets[slot(SCREEN_SHADER_LIGHT)].format, SCREEN_LIGHT_FORMAT);
+        assert_eq!(frame.targets[slot(POST_BEHIND)].format, wgpu::TextureFormat::Rgba8Unorm, "the blur's target kept beside them");
+        let mut plain = base();
+        post(false).insert_stages(&mut plain);
+        let names: Vec<_> = plain.stages.iter().map(|stage| stage.name).collect();
+        assert_eq!(names, ["transparents", "composite", BLUR_COPY_STAGE, BLUR_STAGE]);
+    }
+
     /// The blur adds over the picture's colour and keeps its alpha.
     #[test]
     fn the_blur_keeps_the_pictures_coverage() {
@@ -446,26 +525,167 @@ mod tests {
     }
 }
 
-/// The post gates (macOS, the GL oracle). Neither feature can be dropped
+/// The post gates (macOS, the GL oracle). Neither stage can be dropped
 /// from the GL preview on its own, so each compares our frame with and
 /// without the stage: the pixels the stage changes here must match the GL
-/// picture (the feature on) where they changed, the whole picture at 98 %
-/// of drawn pixels, the turned camera must fail.
+/// picture (the feature on) where they changed (and the frame without it
+/// must not), the whole picture at 98 % of drawn pixels, the turned camera
+/// must fail. Our frames are the features' own (`ReachObjectFeatures`, whose
+/// post this is), with the post left out for the control: S4-SCREEN found
+/// the round-4 gates building a second post over the features' one, so
+/// "with" and "without" both drew the features' (`switch-failures-4`).
 #[cfg(all(test, target_os = "macos"))]
 mod gate {
-    use super::super::object_sprites::SpriteKinds;
-    use super::super::object_sprites::gate::{DRAWN_MATCH, FEATURE_PIXELS, LEFT_OUT, Ours, drawn_match, matches, ours};
+    use super::super::object_screen_shaders::ReachScreenShaders;
+    use super::super::object_sprites::gate::{DRAWN_MATCH, FEATURE_PIXELS, LEFT_OUT, draw, drawn_match, matches};
     use crate::app::model_preview::common::features::paths::GEN3_SCREEN_EFFECTS;
+    use crate::app::model_preview::frame::ModelGpuFrame;
+    use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
     use crate::app::model_preview::harness::kit::kit_source;
-    use crate::app::model_preview::harness::shot::{Shot, ShotOptions, shot_frame};
-    use crate::app::model_preview::next::games::reach::object_features::ObjectFeatureSwitches;
+    use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
+    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use crate::app::model_preview::next::camera::View;
+    use crate::app::model_preview::next::camera::projection::DepthConvention;
+    use crate::app::model_preview::next::games::reach::object_features::{ObjectFeatureSwitches, ReachObjectFeatures};
+    use crate::app::model_preview::next::games::reach::object_frame::{ReachCompositeSettings, reach_object_scene};
+    use crate::app::model_preview::next::games::reach::shaders::ReachShaders;
+    use crate::app::model_preview::next::gpu::Gpu;
     use crate::app::model_preview::next::harness::device;
     use crate::app::model_preview::next::harness::gl_oracle::gl_pictures;
+    use crate::app::model_preview::next::stages::FrameStats;
     use crate::core::game::GameId;
+    use crate::core::source::TagSource;
+
+    /// What the post of one of our pictures carries.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Post {
+        /// The features' post left out (the control).
+        Without,
+        /// The features' post as it builds, no screen shaders.
+        Plain,
+        /// The features' post with the frame-end screen shaders.
+        WithShaders,
+    }
+
+    /// The object of `frame` drawn by the Reach features with `switches`
+    /// and `post` (turned 0.3 rad when asked): the picture, the stats, and
+    /// notes (the post's, the screen shaders left undrawn).
+    fn ours(source: &TagSource, gpu: &Gpu, frame: &ModelGpuFrame, switches: ObjectFeatureSwitches, post: Post, turned: bool) -> Result<(Vec<u8>, FrameStats, Vec<String>), String> {
+        let mut shaders = ReachShaders::new(source);
+        let mut built = reach_object_scene(source, frame, &mut shaders, DepthConvention::GlFixup)?;
+        let mut features = ReachObjectFeatures::build(&mut built, frame, switches);
+        match post {
+            Post::Without => features.post = None,
+            Post::Plain => {}
+            Post::WithShaders => {
+                let attached = ReachScreenShaders::attach(source, &mut shaders, &mut built.scene, frame, DepthConvention::GlFixup);
+                if let Some(own) = features.post.as_mut() {
+                    own.set_screen_shaders(attached);
+                }
+            }
+        }
+        let settings = Gen3ScreenSettings::default();
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        built.register(&mut caches.shaders);
+        let composite = caches.shaders.register(features.composite_stage(&ReachCompositeSettings::from_screen(&settings)));
+        let desc = features.frame(composite, frame.background);
+        let mut shown = frame.clone();
+        if turned {
+            shown.camera.yaw += 0.3;
+        }
+        features.bake(&built, &shown, SHOT_SIZE, &settings);
+        let mut notes = Vec::new();
+        if let Some(own) = &features.post {
+            // The size the host bakes at (the features' own bake used the
+            // unsized default; the screen shaders' globals take it here).
+            own.bake_at(&shown, SHOT_SIZE);
+            notes.extend(own.notes.iter().cloned());
+            notes.push(format!("frame-end screen shaders undrawn: {}", own.frame_end_shaders()));
+        }
+        let visible = features.visible();
+        let view = View::from_model_camera(&shown.camera, SHOT_SIZE);
+        let (pixels, stats) = draw(gpu, &mut caches, &desc, &built.scene, &visible, &view, None);
+        Ok((pixels, stats, notes))
+    }
+
+    /// [`drawn_match`] over the pixels `gl` or `wgpu` draws or `also` draws
+    /// (the GL picture without camo: full camo on a flat backdrop shows the
+    /// backdrop, so the object's outline joins the pixels compared).
+    fn drawn_match_over(gl: &[u8], wgpu: &[u8], also: &[u8], background: [u8; 3]) -> f64 {
+        let drawn = |pixel: &[u8]| pixel[..3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1);
+        let (mut union, mut matched) = (0usize, 0usize);
+        for ((a, b), c) in gl.as_chunks::<4>().0.iter().zip(wgpu.as_chunks::<4>().0.iter()).zip(also.as_chunks::<4>().0.iter()) {
+            if drawn(a) || drawn(b) || drawn(c) {
+                union += 1;
+                matched += usize::from(matches(a, b));
+            }
+        }
+        matched as f64 / union.max(1) as f64
+    }
+
+    /// The pixels where `with` and `without` differ, and how many of them
+    /// match `gl` with the stage and without it.
+    fn stage_pixels(with: &[u8], without: &[u8], gl: &[u8]) -> (usize, usize, usize) {
+        let (mut changed, mut on_matched, mut off_matched) = (0usize, 0usize, 0usize);
+        for ((a, b), g) in with.as_chunks::<4>().0.iter().zip(without.as_chunks::<4>().0.iter()).zip(gl.as_chunks::<4>().0.iter()) {
+            if !matches(a, b) {
+                changed += 1;
+                on_matched += usize::from(matches(a, g));
+                off_matched += usize::from(matches(b, g));
+            }
+        }
+        (changed, on_matched, off_matched)
+    }
+
+    /// The checks every post gate makes of one case; whether it gated.
+    #[allow(clippy::too_many_arguments)]
+    fn judge(failures: &mut Vec<String>, name: &str, model: &str, stats: &FrameStats, drawn: f64, turned: f64, (changed, on_matched, off_matched): (usize, usize, usize), notes: &[String]) -> bool {
+        eprintln!(
+            "NOTE {name} {model}: {} draws, {} failed, errors {:?}; drawn match {:.2}%; stage pixels {changed}: with matches GL at {on_matched}, without at {off_matched}; turned {:.2}%; {}",
+            stats.draws,
+            stats.pipelines_failed,
+            stats.errors,
+            100.0 * drawn,
+            100.0 * turned,
+            notes.join("; ")
+        );
+        if stats.draws == 0 || stats.pipelines_failed > 0 || !stats.errors.is_empty() {
+            failures.push(format!("{model}: {} draws, {} pipelines failed: {:?}", stats.draws, stats.pipelines_failed, stats.errors));
+        }
+        if changed < FEATURE_PIXELS {
+            eprintln!("NOTE {name} {model}: the stage changes only {changed} pixels here: not shown by this object");
+            return false;
+        }
+        if drawn < DRAWN_MATCH {
+            failures.push(format!("{model}: {:.2}% of drawn pixels match, under {:.0}%", 100.0 * drawn, 100.0 * DRAWN_MATCH));
+        }
+        if turned >= DRAWN_MATCH {
+            failures.push(format!("{model}: the turned control matched {:.2}%", 100.0 * turned));
+        }
+        if on_matched * 2 < changed {
+            failures.push(format!("{model}: with the stage only {on_matched} of the {changed} pixels it changes match GL"));
+        }
+        if off_matched * 2 >= changed {
+            failures.push(format!("{model}: without the stage {off_matched} of the {changed} pixels it changes still match GL: the gate cannot see it"));
+        }
+        true
+    }
+
+    fn shot(model: &str, kind: &str) -> Shot {
+        Shot { model: model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(kind.to_owned()) }
+    }
+
+    /// Every sprite-gate feature left out but the screen effects.
+    fn options() -> ShotOptions {
+        let mut options = ShotOptions::new(GameId::HaloReach);
+        options.no_prt = true;
+        options.dropped = LEFT_OUT.iter().filter(|path| **path != GEN3_SCREEN_EFFECTS).map(|path| (*path).to_owned()).collect();
+        options
+    }
 
     /// `cases` (model, kind) shot by GL with `options` and drawn by ours
-    /// with `switches`, with and without the post stages.
-    fn post_gate(name: &str, cases: &[(&str, &str)], options: impl Fn(&mut ShotOptions), switches: ObjectFeatureSwitches) {
+    /// with `switches` and `with` against `without` (the stage's control).
+    fn post_gate(name: &str, cases: &[(&str, &str)], options: &ShotOptions, switches: ObjectFeatureSwitches, with: Post, without: Post) {
         let Some(source) = kit_source(GameId::HaloReach) else {
             eprintln!("{name}: kit skipped (no Reach kit)");
             return;
@@ -476,63 +696,25 @@ mod gate {
         let mut failures = Vec::new();
         let mut gated = 0usize;
         for (model, kind) in cases {
-            let shot = Shot { model: (*model).to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some((*kind).to_owned()) };
-            let mut on = ShotOptions::new(GameId::HaloReach);
-            on.no_prt = true;
-            on.dropped = LEFT_OUT.iter().filter(|path| **path != GEN3_SCREEN_EFFECTS).map(|path| (*path).to_owned()).collect();
-            options(&mut on);
-            let gl = gl_pictures(&source, &[(shot.clone(), on.clone())]).remove(0);
-            let frame = shot_frame(&source, &shot, &on).frame;
-            let part = |post: bool, turned: bool| Ours { switches, sprites: SpriteKinds::NONE, flares: false, post, turned };
-            let (with, stats, extra, notes) = match ours(&source, gpu, &frame, part(true, false)) {
+            let shot = shot(model, kind);
+            let gl = gl_pictures(&source, &[(shot.clone(), options.clone())]).remove(0);
+            let frame = shot_frame(&source, &shot, options).frame;
+            let (on, stats, notes) = match ours(&source, gpu, &frame, switches, with, false) {
                 Ok(drawn) => drawn,
                 Err(why) => {
                     failures.push(format!("{model}: the scene did not build: {why}"));
                     continue;
                 }
             };
-            let Ok((without, _, _, _)) = ours(&source, gpu, &frame, part(false, false)) else { continue };
-            let Ok((turned, _, _, _)) = ours(&source, gpu, &frame, part(true, true)) else { continue };
+            let Ok((off, _, _)) = ours(&source, gpu, &frame, switches, without, false) else { continue };
+            let Ok((turned, _, _)) = ours(&source, gpu, &frame, switches, with, true) else { continue };
             let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
-            let drawn = drawn_match(&gl, &with, background);
-            let turned_drawn = drawn_match(&gl, &turned, background);
-            let (mut changed, mut on_matched, mut off_matched) = (0usize, 0usize, 0usize);
-            for ((a, b), g) in with.as_chunks::<4>().0.iter().zip(without.as_chunks::<4>().0.iter()).zip(gl.as_chunks::<4>().0.iter()) {
-                if !matches(a, b) {
-                    changed += 1;
-                    on_matched += usize::from(matches(a, g));
-                    off_matched += usize::from(matches(b, g));
-                }
+            let drawn = drawn_match(&gl, &on, background);
+            let turned = drawn_match(&gl, &turned, background);
+            if with == Post::WithShaders && !notes.iter().any(|note| note.ends_with("undrawn: 0")) {
+                failures.push(format!("{model}: a frame-end screen shader was left undrawn ({})", notes.join("; ")));
             }
-            eprintln!(
-                "NOTE {name} {model}: {extra} feature instances; {} draws, {} failed, errors {:?}; drawn match {:.2}%; stage pixels {changed}: with matches GL at {on_matched}, without at {off_matched}; turned {:.2}%; {}",
-                stats.draws,
-                stats.pipelines_failed,
-                stats.errors,
-                100.0 * drawn,
-                100.0 * turned_drawn,
-                notes.join("; ")
-            );
-            if stats.draws == 0 || stats.pipelines_failed > 0 || !stats.errors.is_empty() {
-                failures.push(format!("{model}: {} draws, {} pipelines failed: {:?}", stats.draws, stats.pipelines_failed, stats.errors));
-            }
-            if changed < FEATURE_PIXELS {
-                eprintln!("NOTE {name} {model}: the stage changes only {changed} pixels here: not shown by this object");
-                continue;
-            }
-            gated += 1;
-            if drawn < DRAWN_MATCH {
-                failures.push(format!("{model}: {:.2}% of drawn pixels match, under {:.0}%", 100.0 * drawn, 100.0 * DRAWN_MATCH));
-            }
-            if turned_drawn >= DRAWN_MATCH {
-                failures.push(format!("{model}: the turned control matched {:.2}%", 100.0 * turned_drawn));
-            }
-            if on_matched * 2 < changed {
-                failures.push(format!("{model}: with the stage only {on_matched} of the {changed} pixels it changes match GL"));
-            }
-            if off_matched * 2 >= changed {
-                failures.push(format!("{model}: without the stage {off_matched} of the {changed} pixels it changes still match GL: the gate cannot see it"));
-            }
+            gated += usize::from(judge(&mut failures, name, model, &stats, drawn, turned, stage_pixels(&on, &off, &gl), &notes));
         }
         if gated == 0 {
             failures.push(format!("{name}: no kit object shows the stage: the gate checks nothing"));
@@ -541,32 +723,101 @@ mod gate {
     }
 
     /// The camo's bloom source: full camo with the bloom on (the spartans,
-    /// the warthog).
+    /// the warthog), over the light theme's bright backdrop. Without the
+    /// source the bloom takes the backdrop the camo lets through and blooms
+    /// round the object (`halo_3_camo_with_bloom_only_adds_light`, the GL
+    /// preview's own test of it, runs the light theme for that); over the
+    /// dark theme's the backdrop is below the bloom's curve and the stage
+    /// changed nothing (`switch-failures-4`). The full camo shows only the
+    /// backdrop, so the drawn match runs over the object's outline as well
+    /// (the GL picture without camo), and the camera is proven on the object
+    /// without camo (ours without camo against GL's; turned, that must
+    /// fail), as `reach_object_camo_matches_the_gl_preview` does.
     #[test]
     fn reach_object_camo_bloom_source_matches_the_gl_preview() {
+        let name = "reach_object_camo_bloom_source_matches_the_gl_preview";
+        let Some(source) = kit_source(GameId::HaloReach) else {
+            eprintln!("{name}: kit skipped (no Reach kit)");
+            return;
+        };
+        let Some(gpu) = device::gpu_for(name) else {
+            return;
+        };
         let cases = [("objects\\characters\\spartans\\spartans", "biped"), ("objects\\vehicles\\human\\warthog\\warthog", "vehicle")];
-        let switches = ObjectFeatureSwitches { bloom: true, camo: true, ..ObjectFeatureSwitches::default() };
-        post_gate(
-            "reach_object_camo_bloom_source_matches_the_gl_preview",
-            &cases,
-            |options| {
-                options.camo = true;
-                options.bloom = true;
-                options.dropped.push(GEN3_SCREEN_EFFECTS.to_owned());
-            },
-            switches,
-        );
+        let mut on_options = options();
+        on_options.dropped.push(GEN3_SCREEN_EFFECTS.to_owned());
+        on_options.bloom = true;
+        on_options.light_theme = true;
+        let mut off_options = on_options.clone();
+        on_options.camo = true;
+        off_options.camo = false;
+        let camo = ObjectFeatureSwitches { bloom: true, camo: true, ..ObjectFeatureSwitches::default() };
+        let plain = ObjectFeatureSwitches { bloom: true, ..ObjectFeatureSwitches::default() };
+        let mut failures = Vec::new();
+        let mut gated = 0usize;
+        for (model, kind) in cases {
+            let shot = shot(model, kind);
+            let pictures = gl_pictures(&source, &[(shot.clone(), on_options.clone()), (shot.clone(), off_options.clone())]);
+            let (gl_on, gl_off) = (&pictures[0], &pictures[1]);
+            let frame = shot_frame(&source, &shot, &on_options).frame;
+            let frame_off = shot_frame(&source, &shot, &off_options).frame;
+            let (with, stats, notes) = match ours(&source, gpu, &frame, camo, Post::Plain, false) {
+                Ok(drawn) => drawn,
+                Err(why) => {
+                    failures.push(format!("{model}: the scene did not build: {why}"));
+                    continue;
+                }
+            };
+            let Ok((without, _, _)) = ours(&source, gpu, &frame, camo, Post::Without, false) else { continue };
+            let Ok((uncamo, _, _)) = ours(&source, gpu, &frame_off, plain, Post::Plain, false) else { continue };
+            let Ok((uncamo_turned, _, _)) = ours(&source, gpu, &frame_off, plain, Post::Plain, true) else { continue };
+            let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
+            let drawn = drawn_match_over(gl_on, &with, gl_off, background);
+            let off_drawn = drawn_match(gl_off, &uncamo, background);
+            eprintln!("NOTE {name} {model}: without camo {:.2}% of drawn pixels match the GL picture without it", 100.0 * off_drawn);
+            if off_drawn < DRAWN_MATCH {
+                failures.push(format!("{model}: without camo {:.2}% of drawn pixels match, under {:.0}%", 100.0 * off_drawn, 100.0 * DRAWN_MATCH));
+            }
+            let turned = drawn_match(gl_off, &uncamo_turned, background);
+            gated += usize::from(judge(&mut failures, name, model, &stats, drawn, turned, stage_pixels(&with, &without, gl_on), &notes));
+        }
+        if gated == 0 {
+            failures.push(format!("{name}: no kit object shows the stage: the gate checks nothing"));
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
-    /// The blur: the Forge screen effect orbs whose effects blur, and the
-    /// m45 holo globe. An orb whose effects also carry a frame-end screen
-    /// shader (not ported) is reported, not gated, by its notes.
+    /// The screen effect whose blurring definition the blur gate lays over
+    /// its object (`flash`: horizontal and vertical blur 10, 10 units, half a
+    /// second; `harness/frame_cost.rs`'s `frame_cost_blur_space` takes the
+    /// same). No Reach kit object blurs at rest: the only four blurring
+    /// `area_screen_effect`s hang off a damage transition
+    /// (`generator_x_large`), the health pickup's (a biped's) and two
+    /// cinematics, and the Forge orbs the round-4 gate tried blur nothing
+    /// (every `horizontal blur` and `vertical blur` 0: `switch-failures-4`).
+    const BLUR_SCREEN_EFFECT: &str = "fx\\fx_library\\explosions\\reach_test_explosion_large\\reach_test_explosion_large";
+
+    /// The blur: the warthog under [`BLUR_SCREEN_EFFECT`]'s blurring
+    /// definition (both sides through `ShotOptions::screen_effect`) at 0.2 s,
+    /// inside its life and past Reach's strict delay.
     #[test]
     fn reach_object_blur_matches_the_gl_preview() {
-        let orbs = ["gloomy", "dusk", "pen_and_ink", "golden_hour", "nova", "colorblind", "juicy"].map(|orb| (format!("objects\\levels\\shared\\screen_fx_orb\\fx\\{orb}"), "crate"));
-        let mut cases: Vec<(&str, &str)> = orbs.iter().map(|(model, kind)| (model.as_str(), *kind)).collect();
-        cases.push(("objects\\levels\\solo\\m45\\m45_corvette_holo_globe\\m45_corvette_holo_globe", "scenery"));
+        let mut options = options();
+        options.screen_effect = Some(BLUR_SCREEN_EFFECT.to_owned());
+        options.time = 0.2;
         let switches = ObjectFeatureSwitches { screen: true, ..ObjectFeatureSwitches::default() };
-        post_gate("reach_object_blur_matches_the_gl_preview", &cases, |_| {}, switches);
+        post_gate("reach_object_blur_matches_the_gl_preview", &[("objects\\vehicles\\human\\warthog\\warthog", "vehicle")], &options, switches, Post::Plain, Post::Without);
+    }
+
+    /// The frame-end screen shaders (S4-SCREEN): the Forge orbs whose
+    /// effects carry a `shader_screen` (`olde_timey`: the picture through
+    /// `base_map`'s screen extern, scratches `detail_map_a`, tint and add;
+    /// `eerie`: clouds and a warp), with their effects' composite settings
+    /// on both sides. Control: the post without the screen shaders.
+    #[test]
+    fn reach_object_screen_shaders_match_the_gl_preview() {
+        let cases = [("objects\\levels\\shared\\screen_fx_orb\\fx\\olde_timey", "crate"), ("objects\\levels\\shared\\screen_fx_orb\\fx\\eerie", "crate")];
+        let switches = ObjectFeatureSwitches { screen: true, ..ObjectFeatureSwitches::default() };
+        post_gate("reach_object_screen_shaders_match_the_gl_preview", &cases, &options(), switches, Post::WithShaders, Post::Plain);
     }
 }

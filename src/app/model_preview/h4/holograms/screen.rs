@@ -15,7 +15,7 @@ const BOUNDS_EXPAND: f32 = 0.0;
 /// `final_combine_hologram`'s tone curve: the hologram camera fx's is not
 /// `enabled` (flags 0x11), so it is identity (`SetFilmicToneCurveParameters`,
 /// X360 0x83AFD0A0). `hologram_composite` undoes the view's.
-pub(super) const IDENTITY_CURVE: [f32; 5] = [0.0, 1.0, 0.0, 0.0, 1.0];
+pub(in crate::app::model_preview) const IDENTITY_CURVE: [f32; 5] = [0.0, 1.0, 0.0, 0.0, 1.0];
 
 /// One screen material's textures, by sampler name.
 type ScreenTextures = HashMap<String, glow::NativeTexture>;
@@ -94,13 +94,13 @@ impl H4Holograms {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::app::model_preview) struct HologramScreen {
     /// `ps_material_generic_parameters[0]`, mirrored (see the module).
-    pub(super) coverage: [f32; 4],
+    pub(in crate::app::model_preview) coverage: [f32; 4],
     /// The scissor, `[x0, y0, x1, y1]`.
-    pub(super) crop: [i32; 4],
+    pub(in crate::app::model_preview) crop: [i32; 4],
     /// `ps_material_generic_parameters[1]`: `(u0, u1, t0, t1)`.
-    pub(super) texcoords: [f32; 4],
+    pub(in crate::app::model_preview) texcoords: [f32; 4],
     /// `GetHologramBloomIntensityScale`.
-    pub(super) bloom_scale: f32,
+    pub(in crate::app::model_preview) bloom_scale: f32,
 }
 
 /// The camera a hologram's sphere is seen from: its `right` and `up` axes,
@@ -218,7 +218,7 @@ pub(in crate::app::model_preview) fn hologram_screen(
 /// (at scale 1), then `GetScaledBounds` scales the radius by node
 /// `min(1, count - 1)`'s skinning matrix, which carries an animation's scale.
 /// With no bounding sphere read, the preview's bounds stand in.
-pub(super) fn hologram_sphere(frame: &ModelGpuFrame) -> ([f32; 3], f32) {
+pub(in crate::app::model_preview) fn hologram_sphere(frame: &ModelGpuFrame) -> ([f32; 3], f32) {
     let preview = &frame.preview;
     let Some((offset, radius)) = preview.h4.bounding_sphere else {
         let (low, high) = (preview.bounds_min, preview.bounds_max);

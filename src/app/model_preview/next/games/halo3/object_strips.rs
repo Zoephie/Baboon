@@ -347,19 +347,68 @@ mod gate {
                 keep: &["gen3.strips"],
                 force: strip_scales,
                 time: 0.0,
+                aim: None,
             }],
             &attach,
         );
     }
 
+    /// Half the height the leaf shot sees at its leaf: a leaf of
+    /// `outskirts_leaf`'s `geometry scale` (0.03..0.04, the half-width of
+    /// its disc) spans about an eighth of the picture's height, some 90
+    /// pixels.
+    const LEAF_VIEW: f32 = 0.3;
+
+    /// Where the leaf shot looks: the leaf nearest the system's origin at
+    /// the still's time (the newest, still falling through the emission
+    /// sphere), from a field stepped as both pictures step theirs (a fresh
+    /// `H3LeafField` to the frame's time and load: the same pre-roll and
+    /// seeds), zoomed so [`LEAF_VIEW`] is half the height. The whole
+    /// object's fit cannot show them: the fitted GL picture drew no pixel
+    /// (switch failures 4). By the tag and `leaf_system_update_physics`
+    /// (Ares `objects/widgets/leaf_system.cpp`) that is the game's rule,
+    /// not a bug: `outskirts_leaf`'s leaves have no vertical drag (`air
+    /// friction XY and Z` 0.2..0) and gain their `mass` (0.22) of falling
+    /// speed every update, so (worked by hand, not run) a leaf falls out of
+    /// the 3-unit emission sphere within about a second of letting go, and
+    /// at 3-4 cm one is a few pixels in the object's fit.
+    fn leaf_aim(frame: &ModelGpuFrame) -> Option<([f32; 3], f32)> {
+        let systems = &frame.preview.h3.leaves;
+        let mut field = H3LeafField::default();
+        field.advance(systems, frame.time, frame.geometry_id);
+        let lighting = [[0.0; 4]; 10];
+        // Each leaf is `LEAF_CORNERS / 64` corners (its 14 triangles).
+        let per_leaf = LEAF_CORNERS as usize / 64;
+        let mut nearest: Option<([f32; 3], f32)> = None;
+        for (index, system) in systems.iter().enumerate() {
+            let origin = system.origin();
+            // A look whose image is missing draws nothing in either picture.
+            for (look, _) in system.looks().iter().enumerate().filter(|(_, shader)| shader.is_some()) {
+                let corners = field.vertices(index, system, &lighting, look);
+                for leaf in corners.chunks_exact(per_leaf) {
+                    let middle: [f32; 3] = std::array::from_fn(|axis| leaf.iter().map(|corner| corner.place[axis]).sum::<f32>() / per_leaf as f32);
+                    let away = (0..3).map(|axis| (middle[axis] - origin[axis]).powi(2)).sum::<f32>();
+                    if nearest.is_none_or(|(_, known)| away < known) {
+                        nearest = Some((middle, away));
+                    }
+                }
+            }
+        }
+        let (middle, _) = nearest?;
+        // At scale 1 the fit shows `1 / clip_scale[1]` either side of the
+        // focus vertically (`PreviewCamera::gpu_uniforms`' `fit`).
+        Some((middle, 1.0 / (frame.camera.clip_scale[1] * LEAF_VIEW)))
+    }
+
     /// `out_leaves` (`levels\shared\widgets\outskirts_leaf`), a still at
-    /// two seconds: the leaves start settled and fall on.
+    /// two seconds, looking at its newest leaf ([`leaf_aim`]): the leaves
+    /// start settled and fall on.
     #[test]
     fn halo3_object_leaves_match_the_gl_preview() {
         run_sprite_cases(
             "halo3_object_leaves_match_the_gl_preview",
             GameId::Halo3,
-            &[SpriteCase { model: "levels\\shared\\widgets\\out_leaves", kind: "scenery", keep: &[], force: nothing, time: 2.0 }],
+            &[SpriteCase { model: "levels\\shared\\widgets\\out_leaves", kind: "scenery", keep: &[], force: nothing, time: 2.0, aim: Some(leaf_aim) }],
             &attach,
         );
     }
