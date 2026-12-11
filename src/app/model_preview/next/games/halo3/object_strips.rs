@@ -164,6 +164,9 @@ pub struct Halo3ObjectStrips {
     pub notes: Vec<String>,
 }
 
+/// The particles a carried strip follows: id and place.
+pub(in crate::app::model_preview) type StripTracks<'a> = dyn Fn(&Arc<Gen3StripAt>) -> Vec<(u64, [f32; 3])> + 'a;
+
 impl Halo3ObjectStrips {
     /// Each of `frame`'s strips, and each look of each of its leaf systems,
     /// as its own part of `scene`; `None` with neither.
@@ -231,7 +234,7 @@ impl Halo3ObjectStrips {
     /// The simulations stepped to `frame` (module doc); `tracks` gives the
     /// particles a carried strip follows (`ParticleField::tracks_of`: id and
     /// place), none where the object's particles are not drawn.
-    pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame, tracks: &dyn Fn(&Arc<Gen3StripAt>) -> Vec<(u64, [f32; 3])>) {
+    pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame, tracks: &StripTracks<'_>) {
         let mut state = self.feed.lock();
         let FeedState { strips, leaves, strip_field, leaf_field, onsets, values, bones, shown, time, lighting, cache } = &mut *state;
         values.clear();
@@ -270,7 +273,7 @@ mod tests {
         assert_eq!(LEAF_CORNERS, 2688);
         assert_eq!(LEAF_CORNERS % 3, 0);
         assert_eq!(STRIP_CORNERS % 6, 0);
-        assert!(STRIP_CORNERS > LEAF_CORNERS);
+        const { assert!(STRIP_CORNERS > LEAF_CORNERS) };
     }
 
     /// A feed without the part asked for gives no corners.

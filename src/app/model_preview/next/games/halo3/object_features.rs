@@ -405,6 +405,9 @@ pub fn halo3_bloom_chain(size: [u32; 2], base: u32) -> Halo3BloomChain {
     halo3_bloom_chain_from(size, base, TargetRef::Hdr)
 }
 
+/// (name, mode, target, source, added, scale) of one bloom pass.
+type BloomPassRow = (&'static str, u32, u32, TargetRef, Option<u32>, f32);
+
 /// [`halo3_bloom_chain`] from `source` (the camo bloom source in a frame
 /// whose camo drew with bloom on: `c_player_view::render` blooms what
 /// `camo_bloom_source` left).
@@ -414,7 +417,7 @@ pub fn halo3_bloom_chain_from(size: [u32; 2], base: u32, source: TargetRef) -> H
     let sizes = bloom_level_sizes(size);
     let one = 1.0;
     // (name, mode, target, source, added, scale), in `build`'s order.
-    let passes: [(&'static str, u32, u32, TargetRef, Option<u32>, f32); 11] = [
+    let passes: [BloomPassRow; 11] = [
         ("halo3 bloom small", 0, SMALL, accumulation, None, one),
         ("halo3 bloom tiny", 1, TINY, at(SMALL), None, one),
         ("halo3 bloom mini", 1, MINI, at(TINY), None, one),
@@ -1088,7 +1091,7 @@ pub(in crate::app::model_preview) mod gate {
             // its own unshadowed picture, and the caster's bias measured.
             let mut unshadowed = options.clone();
             unshadowed.shadow = false;
-            let gl_off = shoot(source, &[(shot.clone(), unshadowed)]).remove(0).pixels;
+            let gl_off = shoot(source, &[(shot, unshadowed)]).remove(0).pixels;
             let off_desc = halo3_featured_object_frame(&Halo3ObjectFeatures { self_shadow: false, ..features }, &settings, background, SHOT_SIZE);
             let (ours_off, _) = draw_scene(gpu, &mut caches, &off_desc, &built.scene, &view);
             notes.push(shadow_breakdown(&gl, &gl_off, &ours, &ours_off));

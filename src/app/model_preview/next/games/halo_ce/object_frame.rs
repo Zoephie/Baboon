@@ -873,7 +873,7 @@ mod gate {
     }
 
     /// Vertex `index`'s place with the stepped cloth over the loaded ones.
-    fn expected_place(moved: &[(usize, Vec<([f32; 3], [f32; 3])>)], vertices: &[RenderModelPreviewVertex], index: usize) -> [f32; 3] {
+    fn expected_place(moved: &[crate::app::model_preview::next::games::halo_ce::object_sprites::MovedFlag], vertices: &[RenderModelPreviewVertex], index: usize) -> [f32; 3] {
         for (first, cloth) in moved {
             if (*first..*first + cloth.len()).contains(&index) {
                 return cloth[index - first].0;
@@ -966,7 +966,7 @@ mod gate {
             eprintln!("NOTE {label}: no flare sprite at t={time}: not gated");
             return Ok(false);
         }
-        let gl = shoot(source, &[(shot.clone(), options.clone())]).remove(0).pixels;
+        let gl = shoot(source, &[(shot, options)]).remove(0).pixels;
         let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
         let desc = ce_object_frame(frame.background);
         let mut off = desc.clone();

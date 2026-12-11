@@ -138,6 +138,7 @@ impl H4TracerAt {
 
     /// The strips its shape draws (`TracerDefinition::strips`): the trail
     /// mesh is laid out before any draw says it (OF-H4).
+    #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
     pub(crate) fn strips(&self) -> u32 {
         self.definition.tracer.strips()
     }

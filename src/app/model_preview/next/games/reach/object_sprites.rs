@@ -1305,9 +1305,13 @@ pub(super) mod gate {
         let extra = visible.instances.len() - before;
         let view = View::from_model_camera(&shown.camera, SHOT_SIZE);
         let resolve = flares.as_ref().zip(flare_cut).map(|(flares, cut)| (flares.patches(), flares.result_target(), cut));
-        let (pixels, stats) = draw(gpu, &mut caches, &desc, &built.scene, &visible, &view, resolve);
+        let (pixels, stats) = draw(gpu, &mut caches, &desc, &built.scene, &visible, &view, resolve.as_ref());
         Ok((pixels, stats, extra, notes))
     }
+
+    /// The flare resolve a gate draw runs between segments: the patches,
+    /// the result target and the stage it goes before.
+    type GateResolve = (Vec<crate::app::model_preview::next::effects::flare_resolve::FlarePatch>, TargetRef, usize);
 
     /// `desc` drawn until its pipelines settle; with `resolve` (the patches,
     /// the result target, the stage it goes before) in two segments.
@@ -1318,13 +1322,13 @@ pub(super) mod gate {
         scene: &Scene,
         visible: &VisibleSet,
         view: &View,
-        resolve: Option<(Vec<crate::app::model_preview::next::effects::flare_resolve::FlarePatch>, TargetRef, usize)>,
+        resolve: Option<&GateResolve>,
     ) -> (Vec<u8>, FrameStats) {
         let targets = SceneTargets::new(gpu, SHOT_SIZE);
-        let resolver = resolve.as_ref().map(|_| FlareResolver::new(gpu).expect("the flare resolve builds"));
+        let resolver = resolve.map(|_| FlareResolver::new(gpu).expect("the flare resolve builds"));
         let mut last = None;
         for _ in 0..8 {
-            let shot = match (&resolve, &resolver) {
+            let shot = match (resolve, &resolver) {
                 (Some((patches, target, cut)), Some(resolver)) => {
                     let cut = (*cut).min(desc.stages.len());
                     let first = FrameDesc { targets: desc.targets.clone(), stages: desc.stages[..cut].to_vec(), shaders: desc.shaders.clone() };

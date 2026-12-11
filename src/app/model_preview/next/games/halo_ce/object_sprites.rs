@@ -229,6 +229,10 @@ pub(in crate::app::model_preview) struct CeObjectSimulations {
     pub frame_lights: Vec<(usize, usize, CeLight)>,
 }
 
+/// A flag's first vertex and its vertices (position, normal) as they
+/// stand at a frame's time.
+pub type MovedFlag = (usize, Vec<([f32; 3], [f32; 3])>);
+
 impl CeObjectSimulations {
     /// Where particles land (`particle_ground`), found once.
     fn ground(&mut self, frame: &ModelGpuFrame) -> f32 {
@@ -237,7 +241,7 @@ impl CeObjectSimulations {
 
     /// `move_ce_flags`: each flag's first vertex and its vertices (position,
     /// normal) as they stand at the frame's time.
-    pub fn move_flags(&mut self, frame: &ModelGpuFrame) -> Vec<(usize, Vec<([f32; 3], [f32; 3])>)> {
+    pub fn move_flags(&mut self, frame: &ModelGpuFrame) -> Vec<MovedFlag> {
         if frame.preview.ce.flags.is_empty() {
             return Vec::new();
         }

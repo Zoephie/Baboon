@@ -839,7 +839,7 @@ mod tests {
         assert_eq!(lane(&near, 0), HOLOGRAM_BLOOM.highlight);
         assert_eq!((curve.pass.vertex, curve.pass.fragment), (vertex, fragment));
         let again = H4HologramCurve::new(3);
-        assert_eq!((again.pass.vertex, again.pass.fragment, again.pass.layout, again.pass.state.clone()), (vertex, fragment, curve.pass.layout, curve.pass.state.clone()), "the pass does not follow the scale");
+        assert_eq!((again.pass.vertex, again.pass.fragment, again.pass.layout, again.pass.state), (vertex, fragment, curve.pass.layout, curve.pass.state.clone()), "the pass does not follow the scale");
         validates(&curve.vertex);
         validates(&curve.fragment);
         let text = wgsl_of(&curve.fragment);

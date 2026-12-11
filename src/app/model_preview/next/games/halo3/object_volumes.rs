@@ -347,6 +347,13 @@ pub(in crate::app::model_preview) mod sprite_gate {
     use crate::core::game::GameId;
     use crate::core::source::TagSource;
 
+    /// A case's change to the frame's stages.
+    pub(in crate::app::model_preview) type StagesFn = Box<dyn Fn(&mut FrameDesc)>;
+    /// A step between the object's draw and the feature's.
+    pub(in crate::app::model_preview) type BetweenFn = Box<dyn Fn(&Gpu, &SceneTargets, &View)>;
+    /// Where a case looks: a focus and a zoom, from the frame.
+    pub(in crate::app::model_preview) type AimFn = fn(&ModelGpuFrame) -> Option<([f32; 3], f32)>;
+
     /// Every sprite feature the GL preview draws, of which a case keeps some.
     pub(in crate::app::model_preview) const SPRITES: [&str; 7] = ["particles", "antennas", "gen3.cheap_emitters", "gen3.flares", "gen3.light_volumes", "gen3.strips", "gen3.screen_effects"];
 
@@ -357,14 +364,14 @@ pub(in crate::app::model_preview) mod sprite_gate {
         /// Its per-frame work (after the object's own bake).
         pub(in crate::app::model_preview) bake: Box<dyn Fn(&ModelGpuFrame)>,
         /// Its stages and targets into the object's frame.
-        pub(in crate::app::model_preview) stages: Box<dyn Fn(&mut FrameDesc)>,
+        pub(in crate::app::model_preview) stages: StagesFn,
         /// The off control's stages (none: the object's frame alone).
-        pub(in crate::app::model_preview) off_stages: Option<Box<dyn Fn(&mut FrameDesc)>>,
+        pub(in crate::app::model_preview) off_stages: Option<StagesFn>,
         /// How many of its things drew at the last bake (0 fails the case).
         pub(in crate::app::model_preview) drawn: Box<dyn Fn() -> usize>,
         /// A step between the object's draw and the feature's (the flares'
         /// CPU count of the drawn depth), given the targets of the draw.
-        pub(in crate::app::model_preview) between: Option<Box<dyn Fn(&Gpu, &SceneTargets, &View)>>,
+        pub(in crate::app::model_preview) between: Option<BetweenFn>,
         pub(in crate::app::model_preview) notes: Vec<String>,
     }
 
@@ -389,7 +396,7 @@ pub(in crate::app::model_preview) mod sprite_gate {
         /// orbited (the model's space) and the zoom (times the fit); none
         /// fits the whole object. A feature too small to see in the
         /// object's fit (Halo 3's leaves) is looked at where it is.
-        pub(in crate::app::model_preview) aim: Option<fn(&ModelGpuFrame) -> Option<([f32; 3], f32)>>,
+        pub(in crate::app::model_preview) aim: Option<AimFn>,
     }
 
     /// The case's GL picture and the feature-on, feature-off and turned
@@ -445,13 +452,13 @@ pub(in crate::app::model_preview) mod sprite_gate {
     }
 
     /// Whether two pixels agree within the gates' tolerance.
-    fn agrees(a: &[u8; 4], b: &[u8; 4]) -> bool {
-        a.iter().zip(b).all(|(x, y)| f32::from(x.abs_diff(*y)) / 255.0 <= TOLERANCE)
+    fn agrees(a: [u8; 4], b: [u8; 4]) -> bool {
+        a.iter().zip(b).all(|(x, y)| f32::from(x.abs_diff(y)) / 255.0 <= TOLERANCE)
     }
 
     /// How many pixels of `a` and `b` disagree.
     fn disagreeing(a: &[u8], b: &[u8]) -> usize {
-        a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()).filter(|(x, y)| !agrees(x, y)).count()
+        a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()).filter(|(x, y)| !agrees(**x, **y)).count()
     }
 
     /// The drawn pixels (either picture off the background) where `wgpu`
@@ -462,7 +469,7 @@ pub(in crate::app::model_preview) mod sprite_gate {
         let mut count = 0;
         let mut bounds: Option<[usize; 4]> = None;
         for (index, (a, b)) in gl.as_chunks::<4>().0.iter().zip(wgpu.as_chunks::<4>().0.iter()).enumerate() {
-            if (drawn(a) || drawn(b)) && !agrees(a, b) {
+            if (drawn(a) || drawn(b)) && !agrees(*a, *b) {
                 count += 1;
                 let (x, y) = (index % width, index / width);
                 bounds = Some(bounds.map_or([x, y, x, y], |[x0, y0, x1, y1]| [x0.min(x), y0.min(y), x1.max(x), y1.max(y)]));
@@ -676,17 +683,17 @@ pub(in crate::app::model_preview) mod sprite_gate {
         let mut sum = [0f64; 3];
         let pixels = texels(gl_on).iter().zip(texels(gl_off)).zip(texels(with)).zip(texels(without));
         for (((on, off), ours), base) in pixels {
-            let gl_moved = !agrees(on, off);
-            let ours_moved = !agrees(ours, base);
+            let gl_moved = !agrees(*on, *off);
+            let ours_moved = !agrees(*ours, *base);
             split.gl_changed += usize::from(gl_moved);
             split.ours_changed += usize::from(ours_moved);
             split.both_changed += usize::from(gl_moved && ours_moved);
-            if agrees(on, ours) {
+            if agrees(*on, *ours) {
                 continue;
             }
             if gl_moved {
                 split.on_feature += 1;
-                split.inherited += usize::from(!agrees(off, base));
+                split.inherited += usize::from(!agrees(*off, *base));
                 split.ours_unchanged += usize::from(!ours_moved);
                 for ((total, mine), theirs) in sum.iter_mut().zip(&ours[..3]).zip(&on[..3]) {
                     *total += f64::from(*mine) - f64::from(*theirs);
@@ -799,7 +806,7 @@ pub(in crate::app::model_preview) mod sprite_gate {
         for y in (0..height).step_by(PUSH_STRIDE) {
             for x in (0..width).step_by(PUSH_STRIDE) {
                 let index = y * width + x;
-                if agrees(&gl_on[index], &gl_off[index]) || agrees(&with[index], &without[index]) {
+                if agrees(gl_on[index], gl_off[index]) || agrees(with[index], without[index]) {
                     continue;
                 }
                 let (Some(gl), Some(ours)) = (best_offset(gl_off, gl_on, width, x, y), best_offset(without, with, width, x, y)) else {

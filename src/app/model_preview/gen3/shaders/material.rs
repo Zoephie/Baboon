@@ -34,6 +34,7 @@ impl Gen3Texture {
     /// One of the engine's own textures: `image` as it is, linear, its mips
     /// generated, no sampler asked for and no frames.
     #[cfg(test)]
+    #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
     pub(crate) fn plain(uniform: impl Into<String>, image: Arc<Image>) -> Self {
         Self::sampled(uniform, image, ImageTexels::Linear, None, None)
     }

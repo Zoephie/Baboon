@@ -422,6 +422,7 @@ impl H4FlareAt {
     }
 
     /// The rule OF-H4's GPU resolve follows for this flare.
+    #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
     pub(crate) fn occlusion_rule(&self) -> H4OcclusionRule {
         let flags = self.flare.flags;
         H4OcclusionRule {
@@ -431,11 +432,13 @@ impl H4FlareAt {
         }
     }
 
+    #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
     pub(crate) fn reflection_count(&self) -> usize {
         self.flare.reflections.len()
     }
 
     /// Reflection `reflection`'s image, by `images` place.
+    #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
     pub(crate) fn reflection_image(&self, reflection: usize) -> Option<usize> {
         self.flare
             .reflections
@@ -446,6 +449,7 @@ impl H4FlareAt {
     /// `lens_flare_render_internal`'s reflections at opacity 1, each by its
     /// place (OF-H4: the GPU applies the opacity chain; `object_flares::occluded`
     /// is its CPU twin, gated against `draws`).
+    #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
     pub(crate) fn reflection_draws(
         &self,
         values: Option<&FunctionValues>,

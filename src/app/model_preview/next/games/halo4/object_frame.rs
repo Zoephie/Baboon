@@ -1153,7 +1153,7 @@ mod tests {
         let frame = h4_object_frame([0.0; 3]);
         assert_eq!(frame.targets.len() as u32, OBJECT_FRAME_TARGETS);
         let named = |name: &'static str| StageDesc { name, ..StageDesc::default() };
-        let mut stages = frame.stages.clone();
+        let mut stages = frame.stages;
         insert_after(&mut stages, "albedo", vec![named("shadow a"), named("shadow b")]);
         insert_after(&mut stages, "static lighting", vec![named("lights")]);
         insert_before(&mut stages, "composite", vec![named("bloom")]);

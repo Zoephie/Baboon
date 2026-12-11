@@ -1082,7 +1082,7 @@ mod tests {
         assert_eq!(over.bias, crate::app::model_preview::next::gpu::pipeline::DepthBiasKey::NONE);
         let based = camo_state(false, true);
         assert_eq!(based.bias.state().constant, CAMO_DEPTH_BIAS);
-        assert!(CAMO_DEPTH_BIAS > 0, "toward the eye in reversed depth");
+        const { assert!(CAMO_DEPTH_BIAS > 0, "toward the eye in reversed depth") };
         assert_ne!(camo_state(true, false).cull, over.cull);
         let depth = camo_depth_state(false);
         assert!(depth.depth_write && depth.write_mask == [0; 4]);

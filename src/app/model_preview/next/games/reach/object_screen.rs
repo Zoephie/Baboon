@@ -104,10 +104,9 @@ impl CompositeValues {
     /// settings, the noise's parameters and offset.
     pub fn floats(&self, bloomed: bool) -> Vec<f32> {
         let mut out = Vec::with_capacity(16 + 12);
+        // Column by column, as the shader's matrix reads them.
         for column in 0..4 {
-            for row in 0..4 {
-                out.push(self.hue[row][column]);
-            }
+            out.extend(self.hue.iter().map(|row| row[column]));
         }
         out.extend([self.gamma, self.view_scale, REACH_DARK_MULTIPLIER, if bloomed { 1.0 } else { 0.0 }]);
         out.extend(self.noise_params);

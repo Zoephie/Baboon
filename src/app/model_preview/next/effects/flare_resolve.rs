@@ -117,7 +117,7 @@ pub struct FlareCounts {
 impl FlareCounts {
     /// The gen3 games' share (`sprite_occlusion_late`): passed over total,
     /// none when no sample is on screen.
-    pub fn share(&self) -> Option<f32> {
+    pub fn share(self) -> Option<f32> {
         (self.total > 0).then(|| self.passed as f32 / self.total as f32)
     }
 }

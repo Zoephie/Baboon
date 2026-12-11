@@ -782,7 +782,7 @@ mod kit {
         let mut options = ShotOptions::new(GameId::Halo4);
         options.dropped = PLAIN_DROPPED.iter().filter(|name| **name != "h4.tracers").map(|name| (*name).to_owned()).collect();
         let loaded = shot_frame(&source, &shot, &options);
-        let rest = loaded.frame.clone();
+        let rest = loaded.frame;
         let trailing = rest.preview.h4.tracers.iter().filter(|at| at.trails()).count();
         eprintln!("NOTE {NAME}: {} tracers, {trailing} trailing", rest.preview.h4.tracers.len());
         if trailing == 0 {
@@ -845,7 +845,7 @@ mod kit {
                 twin.register(&mut caches.shaders);
                 let (exact, _) = draw_scene(gpu, &mut caches, &desc, &built.scene, &with(twin.instances()), &view);
                 let both: Vec<usize> = {
-                    let mut pixels = trail.clone();
+                    let mut pixels = trail;
                     pixels.extend(changed(&bare, &exact));
                     pixels.sort_unstable();
                     pixels.dedup();

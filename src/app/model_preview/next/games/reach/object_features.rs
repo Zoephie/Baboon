@@ -1272,7 +1272,7 @@ mod tests {
         assert!(!frame.shaders.is_empty(), "the chain's shaders go with the frame");
         // The screen effects' composite takes the full-screen one's place,
         // after the bloom chain (the control: without, the full-screen one).
-        let screened = reach_object_frame_with(ShaderId(9), [0.1, 0.2, 0.3], &ObjectFrameLayout { screen: true, ..layout.clone() });
+        let screened = reach_object_frame_with(ShaderId(9), [0.1, 0.2, 0.3], &ObjectFrameLayout { screen: true, ..layout });
         let last = screened.stages.last().expect("a composite");
         assert_eq!((last.name, last.entry), ("composite", super::super::object_screen::SCREEN_COMPOSITE));
         assert!(matches!(last.kind, StageKind::Draw));

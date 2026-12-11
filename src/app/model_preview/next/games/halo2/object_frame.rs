@@ -1038,6 +1038,10 @@ fn h2_object_particles(frame: &ModelGpuFrame, taken: &[bool]) -> Option<Particle
     Some(set)
 }
 
+/// A shown gel light: the light, its gel's projection, its gel slot and
+/// whether it has a specular colour.
+type LitGelLight = (Dx9Light, [[f32; 4]; 4], usize, bool);
+
 impl H2ObjectScene {
     /// The model, and the sprites' slots when the scene has them (the
     /// screen quad's stages name their own instance).
@@ -1081,7 +1085,7 @@ impl H2ObjectScene {
     /// Each gel light slot's light this frame, its frustum's rows, its draws
     /// and whether it has a specular colour (`draw_h2_gel_lights`: shown,
     /// on, `has_specular` before `overbrighten`); `None` where it is out.
-    fn lit_gel_lights(&self, frame: &ModelGpuFrame) -> Vec<Option<(Dx9Light, [[f32; 4]; 4], usize, bool)>> {
+    fn lit_gel_lights(&self, frame: &ModelGpuFrame) -> Vec<Option<LitGelLight>> {
         let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
         let mut onsets = self.onsets.lock().unwrap_or_else(PoisonError::into_inner);
         self.gel_lights
@@ -2919,7 +2923,7 @@ pub(super) mod tests {
                     bloom_misses(model, BloomMisses { gpu, caches: &mut caches, desc: &desc, built: &built, view: &view, input: &input, ours: &ours, changed: &changed, selfibloomination, stepped });
                 }
                 // The frame with the bloom off against the GL preview's.
-                let gl_off = shoot(source, &[(look.clone(), off_options)]).remove(0).pixels;
+                let gl_off = shoot(source, &[(look, off_options)]).remove(0).pixels;
                 let off_desc = h2_object_frame_with(frame.background, built.options, &H2FrameFeatures { bloom: None, ..features });
                 let (ours_off, _) = draw_scene(gpu, &mut caches, &off_desc, &built, &view);
                 let background = frame.background.map(|channel| (channel * 255.0).round() as u8);

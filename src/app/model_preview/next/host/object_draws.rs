@@ -210,6 +210,9 @@ pub(in crate::app::model_preview) fn rebuilds_every_frame(frame: &ModelGpuFrame)
     route(&frame.preview) == ObjectRoute::HaloCe && !frame.preview.ce.flags.is_empty() && draws_game_passes(frame)
 }
 
+/// The object's draws and the notes on what they leave out.
+pub(in crate::app::model_preview) type ObjectDraws = (Vec<Arc<dyn ObjectDraw>>, Vec<String>);
+
 /// The draws for `frame`, in order, and the notes of what was left out: the
 /// game's object frame then SW-2's helpers over it, or the plain look (a
 /// game frame that does not build, or builds no part, falls back to the
@@ -221,7 +224,7 @@ pub(in crate::app::model_preview) fn build_object_draws(
     source: Option<&TagSource>,
     frame: &ModelGpuFrame,
     previous: &[Arc<dyn ObjectDraw>],
-) -> Result<(Vec<Arc<dyn ObjectDraw>>, Vec<String>), String> {
+) -> Result<ObjectDraws, String> {
     let mut notes = Vec::new();
     let game = match game_draw(source, frame, previous) {
         Some(Ok(draw)) if draw.scene().meshes.first().is_some_and(|mesh| !mesh.desc.parts.is_empty()) => Some(draw),
@@ -725,7 +728,7 @@ mod tests {
         plain.game_shaders = !plain.game_shaders;
         assert_ne!(scene_key(&plain, true), key, "Game Shaders rebuilds");
         assert_ne!(scene_key(&frame, false), key, "a source given or taken rebuilds");
-        let mut wire = frame.clone();
+        let mut wire = frame;
         wire.render_mode = ModelRenderMode::Wireframe;
         assert_ne!(scene_key(&wire, true), key, "another look rebuilds");
     }
@@ -749,7 +752,7 @@ mod tests {
         let mut unresolved = frame.clone();
         unresolved.textures = None;
         assert!(!draws_game_passes(&unresolved));
-        let mut chimp = frame.clone();
+        let mut chimp = frame;
         Arc::make_mut(&mut chimp.preview).game = None;
         assert!(!draws_game_passes(&chimp));
     }
@@ -776,7 +779,7 @@ mod tests {
         let halo4 = as_game(&frame, GameId::Halo4);
         assert_eq!(feature_key(&halo4), Some(FeatureKey::Halo4(H4ObjectFeatures::of(&halo4))));
         assert_eq!(feature_key(&as_game(&frame, GameId::Halo3)), None, "Halo 3 decides per frame");
-        let mut off = reach.clone();
+        let mut off = reach;
         off.game_shaders = false;
         assert_eq!(feature_key(&off), None, "no game passes, no features");
         for game in [GameId::HaloReach, GameId::Halo4] {
@@ -786,7 +789,7 @@ mod tests {
             bloom.bloom = !bloom.bloom;
             assert_ne!(feature_key(&bloom), feature_key(&base), "{game:?}: the bloom is a build-time feature");
             assert_ne!(scene_key(&bloom, true), key);
-            let mut moved = base.clone();
+            let mut moved = base;
             moved.time += 3.0;
             assert_eq!(scene_key(&moved, true), key, "{game:?}: time alone does not rebuild");
         }
