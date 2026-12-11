@@ -6,9 +6,16 @@
 //! - A sky is a scenery object; during the visibility pass sky objects found
 //!   in visible clusters go to the frame's sky list, and only `skies[0]` is
 //!   drawn (`c_visibility_collection::expand_sky_object`, Ares
-//!   `visibility_collection_objects.cpp:156-169, 240`). The cluster's sky is
-//!   the zone set's visible sky index, or its own `scenario sky index` where
-//!   no PVS is stored (E-D's `PortalGraph::visible_sky`).
+//!   `visibility_collection_objects.cpp:156-169, 240`; MCC the same:
+//!   `collect_objects_and_lights_from_regions` `0x180252100` lists source-4
+//!   (sky) noncollideable objects in a camera collection, and
+//!   `submit_and_render_sky` `0x1802B193C` adds `skies[0]` with radius
+//!   999999). A sky object sits only in the clusters whose **attached** sky
+//!   index is its own (`calculate_sky_object_cluster_visibility`, Ares
+//!   `scenario_sky.cpp:144`, replacing its cluster set in
+//!   `objects.cpp:8454`), so `skies[0]` is the attached sky of the first
+//!   walked cluster that has one; the visible sky index plays no part
+//!   ([`visible_sky`], F9-SKYVIS).
 //! - Default lighting (`c_lighting_interface::setup_default_lighting`, MCC
 //!   `0x1802992EC`): the visible sky's render model `default lightprobe
 //!   r/g/b` with the dominant light derived from it
@@ -66,23 +73,19 @@ use crate::app::model_preview::next::scene::bounds::{BoundingSphere, IDENTITY_TR
 use crate::app::model_preview::next::scene::instance::{DrawableTags, FadeRange, Instance, InstanceLighting, PickId};
 use crate::app::model_preview::next::scene::object::{FunctionSlot, ModelId, ObjectInstance, ObjectLighting};
 
-/// The sky of the first visible cluster that has one: the frame's
-/// `skies[0]`, as a `ScenarioModel::skies` index.
+/// The frame's `skies[0]`, as a `ScenarioModel::skies` index: the attached
+/// sky of the first cluster, in the walk's order, that has one. The sky
+/// object lives only in its attached clusters, and the camera collection
+/// keeps the first sky object it meets walking the region's clusters
+/// (`collect_objects_and_lights_from_regions`, MCC `0x180252100`). A
+/// cluster's visible sky index (which tool widens over every cluster that
+/// can see a sky cluster) does not make the sky draw.
 pub fn visible_sky(level: &Level, clusters: &[ClusterReference]) -> Option<u16> {
     let count = level.scenario.skies.len();
-    clusters
-        .iter()
-        .find_map(|c| level.portals.visible_sky(*c).and_then(|s| u16::try_from(s).ok()))
-        .filter(|s| usize::from(*s) < count)
-        .or_else(|| {
-            // No cluster names one (riverworld's spawn): the sky object lives
-            // in the clusters attached to it (Ares `scenario_sky.cpp:144`),
-            // and the walk finds it there like any object of a visible
-            // cluster; the first visible cluster holding one gives skies[0].
-            clusters.iter().find_map(|c| {
-                (0..count).find(|&k| i16::try_from(k).is_ok_and(|k| level.portals.clusters_attached_to_sky(k).contains(c))).and_then(|k| u16::try_from(k).ok())
-            })
-        })
+    clusters.iter().find_map(|c| {
+        let cluster = level.portals.bsp(c.bsp)?.clusters.get(usize::from(c.cluster))?;
+        cluster.attached_sky.and_then(|s| u16::try_from(s).ok()).filter(|s| usize::from(*s) < count)
+    })
 }
 
 /// What a scenario sky lights the level with.
@@ -429,5 +432,89 @@ mod tests {
             assert!(made.iter().any(|m| m.object == index));
         }
         assert_eq!(skies.iter().map(|(_, r)| r.len()).sum::<usize>(), sky_instances.len());
+    }
+
+    /// A kit level loaded as the app loads it, or `None` (skip printed).
+    fn kit_level(path: &str) -> Option<Level> {
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        use blam_tags::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join(format!("{}.scenario", path.replace('\\', "/")));
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return None;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        Some(level_load(&mut provider, path, None, &CreationOptions::default()).expect("the level loads"))
+    }
+
+    /// F9-SKYVIS: riverworld's stored PVS is stale (23 clusters, checksum
+    /// 503976223, against a 26-cluster BSP with import checksum 270403843),
+    /// so the game rebuilds its sky arrays from the BSP: the sky object
+    /// lives in cluster 2 (`scenario sky index` 0), which the walk from the
+    /// first player spawn reaches, and the view's sky is 0. Before the
+    /// engine fix the stale array put it in cluster 1, which no walk from
+    /// the spawn reaches. The control: the same walk without the sky's
+    /// clusters has no sky.
+    #[test]
+    fn riverworld_spawn_sees_its_sky_through_the_rebuilt_attached_cluster() {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::level::debug_frame::walk_projection;
+        use crate::app::model_preview::next::level::scene_build::point3d;
+        use blam_sim::visibility::visibility_collection::{CameraClusterState, VisibilityRules, starting_cluster};
+        use blam_sim::visibility::visibility_portal_activation::PortalActivity;
+        use blam_sim::visibility::visibility_portal_traversal::visibility_build_region;
+        let Some(level) = kit_level("levels\\multi\\riverworld\\riverworld") else { return };
+        let attached = level.portals.clusters_attached_to_sky(0);
+        // The first `player starting locations` element, at eye height
+        // (`LoadedLevel::start_camera`).
+        let camera = FreeCamera { position: point3d([78.09, -56.76, 2.18 + 0.62]), yaw: -1.32, pitch: 0.0, ..FreeCamera::default() };
+        let mut state = CameraClusterState::default();
+        let start = starting_cluster(&level.collision, &level.portals, level.active, camera.position, &mut state).expect("the spawn is in a cluster");
+        let rules = VisibilityRules::for_family(level.scenario.family);
+        let region = visibility_build_region(&level.portals, &rules, &walk_projection(&camera, [1280, 720]), start, &PortalActivity::all_open(&level.portals));
+        let walked: Vec<ClusterReference> = region.clusters.iter().map(|c| c.cluster).collect();
+        let without: Vec<ClusterReference> = walked.iter().copied().filter(|c| !attached.contains(c)).collect();
+        println!(
+            "riverworld: attached to sky 0 {attached:?}, start {start:?}, walked {:?}, sky {:?}, without the attached clusters {:?}",
+            walked.iter().map(|c| c.cluster).collect::<Vec<_>>(),
+            visible_sky(&level, &walked),
+            visible_sky(&level, &without)
+        );
+        assert_eq!(attached, vec![ClusterReference { bsp: 0, cluster: 2 }], "rebuilt from the BSP's own cluster skies");
+        assert!(walked.iter().any(|c| attached.contains(c)), "the spawn's walk reaches the sky's cluster");
+        assert_eq!(visible_sky(&level, &walked), Some(0));
+        assert_eq!(visible_sky(&level, &without), None, "the control: no attached cluster walked, no sky");
+    }
+
+    /// The view's sky follows the attached sky, not the visible one:
+    /// `040_voi`'s valid stored PVS sees sky 0 from clusters the sky object
+    /// does not live in; a walk of only those has no `skies[0]`, and one
+    /// that adds an attached cluster has it.
+    #[test]
+    fn a_visible_sky_alone_does_not_make_the_sky_draw() {
+        let Some(level) = kit_level("levels\\solo\\040_voi\\040_voi") else { return };
+        let mut seen_only = Vec::new();
+        let mut attached = Vec::new();
+        for b in &level.portals.bsps {
+            for (c, cluster) in b.clusters.iter().enumerate() {
+                let r = ClusterReference { bsp: b.index, cluster: c as u16 };
+                if cluster.attached_sky.is_some() {
+                    attached.push(r);
+                } else if cluster.visible_sky.is_some() {
+                    seen_only.push(r);
+                }
+            }
+        }
+        println!("040_voi: {} clusters see a sky without holding one, {} hold one", seen_only.len(), attached.len());
+        assert!(!seen_only.is_empty(), "040_voi has clusters that see a sky they do not hold");
+        assert!(!attached.is_empty());
+        assert_eq!(visible_sky(&level, &seen_only), None);
+        let mut with = seen_only.clone();
+        with.push(attached[0]);
+        let sky = level.portals.bsp(attached[0].bsp).and_then(|b| b.clusters[usize::from(attached[0].cluster)].attached_sky);
+        assert_eq!(visible_sky(&level, &with).map(i16::try_from).and_then(Result::ok), sky);
     }
 }
