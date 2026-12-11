@@ -12,7 +12,8 @@
 //! about when the page closes; its unsaved edits draw in the preview.
 
 use super::*;
-use crate::app::model_preview::hud::HudDetailsTarget;
+use crate::app::model_preview::hud::{HudDetailsTarget, HudPlacementEdit};
+use crate::core::document::{apply::{DeferredOps, UndoStep}, ops::PendingFieldEdit};
 use crate::app::shell::AppAction;
 
 const CHUD: u32 = u32::from_be_bytes(*b"chdt");
@@ -30,6 +31,9 @@ pub(in crate::app) enum HudDetailsCommand {
     Save { kit: KitId, key: String },
     /// Throw away the unsaved edits of the document at `key`.
     Reset { kit: KitId, key: String },
+    /// Write a placement the preview's Edit mode moved into the document
+    /// at `key`, as one step of its undo.
+    Place { kit: KitId, key: String, edits: Vec<PendingFieldEdit>, said: String },
 }
 
 impl Baboon {
@@ -75,7 +79,23 @@ impl Baboon {
             }
             HudDetailsCommand::Reset { kit, key } => {
                 let Some(index) = self.model.kit_index(kit) else { return };
+                // Discarding forgets what the page held for the tag, its
+                // preview among it: a HUD definition's own page keeps its
+                // HUD Preview open, with what was picked, and reads the tag
+                // again as its file has it.
+                let preview = self.views[kit].caches.model_previews.remove(&key);
                 self.discard_tag_changes_keeping_selection(index, &key, ctx);
+                if let Some(preview) = preview {
+                    self.views[kit].caches.model_previews.insert(key, preview);
+                }
+            }
+            HudDetailsCommand::Place { kit, key, edits, said } => {
+                let Some(index) = self.model.kit_index(kit) else { return };
+                let ops = DeferredOps { pending: edits, ..DeferredOps::default() };
+                if self.apply_doc_ops(index, &key, &said, ops, UndoStep::Own).is_some() {
+                    self.invalidate_tag_caches_in(index, &key);
+                    self.model.info(said);
+                }
             }
         }
     }
@@ -134,6 +154,46 @@ pub(in crate::app) fn draw_hud_details_section(
         return;
     };
     let hud = &mut state.hud;
+    // What the preview's Edit mode moved, written into the HUD definition
+    // each comes from; one still opening waits a frame.
+    let mut waiting = Vec::new();
+    for edit in hud.take_placement_edits() {
+        let key = match &edit.target.hud {
+            None => page.key.clone(),
+            Some(path) => match hud.details_documents.get(path) {
+                Some(Ok(key)) => key.clone(),
+                Some(Err(_)) => continue,
+                None => {
+                    cx.send(EditorCommand::HudDetails(HudDetailsCommand::Hold {
+                        kit: kit_id,
+                        preview: page.key.clone(),
+                        path: path.clone(),
+                    }));
+                    waiting.push(edit);
+                    continue;
+                }
+            },
+        };
+        let Some(document) = kit.parsed_tags.get(&key) else {
+            waiting.push(edit);
+            continue;
+        };
+        let edits = placement_field_edits(document.tag(), &edit);
+        if !edits.is_empty() {
+            let said = match (&edit.anchor, edit.origin) {
+                (_, Some(_)) => format!("Moved {}'s origin", edit.name),
+                (Some(anchor), None) if anchor == "parent" => format!("Moved {} back onto its group", edit.name),
+                (Some(anchor), None) => format!("Moved {} onto the {anchor} anchor", edit.name),
+                (None, None) => format!("Moved {}", edit.name),
+            };
+            cx.send(EditorCommand::HudDetails(HudDetailsCommand::Place { kit: kit_id, key, edits, said }));
+            // What it moved is the card's now, so Undo steps it: the press
+            // that began the drag may have picked it.
+            let active_id = egui::Id::unique(("hud_details", scope, &page.key)).with("active");
+            ui.ctx().data_mut(|data| data.insert_temp(active_id, true));
+        }
+    }
+    hud.keep_placement_edits(waiting);
     // The held HUD definitions with unsaved edits draw in place of their
     // files, so the preview shows what the card edits.
     let shown = hud.shown_huds();
@@ -147,6 +207,7 @@ pub(in crate::app) fn draw_hud_details_section(
         })
         .collect();
     hud.set_live(live);
+    let edit_screen = hud.edit_screen();
     let slot = hud.details_slot.take();
     let target = hud.details_target();
     let (Some(slot), Some(target)) = (slot, target) else {
@@ -233,7 +294,14 @@ pub(in crate::app) fn draw_hud_details_section(
         let active_id = section_id.with("active");
         if ctx.input(|input| input.pointer.any_pressed()) {
             let pos = ctx.input(|input| input.pointer.interact_pos());
-            let inside = pos.is_some_and(|pos| slot.clip.intersect(slot.rect).contains(pos) && ctx.layer_id_at(pos) == Some(slot.layer));
+            // In the card, or on the preview's screen in Edit mode, which
+            // moves what the card shows.
+            let layer = ui.layer_id();
+            let inside = pos.is_some_and(|pos| {
+                let at = ctx.layer_id_at(pos);
+                (slot.clip.intersect(slot.rect).contains(pos) && at == Some(slot.layer))
+                    || (edit_screen.is_some_and(|screen| screen.contains(pos)) && at == Some(layer))
+            });
             ctx.data_mut(|data| data.insert_temp(active_id, inside));
             if inside {
                 cx.send(AppAction::FocusKit(kit_id));
@@ -310,27 +378,40 @@ fn draw_details_header(
             }
         });
     });
-    // Discard asks first, under the row.
+    // Discard asks first, in a window in the middle of the screen, so the
+    // card itself never shifts.
     let confirming = ui.ctx().data(|data| data.get_temp::<bool>(confirm_id)).unwrap_or(false);
     if confirming && !dirty {
         ui.ctx().data_mut(|data| data.remove::<bool>(confirm_id));
     } else if confirming {
-        ui.label(
-            RichText::new(format!(
-                "Discard the unsaved changes to {}? This can't be undone, and discards the changes made in its tab too.",
-                crate::core::tag_path::name(&entry.display_path)
-            ))
-            .color(save_error_text()),
+        let name = crate::core::tag_path::name(&entry.display_path);
+        let (mut discard, mut keep) = (false, false);
+        let open = crate::app::ui_kit::window_header::confirm_window(
+            ui.ctx(),
+            "Discard unsaved changes?",
+            "hud_details_confirm_discard",
+            420.0,
+            ButtonIcon::Clear,
+            |ui| {
+                ui.label(RichText::new(format!("Discard the unsaved changes to {name}?")).color(text_dark()));
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("This can't be undone, and discards the changes made in its tab too.")
+                        .color(save_error_text()),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    discard = icon_text_button(ui, ButtonIcon::Clear, "Discard", true).clicked();
+                    keep = ui.button("Keep").clicked();
+                });
+            },
         );
-        ui.horizontal(|ui| {
-            if icon_text_button(ui, ButtonIcon::Clear, "Discard", true).clicked() {
-                cx.send(EditorCommand::HudDetails(HudDetailsCommand::Reset { kit, key: key.to_owned() }));
-                ui.ctx().data_mut(|data| data.remove::<bool>(confirm_id));
-            }
-            if ui.button("Keep").clicked() {
-                ui.ctx().data_mut(|data| data.remove::<bool>(confirm_id));
-            }
-        });
+        if discard {
+            cx.send(EditorCommand::HudDetails(HudDetailsCommand::Reset { kit, key: key.to_owned() }));
+        }
+        if discard || keep || !open || ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            ui.ctx().data_mut(|data| data.remove::<bool>(confirm_id));
+        }
     }
     ui.add_space(4.0);
 }
@@ -390,6 +471,31 @@ pub(in crate::app) fn draw_hud_details_fields(
             draw_selected_fields(ui, &holder, FieldScope { depth: 2, path_prefix: &holder_path }, edit, &[flags]);
         });
     }
+}
+
+/// The field edits that write `edit` into its placement in `tag`: its
+/// anchor first, when it changed, then its offset and origin.
+fn placement_field_edits(tag: &TagFile, edit: &HudPlacementEdit) -> Vec<PendingFieldEdit> {
+    let Some((element, path)) = holder_of(tag, &edit.target)
+        .and_then(|(holder, path)| struct_field(holder, &path, "base"))
+        .and_then(|(base, path)| struct_field(base, &path, "placement data"))
+        .and_then(|(data, path)| block_element(data, &path, "placement data", edit.index))
+    else {
+        return Vec::new();
+    };
+    let field = |name: &str, input: String| {
+        let field = element.field(name)?;
+        Some(PendingFieldEdit { path: crate::core::document::value::append_field_path_for(&path, &field), input })
+    };
+    let point = |[x, y]: [f32; 2]| format!("{x}, {y}");
+    [
+        edit.anchor.clone().and_then(|anchor| field("anchor type", anchor)),
+        field("origin offset", point(edit.offset)),
+        edit.origin.and_then(|origin| field("widget origin", point(origin))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// The struct the target names (a collection, or a widget in one) and its

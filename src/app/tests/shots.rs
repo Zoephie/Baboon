@@ -1288,6 +1288,63 @@ fn app_shots_of_a_hud_preview() {
         h.frame(vec![primary(at, false)]);
         h.idle(10);
     }
+    // `BABOON_SHOT_DRAG` ("x,y,x,y", with a fifth part to shoot before
+    // letting go) drags in Edit mode from one point to the other.
+    if let Ok(drag) = std::env::var("BABOON_SHOT_DRAG") {
+        h.app.views[id].caches.model_previews.get_mut(&key).unwrap().hud.edit_for_shot();
+        h.idle(2);
+        let parts: Vec<f32> = drag.split(',').map(|part| part.trim().parse().unwrap()).collect();
+        let (from, to) = (egui::pos2(parts[0], parts[1]), egui::pos2(parts[2], parts[3]));
+        h.frame(vec![pointer_at(from)]);
+        h.frame(vec![primary(from, true)]);
+        // `BABOON_SHOT_DRAG_SHIFT` holds Shift while it moves.
+        let modifiers = if std::env::var_os("BABOON_SHOT_DRAG_SHIFT").is_some() { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
+        for step in 1..=12 {
+            h.frame(vec![egui::Event::ModifiersChanged(modifiers), pointer_at(from + (to - from) * step as f32 / 12.0)]);
+        }
+        if parts.len() < 5 {
+            h.frame(vec![primary(to, false)]);
+        }
+        h.idle(10);
+        // `BABOON_SHOT_KEYS` ("R,R,SD": an arrow each, S for Shift) nudges.
+        if let Ok(keys) = std::env::var("BABOON_SHOT_KEYS") {
+            for name in keys.split(',') {
+                let (shift, arrow) = name.strip_prefix('S').map_or((false, name), |arrow| (true, arrow));
+                let key = match arrow {
+                    "L" => egui::Key::ArrowLeft,
+                    "R" => egui::Key::ArrowRight,
+                    "U" => egui::Key::ArrowUp,
+                    _ => egui::Key::ArrowDown,
+                };
+                let modifiers = if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
+                h.frame(vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
+                h.idle(3);
+            }
+            h.idle(10);
+        }
+        // `BABOON_SHOT_THEN_TAPS` ("x,y;x,y") clicks after it, in turn.
+        if let Ok(taps) = std::env::var("BABOON_SHOT_THEN_TAPS") {
+            for tap in taps.split(';') {
+                let parts: Vec<f32> = tap.split(',').map(|part| part.trim().parse().unwrap()).collect();
+                let at = egui::pos2(parts[0], parts[1]);
+                h.frame(vec![pointer_at(at)]);
+                h.frame(vec![primary(at, true)]);
+                h.frame(vec![primary(at, false)]);
+                h.idle(5);
+            }
+        }
+        // `BABOON_SHOT_UNDO` presses Ctrl+Z after it.
+        if std::env::var_os("BABOON_SHOT_UNDO").is_some() {
+            h.frame(vec![egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }]);
+            h.idle(10);
+        }
+    }
     // `BABOON_SHOT_WHEEL` ("x,y,points") turns the wheel over a point, as
     // to scroll the sidebar down to the Widgets card.
     if let Ok(scroll) = std::env::var("BABOON_SHOT_WHEEL") {

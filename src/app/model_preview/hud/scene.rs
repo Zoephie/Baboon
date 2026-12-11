@@ -174,6 +174,8 @@ pub(crate) struct HudQuad {
     pub(crate) transform: Affine,
     /// Its origin on the virtual screen.
     pub(crate) origin: [f32; 2],
+    /// How far its origin reaches across its sprite: see `LaidOut::share`.
+    pub(crate) share: [f32; 2],
     /// Its animation's fade.
     pub(crate) alpha: f32,
     pub(crate) colors: [[f32; 4]; 6],
@@ -212,6 +214,19 @@ impl HudScene {
             left + area_width * 0.5 * (1.0 + bent[0]),
             top + area_height * 0.5 * (1.0 + bent[1]),
         ]
+    }
+
+    /// The point of the virtual screen that [`Self::project`] puts at
+    /// `point` of the picture.
+    pub(crate) fn unproject(&self, point: [f32; 2], screen: [f32; 2], flat: bool) -> [f32; 2] {
+        let [left, top, area_width, area_height] = safe_area(screen, &self.curvature);
+        let bent = [
+            2.0 * (point[0] - left) / area_width.max(1e-3) - 1.0,
+            2.0 * (point[1] - top) / area_height.max(1e-3) - 1.0,
+        ];
+        let [x, y] = if flat { bent } else { self.unbend(bent) };
+        let [width, height] = self.curvature.virtual_size;
+        [(x + 1.0) * 0.5 * width, (y + 1.0) * 0.5 * height]
     }
 
     /// Where the curvature takes a point of the safe area, -1 to 1 from
@@ -497,6 +512,7 @@ pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>
                 collection: quad.collection,
                 widget: quad.widget,
                 origin: quad.origin,
+                share: quad.share,
                 shader,
                 image: image_of(&(quad.collection, quad.widget)).cloned().map(|mut image| {
                     // The animation's window, inside the sprite's own.

@@ -8,6 +8,7 @@
 //! A weapon, vehicle or biped page shows the HUDs it references the same
 //! way, beside its Model Preview.
 
+mod drag;
 mod gl;
 pub(crate) mod layout;
 mod panel;
@@ -19,6 +20,6 @@ mod text;
 mod tests;
 
 pub(in crate::app) use panel::{
-    HudDetailsTarget, HudPreviewState, draw_hud_preview, draw_object_hud_preview, has_hud_preview, has_object_huds,
+    HudDetailsTarget, HudPlacementEdit, HudPreviewState, draw_hud_preview, draw_object_hud_preview, has_hud_preview, has_object_huds,
 };
 pub(in crate::app) use sources::may_reference_huds;

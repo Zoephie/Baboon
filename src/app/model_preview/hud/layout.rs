@@ -96,7 +96,7 @@ pub(crate) fn missing(tree: &StateTree, states: &GameStates) -> Vec<String> {
 }
 
 /// The placement for `mode`: the first that covers it, else the first.
-fn placement_for(placements: &[Placement], mode: ScreenMode) -> Option<&Placement> {
+pub(crate) fn placement_for(placements: &[Placement], mode: ScreenMode) -> Option<&Placement> {
     placements
         .iter()
         .find(|placement| placement.modes & mode.bit() != 0)
@@ -136,7 +136,22 @@ pub(crate) fn group_point(collection: &super::read::Collection, mode: ScreenMode
     Some([x, y])
 }
 
-fn scale_of(placement: &Placement) -> [f32; 2] {
+/// The anchors a widget or group can be dropped on in the preview's Edit
+/// mode: the screen's corners, edges and centre, the crosshair and the
+/// motion sensor, as `chud_anchor_type_enum` names them.
+pub(crate) const SNAP_ANCHORS: [&str; 9] = [
+    "top left",
+    "top center",
+    "top right",
+    "center",
+    "bottom left",
+    "bottom center",
+    "bottom right",
+    "crosshair",
+    "motion sensor",
+];
+
+pub(crate) fn scale_of(placement: &Placement) -> [f32; 2] {
     placement.scale.map(|axis| if axis == 0.0 { 1.0 } else { axis })
 }
 
@@ -159,6 +174,18 @@ impl Affine {
 
     /// Squashed down the screen by `squash` toward the line `y` (the 3D
     /// motion sensor's tilt).
+    /// The point that lands on `point`, when the sprite has any size.
+    pub(crate) fn invert(&self, [x, y]: [f32; 2]) -> Option<[f32; 2]> {
+        let [a, b, c] = self.x;
+        let [d, e, f] = self.y;
+        let determinant = a * e - b * d;
+        if determinant.abs() < 1e-9 {
+            return None;
+        }
+        let (x, y) = (x - c, y - f);
+        Some([(e * x - b * y) / determinant, (a * y - d * x) / determinant])
+    }
+
     fn squashed_toward(self, y: f32, squash: f32) -> Self {
         Self {
             y: [self.y[0] * squash, self.y[1] * squash, y + (self.y[2] - y) * squash],
@@ -464,6 +491,10 @@ pub(crate) struct LaidOut {
     pub(crate) transform: Affine,
     /// Its origin, the point it hangs and turns by, on the virtual screen.
     pub(crate) origin: [f32; 2],
+    /// How far its origin reaches across its sprite, per axis: the share
+    /// of its drawn size an origin of 1 moves its pivot from the middle,
+    /// twice over (a sheet's padding left out).
+    pub(crate) share: [f32; 2],
     pub(crate) alpha: f32,
     /// The part of its sprite it shows, when its animation picks one.
     pub(crate) texture: Option<[f32; 4]>,
@@ -584,6 +615,7 @@ pub(crate) fn lay_out(
                     widget: widget_index,
                     transform,
                     origin: transform.apply(pivot),
+                    share: std::array::from_fn(|axis| if size[axis] > 0.0 { reach[axis] / size[axis] } else { 1.0 }),
                     alpha: posed.alpha,
                     texture: posed.texture,
                     extend: extended_edges(widget, placement.map_or([0.0; 2], |placement| placement.origin)),
@@ -712,6 +744,8 @@ mod tests {
             origin,
             offset,
             scale: [0.0, 0.0],
+            index: 0,
+            templated: false,
         }
     }
 

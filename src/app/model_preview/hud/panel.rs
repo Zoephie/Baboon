@@ -12,10 +12,12 @@ use blam_tags::TagFile;
 
 use crate::core::document::ContentStamp;
 
+use super::drag::{Drag, DragKind, Hang};
 use super::layout::{
-    GameStates, Motion, MOST_GRENADES, Values, default_states, group_point, is_count, layer_states, missing, safe_area, shows,
+    GameStates, Motion, MOST_GRENADES, SNAP_ANCHORS, Values, anchor_point, default_states, group_point, is_count, layer_states,
+    missing, placement_for, safe_area, shows,
 };
-use super::read::{HudDefinition, HudGlobals, Layer, ScreenMode, WidgetKind, read_hud_definition, read_hud_globals};
+use super::read::{HudDefinition, HudGlobals, Layer, Placement, ScreenMode, WidgetKind, read_hud_definition, read_hud_globals};
 use super::scene::{HiddenLayers, HudScene, HudSources, Look, SceneSettings, WidgetImage, build_scene, widget_image};
 use super::sources::{HudChoice, SKIN_NAMES, object_huds, resting_values, weapon_of_hud};
 use super::text::HudText;
@@ -172,6 +174,22 @@ pub(in crate::app) struct HudPreviewState {
     /// The widget was picked on the screen: the Widgets pane opens its HUD
     /// and group and scrolls its row into view.
     reveal: bool,
+    /// Edit mode: dragging a widget, group or origin moves it in its HUD
+    /// definition.
+    editing: bool,
+    /// The drag under way in Edit mode.
+    drag: Option<Drag>,
+    /// The last scene drawn, which a drag's first press is measured on.
+    last_scene: Option<Arc<HudScene>>,
+    /// Placements Edit mode moved, for the Details card's side to write.
+    edits: Vec<HudPlacementEdit>,
+    /// Why the last drag in Edit mode moved nothing.
+    notice: Option<String>,
+    /// Where the screen was drawn last pass.
+    screen_rect: Option<Rect>,
+    /// The last press was on the screen, so the arrow keys nudge what is
+    /// picked there.
+    screen_focus: bool,
     /// The Details card's room in the sidebar, which the tag pane fills
     /// once its own drawing is done, as the Model Preview's Materials card.
     pub(in crate::app) details_slot: Option<crate::app::model_preview::material_editor::MaterialSlot>,
@@ -253,6 +271,13 @@ impl Default for HudPreviewState {
             group_picked: None,
             hud_picked: None,
             reveal: false,
+            editing: false,
+            drag: None,
+            last_scene: None,
+            edits: Vec::new(),
+            notice: None,
+            screen_rect: None,
+            screen_focus: false,
             details_slot: None,
             details_height: None,
             details_documents: HashMap::new(),
@@ -294,26 +319,65 @@ pub(in crate::app) struct HudDetailsTarget {
     pub(in crate::app) widget: Option<(&'static str, usize)>,
 }
 
+/// A placement Edit mode moved, for the Details card's side to write into
+/// the HUD definition it comes from.
+#[derive(Debug, Clone)]
+pub(in crate::app) struct HudPlacementEdit {
+    pub(in crate::app) target: HudDetailsTarget,
+    /// Its element of the `placement data` block.
+    pub(in crate::app) index: usize,
+    /// Its new anchor, when it was dropped on another.
+    pub(in crate::app) anchor: Option<String>,
+    pub(in crate::app) offset: [f32; 2],
+    /// Its new origin, when its origin was moved.
+    pub(in crate::app) origin: Option<[f32; 2]>,
+    /// The widget's or group's name, to say what moved.
+    pub(in crate::app) name: String,
+}
+
+/// Where widget `widget` of collection `collection` (or the group itself)
+/// comes from: its HUD definition and its elements there.
+fn target_of(built: &Built, collection: usize, widget: Option<usize>) -> Option<HudDetailsTarget> {
+    let group = built.hud.collections.get(collection)?;
+    let hud = match WEAPON_SLOTS.iter().position(|(_, of)| *of == group.layer) {
+        Some(slot) => Some(built.weapon_huds[slot].clone()?),
+        None => built.hud_path.clone(),
+    };
+    let widget = match widget {
+        Some(widget) => Some(group.widgets.get(widget)?.source),
+        None => None,
+    };
+    Some(HudDetailsTarget { hud, collection: group.source, widget })
+}
+
 impl HudPreviewState {
     /// What the Details card shows: the widget picked, or the group, in the
     /// HUD definition it comes from.
     pub(in crate::app) fn details_target(&self) -> Option<HudDetailsTarget> {
         let built = self.built.as_ref()?;
-        let (collection, widget) = match (self.selected, self.group_picked) {
-            (Some((collection, widget)), _) => (collection, Some(widget)),
-            (None, Some(collection)) => (collection, None),
-            (None, None) => return None,
-        };
-        let group = built.hud.collections.get(collection)?;
-        let hud = match WEAPON_SLOTS.iter().position(|(_, of)| *of == group.layer) {
-            Some(slot) => Some(built.weapon_huds[slot].clone()?),
-            None => built.hud_path.clone(),
-        };
-        let widget = match widget {
-            Some(widget) => Some(group.widgets.get(widget)?.source),
-            None => None,
-        };
-        Some(HudDetailsTarget { hud, collection: group.source, widget })
+        match (self.selected, self.group_picked) {
+            (Some((collection, widget)), _) => target_of(built, collection, Some(widget)),
+            (None, Some(collection)) => target_of(built, collection, None),
+            (None, None) => None,
+        }
+    }
+
+    /// The screen, while Edit mode is on: a press there makes the picked
+    /// widget's HUD definition the one Undo steps, as a press in Details
+    /// does.
+    pub(in crate::app) fn edit_screen(&self) -> Option<Rect> {
+        self.screen_rect.filter(|_| self.editing)
+    }
+
+    /// The placements Edit mode moved since last asked, to write.
+    pub(in crate::app) fn take_placement_edits(&mut self) -> Vec<HudPlacementEdit> {
+        std::mem::take(&mut self.edits)
+    }
+
+    /// Edits that could not be written yet (their HUD definition is still
+    /// opening), to try again next frame.
+    pub(in crate::app) fn keep_placement_edits(&mut self, edits: Vec<HudPlacementEdit>) {
+        self.edits.extend(edits);
     }
 
     /// Every HUD definition the preview shows, by path, but the page's own.
@@ -421,6 +485,10 @@ impl HudPreviewState {
     }
 
     /// For screenshots: the grid, a line every `spacing` virtual pixels.
+    pub(in crate::app) fn edit_for_shot(&mut self) {
+        self.editing = true;
+    }
+
     pub(in crate::app) fn mode_for_shot(&mut self, index: usize) {
         self.mode = MODES[index.min(MODES.len() - 1)].0;
     }
@@ -694,12 +762,10 @@ fn select_grenade(state: &mut HudPreviewState) {
         let selected = state.grenade == Some(index);
         for (suffix, holds) in [("selected", selected), ("unselected", !selected)] {
             let name = format!("{grenade} {suffix}");
-            if holds {
-                state.states.insert(name);
-            } else {
-                state.states.remove(&name);
-            }
-            state.clock_wanted = true;
+            // Only a change restarts the clock: an edit that reads the HUD
+            // again leaves its animations where they are.
+            let changed = if holds { state.states.insert(name) } else { state.states.remove(&name) };
+            state.clock_wanted |= changed;
         }
     }
 }
@@ -826,6 +892,21 @@ fn draw_page(ui: &mut Ui, state: &mut HudPreviewState) {
 }
 
 fn draw_header(ui: &mut Ui, state: &mut HudPreviewState) {
+    let mut editing = state.editing;
+    egui::ComboBox::from_id_salt("hud_preview_edit")
+        .selected_text(if editing { "Edit" } else { "View" })
+        .width(64.0)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut editing, false, "View");
+            ui.selectable_value(&mut editing, true, "Edit");
+        })
+        .response
+        .on_hover_text("View looks at the HUD. Edit drags widgets, widget groups and origins to move them in their HUD definitions.");
+    if editing != state.editing {
+        cancel_drag(state);
+        state.editing = editing;
+        state.notice = None;
+    }
     // An object page with more than one HUD (a vehicle's seats, a weapon's
     // alt state) picks one; a new pick follows its own skin.
     if let Some((_, choices)) = &state.choices
@@ -1015,8 +1096,16 @@ fn write_texts(built: &mut Built, values: &Values) -> HashMap<(usize, usize), Wi
 /// Draws the screen into `rect`; returns the widget under the pointer.
 fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(usize, usize)> {
     let texts = write_texts(state.built.as_mut()?, &state.values);
+    state.screen_rect = Some(rect);
+    let sense = if state.editing { Sense::click_and_drag() } else { Sense::click() };
+    let response = ui.interact(rect, ui.scope_id().with("hud_preview_screen"), sense);
+    if ui.input(|input| input.pointer.any_pressed()) {
+        state.screen_focus = response.hovered();
+    }
+    if state.editing {
+        edit_step(ui, &response, rect, state);
+    }
     let built = state.built.as_ref()?;
-    let response = ui.interact(rect, ui.scope_id().with("hud_preview_screen"), Sense::click());
     let theme = crate::app::model_preview::renderer::preview_background(ui.visuals());
     // The boot-up plays once, then the HUD stands booted.
     let now = ui.input(|input| input.time);
@@ -1055,6 +1144,7 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
         background: state.background.color(theme),
     };
     let scene = Arc::new(build_scene(&sources, &settings));
+    state.last_scene = Some(Arc::clone(&scene));
     // Loops keep drawing; once every `time` animation on screen has
     // finished, the clock settles.
     if scene.moving {
@@ -1073,7 +1163,7 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
 
     let widget_of = |index: usize| (scene.quads[index].collection, scene.quads[index].widget);
     let hovered = response.hover_pos().and_then(|pointer| {
-        (0..scene.quads.len()).rev().find(|index| Rect::from_points(&outline(&scene, rect, *index)).contains(pointer))
+        (0..scene.quads.len()).rev().find(|index| under(&scene, rect, *index, pointer))
     });
     if response.clicked() {
         state.selected = hovered.map(widget_of);
@@ -1181,10 +1271,517 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
     }
     if let Some(index) = hovered
         && Some(widget_of(index)) != state.selected
+        && state.drag.is_none()
     {
         mark_widget(widget_of(index), 1.0);
     }
+    // A drag shows where it could be dropped: a dot on each anchor, and a
+    // box, named, round the one it would join.
+    if let Some(drag) = &state.drag {
+        let screen = [rect.width(), rect.height()];
+        let page = |point: [f32; 2]| {
+            let [x, y] = scene.project(point, screen, drag.flat);
+            rect.min + Vec2::new(x, y)
+        };
+        let mut anchors: Vec<(&str, Pos2)> = Vec::new();
+        if drag.kind != DragKind::Origin {
+            anchors.extend(SNAP_ANCHORS.iter().map(|name| (*name, page(anchor_point(name, &scene.curvature)))));
+            if let Some(group) = drag.group {
+                anchors.push(("parent", page(group.place([0.0, 0.0], &scene.curvature))));
+            }
+        }
+        shadowed(&|nudge, color| {
+            let mut shapes = Vec::new();
+            for (name, at) in &anchors {
+                let at = *at + nudge;
+                if drag.snap == Some(*name) {
+                    shapes.push(egui::Shape::rect_stroke(
+                        Rect::from_center_size(at, Vec2::splat(2.0 * SNAP_DISTANCE)),
+                        3.0,
+                        Stroke::new(2.0, color),
+                        egui::StrokeKind::Middle,
+                    ));
+                    let label = if *name == "parent" { "its group" } else { name };
+                    let galley = painter.layout_no_wrap(label.to_owned(), FontId::proportional(11.0), color);
+                    let corner = at + Vec2::new(-SNAP_DISTANCE, -SNAP_DISTANCE - 3.0 - galley.size().y);
+                    shapes.push(egui::Shape::galley(corner, galley, color));
+                } else {
+                    shapes.push(egui::Shape::circle_filled(at, 2.5, color));
+                }
+            }
+            shapes
+        });
+    }
+    // In Edit mode, a dim dotted line from what is picked (or dragged)
+    // back to the point its offset is measured from, ringed: its anchor,
+    // its group's point, or the anchor a drag would join.
+    if state.editing
+        && let Some((from, to, flat)) = offset_line(state, built, &scene)
+    {
+        let screen = [rect.width(), rect.height()];
+        let page = |point: [f32; 2]| {
+            let [x, y] = scene.project(point, screen, flat);
+            rect.min + Vec2::new(x, y)
+        };
+        let length = page(from).distance(page(to));
+        // Dashes of about 4 points, 4 apart, each bent as the screen is.
+        let steps = ((length / 4.0).ceil() as usize).max(1);
+        let along = |step: usize| {
+            let share = step as f32 / steps as f32;
+            page([from[0] + (to[0] - from[0]) * share, from[1] + (to[1] - from[1]) * share])
+        };
+        let anchor = page(from);
+        shadowed(&|nudge, color| {
+            let stroke = Stroke::new(1.0, color.gamma_multiply(0.55));
+            let mut shapes: Vec<egui::Shape> = (0..steps)
+                .step_by(2)
+                .map(|step| egui::Shape::line_segment([along(step) + nudge, along(step + 1) + nudge], stroke))
+                .collect();
+            shapes.push(egui::Shape::circle_stroke(anchor + nudge, 3.5, stroke));
+            shapes
+        });
+    }
+    // What the drag sets, by the pointer: the offset (and the anchor it
+    // would join), or the origin.
+    if let Some(drag) = &state.drag
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        let group = &built.hud.collections[drag.collection];
+        let base = match drag.widget {
+            Some(widget) => &group.widgets[widget].base,
+            None => &group.base,
+        };
+        if let Some(placement) = base.placements.iter().find(|placement| placement.index == drag.start.index && !placement.templated) {
+            let [x, y] = placement.offset;
+            let mut text = match drag.kind {
+                DragKind::Origin => {
+                    let [u, v] = placement.origin;
+                    format!("origin {u}, {v}\noffset {x}, {y}")
+                }
+                _ => format!("offset {x}, {y}"),
+            };
+            if let Some(anchor) = drag.snap {
+                text.push_str(if anchor == "parent" { "\non its group" } else { "\non " });
+                if anchor != "parent" {
+                    text.push_str(anchor);
+                }
+            }
+            shadowed(&|nudge, color| {
+                let galley = painter.layout_no_wrap(text.clone(), FontId::proportional(11.0), color);
+                vec![egui::Shape::galley(pointer + Vec2::new(16.0, 14.0) + nudge, galley, color)]
+            });
+        }
+    }
+    if state.editing {
+        let near_origin = response.hover_pos().is_some_and(|pointer| origin_under(state, &scene, rect, pointer));
+        let cursor = if state.drag.is_some() {
+            egui::CursorIcon::Grabbing
+        } else if near_origin {
+            egui::CursorIcon::Move
+        } else if hovered.is_some() {
+            egui::CursorIcon::Grab
+        } else {
+            egui::CursorIcon::Default
+        };
+        if cursor != egui::CursorIcon::Default {
+            ui.ctx().set_cursor_icon(cursor);
+        }
+    }
     hovered.map(widget_of)
+}
+
+/// The offset Edit mode shows for what is dragged, else picked: from the
+/// point it is measured from to where the widget's (or group's) origin
+/// is now, on the virtual screen, and whether it draws flat.
+fn offset_line(state: &HudPreviewState, built: &Built, scene: &HudScene) -> Option<([f32; 2], [f32; 2], bool)> {
+    let curvature = &scene.curvature;
+    let origin_of = |collection: usize, widget: usize| {
+        scene.quads.iter().find(|quad| (quad.collection, quad.widget) == (collection, widget)).map(|quad| (quad.origin, quad.flat))
+    };
+    let group_at = |collection: usize| {
+        let group = built.hud.collections.get(collection)?;
+        Some((group_point(group, state.mode, curvature)?, group.base.flat || !state.curved))
+    };
+    if let Some(drag) = &state.drag {
+        let from = match drag.snap {
+            Some("parent") => drag.group?.place([0.0, 0.0], curvature),
+            Some(name) => Hang::anchor(name, curvature).place([0.0, 0.0], curvature),
+            None => drag.hang.place([0.0, 0.0], curvature),
+        };
+        let (to, flat) = match drag.widget {
+            Some(widget) => origin_of(drag.collection, widget)?,
+            None => group_at(drag.collection)?,
+        };
+        return Some((from, to, flat));
+    }
+    match (state.selected, state.group_picked) {
+        (Some((collection, widget)), _) => {
+            let group = built.hud.collections.get(collection)?;
+            let placement = placement_for(&group.widgets.get(widget)?.base.placements, state.mode)?;
+            let hang = if placement.anchor == "parent" {
+                Hang::group(placement_for(&group.base.placements, state.mode), curvature)
+            } else {
+                Hang::anchor(&placement.anchor, curvature)
+            };
+            let (to, flat) = origin_of(collection, widget)?;
+            Some((hang.place([0.0, 0.0], curvature), to, flat))
+        }
+        (None, Some(collection)) => {
+            let group = built.hud.collections.get(collection)?;
+            let placement = placement_for(&group.base.placements, state.mode)?;
+            let (to, flat) = group_at(collection)?;
+            Some((Hang::anchor(&placement.anchor, curvature).place([0.0, 0.0], curvature), to, flat))
+        }
+        (None, None) => None,
+    }
+}
+
+/// How near, in points, a dragged widget or group has to come to an anchor
+/// to join it, and to its origin mark to grab its origin.
+const SNAP_DISTANCE: f32 = 18.0;
+const ORIGIN_GRAB: f32 = 9.0;
+
+/// Quad `index` is under `pointer` and shows: one faded out (the boot-up's
+/// grid once it has played) can't be hovered or grabbed.
+fn under(scene: &HudScene, rect: Rect, index: usize, pointer: Pos2) -> bool {
+    scene.quads[index].alpha > 0.01 && Rect::from_points(&outline(scene, rect, index)).contains(pointer)
+}
+
+/// The picked widget's origin mark is under `pointer`.
+fn origin_under(state: &HudPreviewState, scene: &HudScene, rect: Rect, pointer: Pos2) -> bool {
+    let Some(selected) = state.selected else {
+        return false;
+    };
+    let screen = [rect.width(), rect.height()];
+    scene.quads.iter().filter(|quad| (quad.collection, quad.widget) == selected).any(|quad| {
+        let [x, y] = scene.project(quad.origin, screen, quad.flat);
+        (rect.min + Vec2::new(x, y)).distance(pointer) < ORIGIN_GRAB
+    })
+}
+
+/// The placement a drag moves, as the preview holds it.
+fn placement_mut(built: &mut Built, collection: usize, widget: Option<usize>, index: usize) -> Option<&mut Placement> {
+    let group = built.hud.collections.get_mut(collection)?;
+    let base = match widget {
+        Some(widget) => &mut group.widgets.get_mut(widget)?.base,
+        None => &mut group.base,
+    };
+    base.placements.iter_mut().find(|placement| placement.index == index && !placement.templated)
+}
+
+/// The point of a sprite (0 to 1 across) that `page` takes to `target`,
+/// found by Newton's method from `from`.
+fn sprite_point_at(page: &dyn Fn([f32; 2]) -> [f32; 2], target: [f32; 2], from: [f32; 2]) -> [f32; 2] {
+    const STEP: f32 = 1e-3;
+    let mut point = from;
+    for _ in 0..8 {
+        let at = page(point);
+        let miss = [at[0] - target[0], at[1] - target[1]];
+        if miss[0].abs().max(miss[1].abs()) < 0.01 {
+            break;
+        }
+        let along_u = page([point[0] + STEP, point[1]]);
+        let along_v = page([point[0], point[1] + STEP]);
+        let [a, c] = [(along_u[0] - at[0]) / STEP, (along_u[1] - at[1]) / STEP];
+        let [b, d] = [(along_v[0] - at[0]) / STEP, (along_v[1] - at[1]) / STEP];
+        let determinant = a * d - b * c;
+        if determinant.abs() < 1e-9 {
+            break;
+        }
+        point[0] -= (d * miss[0] - b * miss[1]) / determinant;
+        point[1] -= (a * miss[1] - c * miss[0]) / determinant;
+    }
+    point
+}
+
+/// Puts a drag's placement back as it found it, and ends it.
+fn cancel_drag(state: &mut HudPreviewState) {
+    if let Some(drag) = state.drag.take()
+        && let Some(built) = state.built.as_mut()
+        && let Some(placement) = placement_mut(built, drag.collection, drag.widget, drag.start.index)
+    {
+        *placement = drag.start;
+    }
+}
+
+/// What pressing at `pointer` in Edit mode grabs: the picked widget's
+/// origin mark, the picked group (by any of its widgets, or its mark), or
+/// the widget under it, which it picks.
+fn start_drag(state: &mut HudPreviewState, scene: &HudScene, rect: Rect, pointer: Pos2) -> Option<Drag> {
+    let screen = [rect.width(), rect.height()];
+    let local = [pointer.x - rect.min.x, pointer.y - rect.min.y];
+    let curvature = &scene.curvature;
+    let mode = state.mode;
+    let hovered = (0..scene.quads.len()).rev().find(|index| under(scene, rect, *index, pointer));
+    let origin = origin_under(state, scene, rect, pointer);
+    let built = state.built.as_ref()?;
+    let on_group_mark = state.group_picked.is_some_and(|group| {
+        built.hud.collections.get(group).and_then(|collection| group_point(collection, mode, curvature)).is_some_and(|point| {
+            let flat = built.hud.collections[group].base.flat || !state.curved;
+            let [x, y] = scene.project(point, screen, flat);
+            (rect.min + Vec2::new(x, y)).distance(pointer) < ORIGIN_GRAB
+        })
+    });
+    let (kind, collection, widget) = if origin {
+        let (collection, widget) = state.selected?;
+        (DragKind::Origin, collection, Some(widget))
+    } else if let Some(group) = state.group_picked
+        && (on_group_mark || hovered.is_some_and(|index| scene.quads[index].collection == group))
+    {
+        (DragKind::Group, group, None)
+    } else {
+        let quad = &scene.quads[hovered?];
+        (DragKind::Widget, quad.collection, Some(quad.widget))
+    };
+    let group = built.hud.collections.get(collection)?;
+    let group_placement = placement_for(&group.base.placements, mode);
+    let notice = |text: &str| Some(text.to_owned());
+    let drag = match widget {
+        Some(widget) => {
+            let quad = scene.quads.iter().find(|quad| (quad.collection, quad.widget) == (collection, widget))?;
+            let placement = placement_for(&group.widgets.get(widget)?.base.placements, mode);
+            match placement {
+                None => Err(notice("This widget has no placement to move.")),
+                Some(placement) if placement.templated => {
+                    Err(notice("This widget is placed by its placement template, which other widgets may share: edit that, or clear its template in Details."))
+                }
+                Some(placement) => {
+                    let group_hang = Hang::group(group_placement, curvature);
+                    let hang =
+                        if placement.anchor == "parent" { group_hang } else { Hang::anchor(&placement.anchor, curvature) };
+                    Ok(Drag {
+                        kind,
+                        collection,
+                        widget: Some(widget),
+                        start: placement.clone(),
+                        from: scene.unproject(local, screen, quad.flat),
+                        point: quad.origin,
+                        hang,
+                        group: group_placement.map(|_| group_hang),
+                        sprite: (kind == DragKind::Origin).then_some((quad.transform, quad.share)),
+                        flat: quad.flat,
+                        snap: None,
+                        free: false,
+                        lock: false,
+                    })
+                }
+            }
+        }
+        None => match group_placement {
+            None => Err(notice("This group has no placement of its own: move its widgets one at a time.")),
+            Some(placement) if placement.templated => {
+                Err(notice("This group is placed by its placement template, which other groups may share: edit that, or clear its template in Details."))
+            }
+            Some(placement) => {
+                let flat = group.base.flat || !state.curved;
+                let hang = Hang::anchor(&placement.anchor, curvature);
+                Ok(Drag {
+                    kind,
+                    collection,
+                    widget: None,
+                    start: placement.clone(),
+                    from: scene.unproject(local, screen, flat),
+                    point: hang.place(placement.offset, curvature),
+                    hang,
+                    group: None,
+                    sprite: None,
+                    flat,
+                    snap: None,
+                    free: false,
+                    lock: false,
+                })
+            }
+        },
+    };
+    if kind == DragKind::Widget {
+        state.selected = Some((collection, widget?));
+        state.group_picked = None;
+        state.hud_picked = None;
+        state.reveal = true;
+    }
+    match drag {
+        Ok(drag) => {
+            state.notice = None;
+            Some(drag)
+        }
+        Err(text) => {
+            state.notice = text;
+            None
+        }
+    }
+}
+
+/// The arrow keys, after a press on the screen, move the picked widget (or
+/// group) a unit of its offset each, or ten with Shift, each press a step
+/// of its HUD definition's undo.
+fn nudge(ui: &Ui, state: &mut HudPreviewState) {
+    if !state.screen_focus || ui.ctx().egui_wants_keyboard_input() {
+        return;
+    }
+    const KEYS: [(egui::Key, [f32; 2]); 4] = [
+        (egui::Key::ArrowLeft, [-1.0, 0.0]),
+        (egui::Key::ArrowRight, [1.0, 0.0]),
+        (egui::Key::ArrowUp, [0.0, -1.0]),
+        (egui::Key::ArrowDown, [0.0, 1.0]),
+    ];
+    let mut by = [0.0, 0.0];
+    ui.input_mut(|input| {
+        for (key, step) in KEYS {
+            // Shift first: a plain arrow matches a shifted one too.
+            for shift in [true, false] {
+                let modifiers = if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
+                while input.consume_key(modifiers, key) {
+                    let size = if shift { 10.0 } else { 1.0 };
+                    by = [by[0] + step[0] * size, by[1] + step[1] * size];
+                }
+            }
+        }
+    });
+    if by == [0.0, 0.0] {
+        return;
+    }
+    let (collection, widget) = match (state.selected, state.group_picked) {
+        (Some((collection, widget)), _) => (collection, Some(widget)),
+        (None, Some(collection)) => (collection, None),
+        (None, None) => return,
+    };
+    let mode = state.mode;
+    let Some(built) = state.built.as_mut() else {
+        return;
+    };
+    let Some(group) = built.hud.collections.get(collection) else {
+        return;
+    };
+    let base = match widget {
+        Some(widget) => match group.widgets.get(widget) {
+            Some(widget) => &widget.base,
+            None => return,
+        },
+        None => &group.base,
+    };
+    let name = base.name.clone();
+    let Some(index) = placement_for(&base.placements, mode).map(|placement| (placement.index, placement.templated)) else {
+        state.notice = Some("This has no placement to move.".to_owned());
+        return;
+    };
+    if index.1 {
+        state.notice = Some("This is placed by its placement template, which others may share: edit that, or clear its template in Details.".to_owned());
+        return;
+    }
+    let Some(placement) = placement_mut(built, collection, widget, index.0) else {
+        return;
+    };
+    placement.offset = [placement.offset[0] + by[0], placement.offset[1] + by[1]];
+    let offset = placement.offset;
+    if let Some(target) = target_of(built, collection, widget) {
+        state.notice = None;
+        state.edits.push(HudPlacementEdit { target, index: index.0, anchor: None, offset, origin: None, name });
+    }
+}
+
+/// Edit mode's drags, against the last scene drawn: a press grabs, moving
+/// moves the placement the preview holds (and finds an anchor it could
+/// join), and letting go writes it. Escape puts it back.
+fn edit_step(ui: &Ui, response: &egui::Response, rect: Rect, state: &mut HudPreviewState) {
+    let Some(scene) = state.last_scene.clone() else {
+        return;
+    };
+    let screen = [rect.width(), rect.height()];
+    // Grabbed where it was pressed, not where the drag was first seen.
+    if response.drag_started()
+        && let Some(pointer) = ui.input(|input| input.pointer.press_origin()).or(response.interact_pointer_pos())
+    {
+        cancel_drag(state);
+        state.drag = start_drag(state, &scene, rect, pointer);
+    }
+    let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
+    if state.drag.is_some() && escape {
+        cancel_drag(state);
+        return;
+    }
+    // Escape with nothing dragged lets go of what is picked.
+    if escape && state.drag.is_none() && state.screen_focus && !ui.ctx().egui_wants_keyboard_input() {
+        state.selected = None;
+        state.group_picked = None;
+    }
+    if state.drag.is_none() {
+        nudge(ui, state);
+    }
+    let (Some(drag), Some(built)) = (state.drag.as_mut(), state.built.as_mut()) else {
+        return;
+    };
+    if response.dragged()
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        // Shift keeps to the axis it has moved along most, joining no
+        // anchor; Ctrl joins no anchor and catches no origin.
+        let (shift, ctrl) = ui.input(|input| (input.modifiers.shift, input.modifiers.command));
+        (drag.free, drag.lock) = (ctrl, shift);
+        let press = ui.input(|input| input.pointer.press_origin()).unwrap_or(pointer);
+        let at = scene.unproject([pointer.x - rect.min.x, pointer.y - rect.min.y], screen, drag.flat);
+        drag.snap = None;
+        if drag.kind != DragKind::Origin && !drag.free && !drag.lock {
+            let page = |point: [f32; 2]| {
+                let [x, y] = scene.project(point, screen, drag.flat);
+                Pos2::new(x, y)
+            };
+            let here = page([drag.point[0] + at[0] - drag.from[0], drag.point[1] + at[1] - drag.from[1]]);
+            let current = drag.start.anchor.as_str();
+            let mut nearest: Option<(&'static str, f32)> = None;
+            let mut consider = |name: &'static str, point: [f32; 2]| {
+                let distance = page(point).distance(here);
+                if distance < SNAP_DISTANCE && nearest.is_none_or(|(_, best)| distance < best) {
+                    nearest = Some((name, distance));
+                }
+            };
+            for name in SNAP_ANCHORS {
+                if name != current {
+                    consider(name, anchor_point(name, &scene.curvature));
+                }
+            }
+            if let Some(group) = drag.group
+                && current != "parent"
+            {
+                consider("parent", group.place([0.0, 0.0], &scene.curvature));
+            }
+            drag.snap = nearest.map(|(name, _)| name);
+        }
+        // An origin drag follows the sprite as drawn: the point of it under
+        // where the pointer has taken the mark.
+        let on_sprite = drag.sprite.filter(|_| drag.kind == DragKind::Origin).map(|(sprite, share)| {
+            let page = |[u, v]: [f32; 2]| {
+                let [x, y] = scene.project(sprite.apply([u, v]), screen, drag.flat);
+                [x, y]
+            };
+            let pivot = std::array::from_fn(|axis| 0.5 + drag.start.origin[axis] * 0.5 * share[axis]);
+            let mark = page(pivot);
+            let mark_at = |axis: usize| mark[axis] + if axis == 0 { pointer.x - press.x } else { pointer.y - press.y };
+            let target = [mark_at(0), mark_at(1)];
+            sprite_point_at(&page, target, pivot)
+        });
+        let placement = drag.placement(at, on_sprite, &scene.curvature);
+        if let Some(held) = placement_mut(built, drag.collection, drag.widget, drag.start.index) {
+            *held = placement;
+        }
+    }
+    if response.drag_stopped()
+        && let Some(drag) = state.drag.take()
+        && let Some(built) = state.built.as_mut()
+        && let Some(now) = placement_mut(built, drag.collection, drag.widget, drag.start.index).cloned()
+        && (now.offset != drag.start.offset || now.origin != drag.start.origin || now.anchor != drag.start.anchor)
+        && let Some(target) = target_of(built, drag.collection, drag.widget)
+    {
+        let group = &built.hud.collections[drag.collection];
+        let name = drag.widget.and_then(|widget| group.widgets.get(widget)).map_or(&group.base.name, |widget| &widget.base.name);
+        state.edits.push(HudPlacementEdit {
+            name: name.clone(),
+            target,
+            index: now.index,
+            anchor: (now.anchor != drag.start.anchor).then(|| now.anchor.clone()),
+            offset: now.offset,
+            origin: (drag.kind == DragKind::Origin).then_some(now.origin),
+        });
+    }
 }
 
 /// A guide around `bounds`, a rectangle of the screen `rect`. Curved, it is
@@ -1307,6 +1904,12 @@ fn draw_footer(ui: &mut Ui, state: &HudPreviewState, hovered: Option<(usize, usi
         text.push_str(&collection.base.name);
         text.push_str(" › ");
         text.push_str(&widget.base.name);
+    }
+    if state.editing {
+        text.push_str("    ");
+        text.push_str(state.notice.as_deref().unwrap_or(
+            "Drag a widget, or a group picked in Widgets, to move it; drag a picked widget's origin mark to move its origin. Esc puts a drag back.",
+        ));
     }
     ui.painter().text(
         rect.left_center() + Vec2::new(8.0, 0.0),

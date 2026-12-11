@@ -110,6 +110,11 @@ pub(crate) struct Placement {
     pub(crate) offset: [f32; 2],
     /// 0 on an axis means 1.
     pub(crate) scale: [f32; 2],
+    /// Its element of its `placement data` block.
+    pub(crate) index: usize,
+    /// It comes from a placement template another tag holds, which other
+    /// widgets may share: the preview's Edit mode leaves it be.
+    pub(crate) templated: bool,
 }
 
 /// How a widget is shaded: its shader type and what feeds its inputs.
@@ -568,13 +573,15 @@ fn read_states_element(element: TagStruct<'_>) -> States {
     }
 }
 
-fn read_placement(element: TagStruct<'_>) -> Placement {
+fn read_placement(element: TagStruct<'_>, index: usize, templated: bool) -> Placement {
     Placement {
         modes: flag_bits(element, "window state"),
         anchor: enum_name(element, "anchor type"),
         origin: point(element, "widget origin"),
         offset: point(element, "origin offset"),
         scale: point(element, "widget scale"),
+        index,
+        templated,
     }
 }
 
@@ -711,9 +718,10 @@ fn read_base(reader: &TagReader, holder: TagStruct<'_>) -> Base {
             match template {
                 Some(template) => elements(template.root(), "placement data")
                     .into_iter()
-                    .map(read_placement)
+                    .enumerate()
+                    .map(|(index, element)| read_placement(element, index, true))
                     .collect(),
-                None => own.into_iter().map(read_placement).collect(),
+                None => own.into_iter().enumerate().map(|(index, element)| read_placement(element, index, false)).collect(),
             }
         })
         .unwrap_or_default();
