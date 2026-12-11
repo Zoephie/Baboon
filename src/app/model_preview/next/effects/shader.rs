@@ -20,7 +20,9 @@
 //!   ..)`), with the corner's depth along the view (`m_depth`); the fragment
 //!   stage's `compute_normalized_distortion` divides by the interpolated
 //!   depth, as the game's does (the GL preview projects the sides instead,
-//!   `screen_lean`).
+//!   `screen_lean`, and since F7-DIST mixes the push with them in pixels
+//!   before making it frame widths and heights, as this does:
+//!   `the_distortion_push_is_the_games_on_both_sides_in_the_object_view`).
 //! - The soft fade's `view_depth` reads the frame's depth through the view's
 //!   own clip z and w along its forward axis ([`depth_terms`]), so it holds
 //!   for the level's direct depth and for the object view's GL form alike.
@@ -727,6 +729,77 @@ mod tests {
                 assert_eq!(standard, 0.0, "a centred object view's projection[1][1] is nothing");
             }
         }
+    }
+
+    /// A distortion's push in the object view as our program computes it
+    /// (`compute_normalized_distortion`: the sides' view-space right and up
+    /// components mixed with the push, times `screen_constants.z` over the
+    /// depth, then made frame widths and heights) and as the GL preview's
+    /// now does (`screen_lean` times the frame's size, mixed, then over the
+    /// size) agree, signs included, at places off the view's centre and for
+    /// sides turned in the screen (F7-DIST). Control: the GL's mix before
+    /// F7-DIST (the half-screen leans themselves) scales a turned side's
+    /// cross terms by the frame's aspect and disagrees; an unturned side
+    /// has none, and agrees with it.
+    #[test]
+    fn the_distortion_push_is_the_games_on_both_sides_in_the_object_view() {
+        use crate::app::model_preview::common::camera::{ModelGpuCamera, clip_position};
+        use crate::app::model_preview::particles::screen_lean;
+        const SIZE: [u32; 2] = [1000, 760];
+        let fit = 300.0;
+        let camera = ModelGpuCamera {
+            center: [1.0, -2.0, 0.5],
+            scale: 1.7,
+            yaw: 0.6,
+            pitch: 0.25,
+            clip_scale: [2.0 * fit / SIZE[0] as f32, 2.0 * fit / SIZE[1] as f32],
+            clip_offset: [0.0, 0.0],
+            depth_scale: 0.02,
+            depth_map: [0.9, -0.1],
+            perspective: 0.08,
+        };
+        let view = View::from_model_camera(&camera, SIZE);
+        let frame = super::super::systems::view_frame_of(&view);
+        let [inverse_width, inverse_height, pixels] = screen_constants(&view);
+        let size = [SIZE[0] as f32, SIZE[1] as f32];
+        let dot3 = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let push = [0.6f32, -0.35];
+        let mut turned_disagreed = 0;
+        for (shift, turn) in [([0.0f32, 0.0f32], 0.0f32), ([0.3, -0.2], 0.7), ([-0.4, 0.25], -2.4)] {
+            // In the screen's plane through the centre, off it.
+            let place: [f32; 3] = std::array::from_fn(|k| camera.center[k] + frame.right[k] * shift[0] + frame.up[k] * shift[1]);
+            let (sin, cos) = turn.sin_cos();
+            let side_u: [f32; 3] = std::array::from_fn(|k| 0.05 * (cos * frame.right[k] + sin * frame.up[k]));
+            let side_v: [f32; 3] = std::array::from_fn(|k| 0.08 * (cos * frame.up[k] - sin * frame.right[k]));
+            // Ours: the WGSL's arithmetic.
+            let depth = dot3(frame.forward, std::array::from_fn(|k| place[k] - frame.eye[k]));
+            let lean = [dot3(frame.right, side_u), dot3(frame.up, side_u), dot3(frame.right, side_v), dot3(frame.up, side_v)];
+            let displacement = push.map(|component| component * pixels);
+            let ours = [
+                (lean[0] * displacement[0] + lean[1] * displacement[1]) / depth * inverse_width,
+                (lean[2] * displacement[0] + lean[3] * displacement[1]) / depth * inverse_height,
+            ];
+            // The GL preview's: `particle_floats`, then `particle.frag`.
+            let [a, b, _, d] = clip_position(&camera, place);
+            let gl_lean = |side: [f32; 3]| screen_lean([a, b, d], clip_position(&camera, std::array::from_fn(|k| place[k] + side[k])));
+            let (u, v) = (gl_lean(side_u), gl_lean(side_v));
+            let (tangent, binormal) = ([u[0] * size[0], u[1] * size[1]], [v[0] * size[0], v[1] * size[1]]);
+            let gl = [(tangent[0] * push[0] + tangent[1] * push[1]) / size[0], (binormal[0] * push[0] + binormal[1] * push[1]) / size[1]];
+            for axis in 0..2 {
+                assert!(ours[axis].abs() > 1e-4, "{turn}: a push to measure on axis {axis}: {ours:?}");
+                assert!((ours[axis] - gl[axis]).abs() <= 1e-3 * ours[axis].abs(), "{turn} at {shift:?}, axis {axis}: ours {ours:?}, the GL's {gl:?}");
+            }
+            // The control: the old mix.
+            let old = [u[0] * push[0] + u[1] * push[1], v[0] * push[0] + v[1] * push[1]];
+            let off = (0..2).map(|axis| (old[axis] - ours[axis]).abs() / ours[axis].abs()).fold(0.0f32, f32::max);
+            if turn == 0.0 {
+                assert!(off < 1e-3, "an unturned side has no cross terms: {old:?} against {ours:?}");
+            } else {
+                assert!(off > 0.05, "{turn}: the old mix should miss by the aspect: {old:?} against {ours:?}");
+                turned_disagreed += 1;
+            }
+        }
+        assert_eq!(turned_disagreed, 2);
     }
 
     /// `view_depth` gives back how far a point lies along the view from the

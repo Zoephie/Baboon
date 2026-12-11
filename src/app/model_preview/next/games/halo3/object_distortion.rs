@@ -18,9 +18,11 @@
 //!   each pixel the distortions leaned reading the copy from where they
 //!   leaned it (`distortion.frag`: `texelFetch` of the full-size target,
 //!   so [`DistortionResolution::Full`]: the apply's bilinear read at a
-//!   pixel's centre is that texel). The GL clears to 0 and discards a zero
-//!   lean; the shared stages clear to the half-float rest and subtract it,
-//!   which is the same field.
+//!   pixel's centre is that texel). Both clear to the half-float rest
+//!   (`setup_targets_distortion`'s `0x00808000`) and subtract it, so a push
+//!   rounds in the target as the game's does, and both read the copy
+//!   bilinear and clamped (`draw_full_window_displacement`'s samplers). Until
+//!   F7-DIST the GL cleared to 0 and read the copy nearest and repeating.
 //! - **Place.** The wgpu frame draws its particle stage after the
 //!   transparents and the shield impact (the featured frame's module doc),
 //!   so the apply follows the particle stage: a shield impact under a
@@ -172,21 +174,45 @@ mod tests {
 /// `screen_constants_hold_for_the_object_view`). The "8 without pass" is
 /// the design, not a loss: the shimmer has no particle-stage pass and the
 /// seven colour systems have no distortion-stage pass (1 + 7).
+///
+/// Round 7 (switch failures 7): the feature changed 27507 wgpu pixels and
+/// matched 93.65% (off 91.03%). Three GL-against-game differences were
+/// found by reading `particle_render.hlsl`, `displacement.hlsl` and Ares
+/// (F7-DIST), each fixed in the GL preview, ours already being the game's:
+/// - the GL read the scene copy nearest and repeating; the game's
+///   `draw_full_window_displacement` samples it bilinear and clamped;
+/// - the GL cleared its `RG16F` target to 0, so a push kept a precision the
+///   game's target, cleared to `0x80 / 0xff`, rounds away (`2^-11` of the
+///   frame, about half a pixel here);
+/// - the GL mixed the push with the sides' half-screen leans, scaling a
+///   turned sprite's cross terms by the frame's aspect;
+///   `compute_normalized_distortion` mixes in pixels and only then divides
+///   by the frame's width and height.
+///
+/// The case now also takes the GL picture without the distortion and
+/// prints the split (`run_sprite_cases_split`): the base's match, the
+/// misses on and off the GL distortion's pixels, and the pushes read off
+/// both sides' pictures. Both sides still draw the target at the frame's
+/// size where the game draws it at half (`_surface_distortion`'s 2.0
+/// divisor): left for its own step.
 #[cfg(all(test, target_os = "macos"))]
 mod gate {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::super::object_features::halo3_object_particles;
-    use super::super::object_volumes::sprite_gate::{Attached, SpriteCase, run_sprite_cases, with_particle_stage};
+    use super::super::object_volumes::sprite_gate::{Attached, SpriteCase, run_sprite_cases_split, with_particle_stage};
     use super::*;
     use crate::app::model_preview::common::camera::eye_position;
     use crate::app::model_preview::common::view::camera_view_frame;
-    use crate::app::model_preview::harness::shot::SHOT_SIZE;
+    use crate::app::model_preview::gen3::pipeline::SKIP_DISTORTION_APPLY;
+    use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, oracle, shoot};
     use crate::app::model_preview::next::camera::View;
     use crate::app::model_preview::next::effects::layer::EffectsLayer;
     use crate::app::model_preview::next::effects::material::distorts;
+    use crate::app::model_preview::next::harness::gl_oracle::from_goldens;
     use crate::core::game::GameId;
+    use crate::core::source::TagSource;
 
     fn nothing(_: &ModelGpuFrame) -> Vec<String> {
         Vec::new()
@@ -233,13 +259,36 @@ mod gate {
         })
     }
 
+    /// Puts the GL preview's `apply_distortions` back when dropped.
+    struct ApplyRestored;
+
+    impl Drop for ApplyRestored {
+        fn drop(&mut self) {
+            SKIP_DISTORTION_APPLY.with(|skip| skip.set(false));
+        }
+    }
+
+    /// The GL picture without the distortion: the same shot with
+    /// `apply_distortions` left out ([`SKIP_DISTORTION_APPLY`]; the shimmer
+    /// draws nothing else), live only: a blessing run would file it under
+    /// the shot's own key, and recorded pictures have none.
+    fn gl_without_the_distortion(source: &TagSource, shot: &Shot, options: &ShotOptions) -> Option<Vec<u8>> {
+        if from_goldens() || oracle::blessing() {
+            return None;
+        }
+        SKIP_DISTORTION_APPLY.with(|skip| skip.set(true));
+        let _restored = ApplyRestored;
+        Some(shoot(source, &[(shot.clone(), options.clone())]).remove(0).pixels)
+    }
+
     #[test]
     fn halo3_object_distortion_matches_the_gl_preview() {
-        run_sprite_cases(
+        run_sprite_cases_split(
             "halo3_object_distortion_matches_the_gl_preview",
             GameId::Halo3,
             &[SpriteCase { model: "objects\\gear\\human\\industrial\\man_cannon_01\\man_cannon_01", kind: "scenery", keep: &["particles"], force: nothing, time: 2.0, yaw: 0.6, aim: None }],
             &attach,
+            Some(&gl_without_the_distortion),
         );
     }
 }

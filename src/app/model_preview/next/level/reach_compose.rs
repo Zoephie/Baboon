@@ -1268,6 +1268,10 @@ mod tests {
             }
             caches.pipelines.wait_idle();
         }
+        // A picture taken before its pipelines arrived is not the frame:
+        // say so rather than compare it (a control once read 14 px under
+        // the full suite's load and none alone).
+        assert!(settled_rounds > 0, "the frame never settled in 40 rounds: {} pipelines pending", caches.pipelines.pending());
         last.expect("at least one round")
     }
 

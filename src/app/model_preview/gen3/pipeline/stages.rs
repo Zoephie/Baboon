@@ -576,6 +576,11 @@ impl Gen3State {
                     {
                         gl.bind_sampler(unit as u32, Some(made));
                         picture_samplers.push((unit as u32, made));
+                    } else if name == gen3::shaders::SCENE_LDR_TEXTURE
+                        && let Some(made) = crate::app::model_preview::gl::texture::gen3_scene_ldr_sampler(gl)
+                    {
+                        gl.bind_sampler(unit as u32, Some(made));
+                        picture_samplers.push((unit as u32, made));
                     }
                 }
                 let group = frame
@@ -975,8 +980,12 @@ impl Gen3State {
                             glow::FRAMEBUFFER,
                             Some(targets.distortion_framebuffer),
                         );
-                        gl.clear_color(0.0, 0.0, 0.0, 0.0);
+                        // `setup_targets_distortion`'s clear, at the rest the
+                        // apply subtracts (F7-DIST: it was 0).
+                        let rest = super::GL_DISTORTION_REST;
+                        gl.clear_color(rest, rest, 0.0, 0.0);
                         gl.clear(glow::COLOR_BUFFER_BIT);
+                        gl.clear_color(0.0, 0.0, 0.0, 0.0);
                         self.draw_sprites(core, game, gl, frame, slot, SpriteStage::Distortions);
                         gl.bind_framebuffer(glow::FRAMEBUFFER, Some(drawing.accumulation_target));
                     }

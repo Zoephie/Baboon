@@ -1615,11 +1615,15 @@ impl Halo3Material {
                     return (gen3_texture(noise, None), binding.sampler_slot);
                 }
                 // `draw_pass`: `scene_ldr_texture` and the material's screen
-                // maps read `behind`, as is (`Gen3Targets` makes it NEAREST).
+                // maps read `behind`. A screen map samples with its own
+                // parameter's sampler, as the game sets it before binding the
+                // extern; `scene_ldr_texture` clamped and bilinear (Ares
+                // `submit_extern_texture`).
                 if let Some(behind) = values.behind
                     && (binding.name == SCENE_LDR_TEXTURE || self.gen3.screen_maps.iter().any(|map| binding.name.ends_with(map.as_str())))
                 {
-                    let texture = MaterialTexture::frame(behind, SamplerState::point_clamp());
+                    let sampler = super::object_screen_shaders::picture_sampler(&self.gen3.textures, &binding.name);
+                    let texture = MaterialTexture::frame(behind, sampler);
                     return ((texture.key, texture.source, texture.sampler), binding.sampler_slot);
                 }
                 let frame = self.animated_frame(&binding.name, values);

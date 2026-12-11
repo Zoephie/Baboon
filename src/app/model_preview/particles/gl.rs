@@ -95,8 +95,14 @@ pub(in crate::app::model_preview) unsafe fn sprite_maps(
 /// How far, in half the screen, a corner's distortion leans toward `reach`:
 /// the two clip positions' difference after the divide. A point at or behind
 /// the eye has no place on the screen, so the lean there is none rather than
-/// a division by zero or a flip through the eye.
-fn screen_lean([a, b, d]: [f32; 3], [x, y, _, w]: [f32; 4]) -> [f32; 2] {
+/// a division by zero or a flip through the eye. Times the frame's size it
+/// is the game's `m_tangent.xy` (or `m_binormal.xy`) times
+/// `screen_constants.z` over the depth, in pixels (`particle.frag` mixes the
+/// push in those, as `compute_normalized_distortion` does).
+pub(in crate::app::model_preview) fn screen_lean(
+    [a, b, d]: [f32; 3],
+    [x, y, _, w]: [f32; 4],
+) -> [f32; 2] {
     const NEAREST: f32 = 1e-6;
     if d <= NEAREST || w <= NEAREST {
         return [0.0; 2];
@@ -221,7 +227,11 @@ impl ParticleGl {
             gl.uniform_1_f32(self.fade.as_ref(), range);
             gl.uniform_4_f32_slice(self.depth.as_ref(), &scene_depth_terms(camera));
             gl.uniform_1_i32(self.albedo.as_ref(), look.albedo as i32);
-            if look.albedo == particles::ParticleAlbedo::FrameDistortion {
+            // Halo 2's frame distortion reads the frame there; a gen3
+            // distortion turns its push into frame widths and heights by it.
+            if look.albedo == particles::ParticleAlbedo::FrameDistortion
+                || look.distortion.is_some()
+            {
                 let mut viewport = [0; 4];
                 gl.get_parameter_i32_slice(glow::VIEWPORT, &mut viewport);
                 let [x, y, width, height] = viewport.map(|value| value as f32);

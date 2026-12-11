@@ -1157,12 +1157,13 @@ impl ReachMaterial {
                     .flatten()
                     .map(|target| MaterialTexture::frame(target, crate::app::model_preview::next::gpu::SamplerState::point_clamp()));
                 // The camo's view of what the object hides (`draw_pass`:
-                // `SCENE_LDR_TEXTURE` reads `behind`, made `NEAREST`).
+                // `SCENE_LDR_TEXTURE` reads `behind`), clamped and bilinear as
+                // the game binds that extern (`submit_extern_texture`).
                 let mask = mask.or_else(|| {
                     (engine_name(&binding.name) == "scene_ldr_texture")
                         .then(|| *self.scene_behind.lock().unwrap_or_else(PoisonError::into_inner))
                         .flatten()
-                        .map(|target| MaterialTexture::frame(target, crate::app::model_preview::next::gpu::SamplerState::point_clamp()))
+                        .map(|target| MaterialTexture::frame(target, crate::app::model_preview::next::gpu::SamplerState::bilinear_clamp()))
                 });
                 // A re-render light's draw: its map (point, clamped) and a
                 // white gel.

@@ -168,8 +168,9 @@ pub(crate) struct H4Light {
     up: [f32; 3],
     only_under: Option<(String, String)>,
     /// The attachment's `primary scale`; the secondary never reaches a light.
+    /// `force always on` only keeps the datum alive while it is off (see
+    /// `lit`), so it is not kept.
     scale_by: String,
-    force_on: bool,
     change_color: Option<usize>,
     /// A weapon on its own: `light_update_active_status` wants `always on
     /// for weapon`.
@@ -259,9 +260,17 @@ impl H4Light {
         if tag.kind == H4LightKind::Directional || (self.lone_weapon && !tag.always_on_for_weapon) {
             return None;
         }
-        // `attachments_update`: it exists only while its scale is on.
+        // While its scale is off a light gives none, `force always on` or
+        // not. `attachments_update` (X360 0x84A4E458) creates the light while
+        // the flag is set or the scale answers, and deletes an unforced one
+        // when the scale stops answering. A forced one lives on, but
+        // `light_update_state` (0x84AC6788) multiplies its intensity by the
+        // scale (datum dword 22, `light_new_attached` 0x84AC4B50) every
+        // update, so its colour is 0; `light_update_active_status`
+        // (0x84AC6B28) leaves it inactive, and `AddDatumLightToDrawList`
+        // skips it as too dark (below).
         let scale = object_value(values, &self.scale_by);
-        if !self.force_on && !self.scale_by.is_empty() && scale <= 0.0 {
+        if !self.scale_by.is_empty() && scale <= 0.0 {
             return None;
         }
         // `light_update_state` (X360 0x84AC6788): the intensity on the
@@ -282,6 +291,14 @@ impl H4Light {
             intensity *= scale;
         }
         let mut color = rgb.map(|channel| channel * intensity);
+        // `AddDatumLightToDrawList` (X360 0x82A27E10) asks
+        // `light_color_too_dark` of the datum's colour (`light_update_state`'s
+        // colour, intensity and scale in) before `MidnightLightFromDefinition`
+        // mixes in the target colour, so an interpolation cannot light a
+        // dark light.
+        if too_dark(color) {
+            return None;
+        }
         // `MidnightLightFromDefinition` (X360 0x83AE3488): every other
         // function runs on `game seconds - (float)creation tick`, mixing
         // units as the code does, at range 1.
@@ -308,10 +325,6 @@ impl H4Light {
         // forward, re-rendering what it lights (`RenderSpotlightInternal`),
         // which is not built; no kit object at rest has one.
         if spot && !tag.screenspace && !tag.physical {
-            return None;
-        }
-        // `AddDatumLightToDrawList` (X360 0x82A27E10).
-        if too_dark(color) {
             return None;
         }
         let (position, forward) = posed_on(self.node, self.position, self.forward, bones);
@@ -566,7 +579,6 @@ pub(crate) fn read_h4_lights(
                     up: place.axes[2],
                     only_under,
                     scale_by: attachment.scale_by.clone(),
-                    force_on: attachment.force_on,
                     change_color: attachment.change_color,
                     lone_weapon,
                     tag: Arc::clone(tag),
@@ -666,11 +678,92 @@ mod tests {
             up: [0.0, 0.0, 1.0],
             only_under: None,
             scale_by: String::new(),
-            force_on: false,
             change_color: None,
             lone_weapon: false,
             tag: Arc::new(tag),
         }
+    }
+
+    /// A constant `value` with no input or range named.
+    fn constant(value: f32) -> H4LightFunction {
+        let mut bytes = [0u8; 32];
+        bytes[0] = 1; // Constant, unranged, scalar graph.
+        bytes[4..8].copy_from_slice(&value.to_le_bytes());
+        bytes[8..12].copy_from_slice(&value.to_le_bytes());
+        H4LightFunction(NamedFunction {
+            input: String::new(),
+            range: String::new(),
+            function: Arc::new(TagFunction::parse(&bytes).unwrap()),
+        })
+    }
+
+    /// A white artistic point of intensity 1 that ends at 5, its cone wide
+    /// open, with no colour interpolation.
+    fn white_point() -> H4LightTag {
+        H4LightTag {
+            kind: H4LightKind::Point,
+            physical: false,
+            color: [1.0; 3],
+            target_color: [1.0; 3],
+            intensity: constant(1.0),
+            end: constant(5.0),
+            start: 1.0,
+            inner: 90.0,
+            outer: constant(180.0),
+            interpolation: None,
+            fade: [0.0; 2],
+            screenspace: true,
+            specular: 0.0,
+            diffuse: 1.0,
+            first_person_only: false,
+            always_on_for_weapon: false,
+        }
+    }
+
+    /// A light whose scale reads 0 gives none, `force always on` or not: the
+    /// game keeps a forced one alive but scales its colour to 0
+    /// (`light_update_state`), and `AddDatumLightToDrawList` skips it. The
+    /// controls: the scale at 1, and a light that names no scale.
+    #[test]
+    fn a_light_gives_none_while_its_scale_reads_0() {
+        let scaled = H4Light {
+            scale_by: "power".to_owned(),
+            ..attached(white_point())
+        };
+        let at = |value: f32| -> FunctionValues { [("power".to_owned(), value)].into_iter().collect() };
+        let eye = [3.0, 0.0, 0.0];
+        assert!(scaled.lit(Some(&at(0.0)), &[[1.0; 3]; 4], None, 0.0, eye).is_none(), "dark at 0");
+        let on = scaled
+            .lit(Some(&at(1.0)), &[[1.0; 3]; 4], None, 0.0, eye)
+            .expect("the control: lit at 1");
+        assert_eq!(on.color, [1.0; 3]);
+        assert!(
+            attached(white_point()).lit(Some(&at(0.0)), &[[1.0; 3]; 4], None, 0.0, eye).is_some(),
+            "the control: no scale, always lit"
+        );
+    }
+
+    /// `AddDatumLightToDrawList` asks whether the datum's colour is too dark
+    /// before the colour interpolation mixes in the target colour: a light
+    /// tinted black by its change colour gives none even though a full
+    /// interpolation would hand it the white target. The control: a white
+    /// change colour, which the interpolation turns wholly to the target.
+    #[test]
+    fn an_interpolation_cannot_light_a_dark_light() {
+        let light = H4Light {
+            change_color: Some(0),
+            ..attached(H4LightTag {
+                target_color: [0.0, 0.0, 1.0],
+                interpolation: Some(constant(1.0)),
+                ..white_point()
+            })
+        };
+        let eye = [3.0, 0.0, 0.0];
+        assert!(light.lit(None, &[[0.0; 3]; 4], None, 0.0, eye).is_none(), "black before the target");
+        let lit = light
+            .lit(None, &[[1.0; 3]; 4], None, 0.0, eye)
+            .expect("the control: a white light");
+        assert_eq!(lit.color, [0.0, 0.0, 1.0], "wholly the target");
     }
 
     /// The forge's white light is a physically correct point that draws

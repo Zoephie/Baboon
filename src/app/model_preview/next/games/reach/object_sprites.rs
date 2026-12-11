@@ -1529,18 +1529,19 @@ pub(super) mod gate {
     }
 
     /// Light volumes: the warthog's headlight beams with `driver_seat_power`
-    /// on, the Forge grav lift's and teleporter's. The teleporter's effect
-    /// attachment is `force always on`, so it runs though its primary scale
-    /// (`teleporter_active`, a Forge import the preview never sets) reads 0:
-    /// Reach's `attachments_update` tests the flag ahead of the function
-    /// (360 tag_debug 0x82B64898). Before F6-RELV both previews gated the
-    /// volumes on the scale alone and drew none of them.
+    /// on, the Forge grav lift's, and the teleporter's with
+    /// `teleporter_active` (a Forge import the preview never sets) on. The
+    /// teleporter's effect attachment is `force always on`, but that only
+    /// keeps the effect from being deleted: `effect_update_object` (360
+    /// tag_debug 0x82EB3128) stops it while its primary scale is off, and a
+    /// stopped effect's volumes do not render, so at 0 neither side draws
+    /// them (F7-FORCE; F6-RELV had drawn them).
     #[test]
     fn reach_object_light_volumes_match_the_gl_preview() {
         let cases = [
             Case { model: "objects\\vehicles\\human\\warthog\\warthog", kind: "vehicle", forced: &[("driver_seat_power", 1.0)], time: None, framed: None },
             Case { model: "objects\\levels\\forge\\ff_grav_lift\\ff_grav_lift", kind: "crate", forced: &[], time: Some(2.0), framed: None },
-            Case { model: "objects\\levels\\forge\\ff_teleporter_sender\\ff_teleporter_sender", kind: "crate", forced: &[], time: Some(2.0), framed: None },
+            Case { model: "objects\\levels\\forge\\ff_teleporter_sender\\ff_teleporter_sender", kind: "crate", forced: &[("teleporter_active", 1.0)], time: Some(2.0), framed: None },
         ];
         gate("reach_object_light_volumes_match_the_gl_preview", GEN3_LIGHT_VOLUMES, &cases, sprites_of(SpriteKinds { volumes: true, ..SpriteKinds::NONE }));
     }

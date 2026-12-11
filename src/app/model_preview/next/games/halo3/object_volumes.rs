@@ -478,6 +478,7 @@ pub(in crate::app::model_preview) mod sprite_gate {
         game: GameId,
         case: &SpriteCase,
         attach: &dyn Fn(&mut Halo3ObjectScene, &ModelGpuFrame) -> Result<Attached, String>,
+        gl_off: Option<&GlOff>,
     ) -> Result<SpriteOutcome, String> {
         let shot = Shot { model: case.model.to_owned(), shaders: true, lights: true, yaw: case.yaw, pitch: 0.25, kind: Some(case.kind.to_owned()) };
         let mut options = ShotOptions::new(game);
@@ -547,6 +548,12 @@ pub(in crate::app::model_preview) mod sprite_gate {
         let off = drawn_match(&gl, &off_picture, background_bytes).1;
         let changed = disagreeing(&ours, &off_picture);
         let misses = missed_box(&gl, &ours, background_bytes);
+        if let Some(gl_off) = gl_off {
+            match gl_off(source, &shot, &options) {
+                Some(gl_without) => notes.extend(split_lines(&gl, &gl_without, &ours, &off_picture, background_bytes)),
+                None => notes.push("no GL picture without the feature (recorded pictures, or a blessing run): no split".to_owned()),
+            }
+        }
         let mut turned = frame.clone();
         turned.camera.yaw += 0.3;
         let turned_view = View::from_model_camera(&turned.camera, SHOT_SIZE);
@@ -569,6 +576,19 @@ pub(in crate::app::model_preview) mod sprite_gate {
         cases: &[SpriteCase],
         attach: &dyn Fn(&mut Halo3ObjectScene, &ModelGpuFrame) -> Result<Attached, String>,
     ) {
+        run_sprite_cases_split(test, game, cases, attach, None);
+    }
+
+    /// [`run_sprite_cases`], each case's misses also split against the GL
+    /// picture without the feature that `gl_off` takes ([`split_lines`]),
+    /// printed with the case's notes.
+    pub(in crate::app::model_preview) fn run_sprite_cases_split(
+        test: &str,
+        game: GameId,
+        cases: &[SpriteCase],
+        attach: &dyn Fn(&mut Halo3ObjectScene, &ModelGpuFrame) -> Result<Attached, String>,
+        gl_off: Option<&GlOff>,
+    ) {
         let Some(source) = kit_source(game) else {
             eprintln!("{test}: kit skipped (no {game:?} kit)");
             return;
@@ -579,7 +599,7 @@ pub(in crate::app::model_preview) mod sprite_gate {
         let mut failures = Vec::new();
         for case in cases {
             let model = case.model;
-            match compare_sprites(gpu, &source, game, case, attach) {
+            match compare_sprites(gpu, &source, game, case, attach, gl_off) {
                 Ok(outcome) => {
                     for note in &outcome.notes {
                         eprintln!("NOTE {model}: {note}");
@@ -620,6 +640,303 @@ pub(in crate::app::model_preview) mod sprite_gate {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// A case's GL picture without its feature, from the shot and options
+    /// its GL picture was taken with (none: not taken).
+    pub(in crate::app::model_preview) type GlOff = dyn Fn(&TagSource, &Shot, &ShotOptions) -> Option<Vec<u8>>;
+
+    /// Where ours misses the GL picture, told apart by the pixels the GL's
+    /// feature changes (F7-DIST, after F6-RELV's Reach `miss_split`): the GL
+    /// picture with and without the feature against ours with and without.
+    #[derive(Debug, Clone, Copy, Default, PartialEq)]
+    pub(in crate::app::model_preview) struct MissSplit {
+        /// Pixels the GL's feature changes (GL with against without).
+        pub(in crate::app::model_preview) gl_changed: usize,
+        /// Pixels our feature changes (ours with against without).
+        pub(in crate::app::model_preview) ours_changed: usize,
+        /// Pixels both change.
+        pub(in crate::app::model_preview) both_changed: usize,
+        /// Misses (ours with against GL with) on the GL feature's pixels.
+        pub(in crate::app::model_preview) on_feature: usize,
+        /// Of those, where the base misses too (GL without against ours without).
+        pub(in crate::app::model_preview) inherited: usize,
+        /// Of those, where our feature left the pixel as it was.
+        pub(in crate::app::model_preview) ours_unchanged: usize,
+        /// Misses off the GL feature's pixels.
+        pub(in crate::app::model_preview) off_feature: usize,
+        /// Of those, where our feature changed the pixel (it reaches where the GL's does not).
+        pub(in crate::app::model_preview) ours_reached: usize,
+        /// The mean step (ours − GL, 8-bit) of the misses on the feature, per channel.
+        pub(in crate::app::model_preview) step: [f64; 3],
+    }
+
+    pub(in crate::app::model_preview) fn miss_split(gl_on: &[u8], gl_off: &[u8], with: &[u8], without: &[u8]) -> MissSplit {
+        let mut split = MissSplit::default();
+        let mut sum = [0f64; 3];
+        let pixels = texels(gl_on).iter().zip(texels(gl_off)).zip(texels(with)).zip(texels(without));
+        for (((on, off), ours), base) in pixels {
+            let gl_moved = !agrees(on, off);
+            let ours_moved = !agrees(ours, base);
+            split.gl_changed += usize::from(gl_moved);
+            split.ours_changed += usize::from(ours_moved);
+            split.both_changed += usize::from(gl_moved && ours_moved);
+            if agrees(on, ours) {
+                continue;
+            }
+            if gl_moved {
+                split.on_feature += 1;
+                split.inherited += usize::from(!agrees(off, base));
+                split.ours_unchanged += usize::from(!ours_moved);
+                for ((total, mine), theirs) in sum.iter_mut().zip(&ours[..3]).zip(&on[..3]) {
+                    *total += f64::from(*mine) - f64::from(*theirs);
+                }
+            } else {
+                split.off_feature += 1;
+                split.ours_reached += usize::from(ours_moved);
+            }
+        }
+        split.step = sum.map(|total| total / split.on_feature.max(1) as f64);
+        split
+    }
+
+    /// How far a push is searched for each way, in pixels.
+    const PUSH_RADIUS: i32 = 16;
+    /// Every this many pixels each way, a push is read.
+    const PUSH_STRIDE: usize = 2;
+    /// A patch whose channels all span less than this (8-bit) is too flat to place.
+    const PUSH_CONTRAST: u8 = 12;
+    /// The most a placed 3×3 patch may differ by, summed over its 27 channels.
+    const PUSH_FIT: u32 = 27 * 3;
+    /// How much worse the best place not next to the best must be.
+    const PUSH_MARGIN: u32 = 27;
+
+    /// A picture's pixels.
+    fn texels(picture: &[u8]) -> &[[u8; 4]] {
+        picture.as_chunks::<4>().0
+    }
+
+    /// Where in `reference` the 3×3 patch of `moved` at (`x`, `y`) came from,
+    /// as an offset in pixels (+y up the rows as read back), within
+    /// [`PUSH_RADIUS`]: none for a flat patch, a poor fit, or a rival place
+    /// nearly as good.
+    fn best_offset(reference: &[[u8; 4]], moved: &[[u8; 4]], width: usize, x: usize, y: usize) -> Option<[i32; 2]> {
+        let height = moved.len() / width;
+        let at = |picture: &[[u8; 4]], x: i64, y: i64| -> Option<[u8; 4]> {
+            (x >= 0 && y >= 0 && (x as usize) < width && (y as usize) < height).then(|| picture[y as usize * width + x as usize])
+        };
+        let (x, y) = (x as i64, y as i64);
+        let (mut low, mut high) = ([u8::MAX; 3], [0u8; 3]);
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let pixel = at(moved, x + dx, y + dy)?;
+                for ((least, most), channel) in low.iter_mut().zip(high.iter_mut()).zip(&pixel[..3]) {
+                    *least = (*least).min(*channel);
+                    *most = (*most).max(*channel);
+                }
+            }
+        }
+        if (0..3).all(|channel| high[channel] - low[channel] < PUSH_CONTRAST) {
+            return None;
+        }
+        let mut costs: Vec<(u32, [i32; 2])> = Vec::new();
+        for oy in -PUSH_RADIUS..=PUSH_RADIUS {
+            for ox in -PUSH_RADIUS..=PUSH_RADIUS {
+                let mut cost = Some(0u32);
+                'patch: for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        let (Some(a), Some(b)) = (at(moved, x + dx, y + dy), at(reference, x + dx + i64::from(ox), y + dy + i64::from(oy))) else {
+                            cost = None;
+                            break 'patch;
+                        };
+                        cost = cost.map(|sum| sum + a[..3].iter().zip(&b[..3]).map(|(p, q)| u32::from(p.abs_diff(*q))).sum::<u32>());
+                    }
+                }
+                if let Some(cost) = cost {
+                    costs.push((cost, [ox, oy]));
+                }
+            }
+        }
+        let &(best, offset) = costs.iter().min_by_key(|(cost, _)| *cost)?;
+        if best > PUSH_FIT {
+            return None;
+        }
+        let rival = costs
+            .iter()
+            .filter(|(_, other)| (other[0] - offset[0]).abs().max((other[1] - offset[1]).abs()) >= 2)
+            .map(|(cost, _)| *cost)
+            .min()
+            .unwrap_or(u32::MAX);
+        (rival >= best.saturating_mul(3) / 2 + PUSH_MARGIN).then_some(offset)
+    }
+
+    /// The pushes each side's feature gave its pixels, read off the pictures
+    /// (each picture with its feature against its own without), at the
+    /// pixels both change where both reads hold.
+    #[derive(Debug, Clone, Copy, Default, PartialEq)]
+    pub(in crate::app::model_preview) struct PushComparison {
+        /// Pixels both pushes were read at.
+        pub(in crate::app::model_preview) read: usize,
+        /// The mean length of the GL's pushes and ours, in pixels.
+        pub(in crate::app::model_preview) gl_length: f64,
+        pub(in crate::app::model_preview) ours_length: f64,
+        /// The mean pushes, `[x, y]` (+y up the rows as read back).
+        pub(in crate::app::model_preview) gl_mean: [f64; 2],
+        pub(in crate::app::model_preview) ours_mean: [f64; 2],
+        /// Where the two are the same to the pixel.
+        pub(in crate::app::model_preview) same: usize,
+        /// Where they lean opposite ways across, and up.
+        pub(in crate::app::model_preview) x_flipped: usize,
+        pub(in crate::app::model_preview) y_flipped: usize,
+    }
+
+    pub(in crate::app::model_preview) fn push_comparison(gl_on: &[u8], gl_off: &[u8], with: &[u8], without: &[u8], width: usize) -> PushComparison {
+        let [gl_on, gl_off, with, without] = [gl_on, gl_off, with, without].map(texels);
+        let height = gl_on.len() / width;
+        let mut out = PushComparison::default();
+        let (mut gl_length, mut ours_length, mut gl_sum, mut ours_sum) = (0f64, 0f64, [0f64; 2], [0f64; 2]);
+        let length = |offset: [i32; 2]| f64::from(offset[0]).hypot(f64::from(offset[1]));
+        for y in (0..height).step_by(PUSH_STRIDE) {
+            for x in (0..width).step_by(PUSH_STRIDE) {
+                let index = y * width + x;
+                if agrees(&gl_on[index], &gl_off[index]) || agrees(&with[index], &without[index]) {
+                    continue;
+                }
+                let (Some(gl), Some(ours)) = (best_offset(gl_off, gl_on, width, x, y), best_offset(without, with, width, x, y)) else {
+                    continue;
+                };
+                out.read += 1;
+                gl_length += length(gl);
+                ours_length += length(ours);
+                gl_sum[0] += f64::from(gl[0]);
+                gl_sum[1] += f64::from(gl[1]);
+                ours_sum[0] += f64::from(ours[0]);
+                ours_sum[1] += f64::from(ours[1]);
+                out.same += usize::from(gl == ours);
+                out.x_flipped += usize::from(gl[0] * ours[0] < 0);
+                out.y_flipped += usize::from(gl[1] * ours[1] < 0);
+            }
+        }
+        let count = out.read.max(1) as f64;
+        out.gl_length = gl_length / count;
+        out.ours_length = ours_length / count;
+        out.gl_mean = gl_sum.map(|total| total / count);
+        out.ours_mean = ours_sum.map(|total| total / count);
+        out
+    }
+
+    /// The split's lines for a case's notes: the base's match, the misses
+    /// told apart ([`miss_split`]) and the pushes compared ([`push_comparison`]).
+    pub(in crate::app::model_preview) fn split_lines(gl_on: &[u8], gl_off: &[u8], with: &[u8], without: &[u8], background: [u8; 3]) -> Vec<String> {
+        let (base_union, base) = drawn_match(gl_off, without, background);
+        let split = miss_split(gl_on, gl_off, with, without);
+        let push = push_comparison(gl_on, gl_off, with, without, SHOT_SIZE[0] as usize);
+        vec![
+            format!("split: the base (GL without the feature against ours without) matches {:.2}% of {base_union} drawn pixels", 100.0 * base),
+            format!(
+                "split: the GL's feature changes {} pixels, ours {}, both {}; misses on the GL feature's pixels {} ({} where the base misses too, {} that ours left unchanged; mean step ours−GL [{:.2}, {:.2}, {:.2}]), off them {} ({} that ours changed)",
+                split.gl_changed,
+                split.ours_changed,
+                split.both_changed,
+                split.on_feature,
+                split.inherited,
+                split.ours_unchanged,
+                split.step[0],
+                split.step[1],
+                split.step[2],
+                split.off_feature,
+                split.ours_reached
+            ),
+            format!(
+                "split: pushes read at {} pixels both change: mean length GL {:.2} px, ours {:.2} px (ours/GL {:.3}); mean GL [{:.2}, {:.2}], ours [{:.2}, {:.2}] (+y up); the same to the pixel at {}; opposite across at {}, up at {}",
+                push.read,
+                push.gl_length,
+                push.ours_length,
+                push.ours_length / push.gl_length.max(1e-9),
+                push.gl_mean[0],
+                push.gl_mean[1],
+                push.ours_mean[0],
+                push.ours_mean[1],
+                push.same,
+                push.x_flipped,
+                push.y_flipped
+            ),
+        ]
+    }
+
+    /// The split counts each miss once: on the GL feature's pixels (where
+    /// the base misses too, and where ours left the pixel unchanged) or off
+    /// them (where ours reached). Controls: ours matching the GL everywhere
+    /// counts no miss; a feature miss over a matching base is not inherited.
+    #[test]
+    fn the_miss_split_tells_the_features_misses_from_the_bases() {
+        let pixels = |list: &[[u8; 4]]| list.concat();
+        // 0: matched, unchanged. 1: the GL's feature changed it, ours too,
+        // missed over a good base. 2: changed by the GL's, missed, its base
+        // missed too and ours unchanged. 3: off the GL's feature, ours
+        // changed it (ours reached). 4: off it, a base miss ours left.
+        let gl_on = pixels(&[[10, 10, 10, 255], [100, 100, 100, 255], [100, 100, 100, 255], [50, 50, 50, 255], [50, 50, 50, 255]]);
+        let gl_off = pixels(&[[10, 10, 10, 255], [20, 20, 20, 255], [20, 20, 20, 255], [50, 50, 50, 255], [50, 50, 50, 255]]);
+        let with = pixels(&[[10, 10, 10, 255], [104, 100, 98, 255], [30, 20, 20, 255], [70, 50, 50, 255], [60, 50, 50, 255]]);
+        let without = pixels(&[[10, 10, 10, 255], [20, 20, 20, 255], [30, 20, 20, 255], [50, 50, 50, 255], [60, 50, 50, 255]]);
+        let split = miss_split(&gl_on, &gl_off, &with, &without);
+        assert_eq!((split.gl_changed, split.ours_changed, split.both_changed), (2, 2, 1));
+        assert_eq!((split.on_feature, split.inherited, split.ours_unchanged), (2, 1, 1));
+        assert_eq!((split.off_feature, split.ours_reached), (2, 1));
+        assert_eq!(split.step, [(4.0 - 70.0) / 2.0, (0.0 - 80.0) / 2.0, (-2.0 - 80.0) / 2.0]);
+        // The control: ours matching everywhere misses nothing.
+        let matched = miss_split(&gl_on, &gl_off, &gl_on, &gl_off);
+        assert_eq!((matched.on_feature, matched.off_feature, matched.inherited), (0, 0, 0));
+    }
+
+    /// A noise picture, every pixel unlike its neighbours.
+    fn noise(width: usize, height: usize) -> Vec<u8> {
+        (0..width * height)
+            .flat_map(|at| {
+                let hash = |salt: u32| ((at as u32).wrapping_mul(2_654_435_761) ^ salt).wrapping_mul(2_246_822_519).rotate_left(13).wrapping_mul(3_266_489_917) >> 24;
+                [hash(1) as u8, hash(2) as u8, hash(3) as u8, 255]
+            })
+            .collect()
+    }
+
+    /// `picture` with each pixel inside `[x0, y0, x1, y1)` read from
+    /// `offset` away.
+    fn pushed(picture: &[u8], width: usize, [x0, y0, x1, y1]: [usize; 4], offset: [i32; 2]) -> Vec<u8> {
+        let mut out = picture.to_vec();
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let from = ((y as i32 + offset[1]) as usize * width + (x as i32 + offset[0]) as usize) * 4;
+                out[(y * width + x) * 4..][..4].copy_from_slice(&picture[from..from + 4]);
+            }
+        }
+        out
+    }
+
+    /// The pushes read back are the ones made: the same push on both sides
+    /// reads the same at every pixel read, with its length and mean. The
+    /// control: ours pushed down where the GL's pushes up reads flipped up at
+    /// every pixel read, never the same.
+    #[test]
+    fn the_push_comparison_reads_the_pushes_made() {
+        let (width, height) = (64, 48);
+        let base = noise(width, height);
+        let region = [20, 16, 44, 32];
+        let gl_on = pushed(&base, width, region, [3, 2]);
+        let near = |got: [f64; 2], want: [f64; 2]| (got[0] - want[0]).abs() < 0.2 && (got[1] - want[1]).abs() < 0.2;
+        let same = push_comparison(&gl_on, &base, &gl_on, &base, width);
+        assert!(same.read > 20, "pushes read at {} pixels", same.read);
+        assert_eq!(same.same, same.read, "the same pictures read the same");
+        assert!((same.gl_length - 13f64.sqrt()).abs() < 0.2, "{same:?}");
+        assert!(near(same.gl_mean, [3.0, 2.0]) && same.ours_mean == same.gl_mean, "{same:?}");
+        assert_eq!((same.x_flipped, same.y_flipped), (0, 0));
+        // A patch across the region's edge fits nowhere and is not read; the
+        // tenth allowed below is for a chance fit there.
+        let flipped_picture = pushed(&base, width, region, [3, -2]);
+        let flipped = push_comparison(&gl_on, &base, &flipped_picture, &base, width);
+        assert!(flipped.read > 20, "pushes read at {} pixels", flipped.read);
+        assert!(flipped.y_flipped * 10 >= flipped.read * 9, "{flipped:?}");
+        assert!(flipped.same * 10 <= flipped.read && flipped.x_flipped * 10 <= flipped.read, "{flipped:?}");
+        assert!(near(flipped.ours_mean, [3.0, -2.0]) && near(flipped.gl_mean, [3.0, 2.0]), "{flipped:?}");
     }
 
     /// The particle stage (which draws the volumes, strips and leaves among

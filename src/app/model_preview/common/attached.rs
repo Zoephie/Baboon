@@ -35,7 +35,13 @@ pub(in crate::app::model_preview) struct ObjectAttachment {
     pub(in crate::app::model_preview) secondary_by: String,
     /// The tag's first option is none; the change colour channels follow.
     pub(in crate::app::model_preview) change_color: Option<usize>,
-    /// `force always on`.
+    /// `force always on`. In Reach and Halo 4 it decides only whether the
+    /// attachment's light or effect is created while its primary scale is
+    /// off (`attachments_update`); a forced effect still stops
+    /// (`effect_update_object`) and a forced light still goes dark
+    /// (`light_update_state`, `light_update_active_status`) at scale 0. No
+    /// still preview draws differently for it, so only tests read it.
+    #[cfg(test)]
     pub(in crate::app::model_preview) force_on: bool,
 }
 
@@ -74,7 +80,7 @@ pub(in crate::app::model_preview) fn object_attachments(
     object: &blam_tags::TagFile,
     groups: &[u32],
 ) -> Vec<ObjectAttachment> {
-    use crate::app::model_preview::common::fields::{function_slot_of, has_flag};
+    use crate::app::model_preview::common::fields::function_slot_of;
     use crate::app::model_preview::effects::marker_name;
     attachment_refs(object)
         .filter_map(|(group, path, attachment)| {
@@ -97,7 +103,8 @@ pub(in crate::app::model_preview) fn object_attachments(
                     .read_string_id("secondary scale")
                     .unwrap_or_default(),
                 change_color: function_slot_of(attachment, "change color"),
-                force_on: has_flag(attachment, "flags", "force always on"),
+                #[cfg(test)]
+                force_on: crate::app::model_preview::common::fields::has_flag(attachment, "flags", "force always on"),
             })
         })
         .collect()

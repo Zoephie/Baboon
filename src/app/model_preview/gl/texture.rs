@@ -334,6 +334,27 @@ pub(in crate::app::model_preview) unsafe fn gen3_picture_sampler(
     }
 }
 
+/// `scene_ldr_texture`'s sampler over `behind`: clamped and bilinear, as the
+/// game binds that extern (Ares `submit_extern_texture`,
+/// `_render_method_extern_scene_ldr_texture`), while `behind` itself stays
+/// NEAREST for its other readers.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
+pub(in crate::app::model_preview) unsafe fn gen3_scene_ldr_sampler(gl: &glow::Context) -> Option<glow::NativeSampler> {
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+    unsafe {
+        let made = gl.create_sampler().ok()?;
+        gl.sampler_parameter_i32(made, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+        gl.sampler_parameter_i32(made, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+        gl.sampler_parameter_i32(made, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+        gl.sampler_parameter_i32(made, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+        gl.sampler_parameter_i32(made, glow::TEXTURE_WRAP_R, glow::CLAMP_TO_EDGE as i32);
+        Some(made)
+    }
+}
+
 /// The engine decodes signed texels biased by 128; the card wants them back.
 pub(in crate::app::model_preview) fn signed_bytes(
     rgba: &[u8],

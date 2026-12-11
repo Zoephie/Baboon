@@ -11,7 +11,32 @@ use crate::app::model_preview::gl::program::Linked;
 use eframe::glow;
 use eframe::glow::HasContext as _;
 
+/// `apply_distortions`' program (`displacement.hlsl`'s `default_ps`): the
+/// target less [`GL_DISTORTION_REST`], and the scene copy read bilinear
+/// and clamped at the leaned place.
 const DISTORTION_FRAGMENT: &str = include_str!("shaders/distortion.frag");
+
+/// The distortion target at rest: `setup_targets_distortion`'s clear
+/// `0x00808000` (`0x80 / 0xff` in red and green; Ares
+/// `rasterizer_states.cpp`, H3 MCC 0x180671240) as its `R16G16_FLOAT`
+/// surface holds it, the nearest half float, `257 / 512` (exact in a half,
+/// so no driver's rounding of the clear can move it). The displacements add
+/// to it in the target's own precision, so a small push rounds as the game's
+/// does (steps of `2^-11` of the frame); the apply subtracts it, so an
+/// untouched pixel is exactly zero and is clipped. Before F7-DIST the
+/// target was cleared to 0, which kept a precision the game's does not
+/// have. `next::effects::distortion::DISTORTION_REST` is the same value.
+pub(in crate::app::model_preview) const GL_DISTORTION_REST: f32 = 257.0 / 512.0;
+
+#[cfg(test)]
+thread_local! {
+    /// Whether this thread's frames leave out `apply_distortions`: the
+    /// distortion gate's GL picture without the distortion, the base its
+    /// misses are split against (F7-DIST). The distortion systems draw
+    /// nothing else, so the picture is the frame without them.
+    pub(in crate::app::model_preview) static SKIP_DISTORTION_APPLY: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
 
 /// `c_screen_postprocess::blur_display`, for how much of it covers the frame.
 const BLUR_FRAGMENT: &str = include_str!("shaders/blur.frag");
@@ -161,6 +186,10 @@ impl Gen3State {
         accumulation_target: glow::NativeFramebuffer,
         size: [i32; 2],
     ) {
+        #[cfg(test)]
+        if SKIP_DISTORTION_APPLY.with(std::cell::Cell::get) {
+            return;
+        }
         unsafe {
             let linked = self
                 .distortion_program
@@ -481,5 +510,124 @@ mod gl_tests {
         near(encoded, byte(0.5 + 0.5 * share), "the encoded blend");
         near(light, byte(encode(0.5 + 0.5 * share)), "the light blend");
         assert!(light.abs_diff(encoded) > 20, "the two blends disagree: {encoded} against {light}");
+    }
+}
+
+/// `apply_distortions`' program on live GL (F7-DIST).
+#[cfg(all(test, target_os = "macos"))]
+mod distortion_gl_tests {
+    use super::{DISTORTION_FRAGMENT, GL_DISTORTION_REST, screen_program};
+    use crate::app::model_preview::gl::program::Linked;
+    use crate::app::model_preview::harness::gl::headless_gl;
+    use eframe::glow::{self, HasContext as _};
+
+    const WIDTH: i32 = 16;
+    const HEIGHT: i32 = 2;
+    /// What the output holds before the apply, which a clipped pixel keeps.
+    const UNTOUCHED: f32 = 0.9;
+    /// A half float's step in 0.5..1, where the rest lies: pushes in whole
+    /// steps are exact in the `RG16F` field.
+    const STEP: f32 = 1.0 / 2048.0;
+
+    fn bytes(values: &[f32]) -> Vec<u8> {
+        values.iter().flat_map(|value| value.to_le_bytes()).collect()
+    }
+
+    /// The red of row 0 after the apply over a ramp (texel `x` holds
+    /// `x / WIDTH`) with each `(column, push)` added to the rest in every
+    /// row. The copy is given the scene copy's own sampler state, nearest
+    /// and repeating, which the program must not depend on.
+    fn applied(pushes: &[(i32, [f32; 2])]) -> Vec<f32> {
+        let gl = headless_gl();
+        let texels = (WIDTH * HEIGHT) as usize;
+        let scene: Vec<f32> = (0..texels).flat_map(|at| [(at as i32 % WIDTH) as f32 / WIDTH as f32, 0.0, 0.0, 1.0]).collect();
+        let blank = vec![0.0f32; texels * 4];
+        let mut field = vec![GL_DISTORTION_REST; texels * 2];
+        for &(column, [x, y]) in pushes {
+            for row in 0..HEIGHT {
+                let at = ((row * WIDTH + column) * 2) as usize;
+                field[at] += x;
+                field[at + 1] += y;
+            }
+        }
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+        unsafe {
+            let texture = |internal: u32, format: u32, data: &[f32]| {
+                let texture = gl.create_texture().expect("a texture");
+                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                for parameter in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, glow::NEAREST as i32);
+                }
+                for parameter in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, glow::REPEAT as i32);
+                }
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    internal as i32,
+                    WIDTH,
+                    HEIGHT,
+                    0,
+                    format,
+                    glow::FLOAT,
+                    glow::PixelUnpackData::Slice(Some(&bytes(data))),
+                );
+                texture
+            };
+            let copy = texture(glow::RGBA16F, glow::RGBA, &scene[..]);
+            let displacement = texture(glow::RG16F, glow::RG, &field[..]);
+            let output = texture(glow::RGBA16F, glow::RGBA, &blank[..]);
+            let framebuffer = gl.create_framebuffer().expect("a framebuffer");
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(output), 0);
+            gl.viewport(0, 0, WIDTH, HEIGHT);
+            gl.disable(glow::DEPTH_TEST);
+            gl.disable(glow::BLEND);
+            gl.color_mask(true, true, true, true);
+            gl.clear_color(UNTOUCHED, 0.0, 0.0, 1.0);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+            let program = screen_program(&gl, DISTORTION_FRAGMENT).expect("the apply builds");
+            let linked = Linked::new(program);
+            gl.use_program(Some(program));
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(copy));
+            gl.uniform_1_i32(linked.location(&gl, "scene").as_ref(), 0);
+            gl.active_texture(glow::TEXTURE1);
+            gl.bind_texture(glow::TEXTURE_2D, Some(displacement));
+            gl.uniform_1_i32(linked.location(&gl, "displacement").as_ref(), 1);
+            gl.active_texture(glow::TEXTURE0);
+            let array = gl.create_vertex_array().expect("a vertex array");
+            gl.bind_vertex_array(Some(array));
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            let mut read = vec![0u8; (WIDTH * 4 * 4) as usize];
+            gl.read_pixels(0, 0, WIDTH, 1, glow::RGBA, glow::FLOAT, glow::PixelPackData::Slice(Some(&mut read)));
+            gl.bind_vertex_array(None);
+            gl.delete_vertex_array(array);
+            gl.delete_program(program);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.delete_framebuffer(framebuffer);
+            for texture in [copy, displacement, output] {
+                gl.delete_texture(texture);
+            }
+            read.as_chunks::<4>().0.iter().map(|value| f32::from_le_bytes(*value)).step_by(4).collect()
+        }
+    }
+
+    /// The apply reads the copy bilinear at the leaned place (0.3125 of a
+    /// texel each way: between two texels, where the old nearest read gave
+    /// the texel itself, 0.5 at column 8), clamped at the edge (a whole
+    /// texel past the last column reads the last, where the copy's repeat
+    /// would wrap to column 0), less the rest (a field at rest is clipped:
+    /// the pixel keeps what it held, the control).
+    #[test]
+    fn the_apply_reads_bilinear_and_clamped_less_the_rest() {
+        let red = applied(&[(8, [40.0 * STEP, 0.0]), (6, [-40.0 * STEP, 0.0]), (15, [128.0 * STEP, 0.0])]);
+        let near = |got: f32, want: f32, what: &str| assert!((got - want).abs() < 1e-3, "{what}: {got}, want {want}");
+        near(red[8], 8.3125 / 16.0, "pushed right 0.3125 texel");
+        near(red[6], 5.6875 / 16.0, "pushed left 0.3125 texel");
+        near(red[15], 15.0 / 16.0, "pushed a texel past the edge, clamped");
+        near(red[4], UNTOUCHED, "at rest: clipped");
+        near(red[0], UNTOUCHED, "at rest at the edge: clipped");
+        assert!((red[8] - 0.5).abs() > 0.01, "not the nearest texel");
     }
 }

@@ -122,7 +122,23 @@ void main() {
         // `compute_normalized_distortion`, in the frame's own widths and heights.
         vec2 map = u_unsigned ? (color.xy * 255.0 - 128.0) / 127.0 : color.xy;
         vec2 push = vec2(map.x, -map.y) * v_color.a * depth_fade;
-        out_color = vec4(vec2(dot(v_lean.xy, push), dot(v_lean.zw, push)) * u_distortion / 32.0, 0.0, 1.0);
+        // The sides' leans (`screen_lean`, in half the screen) in pixels, the
+        // game's `m_tangent.xy` and `m_binormal.xy` times `screen_constants.z`
+        // over the depth; `mul(float2x2(tangent, binormal), displacement)`
+        // mixes them in pixels, and only then is the push made frame widths
+        // and heights (`screen_constants.xy`). Mixing the half-screen leans
+        // themselves (before F7-DIST) scaled a turned sprite's cross terms by
+        // the frame's aspect.
+        vec2 size = u_screen.zw;
+        vec2 tangent = v_lean.xy * size;
+        vec2 binormal = v_lean.zw * size;
+        vec2 frame = vec2(dot(tangent, push), dot(binormal, push));
+        // "We now require pixel kill for correctness."
+        if (dot(frame, frame) == 0.0) {
+            discard;
+        }
+        // MCC's PC range: "on PC use [0, 1] range instead", `× 1024 / 32767`.
+        out_color = vec4(frame / size * u_distortion * (1024.0 / 32767.0), 0.0, 1.0);
         return;
     }
     color.a *= depth_fade;

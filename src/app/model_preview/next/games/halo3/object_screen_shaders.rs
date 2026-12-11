@@ -180,8 +180,9 @@ pub const SCREEN_COPY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Un
 pub const SCREEN_LIGHT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// How the pass reads the copy through a binding with no tag sampler
-/// (`scene_ldr_texture`): `behind`'s `Sampling::NEAREST`, wrapping.
-pub const SCREEN_COPY_SAMPLER: SamplerState = SamplerState { address: [wgpu::AddressMode::Repeat; 3], filter: Filter::Point, anisotropy: 1, border: None };
+/// (`scene_ldr_texture`): clamped and bilinear, as the game binds that
+/// extern (Ares `submit_extern_texture`, `_render_method_extern_scene_ldr_texture`).
+pub const SCREEN_COPY_SAMPLER: SamplerState = SamplerState::bilinear_clamp();
 
 /// The sampler a pass binds the picture's copy with for texture `name`
 /// (module doc): a parameter of the material's own (`textures`) samples
@@ -922,7 +923,8 @@ mod tests {
             assert_eq!(picture_sampler(&textures, &base.uniform).filter, Filter::Bilinear, "the game filters the picture as the parameter says");
             let fixed = slot_samplers(&textures, |texture| if reads_picture(texture) { picture_sampler(&textures, &texture.uniform) } else { sampler_state(texture) });
             assert!(fixed.iter().all(|(asked, bound)| asked == bound), "olde_timey {olde_timey}: {fixed:?}");
-            let old = slot_samplers(&textures, |texture| if reads_picture(texture) { SCREEN_COPY_SAMPLER } else { sampler_state(texture) });
+            let round5 = SamplerState { address: [wgpu::AddressMode::Repeat; 3], filter: Filter::Point, anisotropy: 1, border: None };
+            let old = slot_samplers(&textures, |texture| if reads_picture(texture) { round5 } else { sampler_state(texture) });
             assert!(old.iter().any(|(asked, bound)| asked != bound), "olde_timey {olde_timey}: the round-5 copy sampler shared its slot");
         }
         // `olde_timey`: the scratches shared the copy's slot, after it.

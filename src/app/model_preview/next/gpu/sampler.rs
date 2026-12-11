@@ -39,6 +39,13 @@ impl SamplerState {
     pub const fn point_clamp() -> Self {
         Self { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Point, anisotropy: 1, border: None }
     }
+
+    /// Bilinear, clamped: the gen3 engines' extern frame textures, among
+    /// them `scene_ldr_texture` (Ares `submit_extern_texture`, H3 MCC
+    /// 0x180288510).
+    pub const fn bilinear_clamp() -> Self {
+        Self { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None }
+    }
 }
 
 /// What a sampler is made from, normalized: states that make the same wgpu

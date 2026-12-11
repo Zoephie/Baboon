@@ -129,12 +129,17 @@ impl Gen3LightVolumeAt {
                 .copied()
                 .unwrap_or(0.0)
         };
-        // `attachments_update` runs the effect while its function is on, or
-        // always where its attachment is `force always on` (Reach 360
-        // tag_debug 0x82B64898: the flag is tested ahead of the function);
-        // the effect's `a` is the function's value either way [inferred].
+        // The effect runs while its function is on. An attachment's
+        // `force always on` (Reach, Halo 4) only keeps `attachments_update`
+        // from deleting the effect while the function is off: the effect is
+        // made with the primary scale as its `a` function, and
+        // `effect_update_object` stops a looping effect each update its `a`
+        // function is inactive (Reach 360 tag_debug 0x82EB3128, Halo 4 360
+        // tag_debug 0x82F148D8, Halo 3: Ares 0x180309AD0, which has no such flag), and a
+        // stopped effect's events read dormant (`effect_get_event_status`),
+        // so `c_light_volume_system::query_effect` renders nothing.
         let effect_a = read(&self.scale_by, 1.0);
-        if effect_a <= 0.0 && !self.force_on {
+        if effect_a <= 0.0 {
             return None;
         }
         Some(Gen3VolumeState {

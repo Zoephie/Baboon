@@ -146,9 +146,9 @@ pub(crate) struct ReachLight {
     up: [f32; 3],
     only_under: Option<(String, String)>,
     /// The attachment's `primary scale`, which scales the intensity and,
-    /// while off, keeps the light from existing.
+    /// while off, leaves the light dark. `force always on` only keeps the
+    /// datum alive meanwhile (see `lit`), so it is not kept.
     scale_by: String,
-    force_on: bool,
     change_color: Option<usize>,
     tag: Arc<ReachLightTag>,
 }
@@ -255,9 +255,16 @@ impl ReachLight {
         if tag.method == ReachLightMethod::Rerender {
             return None;
         }
-        // `attachments_update`: it exists only while its scale is on.
+        // While its scale is off a light gives none, `force always on` or
+        // not. `attachments_update` (X360 0x82B64898) creates the light while
+        // the flag is set or the scale answers, and deletes an unforced one
+        // when the scale stops answering. A forced one lives on, but
+        // `light_update_state` (0x82B75170) multiplies its intensity by the
+        // scale (datum dword 21, `light_new_attached` 0x82B73078) every
+        // update, and `light_update_active_status` (0x82B756B0) leaves an
+        // attached light (datum flag 0) whose colour is 0 inactive.
         let scale = object_value(values, &self.scale_by);
-        if !self.force_on && !self.scale_by.is_empty() && scale <= 0.0 {
+        if !self.scale_by.is_empty() && scale <= 0.0 {
             return None;
         }
         let range = |name: &str| {
@@ -473,7 +480,6 @@ pub(crate) fn read_reach_lights(
                     up: place.axes[2],
                     only_under,
                     scale_by: attachment.scale_by.clone(),
-                    force_on: attachment.force_on,
                     change_color: attachment.change_color,
                     tag: Arc::clone(tag),
                 }
@@ -628,7 +634,6 @@ mod tests {
             up: [0.0, 0.0, 1.0],
             only_under: None,
             scale_by: "power".to_owned(),
-            force_on: false,
             change_color: None,
             tag: Arc::new(white_light_tag()),
         };
@@ -646,6 +651,101 @@ mod tests {
             .lit(Some(&values), &[[1.0, 0.5, 0.0]; 4], None, 0.0)
             .expect("lit while its scale is on");
         assert_eq!(lit.color, [0.5, 0.25, 0.0], "tinted, then scaled");
+    }
+
+    /// A light whose scale reads 0 gives none, `force always on` or not: the
+    /// game keeps a forced one alive but scales its colour to 0 and leaves it
+    /// inactive (`light_update_state`, `light_update_active_status`). The
+    /// controls: the scale at 1, and a light that names no scale.
+    #[test]
+    fn a_light_gives_none_while_its_scale_reads_0() {
+        let scaled = ReachLight {
+            object: 0,
+            node: 0,
+            position: [0.0; 3],
+            forward: [1.0, 0.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+            only_under: None,
+            scale_by: "power".to_owned(),
+            change_color: None,
+            tag: Arc::new(white_light_tag()),
+        };
+        let at = |value: f32| -> FunctionValues { [("power".to_owned(), value)].into_iter().collect() };
+        assert!(scaled.lit(Some(&at(0.0)), &[[1.0; 3]; 4], None, 0.0).is_none(), "dark at 0");
+        assert!(scaled.lit(None, &[[1.0; 3]; 4], None, 0.0).is_none(), "an unanswered scale reads 0");
+        let on = scaled
+            .lit(Some(&at(1.0)), &[[1.0; 3]; 4], None, 0.0)
+            .expect("the control: lit at 1");
+        assert_eq!(on.color, [1.0; 3]);
+        let unscaled = ReachLight {
+            scale_by: String::new(),
+            ..scaled
+        };
+        assert!(
+            unscaled.lit(Some(&at(0.0)), &[[1.0; 3]; 4], None, 0.0).is_some(),
+            "the control: no scale, always lit"
+        );
+    }
+
+    /// With the Reach kit: the Forge teleporter's attached lights flagged
+    /// `force always on` (its `teleporter_active` is a Forge import the
+    /// preview never sets). Each gives none while that reads 0; how many
+    /// light at 1 is printed.
+    #[test]
+    fn kit_reach_forced_lights_are_dark_while_their_scale_reads_0() {
+        use crate::app::model_preview::harness::kit::kit_source;
+        use crate::core::game::GameId;
+        let Some(source) = kit_source(GameId::HaloReach) else {
+            return;
+        };
+        let teleporter = crate::app::export::load_referenced_tag_from_source(
+            &source,
+            "objects\\levels\\forge\\ff_teleporter_sender\\ff_teleporter_sender",
+            "crate",
+            *b"bloc",
+        )
+        .expect("the teleporter");
+        let reader = TagReader::new(&source);
+        let forced: Vec<ObjectAttachment> =
+            crate::app::model_preview::common::attached::object_attachments(&teleporter, &[u32::from_be_bytes(*b"ligh")])
+                .into_iter()
+                .filter(|attachment| attachment.force_on)
+                .collect();
+        let lights: Vec<ReachLight> = forced
+            .iter()
+            .filter_map(|attachment| {
+                Some(ReachLight {
+                    object: 0,
+                    node: 0,
+                    position: [0.0; 3],
+                    forward: [1.0, 0.0, 0.0],
+                    up: [0.0, 0.0, 1.0],
+                    only_under: None,
+                    scale_by: attachment.scale_by.clone(),
+                    change_color: attachment.change_color,
+                    tag: Arc::new(read_light_tag(&reader, &attachment.path)?),
+                })
+            })
+            .collect();
+        let at = |value: f32| -> FunctionValues { [("teleporter_active".to_owned(), value)].into_iter().collect() };
+        let lit_at = |value: f32| {
+            lights
+                .iter()
+                .filter(|light| light.lit(Some(&at(value)), &[[1.0; 3]; 4], None, 1.0).is_some())
+                .count()
+        };
+        let (off, on) = (lit_at(0.0), lit_at(1.0));
+        eprintln!(
+            "teleporter forced lights: {:?}; {} read, {off} lit at 0, {on} at 1",
+            forced.iter().map(|attachment| (&attachment.path, &attachment.scale_by)).collect::<Vec<_>>(),
+            lights.len()
+        );
+        assert!(!lights.is_empty(), "the teleporter has a forced light");
+        assert!(
+            forced.iter().all(|attachment| attachment.scale_by == "teleporter_active"),
+            "its scale is teleporter_active"
+        );
+        assert_eq!(off, 0, "dark while its scale reads 0, forced or not");
     }
 
     /// The rotation's second row is the light's left, `up × forward`, and its
@@ -676,7 +776,6 @@ mod tests {
             up: [0.0, 0.0, 1.0],
             only_under: None,
             scale_by: String::new(),
-            force_on: false,
             change_color: None,
             tag: Arc::new(ReachLightTag {
                 frustum: true,
