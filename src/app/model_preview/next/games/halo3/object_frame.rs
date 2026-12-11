@@ -1117,6 +1117,7 @@ mod tests {
             lod_render_model: None,
             regions: Vec::new(),
             markers: Vec::new(),
+            missing_marker_gives_none: false,
         };
         let mut scene = Scene::default();
         // No region list: no region is known, so nothing draws.

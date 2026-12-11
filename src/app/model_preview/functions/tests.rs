@@ -596,7 +596,7 @@ fn constant(value: f32) -> Arc<TagFunction> {
 }
 
 fn halo3_exports(kind: halo3::Halo3Kind, powered_seats: usize) -> halo3::Halo3TypeExports {
-    halo3::Halo3TypeExports { kind, has_body: true, has_shield: false, variants: 2, powered_seats, magazines: [Some((32, 32)), None] }
+    halo3::Halo3TypeExports { game: halo3::RestGame::Halo3, kind, has_body: true, has_shield: false, variants: 2, powered_seats, magazines: [Some((32, 32)), None] }
 }
 
 fn halo3_object(kind: halo3::Halo3Kind, powered_seats: usize, functions: Vec<ObjectFunction>) -> ObjectFunctions {
@@ -682,4 +682,43 @@ fn a_placement_gives_its_variant_device_and_random_constant() {
     let random = object.at_rest("random_constant", &inputs, 2.0, 5).0;
     assert_eq!(random, ((1_664_525u32.wrapping_mul(5).wrapping_add(1_013_904_223)) >> 16) as f32 / 65_535.0);
     assert_ne!(random, object.at_rest("random_constant", &halo3_rest_inputs(6, None, None), 2.0, 6).0);
+}
+
+fn gen3_object(game: halo3::RestGame, kind: halo3::Halo3Kind, has_shield: bool) -> ObjectFunctions {
+    ObjectFunctions {
+        rules: FunctionRules::FirstOfNameAnswers,
+        exports: Some(Arc::new(halo3::Halo3TypeExports { game, has_shield, ..halo3_exports(kind, 0) })),
+        ..Default::default()
+    }
+}
+
+/// Reach's and Halo 4's object parts claim their own names: both claim
+/// `active_shield_vitality` (the object's shield; Halo 3 does not, the
+/// control) and `cinematic_in_progress`; Halo 4 alone claims `age` for
+/// every object (seconds over 5: 0.4 at the still's 2 s, where Halo 3's
+/// scenery claims none) and the dissolve; Reach's object part does not
+/// claim `jetpack_exhaust`, which Halo 3's does, but its biped part does.
+/// The seats' power stays unclaimed with no powered seat in every game.
+#[test]
+fn reach_and_halo_4_objects_read_their_own_object_parts() {
+    use halo3::Halo3Kind::*;
+    use halo3::RestGame;
+    let none = FunctionValues::new();
+    let at_rest = |game, kind, shield, name: &str| gen3_object(game, kind, shield).at_rest(name, &none, 2.0, 0);
+    for game in [RestGame::Reach, RestGame::Halo4] {
+        assert_eq!(at_rest(game, Plain, true, "active_shield_vitality"), (1.0, true), "{game:?}");
+        assert_eq!(at_rest(game, Plain, false, "active_shield_vitality"), (0.0, false), "{game:?}");
+        assert_eq!(at_rest(game, Plain, false, "alive"), (1.0, true), "{game:?}");
+        assert!(gen3_object(game, Plain, false).answers("cinematic_in_progress"), "{game:?}");
+        assert_eq!(at_rest(game, Vehicle, false, "driver_seat_power"), (0.0, false), "{game:?}");
+        assert!(!gen3_object(game, Vehicle, false).answers("driver_seat_power"), "{game:?}: no powered seat, unclaimed");
+    }
+    assert!(!gen3_object(RestGame::Halo3, Plain, true).answers("active_shield_vitality"), "Halo 3 claims no active shield");
+    let (age, on) = at_rest(RestGame::Halo4, Plain, false, "age");
+    assert!((age - 0.4).abs() < 1e-6 && on, "{age}");
+    assert!(!gen3_object(RestGame::Reach, Plain, false).answers("age"), "Reach's scenery claims no age");
+    assert!(gen3_object(RestGame::Halo4, Plain, false).answers("dissolving_amount"));
+    assert!(gen3_object(RestGame::Halo3, Plain, false).answers("jetpack_exhaust"));
+    assert!(!gen3_object(RestGame::Reach, Plain, false).answers("jetpack_exhaust"));
+    assert!(gen3_object(RestGame::Reach, Biped, false).answers("jetpack_exhaust"));
 }

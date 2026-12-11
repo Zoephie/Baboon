@@ -59,6 +59,21 @@ pub(in crate::app::model_preview) fn type_exports(
     Some(Arc::new(exports))
 }
 
+/// `object`'s functions as the kit's `game` reads them: Halo 3's and ODST's
+/// with their exporters at rest (`functions::RestGame`, as the level's
+/// objects), every other game's with what [`type_exports`] knows.
+pub(super) fn object_functions(
+    game: Option<GameId>,
+    object: &TagFile,
+    model: Option<&TagFile>,
+) -> Option<crate::app::model_preview::functions::ObjectFunctions> {
+    use crate::app::model_preview::functions::{RestGame, read_gen3_object_functions, read_object_functions};
+    match game {
+        Some(GameId::Halo3 | GameId::Halo3Odst) => read_gen3_object_functions(RestGame::Halo3, object, model),
+        _ => read_object_functions(object, model),
+    }
+}
+
 /// The object's change colors, functions and its game's own features, each
 /// noted if its reader crashes, by the kit's game.
 pub(super) fn read_object_features(

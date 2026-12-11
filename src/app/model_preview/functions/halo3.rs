@@ -11,6 +11,20 @@
 //! child), the parent; else 0 and off. An exporter's value is clamped to
 //! [0, 1] and on when above 0.
 //!
+//! Reach and Halo 4 ask in the same order (the 360's symbolled builds:
+//! Reach `object_get_function_value` 0x82B4B2C0, Halo 4 0x82A92870, which
+//! asks its `function switches` after the functions, before the parent) and
+//! hash `random_constant` the same way; their object parts claim names of
+//! their own ([`RestGame`]: Reach `object_compute_function_value`
+//! 0x82B52C00, Halo 4 0x82BD95E0). Their unit parts gate the seat powers as
+//! Halo 3's does (Reach `unit_compute_function_value` 0x82BA2670, Halo 4
+//! 0x82A7B660: claimed only with the seat's power-valid bit) and their
+//! device parts read as Halo 3's (Reach `device_compute_function_value`
+//! 0x82C30C88). Their other type parts keep Halo 3's tables: every name
+//! they claim reads 0 at rest in either game, so a name one claims and the
+//! other does not differs only for an object whose own function block
+//! makes it.
+//!
 //! "At rest" is an object just placed and settled: alive, undamaged, nobody
 //! in it or holding it, devices where their groups leave them, a few seconds
 //! of game time gone (an equipment's `age` has run out).
@@ -19,6 +33,34 @@ use super::read::{FunctionValues, TypeExporter};
 use crate::app::model_preview::common::fields::{elements, object_block};
 use crate::app::model_preview::common::random::{high16_over_65535, lcg_step};
 use blam_tags::TagFile;
+
+/// Whose `object_compute_function_value` an object's own part follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RestGame {
+    /// Halo 3 and ODST (`OBJECT_REST`).
+    Halo3,
+    /// Reach (`REACH_OBJECT_REST`).
+    Reach,
+    /// Halo 4 (`HALO4_OBJECT_REST`).
+    Halo4,
+}
+
+impl RestGame {
+    /// The rules of `game`, none for a game before Halo 3.
+    pub(crate) fn of(game: blam_tags::game::GameId) -> Option<Self> {
+        use blam_tags::game::GameId;
+        match game {
+            GameId::Halo3 | GameId::Halo3Odst => Some(Self::Halo3),
+            GameId::HaloReach => Some(Self::Reach),
+            GameId::Halo4 => Some(Self::Halo4),
+            _ => None,
+        }
+    }
+}
+
+/// The game seconds an object has stood at rest when the level is still:
+/// the still's moment ([`STILL_TIME`](crate::app::model_preview::next::effects::systems::STILL_TIME)).
+const REST_SECONDS: f32 = crate::app::model_preview::next::effects::systems::STILL_TIME;
 
 /// Which of the type parts an object's exporters run through: the object's
 /// part always comes first (`object_types.cpp`, each type's
@@ -117,6 +159,144 @@ const OBJECT_REST: &[(&str, f32)] = &[
     ("teleporter_cannot_send", 0.0),
     ("teleporter_sent", 0.0),
 ];
+
+/// Reach's `object_compute_function_value` (the 360's 0x82B52C00, names by
+/// its constant string-id table): Halo 3's names but `jetpack_exhaust`
+/// (Reach's biped part claims it), with `active_shield_vitality` (the
+/// object's own), `cinematic_in_progress`, `in_phantom`,
+/// `impending_reinforcement`, `rain_intensity` (the weather's, read 0 [no
+/// weather runs]) and the animation functions (no animation plays at
+/// rest). `compass` is not followed (0, as Halo 3's).
+const REACH_OBJECT_REST: &[(&str, f32)] = &[
+    ("zero", 0.0),
+    ("one", 1.0),
+    ("current_body_damage", 0.0),
+    ("current_shield_damage", 0.0),
+    ("body_vitality", 1.0),
+    ("shield_vitality", 1.0),
+    ("active_shield_vitality", 1.0),
+    ("object_overshield_amount", 0.0),
+    ("alive", 1.0),
+    ("compass", 0.0),
+    ("variant", 0.0),
+    ("random_constant", 0.0),
+    ("cinematic_in_progress", 0.0),
+    ("shield_depleted", 0.0),
+    ("phantom_speed", 0.0),
+    ("phantom_power", 0.0),
+    ("phantom_on", 0.0),
+    ("in_phantom", 0.0),
+    ("impending_reinforcement", 0.0),
+    ("electrical_power", 1.0),
+    ("all_quiet", 1.0),
+    ("time_hours", 0.0),
+    ("time_minutes", 0.0),
+    ("time_seconds", 0.0),
+    ("morse_code", 1.0),
+    ("holiday", 0.0),
+    ("rain_intensity", 0.0),
+    ("flashlights_allowed", 0.0),
+    ("scripted_object_function_a", 0.0),
+    ("scripted_object_function_b", 0.0),
+    ("scripted_object_function_c", 0.0),
+    ("scripted_object_function_d", 0.0),
+    ("animation_event_function_a", 0.0),
+    ("animation_event_function_b", 0.0),
+    ("animation_event_function_c", 0.0),
+    ("animation_event_function_d", 0.0),
+    ("animation_object_function_a", 0.0),
+    ("animation_object_function_b", 0.0),
+    ("animation_object_function_c", 0.0),
+    ("animation_object_function_d", 0.0),
+    ("oddball_effect", 0.0),
+    ("mp_goal_active", 0.0),
+    ("teleporter_active", 0.0),
+    ("teleporter_blocked", 0.0),
+    ("teleporter_cannot_send", 0.0),
+    ("teleporter_sent", 0.0),
+];
+
+/// Halo 4's `object_compute_function_value` (the 360's 0x82BD95E0, names by
+/// its constant string-id table): Reach's, less the game engine's
+/// `oddball_effect` and `mp_goal_active` (Halo 4's engine values take
+/// their place), with `age` for every object (seconds since its creation
+/// over 5: [`Halo3TypeExports::own`]), the dissolve and Megalo values (no
+/// dissolve, no Megalo script at rest), `language_over_50` (the visual
+/// language's index over 50: 0, English), the clocks `time`, `render_time`
+/// and `parent_time` (not followed: 0) and `self_illum_intensity` (the
+/// object's self-illumination controller's, none at rest).
+const HALO4_OBJECT_REST: &[(&str, f32)] = &[
+    ("zero", 0.0),
+    ("one", 1.0),
+    ("dissolving_amount", 0.0),
+    ("dissolving_or_camo", 0.0),
+    ("megalo_object_function_0", 0.0),
+    ("megalo_object_function_1", 0.0),
+    ("megalo_object_function_2", 0.0),
+    ("megalo_object_function_3", 0.0),
+    ("megalo_object_function_4", 0.0),
+    ("megalo_object_function_5", 0.0),
+    ("megalo_object_function_6", 0.0),
+    ("megalo_object_function_7", 0.0),
+    ("megalo_timer_object_function", 0.0),
+    ("megalo_timer_object_function_ones", 0.0),
+    ("megalo_timer_object_function_tens", 0.0),
+    ("megalo_timer_object_function_hundreds", 0.0),
+    ("megalo_timer_object_function_present", 0.0),
+    ("language_over_50", 0.0),
+    ("time", 0.0),
+    ("render_time", 0.0),
+    ("parent_time", 0.0),
+    ("current_body_damage", 0.0),
+    ("current_shield_damage", 0.0),
+    ("body_vitality", 1.0),
+    ("shield_vitality", 1.0),
+    ("active_shield_vitality", 1.0),
+    ("object_overshield_amount", 0.0),
+    ("alive", 1.0),
+    ("compass", 0.0),
+    ("variant", 0.0),
+    ("age", 0.0),
+    ("random_constant", 0.0),
+    ("cinematic_in_progress", 0.0),
+    ("shield_depleted", 0.0),
+    ("phantom_speed", 0.0),
+    ("phantom_power", 0.0),
+    ("phantom_on", 0.0),
+    ("in_phantom", 0.0),
+    ("impending_reinforcement", 0.0),
+    ("electrical_power", 1.0),
+    ("all_quiet", 1.0),
+    ("time_hours", 0.0),
+    ("time_minutes", 0.0),
+    ("time_seconds", 0.0),
+    ("morse_code", 1.0),
+    ("holiday", 0.0),
+    ("rain_intensity", 0.0),
+    ("flashlights_allowed", 0.0),
+    ("self_illum_intensity", 0.0),
+    ("scripted_object_function_a", 0.0),
+    ("scripted_object_function_b", 0.0),
+    ("scripted_object_function_c", 0.0),
+    ("scripted_object_function_d", 0.0),
+    ("animation_object_function_a", 0.0),
+    ("animation_object_function_b", 0.0),
+    ("animation_object_function_c", 0.0),
+    ("animation_object_function_d", 0.0),
+    ("engine_value_a", 0.0),
+    ("engine_value_b", 0.0),
+    ("engine_value_c", 0.0),
+    ("engine_value_d", 0.0),
+    ("teleporter_active", 0.0),
+    ("teleporter_blocked", 0.0),
+    ("teleporter_cannot_send", 0.0),
+    ("teleporter_sent", 0.0),
+];
+
+/// Reach's and Halo 4's biped parts also claim `jetpack_exhaust` (1 while
+/// the gravity scale is under 1: 0 at rest) and `flight_animation_mode`
+/// (Reach `biped_compute_function_value` 0x82C04760).
+const REACH_BIPED_EXTRA: &[(&str, f32)] = &[("jetpack_exhaust", 0.0), ("flight_animation_mode", 0.0)];
 
 /// `unit_compute_function_value` (Ares `units/units.cpp:952`) for a unit
 /// nobody controls. `driver_seat_power` and `gunner_seat_power` it claims
@@ -263,6 +443,8 @@ const CREATURE_REST: &[(&str, f32)] = &[("shooting", 0.0)];
 /// and what of its definition and model decides the rest.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Halo3TypeExports {
+    /// Whose object part comes first.
+    pub(super) game: RestGame,
     pub(super) kind: Halo3Kind,
     /// The model's damage info has a body / a shield
     /// (`object_initialize_vitality`, Ares `damage.cpp:636`).
@@ -279,11 +461,17 @@ pub(super) struct Halo3TypeExports {
 }
 
 impl Halo3TypeExports {
-    /// For `object` (its group decides the parts) and its `model`.
-    pub(super) fn of(object: &TagFile, model: Option<&TagFile>) -> Self {
+    /// For `object` of `game` (its group decides the parts) and its `model`.
+    pub(super) fn of(game: RestGame, object: &TagFile, model: Option<&TagFile>) -> Self {
         let kind = Halo3Kind::of_group(object.header.group_tag);
         let damage = model.and_then(|model| elements(model.root(), "new damage info").first().copied());
-        let vitality = |field: &str| damage.and_then(|damage| damage.read_real(field)).unwrap_or(0.0);
+        // Halo 3 holds the maximums in the damage info itself; Reach and
+        // Halo 4 in its `body` and `shield` structs.
+        let vitality = |field: &str, holder: &str| {
+            damage
+                .and_then(|damage| damage.read_real(field).or_else(|| damage.descend(holder).and_then(|s| s.read_real(field))))
+                .unwrap_or(0.0)
+        };
         let powered_seats = object_block(object, "powered seats").map_or(0, |holder| elements(holder, "powered seats").len());
         let magazines = object_block(object, "magazines").map(|holder| elements(holder, "magazines")).unwrap_or_default();
         let magazine = |index: usize| {
@@ -293,9 +481,10 @@ impl Halo3TypeExports {
             Some((initial.min(maximum), maximum))
         };
         Self {
+            game,
             kind,
-            has_body: vitality("maximum vitality") > 0.0,
-            has_shield: vitality("maximum shield vitality") > 0.0,
+            has_body: vitality("maximum vitality", "body") > 0.0,
+            has_shield: vitality("maximum shield vitality", "shield") > 0.0,
             variants: model.map_or(0, |model| elements(model.root(), "variants").len()),
             powered_seats,
             magazines: [magazine(0), magazine(1)],
@@ -303,12 +492,21 @@ impl Halo3TypeExports {
     }
 
     fn tables(&self) -> Vec<&'static [(&'static str, f32)]> {
-        let mut tables = vec![OBJECT_REST];
+        let mut tables = vec![match self.game {
+            RestGame::Halo3 => OBJECT_REST,
+            RestGame::Reach => REACH_OBJECT_REST,
+            RestGame::Halo4 => HALO4_OBJECT_REST,
+        }];
         if self.kind.is_unit() {
             tables.push(UNIT_REST);
         }
         match self.kind {
-            Halo3Kind::Biped => tables.push(BIPED_REST),
+            Halo3Kind::Biped => {
+                tables.push(BIPED_REST);
+                if self.game != RestGame::Halo3 {
+                    tables.push(REACH_BIPED_EXTRA);
+                }
+            }
             Halo3Kind::Vehicle => tables.push(VEHICLE_REST),
             Halo3Kind::Weapon => tables.push(WEAPON_REST),
             Halo3Kind::Equipment => tables.push(EQUIPMENT_REST),
@@ -332,7 +530,10 @@ impl Halo3TypeExports {
         let primary_rounds = self.magazines[0].map(|(loaded, _)| loaded);
         Some(match name {
             "body_vitality" => flag(self.has_body),
-            "shield_vitality" => flag(self.has_shield),
+            "shield_vitality" | "active_shield_vitality" => flag(self.has_shield),
+            // Halo 4's object part: seconds since creation over 5. Its
+            // equipment's `age` is this one: the object part answers first.
+            "age" if self.game == RestGame::Halo4 => REST_SECONDS / 5.0,
             // `variant_index` 0: `(0 + 1) / count`.
             "variant" if self.variants > 0 => 1.0 / self.variants as f32,
             "primary_ammunition" if self.kind == Halo3Kind::Weapon => ammunition(self.magazines[0]),
@@ -394,13 +595,13 @@ pub(crate) fn halo3_rest_inputs(object: u32, variant: Option<(usize, usize)>, de
     inputs
 }
 
-/// `object`'s functions with Halo 3's exporters, or none for a tag with no
-/// `functions` block. `model` is the object's, for its damage info and
-/// variants.
-pub(crate) fn read_halo3_object_functions(object: &TagFile, model: Option<&TagFile>) -> Option<super::ObjectFunctions> {
+/// `object`'s functions with `game`'s exporters at rest, or none for a tag
+/// with no `functions` block. `model` is the object's, for its damage info
+/// and variants.
+pub(crate) fn read_gen3_object_functions(game: RestGame, object: &TagFile, model: Option<&TagFile>) -> Option<super::ObjectFunctions> {
     let mut functions = super::read_object_functions(object, model)?;
     functions.rules = super::FunctionRules::FirstOfNameAnswers;
-    functions.exports = Some(std::sync::Arc::new(Halo3TypeExports::of(object, model)));
+    functions.exports = Some(std::sync::Arc::new(Halo3TypeExports::of(game, object, model)));
     Some(functions)
 }
 
@@ -432,6 +633,7 @@ pub(crate) fn halo3_test_functions(group: [u8; 4], powered_seats: usize, functio
         switches: Vec::new(),
         rules: super::FunctionRules::FirstOfNameAnswers,
         exports: Some(std::sync::Arc::new(Halo3TypeExports {
+            game: RestGame::Halo3,
             kind: Halo3Kind::of_group(u32::from_be_bytes(group)),
             has_body: true,
             has_shield: false,

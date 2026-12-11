@@ -582,6 +582,10 @@ pub fn engine_point(p: [f32; 3]) -> RealPoint3d {
 /// without them. `BABOON_LEVEL_LAYERS_OFF=<comma list>` hides layers as the
 /// panel's Layers menu does (`host::layers::Layer::key` names: `sky`,
 /// `structure`, `objects`, `fog`, `post`…; `+visr` shows ODST's VISR).
+/// `BABOON_LEVEL_SELECT=<subjects>` (`scenery:0`, `scenery[12]`, `pick:<n>`)
+/// draws the editor's selection boxes over the shot, and
+/// `BABOON_LEVEL_OVERLAYS=placements,opaque` every placement's box / no
+/// see-through pass (P1-C).
 #[cfg(all(test, target_os = "macos"))]
 mod level_shot {
     use super::*;
@@ -667,12 +671,12 @@ mod level_shot {
             }
         }
         let view = camera.view(SIZE);
-        let targets = SceneTargets::new(&gpu, SIZE);
-        let mut caches = ResourceCaches::new(&gpu, Budget::default());
+        let targets = SceneTargets::new(gpu, SIZE);
+        let mut caches = ResourceCaches::new(gpu, Budget::default());
         let mut stats = Default::default();
         for _ in 0..60 {
             let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("level shot") });
-            stats = run_frame(&gpu, &frame, &timed, &visible.visible, &mut caches, &view, &mut encoder, &targets);
+            stats = run_frame(gpu, &frame, &timed, &visible.visible, &mut caches, &view, &mut encoder, &targets);
             gpu.queue.submit([encoder.finish()]);
             caches.end_frame();
             if stats.draws_waiting == 0 && caches.pipelines.pending() == 0 {
@@ -688,7 +692,55 @@ mod level_shot {
         for line in &failed {
             println!("texture failed: {line}");
         }
-        let pixels = read_back_rgba8(&gpu, &targets.ldr);
+        // The editor's overlay (P1-C): `BABOON_LEVEL_SELECT=<subject list>`
+        // (`SubjectRef::label` / `parse` forms, comma separated: `scenery:0`,
+        // `scenery[12]`, `biped@1[0]`; `pick:<n>` names the object of
+        // `PickId::object(n)`) boxes the selection; `BABOON_LEVEL_OVERLAYS=
+        // <keys>`: `placements` boxes every created placement, `opaque`
+        // turns the see-through pass off.
+        let select = std::env::var("BABOON_LEVEL_SELECT").ok();
+        let overlays = std::env::var("BABOON_LEVEL_OVERLAYS").unwrap_or_default();
+        let keys: Vec<&str> = overlays.split(',').map(str::trim).filter(|k| !k.is_empty()).collect();
+        for key in &keys {
+            assert!(["placements", "opaque"].contains(key), "BABOON_LEVEL_OVERLAYS: unknown key {key:?} (placements, opaque)");
+        }
+        if select.is_some() || !keys.is_empty() {
+            use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
+            use crate::app::model_preview::next::editor::selection::{Selection, project_to_screen};
+            use crate::app::model_preview::next::editor::selection_overlay;
+            use crate::app::model_preview::next::editor::subjects::SubjectRef;
+            use crate::app::model_preview::next::scene::PickId;
+            use crate::app::model_preview::next::stages::overlay::OverlayRenderer;
+            let index = PlacementIndex::build(&loaded.level, &loaded.scene);
+            println!("placement index: {} created placements", index.len());
+            let mut selection = Selection::new();
+            for spec in select.as_deref().unwrap_or("").split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                let subject = match spec.strip_prefix("pick:") {
+                    Some(n) => index.subject_of_pick(PickId::object(n.trim().parse().expect("pick:<object index>"))).unwrap_or_else(|| panic!("{spec}: names no placement")),
+                    None => SubjectRef::parse(spec).unwrap_or_else(|e| panic!("BABOON_LEVEL_SELECT: {e}")),
+                };
+                let world = index.world_box(&loaded.scene.scene, &subject);
+                let placement = index.placement_of(&subject).and_then(|p| loaded.level.scenario.placements.get(p as usize));
+                let corner = world.and_then(|b| project_to_screen(&view, b.max));
+                println!(
+                    "selected {}: definition {:?}, position {:?}, box {world:?}, box max corner on screen (y down) {corner:?}, {} instances",
+                    subject.label(),
+                    placement.and_then(|p| p.definition.as_ref()).map(|d| d.path.as_str()),
+                    index.position_of(&subject),
+                    index.instances_of(&subject).len()
+                );
+                assert!(world.is_some(), "{spec}: not a created placement of this level");
+                selection.add(subject);
+            }
+            let mut input = selection_overlay(&index, &loaded.scene.scene, &selection, None, &[], keys.contains(&"placements"));
+            input.see_through = !keys.contains(&"opaque");
+            println!("overlay: {} lines", input.lines.len());
+            let renderer = OverlayRenderer::new(gpu, targets.depth.format);
+            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("level shot overlay") });
+            renderer.draw(gpu, &mut encoder, &targets, &view, &input);
+            gpu.queue.submit([encoder.finish()]);
+        }
+        let pixels = read_back_rgba8(gpu, &targets.ldr);
         let row = SIZE[0] as usize * 4;
         let upright: Vec<u8> = pixels.chunks_exact(row).rev().flatten().copied().collect();
         image::RgbaImage::from_raw(SIZE[0], SIZE[1], upright).expect("a whole picture").save(&out).expect("the PNG saves");

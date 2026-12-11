@@ -8,14 +8,18 @@
 //! ([`object_draws`]) in place of the GL paint callback (SW-1).
 
 pub mod egui;
+pub mod input;
 pub mod layers;
 #[cfg(all(test, any(target_os = "macos", windows)))]
 mod object_gate;
 pub mod object_draws;
 pub mod object_view;
 pub mod panel;
+pub mod readouts;
+pub mod sidebar;
 pub mod snapshot;
 pub mod state;
+pub mod toolbar;
 pub mod viewport;
 
 pub use panel::draw_panel;

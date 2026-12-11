@@ -18,9 +18,11 @@
 //!   stand-in object (`effects::weather::stand_in_object`) whose one
 //!   attachment is the effect, every location at the flag along the flag's
 //!   axes ([`flag_markers`]), placed by [`flag_transform`].
-//! - **Effect scenery.** Every created `effect scenery` object's
-//!   attachments (`EffectSceneryLoader`, FX's loader, as Halo 3's level
-//!   reads them), each set's gen3 quads lit by its object's H4-A sample as
+//! - **Object attachments.** Every created object's effect attachments
+//!   that start at rest (`attachments_new` X 0x84A4DC88 runs for every
+//!   object, and `attachments_update` X 0x84A4E458 starts an effect while
+//!   its scale is unset, forced or on: `EffectSceneryLoader`, FX's loader,
+//!   with Halo 4's function exporters at rest), each set's gen3 quads lit by its object's H4-A sample as
 //!   `effect_lightprobe_setup_lighting_constants` lights a probe
 //!   (`calculate_and_set_ravi_constants` of the probe's SH, Ares
 //!   `effects/effects.cpp:2968`; [`scenery_lighting`]).

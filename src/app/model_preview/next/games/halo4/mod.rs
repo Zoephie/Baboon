@@ -4,8 +4,10 @@
 //! against the GL preview ([`object_frame`]), and the level frame's stage
 //! table and what a level draw reads ([`level_frame`]), and a level's
 //! placed objects and sky ([`objects`]), its decorators and the single-pass
-//! composite ([`decorators`]) and its light cones ([`light_cones`]).
+//! composite ([`decorators`]), its light cones ([`light_cones`]) and the
+//! objects' attached lights ([`attached_lights`]).
 
+pub mod attached_lights;
 pub mod bloom;
 pub mod decals;
 pub mod decorators;

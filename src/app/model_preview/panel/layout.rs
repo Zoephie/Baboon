@@ -120,7 +120,7 @@ pub(in crate::app) fn draw_model_preview_panel(
                 tag,
                 tags_root: edit.tags_root,
                 definitions_root: edit.definitions_root,
-            });
+            }, Some(&mut *edit));
         }
         say_preview_source(ui.ctx(), state, edit.tags_root, edit.definitions_root, source_game);
     }

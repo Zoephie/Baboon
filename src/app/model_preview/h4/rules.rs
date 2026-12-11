@@ -20,6 +20,10 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
         cheap_type_offset: 128,
         ..SIMULATION
     },
+    // `effect_new_looping` (X 0x82F08FB0): `up`/`gravity` at the object's origin,
+    // looked up before markers (`effect_build_locations` 0x82F0F9D0).
+    effect_vectors: true,
+    effect_vectors_at_origin: true,
     gen3: Gen3Rules {
         texels: Some(ImageTexels::of_halo4),
         luminance_as_red: true,

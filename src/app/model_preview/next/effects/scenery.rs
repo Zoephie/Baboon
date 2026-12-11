@@ -6,20 +6,26 @@
 //! on (`effect_new_looping`; Ares `effects/effect_scenery.cpp`,
 //! `effects/effects.cpp:5444`; B-8's `games::halo3::effects`). Halo CE's
 //! attachments also start `particle_system`s (`particle_system_new_attached`).
-//! Halo 3 and ODST, reading every attaching object, evaluate the object's
-//! functions at rest (`ObjectFunctions::at_rest` with Halo 3's exporters,
-//! placement by placement: [`SceneryFunctions`]) and start an effect whose
-//! scale is on, its systems reading the values; the other games' stills
-//! have no function on, so an attachment with a named `primary scale`
-//! starts nothing there.
+//! Halo 3, ODST, Reach and Halo 4, reading every attaching object, evaluate
+//! the object's functions at rest (`ObjectFunctions::at_rest` with their
+//! game's exporters, `functions::RestGame`, placement by placement:
+//! [`SceneryFunctions`]) and start an effect whose scale is on, its systems
+//! reading the values. Reach's and Halo 4's `attachments_update` (the 360's
+//! 0x82B64898 and 0x84A4E458) start one while its `force always on` flag is
+//! set, its scale is unset, or `object_get_function_value` answers; a
+//! forced effect whose scale is off still stops (`effect_update_object`),
+//! so a still shows it only when its scale is on, as an unforced one. The
+//! other games' stills have no function on, so an attachment with a named
+//! `primary scale` starts nothing there.
 //!
 //! Which created objects [`EffectSceneryLoader`] reads is
-//! [`SceneryObjects::of_game`]: Halo 3, ODST and Halo 4 keep FX's rule, the
-//! effect scenery objects (`efsc`) only (FX's and W2's gates read them);
-//! Reach, Halo 2 and Halo CE read every created object whose definition
-//! attaches an effect it starts at rest (Halo 2 and Halo CE have no effect
-//! scenery group: their scenery carries the effects; Reach's scenery does
-//! too, beside its `efsc`).
+//! [`SceneryObjects::of_game`]: Halo 3 and ODST keep FX's rule, the effect
+//! scenery objects (`efsc`) only (FX's gates read them; the Halo 3 level
+//! compose asks for every attaching object); Reach, Halo 4, Halo 2 and
+//! Halo CE read every created object whose definition attaches an effect it
+//! may start at rest (`attachments_new` runs for every created object:
+//! Reach 0x82B64148, Halo 4 0x84A4DC88; Halo 2 and Halo CE have no effect
+//! scenery group: their scenery carries the effects).
 //!
 //! Each definition is loaded once as the object preview loads it
 //! (`load_model_preview`, as the GL preview's shot of that object does), so
@@ -41,7 +47,7 @@
 //! cull draw them as they draw objects.
 //!
 //! Not done (named): objects attached to a parent's marker are placed at
-//! their own placement, not the parent's marker; outside Halo 3 and ODST
+//! their own placement, not the parent's marker; outside the gen3 games
 //! no function values (a definition with a scaled and an unscaled
 //! attachment keeps the GL preview's systems, where a named scale reads 0);
 //! a model variant's child is not read (it is no `Level::objects` entry);
@@ -100,11 +106,11 @@ pub enum SceneryObjects {
 }
 
 impl SceneryObjects {
-    /// FX's rule for Halo 3 and ODST, W2's for Halo 4 (effect scenery);
-    /// every attaching object for Reach, Halo 2 and Halo CE.
+    /// FX's rule for Halo 3 and ODST (effect scenery); every attaching
+    /// object for Reach, Halo 4, Halo 2 and Halo CE (module doc).
     pub fn of_game(game: GameId) -> Self {
         match game {
-            GameId::Halo3 | GameId::Halo3Odst | GameId::Halo4 => Self::EffectScenery,
+            GameId::Halo3 | GameId::Halo3Odst => Self::EffectScenery,
             _ => Self::Attached,
         }
     }
@@ -174,13 +180,13 @@ struct LoadedScenery {
     systems: Vec<Arc<ParticleSystem>>,
     ce: Option<Arc<RenderModelPreview>>,
     ground: f32,
-    /// Halo 3 and ODST: what decides, per placement, which of its effect
+    /// The gen3 games: what decides, per placement, which of its effect
     /// attachments start ([`SceneryFunctions`]).
     functions: Option<SceneryFunctions>,
 }
 
-/// A Halo 3 or ODST definition's object functions and what of it one
-/// placement's values depend on: `attachments_update` (Ares
+/// A gen3 definition's object functions and what of it one placement's
+/// values depend on: `attachments_update` (Ares
 /// `objects.cpp:10586`) starts an effect attachment (`effect_new_looping`)
 /// while its primary scale is unset or on (`object_get_function_value`'s
 /// active), and the effect reads the scale's value as its scale A.
@@ -197,12 +203,12 @@ struct SceneryFunctions {
 }
 
 impl SceneryFunctions {
-    /// For `object` (its `model`'s variants, damage info), Halo 3's rules.
-    fn read(object: &blam_tags::TagFile, model: Option<&blam_tags::TagFile>) -> Self {
+    /// For `object` (its `model`'s variants, damage info), `game`'s rules.
+    fn read(game: crate::app::model_preview::functions::RestGame, object: &blam_tags::TagFile, model: Option<&blam_tags::TagFile>) -> Self {
         use crate::app::model_preview::common::fields::elements;
         let effect = u32::from_be_bytes(*b"effe");
         Self {
-            functions: crate::app::model_preview::functions::read_halo3_object_functions(object, model).map(Arc::new),
+            functions: crate::app::model_preview::functions::read_gen3_object_functions(game, object, model).map(Arc::new),
             scales: attachment_refs(object).filter(|(group, ..)| *group == effect).map(|(_, _, a)| a.read_string_id("primary scale").unwrap_or_default()).collect(),
             variants: model.map(|m| elements(m.root(), "variants").iter().map(|v| v.read_string_id("name").unwrap_or_default()).collect()).unwrap_or_default(),
             default_variant: crate::app::editor::object_default_variant(object).unwrap_or_default(),
@@ -329,14 +335,15 @@ impl<'a> EffectSceneryLoader<'a> {
         let root = self.source.loose_root().ok_or("only a loose kit's objects are read")?;
         let tag = crate::app::export::load_referenced_tag_from_source(self.source, path, group, group_tag).map_err(|error| error.to_string())?;
         // Effect scenery is read whatever it attaches (FX's rule); another
-        // object only when it starts something at rest: Halo 3 and ODST by
+        // object only when it starts something at rest: the gen3 games by
         // its functions' values ([`SceneryFunctions`]), placement by
         // placement; other games while a scale is unset.
-        let functions = if self.objects == SceneryObjects::Attached && matches!(self.game, GameId::Halo3 | GameId::Halo3Odst) {
+        let rest_game = crate::app::model_preview::functions::RestGame::of(self.game);
+        let functions = if let (SceneryObjects::Attached, Some(rest_game)) = (self.objects, rest_game) {
             let model = crate::app::editor::object_reference(&tag, "model")
                 .filter(|path| !path.is_empty())
                 .and_then(|path| crate::app::export::load_referenced_tag_from_source(self.source, &path, "model", *b"hlmt").ok());
-            let functions = SceneryFunctions::read(&tag, model.as_ref());
+            let functions = SceneryFunctions::read(rest_game, &tag, model.as_ref());
             if !functions.may_start() {
                 return Ok(LoadedScenery::default());
             }
@@ -847,16 +854,16 @@ mod tests {
     use blam_sim::objects::object_placement::CreationOptions;
     use blam_sim::scenario::scenario_zone_state::level_load;
 
-    /// Halo 3, ODST and Halo 4 read only effect scenery; Reach, Halo 2 and
+    /// Halo 3 and ODST read only effect scenery; Reach, Halo 4, Halo 2 and
     /// Halo CE read scenery too (control: Halo 3 does not).
     #[test]
     fn objects_follow_the_game() {
-        for game in [GameId::Halo3, GameId::Halo3Odst, GameId::Halo4] {
+        for game in [GameId::Halo3, GameId::Halo3Odst] {
             let objects = SceneryObjects::of_game(game);
             assert!(objects.takes(ObjectType::EffectScenery), "{game:?}");
             assert!(!objects.takes(ObjectType::Scenery), "{game:?} keeps FX's rule");
         }
-        for game in [GameId::HaloReach, GameId::Halo2, GameId::HaloCe] {
+        for game in [GameId::HaloReach, GameId::Halo4, GameId::Halo2, GameId::HaloCe] {
             let objects = SceneryObjects::of_game(game);
             assert!(objects.takes(ObjectType::Scenery) && objects.takes(ObjectType::EffectScenery), "{game:?}");
         }
@@ -1009,6 +1016,55 @@ mod tests {
         assert_eq!(first, again, "the same moment twice is the same particles");
         let (_, _, _, later, _) = quads(STILL_TIME + 0.5);
         assert_ne!(first, later, "another moment is other particles");
+    }
+
+    /// The names of the sets `objects` reads in `level`, and which are
+    /// vehicles' (`Level::objects` index in the name).
+    fn set_names(level: &Level, source: &TagSource, game: GameId, objects: SceneryObjects) -> (Vec<String>, usize) {
+        let mut loader = EffectSceneryLoader::new(source, game).with_objects(objects);
+        let names: Vec<String> = loader.sets(level, STILL_TIME, None).into_iter().map(|set| set.name).collect();
+        let vehicles = level
+            .objects
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| level.scenario.placements.get(o.placement as usize).is_some_and(|p| p.kind == ObjectType::Vehicle))
+            .filter(|(i, _)| names.iter().any(|n| n.ends_with(&format!("(object {i})"))))
+            .count();
+        (names, vehicles)
+    }
+
+    /// Halo 4: `attachments_new` runs for every created object (X360
+    /// 0x84A4DC88), so ca_blood_crash's outside cannons and grav-lift crate
+    /// start their unscaled grav-lift effects (the map has no effect
+    /// scenery: FX's old rule started nothing, the control); no parked
+    /// vehicle starts one (the ghosts' antigrav lifts wait on
+    /// `driver_seat_power`, the banshee's trails on its engine).
+    #[test]
+    fn halo4_every_objects_attachments_start_by_their_scale() {
+        let Some((level, source)) = kit_level(GameId::Halo4, "levels\\multi\\ca_blood_crash\\ca_blood_crash") else { return };
+        assert_eq!(SceneryObjects::of_game(GameId::Halo4), SceneryObjects::Attached);
+        let (names, vehicles) = set_names(&level, &source, GameId::Halo4, SceneryObjects::of_game(GameId::Halo4));
+        println!("ca_blood_crash: {} sets {names:?}, {vehicles} vehicle sets", names.len());
+        assert!(names.iter().any(|n| n.contains("outsidecannon")), "the outside cannons' grav-lift effects start");
+        assert!(names.iter().any(|n| n.contains("ca_crash_gravlift")), "the grav-lift crate's effect starts");
+        assert_eq!(vehicles, 0, "a parked vehicle's effects all wait on a scale that is off");
+        let (fx, _) = set_names(&level, &source, GameId::Halo4, SceneryObjects::EffectScenery);
+        assert!(fx.is_empty(), "control: the effect-scenery rule starts nothing here: {fx:?}");
+    }
+
+    /// Reach 35_island: the Covenant heat vents' unscaled grav-lift effect
+    /// starts on every vent crate (the control), but no parked vehicle's:
+    /// every effect with particles they attach waits on a scale off at rest
+    /// (the ghosts' antigrav lifts on `driver_seat_power`, the banshees'
+    /// trails and boosts, the Falcons' thrusters).
+    #[test]
+    fn reach_parked_vehicles_start_no_effects() {
+        let Some((level, source)) = kit_level(GameId::HaloReach, "levels\\multi\\35_island\\35_island") else { return };
+        let (names, vehicles) = set_names(&level, &source, GameId::HaloReach, SceneryObjects::of_game(GameId::HaloReach));
+        let vents = names.iter().filter(|n| n.contains("covy_heat_vent")).count();
+        println!("35_island: {} sets, {vents} heat vent sets, {vehicles} vehicle sets", names.len());
+        assert!(vents > 1, "the heat vents' unscaled effects start: {names:?}");
+        assert_eq!(vehicles, 0, "no parked vehicle starts an effect: {names:?}");
     }
 
     /// Reach: forge_halo's effect scenery and attaching scenery.

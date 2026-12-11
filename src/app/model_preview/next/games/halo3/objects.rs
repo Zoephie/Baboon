@@ -54,7 +54,7 @@ use blam_tags::math::RealPoint3d;
 use blam_tags::{RenderModel, TagStruct};
 
 use crate::app::model_preview::data::ModelVariantPreview;
-use crate::app::model_preview::functions::{DeviceRestValues, FunctionValues, ObjectFunctions, halo3_rest_inputs, read_halo3_object_functions};
+use crate::app::model_preview::functions::{DeviceRestValues, FunctionValues, ObjectFunctions, halo3_rest_inputs};
 use crate::app::model_preview::load::{preview_node_world_transforms, read_model_variants};
 use crate::app::model_preview::next::scene::bounds::{BoundingSphere, IDENTITY_TRANSFORM, transform_point};
 use crate::app::model_preview::next::scene::instance::{DrawableTags, FadeRange, Instance, InstanceLighting, PickId};
@@ -240,7 +240,7 @@ pub struct Halo3ObjectDefinition {
     pub attachments: Vec<ObjectAttachment>,
     /// The model's `variants`, in tag order: each name and its `objects`.
     pub variant_objects: Vec<(String, Vec<VariantObject>)>,
-    /// Its `functions` with Halo 3's exporters (Halo 3 and ODST; none for
+    /// Its `functions` with its game's exporters (the gen3 games; none for
     /// another game, and for a tag with no such block), which
     /// [`Halo3LevelObjects::function_at_rest`] evaluates.
     pub functions: Option<std::sync::Arc<ObjectFunctions>>,
@@ -299,6 +299,10 @@ pub struct Halo3ObjectModel {
     /// Each region's name and its permutations' names, in render-model order.
     pub regions: Vec<(String, Vec<String>)>,
     pub markers: Vec<ModelMarker>,
+    /// Reach and Halo 4: `internal_object_get_markers_by_string_id` (Reach X
+    /// 0x82B45B00) returns no marker for a missing name; Halo 3's returns the
+    /// root node.
+    pub missing_marker_gives_none: bool,
 }
 
 /// A marker in the default pose.
@@ -317,7 +321,8 @@ impl Halo3ObjectModel {
     /// first of its group that belongs to no region, or to a region that
     /// draws its permutation (`render_model_get_markers_by_group_index`).
     /// An empty name is the object's origin, and so is a name that finds no
-    /// marker (the game's root-node fallback).
+    /// marker (Halo 3's root-node fallback; none for Reach and Halo 4,
+    /// [`Self::missing_marker_gives_none`]).
     pub fn marker(&self, name: &str, regions: &RegionMask) -> Option<[f32; 12]> {
         if name.is_empty() {
             return Some(IDENTITY_TRANSFORM);
@@ -333,10 +338,10 @@ impl Halo3ObjectModel {
                 (None, _) => true,
             })
             .map(|m| m.frame)
-            // No marker of that name: the object's root node, one marker
+            // No marker of that name: Halo 3's root node, one marker
             // (`internal_object_get_markers_by_string_id`, Ares
-            // `objects.cpp:2911`, `marker_count == 0`).
-            .or(Some(IDENTITY_TRANSFORM))
+            // `objects.cpp:2911`, `marker_count == 0`); none for Reach and Halo 4.
+            .or((!self.missing_marker_gives_none).then_some(IDENTITY_TRANSFORM))
     }
 
     /// Which permutation each region draws under `variant`, as the GL preview
@@ -493,8 +498,10 @@ impl Tables {
             .collect();
         let model = tag_ref(&object, "model");
         let model_tag = model.as_ref().and_then(|model| self.read(p, model));
-        if matches!(p.game(), blam_tags::game::GameId::Halo3 | blam_tags::game::GameId::Halo3Odst) {
-            out.functions = read_halo3_object_functions(&tag, model_tag.as_ref()).map(std::sync::Arc::new);
+        // Each gen3 game's exporters at rest (`functions::RestGame`): Reach and
+        // Halo 4 ask `object_get_function_value` in Halo 3's order.
+        if let Some(game) = crate::app::model_preview::functions::RestGame::of(p.game()) {
+            out.functions = crate::app::model_preview::functions::read_gen3_object_functions(game, &tag, model_tag.as_ref()).map(std::sync::Arc::new);
         }
         drop(tag);
         if let Some(model_tag) = model_tag {
@@ -537,6 +544,7 @@ impl Tables {
         let index = self.read(p, r).and_then(|tag| match RenderModel::from_tag(&tag) {
             Ok(model) => {
                 self.models.push(object_model(&model, &r.path, lod));
+                self.models.last_mut().expect("pushed").missing_marker_gives_none = matches!(p.game(), blam_tags::game::GameId::HaloReach | blam_tags::game::GameId::Halo4);
                 Some((self.models.len() - 1) as u32)
             }
             Err(error) => {
@@ -591,6 +599,7 @@ fn object_model(model: &RenderModel, path: &str, lod: Option<String>) -> Halo3Ob
             .map(|r| (r.name.clone(), r.permutations.iter().map(|p| p.name.clone()).collect()))
             .collect(),
         markers,
+        missing_marker_gives_none: false,
     }
 }
 
@@ -1294,6 +1303,7 @@ mod tests {
                 ModelMarker { group: "tip".into(), region: Some(2), permutation: Some(0), frame: frame([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [0.0, 0.0, 2.0], 1.0) },
                 ModelMarker { group: "tip".into(), region: None, permutation: None, frame: frame([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [9.0, 0.0, 0.0], 1.0) },
             ],
+            missing_marker_gives_none: false,
         }
     }
 
@@ -1515,7 +1525,7 @@ mod tests {
         let turret_ref = TagRef { group: "vehicle".into(), path: "turret".into() };
         let loop_ref = TagRef { group: "scenery".into(), path: "loop".into() };
         let marker = |group: &str, at: [f32; 3]| ModelMarker { group: group.into(), region: None, permutation: None, frame: frame(identity, at, 1.0) };
-        let model = |name: &str, markers: Vec<ModelMarker>| Halo3ObjectModel { render_model: name.into(), lod_render_model: None, regions: Vec::new(), markers };
+        let model = |name: &str, markers: Vec<ModelMarker>| Halo3ObjectModel { render_model: name.into(), lod_render_model: None, regions: Vec::new(), markers, missing_marker_gives_none: false };
         let child = |r: &TagRef, marker: &str| VariantObject { parent_marker: "turret".into(), child_marker: marker.into(), child_variant: String::new(), child: r.clone() };
         let hog = Halo3ObjectDefinition {
             model: Some(0),

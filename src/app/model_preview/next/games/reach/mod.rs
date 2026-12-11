@@ -7,9 +7,11 @@
 //! stage table and lightmap rules ([`level_frame`], [`lightmaps`]), and a
 //! level's structure ([`level`]) and placed objects ([`objects`]) for the
 //! level view (LV-R, `next/level/reach_compose.rs`), with its object
-//! shadows ([`shadows`]), `stli` screen-space lights ([`lights`]) and lens
-//! flares ([`flares`]).
+//! shadows ([`shadows`]), `stli` screen-space lights ([`lights`]), the
+//! objects' attached lights ([`attached_lights`]) and lens flares
+//! ([`flares`]).
 
+pub mod attached_lights;
 pub mod decorators;
 pub mod flares;
 pub mod level;

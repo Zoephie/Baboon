@@ -101,6 +101,8 @@ pub struct LevelFrame {
     /// `debug_frame::LevelClock`; a still's fixed moment): the scene's view
     /// time the executor draws with ([`timed_scene`]).
     pub time: f32,
+    /// The editor's overlay (selection boxes), drawn after the frame (`stages::overlay`).
+    pub overlay: std::sync::Arc<crate::app::model_preview::next::stages::overlay::OverlayInput>,
 }
 
 /// The scene `level` draws at its moment: the level's own while its time is
@@ -195,6 +197,8 @@ pub struct ViewportResources {
     failed_draws: HashMap<u64, String>,
     /// What each object view's last frame did, by view.
     object_stats: HashMap<u64, FrameStats>,
+    /// The editor overlay's renderer, made the first time a level draws one.
+    overlay: Option<crate::app::model_preview::next::stages::overlay::OverlayRenderer>,
 }
 
 const SHADER: &str = r"
@@ -388,6 +392,7 @@ impl ViewportResources {
             registered_draws: HashSet::new(),
             failed_draws: HashMap::new(),
             object_stats: HashMap::new(),
+            overlay: None,
         }
     }
 }
@@ -643,6 +648,7 @@ impl ViewportResources {
             let Some(view) = self.views.get_mut(&call.view) else {
                 return;
             };
+            let overlay = &mut self.overlay;
             let gpu = &self.gpu;
             let caches = self.caches.get_or_insert_with(|| ResourceCaches::new(gpu, Budget::default()));
             let camera_view = level.camera.view(view.targets.size);
@@ -650,7 +656,13 @@ impl ViewportResources {
             let drawn_at = scene.constants.view.time;
             let targets = &view.targets;
             let drawn = with_error_scope(gpu, || {
-                run_frame(gpu, &level.frame, scene, &level.visible, caches, &camera_view, encoder, targets)
+                let stats = run_frame(gpu, &level.frame, scene, &level.visible, caches, &camera_view, encoder, targets);
+                if !level.overlay.lines.is_empty() {
+                    overlay
+                        .get_or_insert_with(|| crate::app::model_preview::next::stages::overlay::OverlayRenderer::new(gpu, targets.depth.format))
+                        .draw(gpu, encoder, targets, &camera_view, &level.overlay);
+                }
+                stats
             });
             match drawn {
                 Ok(stats) => {
@@ -858,6 +870,7 @@ mod tests {
             visible: VisibleSet::default(),
             camera: FreeCamera::default(),
             time,
+            overlay: Default::default(),
         }
     }
 
@@ -975,7 +988,7 @@ mod panel_clock {
                 ..Default::default()
             };
             let output = self.ctx.run_ui(input, |ui| {
-                egui::CentralPanel::default().show(ui, |ui| draw_panel(ui, tag));
+                egui::CentralPanel::default().show(ui, |ui| draw_panel(ui, tag, None));
             });
             let gpu = self.gpu;
             for (id, deltas) in &output.textures_delta.set {

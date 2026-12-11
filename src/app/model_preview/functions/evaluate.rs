@@ -255,9 +255,9 @@ impl ObjectFunctions {
         names.extend(extra.iter().cloned());
         let mut values = FunctionValues::new();
         for name in names {
-            if !values.contains_key(&name) {
-                let (value, _) = self.at_rest(&name, inputs, time, object);
-                values.insert(name, value);
+            if let std::collections::hash_map::Entry::Vacant(slot) = values.entry(name) {
+                let (value, _) = self.at_rest(slot.key(), inputs, time, object);
+                slot.insert(value);
             }
         }
         values

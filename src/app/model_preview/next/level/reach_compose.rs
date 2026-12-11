@@ -936,7 +936,12 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     notes.push(format!("flares: {} sources, {} quads", flares.flares.sources.len(), flares.quads()));
     timings.step("reach lens flares");
     let settings = ReachShadowSettings::read(level, &mut provider, &mut notes);
-    let (screen, counts) = reach_screen_lights(assembly);
+    let (mut screen, counts) = reach_screen_lights(assembly);
+    // The objects' attached lights that shine at rest
+    // (`games::reach::attached_lights`), drawn as the `stli` ones are.
+    let (attached, attached_counts) = crate::app::model_preview::next::games::reach::attached_lights::reach_attached_lights(&objects, &tag_source);
+    notes.push(format!("attached lights: {}", attached_counts.summary()));
+    screen.extend(attached);
     let (first_instance, first_mesh) = (out.scene.instances.len() as u32, out.scene.meshes.len() as u32);
     let light_targets = LightTargets { depth: TargetRef::Depth, albedo: ALBEDO_TARGET, normal: NORMAL_TARGET };
     let screen_lights = ReachLights::build(&mut out.scene, screen, counts, light_targets, stops_exposure(stops)[0], settings.max_screen_lights);

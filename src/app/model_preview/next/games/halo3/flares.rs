@@ -8,9 +8,12 @@
 //! `objects/lights.cpp:1643`), and (G-FL) the `lens_flare` parts of the
 //! effects objects' attachments start (`effect_generate_lens_flares`, Ares
 //! `effects/effects.cpp:5882`), as Ares' three `lens_flares_create` callers
-//! submit them. An object attachment that names a primary or secondary
-//! scale reads the object's function (Ares `render_objects.cpp:1806`); a
-//! still has none on, so its scale is 0 and no flare is created.
+//! submit them. An object attachment's flare takes its primary × secondary
+//! scale, each named one the object's function at rest (inactive: 0; Ares
+//! `render_objects.cpp:1805-1835`), and is created only when that is above
+//! 0; an effect attachment starts when its primary scale is empty or active
+//! (`attachments_update`, Ares `objects.cpp:10606`), and its flares take the
+//! effect's scales where the part says so (`effect_generate_lens_flares`).
 //!
 //! Occlusion (E-6.2): the game draws a camera-facing quad at the flare
 //! (radius ÷ `2^occlusion inner radius scale`, pushed `occlusion offset
@@ -39,7 +42,7 @@ use blam_sim::tag_files::{TagProvider, TagRef};
 use blam_tags::TagStruct;
 use blam_tags::tag_function::transition_function_evaluate;
 
-use super::lights::Halo3Lights;
+use super::lights::{Halo3Lights, OBJECT_FUNCTION_TIME};
 use super::objects::{Halo3LevelObjects, compose, dot3, elements, halo3_object_definition, has_flag, normalize3, tag_ref};
 use crate::app::model_preview::common::flares::{OcclusionOffset, occlusion_inner_scale};
 use crate::app::model_preview::next::camera::View;
@@ -220,9 +223,33 @@ pub struct AttachmentScales {
 }
 
 impl AttachmentScales {
-    /// Either scale names a function.
-    pub fn named(&self) -> bool {
-        !self.primary.is_empty() || !self.secondary.is_empty()
+    /// A flare attachment's scale (`render_object`, Ares
+    /// `render_objects.cpp:1805-1835`): 1, the primary's value when it names
+    /// a function, times the secondary's; a named function that is not
+    /// active reads 0. `value` is `object_get_function_value`: the value and
+    /// whether it is active.
+    pub fn flare_scale(&self, value: impl Fn(&str) -> (f32, bool)) -> f32 {
+        let mut scale = 1.0;
+        for name in [self.primary.as_str(), self.secondary.as_str()] {
+            if !name.is_empty() {
+                let (found, active) = value(name);
+                scale *= if active { found } else { 0.0 };
+            }
+        }
+        scale
+    }
+
+    /// Whether an effect attachment starts (`attachments_update`, Ares
+    /// `objects.cpp:10606`): no primary scale, or an active one.
+    pub fn effect_starts(&self, value: impl Fn(&str) -> (f32, bool)) -> bool {
+        self.primary.is_empty() || value(self.primary.as_str()).1
+    }
+
+    /// The started effect's `scale_a` and `scale_b` (`effect_update`, Ares
+    /// `effects.cpp:5775`): each scale's function value, 1 where it names
+    /// none (`effect_new`'s default).
+    pub fn effect_scales(&self, value: impl Fn(&str) -> (f32, bool)) -> [f32; 2] {
+        [self.primary.as_str(), self.secondary.as_str()].map(|name| if name.is_empty() { 1.0 } else { value(name).0 })
     }
 }
 
@@ -247,6 +274,10 @@ pub struct EffectFlarePart {
     /// The event has a duration (`event->duration != 0`), so the flare's age
     /// input runs and its scale takes `1 − falloff(age)`.
     pub lasts: bool,
+    /// Its `A scales values:` / `B scales values:` take `type-specific
+    /// scale` (`_effect_part_type_scale_bit`): the flare's scale is the
+    /// effect's `scale_a` / times its `scale_b`.
+    pub scales: [bool; 2],
 }
 
 /// The lens flare parts `effect_generate_lens_flares` (Ares
@@ -268,7 +299,8 @@ pub fn read_effect_flare_parts(root: &TagStruct<'_>) -> Vec<EffectFlarePart> {
             }
             let location = usize::try_from(part.read_int_any("location")?).ok()?;
             let marker = locations.get(location)?.clone();
-            Some(EffectFlarePart { flare, marker, lasts })
+            let scales = ["A scales values:", "B scales values:"].map(|field| has_flag(part, field, "type-specific scale"));
+            Some(EffectFlarePart { flare, marker, lasts, scales })
         })
         .collect()
 }
@@ -290,11 +322,27 @@ pub fn effect_flare_scale(falloff: u8, lasts: bool) -> f32 {
     if lasts { 1.0 - transition_function_evaluate(falloff, 0.0) } else { 1.0 }
 }
 
+/// An effect flare part's share of its effect's scales
+/// (`effect_generate_lens_flares`, Ares `effects.cpp:5916`): 1, `scale_a`
+/// where the part's A scales take it, times `scale_b` where its B scales do.
+pub fn effect_part_scale(part: &EffectFlarePart, effect: [f32; 2]) -> f32 {
+    let mut scale = 1.0;
+    if part.scales[0] {
+        scale = effect[0];
+    }
+    if part.scales[1] {
+        scale *= effect[1];
+    }
+    scale
+}
+
 /// Every flare: lights' `Lens Flare`s (at the light's position and forward,
 /// tinted by its colour at `time`), objects' and skies' `lens_flare`
 /// attachments at their markers (skies at the origin, scale 1), and the
 /// lens flare parts of the effects objects' attachments start (G-FL). An
-/// object attachment naming a scale function makes none (module doc).
+/// object attachment's scale functions read the object's functions at rest
+/// ([`Halo3LevelObjects::function_at_rest`] at `OBJECT_FUNCTION_TIME`;
+/// module doc).
 pub fn halo3_flare_sources(level: &Level, objects: &Halo3LevelObjects, lights: &Halo3Lights, time: f32, p: &mut dyn TagProvider) -> Halo3Flares {
     let mut table = FlareTable::default();
     let mut out = Halo3Flares::default();
@@ -311,20 +359,26 @@ pub fn halo3_flare_sources(level: &Level, objects: &Halo3LevelObjects, lights: &
         });
     }
     let mut scales: HashMap<u32, Vec<AttachmentScales>> = HashMap::new();
+    // Only Halo 3 and ODST objects carry their functions
+    // (`Halo3ObjectDefinition::functions`); Reach's and Halo 4's (which
+    // share this walk) keep the old rule: a named scale is off, and an
+    // effect's flares take no scale.
+    let rest = matches!(p.game(), blam_tags::game::GameId::Halo3 | blam_tags::game::GameId::Halo3Odst);
     let mut effects: HashMap<String, Vec<EffectFlarePart>> = HashMap::new();
     for (object_index, object) in objects.objects.iter().enumerate() {
         let Some(definition) = objects.definition_of(object_index) else { continue };
         let Some(definition_index) = object.definition else { continue };
         let named = scales.entry(definition_index).or_insert_with(|| attachment_scales(p, &definition.tag)).clone();
+        let at_rest = |name: &str| if rest { objects.function_at_rest(object_index, name, OBJECT_FUNCTION_TIME) } else { (0.0, false) };
         for (attachment_index, attachment) in definition.attachments.iter().enumerate() {
-            // `render_object` (Ares `render_objects.cpp:1806`): a named
-            // primary or secondary scale reads the object's function, which a
-            // still has none of (inactive: 0), and a flare of scale 0 is not
-            // created. `effect_new_looping` likewise starts no effect for a
-            // named primary scale (`effects::scenery`'s rule).
-            let scaled = named.get(attachment_index).is_some_and(AttachmentScales::named);
+            // `render_object` (Ares `render_objects.cpp:1805-1835`): the
+            // flare's scale is its primary × secondary scale function at
+            // rest (an inactive one 0), created only above 0; an effect starts
+            // when its primary scale is empty or active (`attachments_update`).
+            let scales_of = named.get(attachment_index).cloned().unwrap_or_default();
             if is_flare(&attachment.kind) {
-                if scaled {
+                let scale = scales_of.flare_scale(at_rest);
+                if scale <= 0.0 {
                     continue;
                 }
                 let Some(at) = objects.marker_frame(object_index, &attachment.marker) else { continue };
@@ -335,16 +389,17 @@ pub fn halo3_flare_sources(level: &Level, objects: &Halo3LevelObjects, lights: &
                     position: [at[9], at[10], at[11]],
                     forward: normalize3([at[0], at[1], at[2]]),
                     tint: attachment.change_color.and_then(|c| object.change_colors.get(c).copied()).unwrap_or([1.0; 3]),
-                    scale: 1.0,
+                    scale,
                 });
-            } else if attachment.kind.group == "effect" && named.get(attachment_index).is_none_or(|s| s.primary.is_empty()) {
+            } else if attachment.kind.group == "effect" && scales_of.effect_starts(at_rest) {
+                let effect_scales = if rest { scales_of.effect_scales(at_rest) } else { [1.0; 2] };
                 let parts = effects.entry(attachment.kind.path.to_ascii_lowercase()).or_insert_with(|| effect_flare_parts(p, &attachment.kind, &mut out.warnings)).clone();
                 for (part_index, part) in parts.iter().enumerate() {
                     let at = if part.marker.is_empty() { objects.marker_frame(object_index, &attachment.marker) } else { objects.marker_frame(object_index, &part.marker) };
                     let Some(at) = at else { continue };
                     let Some(tag) = table.get(p, &part.flare.path, &mut out.warnings) else { continue };
                     let falloff = table.tags[tag as usize].falloff;
-                    let scale = effect_flare_scale(falloff, part.lasts);
+                    let scale = effect_part_scale(part, effect_scales) * effect_flare_scale(falloff, part.lasts);
                     if scale <= 0.0 {
                         continue;
                     }
@@ -1088,20 +1143,53 @@ mod tests {
     /// An effect flare at the still's moment: whole when its event has no
     /// duration; `1 − falloff(0)` when it lasts: linear gives 1, `one`
     /// (function 6, the table's row reads 255 at 0) gives 0, so that flare
-    /// is not created (the control that the falloff is read). An
-    /// attachment naming either scale is scaled (no flare in a still);
-    /// naming none is not (the control).
+    /// is not created (the control that the falloff is read).
     #[test]
-    fn effect_flares_and_named_scales_follow_the_engine() {
+    fn effect_flares_follow_the_engine() {
         assert_eq!(effect_flare_scale(0, false), 1.0);
         assert_eq!(effect_flare_scale(0, true), 1.0);
         assert_eq!(effect_flare_scale(6, true), 0.0);
         for f in 0..8u8 {
             assert_eq!(effect_flare_scale(f, false), 1.0, "no duration: no age input");
         }
-        assert!(AttachmentScales { primary: "power".into(), secondary: String::new() }.named());
-        assert!(AttachmentScales { primary: String::new(), secondary: "on".into() }.named());
-        assert!(!AttachmentScales::default().named());
+    }
+
+    /// `render_object`'s flare scale (Ares `render_objects.cpp:1805-1835`):
+    /// primary × secondary, each named function's value, an inactive one 0
+    /// (no flare); no names is 1. An effect starts with no primary or an
+    /// active one, its flare parts taking `scale_a`/`scale_b` only where
+    /// their scale flags say. Controls: the old rule (any name is off)
+    /// would give 0 for the active `power` and `on`; an unnamed secondary
+    /// does not zero the scale.
+    #[test]
+    fn attachment_scales_read_the_objects_functions_at_rest() {
+        let functions = |name: &str| match name {
+            "power" => (0.5, true),
+            "on" => (1.0, true),
+            "dim" => (0.25, true),
+            "off" => (0.75, false),
+            _ => (0.0, false),
+        };
+        let scales = |primary: &str, secondary: &str| AttachmentScales { primary: primary.into(), secondary: secondary.into() };
+        assert_eq!(AttachmentScales::default().flare_scale(functions), 1.0, "no names: whole");
+        assert_eq!(scales("power", "").flare_scale(functions), 0.5, "an active primary is its value");
+        assert_eq!(scales("", "on").flare_scale(functions), 1.0, "an active secondary alone");
+        assert_eq!(scales("power", "dim").flare_scale(functions), 0.125, "primary × secondary");
+        assert_eq!(scales("off", "").flare_scale(functions), 0.0, "inactive reads 0, whatever its value");
+        assert_eq!(scales("power", "off").flare_scale(functions), 0.0, "an inactive secondary zeroes it");
+        assert_eq!(scales("missing", "").flare_scale(functions), 0.0, "a name the object lacks");
+
+        assert!(AttachmentScales::default().effect_starts(functions));
+        assert!(scales("power", "off").effect_starts(functions), "only the primary decides");
+        assert!(!scales("off", "on").effect_starts(functions));
+        assert_eq!(scales("power", "").effect_scales(functions), [0.5, 1.0]);
+        assert_eq!(scales("", "dim").effect_scales(functions), [1.0, 0.25]);
+
+        let part = |scales: [bool; 2]| EffectFlarePart { flare: TagRef { group: "lens_flare".into(), path: "f".into() }, marker: String::new(), lasts: false, scales };
+        assert_eq!(effect_part_scale(&part([false, false]), [0.5, 0.25]), 1.0, "the part takes neither");
+        assert_eq!(effect_part_scale(&part([true, false]), [0.5, 0.25]), 0.5);
+        assert_eq!(effect_part_scale(&part([false, true]), [0.5, 0.25]), 0.25);
+        assert_eq!(effect_part_scale(&part([true, true]), [0.5, 0.25]), 0.125);
     }
 
     const OCCLUDER_WGSL: &str = r"

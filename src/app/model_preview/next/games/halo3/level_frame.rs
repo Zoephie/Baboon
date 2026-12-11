@@ -1167,6 +1167,8 @@ struct MaterialPass {
     /// The positions in `textures` of the dynamic cubemaps, which each draw
     /// takes from its instance ([`Halo3LevelState::dynamic_cubemap`]).
     dynamic: Vec<usize>,
+    /// The textures the method's image choices pick per draw.
+    framed: Vec<FramedBinding>,
     stages: Vec<ShaderStage>,
 }
 
@@ -1194,6 +1196,8 @@ pub struct Halo3LevelMaterial {
     params: Arc<HashMap<String, BlockValue>>,
     /// The method's parameters that run on the clock (`Method::animations`).
     animations: Arc<[Gen3Animation]>,
+    /// Its image choices (`Method::frames`).
+    frames: Arc<[MethodFrame]>,
     fog: Fog,
     sort_layer: SortLayer,
     state: Arc<Halo3LevelState>,
@@ -1348,7 +1352,13 @@ impl MaterialPasses for Halo3LevelMaterial {
             return self.plain.textures(entry);
         }
         let vertex = [VertexKind::World, VertexKind::Rigid, VertexKind::Skinned].into_iter().find_map(|v| self.game_pass(entry, v));
-        vertex.map(|p| draw_cubemaps(&p.textures, &p.dynamic, &self.state, draw)).unwrap_or_default()
+        vertex
+            .map(|p| {
+                let mut textures = draw_cubemaps(&p.textures, &p.dynamic, &self.state, draw);
+                draw_frames(&mut textures, &p.framed, &self.frames, draw.scene.constants.view.time);
+                textures
+            })
+            .unwrap_or_default()
     }
 
     fn merges_instances(&self, entry: EntryName) -> bool {
@@ -1403,6 +1413,60 @@ pub struct MaterialAsk<'a> {
 /// `UserParameterTexture_<name>` → (bitmap, image, sampler).
 type MethodBitmaps = HashMap<String, (String, i16, SamplerState)>;
 
+/// A render method's `FrameIndex` animation: which of its bitmap's `count`
+/// images binds at a draw's time.
+struct MethodFrame {
+    animation: Gen3Animation,
+    count: usize,
+}
+
+/// A pass's texture an image choice binds: its position among the pass's
+/// textures, the choice (an index into the method's frames) and every image
+/// of its bitmap as a texture of its own (a key per image).
+#[derive(Debug, Clone)]
+struct FramedBinding {
+    position: usize,
+    frame: usize,
+    images: Vec<MaterialTexture>,
+}
+
+/// `interface`'s textures that one of `method`'s image choices binds, each
+/// with every image of its bitmap ready to bind (`BitmapSource`: the image
+/// it names, the binding's kind and the parameter's sampler).
+fn framed_bindings(interface: &WgpuInterface, method: &Method, source: &TagSource) -> Vec<FramedBinding> {
+    interface
+        .textures
+        .iter()
+        .enumerate()
+        .filter_map(|(position, texture)| {
+            let frame = method.frames.iter().position(|f| f.animation.uniform == texture.name)?;
+            let (path, _, sampler) = method.bitmaps.get(&texture.name)?;
+            let images = (0..method.frames[frame].count)
+                .map(|image| {
+                    let image = i16::try_from(image).unwrap_or(i16::MAX);
+                    BitmapSource { source: source.clone(), path: path.clone(), image, kind: texture.kind }.texture(*sampler)
+                })
+                .collect();
+            Some(FramedBinding { position, frame, images })
+        })
+        .collect()
+}
+
+/// `textures` with each image choice's texture swapped for the image it picks
+/// at `time` (`render_method_submit_volatile_per_node`: `floor(fmod(f(t),
+/// count))`, `Gen3Animation::frame` as the object view's
+/// `Halo3Material::animated_frame` picks). The level has no owning object:
+/// owner 0, no object functions.
+fn draw_frames(textures: &mut [MaterialTexture], framed: &[FramedBinding], frames: &[MethodFrame], time: f32) {
+    for binding in framed {
+        let Some(frame) = frames.get(binding.frame) else { continue };
+        let image = frame.animation.frame(binding.images.len(), time, 0, None);
+        if let (Some(slot), Some(texture)) = (textures.get_mut(binding.position), binding.images.get(image)) {
+            slot.clone_from(texture);
+        }
+    }
+}
+
 /// A render method read and resolved.
 struct Method {
     definition: Arc<Gen3Definition>,
@@ -1413,6 +1477,9 @@ struct Method {
     /// scene's time. The rest stay as `params` holds them (their time-0
     /// value: `xform`).
     animations: Arc<[Gen3Animation]>,
+    /// The image choices that run on the clock (`FrameIndex` animations),
+    /// each with its bitmap's image count.
+    frames: Arc<[MethodFrame]>,
     bitmaps: MethodBitmaps,
     /// `UserParameterTexture_<name>` of each dynamic cubemap extern.
     dynamic: Vec<String>,
@@ -1540,6 +1607,7 @@ impl Halo3MaterialBuilder {
         let fragment_id = made.fragment.map(&mut register).transpose()?;
         let textures = interface.textures.iter().map(|t| self.texture(method, request, &t.name, t.kind)).collect();
         let dynamic = dynamic_positions(&interface, &method.dynamic);
+        let framed = framed_bindings(&interface, method, &self.source);
         let transparent = method.definition.blend(&method.options) != Gen3Blend::Opaque;
         let state = if entry == "albedo" {
             PassState { cull: CullKey::NONE, ..PassState::opaque() }
@@ -1552,6 +1620,7 @@ impl Halo3MaterialBuilder {
             pass: PassRef { vertex: vertex_id, fragment: fragment_id, layout: layout.id(), interface: Some(interface), state },
             textures,
             dynamic,
+            framed,
             stages,
         })
     }
@@ -1604,12 +1673,14 @@ impl Halo3MaterialBuilder {
             let mut transparent = false;
             let (mut fog, mut sort_layer, mut params) = (Fog::View, SortLayer::NORMAL, HashMap::new());
             let mut animations: Arc<[Gen3Animation]> = Arc::from(Vec::new());
+            let mut frames: Arc<[MethodFrame]> = Arc::from(Vec::new());
             if let Some(method) = &method {
                 transparent = method.definition.blend(&method.options) != Gen3Blend::Opaque;
                 fog = method.fog;
                 sort_layer = method.sort_layer;
                 params.clone_from(&method.params);
                 animations = Arc::clone(&method.animations);
+                frames = Arc::clone(&method.frames);
                 let entries: Vec<&'static str> = if transparent { vec![request.key.lighting.entry()] } else { vec!["albedo", request.key.lighting.entry()] };
                 for entry in entries {
                     if !method.definition.entry_points.iter().any(|e| e == entry) {
@@ -1647,6 +1718,7 @@ impl Halo3MaterialBuilder {
                     passes,
                     params: Arc::new(params),
                     animations,
+                    frames,
                     fog,
                     sort_layer,
                     state: Arc::clone(&self.state),
@@ -1704,9 +1776,23 @@ fn resolve_method(reader: &TagReader, shaders: &mut Halo3Shaders, what: &str, me
     let (params, bitmaps, dynamic) = method_parameters(method, &resolved);
     // What runs on the clock is written per draw at the scene's time
     // (`MethodValues::value`); an image choice is not a block value.
-    let animations = parameter_animations(method, reader.rules().gen3.clock)
+    let (frames, animations): (Vec<Gen3Animation>, Vec<Gen3Animation>) = parameter_animations(method, reader.rules().gen3.clock)
         .into_iter()
-        .filter(|animation| animation.writes != Gen3Animated::Frame && animation.moves())
+        .filter(Gen3Animation::moves)
+        .partition(|animation| animation.writes == Gen3Animated::Frame);
+    let animations = animations.into();
+    // An image choice binds one of the bitmap's images per draw
+    // (`render_method_submit_volatile_per_node`: `bitmaps.count` of the
+    // bitmap the texture names); one with a single image has nothing to pick.
+    let frames = frames
+        .into_iter()
+        .filter_map(|animation| {
+            let (path, _, _) = bitmaps.get(&animation.uniform)?;
+            let count = reader
+                .load(path, "bitmap", *b"bitm")
+                .map_or(0, |tag| crate::app::model_preview::common::fields::elements(tag.root(), "bitmaps*").len());
+            (count > 1).then_some(MethodFrame { animation, count })
+        })
         .collect();
     let fog = Fog::of(method);
     let sort_layer = match method.sort_layer.get() {
@@ -1715,7 +1801,7 @@ fn resolve_method(reader: &TagReader, shaders: &mut Halo3Shaders, what: &str, me
         _ => SortLayer::NORMAL,
     };
     let options = method.options.iter().map(|o| (*o).max(0) as usize).collect();
-    Ok(Method { definition, options, params, animations, bitmaps, dynamic, fog, sort_layer })
+    Ok(Method { definition, options, params, animations, frames, bitmaps, dynamic, fog, sort_layer })
 }
 
 // ---------------------------------------------------------------------------
@@ -1765,6 +1851,9 @@ pub struct Halo3LayerMethodMaterial {
     pass: PassRef,
     textures: Vec<MaterialTexture>,
     dynamic: Vec<usize>,
+    /// The textures its image choices pick per draw, and the choices.
+    framed: Vec<FramedBinding>,
+    frames: Arc<[MethodFrame]>,
     params: HashMap<String, BlockValue>,
     /// The method's parameters that run on the clock (`Method::animations`).
     animations: Arc<[Gen3Animation]>,
@@ -1800,7 +1889,12 @@ impl MaterialPasses for Halo3LayerMethodMaterial {
     }
 
     fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
-        if entry == LAYER_METHOD { draw_cubemaps(&self.textures, &self.dynamic, &self.state, draw) } else { Vec::new() }
+        if entry != LAYER_METHOD {
+            return Vec::new();
+        }
+        let mut textures = draw_cubemaps(&self.textures, &self.dynamic, &self.state, draw);
+        draw_frames(&mut textures, &self.framed, &self.frames, draw.scene.constants.view.time);
+        textures
     }
 
     fn draw_block(&self, entry: EntryName, draw: &DrawContext<'_>) -> Option<Vec<u8>> {
@@ -1911,10 +2005,13 @@ impl Halo3LayerMaterials {
         let fragment_id = made.fragment.map(|id| stage_of(id, &self.shaders)).transpose()?;
         let textures = interface.textures.iter().map(|t| self.texture(&resolved, &t.name, t.kind)).collect();
         let dynamic = dynamic_positions(&interface, &resolved.dynamic);
+        let framed = framed_bindings(&interface, &resolved, &self.source);
         Ok(Halo3LayerMethodMaterial {
             pass: PassRef { vertex: vertex_id, fragment: fragment_id, layout: made.layout, interface: Some(interface), state: made.state },
             textures,
             dynamic,
+            framed,
+            frames: resolved.frames,
             params: resolved.params,
             animations: resolved.animations,
             fog: resolved.fog,
@@ -2195,6 +2292,49 @@ mod tests {
         assert!(animated(Some(&base), &animations, "UserParameter_other_map_xform", 1.0).is_none(), "nothing writes it");
         let unbaked = at(None, 1.0);
         assert_eq!([unbaked[0], unbaked[1], unbaked[3]], [0.0, 0.0, 0.0]);
+    }
+
+    /// A level method's image choice binds the image its frame animation
+    /// picks at the draw's time (`render_method_submit_volatile_per_node`):
+    /// identity over [0, 4] on a 4 s period among 4 images is image ⌊t⌋ mod 4,
+    /// each image its own texture key. Controls: the texture no choice binds
+    /// stays as built, a choice the material does not have changes nothing,
+    /// and a choice reading an object function does not run on the clock (the
+    /// level keeps the tag's image for it).
+    #[test]
+    fn a_methods_image_choice_follows_the_draws_time() {
+        use crate::app::model_preview::gen3::shaders::Gen3Clock;
+        let mut bytes = [0u8; 32];
+        bytes[8..12].copy_from_slice(&4.0f32.to_le_bytes());
+        let choice = |input: &str| Gen3Animation {
+            uniform: "UserParameterTexture_base_map".to_owned(),
+            writes: Gen3Animated::Frame,
+            function: blam_tags::TagFunction::parse(&bytes).expect("a 32-byte identity"),
+            input: input.to_owned(),
+            range: String::new(),
+            period: 4.0,
+            clock: Gen3Clock::IndexShift,
+        };
+        assert!(choice("").moves(), "no input names: it runs on the clock");
+        assert!(!choice("variant").moves(), "an object function: not the clock's");
+        let frames = [MethodFrame { animation: choice(""), count: 4 }];
+        let images: Vec<MaterialTexture> = (0..4u8).map(|i| constant_texture(InterfaceTextureKind::D2, [i, 0, 0, 255])).collect();
+        let still = constant_texture(InterfaceTextureKind::D2, [9, 9, 9, 255]);
+        let framed = [FramedBinding { position: 1, frame: 0, images: images.clone() }];
+        let at = |t: f32| -> Vec<MaterialTexture> {
+            let mut textures = vec![still.clone(), images[0].clone()];
+            draw_frames(&mut textures, &framed, &frames, t);
+            textures
+        };
+        for (t, want) in [(0.0, 0), (1.0, 1), (2.5, 2), (3.0, 3), (5.0, 1)] {
+            let drawn = at(t);
+            assert_eq!(drawn[1].key, images[want].key, "t = {t}");
+            assert_eq!(drawn[0].key, still.key, "the unchosen texture stays (t = {t})");
+        }
+        assert_ne!(at(1.0)[1].key, at(2.0)[1].key, "a key per image");
+        let mut textures = vec![still.clone(), images[0].clone()];
+        draw_frames(&mut textures, &[FramedBinding { position: 1, frame: 3, images: images.clone() }], &frames, 1.0);
+        assert_eq!(textures[1].key, at(0.0)[1].key, "a choice it does not have");
     }
 
     fn member(name: &str, ty: ValueType, offset: u32, stride: u32, count: u32) -> UniformMember {

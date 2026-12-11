@@ -343,7 +343,8 @@ fn at_rest(marker: &RenderModelPreviewMarker) -> (MarkerFrame, usize) {
     )
 }
 
-/// Reach's `build_gravity_effect_vectors`: `up` and `gravity` sit at the
+/// Reach's `build_gravity_effect_vectors` in the at-marker mode (an event's
+/// `effect_new_attached_from_marker_name`): `up` and `gravity` sit at the
 /// attachment's marker, on its node, facing up and down, even where the
 /// model has a marker of that name; H3's attachment has no vectors.
 #[test]

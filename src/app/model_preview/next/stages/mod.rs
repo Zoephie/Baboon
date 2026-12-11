@@ -4,6 +4,7 @@
 
 pub mod desc;
 pub mod executor;
+pub mod overlay;
 pub mod plain;
 pub mod plain_object;
 pub mod sort;

@@ -12,7 +12,7 @@ pub(in crate::app::model_preview) use change_colors::*;
 mod controls;
 mod evaluate;
 mod halo3;
-pub(crate) use halo3::{DeviceRestValues, halo3_rest_inputs, read_halo3_object_functions};
+pub(crate) use halo3::{DeviceRestValues, RestGame, halo3_rest_inputs, read_gen3_object_functions};
 #[cfg(test)]
 pub(crate) use halo3::halo3_test_functions;
 pub(in crate::app::model_preview) use controls::*;

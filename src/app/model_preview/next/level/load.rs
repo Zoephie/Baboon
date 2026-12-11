@@ -390,6 +390,7 @@ mod tests {
                 visible: visible.clone(),
                 camera,
                 time: 0.0,
+                overlay: Default::default(),
             }),
         };
         // Pipelines build on workers, and a frame drawn while one builds

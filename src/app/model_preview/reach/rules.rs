@@ -11,6 +11,8 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
     ik_markers_on_weapons: true,
     particles: REACH_PARTICLES,
     effect_vectors: true,
+    // `effect_new_looping` (X 0x82EA77B8) builds them at the object's origin.
+    effect_vectors_at_origin: true,
     gen3: Gen3Rules {
         dialect: RenderMethodDialect::Reach,
         reference_shaders: true,

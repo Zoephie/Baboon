@@ -517,4 +517,68 @@ mod tests {
         let sky = level.portals.bsp(attached[0].bsp).and_then(|b| b.clusters[usize::from(attached[0].cluster)].attached_sky);
         assert_eq!(visible_sky(&level, &with).map(i16::try_from).and_then(Result::ok), sky);
     }
+
+    /// F13-H3: what moves riverworld's clouds. The sky scenery has no
+    /// functions, no attachments and its model no animation graph, so the
+    /// only motion the game gives the clouds is their render methods'
+    /// clocked `animated parameters` (`render_method_submit`'s
+    /// `evaluate_function`: no input name, so `game_time / period`): the
+    /// detail maps' translations, on 35-700 s periods. The level draws the
+    /// sky object through `Halo3Material`, whose `value` applies its
+    /// animations at the draw's `scene.constants.view.time` (the live
+    /// view's clock), so the clouds scroll as the game scrolls them. Each
+    /// map checked is one its shader's albedo option samples. The control:
+    /// the cloud masks (`base_map`) have no animation that runs, so the
+    /// clouds' outlines stay put while their detail drifts through them.
+    #[test]
+    fn riverworld_clouds_scroll_on_the_clock() {
+        use crate::app::model_preview::gen3::materials::parameter_animations;
+        use crate::app::model_preview::gen3::shaders::Gen3Clock;
+        use blam_tags::render_method::RenderMethod;
+        let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::Halo3);
+        let file = tags.join("levels/multi/riverworld/sky/sky.render_model");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, blam_tags::game::GameId::Halo3, &definitions);
+        let scenery = provider.read_tag("scenery", "levels\\multi\\riverworld\\sky\\riverworld").expect("riverworld's sky scenery");
+        let functions = super::super::objects::elements(&scenery.root(), "functions").len();
+        let attachments = super::super::objects::elements(&scenery.root(), "attachments").len();
+        println!("riverworld sky scenery: {functions} functions, {attachments} attachments");
+        assert_eq!((functions, attachments), (0, 0), "nothing on the sky object drives it");
+        // (shader, albedo option's maps that scroll)
+        let shaders = [
+            ("clouds_patchy", &["detail_map", "detail_map2"][..]),
+            ("clouds_horizon", &["detail_map"][..]),
+            ("clouds_cumulus", &["detail_map2"][..]),
+            ("clouds_fore_frontlit", &["detail_map", "detail_map2"][..]),
+            ("clouds_hazy_wisps", &["detail_map", "detail_map2"][..]),
+        ];
+        for (shader, maps) in shaders {
+            let path = format!("levels\\multi\\riverworld\\sky\\shaders\\{shader}");
+            let tag = provider.read_tag("shader", &path).expect("a cloud shader");
+            let method = RenderMethod::from_tag(&tag).expect("a render method");
+            let animations: Vec<_> = parameter_animations(&method, Gen3Clock::IndexShift).into_iter().filter(|a| a.moves()).collect();
+            let xform_at = |uniform: &str, t: f32| {
+                let mut slot = [1.0, 1.0, 0.0, 0.0];
+                for animation in animations.iter().filter(|a| a.uniform == uniform) {
+                    animation.apply(&mut slot, t, 0, None);
+                }
+                slot
+            };
+            for map in maps {
+                let uniform = format!("UserParameter_{map}_xform");
+                let (start, later) = (xform_at(&uniform, 0.0), xform_at(&uniform, 10.0));
+                let periods: Vec<f32> = animations.iter().filter(|a| a.uniform == uniform).map(|a| a.period).collect();
+                println!("{shader} {map}: periods {periods:?}, xform at 0 s {start:?}, at 10 s {later:?}");
+                let moved = (later[2] - start[2]).abs().max((later[3] - start[3]).abs());
+                assert!(moved > 1e-3, "{shader}'s {map} scrolls in 10 s");
+            }
+            let mask = "UserParameter_base_map_xform";
+            assert!(!animations.iter().any(|a| a.uniform == mask), "{shader}'s mask does not run on the clock");
+            assert_eq!(xform_at(mask, 0.0), xform_at(mask, 10.0));
+        }
+    }
 }

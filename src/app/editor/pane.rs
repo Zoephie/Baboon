@@ -715,6 +715,10 @@ pub(in crate::app) fn draw_tag_body(
                 cx.edit_prefs(move |prefs| prefs.string_list_wrap_text = wrap);
             }
         }
+        if edit_context.expert_mode != cx.model.prefs.expert_mode {
+            let expert = edit_context.expert_mode;
+            cx.edit_prefs(move |prefs| prefs.expert_mode = expert);
+        }
         if edit_context.shader_grid_classic != cx.model.prefs.shader_grid_classic {
             let classic = edit_context.shader_grid_classic;
             cx.edit_prefs(move |prefs| prefs.shader_grid_classic = classic);

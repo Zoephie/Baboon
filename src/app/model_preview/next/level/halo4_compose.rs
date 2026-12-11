@@ -652,12 +652,18 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
 
     // Objects and the sky, lit by H4-A's samples.
     let mut flares = None;
+    // The objects' attached lights that shine at rest
+    // (`games::halo4::attached_lights`), drawn with the Dynamic ones.
+    let mut attached_lights = Vec::new();
     let mut object_shadows = None;
     let mut object_imposters = None;
     if let Some(assembly) = assembly {
         let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
         let objects = halo3_level_objects(level, &Halo3ObjectInputs { lighting: &[], cubemaps: &[] }, &mut provider);
         notes.extend(objects.warnings.iter().take(20).map(|w| format!("objects: {w}")));
+        let (attached, attached_counts) = crate::app::model_preview::next::games::halo4::attached_lights::h4_attached_lights(&objects, &tag_source);
+        notes.push(format!("attached lights: {}", attached_counts.summary()));
+        attached_lights = attached;
         let mut lights = level_object_lights(&objects, &assembly.object_lights);
         let sky_light = lights.len() as u32;
         lights.push(H4PassLight::sky());
@@ -796,6 +802,16 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
                 Err(why) => {
                     stats.lights_left_out += 1;
                     notes.push(format!("light {}: {why}", light.instance));
+                }
+            }
+        }
+        for lit in attached_lights {
+            let technique = lit.technique();
+            match H4ScreenLight::new(&mut shaders, &tag_source, lit, technique) {
+                Ok(made) => built.push(made.with_exposure(lighting.exposure.clone())),
+                Err(why) => {
+                    stats.lights_left_out += 1;
+                    notes.push(format!("attached light: {why}"));
                 }
             }
         }

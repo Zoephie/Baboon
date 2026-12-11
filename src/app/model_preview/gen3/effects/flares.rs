@@ -125,7 +125,8 @@ pub(crate) struct Gen3FlareAt {
     forward: [f32; 3],
     only_under: Option<(String, String)>,
     scale_by: String,
-    /// Reach's attachment `secondary scale`, which multiplies the primary.
+    /// The attachment's `secondary scale`, which multiplies the primary
+    /// (Halo 3's every flare, the others' Reach-style flares).
     secondary_by: String,
     /// Set for a flare an attached effect draws.
     by_effect: Option<Gen3EffectScale>,
@@ -297,6 +298,13 @@ pub(in crate::app::model_preview) fn read_h3_flares(
         return flares;
     }
     let flare_group = u32::from_be_bytes(*b"lens");
+    // Halo 3's `render_object` (Ares `render_objects.cpp:1819-1823`)
+    // multiplies every flare by its secondary scale; the others keep it for
+    // Reach-style flares alone.
+    let halo3_secondary = matches!(
+        reader.source.game(),
+        Some(crate::core::game::GameId::Halo3 | crate::core::game::GameId::Halo3Odst)
+    );
     let mut place_flare =
         |path: &str,
          found: Vec<RenderModelPreviewMarker>,
@@ -317,7 +325,7 @@ pub(in crate::app::model_preview) fn read_h3_flares(
                     forward: place.axes[0],
                     only_under: marker.only_under.clone(),
                     scale_by: scale_by.clone(),
-                    secondary_by: if flare.curves.is_some() {
+                    secondary_by: if halo3_secondary || flare.curves.is_some() {
                         secondary_by.clone()
                     } else {
                         String::new()

@@ -43,7 +43,7 @@ use crate::app::model_preview::next::level::scene_build::LevelScene;
 use crate::app::model_preview::next::scene::instance::Picked;
 use crate::app::model_preview::next::scene::{DrawableTags, PickId, Scene, VisibleSet};
 use crate::app::model_preview::next::stages::{FrameDesc, PassFilter, StageDesc, StageKind};
-use crate::app::ui_kit::button_icons::{ButtonIcon, icon_text_dropdown_button};
+use crate::app::ui_kit::button_icons::{ButtonIcon, icon_text_button};
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
 use crate::app::ui_kit::style::subtle_dark;
 
@@ -680,26 +680,26 @@ pub fn available_layers(scene: &LevelScene) -> AvailableLayers {
     AvailableLayers { mask, visr }
 }
 
-/// The menu's width.
-const LAYERS_MENU_WIDTH: f32 = 230.0;
+/// How many layers of the level `layers` hides, of those it has.
+pub fn hidden_count(layers: LevelLayers, available: AvailableLayers) -> usize {
+    Layer::ALL.iter().filter(|&&l| available.has(l) && !layers.shown(l)).count()
+}
 
-/// The Layers menu (the object preview's View menu pattern): a checkbox per
-/// layer the level has, grouped, VISR where the level has it, and Show all.
-pub fn draw_layers_menu(ui: &mut egui::Ui, layers: &mut LevelLayers, available: AvailableLayers) {
-    let hidden = Layer::ALL.iter().filter(|&&l| available.has(l) && !layers.shown(l)).count();
-    let label = if hidden == 0 { "Layers".to_owned() } else { format!("Layers ({hidden} off)") };
-    icon_text_dropdown_button(ui, ButtonIcon::View, &label, |ui| {
-        ui.set_width(LAYERS_MENU_WIDTH);
-        let mut first = true;
-        for (group, members) in Layer::GROUPS {
-            if !members.iter().any(|&l| available.has(l)) && !(group == "Camera" && available.visr) {
-                continue;
-            }
-            if !first {
-                ui.separator();
-            }
-            first = false;
-            ui.label(egui::RichText::new(group).color(subtle_dark()).small());
+/// The Layers & render card's body (the object preview's View menu
+/// pattern, laid out in the card): a checkbox per layer the level has,
+/// grouped, VISR where the level has it, and Show every layer.
+pub fn draw_layers_body(ui: &mut egui::Ui, layers: &mut LevelLayers, available: AvailableLayers) {
+    let mut first = true;
+    for (group, members) in Layer::GROUPS {
+        if !members.iter().any(|&l| available.has(l)) && !(group == "Camera" && available.visr) {
+            continue;
+        }
+        if !first {
+            ui.add_space(4.0);
+        }
+        first = false;
+        ui.label(egui::RichText::new(group).color(subtle_dark()).small());
+        ui.horizontal_wrapped(|ui| {
             for &layer in members.iter().filter(|&&l| available.has(l)) {
                 let mut shown = layers.shown(layer);
                 ui.baboon_checkbox(&mut shown, layer.label()).on_hover_text(layer.hint());
@@ -708,14 +708,16 @@ pub fn draw_layers_menu(ui: &mut egui::Ui, layers: &mut LevelLayers, available: 
             if group == "Camera" && available.visr {
                 ui.baboon_checkbox(&mut layers.visr, "VISR").on_hover_text("ODST's vision mode overlay (the game starts without it).");
             }
+        });
+    }
+    // Counted after the checkboxes, so the frame that hides a layer offers
+    // the way back.
+    if hidden_count(*layers, available) > 0 {
+        ui.add_space(4.0);
+        if icon_text_button(ui, ButtonIcon::View, "Show every layer", true).clicked() {
+            *layers = LevelLayers { visr: layers.visr, ..LevelLayers::ALL_ON };
         }
-        if hidden > 0 {
-            ui.separator();
-            if ui.button("Show every layer").clicked() {
-                *layers = LevelLayers { visr: layers.visr, ..LevelLayers::ALL_ON };
-            }
-        }
-    });
+    }
 }
 
 #[cfg(test)]
@@ -965,6 +967,71 @@ mod tests {
         assert_eq!(halo2_toggles(LevelLayers::ALL_ON), H2FrameToggles::default());
         let h2 = halo2_toggles(LevelLayers::ALL_ON.without(Layer::Weather));
         assert!(!h2.weather && !h2.weather_plates && h2.fog && h2.lights);
+    }
+
+    /// The Layers & render card's body, headless: a click on a layer's
+    /// checkbox hides exactly that layer, a layer the level lacks has no
+    /// checkbox, and Show every layer brings it back.
+    #[test]
+    fn the_card_body_toggles_only_the_clicked_layer() {
+        let ctx = egui::Context::default();
+        let available = AvailableLayers { mask: Layer::Sky.bit() | Layer::Objects.bit() | Layer::Fog.bit(), visr: false };
+        let mut layers = LevelLayers::ALL_ON;
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>, layers: &mut LevelLayers| {
+            time += 1.0 / 60.0;
+            crate::app::run_ui_test(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 400.0))),
+                    time: Some(time),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| draw_layers_body(ui, layers, available));
+                },
+            )
+        };
+        let output = frame(Vec::new(), &mut layers);
+        let texts: Vec<String> = crate::app::painted_texts(&output).into_iter().map(|(text, _)| text).collect();
+        assert!(texts.iter().any(|t| t == Layer::Objects.label()));
+        // Control: Structure is not in the level, so it has no checkbox.
+        assert!(!texts.iter().any(|t| t == Layer::Structure.label()), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == "Show every layer"), "nothing hidden yet");
+        let objects = crate::app::text_rect(&output, Layer::Objects.label()).expect("the Objects checkbox");
+        let at = objects.center();
+        frame(vec![egui::Event::PointerMoved(at)], &mut layers);
+        frame(
+            vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }],
+            &mut layers,
+        );
+        let output = frame(
+            vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }],
+            &mut layers,
+        );
+        assert_eq!(layers, LevelLayers::ALL_ON.without(Layer::Objects), "only Objects went off");
+        assert_eq!(hidden_count(layers, available), 1);
+        // The filter the view runs reads the same value: unchanged path.
+        let scene = scene();
+        let mut visible = every_instance(&scene);
+        filter(layers).filter_visible(&scene, &mut visible);
+        let mut expected = every_instance(&scene);
+        filter(LevelLayers::ALL_ON.without(Layer::Objects)).filter_visible(&scene, &mut expected);
+        assert_eq!(visible.instances, expected.instances);
+        assert!(visible.instances.len() < every_instance(&scene).instances.len(), "the objects left the set");
+        let show_all = crate::app::text_rect(&output, "Show every layer").expect("offered once a layer is hidden").center();
+        frame(vec![egui::Event::PointerMoved(show_all)], &mut layers);
+        frame(
+            vec![egui::Event::PointerButton { pos: show_all, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }],
+            &mut layers,
+        );
+        frame(
+            vec![egui::Event::PointerButton { pos: show_all, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }],
+            &mut layers,
+        );
+        assert_eq!(layers, LevelLayers::ALL_ON);
     }
 }
 

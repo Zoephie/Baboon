@@ -1,12 +1,14 @@
 //! The free camera: a fly-through for levels, in Halo's axes (z up; yaw 0
 //! looks down +x and turns towards +y; pitch up is positive), with a
 //! reversed infinite projection, so a level of any size fits its depth
-//! range. Owned by B-2.
+//! range. Owned by B-2; the Sapien camera tools (fly-to, stand-off, orbit,
+//! per-game pitch clamps, the Ctrl boost) by P1-B.
 
+use blam_tags::game::GameId;
 use blam_tags::math::RealPoint3d;
 
 use super::projection::{DepthConvention, View, look_along, reversed_infinite_projection};
-use crate::app::model_preview::next::scene::bounds::{Aabb, cross, normalize};
+use crate::app::model_preview::next::scene::bounds::{Aabb, cross, dot, length, normalize, sub};
 
 /// The free camera's near plane, world units (about 3 cm). Depth is
 /// `near / distance` in the direct form, which loses nothing far away, so
@@ -17,7 +19,23 @@ pub const FREE_CAMERA_NEAR: f32 = 0.01;
 pub const FREE_CAMERA_FOV_Y: f32 = 70.0 * std::f32::consts::PI / 180.0;
 
 /// Pitch stops short of straight up or down, where yaw would be undefined.
-const PITCH_LIMIT: f32 = std::f32::consts::FRAC_PI_2 - 0.001;
+pub const PITCH_LIMIT: f32 = std::f32::consts::FRAC_PI_2 - 0.001;
+
+/// How far back from a point Sapien puts the camera: a double-click's hit,
+/// Go To Selection and Snap Camera's point all end 2.5 world units ahead
+/// (every census report, §5; H4 dlg 295).
+pub const STAND_OFF_DISTANCE: f32 = 2.5;
+
+/// The pitch limit of `game`'s Sapien: ±89.8° in Halo 2 (`halo2.md` §5),
+/// ±85.5° in H2AMP (`halo2amp.md` §5). The others' clamps were not read
+/// (plan §5): they keep Baboon's limit, just short of the pole.
+pub fn pitch_limit(game: Option<GameId>) -> f32 {
+    match game {
+        Some(GameId::Halo2) => 89.8_f32.to_radians(),
+        Some(GameId::Halo2Amp) => 85.5_f32.to_radians(),
+        _ => PITCH_LIMIT,
+    }
+}
 
 /// A fly-through camera.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -37,8 +55,11 @@ pub struct FlyInput {
     pub right: f32,
     /// Up along the world's z, not the camera's.
     pub up: f32,
-    /// Four times the speed.
+    /// Four times the speed (Shift held).
     pub fast: bool,
+    /// Ten times the speed (Ctrl held: Sapien CE's LCtrl, Reach's
+    /// `key_control`). With `fast`, forty.
+    pub turbo: bool,
 }
 
 impl FreeCamera {
@@ -80,19 +101,92 @@ impl FreeCamera {
     /// Turn by `yaw` and `pitch` radians (left and up positive), pitch held
     /// short of the poles.
     pub fn look(&mut self, yaw: f32, pitch: f32) {
+        self.look_within(yaw, pitch, PITCH_LIMIT);
+    }
+
+    /// [`Self::look`] with pitch held inside ±`limit` ([`pitch_limit`]).
+    pub fn look_within(&mut self, yaw: f32, pitch: f32, limit: f32) {
+        let limit = limit.clamp(0.0, PITCH_LIMIT);
         self.yaw = (self.yaw + yaw).rem_euclid(std::f32::consts::TAU);
-        self.pitch = (self.pitch + pitch).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+        self.pitch = (self.pitch + pitch).clamp(-limit, limit);
     }
 
     /// Move for `dt` seconds of `input`.
     pub fn fly(&mut self, input: FlyInput, dt: f32) {
-        let step = self.speed * dt * if input.fast { 4.0 } else { 1.0 };
+        let boost = (if input.fast { 4.0 } else { 1.0 }) * (if input.turbo { 10.0 } else { 1.0 });
+        let step = self.speed * dt * boost;
         let (f, r) = (self.forward(), self.right());
         let delta: [f32; 3] =
             std::array::from_fn(|i| (f[i] * input.forward + r[i] * input.right) * step + if i == 2 { input.up * step } else { 0.0 });
         self.position.x += delta[0];
         self.position.y += delta[1];
         self.position.z += delta[2];
+    }
+
+    /// Move `distance` world units along the view (negative: back).
+    pub fn dolly(&mut self, distance: f32) {
+        self.translate(self.forward().map(|x| x * distance));
+    }
+
+    /// Move `distance` world units to the right (negative: left).
+    pub fn strafe(&mut self, distance: f32) {
+        self.translate(self.right().map(|x| x * distance));
+    }
+
+    fn translate(&mut self, delta: [f32; 3]) {
+        self.position.x += delta[0];
+        self.position.y += delta[1];
+        self.position.z += delta[2];
+    }
+
+    /// Stand `distance` back from `point` along the view, which is kept:
+    /// the point ends `distance` straight ahead (Sapien's fly-to, Go To and
+    /// Snap Camera, [`STAND_OFF_DISTANCE`]).
+    pub fn stand_off(&mut self, point: [f32; 3], distance: f32) {
+        let forward = self.forward();
+        self.position = RealPoint3d {
+            x: point[0] - forward[0] * distance,
+            y: point[1] - forward[1] * distance,
+            z: point[2] - forward[2] * distance,
+        };
+    }
+
+    /// How far back a sphere of `radius` must be to fill no more than the
+    /// view's height, and never nearer than Sapien's stand-off.
+    pub fn framing_distance(&self, radius: f32) -> f32 {
+        let fov = if self.fov_y > 0.0 { self.fov_y } else { FREE_CAMERA_FOV_Y };
+        let fit = radius.max(0.0) / (fov * 0.5).sin().max(1e-3);
+        fit.max(STAND_OFF_DISTANCE)
+    }
+
+    /// Turn to face `point` (pitch held inside ±`limit`); a point at the
+    /// eye leaves the view as it was.
+    pub fn face(&mut self, point: [f32; 3], limit: f32) {
+        let to = sub(point, self.position_array());
+        if length(to) < 1e-6 {
+            return;
+        }
+        let to = normalize(to);
+        let limit = limit.clamp(0.0, PITCH_LIMIT);
+        self.yaw = to[1].atan2(to[0]).rem_euclid(std::f32::consts::TAU);
+        self.pitch = to[2].clamp(-1.0, 1.0).asin().clamp(-limit, limit);
+    }
+
+    /// Turn by `yaw` and `pitch` about `pivot` instead of the eye: the
+    /// camera keeps its distance from the pivot and ends looking at it
+    /// (Sapien's "attach camera to unit" / "follow object", as an orbit).
+    pub fn orbit(&mut self, pivot: [f32; 3], yaw: f32, pitch: f32, limit: f32) {
+        let distance = length(sub(pivot, self.position_array())).max(1e-3);
+        self.face(pivot, limit);
+        self.look_within(yaw, pitch, limit);
+        self.stand_off(pivot, distance);
+    }
+
+    /// The distance from the eye to `point` along the view (negative when
+    /// it is behind).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn depth_of(&self, point: [f32; 3]) -> f32 {
+        dot(sub(point, self.position_array()), self.forward())
     }
 
     /// A camera standing off `bounds` looking at its centre, a little from
@@ -130,6 +224,65 @@ mod tests {
         assert!(near([camera.position.x, camera.position.y, camera.position.z], [0.0, 1.0, 1.0]));
         camera.fly(FlyInput { right: 1.0, fast: true, ..FlyInput::default() }, 0.25);
         assert!(near([camera.position.x, camera.position.y, camera.position.z], [2.0, 1.0, 1.0]));
+        // Ctrl is ten times, and Shift with it forty.
+        camera.fly(FlyInput { right: 1.0, turbo: true, ..FlyInput::default() }, 0.05);
+        assert!(near([camera.position.x, camera.position.y, camera.position.z], [3.0, 1.0, 1.0]));
+        camera.fly(FlyInput { right: 1.0, fast: true, turbo: true, ..FlyInput::default() }, 0.0125);
+        assert!(near([camera.position.x, camera.position.y, camera.position.z], [4.0, 1.0, 1.0]));
+    }
+
+    fn near3(a: [f32; 3], b: [f32; 3]) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4)
+    }
+
+    fn at(camera: &FreeCamera) -> [f32; 3] {
+        [camera.position.x, camera.position.y, camera.position.z]
+    }
+
+    #[test]
+    fn stand_off_keeps_the_view_and_puts_the_point_ahead() {
+        let mut camera = FreeCamera { yaw: 0.6, pitch: -0.3, fov_y: FREE_CAMERA_FOV_Y, speed: 2.0, ..FreeCamera::default() };
+        let (yaw, pitch) = (camera.yaw, camera.pitch);
+        let hit = [10.0, -4.0, 2.0];
+        camera.stand_off(hit, STAND_OFF_DISTANCE);
+        let f = camera.forward();
+        assert!(near3(at(&camera), [hit[0] - 2.5 * f[0], hit[1] - 2.5 * f[1], hit[2] - 2.5 * f[2]]));
+        assert_eq!((camera.yaw, camera.pitch), (yaw, pitch), "the view direction is kept");
+        assert!((camera.depth_of(hit) - 2.5).abs() < 1e-4);
+        // Control: another point lands elsewhere.
+        let mut other = camera;
+        other.stand_off([0.0, 0.0, 0.0], STAND_OFF_DISTANCE);
+        assert!(!near3(at(&other), at(&camera)));
+    }
+
+    #[test]
+    fn framing_distance_is_never_nearer_than_sapiens() {
+        let camera = FreeCamera { fov_y: FREE_CAMERA_FOV_Y, ..FreeCamera::default() };
+        assert_eq!(camera.framing_distance(0.1), STAND_OFF_DISTANCE);
+        let far = camera.framing_distance(10.0);
+        assert!(far > 10.0 && (far * (FREE_CAMERA_FOV_Y * 0.5).sin() - 10.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn orbit_keeps_the_distance_and_faces_the_pivot() {
+        let mut camera = FreeCamera { position: RealPoint3d { x: -5.0, y: 0.0, z: 0.0 }, fov_y: FREE_CAMERA_FOV_Y, ..FreeCamera::default() };
+        let pivot = [0.0, 0.0, 0.0];
+        camera.orbit(pivot, std::f32::consts::FRAC_PI_2, 0.0, PITCH_LIMIT);
+        assert!((length(at(&camera)) - 5.0).abs() < 1e-3, "the distance is kept");
+        assert!(near3(at(&camera), [0.0, -5.0, 0.0]), "a quarter turn left about the pivot: {:?}", at(&camera));
+        assert!((camera.depth_of(pivot) - 5.0).abs() < 1e-3, "the pivot is straight ahead");
+    }
+
+    #[test]
+    fn pitch_clamps_follow_the_game() {
+        let mut camera = FreeCamera::default();
+        camera.look_within(0.0, 10.0, pitch_limit(Some(GameId::Halo2Amp)));
+        assert!((camera.pitch.to_degrees() - 85.5).abs() < 1e-3);
+        camera.look_within(0.0, 10.0, pitch_limit(Some(GameId::Halo2)));
+        assert!((camera.pitch.to_degrees() - 89.8).abs() < 1e-3);
+        // Control: a game whose clamp was not read keeps Baboon's.
+        camera.look_within(0.0, 10.0, pitch_limit(Some(GameId::Halo3)));
+        assert_eq!(camera.pitch, PITCH_LIMIT);
     }
 
     #[test]

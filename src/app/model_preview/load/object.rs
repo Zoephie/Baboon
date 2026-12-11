@@ -90,7 +90,7 @@ impl ObjectLoad<'_> {
             return;
         }
         data.change_colors = feature(notes, "its change colors", || read_change_colors(model_tag));
-        let functions = || crate::app::model_preview::functions::read_object_functions(model_tag, Some(model));
+        let functions = || super::games::object_functions(reader.source.game(), model_tag, Some(model));
         data.object_functions = feature(notes, "its functions", functions);
     }
 
