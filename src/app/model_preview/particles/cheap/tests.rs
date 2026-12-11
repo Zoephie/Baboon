@@ -1189,7 +1189,10 @@ fn kit_an_electrical_fire_reads_its_postprocessed_sparks() {
 
 /// With `BLAM_TEST_HREK`: m45's huge space junk attaches its effect on
 /// `marker`, and its cheap particle part sits at `up`, a vector
-/// `build_gravity_effect_vectors` makes there, not a marker of the model.
+/// `build_gravity_effect_vectors` makes, not a marker of the model. An
+/// attachment's effect starts through `effect_new_looping` (X360
+/// 0x82EA77B8), which builds the vectors at the object's origin
+/// (`object_get_origin_interpolated`), not at the attachment's marker.
 #[test]
 fn kit_space_junk_emits_from_its_up_vector() {
     let Some(source) = kit_source(GameId::HaloReach) else {
@@ -1231,8 +1234,8 @@ fn kit_space_junk_emits_from_its_up_vector() {
     let emitter = &emitters[0];
     assert_eq!(
         emitter.position,
-        [1.0, 2.0, 3.0],
-        "at the attachment's marker"
+        [0.0, 0.0, 0.0],
+        "at the object's origin, not the attachment's marker at (1, 2, 3)"
     );
     assert_eq!(
         (emitter.forward, emitter.up),

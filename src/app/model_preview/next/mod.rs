@@ -26,8 +26,9 @@ pub mod editor;
 pub mod games;
 pub mod gpu;
 #[cfg(test)]
-mod harness;
+pub(crate) mod harness;
 pub mod host;
 pub mod level;
+pub mod overlay;
 pub mod scene;
 pub mod stages;

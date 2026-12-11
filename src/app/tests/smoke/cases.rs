@@ -1699,6 +1699,43 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             },
             &["Poke Current Tag", "The smoke process is not running"],
         ),
+        // --- the scenario preview's level view (wgpu) ---
+        gpu_case(
+            "level_view_snap_camera",
+            &[],
+            &["model_preview/next/host/viewport.rs"],
+            scenario_panel_kit,
+            |h| {
+                // Ctrl+G or the context menu's "Snap camera…" opens it so.
+                let key = open_level_view(h);
+                crate::app::model_preview::next::host::input::with_viewport_state(&h.ctx, &key, |state| state.snap = Some([1.0, 2.0, 3.0]));
+            },
+            &["Snap Camera", "The camera stands 2.5 wu back from the point, looking the way it looks now.", "Go"],
+        ),
+        gpu_case(
+            "level_view_bindings",
+            &[],
+            &[],
+            scenario_panel_kit,
+            |h| {
+                // `?` opens the bindings overlay so.
+                let key = open_level_view(h);
+                crate::app::model_preview::next::host::input::with_viewport_state(&h.ctx, &key, |state| state.help = true);
+            },
+            &["Viewport bindings"],
+        ),
+        gpu_case(
+            "level_view_ai_objectives",
+            &[],
+            &["model_preview/next/host/sidebar/ai_objectives.rs"],
+            scenario_panel_kit,
+            |h| {
+                // The AI card's "AI Objectives…" button opens it so.
+                let key = open_level_view(h);
+                crate::app::model_preview::next::host::sidebar::ai_objectives::open(&h.ctx, &key);
+            },
+            &["AI Objectives", "The scenario has no AI objectives."],
+        ),
     ];
     cases.sort_by_key(|case| case.name);
     cases

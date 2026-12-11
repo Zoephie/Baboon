@@ -47,6 +47,7 @@ use blam_sim::visibility::visibility_doors_level::LevelDoors;
 use blam_sim::visibility::visibility_portal_activation::PortalActivity;
 use blam_sim::visibility::visibility_portal_traversal::visibility_build_region;
 use blam_sim::visibility::visibility_projections_and_volumes::VisibilityProjection;
+use blam_tags::game::GameId;
 use blam_tags::math::{RealPoint3d, RealVector3d};
 
 use super::scene_build::LevelScene;
@@ -73,10 +74,42 @@ pub enum DebugColour {
     LightmapChecker,
     /// A colour per cluster.
     Cluster,
+    /// A colour per entry of one cluster palette (Sapien's cluster
+    /// properties / cluster palettes, plan §1.1 C14): clusters that take the
+    /// same entry share a colour, unpainted (NONE) clusters are grey. The
+    /// frame is the cluster colouring's; the scene it draws has each
+    /// cluster's id replaced by its entry's
+    /// (`overlay::structure::colouring_scene`), which the panel hands the
+    /// viewport in place of the level's scene.
+    Palette(ClusterPaletteKind),
+    /// The PVS from a chosen cluster (Sapien's `pvs!` debug): the chosen
+    /// cluster, the clusters its stored PVS row holds, and the rest grey.
+    /// Drawn as [`Self::Palette`] is, through a remapped scene.
+    Pvs,
 }
 
 impl DebugColour {
+    /// The colourings every level offers (the Level card's list). The
+    /// palette and PVS colourings depend on the game and the level and are
+    /// offered by the Clusters card ([`Self::choices`]).
     pub const ALL: [DebugColour; 4] = [DebugColour::Game, DebugColour::FlatPart, DebugColour::LightmapChecker, DebugColour::Cluster];
+
+    /// Every colouring for `game`: [`Self::ALL`], the game's cluster
+    /// palettes, then the PVS colouring.
+    pub fn choices(game: Option<GameId>) -> Vec<DebugColour> {
+        let mut out = Self::ALL.to_vec();
+        if let Some(game) = game {
+            out.extend(ClusterPaletteKind::of_game(game).iter().map(|&k| DebugColour::Palette(k)));
+        }
+        out.push(DebugColour::Pvs);
+        out
+    }
+
+    /// Whether the colouring draws a remapped scene (cluster ids replaced:
+    /// palette entries, the PVS set) rather than the level's own.
+    pub fn remaps_clusters(self) -> bool {
+        matches!(self, DebugColour::Palette(_) | DebugColour::Pvs)
+    }
 
     /// B-2's plain colouring for it (the game frame's stand-in where a
     /// level has none: flat colours).
@@ -84,7 +117,7 @@ impl DebugColour {
         match self {
             DebugColour::Game | DebugColour::FlatPart => PlainColour::Material,
             DebugColour::LightmapChecker => PlainColour::LightmapChecker,
-            DebugColour::Cluster => PlainColour::Cluster,
+            DebugColour::Cluster | DebugColour::Palette(_) | DebugColour::Pvs => PlainColour::Cluster,
         }
     }
 
@@ -95,6 +128,118 @@ impl DebugColour {
             DebugColour::FlatPart => "Flat colour per part",
             DebugColour::LightmapChecker => "Lightmap UV checker",
             DebugColour::Cluster => "Cluster colour",
+            DebugColour::Palette(kind) => kind.colouring_label(),
+            DebugColour::Pvs => "PVS from a cluster",
+        }
+    }
+}
+
+/// One per-cluster palette a game's Sapien paints (the union over the
+/// games; [`Self::of_game`] lists each game's, from the census):
+/// - Halo CE "Cluster properties": Fog, Background sound, Sound
+///   environment, Weather (`haloce.md` §3.3), the sbsp clusters' `fog`,
+///   `background sound`, `sound environment`, `weather`;
+/// - Halo 2 "Cluster palettes": Background sound, Sound environment,
+///   Weather, Atmospheric fog (`halo2.md` §3.2), the sbsp clusters'
+///   `background sound`, `sound environment`, `weather`, `scenario
+///   atmospheric fog index`;
+/// - Halo 3, ODST, Reach: Acoustics, Weather, Atmosphere, CameraFX
+///   (`halo3.md` §3.1, `halo3odst.md` §3.1, `haloreach.md` §3.1), the
+///   scenario's `scenario cluster data`;
+/// - Halo 4 and H2AMP: Acoustics, Atmosphere, CameraFX (`halo4.md` §3.2,
+///   `halo2amp.md` §3.2).
+///
+/// (The plan's C14 row lists "H2+ acoustics / weather / atmosphere /
+/// camera FX"; the Halo 2 census names Halo 2's own four, which this
+/// follows.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ClusterPaletteKind {
+    Fog,
+    BackgroundSound,
+    SoundEnvironment,
+    Weather,
+    AtmosphericFog,
+    Acoustics,
+    Atmosphere,
+    CameraFx,
+}
+
+impl ClusterPaletteKind {
+    pub const ALL: [ClusterPaletteKind; 8] = [
+        ClusterPaletteKind::Fog,
+        ClusterPaletteKind::BackgroundSound,
+        ClusterPaletteKind::SoundEnvironment,
+        ClusterPaletteKind::Weather,
+        ClusterPaletteKind::AtmosphericFog,
+        ClusterPaletteKind::Acoustics,
+        ClusterPaletteKind::Atmosphere,
+        ClusterPaletteKind::CameraFx,
+    ];
+
+    /// The palettes `game`'s Sapien paints, in its hierarchy's order.
+    pub fn of_game(game: GameId) -> &'static [ClusterPaletteKind] {
+        use ClusterPaletteKind::*;
+        match game {
+            GameId::HaloCe => &[Fog, BackgroundSound, SoundEnvironment, Weather],
+            GameId::Halo2 => &[BackgroundSound, SoundEnvironment, Weather, AtmosphericFog],
+            GameId::Halo3 | GameId::Halo3Odst => &[Acoustics, Weather, Atmosphere, CameraFx],
+            GameId::HaloReach => &[Acoustics, Atmosphere, CameraFx, Weather],
+            GameId::Halo4 | GameId::Halo2Amp => &[Acoustics, Atmosphere, CameraFx],
+            _ => &[],
+        }
+    }
+
+    /// Its slot in a per-cluster row ([`Self::ALL`] order).
+    pub fn slot(self) -> usize {
+        self as usize
+    }
+
+    /// The palette's name, as Sapien's hierarchy shows it.
+    pub fn label(self) -> &'static str {
+        match self {
+            ClusterPaletteKind::Fog => "Fog",
+            ClusterPaletteKind::BackgroundSound => "Background sound",
+            ClusterPaletteKind::SoundEnvironment => "Sound environment",
+            ClusterPaletteKind::Weather => "Weather",
+            ClusterPaletteKind::AtmosphericFog => "Atmospheric fog",
+            ClusterPaletteKind::Acoustics => "Acoustics",
+            ClusterPaletteKind::Atmosphere => "Atmosphere",
+            ClusterPaletteKind::CameraFx => "CameraFX",
+        }
+    }
+
+    /// The colouring's name in the colouring lists.
+    pub fn colouring_label(self) -> &'static str {
+        match self {
+            ClusterPaletteKind::Fog => "Cluster palette: Fog",
+            ClusterPaletteKind::BackgroundSound => "Cluster palette: Background sound",
+            ClusterPaletteKind::SoundEnvironment => "Cluster palette: Sound environment",
+            ClusterPaletteKind::Weather => "Cluster palette: Weather",
+            ClusterPaletteKind::AtmosphericFog => "Cluster palette: Atmospheric fog",
+            ClusterPaletteKind::Acoustics => "Cluster palette: Acoustics",
+            ClusterPaletteKind::Atmosphere => "Cluster palette: Atmosphere",
+            ClusterPaletteKind::CameraFx => "Cluster palette: CameraFX",
+        }
+    }
+
+    /// The key [`Self::key`] gives back, for the level shot's
+    /// `BABOON_LEVEL_COLOUR` and the hierarchy.
+    pub fn from_key(key: &str) -> Option<ClusterPaletteKind> {
+        Self::ALL.into_iter().find(|k| k.key() == key)
+    }
+
+    /// A short key: `fog`, `background_sound`, `sound_environment`,
+    /// `weather`, `atmospheric_fog`, `acoustics`, `atmosphere`, `camera_fx`.
+    pub fn key(self) -> &'static str {
+        match self {
+            ClusterPaletteKind::Fog => "fog",
+            ClusterPaletteKind::BackgroundSound => "background_sound",
+            ClusterPaletteKind::SoundEnvironment => "sound_environment",
+            ClusterPaletteKind::Weather => "weather",
+            ClusterPaletteKind::AtmosphericFog => "atmospheric_fog",
+            ClusterPaletteKind::Acoustics => "acoustics",
+            ClusterPaletteKind::Atmosphere => "atmosphere",
+            ClusterPaletteKind::CameraFx => "camera_fx",
         }
     }
 }
@@ -692,6 +837,65 @@ mod level_shot {
         for line in &failed {
             println!("texture failed: {line}");
         }
+        // P2-C: `BABOON_LEVEL_COLOUR=<colouring>` draws the level in a
+        // structure colouring: `cluster`, `palette:<key>` (`fog`, `weather`,
+        // `acoustics`, … `ClusterPaletteKind::key`) or `pvs` (from
+        // `BABOON_LEVEL_PVS_FROM=<bsp>:<cluster>`, else the camera's
+        // cluster). It redraws the frame, so it stands before the overlay
+        // blocks; the
+        // structure overlays themselves are kinds (`portals`, `pvs`, …) and
+        // draw through P2-A's block.
+        if let Ok(spec) = std::env::var("BABOON_LEVEL_COLOUR") {
+            use crate::app::model_preview::next::level::provider::SourceProvider;
+            use crate::app::model_preview::next::overlay::structure::{ClusterPaletteTable, cluster_at, colouring_for, pvs_set};
+            let colour = match spec.trim() {
+                "cluster" => DebugColour::Cluster,
+                "pvs" => DebugColour::Pvs,
+                other => DebugColour::Palette(
+                    other
+                        .strip_prefix("palette:")
+                        .and_then(ClusterPaletteKind::from_key)
+                        .unwrap_or_else(|| panic!("BABOON_LEVEL_COLOUR: cluster, pvs or palette:<{}>", ClusterPaletteKind::ALL.map(|k| k.key()).join("|"))),
+                ),
+            };
+            let mut provider = SourceProvider::loose(&crate::core::test_kits::kit_tags(game), game, &crate::core::bundled::locate_definitions_root());
+            let table = ClusterPaletteTable::read(&loaded.level, Some(&mut provider as &mut dyn blam_sim::tag_files::TagProvider));
+            for note in &table.notes {
+                println!("palette table: {note}");
+            }
+            let pvs_from = std::env::var("BABOON_LEVEL_PVS_FROM")
+                .ok()
+                .map(|s| {
+                    let (b, c) = s.split_once(':').expect("BABOON_LEVEL_PVS_FROM=<bsp>:<cluster>");
+                    ClusterReference { bsp: b.trim().parse().expect("a BSP index"), cluster: c.trim().parse().expect("a cluster index") }
+                })
+                .or_else(|| cluster_at(&loaded.level, [camera.position.x, camera.position.y, camera.position.z]));
+            match colour {
+                DebugColour::Palette(kind) => {
+                    let counts = table.counts(kind);
+                    println!("colour by {}: entries {:?}, {} unpainted", kind.label(), counts.entries, counts.unpainted);
+                }
+                DebugColour::Pvs => println!("colour by PVS from {pvs_from:?}: {:?} clusters", pvs_from.and_then(|c| pvs_set(&loaded.level, c)).map(|s| s.len())),
+                _ => {}
+            }
+            let recoloured = colouring_for(&loaded.level, &timed, colour, &table, pvs_from);
+            if colour.remaps_clusters() && recoloured.is_none() {
+                println!("colour {spec}: nothing to remap (no PVS cluster): drawn as cluster colour");
+            }
+            let scene = recoloured.as_ref().unwrap_or(&timed);
+            let frame = layered_frame(&loaded.scene, colour, layers);
+            for _ in 0..60 {
+                let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("level shot P2-C colouring") });
+                stats = run_frame(gpu, &frame, scene, &visible.visible, &mut caches, &view, &mut encoder, &targets);
+                gpu.queue.submit([encoder.finish()]);
+                caches.end_frame();
+                if stats.draws_waiting == 0 && caches.pipelines.pending() == 0 {
+                    break;
+                }
+                caches.pipelines.wait_idle();
+            }
+            println!("colouring {spec}: {} draws, {} waiting", stats.draws, stats.draws_waiting);
+        }
         // The editor's overlay (P1-C): `BABOON_LEVEL_SELECT=<subject list>`
         // (`SubjectRef::label` / `parse` forms, comma separated: `scenery:0`,
         // `scenery[12]`, `biped@1[0]`; `pick:<n>` names the object of
@@ -702,7 +906,44 @@ mod level_shot {
         let overlays = std::env::var("BABOON_LEVEL_OVERLAYS").unwrap_or_default();
         let keys: Vec<&str> = overlays.split(',').map(str::trim).filter(|k| !k.is_empty()).collect();
         for key in &keys {
-            assert!(["placements", "opaque"].contains(key), "BABOON_LEVEL_OVERLAYS: unknown key {key:?} (placements, opaque)");
+            // P1-C's words, every overlay kind's key, `all`, and the words
+            // other P2 blocks read (`overlay::EXTRA_SHOT_KEYS`), P2-A.
+            let known = ["placements", "opaque", "all"].contains(key)
+                || crate::app::model_preview::next::overlay::kind(key).is_some()
+                || crate::app::model_preview::next::overlay::EXTRA_SHOT_KEYS.contains(key);
+            assert!(known, "BABOON_LEVEL_OVERLAYS: unknown key {key:?} (placements, opaque, all, an overlay kind's key, or {:?})", crate::app::model_preview::next::overlay::EXTRA_SHOT_KEYS);
+        }
+        // P2-D: the lighting and sound kinds (`light_volumes`, `light_gels`,
+        // `light_spheres`, `light_projection`, `cubemaps`,
+        // `cubemap_reference_points`, `airprobes`, `sh_lighting_points`,
+        // `sound_scenery`, `sound_radii`, `acoustic_spaces`,
+        // `acoustic_sectors`, `acoustic_transitions`, `atmosphere_dumplings`,
+        // `weather_dumplings`) draw from tag reads the app makes in the
+        // background: read them here, on this thread, before any block
+        // builds the kinds (kept per level id, so `overlay::build` finds
+        // them).
+        {
+            use crate::app::model_preview::next::overlay::{OverlayKind, lights, sound};
+            let wants = |kinds: &[OverlayKind]| keys.contains(&"all") || kinds.iter().any(|kind| keys.contains(&kind.key.0));
+            let (want_lights, want_sound) = (wants(lights::KINDS), wants(sound::KINDS));
+            if want_lights || want_sound {
+                let request = LevelRequest {
+                    tags_root: crate::core::test_kits::kit_tags(game),
+                    game,
+                    definitions_root: crate::core::bundled::locate_definitions_root(),
+                    scenario: scenario.to_owned(),
+                    document: None,
+                    selection: None,
+                };
+                if want_lights {
+                    let data = lights::read_now(&loaded, &request);
+                    println!("P2-D lighting: {} lights, {} probes, {} skies, warnings {:?}", data.lights.len(), data.probes.len(), data.skies.len(), data.warnings);
+                }
+                if want_sound {
+                    let data = sound::read_now(&loaded, &request);
+                    println!("P2-D sound: {} sound scenery, {} acoustic volumes, {} transitions, {} warnings", data.scenery.len(), data.volumes.len(), data.transitions.len(), data.warnings.len());
+                }
+            }
         }
         if select.is_some() || !keys.is_empty() {
             use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
@@ -739,6 +980,145 @@ mod level_shot {
             let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("level shot overlay") });
             renderer.draw(gpu, &mut encoder, &targets, &view, &input);
             gpu.queue.submit([encoder.finish()]);
+        }
+        // P2-E's overlays that need more than P2-A's block gives a kind
+        // (which builds every named key, P2-E's `bounding_spheres`,
+        // `marker_handles`, `object_names` and `only_selected` included):
+        // `collision_models` and `physics_models` read the debug models now;
+        // `grid` stands at `BABOON_LEVEL_GRID=x,y,z[,spacing]` (else where
+        // the view's centre ray hits the level); `ruler` measures
+        // `BABOON_LEVEL_RULER=ax,ay,az,bx,by,bz` and prints the length.
+        // `all` takes the first three, and the ruler when its points are set;
+        // `opaque` turns the see-through pass off here too.
+        const P2E_KEYS: [&str; 4] = ["collision_models", "physics_models", "grid", "ruler"];
+        let all = keys.contains(&"all");
+        let p2e = |key: &str| keys.contains(&key) || (all && (key != "ruler" || std::env::var("BABOON_LEVEL_RULER").is_ok()));
+        if P2E_KEYS.into_iter().any(p2e) {
+            use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
+            use crate::app::model_preview::next::editor::selection::Selection;
+            use crate::app::model_preview::next::editor::subjects::SubjectRef;
+            use crate::app::model_preview::next::overlay::{OverlayOut, grid, objects, ruler};
+            use crate::app::model_preview::next::stages::overlay::{OverlayInput, OverlayRenderer};
+            let numbers = |var: &str| -> Option<Vec<f32>> { std::env::var(var).ok().map(|s| s.split(',').map(|n| n.trim().parse().unwrap_or_else(|_| panic!("{var}: numbers"))).collect()) };
+            let mut out = OverlayOut::default();
+            let parts: Vec<objects::ModelPart> = [("collision_models", objects::ModelPart::Collision), ("physics_models", objects::ModelPart::Physics)]
+                .into_iter()
+                .filter(|(key, _)| p2e(key))
+                .map(|(_, part)| part)
+                .collect();
+            if !parts.is_empty() {
+                let roots = objects::KitRoots { tags_root: crate::core::test_kits::kit_tags(game), definitions_root: crate::core::bundled::locate_definitions_root(), game };
+                let models = objects::read_debug_models(&roots, &objects::distinct_definitions(&loaded.level.scenario.placements));
+                println!("debug models: {} definitions read, {} notes", models.len(), models.notes.len());
+                for note in &models.notes {
+                    println!("  {note}");
+                }
+                let index = PlacementIndex::build(&loaded.level, &loaded.scene);
+                let selection = Selection::new();
+                let hides = |_: &SubjectRef| false;
+                let scope = objects::ObjectScope { game, placements: &loaded.level.scenario.placements, index: &index, selection: &selection, only_selected: false, hides: &hides };
+                for part in parts {
+                    let before = out.lines.len();
+                    objects::model_lines(&mut out.lines, &scope, &models, part);
+                    println!("{part:?} models: {} lines over {} created placements", out.lines.len() - before, index.len());
+                }
+            }
+            if p2e("grid") {
+                let given = numbers("BABOON_LEVEL_GRID");
+                let at = match &given {
+                    Some(v) => Some([v[0], v[1], v[2]]),
+                    None => {
+                        let (origin, direction) = camera_ray(&camera, SIZE, [0.0, 0.0]);
+                        crate::app::model_preview::next::level::picking::pick(&loaded.scene, &visible.instance_indices(), origin, direction).map(|hit| hit.point)
+                    }
+                };
+                let spacing = given.as_ref().and_then(|v| v.get(3).copied()).unwrap_or(grid::DEFAULT_SPACING);
+                match at {
+                    Some(at) => {
+                        let lines = grid::grid_lines(at, spacing);
+                        println!("grid at {at:?}, spacing {spacing}: {} lines", lines.len());
+                        out.lines.extend(&lines);
+                    }
+                    None => println!("grid: the centre ray hit nothing (set BABOON_LEVEL_GRID)"),
+                }
+            }
+            if p2e("ruler") {
+                let v = numbers("BABOON_LEVEL_RULER").expect("BABOON_LEVEL_RULER=ax,ay,az,bx,by,bz");
+                let mut state = ruler::RulerState::default();
+                state.click(loaded.id, Some([v[0], v[1], v[2]]));
+                state.click(loaded.id, Some([v[3], v[4], v[5]]));
+                ruler::draw_ruler(&mut out, &state, loaded.id, None);
+                println!("ruler length {} (label {:?})", state.length(loaded.id).map_or("–".to_owned(), ruler::length_text), out.labels.last().map(|l| l.text.as_str()));
+            }
+            let input = OverlayInput { lines: out.lines, see_through: !keys.contains(&"opaque") };
+            let renderer = OverlayRenderer::new(gpu, targets.depth.format);
+            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("level shot P2-E overlay") });
+            renderer.draw(gpu, &mut encoder, &targets, &view, &input);
+            gpu.queue.submit([encoder.finish()]);
+        }
+        // P2-A: the overlay kinds (`next::overlay`) named in
+        // `BABOON_LEVEL_OVERLAYS` (`player_starts`, `trigger_volumes`,
+        // `comments`… any kind's key; `all` = every kind the game has),
+        // built through `overlay::build` with every other kind off, drawn
+        // through the overlay pass; per-kind line / label / marker counts and
+        // the labels the view would place are printed (labels are egui text,
+        // not in the PNG). `opaque` turns the see-through pass off.
+        {
+            use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
+            use crate::app::model_preview::next::editor::selection::Selection;
+            use crate::app::model_preview::next::overlay::{self, OverlayCx, OverlayKey, OverlayState};
+            use crate::app::model_preview::next::stages::overlay::{OverlayInput, OverlayRenderer};
+            let named: Vec<OverlayKey> = if keys.contains(&"all") {
+                overlay::kinds_for(loaded.level.scenario.game).map(|kind| kind.key).collect()
+            } else {
+                keys.iter().filter_map(|key| overlay::kind(key)).map(|kind| kind.key).collect()
+            };
+            if !named.is_empty() {
+                let index = PlacementIndex::build(&loaded.level, &loaded.scene);
+                let ctx = eframe::egui::Context::default();
+                let selection = Selection::new();
+                let hidden = std::collections::BTreeSet::new();
+                let mut state = OverlayState::only(&named);
+                state.see_through = !keys.contains(&"opaque");
+                println!("subject table: {}", loaded.subjects.as_ref().map_or("not read".to_owned(), |t| format!("{} rows, {} unresolved", t.blocks.len(), t.unresolved.len())));
+                // The scenario as a document (P2-B: patrol points, cues,
+                // performances, set names and CE labels read it).
+                let document = {
+                    use blam_sim::tag_files::TagProvider as _;
+                    crate::app::model_preview::next::level::provider::SourceProvider::loose(&crate::core::test_kits::kit_tags(game), game, &crate::core::bundled::locate_definitions_root())
+                        .read_tag("scenario", scenario)
+                        .ok()
+                };
+                let cx = OverlayCx {
+                    ctx: &ctx,
+                    tab_key: "level_shot",
+                    game: loaded.level.scenario.game,
+                    loaded: &loaded,
+                    document: document.as_ref(),
+                    index: &index,
+                    selection: &selection,
+                    hover: None,
+                    hidden_nodes: &hidden,
+                    state: &state,
+                    view: &view,
+                    pointer: None,
+                };
+                for key in &named {
+                    let one = overlay::build_where(&cx, |kind| kind.key == *key);
+                    println!("overlay {}: {} lines, {} labels, {} markers", key.0, one.lines.len(), one.labels.len(), one.markers.len());
+                }
+                let out = overlay::build(&cx);
+                let placed = overlay::labels::place_labels(&view, &out.labels);
+                println!("overlay labels: {} of {} placed in the view", placed.len(), out.labels.len());
+                for label in placed.iter().take(12) {
+                    println!("  label {:?} at pixel {:?} ({:.1} wu)", label.label.text, label.pixel, label.distance);
+                }
+                let input = OverlayInput { lines: out.lines, see_through: state.see_through };
+                let renderer = OverlayRenderer::new(gpu, targets.depth.format);
+                let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("level shot P2-A overlay") });
+                renderer.draw(gpu, &mut encoder, &targets, &view, &input);
+                gpu.queue.submit([encoder.finish()]);
+            }
         }
         let pixels = read_back_rgba8(gpu, &targets.ldr);
         let row = SIZE[0] as usize * 4;

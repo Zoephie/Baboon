@@ -103,6 +103,9 @@ pub struct LevelFrame {
     pub time: f32,
     /// The editor's overlay (selection boxes), drawn after the frame (`stages::overlay`).
     pub overlay: std::sync::Arc<crate::app::model_preview::next::stages::overlay::OverlayInput>,
+    /// A structure colouring's remapped scene (`overlay::structure::colouring_scene_for`), drawn in
+    /// place of the level's own; `None`: the level's scene at its moment.
+    pub scene_override: Option<Arc<Scene>>,
 }
 
 /// The scene `level` draws at its moment: the level's own while its time is
@@ -652,7 +655,10 @@ impl ViewportResources {
             let gpu = &self.gpu;
             let caches = self.caches.get_or_insert_with(|| ResourceCaches::new(gpu, Budget::default()));
             let camera_view = level.camera.view(view.targets.size);
-            let scene = timed_scene(&mut view.timed, level);
+            let scene = match &level.scene_override {
+                Some(scene) => scene.as_ref(),
+                None => timed_scene(&mut view.timed, level),
+            };
             let drawn_at = scene.constants.view.time;
             let targets = &view.targets;
             let drawn = with_error_scope(gpu, || {
@@ -871,6 +877,7 @@ mod tests {
             camera: FreeCamera::default(),
             time,
             overlay: Default::default(),
+            scene_override: None,
         }
     }
 

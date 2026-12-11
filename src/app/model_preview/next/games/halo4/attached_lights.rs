@@ -101,8 +101,14 @@ mod tests {
     /// children (gun and nav point); every light and cheap light on
     /// `driver_seat_power` (headlight beam, dashboard, the ghosts' antigrav
     /// glow) stays dark parked, as does the force-always-on damaged
-    /// dashboard (its scale is off: undamaged); the outside cannons'
-    /// unscaled grav-lift `light` shines (the control).
+    /// dashboard (its scale is off: undamaged). The map's one unscaled
+    /// light, the outside cannons' grav-lift `light`, sits on `fx_gravlift`,
+    /// a marker their render model lacks: Halo 4's
+    /// `internal_object_get_markers_by_string_id` gives no marker, so no
+    /// light is made (Halo 3's root fallback would place it). The control
+    /// gives the cannons that marker: the light is then placed, one per
+    /// cannon, and stays dark (its definition's colour is black, so
+    /// `light_color_too_dark` drops it).
     #[test]
     fn blood_crash_vehicles_carry_their_turrets_and_rest_dark() {
         let Some((objects, source)) = kit_objects(blam_tags::game::GameId::Halo4, "levels\\multi\\ca_blood_crash\\ca_blood_crash") else { return };
@@ -129,7 +135,31 @@ mod tests {
         for off in ["driver_seat_power", "dam_dash_light", "brakelights", "illumination"] {
             assert!(!counts.lit_scales.iter().any(|s| s == off), "{off} is off at rest: {:?}", counts.lit_scales);
         }
-        assert!(counts.lit_scales.iter().any(String::is_empty), "the control: the outside cannons' grav-lift light shines");
+        assert!(counts.lit_scales.is_empty(), "nothing shines parked: {:?}", counts.lit_scales);
+        assert!(!counts.dark_scales.iter().any(String::is_empty), "the cannons' unscaled light is not placed at a marker they lack");
+        assert!(lights.is_empty());
+        // The control: the cannons with an `fx_gravlift` marker (at `up`'s
+        // place) make their light, unscaled, one per cannon.
+        let placed_without = counts.placed;
+        let cannons: Vec<u32> = (0..objects.objects.len())
+            .filter(|&i| path_of(i) == "objects\\ca\\levels\\ca_crash\\outsidecannon\\outsidecannon")
+            .filter_map(|i| objects.objects[i].model)
+            .collect();
+        assert!(!cannons.is_empty(), "ca_blood_crash places the outside cannons");
+        let mut marked = objects;
+        for &model in &cannons {
+            let model = &mut marked.models[model as usize];
+            if model.markers.iter().any(|m| m.group.eq_ignore_ascii_case("fx_gravlift")) {
+                continue;
+            }
+            let up = model.markers.iter().find(|m| m.group.eq_ignore_ascii_case("up")).cloned().expect("the cannon's `up` marker");
+            model.markers.push(crate::app::model_preview::next::games::halo3::objects::ModelMarker { group: "fx_gravlift".to_owned(), ..up });
+        }
+        let (lights, counts) = h4_attached_lights(&marked, &source);
+        println!("with the marker: {}; lit {:?}; dark {:?}", counts.summary(), counts.lit_scales, counts.dark_scales);
+        let unscaled = counts.dark_scales.iter().filter(|s| s.is_empty()).count() + counts.lit_scales.iter().filter(|s| s.is_empty()).count();
+        assert_eq!(unscaled, cannons.len(), "the control: each cannon's grav-lift light is made at a marker it has");
+        assert_eq!(counts.placed, placed_without + cannons.len(), "the control adds exactly the cannons' lights");
         assert_eq!(lights.len(), counts.lit_scales.len());
         assert!(lights.iter().all(|l| l.end > 0.0 && l.color.iter().any(|c| c.abs() > 0.0)));
     }

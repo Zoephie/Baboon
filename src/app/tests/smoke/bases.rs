@@ -424,3 +424,45 @@ pub(in crate::app::tests) fn render_model_tag() -> TagFile {
 pub(in crate::app::tests) fn light_tag() -> TagFile {
     fixture::new_tag("light")
 }
+
+/// The scenario-preview level panel's tab key in the [`scenario_panel_kit`].
+pub(in crate::app::tests) fn smoke_scenario_key(h: &Harness) -> String {
+    file_entry_key(&loose_path(h, "levels\\smoke\\smoke.scenario"))
+}
+
+/// The [`loose_kit`] (its empty `levels\smoke\smoke.scenario`) under the
+/// wgpu renderer, installed on the test device as the app installs it on
+/// egui's: a scenario's preview tab is then the level panel.
+pub(in crate::app::tests) fn scenario_panel_kit(h: &mut Harness) {
+    loose_kit(h);
+    let gpu = crate::app::model_preview::next::harness::device::gpu().expect("a GPU case runs on an adapter");
+    let resources = crate::app::model_preview::next::host::state::install_on(&h.ctx, gpu.clone(), wgpu::TextureFormat::Rgba8Unorm);
+    assert!(resources.failure().is_none(), "the renderer's pipelines: {:?}", resources.failure());
+}
+
+/// The smoke scenario's preview tab open on the level panel, its level
+/// loaded and its view drawn once (the view's input has run). Returns the
+/// tab key.
+pub(in crate::app::tests) fn open_level_view(h: &mut Harness) -> String {
+    use crate::app::model_preview::next::host::input::with_viewport_state;
+    let key = smoke_scenario_key(h);
+    let active = h.app.model.active;
+    h.app.kit_and_view(active).open_tag_pane(&key);
+    // The pane draws a parsed document: read the scenario as selecting it does.
+    assert!(h.app.load_tag_in(active, key.clone(), &h.ctx.clone(), false), "the smoke scenario is in the kit");
+    let kit = &mut h.app.model.kits[active];
+    h.app.views[kit.id].caches.model_previews.entry(key.clone()).or_default().active_tab = ModelTagPanelTab::ModelPreview;
+    // The level loads on a worker: the view draws (and its input runs) once
+    // it has landed.
+    let started = std::time::Instant::now();
+    while with_viewport_state(&h.ctx, &key, |state| state.last_frame.is_none()) {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "the smoke level's view never drew; painted {:?}",
+            h.painted.iter().take(60).collect::<Vec<_>>()
+        );
+        h.frame(Vec::new());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    key
+}

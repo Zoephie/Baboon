@@ -29,6 +29,21 @@ pub mod log;
 pub mod camera;
 pub mod hierarchy;
 pub mod properties;
+// P2-A's cards: C8, C9, C10, C17.
+pub mod cinematics;
+pub mod comments;
+pub mod netgame;
+pub mod volumes;
+// P2-B's cards: C11, C12.
+pub mod ai;
+pub mod ai_objectives;
+// P2-C's card: C14.
+pub mod clusters;
+// P2-D's cards: C15, C16.
+pub mod lighting;
+pub mod sound;
+// P2-E's card: C18.
+pub mod measure;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -173,6 +188,16 @@ pub const REGISTRY: &[CardDef] = &[
     hierarchy::CARD,
     properties::CARD,
     camera::CARD,
+    netgame::CARD,       // C8
+    volumes::CARD,       // C9
+    cinematics::CARD,    // C10
+    ai::CARD,            // C11
+    ai_objectives::CARD, // C12
+    clusters::CARD,      // C14
+    lighting::CARD,      // C15
+    sound::CARD,         // C16
+    comments::CARD,      // C17
+    measure::CARD,       // C18
     log::CARD,
 ];
 

@@ -1089,7 +1089,7 @@
       "options": "ShotOptions { game: Halo3, kind: None, biped: false, weapon: None, secondary_weapon: None, report_textures: false, dropped: [], fixed_light: false, variant: None, focus: None, scale: None, clip: None, hidden: [], time: 0.0, mode: Some(Wireframe), light_theme: false, grid: false, markers: None, imposter: false, camo: false, bloom: false, shadow: false, no_prt: false, inputs: None, functions: [], forced: [], vision: false, play: None, fire: None, no_game: false, highlight: None, without_material: None, only_material: None, decorator_layout: Layout { size: 4.0, count: 250, seed: 1, fade: false, light: 1.0, sway: true, level: 0 }, screen_effect: None, skip_distortion_apply: false }"
     },
     "halo3_mcc/phantom-940619439c93": {
-      "sha256": "462cae8f0b6ed3b49ef8992f00a3a835c8ccd46fdcf8719ff2010a73c3c4caf7",
+      "sha256": "2143a90c59e640b7424539478dd2351d883daddf7403176c670c4097df19d7ae",
       "size": [
         1000,
         760
@@ -1123,7 +1123,7 @@
       "options": "ShotOptions { game: Halo3, kind: None, biped: false, weapon: None, secondary_weapon: None, report_textures: false, dropped: [], fixed_light: false, variant: None, focus: None, scale: None, clip: None, hidden: [], time: 0.0, mode: Some(Textured), light_theme: false, grid: false, markers: None, imposter: false, camo: false, bloom: false, shadow: false, no_prt: false, inputs: None, functions: [], forced: [], vision: false, play: None, fire: None, no_game: false, highlight: Some(\"\"), without_material: None, only_material: None, decorator_layout: Layout { size: 4.0, count: 250, seed: 1, fade: false, light: 1.0, sway: true, level: 0 }, screen_effect: None, skip_distortion_apply: false }"
     },
     "halo3_mcc/phantom-e41733155127": {
-      "sha256": "892540d5779cb135b487a63cd48f0b005b836e54429fd257cb62e10e6d3797cb",
+      "sha256": "a518a8d0e0ae3e18a76de6156cc65ecda51984d026cffb017bdd3a2b76626523",
       "size": [
         1000,
         760
@@ -1140,7 +1140,7 @@
       "options": "ShotOptions { game: Halo3, kind: None, biped: false, weapon: None, secondary_weapon: None, report_textures: false, dropped: [], fixed_light: false, variant: None, focus: None, scale: None, clip: None, hidden: [], time: 0.0, mode: None, light_theme: false, grid: false, markers: None, imposter: false, camo: false, bloom: false, shadow: false, no_prt: true, inputs: None, functions: [], forced: [], vision: false, play: None, fire: None, no_game: false, highlight: None, without_material: None, only_material: None, decorator_layout: Layout { size: 4.0, count: 250, seed: 1, fade: false, light: 1.0, sway: true, level: 0 }, screen_effect: None, skip_distortion_apply: false }"
     },
     "halo3_mcc/phantom-fefed5e80192": {
-      "sha256": "62f50dd911a7810687a44980c09624aba66ac6999732e47d5ac5bf3bf30e04b9",
+      "sha256": "5afb60f37cf6dbe829474b6244ea46ca0fbfd15afdf1444db9b765fac7b81abd",
       "size": [
         1000,
         760

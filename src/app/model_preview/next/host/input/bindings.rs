@@ -153,6 +153,8 @@ pub enum Action {
     Escape,
     /// Reveal the Level card and open its zone-set picker (Ctrl+B).
     SwitchZoneSet,
+    /// Halo CE: flip the encounter labels (Sapien's `M`).
+    EncounterLabels,
 }
 
 /// One key binding.
@@ -186,6 +188,7 @@ pub const KEY_BINDINGS: &[KeyBinding] = &[
     KeyBinding { action: Action::History(HistoryStep::Back), chord: Chord::command(Key::OpenBracket), on: On::MacOsOnly, sapien: "Alt+Left (H2+)", what: "Selection history: back" },
     KeyBinding { action: Action::History(HistoryStep::Forward), chord: Chord::command(Key::CloseBracket), on: On::MacOsOnly, sapien: "Alt+Right (H2+)", what: "Selection history: forward" },
     KeyBinding { action: Action::SwitchZoneSet, chord: Chord::command(Key::B), on: On::All, sapien: "Ctrl+B (all)", what: "Switch zone set / BSP…" },
+    KeyBinding { action: Action::EncounterLabels, chord: Chord::plain(Key::M), on: On::All, sapien: "M encounter labels (CE)", what: "Encounter labels (Halo CE)" },
     KeyBinding { action: Action::Escape, chord: Chord::plain(Key::Escape), on: On::All, sapien: "Shift+Esc exits Sapien (not bound)", what: "Cancel the drag, else clear the selection" },
     KeyBinding {
         action: Action::Help,
@@ -334,7 +337,7 @@ mod tests {
                 seen += 1;
             }
             println!("{platform:?}: {seen} key bindings dispatched");
-            assert_eq!(seen, if platform == Platform::MacOs { 18 } else { 16 });
+            assert_eq!(seen, if platform == Platform::MacOs { 19 } else { 17 });
         }
     }
 

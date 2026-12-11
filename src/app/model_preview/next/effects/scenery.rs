@@ -372,7 +372,22 @@ impl<'a> EffectSceneryLoader<'a> {
         let data = crate::app::model_preview::load::load_model_preview(&tag, &entry, &names, Some(self.source), &settings)?;
         let features = &data.preview.ce;
         let ce = (!features.effects.is_empty() || !features.particle_systems.is_empty()).then(|| Arc::clone(&data.preview));
-        Ok(LoadedScenery { systems: data.preview.particles.clone(), ce, ground: particle_ground(&data.preview), functions })
+        let mut systems = data.preview.particles.clone();
+        if let Some(functions) = &functions {
+            // Only the attachments start with the object (`attachments_new`,
+            // Ares `objects.cpp:10430`): the object's and model's event effects
+            // (a turret's `transition effect`, damage effects) wait on their
+            // events, which a level at rest never sends. A child goes with
+            // the system before it that starts it.
+            let mut kept = true;
+            systems.retain(|system| {
+                if !system.is_child() {
+                    kept = functions.scales.iter().any(|scale| scale == system.scale_name());
+                }
+                kept
+            });
+        }
+        Ok(LoadedScenery { systems, ce, ground: particle_ground(&data.preview), functions })
     }
 
     /// Every created object of `level` this loader reads, with its
@@ -1034,18 +1049,21 @@ mod tests {
     }
 
     /// Halo 4: `attachments_new` runs for every created object (X360
-    /// 0x84A4DC88), so ca_blood_crash's outside cannons and grav-lift crate
-    /// start their unscaled grav-lift effects (the map has no effect
-    /// scenery: FX's old rule started nothing, the control); no parked
-    /// vehicle starts one (the ghosts' antigrav lifts wait on
-    /// `driver_seat_power`, the banshee's trails on its engine).
+    /// 0x84A4DC88), so ca_blood_crash's grav-lift crate starts its unscaled
+    /// grav-lift effect (the map has no effect scenery: FX's old rule
+    /// started nothing, the control); no parked vehicle starts one (the
+    /// ghosts' antigrav lifts wait on `driver_seat_power`, the banshee's
+    /// trails on its engine). The outside cannons make no set: their
+    /// unscaled `ff_grav_lift` effect is a light volume alone, and sits on
+    /// `fx_gravlift`, a marker their render model lacks (Halo 4's lookup
+    /// then gives no marker, `internal_object_get_markers_by_string_id`).
     #[test]
     fn halo4_every_objects_attachments_start_by_their_scale() {
         let Some((level, source)) = kit_level(GameId::Halo4, "levels\\multi\\ca_blood_crash\\ca_blood_crash") else { return };
         assert_eq!(SceneryObjects::of_game(GameId::Halo4), SceneryObjects::Attached);
         let (names, vehicles) = set_names(&level, &source, GameId::Halo4, SceneryObjects::of_game(GameId::Halo4));
         println!("ca_blood_crash: {} sets {names:?}, {vehicles} vehicle sets", names.len());
-        assert!(names.iter().any(|n| n.contains("outsidecannon")), "the outside cannons' grav-lift effects start");
+        assert!(!names.iter().any(|n| n.contains("outsidecannon")), "the outside cannons attach no particles at a marker they have");
         assert!(names.iter().any(|n| n.contains("ca_crash_gravlift")), "the grav-lift crate's effect starts");
         assert_eq!(vehicles, 0, "a parked vehicle's effects all wait on a scale that is off");
         let (fx, _) = set_names(&level, &source, GameId::Halo4, SceneryObjects::EffectScenery);
@@ -1056,7 +1074,9 @@ mod tests {
     /// starts on every vent crate (the control), but no parked vehicle's:
     /// every effect with particles they attach waits on a scale off at rest
     /// (the ghosts' antigrav lifts on `driver_seat_power`, the banshees'
-    /// trails and boosts, the Falcons' thrusters).
+    /// trails and boosts, the Falcons' thrusters). The mounted plasma
+    /// turrets start their unscaled tripod effect, a light volume alone;
+    /// their model's `transition effect` particles wait on the event.
     #[test]
     fn reach_parked_vehicles_start_no_effects() {
         let Some((level, source)) = kit_level(GameId::HaloReach, "levels\\multi\\35_island\\35_island") else { return };

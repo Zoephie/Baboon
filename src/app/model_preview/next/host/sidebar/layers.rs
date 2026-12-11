@@ -20,7 +20,7 @@ pub const CARD: CardDef = CardDef {
     needs_level: true,
     header: Some(draw_header),
     body: draw_body,
-    menu: None,
+    menu: Some(draw_menu),
 };
 
 /// The layers the loaded level has, once it has been walked.
@@ -44,5 +44,16 @@ fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
         None => {
             ui.label(egui::RichText::new("Waiting for the level's first frame…").color(subtle_dark()));
         }
+    }
+    ui.separator();
+    crate::app::model_preview::next::overlay::card_toggles(ui, cx, CardId::LAYERS);
+    crate::app::model_preview::next::overlay::global_toggles(ui, cx);
+}
+
+fn draw_menu(ui: &mut egui::Ui, menu: super::ToolbarMenu, cx: &mut CardCx<'_, '_>) {
+    crate::app::model_preview::next::overlay::objects::layers_menu(ui, menu, cx);
+    crate::app::model_preview::next::overlay::card_menu(ui, menu, cx, CardId::LAYERS);
+    if menu == super::ToolbarMenu::View {
+        crate::app::model_preview::next::overlay::global_toggles(ui, cx);
     }
 }

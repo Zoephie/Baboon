@@ -167,7 +167,7 @@ fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
             .width((ui.available_width() - 4.0).max(120.0))
             .selected_text(colour.label())
             .show_ui(ui, |ui| {
-                for choice in DebugColour::ALL {
+                for choice in DebugColour::choices(cx.game) {
                     ui.selectable_value(&mut colour, choice, choice.label());
                 }
             });

@@ -64,6 +64,12 @@ pub struct LoadedLevel {
     /// The scenario's first player starting location: where it stands and
     /// the yaw it faces (radians), if it has one.
     pub spawn: Option<([f32; 3], f32)>,
+    /// The editor's subject table (P1-E) as the engine merges the level:
+    /// the overlays' markers and the P2 cards' lists. `None` when it would
+    /// not read (a warning says why).
+    pub subjects: Option<Arc<blam_sim::scenario::scenario_subjects::SubjectTable>>,
+    /// The AI layout's shapes (P2-F) as the engine merges the level: zones, areas, hints, patrols.
+    pub ai_shapes: Option<Arc<blam_sim::scenario::scenario_ai_shapes::AiShapes>>,
 }
 
 /// What an ODST load keeps beyond Halo 3's assembly.
@@ -105,6 +111,12 @@ pub fn describe_level_error(error: &LevelError) -> String {
 /// with no scripts running: what its scenario places, nothing a script
 /// would create (the owner's decision, 2026-12-10).
 pub fn load_level(request: LevelRequest) -> LevelLoadResult {
+    load_level_with(request, &CreationOptions::default())
+}
+
+/// [`load_level`] with the engine's creation options (the game-mode
+/// filter, not-automatically-created objects: `overlay::creation_options`).
+pub fn load_level_with(request: LevelRequest, creation: &CreationOptions) -> LevelLoadResult {
     let started = Instant::now();
     let LevelRequest { tags_root, game, definitions_root, scenario, document, selection } = request;
     let mut provider = SourceProvider::loose(&tags_root, game, &definitions_root);
@@ -112,9 +124,27 @@ pub fn load_level(request: LevelRequest) -> LevelLoadResult {
         provider = provider.with_document("scenario", &scenario, document);
     }
     let mut timings = super::scene_build::Timings::start();
-    let level = level_load(&mut provider, &scenario, selection, &CreationOptions::default())
+    let mut level = level_load(&mut provider, &scenario, selection, creation)
         .map_err(|error| describe_level_error(&error))?;
     timings.step("engine level_load");
+    // The subject table as the engine merges the level (P1-E), for the
+    // overlays and the P2 cards.
+    let subjects = match blam_sim::scenario::scenario_subjects::read_subjects_merged(&mut provider, &scenario) {
+        Ok(table) => Some(Arc::new(table)),
+        Err(error) => {
+            level.warnings.push(format!("the scenario's markers did not read: {error:?}"));
+            None
+        }
+    };
+    timings.step("subject table");
+    let ai_shapes = match blam_sim::scenario::scenario_ai_shapes::read_ai_shapes_merged(&mut provider, &scenario) {
+        Ok(shapes) => Some(Arc::new(shapes)),
+        Err(error) => {
+            level.warnings.push(format!("the scenario's AI layout did not read: {error:?}"));
+            None
+        }
+    };
+    timings.step("AI shapes");
     // The game frame's assembly (every builder: object lighting, decals,
     // decorators), materials and layers are read and translated here, on
     // the worker.
@@ -190,6 +220,8 @@ pub fn load_level(request: LevelRequest) -> LevelLoadResult {
         odst,
         steps,
         spawn,
+        subjects,
+        ai_shapes,
     }))
 }
 
@@ -228,12 +260,17 @@ impl LoadedLevel {
 
 /// Start loading `request` on a worker; the worker repaints `ctx` when done.
 pub fn load_level_job(ctx: &egui::Context, request: LevelRequest) -> LevelJob {
+    load_level_job_with(ctx, request, CreationOptions::default())
+}
+
+/// [`load_level_job`] with the engine's creation options.
+pub fn load_level_job_with(ctx: &egui::Context, request: LevelRequest, creation: CreationOptions) -> LevelJob {
     let (tx, rx) = std::sync::mpsc::channel();
     let selection = request.selection;
     crate::app::shell::spawn_worker(
         &tx,
         ctx,
-        move || load_level(request),
+        move || load_level_with(request, &creation),
         |panic| Err(format!("the level load panicked: {panic}")),
     );
     LevelJob { rx: Mutex::new(rx), selection }
@@ -391,6 +428,7 @@ mod tests {
                 camera,
                 time: 0.0,
                 overlay: Default::default(),
+                scene_override: None,
             }),
         };
         // Pipelines build on workers, and a frame drawn while one builds

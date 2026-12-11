@@ -145,7 +145,7 @@ impl ToolMode {
     /// Whether the phases built so far offer the mode: P1 has Look and
     /// Select (the plan's §2.1: the others' buttons are absent until then).
     pub fn offered(self) -> bool {
-        matches!(self, ToolMode::Look | ToolMode::Select)
+        matches!(self, ToolMode::Look | ToolMode::Select | ToolMode::Ruler)
     }
 }
 
@@ -339,9 +339,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn p1_offers_look_and_select_only() {
+    fn p2_offers_look_select_and_ruler() {
         let offered: Vec<ToolMode> = ToolMode::ALL.into_iter().filter(|mode| mode.offered()).collect();
-        assert_eq!(offered, [ToolMode::Look, ToolMode::Select]);
+        assert_eq!(offered, [ToolMode::Look, ToolMode::Select, ToolMode::Ruler]);
     }
 
     #[test]

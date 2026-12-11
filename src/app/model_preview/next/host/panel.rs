@@ -47,7 +47,7 @@ use super::egui::LevelFrame;
 use super::layers::{AvailableLayers, LevelLayers, available_layers, layered_frame, visible_level_layered};
 use super::sidebar::{self, CardCx, LogLevel, PanelRequests, SidebarState};
 use super::state::{host, with_tab_state};
-use super::toolbar::{TOOLBAR_HEIGHT, draw_toolbar};
+use super::toolbar::{TOOLBAR_HEIGHT, ToolMode, draw_toolbar};
 use super::input::{Focus, HistoryStep, Intent, Platform, Probe};
 use super::readouts::{StripValues, draw_status_strip as draw_readouts};
 use super::viewport::{LevelInput, add_level_callback, draw_viewport, level_input, level_response, size_px, view_rect};
@@ -60,7 +60,7 @@ use crate::app::model_preview::next::level::debug_frame::{
     DebugColour, LevelClock, VisibleLevel, advance_level, camera_ray, level_animates,
 };
 use crate::app::model_preview::next::camera::FreeCamera;
-use crate::app::model_preview::next::level::load::{LevelJob, LevelRequest, LoadedLevel, load_level_job};
+use crate::app::model_preview::next::level::load::{LevelJob, LevelRequest, LoadedLevel};
 use crate::app::model_preview::next::level::picking::{Picked, pick};
 use crate::app::model_preview::next::level::scene_build::{InstanceOrigin, LevelScene};
 use crate::app::editor::FieldEditContext;
@@ -156,9 +156,9 @@ pub struct LevelViewInner {
 pub struct LevelView(pub Arc<Mutex<LevelViewInner>>);
 
 impl LevelViewInner {
-    fn start(&mut self, ctx: &egui::Context, request: LevelRequest) {
+    fn start(&mut self, ctx: &egui::Context, request: LevelRequest, creation: blam_sim::objects::object_placement::CreationOptions) {
         self.started = true;
-        self.job = Some(load_level_job(ctx, request));
+        self.job = Some(crate::app::model_preview::next::level::load::load_level_job_with(ctx, request, creation));
     }
 
     /// Take a finished load: a new level resets the camera and the pick.
@@ -211,7 +211,7 @@ pub fn draw_panel(ui: &mut egui::Ui, tag: &PanelTag<'_>, edit: Option<&mut Field
     };
     if !inner.started {
         match request(None) {
-            Some(request) => inner.start(ui.ctx(), request),
+            Some(request) => inner.start(ui.ctx(), request, crate::app::model_preview::next::overlay::creation_options(ui.ctx(), tag.key)),
             None => {
                 inner.started = true;
                 inner.error = Some(LOOSE_ONLY_NOTE.to_owned());
@@ -221,6 +221,15 @@ pub fn draw_panel(ui: &mut egui::Ui, tag: &PanelTag<'_>, edit: Option<&mut Field
     }
     if let Some(finished) = inner.poll() {
         log_load(ui.ctx(), tag.key, &finished);
+    }
+    // The structure overlays' kit reads (P2-C): CE/H2 palettes and
+    // pathfinding, each once per level, only when due.
+    if let Some(loaded) = inner.loaded.clone() {
+        crate::app::model_preview::next::overlay::structure::prime(ui.ctx(), tag.key, &loaded, || {
+            let provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(tag.tags_root?, tag.game?, tag.definitions_root?)
+                .with_document("scenario", &scenario_path(tag.display_path), tag.tag.clone());
+            Some(Box::new(provider) as Box<dyn blam_sim::tag_files::TagProvider>)
+        });
     }
     // The toolbar and the cards draw before the view, so what they change
     // shows this frame, and a flyout's Esc is taken before the view hears it.
@@ -241,10 +250,17 @@ pub fn draw_panel(ui: &mut egui::Ui, tag: &PanelTag<'_>, edit: Option<&mut Field
         draw_toolbar(ui, rects.toolbar, sidebar::REGISTRY, &mut cx);
         sidebar::draw_sidebar(ui, &rects.sidebar, sidebar::REGISTRY, &mut cx);
     }
+    sidebar::ai_objectives::draw_window(ui.ctx(), tag.key, tag.tag, tag.game);
     if let Some(selection) = requests.selection
         && let Some(request) = request(selection)
     {
-        inner.start(ui.ctx(), request);
+        inner.start(ui.ctx(), request, crate::app::model_preview::next::overlay::creation_options(ui.ctx(), tag.key));
+    }
+    // The lighting and sound overlays' reads (P2-D): when a kind is on but
+    // its card is closed, and after a reload.
+    if let Some(loaded) = inner.loaded.clone() {
+        crate::app::model_preview::next::overlay::lights::start_read(ui.ctx(), tag.key, &loaded, false, || request(None));
+        crate::app::model_preview::next::overlay::sound::start_read(ui.ctx(), tag.key, &loaded, false, || request(None));
     }
     let (view, strip) = (rects.view, rects.strip);
     if view.width() < 1.0 || view.height() < 1.0 {
@@ -260,7 +276,15 @@ pub fn draw_panel(ui: &mut egui::Ui, tag: &PanelTag<'_>, edit: Option<&mut Field
         draw_status_strip(ui, strip, view, tag.key, tag.game, &inner, None);
         return;
     };
-    draw_level_view(ui, view, tag.key, tag.game, &loaded, &mut inner);
+    // P2-E: the debug objects' collision and physics models, read on a worker when first wanted.
+    crate::app::model_preview::next::overlay::objects::service_debug_models(ui.ctx(), tag.key, &loaded, || {
+        Some(crate::app::model_preview::next::overlay::objects::KitRoots {
+            tags_root: tag.tags_root?.to_path_buf(),
+            definitions_root: tag.definitions_root?.to_path_buf(),
+            game: tag.game?,
+        })
+    });
+    draw_level_view(ui, view, tag.key, tag.game, tag.tag, &loaded, &mut inner);
     draw_status_strip(ui, strip, view, tag.key, tag.game, &inner, Some(&loaded));
 }
 
@@ -427,7 +451,7 @@ pub fn describe_pick(level: &Level, scene: &LevelScene, picked: &Picked) -> Stri
     format!("{cluster} · {what} · mesh {} part {} · {material}", picked.mesh.mesh, picked.part)
 }
 
-fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<GameId>, loaded: &Arc<LoadedLevel>, inner: &mut LevelViewInner) {
+fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<GameId>, document: &TagFile, loaded: &Arc<LoadedLevel>, inner: &mut LevelViewInner) {
     // Lock aspect ratio (C5, View menu): the view keeps 16:9 inside its rect.
     let rect = view_rect(ui.ctx(), key, rect);
     let response = level_response(ui, rect, key);
@@ -443,13 +467,16 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
     let Some(index) = inner.placement_index.as_ref().map(|(_, index)| Arc::clone(index)) else { return };
     let scene = &loaded.scene.scene;
     let editor = with_tab_state::<EditorTabState, _>(ui.ctx(), key, |editor| editor.clone());
-    let focus = Focus::of_boxes(editor.selection.iter().filter_map(|subject| index.world_box(scene, subject)));
+    // The overlays (P2), built before the input so their markers are click and band candidates.
+    let markers_frame = crate::app::model_preview::next::overlay::frame_overlay(ui.ctx(), key, Some(document), loaded, &index, &editor, &camera.view(size));
+    let markers = markers_frame.out.markers.as_slice();
+    let focus = Focus::of_boxes(editor.selection.iter().filter_map(|subject| crate::app::model_preview::next::editor::subject_box(&index, scene, markers, subject)));
     // A ray from the pointer hits what the last walk drew; the instance
     // list is made only when a ray is cast (a click, a pointer move).
     let walked = inner.visible.as_ref().map(|(_, visible)| Arc::clone(visible));
     let drawn = |walked: &Option<Arc<VisibleLevel>>| walked.as_ref().map(|visible| visible.instance_indices()).unwrap_or_default();
     let mut probe = |origin: [f32; 3], direction: [f32; 3]| {
-        let hit = pick_subject(&loaded.scene, &drawn(&walked), &index, &[], origin, direction);
+        let hit = pick_subject(&loaded.scene, &drawn(&walked), &index, markers, origin, direction);
         let point = hit.point()?;
         let object = hit.subject().and_then(|subject| index.world_box(scene, &subject)).map(|b| b.center());
         Some(Probe { point, object })
@@ -473,14 +500,14 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
                 let (origin, direction) = camera_ray(&camera, size, ndc);
                 let indices = drawn(&walked);
                 inner.picked = pick(&loaded.scene, &indices, origin, direction);
-                let hit = pick_subject(&loaded.scene, &indices, &index, &[], origin, direction).subject();
+                let hit = pick_subject(&loaded.scene, &indices, &index, markers, origin, direction).subject();
                 with_tab_state::<EditorTabState, _>(ui.ctx(), key, |editor| editor.click(hit, op));
             }
             Intent::BoxSelect { rect: band, op, finished: true } => {
                 let ppp = ui.ctx().pixels_per_point();
                 let to_px = |p: egui::Pos2| [(p.x - rect.min.x) * ppp, (p.y - rect.min.y) * ppp];
                 let band = ScreenRect::from_corners(to_px(band.min), to_px(band.max));
-                let inside = box_select(&view, band, band_candidates(&index, scene, &[]));
+                let inside = box_select(&view, band, band_candidates(&index, scene, markers));
                 with_tab_state::<EditorTabState, _>(ui.ctx(), key, |editor| editor.apply_box(&inside, op));
             }
             Intent::History(HistoryStep::Back) => {
@@ -491,6 +518,12 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
             }
             Intent::ClearSelection => {
                 with_tab_state::<EditorTabState, _>(ui.ctx(), key, |editor| editor.select(Selection::new()));
+            }
+            // The world ruler (P2-E): a left click in the Ruler mode sets its next point.
+            Intent::ToolClick { mode: ToolMode::Ruler, ndc, .. } => {
+                let (origin, direction) = camera_ray(&camera, size, ndc);
+                let point = pick_subject(&loaded.scene, &drawn(&walked), &index, markers, origin, direction).point();
+                crate::app::model_preview::next::overlay::ruler::click(ui.ctx(), key, loaded.id, point);
             }
             // A band in flight draws itself; the tool and create intents are P3's.
             _ => {}
@@ -517,10 +550,15 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
     // The selection's boxes (P1-C's overlay stage), from the selection as
     // the intents above left it.
     let editor = with_tab_state::<EditorTabState, _>(ui.ctx(), key, |editor| editor.clone());
-    let overlay = Arc::new(selection_overlay(&index, scene, &editor.selection, editor.hover, &[], false));
+    let frame_overlay = crate::app::model_preview::next::overlay::frame_overlay(ui.ctx(), key, Some(document), loaded, &index, &editor, &camera.view(size));
+    let overlay = Arc::new(crate::app::model_preview::next::overlay::compose(
+        &frame_overlay,
+        &selection_overlay(&index, scene, &editor.selection, editor.hover, &frame_overlay.out.markers, false),
+    ));
     // The placement types the hierarchy hides (P1-D): a toggle re-walks.
     let hidden = super::sidebar::hierarchy::hidden_types(ui.ctx(), key, loaded.level.scenario.game);
     inner.camera = Some((loaded.id, camera));
+    let tab_key = key;
     let key = VisibleKey { level: loaded.id, camera, size, all_clusters: inner.all_clusters, layers: inner.layers, hidden };
     if inner.visible.as_ref().is_none_or(|(k, _)| *k != key) {
         let mut visible = visible_level_layered(&loaded.level, &loaded.scene, &camera, size, inner.all_clusters, &mut inner.cluster_state, inner.layers);
@@ -545,8 +583,17 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
             ui.ctx().request_repaint_after(UNFOCUSED_REPAINT);
         }
     }
-    let level = LevelFrame { frame: layered_frame(&loaded.scene, inner.colour, inner.layers), scene: Arc::clone(&loaded.scene), visible: visible.visible.clone(), camera, time: moment.time, overlay };
+    // Only draw selected items (P2-E) thins the frame's copies of the walk.
+    let mut frame = layered_frame(&loaded.scene, inner.colour, inner.layers);
+    let mut drawn_set = visible.visible.clone();
+    crate::app::model_preview::next::overlay::objects::apply_object_filter(ui.ctx(), tab_key, scene, &index, &editor.selection, &mut drawn_set, &mut frame);
+    // A structure colouring's remapped scene (P2-C).
+    let scene_override = crate::app::model_preview::next::overlay::structure::colouring_scene_for(
+        ui.ctx(), tab_key, loaded, inner.colour, [camera.position.x, camera.position.y, camera.position.z], &editor.selection,
+    );
+    let level = LevelFrame { frame, scene: Arc::clone(&loaded.scene), visible: drawn_set, camera, time: moment.time, overlay, scene_override };
     add_level_callback(ui, rect, response.id.value(), level);
+    crate::app::model_preview::next::overlay::labels::draw_labels(ui, rect, &camera.view(size), &frame_overlay);
     let weak = ui.visuals().weak_text_color();
     if visible.start.is_none()
         && !inner.all_clusters

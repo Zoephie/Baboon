@@ -259,6 +259,12 @@ impl ParticleSystem {
     pub(crate) fn scale_names(&self) -> [&str; 2] {
         [&self.scale_by, &self.secondary_by]
     }
+
+    /// Started by a particle of the system before it (a list keeps a
+    /// system's children right after it).
+    pub(crate) fn is_child(&self) -> bool {
+        self.child
+    }
 }
 
 /// Where a system of an effect that is, or is not, `use parent position but

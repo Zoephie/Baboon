@@ -469,6 +469,11 @@ pub fn level_input(
                     sidebar::reveal(&ctx, key, CardId::LEVEL);
                     sidebar::level::open_picker(&ctx, key);
                 }
+                Action::EncounterLabels => {
+                    if input.game == Some(GameId::HaloCe) {
+                        crate::app::model_preview::next::overlay::ai::toggle_encounter_labels(&ctx, key);
+                    }
+                }
             },
             Gesture::GrabCursor(on) => {
                 // macOS locks the cursor in place; Windows and X11 can only
