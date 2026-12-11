@@ -930,7 +930,7 @@ mod gate {
     /// the flares change (ours against the same frame without the flare
     /// stage, at least [`MIN_FLARE_PIXELS`]) ours match at least as well and
     /// the flare-less control does not, nor the picture from a camera turned
-    /// 0.3 radians. `Ok(false)` when the object draws no flare to judge
+    /// 0.3 radians and moved aside ([`moved_camera`]). `Ok(false)` when the object draws no flare to judge
     /// (none lit, or all hidden), said.
     fn flare_gate(source: &crate::core::source::TagSource, gpu: &Gpu, candidate: &FlareObject) -> Result<bool, Vec<String>> {
         let FlareObject { object: (model, kind), time, inputs, framed } = *candidate;
@@ -982,15 +982,19 @@ mod gate {
         let feature: Vec<usize> =
             (0..ours.len() / 4).filter(|&at| ours[at * 4..at * 4 + 4].iter().zip(&without[at * 4..at * 4 + 4]).any(|(x, y)| x.abs_diff(*y) > tolerance)).collect();
         let (on_match, off_match) = (match_over(&gl, &ours, &feature), match_over(&gl, &without, &feature));
-        let mut turned = frame.clone();
-        turned.camera.yaw += 0.3;
+        // The control: the camera turned 0.3 radians and its centre moved
+        // 0.15 of the eye's distance along the view's right (F3-H2CE: the
+        // last run's `light lens flare green`, a single marker at the orbit's
+        // centre, kept its place under the turn alone, a screen-facing
+        // sprite on the same pixels: the turned control matched 99.49%).
+        let turned = moved_camera(frame);
         built.bake_at(&turned, SHOT_SIZE);
         let (control, _) = draw_scene(gpu, &mut caches, &desc, &built, &View::from_model_camera(&turned.camera, SHOT_SIZE));
         built.bake_at(frame, SHOT_SIZE);
         let (control_union, control_matched) = drawn_match(&gl, &control, background);
         let control_drawn = control_matched as f64 / control_union.max(1) as f64;
         eprintln!(
-            "NOTE {label}: {} draws, {} failed, errors {:?}; drawn {matched} of {union} ({:.2}%); the flares change {} pixels: ours {:.2}%, without them {:.2}%; turned control {:.2}%",
+            "NOTE {label}: {} draws, {} failed, errors {:?}; drawn {matched} of {union} ({:.2}%); the flares change {} pixels: ours {:.2}%, without them {:.2}%; turned and moved control {:.2}%",
             stats.draws,
             stats.pipelines_failed,
             stats.errors,
@@ -1018,9 +1022,27 @@ mod gate {
             failures.push(format!("{label}: without the flares {:.2}% of their pixels match: the gate cannot tell them", 100.0 * off_match));
         }
         if control_drawn >= DRAWN_MATCH {
-            failures.push(format!("{label}: the turned control matched {:.2}%: the gate cannot tell a wrong picture", 100.0 * control_drawn));
+            failures.push(format!("{label}: the turned and moved control matched {:.2}%: the gate cannot tell a wrong picture", 100.0 * control_drawn));
         }
         if failures.is_empty() { Ok(true) } else { Err(failures) }
+    }
+
+    /// `frame` from the flare gate's control camera: turned 0.3 radians
+    /// about its centre, and the centre moved 0.15 of the eye's distance
+    /// along the view's right, so even what sits at the orbit's centre (a
+    /// screen-facing flare there keeps its pixels under a turn) leaves its
+    /// place, by about a sixth of the picture's width.
+    fn moved_camera(frame: &ModelGpuFrame) -> ModelGpuFrame {
+        use crate::app::model_preview::common::camera::eye_position;
+        let mut moved = frame.clone();
+        let right = crate::app::model_preview::common::view::camera_view_frame(&frame.camera).right;
+        let eye = eye_position(&frame.camera);
+        let distance = eye.iter().zip(&frame.camera.center).map(|(a, b)| (a - b) * (a - b)).sum::<f32>().sqrt();
+        moved.camera.yaw += 0.3;
+        for (centre, along) in moved.camera.center.iter_mut().zip(right) {
+            *centre += along * 0.15 * distance;
+        }
+        moved
     }
 
     /// The object lights' lens flares (SW-SP, `draw_flares`) against the GL

@@ -33,7 +33,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::materials::{ALBEDO, Halo3CamoSortedPart, Halo3Material, Halo3MaterialExtras, Halo3ObjectValues, Halo3PassLight, Halo3PrtPart, Halo3ShieldDraw, LIT, SKINNED_STRIDE, prt_slot, prt_stream, skinned_layout};
+use super::materials::{ALBEDO, Halo3CamoSortedPart, Halo3Material, Halo3MaterialExtras, Halo3NodeMaps, Halo3ObjectValues, Halo3PassLight, Halo3PrtPart, Halo3ShieldDraw, LIT, SKINNED_STRIDE, prt_slot, prt_stream, skinned_layout};
 use super::objects::{Halo3ObjectLight, Halo3ObjectModel};
 use super::self_shadow::Halo3SelfShadow;
 use super::shaders::Halo3Shaders;
@@ -54,6 +54,7 @@ use crate::app::model_preview::next::scene::{
     DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart,
     PartKind, PickId, RegionMask, Scene, SortPoint, VisibleSet,
 };
+use crate::app::model_preview::next::games::reach::object_frame::split_by_node_maps;
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetSet};
 use crate::core::source::TagSource;
@@ -514,13 +515,31 @@ pub(in crate::app::model_preview) fn halo3_object_scene_with(
         notes.push("PRT: the parts draw with their plain lit entry (the materials were not built with static_prt_*)".to_owned());
     }
     let slots = materials.iter().find_map(|(_, material)| material.node_slots()).unwrap_or(DEFAULT_NODE_SLOTS);
-    let vertices = skinned_vertices(&frame.preview.vertices, slots.saturating_sub(1))?;
+    let spare = slots.saturating_sub(1);
+    let (vertices, indices, parts, origins) = if names_past(&frame.preview.vertices, spare) {
+        // The preview names the skeleton's own nodes; the game's `Nodes[70]`
+        // holds one mesh's node map at a time (`per mesh node map`, uploaded
+        // a mesh at a time), so each part is skinned through its own map
+        // (Reach's `split_by_node_maps`). The GL preview grows its palette to
+        // the whole skeleton instead (`gen3::shaders::pass`'s `NODE_SLOTS`);
+        // the pose each vertex takes is the same either way.
+        let split = split_by_node_maps(&frame.preview.vertices, &frame.preview.indices, parts, spare).map_err(|why| format!("Halo 3 node maps: {why}"))?;
+        let maps: Halo3NodeMaps = split.maps.into_iter().enumerate().map(|(part, map)| ((0, part as u32), map)).collect();
+        let maps = Arc::new(maps);
+        for (_, material) in &materials {
+            material.set_node_maps(Some(Arc::clone(&maps)));
+        }
+        notes.push(format!("{} nodes: each part skinned through its own node map", frame.preview.nodes.len()));
+        (skinned_vertices(&split.vertices, spare)?, split.indices, split.parts, Some(split.origins))
+    } else {
+        (skinned_vertices(&frame.preview.vertices, spare)?, frame.preview.indices.clone(), parts, None)
+    };
     let bounds = Aabb { min: frame.preview.bounds_min, max: frame.preview.bounds_max };
-    let streams = prt.map(|prt| vec![prt_stream(Some(prt_bytes(&prt.vertices)))]).unwrap_or_default();
+    let streams = prt.map(|prt| vec![prt_stream(Some(prt_bytes(&prt.vertices, origins.as_deref())))]).unwrap_or_default();
     let mesh = MeshDesc {
         layout: skinned_layout(),
         vertices: Arc::from(vertices),
-        indices: Arc::from(frame.preview.indices.as_slice()),
+        indices: Arc::from(indices),
         parts,
         streams,
         bounds,
@@ -550,9 +569,23 @@ pub(in crate::app::model_preview) fn halo3_object_scene_with(
 }
 
 /// The PRT coefficients as the stream's bytes: nine little-endian floats a
-/// vertex, as `Gen3PrtStream` uploads them.
-fn prt_bytes(vertices: &[[f32; crate::app::model_preview::gen3::prt::COEFFICIENTS]]) -> Arc<[u8]> {
-    vertices.iter().flatten().flat_map(|value| value.to_le_bytes()).collect()
+/// vertex, as `Gen3PrtStream` uploads them; with `origins` (a split mesh's
+/// copied vertices, each its source index) in the copies' order.
+fn prt_bytes(vertices: &[[f32; crate::app::model_preview::gen3::prt::COEFFICIENTS]], origins: Option<&[u32]>) -> Arc<[u8]> {
+    match origins {
+        Some(origins) => origins
+            .iter()
+            .flat_map(|&origin| vertices.get(origin as usize).copied().unwrap_or([0.0; crate::app::model_preview::gen3::prt::COEFFICIENTS]))
+            .flat_map(f32::to_le_bytes)
+            .collect(),
+        None => vertices.iter().flatten().flat_map(|value| value.to_le_bytes()).collect(),
+    }
+}
+
+/// Whether any vertex weights a node at or past `spare`, which the
+/// `Nodes` block cannot hold whole.
+fn names_past(vertices: &[RenderModelPreviewVertex], spare: usize) -> bool {
+    vertices.iter().any(|vertex| vertex.node_indices.iter().zip(vertex.node_weights).any(|(index, weight)| weight > 0.0 && index.max(0.0) as usize >= spare))
 }
 
 impl Halo3ObjectScene {
@@ -1143,6 +1176,28 @@ mod tests {
         assert_eq!(float(second, 72), 1.0);
         assert!(skinned_vertices(&[vertex([69.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0])], 69).is_err());
         assert!(skinned_vertices(&[vertex([80.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0])], 69).is_ok(), "an unweighted index is never read");
+    }
+
+    /// A skeleton past what `Nodes` holds before its spare (ODST's Engineer
+    /// weights node 84, switch-failures-3) is split by part: `names_past`
+    /// finds it, and the PRT stream follows the copied vertices to their
+    /// sources. The controls: a vertex within the block, or an unweighted
+    /// index past it, needs no split; without a split the stream is as it was.
+    #[test]
+    fn a_skeleton_past_the_block_splits_by_part() {
+        use crate::app::model_preview::gen3::prt::COEFFICIENTS;
+        let vertices = [vertex([84.0, 2.0, 0.0, 0.0], [0.5, 0.5, 0.0, 0.0]), vertex([2.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0])];
+        assert!(names_past(&vertices, 69));
+        assert!(!names_past(&vertices[1..], 69), "the control: within the block");
+        assert!(!names_past(&[vertex([84.0, 0.0, 0.0, 0.0], [0.0; 4])], 69), "an unweighted index is never read");
+        let prt: Vec<[f32; COEFFICIENTS]> = (0..3).map(|v| [v as f32; COEFFICIENTS]).collect();
+        let float = |bytes: &[u8], at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let split = prt_bytes(&prt, Some(&[2, 0]));
+        assert_eq!(split.len(), 2 * COEFFICIENTS * 4);
+        assert_eq!((float(&split, 0), float(&split, COEFFICIENTS * 4)), (2.0, 0.0));
+        let whole = prt_bytes(&prt, None);
+        assert_eq!(whole.len(), 3 * COEFFICIENTS * 4);
+        assert_eq!(float(&whole, COEFFICIENTS * 4), 1.0);
     }
 }
 

@@ -35,10 +35,20 @@
 //!   `H4Draw::Lit` for the owner) and its bake; its maps and the scene's
 //!   depth by name; its state (`H4EffectGl::begin`: the material's blend,
 //!   depth tested and not written, both faces, colour without alpha).
-//! - **Order**: drawn by the object's particle stage among the particles,
-//!   far to near by sort layer (`own_sorted_sprites` sorts them with the
-//!   gen3 sprites), each at its origin (a tracer's pulled nearer by its sort
-//!   bias).
+//! - **Order**: drawn among the object's transparent parts, far to near by
+//!   sort layer, each at its origin (a tracer's pulled nearer by its sort
+//!   bias): the GL preview's `Gen3State::transparents` draws, before each
+//!   blended part, every sprite farther than it (`draw_sprites(..,
+//!   SpriteStage::FartherThan(distance))`, the volumes and own sprites
+//!   sorted by `SpritePass::sorted`), so a nearer alpha-blended part lies
+//!   over the volume. Here the strip's instance is an object's
+//!   ([`STRIP_TAGS`]) answering the transparents' entry ([`STRIP_ENTRY`]),
+//!   so the transparents stage sorts it with the parts (the stage's depth
+//!   attached read only: the pass samples it, and GL's blended parts write
+//!   none, `blended_material_state`) `[F3-H4RE: in the particle stage, after
+//!   every transparent, the plasma turret's tripod volume lay over its
+//!   alpha-blended lights, ui and plasma parts: 20.58% matched on its
+//!   pixels, ours brighter by 11-14 steps]`.
 //!
 //! The states go in the storage buffer the pass names, each element as wide
 //! as the translated loader reads it (`hlsl_load_…_<buffer>`'s `i * N`),
@@ -58,7 +68,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use blam_tags::material::MaterialAlphaBlendMode;
 
-use super::materials::{H4ObjectValues, normal_axis, write_mat3};
+use super::materials::{H4ObjectValues, LIT, normal_axis, write_mat3};
 use super::shaders::H4Shaders;
 use crate::app::model_preview::common::features::paths;
 use crate::app::model_preview::common::sprites::GlobalSortLayer;
@@ -75,15 +85,24 @@ use crate::app::model_preview::next::effects::halo4_material::{
     ParticlePass, billboard_indices, model_indices, object_effect_value, particle_state, pass_textures, sampler_groups, translate_effect_pass, write_floats,
 };
 use crate::app::model_preview::next::effects::layer::add_part;
-use crate::app::model_preview::next::effects::shader::{PARTICLE_ENTRY, particle_layout};
+use crate::app::model_preview::next::effects::shader::particle_layout;
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, write_member};
 use crate::app::model_preview::next::gpu::{PassState, ShaderId};
 use crate::app::model_preview::next::scene::bounds::Aabb;
 use crate::app::model_preview::next::scene::material::{MaterialEntry, MaterialTexture, SortLayer, StorageData};
 use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshPart, PartKind, SortPoint};
-use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialId, MaterialPasses, PassRef, Scene, VertexKind};
+use crate::app::model_preview::next::scene::{DrawContext, DrawableTags, EntryName, MaterialId, MaterialPasses, PassRef, Scene, VertexKind};
 use crate::app::model_preview::next::stages::TargetRef;
 use crate::core::shader_interface::{UniformBlock, UniformMember, ValueType};
+
+/// A strip's instance: an object's, so the transparents stage (which selects
+/// the object's transparent parts) sorts it among them (module doc). No
+/// other object stage draws it: its part is transparent and it answers only
+/// [`STRIP_ENTRY`].
+pub const STRIP_TAGS: DrawableTags = DrawableTags::OBJECT;
+
+/// The entry a strip answers: the transparents stage's.
+pub const STRIP_ENTRY: EntryName = LIT;
 
 /// `k_maxRowsPerStrip`: a strip's rows (`h4::effects::gl::ROWS_PER_STRIP`).
 pub const ROWS_PER_STRIP: usize = 8;
@@ -422,7 +441,7 @@ impl H4StripMaterial {
 impl MaterialPasses for H4StripMaterial {
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         let _ = vertex;
-        (entry == PARTICLE_ENTRY).then(|| PassRef {
+        (entry == STRIP_ENTRY).then(|| PassRef {
             vertex: self.shared.pass.vertex.id(),
             fragment: Some(self.shared.pass.fragment.id()),
             layout: particle_layout().id(),
@@ -438,12 +457,12 @@ impl MaterialPasses for H4StripMaterial {
     }
 
     fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
-        if entry == PARTICLE_ENTRY { self.shared.textures.clone() } else { Vec::new() }
+        if entry == STRIP_ENTRY { self.shared.textures.clone() } else { Vec::new() }
     }
 
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
         let _ = draw;
-        if entry != PARTICLE_ENTRY {
+        if entry != STRIP_ENTRY {
             return Vec::new();
         }
         let (Some(block), Some(frame)) = (self.shared.pass.interface.block.as_ref(), self.frame.lock().unwrap_or_else(PoisonError::into_inner).clone()) else { return Vec::new() };
@@ -454,7 +473,7 @@ impl MaterialPasses for H4StripMaterial {
     /// empty buffer for anything else.
     fn draw_storage(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<StorageData> {
         let _ = draw;
-        if entry != PARTICLE_ENTRY {
+        if entry != STRIP_ENTRY {
             return Vec::new();
         }
         let frame = self.frame.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -523,7 +542,8 @@ pub struct H4ObjectStrips {
 
 impl H4ObjectStrips {
     /// Every light volume and point-to-point tracer of `frame` that draws,
-    /// added to `scene` (tagged `PARTICLES`, drawn by the particle stage),
+    /// added to `scene` (tagged [`STRIP_TAGS`], drawn by the transparents
+    /// stage among the object's transparent parts),
     /// each pass translated through `shaders` for `depth`, the soft fade
     /// reading the scene's depth. `None` (said in `notes`) with none drawn.
     pub(in crate::app::model_preview) fn attach(frame: &ModelGpuFrame, scene: &mut Scene, shaders: &mut H4Shaders, depth: DepthConvention, notes: &mut Vec<String>) -> Option<Self> {
@@ -589,7 +609,9 @@ impl H4ObjectStrips {
             scene.materials.push(MaterialEntry { passes: made.clone() });
             let id = MaterialId(scene.materials.len() as u32 - 1);
             let mesh = strip_mesh(list, (instances * draw.vertices) as usize, id, draw.origin, reach_of(&draw));
-            strips.instances.push(add_part(scene, mesh, None));
+            let instance = add_part(scene, mesh, None);
+            scene.instances[instance as usize].tags = STRIP_TAGS;
+            strips.instances.push(instance);
             strips.materials.push(made);
         }
         if trailing > 0 {

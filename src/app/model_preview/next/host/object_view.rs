@@ -21,6 +21,13 @@
 //!   blits the LDR into egui's pass, as the level view does (route A). The
 //!   pose is skinned on the GPU from those CPU-made node matrices: nothing is
 //!   uploaded again when it moves.
+//! - **Passes inside a frame** ([`FramePass`], FL-CORE): a draw may ask
+//!   for passes encoded between two of its frame's stages
+//!   ([`ObjectDraw::frame_passes`]: the flare resolve, after the stages that
+//!   leave the depth final). Its frame then runs in segments, each with the
+//!   frame's targets, so its own targets keep what the segment before drew.
+//!   What the encoder holds is submitted after each segment and each draw:
+//!   every `run_frame` writes the uniform ring and records from offset 0.
 //! - **What went wrong** ([`ObjectViewReport`]): the build's error and notes,
 //!   and the last frame's `FrameStats` (failed pipelines, errors) and any
 //!   validation error, which the viewport shows where the GL preview showed
@@ -45,7 +52,7 @@ use crate::app::model_preview::next::cache::shaders::ShaderCache;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
 use crate::app::model_preview::next::scene::{Scene, VisibleSet};
-use crate::app::model_preview::next::stages::{FrameDesc, FrameStats, run_frame};
+use crate::app::model_preview::next::stages::{FrameDesc, FrameStats, TargetRef, run_frame};
 use crate::core::game::GameId;
 use crate::core::source::TagSource;
 
@@ -67,11 +74,63 @@ pub(in crate::app::model_preview) trait ObjectDraw: Send + Sync {
     /// The frame it draws in at `size` pixels (a bloom's surfaces are sized
     /// by it); a full-screen stage it names goes in the frame's `shaders`.
     fn frame_desc(&self, frame: &ModelGpuFrame, size: [u32; 2]) -> FrameDesc;
+    /// Passes encoded inside its frame (FL-CORE): `(k, pass)` encodes
+    /// `pass` after stage `k - 1` and before stage `k` of
+    /// [`Self::frame_desc`]'s stages (`k` = the stage count encodes it after
+    /// the last), reading what the stages before it left (the depth, a
+    /// frame target). Called each draw, after [`Self::bake`], at the same
+    /// size. None by default.
+    fn frame_passes(&self, frame: &ModelGpuFrame, size: [u32; 2]) -> Vec<(usize, Arc<dyn FramePass>)> {
+        let _ = (frame, size);
+        Vec::new()
+    }
     /// What was left out, and why.
     fn notes(&self) -> &[String];
     /// Itself, for a builder that carries state over from the draw it
     /// replaces (Halo CE's simulations).
     fn as_any(&self) -> &dyn std::any::Any;
+}
+
+/// A pass an [`ObjectDraw`] encodes inside its frame, between two of its
+/// stages ([`ObjectDraw::frame_passes`]): the flare resolve
+/// (`effects::flare_resolve::FlareResolvePass`), which counts each flare's
+/// occlusion against the depth the stages before it left. What went wrong
+/// goes into the frame's errors.
+pub(in crate::app::model_preview) trait FramePass: Send + Sync {
+    fn encode(&self, cx: &mut FramePassCx<'_>) -> Result<(), String>;
+}
+
+/// What a [`FramePass`] is given: the device, the encoder the frame records
+/// on, the view's targets, the frame's view and its preview frame, and
+/// (through [`Self::texture`]) every target the frame's stages see.
+pub(in crate::app::model_preview) struct FramePassCx<'a> {
+    pub gpu: &'a Gpu,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    pub targets: &'a SceneTargets,
+    pub view: &'a View,
+    pub frame: &'a ModelGpuFrame,
+    desc: &'a FrameDesc,
+    caches: &'a mut ResourceCaches,
+}
+
+impl FramePassCx<'_> {
+    /// `target` as the frame's stages see it: one of the view's three, or
+    /// one of the frame's own (the same texture the executor gives its
+    /// stages: by format, size and ordinal). None for a frame target the
+    /// frame does not list.
+    pub fn texture(&mut self, target: TargetRef) -> Option<wgpu::Texture> {
+        match target {
+            TargetRef::Hdr => Some(self.targets.hdr.texture.clone()),
+            TargetRef::Ldr => Some(self.targets.ldr.texture.clone()),
+            TargetRef::Depth => Some(self.targets.depth.texture.clone()),
+            TargetRef::Frame(index) => {
+                let desc = self.desc.targets.get(index as usize)?;
+                let nth = *self.desc.target_ordinals(self.targets.size).get(index as usize)?;
+                let texture = self.caches.meshes.frame.target_nth(self.gpu, desc.format, desc.size_at(self.targets.size), nth);
+                Some(texture.texture.clone())
+            }
+        }
+    }
 }
 
 /// What a snapshot hook (SW-2's `host::snapshot::paint_snapshot`) is given,
@@ -109,7 +168,15 @@ pub(in crate::app::model_preview) fn draw_with_frame(
     run_draws(gpu, draws, frame, &view, caches, encoder, targets)
 }
 
-/// `draws` run in order into `targets` from `view`, as baked.
+/// `draws` run in order into `targets` from `view`, as baked: each draw's
+/// frame, cut where its [`ObjectDraw::frame_passes`] go
+/// ([`run_draw_frame`]). What `encoder` holds is submitted after each draw
+/// ([`submit_through`]): every `run_frame` writes the uniform ring and the
+/// instance records from offset 0 with `Queue::write_buffer`, which lands
+/// before the encoder's commands run, so two frames recorded on one encoder
+/// would both read the last one's (the helpers over a game's frame, two
+/// object views in one egui frame). What it held before is submitted first,
+/// for the same reason.
 fn run_draws(
     gpu: &Gpu,
     draws: &[Arc<dyn ObjectDraw>],
@@ -120,10 +187,100 @@ fn run_draws(
     targets: &SceneTargets,
 ) -> FrameStats {
     let mut total = FrameStats::default();
+    submit_through(gpu, encoder);
     for draw in draws {
         let desc = draw.frame_desc(frame, targets.size);
-        let stats = run_frame(gpu, &desc, draw.scene(), &draw.visible(), caches, view, encoder, targets);
+        let passes = draw.frame_passes(frame, targets.size);
+        let stats = run_draw_frame(gpu, &**draw, &desc, &passes, frame, view, caches, encoder, targets);
         add_stats(&mut total, stats);
+        submit_through(gpu, encoder);
+    }
+    total
+}
+
+/// What `encoder` has recorded submitted, and a fresh encoder in its place
+/// for what follows (the caller's own commands, egui's pass).
+fn submit_through(gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) {
+    let fresh = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("object view") });
+    let recorded = std::mem::replace(encoder, fresh);
+    gpu.queue.submit([recorded.finish()]);
+}
+
+/// `desc`'s stages cut before each of `at` (clamped to the stage count,
+/// in order): the segments between, each with the frame's targets and
+/// shaders (so the frame's own targets are the same textures in each, and
+/// keep what the segment before drew). Empty segments are left out; the
+/// second of each pair is the cut the segment ends at (`None` for the last).
+fn frame_segments(desc: &FrameDesc, at: &[usize]) -> Vec<(FrameDesc, Option<usize>)> {
+    let count = desc.stages.len();
+    let mut cuts: Vec<usize> = at.iter().map(|&k| k.min(count)).collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut segments = Vec::new();
+    let mut start = 0;
+    for cut in cuts.iter().copied().map(Some).chain([None]) {
+        let end = cut.unwrap_or(count);
+        if end > start {
+            let segment = FrameDesc { targets: desc.targets.clone(), stages: desc.stages[start..end].to_vec(), shaders: desc.shaders.clone() };
+            segments.push((segment, cut));
+        }
+        start = end;
+    }
+    segments
+}
+
+/// `draw`'s frame `desc` run with its `passes` (see
+/// [`ObjectDraw::frame_passes`]): without passes, one `run_frame`; with
+/// them, the stages run in segments ([`frame_segments`]) with each pass
+/// encoded at its place, what the encoder holds submitted after each
+/// segment a pass follows (so the next segment's uniforms do not overwrite
+/// this one's). A pass's failure goes into the stats' errors.
+#[allow(clippy::too_many_arguments)]
+fn run_draw_frame(
+    gpu: &Gpu,
+    draw: &dyn ObjectDraw,
+    desc: &FrameDesc,
+    passes: &[(usize, Arc<dyn FramePass>)],
+    frame: &ModelGpuFrame,
+    view: &View,
+    caches: &mut ResourceCaches,
+    encoder: &mut wgpu::CommandEncoder,
+    targets: &SceneTargets,
+) -> FrameStats {
+    let scene = draw.scene();
+    let visible = draw.visible();
+    if passes.is_empty() {
+        return run_frame(gpu, desc, scene, &visible, caches, view, encoder, targets);
+    }
+    let count = desc.stages.len();
+    let mut passes: Vec<(usize, &Arc<dyn FramePass>)> = passes.iter().map(|(k, pass)| ((*k).min(count), pass)).collect();
+    passes.sort_by_key(|(k, _)| *k);
+    let cuts: Vec<usize> = passes.iter().map(|(k, _)| *k).collect();
+    let mut total = FrameStats::default();
+    let encode_at = |k: usize, caches: &mut ResourceCaches, encoder: &mut wgpu::CommandEncoder, total: &mut FrameStats| {
+        for (_, pass) in passes.iter().filter(|(at, _)| *at == k) {
+            let mut cx = FramePassCx { gpu, encoder: &mut *encoder, targets, view, frame, desc, caches: &mut *caches };
+            if let Err(why) = pass.encode(&mut cx) {
+                let why = format!("{}: {why}", draw.name());
+                if !total.errors.contains(&why) {
+                    total.errors.push(why);
+                }
+            }
+        }
+    };
+    // Passes before the first stage.
+    if cuts.first() == Some(&0) {
+        encode_at(0, caches, encoder, &mut total);
+    }
+    let mut start = 0;
+    for (segment, cut) in frame_segments(desc, &cuts) {
+        add_stats(&mut total, run_frame(gpu, &segment, scene, &visible, caches, view, encoder, targets));
+        start += segment.stages.len();
+        if let Some(k) = cut {
+            debug_assert_eq!(k, start, "a segment ends at its cut");
+            submit_through(gpu, encoder);
+            encode_at(k, caches, encoder, &mut total);
+        }
     }
     total
 }
@@ -555,6 +712,111 @@ mod tests {
         assert_eq!(still_drawing.failure_text(), None, "the last draws still draw");
         let invalid = ObjectViewReport { failure: Some("validation".to_owned()), ..clean };
         assert_eq!(invalid.failure_text().as_deref(), Some("validation"));
+    }
+
+    /// A frame is cut before each pass: no pass, one segment; passes out of
+    /// order or twice at one place, one cut each; a pass before the first
+    /// stage cuts nothing off, one past the last ends the only segment.
+    /// Every segment keeps the frame's targets.
+    #[test]
+    fn frames_are_cut_where_their_passes_go() {
+        use crate::app::model_preview::next::stages::{StageDesc, TargetDesc};
+        let stage = |name| StageDesc { name, ..Default::default() };
+        let desc = FrameDesc { targets: vec![TargetDesc::default()], stages: vec![stage("a"), stage("b"), stage("c")], shaders: Vec::new() };
+        let names = |segments: Vec<(FrameDesc, Option<usize>)>| {
+            segments.into_iter().map(|(segment, cut)| (segment.stages.iter().map(|s| s.name).collect::<Vec<_>>(), cut)).collect::<Vec<_>>()
+        };
+        assert_eq!(names(frame_segments(&desc, &[])), [(vec!["a", "b", "c"], None)]);
+        assert_eq!(names(frame_segments(&desc, &[2, 1, 2])), [(vec!["a"], Some(1)), (vec!["b"], Some(2)), (vec!["c"], None)]);
+        assert_eq!(names(frame_segments(&desc, &[0, 9])), [(vec!["a", "b", "c"], Some(3))]);
+        assert!(frame_segments(&desc, &[1]).iter().all(|(segment, _)| segment.targets.len() == 1));
+    }
+
+    /// A test draw: two depth clears (open, 0, then a wall, 0.5) and the
+    /// flare resolve at `at`.
+    struct ClearsAndResolve {
+        scene: Scene,
+        pass: Arc<crate::app::model_preview::next::effects::flare_resolve::FlareResolvePass>,
+        at: usize,
+    }
+
+    impl ObjectDraw for ClearsAndResolve {
+        fn name(&self) -> &'static str {
+            "clears and resolve"
+        }
+        fn scene(&self) -> &Scene {
+            &self.scene
+        }
+        fn visible(&self) -> VisibleSet {
+            VisibleSet::default()
+        }
+        fn register(&self, _cache: &mut ShaderCache) {}
+        fn bake(&self, _frame: &ModelGpuFrame, _size: [u32; 2]) {}
+        fn frame_desc(&self, _frame: &ModelGpuFrame, _size: [u32; 2]) -> FrameDesc {
+            use crate::app::model_preview::next::stages::{ClearValues, StageDesc, StageKind, TargetSet};
+            let clear = |depth: f32| StageDesc {
+                name: "clear depth",
+                kind: StageKind::Clear,
+                targets: TargetSet { depth: Some(TargetRef::Depth), ..Default::default() },
+                clear: Some(ClearValues { color: None, depth: Some(depth), stencil: Some(0) }),
+                ..Default::default()
+            };
+            FrameDesc {
+                targets: vec![crate::app::model_preview::next::effects::flare_resolve::result_target()],
+                stages: vec![clear(0.0), clear(0.5)],
+                shaders: Vec::new(),
+            }
+        }
+        fn frame_passes(&self, _frame: &ModelGpuFrame, _size: [u32; 2]) -> Vec<(usize, Arc<dyn FramePass>)> {
+            vec![(self.at, Arc::clone(&self.pass) as Arc<dyn FramePass>)]
+        }
+        fn notes(&self) -> &[String] {
+            &[]
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    /// GPU: the host encodes a draw's pass where it asks, against the depth
+    /// the stages before it left. A flare patch at depth 0.25 resolved
+    /// between the clears sees the open depth (share 1); the same pass
+    /// asked for after the second clear sees the wall (share 0: the control
+    /// that must disagree). Both count the patch's 256 samples, and the
+    /// frame reports no error.
+    #[test]
+    fn a_pass_runs_between_the_stages_it_names() {
+        use crate::app::model_preview::data::model_preview_data;
+        use crate::app::model_preview::data::RenderModelPreview;
+        use crate::app::model_preview::frame::build_frame;
+        use crate::app::model_preview::next::cache::Budget;
+        use crate::app::model_preview::next::effects::flare_resolve::{FlarePatch, FlareResolvePass, MAX_FLARES, RESULT_FORMAT};
+        use crate::app::model_preview::state::ModelPreviewState;
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("a_pass_runs_between_the_stages_it_names") else { return };
+        let size = [64u32, 64];
+        let targets = SceneTargets::new(gpu, size);
+        let mut caches = ResourceCaches::new(gpu, Budget::default());
+        let data = model_preview_data("a.model".to_owned(), "a".to_owned(), RenderModelPreview::default(), Vec::new());
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0));
+        let frame = build_frame(&data, &ModelPreviewState::default(), rect, 0.0, [0.0; 3], &[]);
+        let view = View { size, ..View::default() };
+        // Pixels 24..40 each way, at depth 0.25, w 1 (the direct convention).
+        let at = |p: f32| p / 64.0 * 2.0 - 1.0;
+        let corners = [[24.0f32, 24.0], [40.0, 24.0], [40.0, 40.0], [24.0, 40.0]].map(|[x, y]| [at(x), at(y), 0.25, 1.0]);
+        for (place, want) in [(1usize, 1.0f32), (2, 0.0)] {
+            let pass = Arc::new(FlareResolvePass::new(TargetRef::Frame(0), TargetRef::Depth));
+            pass.set_patches(vec![FlarePatch { corners }]);
+            let draw: Arc<dyn ObjectDraw> = Arc::new(ClearsAndResolve { scene: Scene::default(), pass, at: place });
+            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame pass test") });
+            let stats = run_draws(gpu, &[draw], &frame, &view, &mut caches, &mut encoder, &targets);
+            gpu.queue.submit([encoder.finish()]);
+            assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+            let out = caches.meshes.frame.target_nth(gpu, RESULT_FORMAT, [MAX_FLARES, 1], 0);
+            let bytes = crate::app::model_preview::next::gpu::readback::read_back(gpu, &out.texture, wgpu::TextureAspect::All, 0, 0);
+            let texel: [f32; 4] = std::array::from_fn(|k| f32::from_le_bytes([bytes[k * 4], bytes[k * 4 + 1], bytes[k * 4 + 2], bytes[k * 4 + 3]]));
+            println!("frame pass at stage {place}: {texel:?}");
+            assert_eq!((texel[0], texel[2]), (want, 256.0), "the pass at stage {place}");
+        }
     }
 
     /// The source the panel gives is read back by the tab's key, and only

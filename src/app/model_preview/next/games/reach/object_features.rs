@@ -1644,10 +1644,20 @@ mod gate {
         gate(Feature::Camo);
     }
 
-    /// Objects whose area screen effects change the picture at rest: the
-    /// m45 corvette's holo globe (its effect adds noise:
+    /// Objects whose area screen effects change the picture at rest, each
+    /// with the point its effect sits at (the camera orbits it) and the eye's
+    /// distance from it in world units: the m45 corvette's holo globe (its
+    /// effect adds noise:
     /// `kit_objects::a_reach_object_whose_screen_effect_adds_noise_reads_the_composite_noise_map`).
-    const SCREEN_OBJECTS: [(&str, &str); 1] = [("objects\\levels\\solo\\m45\\m45_corvette_holo_globe\\m45_corvette_holo_globe", "scenery")];
+    /// Its `area_screen_effect` reaches 2.2 units (`maximum distance`; its
+    /// time and angle falloffs are constant 1, its distance falloff runs
+    /// over the distance over that), from the scenery's `globe_center`
+    /// marker (node `b_holo_globe`, both at the model's origin). At the
+    /// preview's own framing (radius 4.18, the eye some ten units out) the
+    /// effect reached no camera: the switch round's GL picture changed 0
+    /// pixels with it. One unit out it does `[F3-H4RE]`.
+    const SCREEN_OBJECTS: [(&str, &str, [f32; 3], f32); 1] =
+        [("objects\\levels\\solo\\m45\\m45_corvette_holo_globe\\m45_corvette_holo_globe", "scenery", [0.0; 3], 1.0)];
 
     /// The area screen effects (S2-RE, [`ObjectScreen`]): the GL preview with
     /// the object's screen effects against this frame's screen composite
@@ -1667,11 +1677,20 @@ mod gate {
         };
         let mut failures = Vec::new();
         let mut gated = 0usize;
-        for (model, kind) in SCREEN_OBJECTS {
+        for (model, kind, focus, eye) in SCREEN_OBJECTS {
+            use crate::app::model_preview::common::camera::{PERSPECTIVE_FOV_Y, preview_center_radius};
             let shot = Shot { model: model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(kind.to_owned()) };
             let mut on = ShotOptions::new(GameId::HaloReach);
             on.no_prt = true;
             on.dropped = vec!["reach.lights".to_owned(), "reach.cheap_lights".to_owned(), PARTICLES.to_owned()];
+            // The eye `eye` units from `focus` (the shot's scale divides the
+            // fit's eye distance, as the Halo 4 particle gate frames).
+            let probe = shot_frame(&source, &shot, &on);
+            let (_, radius) = preview_center_radius(&probe.frame.preview);
+            let fit = 1.1 * radius / (PERSPECTIVE_FOV_Y * 0.5).tan();
+            on.scale = Some(fit / eye);
+            on.focus = Some(focus);
+            eprintln!("NOTE {name} {model}: the eye {eye} units from {focus:?} (scale {:.3})", fit / eye);
             let mut off = on.clone();
             off.dropped.push(GEN3_SCREEN_EFFECTS.to_owned());
             let pictures = shoot(&source, &[(shot.clone(), on.clone()), (shot.clone(), off)]);

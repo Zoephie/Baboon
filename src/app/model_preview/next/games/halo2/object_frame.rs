@@ -94,10 +94,15 @@
 //! sprites. **Antennas** (`draw_antennas`) are among the sprites, after the
 //! contrails and before the flares ([`object_sprites`](super::object_sprites)).
 //!
+//! **The slots' own draw** (F3-H2CE, `Dx9Pipeline::shade` →
+//! `draw_slot_batches`): a visible batch whose material's passes do not
+//! replace the slots draws first, after the clear and before the frame copy,
+//! through the shared program (SW-2's plain look, `stages::plain_object`,
+//! its `SHADED` entry on a plain scene of those batches alone, merged in).
+//!
 //! Not ported (each noted where it applies): sphere lights past
-//! [`MAX_POINT_LIGHTS`] and gel lights past [`MAX_GEL_LIGHTS`], decorators,
-//! and the slots' own drawing of a material whose passes do not replace
-//! them.
+//! [`MAX_POINT_LIGHTS`] and gel lights past [`MAX_GEL_LIGHTS`], and
+//! decorators.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -134,6 +139,7 @@ use crate::app::model_preview::next::scene::{
     PickId, Scene, SortPoint, VisibleSet,
 };
 use crate::app::model_preview::next::stages::desc::TargetRef;
+use crate::app::model_preview::next::stages::plain_object::{PLAIN_MODEL, PlainObjectScene, SHADED, plain_object_scene};
 use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetSet};
 use crate::core::source::TagSource;
 
@@ -306,6 +312,9 @@ pub struct H2FrameFeatures {
     pub sprites: bool,
     /// The particle stage draws (the scene has particle parts, SW-H2CE).
     pub particles: bool,
+    /// The slots' own draw comes first (the scene has batches whose passes
+    /// do not replace the slots, F3-H2CE).
+    pub slots: bool,
 }
 
 /// What the frame draws beyond its fixed layers.
@@ -401,20 +410,39 @@ fn shadow_stages() -> [StageDesc; 2] {
     [caster, mask]
 }
 
+/// The slots' own draw (F3-H2CE, `draw_slot_batches`): the batches whose
+/// passes do not replace the slots, through the shared program (the plain
+/// look's [`SHADED`] entry on their [`PLAIN_MODEL`] instance), depth tested
+/// and written into the picture.
+pub fn slots_stage() -> StageDesc {
+    StageDesc {
+        name: "h2 slots",
+        kind: StageKind::Draw,
+        targets: TargetSet { color: vec![TargetRef::Ldr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+        select: Select { tags: PLAIN_MODEL, pass: PassFilter::All },
+        entry: SHADED,
+        order: DrawOrder::StateSorted,
+        ..StageDesc::default()
+    }
+}
+
 /// Halo 2's object frame (see the module doc) over `background`, drawing
 /// what `features` turns on this frame.
 pub fn h2_object_frame_with(background: [f32; 3], options: H2FrameOptions, features: &H2FrameFeatures) -> FrameDesc {
     let [r, g, b] = background.map(f64::from);
-    let mut stages = vec![
-        StageDesc {
-            name: "clear",
-            kind: StageKind::Clear,
-            targets: TargetSet { color: vec![TargetRef::Ldr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
-            clear: Some(ClearValues { color: Some([r, g, b, 1.0]), depth: Some(DEPTH_CLEAR), stencil: Some(0) }),
-            ..StageDesc::default()
-        },
-        StageDesc { name: "frame copy", kind: StageKind::Copy { from: TargetRef::Ldr.index(), to: FRAME_COPY_TARGET.index() }, ..StageDesc::default() },
-    ];
+    let mut stages = vec![StageDesc {
+        name: "clear",
+        kind: StageKind::Clear,
+        targets: TargetSet { color: vec![TargetRef::Ldr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+        clear: Some(ClearValues { color: Some([r, g, b, 1.0]), depth: Some(DEPTH_CLEAR), stencil: Some(0) }),
+        ..StageDesc::default()
+    }];
+    if features.slots {
+        // `Dx9Pipeline::shade`: `draw_slot_batches` before
+        // `draw_dx9_passes`, whose `copy_dx9_frame` keeps what they drew.
+        stages.push(slots_stage());
+    }
+    stages.push(StageDesc { name: "frame copy", kind: StageKind::Copy { from: TargetRef::Ldr.index(), to: FRAME_COPY_TARGET.index() }, ..StageDesc::default() });
     let mut shadowed = false;
     if features.camouflaged {
         // `draw_dx9_passes` with camo on: the camo layer alone, then the
@@ -545,6 +573,39 @@ pub struct H2ObjectScene {
     /// Which of the preview's particle systems the build took (shown, not
     /// a distortion): another set needs another build.
     particle_systems: Vec<bool>,
+    /// The batches the slots draw themselves (F3-H2CE), when there are any.
+    slots: Option<H2SlotBatches>,
+}
+
+/// The slots' own draw (F3-H2CE): a plain scene of the batches whose passes
+/// do not replace the slots, its model merged into the Halo 2 scene at
+/// `instance`; kept to bake its pose and backfaces each frame.
+struct H2SlotBatches {
+    plain: PlainObjectScene,
+    instance: u32,
+}
+
+/// `batches` (visible batches the slots draw themselves) as a plain scene
+/// of `frame` with no overlay or highlight, its model's mesh, materials and
+/// instance added to `scene` (its grid left out: the frame draws none).
+/// `None` when none of them has triangles to draw.
+fn add_h2_slot_batches(scene: &mut Scene, frame: &ModelGpuFrame, batches: Vec<usize>, notes: &mut Vec<String>) -> Option<H2SlotBatches> {
+    let mut only = frame.clone();
+    only.visible_batches = batches;
+    only.overlay_batches.clear();
+    only.highlight.clear();
+    let plain = plain_object_scene(&only);
+    notes.extend(plain.notes.iter().map(|note| format!("slots: {note}")));
+    let model = plain.scene.instances.iter().find(|instance| instance.tags == PLAIN_MODEL)?.clone();
+    let material_base = scene.materials.len() as u32;
+    scene.materials.extend(plain.scene.materials.iter().map(|entry| MaterialEntry { passes: Arc::clone(&entry.passes) }));
+    let mut desc = plain.scene.meshes.get(model.mesh.0 as usize)?.desc.clone();
+    for part in &mut desc.parts {
+        part.material = MaterialId(part.material.0 + material_base);
+    }
+    scene.meshes.push(MeshEntry { desc });
+    scene.instances.push(Instance { mesh: MeshId(scene.meshes.len() as u32 - 1), ..model });
+    Some(H2SlotBatches { plain, instance: scene.instances.len() as u32 - 1 })
 }
 
 /// One object sphere light's place in the scene: the light (its index in
@@ -813,21 +874,23 @@ pub(in crate::app::model_preview) fn h2_object_scene_with(frame: &ModelGpuFrame,
     let points = sort_points(&frame.preview);
     let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
     let mut parts = Vec::new();
-    let mut by_slots = 0;
+    let mut slot_batches = Vec::new();
     let mut bloom_parts = (false, false);
     for &batch_index in &frame.visible_batches {
         let Some(batch) = frame.preview.batches.get(batch_index) else { continue };
         let material = usize::from(batch.material_index);
-        if material >= textures.len() {
-            continue;
-        }
         let end = u64::from(batch.index_start) + u64::from(batch.index_count);
         if batch.index_count == 0 || end > frame.preview.indices.len() as u64 {
             continue;
         }
-        let replaced = replaces(material);
+        // `draw_slot_batches`: what the passes do not replace (a material
+        // past the resolved ones has none) the slots draw.
+        let replaced = material < textures.len() && replaces(material);
         if !replaced {
-            by_slots += 1;
+            slot_batches.push(batch_index);
+        }
+        if material >= textures.len() {
+            continue;
         }
         let point = points.get(batch_index).map_or([0.0; 3], |&point| posed_sort_point(point, bones));
         for (at, layer) in drawn.iter().enumerate() {
@@ -856,8 +919,8 @@ pub(in crate::app::model_preview) fn h2_object_scene_with(frame: &ModelGpuFrame,
             }
         }
     }
-    if by_slots > 0 {
-        notes.push(format!("{by_slots} visible batches draw through the GL preview's slots (their passes do not replace them): left out"));
+    if !slot_batches.is_empty() {
+        notes.push(format!("{} visible batches draw through the slots (their passes do not replace them): the plain look's draw, first", slot_batches.len()));
     }
     let bounds = Aabb { min: frame.preview.bounds_min, max: frame.preview.bounds_max };
     let mesh = MeshDesc {
@@ -916,6 +979,8 @@ pub(in crate::app::model_preview) fn h2_object_scene_with(frame: &ModelGpuFrame,
     if let Some(layer) = &particles {
         notes.extend(layer.notes.iter().cloned());
     }
+    // The slots' own draw last in the scene (its stage draws it first).
+    let slots = if slot_batches.is_empty() { None } else { add_h2_slot_batches(&mut scene, frame, slot_batches, &mut notes) };
     Ok(H2ObjectScene {
         scene,
         materials,
@@ -933,6 +998,7 @@ pub(in crate::app::model_preview) fn h2_object_scene_with(frame: &ModelGpuFrame,
         sprites,
         particles,
         particle_systems,
+        slots,
     })
 }
 
@@ -978,7 +1044,8 @@ impl H2ObjectScene {
     pub fn visible(&self) -> VisibleSet {
         let sprites = self.sprites.iter().map(|sprites| (sprites.slots.instance, 1.0));
         let particles = self.particles.iter().flat_map(EffectsLayer::instances);
-        VisibleSet { instances: std::iter::once((0, 1.0)).chain(sprites).chain(particles).collect(), objects: Vec::new() }
+        let slots = self.slots.iter().map(|slots| (slots.instance, 1.0));
+        VisibleSet { instances: std::iter::once((0, 1.0)).chain(sprites).chain(particles).chain(slots).collect(), objects: Vec::new() }
     }
 
     /// Whether this scene draws `frame` (else build it again): the same
@@ -1069,7 +1136,8 @@ impl H2ObjectScene {
         let bloom = size.filter(|_| self.bloom.is_some()).map(|size| H2BloomOn { size, hologram: Self::hologram_on(frame) });
         let shields = SHIELD_LAYERS.map(|(_, _, name)| value(name) > 0.0);
         let particles = self.particles.as_ref().is_some_and(|layer| !layer.instances().is_empty());
-        H2FrameFeatures { camouflaged: self.camouflaged, shields, point_lights, gel_lights, screen, bloom, sprites: self.sprites.is_some(), particles }
+        let slots = self.slots.is_some();
+        H2FrameFeatures { camouflaged: self.camouflaged, shields, point_lights, gel_lights, screen, bloom, sprites: self.sprites.is_some(), particles, slots }
     }
 
     /// Every pass's block for `frame` drawn at `size`, each object light's
@@ -1078,6 +1146,10 @@ impl H2ObjectScene {
     pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
         if let Some(sprites) = &self.sprites {
             sprites.feed.bake(frame);
+        }
+        // The slots' draw: the pose, Render Backfaces and the background.
+        if let Some(slots) = &self.slots {
+            slots.plain.bake(frame);
         }
         // The particle set stepped to the frame (the host's Halo 3 draw
         // does the same with its own).
@@ -1360,6 +1432,25 @@ pub(super) mod tests {
         assert_eq!(gel_light_entry(MAX_GEL_LIGHTS, GelRole::Mask), None);
     }
 
+    /// F3-H2CE: the slots' own draw (`Dx9Pipeline::shade` →
+    /// `draw_slot_batches`) comes right after the clear and before the frame
+    /// copy (`copy_dx9_frame` keeps what it drew), on the plain look's model
+    /// through its shaded entry, and nowhere else. The control: with no
+    /// slot batches there is no such stage and the copy follows the clear.
+    #[test]
+    fn the_slots_draw_before_the_frame_copy() {
+        let options = H2FrameOptions { default_lights: false, prt: false, self_shadow: false };
+        let with = h2_object_frame_with([0.0; 3], options, &H2FrameFeatures { slots: true, ..H2FrameFeatures::default() });
+        let names: Vec<&str> = with.stages.iter().map(|stage| stage.name).collect();
+        assert_eq!(names[..3], ["clear", "h2 slots", "frame copy"]);
+        assert_eq!((with.stages[1].select.tags, with.stages[1].entry), (PLAIN_MODEL, SHADED));
+        assert_eq!(with.stages.iter().filter(|stage| stage.select.tags == PLAIN_MODEL).count(), 1);
+        let without = h2_object_frame([0.0; 3], options);
+        let names: Vec<&str> = without.stages.iter().map(|stage| stage.name).collect();
+        assert_eq!(names[..2], ["clear", "frame copy"]);
+        assert!(!names.contains(&"h2 slots"));
+    }
+
     /// The bloom (SW-H2b, `draw_h2_bloom`) comes last: alpha cleared to 0
     /// on the screen quad, the bloom layer, the hologram bloom layer while
     /// on, then the chain (resolve, threshold, copies, blurs, composite);
@@ -1506,6 +1597,7 @@ pub(super) mod tests {
                 bloom,
                 sprites: built.sprites.is_some(),
                 particles: built.particles.is_some(),
+                slots: built.slots.is_some(),
             };
             let desc = h2_object_frame_with(frame.background, built.options, &every);
             for part in parts {
@@ -1558,7 +1650,7 @@ pub(super) mod tests {
             use crate::app::model_preview::next::harness::device;
             use crate::app::model_preview::next::harness::gates::compare;
             use crate::app::model_preview::next::harness::shot::shoot_into;
-            use crate::app::model_preview::next::games::halo2::level_frame::{H2Bloom, bloom_size, blur_kernels};
+            use crate::app::model_preview::next::games::halo2::level_frame::{H2Bloom, bloom_size, blur_kernels, entries};
             use crate::app::model_preview::next::stages::plain_object::{grid_stage, plain_object_scene};
             use crate::app::model_preview::next::stages::{FrameStats, run_frame};
 
@@ -1882,13 +1974,19 @@ pub(super) mod tests {
             /// (`renderer/core.rs`), so the frame copy the camo refracts holds
             /// it. Here the plain scene's grid (SW-2's `grid_stage`, gated
             /// against the GL grid by the plain object gate) is merged into
-            /// the scene and drawn right after the clear; without the grid,
-            /// [`draw_scene`].
+            /// the scene and drawn right after the clear (before the slots'
+            /// own draw, as GL); without the grid, [`draw_scene`]. The plain
+            /// scene is built with no batches (F3-H2CE): its model would
+            /// answer the slots' stage, which draws the scene's own.
             fn draw_feature(gpu: &Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, built: &H2ObjectScene, frame: &ModelGpuFrame, view: &View) -> (Vec<u8>, FrameStats) {
                 if !frame.show_grid {
                     return draw_scene(gpu, caches, desc, built, view);
                 }
-                let plain = plain_object_scene(frame);
+                let mut grid_only = frame.clone();
+                grid_only.visible_batches.clear();
+                grid_only.overlay_batches.clear();
+                grid_only.highlight.clear();
+                let plain = plain_object_scene(&grid_only);
                 plain.bake(frame);
                 let mut scene = Scene {
                     meshes: built.scene.meshes.iter().map(|mesh| MeshEntry { desc: mesh.desc.clone() }).collect(),
@@ -2324,18 +2422,41 @@ pub(super) mod tests {
                 /// least sub-texel precision, which GPUs' filters keep;
                 /// else exact.
                 stepped: bool,
+                /// How a pass's values are stored into a step.
+                store: Store,
             }
 
-            /// `value` as an RGBA8 target stores it: clamped, rounded to a
-            /// step.
-            fn stored(value: f32) -> f32 {
-                (value.clamp(0.0, 1.0) * 255.0).round() / 255.0
+            /// How the reference stores a value into an RGBA8 step: to the
+            /// nearest (the chain itself), or always down or always up
+            /// (F3-H2CE: every pass of the chain is non-decreasing in what
+            /// it reads, so the chain stored down everywhere and up
+            /// everywhere bounds the chain under any rounding of its
+            /// stores).
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            enum Store {
+                Nearest,
+                Down,
+                Up,
+            }
+
+            impl Store {
+                /// `value` clamped and stored to a step (a value already on
+                /// a step stays there under all three).
+                fn apply(self, value: f32) -> f32 {
+                    let scaled = value.clamp(0.0, 1.0) * 255.0;
+                    let step = match self {
+                        Self::Nearest => scaled.round(),
+                        Self::Down => (scaled + 1e-3).floor(),
+                        Self::Up => (scaled - 1e-3).ceil(),
+                    };
+                    step / 255.0
+                }
             }
 
             impl BloomPlane {
                 fn from_rgba8(bytes: &[u8], size: [u32; 2], stepped: bool) -> Self {
                     let texels = bytes.as_chunks::<4>().0.iter().map(|pixel| pixel.map(|channel| f32::from(channel) / 255.0)).collect();
-                    Self { size: [size[0] as usize, size[1] as usize], texels, stepped }
+                    Self { size: [size[0] as usize, size[1] as usize], texels, stepped, store: Store::Nearest }
                 }
 
                 /// Bilinear and clamped to the edge (the chain's
@@ -2359,15 +2480,15 @@ pub(super) mod tests {
                 /// A full-screen pass into an RGBA8 target of `size`:
                 /// `pixel` at each texel's screen UV (the corner itself,
                 /// `ScreenCoord::screen`), stored.
-                fn pass(size: [u32; 2], stepped: bool, pixel: impl Fn(f32, f32) -> [f32; 4]) -> Self {
+                fn pass(size: [u32; 2], stepped: bool, store: Store, pixel: impl Fn(f32, f32) -> [f32; 4]) -> Self {
                     let [width, height] = [size[0] as usize, size[1] as usize];
                     let mut texels = Vec::with_capacity(width * height);
                     for row in 0..height {
                         for column in 0..width {
-                            texels.push(pixel((column as f32 + 0.5) / width as f32, (row as f32 + 0.5) / height as f32).map(stored));
+                            texels.push(pixel((column as f32 + 0.5) / width as f32, (row as f32 + 0.5) / height as f32).map(|value| store.apply(value)));
                         }
                     }
-                    Self { size: [width, height], texels, stepped }
+                    Self { size: [width, height], texels, stepped, store }
                 }
             }
 
@@ -2385,10 +2506,16 @@ pub(super) mod tests {
             /// dst)`, colour only. The game runs four blurs; fewer is the
             /// gate's wrong chain.
             fn bloom_reference(input: &[u8], scene: [u32; 2], selfibloomination: bool, blurs: usize, stepped: bool) -> Vec<u8> {
+                bloom_reference_stored(input, scene, selfibloomination, blurs, stepped, Store::Nearest)
+            }
+
+            /// [`bloom_reference`] with every pass's values, and the
+            /// composite's, stored as `store` says.
+            fn bloom_reference_stored(input: &[u8], scene: [u32; 2], selfibloomination: bool, blurs: usize, stepped: bool, store: Store) -> Vec<u8> {
                 let bloom = H2Bloom { selfibloomination, ..H2Bloom::default() };
                 let resolved = BloomPlane::from_rgba8(input, scene, stepped);
                 let (c0, offset) = bloom.threshold_constants(scene);
-                let downsampled = BloomPlane::pass(bloom_size(scene, 480), stepped, |u, v| {
+                let downsampled = BloomPlane::pass(bloom_size(scene, 480), stepped, store, |u, v| {
                     let mut mean = [0.0f32; 4];
                     for (dx, dy) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
                         let tap = resolved.sample(u + dx * offset[0], v + dy * offset[1]);
@@ -2399,12 +2526,12 @@ pub(super) mod tests {
                     let rgb = |k: usize| ((mean[k] - c0[3]) * 4.0).clamp(0.0, 1.0) + mean[k] * mean[3] * c0[0] * c0[1];
                     [rgb(0), rgb(1), rgb(2), 2.0 * mean[3] * c0[2] * c0[0]]
                 });
-                let downsampled2 = BloomPlane::pass(bloom_size(scene, 240), stepped, |u, v| downsampled.sample(u, v));
+                let downsampled2 = BloomPlane::pass(bloom_size(scene, 240), stepped, store, |u, v| downsampled.sample(u, v));
                 let primary_size = bloom_size(scene, 120);
-                let mut primary = BloomPlane::pass(primary_size, stepped, |u, v| downsampled2.sample(u, v));
+                let mut primary = BloomPlane::pass(primary_size, stepped, store, |u, v| downsampled2.sample(u, v));
                 for kernel in blur_kernels(primary_size).iter().take(blurs) {
                     let source = primary;
-                    primary = BloomPlane::pass(primary_size, stepped, |u, v| {
+                    primary = BloomPlane::pass(primary_size, stepped, store, |u, v| {
                         let mut out = [0.0f32; 4];
                         for row in kernel {
                             let tap = source.sample(u + row[0], v + row[1]);
@@ -2426,7 +2553,7 @@ pub(super) mod tests {
                         for (k, byte) in out[at..at + 3].iter_mut().enumerate() {
                             let source = (2.0 * (blurred[k] * brightness[k] + blurred[3] * brightness[3] * flag)).clamp(0.0, 1.0);
                             let destination = f32::from(input[at + k]) / 255.0;
-                            *byte = (stored(destination + source * (1.0 - destination)) * 255.0).round() as u8;
+                            *byte = (primary.store.apply(destination + source * (1.0 - destination)) * 255.0).round() as u8;
                         }
                     }
                 }
@@ -2451,6 +2578,68 @@ pub(super) mod tests {
                 let at = cut.stages.iter().position(|stage| stage.name == "resolve").unwrap_or(cut.stages.len());
                 cut.stages.truncate(at);
                 cut
+            }
+
+            /// What [`bloom_misses`] reads: ours, the input it bloomed, the
+            /// pixels the bloom changes, and the chain's model.
+            struct BloomMisses<'a> {
+                gpu: &'a Gpu,
+                caches: &'a mut ResourceCaches,
+                desc: &'a FrameDesc,
+                built: &'a H2ObjectScene,
+                view: &'a View,
+                input: &'a [u8],
+                ours: &'a [u8],
+                changed: &'a [usize],
+                selfibloomination: bool,
+                stepped: bool,
+            }
+
+            /// Where a bloom under the bar misses (F3-H2CE; diagnostics only,
+            /// the gate unchanged):
+            /// - the misses' mean ours − chain per channel (a bias, or noise);
+            /// - the rounding band: the chain stored down everywhere and up
+            ///   everywhere (every pass non-decreasing in what it reads, so
+            ///   the two bound the chain under any rounding of its eight
+            ///   stores); how many misses lie inside it (within the
+            ///   tolerance), and over how many changed pixels the band is
+            ///   wider than 3 steps (the chain's own conditioning there);
+            /// - the blur ladder: ours with its last blurs left out (0 and 2
+            ///   of 4: the composite then reads `bloom primary` after the
+            ///   copies, or after two blurs) against the chain with as many,
+            ///   so the pass where the agreement falls is named.
+            fn bloom_misses(model: &str, at: BloomMisses<'_>) {
+                let BloomMisses { gpu, caches, desc, built, view, input, ours, changed, selfibloomination, stepped } = at;
+                let reference = bloom_reference(input, SHOT_SIZE, selfibloomination, 4, stepped);
+                let misses: Vec<usize> = changed.iter().copied().filter(|&at| !rgb_within(&reference, ours, at)).collect();
+                let mut sum = [0i64; 3];
+                for &at in &misses {
+                    for (k, total) in sum.iter_mut().enumerate() {
+                        *total += i64::from(ours[at * 4 + k]) - i64::from(reference[at * 4 + k]);
+                    }
+                }
+                let mean = sum.map(|total| total as f64 / misses.len().max(1) as f64);
+                let low = bloom_reference_stored(input, SHOT_SIZE, selfibloomination, 4, stepped, Store::Down);
+                let high = bloom_reference_stored(input, SHOT_SIZE, selfibloomination, 4, stepped, Store::Up);
+                let tolerance = (TOLERANCE * 255.0).floor() as u8;
+                let inside = |at: usize| (0..3).all(|k| ours[at * 4 + k].saturating_add(tolerance) >= low[at * 4 + k] && ours[at * 4 + k] <= high[at * 4 + k].saturating_add(tolerance));
+                let in_band = misses.iter().filter(|&&at| inside(at)).count();
+                let wide = changed.iter().filter(|&&at| (0..3).any(|k| high[at * 4 + k].saturating_sub(low[at * 4 + k]) > 3)).count();
+                let band_hits = changed.iter().filter(|&&at| inside(at)).count();
+                eprintln!(
+                    "NOTE {model}: chain misses: {} (mean ours−chain {mean:.2?} steps); {in_band} of them inside the rounding band; ours inside the band over {band_hits} of {} changed pixels; the band is wider than 3 steps over {wide}",
+                    misses.len(),
+                    changed.len()
+                );
+                for blurs in [0, 2] {
+                    let mut fewer = desc.clone();
+                    fewer.stages.retain(|stage| !entries::BLOOM_BLUR[blurs..].contains(&stage.entry));
+                    let (drawn, _) = draw_scene(gpu, caches, &fewer, built, view);
+                    let chain = bloom_reference(input, SHOT_SIZE, selfibloomination, blurs, stepped);
+                    let pixels = drawn.len() / 4;
+                    let moved: Vec<usize> = (0..pixels).filter(|&at| !rgb_within(&drawn, input, at) || !rgb_within(&chain, input, at)).collect();
+                    eprintln!("NOTE {model}: with {blurs} of 4 blurs, ours and the chain alike: {:.2}% of {} changed pixels", 100.0 * rgb_match_over(&chain, &drawn, &moved), moved.len());
+                }
             }
 
             /// One object's bloom gate (SF-H2CE; the lead's decision: the GL
@@ -2552,6 +2741,9 @@ pub(super) mod tests {
                     if stepped { "1/256-step" } else { "exact" },
                     100.0 * control
                 );
+                if on < DRAWN_MATCH && changed.len() >= MIN_FEATURE_PIXELS {
+                    bloom_misses(model, BloomMisses { gpu, caches: &mut caches, desc: &desc, built: &built, view: &view, input: &input, ours: &ours, changed: &changed, selfibloomination, stepped });
+                }
                 // The frame with the bloom off against the GL preview's.
                 let gl_off = shoot(source, &[(look.clone(), off_options)]).remove(0).pixels;
                 let off_desc = h2_object_frame_with(frame.background, built.options, &H2FrameFeatures { bloom: None, ..features });
@@ -2808,12 +3000,18 @@ pub(super) mod tests {
 
             /// Kit objects with particle systems (the last run's notes: the
             /// masterchief's 7, Tartarus' 5, the flak cannon's 2, the
-            /// scarab's rear gun's 12), each shot at t=2.
-            const PARTICLE_OBJECTS: [(&str, &str, f32); 4] = [
+            /// scarab's rear gun's 12), each shot at t=2; every one drew 0
+            /// of its systems at rest (F3-H2CE: "0 particle parts, 0
+            /// systems"), so the cigar is added, shot at t=0.5 and t=2: its
+            /// constant smoke is the only Halo 2 particles the GL pixel gate
+            /// (`gates/pixels.rs`) finds drawn at rest.
+            const PARTICLE_OBJECTS: [(&str, &str, f32); 6] = [
                 ("objects\\characters\\masterchief\\masterchief", "biped", 2.0),
                 ("objects\\characters\\brute\\tartarus\\brute_tartarus", "biped", 2.0),
                 ("objects\\weapons\\support_high\\flak_cannon\\flak_cannon", "weapon", 2.0),
                 ("scenarios\\objects\\covenant\\military\\scarab\\scarab_rear_gun\\scarab_rear_gun", "vehicle", 2.0),
+                ("objects\\cinematics\\cigar\\cigar", "scenery", 0.5),
+                ("objects\\cinematics\\cigar\\cigar", "scenery", 2.0),
             ];
 
             /// The object's particle systems (SW-H2CE, `draw_dx9_particles`)

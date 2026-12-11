@@ -127,6 +127,34 @@ pub(in crate::app::model_preview) fn shadow_matrix(
     ]
 }
 
+/// The caster's `matrix` ([`shadow_matrix`]) with `bias`'s constant (depth
+/// units of a 24 bit map) added to its window depth, as a flat
+/// `set_shadow_generate_mode` bias: 0.003 of window depth on the game's
+/// `D24_UNORM_S8_UINT` `_surface_shadow_1` (Ares `rasterizer_states.cpp`
+/// 2381, `rasterizer_render_targets.cpp` 127). A polygon offset's units are
+/// not flat on a float map, where one unit is `2^(e - 23)` of the
+/// primitive's largest depth exponent `e`. Apple's OpenGL on Metal behaves
+/// as if it backs `DEPTH_COMPONENT24` with a float map: there
+/// `glPolygonOffset`'s units biased light-facing receivers (window depth
+/// below 0.5) by half or less of the game's, and GL drew acne the game does
+/// not (switch-failures-3: the wgpu self shadow with its constant scaled by
+/// that exponent rule matched GL at 99.91% (Warthog) and 99.98% (Master
+/// Chief), against 94.85% flat; where the pictures differed GL was the
+/// darker at 5330 pixels, wgpu at 9). The matrix is orthographic (w = 1), so
+/// clip z plus `2b` is window depth plus `b` under GL's −1..1 clip depth.
+/// Geometry within `b` of the far plane is clipped rather than clamped,
+/// where it can shadow nothing past it. No bias leaves the matrix as it is
+/// (Halo 2's caster).
+pub(in crate::app::model_preview) fn caster_shadow_matrix(
+    mut matrix: [f32; 16],
+    bias: Option<(f32, f32)>,
+) -> [f32; 16] {
+    if let Some((_, units)) = bias {
+        matrix[14] += 2.0 * units / crate::app::model_preview::common::camera::DEPTH_UNITS;
+    }
+    matrix
+}
+
 impl RenderCore {
     /// Mark in the stencil what the key light cannot reach: the shadow map
     /// from the light's side, then the model in view against it.
@@ -155,10 +183,12 @@ impl RenderCore {
             gl.clear_depth_f32(1.0);
             gl.clear(glow::DEPTH_BUFFER_BIT);
             gl.viewport(0, 0, size, size);
-            if let Some((slope, depth)) = style.bias {
+            // The slope only: the constant rides the caster's matrix
+            // (`caster_shadow_matrix`).
+            if let Some((slope, _)) = style.bias {
                 PassState::new()
                     .enable(glow::POLYGON_OFFSET_FILL)
-                    .polygon_offset(slope, depth)
+                    .polygon_offset(slope, 0.0)
                     .apply(gl);
             }
             self.draw_dx9_layer(gl, Dx9Batches { frame, slot, order }, Dx9Layer::ShadowCaster, None, own);
@@ -178,5 +208,35 @@ impl RenderCore {
             gl.disable(glow::STENCIL_TEST);
             true
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::caster_shadow_matrix;
+    use crate::app::model_preview::common::camera::DEPTH_UNITS;
+    use crate::app::model_preview::h3::shadow::H3_SHADOW_DEPTH_BIAS;
+
+    /// Window depth under GL's −1..1 clip depth of `point` through the
+    /// column-major `matrix`.
+    fn window_depth(matrix: &[f32; 16], point: [f32; 3]) -> f32 {
+        let clip = |row: usize| matrix[row] * point[0] + matrix[4 + row] * point[1] + matrix[8 + row] * point[2] + matrix[12 + row];
+        (clip(2) / clip(3) + 1.0) * 0.5
+    }
+
+    /// The caster's constant bias is a flat 0.003 of window depth wherever
+    /// the point lies (a 24 bit map's `set_shadow_generate_mode` bias), on
+    /// the caster's matrix alone. The control: no bias (Halo 2's) leaves
+    /// the matrix as it is.
+    #[test]
+    fn the_casters_constant_bias_is_flat_window_depth() {
+        let matrix: [f32; 16] = [0.5, 0.1, 0.3, 0.0, -0.2, 0.4, 0.6, 0.0, 0.1, -0.3, 0.2, 0.0, 0.05, -0.1, 0.15, 1.0];
+        let bias = Some((1.414, H3_SHADOW_DEPTH_BIAS * DEPTH_UNITS));
+        let biased = caster_shadow_matrix(matrix, bias);
+        for point in [[0.0, 0.0, 0.0], [1.0, -0.5, 0.25], [-0.7, 0.9, -1.0]] {
+            let moved = window_depth(&biased, point) - window_depth(&matrix, point);
+            assert!((moved - H3_SHADOW_DEPTH_BIAS).abs() < 1e-6, "{point:?}: {moved}");
+        }
+        assert_eq!(caster_shadow_matrix(matrix, None), matrix, "the control: no bias");
     }
 }

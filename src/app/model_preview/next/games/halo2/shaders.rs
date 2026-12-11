@@ -26,11 +26,12 @@
 //!   depth by `depth_bias`; reversed depth moves it the other way), then the
 //!   y turn every renderer stage makes (FrontFace `Cw`). The turn keeps the
 //!   targets in GL's rows, so a varying computed from `gl_Position` (the
-//!   texaccum and frame-copy reads) must read GL's clip: the object path
-//!   ([`pass_stages`], SW-H2CE) turns after the GL `main`
+//!   texaccum and frame-copy reads) must read GL's clip: every pass, the
+//!   object path's ([`pass_stages`], SW-H2CE) and the level path's
+//!   ([`level_pass_stages`], [`link`], F3-H2CE), turns after the GL `main`
 //!   ([`ClipTurn::AfterMain`]); read after the turn it would land on the
-//!   mirror row (`1 − v`). The level path ([`level_pass_stages`]) still
-//!   turns inside its clip function ([`ClipTurn::InClip`]).
+//!   mirror row (`1 − v`). [`ClipTurn::InClip`] is kept for the tests'
+//!   control.
 //!
 //! - **PRT** (SW-H2b): the PRT stages' cluster and weights inputs are rows
 //!   of [`H2_ATTRIBUTES`] (`TEXCOORD1`, `TEXCOORD2`: the level's world
@@ -159,12 +160,16 @@ vec4 baboon_shadow_clip(vec4 clip) {
 /// `LightmapTarget`, `Prt`, `Hologram`, the `*Target` lights, `ActiveCamo`,
 /// `Water`) must read GL's clip to sample its own pixel: read after the
 /// turn, `(y + w) / 2w` is `1 − v`, the mirror of its row. The object path
-/// turns after the stage's `main` (as Halo CE's `OBJECT_MAIN` does); the
-/// level path (LV-2's) keeps the turn in its clip function, unchanged here
-/// (the lead's call: notes-s2-h2ce.md).
+/// turns after the stage's `main` (as Halo CE's `OBJECT_MAIN` does), and so
+/// does the level path (F3-H2CE: its stages are the same GL text, a world
+/// lightmap pass's from its dynamic twin's stage, so `lightmap_env`'s
+/// `LightmapTarget` reads the level's texaccum from `gl_Position` too).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipTurn {
-    /// `baboon_clip` / `baboon_shadow_clip` turn y themselves.
+    /// `baboon_clip` / `baboon_shadow_clip` turn y themselves: a stage
+    /// reading `gl_Position` reads the mirror row (the tests' control: no
+    /// path builds it since F3-H2CE).
+    #[cfg_attr(not(test), allow(dead_code))]
     InClip,
     /// The stage's `main` becomes `h2_stage_main`, and [`TURN_AFTER_MAIN`]
     /// turns y once it returns.
@@ -293,7 +298,8 @@ pub fn pass_stages_turned(pass: &Dx9DrawPass, turn: ClipTurn) -> Result<H2Stages
 /// lightmap pass through the GL stage its pass carries (written by
 /// `h2::shader::level_resolve` from its dynamic twin's, so it goes through
 /// `clip_position` like every written-out stage); a decorator's translated
-/// stage through [`link_translated`].
+/// stage through [`link_translated`]. Every one turned after its `main`
+/// ([`ClipTurn::AfterMain`], F3-H2CE), as the object path's.
 pub fn level_pass_stages(pass: &Dx9DrawPass) -> Result<H2Stages, String> {
     if matches!(pass.stage, Dx9VertexStage::Prt | Dx9VertexStage::PrtDetail) {
         return Err(format!("{:?}: a PRT stage (the level vertex carries no PRT stream)", pass.stage));
@@ -306,7 +312,7 @@ pub fn level_pass_stages(pass: &Dx9DrawPass) -> Result<H2Stages, String> {
             link(source, pass.fragment.glsl())
         }
         Some(source) if matches!(pass.stage, Dx9VertexStage::Decorator(_)) => link_translated(source, pass.fragment.glsl()),
-        _ => pass_stages_turned(pass, ClipTurn::InClip),
+        _ => pass_stages_turned(pass, ClipTurn::AfterMain),
     }
 }
 
@@ -484,11 +490,11 @@ fn with_block(pixel: &str, block: &str) -> Result<String, String> {
 }
 
 /// Link a GL vertex stage and a GL pixel stage of `shader_translate::h2`'s
-/// shape into one wgpu pass (see the module doc).
-/// The y turned in the clip function ([`ClipTurn::InClip`], the level
-/// path's).
+/// shape into one wgpu pass (see the module doc), the y turned after its
+/// `main` ([`ClipTurn::AfterMain`], F3-H2CE: a level stage that reads
+/// `gl_Position`, `LightmapTarget`'s texaccum read, reads GL's row).
 pub fn link(gl_vertex: &str, gl_pixel: &str) -> Result<H2Stages, String> {
-    link_parts(vertex_parts(gl_vertex, ClipTurn::InClip)?, gl_pixel)
+    link_parts(vertex_parts(gl_vertex, ClipTurn::AfterMain)?, gl_pixel)
 }
 
 /// The semantics the level vertex (`level::h2_level_layout`) feeds a
@@ -810,9 +816,11 @@ mod tests {
     /// SW-H2CE: an object stage that reads its clip position (the texaccum
     /// read of `LightmapTarget`) reads GL's, before the y turn, which comes
     /// once, after the GL `main` (renamed `h2_stage_main`); the clip
-    /// function holds y; the stage validates in naga. The control: the
-    /// level path's link of the same pass turns y in its clip function, so
-    /// its read lands on `1 − v` (the mirror row: `v(y) + v(−y) = 1`).
+    /// function holds y; the stage validates in naga. F3-H2CE: the level
+    /// path's link of the same pass, and of a world lightmap stage written
+    /// from `LightmapTarget`, does the same. The control: the same pass
+    /// turned in its clip function ([`ClipTurn::InClip`]), whose read lands
+    /// on `1 − v` (the mirror row: `v(y) + v(−y) = 1`).
     #[test]
     fn object_stages_read_the_clip_before_the_turn() {
         use crate::app::model_preview::dx9::passes::Dx9Depth;
@@ -829,7 +837,16 @@ mod tests {
         validate(&object).unwrap_or_else(|why| panic!("{why}"));
         let level = level_pass_stages(&pass).unwrap_or_else(|why| panic!("{why}"));
         let StageSource::Glsl { source: level_vertex, .. } = &level.vertex.source else { panic!("GLSL") };
-        assert!(level_vertex.contains("clip.y = -clip.y;") && !level_vertex.contains("h2_stage_main"), "the control turns in its clip");
+        assert_eq!(level_vertex, vertex, "the level path links the object path's stage");
+        let world = crate::app::model_preview::h2::shader::level_resolve::world_stage_source(Dx9VertexStage::LightmapTarget, false);
+        let world = link(&world, PIXEL).unwrap_or_else(|why| panic!("{why}"));
+        let StageSource::Glsl { source: world_vertex, .. } = &world.vertex.source else { panic!("GLSL") };
+        let read = world_vertex.find("v_tc0 = vec4((gl_Position.xy + gl_Position.w)").expect("the world stage's texaccum read");
+        let turn = world_vertex.rfind("gl_Position.y = -gl_Position.y;").expect("the world stage's turn");
+        assert!(read < turn && !world_vertex.contains("clip.y = -clip.y;"), "{world_vertex}");
+        let control = pass_stages_turned(&pass, ClipTurn::InClip).unwrap_or_else(|why| panic!("{why}"));
+        let StageSource::Glsl { source: control, .. } = &control.vertex.source else { panic!("GLSL") };
+        assert!(control.contains("clip.y = -clip.y;") && !control.contains("h2_stage_main"), "the control turns in its clip");
         let v = |y: f32, w: f32| (y + w) * 0.5 / w;
         assert!((v(0.5, 1.0) + v(-0.5, 1.0) - 1.0).abs() < 1e-6);
         // The caster's own clip holds y too: one turn, after its main.

@@ -1,0 +1,198 @@
+//! Halo 3's (and ODST's) object distortion on the wgpu renderer (OF-H3):
+//! the GL preview's `begin_transparents` (`submit_distortions`) and
+//! `apply_distortions` (`gen3/pipeline/stages.rs`, `finish.rs`), through the
+//! shared distortion stages ([`crate::app::model_preview::next::effects::distortion`]).
+//!
+//! - **Accumulate.** When the frame draws its object's sprites and any of
+//!   its particle systems bends the scene (`look.shader.distortion`), the GL
+//!   clears its `RG16F` distortion target (the frame's size) and draws those
+//!   systems into it (`SpriteStage::Distortions`), before the camo and the
+//!   blended parts. Here: the effects layer's distortion materials (which
+//!   answer `DISTORTION_ENTRY`, so the particle stage skips them) added
+//!   into the shared distortion target at the frame's size
+//!   ([`distortion_stage`]), placed before the first blended stage.
+//! - **Apply.** After the last of the sprites drawn among the blended parts
+//!   (`FartherThan(−∞)`), with the camo's light first when the camo drew
+//!   with bloom (it leans as the scene does, so the bloom takes it out
+//!   where it now lies), then the accumulation: the colour copied, then
+//!   each pixel the distortions leaned reading the copy from where they
+//!   leaned it (`distortion.frag`: `texelFetch` of the full-size target,
+//!   so [`DistortionResolution::Full`]: the apply's bilinear read at a
+//!   pixel's centre is that texel). The GL clears to 0 and discards a zero
+//!   lean; the shared stages clear to the half-float rest and subtract it,
+//!   which is the same field.
+//! - **Place.** The wgpu frame draws its particle stage after the
+//!   transparents and the shield impact (the featured frame's module doc),
+//!   so the apply follows the particle stage: a shield impact under a
+//!   distortion is bent here and not in the GL (the GL applies before
+//!   `shield_impact`). Both on at once is the only case that differs.
+
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::next::effects::distortion::{DistortionResolution, DistortionTargets, apply_shader, apply_stages, distortion_stage, distortion_target};
+use crate::app::model_preview::next::gpu::targets::HDR_FORMAT;
+use crate::app::model_preview::next::stages::{FrameDesc, StageDesc, TargetDesc, TargetRef};
+
+/// The copy the apply reads (`scene_copy`): the accumulation's format.
+const COPY_NAME: &str = "distortion scene copy";
+
+/// Whether `frame` draws a distortion (`begin_transparents`): any of its
+/// particle systems bends the scene. The frame must draw its sprites too
+/// (`draws_object_sprites`, Game Shaders on), which the featured frame's
+/// particles feature already says.
+pub(in crate::app::model_preview) fn halo3_object_distorts(frame: &ModelGpuFrame) -> bool {
+    frame.preview.particles.iter().any(|system| system.look.shader.distortion.is_some())
+}
+
+/// Where in `frame`'s stages the first stage named any of `names` is.
+fn first_of(frame: &FrameDesc, names: &[&str]) -> Option<usize> {
+    frame.stages.iter().position(|stage| names.contains(&stage.name))
+}
+
+/// The distortion's targets, stages and apply program into `frame` (module
+/// doc), the camo's light bent too where the frame has one (the featured
+/// frame's "camo light", when the camo draws with bloom). The targets go
+/// after the frame's own, so call it after every other target is added
+/// (the bloom's included).
+pub fn add_halo3_distortion(frame: &mut FrameDesc) {
+    let camo_light = frame.target_named("camo light");
+    let distortion = TargetRef::Frame(frame.targets.len() as u32);
+    frame.targets.push(distortion_target());
+    let copy = TargetRef::Frame(frame.targets.len() as u32);
+    frame.targets.push(TargetDesc { name: COPY_NAME, format: HDR_FORMAT, size: None });
+    // `submit_distortions`: before the camo and the blended parts.
+    let accumulate = first_of(frame, &["transparents behind camo", "camo behind", "transparents"]).unwrap_or(frame.stages.len());
+    frame.stages.insert(accumulate, distortion_stage(distortion));
+    // `apply_distortions`: after the sprites among the blended parts.
+    let after = first_of(frame, &["particles"]).or_else(|| first_of(frame, &["transparents"])).map_or(frame.stages.len(), |at| at + 1);
+    let mut applies: Vec<StageDesc> = Vec::new();
+    if let Some(light) = camo_light {
+        let [copied, applied] = apply_stages(&DistortionTargets { color: light, copy, distortion }, DistortionResolution::Full);
+        applies.push(StageDesc { name: "fx distortion camo copy", ..copied });
+        applies.push(StageDesc { name: "fx distortion camo apply", ..applied });
+    }
+    applies.extend(apply_stages(&DistortionTargets { color: TargetRef::Hdr, copy, distortion }, DistortionResolution::Full));
+    for (offset, stage) in applies.into_iter().enumerate() {
+        frame.stages.insert(after + offset, stage);
+    }
+    let shader = apply_shader(DistortionResolution::Full);
+    if !frame.shaders.iter().any(|known| known.id() == shader.id()) {
+        frame.shaders.push(shader);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::model_preview::next::effects::distortion::{DISTORTION_ENTRY, DISTORTION_FORMAT};
+    use crate::app::model_preview::next::games::halo3::object_features::{Halo3ObjectFeatures, halo3_featured_object_frame};
+    use crate::app::model_preview::next::games::halo3::object_frame::CompositeSettings;
+    use crate::app::model_preview::next::stages::StageKind;
+
+    const SIZE: [u32; 2] = [800, 600];
+
+    fn names(frame: &FrameDesc) -> Vec<&'static str> {
+        frame.stages.iter().map(|stage| stage.name).filter(|name| !name.starts_with("halo3 bloom ")).collect()
+    }
+
+    /// The accumulate before the blended parts, the copy and apply after
+    /// the particles, before the bloom; the targets after the frame's
+    /// own, the copy in the accumulation's format, the program in the
+    /// frame. Control: the frame without it has none of them.
+    #[test]
+    fn the_distortion_takes_the_gl_places() {
+        let features = Halo3ObjectFeatures { particles: true, bloom: true, ..Halo3ObjectFeatures::default() };
+        let plain = halo3_featured_object_frame(&features, &CompositeSettings::default(), [0.0; 3], SIZE);
+        let mut frame = plain.clone();
+        add_halo3_distortion(&mut frame);
+        assert_eq!(names(&frame), ["albedo", "static lighting", "fx distortion", "transparents", "particles", "fx distortion copy", "fx distortion apply", "composite"]);
+        let first_bloom = frame.stages.iter().position(|stage| stage.name.starts_with("halo3 bloom ")).unwrap();
+        let apply = frame.stages.iter().position(|stage| stage.name == "fx distortion apply").unwrap();
+        assert!(apply < first_bloom, "the bloom takes the bent scene");
+        let at = |name: &str| frame.target_named(name).unwrap();
+        assert_eq!(at("fx distortion"), TargetRef::Frame(plain.targets.len() as u32));
+        assert_eq!(frame.targets[plain.targets.len()].format, DISTORTION_FORMAT);
+        assert_eq!(frame.targets[plain.targets.len() + 1].format, HDR_FORMAT);
+        let accumulate = &frame.stages[2];
+        assert_eq!(accumulate.entry, DISTORTION_ENTRY);
+        let StageKind::FullScreen(id) = frame.stages[apply].kind else { panic!("full screen") };
+        assert!(frame.shaders.iter().any(|shader| shader.id() == id));
+        assert_eq!(frame.stages[apply].targets.color, [TargetRef::Hdr]);
+        assert!(!names(&plain).iter().any(|name| name.starts_with("fx distortion")), "the control");
+    }
+
+    /// With camo and bloom the camo's light is bent first, then the scene;
+    /// the accumulate goes before the camo's stages.
+    #[test]
+    fn the_camo_light_is_bent_before_the_scene() {
+        let features = Halo3ObjectFeatures { particles: true, bloom: true, camo: true, ..Halo3ObjectFeatures::default() };
+        let mut frame = halo3_featured_object_frame(&features, &CompositeSettings::default(), [0.0; 3], SIZE);
+        add_halo3_distortion(&mut frame);
+        let at = |name: &str| frame.stages.iter().position(|stage| stage.name == name).unwrap();
+        assert!(at("fx distortion") < at("transparents behind camo"));
+        assert!(at("fx distortion camo apply") < at("fx distortion apply"));
+        assert_eq!(frame.stages[at("fx distortion camo apply")].targets.color, [frame.target_named("camo light").unwrap()]);
+    }
+}
+
+/// The distortion gate: the Flood ship reactor pylon's shield scenery,
+/// whose `shield_active` effect is the kit's object effect with distortion
+/// particles (found by its tag names; the gate says if none distorts). The
+/// GL picture keeps the particles; the off control draws them without the
+/// distortion.
+#[cfg(all(test, target_os = "macos"))]
+mod gate {
+    use std::sync::Arc;
+
+    use super::super::object_features::halo3_object_particles;
+    use super::super::object_volumes::sprite_gate::{Attached, SpriteCase, run_sprite_cases, with_particle_stage};
+    use super::*;
+    use crate::app::model_preview::common::camera::eye_position;
+    use crate::app::model_preview::harness::shot::SHOT_SIZE;
+    use crate::app::model_preview::next::camera::View;
+    use crate::app::model_preview::next::effects::layer::EffectsLayer;
+    use crate::core::game::GameId;
+
+    fn nothing(_: &ModelGpuFrame) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn attach(built: &mut super::super::object_frame::Halo3ObjectScene, frame: &ModelGpuFrame) -> Result<Attached, String> {
+        let set = halo3_object_particles(frame).ok_or_else(|| "the object has no particle systems".to_owned())?;
+        let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+        let layer = Arc::new(EffectsLayer::attach(vec![set], &mut built.scene, &view, Some(TargetRef::Depth)));
+        let mut notes = layer.notes.clone();
+        notes.push(format!("{:?}; the GL's rule says it distorts: {}", layer.counts, halo3_object_distorts(frame)));
+        let distortions = layer.counts.distortions;
+        let baked = Arc::clone(&layer);
+        Ok(Attached {
+            instances: layer.instances(),
+            bake: Box::new(move |frame: &ModelGpuFrame| {
+                let eye = eye_position(&frame.camera);
+                for feed in &baked.feeds {
+                    feed.with_set(|set| {
+                        set.bones.clone_from(&frame.bones);
+                        set.advance_to(frame.time, eye);
+                    });
+                }
+            }),
+            stages: Box::new(|desc: &mut FrameDesc| {
+                with_particle_stage(desc);
+                add_halo3_distortion(desc);
+            }),
+            off_stages: Some(Box::new(with_particle_stage)),
+            drawn: Box::new(move || distortions),
+            between: None,
+            notes,
+        })
+    }
+
+    #[test]
+    fn halo3_object_distortion_matches_the_gl_preview() {
+        run_sprite_cases(
+            "halo3_object_distortion_matches_the_gl_preview",
+            GameId::Halo3,
+            &[SpriteCase { model: "objects\\levels\\solo\\060_floodship\\reactor_pylon_shield\\reactor_pylon_shield", kind: "scenery", keep: &["particles"], force: nothing, time: 1.0 }],
+            &attach,
+        );
+    }
+}

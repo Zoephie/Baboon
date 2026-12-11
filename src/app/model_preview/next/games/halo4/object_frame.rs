@@ -842,9 +842,16 @@ impl H4ObjectScene {
         if self.shield.is_some() {
             late.push(shield_stage());
         }
-        // The light volumes and tracers draw in the particles' stage.
-        if self.particles.is_some() || self.strips.is_some() {
+        if self.particles.is_some() {
             late.push(object_particle_stage());
+        }
+        // The light volumes and tracers sort among the transparent parts
+        // (`object_strips`' module doc): their passes sample the depth, which
+        // the stage then attaches read only (GL's blended parts write none).
+        if self.strips.is_some()
+            && let Some(transparents) = frame.stages.iter_mut().find(|stage| stage.name == "transparents")
+        {
+            transparents.depth_read_only = true;
         }
         insert_after(&mut frame.stages, "fringe", late);
         if let Some(camo) = &self.camo {
@@ -990,6 +997,31 @@ mod tests {
     /// fringe, before the bloom; the camo after the composite); a missing
     /// name puts them last (the control: the plain frame keeps its order). The frame's own targets
     /// are the two the features' bases count from.
+    /// The light volumes and tracers draw in the transparents stage, sorted
+    /// with the object's transparent parts, as the GL preview interleaves
+    /// its sprites with the blended parts (`object_strips`' module doc), and
+    /// in no other stage: the particles' stage does not select them, and no
+    /// other stage asks their entry of a transparent part (the control: the
+    /// static lighting asks it, of opaque parts only).
+    #[test]
+    fn strips_sort_among_the_transparent_parts() {
+        use super::super::object_strips::{STRIP_ENTRY, STRIP_TAGS};
+        let frame = h4_object_frame([0.0; 3]);
+        let drawing: Vec<_> = frame
+            .stages
+            .iter()
+            .filter(|stage| stage.select.tags.intersects(STRIP_TAGS) && stage.entry == STRIP_ENTRY && stage.select.pass.admits(PartKind::Transparent))
+            .map(|stage| stage.name)
+            .collect();
+        assert_eq!(drawing, ["transparents"]);
+        let transparents = frame.stages.iter().find(|stage| stage.name == "transparents").unwrap();
+        assert_eq!(transparents.order, DrawOrder::BackToFront);
+        assert!(!object_particle_stage().select.tags.intersects(STRIP_TAGS));
+        let lighting = frame.stages.iter().find(|stage| stage.name == "static lighting").unwrap();
+        assert_eq!(lighting.entry, STRIP_ENTRY);
+        assert!(!lighting.select.pass.admits(PartKind::Transparent));
+    }
+
     #[test]
     fn feature_stages_go_where_the_gl_preview_runs_them() {
         let frame = h4_object_frame([0.0; 3]);

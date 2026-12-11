@@ -777,6 +777,15 @@ pub fn gen3_texture(texture: &Gen3Texture, frame: Option<usize>) -> BoundTexture
     (key, source, sampler_state(texture))
 }
 
+/// The shield noise `settings` binds at sampler `binding`, as `draw_pass`
+/// finds it: by the source name, a `LocalTexture_` prefix stripped
+/// (`LOCAL_SAMPLER_2D(shield_impact_noise_texture1, 0)` translates as
+/// `LocalTexture_shield_impact_noise_texture1`).
+pub(in crate::app::model_preview) fn shield_noise<'a>(settings: &'a crate::app::model_preview::gen3::shaders::Gen3ShieldSettings, binding: &str) -> Option<&'a Gen3Texture> {
+    let bare = super::transparents::explicit_sampler_name(binding);
+    settings.textures.iter().find(|texture| texture.uniform == bare)
+}
+
 /// A light's gel as the GL preview uploads it (`upload_image_linear` of
 /// the gel, sRGB, no stored levels, no bake sampler: wrapped as the image
 /// says, trilinear over a generated chain).
@@ -1101,6 +1110,21 @@ pub struct Halo3Material {
     self_shadow: Option<super::self_shadow::SelfShadowPasses>,
     /// Why each PRT or camo pass asked for was left out.
     skipped: Vec<String>,
+    /// The parts' node maps, by (mesh, part), where the object's skeleton
+    /// passes what `Nodes` holds (`object_frame`'s split): a part's vertices
+    /// index its map's slots, and its draw takes those nodes' rows.
+    node_maps: Mutex<Option<Arc<Halo3NodeMaps>>>,
+}
+
+/// Each part's node map, by (mesh, part): slot `k` is model node `map[k]`.
+pub type Halo3NodeMaps = HashMap<(u32, u32), Arc<[usize]>>;
+
+/// `pose` (three rows a model node) as a part's map lays its slots out:
+/// slot `k` takes model node `map[k]`'s rows, identity where the pose has
+/// none (as `node_rows` leaves a node past the pose).
+pub fn mapped_pose(pose: &[[f32; 4]], map: &[usize]) -> Vec<[f32; 4]> {
+    const STILL: [[f32; 4]; 3] = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+    map.iter().flat_map(|&node| pose.get(node * 3..node * 3 + 3).map_or(STILL, |rows| [rows[0], rows[1], rows[2]])).collect()
 }
 
 impl std::fmt::Debug for Halo3Material {
@@ -1290,7 +1314,7 @@ impl Halo3Material {
         if let Some(own) = &self_shadow {
             stages.extend(own.stages().into_iter().cloned());
         }
-        Ok(Self { gen3, passes, stages, object: Mutex::new(None), lights: Mutex::new(None), objects: Mutex::new(None), entries, self_shadow, skipped })
+        Ok(Self { gen3, passes, stages, object: Mutex::new(None), lights: Mutex::new(None), objects: Mutex::new(None), entries, self_shadow, skipped, node_maps: Mutex::new(None) })
     }
 
     /// Whether it draws as a pre-lighting decal ([`DECAL`]).
@@ -1478,6 +1502,23 @@ impl Halo3Material {
         *self.object.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(values));
     }
 
+    /// The parts' node maps (`object_frame`'s split); `None`: the
+    /// vertices name the skeleton's nodes themselves.
+    pub fn set_node_maps(&self, maps: Option<Arc<Halo3NodeMaps>>) {
+        *self.node_maps.lock().unwrap_or_else(PoisonError::into_inner) = maps;
+    }
+
+    /// [`Self::draw_values`] with the pose laid out by the drawn part's
+    /// node map, if it has one.
+    fn mapped_values(&self, draw: &DrawContext<'_>) -> Arc<Halo3ObjectValues> {
+        let values = self.draw_values(draw);
+        let maps = self.node_maps.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        match maps.as_deref().and_then(|maps| maps.get(&(draw.mesh.0, draw.part))) {
+            Some(map) => Arc::new(Halo3ObjectValues { pose: mapped_pose(&values.pose, map), ..(*values).clone() }),
+            None => values,
+        }
+    }
+
     /// A level's object probes (B-7's `Halo3LevelObjects::lights`): a draw
     /// whose instance is lit by `InstanceLighting::Probe(i)` reads light `i`.
     pub fn set_lights(&self, lights: Arc<[Halo3ObjectLight]>) {
@@ -1548,8 +1589,13 @@ impl Halo3Material {
                     return (gel_texture(gel), binding.sampler_slot);
                 }
                 // The shield's noise, from the settings that win (`draw_pass`:
-                // an object's own override binds its own noise).
-                if let Some(noise) = shield.and_then(|shield| shield.settings.textures.iter().find(|texture| texture.uniform == binding.name)) {
+                // an object's own override binds its own noise). The shader
+                // declares it `LOCAL_SAMPLER_2D(shield_impact_noise_texture1, 0)`,
+                // which the translator names `LocalTexture_shield_impact_noise_texture1`;
+                // `draw_pass` strips that prefix to find the settings' map
+                // (switch-failures-3: matched unstripped, both noises bound the
+                // solid placeholder, and the plasma came out flat).
+                if let Some(noise) = shield.and_then(|shield| shield_noise(&shield.settings, &binding.name)) {
                     return (gen3_texture(noise, None), binding.sampler_slot);
                 }
                 // `draw_pass`: `scene_ldr_texture` and the material's screen
@@ -1642,9 +1688,9 @@ impl MaterialPasses for Halo3Material {
     /// block declares first).
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
         if super::self_shadow::SelfShadowPasses::answers(entry) {
-            return super::self_shadow::SelfShadowPasses::uniforms(&self.draw_values(draw));
+            return super::self_shadow::SelfShadowPasses::uniforms(&self.mapped_values(draw));
         }
-        let values = self.draw_values(draw);
+        let values = self.mapped_values(draw);
         let (entry, shield) = if entry == SHIELD_IMPACT {
             let Some(own) = self.shield_entry(Some(&*values)) else { return Vec::new() };
             (own, values.shield.as_ref())
@@ -1904,6 +1950,24 @@ mod tests {
         assert_eq!(bytes, before, "an integer into a vec4 is ignored, as set_value ignores it");
     }
 
+    /// A part's node map lays the pose out by slot: slot `k` takes model
+    /// node `map[k]`'s three rows, identity for a node past the pose, and
+    /// `node_rows` then keeps the spare still. The control: the unmapped
+    /// pose puts node 0 first.
+    #[test]
+    fn a_node_map_lays_the_pose_out_by_slot() {
+        let pose: Vec<[f32; 4]> = (0..6).map(|row| [row as f32; 4]).collect();
+        let mapped = mapped_pose(&pose, &[1, 0, 7]);
+        assert_eq!(mapped.len(), 9);
+        assert_eq!((mapped[0], mapped[2]), ([3.0; 4], [5.0; 4]), "slot 0 is node 1");
+        assert_eq!(mapped[3], [0.0; 4], "slot 1 is node 0");
+        assert_eq!((mapped[6], mapped[8]), ([1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]), "a node past the pose stands still");
+        let rows = node_rows(12, &mapped, None);
+        assert_eq!(rows[0], [3.0; 4]);
+        assert_eq!(rows[9], [1.0, 0.0, 0.0, 0.0], "the spare is still");
+        assert_ne!(node_rows(12, &pose, None)[0], rows[0], "the control: unmapped, slot 0 is node 0");
+    }
+
     /// Node rows: identity everywhere, the pose up to the spare, the spare
     /// kept identity; a placement moves every node and the spare with it.
     #[test]
@@ -2138,6 +2202,31 @@ mod tests {
         assert_eq!(shield.cull, CullKey::BACK);
         assert_eq!(shield_pass_state(true).cull, CullKey::NONE);
         assert_ne!(shield.blend[0], camo_pass_state(false).blend[0]);
+    }
+
+    /// The shield's noise binds by its source name: the translator's
+    /// `LocalTexture_shield_impact_noise_texture1` finds the settings'
+    /// `shield_impact_noise_texture1`, as `draw_pass` strips the prefix
+    /// (switch-failures-3: unstripped, both noises bound the solid
+    /// placeholder). The control: another sampler finds nothing, and each
+    /// noise finds its own map.
+    #[test]
+    fn the_shield_noise_binds_by_its_source_name() {
+        use crate::app::model_preview::gen3::shaders::Gen3ShieldSettings;
+        use crate::app::model_preview::materials::TextureImage;
+        let image = |width| {
+            Arc::new(Image::Flat(TextureImage { rgba: vec![0; 4 * width].into(), width, height: 1, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] }))
+        };
+        let settings = Gen3ShieldSettings {
+            procedural: false,
+            values: Default::default(),
+            textures: vec![Gen3Texture::plain("shield_impact_noise_texture1", image(1)), Gen3Texture::plain("shield_impact_noise_texture2", image(2))],
+        };
+        let found = |binding: &str| shield_noise(&settings, binding).map(|texture| texture.uniform.as_str());
+        assert_eq!(found("LocalTexture_shield_impact_noise_texture1"), Some("shield_impact_noise_texture1"));
+        assert_eq!(found("LocalTexture_shield_impact_noise_texture2"), Some("shield_impact_noise_texture2"));
+        assert_eq!(found("shield_impact_noise_texture2"), Some("shield_impact_noise_texture2"));
+        assert_eq!(found("LocalTexture_albedo_texture"), None, "the control: a map the settings do not hold");
     }
 
     /// A blended part split against the camo answers its lit pass under

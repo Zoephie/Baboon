@@ -848,6 +848,9 @@ pub(in crate::app::model_preview) mod gate {
     use crate::core::game::GameId;
     use crate::core::source::TagSource;
 
+    /// The shots' yaw, unless a case asks for another.
+    pub(in crate::app::model_preview) const SHOT_YAW: f32 = 0.6;
+
     /// The share of drawn pixels that must match.
     pub(in crate::app::model_preview) const DRAWN_MATCH: f64 = 0.98;
     /// Per channel, in 0..1: one byte step with room for rounding.
@@ -1017,8 +1020,9 @@ pub(in crate::app::model_preview) mod gate {
 
     /// `model` (an object tag of `kind`) of `game`'s kit drawn by the GL
     /// preview and by the featured frame, with what `proves` needs on.
-    pub(in crate::app::model_preview) fn compare_object(gpu: &Gpu, source: &TagSource, game: GameId, model: &str, kind: &str, proves: Proves) -> Result<Outcome, String> {
-        let shot = Shot { model: model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(kind.to_owned()) };
+    /// The camera at `yaw` ([`SHOT_YAW`] unless a case asks for another).
+    pub(in crate::app::model_preview) fn compare_object(gpu: &Gpu, source: &TagSource, game: GameId, model: &str, kind: &str, proves: Proves, yaw: f32) -> Result<Outcome, String> {
+        let shot = Shot { model: model.to_owned(), shaders: true, lights: true, yaw, pitch: 0.25, kind: Some(kind.to_owned()) };
         let mut options = ShotOptions::new(game);
         options.no_prt = proves != Proves::Prt;
         options.camo = proves == Proves::Camo;
@@ -1109,6 +1113,12 @@ pub(in crate::app::model_preview) mod gate {
     /// Every case of `cases` on `game`'s kit, failing with each case's
     /// reasons; the counts and controls are printed.
     pub(in crate::app::model_preview) fn run_cases(test: &str, game: GameId, cases: &[(&str, &str, Proves)]) {
+        let at: Vec<_> = cases.iter().map(|&(model, kind, proves)| (model, kind, proves, SHOT_YAW)).collect();
+        run_cases_at(test, game, &at);
+    }
+
+    /// [`run_cases`], each case with the camera at its own yaw.
+    pub(in crate::app::model_preview) fn run_cases_at(test: &str, game: GameId, cases: &[(&str, &str, Proves, f32)]) {
         let Some(source) = kit_source(game) else {
             eprintln!("{test}: kit skipped (no {game:?} kit)");
             return;
@@ -1117,8 +1127,8 @@ pub(in crate::app::model_preview) mod gate {
             return;
         };
         let mut failures = Vec::new();
-        for &(model, kind, proves) in cases {
-            match compare_object(gpu, &source, game, model, kind, proves) {
+        for &(model, kind, proves, yaw) in cases {
+            match compare_object(gpu, &source, game, model, kind, proves, yaw) {
                 Ok(outcome) => {
                     for note in &outcome.notes {
                         eprintln!("NOTE {model}: {note}");
@@ -1212,12 +1222,23 @@ pub(in crate::app::model_preview) mod gate {
     /// 16 pixels in both pictures). Here the blended parts behind the
     /// origin vanish under the camo and the near ones draw over it; the off
     /// control draws the whole object.
+    ///
+    /// The Warthog is shot from the front (the yaw turned half round): from
+    /// the usual yaw its windshield and glass (the `f_hull` base
+    /// permutation's `windshield`, 199 indices, and `glass`, its largest
+    /// blended parts) lie behind the origin and vanish under the camo, which
+    /// left 203 drawn pixels (switch-failures-3: all matched, too few to
+    /// prove anything). From the front they sort ahead of the origin and
+    /// draw over the camo.
     #[test]
     fn halo3_object_camo_matches_the_gl_preview() {
-        run_cases(
+        run_cases_at(
             "halo3_object_camo_matches_the_gl_preview",
             GameId::Halo3,
-            &[("objects\\vehicles\\warthog\\warthog", "vehicle", Proves::Camo), ("objects\\vehicles\\phantom\\phantom", "vehicle", Proves::Camo)],
+            &[
+                ("objects\\vehicles\\warthog\\warthog", "vehicle", Proves::Camo, SHOT_YAW + std::f32::consts::PI),
+                ("objects\\vehicles\\phantom\\phantom", "vehicle", Proves::Camo, SHOT_YAW),
+            ],
         );
     }
 

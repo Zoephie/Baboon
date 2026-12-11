@@ -20,7 +20,7 @@ use crate::app::model_preview::{
     materials::TextureSlot,
 };
 use super::binds::Dx9Binds;
-use super::shadow::{SHADOW_MAP_UNIT, ShadowStyle, shadow_matrix};
+use super::shadow::{SHADOW_MAP_UNIT, ShadowStyle, caster_shadow_matrix, shadow_matrix};
 use crate::core::shader_translate::SamplerKind;
 use crate::app::model_preview::common::lazy::Tried;
 use eframe::glow::{self, HasContext as _};
@@ -727,11 +727,14 @@ impl RenderCore {
                     // `ShadowStyle::bias`, Ares render_lightmap_shadows.cpp
                     // 465-481): the pass's own state above turns the polygon
                     // offset off, so the caster takes the style's back
-                    // (without it the self shadow was acne).
+                    // (without it the self shadow was acne). The slope only:
+                    // the constant rides the caster's matrix
+                    // (`caster_shadow_matrix`), since a polygon offset's
+                    // units scale with a float map's exponent.
                     if pass.stage == Dx9VertexStage::ShadowCaster
-                        && let Some((slope, units)) = self.dx9.shadow.and_then(|style| style.bias)
+                        && let Some((slope, _)) = self.dx9.shadow.and_then(|style| style.bias)
                     {
-                        PassState::new().enable(glow::POLYGON_OFFSET_FILL).polygon_offset(slope, units).apply(gl);
+                        PassState::new().enable(glow::POLYGON_OFFSET_FILL).polygon_offset(slope, 0.0).apply(gl);
                     }
                     gl.draw_elements(
                         glow::TRIANGLES,
@@ -769,6 +772,11 @@ impl RenderCore {
                 let style = self.dx9.shadow.unwrap_or_else(|| ShadowStyle::dx9(frame));
                 let (toward, shadow_alpha) = (style.toward, style.alpha);
                 let matrix = shadow_matrix(&frame.preview, toward);
+                let matrix = if pass.stage == Dx9VertexStage::ShadowCaster {
+                    caster_shadow_matrix(matrix, style.bias)
+                } else {
+                    matrix
+                };
                 gl.uniform_matrix_4_f32_slice(location.as_ref(), false, &matrix);
                 // A caster draws into the map: bound then, it would be read
                 // and written at once.
