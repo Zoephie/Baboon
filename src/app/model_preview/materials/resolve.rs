@@ -203,7 +203,9 @@ fn resolve_one_material(
     let group = material.shader_group.to_be_bytes();
     let shader = match reader.load(&material.shader_path, &extension, group) {
         Ok(tag) => tag,
-        Err(error) => return MaterialTextures::failed(error.to_string()),
+        Err(error) => {
+            return MaterialTextures { missing_method: true, ..MaterialTextures::failed(error.to_string()) };
+        }
     };
     if let Some(textures) =
         crate::app::model_preview::load::resolve_own_shader(reader, &shader, group, material, caches)

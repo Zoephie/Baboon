@@ -1173,6 +1173,79 @@ pub(super) mod gate {
         (changed, matched)
     }
 
+    /// One side of a miss split: the pixels missed on colour, those missed
+    /// on alpha alone, and the colour misses' mean step (ours − GL) per
+    /// channel, in 8-bit steps.
+    #[derive(Debug, Clone, Copy, Default, PartialEq)]
+    pub struct Misses {
+        pub colour: usize,
+        pub alpha_only: usize,
+        pub step: [f64; 3],
+    }
+
+    /// Where ours with the feature misses the GL picture with it [F6-RELV]:
+    /// on the pixels the GL feature changes (`gl_on` against `gl_off`) and
+    /// off them, and how many of the feature's misses the base already
+    /// misses there (`gl_off` against ours `without`), so a miss the object
+    /// under the feature carries is told from the feature's own.
+    #[derive(Debug, Clone, Copy, Default, PartialEq)]
+    pub struct MissSplit {
+        pub feature: Misses,
+        pub rest: Misses,
+        /// Feature pixels missed where the base misses too.
+        pub inherited: usize,
+    }
+
+    pub fn miss_split(gl_on: &[u8], gl_off: &[u8], with: &[u8], without: &[u8]) -> MissSplit {
+        let mut split = MissSplit::default();
+        let (mut feature_sum, mut rest_sum) = ([0f64; 3], [0f64; 3]);
+        let pixels = gl_on.as_chunks::<4>().0.iter().zip(gl_off.as_chunks::<4>().0).zip(with.as_chunks::<4>().0).zip(without.as_chunks::<4>().0);
+        for (((on, off), ours), base) in pixels {
+            if matches(on, ours) {
+                continue;
+            }
+            let in_feature = !matches(on, off);
+            if in_feature && !matches(off, base) {
+                split.inherited += 1;
+            }
+            let (side, sum) = if in_feature { (&mut split.feature, &mut feature_sum) } else { (&mut split.rest, &mut rest_sum) };
+            if matches(&on[..3], &ours[..3]) {
+                side.alpha_only += 1;
+                continue;
+            }
+            side.colour += 1;
+            for ((total, mine), theirs) in sum.iter_mut().zip(&ours[..3]).zip(&on[..3]) {
+                *total += f64::from(*mine) - f64::from(*theirs);
+            }
+        }
+        split.feature.step = feature_sum.map(|total| total / split.feature.colour.max(1) as f64);
+        split.rest.step = rest_sum.map(|total| total / split.rest.colour.max(1) as f64);
+        split
+    }
+
+    /// The materials of `frame` whose render method does not load: Ares
+    /// `part_is_renderable` (H3 MCC 0x18069EB90) draws no part whose
+    /// material's render method is NONE, which a missing tag leaves it.
+    /// The Forge grav lift and teleporter name the kit's missing
+    /// `mp_stunt_ramp\shaders\stunt_ramp_illum_light`; our scene leaves
+    /// its batches out, while the GL preview draws them plain, so both sides
+    /// leave them out here ([`ShotOptions::hidden`]) [F6-RELV]. A material
+    /// with no shader named is not listed (`hidden` matches by suffix).
+    pub fn unrenderable_materials(source: &crate::core::source::TagSource, frame: &ModelGpuFrame) -> Vec<String> {
+        let reader = crate::app::model_preview::load::TagReader::new(source);
+        frame
+            .preview
+            .materials
+            .iter()
+            .filter(|material| !material.shader_path.is_empty())
+            .filter(|material| {
+                let Some(extension) = blam_tags::paths::group_tag_to_extension(material.shader_group) else { return false };
+                reader.load(&material.shader_path, extension, material.shader_group.to_be_bytes()).is_err()
+            })
+            .map(|material| material.shader_path.clone())
+            .collect()
+    }
+
     /// What one of our pictures is built with.
     #[derive(Debug, Clone, Copy)]
     pub struct Ours {
@@ -1197,7 +1270,8 @@ pub(super) mod gate {
         if !ours.post {
             features.post = None;
         }
-        let mut notes = Vec::new();
+        // What the scene left out (a batch with no Reach material, say).
+        let mut notes = built.notes.clone();
         let sprites = ReachObjectSprites::build(&mut built.scene, frame, ours.sprites, &mut notes);
         let flares = if ours.flares { ReachObjectFlares::build(&mut built.scene, frame, &mut notes) } else { None };
         let screen = Gen3ScreenSettings::default();
@@ -1337,9 +1411,13 @@ pub(super) mod gate {
             }
             off.dropped = LEFT_OUT.iter().map(|path| (*path).to_owned()).collect();
             off.forced = case.forced.iter().map(|(name, value)| ((*name).to_owned(), *value)).collect();
+            let probe = shot_frame(&source, &shot, &off);
+            off.hidden = unrenderable_materials(&source, &probe.frame);
+            if !off.hidden.is_empty() {
+                eprintln!("NOTE {name} {}: left out of both sides, their render method missing: {:?}", case.model, off.hidden);
+            }
             if let Some((focus, eye)) = case.framed {
                 use crate::app::model_preview::common::camera::{PERSPECTIVE_FOV_Y, preview_center_radius};
-                let probe = shot_frame(&source, &shot, &off);
                 let (_, radius) = preview_center_radius(&probe.frame.preview);
                 let fit = 1.1 * radius / (PERSPECTIVE_FOV_Y * 0.5).tan();
                 off.scale = Some(fit / eye);
@@ -1366,15 +1444,27 @@ pub(super) mod gate {
             let turned_drawn = drawn_match(gl_on, &turned, background);
             let (changed, off_matched) = feature_match(gl_on, gl_off, &without);
             let (_, on_matched) = feature_match(gl_on, gl_off, &with);
+            let base = drawn_match(gl_off, &without, background);
+            let split = miss_split(gl_on, gl_off, &with, &without);
             eprintln!(
-                "NOTE {name} {}: {extra} feature instances; {} draws, {} failed, errors {:?}; drawn match {:.2}%; feature pixels {changed}: on matches {on_matched}, off matches {off_matched}; turned {:.2}%; {}",
+                "NOTE {name} {}: {extra} feature instances; {} draws, {} failed, {} parts without pass, errors {:?}; drawn match {:.2}% (base without the feature {:.2}%); feature pixels {changed}: on matches {on_matched}, off matches {off_matched}; turned {:.2}%; {}",
                 case.model,
                 stats.draws,
                 stats.pipelines_failed,
+                stats.parts_without_pass,
                 stats.errors,
                 100.0 * drawn,
+                100.0 * base,
                 100.0 * turned_drawn,
                 notes.join("; ")
+            );
+            let step = |misses: &Misses| format!("{} on colour (mean ours−GL [{:.2}, {:.2}, {:.2}] steps), {} on alpha alone", misses.colour, misses.step[0], misses.step[1], misses.step[2], misses.alpha_only);
+            eprintln!(
+                "NOTE {name} {}: misses on the feature's pixels: {}, {} of them where the base misses too; elsewhere: {}",
+                case.model,
+                step(&split.feature),
+                split.inherited,
+                step(&split.rest)
             );
             if stats.draws == 0 || stats.pipelines_failed > 0 || !stats.errors.is_empty() {
                 failures.push(format!("{}: {} draws, {} pipelines failed: {:?}", case.model, stats.draws, stats.pipelines_failed, stats.errors));
@@ -1400,6 +1490,29 @@ pub(super) mod gate {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
+    /// The split counts each miss once, on its side: a feature pixel missed
+    /// on colour (its mean step signed ours − GL), one where the base misses
+    /// too (inherited), one missed on alpha alone, and a miss off the
+    /// feature. The controls: a pixel ours matches counts nowhere, and a
+    /// feature miss over a matching base is not inherited.
+    #[test]
+    fn the_miss_split_tells_the_features_misses_from_the_bases() {
+        let pixels = |list: &[[u8; 4]]| list.concat();
+        // Pixel 0: matched. 1: feature, colour miss over a good base.
+        // 2: feature, colour miss over a missed base. 3: feature, alpha
+        // alone. 4: off the feature, colour miss.
+        let gl_on = pixels(&[[10, 10, 10, 255], [100, 100, 100, 255], [100, 100, 100, 255], [100, 100, 100, 255], [50, 50, 50, 255]]);
+        let gl_off = pixels(&[[10, 10, 10, 255], [20, 20, 20, 255], [20, 20, 20, 255], [20, 20, 20, 255], [50, 50, 50, 255]]);
+        let with = pixels(&[[10, 10, 10, 255], [104, 100, 98, 255], [96, 100, 100, 255], [100, 100, 100, 200], [60, 50, 50, 255]]);
+        let without = pixels(&[[10, 10, 10, 255], [20, 20, 20, 255], [30, 20, 20, 255], [20, 20, 20, 255], [60, 50, 50, 255]]);
+        let split = miss_split(&gl_on, &gl_off, &with, &without);
+        assert_eq!(split.feature, Misses { colour: 2, alpha_only: 1, step: [0.0, 0.0, -1.0] });
+        assert_eq!(split.inherited, 1, "only pixel 2's base misses");
+        assert_eq!(split.rest, Misses { colour: 1, alpha_only: 0, step: [10.0, 0.0, 0.0] });
+        // The control: ours matching everywhere counts nothing.
+        assert_eq!(miss_split(&gl_on, &gl_off, &gl_on, &gl_off), MissSplit::default());
+    }
+
     fn sprites_of(kinds: SpriteKinds) -> impl Fn(bool) -> Ours {
         move |turned| Ours { switches: ObjectFeatureSwitches::default(), sprites: kinds, flares: false, post: false, turned }
     }
@@ -1416,7 +1529,12 @@ pub(super) mod gate {
     }
 
     /// Light volumes: the warthog's headlight beams with `driver_seat_power`
-    /// on, the Forge grav lift's and teleporter's.
+    /// on, the Forge grav lift's and teleporter's. The teleporter's effect
+    /// attachment is `force always on`, so it runs though its primary scale
+    /// (`teleporter_active`, a Forge import the preview never sets) reads 0:
+    /// Reach's `attachments_update` tests the flag ahead of the function
+    /// (360 tag_debug 0x82B64898). Before F6-RELV both previews gated the
+    /// volumes on the scale alone and drew none of them.
     #[test]
     fn reach_object_light_volumes_match_the_gl_preview() {
         let cases = [

@@ -199,6 +199,7 @@ pub(in crate::app::model_preview) fn at(definition: Gen3VolumeDefinition) -> Gen
         only_under: None,
         scale_by: String::new(),
         secondary_by: String::new(),
+        force_on: false,
         seeds: [0.0; SEEDS],
         times: Arc::new(EffectTimes::read_nothing()),
         event: 0,
@@ -516,4 +517,50 @@ fn two_volumes_get_different_seeds_inside_the_unit_range() {
             .chain(&second)
             .all(|seed| (0.0..=1.0).contains(seed))
     );
+}
+
+/// `attachments_update` (Reach 360 tag_debug 0x82B64898): a volume whose
+/// attachment is `force always on` draws while its primary scale reads 0;
+/// the control, the same volume unforced, draws nothing then, and both
+/// draw with the scale on.
+#[test]
+fn a_forced_attachment_runs_its_volume_whatever_its_scale_reads() {
+    let scaled = |force_on: bool| Gen3LightVolumeAt {
+        scale_by: "teleporter_active".to_owned(),
+        force_on,
+        ..at(definition(true, fixed(1.0)))
+    };
+    let drawn = |volume: &Gen3LightVolumeAt, value: f32| {
+        let values: crate::app::model_preview::functions::FunctionValues =
+            [("teleporter_active".to_owned(), value)].into_iter().collect();
+        volume.quads(Some(&values), None, &view(10.0), 0.5, 0.0, 0.0).len()
+    };
+    assert_eq!(drawn(&scaled(true), 0.0), 4, "forced on, off by its scale");
+    assert_eq!(drawn(&scaled(false), 0.0), 0, "the control: off by its scale");
+    assert_eq!(drawn(&scaled(true), 1.0), 4);
+    assert_eq!(drawn(&scaled(false), 1.0), 4, "the control: on by its scale");
+    let unread = scaled(false);
+    assert!(unread.quads(None, None, &view(10.0), 0.5, 0.0, 0.0).is_empty(), "no values read 0");
+}
+
+/// With `BLAM_TEST_HREK`: the Forge teleporter's effect attachment is
+/// `force always on` (its `teleporter_active` is a Forge import the preview
+/// never sets); the grav lift's effect is not (the control), and the
+/// teleporter's forced light and looping sound are not effects.
+#[test]
+fn kit_reach_forced_effects_are_the_flagged_effect_attachments() {
+    let Some(source) = kit_source(GameId::HaloReach) else {
+        return;
+    };
+    let forced = |path: &str| {
+        let tag = load_referenced_tag_from_source(&source, path, "crate", *b"bloc").expect(path);
+        forced_effects(&tag)
+    };
+    let teleporter = forced("objects\\levels\\forge\\ff_teleporter_sender\\ff_teleporter_sender");
+    eprintln!("teleporter forced effects: {teleporter:?}");
+    assert_eq!(
+        teleporter,
+        [("objects\\levels\\forge\\ff_teleporter_sender\\fx\\teleporter".to_owned(), "teleporter_active".to_owned())]
+    );
+    assert!(forced("objects\\levels\\forge\\ff_grav_lift\\ff_grav_lift").is_empty());
 }

@@ -301,7 +301,7 @@ impl PreviewSource {
 }
 
 fn source_id(source_key: &str) -> egui::Id {
-    egui::Id::new(("sw1-object-view-source", source_key))
+    egui::Id::unique(("sw1-object-view-source", source_key))
 }
 
 /// Say where the tab `source_key` (a `ModelPreviewData::source_key`, the
@@ -569,7 +569,7 @@ pub(in crate::app::model_preview) fn draw_object_view(ui: &egui::Ui, rect: egui:
 }
 
 fn last_view_id() -> egui::Id {
-    egui::Id::new("sw1-object-view-last")
+    egui::Id::unique("sw1-object-view-last")
 }
 
 /// The view drawn last, for a caller that does not hold the viewport's id

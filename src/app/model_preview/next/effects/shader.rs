@@ -74,10 +74,49 @@ pub const DISTORTION_PC_RANGE: f32 = 1024.0 / 32767.0;
 /// `_render_method_extern_screen_constants` for `view` (Ares
 /// `render_method_submit.cpp`, the extern's case): `1 / width`,
 /// `1 / height`, and `height / (2 tan(fov_y / 2))`, the pixels one unit
-/// spans one unit ahead (`projection[1][1]` is `1 / tan(fov_y / 2)`).
+/// spans one unit ahead.
+///
+/// The span is measured through the view's own matrix (a unit up, one
+/// unit ahead of the eye, after the divide), not read off
+/// `projection[1][1]`: that is `1 / tan(fov_y / 2)` only in a standard
+/// projection. The object view's (`View::from_model_camera`, the GL
+/// preview's `clip_position`) keeps the depth in its second row, where
+/// `projection[1][1]` is the clip offset's share, 0 for a centred view:
+/// every distortion there leaned by nothing and was clipped (F6-DIST,
+/// the man cannon's shimmer).
 pub fn screen_constants(view: &View) -> [f32; 3] {
     let [width, height] = view.size.map(|n| n.max(1) as f32);
-    [1.0 / width, 1.0 / height, height * view.projection[1][1].abs() * 0.5]
+    [1.0 / width, 1.0 / height, height * unit_span(view) * 0.5]
+}
+
+/// How much of the frame's height, in normalised device units, one world
+/// unit across the view spans one unit ahead of the eye (0 where either
+/// point has no place on the screen).
+fn unit_span(view: &View) -> f32 {
+    unit_spans(view)[1]
+}
+
+/// [`unit_span`] across and up: the frame's width and height, in normalised
+/// device units, one world unit spans one unit ahead of the eye; at `d`
+/// ahead it spans this over `d` (the view distance, not the clip w). The
+/// standard projection's `P₀₀` and `P₁₁`, measured through the view's own
+/// matrix, so it holds for the object view too (whose depth sits in eye y,
+/// where `P₁₁` is 0 for a centred shot).
+pub(in crate::app::model_preview) fn unit_spans(view: &View) -> [f32; 2] {
+    let frame = super::systems::view_frame_of(view);
+    let ahead: [f32; 3] = std::array::from_fn(|k| frame.eye[k] + frame.forward[k]);
+    let low = view.clip(ahead);
+    if low[3].abs() <= f32::EPSILON {
+        return [0.0; 2];
+    }
+    let span = |axis: [f32; 3], at: usize| {
+        let high = view.clip(std::array::from_fn(|k| ahead[k] + axis[k]));
+        if high[3].abs() <= f32::EPSILON {
+            return 0.0;
+        }
+        (high[at] / high[3] - low[at] / low[3]).abs()
+    };
+    [span(frame.right, 0), span(frame.up, 1)]
 }
 
 /// The placeholder mesh's layout: one float per index, which the vertex
@@ -634,6 +673,60 @@ mod tests {
         assert!((k - expected).abs() < 1e-3 * expected, "{k} for {expected}");
         let [_, _, wider] = screen_constants(&camera(1.4));
         assert!(wider < k * 0.8, "a wider view spans fewer pixels a unit ({wider} vs {k})");
+    }
+
+    /// The object view (`View::from_model_camera`) spans what the GL
+    /// preview's own projection (`clip_position`) spans: a unit up, one
+    /// unit ahead of its eye, is `height / 2 · clip_scale.y / perspective`
+    /// pixels, centred or offset (a snapshot tile), at any zoom; and a
+    /// distortion's block carries it. Control: `projection[1][1]`, the
+    /// standard projection's `1 / tan(fov_y / 2)`, is the clip offset's
+    /// share in this matrix, 0 for a centred view, which zeroed every
+    /// distortion in the object frame (F6-DIST: the man cannon's shimmer
+    /// changed no pixel).
+    #[test]
+    fn screen_constants_hold_for_the_object_view() {
+        use crate::app::model_preview::common::camera::{ModelGpuCamera, clip_position, eye_position, unrotate_view_vector};
+        const SIZE: [u32; 2] = [800, 600];
+        let fit = 300.0;
+        for (clip_offset, scale) in [([0.0, 0.0], 1.0), ([0.0, 0.0], 3.5), ([0.1, -0.05], 1.7)] {
+            let camera = ModelGpuCamera {
+                center: [1.0, -2.0, 0.5],
+                scale,
+                yaw: 0.6,
+                pitch: 0.25,
+                clip_scale: [2.0 * fit / SIZE[0] as f32, 2.0 * fit / SIZE[1] as f32],
+                clip_offset,
+                depth_scale: 0.02,
+                depth_map: [0.9, -0.1],
+                perspective: 0.08,
+            };
+            let view = View::from_model_camera(&camera, SIZE);
+            // The GL preview's own measure, through its own projection.
+            let eye = eye_position(&camera);
+            let forward = unrotate_view_vector(camera.yaw, camera.pitch, [0.0, 1.0, 0.0]);
+            let up = unrotate_view_vector(camera.yaw, camera.pitch, [0.0, 0.0, 1.0]);
+            let ahead: [f32; 3] = std::array::from_fn(|k| eye[k] + forward[k]);
+            let above: [f32; 3] = std::array::from_fn(|k| ahead[k] + up[k]);
+            let (low, high) = (clip_position(&camera, ahead), clip_position(&camera, above));
+            let gl = SIZE[1] as f32 * 0.5 * (high[1] / high[3] - low[1] / low[3]).abs();
+            let analytic = SIZE[1] as f32 * 0.5 * camera.clip_scale[1] / camera.perspective;
+            assert!((gl - analytic).abs() < 1e-3 * analytic, "the GL measure {gl} is the analytic {analytic}");
+            let [w, h, pixels] = screen_constants(&view);
+            assert_eq!((w, h), (1.0 / SIZE[0] as f32, 1.0 / SIZE[1] as f32));
+            assert!((pixels - gl).abs() < 1e-3 * gl, "{clip_offset:?} at {scale}: {pixels} px a unit, the GL's {gl}");
+            let mut bends = SpriteShader::plain(Gen3Blend::Additive);
+            bends.distortion = Some(2.0);
+            let block = particle_block(&bends, &[[0.0; 4]; 10], 0.0, true, &view);
+            let carried = f32::from_le_bytes(block[12 * 16 + 12..12 * 16 + 16].try_into().expect("four bytes"));
+            assert_eq!(carried, pixels, "the distortion reads it");
+            // The control: the standard projection's reading of this matrix.
+            let standard = SIZE[1] as f32 * view.projection[1][1].abs() * 0.5;
+            assert!((standard - gl).abs() > 0.5 * gl, "{clip_offset:?}: projection[1][1] gives {standard}, not the GL's {gl}");
+            if clip_offset == [0.0, 0.0] {
+                assert_eq!(standard, 0.0, "a centred object view's projection[1][1] is nothing");
+            }
+        }
     }
 
     /// `view_depth` gives back how far a point lies along the view from the

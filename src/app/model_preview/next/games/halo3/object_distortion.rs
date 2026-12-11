@@ -161,6 +161,17 @@ mod tests {
 /// whether or not the shimmer had particles), and the runner prints how
 /// many pixels the feature changes in the wgpu picture and the box of the
 /// pixels that miss the GL.
+///
+/// Round 6 (switch failures 6): 36 shimmer corners drawn, and the feature
+/// changed 0 pixels. The cause was the particle block's
+/// `screen_constants.z` (the pixels a unit spans a unit ahead), read off
+/// `projection[1][1]`, which in the object view's matrix
+/// (`View::from_model_camera`) is the clip offset's share: 0 for this
+/// centred shot, so every shimmer fragment leaned by nothing and was
+/// clipped. It is now measured through the view's matrix (`effects::shader`,
+/// `screen_constants_hold_for_the_object_view`). The "8 without pass" is
+/// the design, not a loss: the shimmer has no particle-stage pass and the
+/// seven colour systems have no distortion-stage pass (1 + 7).
 #[cfg(all(test, target_os = "macos"))]
 mod gate {
     use std::sync::Arc;

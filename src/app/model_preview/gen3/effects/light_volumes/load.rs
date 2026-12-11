@@ -141,10 +141,29 @@ pub(crate) struct Gen3LightVolumeAt {
     pub(super) scale_by: String,
     /// `secondary scale`, the effect's `b`.
     pub(super) secondary_by: String,
+    /// Its attachment's `force always on` (Reach, Halo 4): the effect runs
+    /// whatever its primary scale reads ([`forced_effects`]).
+    pub(super) force_on: bool,
     pub(super) seeds: [f32; SEEDS],
     pub(super) times: Arc<EffectTimes>,
     pub(super) event: usize,
     pub(crate) definition: Arc<Gen3VolumeDefinition>,
+}
+
+/// The effect attachments of `object` flagged `force always on`, each its
+/// path and primary scale. Reach's `attachments_update` (360 tag_debug
+/// 0x82B64898) makes an attachment's effect when the definition's
+/// `force always on` bit is set, or its primary scale is empty, or
+/// `object_get_function_value` answers for it; the scale's value only
+/// decides when neither of the first two holds. (Halo 3's, Ares
+/// `attachments_update` 0x1807E3350, has no such flag: a Halo 3 tag reads
+/// none here.)
+pub(in crate::app::model_preview) fn forced_effects(object: &blam_tags::TagFile) -> Vec<(String, String)> {
+    crate::app::model_preview::common::attached::object_attachments(object, &[u32::from_be_bytes(*b"effe")])
+        .into_iter()
+        .filter(|attachment| attachment.force_on)
+        .map(|attachment| (attachment.path, attachment.scale_by))
+        .collect()
 }
 
 pub(in crate::app::model_preview) fn read_definition(
@@ -283,10 +302,12 @@ pub(in crate::app::model_preview) fn read_h3_light_volumes(
 ) -> Vec<Gen3LightVolumeAt> {
     let mut volumes = Vec::new();
     let volume_group = u32::from_be_bytes(*b"ltvl");
+    let forced = forced_effects(object);
     for_each_attached_part(reader, object, |part| {
         if part.group != volume_group {
             return;
         }
+        let force_on = forced.iter().any(|(path, scale)| *path == part.effect.path && *scale == part.effect.scale_by);
         let Ok(tag) = reader.load(&part.path, "light_volume_system", *b"ltvl") else {
             return;
         };
@@ -308,6 +329,7 @@ pub(in crate::app::model_preview) fn read_h3_light_volumes(
                     only_under: marker.only_under.clone(),
                     scale_by: part.effect.scale_by.clone(),
                     secondary_by: part.effect.secondary_by.clone(),
+                    force_on,
                     seeds: volume_seeds(volumes.len()),
                     times: Arc::clone(&part.times),
                     event: part.event,

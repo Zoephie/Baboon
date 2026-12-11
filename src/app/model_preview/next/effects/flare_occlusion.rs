@@ -104,10 +104,19 @@ pub fn camera_facing_patch(view: &View, center: [f32; 3], radius: f32) -> Option
     if radius <= 0.0 {
         return None;
     }
-    let w = view.clip(center)[3];
     let (pixel, depth) = project(view, center)?;
     let [width, height] = view.size.map(|s| s as f32);
-    let half = [radius * view.projection[0][0].abs() / w * width * 0.5, radius * view.projection[1][1].abs() / w * height * 0.5];
+    // `P₀₀ / w` and `P₁₁ / w` of a standard projection, measured through the
+    // view's own matrix (`shader::unit_spans`) over the distance along the
+    // view, which holds for the object view too (its `P₁₁` is 0 centred,
+    // and its w is not the distance).
+    let frame = super::systems::view_frame_of(view);
+    let distance: f32 = (0..3).map(|k| (center[k] - frame.eye[k]) * frame.forward[k]).sum();
+    if distance <= f32::EPSILON {
+        return None;
+    }
+    let [across, up] = super::shader::unit_spans(view);
+    let half = [radius * across / distance * width * 0.5, radius * up / distance * height * 0.5];
     Some(OcclusionPatch { center: pixel, half, depth })
 }
 
@@ -230,6 +239,40 @@ mod tests {
         assert!((near.half[1] - 2.0 * p.half[1]).abs() < 1e-3 && near.depth > p.depth, "nearer: larger, and deeper in the reversed buffer");
         assert!(camera_facing_patch(&view, [-10.0, 0.0, 0.0], 1.0).is_none());
         assert!(camera_facing_patch(&view, [10.0, 0.0, 0.0], 0.0).is_none());
+    }
+
+    /// Under the object view (`View::from_model_camera`, whose depth sits in
+    /// eye y) the patch spans what the sphere's edge projects to: one radius
+    /// up from the centre, along the camera's up, lands `half[1]` pixels
+    /// away. The control: the standard reading `P₁₁ / w` gives nothing for a
+    /// centred object view.
+    #[test]
+    fn the_patch_holds_for_the_object_view() {
+        use crate::app::model_preview::common::camera::ModelGpuCamera;
+        const SIZE: [u32; 2] = [800, 600];
+        let camera = ModelGpuCamera {
+            center: [1.0, -2.0, 0.5],
+            scale: 1.0,
+            yaw: 0.6,
+            pitch: 0.25,
+            clip_scale: [2.0 * 300.0 / SIZE[0] as f32, 2.0 * 300.0 / SIZE[1] as f32],
+            clip_offset: [0.0, 0.0],
+            depth_scale: 0.02,
+            depth_map: [0.9, -0.1],
+            perspective: 0.08,
+        };
+        let view = View::from_model_camera(&camera, SIZE);
+        let frame = super::super::systems::view_frame_of(&view);
+        let center = camera.center;
+        let radius = 0.05;
+        let p = camera_facing_patch(&view, center, radius).expect("in view");
+        let edge: [f32; 3] = std::array::from_fn(|k| center[k] + frame.up[k] * radius);
+        let (low, high) = (view.clip(center), view.clip(edge));
+        let pixels = (high[1] / high[3] - low[1] / low[3]).abs() * SIZE[1] as f32 * 0.5;
+        assert!(pixels > 1.0, "the edge moves on screen: {pixels}");
+        assert!((p.half[1] - pixels).abs() < 0.02 * pixels, "the patch's {} px, the edge's {pixels}", p.half[1]);
+        let standard = radius * view.projection[1][1].abs() / low[3] * SIZE[1] as f32 * 0.5;
+        assert!((standard - pixels).abs() > 0.5 * pixels, "the old reading {standard} must miss the edge's {pixels}");
     }
 
     fn validate(source: &str) {

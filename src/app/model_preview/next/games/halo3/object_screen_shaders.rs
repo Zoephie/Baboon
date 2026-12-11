@@ -20,6 +20,21 @@
 //!    screen-extern maps (`Gen3Material::screen_maps`, extern mode 6)
 //!    reading `behind`, `NEAREST` and wrapping (`Gen3Targets`).
 //!
+//! **The picture's sampler (F6-RESS).** The game samples a parameter whose
+//! extern mode puts the picture behind it with that parameter's own sampler:
+//! `render_method_submit_volatile_per_shader` sets every bitmap slot's
+//! address and filter from the postprocess texture before it binds the
+//! extern surface (Reach `reach_tag_test` 0x140819610: address 0x140847650,
+//! filter 0x140847990, then extern mode 6 binds surface 19; Halo 3 the same,
+//! Ares `render_method_submit.cpp`). Here a picture-reading binding the
+//! material owns takes its baked state ([`picture_sampler`]), which is also
+//! the state its sampler slot is grouped by (`sampler_groups`): with the
+//! fixed point sampler, a slot it shared with a material texture of the same
+//! state bound one member's sampler for both (the executor takes the slot's
+//! first member), so `olde_timey`'s scratches read point-sampled and
+//! `eerie`'s picture bilinear (switch-failures-6). `scene_ldr_texture`
+//! (no tag sampler) keeps [`SCREEN_COPY_SAMPLER`].
+//!
 //! `picture` and `behind` are `SRGB8_ALPHA8` and the draw runs with
 //! `FRAMEBUFFER_SRGB` on: the pass reads light, and blends and writes in
 //! light (`gen3/pipeline/targets.rs`: the games' `accum_LDR` is sRGB, so a
@@ -65,13 +80,13 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::materials::{LIT, MemberValue, material_texture, pass_state, patch_stage, sampler_groups, skinned_layout, write_member};
+use super::materials::{LIT, MemberValue, material_texture, pass_state, patch_stage, sampler_groups, sampler_state, skinned_layout, write_member};
 use super::shaders::{Halo3Shaders, Halo3Vertex};
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::gen3::effects::screen::Gen3ScreenShader;
 use crate::app::model_preview::gen3::pipeline::plain_frame_values;
-use crate::app::model_preview::gen3::shaders::{Gen3Animated, Gen3Blend, Gen3Material, Gen3Value, SCENE_LDR_TEXTURE};
+use crate::app::model_preview::gen3::shaders::{Gen3Animated, Gen3Blend, Gen3Material, Gen3Texture, Gen3Value, SCENE_LDR_TEXTURE};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -164,8 +179,17 @@ pub const SCREEN_COPY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Un
 /// The draw's destination: the picture in light, blendable.
 pub const SCREEN_LIGHT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-/// How the pass reads the copy: `behind`'s `Sampling::NEAREST`, wrapping.
+/// How the pass reads the copy through a binding with no tag sampler
+/// (`scene_ldr_texture`): `behind`'s `Sampling::NEAREST`, wrapping.
 pub const SCREEN_COPY_SAMPLER: SamplerState = SamplerState { address: [wgpu::AddressMode::Repeat; 3], filter: Filter::Point, anisotropy: 1, border: None };
+
+/// The sampler a pass binds the picture's copy with for texture `name`
+/// (module doc): a parameter of the material's own (`textures`) samples
+/// with its baked state, as the game sets the parameter's sampler before it
+/// binds the extern surface; the rest with [`SCREEN_COPY_SAMPLER`].
+pub fn picture_sampler(textures: &[Gen3Texture], name: &str) -> SamplerState {
+    textures.iter().find(|texture| texture.uniform == name).map_or(SCREEN_COPY_SAMPLER, sampler_state)
+}
 
 /// The two targets the slots share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -532,7 +556,7 @@ impl MaterialPasses for ScreenShaderMaterial {
             .iter()
             .map(|binding| {
                 if self.reads_picture(&binding.name) {
-                    return MaterialTexture::frame(copy, SCREEN_COPY_SAMPLER);
+                    return MaterialTexture::frame(copy, picture_sampler(&self.gen3.textures, &binding.name));
                 }
                 let (key, source, sampler) = material_texture(&self.gen3, &binding.name, binding.kind, self.animated_frame(&binding.name, &values));
                 MaterialTexture { key, sampler, source }
@@ -579,7 +603,7 @@ pub fn attach_screen_shader(scene: &mut Scene, material: Arc<ScreenShaderMateria
 
 /// The preview materials a frame's screen shaders draw with
 /// (`add_screen_shader_materials`: `rmss`, no batch), in index order.
-pub fn screen_shader_materials(frame: &ModelGpuFrame) -> Vec<usize> {
+pub(in crate::app::model_preview) fn screen_shader_materials(frame: &ModelGpuFrame) -> Vec<usize> {
     let group = u32::from_be_bytes(*b"rmss");
     frame.preview.materials.iter().enumerate().filter(|(_, material)| material.shader_group == group).map(|(index, _)| index).collect()
 }
@@ -845,6 +869,67 @@ mod tests {
         }
         let no_texcoord = VertexLayout { stride: 12, attributes: vec![skinned_layout().attributes[0]] };
         assert!(screen_triangle_mesh(&no_texcoord, MaterialId(0)).is_err());
+    }
+
+    /// `olde_timey`'s and `eerie`'s picture-reading parameters as the kit
+    /// bakes them (`base_single`/`detail_a`/`warp_simple` rmop defaults:
+    /// bilinear, wrap; `olde_timey`'s `base_map` and `detail_map_a` flag
+    /// their address mirror, its `warp_map` clamp).
+    fn orb_textures(olde_timey: bool) -> Vec<Gen3Texture> {
+        use crate::app::model_preview::common::image::{Image, ImageTexels, Sampler};
+        use crate::app::model_preview::materials::TextureImage;
+        use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
+        let image = || Arc::new(Image::Flat(TextureImage { rgba: vec![0; 4].into(), width: 1, height: 1, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] }));
+        let sampled = |name: &str, address: BitmapAddressMode| {
+            Gen3Texture::sampled(name, image(), ImageTexels::Linear, None, Some(Sampler { address: [address; 2], filter: BitmapFilterMode::Bilinear }))
+        };
+        let (base, detail, warp) =
+            if olde_timey { (BitmapAddressMode::Mirror, BitmapAddressMode::Mirror, BitmapAddressMode::Clamp) } else { (BitmapAddressMode::Wrap, BitmapAddressMode::Wrap, BitmapAddressMode::Wrap) };
+        vec![sampled("UserParameterTexture_warp_map", warp), sampled("UserParameterTexture_base_map", base), sampled("UserParameterTexture_detail_map_a", detail)]
+    }
+
+    /// What the executor binds for each texture of `textures` (in binding
+    /// order) when `bound` gives each binding's own sampler: the textures are
+    /// grouped into slots by equal baked state (`sampler_groups`), and a slot
+    /// takes its first member's sampler (`executor.rs`).
+    fn slot_samplers(textures: &[Gen3Texture], bound: impl Fn(&Gen3Texture) -> SamplerState) -> Vec<(SamplerState, SamplerState)> {
+        let states: Vec<SamplerState> = textures.iter().map(sampler_state).collect();
+        textures
+            .iter()
+            .enumerate()
+            .map(|(at, texture)| {
+                let first = states.iter().position(|state| *state == states[at]).expect("its own state");
+                (bound(texture), bound(&textures[first]))
+            })
+            .collect()
+    }
+
+    /// The picture's copy samples with its parameter's baked sampler (the
+    /// game's: `render_method_submit_volatile_per_shader` sets it before the
+    /// extern surface), so every member of a sampler slot binds the sampler
+    /// it asks for, for both orbs. A binding the material has not
+    /// (`scene_ldr_texture`) keeps the copy's point sampler. The control: the
+    /// fixed point sampler for the copy (round 5) gave `olde_timey`'s
+    /// `detail_map_a` the copy's point sampler and `eerie`'s copy the warp
+    /// map's bilinear one (switch-failures-6).
+    #[test]
+    fn the_picture_samples_with_its_parameters_sampler() {
+        let reads_picture = |texture: &Gen3Texture| texture.uniform.ends_with("base_map");
+        for olde_timey in [true, false] {
+            let textures = orb_textures(olde_timey);
+            let base = &textures[1];
+            assert_eq!(picture_sampler(&textures, &base.uniform), sampler_state(base));
+            assert_eq!(picture_sampler(&textures, &base.uniform).filter, Filter::Bilinear, "the game filters the picture as the parameter says");
+            let fixed = slot_samplers(&textures, |texture| if reads_picture(texture) { picture_sampler(&textures, &texture.uniform) } else { sampler_state(texture) });
+            assert!(fixed.iter().all(|(asked, bound)| asked == bound), "olde_timey {olde_timey}: {fixed:?}");
+            let old = slot_samplers(&textures, |texture| if reads_picture(texture) { SCREEN_COPY_SAMPLER } else { sampler_state(texture) });
+            assert!(old.iter().any(|(asked, bound)| asked != bound), "olde_timey {olde_timey}: the round-5 copy sampler shared its slot");
+        }
+        // `olde_timey`: the scratches shared the copy's slot, after it.
+        let textures = orb_textures(true);
+        assert_eq!(sampler_state(&textures[1]), sampler_state(&textures[2]));
+        assert_ne!(sampler_state(&textures[0]), sampler_state(&textures[1]));
+        assert_eq!(picture_sampler(&textures, SCENE_LDR_TEXTURE), SCREEN_COPY_SAMPLER, "no tag sampler: the copy's own");
     }
 
     /// The pass's state is the method's blend with no depth written and

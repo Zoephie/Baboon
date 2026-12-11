@@ -129,9 +129,12 @@ impl Gen3LightVolumeAt {
                 .copied()
                 .unwrap_or(0.0)
         };
-        // `attachments_update` runs the effect while its function is on.
+        // `attachments_update` runs the effect while its function is on, or
+        // always where its attachment is `force always on` (Reach 360
+        // tag_debug 0x82B64898: the flag is tested ahead of the function);
+        // the effect's `a` is the function's value either way [inferred].
         let effect_a = read(&self.scale_by, 1.0);
-        if effect_a <= 0.0 {
+        if effect_a <= 0.0 && !self.force_on {
             return None;
         }
         Some(Gen3VolumeState {

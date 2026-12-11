@@ -130,7 +130,7 @@ impl Halo3ObjectFeatures {
     /// the materials were built with its passes, as many light stages as
     /// `lights` (capped), bloom as the frame asks (`ModelGpuFrame::bloom`),
     /// particles where the preview has systems.
-    pub fn of(built: &Halo3ObjectScene, frame: &ModelGpuFrame, lights: usize) -> Self {
+    pub(in crate::app::model_preview) fn of(built: &Halo3ObjectScene, frame: &ModelGpuFrame, lights: usize) -> Self {
         Self {
             decals: built.materials.iter().any(|(_, material)| material.decal()),
             self_shadow: frame.self_shadow && built.materials.iter().any(|(_, material)| material.casts_self_shadow()),

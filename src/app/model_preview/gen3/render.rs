@@ -346,11 +346,18 @@ impl<G: Gen3Game> GameRender for Gen3Pipeline<G> {
             // Halo 3's and ODST's self shadow draws through dx9 shadow passes.
             cx.core.prepare_dx9_programs(cx.gl, cx.frame);
             // A material with translated passes draws through them; the rest
-            // carry only the shadow passes, which replace nothing.
+            // carry only the shadow passes, which replace nothing. A material
+            // whose shader tag is missing has no render method, and the game
+            // draws none of its parts (Ares `part_is_renderable`).
             let frame = cx.frame;
             cx.core
                 .draw_slot_batches(cx.gl, frame, cx.slot, &|core, material| {
                     core.gen3_material(frame, material).is_some()
+                        || frame
+                            .textures
+                            .as_ref()
+                            .and_then(|textures| textures.get(material))
+                            .is_some_and(|textures| textures.missing_method)
                 });
             let (state, game) = self.parts();
             state.draw(cx.core, game, cx.gl, frame, cx.slot, &frame.visible_batches);

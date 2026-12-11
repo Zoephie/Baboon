@@ -286,6 +286,54 @@ pub(in crate::app::model_preview) unsafe fn gen3_apply_sampler(
     }
 }
 
+/// A screen-extern parameter's own sampler over `behind`: the game sets the
+/// parameter's address and filter before it binds the extern surface
+/// (`render_method_submit_volatile_per_shader`, reach_tag_test 0x140819610;
+/// Ares the same for Halo 3). `behind` has one level, so the filters are
+/// mip-less. With no tag sampler: the image's wrap, linear.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
+pub(in crate::app::model_preview) unsafe fn gen3_picture_sampler(
+    gl: &glow::Context,
+    texture: &crate::app::model_preview::gen3::shaders::Gen3Texture,
+) -> Option<glow::NativeSampler> {
+    let wrap = |repeat: bool| if repeat { BitmapAddressMode::Wrap } else { BitmapAddressMode::Clamp };
+    let sampler = texture.sampler.unwrap_or_else(|| {
+        let (x, y) = match &*texture.image {
+            Image::Flat(image) => (image.repeat_x, image.repeat_y),
+            _ => (true, true),
+        };
+        Sampler { address: [wrap(x), wrap(y)], filter: BitmapFilterMode::Trilinear }
+    });
+    let address = |mode| match mode {
+        BitmapAddressMode::Clamp => glow::CLAMP_TO_EDGE,
+        BitmapAddressMode::Mirror => glow::MIRRORED_REPEAT,
+        BitmapAddressMode::BlackBorder => glow::CLAMP_TO_BORDER,
+        _ => glow::REPEAT,
+    } as i32;
+    let (filter, anisotropy) = match sampler.filter {
+        BitmapFilterMode::Point => (glow::NEAREST, 1.0),
+        BitmapFilterMode::Anisotropic2Expensive => (glow::LINEAR, 2.0),
+        BitmapFilterMode::Anisotropic3Expensive => (glow::LINEAR, 3.0),
+        BitmapFilterMode::Anisotropic4Expensive => (glow::LINEAR, 4.0),
+        _ => (glow::LINEAR, 1.0),
+    };
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+    unsafe {
+        let made = gl.create_sampler().ok()?;
+        gl.sampler_parameter_i32(made, glow::TEXTURE_MIN_FILTER, filter as i32);
+        gl.sampler_parameter_i32(made, glow::TEXTURE_MAG_FILTER, filter as i32);
+        gl.sampler_parameter_f32(made, glow::TEXTURE_MAX_ANISOTROPY, anisotropy);
+        gl.sampler_parameter_i32(made, glow::TEXTURE_WRAP_S, address(sampler.address[0]));
+        gl.sampler_parameter_i32(made, glow::TEXTURE_WRAP_T, address(sampler.address[1]));
+        gl.sampler_parameter_i32(made, glow::TEXTURE_WRAP_R, address(sampler.address[0]));
+        gl.sampler_parameter_f32_slice(made, glow::TEXTURE_BORDER_COLOR, &[0.0; 4]);
+        Some(made)
+    }
+}
+
 /// The engine decodes signed texels biased by 128; the card wants them back.
 pub(in crate::app::model_preview) fn signed_bytes(
     rgba: &[u8],

@@ -495,6 +495,7 @@ impl Gen3State {
                     .gen3_textures
                     .materials
                     .get(batch.material_index as usize);
+                let mut picture_samplers: Vec<(u32, glow::NativeSampler)> = Vec::new();
                 for (unit, (name, kind)) in pass.textures.iter().enumerate() {
                     gl.active_texture(glow::TEXTURE0 + unit as u32);
                     let texture = match name.as_str() {
@@ -564,6 +565,18 @@ impl Gen3State {
                     }
                     let location = program.location(gl, name);
                     gl.uniform_1_i32(location.as_ref(), unit as i32);
+                    // A screen-extern parameter samples `behind` with its own
+                    // sampler, as the game sets it before binding the surface.
+                    if let Some(map) = material.screen_maps.iter().find(|map| name.ends_with(map.as_str()))
+                        && let Some(texture) = material
+                            .textures
+                            .iter()
+                            .find(|texture| texture.uniform == *name || texture.uniform.ends_with(map.as_str()))
+                        && let Some(made) = crate::app::model_preview::gl::texture::gen3_picture_sampler(gl, texture)
+                    {
+                        gl.bind_sampler(unit as u32, Some(made));
+                        picture_samplers.push((unit as u32, made));
+                    }
                 }
                 let group = frame
                     .preview
@@ -596,6 +609,10 @@ impl Gen3State {
                         gl.draw_elements(glow::TRIANGLES, count, glow::UNSIGNED_INT, offset);
                     }
                     _ => gl.draw_arrays(glow::TRIANGLES, 0, 3),
+                }
+                for (unit, made) in picture_samplers.drain(..) {
+                    gl.bind_sampler(unit, None);
+                    gl.delete_sampler(made);
                 }
                 if two_sided {
                     gl.enable(glow::CULL_FACE);
