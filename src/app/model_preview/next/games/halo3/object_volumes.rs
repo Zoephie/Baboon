@@ -333,7 +333,8 @@ pub(in crate::app::model_preview) mod sprite_gate {
     use crate::app::model_preview::common::features::paths::H3_LIGHTS;
     use crate::app::model_preview::frame::ModelGpuFrame;
     use crate::app::model_preview::harness::kit::kit_source;
-    use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shoot, shot_frame};
+    use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
+    use crate::app::model_preview::next::harness::gl_oracle::gl_pixels;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
     use crate::app::model_preview::next::camera::View;
     use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -509,7 +510,7 @@ pub(in crate::app::model_preview) mod sprite_gate {
             options.scale = Some(scale);
             notes_aim = Some(format!("looking at {focus:?}, {scale} times the fit"));
         }
-        let gl = shoot(source, &[(shot.clone(), options.clone())]).remove(0).pixels;
+        let gl = gl_pixels(source, &shot, &options);
         let loaded = shot_frame(source, &shot, &options);
         let frame = &loaded.frame;
         let mut shaders = Halo3Shaders::new(source);
@@ -558,7 +559,7 @@ pub(in crate::app::model_preview) mod sprite_gate {
         if let Some(gl_off) = gl_off {
             match gl_off(source, &shot, &options) {
                 Some(gl_without) => notes.extend(split_lines(&gl, &gl_without, &ours, &off_picture, background_bytes)),
-                None => notes.push("no GL picture without the feature (recorded pictures, or a blessing run): no split".to_owned()),
+                None => notes.push("no GL picture without the feature: no split".to_owned()),
             }
         }
         let mut turned = frame.clone();

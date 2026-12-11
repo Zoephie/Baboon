@@ -55,6 +55,9 @@ blam-tags-definitions = { path = "/Users/camden/Source/blam-tags-objsim/blam-tag
 wgpu = { version = "30", optional = true, features = ["glsl"] }
 
 [features]
+# The wgpu renderer is the default; `BABOON_RENDERER=glow` runs the GL
+# preview instead, for one round, until GL is deleted.
+default = ["wgpu-preview"]
 wgpu-preview = ["dep:wgpu", "eframe/wgpu", "dep:blam-sim", "dep:blam-tags-definitions"]
 
 # The shader emitters' wgpu back end is validated in naga, as wgpu 30 would

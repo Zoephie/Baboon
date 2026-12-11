@@ -483,7 +483,8 @@ mod tests {
 mod gate {
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
-    use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shoot, shot_frame};
+    use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
+    use crate::app::model_preview::next::harness::gl_oracle::gl_pixels;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
     use crate::app::model_preview::next::camera::View;
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
@@ -547,7 +548,7 @@ mod gate {
             let shot = Shot { model: model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(kind.to_owned()) };
             let mut options = ShotOptions::new(GameId::HaloCe);
             options.dropped = DROPPED.iter().map(|feature| (*feature).to_owned()).collect();
-            let gl = shoot(&source, &[(shot.clone(), options.clone())]).remove(0).pixels;
+            let gl = gl_pixels(&source, &shot, &options);
             let loaded = shot_frame(&source, &shot, &options);
             let frame = &loaded.frame;
             let built = match ce_object_scene(frame) {
@@ -647,7 +648,7 @@ mod gate {
         let mut options = ShotOptions::new(GameId::HaloCe);
         options.dropped = DROPPED.iter().filter(|feature| !keep.contains(feature)).map(|feature| (*feature).to_owned()).collect();
         tweak(&mut options);
-        let gl = shoot(source, &[(shot.clone(), options.clone())]).remove(0).pixels;
+        let gl = gl_pixels(source, &shot, &options);
         let loaded = shot_frame(source, &shot, &options);
         let frame = &loaded.frame;
         let label = format!("{model} {keep:?}");
@@ -966,7 +967,7 @@ mod gate {
             eprintln!("NOTE {label}: no flare sprite at t={time}: not gated");
             return Ok(false);
         }
-        let gl = shoot(source, &[(shot, options)]).remove(0).pixels;
+        let gl = gl_pixels(source, &shot, &options);
         let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
         let desc = ce_object_frame(frame.background);
         let mut off = desc.clone();

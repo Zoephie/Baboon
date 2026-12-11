@@ -22,7 +22,8 @@ use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::gen3::pipeline::gen3_lighting_constants;
 use crate::app::model_preview::harness::kit::kit_source;
-use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shoot, shot_frame};
+use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
+use crate::app::model_preview::next::harness::gl_oracle::gl_pixels;
 use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -130,7 +131,7 @@ fn compare_object(gpu: &Gpu, source: &crate::core::source::TagSource, model: &st
     let fit = 1.1 * radius / (PERSPECTIVE_FOV_Y * 0.5).tan();
     options.scale = Some(fit / EYE_DISTANCE);
     options.focus = Some([0.0, 0.0, 2.0]);
-    let gl = shoot(source, &[(shot.clone(), options.clone())]).remove(0).pixels;
+    let gl = gl_pixels(source, &shot, &options);
     let loaded = shot_frame(source, &shot, &options);
     let frame = &loaded.frame;
     if frame.preview.particles.is_empty() {

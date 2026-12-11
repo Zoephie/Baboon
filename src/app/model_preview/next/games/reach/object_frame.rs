@@ -820,7 +820,8 @@ mod tests {
 mod gate {
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
-    use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shoot, shot_frame};
+    use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
+    use crate::app::model_preview::next::harness::gl_oracle::gl_pixels;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
     use crate::app::model_preview::next::camera::View;
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
@@ -916,7 +917,7 @@ mod gate {
             let mut options = ShotOptions::new(GameId::HaloReach);
             options.no_prt = true;
             options.dropped = vec!["reach.lights".to_owned(), "reach.cheap_lights".to_owned()];
-            let gl = shoot(&source, &[(shot.clone(), options.clone())]).remove(0).pixels;
+            let gl = gl_pixels(&source, &shot, &options);
             let loaded = shot_frame(&source, &shot, &options);
             let frame = &loaded.frame;
             let mut shaders = ReachShaders::new(&source);

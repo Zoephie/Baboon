@@ -18,12 +18,14 @@ use crate::app::model_preview::next::gpu::Gpu;
 /// The environment variable that picks the renderer at run time.
 pub const RENDERER_VARIABLE: &str = "BABOON_RENDERER";
 
-/// Whether `value` (of [`RENDERER_VARIABLE`]) asks for wgpu.
+/// Whether `value` (of [`RENDERER_VARIABLE`]) leaves the app on wgpu: the
+/// default, unless it asks for `glow` (the GL preview, kept one round as a
+/// fallback until it is deleted).
 pub fn wants_wgpu(value: Option<&str>) -> bool {
-    value.is_some_and(|value| value.trim().eq_ignore_ascii_case("wgpu"))
+    !value.is_some_and(|value| value.trim().eq_ignore_ascii_case("glow"))
 }
 
-/// Whether this run asked for wgpu ([`RENDERER_VARIABLE`] is `wgpu`).
+/// Whether this run draws on wgpu (unless [`RENDERER_VARIABLE`] is `glow`).
 pub fn wgpu_requested() -> bool {
     wants_wgpu(std::env::var(RENDERER_VARIABLE).ok().as_deref())
 }
@@ -92,13 +94,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_wgpu_selects_the_new_renderer() {
+    fn only_glow_selects_the_gl_preview() {
+        assert!(wants_wgpu(None), "the default");
+        assert!(wants_wgpu(Some("")));
         assert!(wants_wgpu(Some("wgpu")));
-        assert!(wants_wgpu(Some(" WGPU ")));
-        assert!(!wants_wgpu(None));
-        assert!(!wants_wgpu(Some("")));
+        assert!(wants_wgpu(Some("glow2")));
         assert!(!wants_wgpu(Some("glow")));
-        assert!(!wants_wgpu(Some("wgpu2")));
+        assert!(!wants_wgpu(Some(" GLOW ")));
     }
 
     #[test]

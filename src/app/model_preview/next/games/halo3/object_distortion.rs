@@ -205,12 +205,11 @@ mod gate {
     use super::*;
     use crate::app::model_preview::common::camera::eye_position;
     use crate::app::model_preview::common::view::camera_view_frame;
-    use crate::app::model_preview::gen3::pipeline::SKIP_DISTORTION_APPLY;
-    use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, oracle, shoot};
+    use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions};
     use crate::app::model_preview::next::camera::View;
     use crate::app::model_preview::next::effects::layer::EffectsLayer;
     use crate::app::model_preview::next::effects::material::distorts;
-    use crate::app::model_preview::next::harness::gl_oracle::from_goldens;
+    use crate::app::model_preview::next::harness::gl_oracle::gl_pixels;
     use crate::core::game::GameId;
     use crate::core::source::TagSource;
 
@@ -259,26 +258,15 @@ mod gate {
         })
     }
 
-    /// Puts the GL preview's `apply_distortions` back when dropped.
-    struct ApplyRestored;
-
-    impl Drop for ApplyRestored {
-        fn drop(&mut self) {
-            SKIP_DISTORTION_APPLY.with(|skip| skip.set(false));
-        }
-    }
-
     /// The GL picture without the distortion: the same shot with
-    /// `apply_distortions` left out ([`SKIP_DISTORTION_APPLY`]; the shimmer
-    /// draws nothing else), live only: a blessing run would file it under
-    /// the shot's own key, and recorded pictures have none.
+    /// `apply_distortions` left out (`ShotOptions::skip_distortion_apply`,
+    /// which sets `SKIP_DISTORTION_APPLY` for the paint; the shimmer draws
+    /// nothing else). The option keys it as its own GL oracle case, so it is
+    /// recorded and loaded as the shot with the distortion is.
     fn gl_without_the_distortion(source: &TagSource, shot: &Shot, options: &ShotOptions) -> Option<Vec<u8>> {
-        if from_goldens() || oracle::blessing() {
-            return None;
-        }
-        SKIP_DISTORTION_APPLY.with(|skip| skip.set(true));
-        let _restored = ApplyRestored;
-        Some(shoot(source, &[(shot.clone(), options.clone())]).remove(0).pixels)
+        let mut unapplied = options.clone();
+        unapplied.skip_distortion_apply = true;
+        Some(gl_pixels(source, shot, &unapplied))
     }
 
     #[test]

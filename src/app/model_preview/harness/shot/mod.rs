@@ -115,6 +115,11 @@ pub(in crate::app::model_preview) struct ShotOptions {
     /// An `area_screen_effect` whose blurring definitions are laid over the model's centre,
     /// running from 0 s (`Gen3ScreenEffectAt::blurring_at`; tests only).
     pub(in crate::app::model_preview) screen_effect: Option<String>,
+    /// GL only: the frame painted without `apply_distortions`
+    /// (`gen3::pipeline::SKIP_DISTORTION_APPLY`, set for the paint), the
+    /// distortion gate's base (F7-DIST). Its own GL oracle case; the wgpu
+    /// frame (`shot_frame`) ignores it.
+    pub(in crate::app::model_preview) skip_distortion_apply: bool,
 }
 
 impl ShotOptions {
@@ -156,6 +161,7 @@ impl ShotOptions {
             only_material: None,
             decorator_layout: Default::default(),
             screen_effect: None,
+            skip_distortion_apply: false,
         }
     }
 
@@ -229,6 +235,7 @@ impl ShotOptions {
             only_material: None,
             decorator_layout: Default::default(),
             screen_effect: None,
+            skip_distortion_apply: false,
         }
     }
 }

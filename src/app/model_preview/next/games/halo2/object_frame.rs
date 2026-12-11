@@ -1647,7 +1647,8 @@ pub(super) mod tests {
         mod shoot {
             use super::*;
             use crate::app::model_preview::harness::kit::kit_source;
-            use crate::app::model_preview::harness::shot::{shoot, shot_frame};
+            use crate::app::model_preview::harness::shot::shot_frame;
+            use crate::app::model_preview::next::harness::gl_oracle::gl_pixels;
             use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
             use crate::app::model_preview::next::camera::View;
             use crate::app::model_preview::next::gpu::{Gpu, SceneTargets, read_back_rgba8};
@@ -1872,7 +1873,7 @@ pub(super) mod tests {
                 let mut failures = Vec::new();
                 for (model, kind) in GATE_OBJECTS {
                     let (shot, options) = shot(model, kind);
-                    let gl = shoot(&source, &[(shot.clone(), options.clone())]).remove(0).pixels;
+                    let gl = gl_pixels(&source, &shot, &options);
                     let loaded = shot_frame(&source, &shot, &options);
                     let frame = &loaded.frame;
                     let built = match h2_object_scene(frame) {
@@ -1949,7 +1950,7 @@ pub(super) mod tests {
             fn feature_shot(source: &crate::core::source::TagSource, model: &str, kind: &str, set: &dyn Fn(&mut ShotOptions)) -> Result<FeatureShot, String> {
                 let (shot, mut options) = shot(model, kind);
                 set(&mut options);
-                let gl = shoot(source, &[(shot.clone(), options.clone())]).remove(0).pixels;
+                let gl = gl_pixels(source, &shot, &options);
                 let frame = shot_frame(source, &shot, &options).frame;
                 let built = h2_object_scene_with(&frame, Some(source)).map_err(|why| format!("{model}: the scene did not build: {why}"))?;
                 for note in &built.notes {
@@ -2923,7 +2924,7 @@ pub(super) mod tests {
                     bloom_misses(model, BloomMisses { gpu, caches: &mut caches, desc: &desc, built: &built, view: &view, input: &input, ours: &ours, changed: &changed, selfibloomination, stepped });
                 }
                 // The frame with the bloom off against the GL preview's.
-                let gl_off = shoot(source, &[(look, off_options)]).remove(0).pixels;
+                let gl_off = gl_pixels(source, &look, &off_options);
                 let off_desc = h2_object_frame_with(frame.background, built.options, &H2FrameFeatures { bloom: None, ..features });
                 let (ours_off, _) = draw_scene(gpu, &mut caches, &off_desc, &built, &view);
                 let background = frame.background.map(|channel| (channel * 255.0).round() as u8);

@@ -261,9 +261,9 @@ impl Baboon {
     ) -> Self {
         let storage = crate::core::storage::initialize();
         Self::configure_context(&cc.egui_ctx);
-        // The scenario preview's renderer, when the app runs on wgpu
-        // (`BABOON_RENDERER=wgpu`); under glow there is no render state and
-        // nothing is installed.
+        // The scenario preview's renderer, when the app runs on wgpu (the
+        // default); under glow (`BABOON_RENDERER=glow`) there is no render
+        // state and nothing is installed.
         #[cfg(feature = "wgpu-preview")]
         crate::app::model_preview::next::host::install(&cc.egui_ctx, cc.wgpu_render_state.as_ref());
         let StoredPrefs {

@@ -27,14 +27,17 @@ use crate::core::source::TagSource;
 
 /// The switch: `true` once the GL oracle is recorded, and before GL is
 /// deleted. The gates then read the recorded pictures, never GL.
-pub(in crate::app::model_preview) const FROM_GOLDENS: bool = false;
+pub(in crate::app::model_preview) const FROM_GOLDENS: bool = true;
 
 /// Set to `1`: this run's gates read the recorded pictures, as [`FROM_GOLDENS`].
 pub(in crate::app::model_preview) const GOLDENS_VAR: &str = "BABOON_GATE_GOLDENS";
 
-/// Whether the gates read the recorded pictures.
+/// Whether the gates read the recorded pictures: by default, unless this
+/// run records them (`BABOON_GATE_BLESS=1`, live GL). Asking for both by
+/// name (`BABOON_GATE_GOLDENS=1` with a bless) is refused in [`gl_pictures`].
 pub(in crate::app::model_preview) fn from_goldens() -> bool {
-    FROM_GOLDENS || std::env::var_os(GOLDENS_VAR).is_some_and(|value| value == "1")
+    let asked = std::env::var_os(GOLDENS_VAR).is_some_and(|value| value == "1");
+    asked || (FROM_GOLDENS && !oracle::blessing())
 }
 
 /// The GL preview's picture of `shot` (RGBA, bottom row first, at
@@ -155,6 +158,12 @@ mod tests {
         assert_ne!(oracle::case_key(&shot, &options), oracle::case_key(&shot, &bloomed));
         let turned = Shot { yaw: 0.9, ..shot.clone() };
         assert_ne!(oracle::case_key(&shot, &options), oracle::case_key(&turned, &options));
+        // The GL-only switch the distortion gate flips is its own case, and
+        // at its default it leaves the case's description (and hash) alone.
+        let unapplied = ShotOptions { skip_distortion_apply: true, ..options.clone() };
+        assert_ne!(oracle::case_key(&shot, &options), oracle::case_key(&shot, &unapplied));
+        assert!(!oracle::describe(&shot, &options).contains("skip_distortion_apply"));
+        assert!(oracle::describe(&shot, &unapplied).contains("skip_distortion_apply: true"));
         assert_eq!(oracle::adapter_key("Apple M5"), "apple-m5");
         assert_eq!(oracle::adapter_key("NVIDIA GeForce RTX 4090/PCIe/SSE2"), "nvidia-geforce-rtx-4090");
     }

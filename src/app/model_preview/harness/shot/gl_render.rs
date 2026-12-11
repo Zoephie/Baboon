@@ -59,6 +59,7 @@
 use super::*;
 use crate::app::model_preview::ce::frame::object_states;
 use crate::app::model_preview::common::camera::PreviewCamera;
+use crate::app::model_preview::gen3::pipeline::SKIP_DISTORTION_APPLY;
 use crate::app::model_preview::harness::gl::{headless_gl, headless_gl_recording, take_feedback_loops, take_gl_log, unlogged};
 use crate::app::model_preview::harness::gl_state::gl_state;
 use crate::app::model_preview::renderer::ModelGlRenderer;
@@ -86,6 +87,15 @@ pub(in crate::app::model_preview::harness) fn render(
     paint_shot(gl, renderer, options, &data, &mut state, &mut frame, rect)
 }
 
+/// Puts this thread's [`SKIP_DISTORTION_APPLY`] back as it was when dropped.
+struct DistortionApplyRestored(bool);
+
+impl Drop for DistortionApplyRestored {
+    fn drop(&mut self) {
+        SKIP_DISTORTION_APPLY.with(|skip| skip.set(self.0));
+    }
+}
+
 /// [`render`]'s painting of a shot's frame, played or fired up to its time
 /// as `options` say, and read back, at `rect`'s size in pixels.
 pub(in crate::app::model_preview::harness) fn paint_shot(
@@ -97,6 +107,8 @@ pub(in crate::app::model_preview::harness) fn paint_shot(
     frame: &mut ModelGpuFrame,
     rect: egui::Rect,
 ) -> Rendered {
+    // `options.skip_distortion_apply` holds for this paint alone.
+    let _restored = DistortionApplyRestored(SKIP_DISTORTION_APPLY.with(|skip| skip.replace(options.skip_distortion_apply)));
     let (width, height) = (rect.width() as i32, rect.height() as i32);
     eprintln!("NOTE moves {}", frame.moves());
     unsafe {

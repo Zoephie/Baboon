@@ -1454,7 +1454,8 @@ mod tests {
 mod plain_object_gate {
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
-    use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shoot, shot_frame};
+    use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
+    use crate::app::model_preview::next::harness::gl_oracle::gl_pixels;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
     use crate::app::model_preview::next::harness::device;
@@ -1547,7 +1548,7 @@ mod plain_object_gate {
             if case.highlight {
                 options.highlight = Some(String::new());
             }
-            let gl = shoot(&source, &[(shot.clone(), options.clone())]).remove(0).pixels;
+            let gl = gl_pixels(&source, &shot, &options);
             let loaded = shot_frame(&source, &shot, &options);
             let frame = &loaded.frame;
             let built = plain_object_scene(frame);

@@ -835,7 +835,8 @@ mod tests {
 pub(in crate::app::model_preview) mod gate {
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
-    use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shoot, shot_frame};
+    use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
+    use crate::app::model_preview::next::harness::gl_oracle::gl_pixels;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
     use crate::app::model_preview::next::camera::View;
     use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -1040,7 +1041,7 @@ pub(in crate::app::model_preview) mod gate {
         if proves != Proves::Lights {
             options.dropped.push(H3_LIGHTS.to_owned());
         }
-        let gl = shoot(source, &[(shot.clone(), options.clone())]).remove(0).pixels;
+        let gl = gl_pixels(source, &shot, &options);
         let loaded = shot_frame(source, &shot, &options);
         let frame = &loaded.frame;
         let mut shaders = Halo3Shaders::new(source);
@@ -1091,7 +1092,7 @@ pub(in crate::app::model_preview) mod gate {
             // its own unshadowed picture, and the caster's bias measured.
             let mut unshadowed = options.clone();
             unshadowed.shadow = false;
-            let gl_off = shoot(source, &[(shot, unshadowed)]).remove(0).pixels;
+            let gl_off = gl_pixels(source, &shot, &unshadowed);
             let off_desc = halo3_featured_object_frame(&Halo3ObjectFeatures { self_shadow: false, ..features }, &settings, background, SHOT_SIZE);
             let (ours_off, _) = draw_scene(gpu, &mut caches, &off_desc, &built.scene, &view);
             notes.push(shadow_breakdown(&gl, &gl_off, &ours, &ours_off));

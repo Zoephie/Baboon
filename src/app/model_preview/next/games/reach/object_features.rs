@@ -1411,7 +1411,8 @@ mod gate {
     use super::*;
     use crate::app::model_preview::common::features::paths::{GEN3_CHEAP_EMITTERS, GEN3_FLARES, GEN3_LIGHT_VOLUMES, GEN3_SCREEN_EFFECTS, GEN3_STRIPS};
     use crate::app::model_preview::harness::kit::kit_source;
-    use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shoot, shot_frame};
+    use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
+    use crate::app::model_preview::next::harness::gl_oracle::gl_pictures;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
     use crate::app::model_preview::next::games::reach::object_frame::reach_object_scene;
     use crate::app::model_preview::next::games::reach::shaders::ReachShaders;
@@ -1560,8 +1561,8 @@ mod gate {
                 // (`ShieldSettings::showing`), recent and current alike.
                 Feature::Shield => on.forced.push((crate::app::model_preview::gen3::pipeline::SHIELD_DAMAGE.to_owned(), 0.5)),
             }
-            let pictures = shoot(&source, &[(shot.clone(), on.clone()), (shot.clone(), off)]);
-            let (gl_on, gl_off) = (&pictures[0].pixels, &pictures[1].pixels);
+            let pictures = gl_pictures(&source, &[(shot.clone(), on.clone()), (shot.clone(), off)]);
+            let (gl_on, gl_off) = (&pictures[0], &pictures[1]);
             let loaded = shot_frame(&source, &shot, &on);
             let frame = &loaded.frame;
             let switches = ObjectFeatureSwitches {
@@ -1756,8 +1757,8 @@ mod gate {
             eprintln!("NOTE {name} {model}: the eye {eye} units from {focus:?} (scale {:.3})", fit / eye);
             let mut off = on.clone();
             off.dropped.push(GEN3_SCREEN_EFFECTS.to_owned());
-            let pictures = shoot(&source, &[(shot.clone(), on.clone()), (shot.clone(), off)]);
-            let (gl_on, gl_off) = (&pictures[0].pixels, &pictures[1].pixels);
+            let pictures = gl_pictures(&source, &[(shot.clone(), on.clone()), (shot.clone(), off)]);
+            let (gl_on, gl_off) = (&pictures[0], &pictures[1]);
             let loaded = shot_frame(&source, &shot, &on);
             let frame = &loaded.frame;
             let noise = frame.preview.gen3.screen_effects.iter().any(|effect| effect.adds_noise());
@@ -1863,8 +1864,8 @@ mod gate {
             on.focus = Some([0.0, 0.0, 2.0]);
             let mut off = on.clone();
             off.dropped.push(PARTICLES.to_owned());
-            let pictures = shoot(&source, &[(shot.clone(), on.clone()), (shot.clone(), off)]);
-            let (gl_on, gl_off) = (&pictures[0].pixels, &pictures[1].pixels);
+            let pictures = gl_pictures(&source, &[(shot.clone(), on.clone()), (shot.clone(), off)]);
+            let (gl_on, gl_off) = (&pictures[0], &pictures[1]);
             let loaded = shot_frame(&source, &shot, &on);
             let frame = &loaded.frame;
             let switches = ObjectFeatureSwitches { particles: true, ..ObjectFeatureSwitches::default() };
