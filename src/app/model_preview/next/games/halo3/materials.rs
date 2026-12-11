@@ -41,6 +41,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::atmosphere::AtmosphereConstants;
+use super::level_frame::{Fog, Halo3LevelState, Halo3ViewGlobals};
 use super::objects::Halo3ObjectLight;
 
 use blam_tags::bitmap::SubresourceOrder;
@@ -1097,6 +1099,26 @@ pub fn level_global(name: &str, view: &View, light: Option<&Halo3ObjectLight>) -
     }
 }
 
+/// What a level view gives an object draw over [`level_global`], by
+/// uniform name: the seven `v_atmosphere_constant_*` (`atmosphere`, the
+/// constants its render method fogs with: `Halo3LevelState::fog_constants`)
+/// and the view's camera fx exposure (`g_exposure`, `g_alt_exposure` and
+/// their `v_` twins, which the structure's draws read too:
+/// `level_frame::halo3_global`). The game keeps one set of these per view
+/// for every render method; without them an object (and the sky object)
+/// drew unfogged at the fixed exposure.
+pub fn level_view_value(name: &str, globals: &Halo3ViewGlobals, atmosphere: &AtmosphereConstants) -> Option<Gen3Value> {
+    if let Some(n) = name.strip_prefix("v_atmosphere_constant_") {
+        let index = if n == "extra" { 6 } else { n.parse::<usize>().ok()? };
+        return atmosphere.get(index).copied().map(Gen3Value::Floats);
+    }
+    match name {
+        "g_exposure" | "v_exposure" => Some(Gen3Value::Floats(globals.camera_fx.g_exposure())),
+        "g_alt_exposure" | "v_alt_exposure" => Some(Gen3Value::Floats(globals.camera_fx.g_alt_exposure())),
+        _ => None,
+    }
+}
+
 /// One entry's pass and what it reads.
 #[derive(Debug, Clone)]
 struct EntryPass {
@@ -1130,6 +1152,11 @@ pub struct Halo3Material {
     /// passes what `Nodes` holds (`object_frame`'s split): a part's vertices
     /// index its map's slots, and its draw takes those nodes' rows.
     node_maps: Mutex<Option<Arc<Halo3NodeMaps>>>,
+    /// How its render method fogs (`shader flags`; [`Fog::of`]).
+    fog: Fog,
+    /// The level whose view's per-view values (atmosphere, exposure) its
+    /// draws take ([`Self::set_level`]); `None` outside a level.
+    level: Mutex<Option<Arc<Halo3LevelState>>>,
 }
 
 /// Each part's node map, by (mesh, part): slot `k` is model node `map[k]`.
@@ -1330,7 +1357,20 @@ impl Halo3Material {
         if let Some(own) = &self_shadow {
             stages.extend(own.stages().into_iter().cloned());
         }
-        Ok(Self { gen3, passes, stages, object: Mutex::new(None), lights: Mutex::new(None), objects: Mutex::new(None), entries, self_shadow, skipped, node_maps: Mutex::new(None) })
+        Ok(Self {
+            gen3,
+            passes,
+            stages,
+            object: Mutex::new(None),
+            lights: Mutex::new(None),
+            objects: Mutex::new(None),
+            entries,
+            self_shadow,
+            skipped,
+            node_maps: Mutex::new(None),
+            fog: Fog::of(method),
+            level: Mutex::new(None),
+        })
     }
 
     /// Whether it draws as a pre-lighting decal ([`DECAL`]).
@@ -1541,6 +1581,15 @@ impl Halo3Material {
         *self.lights.lock().unwrap_or_else(PoisonError::into_inner) = Some(lights);
     }
 
+    /// The level whose per-view values its draws take: the view's
+    /// atmosphere constants as its render method fogs ([`Fog`]; the game
+    /// sets them for every render method alike,
+    /// `render_method_submit_volatile_per_shader`) and the view's camera fx
+    /// exposure ([`level_view_value`]), over [`level_global`]'s stand-ins.
+    pub fn set_level(&self, state: Arc<Halo3LevelState>) {
+        *self.level.lock().unwrap_or_else(PoisonError::into_inner) = Some(state);
+    }
+
     /// A level's per-object values (by object index, as the draws'
     /// instances name their object through `PickId::object`): each draw of
     /// an object takes its change colours, bounding sphere and function
@@ -1568,7 +1617,20 @@ impl Halo3Material {
         // World to camera, OpenGL's way: its rows are right, up and backward.
         let row = |r: usize| [view.view[0][r], view.view[1][r], view.view[2][r]];
         let (view_matrix, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
-        let globals = self.uniform_names().into_iter().filter_map(|name| level_global(name, view, light).map(|value| (name.to_owned(), value))).collect();
+        let level = self.level.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let fogged = level.as_deref().map(|state| {
+            let globals = state.view();
+            let atmosphere = state.fog_constants(self.fog, &globals);
+            (globals, atmosphere)
+        });
+        let globals = self
+            .uniform_names()
+            .into_iter()
+            .filter_map(|name| {
+                let value = fogged.as_ref().and_then(|(globals, atmosphere)| level_view_value(name, globals, atmosphere));
+                value.or_else(|| level_global(name, view, light)).map(|value| (name.to_owned(), value))
+            })
+            .collect();
         let objects = self.objects.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let own = Halo3LevelObjectState::for_pick(objects.as_deref().unwrap_or(&[]), instance.map(|i| i.pick));
         Arc::new(Halo3ObjectValues {
@@ -2158,6 +2220,28 @@ mod tests {
         assert_eq!(level_global("v_always_true", &view, None), Some(Gen3Value::Integer(1)));
         assert_eq!(level_global("ps_global_viewport_res", &view, None), Some(Gen3Value::Floats([800.0, 600.0, 0.0, 0.0])));
         assert_eq!(level_global("Camera_Position_PS", &view, None), Some(Gen3Value::Floats([1.0, 2.0, 3.0, 0.0])));
+    }
+
+    /// F10-SKYATM: in a level an object draw takes the view's atmosphere
+    /// constants (as its method fogs) and the camera fx exposure, where
+    /// `level_global` alone answers "disabled" and the fixed exposure; any
+    /// other name is left to `level_global`.
+    #[test]
+    fn a_level_view_fogs_and_exposes_object_draws() {
+        use super::super::camera_fx::CameraFxValues;
+        let mut atmosphere = super::super::atmosphere::DISABLED;
+        for (i, c) in atmosphere.iter_mut().enumerate() {
+            *c = [i as f32 + 0.5; 4];
+        }
+        let globals = Halo3ViewGlobals::default();
+        for (name, index) in [("v_atmosphere_constant_0", 0), ("v_atmosphere_constant_1", 1), ("v_atmosphere_constant_5", 5), ("v_atmosphere_constant_extra", 6)] {
+            assert_eq!(level_view_value(name, &globals, &atmosphere), Some(Gen3Value::Floats(atmosphere[index])), "{name}");
+        }
+        assert_eq!(level_global("v_atmosphere_constant_1", &View::default(), None), Some(Gen3Value::Floats([0.0, 0.0, 0.0, -1.0])), "the control: unfogged alone");
+        assert_eq!(level_view_value("g_exposure", &globals, &atmosphere), Some(Gen3Value::Floats(CameraFxValues::default().g_exposure())));
+        assert_eq!(level_view_value("v_alt_exposure", &globals, &atmosphere), Some(Gen3Value::Floats(CameraFxValues::default().g_alt_exposure())));
+        assert_eq!(level_view_value("v_atmosphere_constant_9", &globals, &atmosphere), None);
+        assert_eq!(level_view_value("Camera_Position_PS", &globals, &atmosphere), None);
     }
 
     /// The skinned layout packs its seven attributes in 88 bytes at the fixed

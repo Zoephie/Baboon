@@ -445,7 +445,10 @@ pub fn compose_halo3_layers(
         // Each object's change colours, sphere and device values reach its
         // draws through its instance's pick id (B-5's shared materials).
         let mut meshes = Halo3ObjectMeshes::new(&tag_source, &mut shaders, DepthConvention::Direct, Some(Arc::from(objects.lights.clone())))
-            .with_objects(Halo3LevelObjectState::of(&objects));
+            .with_objects(Halo3LevelObjectState::of(&objects))
+            // Placed objects fog and expose as the level's view does, as the
+            // sky does (every render method's fog, `render_method_submit`).
+            .with_level(Arc::clone(state));
         let mut build = |s: &mut Scene, m: &Halo3ObjectModel, r: &RegionMask| -> Vec<(MeshId, [f32; 12])> { meshes.build(s, m, r) };
         out.placed = halo3_place_object_meshes(&mut scene.scene, &objects, &mut build);
         out.notes.extend(meshes.notes.iter().cloned());
@@ -465,8 +468,14 @@ pub fn compose_halo3_layers(
     let first_material = scene.scene.materials.len();
     let (first_instance, first_mesh) = (scene.scene.instances.len() as u32, scene.scene.meshes.len() as u32);
     {
+        // The sky's render methods fog as their flags say with the view's
+        // atmosphere and draw at the view's exposure, as every render
+        // method does (`render_method_submit_volatile_per_shader`):
+        // riverworld's dome takes `haze_skydome` (setting 1), its blue
+        // (F10-SKYATM).
         let mut meshes = Halo3ObjectMeshes::new(&tag_source, &mut shaders, DepthConvention::Direct, Some(Arc::from(objects.lights.clone())))
-            .with_objects(Halo3LevelObjectState::of(&objects));
+            .with_objects(Halo3LevelObjectState::of(&objects))
+            .with_level(Arc::clone(state));
         let mut build = |s: &mut Scene, m: &Halo3ObjectModel, r: &RegionMask| -> Vec<(MeshId, [f32; 12])> { meshes.build(s, m, r) };
         out.frame.skies = sky::place_sky_objects(&mut scene.scene, &objects, &skies, &mut build);
         out.notes.extend(meshes.notes.iter().map(|n| format!("sky: {n}")));
@@ -1372,6 +1381,60 @@ mod tests {
             println!("riverworld: the sky changes {changed} px of {}; the same frame twice {control} px", SIZE[0] * SIZE[1]);
             assert!(control <= 4, "the same frame twice must agree ({control} px)");
             assert!(changed * 20 >= (SIZE[0] * SIZE[1]) as usize, "the sky must cover the open sky above the spawn ({changed} px)");
+        }
+
+        /// F10-SKYATM's gate: riverworld's sky, drawn alone from the spawn
+        /// looking up (the lead's level shot camera), is the game's blue day
+        /// sky: its dome fogs with its custom setting (`haze_skydome`), whose
+        /// inscatter at sky distance outshines the dome's dark constant
+        /// colour and its stars. Over the pixels the sky covers, the mean
+        /// blue clears the floor and leads red; the control, the same frame
+        /// with every render method unfogged (`set_fog_disabled`), is the
+        /// dark navy night sky below the floor.
+        #[test]
+        fn riverworld_sky_fogs_blue_with_its_custom_setting() {
+            const BLUE_FLOOR: f32 = 110.0;
+            let Some((loaded, gpu)) = kit_level("levels\\multi\\riverworld\\riverworld", "riverworld_sky_fogs_blue_with_its_custom_setting") else { return };
+            let halo3 = loaded.scene.halo3.as_ref().expect("a Halo 3 level");
+            let skies = halo3.frame.skies.clone();
+            let in_sky = |i: u32| skies.iter().any(|(_, r)| r.contains(&i));
+            let mut camera = loaded.start_camera();
+            (camera.position.x, camera.position.y, camera.position.z) = (78.09, -56.76, 2.8);
+            (camera.yaw, camera.pitch) = (-1.32, 0.45);
+            let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+            let empty = shoot(&loaded, gpu, &mut caches, camera, None, &|_| false);
+            let fogged = shoot(&loaded, gpu, &mut caches, camera, None, &in_sky);
+            halo3.state.set_fog_disabled(true);
+            let unfogged = shoot(&loaded, gpu, &mut caches, camera, None, &in_sky);
+            halo3.state.set_fog_disabled(false);
+            let covered: Vec<usize> = fogged
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(empty.as_chunks::<4>().0)
+                .enumerate()
+                .filter(|(_, (a, b))| a != b)
+                .map(|(i, _)| i)
+                .collect();
+            let mean = |shot: &[u8]| -> [f32; 3] {
+                let pixels = shot.as_chunks::<4>().0;
+                let mut sum = [0.0f32; 3];
+                for &i in &covered {
+                    for (s, c) in sum.iter_mut().zip(pixels[i]) {
+                        *s += f32::from(c);
+                    }
+                }
+                sum.map(|s| s / covered.len().max(1) as f32)
+            };
+            let (with, without) = (mean(&fogged), mean(&unfogged));
+            println!(
+                "riverworld sky: {} px covered of {}; mean rgb fogged {with:?}, unfogged {without:?} (floor {BLUE_FLOOR})",
+                covered.len(),
+                SIZE[0] * SIZE[1]
+            );
+            assert!(covered.len() * 4 >= (SIZE[0] * SIZE[1]) as usize, "looking up, the sky fills the picture ({} px)", covered.len());
+            assert!(with[2] >= BLUE_FLOOR && with[2] > with[0], "the fogged sky is bright blue: {with:?}");
+            assert!(without[2] < BLUE_FLOOR, "the control: unfogged, the dome is the dark night sky: {without:?}");
         }
     }
 }

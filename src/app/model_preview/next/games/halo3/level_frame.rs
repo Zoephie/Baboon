@@ -671,12 +671,35 @@ pub struct Halo3LevelState {
     pub single_cluster_atmosphere: bool,
     /// The console's `ssao_enable` the view's camera fx carry (MCC: off).
     pub ssao_console: SsaoConsole,
+    /// A debug switch: every render method drawn unfogged, as `don't fog
+    /// me` draws ([`Self::fog_constants`]); the atmosphere gates' control.
+    fog_disabled: std::sync::atomic::AtomicBool,
 }
 
 impl Halo3LevelState {
     /// The frame's per-view values.
     pub fn view(&self) -> Halo3ViewGlobals {
         self.view.read().map(|v| *v).unwrap_or_default()
+    }
+
+    /// The atmosphere constants a render method fogging as `fog` draws
+    /// with under `globals` ([`Fog`]): the view's, none, or its custom
+    /// setting alone (none past the block or without a skya).
+    pub fn fog_constants(&self, fog: Fog, globals: &Halo3ViewGlobals) -> AtmosphereConstants {
+        if self.fog_disabled.load(Ordering::Relaxed) {
+            return atmosphere::DISABLED;
+        }
+        match fog {
+            Fog::View => globals.atmosphere,
+            Fog::Off => atmosphere::DISABLED,
+            Fog::Custom(index) => usize::try_from(index).ok().and_then(|i| self.custom_fog.get(i).copied()).unwrap_or(atmosphere::DISABLED),
+        }
+    }
+
+    /// Draw every render method unfogged (`true`) or as its flags say
+    /// (`false`, the game): [`Self::fog_constants`]' debug switch.
+    pub fn set_fog_disabled(&self, disabled: bool) {
+        self.fog_disabled.store(disabled, Ordering::Relaxed);
     }
 
     /// The level view's last camera view: what per-view stages (object
@@ -1093,12 +1116,36 @@ pub fn vertex_records(
 // ---------------------------------------------------------------------------
 // Materials
 
-/// How a render method fogs (`render_method.shader flags`, D.3.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Fog {
+/// How a render method fogs (`render_method.shader flags`, D.3.4): before
+/// every entry but `albedo` and `shadow_generate`,
+/// `render_method_submit_volatile_per_shader` (Ares
+/// `render_method_submit.cpp:1818-1834`; MCC `0x18028A3F0`, the same three
+/// branches on `flags & 2`, `flags & 1`) sets the atmosphere constants of
+/// every render method alike: structure, objects and the sky object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Fog {
+    /// `restore_default_atmosphere_constants`: the view's blend.
+    #[default]
     View,
+    /// `don't fog me`: `disable_atmosphere`.
     Off,
+    /// `use custom setting`: `set_atmosphere_constants_by_index(Custom fog
+    /// setting index)`, that setting alone (riverworld's sky: setting 1,
+    /// `haze_skydome`). Tested before `don't fog me`, as the game does.
     Custom(i32),
+}
+
+impl Fog {
+    /// `method`'s fog from its `shader flags`.
+    pub fn of(method: &RenderMethod) -> Self {
+        if method.flags.contains(GlobalRenderMethodFlags::UseCustomSetting) {
+            Fog::Custom(method.custom_fog_setting_index)
+        } else if method.flags.contains(GlobalRenderMethodFlags::DontFogMe) {
+            Fog::Off
+        } else {
+            Fog::View
+        }
+    }
 }
 
 /// One pass of a material, with what it binds.
@@ -1209,17 +1256,7 @@ impl MethodValues<'_> {
             return c.get(n.parse::<usize>().ok()?).copied().map(BlockValue::vec4);
         }
         if name.starts_with("v_atmosphere_constant_") {
-            let mut fogged = *globals;
-            match self.fog {
-                Fog::View => {}
-                Fog::Off => fogged.atmosphere = atmosphere::DISABLED,
-                Fog::Custom(index) => {
-                    fogged.atmosphere = usize::try_from(index)
-                        .ok()
-                        .and_then(|i| self.state.custom_fog.get(i).copied())
-                        .unwrap_or(atmosphere::DISABLED);
-                }
-            }
+            let fogged = Halo3ViewGlobals { atmosphere: self.state.fog_constants(self.fog, globals), ..*globals };
             return halo3_global(name, view, &fogged);
         }
         halo3_global(name, view, globals)
@@ -1611,13 +1648,7 @@ fn resolve_method(reader: &TagReader, shaders: &mut Halo3Shaders, what: &str, me
         .ok_or_else(|| format!("{what}: {} has no shader source", method.definition_path))?;
     let resolved = ResolvedRenderMethod::resolve(method, &rmdf, |path| reader.render_method_option(path).map(|o| (*o).clone()));
     let (params, bitmaps, dynamic) = method_parameters(method, &resolved);
-    let fog = if method.flags.contains(GlobalRenderMethodFlags::UseCustomSetting) {
-        Fog::Custom(method.custom_fog_setting_index)
-    } else if method.flags.contains(GlobalRenderMethodFlags::DontFogMe) {
-        Fog::Off
-    } else {
-        Fog::View
-    };
+    let fog = Fog::of(method);
     let sort_layer = match method.sort_layer.get() {
         GlobalSortLayer::PrePass => SortLayer::PRE,
         GlobalSortLayer::PostPass => SortLayer::POST,
@@ -2157,6 +2188,49 @@ mod tests {
         assert_eq!(halo3_global("v_atmosphere_constant_extra", &view, &g), Some(BlockValue::vec4([0.0; 4])));
         assert_eq!(halo3_global("actually_calc_albedo", &view, &g), Some(BlockValue::Int(1)));
         assert_eq!(halo3_global("no_such_uniform", &view, &g), None);
+    }
+
+    /// F10-SKYATM: a render method's fog (`render_method_submit_volatile_per_shader`):
+    /// the view's constants, none for `don't fog me`, its custom setting
+    /// alone for `use custom setting` (none past the block); the debug
+    /// switch unfogs them all. The view's set and the custom set differ, so
+    /// each branch is seen.
+    #[test]
+    fn fog_constants_follow_the_method_flags() {
+        let setting = |rayleigh: f32| atmosphere::AtmosphereValues {
+            enabled: true,
+            override_sun: true,
+            pitch: 45.0,
+            intensity: 5.0,
+            color: [1.0; 3],
+            rayleigh_height: 150.0,
+            mie_height: 5.0,
+            max_fog_thickness: 65536.0,
+            beta_m: [rayleigh; 3],
+            beta_p: [0.002; 3],
+            beta_m_theta: [rayleigh * 0.06; 3],
+            beta_p_theta: [0.0005; 3],
+            ..Default::default()
+        };
+        let level = LevelAtmosphere { search_radius: 25.0, falloff_start: 5.0, falloff_power: 2.0, settings: vec![setting(0.0007), setting(0.0015)], ..Default::default() };
+        let state = Halo3LevelState {
+            custom_fog: (0..2).map(|i| atmosphere::custom_constants(&level, i, None)).collect(),
+            atmosphere: Some(level.clone()),
+            ..Default::default()
+        };
+        let globals = Halo3ViewGlobals { atmosphere: atmosphere::view_constants(&level, Some(0), None), ..Halo3ViewGlobals::default() };
+        assert_eq!(state.fog_constants(Fog::View, &globals), globals.atmosphere);
+        assert_eq!(state.fog_constants(Fog::Off, &globals), atmosphere::DISABLED);
+        assert_eq!(state.fog_constants(Fog::Custom(1), &globals), state.custom_fog[1]);
+        assert_ne!(state.custom_fog[1], globals.atmosphere, "the custom setting is not the view's");
+        assert_eq!(state.fog_constants(Fog::Custom(2), &globals), atmosphere::DISABLED, "past the block");
+        assert_eq!(state.fog_constants(Fog::Custom(-1), &globals), atmosphere::DISABLED);
+        state.set_fog_disabled(true);
+        for fog in [Fog::View, Fog::Custom(1)] {
+            assert_eq!(state.fog_constants(fog, &globals), atmosphere::DISABLED, "{fog:?} under the switch");
+        }
+        state.set_fog_disabled(false);
+        assert_eq!(state.fog_constants(Fog::Custom(1), &globals), state.custom_fog[1]);
     }
 
     /// The vertex layouts sit at the emitter's fixed locations, and records

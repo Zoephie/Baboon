@@ -766,6 +766,9 @@ pub struct Halo3ObjectMeshes<'a> {
     lights: Option<Arc<[Halo3ObjectLight]>>,
     /// Per level object, its draws' own values ([`Self::with_objects`]).
     objects: Option<Arc<[super::materials::Halo3LevelObjectState]>>,
+    /// The level view whose atmosphere and exposure the materials take
+    /// ([`Self::with_level`]); none in the object view.
+    level: Option<Arc<super::level_frame::Halo3LevelState>>,
     names: Option<std::rc::Rc<crate::core::format::TagNameIndex>>,
     /// Each render model loaded, by path (once, whatever masks its
     /// placements draw), or `None` where it did not load.
@@ -836,6 +839,7 @@ impl<'a> Halo3ObjectMeshes<'a> {
             depth,
             lights,
             objects: None,
+            level: None,
             names: None,
             models: HashMap::new(),
             materials: HashMap::new(),
@@ -850,6 +854,13 @@ impl<'a> Halo3ObjectMeshes<'a> {
     /// sphere and function values from `objects` (by object index).
     pub fn with_objects(mut self, objects: Arc<[super::materials::Halo3LevelObjectState]>) -> Self {
         self.objects = Some(objects);
+        self
+    }
+
+    /// Every material built takes the level view's atmosphere (as its
+    /// method fogs) and exposure (`Halo3Material::set_level`).
+    pub fn with_level(mut self, state: Arc<super::level_frame::Halo3LevelState>) -> Self {
+        self.level = Some(state);
         self
     }
 
@@ -944,6 +955,9 @@ impl<'a> Halo3ObjectMeshes<'a> {
                     }
                     if let Some(objects) = &self.objects {
                         made.set_objects(Arc::clone(objects));
+                    }
+                    if let Some(level) = &self.level {
+                        made.set_level(Arc::clone(level));
                     }
                     let blended = made.blended();
                     scene.materials.push(MaterialEntry { passes: Arc::new(made) });
