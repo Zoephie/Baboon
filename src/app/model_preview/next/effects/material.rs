@@ -202,7 +202,8 @@ impl MaterialPasses for ParticleMaterial {
 // ---------------------------------------------------------------- maps
 
 /// A map as `upload_image_linear` uploads it: its texels' format, its stored
-/// levels where every one is whole, else a generated chain.
+/// levels (MIP-RULE), and only for an image no bitmap stores a generated
+/// chain.
 struct FlatImageSource {
     image: Arc<Image>,
     texels: ImageTexels,
@@ -227,9 +228,9 @@ fn texel_bytes(rgba: &[u8], texels: ImageTexels) -> Vec<u8> {
     }
 }
 
-/// `rgba` and its levels as one chain: `stored` where given, else
-/// `glGenerateMipmap`'s box filter down to 1×1 (the Halo 3 materials'
-/// `next_level`).
+/// `rgba` and its levels as one chain: `stored` where given, else (an
+/// image no bitmap stores) a box filter down to 1×1 (the Halo 3
+/// materials' `next_level`).
 fn chain(rgba: &[u8], width: usize, height: usize, stored: Option<Vec<&[u8]>>, texels: ImageTexels) -> (Vec<u8>, u32) {
     let mut bytes = texel_bytes(rgba, texels);
     let mut mips = 1;
@@ -261,8 +262,13 @@ impl TextureSource for FlatImageSource {
         if !self.image.whole() {
             return Err("an image short of its size".to_owned());
         }
-        let stored = self.mips.as_deref().filter(|mips| mips.iter().all(Image::whole)).map(|mips| {
-            mips.iter().filter_map(|mip| if let Image::Flat(mip) = mip { Some(mip.rgba.as_slice()) } else { None }).collect()
+        // MIP-RULE: the levels the bitmap stores (`mips`, else its decode's,
+        // `materials::stored_levels`) up to one cut short, as
+        // `upload_image_linear` takes them; a chain only for an image no
+        // bitmap stores.
+        let levels = crate::app::model_preview::gl::texture::upload_levels(&self.image, self.mips.as_deref());
+        let stored = levels.as_deref().map(|mips| {
+            mips.iter().filter_map(|mip| if let Image::Flat(mip) = mip { Some(&mip.rgba[..mip.width * mip.height * 4]) } else { None }).collect()
         });
         let (bytes, mips) = chain(&image.rgba, image.width, image.height, stored, self.texels);
         Ok(OwnedTexture::Raw {

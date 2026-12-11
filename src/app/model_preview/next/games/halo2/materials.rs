@@ -334,9 +334,9 @@ fn chain(rgba: &[u8], width: usize, height: usize, ties: MipTies) -> (Vec<u8>, u
     (bytes, mips)
 }
 
-/// A volume's levels to 1×1×1 (SW-H2CE), for a volume whose bitmap's
-/// levels are not known (Halo CE's; a Halo 2 volume takes its stored ones,
-/// SH-GAME), as the GL preview has them:
+/// A volume's levels to 1×1×1 (SW-H2CE), for a volume no bitmap stores
+/// (MIP-RULE: a bitmap's volume, Halo 2's or Halo CE's, takes its stored
+/// levels), as the GL preview has them:
 /// `upload_image_linear` uploads a volume's top alone and asks GL for the
 /// rest (`finish(TEXTURE_3D, true)`: `glGenerateMipmap`, sampled
 /// `LINEAR_MIPMAP_LINEAR`). Each texel the mean of its 2×2×2 block, an odd
@@ -431,9 +431,10 @@ fn top_and_levels(top: &[u8], width: usize, height: usize, stored: Option<Vec<&[
 }
 
 /// A decoded map, as `upload_dx9_image` uploads it: linear texels, the
-/// levels its bitmap stores (`mips`, from `h2_stored_mips`, a volume's
-/// too), else a generated chain (a volume's by [`volume_chain`], as GL
-/// generates it).
+/// levels its bitmap stores (`mips`, from `h2_stored_mips`, else the ones
+/// its decode registered, `materials::stored_levels`; a volume's too), and
+/// only for an image no bitmap stores a generated chain (a volume's by
+/// [`volume_chain`], as GL generates it).
 struct H2ImageSource {
     image: Arc<Image>,
     mips: Option<Arc<[Image]>>,
@@ -447,7 +448,11 @@ impl TextureSource for H2ImageSource {
         }
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let order = SubresourceOrder::ChainMajor;
-        let stored = self.mips.as_deref();
+        // MIP-RULE: the levels the bitmap stores (`mips`, else its decode's)
+        // up to one cut short, as `upload_dx9_image` takes them; a chain only
+        // for an image no bitmap stores.
+        let levels = crate::app::model_preview::gl::texture::upload_levels(&self.image, self.mips.as_deref());
+        let stored = levels.as_deref();
         Ok(match &*self.image {
             Image::Flat(image) => {
                 let levels = stored.and_then(stored_flat_levels);
@@ -456,7 +461,7 @@ impl TextureSource for H2ImageSource {
             }
             Image::Cube { size, faces } => {
                 let (mut bytes, mut mips) = (Vec::new(), 1);
-                // Every face's levels, or none: one face cut short generates all six.
+                // Every face's levels, or none (already whole cube levels).
                 let whole = stored.is_some_and(|stored| (0..6).all(|face| stored_face_levels(stored, face).is_some()));
                 for face in CUBE_STORAGE_ORDER {
                     let levels = stored.filter(|_| whole).and_then(|stored| stored_face_levels(stored, face));
@@ -1103,8 +1108,9 @@ mod tests {
 
     /// SH-GAME: a volume whose bitmap stores its levels (`h2_stored_mips`:
     /// the shields' `plasma_shield_noise`) loads those, level for level, as
-    /// the game creates it and the GL preview uploads it. The control: one
-    /// stored level cut short is no chain, and `volume_chain` stands in.
+    /// the game creates it and the GL preview uploads it. The control
+    /// (MIP-RULE): a stored level cut short ends the levels there, and no
+    /// `volume_chain` stands in: the first cut short leaves the top alone.
     #[test]
     fn a_volume_loads_its_stored_levels() {
         let top: Vec<u8> = (0..16u8).flat_map(|at| [at * 10, 0, 255, 3]).collect();
@@ -1124,14 +1130,18 @@ mod tests {
         let short = Image::Volume { width: 2, height: 1, depth: 1, rgba: vec![77; 4] };
         let cut: Arc<[Image]> = Arc::from(vec![short, level(1, 1, 1, 9)]);
         match (H2ImageSource { image, mips: Some(cut), ties: MipTies::Up }).load().unwrap() {
-            OwnedTexture::Raw { bytes, .. } => assert_eq!(bytes, volume_chain(&top, 4, 2, 2).0),
+            OwnedTexture::Raw { bytes, mips, .. } => {
+                assert_eq!((mips, &bytes), (1, &top), "the top alone");
+                assert_ne!(bytes, volume_chain(&top, 4, 2, 2).0, "no generated chain");
+            }
             OwnedTexture::Bitmap { .. } => panic!("raw"),
         }
     }
 
     /// A map with stored levels loads them after its top, level for level
     /// (a cube each face's, in storage order); one stored without mips
-    /// loads its top alone; with none known, the generated chain, which is
+    /// loads its top alone; an image no bitmap stores (none given, none
+    /// registered) the generated chain, which is
     /// `gl::texture::generated_mips`' (the GL preview's). The control: the
     /// stored chain is not the generated one.
     #[test]
@@ -1168,9 +1178,10 @@ mod tests {
         let face = |at: usize| bytes[at * 20..at * 20 + 20].to_vec();
         // Storage face 1 is the image's face 2 (+Y).
         assert_eq!(face(1), [vec![2u8; 16], vec![102u8; 4]].concat());
-        // A stored level of the wrong shape is no chain: generated instead.
+        // MIP-RULE: a stored level of the wrong shape ends the levels; no
+        // chain is generated for a bitmap's map.
         let (mips, fallback) = load(cube(2, 0), Some(Arc::from(vec![flat(vec![99; 4], 1)])));
-        assert_eq!((mips, &fallback[16..20]), (2, &[0u8; 4][..]), "face 0's own mean");
+        assert_eq!((mips, fallback.len()), (1, 6 * 16), "each face's top alone");
     }
 
     /// Members land at their offsets past the header; arrays on their

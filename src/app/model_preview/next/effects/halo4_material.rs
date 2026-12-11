@@ -374,8 +374,8 @@ fn texel_bytes(rgba: &[u8], texels: ImageTexels) -> Vec<u8> {
 }
 
 /// `rgba` and its chain down to 1×1 by `mip_below` (`(sum + 2) / 4` of the
-/// decode's bytes: the one CPU rule both renderers build a chain by where a
-/// bitmap stores none, never the driver's `glGenerateMipmap`), each level
+/// decode's bytes: the one CPU rule both renderers build a chain by for an
+/// image no bitmap stores, never the driver's `glGenerateMipmap`), each level
 /// converted as its texels upload, appended to `out`; the levels made.
 fn generated_chain(rgba: &[u8], width: usize, height: usize, texels: ImageTexels, out: &mut Vec<u8>) -> u32 {
     out.extend(texel_bytes(rgba, texels));
@@ -389,23 +389,24 @@ fn generated_chain(rgba: &[u8], width: usize, height: usize, texels: ImageTexels
     mips
 }
 
-/// `top` and its stored `levels` (each whole and flat) appended to `out` as
-/// its texels upload; `None` (nothing appended) where any level is not.
-fn stored_chain(top: &[u8], levels: &[Image], texels: ImageTexels, out: &mut Vec<u8>) -> Option<u32> {
-    let flats: Vec<&[u8]> = levels.iter().map(|level| if let Image::Flat(flat) = level { level.whole().then_some(flat.rgba.as_slice()) } else { None }).collect::<Option<_>>()?;
+/// `top` and the first `count` of its stored `levels` (whole flats, cut by
+/// `gl::texture::whole_levels`) appended to `out` as its texels upload.
+fn stored_chain(top: &[u8], levels: &[Image], count: usize, texels: ImageTexels, out: &mut Vec<u8>) {
     out.extend(texel_bytes(top, texels));
-    for level in &flats {
-        out.extend(texel_bytes(level, texels));
+    for level in levels.iter().take(count) {
+        if let Image::Flat(flat) = level {
+            out.extend(texel_bytes(&flat.rgba[..flat.width * flat.height * 4], texels));
+        }
     }
-    Some(1 + flats.len() as u32)
 }
 
 /// A sampler's map as the GL preview's effect upload makes it
 /// (`H4EffectGl::texture`): one flat image, or every image of the bitmap as
 /// the layers of an array (`upload_array`: all of the first's size). Its
-/// levels are the bitmap's stored ones where it has them (a flat image, or
-/// an array of one layer: `mips` are image 0's), else `mip_below`'s chain
-/// (`generated_chain`). The GL side must take the same levels (the FX-4
+/// levels are the bitmap's stored ones (MIP-RULE: image 0's `mips`, each
+/// layer's registered decode levels, as many as all layers have), and
+/// `mip_below`'s chain (`generated_chain`) only for images no bitmap
+/// stores. The GL side must take the same levels (the FX-4
 /// lead line for `H4EffectGl::texture` / `upload_array`): its
 /// `glGenerateMipmap` chain made the gate's smoke 1.5 steps darker.
 struct EffectMap {
@@ -435,9 +436,28 @@ impl TextureSource for EffectMap {
             return Err("an effect map's images are not whole and of one size".to_owned());
         }
         let mut bytes = Vec::new();
-        let stored = self.mips.as_deref().filter(|_| flats.len() == 1).and_then(|levels| stored_chain(&first.rgba, levels, self.texels, &mut bytes));
-        let mips = match stored {
-            Some(levels) => levels,
+        // MIP-RULE: each layer's stored levels (a lone layer's `mips`, else what
+        // each decode registered, `materials::stored_levels`), as many as
+        // every layer has whole: an array has one level count. A chain only
+        // where a layer is an image no bitmap stores.
+        let levels: Option<Vec<_>> = self
+            .layers
+            .iter()
+            .enumerate()
+            .map(|(at, image)| {
+                // `mips` are `image`'s, which is a layer only alone.
+                let given = if at == 0 && self.layers.len() == 1 { self.mips.as_deref() } else { None };
+                crate::app::model_preview::gl::texture::upload_levels(image, given)
+            })
+            .collect();
+        let mips = match levels {
+            Some(levels) => {
+                let count = levels.iter().map(|levels| levels.len()).min().unwrap_or(0);
+                for (flat, levels) in flats.iter().zip(&levels) {
+                    stored_chain(&flat.rgba, levels, count, self.texels, &mut bytes);
+                }
+                1 + count as u32
+            }
             None => flats.iter().fold(1, |_, flat| generated_chain(&flat.rgba, width, height, self.texels, &mut bytes)),
         };
         let kind = if self.array { TextureKind::D2Array(flats.len() as u32) } else { TextureKind::D2 };

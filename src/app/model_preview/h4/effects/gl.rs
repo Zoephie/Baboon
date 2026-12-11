@@ -255,11 +255,12 @@ impl H4EffectGl {
             .iter()
             .find(|texture| texture.uniform == uniform);
         let uploaded = texture.and_then(|texture| unsafe {
-            // The bitmap's stored levels, else `mip_below`'s chain (the wgpu
-            // side's rule), never the driver's.
-            let stored = texture.mips.as_deref().filter(|mips| mips.iter().all(Image::whole));
-            let levels: Option<std::borrow::Cow<'_, [Image]>> = match stored {
-                Some(mips) => Some(std::borrow::Cow::Borrowed(mips)),
+            // MIP-RULE: the bitmap's stored levels (its `mips`, else its
+            // decode's), up to one cut short; `mip_below`'s chain (the wgpu
+            // side's rule) only for an image no bitmap stores, never the
+            // driver's.
+            let levels = match crate::app::model_preview::gl::texture::upload_levels(&texture.image, texture.mips.as_deref()) {
+                Some(levels) => Some(levels),
                 None => crate::app::model_preview::gl::texture::generated_mips(&texture.image).map(std::borrow::Cow::Owned),
             };
             if kind == TextureKind::FlatArray {
@@ -652,18 +653,27 @@ unsafe fn upload_array(
         return None;
     }
     let (format, kind) = gl_format(texels);
-    // Each level's layers: image 0's stored levels for one layer, else
-    // `mip_below`'s chain per layer (the wgpu side's rule), never the driver's.
-    let stored = mips.filter(|levels| flats.len() == 1 && levels.iter().all(|level| level.whole() && matches!(level, Image::Flat(_))));
+    // MIP-RULE: each layer's stored levels (a lone layer's `mips`, else
+    // what each decode registered), as many as every layer has whole: an
+    // array has one level count, and `EffectMap` takes the same.
+    // `mip_below`'s chain per layer (the wgpu side's rule) only where a
+    // layer is an image no bitmap stores, never the driver's.
+    let given = |at: usize| if at == 0 && layers.len() == 1 { mips } else { None };
+    let stored: Option<Vec<_>> = layers
+        .iter()
+        .enumerate()
+        .map(|(at, image)| crate::app::model_preview::gl::texture::upload_levels(image, given(at)))
+        .collect();
+    let count = stored.as_ref().map(|levels| levels.iter().map(|levels| levels.len()).min().unwrap_or(0));
     let mut chains: Vec<Vec<(Vec<u8>, usize, usize)>> = Vec::with_capacity(flats.len());
-    for image in &flats {
+    for (at, image) in flats.iter().enumerate() {
         let mut chain = vec![(image.rgba.to_vec(), width, height)];
-        match stored {
-            Some(levels) => chain.extend(levels.iter().filter_map(|level| match level {
-                Image::Flat(level) => Some((level.rgba.to_vec(), level.width, level.height)),
+        match (&stored, count) {
+            (Some(stored), Some(count)) => chain.extend(stored[at].iter().take(count).filter_map(|level| match level {
+                Image::Flat(level) => Some((level.rgba[..level.width * level.height * 4].to_vec(), level.width, level.height)),
                 _ => None,
             })),
-            None => {
+            _ => {
                 while let Some(next) = chain
                     .last()
                     .filter(|(_, w, h)| *w > 1 || *h > 1)

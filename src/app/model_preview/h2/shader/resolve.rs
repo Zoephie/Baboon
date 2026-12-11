@@ -15,7 +15,6 @@ use crate::app::model_preview::h2::shader::{
     H2Map, h2_pass_needs_frame_texture, prepare_draw_pass_stored, resolve_h2_layer_passes,
 };
 use crate::app::model_preview::common::image::Image;
-use crate::app::model_preview::materials::TextureImage;
 use crate::core::shader_translate::SamplerKind;
 use super::template::Dx9ParameterValue;
 use std::collections::HashMap;
@@ -521,98 +520,28 @@ pub(in crate::app::model_preview) fn cached_h2_map(
 /// the game samples, since it generates no mips at load (a Halo 2 bitmap's
 /// `processed pixel data` holds `mipmap count` levels past the top, and the
 /// kit's are whole chains: masterchief's 512² maps 9, `metal_dirty`'s 128²
-/// 7, the 64² armor cube 6, the cube's levels lying level-major). Empty for a
+/// 7, the 64² armor cube 6, the cube's levels lying level-major; a volume's
+/// too, SH-GAME: `halo2_tag_test` 0x90AEE0 creates the shields'
+/// `plasma_shield_noise` at its `mipmap count` + 1 levels). Empty for a
 /// bitmap built without mips (`mipmap count` 0), which the game samples at
 /// its one level however small it draws.
 ///
-/// A map decoded below its tag's size (`decode_thumbnail` takes the largest
-/// level within `MAX_TEXTURE_EDGE`) continues from the level it is. `None`
-/// where the stored levels would not continue `image` (a cube or volume not
-/// at its tag's size, a level that does not decode at its size): both
-/// renderers then build a chain (`gl::texture::generated_mips`', a volume's
-/// `volume_chain` / `glGenerateMipmap`). A volume's stored levels are read
-/// too (SH-GAME), as the game samples them.
+/// MIP-RULE: `materials::bitmap_stored_levels` reads them (or a flat's
+/// decode registered them): a map decoded below its tag's size continues
+/// from the level it is, and stored levels that cannot continue `image` (a
+/// cube or volume not at its tag's size) or a level that does not decode
+/// end the levels, where before both renderers generated a chain. `None`
+/// only where the tag does not load.
 pub(in crate::app::model_preview) fn h2_stored_mips(
     reader: &TagReader,
     path: &str,
     image: &Image,
 ) -> Option<Arc<[Image]>> {
     let tag = reader.load(path, "bitmap", *b"bitm").ok()?;
-    let bitmap = blam_tags::bitmap::Bitmap::new(&tag).ok()?;
-    let stored = bitmap.image(0)?;
-    let (width, height, levels) = (stored.width(), stored.height(), stored.mipmap_levels().max(1));
-    let side = |size: u32, level: u32| (size >> level).max(1) as usize;
-    let mips: Option<Vec<Image>> = match image {
-        Image::Flat(top) if !stored.is_cube() && !stored.is_volume() => {
-            let first = (0..levels).find(|&level| side(width, level) == top.width && side(height, level) == top.height)?;
-            (first + 1..levels)
-                .map(|level| {
-                    let data = crate::app::editor::build_bitmap_preview(&tag, 0, level as usize).ok()?;
-                    let (width, height) = (side(width, level), side(height, level));
-                    let texels = width * height * 4;
-                    let fits = data.width as usize == width && data.height as usize == height && data.rgba.len() >= texels;
-                    fits.then(|| {
-                        let mut rgba = data.rgba;
-                        rgba.truncate(texels);
-                        Image::Flat(TextureImage {
-                            rgba: rgba.into(),
-                            width,
-                            height,
-                            repeat_x: top.repeat_x,
-                            repeat_y: top.repeat_y,
-                            scale: top.scale,
-                        })
-                    })
-                })
-                .collect()
-        }
-        Image::Cube { size, .. } if stored.is_cube() && *size == width as usize => {
-            let format = stored.format().ok()?;
-            (1..levels)
-                .map(|level| {
-                    let edge = side(width, level);
-                    let face = |face: u32| {
-                        let data = stored.cube_face_level_bytes(level, face).ok()?;
-                        blam_tags::bitmap::decode::decode_to_rgba8(format, edge as u32, edge as u32, data, bitmap.p8_palette()).ok()
-                    };
-                    let faces = [face(0)?, face(1)?, face(2)?, face(3)?, face(4)?, face(5)?];
-                    Some(Image::Cube { size: edge, faces })
-                })
-                .collect()
-        }
-        // A volume's levels lie level-major, each its slices one after
-        // another (`volume_level_bytes`). SH-GAME: the shields'
-        // `rasterizer\plasma_shield_noise` (32³ a8y8, `mipmap count` 5, its
-        // 74,898 bytes the whole chain) is created at its stored levels
-        // (`halo2_tag_test` 0x90AEE0: `CreateTexture3D`, `MipLevels` the
-        // bitmap's count + 1) and sampled across them trilinear (its pass
-        // names no filter state, so the shader compiler 0x6DD230 takes
-        // table 0xCC1DA4's row for no extern: −1, linear, for mag, min and
-        // mip alike). Before, both renderers generated a chain.
-        Image::Volume { width: top_width, height: top_height, depth: top_depth, .. }
-            if stored.is_volume()
-                && *top_width == width as usize
-                && *top_height == height as usize
-                && *top_depth == stored.depth() as usize =>
-        {
-            let format = stored.format().ok()?;
-            let depth = stored.depth();
-            (1..levels)
-                .map(|level| {
-                    let (width, height, depth) = (side(width, level), side(height, level), side(depth, level));
-                    let mut rgba = Vec::with_capacity(width * height * depth * 4);
-                    for slice in 0..depth as u32 {
-                        let data = stored.volume_level_bytes(level, slice).ok()?;
-                        let texels = blam_tags::bitmap::decode::decode_to_rgba8(format, width as u32, height as u32, data, bitmap.p8_palette()).ok()?;
-                        rgba.extend(texels);
-                    }
-                    Some(Image::Volume { width, height, depth, rgba })
-                })
-                .collect()
-        }
-        _ => None,
-    };
-    mips.map(Arc::from)
+    Some(
+        crate::app::model_preview::materials::stored_levels(image)
+            .unwrap_or_else(|| crate::app::model_preview::materials::bitmap_stored_levels(&tag, 0, image)),
+    )
 }
 
 #[cfg(test)]
@@ -671,7 +600,7 @@ mod stored_mip_tests {
     /// carries its 5 stored levels (16³ down to 1³, each a whole volume), as
     /// the game creates and samples it. The control: a decode that is not at
     /// the tag's size (a depth of 16) is not continued by them, and reads
-    /// none, so both renderers fall back to a chain of their own.
+    /// none: one level (MIP-RULE: never a generated chain).
     #[test]
     fn the_shield_noise_volume_carries_its_stored_levels() {
         let Some(source) = kit_source(GameId::Halo2) else {
@@ -698,6 +627,6 @@ mod stored_mip_tests {
             panic!("the noise decodes as a volume");
         };
         let half = Image::Volume { width: *width, height: *height, depth: 16, rgba: rgba[..width * height * 16 * 4].to_vec() };
-        assert!(h2_stored_mips(&reader, path, &half).is_none());
+        assert_eq!(h2_stored_mips(&reader, path, &half).map(|mips| mips.len()), Some(0));
     }
 }

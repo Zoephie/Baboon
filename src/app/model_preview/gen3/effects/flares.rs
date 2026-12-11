@@ -225,13 +225,16 @@ pub(in crate::app::model_preview) fn read_h3_flare(
     let curves = curve("radius curve")
         .zip(curve("brightness curve"))
         .map(|(radius, brightness)| ScaleFlareCurves { radius, brightness });
-    // Reach's inner scale is a real fraction; Halo 3's an enum.
-    let inner = match curves {
-        Some(_) => FlareInner::Fraction(
+    // Reach's inner scale is a real fraction; Halo 3's an enum, which Ares
+    // `render_lens_flares.cpp` divides the radius by 2^n with. Halo 3 MCC
+    // flares carry Reach-style curves too, so the field's own type decides,
+    // not the curves.
+    let inner = match root.read_enum_option("occlusion inner radius scale") {
+        Some(_) => FlareInner::Halved(occlusion_inner_scale(root).unwrap_or(1.0)),
+        None => FlareInner::Fraction(
             root.read_real("occlusion inner radius scale")
                 .unwrap_or(1.0),
         ),
-        None => FlareInner::Halved(occlusion_inner_scale(root).unwrap_or(1.0)),
     };
     let color = reflection.read_rgb("color");
     let fade = |name: &str| root.read_real(name).unwrap_or(0.0);
@@ -910,6 +913,16 @@ mod tests {
                 "{:?}",
                 flare.inner
             );
+            // A Halo 3 flare with Reach-style curves still halves: the
+            // field is an enum there (the sentinel constructor's eye).
+            let curved = "objects\\characters\\sentinel_constructor\\fx\\eyelight";
+            let flare = read_h3_flare(
+                &crate::app::model_preview::load::TagReader::new(&halo3),
+                curved,
+            )
+            .unwrap();
+            println!("{curved}: curves {}", flare.curves.is_some());
+            assert!(matches!(flare.inner, FlareInner::Halved(_)), "{:?}", flare.inner);
         }
     }
 

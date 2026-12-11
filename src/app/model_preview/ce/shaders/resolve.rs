@@ -6,7 +6,7 @@ use super::{
 use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer, Dx9TextureSource};
 use crate::app::model_preview::materials::{
     DetailComposition, DetailFunction, MaterialTextures, ResolveCaches, SlotBitmap, TextureSlot,
-    cached_bitmap, decode_image,
+    cached_bitmap, decode_game_image,
 };
 use crate::app::model_preview::common::image::Image;
 use blam_tags::TagFile;
@@ -285,7 +285,7 @@ fn cached_dx9_image(
 ) -> Option<Arc<Image>> {
     images
         .entry((path.to_owned(), kind, index))
-        .or_insert_with(|| decode_image(reader, path, kind, index).map(Arc::new))
+        .or_insert_with(|| decode_game_image(reader, path, kind, index))
         .clone()
 }
 

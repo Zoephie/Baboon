@@ -292,7 +292,7 @@ pub fn pass_state(pass: &Dx9DrawPass, show_backfaces: bool) -> PassState {
 }
 
 /// `rgba` and its chain to 1 × 1, as `generate_mipmap` makes it (a box
-/// filter: Halo 3's `next_level`).
+/// filter: Halo 3's `next_level`), for an image no bitmap stores.
 fn chain(rgba: &[u8], width: usize, height: usize) -> (Vec<u8>, u32) {
     let mut bytes = rgba.to_vec();
     let mut mips = 1;
@@ -306,8 +306,24 @@ fn chain(rgba: &[u8], width: usize, height: usize) -> (Vec<u8>, u32) {
     (bytes, mips)
 }
 
-/// A decoded map as the GL preview uploads a dx9 pass's (`upload_image`:
-/// linear texels, a generated chain, a volume's too: `upload_dx9_image`).
+/// `top` (`texels` bytes of it) and the bytes of each stored level after it.
+fn stored_chain<'a>(top: &[u8], texels: usize, levels: impl Iterator<Item = &'a [u8]>) -> (Vec<u8>, u32) {
+    let mut bytes = top[..texels].to_vec();
+    let mut mips = 1;
+    for level in levels {
+        bytes.extend_from_slice(level);
+        mips += 1;
+    }
+    (bytes, mips)
+}
+
+/// A decoded map as the GL preview uploads a dx9 pass's
+/// (`upload_dx9_image`: linear texels). MIP-RULE: a bitmap's decode goes
+/// up with the levels its bitmap stores (`materials::stored_levels`, one
+/// level for `mipmap count` 0), as Halo CE's classic upload creates it
+/// (`hcex_tex_2d_copytohw` 0x823F0478: `pctCreate(.., mipmap count + 1)`);
+/// only an image no bitmap stores gets a generated chain (a volume's by
+/// `volume_chain`).
 pub(in crate::app::model_preview) struct CeImageSource {
     pub image: Arc<Image>,
 }
@@ -319,16 +335,31 @@ impl TextureSource for CeImageSource {
         }
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let order = SubresourceOrder::ChainMajor;
+        let levels = crate::app::model_preview::gl::texture::upload_levels(&self.image, None);
+        let stored = levels.as_deref();
         match &*self.image {
             Image::Flat(flat) => {
-                let (bytes, mips) = chain(&flat.rgba, flat.width, flat.height);
+                let texels = flat.width * flat.height * 4;
+                let (bytes, mips) = match stored {
+                    Some(levels) => stored_chain(&flat.rgba, texels, levels.iter().filter_map(|level| match level {
+                        Image::Flat(level) => Some(&level.rgba[..level.width * level.height * 4]),
+                        _ => None,
+                    })),
+                    None => chain(&flat.rgba, flat.width, flat.height),
+                };
                 Ok(OwnedTexture::Raw { format, kind: TextureKind::D2, width: flat.width as u32, height: flat.height as u32, mips, order, bytes })
             }
             Image::Cube { size, faces } => {
                 let mut bytes = Vec::new();
                 let mut mips = 1;
                 for face in CUBE_STORAGE_ORDER {
-                    let (face_bytes, face_mips) = chain(&faces[face], *size, *size);
+                    let (face_bytes, face_mips) = match stored {
+                        Some(levels) => stored_chain(&faces[face], size * size * 4, levels.iter().filter_map(|level| match level {
+                            Image::Cube { size, faces } => Some(&faces[face][..size * size * 4]),
+                            _ => None,
+                        })),
+                        None => chain(&faces[face], *size, *size),
+                    };
                     bytes.extend(face_bytes);
                     mips = face_mips;
                 }
@@ -336,9 +367,15 @@ impl TextureSource for CeImageSource {
                 Ok(OwnedTexture::Raw { format, kind: TextureKind::Cube, width: side, height: side, mips, order, bytes })
             }
             Image::Volume { width, height, depth, rgba } => {
-                // `upload_dx9_image` → `finish(TEXTURE_3D, true)`: GL
-                // generates a volume's levels (SW-H2CE, Halo 2's twin).
-                let (bytes, mips) = crate::app::model_preview::next::games::halo2::materials::volume_chain(rgba, *width, *height, *depth);
+                // `upload_dx9_image`: a volume's stored levels; GL generates
+                // the levels only of a volume no bitmap stores (SW-H2CE).
+                let (bytes, mips) = match stored {
+                    Some(levels) => stored_chain(rgba, width * height * depth * 4, levels.iter().filter_map(|level| match level {
+                        Image::Volume { width, height, depth, rgba } => Some(&rgba[..width * height * depth * 4]),
+                        _ => None,
+                    })),
+                    None => crate::app::model_preview::next::games::halo2::materials::volume_chain(rgba, *width, *height, *depth),
+                };
                 Ok(OwnedTexture::Raw { format, kind: TextureKind::D3(*depth as u32), width: *width as u32, height: *height as u32, mips, order, bytes })
             }
         }
@@ -878,6 +915,35 @@ mod tests {
 
     fn pass() -> Dx9DrawPass {
         Dx9DrawPass::new(Dx9VertexStage::CeModel, String::new(), Dx9Depth { compare: Some(Dx9Compare::LessOrEqual), write: true })
+    }
+
+    /// MIP-RULE: a Halo CE map decoded from a bitmap loads exactly the
+    /// levels the bitmap stores (`hcex_tex_2d_copytohw` 0x823F0478:
+    /// `mipmap count + 1`), as the GL preview's `upload_dx9_image` does:
+    /// one for a bitmap built without mips, top plus its stored level for
+    /// one with it; a cube's each face. The control: an image no bitmap
+    /// stores (none registered) loads the generated chain to 1×1.
+    #[test]
+    fn a_halo_ce_map_loads_its_stored_levels_only() {
+        use crate::app::model_preview::materials::{TextureImage, register_flat_levels, register_whole_levels};
+        let flat = |rgba: Arc<Vec<u8>>, side: usize| Image::Flat(TextureImage { rgba, width: side, height: side, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] });
+        let load = |image: Arc<Image>| match (CeImageSource { image }).load().unwrap() {
+            OwnedTexture::Raw { mips, bytes, .. } => (mips, bytes),
+            OwnedTexture::Bitmap { .. } => panic!("raw"),
+        };
+        let bare = Arc::new(vec![40u8; 4 * 4 * 4]);
+        register_flat_levels(&bare, Arc::from(Vec::new()));
+        assert_eq!(load(Arc::new(flat(Arc::clone(&bare), 4))), (1, bare.to_vec()), "built without mips: one level");
+        let mipped = Arc::new(vec![40u8; 4 * 4 * 4]);
+        register_flat_levels(&mipped, Arc::from(vec![flat(Arc::new(vec![9u8; 2 * 2 * 4]), 2)]));
+        let (mips, bytes) = load(Arc::new(flat(Arc::clone(&mipped), 4)));
+        assert_eq!((mips, &bytes[64..]), (2, &[9u8; 16][..]), "its one stored level, not the means (40)");
+        let cube = Arc::new(Image::Cube { size: 2, faces: std::array::from_fn(|_| vec![50u8; 16]) });
+        register_whole_levels(&cube, Arc::from(Vec::new()));
+        assert_eq!(load(Arc::clone(&cube)).0, 1, "a cube built without mips");
+        // The control.
+        let (mips, _) = load(Arc::new(flat(Arc::new(vec![40u8; 4 * 4 * 4]), 4)));
+        assert_eq!(mips, 3, "no bitmap stores it: generated to 1×1");
     }
 
     /// A model pass tests GE under reversed depth, writes depth and three

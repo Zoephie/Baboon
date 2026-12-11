@@ -336,6 +336,12 @@ mod gate {
         })
     }
 
+    /// The constructor's beam is the `running` effect's `scan` event: a delay
+    /// of 10..40 s, then 1..3 s (parallel with the volume's `light`, 3..5
+    /// s). The preview holds the bounds' middles (`EventTime::of`), so the
+    /// beam runs from 25 to 27 s of each 29 s cycle and never before; the
+    /// still at 0 s drew no beam in the game's rule, the GL or here (switch
+    /// failures 5). The still is at 26 s.
     #[test]
     fn halo3_object_strips_match_the_gl_preview() {
         run_sprite_cases(
@@ -346,18 +352,20 @@ mod gate {
                 kind: "creature",
                 keep: &["gen3.strips"],
                 force: strip_scales,
-                time: 0.0,
+                time: 26.0,
+                yaw: 0.6,
                 aim: None,
             }],
             &attach,
         );
     }
 
-    /// Half the height the leaf shot sees at its leaf: a leaf of
-    /// `outskirts_leaf`'s `geometry scale` (0.03..0.04, the half-width of
-    /// its disc) spans about an eighth of the picture's height, some 90
-    /// pixels.
-    const LEAF_VIEW: f32 = 0.3;
+    /// Half the height the leaf shot sees at its leaf. At 0.3 (round 4)
+    /// the leaf drew 899 pixels, under the gates' 1000 (both pictures
+    /// agreed on all of them: switch failures 5): the leaf's alpha-tested
+    /// shape covers less of its disc than its `geometry scale` (0.03..0.04,
+    /// the half-width) suggests. Half that view is four times the area.
+    const LEAF_VIEW: f32 = 0.15;
 
     /// Where the leaf shot looks: the leaf nearest the system's origin at
     /// the still's time (the newest, still falling through the emission
@@ -408,7 +416,7 @@ mod gate {
         run_sprite_cases(
             "halo3_object_leaves_match_the_gl_preview",
             GameId::Halo3,
-            &[SpriteCase { model: "levels\\shared\\widgets\\out_leaves", kind: "scenery", keep: &[], force: nothing, time: 2.0, aim: Some(leaf_aim) }],
+            &[SpriteCase { model: "levels\\shared\\widgets\\out_leaves", kind: "scenery", keep: &[], force: nothing, time: 2.0, yaw: 0.6, aim: Some(leaf_aim) }],
             &attach,
         );
     }

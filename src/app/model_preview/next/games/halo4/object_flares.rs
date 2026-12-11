@@ -843,14 +843,25 @@ mod kit {
     /// well as on). Yaw −π/2 puts the eye on +x (`eye_position`: view
     /// (0, −d, 0) unrotated); 0.15 off it keeps the turned control (0.3 rad
     /// more) a different picture.
-    const CANDIDATES: [(&str, &str, f32); 2] = [
-        ("objects\\characters\\storm_jackal\\storm_jackal", "biped", -std::f32::consts::FRAC_PI_2 + 0.15),
-        ("objects\\levels\\forge\\ff_light_white\\ff_light_white", "crate", 0.6),
+    ///
+    /// Each candidate names the model variant it is shot in (F5-H4RE). The
+    /// Jackal's `fx_sniper_eye` markers (all four flares' and the glow's
+    /// marker) are the `armor_pieces` region's `sniper` and `sniper_0x`
+    /// permutations' alone (`marker groups[16]`: region 1, permutations 1,
+    /// 16 to 19), and `object_get_markers_by_string_id` finds only the shown
+    /// permutations' markers (`FeatureShown`), so under the default variant
+    /// `minor` the game makes no sniper eye flare, and neither preview drew
+    /// one (switch-failures-5: 0 patches, 0 of 25 reflections, after the
+    /// yaw fix). The model's `sniper` variant shows permutation 1.
+    const CANDIDATES: [(&str, &str, f32, Option<&str>); 2] = [
+        ("objects\\characters\\storm_jackal\\storm_jackal", "biped", -std::f32::consts::FRAC_PI_2 + 0.15, Some("sniper")),
+        ("objects\\levels\\forge\\ff_light_white\\ff_light_white", "crate", 0.6, None),
     ];
 
-    fn options() -> ShotOptions {
+    fn options(variant: Option<&str>) -> ShotOptions {
         let mut options = ShotOptions::new(GameId::Halo4);
         options.dropped = PLAIN_DROPPED.iter().filter(|name| **name != "h4.flares").map(|name| (*name).to_owned()).collect();
+        options.variant = variant.map(str::to_owned);
         options
     }
 
@@ -869,8 +880,8 @@ mod kit {
         };
         let mut compared = 0;
         let mut failures = Vec::new();
-        for (model, kind, yaw) in CANDIDATES {
-            let loaded = shot_frame(&source, &shot(model, kind, yaw), &options());
+        for (model, kind, yaw, variant) in CANDIDATES {
+            let loaded = shot_frame(&source, &shot(model, kind, yaw), &options(variant));
             let frame = &loaded.frame;
             let camera = &frame.camera;
             let eyes = camera_view_frame(camera);
@@ -983,12 +994,18 @@ mod kit {
         let Some(gpu) = device::gpu_for(NAME) else { return };
         let mut failures = Vec::new();
         let mut shown = 0;
-        for (model, kind, yaw) in CANDIDATES {
+        for (model, kind, yaw, variant) in CANDIDATES {
             let shot = shot(model, kind, yaw);
-            let options = options();
+            let options = options(variant);
             let gl = shoot(&source, &[(shot.clone(), options.clone())]).remove(0).pixels;
             let loaded = shot_frame(&source, &shot, &options);
             let frame = &loaded.frame;
+            if let Some(name) = variant
+                && !loaded.data.variants.iter().any(|known| known.name == name)
+            {
+                failures.push(format!("{model}: no variant {name}"));
+                continue;
+            }
             if frame.preview.h4.flares.is_empty() {
                 eprintln!("NOTE {NAME} {model}: no flares: skipped");
                 continue;

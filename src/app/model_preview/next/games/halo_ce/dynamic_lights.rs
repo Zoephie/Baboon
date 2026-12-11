@@ -59,7 +59,7 @@ use crate::app::model_preview::common::fields::has_flag;
 use crate::app::model_preview::common::image::Image;
 use crate::app::model_preview::dx9::stage::CE_POINT_LIGHT_ROWS;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::materials::decode_image;
+use crate::app::model_preview::materials::decode_game_image;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
@@ -133,7 +133,7 @@ fn read_light_look(reader: &TagReader, path: &str) -> Option<CeLightLook> {
         let period = root.read_real(&format!("{name} period")).filter(|p| *p != 0.0).unwrap_or(1.0);
         (PeriodicFunction::read(root, &format!("{name} function")).unwrap_or(PeriodicFunction::One), period)
     };
-    let gel = root.read_tag_ref_path("primary cube map").filter(|p| !p.is_empty()).and_then(|p| decode_image(reader, &p, SamplerKind::Cube, 0)).map(Arc::new);
+    let gel = root.read_tag_ref_path("primary cube map").filter(|p| !p.is_empty()).and_then(|p| decode_game_image(reader, &p, SamplerKind::Cube, 0));
     Some(CeLightLook {
         interpolation: RgbInterpolation {
             hsv: has_flag(root, "interpolation flags", "blend in hsv"),
@@ -403,7 +403,7 @@ pub(super) fn rasterizer_data_map(reader: &TagReader, name: &str, kind: SamplerK
     let data = crate::app::model_preview::common::fields::elements(globals.root(), "rasterizer data");
     let first = data.first().ok_or("globals has no rasterizer data")?;
     let path = first.read_tag_ref_path(name).filter(|path| !path.is_empty()).ok_or_else(|| format!("rasterizer data has no {name}"))?;
-    decode_image(reader, &path, kind, 0).map(Arc::new).ok_or_else(|| format!("{path} did not decode"))
+    decode_game_image(reader, &path, kind, 0).ok_or_else(|| format!("{path} did not decode"))
 }
 
 /// The lights' structure receivers, placed.

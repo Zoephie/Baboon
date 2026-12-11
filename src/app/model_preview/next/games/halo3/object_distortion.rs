@@ -151,17 +151,30 @@ mod tests {
 /// matched 100%). The man cannon was found by a kit sweep: every
 /// `.particle` whose `specialized_rendering` is not `none`, the effects
 /// naming one, and the objects attaching those.
+///
+/// Round 5 (switch failures 5): 91.03% matched with the distortion and
+/// 91.03% without, so the wgpu distortion changed no pixel past the
+/// tolerance while about 9% of the drawn pixels missed the GL. Which side
+/// holds the 9% was not settled by reading (nothing was run): the case now
+/// counts the distortion systems' corners at the still's moment (the
+/// "drawn by the feature" figure; it was the attach-time system count, 1
+/// whether or not the shimmer had particles), and the runner prints how
+/// many pixels the feature changes in the wgpu picture and the box of the
+/// pixels that miss the GL.
 #[cfg(all(test, target_os = "macos"))]
 mod gate {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::super::object_features::halo3_object_particles;
     use super::super::object_volumes::sprite_gate::{Attached, SpriteCase, run_sprite_cases, with_particle_stage};
     use super::*;
     use crate::app::model_preview::common::camera::eye_position;
+    use crate::app::model_preview::common::view::camera_view_frame;
     use crate::app::model_preview::harness::shot::SHOT_SIZE;
     use crate::app::model_preview::next::camera::View;
     use crate::app::model_preview::next::effects::layer::EffectsLayer;
+    use crate::app::model_preview::next::effects::material::distorts;
     use crate::core::game::GameId;
 
     fn nothing(_: &ModelGpuFrame) -> Vec<String> {
@@ -174,25 +187,36 @@ mod gate {
         let layer = Arc::new(EffectsLayer::attach(vec![set], &mut built.scene, &view, Some(TargetRef::Depth)));
         let mut notes = layer.notes.clone();
         notes.push(format!("{:?}; the GL's rule says it distorts: {}", layer.counts, halo3_object_distorts(frame)));
-        let distortions = layer.counts.distortions;
-        let baked = Arc::clone(&layer);
+        // The corners the distortion systems draw at the frame's moment,
+        // counted at each bake from the frame's camera: the layer's count is
+        // of the systems attached, which a system with no particles at the
+        // still's time still is.
+        let seen = Arc::new(AtomicUsize::new(0));
+        let (counted, baked) = (Arc::clone(&seen), Arc::clone(&layer));
+        notes.push(format!("{} systems distort", layer.counts.distortions));
         Ok(Attached {
             instances: layer.instances(),
             bake: Box::new(move |frame: &ModelGpuFrame| {
                 let eye = eye_position(&frame.camera);
+                let view = camera_view_frame(&frame.camera);
+                let mut corners = 0;
                 for feed in &baked.feeds {
-                    feed.with_set(|set| {
+                    corners += feed.with_set(|set| {
                         set.bones.clone_from(&frame.bones);
                         set.advance_to(frame.time, eye);
+                        let looks = set.looks();
+                        let quads = set.quads(&view);
+                        quads.iter().filter(|quad| looks.get(quad.system).is_some_and(|look| distorts(look))).map(|quad| quad.corner_count()).sum::<usize>()
                     });
                 }
+                seen.store(corners, Ordering::Relaxed);
             }),
             stages: Box::new(|desc: &mut FrameDesc| {
                 with_particle_stage(desc);
                 add_halo3_distortion(desc);
             }),
             off_stages: Some(Box::new(with_particle_stage)),
-            drawn: Box::new(move || distortions),
+            drawn: Box::new(move || counted.load(Ordering::Relaxed)),
             between: None,
             notes,
         })
@@ -203,7 +227,7 @@ mod gate {
         run_sprite_cases(
             "halo3_object_distortion_matches_the_gl_preview",
             GameId::Halo3,
-            &[SpriteCase { model: "objects\\gear\\human\\industrial\\man_cannon_01\\man_cannon_01", kind: "scenery", keep: &["particles"], force: nothing, time: 2.0, aim: None }],
+            &[SpriteCase { model: "objects\\gear\\human\\industrial\\man_cannon_01\\man_cannon_01", kind: "scenery", keep: &["particles"], force: nothing, time: 2.0, yaw: 0.6, aim: None }],
             &attach,
         );
     }

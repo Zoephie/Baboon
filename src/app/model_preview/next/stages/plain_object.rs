@@ -472,7 +472,8 @@ fn slot_level_below(level: &[u8], width: usize, height: usize, ties: SlotTies) -
     (out, w, h)
 }
 
-/// A slot's image with a generated chain down to 1×1 by [`SlotTies`]
+/// A slot's image with the levels its bitmap stores (MIP-RULE), or, for an
+/// image no bitmap stores, a generated chain down to 1×1 by [`SlotTies`]
 /// (drawn: [`mip_below`], the rule `gl::texture::generated_mips` builds
 /// by).
 struct SlotImage(TextureImage, SlotTies);
@@ -488,6 +489,21 @@ impl TextureSource for SlotImage {
         let mut bytes = Vec::with_capacity(level.len() * 4 / 3 + 4);
         bytes.extend_from_slice(&level);
         let (mut w, mut h, mut mips) = (width, height, 1u32);
+        // MIP-RULE: a slot map decoded from a bitmap takes the levels the
+        // bitmap stores (`materials::stored_levels`, found by its texels), as
+        // the GL slot upload (`upload_dx9_image`) and the game do; the chain
+        // below only for an image no bitmap stores.
+        let top = crate::app::model_preview::common::image::Image::Flat(image.clone());
+        if let Some(levels) = crate::app::model_preview::gl::texture::upload_levels(&top, None) {
+            for level in levels.iter() {
+                if let crate::app::model_preview::common::image::Image::Flat(level) = level {
+                    bytes.extend_from_slice(&level.rgba[..level.width * level.height * 4]);
+                    mips += 1;
+                }
+            }
+            w = 1;
+            h = 1;
+        }
         while w > 1 || h > 1 {
             let (next, next_w, next_h) = slot_level_below(&level, w, h, ties);
             bytes.extend_from_slice(&next);

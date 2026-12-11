@@ -73,7 +73,7 @@ use crate::app::model_preview::common::image::Image;
 use crate::app::model_preview::data::RenderModelPreviewVertex;
 use crate::app::model_preview::dx9::passes::Dx9Layer;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::materials::{ResolveCaches, decode_image};
+use crate::app::model_preview::materials::{ResolveCaches, decode_game_image};
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::mat_row;
@@ -697,7 +697,7 @@ pub(super) fn read_fog_maps(reader: &TagReader) -> Result<[Arc<Image>; 2], Strin
     let first = data.first().ok_or("globals has no rasterizer data")?;
     let map = |name: &str| -> Result<Arc<Image>, String> {
         let path = first.read_tag_ref_path(name).filter(|path| !path.is_empty()).ok_or_else(|| format!("rasterizer data has no {name}"))?;
-        decode_image(reader, &path, SamplerKind::Texture2D, 0).map(Arc::new).ok_or_else(|| format!("{path} did not decode"))
+        decode_game_image(reader, &path, SamplerKind::Texture2D, 0).ok_or_else(|| format!("{path} did not decode"))
     };
     Ok([map("atmospheric fog density")?, map("planar fog density")?])
 }
@@ -773,7 +773,7 @@ impl CeStructureBuilder {
 
     pub(super) fn image(&mut self, path: &str, kind: SamplerKind, index: usize) -> Option<Arc<Image>> {
         let reader = &self.reader;
-        self.images.entry((path.to_owned(), kind, index)).or_insert_with(|| decode_image(reader, path, kind, index).map(Arc::new)).clone()
+        self.images.entry((path.to_owned(), kind, index)).or_insert_with(|| decode_game_image(reader, path, kind, index)).clone()
     }
 
     /// The opaque environment `shader` (a `shader_environment` path) lit by

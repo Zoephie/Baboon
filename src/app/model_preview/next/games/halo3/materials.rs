@@ -600,7 +600,8 @@ fn texel_bytes(rgba: &[u8], texels: ImageTexels) -> Vec<u8> {
 }
 
 /// `image` and its levels as one chain of RGBA8 bytes: the stored levels
-/// where every one is whole, else a generated chain to 1×1.
+/// (MIP-RULE: already cut to the whole ones), else, for an image no bitmap
+/// stores, a generated chain to 1×1.
 fn chain(rgba: &[u8], width: usize, height: usize, stored: Option<Vec<&[u8]>>, texels: ImageTexels) -> (Vec<u8>, u32) {
     let mut bytes = texel_bytes(rgba, texels);
     let mut mips = 1;
@@ -649,7 +650,11 @@ impl TextureSource for ImageSource {
         if !self.image.whole() {
             return Err("an image short of its size".to_owned());
         }
-        let stored = self.mips.as_deref().filter(|mips| mips.iter().all(Image::whole));
+        // MIP-RULE: the levels the bitmap stores (the loader's, else its
+        // decode's), up to one cut short, as `upload_image_linear` takes
+        // them; a generated chain only for an image no bitmap stores.
+        let levels = crate::app::model_preview::gl::texture::upload_levels(&self.image, self.mips.as_deref());
+        let stored = levels.as_deref();
         let format = texel_format(self.texels);
         match &*self.image {
             Image::Flat(image) => {
@@ -684,17 +689,28 @@ impl TextureSource for ImageSource {
                 let side = *size as u32;
                 Ok(OwnedTexture::Raw { format, kind: TextureKind::Cube, width: side, height: side, mips, order: SubresourceOrder::ChainMajor, bytes })
             }
-            // One level: a volume's generated chain is not ported (noise maps
-            // drawn near their own size).
-            Image::Volume { width, height, depth, rgba } => Ok(OwnedTexture::Raw {
-                format,
-                kind: TextureKind::D3(*depth as u32),
-                width: *width as u32,
-                height: *height as u32,
-                mips: 1,
-                order: SubresourceOrder::ChainMajor,
-                bytes: texel_bytes(rgba, self.texels),
-            }),
+            // A volume's stored levels (MIP-RULE), as GL uploads them; one
+            // level for a volume no bitmap stores (its generated chain is not
+            // ported: noise maps drawn near their own size).
+            Image::Volume { width, height, depth, rgba } => {
+                let mut bytes = texel_bytes(&rgba[..width * height * depth * 4], self.texels);
+                let mut mips = 1;
+                for level in stored.unwrap_or_default() {
+                    if let Image::Volume { width, height, depth, rgba } = level {
+                        bytes.extend(texel_bytes(&rgba[..width * height * depth * 4], self.texels));
+                        mips += 1;
+                    }
+                }
+                Ok(OwnedTexture::Raw {
+                    format,
+                    kind: TextureKind::D3(*depth as u32),
+                    width: *width as u32,
+                    height: *height as u32,
+                    mips,
+                    order: SubresourceOrder::ChainMajor,
+                    bytes,
+                })
+            }
         }
     }
 }
@@ -1987,6 +2003,33 @@ mod tests {
         let placed = node_rows(9, &pose, Some(&moved));
         assert_eq!(placed[0], [2.0, 0.0, 0.0, 15.0], "translated by the placement");
         assert_eq!(placed[6], [1.0, 0.0, 0.0, 10.0], "the spare goes with the object");
+    }
+
+    /// MIP-RULE: a gen3 map loads exactly the levels its bitmap stores, as
+    /// `upload_image_linear` takes them: none for a bitmap built without
+    /// mips (one level at any distance, the elite's eyes), a volume's stored
+    /// levels too (before, one level whatever it stored), and a flat's
+    /// registered ones where the loader gave none. The control: an image no
+    /// bitmap stores generates its chain.
+    #[test]
+    fn a_gen3_map_loads_its_stored_levels_only() {
+        use crate::app::model_preview::materials::{TextureImage, register_flat_levels};
+        let flat = |rgba: Arc<Vec<u8>>, side: usize| Image::Flat(TextureImage { rgba, width: side, height: side, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] });
+        let load = |image: Image, mips: Option<Arc<[Image]>>| match (ImageSource { image: Arc::new(image), texels: ImageTexels::Linear, mips }).load().unwrap() {
+            OwnedTexture::Raw { mips, bytes, .. } => (mips, bytes),
+            OwnedTexture::Bitmap { .. } => panic!("raw"),
+        };
+        assert_eq!(load(flat(Arc::new(vec![7u8; 64]), 4), Some(Arc::from(Vec::new()))).0, 1, "built without mips");
+        let volume = Image::Volume { width: 2, height: 2, depth: 2, rgba: vec![100u8; 32] };
+        let stored: Arc<[Image]> = Arc::from(vec![Image::Volume { width: 1, height: 1, depth: 1, rgba: vec![3u8; 4] }]);
+        let (mips, bytes) = load(volume, Some(stored));
+        assert_eq!((mips, &bytes[32..]), (2, &[3u8; 4][..]), "a volume's stored level");
+        let registered = Arc::new(vec![7u8; 64]);
+        register_flat_levels(&registered, Arc::from(vec![flat(Arc::new(vec![1u8; 16]), 2), flat(Arc::new(vec![2u8; 4]), 1)]));
+        let (mips, bytes) = load(flat(Arc::clone(&registered), 4), None);
+        assert_eq!((mips, &bytes[64..80]), (3, &[1u8; 16][..]), "the decode's registered levels");
+        // The control.
+        assert_eq!(load(flat(Arc::new(vec![7u8; 64]), 4), None).0, 3, "no bitmap stores it: generated");
     }
 
     /// A level averages its four texels; sRGB texels in linear light (two

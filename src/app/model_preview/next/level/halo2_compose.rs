@@ -1360,8 +1360,8 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         use crate::app::model_preview::next::games::halo2::dynamic_lights::falloff_sampler;
         use crate::app::model_preview::next::games::halo2::materials::image_texture;
         use blam_sim::objects::object_attachments_halo2::HALO2_DISTANCE_ATTENUATION;
-        match crate::app::model_preview::materials::decode_image(materials.resolver.reader(), HALO2_DISTANCE_ATTENUATION, crate::core::shader_translate::SamplerKind::Volume, 0) {
-            Some(image) => materials.light_falloff = Some(image_texture(&Arc::new(image), crate::core::shader_interface::TextureKind::D3, falloff_sampler())),
+        match crate::app::model_preview::materials::decode_game_image(materials.resolver.reader(), HALO2_DISTANCE_ATTENUATION, crate::core::shader_translate::SamplerKind::Volume, 0) {
+            Some(image) => materials.light_falloff = Some(image_texture(&image, crate::core::shader_interface::TextureKind::D3, falloff_sampler())),
             None => notes.push(format!("dynamic lights: {HALO2_DISTANCE_ATTENUATION} did not decode: the falloff reads its placeholder")),
         }
     }

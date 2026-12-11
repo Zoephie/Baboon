@@ -637,6 +637,28 @@ mod gate {
         (changed, on_matched, off_matched)
     }
 
+    /// Where `ours` misses `gl`, over every pixel: the misses on colour, the
+    /// misses on alpha alone, and the colour misses' mean step (ours − GL)
+    /// per channel (F5-H4RE: the screen shaders' gate said only how many
+    /// missed, not whether the coverage or the colour differs).
+    fn misses(gl: &[u8], ours: &[u8]) -> (usize, usize, [f64; 3]) {
+        let (mut colour, mut alpha_only, mut sum) = (0usize, 0usize, [0f64; 3]);
+        for (theirs, own) in gl.as_chunks::<4>().0.iter().zip(ours.as_chunks::<4>().0.iter()) {
+            if matches(theirs, own) {
+                continue;
+            }
+            if matches(&theirs[..3], &own[..3]) {
+                alpha_only += 1;
+                continue;
+            }
+            colour += 1;
+            for ((total, mine), other) in sum.iter_mut().zip(&own[..3]).zip(&theirs[..3]) {
+                *total += f64::from(*mine) - f64::from(*other);
+            }
+        }
+        (colour, alpha_only, sum.map(|total| total / colour.max(1) as f64))
+    }
+
     /// The checks every post gate makes of one case; whether it gated.
     #[allow(clippy::too_many_arguments)]
     fn judge(failures: &mut Vec<String>, name: &str, model: &str, stats: &FrameStats, drawn: f64, turned: f64, (changed, on_matched, off_matched): (usize, usize, usize), notes: &[String]) -> bool {
@@ -711,6 +733,8 @@ mod gate {
             let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
             let drawn = drawn_match(&gl, &on, background);
             let turned = drawn_match(&gl, &turned, background);
+            let (colour, alpha_only, mean) = misses(&gl, &on);
+            eprintln!("NOTE {name} {model}: misses: {colour} on colour (mean ours−GL {mean:.2?} steps), {alpha_only} on alpha alone");
             if with == Post::WithShaders && !notes.iter().any(|note| note.ends_with("undrawn: 0")) {
                 failures.push(format!("{model}: a frame-end screen shader was left undrawn ({})", notes.join("; ")));
             }

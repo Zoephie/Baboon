@@ -1,66 +1,25 @@
 //! Decoding a gen3 bitmap tag into an image, with its stored mips.
 
 use blam_tags::TagFile;
-use crate::app::model_preview::{load::TagReader, materials::{TextureImage, decode_image}};
+use crate::app::model_preview::{load::TagReader, materials::decode_image};
 use super::{Image, ImageTexels, SamplerKind, elements};
 use blam_tags::bitmap::BitmapCurve;
 use std::sync::Arc;
 
 /// One image of a bitmap, what its texels mean, and its stored mips: none
-/// for a bitmap built without them, `None` where the levels it stores would
-/// not continue the image as decoded, so they are generated.
+/// for a bitmap built without them (MIP-RULE: uploaded as one level, as the
+/// game creates it). `None` only where the tag did not load.
 pub(in crate::app::model_preview) type Gen3Bitmap = (Arc<Image>, ImageTexels, Option<Arc<[Image]>>);
 
-/// Levels past the top, as the tag stores them. None when `image` was not
-/// decoded at the tag's own size, since these would not continue it.
-fn gen3_stored_mips(tag: &TagFile, index: usize, image: &Image) -> Option<Vec<Image>> {
-    let bitmap = blam_tags::bitmap::Bitmap::new(tag).ok()?;
-    let stored = bitmap.image(index)?;
-    let (width, height) = (stored.width(), stored.height());
-    let side = |size: u32, level: u32| (size >> level).max(1) as usize;
-    let levels = 1..stored.mipmap_levels();
-    match image {
-        Image::Flat(top) if top.width == width as usize && top.height == height as usize => levels
-            .map(|level| {
-                let data =
-                    crate::app::editor::build_bitmap_preview(tag, index, level as usize).ok()?;
-                let (width, height) = (side(width, level), side(height, level));
-                (data.width as usize == width && data.height as usize == height).then_some(
-                    Image::Flat(TextureImage {
-                        rgba: data.rgba.into(),
-                        width,
-                        height,
-                        repeat_x: top.repeat_x,
-                        repeat_y: top.repeat_y,
-                        scale: top.scale,
-                    }),
-                )
-            })
-            .collect(),
-        Image::Cube { size, .. } if *size == width as usize => {
-            let format = stored.format().ok()?;
-            levels
-                .map(|level| {
-                    let edge = side(width, level);
-                    let face = |face: u32| {
-                        let data = stored.cube_face_level_bytes(level, face).ok()?;
-                        let palette = bitmap.p8_palette();
-                        blam_tags::bitmap::decode::decode_to_rgba8(
-                            format,
-                            edge as u32,
-                            edge as u32,
-                            data,
-                            palette,
-                        )
-                        .ok()
-                    };
-                    let faces = [face(0)?, face(1)?, face(2)?, face(3)?, face(4)?, face(5)?];
-                    Some(Image::Cube { size: edge, faces })
-                })
-                .collect()
-        }
-        _ => None,
-    }
+/// Levels past the top, as the tag stores them (MIP-RULE: the game uploads
+/// these and generates none, `materials::bitmap_stored_levels`): the ones
+/// `decode_image` registered for a flat, read here for a cube or volume.
+/// Always known: none for a bitmap built without mips, and a flat decoded
+/// below its tag's size (above `MAX_TEXTURE_EDGE`) continues from its level
+/// where before it fell back to a generated chain, as a volume did.
+fn gen3_stored_mips(tag: &TagFile, index: usize, image: &Image) -> Arc<[Image]> {
+    crate::app::model_preview::materials::stored_levels(image)
+        .unwrap_or_else(|| crate::app::model_preview::materials::bitmap_stored_levels(tag, index, image))
 }
 
 /// What an `a8` texel samples as: MCC's Halo 3 (`halo3.dll` 0x180801D30) and
@@ -142,25 +101,39 @@ fn decode_gen3_bitmap(
             };
             ImageTexels::of(format, srgb)
         });
-        let mut mips = tag
+        let mut mips: Option<Vec<Image>> = tag
             .as_ref()
-            .and_then(|tag| gen3_stored_mips(tag, index.max(0) as usize, &image));
-        if format == Some(blam_tags::bitmap::BitmapFormat::A8) {
+            .map(|tag| gen3_stored_mips(tag, index.max(0) as usize, &image).to_vec());
+        let alpha = format == Some(blam_tags::bitmap::BitmapFormat::A8);
+        let red = reader.rules().gen3.luminance_as_red
+            && matches!(
+                format,
+                Some(blam_tags::bitmap::BitmapFormat::Y8 | blam_tags::bitmap::BitmapFormat::Ay8)
+            );
+        if alpha {
             std::iter::once(&mut image)
                 .chain(mips.iter_mut().flatten())
                 .for_each(alpha_only);
         }
-        if reader.rules().gen3.luminance_as_red
-            && matches!(
-                format,
-                Some(blam_tags::bitmap::BitmapFormat::Y8 | blam_tags::bitmap::BitmapFormat::Ay8)
-            )
-        {
+        if red {
             std::iter::once(&mut image)
                 .chain(mips.iter_mut().flatten())
                 .for_each(red_only);
         }
-        (Arc::new(image), texels, mips.map(Arc::from))
+        let mips: Option<Arc<[Image]>> = mips.map(Arc::from);
+        let image = Arc::new(image);
+        // Recolored texels are a new decode, and a cube's or volume's levels
+        // `decode_image` could not register: its own levels go with it, for
+        // a path that takes the image without them (`stored_levels`).
+        if (alpha || red || !matches!(*image, Image::Flat(_)))
+            && let Some(mips) = &mips
+        {
+            match &*image {
+                Image::Flat(flat) => crate::app::model_preview::materials::register_flat_levels(&flat.rgba, Arc::clone(mips)),
+                _ => crate::app::model_preview::materials::register_whole_levels(&image, Arc::clone(mips)),
+            }
+        }
+        (image, texels, mips)
     })
 }
 

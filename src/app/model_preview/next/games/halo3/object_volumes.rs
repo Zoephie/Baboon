@@ -379,7 +379,13 @@ pub(in crate::app::model_preview) mod sprite_gate {
         pub(in crate::app::model_preview) force: fn(&ModelGpuFrame) -> Vec<String>,
         /// The shot's time.
         pub(in crate::app::model_preview) time: f32,
-        /// Where both pictures look, read off the loaded frame: the point
+        /// The camera's yaw about the object (0.6, the shots' usual, looks
+        /// from behind its left; −π/2 is head on, 0 its right side). A
+        /// feature that faces one way (a flare's cone) is looked at from
+        /// where the game shows it.
+        pub(in crate::app::model_preview) yaw: f32,
+        /// Where both pictures look, read off the loaded frame (with the
+        /// case's functions forced): the point
         /// orbited (the model's space) and the zoom (times the fit); none
         /// fits the whole object. A feature too small to see in the
         /// object's fit (Halo 3's leaves) is looked at where it is.
@@ -394,6 +400,12 @@ pub(in crate::app::model_preview) mod sprite_gate {
         pub(in crate::app::model_preview) off: f64,
         pub(in crate::app::model_preview) turned: f64,
         pub(in crate::app::model_preview) things: usize,
+        /// Pixels the feature's stages change in the wgpu picture (on
+        /// against off, beyond the tolerance).
+        pub(in crate::app::model_preview) changed: usize,
+        /// Drawn pixels that miss the GL picture, and their box
+        /// (`[x0, y0, x1, y1]`, in rows as read back).
+        pub(in crate::app::model_preview) misses: (usize, Option<[usize; 4]>),
         pub(in crate::app::model_preview) stats: FrameStats,
         pub(in crate::app::model_preview) notes: Vec<String>,
     }
@@ -432,6 +444,33 @@ pub(in crate::app::model_preview) mod sprite_gate {
         (union, matched as f64 / union.max(1) as f64)
     }
 
+    /// Whether two pixels agree within the gates' tolerance.
+    fn agrees(a: &[u8; 4], b: &[u8; 4]) -> bool {
+        a.iter().zip(b).all(|(x, y)| f32::from(x.abs_diff(*y)) / 255.0 <= TOLERANCE)
+    }
+
+    /// How many pixels of `a` and `b` disagree.
+    fn disagreeing(a: &[u8], b: &[u8]) -> usize {
+        a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()).filter(|(x, y)| !agrees(x, y)).count()
+    }
+
+    /// The drawn pixels (either picture off the background) where `wgpu`
+    /// misses `gl`: how many, and their box, in rows as read back.
+    fn missed_box(gl: &[u8], wgpu: &[u8], background: [u8; 3]) -> (usize, Option<[usize; 4]>) {
+        let drawn = |pixel: &[u8; 4]| pixel[..3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1);
+        let width = SHOT_SIZE[0] as usize;
+        let mut count = 0;
+        let mut bounds: Option<[usize; 4]> = None;
+        for (index, (a, b)) in gl.as_chunks::<4>().0.iter().zip(wgpu.as_chunks::<4>().0.iter()).enumerate() {
+            if (drawn(a) || drawn(b)) && !agrees(a, b) {
+                count += 1;
+                let (x, y) = (index % width, index / width);
+                bounds = Some(bounds.map_or([x, y, x, y], |[x0, y0, x1, y1]| [x0.min(x), y0.min(y), x1.max(x), y1.max(y)]));
+            }
+        }
+        (count, bounds)
+    }
+
     /// One case (struct doc).
     pub(in crate::app::model_preview) fn compare_sprites(
         gpu: &Gpu,
@@ -440,7 +479,7 @@ pub(in crate::app::model_preview) mod sprite_gate {
         case: &SpriteCase,
         attach: &dyn Fn(&mut Halo3ObjectScene, &ModelGpuFrame) -> Result<Attached, String>,
     ) -> Result<SpriteOutcome, String> {
-        let shot = Shot { model: case.model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(case.kind.to_owned()) };
+        let shot = Shot { model: case.model.to_owned(), shaders: true, lights: true, yaw: case.yaw, pitch: 0.25, kind: Some(case.kind.to_owned()) };
         let mut options = ShotOptions::new(game);
         let mut notes_aim = None;
         options.no_prt = true;
@@ -454,7 +493,10 @@ pub(in crate::app::model_preview) mod sprite_gate {
             }
         }
         if let Some(aim) = case.aim {
-            let (focus, scale) = aim(&first.frame).ok_or_else(|| format!("{}: nothing of the feature to look at", case.model))?;
+            // Read off a frame with the case's functions forced, as both
+            // pictures draw it (an effect forced on is there to aim at).
+            let forced = shot_frame(source, &shot, &options);
+            let (focus, scale) = aim(&forced.frame).ok_or_else(|| format!("{}: nothing of the feature to look at", case.model))?;
             options.focus = Some(focus);
             options.scale = Some(scale);
             notes_aim = Some(format!("looking at {focus:?}, {scale} times the fit"));
@@ -501,7 +543,10 @@ pub(in crate::app::model_preview) mod sprite_gate {
         if let Some(off_stages) = &attached.off_stages {
             off_stages(&mut off_desc);
         }
-        let off = drawn_match(&gl, &draw_visible(gpu, &mut caches, &off_desc, &built.scene, &visible, &view).0, background_bytes).1;
+        let off_picture = draw_visible(gpu, &mut caches, &off_desc, &built.scene, &visible, &view).0;
+        let off = drawn_match(&gl, &off_picture, background_bytes).1;
+        let changed = disagreeing(&ours, &off_picture);
+        let misses = missed_box(&gl, &ours, background_bytes);
         let mut turned = frame.clone();
         turned.camera.yaw += 0.3;
         let turned_view = View::from_model_camera(&turned.camera, SHOT_SIZE);
@@ -513,7 +558,7 @@ pub(in crate::app::model_preview) mod sprite_gate {
         let turned_picture = draw_visible(gpu, &mut caches, &desc, &built.scene, &visible, &turned_view).0;
         bake(frame);
         let turned = drawn_match(&gl, &turned_picture, background_bytes).1;
-        Ok(SpriteOutcome { union, drawn, off, turned, things, stats, notes })
+        Ok(SpriteOutcome { union, drawn, off, turned, things, changed, misses, stats, notes })
     }
 
     /// Every case on `game`'s kit, failing with each case's reasons; the
@@ -551,6 +596,7 @@ pub(in crate::app::model_preview) mod sprite_gate {
                         100.0 * outcome.off,
                         100.0 * outcome.turned
                     );
+                    eprintln!("NOTE {model}: the feature changes {} pixels of the wgpu picture; {} drawn pixels miss the GL, within {:?}", outcome.changed, outcome.misses.0, outcome.misses.1);
                     if outcome.things == 0 {
                         failures.push(format!("{model}: the feature drew nothing to prove"));
                     }
@@ -597,6 +643,22 @@ pub(in crate::app::model_preview) mod sprite_gate {
 /// The volume gate: the Sentinel constructor's `running` effect (a light
 /// volume, a beam and an eye flare; only the volume kept) and the Master
 /// Chief's flashlight, each effect's scale forced on.
+///
+/// The constructor's volume is the `running` effect's `light` event, which
+/// waits out a delay of 10..40 s and then runs 3..5 s (the beam's `scan`
+/// event: the same delay, 1..3 s; the effect runs its events in parallel).
+/// The game rolls the bounds (`effect_compute_event_runtime_data`); the
+/// preview takes their middles to hold still (`EventTime::of`), so the
+/// volume shows from 25 to 29 s of each 29 s cycle and at no time before:
+/// the still at 0 s drew nothing in the game's rule, in the GL preview or
+/// here (switch failures 5). The case is a still at 26 s, inside both
+/// events.
+///
+/// The Master Chief's flashlight covered under 2% of the fitted picture
+/// (the off control matched 98.06%), so both pictures look at the volumes
+/// themselves (`volume_aim`), from the Chief's right (yaw 0: the beam
+/// runs across the picture, not into it, and the Chief stands beside it,
+/// not between it and the eye).
 #[cfg(all(test, target_os = "macos"))]
 mod gate {
     use super::sprite_gate::{Attached, SpriteCase, run_sprite_cases, with_particle_stage};
@@ -605,6 +667,36 @@ mod gate {
 
     fn volume_scales(frame: &ModelGpuFrame) -> Vec<String> {
         frame.preview.gen3.light_volumes.iter().map(|at| at.scale_name().to_owned()).filter(|name| !name.is_empty()).collect()
+    }
+
+    /// How much of the picture's half height the volumes' reach takes.
+    const VOLUME_SHARE: f32 = 0.8;
+
+    /// Where the volume shots look: the middle of every shown volume's
+    /// profile corners at the frame's time (as [`Halo3ObjectVolumes::bake`]
+    /// makes them, from the loaded camera), zoomed so the farthest corner
+    /// from it is [`VOLUME_SHARE`] of the half height (at scale 1 the fit
+    /// shows `1 / clip_scale[1]` either side of the focus vertically).
+    fn volume_aim(frame: &ModelGpuFrame) -> Option<([f32; 3], f32)> {
+        let view = camera_view_frame(&frame.camera);
+        let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
+        let mut places: Vec<[f32; 3]> = Vec::new();
+        for (index, at) in frame.preview.gen3.light_volumes.iter().enumerate() {
+            if !frame.shown.is(GEN3_LIGHT_VOLUMES, index) || at.bitmap().is_none() {
+                continue;
+            }
+            let values = frame.function_values_of_object(at.object);
+            for quad in at.quads(values, bones, &view, frame.time, 0.0, 0.0) {
+                places.extend(quad.corners.iter().map(|corner| [corner[0], corner[1], corner[2]]));
+            }
+        }
+        if places.is_empty() {
+            return None;
+        }
+        let count = places.len() as f32;
+        let middle: [f32; 3] = std::array::from_fn(|axis| places.iter().map(|place| place[axis]).sum::<f32>() / count);
+        let reach = places.iter().map(|place| (0..3).map(|axis| (place[axis] - middle[axis]).powi(2)).sum::<f32>().sqrt()).fold(0.0f32, f32::max);
+        (reach > 0.0).then(|| (middle, VOLUME_SHARE / (frame.camera.clip_scale[1] * reach)))
     }
 
     fn attach(built: &mut super::super::object_frame::Halo3ObjectScene, frame: &ModelGpuFrame) -> Result<Attached, String> {
@@ -634,10 +726,19 @@ mod gate {
                     kind: "creature",
                     keep: &["gen3.light_volumes"],
                     force: volume_scales,
-                    time: 0.0,
+                    time: 26.0,
+                    yaw: 0.6,
                     aim: None,
                 },
-                SpriteCase { model: "objects\\characters\\masterchief\\masterchief", kind: "biped", keep: &["gen3.light_volumes"], force: volume_scales, time: 0.0, aim: None },
+                SpriteCase {
+                    model: "objects\\characters\\masterchief\\masterchief",
+                    kind: "biped",
+                    keep: &["gen3.light_volumes"],
+                    force: volume_scales,
+                    time: 0.0,
+                    yaw: 0.0,
+                    aim: Some(volume_aim),
+                },
             ],
             &attach,
         );

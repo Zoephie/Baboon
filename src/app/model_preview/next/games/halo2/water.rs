@@ -483,7 +483,7 @@ fn translated_layer_passes(
             &psh,
             cases.clone(),
             specular,
-            |p, kind| crate::app::model_preview::materials::decode_image(reader, p, kind, 0).map(Arc::new),
+            |p, kind| crate::app::model_preview::materials::decode_game_image(reader, p, kind, 0),
             |name| scales.scale(name),
             Some((stage, source)),
         )

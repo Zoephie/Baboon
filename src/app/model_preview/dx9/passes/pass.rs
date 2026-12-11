@@ -83,7 +83,9 @@ pub(crate) struct Dx9DrawTexture {
     pub(crate) kind: SamplerKind,
     pub(crate) source: Dx9TextureSource,
     /// The levels the map's bitmap stores past it (Halo 2's `h2_stored_mips`): empty for a
-    /// bitmap built without mips; `None` where not known, so both renderers generate one chain.
+    /// bitmap built without mips; `None` to take the ones its decode registered
+    /// (`materials::stored_levels`, Halo CE's), and only an image no bitmap stores gets a
+    /// generated chain (MIP-RULE).
     pub(crate) mips: Option<std::sync::Arc<[Image]>>,
 }
 

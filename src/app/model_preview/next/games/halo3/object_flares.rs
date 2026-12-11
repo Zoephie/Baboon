@@ -713,6 +713,18 @@ mod tests {
 /// share is FL-CORE's CPU count (`count_patch`) of the depth the object
 /// frame drew, fixed into the draw; the GPU resolve has FL-CORE's own GPU
 /// test, and the host runs it ([`Halo3ObjectFlares::frame_pass`]).
+///
+/// The constructor is looked at from in front (yaw −1). Its `eyelight`
+/// flare (`fx\eyelight\eyelight`) has a falloff angle of 60° and a cutoff
+/// of 120° about its marker's forward, which is the body's +x (the marker
+/// turns 15° about y, undoing `root_body`'s rest turn). The shots' usual
+/// yaw (0.6, pitch 0.25) puts the eye at (−0.55, −0.80, 0.25) of the
+/// way out, 123° off that forward: past the cutoff, so
+/// `lens_flare_evaluate_parameters`' cone (Ares `render_lens_flares.cpp`
+/// 831-866; `Gen3FlareAt::parameters` here and in the GL) leaves it no
+/// brightness, and neither picture drew it (switch failures 5: the off
+/// control matched 100%). From yaw −1 the eye is 35° off (51° turned by
+/// the control's 0.3), inside the falloff.
 #[cfg(all(test, target_os = "macos"))]
 mod gate {
     use super::super::object_volumes::sprite_gate::{Attached, SpriteCase, run_sprite_cases};
@@ -755,13 +767,15 @@ mod gate {
             "halo3_object_flares_match_the_gl_preview",
             GameId::Halo3,
             &[
-                SpriteCase { model: "objects\\vehicles\\warthog\\warthog", kind: "vehicle", keep: &["gen3.flares"], force: flare_scales, time: 0.0, aim: None },
+                SpriteCase { model: "objects\\vehicles\\warthog\\warthog", kind: "vehicle", keep: &["gen3.flares"], force: flare_scales, time: 0.0, yaw: 0.6, aim: None },
                 SpriteCase {
                     model: "objects\\levels\\multi\\s3d_edge\\sentinel_edge\\sentinel_constructor_edge",
                     kind: "creature",
                     keep: &["gen3.flares"],
                     force: flare_scales,
                     time: 0.0,
+                    // In front, inside its flare's cone (the gate's doc).
+                    yaw: -1.0,
                     aim: None,
                 },
             ],

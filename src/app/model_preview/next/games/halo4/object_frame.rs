@@ -273,12 +273,24 @@ struct GradingSource {
 
 impl TextureSource for GradingSource {
     fn load(&self) -> Result<OwnedTexture, String> {
-        let (width, height, depth, bytes) = match self.image.as_deref() {
+        let (width, height, depth, mut bytes) = match self.image.as_deref() {
             Some(Image::Volume { width, height, depth, rgba }) => (*width as u32, *height as u32, *depth as u32, rgba.clone()),
             Some(_) => return Err("the colour grading lookup is not a volume".to_owned()),
             None => (1, 1, 1, vec![255; 4]),
         };
-        Ok(OwnedTexture::Raw { format: wgpu::TextureFormat::Rgba8Unorm, kind: TextureKind::D3(depth), width, height, mips: 1, order: SubresourceOrder::ChainMajor, bytes })
+        // The bitmap's stored levels, as GL's upload takes them (the game
+        // never generates a chain): level after level, each a whole volume.
+        let mut mips = 1;
+        if let Some(image) = self.image.as_deref()
+            && let Some(levels) = crate::app::model_preview::gl::texture::upload_levels(image, None)
+        {
+            for level in levels.iter() {
+                let Image::Volume { rgba, .. } = level else { break };
+                bytes.extend_from_slice(rgba);
+                mips += 1;
+            }
+        }
+        Ok(OwnedTexture::Raw { format: wgpu::TextureFormat::Rgba8Unorm, kind: TextureKind::D3(depth), width, height, mips, order: SubresourceOrder::ChainMajor, bytes })
     }
 }
 
@@ -1762,21 +1774,26 @@ mod gate {
         });
     }
 
-    /// The holograms (S4-H4): three cinematic hologram sceneries whose
-    /// materials are `srf_halogram` (`RenderHolograms`' parts), in the plain
-    /// look (the GL preview always draws holograms; `holds` skips one whose
-    /// materials do not draw as holograms, and says so). The feature-off
-    /// control leaves the holograms out; the second control drops the
+    /// The holograms (S4-H4): Cortana's biped (its scenery hangs a missing
+    /// effect, `objects\characters\cortana\fx\cortana_active`), in the
+    /// plain look (the GL preview always draws holograms; `holds` skips one
+    /// whose materials do not draw as holograms, and says so). Her four
+    /// materials' shaders carry `material_shader_flags` `is_hologram`
+    /// (`xsrf_cortana_default`, `_eyes`) and `is_blended_hologram`
+    /// (`xsrf_cortana_hair_blend`), so `RenderHolograms` draws all of her,
+    /// the hair in the blend pass too. F5-H4RE: the round-4 candidates
+    /// (`objects\cinematics\hologram_{pelican,knight,halo_ring}`) are
+    /// `srf_halogram`, whose kit `flags` are 0: the game draws them as
+    /// ordinary opaque materials, and so did both previews (`holds` skipped
+    /// all three). The kit's hologram shaders are the six named in
+    /// `notes-f5-h4re.md`; Cortana is the one object drawn by them alone.
+    /// The feature-off control leaves the holograms out; the second control drops the
     /// combine, so the composite adds nothing, and must disagree too.
     #[test]
     fn halo4_object_holograms_match_the_gl_preview() {
         run_feature_gate(&FeatureGate {
             name: "halo4_object_holograms_match_the_gl_preview",
-            candidates: &[
-                ("objects\\cinematics\\hologram_pelican\\hologram_pelican", "scenery"),
-                ("objects\\cinematics\\hologram_knight\\hologram_knight", "scenery"),
-                ("objects\\cinematics\\hologram_halo_ring\\hologram_halo_ring", "scenery"),
-            ],
+            candidates: &[("objects\\characters\\storm_cortana\\storm_cortana", "biped")],
             on: |_, _, _| {},
             off: |features| H4ObjectFeatures { holograms: false, ..features },
             holds: |features| features.holograms,

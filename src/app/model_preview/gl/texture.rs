@@ -9,6 +9,7 @@ use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 use eframe::glow::{self, HasContext as _};
 
 use crate::app::model_preview::common::image::{Image, ImageTexels, Sampler};
+use crate::app::model_preview::materials::stored_levels;
 
 /// The texture bound to a slot whose material has none: one opaque white
 /// texel, never sampled for its value (the slot's `have` flag is zero), only
@@ -85,12 +86,11 @@ pub(in crate::app::model_preview) unsafe fn upload_solid(
     }
 }
 
-/// [`upload_image_linear`] of RGBA8 texels, with a generated mip chain and
-/// no bake's sampler; a cube map is clamped at its edges.
-///
-/// Mipmaps matter here beyond quality: a detail map tiling twenty times across
-/// a model aliases into noise without them, which is exactly where a preview
-/// looks worst.
+/// [`upload_image_linear`] of RGBA8 texels and no bake's sampler; a cube
+/// map is clamped at its edges. MIP-RULE: a game bitmap's decode goes up
+/// with the levels its bitmap stores ([`stored_levels`], one level for a
+/// bitmap built without mips, as every engine creates it); only an image no
+/// bitmap stores (the UI's, a generated map) gets a generated chain.
 ///
 /// # Safety
 ///
@@ -103,15 +103,39 @@ pub(in crate::app::model_preview) unsafe fn upload_image(
     unsafe { upload_image_linear(gl, image, ImageTexels::Linear, None, None) }
 }
 
+/// The stored levels of `top` that can go up: those up to the first that is
+/// cut short of its size or not of `top`'s shape. MIP-RULE: a level that
+/// cannot go up ends the levels; a generated chain never stands in for a
+/// game bitmap's.
+pub(in crate::app::model_preview) fn whole_levels<'a>(top: &Image, levels: &'a [Image]) -> &'a [Image] {
+    let same_shape = |level: &Image| {
+        matches!(
+            (top, level),
+            (Image::Flat(_), Image::Flat(_)) | (Image::Cube { .. }, Image::Cube { .. }) | (Image::Volume { .. }, Image::Volume { .. })
+        )
+    };
+    let whole = levels.iter().take_while(|level| level.whole() && same_shape(level)).count();
+    &levels[..whole]
+}
+
+/// The levels past `image` that go up: `mips` (its loader's), else those its
+/// bitmap decode registered ([`stored_levels`]), cut to [`whole_levels`];
+/// `None` only for an image no game bitmap stores.
+pub(in crate::app::model_preview) fn upload_levels<'a>(image: &Image, mips: Option<&'a [Image]>) -> Option<Cow<'a, [Image]>> {
+    match mips {
+        Some(mips) => Some(Cow::Borrowed(whole_levels(image, mips))),
+        None => stored_levels(image).map(|levels| Cow::Owned(whole_levels(image, &levels).to_vec())),
+    }
+}
+
 /// A dx9 pass's map (Halo 2's, Halo CE's) with the levels its bitmap
-/// stores (`mips`, from [`upload_image_linear`]'s contract), or, with none
-/// known, the chain [`generated_mips`] builds on the CPU. Never
+/// stores ([`upload_levels`]: `mips`, else its decode's), or, for an image
+/// no bitmap stores, the chain [`generated_mips`] builds on the CPU. Never
 /// `glGenerateMipmap`: the game samples the levels the bitmap stores and
-/// generates none, and the wgpu path (`games::halo2::materials`) uploads
-/// the same levels, so a chain the driver built (its own rule for exact
-/// ½ ties) would be the one input the two paths could not share. A
-/// volume takes its stored levels too (SH-GAME: Halo 2's shield noise); a
-/// volume with none known generates as before.
+/// generates none (MIP-RULE: Halo 2 MCC 0x90AEE0, Halo CE's
+/// `hcex_tex_2d_copytohw` 0x823F0478), and the wgpu path
+/// (`games::halo2::materials`, `games::halo_ce::materials`) uploads the
+/// same levels. A volume no bitmap stores generates as before.
 ///
 /// # Safety
 ///
@@ -121,13 +145,12 @@ pub(in crate::app::model_preview) unsafe fn upload_dx9_image(
     image: &Image,
     mips: Option<&[Image]>,
 ) -> Option<glow::NativeTexture> {
-    // A stored level cut short is no chain: the generated one stands in.
-    let stored = mips.filter(|mips| mips.iter().all(Image::whole));
+    let stored = upload_levels(image, mips);
     let generated = match stored {
         Some(_) => None,
         None => generated_mips(image),
     };
-    let mips = stored.or(generated.as_deref());
+    let mips = stored.as_deref().or(generated.as_deref());
     // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe { upload_image_linear(gl, image, ImageTexels::Linear, mips, None) }
 }
@@ -155,9 +178,10 @@ pub(in crate::app::model_preview) fn mip_below(rgba: &[u8], width: usize, height
     (out, w, h)
 }
 
-/// The levels past `image` to 1×1 by [`mip_below`], for a map whose
-/// bitmap's own levels are not known; `None` for a volume (or an image
-/// short of its size), which keeps its upload's own chain.
+/// The levels past `image` to 1×1 by [`mip_below`], for an image no game
+/// bitmap stores (MIP-RULE: a bitmap's own are always its stored levels);
+/// `None` for a volume (or an image short of its size), which keeps its
+/// upload's own chain.
 pub(in crate::app::model_preview) fn generated_mips(image: &Image) -> Option<Vec<Image>> {
     if !image.whole() {
         return None;
@@ -327,9 +351,10 @@ pub(in crate::app::model_preview) unsafe fn bind_sampler(
 /// `sampler` is the bake's, which a cube takes too; with none, a cube is
 /// clamped at its edges.
 /// `mips` are the levels past `image` as its bitmap stores them: none at
-/// all for a bitmap built without mips (its `max mipmap level` of 1), which
-/// the game samples at its one level however small it draws. `None`
-/// generates a chain, for an image no bitmap stores levels of.
+/// all for a bitmap built without mips (its `mipmap count` of 0), which
+/// the game samples at its one level however small it draws. `None` takes
+/// the levels `image`'s bitmap decode registered ([`upload_levels`]), and
+/// generates a chain only for an image no bitmap stores (MIP-RULE).
 ///
 /// # Safety
 ///
@@ -345,10 +370,11 @@ pub(in crate::app::model_preview) unsafe fn upload_image_linear(
     if !image.whole() {
         return None;
     }
-    // A stored level cut short generates the chain instead.
-    let mips = mips.filter(|mips| mips.iter().all(Image::whole));
-    let stored = mips.is_some();
-    let mips = mips.unwrap_or_default();
+    // MIP-RULE: the stored levels up to one cut short, never a chain for
+    // them; `None` only for an image no game bitmap stores.
+    let levels = upload_levels(image, mips);
+    let stored = levels.is_some();
+    let mips: &[Image] = levels.as_deref().unwrap_or_default();
     let (format, kind) = gl_format(texels);
     let format = format as i32;
     // An image's stored mips stand in for generated ones: with them, the max
@@ -493,8 +519,8 @@ pub(in crate::app::model_preview) unsafe fn upload_image_linear(
                     kind,
                     glow::PixelUnpackData::Slice(Some(&signed_bytes(rgba, texels))),
                 );
-                // A volume's stored levels (Halo 2's `h2_stored_mips`,
-                // SH-GAME) as the game creates them; with none known, the
+                // A volume's stored levels (MIP-RULE, SH-GAME) as the game
+                // creates them; for a volume no bitmap stores, the
                 // driver's chain as before.
                 finish(glow::TEXTURE_3D, !stored);
                 for (level, mip) in mips.iter().enumerate() {
@@ -596,6 +622,24 @@ mod signed_tests {
         assert!(generated_mips(&volume).is_none());
         assert!(generated_mips(&flat_of(vec![0; 4], 4)).is_none(), "short of its size");
     }
+
+    /// MIP-RULE: a bitmap's levels go up to the first cut short or of
+    /// another shape, never a generated chain for the rest; a decode's
+    /// registered levels stand in for none given, and only an image no
+    /// bitmap stores has none (the control).
+    #[test]
+    fn a_bitmaps_levels_stop_at_one_cut_short() {
+        let top = flat_of(vec![1; 4 * 4 * 4], 4);
+        let levels = [flat_of(vec![2; 16], 2), flat_of(vec![3; 2], 1), flat_of(vec![4; 4], 1)];
+        assert_eq!(whole_levels(&top, &levels).len(), 1, "the second is cut short");
+        let cube = Image::Cube { size: 1, faces: std::array::from_fn(|_| vec![0; 4]) };
+        assert_eq!(whole_levels(&top, &[cube]).len(), 0, "a cube level past a flat");
+        assert_eq!(upload_levels(&top, Some(&levels)).map(|levels| levels.len()), Some(1));
+        assert!(upload_levels(&top, None).is_none(), "the control: no bitmap stores it");
+        let Image::Flat(decoded) = flat_of(vec![5; 4 * 4 * 4], 4) else { unreachable!() };
+        crate::app::model_preview::materials::register_flat_levels(&decoded.rgba, std::sync::Arc::from(Vec::new()));
+        assert_eq!(upload_levels(&Image::Flat(decoded), None).map(|levels| levels.len()), Some(0), "built without mips: one level");
+    }
 }
 
 // Only where the harness makes a GL context.
@@ -641,6 +685,39 @@ mod tests {
         assert_eq!(max_level(Some(&[])), 0, "stored without mips: one level");
         assert_eq!(max_level(Some(&[flat(4), flat(2), flat(1)])), 3, "its stored levels");
         assert!(max_level(None) >= 3, "none stored: generated");
+    }
+
+    /// MIP-RULE: a game bitmap's decode goes up with exactly the levels it
+    /// stores through `upload_image` (no levels given): one level for a
+    /// bitmap built without mips, its two stored ones for one with them.
+    /// The control: an image no bitmap stores is the only one generated.
+    #[test]
+    fn a_decoded_bitmap_uploads_its_stored_levels_only() {
+        let gl = crate::app::model_preview::harness::gl::headless_gl();
+        let version = gl.version();
+        if (version.major, version.minor) < (4, 1) {
+            eprintln!("skipped: GL {}.{}", version.major, version.minor);
+            return;
+        }
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+        let max_level = |image: &Image| unsafe {
+            let texture = upload_image(&gl, image).unwrap();
+            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            let level = gl.get_tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL);
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            gl.delete_texture(texture);
+            level
+        };
+        let registered = |levels: Vec<Image>| {
+            let image = flat(8);
+            if let Image::Flat(top) = &image {
+                crate::app::model_preview::materials::register_flat_levels(&top.rgba, std::sync::Arc::from(levels));
+            }
+            image
+        };
+        assert_eq!(max_level(&registered(Vec::new())), 0, "built without mips: one level");
+        assert_eq!(max_level(&registered(vec![flat(4), flat(2)])), 2, "exactly its stored levels");
+        assert!(max_level(&flat(8)) >= 3, "the control: no bitmap stores it, generated");
     }
 
     /// A dx9 map goes up with the levels its bitmap stores, level for
