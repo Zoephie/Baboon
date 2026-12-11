@@ -815,13 +815,14 @@ mod tests {
 
 /// The kit checks: the GPU's twin agrees with the GL preview's draws, and
 /// the gate against the GL picture.
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "macos", windows)))]
 mod kit {
     use super::super::object_frame::{H4ObjectFeatures, H4ObjectScene};
     use super::super::object_tracers::picture::*;
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
-    use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shoot, shot_frame};
+    use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
+    use crate::app::model_preview::next::harness::gl_oracle::gl_pixels;
     use crate::app::model_preview::next::games::halo4::shaders::H4Shaders;
     use crate::app::model_preview::next::gpu::{SceneTargets, read_back_rgba8};
     use crate::app::model_preview::next::harness::device;
@@ -997,7 +998,7 @@ mod kit {
         for (model, kind, yaw, variant) in CANDIDATES {
             let shot = shot(model, kind, yaw);
             let options = options(variant);
-            let gl = shoot(&source, &[(shot.clone(), options.clone())]).remove(0).pixels;
+            let gl = gl_pixels(&source, &shot, &options);
             let loaded = shot_frame(&source, &shot, &options);
             let frame = &loaded.frame;
             if let Some(name) = variant

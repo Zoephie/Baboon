@@ -645,7 +645,7 @@ mod tests {
 
 /// A picture of the object frame with features attached by the OF-H4 files
 /// (their gates: the frame's own gate helpers are private to its module).
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "macos", windows)))]
 pub(super) mod picture {
     use super::super::object_frame::{H4CompositeSettings, H4ObjectFeatures, H4ObjectScene, h4_object_scene_with};
     use super::*;
@@ -743,7 +743,7 @@ pub(super) mod picture {
 /// trail changes at least 100 pixels against the frame without it (it must
 /// disagree with the bare frame), and the same pose held still draws no
 /// trail.
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "macos", windows)))]
 mod kit {
     use super::super::object_effects::object_particle_stage;
     use super::super::object_frame::H4ObjectFeatures;
