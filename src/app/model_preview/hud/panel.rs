@@ -1190,16 +1190,30 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
     // to the right, so they stand apart from the HUD's blues whatever lies
     // under them.
     let (mark_color, shadow_color) = (egui::Color32::WHITE, egui::Color32::BLACK); // fixed: marks over the game's own colours, not the theme's
-    const SHADOW: Vec2 = Vec2::new(1.5, 1.5);
+    // Every mark is a fine line a whole number of screen pixels wide: one
+    // on a display at its own size, two on a 4K one scaled up twice (the
+    // point rounded to pixels), set on the pixel grid so it stays sharp.
+    // Its shadow is as far down and right as it is wide.
+    let pixels_per_point = ui.ctx().pixels_per_point();
+    let pixels = pixels_per_point.round().max(1.0);
+    let width = pixels / pixels_per_point;
+    // An odd width sits on a pixel's middle, an even one on its edge.
+    let centre = if pixels % 2.0 == 1.0 { 0.5 } else { 0.0 };
+    let snap = |point: Pos2| {
+        let to_grid = |at: f32| ((at * pixels_per_point).floor() + centre) / pixels_per_point;
+        Pos2::new(to_grid(point.x), to_grid(point.y))
+    };
+    let hairline = Stroke::new(width, mark_color);
+    let shadow = Vec2::splat(width);
     // Draws `shapes` twice: in shadow, nudged, then in white on top.
     let shadowed = |shapes: &dyn Fn(Vec2, egui::Color32) -> Vec<egui::Shape>| {
-        painter.extend(shapes(SHADOW, shadow_color));
+        painter.extend(shapes(shadow, shadow_color));
         painter.extend(shapes(Vec2::ZERO, mark_color));
     };
-    // Outlines each quad `of` picks, at `width` (each copy of a mirrored
-    // widget, or every widget of a group), and names them once, above
-    // them all; a group's whole extent is boxed too.
-    let mark = |of: &dyn Fn(usize) -> bool, name: &str, width: f32, boxed: bool| {
+    // Outlines each quad `of` picks (each copy of a mirrored widget, or
+    // every widget of a group), dimmed for a hover, and names them once,
+    // above them all; a group's whole extent is boxed too.
+    let mark = |of: &dyn Fn(usize) -> bool, name: &str, dim: bool, boxed: bool| {
         let outlines: Vec<[Pos2; 4]> =
             (0..scene.quads.len()).filter(|index| of(*index)).map(|index| outline(&scene, rect, index)).collect();
         let Some(bounds) = outlines.iter().map(|corners| Rect::from_points(corners)).reduce(|all, one| all.union(one)) else {
@@ -1210,18 +1224,19 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
             let mut shapes: Vec<egui::Shape> = outlines
                 .iter()
                 .map(|corners| {
-                    let mut closed: Vec<Pos2> = corners.iter().map(|corner| *corner + nudge).collect();
+                    let mut closed: Vec<Pos2> = corners.iter().map(|corner| snap(*corner) + nudge).collect();
                     closed.push(closed[0]);
-                    egui::Shape::line(closed, Stroke::new(width, color))
+                    let color = if dim { color.gamma_multiply(0.6) } else { color };
+                    egui::Shape::line(closed, Stroke { color, ..hairline })
                 })
                 .collect();
+            // A group is only the box round its widgets, so its box is
+            // dashed, unlike a widget's own outline.
             if boxed {
-                shapes.push(egui::Shape::rect_stroke(
-                    bounds.expand(3.0).translate(nudge),
-                    0.0,
-                    Stroke::new(2.0, color),
-                    egui::StrokeKind::Middle,
-                ));
+                let bounds = bounds.expand(3.0);
+                let (min, max) = (snap(bounds.min) + nudge, snap(bounds.max) + nudge);
+                let corners = [min, Pos2::new(max.x, min.y), max, Pos2::new(min.x, max.y), min];
+                shapes.extend(egui::Shape::dashed_line(&corners, Stroke { color, ..hairline }, 4.0, 3.0));
             }
             let galley = painter.layout_no_wrap(name.to_owned(), font.clone(), color);
             let lift = if boxed { 6.0 } else { 3.0 };
@@ -1230,15 +1245,15 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
             shapes
         });
     };
-    let mark_widget = |widget: (usize, usize), width: f32| {
+    let mark_widget = |widget: (usize, usize), dim: bool| {
         let name = &built.hud.collections[widget.0].widgets[widget.1].base.name;
-        mark(&|index| widget_of(index) == widget, name, width, false);
+        mark(&|index| widget_of(index) == widget, name, dim, false);
     };
     // An origin, the point a widget or group hangs (and a widget turns)
     // by: a ring with a cross.
     let origin_mark = |at: Pos2| {
         shadowed(&|nudge, color| {
-            let (at, stroke) = (at + nudge, Stroke::new(1.5, color));
+            let (at, stroke) = (snap(at) + nudge, Stroke { color, ..hairline });
             vec![
                 egui::Shape::circle_stroke(at, 5.0, stroke),
                 egui::Shape::line_segment([at - Vec2::new(9.0, 0.0), at + Vec2::new(9.0, 0.0)], stroke),
@@ -1247,7 +1262,7 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
         });
     };
     if let Some(selected) = state.selected {
-        mark_widget(selected, 2.0);
+        mark_widget(selected, false);
         // Once however many mirrored copies share it.
         let mut drawn: Vec<Pos2> = Vec::new();
         for quad in scene.quads.iter().filter(|quad| (quad.collection, quad.widget) == selected) {
@@ -1262,7 +1277,7 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
     } else if let Some(group) = state.group_picked
         && let Some(collection) = built.hud.collections.get(group)
     {
-        mark(&|index| scene.quads[index].collection == group, &collection.base.name, 1.0, true);
+        mark(&|index| scene.quads[index].collection == group, &collection.base.name, true, true);
         if let Some(point) = group_point(collection, state.mode, &scene.curvature) {
             let flat = collection.base.flat || !state.curved;
             let [x, y] = scene.project(point, [rect.width(), rect.height()], flat);
@@ -1273,7 +1288,7 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
         && Some(widget_of(index)) != state.selected
         && state.drag.is_none()
     {
-        mark_widget(widget_of(index), 1.0);
+        mark_widget(widget_of(index), true);
     }
     // A drag shows where it could be dropped: a dot on each anchor, and a
     // box, named, round the one it would join.
@@ -1295,10 +1310,11 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
             for (name, at) in &anchors {
                 let at = *at + nudge;
                 if drag.snap == Some(*name) {
+                    let corner = Vec2::splat(SNAP_DISTANCE);
                     shapes.push(egui::Shape::rect_stroke(
-                        Rect::from_center_size(at, Vec2::splat(2.0 * SNAP_DISTANCE)),
-                        3.0,
-                        Stroke::new(2.0, color),
+                        Rect::from_min_max(snap(at - corner), snap(at + corner)),
+                        0.0,
+                        Stroke { color, ..hairline },
                         egui::StrokeKind::Middle,
                     ));
                     let label = if *name == "parent" { "its group" } else { name };
@@ -1332,7 +1348,7 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
         };
         let anchor = page(from);
         shadowed(&|nudge, color| {
-            let stroke = Stroke::new(1.0, color.gamma_multiply(0.55));
+            let stroke = Stroke { color: color.gamma_multiply(0.55), ..hairline };
             let mut shapes: Vec<egui::Shape> = (0..steps)
                 .step_by(2)
                 .map(|step| egui::Shape::line_segment([along(step) + nudge, along(step + 1) + nudge], stroke))
