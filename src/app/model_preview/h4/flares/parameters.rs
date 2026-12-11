@@ -1,8 +1,9 @@
 //! A flare's parameters for a frame: its view, occlusion and reflections.
 
 use super::read::{
-    FEWEST_SAMPLES, H4FlareAt, H4FlareDraw, H4FlareView, H4OcclusionPatch, H4Reflection,
-    H4ReflectionColor, MINIMUM_VISIBLE, OCCLUSION_PIXELS, SMALLEST,
+    FEWEST_SAMPLES, H4FlareAt, H4FlareDraw, H4FlareView, H4OcclusionPatch, H4OcclusionRule,
+    H4Reflection, H4ReflectionColor, H4ReflectionDraw, MINIMUM_VISIBLE, OCCLUSION_PIXELS,
+    SMALLEST,
 };
 use crate::app::model_preview::common::flares::corona_rotation;
 use super::{
@@ -418,5 +419,107 @@ impl H4FlareAt {
             });
         }
         draws
+    }
+
+    /// The rule OF-H4's GPU resolve follows for this flare.
+    pub(crate) fn occlusion_rule(&self) -> H4OcclusionRule {
+        let flags = self.flare.flags;
+        H4OcclusionRule {
+            falloff_function: self.flare.falloff_function,
+            feedback: !flags.no_opacity_feedback,
+            tests: !flags.no_occlusion_test,
+        }
+    }
+
+    pub(crate) fn reflection_count(&self) -> usize {
+        self.flare.reflections.len()
+    }
+
+    /// Reflection `reflection`'s image, by `images` place.
+    pub(crate) fn reflection_image(&self, reflection: usize) -> Option<usize> {
+        self.flare
+            .reflections
+            .get(reflection)
+            .map(|reflection| reflection.image)
+    }
+
+    /// `lens_flare_render_internal`'s reflections at opacity 1, each by its
+    /// place (OF-H4: the GPU applies the opacity chain; `object_flares::occluded`
+    /// is its CPU twin, gated against `draws`).
+    pub(crate) fn reflection_draws(
+        &self,
+        values: Option<&FunctionValues>,
+        change_colors: &[[f32; 3]; 4],
+        bones: Option<&[[f32; 4]]>,
+        view: &H4FlareView<'_>,
+        time: f32,
+    ) -> Vec<H4ReflectionDraw> {
+        let flare = &*self.flare;
+        if flare.flags.first_person_only {
+            return Vec::new();
+        }
+        let Some((scale, tint)) = self.created(values, change_colors) else {
+            return Vec::new();
+        };
+        let (position, forward) = self.placed(bones);
+        let Some((center, _)) = (view.project)(position) else {
+            return Vec::new();
+        };
+        let placed = FlarePlaced {
+            scale,
+            tint,
+            position,
+            forward,
+            center,
+        };
+        flare
+            .reflections
+            .iter()
+            .enumerate()
+            .filter_map(|(at, reflection)| {
+                let parameters = self.parameters(reflection, placed, 1.0, values, view, time)?;
+                let (spot, focal) = (view.project)(parameters.position)?;
+                let depth = dot(
+                    view.forward,
+                    std::array::from_fn(|axis| parameters.position[axis] - view.eye[axis]),
+                );
+                let size = [
+                    reflection.aspect[0] * parameters.scale[0] * parameters.radius / depth,
+                    reflection.aspect[1] * parameters.scale[1] * parameters.radius / depth,
+                ];
+                let x = if reflection.flags.lock_x {
+                    center[0]
+                } else {
+                    spot[0]
+                };
+                let y = if reflection.flags.lock_y {
+                    center[1]
+                } else {
+                    spot[1]
+                };
+                let [lower, upper] = reflection.offset_bounds;
+                let [r, g, b] = parameters.color;
+                Some(H4ReflectionDraw {
+                    reflection: at,
+                    radius_by_occlusion: reflection.flags.radius_by_occlusion,
+                    draw: H4FlareDraw {
+                        image: reflection.image,
+                        center_rotation: [x, y, parameters.rotation, 0.0],
+                        scale: [size[0], size[1], focal[0], focal[1]],
+                        origin_bounds: [center[0], center[1], lower, upper],
+                        axes: [1.0, 0.0, 0.0, 1.0],
+                        mirror: reflection.flags.mirror,
+                        modulation: [
+                            1.0 - reflection.modulation,
+                            reflection.tint_power,
+                            parameters.brightness,
+                            1.0 - reflection.modulation,
+                        ],
+                        tint: [r, g, b, 1.0],
+                        flip: [reflection.flags.flip_u, reflection.flags.flip_v],
+                    },
+                })
+            })
+            .collect()
     }
 }

@@ -199,11 +199,11 @@ pub(crate) struct H3LeavesAt {
     /// `objects/widgets/leaf_system.cpp` 446-497) rebinds sampler 0 to the
     /// leaf type's own sprite image whenever the type changes. `None` where
     /// that image is missing from the plate.
-    looks: Vec<Option<SpriteShader>>,
+    looks: Vec<Option<Arc<SpriteShader>>>,
 }
 
 impl H3LeavesAt {
-    pub(crate) fn looks(&self) -> &[Option<SpriteShader>] {
+    pub(crate) fn looks(&self) -> &[Option<Arc<SpriteShader>>] {
         &self.looks
     }
 
@@ -344,11 +344,11 @@ pub(in crate::app::model_preview) fn read_h3_leaves(
         // An image past the plate's last is missing (the game clamps the
         // index to the image count, one past the end), and so is any that
         // will not load: its types draw nothing.
-        let looks: Vec<Option<SpriteShader>> = images
+        let looks: Vec<Option<Arc<SpriteShader>>> = images
             .iter()
             .map(|&index| {
                 read_gen3_bitmap(reader, &plate, index, SamplerKind::Texture2D)
-                    .map(|map| SpriteShader::alpha_tested(Gen3Blend::AlphaBlend, map))
+                    .map(|map| Arc::new(SpriteShader::alpha_tested(Gen3Blend::AlphaBlend, map)))
             })
             .collect();
         if looks.iter().all(Option::is_none) {
@@ -726,7 +726,7 @@ mod tests {
                 bounds: [0.0, 1.0, 0.0, 1.0],
                 image: 0,
             }],
-            looks: vec![Some(SpriteShader::blank())],
+            looks: vec![Some(Arc::new(SpriteShader::blank()))],
         }
     }
 
@@ -909,7 +909,7 @@ mod tests {
         let mut second = system.types[0].clone();
         second.image = 1;
         system.types.push(second);
-        system.looks.push(Some(SpriteShader::blank()));
+        system.looks.push(Some(Arc::new(SpriteShader::blank())));
         let system = Arc::new(system);
         let field = run(&system);
         let lighting = [[1.0; 4]; 10];

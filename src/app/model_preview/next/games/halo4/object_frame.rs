@@ -63,10 +63,12 @@ use super::materials::{FRINGE, H4_SKINNED_STRIDE, H4Material, H4ObjectValues, LI
 use super::object_bloom::{H4BloomCurve, OBJECT_BLOOM, h4_object_bloom_chain};
 use super::object_camo::{H4ObjectCamo, H4ObjectLevel, camo_globals, camo_target};
 use super::object_effects::{H4ObjectParticles, object_particle_stage};
+use super::object_flares::{FLARE_STAGE, H4ObjectFlares, add_flares};
 use super::object_lights::{H4ObjectLights, lights_stage};
 use super::object_shadow::{H4SelfShadow, SHADOWED_LIGHTMAP_SCALE, self_shadow_targets};
 use super::object_shield::{H4ObjectShield, shield_stage, shows_shield};
 use super::object_strips::H4ObjectStrips;
+use super::object_tracers::H4ObjectTrails;
 use super::shaders::H4Shaders;
 use crate::app::model_preview::common::image::Image;
 use crate::app::model_preview::data::RenderModelPreviewVertex;
@@ -85,6 +87,7 @@ use crate::app::model_preview::next::games::halo2::screen::{screen_instance, scr
 use crate::app::model_preview::next::games::halo3::object_frame::{composite_state, halo3_object_frame};
 use crate::app::model_preview::next::games::reach::materials::NodeMaps;
 use crate::app::model_preview::next::games::reach::object_frame::split_by_node_maps;
+use crate::app::model_preview::next::host::object_view::FramePass;
 use crate::app::model_preview::next::gpu::{Filter, SamplerState, ShaderId, TextureKind};
 use crate::app::model_preview::next::scene::bounds::Aabb;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
@@ -451,11 +454,15 @@ pub struct H4ObjectFeatures {
     pub particles: bool,
     /// The object's Halo 4 light volumes and point-to-point tracers (S2-H4).
     pub strips: bool,
+    /// The object's trailing tracers (OF-H4).
+    pub trails: bool,
+    /// The object's lens flares (OF-H4).
+    pub flares: bool,
 }
 
 impl H4ObjectFeatures {
     /// The plain look: none of them.
-    pub const PLAIN: Self = Self { self_shadow: false, lights: false, bloom: false, camo: false, shield: false, particles: false, strips: false };
+    pub const PLAIN: Self = Self { self_shadow: false, lights: false, bloom: false, camo: false, shield: false, particles: false, strips: false, trails: false, flares: false };
 
     /// As the GL preview decides them for `frame`: the self shadow when the
     /// preview's is on and the object casts one (`H4Game::self_shadow`:
@@ -478,6 +485,9 @@ impl H4ObjectFeatures {
             shield: shows_shield(frame),
             particles: !frame.preview.particles.is_empty(),
             strips: frame.preview.gen3.light_volumes.iter().any(|at| at.h4_material().is_some()) || h4.tracers.iter().any(|at| !at.trails()),
+            trails: h4.tracers.iter().any(|at| at.trails()),
+            // The GL preview draws none without explicit 46.
+            flares: !h4.flares.is_empty() && h4.flare_pass.is_some(),
         }
     }
 }
@@ -506,6 +516,10 @@ pub struct H4ObjectScene {
     pub particles: Option<H4ObjectParticles>,
     /// The light volumes and point-to-point tracers (S2-H4).
     pub strips: Option<H4ObjectStrips>,
+    /// The trailing tracers, their trail simulated in the scene (OF-H4).
+    pub trails: Option<H4ObjectTrails>,
+    /// The lens flares, resolved against the frame's depth (OF-H4).
+    pub flares: Option<H4ObjectFlares>,
     pub camo: Option<H4ObjectCamo>,
     /// Full camo leaves no lit base: the object itself draws nothing
     /// (`H4Game::split`).
@@ -735,6 +749,7 @@ pub(in crate::app::model_preview) fn h4_object_scene_with(
 
     // The light volumes and tracers: a slot each, in the particle stage.
     let strips = if features.strips { H4ObjectStrips::attach(frame, &mut scene, shaders, depth, &mut notes) } else { None };
+    let trails = if features.trails { H4ObjectTrails::attach(frame, &mut scene, shaders, depth, &mut notes) } else { None };
 
     // The camo: the object's mirror, its parts drawing their camo entries.
     let camo = match (camo_draw, camo_target_index) {
@@ -759,7 +774,11 @@ pub(in crate::app::model_preview) fn h4_object_scene_with(
         _ => None,
     };
 
-    Ok(H4ObjectScene { scene, materials, composite, notes, features, lights, shadow, bloom, shield, particles, strips, camo, hides_object, extra })
+    // The flares' resolve results: the frame target after the camo's copy.
+    let flare_target = TargetRef::Frame(camo_target_index.map_or(next_target, |at| at + 1));
+    let flares = if features.flares { H4ObjectFlares::attach(frame, &mut scene, flare_target, &mut notes) } else { None };
+
+    Ok(H4ObjectScene { scene, materials, composite, notes, features, lights, shadow, bloom, shield, particles, strips, trails, flares, camo, hides_object, extra })
 }
 
 /// `new` inserted into `stages` right after the stage named `after` (at the
@@ -799,6 +818,12 @@ impl H4ObjectScene {
         if let Some(strips) = &self.strips {
             strips.register(cache);
         }
+        if let Some(trails) = &self.trails {
+            trails.register(cache);
+        }
+        if let Some(flares) = &self.flares {
+            flares.register(cache);
+        }
     }
 
     /// The object (unless full camo hides it), the screen quad, and the
@@ -811,6 +836,12 @@ impl H4ObjectScene {
         }
         if let Some(strips) = &self.strips {
             instances.extend(strips.instances());
+        }
+        if let Some(trails) = &self.trails {
+            instances.extend(trails.instances());
+        }
+        if let Some(flares) = &self.flares {
+            instances.extend(flares.instances());
         }
         VisibleSet { instances, objects: Vec::new() }
     }
@@ -842,7 +873,9 @@ impl H4ObjectScene {
         if self.shield.is_some() {
             late.push(shield_stage());
         }
-        if self.particles.is_some() {
+        // The trailing tracers draw in the particle stage (their material
+        // answers its entry).
+        if self.particles.is_some() || self.trails.is_some() {
             late.push(object_particle_stage());
         }
         // The light volumes and tracers sort among the transparent parts
@@ -859,7 +892,19 @@ impl H4ObjectScene {
             frame.targets.push(camo_target());
             insert_after(&mut frame.stages, "composite", camo.stages());
         }
+        if let Some(flares) = &self.flares {
+            add_flares(&mut frame, flares.result());
+        }
         frame
+    }
+
+    /// The flares' resolve, encoded just before their stage (FL-CORE's
+    /// `ObjectDraw::frame_passes`).
+    pub(in crate::app::model_preview) fn frame_passes(&self, background: [f32; 3]) -> Vec<(usize, Arc<dyn FramePass>)> {
+        let Some(flares) = &self.flares else { return Vec::new() };
+        let desc = self.frame_desc(background);
+        let at = desc.stages.iter().position(|stage| stage.name == FLARE_STAGE).unwrap_or(desc.stages.len());
+        vec![(at, flares.resolve_pass())]
     }
 
     /// Every material's values for `frame` drawn at `size`, as `draw_pass`
@@ -913,6 +958,12 @@ impl H4ObjectScene {
         }
         if let Some(strips) = &self.strips {
             strips.bake(frame, pixels);
+        }
+        if let Some(trails) = &self.trails {
+            trails.bake(frame, pixels);
+        }
+        if let Some(flares) = &self.flares {
+            flares.bake(frame, pixels);
         }
     }
 }

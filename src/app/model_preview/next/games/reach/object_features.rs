@@ -84,9 +84,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use super::level_frame::{BLOOM_RESULT, ReachBloomChain, ReachBloomSettings, bloom_targets_at, reach_bloom_chain_at};
 use super::lights::{LIGHT, REACH_LIGHT, ReachScreenLight, light_apply_source, light_state, screen_triangle};
 use super::materials::{CAMO, OBJECT_SHADOW_GENERATE};
+use super::object_flares::ReachObjectFlares;
 use super::object_frame::{ObjectFrameGlobals, ReachCompositeSettings, ReachObjectScene, reach_bloomed_composite_stage, reach_composite_stage, reach_object_frame};
+use super::object_post::ReachObjectPost;
 use super::object_screen::{ObjectScreen, screen_composite_stage};
 use super::object_shield::{shield_stage, shows_reach_shield};
+use super::object_sprites::{ReachObjectSprites, SpriteKinds, has_object_sprites};
 use super::shadows::{DRAW_HEADER_WGSL, MAP_FORMAT, MAP_SIDE, RECORDS_WGSL, block, mat4_floats, wgsl_stage};
 use crate::app::model_preview::common::camera::{DEPTH_UNITS, eye_position, unrotate_view_vector};
 use crate::app::model_preview::common::features::paths::{PARTICLES, REACH_CHEAP_LIGHTS, REACH_LIGHTS};
@@ -101,6 +104,7 @@ use crate::app::model_preview::next::camera::projection::{DepthConvention, Mat4}
 use crate::app::model_preview::next::effects::layer::{EffectsLayer, particle_stage};
 use crate::app::model_preview::next::games::halo3::object_features::halo3_object_particles;
 use crate::app::model_preview::next::games::halo3::shadows::invert4;
+use crate::app::model_preview::next::host::object_view::FramePass;
 use crate::app::model_preview::next::gpu::{BlendKey, CullKey, DEPTH_CLEAR, DepthBiasKey, PassState, SamplerState, ShaderId, VertexLayoutId};
 use crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
@@ -965,6 +969,11 @@ pub struct ObjectFeatureSwitches {
     pub shield: bool,
     /// The area screen effects' composite, for an object with any.
     pub screen: bool,
+    /// The object's antennas, light volumes, strips and cheap particles
+    /// (OF-RE's [`ReachObjectSprites`]), for an object with any.
+    pub sprites: bool,
+    /// The object's lens flares (OF-RE's [`ReachObjectFlares`]).
+    pub flares: bool,
 }
 
 impl ObjectFeatureSwitches {
@@ -981,6 +990,8 @@ impl ObjectFeatureSwitches {
             camo: frame.active_camo,
             shield: shows_reach_shield(frame),
             screen: !frame.preview.gen3.screen_effects.is_empty(),
+            sprites: has_object_sprites(frame),
+            flares: !frame.preview.gen3.flares.is_empty(),
         }
     }
 }
@@ -1047,6 +1058,12 @@ pub struct ReachObjectFeatures {
     /// The bloom's settings; its chain is laid out by the frame's size
     /// ([`Self::frame_at`]).
     pub bloom: Option<ReachBloomSettings>,
+    /// The antennas, light volumes, strips and cheap particles (OF-RE).
+    pub sprites: Option<ReachObjectSprites>,
+    /// The lens flares, resolved against the frame's depth (OF-RE).
+    pub flares: Option<ReachObjectFlares>,
+    /// The screen blur and the camo's bloom source (OF-RE).
+    pub post: Option<ReachObjectPost>,
     visible: Mutex<Vec<(u32, f32)>>,
 }
 
@@ -1067,7 +1084,12 @@ impl ReachObjectFeatures {
         let bloom = switches.bloom.then(ReachBloomSettings::default);
         let shield = switches.shield && built.shield.is_some();
         let screen = if switches.screen { ObjectScreen::build(&mut built.scene, frame, bloom.is_some()) } else { None };
-        Self { shadow, lights, particles, camo, shield, screen, bloom, visible: Mutex::new(vec![(OBJECT_INSTANCE, 1.0)]) }
+        let mut notes = Vec::new();
+        let sprites = if switches.sprites { ReachObjectSprites::build(&mut built.scene, frame, SpriteKinds::ALL, &mut notes) } else { None };
+        let flares = if switches.flares { ReachObjectFlares::build(&mut built.scene, frame, &mut notes) } else { None };
+        let post = ReachObjectPost::build(built, frame, camo && bloom.is_some(), &mut notes);
+        built.notes.extend(notes);
+        Self { shadow, lights, particles, camo, shield, screen, bloom, sprites, flares, post, visible: Mutex::new(vec![(OBJECT_INSTANCE, 1.0)]) }
     }
 
     /// Which stages a frame of `size` carries (the bloom's path and levels
@@ -1093,7 +1115,23 @@ impl ReachObjectFeatures {
     /// the size changes (the bloom's levels are sized by it, and below 720
     /// lines take the low resolution path).
     pub fn frame_at(&self, composite: ShaderId, background: [f32; 3], size: [u32; 2]) -> FrameDesc {
-        reach_object_frame_with(composite, background, &self.layout_at(size))
+        let mut frame = reach_object_frame_with(composite, background, &self.layout_at(size));
+        // In this order: the sprites, the flares after them, then the post.
+        if let Some(sprites) = &self.sprites {
+            sprites.insert_stages(&mut frame);
+        }
+        if let Some(flares) = &self.flares {
+            flares.insert_stages(&mut frame);
+        }
+        if let Some(post) = &self.post {
+            post.insert_stages(&mut frame);
+        }
+        frame
+    }
+
+    /// The flare resolve before the flares' stage of `frame` (FL-CORE).
+    pub(in crate::app::model_preview) fn frame_passes(&self, frame: &FrameDesc) -> Vec<(usize, Arc<dyn FramePass>)> {
+        self.flares.as_ref().and_then(|flares| flares.frame_pass(frame)).into_iter().collect()
     }
 
     /// The frame at a high resolution size ([`Self::frame_at`] with
@@ -1145,6 +1183,18 @@ impl ReachObjectFeatures {
         // `ReachGame::camo`: full camo through `globals`' curves.
         let camo_factor = frame.preview.reach.camo.as_ref().filter(|_| self.camo && frame.active_camo).map(|camo| camo.draw(1.0).factor);
         built.bake_with(frame, size, screen, &ObjectFrameGlobals { inline_lights: inline, shadow_mask: shadow.is_some(), shadow_view_projection: shadow, camo_factor });
+        if let Some(sprites) = &self.sprites {
+            sprites.bake(frame, screen.stops());
+            visible.extend(sprites.instances());
+        }
+        if let Some(flares) = &self.flares {
+            flares.bake(frame, size);
+            visible.extend(flares.instances());
+        }
+        if let Some(post) = &self.post {
+            post.bake(frame);
+            visible.extend(post.instances());
+        }
         *self.visible.lock().unwrap_or_else(PoisonError::into_inner) = visible;
     }
 
@@ -1522,6 +1572,8 @@ mod gate {
                 camo: feature == Feature::Camo,
                 shield: feature == Feature::Shield,
                 screen: false,
+                sprites: false,
+                flares: false,
             };
             if feature == Feature::Prt {
                 eprintln!("NOTE {name} {model}: {} PRT coefficient vertices for {} vertices", frame.preview.gen3.prt.as_ref().map_or(0, |prt| prt.vertices.len()), frame.preview.vertices.len());

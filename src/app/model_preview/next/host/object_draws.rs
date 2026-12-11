@@ -35,6 +35,7 @@ use crate::app::model_preview::common::image::Image;
 use crate::app::model_preview::data::RenderModelPreview;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+use crate::app::model_preview::gen3::effects::strips::Gen3StripAt;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage};
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo2::object_frame::{H2ObjectScene, h2_object_scene_with};
@@ -44,7 +45,12 @@ use crate::app::model_preview::next::effects::layer::EffectsLayer;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::stages::TargetRef;
 use crate::app::model_preview::common::camera::eye_position;
-use crate::app::model_preview::next::games::halo3::object_frame::{CompositeSettings, Halo3ObjectScene, halo3_object_scene_with};
+use crate::app::model_preview::next::games::halo3::object_distortion::add_halo3_distortion;
+use crate::app::model_preview::next::games::halo3::object_flares::Halo3ObjectFlares;
+use crate::app::model_preview::next::games::halo3::object_frame::{Halo3ObjectScene, halo3_object_scene_with};
+use crate::app::model_preview::next::games::halo3::object_screen::{Halo3ScreenEffects, add_screen_stages};
+use crate::app::model_preview::next::games::halo3::object_strips::Halo3ObjectStrips;
+use crate::app::model_preview::next::games::halo3::object_volumes::Halo3ObjectVolumes;
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
 use crate::app::model_preview::next::games::halo4::object_frame::{H4CompositeSettings, H4ObjectFeatures, H4ObjectScene, h4_object_scene};
 use crate::app::model_preview::next::games::halo4::shaders::H4Shaders;
@@ -59,7 +65,7 @@ use crate::app::model_preview::state::ModelRenderMode;
 use crate::core::game::GameId;
 use crate::core::source::TagSource;
 
-use super::object_view::ObjectDraw;
+use super::object_view::{FramePass, ObjectDraw};
 
 /// Which drawing a preview goes to: `renderer::game::Route` (private to the
 /// GL renderer), mirrored.
@@ -126,7 +132,7 @@ pub(in crate::app::model_preview) struct ObjectSceneKey {
 /// The features a game's object scene is built with, as its builder decides
 /// them from the frame: Reach's `ObjectFeatureSwitches::of_frame` (self
 /// shadow, bloom, camo, and whether the panel shows any of the object's
-/// particle systems), Halo 4's `H4ObjectFeatures::of` (`h4_object_scene`'s:
+/// particle systems, and whether it has sprites or flares), Halo 4's `H4ObjectFeatures::of` (`h4_object_scene`'s:
 /// self shadow, lights, bloom, camo, the shield showing by
 /// `object_shield::shows_shield`, particles). Both are frozen into the
 /// built scene and its frame, so a change must rebuild. Halo 3's features
@@ -281,7 +287,15 @@ fn game_draw(source: Option<&TagSource>, frame: &ModelGpuFrame, previous: &[Arc<
                 if let Some(layer) = &particles {
                     built.notes.extend(layer.notes.iter().cloned());
                 }
-                Arc::new(Halo3Draw { built, settings: CompositeSettings::default(), lights: RwLock::new(Arc::from(Vec::new())), particles }) as Arc<dyn ObjectDraw>
+                // The light volumes, beams/contrails and leaves, and the lens
+                // flares (OF-H3), decided per bake.
+                let volumes = Halo3ObjectVolumes::attach(frame, &mut built.scene);
+                let strips = Halo3ObjectStrips::attach(frame, &mut built.scene);
+                let flares = Halo3ObjectFlares::attach(frame, &mut built.scene);
+                built.notes.extend(volumes.notes.iter().cloned());
+                built.notes.extend(strips.iter().flat_map(|strips| strips.notes.iter().cloned()));
+                built.notes.extend(flares.iter().flat_map(|flares| flares.notes.iter().cloned()));
+                Arc::new(Halo3Draw { built, lights: RwLock::new(Arc::from(Vec::new())), particles, volumes, strips, flares, screen: Halo3ScreenEffects::default() }) as Arc<dyn ObjectDraw>
             })
         }
         ObjectRoute::Reach => {
@@ -310,17 +324,26 @@ fn game_draw(source: Option<&TagSource>, frame: &ModelGpuFrame, previous: &[Arc<
 
 /// Halo 3's (and ODST's) object frame: SW-H3's featured frame (decals, the
 /// object's lights, particles' stage, bloom as the frame asks) composited
-/// at the default screen settings. The lights are the frame's own
+/// at the screen settings the object's screen effects give each bake
+/// (OF-H3's `Halo3ScreenEffects`), with its light volumes, strips, leaves,
+/// distortion and lens flares. The lights are the frame's own
 /// (`halo3_frame_lights`), handed to the materials at each bake; the frame
 /// has a stage per light, so it follows their count.
 struct Halo3Draw {
     built: Halo3ObjectScene,
-    settings: CompositeSettings,
     /// The lights of the last bake.
     lights: RwLock<Arc<[Halo3PassLight]>>,
     /// The object's particle systems, attached to the scene, advanced to
     /// each baked frame's time.
     particles: Option<EffectsLayer>,
+    /// The light volumes (drawn in the particle stage).
+    volumes: Halo3ObjectVolumes,
+    /// The beams, contrails and leaves (drawn in the particle stage).
+    strips: Option<Halo3ObjectStrips>,
+    /// The lens flares, resolved against the frame's depth by their pass.
+    flares: Option<Halo3ObjectFlares>,
+    /// The screen effects' composite settings and blur, sampled each bake.
+    screen: Halo3ScreenEffects,
 }
 
 /// The view size particle sets are attached at.
@@ -338,6 +361,13 @@ impl ObjectDraw for Halo3Draw {
         if let Some(layer) = &self.particles {
             visible.instances.extend(layer.instances());
         }
+        visible.instances.extend(self.volumes.visible());
+        if let Some(strips) = &self.strips {
+            visible.instances.extend(strips.visible());
+        }
+        if let Some(flares) = &self.flares {
+            visible.instances.extend(flares.visible());
+        }
         visible
     }
     fn register(&self, cache: &mut ShaderCache) {
@@ -353,13 +383,39 @@ impl ObjectDraw for Halo3Draw {
                 });
             }
         }
+        self.screen.sample(frame);
+        self.volumes.bake(frame);
+        if let Some(strips) = &self.strips {
+            let tracks = |strip: &Arc<Gen3StripAt>| -> Vec<(u64, [f32; 3])> {
+                self.particles.as_ref().and_then(|layer| layer.feeds.first()).map(|feed| feed.with_set(|set| set.strip_tracks(strip))).unwrap_or_default()
+            };
+            strips.bake(frame, &tracks);
+        }
+        if let Some(flares) = &self.flares {
+            flares.bake(frame, size);
+        }
         let lights = halo3_frame_lights(frame);
         self.built.bake_lit(frame, size, &lights);
         *self.lights.write().unwrap_or_else(PoisonError::into_inner) = lights;
     }
     fn frame_desc(&self, frame: &ModelGpuFrame, size: [u32; 2]) -> FrameDesc {
         let lights = self.lights.read().unwrap_or_else(PoisonError::into_inner).len();
-        halo3_featured_object_frame(&Halo3ObjectFeatures::of(&self.built, frame, lights), &self.settings, frame.background, size)
+        let mut features = Halo3ObjectFeatures::of(&self.built, frame, lights);
+        // The particle stage also draws the volumes, strips and leaves.
+        features.particles |= !self.volumes.is_empty() || self.strips.is_some();
+        let mut desc = halo3_featured_object_frame(&features, &self.screen.composite_settings(), frame.background, size);
+        if self.particles.as_ref().is_some_and(|layer| layer.counts.distortions > 0) {
+            add_halo3_distortion(&mut desc);
+        }
+        if let Some(flares) = &self.flares {
+            flares.add_flare_stage(&mut desc);
+        }
+        add_screen_stages(&mut desc, self.screen.blur());
+        desc
+    }
+    fn frame_passes(&self, frame: &ModelGpuFrame, size: [u32; 2]) -> Vec<(usize, Arc<dyn FramePass>)> {
+        let Some(flares) = &self.flares else { return Vec::new() };
+        flares.frame_pass(&self.frame_desc(frame, size)).into_iter().collect()
     }
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -400,6 +456,9 @@ impl ObjectDraw for ReachDraw {
         desc.shaders.push(self.composite.clone());
         desc
     }
+    fn frame_passes(&self, frame: &ModelGpuFrame, size: [u32; 2]) -> Vec<(usize, Arc<dyn FramePass>)> {
+        self.features.frame_passes(&self.frame_desc(frame, size))
+    }
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -433,6 +492,9 @@ impl ObjectDraw for H4Draw {
     }
     fn frame_desc(&self, frame: &ModelGpuFrame, _size: [u32; 2]) -> FrameDesc {
         self.built.frame_desc(frame.background)
+    }
+    fn frame_passes(&self, frame: &ModelGpuFrame, _size: [u32; 2]) -> Vec<(usize, Arc<dyn FramePass>)> {
+        self.built.frame_passes(frame.background)
     }
     fn as_any(&self) -> &dyn std::any::Any {
         self

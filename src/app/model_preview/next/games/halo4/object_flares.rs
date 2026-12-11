@@ -999,7 +999,7 @@ mod kit {
             let (union, drawn) = drawn_match(&gl, &ours, background);
             let off_drawn = off.as_deref().map_or(1.0, |pixels| drawn_match(&gl, pixels, background).1);
             let turned_drawn = turned.as_deref().map_or(1.0, |pixels| drawn_match(&gl, pixels, background).1);
-            let flare_pixels = off.as_deref().map_or_else(Vec::new, |pixels| changed(&ours, pixels));
+            let flare_pixels = off.as_deref().map_or(Vec::new(), |pixels| changed(&ours, pixels));
             eprintln!(
                 "NOTE {NAME} {model}: drawn match {:.2}% of {union}; flares off {:.2}%; turned {:.2}%; the flares change {} pixels, {:.2}% match there",
                 100.0 * drawn,

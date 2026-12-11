@@ -136,6 +136,12 @@ impl H4TracerAt {
         matches!(self.path, TracerPath::Trailing { .. })
     }
 
+    /// The strips its shape draws (`TracerDefinition::strips`): the trail
+    /// mesh is laid out before any draw says it (OF-H4).
+    pub(crate) fn strips(&self) -> u32 {
+        self.definition.tracer.strips()
+    }
+
     /// A point-to-point tracer's frame at `time`, or none while its event is
     /// not running, its effect is off or it can make no profiles.
     pub(crate) fn draw(

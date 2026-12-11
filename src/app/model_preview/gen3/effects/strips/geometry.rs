@@ -192,6 +192,11 @@ impl Gen3StripAt {
         &self.look.shader
     }
 
+    /// Its shader, shared (the wgpu frames' particle material holds an `Arc`).
+    pub(crate) fn shader_shared(&self) -> &std::sync::Arc<SpriteShader> {
+        &self.look.shader
+    }
+
     /// How much nearer than its location it sorts: `add_element` takes
     /// `get_sort_bias` off its view depth.
     pub(crate) fn sort_bias(&self) -> f32 {

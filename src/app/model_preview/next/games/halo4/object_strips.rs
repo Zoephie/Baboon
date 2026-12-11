@@ -602,7 +602,9 @@ impl H4ObjectStrips {
                 StripKind::Volume(index) => (sort_layer_of(frame.preview.gen3.light_volumes[index].sort_layer()), 0.0),
                 StripKind::Tracer(index) => {
                     let at = &frame.preview.h4.tracers[index];
-                    (sort_layer_of(at.sort_layer()), at.sort_bias())
+                    // GL sorts it at `distance − bias`; the executor's
+                    // `z_sort` is `−depth − offset`, so the offset is −bias.
+                    (sort_layer_of(at.sort_layer()), -at.sort_bias())
                 }
             };
             let made = Arc::new(H4StripMaterial { kind, shared, capacity, sort_layer, sort_offset, frame: Mutex::new(None) });

@@ -490,7 +490,8 @@ impl H4ObjectTrails {
                 shared,
                 profiles,
                 sort_layer: sort_layer_of(at.sort_layer()),
-                sort_offset: at.sort_bias(),
+                // GL's `distance − bias` under the executor's `−depth − offset`.
+                sort_offset: -at.sort_bias(),
                 frame: Mutex::new(None),
             });
             scene.materials.push(MaterialEntry { passes: made.clone() });

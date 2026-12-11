@@ -336,10 +336,10 @@ fn map_sampler(image: &Image, sampler: Option<Sampler>) -> SamplerState {
 }
 
 /// A sprite map: its image, texel shape and stored levels.
-type SpriteMap = (Arc<Image>, ImageTexels, Option<Arc<[Image]>>);
+pub(in crate::app::model_preview) type SpriteMap = (Arc<Image>, ImageTexels, Option<Arc<[Image]>>);
 
 /// A sprite map's texture, or black where the stage has none.
-fn map_texture(map: Option<&SpriteMap>, sampler: Option<Sampler>) -> MaterialTexture {
+pub(in crate::app::model_preview) fn map_texture(map: Option<&SpriteMap>, sampler: Option<Sampler>) -> MaterialTexture {
     let Some((image, texels, mips)) = map else {
         return black();
     };

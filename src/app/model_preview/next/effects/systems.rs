@@ -157,6 +157,12 @@ impl ParticleSet {
         self.systems.iter().map(|system| Arc::clone(&system.look.shader)).collect()
     }
 
+    /// The particles that carry `strip` (`ParticleField::tracks_of`): id and
+    /// place, in the set's space.
+    pub(in crate::app::model_preview) fn strip_tracks(&self, strip: &Arc<crate::app::model_preview::gen3::effects::strips::Gen3StripAt>) -> Vec<(u64, [f32; 3])> {
+        self.field.tracks_of(&self.systems, strip).into_iter().map(|track| (track.id, track.place)).collect()
+    }
+
     /// Whether system `index` draws through a material of its own (Halo 4's
     /// particle materials), which this renderer's quads do not.
     pub fn own_material(&self, index: usize) -> bool {

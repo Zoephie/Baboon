@@ -759,12 +759,12 @@ impl ReachObjectSprites {
                 }),
             });
             let lighting = gen3_lighting_constants(frame);
-            let instances = gen3
+            let instances: Vec<u32> = gen3
                 .strips
                 .iter()
                 .enumerate()
                 .map(|(index, strip)| {
-                    let look = Arc::clone(strip.shader_arc());
+                    let look = Arc::clone(strip.shader_shared());
                     let material = ParticleMaterial::new(look, lighting, 0.0, Some(TargetRef::Depth), MaterialFeed { feed: feed.clone(), part: index, sort_offset: -strip.sort_bias() });
                     add_placeholder(scene, Arc::new(material), STRIP_CORNERS, strip.origin(bones), DrawableTags::PARTICLES)
                 })

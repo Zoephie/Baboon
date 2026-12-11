@@ -332,6 +332,26 @@ pub(crate) struct H4FlareDraw {
     pub(crate) flip: [bool; 2],
 }
 
+/// What OF-H4's GPU resolve needs of a flare's occlusion: its falloff
+/// transition, whether each reflection eases the last one's opacity, and
+/// whether it tests at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct H4OcclusionRule {
+    pub(crate) falloff_function: u8,
+    pub(crate) feedback: bool,
+    pub(crate) tests: bool,
+}
+
+/// One reflection's draw before its occlusion (OF-H4): its place among the
+/// flare's reflections, its draw at opacity 1, and whether its radius
+/// follows the opacity.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct H4ReflectionDraw {
+    pub(crate) reflection: usize,
+    pub(crate) draw: H4FlareDraw,
+    pub(crate) radius_by_occlusion: bool,
+}
+
 /// An object's attached `lens_flare`s, at every marker of each name; none
 /// that draw only in first person.
 pub(crate) fn read_h4_flares(
