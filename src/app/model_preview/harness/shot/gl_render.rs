@@ -53,7 +53,7 @@
 //!
 //! This half is GL's: the paint, its read-back and [`shoot`], with the GL
 //! tests. The CPU half (`Shot`, `ShotOptions`, `SHOT_SIZE`, `shot_frame`) is
-//! the parent module's and outlives GL. With `BABOON_GATE_BLESS=1`, [`shoot`]
+//! the parent module's and outlives GL. With `BABOON_GL_ORACLE_BLESS=1`, [`shoot`]
 //! records every picture it takes for the GL oracle ([`super::oracle`]).
 
 use super::*;
@@ -402,7 +402,7 @@ pub(in crate::app::model_preview) fn shoot(
 ) -> Vec<Shown> {
     let gl = Arc::new(headless_gl_recording());
     let mut renderer = ModelGlRenderer::new(&gl).unwrap();
-    // `BABOON_GATE_BLESS=1`: each picture is recorded for the GL oracle,
+    // `BABOON_GL_ORACLE_BLESS=1`: each picture is recorded for the GL oracle,
     // under the context's renderer.
     let blessing = super::oracle::blessing().then(|| unsafe { gl.get_parameter_string(glow::RENDERER) });
     take_gl_log();

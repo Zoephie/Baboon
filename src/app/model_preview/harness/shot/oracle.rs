@@ -1,18 +1,18 @@
 //! The GL oracle's recordings: what the wgpu object gates compare against
 //! once the GL preview is gone.
 //!
-//! With `BABOON_GATE_BLESS=1`, every live-GL `shoot` writes its picture to
-//! `$BABOON_GATE_DIR/gl-oracle/<adapter>/<game>/<case>.png` and its line to
+//! With `BABOON_GL_ORACLE_BLESS=1`, every live-GL `shoot` writes its picture to
+//! `$BABOON_GL_ORACLE_DIR/gl-oracle/<adapter>/<game>/<case>.png` and its line to
 //! the committed manifest, `next/harness/goldens/gl-oracle.json`: the
 //! picture's SHA-256 (of the RGBA bytes, bottom row first, as `shoot` gives
 //! them), its size, the GL renderer that drew it, and the `Shot` and
 //! `ShotOptions` that made it. The pictures are kit-derived game art, so they
-//! never go in the repository: a `BABOON_GATE_DIR` inside it is refused.
+//! never go in the repository: a `BABOON_GL_ORACLE_DIR` inside it is refused.
 //!
 //! - `<adapter>`: the GPU's name up to any `/`, lowercased, its words joined
 //!   by `-` ([`adapter_key`]): GL's `GL_RENDERER` when recording, wgpu's
 //!   adapter name when loading, which name one GPU alike on macOS ("Apple
-//!   M5"). `BABOON_GATE_ADAPTER` overrides both.
+//!   M5"). `BABOON_GL_ORACLE_ADAPTER` overrides both.
 //! - `<game>`: the options' game id (`halo3_mcc`).
 //! - `<case>`: the model's last path segment and the first 12 hex digits of
 //!   the SHA-256 of the `Shot` and `ShotOptions` as `Debug` prints them
@@ -30,16 +30,16 @@ use sha2::Digest as _;
 use super::{SHOT_SIZE, Shot, ShotOptions, save_shot_png};
 
 /// Set to `1`: live-GL shots record their pictures.
-pub(in crate::app::model_preview) const BLESS_VAR: &str = "BABOON_GATE_BLESS";
+pub(in crate::app::model_preview) const BLESS_VAR: &str = "BABOON_GL_ORACLE_BLESS";
 /// The folder the pictures go under (outside the repository).
-pub(in crate::app::model_preview) const DIR_VAR: &str = "BABOON_GATE_DIR";
+pub(in crate::app::model_preview) const DIR_VAR: &str = "BABOON_GL_ORACLE_DIR";
 /// An adapter key used in place of the one the GPU's name gives.
-pub(in crate::app::model_preview) const ADAPTER_VAR: &str = "BABOON_GATE_ADAPTER";
+pub(in crate::app::model_preview) const ADAPTER_VAR: &str = "BABOON_GL_ORACLE_ADAPTER";
 
 /// The manifest: per adapter, per `<game>/<case>`, the picture's line.
 pub(in crate::app::model_preview) type Manifest = BTreeMap<String, BTreeMap<String, serde_json::Value>>;
 
-/// Whether this run records the GL oracle (`BABOON_GATE_BLESS=1`).
+/// Whether this run records the GL oracle (`BABOON_GL_ORACLE_BLESS=1`).
 pub(in crate::app::model_preview) fn blessing() -> bool {
     std::env::var_os(BLESS_VAR).is_some_and(|value| value == "1")
 }
@@ -61,7 +61,7 @@ pub(in crate::app::model_preview) fn adapter_key(name: &str) -> String {
     words.join("-")
 }
 
-/// The adapter key for the GPU named `name`, or `BABOON_GATE_ADAPTER`'s.
+/// The adapter key for the GPU named `name`, or `BABOON_GL_ORACLE_ADAPTER`'s.
 pub(in crate::app::model_preview) fn adapter_for(name: &str) -> String {
     std::env::var(ADAPTER_VAR)
         .ok()
@@ -106,7 +106,7 @@ pub(in crate::app::model_preview) fn picture_path(pictures: &Path, shot: &Shot, 
     pictures.join(options.game.as_str()).join(format!("{}.png", case_name(shot, options)))
 }
 
-/// `$BABOON_GATE_DIR/gl-oracle/<adapter>`; panics when the variable is unset
+/// `$BABOON_GL_ORACLE_DIR/gl-oracle/<adapter>`; panics when the variable is unset
 /// or names a folder inside the repository.
 pub(in crate::app::model_preview) fn pictures_dir(adapter: &str) -> PathBuf {
     let Some(root) = std::env::var_os(DIR_VAR).filter(|root| !root.is_empty()) else {
@@ -161,7 +161,7 @@ static RECORDED: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
 /// Records `pixels` (a [`SHOT_SIZE`] RGBA shot, bottom row first) of `shot`
 /// as drawn by the GL renderer `renderer`: its picture under
-/// `$BABOON_GATE_DIR`, its line in the committed manifest.
+/// `$BABOON_GL_ORACLE_DIR`, its line in the committed manifest.
 pub(in crate::app::model_preview) fn record(renderer: &str, shot: &Shot, options: &ShotOptions, pixels: &[u8]) {
     let adapter = adapter_for(renderer);
     record_in(&manifest_path(), &pictures_dir(&adapter), &adapter, renderer, shot, options, pixels);

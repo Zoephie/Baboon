@@ -1399,13 +1399,16 @@ fn app_on_wgpu_draws_a_scenario_through_route_a() {
     println!("{colours} colours in the view");
     assert!(colours >= 16, "the view must hold a drawn scene, not a flat fill: {colours} colours");
 
-    // A previewable tag that is not a scenario: the note, and no callback.
+    // A previewable tag that is not a scenario: the object view draws it
+    // on the new renderer (its model panel, one paint callback), not the
+    // scenario's level panel.
     let bsp = entries
         .iter()
         .find(|entry| entry.display_path.ends_with(".scenario_structure_bsp"))
         .expect("guardian has a structure BSP")
         .display_path
         .clone();
-    open_preview(&mut h, &bsp, &|h: &Harness| h.painted.iter().any(|text| text == panel::NOT_YET_NOTE));
-    assert!(h.paint_callback_rects().is_empty(), "no paint callback for a tag not on the new renderer");
+    open_preview(&mut h, &bsp, &|h: &Harness| h.painted.iter().any(|text| text.ends_with(" triangles")));
+    assert!(!h.painted.iter().any(|text| text == panel::NOT_YET_NOTE), "the structure BSP is on the new renderer");
+    assert_eq!(h.paint_callback_rects().len(), 1, "the object view's paint callback draws the structure BSP");
 }

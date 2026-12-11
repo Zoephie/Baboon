@@ -3,12 +3,12 @@
 //! The object gates compare the wgpu frame with the GL preview's shot of the
 //! same object. [`gl_pixels`] and [`gl_pictures`] give a gate that shot:
 //! live from GL by default, or, with [`FROM_GOLDENS`] set (or
-//! `BABOON_GATE_GOLDENS=1` for one run), from the pictures a blessing run
+//! `BABOON_GL_ORACLE_GOLDENS=1` for one run), from the pictures a blessing run
 //! recorded ([`load_golden`]), which outlive GL.
 //!
-//! Recording: run the gates once with live GL and `BABOON_GATE_BLESS=1
-//! BABOON_GATE_DIR=<folder outside the repository>`. Every live `shoot`
-//! writes its picture to `$BABOON_GATE_DIR/gl-oracle/<adapter>/<game>/<case>.png`
+//! Recording: run the gates once with live GL and `BABOON_GL_ORACLE_BLESS=1
+//! BABOON_GL_ORACLE_DIR=<folder outside the repository>`. Every live `shoot`
+//! writes its picture to `$BABOON_GL_ORACLE_DIR/gl-oracle/<adapter>/<game>/<case>.png`
 //! and its line to `goldens/gl-oracle.json` (`harness::shot::oracle` names
 //! the adapter, game and case). Commit the manifest, never the pictures: they
 //! are kit-derived game art.
@@ -30,11 +30,11 @@ use crate::core::source::TagSource;
 pub(in crate::app::model_preview) const FROM_GOLDENS: bool = true;
 
 /// Set to `1`: this run's gates read the recorded pictures, as [`FROM_GOLDENS`].
-pub(in crate::app::model_preview) const GOLDENS_VAR: &str = "BABOON_GATE_GOLDENS";
+pub(in crate::app::model_preview) const GOLDENS_VAR: &str = "BABOON_GL_ORACLE_GOLDENS";
 
 /// Whether the gates read the recorded pictures: by default, unless this
-/// run records them (`BABOON_GATE_BLESS=1`, live GL). Asking for both by
-/// name (`BABOON_GATE_GOLDENS=1` with a bless) is refused in [`gl_pictures`].
+/// run records them (`BABOON_GL_ORACLE_BLESS=1`, live GL). Asking for both by
+/// name (`BABOON_GL_ORACLE_GOLDENS=1` with a bless) is refused in [`gl_pictures`].
 pub(in crate::app::model_preview) fn from_goldens() -> bool {
     let asked = std::env::var_os(GOLDENS_VAR).is_some_and(|value| value == "1");
     asked || (FROM_GOLDENS && !oracle::blessing())
