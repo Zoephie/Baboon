@@ -61,6 +61,9 @@ pub struct LoadedLevel {
     /// Wall time per load step (engine load, assembly, scene and its
     /// dressing's own steps), in order.
     pub steps: Vec<(&'static str, Duration)>,
+    /// The scenario's first player starting location: where it stands and
+    /// the yaw it faces (radians), if it has one.
+    pub spawn: Option<([f32; 3], f32)>,
 }
 
 /// What an ODST load keeps beyond Halo 3's assembly.
@@ -155,6 +158,7 @@ pub fn load_level(request: LevelRequest) -> LevelLoadResult {
         timings.step("scene build and dressing");
         (assembly, scene, None)
     };
+    let spawn = first_player_spawn(&mut provider, &scenario);
     scene.walk = super::debug_frame::LevelWalk::with_doors(blam_sim::visibility::visibility_doors_level::level_doors(&level, &mut provider));
     timings.step("door state");
     let scene = Arc::new(scene);
@@ -185,7 +189,41 @@ pub fn load_level(request: LevelRequest) -> LevelLoadResult {
         reads: std::mem::take(&mut provider.reads),
         odst,
         steps,
+        spawn,
     }))
+}
+
+/// The scenario's first `player starting locations` element: its position
+/// and the yaw it faces (`facing`, an euler pair from Halo 3 on, one angle
+/// in Halo CE and Halo 2), none when the block is empty or will not read.
+fn first_player_spawn(provider: &mut SourceProvider, scenario: &str) -> Option<([f32; 3], f32)> {
+    use blam_sim::tag_files::TagProvider as _;
+    let tag = provider.read_tag("scenario", scenario).ok()?;
+    let root = tag.root();
+    let start = root.field("player starting locations")?.as_block()?.iter().next()?;
+    let p = start.read_point3d("position");
+    let yaw = start.read_real("facing").unwrap_or_else(|| start.read_euler2d("facing").yaw);
+    Some(([p.x, p.y, p.z], yaw))
+}
+
+impl LoadedLevel {
+    /// Where the view starts: at the first player spawn, at a standing
+    /// eye's height and facing its way, else above and off the structure
+    /// ([`starting_camera`](super::scene_build::starting_camera)).
+    pub fn start_camera(&self) -> crate::app::model_preview::next::camera::FreeCamera {
+        let overview = super::scene_build::starting_camera(&self.scene.scene);
+        let Some((position, yaw)) = self.spawn else { return overview };
+        /// A standing biped's eye above its feet, in world units.
+        const EYE_HEIGHT: f32 = 0.62;
+        crate::app::model_preview::next::camera::FreeCamera {
+            position: super::scene_build::point3d([position[0], position[1], position[2] + EYE_HEIGHT]),
+            yaw,
+            pitch: 0.0,
+            // Walking pace, not the overview's crossing speed.
+            speed: overview.speed.min(4.0),
+            ..overview
+        }
+    }
 }
 
 /// Start loading `request` on a worker; the worker repaints `ctx` when done.

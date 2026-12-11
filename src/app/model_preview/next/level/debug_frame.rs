@@ -450,6 +450,80 @@ pub fn engine_point(p: [f32; 3]) -> RealPoint3d {
     RealPoint3d { x: p[0], y: p[1], z: p[2] }
 }
 
+
+/// A level shot through the app's own path (`visible_level`, the scene's
+/// game frame, the executor), for looking at by eye: with
+/// `BABOON_LEVEL_SHOT=<game id>:<scenario path>` (for example
+/// `Halo3:levels\multi\riverworld\riverworld`), the camera from
+/// `BABOON_LEVEL_CAMERA=x,y,z,yaw,pitch` (else the level's starting camera),
+/// written upright to `BABOON_LEVEL_OUT` (a PNG path). Skips without them.
+#[cfg(all(test, target_os = "macos"))]
+mod level_shot {
+    use super::*;
+    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use crate::app::model_preview::next::gpu::SceneTargets;
+    use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
+    use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
+    use crate::app::model_preview::next::stages::run_frame;
+    use crate::core::game::GameId;
+
+    const SIZE: [u32; 2] = [1280, 720];
+
+    #[test]
+    fn level_shot() {
+        let (Ok(wanted), Ok(out)) = (std::env::var("BABOON_LEVEL_SHOT"), std::env::var("BABOON_LEVEL_OUT")) else {
+            eprintln!("skip: BABOON_LEVEL_SHOT / BABOON_LEVEL_OUT not set");
+            return;
+        };
+        let (game, scenario) = wanted.split_once(':').expect("<game id>:<scenario path>");
+        let game = GameId::ALL.iter().copied().find(|g| format!("{g:?}") == game).expect("a game id such as Halo3");
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("level_shot") else { return };
+        let request = LevelRequest {
+            tags_root: crate::core::test_kits::kit_tags(game),
+            game,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: scenario.to_owned(),
+            document: None,
+            selection: None,
+        };
+        let loaded = load_level(request).expect("the level loads");
+        let mut camera = loaded.start_camera();
+        if let Ok(spec) = std::env::var("BABOON_LEVEL_CAMERA") {
+            let v: Vec<f32> = spec.split(',').map(|n| n.trim().parse().expect("a number")).collect();
+            camera.position.x = v[0];
+            camera.position.y = v[1];
+            camera.position.z = v[2];
+            camera.yaw = v[3];
+            camera.pitch = v[4];
+        }
+        println!("camera {:?} yaw {} pitch {}", camera.position, camera.yaw, camera.pitch);
+        let mut state = CameraClusterState::default();
+        let all = std::env::var("BABOON_LEVEL_ALL").is_ok_and(|v| v == "1");
+        let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, all, &mut state);
+        let frame = loaded.scene.frame(DebugColour::Game);
+        let view = camera.view(SIZE);
+        let targets = SceneTargets::new(&gpu, SIZE);
+        let mut caches = ResourceCaches::new(&gpu, Budget::default());
+        let mut stats = Default::default();
+        for _ in 0..60 {
+            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("level shot") });
+            stats = run_frame(&gpu, &frame, &loaded.scene.scene, &visible.visible, &mut caches, &view, &mut encoder, &targets);
+            gpu.queue.submit([encoder.finish()]);
+            caches.end_frame();
+            if stats.draws_waiting == 0 && caches.pipelines.pending() == 0 {
+                break;
+            }
+            caches.pipelines.wait_idle();
+        }
+        println!("{} draws, {} waiting, {} failed, {} without pass, {} missing textures, errors {:?}", stats.draws, stats.draws_waiting, stats.pipelines_failed, stats.parts_without_pass, stats.missing_textures, stats.errors);
+        let pixels = read_back_rgba8(&gpu, &targets.ldr);
+        let row = SIZE[0] as usize * 4;
+        let upright: Vec<u8> = pixels.chunks_exact(row).rev().flatten().copied().collect();
+        image::RgbaImage::from_raw(SIZE[0], SIZE[1], upright).expect("a whole picture").save(&out).expect("the PNG saves");
+        println!("wrote {out}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

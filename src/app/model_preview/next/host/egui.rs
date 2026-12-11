@@ -271,7 +271,10 @@ fn vs_screen(@builtin(vertex_index) v: u32) -> ScreenOut {
     let y = f32(v & 2u) * 2.0 - 1.0;
     var out: ScreenOut;
     out.position = vec4<f32>(x, y, 0.0, 1.0);
-    out.uv = vec2<f32>(x * 0.5 + 0.5, 0.5 - y * 0.5);
+    // The LDR is in GL row order (every pass of the renderer turns y, so
+    // row 0 is the bottom of the picture): the top of the screen reads its
+    // last row.
+    out.uv = vec2<f32>(x * 0.5 + 0.5, 0.5 + y * 0.5);
     return out;
 }
 
@@ -291,7 +294,11 @@ fn srgb_decode(c: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_tonemap(in: ScreenOut) -> @location(0) vec4<f32> {
-    let c = textureLoad(hdr, vec2<i32>(in.position.xy), 0).rgb;
+    // The synthetic scene draws unturned; its LDR is written in GL row
+    // order like every frame's, for the blit to turn back.
+    let size = vec2<i32>(textureDimensions(hdr));
+    let at = vec2<i32>(in.position.xy);
+    let c = textureLoad(hdr, vec2<i32>(at.x, size.y - 1 - at.y), 0).rgb;
     let mapped = c / (vec3<f32>(1.0) + c);
     return vec4<f32>(srgb_encode(clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0))), 1.0);
 }

@@ -1321,7 +1321,12 @@ fn distinct_colours(image: &image::RgbaImage, rect: egui::Rect, pixels_per_point
 fn app_on_wgpu_draws_a_scenario_through_route_a() {
     use crate::app::model_preview::next::host::{self, panel};
     let root = crate::core::test_kits::kit_tags(GameId::Halo3);
-    let scenario = root.join("levels/multi/guardian/guardian.scenario");
+    // `BABOON_APP_SCENARIO` (a Halo 3 kit path) shoots another level the
+    // same way, to look at with `BABOON_APP_SHOTS`.
+    let wanted = std::env::var("BABOON_APP_SCENARIO").unwrap_or_else(|_| "levels/multi/guardian/guardian.scenario".to_owned());
+    let scenario = root.join(&wanted);
+    let subtree = std::path::Path::new(&wanted).parent().and_then(|p| p.to_str()).unwrap_or("levels").replace('\\', "/");
+    let scenario_leaf = std::path::Path::new(&wanted).file_name().and_then(|n| n.to_str()).unwrap_or("guardian.scenario").to_owned();
     if !scenario.exists() {
         crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &scenario);
         return;
@@ -1335,7 +1340,7 @@ fn app_on_wgpu_draws_a_scenario_through_route_a() {
     host::install(&h.ctx, Some(&render_state));
     assert!(host::active(&h.ctx), "the host installs from a render state");
     h.frame(Vec::new());
-    let entries = install_kit_subtree(&mut h, &root, GameId::Halo3, "levels/multi/guardian");
+    let entries = install_kit_subtree(&mut h, &root, GameId::Halo3, &subtree);
     println!("{} tags in the subtree", entries.len());
     let open_preview = |h: &mut Harness, rel: &str, ready: &dyn Fn(&Harness) -> bool| {
         let entry = entry_ending_with(&entries, rel);
@@ -1362,7 +1367,7 @@ fn app_on_wgpu_draws_a_scenario_through_route_a() {
         }
     };
     // The level has loaded or failed once the status or the error shows.
-    open_preview(&mut h, "guardian.scenario", &|h: &Harness| {
+    open_preview(&mut h, &scenario_leaf, &|h: &Harness| {
         h.painted.iter().any(|text| text.contains("loaded in") || text.starts_with("The level did not load"))
     });
     let failed = h.painted.iter().find(|text| text.starts_with("The level did not load")).cloned();

@@ -35,7 +35,7 @@ use crate::app::model_preview::next::level::debug_frame::{
 use crate::app::model_preview::next::camera::FreeCamera;
 use crate::app::model_preview::next::level::load::{LevelJob, LevelRequest, LoadedLevel, load_level_job};
 use crate::app::model_preview::next::level::picking::{Picked, pick};
-use crate::app::model_preview::next::level::scene_build::{InstanceOrigin, LevelScene, starting_camera};
+use crate::app::model_preview::next::level::scene_build::{InstanceOrigin, LevelScene};
 use crate::app::ui_kit::{CheckboxUi as _, ValueComboBox};
 
 /// The least height the panel takes, as the GL preview's.
@@ -327,7 +327,7 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, loaded: &Arc<
     let size = size_px(ui, rect);
     let mut camera = match inner.camera {
         Some((id, camera)) if id == loaded.id => camera,
-        _ => starting_camera(&loaded.scene.scene),
+        _ => loaded.start_camera(),
     };
     fly_from_input(ui, &response, &mut camera);
     // The executor's pipelines build on workers and nothing on this thread
