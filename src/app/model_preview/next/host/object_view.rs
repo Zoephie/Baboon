@@ -565,7 +565,35 @@ pub(in crate::app::model_preview) fn draw_object_view(ui: &egui::Ui, rect: egui:
     if report.settling() {
         ctx.request_repaint_after(SETTLE_REPAINT);
     }
+    keep_model_notes(&ctx, frame.geometry_id, &report);
     report
+}
+
+fn model_notes_id(geometry_id: u64) -> egui::Id {
+    egui::Id::unique(("sw1-object-view-notes", geometry_id))
+}
+
+/// Keep what the view of the model of load `geometry_id` left out (its
+/// draws' notes, "drawn plainly" among them, and a build that failed) for
+/// the panel's footer, which holds the data and not the view.
+fn keep_model_notes(ctx: &egui::Context, geometry_id: u64, report: &ObjectViewReport) {
+    let mut notes = report.notes.clone();
+    if let Some(error) = &report.build_error {
+        notes.push(format!("the object's draws did not build: {error}"));
+    }
+    let id = model_notes_id(geometry_id);
+    ctx.data_mut(|data| {
+        if data.get_temp::<Vec<String>>(id).as_ref() != Some(&notes) {
+            data.insert_temp(id, notes);
+        }
+    });
+}
+
+/// What the object view last left out drawing the model of load
+/// `geometry_id`, if anything: the footer's counterpart of the GL preview's
+/// `renderer::model_gl_notes`.
+pub(in crate::app::model_preview) fn model_view_notes(ctx: &egui::Context, geometry_id: u64) -> Option<Vec<String>> {
+    ctx.data(|data| data.get_temp::<Vec<String>>(model_notes_id(geometry_id))).filter(|notes| !notes.is_empty())
 }
 
 fn last_view_id() -> egui::Id {
@@ -828,5 +856,37 @@ mod tests {
         set_preview_source(&ctx, "file:a.model", source.clone());
         assert_eq!(preview_source(&ctx, "file:a.model"), Some(source));
         assert_eq!(preview_source(&ctx, "file:b.model"), None);
+    }
+
+    /// The panel says the tab's kit where the viewport reads it: under the
+    /// shown data's `source_key` (an object's is its render model's key),
+    /// the loaded data's and a reload's held data's both, and not only under
+    /// the tab's own key, which the viewport never reads (the control: the
+    /// biped's key finds nothing). Outside a loose kit nothing is said.
+    #[test]
+    fn the_panel_says_the_source_under_the_key_the_viewport_reads() {
+        use crate::app::model_preview::data::{RenderModelPreview, model_preview_data};
+        use crate::app::model_preview::panel::say_preview_source;
+        use crate::app::model_preview::state::{ModelPreviewState, ReloadingPreview};
+        let (tags, defs) = (PathBuf::from("/kit/tags"), PathBuf::from("/defs"));
+        let render_model = "file:/kit/tags/objects/chief/chief.render_model";
+        let biped = "file:/kit/tags/objects/chief/chief.biped";
+        let data = |key: &str| model_preview_data(key.to_owned(), "objects\\chief\\chief".to_owned(), RenderModelPreview::default(), Vec::new());
+
+        let ctx = egui::Context::default();
+        let mut state = ModelPreviewState { data: Some(Ok(data(render_model))), ..Default::default() };
+        say_preview_source(&ctx, &state, None, Some(&defs), Some(GameId::Halo3));
+        assert_eq!(preview_source(&ctx, render_model), None, "no loose kit, nothing said");
+        say_preview_source(&ctx, &state, Some(&tags), Some(&defs), Some(GameId::Halo3));
+        let said = PreviewSource { tags_root: tags.clone(), game: Some(GameId::Halo3), definitions_root: defs.clone() };
+        assert_eq!(preview_source(&ctx, render_model), Some(said.clone()), "found where the viewport reads it");
+        assert_eq!(preview_source(&ctx, biped), None, "the tab's own key is not what the viewport reads");
+
+        let held = "file:/kit/tags/objects/chief/held.render_model";
+        let animation = state.animation.display_copy();
+        state.data = None;
+        state.reloading = Some(ReloadingPreview { data: data(held), animation });
+        say_preview_source(&ctx, &state, Some(&tags), Some(&defs), Some(GameId::Halo3));
+        assert_eq!(preview_source(&ctx, held), Some(said), "a reload's held data is said too");
     }
 }

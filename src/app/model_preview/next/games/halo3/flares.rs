@@ -360,6 +360,17 @@ pub fn halo3_flare_sources(level: &Level, objects: &Halo3LevelObjects, lights: &
             }
         }
     }
+    sky_flare_sources(level, &mut table, &mut out, p);
+    out.tags = table.tags;
+    out
+}
+
+/// The skies' `lens_flare` attachments at their markers, a sky object at
+/// the origin with scale 1 (`create_sky_object`). A sky need not have one:
+/// riverworld's sun is its sky model's own geometry (`sundisk`, `sun_ring`,
+/// `sun_lines`, `sun_halves`), and of the kit's Halo 3 skies only
+/// `s3d_powerhouse`'s `sky_settlement` hangs a flare (`sun_flare`).
+fn sky_flare_sources(level: &Level, table: &mut FlareTable, out: &mut Halo3Flares, p: &mut dyn TagProvider) {
     for (sky_index, sky) in level.scenario.skies.iter().enumerate() {
         let Some(r) = &sky.sky else { continue };
         let Some((definition, model)) = halo3_object_definition(p, r, &mut out.warnings) else { continue };
@@ -385,8 +396,6 @@ pub fn halo3_flare_sources(level: &Level, objects: &Halo3LevelObjects, lights: &
             });
         }
     }
-    out.tags = table.tags;
-    out
 }
 
 /// One flare's occlusion patch on screen.
@@ -1186,5 +1195,59 @@ mod tests {
         assert_ne!(fractions[4], 1.0);
         assert!((texel(4)[1] - 0.875).abs() < 1e-6, "14 of 16 columns are on screen: {}", texel(4)[1]);
         assert_eq!(texel(5), [0.0; 4], "texels past the count stay clear");
+    }
+
+    /// A kit level and its provider, or `None` (skip printed).
+    fn kit_level(path: &str) -> Option<(Level, crate::app::model_preview::next::level::provider::SourceProvider)> {
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        use blam_tags::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join(format!("{}.scenario", path.replace('\\', "/")));
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return None;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let level = level_load(&mut provider, path, None, &CreationOptions::default()).expect("the level loads");
+        Some((level, provider))
+    }
+
+    /// F11-SUN: riverworld's sun is no lens flare. Its sky scenery hangs no
+    /// `lens_flare`, so the sky makes no flare source; the sun is the sky
+    /// render model's own parts (`sundisk`, `sun_ring`, `sun_lines`,
+    /// `sun_halves`, drawn as transparents). The control: `s3d_powerhouse`'s
+    /// sky hangs `m30_settlement_sun_flare` on its `sun_flare` marker, and
+    /// the same walk finds it, owned by sky 0, away from the origin.
+    #[test]
+    fn a_sky_makes_a_flare_only_when_it_hangs_one() {
+        let Some((river, mut river_provider)) = kit_level("levels\\multi\\riverworld\\riverworld") else { return };
+        let mut table = FlareTable::default();
+        let mut out = Halo3Flares::default();
+        sky_flare_sources(&river, &mut table, &mut out, &mut river_provider);
+        let sky_model = river_provider.read_tag("render_model", "levels\\multi\\riverworld\\sky\\sky").expect("riverworld's sky model");
+        let methods: Vec<String> = elements(&sky_model.root(), "materials").iter().filter_map(|m| m.read_tag_ref_path("render method")).collect();
+        println!("riverworld: {} sky flares ({:?}); sky model methods {methods:?}", out.sources.len(), out.warnings);
+        assert!(out.sources.is_empty(), "riverworld's sky hangs no lens flare");
+        for part in ["sundisk", "sun_ring", "sun_lines", "sun_halves"] {
+            assert!(methods.iter().any(|m| m.ends_with(part)), "the sun is the sky model's {part}");
+        }
+
+        let Some((power, mut power_provider)) = kit_level("levels\\multi\\s3d_powerhouse\\s3d_powerhouse") else { return };
+        let mut table = FlareTable::default();
+        let mut out = Halo3Flares::default();
+        sky_flare_sources(&power, &mut table, &mut out, &mut power_provider);
+        println!(
+            "s3d_powerhouse: {} sky flares {:?} at {:?} ({:?})",
+            out.sources.len(),
+            table.tags.iter().map(|t| t.path.as_str()).collect::<Vec<_>>(),
+            out.sources.iter().map(|s| s.position).collect::<Vec<_>>(),
+            out.warnings
+        );
+        assert_eq!(out.sources.len(), 1, "the control: s3d_powerhouse's sky hangs its sun flare");
+        assert_eq!(out.sources[0].owner, FlareOwner::Sky { sky: 0, attachment: 0 });
+        assert!(table.tags[out.sources[0].tag as usize].path.ends_with("m30_settlement_sun_flare"));
+        assert!(dot3(out.sources[0].position, out.sources[0].position) > 1.0, "at the sun_flare marker, not the origin");
     }
 }

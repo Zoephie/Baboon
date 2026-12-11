@@ -44,6 +44,38 @@ pub(in crate::app::model_preview) fn model_preview_supports_textures(game: Optio
     crate::app::model_preview::load::rules(game).textures
 }
 
+/// Under wgpu, say which loose kit (`tags_root`, `definitions_root`) the new
+/// renderer reads the tab's render methods from (`next::host::object_view`).
+/// Said under the `source_key` of each preview the panel may show this frame
+/// (its loaded data, and the data a reload holds aside), as the viewport
+/// reads it by `data.source_key`: for an object or a `.model` that is its
+/// render model's key, not the tab's, so a source said under the tab's key
+/// was never found and every Halo 3, ODST, Reach and Halo 4 object drew
+/// plainly. Nothing for a tab outside a loose kit.
+#[cfg(feature = "wgpu-preview")]
+pub(in crate::app::model_preview) fn say_preview_source(
+    ctx: &egui::Context,
+    state: &ModelPreviewState,
+    tags_root: Option<&std::path::Path>,
+    definitions_root: Option<&std::path::Path>,
+    game: Option<GameId>,
+) {
+    use crate::app::model_preview::next::host::object_view;
+    let (Some(tags_root), Some(definitions_root)) = (tags_root, definitions_root) else {
+        return;
+    };
+    let source = object_view::PreviewSource {
+        tags_root: tags_root.to_path_buf(),
+        game,
+        definitions_root: definitions_root.to_path_buf(),
+    };
+    let loaded = state.data.as_ref().and_then(|data| data.as_ref().ok());
+    let held = state.reloading.as_ref().map(|reloading| &reloading.data);
+    for data in loaded.into_iter().chain(held) {
+        object_view::set_preview_source(ctx, &data.source_key, source.clone());
+    }
+}
+
 /// The tag a model preview panel shows, and what reads it.
 #[derive(Clone, Copy)]
 pub(in crate::app) struct PreviewedTag<'a> {
@@ -76,7 +108,7 @@ pub(in crate::app) fn draw_model_preview_panel(
     // kit's render methods from the source said here.
     #[cfg(feature = "wgpu-preview")]
     if crate::app::model_preview::next::host::active(ui.ctx()) {
-        use crate::app::model_preview::next::host::{object_view, panel};
+        use crate::app::model_preview::next::host::panel;
         let group_name = names.name_for(entry.group_tag);
         if panel::is_scenario(entry.group_tag, group_name) {
             return crate::app::model_preview::next::host::draw_panel(ui, &panel::PanelTag {
@@ -90,14 +122,7 @@ pub(in crate::app) fn draw_model_preview_panel(
                 definitions_root: edit.definitions_root,
             });
         }
-        if let (Some(tags_root), Some(definitions_root)) = (edit.tags_root, edit.definitions_root) {
-            let source = object_view::PreviewSource {
-                tags_root: tags_root.to_path_buf(),
-                game: source_game,
-                definitions_root: definitions_root.to_path_buf(),
-            };
-            object_view::set_preview_source(ui.ctx(), &entry.key, source);
-        }
+        say_preview_source(ui.ctx(), state, edit.tags_root, edit.definitions_root, source_game);
     }
 
     let supports_textures = model_preview_supports_textures(source_game);

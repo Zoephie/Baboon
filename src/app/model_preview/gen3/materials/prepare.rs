@@ -255,7 +255,7 @@ fn animation_clock(reader: &TagReader, screen: bool) -> Gen3Clock {
 }
 
 /// Each animated parameter that moves, as the uniform it writes.
-fn parameter_animations(method: &RenderMethod, clock: Gen3Clock) -> Vec<Gen3Animation> {
+pub(in crate::app::model_preview) fn parameter_animations(method: &RenderMethod, clock: Gen3Clock) -> Vec<Gen3Animation> {
     let mut animations = Vec::new();
     for parameter in &method.parameters {
         let uniform = match parameter.parameter_type.map(|kind| kind.get()) {

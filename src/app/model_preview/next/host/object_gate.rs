@@ -28,12 +28,13 @@ use eframe::egui_wgpu;
 
 use super::egui::ViewportResources;
 use super::object_draws::build_object_draws;
-use super::object_view::{ObjectViewReport, PreviewSource, last_view, report, set_preview_source};
+use super::object_view::{ObjectViewReport, PreviewSource, last_view, model_view_notes, report, set_preview_source};
 use super::state::install_on;
 use crate::app::model_preview::data::{ModelPreviewData, RenderModelPreview, model_preview_data};
 use crate::app::model_preview::frame::build_frame;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::app::model_preview::harness::shot::{Shot, ShotOptions, shot_frame};
+use crate::app::model_preview::panel::say_preview_source;
 use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
 use crate::app::model_preview::next::gpu::{Gpu, GpuTexture};
 use crate::app::model_preview::next::harness::device;
@@ -227,6 +228,22 @@ fn preview_source(source: &TagSource, game: GameId) -> PreviewSource {
     }
 }
 
+/// The tab's kit said as the app's panel says it
+/// (`panel::say_preview_source`, from the roots the tag pane gives a loose
+/// kit: its tags folder and definitions), over the state holding `data` as
+/// the app's state holds the loaded preview.
+fn say_as_the_panel(ctx: &egui::Context, state: &mut ModelPreviewState, data: &ModelPreviewData, source: &TagSource, game: GameId) {
+    let kept = state.data.replace(Ok(data.clone()));
+    say_preview_source(ctx, state, source.loose_root(), source.definitions_root(), Some(game));
+    state.data = kept;
+}
+
+/// The games whose object frames read render methods from the kit, so a
+/// view without the tab's kit draws them plainly.
+fn reads_the_kit(game: GameId) -> bool {
+    matches!(game, GameId::Halo3 | GameId::Halo3Odst | GameId::HaloReach | GameId::Halo4)
+}
+
 /// The empty tag of the control: a preview of `game` with no part, its
 /// (empty) materials resolved for Game Shaders.
 fn empty_tag(game: GameId) -> ModelPreviewData {
@@ -293,9 +310,13 @@ fn each_game_draws_its_object_in_the_panel_under_wgpu() {
         let (data, mut state) = (loaded.data, loaded.state);
         state.game_shaders = true;
         state.render_mode = ModelRenderMode::Textured;
-        state.show_grid = false;
+        state.show_grid = std::env::var("BABOON_PANEL_GRID").is_ok_and(|v| v == "1");
         let mut harness = PanelHarness::new(gpu);
-        set_preview_source(&harness.ctx, &data.source_key, preview_source(&source, game));
+        // The tab's own key, as the tag pane's entry for the biped spells it:
+        // not the data's `source_key` (its render model's) for an object.
+        let tab_key = crate::core::tag_key::file_entry_key(&source.loose_root().expect("a loose kit").join(format!("{}.biped", model.replace('\\', "/"))));
+        eprintln!("NOTE {game:?} {model}: tab key {tab_key}, data source key {}", data.source_key);
+        say_as_the_panel(&harness.ctx, &mut state, &data, &source, game);
         let report = harness.settle(&data, &mut state);
         for note in &report.notes {
             eprintln!("NOTE {game:?} {model}: {note}");
@@ -315,11 +336,21 @@ fn each_game_draws_its_object_in_the_panel_under_wgpu() {
         if report.notes.iter().any(|note| note.contains("drawn plainly")) {
             failures.push(format!("{game:?}: the game frame was not used"));
         }
+        if model_view_notes(&harness.ctx, data.geometry_id).is_some_and(|notes| notes.iter().any(|note| note.contains("drawn plainly"))) {
+            failures.push(format!("{game:?}: the footer's notes say drawn plainly"));
+        }
         let Some((pixels, size)) = harness.view_pixels() else {
             failures.push(format!("{game:?}: the view has no targets"));
             continue;
         };
         let drawn = drawn_pixels(&pixels);
+        if let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") {
+            // The view upright (its target is in GL row order), for looking by eye.
+            let row = size[0] as usize * 4;
+            let upright: Vec<u8> = pixels.chunks_exact(row).rev().flatten().copied().collect();
+            let path = std::path::PathBuf::from(dir).join(format!("panel_{game:?}.png"));
+            image::RgbaImage::from_raw(size[0], size[1], upright).expect("a whole view").save(&path).expect("the PNG saves");
+        }
         // The screen as the app shows it, and how much of the view it shows.
         let screen = read_back_rgba8(gpu, &harness.screen);
         let shown = screen_shows_view(&screen, &pixels, size, harness.viewport.min);
@@ -331,13 +362,29 @@ fn each_game_draws_its_object_in_the_panel_under_wgpu() {
             failures.push(format!("{game:?}: the screen shows only {:.2}% of the view", 100.0 * shown));
         }
         print_pose_cost(game, &source, &data, &state);
+        // The control for the kit: the source said only under the tab's own
+        // key (as the panel said it before), which the viewport does not
+        // read. A game that reads the kit must draw plainly and say so where
+        // the footer reads it; otherwise the gate cannot tell the kit reached
+        // the view.
+        if reads_the_kit(game) && tab_key != data.source_key {
+            let mut harness = PanelHarness::new(gpu);
+            set_preview_source(&harness.ctx, &tab_key, preview_source(&source, game));
+            let unread = harness.settle(&data, &mut state);
+            let footer = model_view_notes(&harness.ctx, data.geometry_id).unwrap_or_default();
+            let plain = footer.iter().any(|note| note.contains("drawn plainly"));
+            eprintln!("NOTE {game:?} control (kit under the tab's key): {} draws, footer says drawn plainly: {plain}", unread.stats.unwrap_or_default().draws);
+            if !plain {
+                failures.push(format!("{game:?}: the kit said under the tab's key still reached the view: the gate cannot tell"));
+            }
+        }
         // The control: an empty tag of the same game through the same panel,
         // on a host of its own (a view keeps its last picture while it draws
         // nothing new, which would be the biped's).
         let empty = empty_tag(game);
         let mut harness = PanelHarness::new(gpu);
-        set_preview_source(&harness.ctx, &empty.source_key, preview_source(&source, game));
         let mut empty_state = ModelPreviewState { game_shaders: true, render_mode: ModelRenderMode::Textured, show_grid: false, ..Default::default() };
+        say_as_the_panel(&harness.ctx, &mut empty_state, &empty, &source, game);
         let control = harness.settle(&empty, &mut empty_state);
         let control_stats = control.stats.clone().unwrap_or_default();
         let control_drawn = harness.view_pixels().map_or(0, |(pixels, _)| drawn_pixels(&pixels));

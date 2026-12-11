@@ -120,7 +120,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport_with_stats(
     // off.
     if state.game_shaders
         && let Some((summary, detail)) = game_shaders_note(
-            model_gl_notes(data.geometry_id),
+            renderer_notes(footer.ctx(), data.geometry_id),
             data.textures.as_deref().map_or(&[], Vec::as_slice),
             &data.preview.materials,
         )
@@ -133,6 +133,20 @@ pub(in crate::app::model_preview) fn draw_model_viewport_with_stats(
             )
             .on_hover_text(detail);
     }
+}
+
+/// What the renderer drawing the model of load `geometry_id` left out, and
+/// its context: under wgpu the object view's notes (`next::host::object_view`,
+/// "drawn plainly" among them), under GL the GL renderer's.
+fn renderer_notes(ctx: &egui::Context, geometry_id: u64) -> Option<(Vec<String>, String)> {
+    #[cfg(feature = "wgpu-preview")]
+    if crate::app::model_preview::next::host::active(ctx) {
+        return crate::app::model_preview::next::host::object_view::model_view_notes(ctx, geometry_id)
+            .map(|notes| (notes, String::new()));
+    }
+    #[cfg(not(feature = "wgpu-preview"))]
+    let _ = ctx;
+    model_gl_notes(geometry_id)
 }
 
 /// "N vertices · N triangles", the dot muted as the other footers' are.
@@ -216,10 +230,14 @@ pub(in crate::app::model_preview) fn game_shaders_note(
     if !context.is_empty() {
         detail.push(format!("Context: {context}"));
     }
-    Some((
-        "Game Shaders incomplete — hover for why".to_owned(),
-        detail.join("\n"),
-    ))
+    // A game frame not drawn at all (the object view's "drawn plainly") is
+    // said as such: the model looks just as with Game Shaders off.
+    let summary = if detail.iter().any(|note| note.contains("drawn plainly")) {
+        "Game Shaders not drawn — hover for why"
+    } else {
+        "Game Shaders incomplete — hover for why"
+    };
+    Some((summary.to_owned(), detail.join("\n")))
 }
 
 /// A line saying which materials resolved badly, and the reasons, for hover.

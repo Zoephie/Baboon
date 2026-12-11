@@ -29,6 +29,13 @@
 //!
 //! Sound scenery draws nothing and gets no record (2-h3-placed §1.6).
 //!
+//! After the placed objects come their model variants' children
+//! (`object_create_children`, Ares `objects.cpp:6147`; the MP warthog's
+//! turret): each attached at its parent's marker, lit by its ultimate
+//! parent, listed in [`Halo3LevelObjects::variant_children`]. A unit's
+//! initial weapons (`unit_add_initial_weapons`) are not created (the
+//! warthog turret's gun has no model).
+//!
 //! Not done (named): corpse and stored poses, device animations (the
 //! values are kept in [`DeviceRest`]), the change-colour random pick, the
 //! chocolate-mountain scale, a weapon's `initially at rest` lift.
@@ -180,6 +187,52 @@ pub struct ObjectAttachment {
     pub marker: String,
     /// `change color`: `None` for `none`, else the change colour's index.
     pub change_color: Option<usize>,
+    /// `primary scale`: the object function that scales it (empty: none).
+    pub primary_scale: String,
+}
+
+impl ObjectAttachment {
+    /// Whether the attachment is on in a still level. No `primary scale`
+    /// (or `one`) reads full (`object_get_function_value`, Ares
+    /// `objects.cpp:4022`); any other name reads an object function, which
+    /// an object at rest has inactive and 0: a vehicle's
+    /// `driver_seat_power` with no driver (`unit_compute_function_value`,
+    /// Ares `units.cpp:987`: `active = magnitude > 0`), a weapon's
+    /// `illumination`, a scripted function never set `[inferred: the
+    /// object's own function block is not evaluated; an export computed
+    /// from a constant could be on at rest]`. What it does then:
+    /// - an effect is not started (`attachments_update`, Ares
+    ///   `objects.cpp:10586`: `primary_scale_on` is the function's
+    ///   `active`);
+    /// - a light's colour is scaled by the value, 0 (`light_update`, Ares
+    ///   `lights.cpp:2170`), so it gives no light
+    ///   (`light_theoretically_produces_light`, `lights.cpp:1591`);
+    /// - a lens flare of scale 0 is not drawn (`render_object`).
+    pub fn on_at_rest(&self) -> bool {
+        self.primary_scale.is_empty() || self.primary_scale == "one" || self.primary_scale.eq_ignore_ascii_case("none")
+    }
+}
+
+/// One `model_variant_object`: a child object the variant creates with its
+/// object, attached at `parent marker` by its `child marker`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VariantObject {
+    pub parent_marker: String,
+    pub child_marker: String,
+    /// Empty: the child's `default model variant`.
+    pub child_variant: String,
+    pub child: TagRef,
+}
+
+/// A child object a model variant created (`object_create_children`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VariantChild {
+    /// Its index in [`Halo3LevelObjects::objects`].
+    pub object: u32,
+    pub parent: u32,
+    /// Its element of the parent's variant's `objects` (the game's
+    /// `child_variant_index`).
+    pub variant_object: u16,
 }
 
 /// What a definition gives its objects.
@@ -201,6 +254,51 @@ pub struct Halo3ObjectDefinition {
     /// Per change colour, its initial permutations.
     pub change_colors: Vec<Vec<InitialPermutation>>,
     pub attachments: Vec<ObjectAttachment>,
+    /// The model's `variants`, in tag order: each name and its `objects`.
+    pub variant_objects: Vec<(String, Vec<VariantObject>)>,
+}
+
+impl Halo3ObjectDefinition {
+    /// The model variant `name` picks (`object_lookup_variant_index_from_name`,
+    /// Ares `objects.cpp:3804` → `model_find_variant_by_name`,
+    /// `models.cpp:141`): an empty name takes the `default model variant`;
+    /// still empty, the first variant if there is one; else the variant of
+    /// that name, none when the model lacks it.
+    pub fn variant_index(&self, name: &str) -> Option<usize> {
+        let name = if name.is_empty() { self.default_variant.as_str() } else { name };
+        if name.is_empty() {
+            return (!self.variant_objects.is_empty()).then_some(0);
+        }
+        self.variant_objects.iter().position(|(n, _)| n == name)
+    }
+
+    /// The child objects variant `name` creates.
+    pub fn variant_children(&self, name: &str) -> &[VariantObject] {
+        self.variant_index(name).and_then(|v| self.variant_objects.get(v)).map_or(&[], |(_, objects)| objects.as_slice())
+    }
+}
+
+/// An object definition's type by its group name (the scenario palettes'
+/// names); `None` for a group that is no object type.
+pub fn object_type_of_group(group: &str) -> Option<ObjectType> {
+    Some(match group {
+        "biped" => ObjectType::Biped,
+        "vehicle" => ObjectType::Vehicle,
+        "weapon" => ObjectType::Weapon,
+        "equipment" => ObjectType::Equipment,
+        "scenery" => ObjectType::Scenery,
+        "crate" => ObjectType::Crate,
+        "creature" => ObjectType::Creature,
+        "giant" => ObjectType::Giant,
+        "effect_scenery" => ObjectType::EffectScenery,
+        "sound_scenery" => ObjectType::SoundScenery,
+        "device_machine" => ObjectType::Machine,
+        "device_control" => ObjectType::Control,
+        "device_terminal" => ObjectType::Terminal,
+        "device_light_fixture" => ObjectType::LightFixture,
+        "device_arg_device" => ObjectType::ArgDevice,
+        _ => return None,
+    })
 }
 
 /// A render model's regions and markers, as the level's objects use them.
@@ -396,6 +494,7 @@ impl Tables {
                         Some("quaternary") => Some(3),
                         _ => None,
                     },
+                    primary_scale: e.read_string_id("primary scale").or_else(|| e.read_enum_option("primary scale")).unwrap_or_default(),
                 })
             })
             .collect();
@@ -408,6 +507,23 @@ impl Tables {
             out.fade = (m.read_real("begin fade distance").unwrap_or(0.0), m.read_real("disappear distance").unwrap_or(0.0));
             out.reduce_to_l1 = m.read_real("reduce to L1").unwrap_or(0.0);
             out.variants = read_model_variants(&model_tag);
+            out.variant_objects = elements(&m, "variants")
+                .iter()
+                .map(|v| {
+                    let objects = elements(v, "objects")
+                        .iter()
+                        .filter_map(|o| {
+                            Some(VariantObject {
+                                parent_marker: o.read_string_id("parent marker").unwrap_or_default(),
+                                child_marker: o.read_string_id("child marker").unwrap_or_default(),
+                                child_variant: o.read_string_id("child variant name").unwrap_or_default(),
+                                child: tag_ref(o, "child object")?,
+                            })
+                        })
+                        .collect();
+                    (v.read_string_id("name").unwrap_or_default(), objects)
+                })
+                .collect();
             let render = tag_ref(&m, "render model");
             let lod = tag_ref(&m, "lod_render_model").map(|r| r.path);
             drop(model_tag);
@@ -532,8 +648,10 @@ impl Halo3ObjectLight {
 /// One created object, drawn or not.
 #[derive(Debug, Clone)]
 pub struct Halo3LevelObject {
-    /// Its `Level::objects` index.
+    /// Its `Level::objects` index; `u32::MAX` for an object no placement
+    /// made (a model variant's child, a flock's boid).
     pub created: u32,
+    /// Its placement's index; `u32::MAX` as for `created`.
     pub placement: u32,
     pub kind: ObjectType,
     /// An index into [`Halo3LevelObjects::definitions`].
@@ -585,6 +703,8 @@ pub struct Halo3LevelObjects {
     pub definitions: Vec<Halo3ObjectDefinition>,
     pub models: Vec<Halo3ObjectModel>,
     pub lights: Vec<Halo3ObjectLight>,
+    /// The objects model variants created, after the placed ones.
+    pub variant_children: Vec<VariantChild>,
     pub warnings: Vec<String>,
 }
 
@@ -654,6 +774,12 @@ pub fn object_change_colors(p: &Placement, definition: Option<&Halo3ObjectDefini
     if let Some(colors) = &p.change_colors {
         return colors.map(|c| [c.red, c.green, c.blue]);
     }
+    definition_change_colors(definition, variant)
+}
+
+/// [`object_change_colors`] for an object no placement gives colours (a
+/// model variant's child).
+pub fn definition_change_colors(definition: Option<&Halo3ObjectDefinition>, variant: &str) -> [[f32; 3]; 4] {
     let mut out = [[1.0; 3]; 4];
     if let Some(definition) = definition {
         for (slot, permutations) in out.iter_mut().zip(&definition.change_colors) {
@@ -813,6 +939,8 @@ pub fn halo3_level_objects(level: &Level, inputs: &Halo3ObjectInputs<'_>, p: &mu
         }
     }
 
+    let variant_children = create_variant_children(&mut objects, &mut tables, p);
+
     // Roots, lighting, shadows, fade, cluster, cubemap.
     let roots: Vec<usize> = (0..objects.len()).map(|i| ultimate_parent(&objects, i)).collect();
     let root_info: Vec<(u32, Option<u32>)> = roots.iter().map(|&r| (objects[r].created, objects[r].definition)).collect();
@@ -871,8 +999,86 @@ pub fn halo3_level_objects(level: &Level, inputs: &Halo3ObjectInputs<'_>, p: &mu
         definitions: tables.definitions,
         models: tables.models,
         lights,
+        variant_children,
         warnings: tables.warnings,
     }
+}
+
+/// How deep model variant children nest before creation stops (a variant
+/// naming its own object would otherwise never end).
+const MAX_VARIANT_CHILD_DEPTH: u8 = 4;
+
+/// Every object's model variant children, appended to `objects`
+/// (`object_create_children`, Ares `objects.cpp:6147`, which `object_new`
+/// runs through `object_type_create_children` for every new object, its
+/// children included): for each element of the object's variant's
+/// `objects` with a `child object`, a child of that definition, its
+/// `child variant name` (empty: the child's default variant), placed at the
+/// object's origin and attached by its `child marker` to the object's
+/// `parent marker` (`object_attach_to_marker`; a marker the parent lacks:
+/// its origin, as placed children are). The H3 MP warthog's `default`
+/// variant makes its chaingun turret this way. No variant (the model lacks
+/// the name): no children. A predicted multiplayer client skips the
+/// children the host makes; Sapien and a host make them all.
+fn create_variant_children(objects: &mut Vec<Halo3LevelObject>, tables: &mut Tables, p: &mut dyn TagProvider) -> Vec<VariantChild> {
+    let mut out = Vec::new();
+    let mut depth = vec![0u8; objects.len()];
+    let mut parent = 0;
+    while parent < objects.len() {
+        let index = parent;
+        parent += 1;
+        if depth[index] >= MAX_VARIANT_CHILD_DEPTH {
+            continue;
+        }
+        let wanted: Vec<VariantObject> = match objects[index].definition.and_then(|d| tables.definitions.get(d as usize)) {
+            Some(def) => def.variant_children(&objects[index].variant).to_vec(),
+            None => continue,
+        };
+        for (element, child) in wanted.iter().enumerate() {
+            let Some(kind) = object_type_of_group(&child.child.group) else {
+                tables.warnings.push(format!("object {index}: variant child {} {} is no object", child.child.group, child.child.path));
+                continue;
+            };
+            let definition = tables.definition(p, &child.child);
+            let def = definition.and_then(|d| tables.definitions.get(d as usize));
+            let model = def.and_then(|d| d.model);
+            let variant_name = if child.child_variant.is_empty() { def.map(|d| d.default_variant.clone()).unwrap_or_default() } else { child.child_variant.clone() };
+            let variant = def.and_then(|d| d.variants.iter().find(|v| v.name == variant_name));
+            let model_data = model.and_then(|i| tables.models.get(i as usize));
+            let regions = model_data.map(|mo| mo.region_mask(variant)).unwrap_or_default();
+            let at = marker_world(objects.as_slice(), &tables.models, index, &child.parent_marker).unwrap_or(objects[index].transform);
+            let own = model_data.and_then(|mo| mo.marker(&child.child_marker, &regions)).unwrap_or(IDENTITY_TRANSFORM);
+            let transform = compose(&at, &inverse(&own));
+            let bsps = objects[index].bsps;
+            let object = objects.len() as u32;
+            objects.push(Halo3LevelObject {
+                created: u32::MAX,
+                placement: u32::MAX,
+                kind,
+                definition,
+                model,
+                name: None,
+                change_colors: definition_change_colors(def, &variant_name),
+                variant: variant_name,
+                regions,
+                transform,
+                sphere: world_sphere(&transform, def),
+                parent: Some(index as u32),
+                root: object,
+                bsps,
+                cluster: None,
+                device: None,
+                light: 0,
+                casts_shadow: false,
+                cubemap: None,
+                fade: FadeRange::default(),
+                instance: None,
+            });
+            depth.push(depth[index] + 1);
+            out.push(VariantChild { object, parent: index as u32, variant_object: element as u16 });
+        }
+    }
+    out
 }
 
 /// For children whose parent is a sky (H3 `020_base` parents
@@ -1169,10 +1375,14 @@ mod tests {
         for w in objects.warnings.iter().take(5) {
             println!("  warning: {w}");
         }
-        assert_eq!(objects.objects.len(), level.objects.len() - sound);
+        assert_eq!(objects.objects.len() - objects.variant_children.len(), level.objects.len() - sound, "each placed object, then its variant children");
+        assert!(objects.variant_children.iter().all(|c| objects.objects[c.object as usize].placement == u32::MAX));
         assert!(!objects.instances.is_empty(), "guardian draws objects");
         for (i, o) in objects.objects.iter().enumerate() {
             assert!(o.transform.iter().all(|v| v.is_finite()), "object {i}");
+            if o.placement == u32::MAX {
+                continue;
+            }
             let p = &level.scenario.placements[o.placement as usize];
             if p.parent.is_none() {
                 assert!(close([o.transform[9], o.transform[10], o.transform[11]], p.position.to_array()), "a root sits at its placement");
@@ -1192,5 +1402,199 @@ mod tests {
         }
         println!("guardian: {from_probes} objects lit by a stored probe");
         assert!(from_probes > 0, "the lighting must come from the inputs, not the default");
+    }
+
+    /// A provider holding no tags (definitions come from the tables).
+    struct NoTags;
+
+    impl TagProvider for NoTags {
+        fn game(&self) -> blam_tags::game::GameId {
+            blam_tags::game::GameId::Halo3
+        }
+
+        fn read_tag(&mut self, _group: &str, path: &str) -> Result<blam_tags::TagFile, blam_sim::tag_files::TagLoadError> {
+            Err(blam_sim::tag_files::TagLoadError::NotFound(path.into()))
+        }
+    }
+
+    /// A placed vehicle of definition (and model) `definition`.
+    fn placed_object(definition: u32, variant: &str, transform: [f32; 12]) -> Halo3LevelObject {
+        Halo3LevelObject {
+            created: 0,
+            placement: 0,
+            kind: ObjectType::Vehicle,
+            definition: Some(definition),
+            model: Some(definition),
+            name: None,
+            variant: variant.into(),
+            regions: RegionMask::default(),
+            change_colors: [[1.0; 3]; 4],
+            transform,
+            sphere: BoundingSphere { center: [transform[9], transform[10], transform[11]], radius: 1.0 },
+            parent: None,
+            root: 0,
+            bsps: BspMask::EMPTY,
+            cluster: None,
+            device: None,
+            light: 0,
+            casts_shadow: false,
+            cubemap: None,
+            fade: FadeRange::default(),
+            instance: None,
+        }
+    }
+
+    fn translation_of(m: &[f32; 12]) -> [f32; 3] {
+        [m[9], m[10], m[11]]
+    }
+
+    /// `object_create_children`: the variant the object takes (empty: the
+    /// default) creates each of its `objects`, attached by the child marker
+    /// to the parent's marker; a variant with no objects, or one the model
+    /// lacks, creates none; a variant naming its own object stops at the
+    /// depth cap.
+    #[test]
+    fn a_variant_creates_its_children_at_the_parents_marker() {
+        let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let turret_ref = TagRef { group: "vehicle".into(), path: "turret".into() };
+        let loop_ref = TagRef { group: "scenery".into(), path: "loop".into() };
+        let marker = |group: &str, at: [f32; 3]| ModelMarker { group: group.into(), region: None, permutation: None, frame: frame(identity, at, 1.0) };
+        let model = |name: &str, markers: Vec<ModelMarker>| Halo3ObjectModel { render_model: name.into(), lod_render_model: None, regions: Vec::new(), markers };
+        let child = |r: &TagRef, marker: &str| VariantObject { parent_marker: "turret".into(), child_marker: marker.into(), child_variant: String::new(), child: r.clone() };
+        let hog = Halo3ObjectDefinition {
+            model: Some(0),
+            default_variant: "default".into(),
+            variant_objects: vec![
+                ("no_turret".into(), Vec::new()),
+                ("default".into(), vec![child(&turret_ref, "")]),
+                ("based".into(), vec![child(&turret_ref, "base")]),
+            ],
+            ..Default::default()
+        };
+        let gun = Halo3ObjectDefinition { model: Some(1), variant_objects: vec![("default".into(), Vec::new())], ..Default::default() };
+        let looped = Halo3ObjectDefinition { model: Some(2), variant_objects: vec![("default".into(), vec![child(&loop_ref, "")])], ..Default::default() };
+        assert_eq!(hog.variant_index(""), Some(1), "empty takes the default variant by name");
+        assert_eq!(looped.variant_index(""), Some(0), "no default name: the first variant");
+        assert_eq!(hog.variant_index("missing"), None);
+        let mut tables = Tables {
+            definitions: vec![hog, gun, looped],
+            models: vec![
+                model("hull", vec![marker("turret", [-1.0, 0.0, 1.5])]),
+                model("gun", vec![marker("base", [0.0, 0.0, 0.25])]),
+                model("loop", vec![marker("turret", [0.0, 0.0, 1.0])]),
+            ],
+            ..Default::default()
+        };
+        tables.by_definition.insert(turret_ref, Some(1));
+        tables.by_definition.insert(loop_ref, Some(2));
+        // A quarter turn of yaw, at (10, 0, 0): x goes to +y.
+        let yawed = frame([[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], [10.0, 0.0, 0.0], 1.0);
+        let mut objects = vec![placed_object(0, "", yawed), placed_object(0, "based", yawed), placed_object(0, "no_turret", yawed), placed_object(0, "missing", yawed)];
+        let children = create_variant_children(&mut objects, &mut tables, &mut NoTags);
+        assert_eq!(children.len(), 2, "the default and `based` variants make a turret each; `no_turret` and a missing variant none");
+        assert_eq!(objects.len(), 6);
+        assert_eq!(children[0], VariantChild { object: 4, parent: 0, variant_object: 0 });
+        assert_eq!(children[1], VariantChild { object: 5, parent: 1, variant_object: 0 });
+        let turret = &objects[4];
+        assert_eq!((turret.kind, turret.definition, turret.model, turret.parent), (ObjectType::Vehicle, Some(1), Some(1), Some(0)));
+        assert_eq!((turret.created, turret.placement), (u32::MAX, u32::MAX), "no placement made it");
+        // The hull's marker (-1, 0, 1.5) turned a quarter: (10, -1, 1.5).
+        assert!(close(translation_of(&turret.transform), [10.0, -1.0, 1.5]), "{:?}", translation_of(&turret.transform));
+        assert!(close([turret.transform[0], turret.transform[1], turret.transform[2]], [0.0, 1.0, 0.0]), "it turns with its parent");
+        // Must disagree: not at the parent's origin.
+        assert!(!close(translation_of(&turret.transform), translation_of(&yawed)));
+        // By its `base` marker, 0.25 up its own z: its origin sits 0.25 below.
+        assert!(close(translation_of(&objects[5].transform), [10.0, -1.0, 1.25]), "{:?}", translation_of(&objects[5].transform));
+
+        let mut objects = vec![placed_object(2, "", IDENTITY_TRANSFORM)];
+        let children = create_variant_children(&mut objects, &mut tables, &mut NoTags);
+        assert_eq!(children.len(), usize::from(MAX_VARIANT_CHILD_DEPTH), "a self-naming variant stops at the cap");
+        assert!(close(translation_of(&objects[4].transform), [0.0, 0.0, 4.0]), "each a marker above the last");
+    }
+
+    /// An attachment with no primary scale (or `one`) is on in a still; one
+    /// naming an object function is off.
+    #[test]
+    fn an_attachment_naming_a_scale_is_off_at_rest() {
+        let attachment = |scale: &str| ObjectAttachment { kind: TagRef { group: "light".into(), path: "l".into() }, marker: String::new(), change_color: None, primary_scale: scale.into() };
+        assert!(attachment("").on_at_rest());
+        assert!(attachment("one").on_at_rest());
+        assert!(!attachment("driver_seat_power").on_at_rest(), "a parked banshee's engine");
+        assert!(!attachment("illumination").on_at_rest(), "a weapon's firing flash");
+    }
+
+    /// Riverworld (F11-OBJECTS, the user's app test): each warthog makes
+    /// the turret its variant names, a vehicle at its `turret` marker, drawn
+    /// as its child and lit by it; the banshee's attachments all name a
+    /// scale (its antigrav light on `driver_seat_power`), so no light comes
+    /// from a parked banshee, nor from any attachment naming a scale
+    /// (`light_update`); the man cannon's effect attachment is on (control).
+    #[test]
+    fn riverworld_warthogs_carry_their_turrets_and_banshees_rest_dark() {
+        use super::super::lights::{LightSource, halo3_level_lights};
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        use blam_tags::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("levels/multi/riverworld/riverworld.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let level = level_load(&mut provider, "levels\\multi\\riverworld\\riverworld", None, &CreationOptions::default()).expect("riverworld loads");
+        let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
+        let path_of = |i: usize| objects.definition_of(i).map(|d| d.tag.path.to_ascii_lowercase()).unwrap_or_default();
+        let hogs: Vec<usize> = (0..objects.objects.len()).filter(|&i| path_of(i) == "objects\\vehicles\\warthog\\warthog").collect();
+        println!(
+            "riverworld: {} objects, {} warthogs, {} variant children: {:?}",
+            objects.objects.len(),
+            hogs.len(),
+            objects.variant_children.len(),
+            objects.variant_children.iter().map(|c| path_of(c.object as usize)).collect::<Vec<_>>()
+        );
+        assert!(!hogs.is_empty(), "riverworld places warthogs");
+        let mut turrets = 0;
+        for &hog in &hogs {
+            let parent = &objects.objects[hog];
+            let wants = objects.definition_of(hog).map_or(0, |d| d.variant_children(&parent.variant).len());
+            let made: Vec<&VariantChild> = objects.variant_children.iter().filter(|c| c.parent as usize == hog).collect();
+            assert_eq!(made.len(), wants, "warthog {hog} (variant {:?})", parent.variant);
+            for c in made {
+                turrets += 1;
+                let child = &objects.objects[c.object as usize];
+                assert!(path_of(c.object as usize).starts_with("objects\\vehicles\\warthog\\turrets\\"), "{}", path_of(c.object as usize));
+                assert_eq!(child.kind, ObjectType::Vehicle);
+                assert_eq!((child.parent, child.root), (Some(hog as u32), hog as u32));
+                let at = objects.marker_frame(hog, "turret").expect("the warthog has its turret marker");
+                assert!((0..12).all(|k| (child.transform[k] - at[k]).abs() < 1e-4), "no child marker: the turret's origin is the marker");
+                assert!(length3(std::array::from_fn(|k| child.transform[9 + k] - parent.transform[9 + k])) > 0.1, "the turret sits off the warthog's origin");
+                let (Some(own), Some(theirs)) = (child.instance, parent.instance) else { panic!("both draw") };
+                assert!(objects.instances[theirs as usize].attachments.contains(&ObjectId(own)), "drawn as the warthog's child");
+                assert_eq!(objects.lights[child.light as usize].sample, objects.lights[parent.light as usize].sample, "lit by its ultimate parent");
+            }
+        }
+        assert!(turrets > 0, "some warthog makes its turret");
+
+        let banshee = objects.definitions.iter().find(|d| d.tag.path.eq_ignore_ascii_case("objects\\vehicles\\banshee\\banshee")).expect("riverworld places a banshee");
+        let antigrav = banshee.attachments.iter().find(|a| a.kind.group == "light").expect("the banshee attaches its antigrav light");
+        assert_eq!(antigrav.primary_scale, "driver_seat_power");
+        assert!(banshee.attachments.iter().all(|a| !a.on_at_rest()), "every banshee attachment names a scale");
+        let cannon = objects.definitions.iter().find(|d| d.tag.path.to_ascii_lowercase().ends_with("fx\\man_cannon\\man_cannon")).expect("riverworld places man cannons");
+        assert!(cannon.attachments.iter().any(|a| a.kind.group == "effect" && a.on_at_rest()), "control: the man cannon's effect is on");
+
+        let lights = halo3_level_lights(&level, &[], Some(&objects), &mut provider);
+        let scaled = lights
+            .lights
+            .iter()
+            .filter(|l| match l.source {
+                LightSource::Object { object, attachment } => objects.definition_of(object as usize).and_then(|d| d.attachments.get(attachment as usize)).is_some_and(|a| !a.on_at_rest()),
+                _ => false,
+            })
+            .count();
+        let attached = lights.lights.iter().filter(|l| matches!(l.source, LightSource::Object { .. })).count();
+        println!("riverworld: {} lights, {attached} from object attachments, {scaled} of them scaled off", lights.lights.len());
+        assert_eq!(scaled, 0, "a light whose primary scale reads 0 at rest gives no light (needs the lights.rs change in notes-f11-objects.md)");
     }
 }

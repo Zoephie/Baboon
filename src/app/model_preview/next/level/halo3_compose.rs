@@ -30,8 +30,9 @@
 //!    meshed (`effects::flocks`, [`Halo3Frame::flocks`]), so they mesh, light,
 //!    cast shadows and fade as objects do.
 //!
-//! 4. FX's particles ([`compose_effects`]): every created effect scenery
-//!    object's attached systems (as the object preview loads them, lit by
+//! 4. FX's particles ([`compose_effects`]): every created object's
+//!    attached systems that start at rest ([`HALO3_EFFECT_OBJECTS`]: effect
+//!    scenery, and scenery such as riverworld's man cannons) (as the object preview loads them, lit by
 //!    the object's `Sh9Light` through `ravi_constants`) and the skya's
 //!    weather effects (`effect_new_weather`, at the camera), each run to
 //!    `STILL_TIME`; drawn by a per-view particle stage at
@@ -97,7 +98,7 @@ use crate::app::model_preview::next::scene::mesh::MeshId;
 use crate::app::model_preview::next::stages::{StageDesc, StageView, TargetDesc};
 use crate::app::model_preview::next::scene::VisibleSet;
 use crate::app::model_preview::next::effects::layer::{EffectsLayer, LayerCounts as EffectCounts, SetFeed, particle_stage};
-use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
+use crate::app::model_preview::next::effects::scenery::{EffectSceneryLoader, SceneryObjects};
 use crate::app::model_preview::next::effects::systems::{ParticleSet, STILL_TIME};
 use crate::app::model_preview::next::effects::weather::{halo3_weather, weather_set};
 use crate::app::model_preview::next::games::halo3::effects::skya_weather_effects;
@@ -598,6 +599,18 @@ pub fn compose_halo3_layers(
     out
 }
 
+/// Which created objects start their attached effects in a Halo 3 or ODST
+/// level: every one. `object_new` runs `attachments_new` for every object
+/// (Ares `objects.cpp:2268`), which runs `attachments_update` for all but
+/// effect scenery (`objects.cpp:10430`); it starts each `effect` attachment
+/// looping whose `primary scale` is unset or active (`objects.cpp:10586`).
+/// Riverworld's man cannons are plain scenery (`man_cannon.scenery` under
+/// `levels\multi\riverworld\fx`, a null model attaching the effect);
+/// FX's effect-scenery-only rule (`SceneryObjects::of_game`) left them
+/// dark. Objects whose effects all name a scale (vehicles' engines, weapons'
+/// charge) start none.
+pub const HALO3_EFFECT_OBJECTS: SceneryObjects = SceneryObjects::Attached;
+
 /// FX's particle sets of `level` attached to `scene` (module doc, step 4),
 /// or `None` with nothing to draw.
 fn compose_effects(
@@ -609,8 +622,10 @@ fn compose_effects(
     notes: &mut Vec<String>,
 ) -> Option<Halo3Effects> {
     let tag_source = source.tag_source();
-    // A still: each set at full detail, whatever the camera.
-    let mut loader = EffectSceneryLoader::new(&tag_source, source.game);
+    // A still: each set at full detail, whatever the camera. Every created
+    // object's attached effects, not effect scenery's alone (F11-OBJECTS:
+    // [`HALO3_EFFECT_OBJECTS`]).
+    let mut loader = EffectSceneryLoader::new(&tag_source, source.game).with_objects(HALO3_EFFECT_OBJECTS);
     let mut sets: Vec<ParticleSet> = loader.sets(level, STILL_TIME, None);
     notes.extend(loader.notes.iter().cloned());
     for set in &mut sets {
@@ -669,6 +684,56 @@ mod tests {
     use crate::app::model_preview::next::stages::executor::tests::{cube, material, place};
     use crate::app::model_preview::next::scene::PartKind;
     use crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
+
+    /// F11-OBJECTS: riverworld's man cannons (plain scenery attaching an
+    /// unscaled effect) get particle sets under the compose's rule
+    /// ([`HALO3_EFFECT_OBJECTS`]); control: FX's effect-scenery-only rule
+    /// gives them none. No parked vehicle starts an effect (every vehicle
+    /// effect names a scale: engines on `driver_seat_power`, boost). Prints
+    /// the counts.
+    #[test]
+    fn riverworld_man_cannons_start_their_effects() {
+        use crate::app::model_preview::next::effects::systems::STILL_TIME;
+        use blam_sim::objects::object_placement::{CreationOptions, ObjectType};
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        use crate::core::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("levels/multi/riverworld/riverworld.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let level = level_load(&mut provider, "levels\\multi\\riverworld\\riverworld", None, &CreationOptions::default()).expect("riverworld loads");
+        let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
+        let names = |objects: SceneryObjects| -> Vec<String> {
+            let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3).with_objects(objects);
+            let sets = loader.sets(&level, STILL_TIME, None);
+            println!("riverworld {objects:?}: {} sets; notes {:?}; names {:?}", sets.len(), loader.notes, sets.iter().map(|s| s.name.clone()).collect::<Vec<_>>());
+            sets.into_iter().map(|s| s.name.to_ascii_lowercase()).collect()
+        };
+        let placed_cannons = level
+            .objects
+            .iter()
+            .filter(|o| level.scenario.placements[o.placement as usize].definition.as_ref().is_some_and(|d| d.path.to_ascii_lowercase().contains("man_cannon\\")))
+            .count();
+        let ours = names(HALO3_EFFECT_OBJECTS);
+        let cannons = ours.iter().filter(|n| n.contains("man_cannon")).count();
+        let vehicles = level
+            .objects
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| level.scenario.placements[o.placement as usize].kind == ObjectType::Vehicle)
+            .filter(|(i, _)| ours.iter().any(|n| n.ends_with(&format!("(object {i})"))))
+            .count();
+        println!("riverworld: {placed_cannons} man cannon objects created, {cannons} man cannon sets, {vehicles} vehicle sets");
+        assert!(placed_cannons > 0, "riverworld creates its man cannons");
+        assert!(cannons > 0, "the man cannons' effects start");
+        assert_eq!(vehicles, 0, "a parked vehicle's effects all name a scale");
+        let fx = names(SceneryObjects::EffectScenery);
+        assert!(!fx.iter().any(|n| n.contains("man_cannon")), "control: the effect-scenery rule leaves the man cannons dark");
+    }
 
     /// The object alias hands the frame's lit entries to B-5's lit entry,
     /// and nothing else: albedo stays albedo, an unknown entry is unknown.

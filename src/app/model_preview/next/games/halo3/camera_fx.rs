@@ -29,12 +29,12 @@
 //! clamped into the tag's `[min, max]` (C.3.1: "the engine can only ever be
 //! in that range") [inferred: the metered target is not computed].
 //!
-//! The frame's targets are all the scene's size (B-2's `TargetDesc`), so the
-//! quarter-, sixteenth- and sixty-fourth-resolution bloom levels are the
-//! same 11×11 blur at full resolution with taps 4, 16 and 64 pixels apart,
-//! the level's 4×4 box read about each pixel [inferred: equal in extent, not
-//! in sampling]. Each level is one 2D pass (no separable scratch target:
-//! B-2's frame targets are shared by format, so a frame has one of each).
+//! The frame's targets are all the scene's size (B-2's `TargetDesc`), so
+//! each quarter-, sixteenth- and sixty-fourth-resolution bloom level is kept
+//! block-constant in a full-size target: texel `i` of a level `s` pixels a
+//! texel is the `s`×`s` block from pixel `i·s`. Every pass reads the levels
+//! bilinearly at level coordinates, as the game reads its smaller surfaces,
+//! and each level is blurred in its own texels ([`BloomChain`]).
 //!
 //! W4 adds the three parameter structs MCC's tag carries past self-illum
 //! (the kit's HLSL under `tags/shaders/*_hlsl.hlsl_include` is the source of
@@ -579,8 +579,8 @@ impl CameraFxValues {
         a * WHITE_POINT_SCALE * self.bloom_point
     }
 
-    /// The post chain's shaders for these values: the threshold, the six
-    /// blurs and the composite, constants written into the source; the SSAO
+    /// The post chain's shaders for these values: the threshold, the bloom
+    /// and the composite, constants written into the source; the SSAO
     /// and lightshaft passes when they run ([`Self::runs_ssao`],
     /// [`Self::runs_lightshafts`]).
     pub fn post_chain(&self) -> PostChain {
@@ -643,6 +643,9 @@ pub fn composite(ldr: [f32; 3], bloom: [f32; 3]) -> [f32; 3] {
 
 /// The 11-tap binomial both blurs apply per axis (`gaussian_blur_fixed`,
 /// MCC `sub_180299CB4`): (1, 10, 45, 120, 210, 252, 210, 120, 45, 10, 1)/1024.
+/// The bloom now reads it as five bilinear taps ([`BloomChain`]); the tests
+/// keep the full kernel.
+#[cfg(test)]
 pub const BLUR_WEIGHTS: [f32; 11] = [1.0, 10.0, 45.0, 120.0, 210.0, 252.0, 210.0, 120.0, 45.0, 10.0, 1.0];
 
 /// One post stage's fragment shader.
@@ -658,10 +661,9 @@ impl PostShader {
     }
 }
 
-/// The post chain's fragment shaders, in order: threshold, the three bloom
-/// levels (small, medium, large: each the 11×11 binomial at once, taps 4,
-/// 16 and 64 pixels apart, the coarser adding the finer below it), the
-/// composite.
+/// The post chain's fragment shaders, in order: threshold, the bloom
+/// ([`BloomChain`]: two gaussian reductions, each level blurred in its own
+/// texels, the coarser added bilinearly), the composite.
 ///
 /// With colour grading on, the composite reads the tag's LUT instead of the
 /// identity; with lightshafts on, it writes the albedo target (linear) and
@@ -670,7 +672,7 @@ impl PostShader {
 #[derive(Debug, Clone)]
 pub struct PostChain {
     pub threshold: PostShader,
-    pub blurs: [PostShader; 3],
+    pub bloom: BloomChain,
     pub composite: PostShader,
     pub ssao: Option<SsaoChain>,
     pub lightshafts: Option<LightshaftChain>,
@@ -708,6 +710,202 @@ fn load1(p: vec2<i32>) -> vec4<f32> {
 }
 "#;
 
+/// Reads of a bloom level kept block-constant in a full-size frame target:
+/// texel `i` of a level `s` pixels a texel is the `s`×`s` block from pixel
+/// `i·s`, every pixel of it holding the texel. `level0(q, s)` is the
+/// hardware's bilinear read at level coordinate `q` (texel centres at
+/// `i + 0.5`, clamped at the edges), as the game reads its smaller surfaces.
+const LEVEL0: &str = r#"
+fn texel0(i: vec2<i32>, s: i32) -> vec4<f32> {
+    let n = (vec2<i32>(textureDimensions(input0)) + vec2<i32>(s - 1)) / s;
+    return load0(clamp(i, vec2<i32>(0), n - vec2<i32>(1)) * s);
+}
+fn level0(q: vec2<f32>, s: i32) -> vec4<f32> {
+    let b = q - vec2<f32>(0.5);
+    let i = vec2<i32>(floor(b));
+    let f = b - floor(b);
+    let top = mix(texel0(i, s), texel0(i + vec2<i32>(1, 0), s), f.x);
+    let bottom = mix(texel0(i + vec2<i32>(0, 1), s), texel0(i + vec2<i32>(1, 1), s), f.x);
+    return mix(top, bottom, f.y);
+}
+"#;
+
+/// [`LEVEL0`] for the second input.
+const LEVEL1: &str = r#"
+fn texel1(i: vec2<i32>, s: i32) -> vec4<f32> {
+    let n = (vec2<i32>(textureDimensions(input1)) + vec2<i32>(s - 1)) / s;
+    return load1(clamp(i, vec2<i32>(0), n - vec2<i32>(1)) * s);
+}
+fn level1(q: vec2<f32>, s: i32) -> vec4<f32> {
+    let b = q - vec2<f32>(0.5);
+    let i = vec2<i32>(floor(b));
+    let f = b - floor(b);
+    let top = mix(texel1(i, s), texel1(i + vec2<i32>(1, 0), s), f.x);
+    let bottom = mix(texel1(i + vec2<i32>(0, 1), s), texel1(i + vec2<i32>(1, 1), s), f.x);
+    return mix(top, bottom, f.y);
+}
+"#;
+
+/// Pixels a texel of the small, tiny and mini levels (`aux_small`,
+/// `aux_tiny`, `aux_mini`: a quarter, a sixteenth, a sixty-fourth).
+pub const BLOOM_LEVELS: [i32; 3] = [4, 16, 64];
+
+/// The bloom (1-h3 C.4 steps 5–8; MCC `sub_18029C058`, `gaussian_blur_fixed`
+/// `sub_180299CB4`): the threshold's small level reduced twice by
+/// `downsample_4x4_gaussian` (tiny, mini); the mini level blurred × I·L; the
+/// tiny level × I′·M plus the mini read bilinearly, blurred; the small level
+/// × I′·S plus the tiny, blurred: `G(I′·S·B0 + up(G(I′·M·B1 + up(G(I·L·B2)))))`.
+/// Each level is blurred in its own texels ([`LEVEL0`]); 11 taps of the
+/// small level 64 pixels apart instead tile a bright sun into a grid of
+/// copies (F11-SUN, riverworld).
+#[derive(Debug, Clone)]
+pub struct BloomChain {
+    pub tiny: PostShader,
+    pub mini: PostShader,
+    pub mini_across: PostShader,
+    pub mini_down: PostShader,
+    pub tiny_add: PostShader,
+    pub tiny_across: PostShader,
+    pub tiny_down: PostShader,
+    pub small_add: PostShader,
+    pub small_across: PostShader,
+    pub small_down: PostShader,
+}
+
+impl BloomChain {
+    fn new(values: &CameraFxValues) -> Self {
+        // `hdr_bloom_intensity` scaling is off unless scripted, so I′ = I.
+        let intensity = values.bloom_intensity;
+        let [large, medium, small] = values.bloom_colors;
+        let tint = |c: [f32; 3]| format!("vec3<f32>({}, {}, {})", lit(c[0] * intensity), lit(c[1] * intensity), lit(c[2] * intensity));
+        let one = "vec3<f32>(1.0, 1.0, 1.0)";
+        let [s, t, m] = BLOOM_LEVELS;
+        Self {
+            tiny: reduce_stage("halo3 bloom tiny", s),
+            mini: reduce_stage("halo3 bloom mini", t),
+            mini_across: across_stage("halo3 bloom mini across", m),
+            mini_down: down_stage("halo3 bloom mini down", m, &tint(large)),
+            tiny_add: add_stage("halo3 bloom tiny add", t, &tint(medium)),
+            tiny_across: across_stage("halo3 bloom tiny across", t),
+            tiny_down: down_stage("halo3 bloom tiny down", t, one),
+            small_add: add_stage("halo3 bloom small add", s, &tint(small)),
+            small_across: across_stage("halo3 bloom small across", s),
+            small_down: down_stage("halo3 bloom small down", s, one),
+        }
+    }
+
+    /// The ten shaders, in the order they run.
+    pub fn shaders(&self) -> [&PostShader; 10] {
+        [
+            &self.tiny,
+            &self.mini,
+            &self.mini_across,
+            &self.mini_down,
+            &self.tiny_add,
+            &self.tiny_across,
+            &self.tiny_down,
+            &self.small_add,
+            &self.small_across,
+            &self.small_down,
+        ]
+    }
+}
+
+/// `downsample_4x4_gaussian` from the level `from` pixels a texel to the one
+/// four times coarser: nine bilinear reads two of the finer level's texels
+/// apart about the coarse texel's centre, weights ¼, ½, ¼ each way.
+fn reduce_stage(name: &'static str, from: i32) -> PostShader {
+    let to = from * 4;
+    post_stage(
+        name,
+        &format!(
+            r#"{LEVEL0}
+fn at(q: vec2<f32>, x: f32, y: f32) -> vec3<f32> {{
+    return level0(q + vec2<f32>(x, y), {from}).rgb;
+}}
+
+@fragment
+fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
+    let c = vec2<i32>(frag.xy) / {to};
+    let q = (vec2<f32>(c) + vec2<f32>(0.5)) * 4.0;
+    let r = 0.0625 * (at(q, -2.0, -2.0) + at(q, 2.0, -2.0) + at(q, -2.0, 2.0) + at(q, 2.0, 2.0))
+        + 0.125 * (at(q, 0.0, -2.0) + at(q, -2.0, 0.0) + at(q, 2.0, 0.0) + at(q, 0.0, 2.0))
+        + 0.25 * at(q, 0.0, 0.0);
+    return vec4<f32>(r, 1.0);
+}}
+"#
+        ),
+    )
+}
+
+/// `blur_11_horizontal` at the level `s` pixels a texel: five bilinear reads
+/// at x −4.1, −2.3, −0.5, 1.3, 3.1 texels and y +0.5 (D3D's top-origin
+/// texture space, as wgpu's), weights (10, 120, 252, 120, 10)/512.
+fn across_stage(name: &'static str, s: i32) -> PostShader {
+    post_stage(
+        name,
+        &format!(
+            r#"{LEVEL0}
+fn at(q: vec2<f32>, x: f32, y: f32) -> vec3<f32> {{
+    return level0(q + vec2<f32>(x, y), {s}).rgb;
+}}
+
+@fragment
+fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
+    let q = vec2<f32>(vec2<i32>(frag.xy) / {s}) + vec2<f32>(0.5);
+    let r = (10.0 * at(q, -4.1, 0.5) + 120.0 * at(q, -2.3, 0.5) + 252.0 * at(q, -0.5, 0.5) + 120.0 * at(q, 1.3, 0.5)
+        + 10.0 * at(q, 3.1, 0.5)) / 512.0;
+    return vec4<f32>(r, 1.0);
+}}
+"#
+        ),
+    )
+}
+
+/// `kernel_5` with `gaussian_blur_fixed`'s kernel at the level `s` pixels a
+/// texel: x +0.5, y −4.1 … 3.1, then × `tint` (the level's colour × I, or 1).
+fn down_stage(name: &'static str, s: i32, tint: &str) -> PostShader {
+    post_stage(
+        name,
+        &format!(
+            r#"{LEVEL0}
+fn at(q: vec2<f32>, x: f32, y: f32) -> vec3<f32> {{
+    return level0(q + vec2<f32>(x, y), {s}).rgb;
+}}
+
+@fragment
+fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
+    let q = vec2<f32>(vec2<i32>(frag.xy) / {s}) + vec2<f32>(0.5);
+    let r = at(q, 0.5, -4.1) * 0.01953125 + at(q, 0.5, -2.3) * 0.234375 + at(q, 0.5, -0.5) * 0.4921875
+        + at(q, 0.5, 1.3) * 0.234375 + at(q, 0.5, 3.1) * 0.01953125;
+    return vec4<f32>(r * {tint}, 1.0);
+}}
+"#
+        ),
+    )
+}
+
+/// `bloom_add_alpha1` / `add` at the level `s` pixels a texel: its own texel
+/// (input 0) × `tint` plus the level four times coarser (input 1) read
+/// bilinearly at the texel's centre (the alpha the game multiplies by is 1).
+fn add_stage(name: &'static str, s: i32, tint: &str) -> PostShader {
+    let coarse = s * 4;
+    post_stage(
+        name,
+        &format!(
+            r#"{SECOND_INPUT}{LEVEL0}{LEVEL1}
+@fragment
+fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
+    let c = vec2<i32>(frag.xy) / {s};
+    let q = (vec2<f32>(c) + vec2<f32>(0.5)) / 4.0;
+    let r = texel0(c, {s}).rgb * {tint} + level1(q, {coarse}).rgb;
+    return vec4<f32>(r, 1.0);
+}}
+"#
+        ),
+    )
+}
+
 impl PostChain {
     fn new(values: &CameraFxValues) -> Self {
         let threshold = post_stage(
@@ -737,54 +935,18 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
                 threshold = lit(values.bloom_threshold()),
             ),
         );
-        // C.4 steps 6–8: the large level × I·L, the medium × I′·M, the small
-        // × I′·S (`hdr_bloom_intensity` scaling is off unless scripted, so
-        // I′ = I).
-        let intensity = values.bloom_intensity;
-        let [large, medium, small] = values.bloom_colors;
-        let tint = |c: [f32; 3]| format!("vec3<f32>({}, {}, {})", lit(c[0] * intensity), lit(c[1] * intensity), lit(c[2] * intensity));
-        let weights = BLUR_WEIGHTS.map(|w| lit(w / 1024.0)).join(", ");
-        let blur = |name: &'static str, step: i32, tint: String, add: bool| {
-            let extra = if add { "sum = sum + load1(p).rgb;" } else { "" };
-            let header = if add { SECOND_INPUT } else { "" };
-            post_stage(
-                name,
-                &format!(
-                    r#"{header}
-@fragment
-fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
-    let p = vec2<i32>(frag.xy);
-    var weights = array<f32, 11>({weights});
-    var sum = vec3<f32>(0.0);
-    for (var y = 0; y < 11; y++) {{
-        for (var x = 0; x < 11; x++) {{
-            sum += load0(p + vec2<i32>(x - 5, y - 5) * {step}).rgb * (weights[x] * weights[y]);
-        }}
-    }}
-    sum = sum * {tint};
-    {extra}
-    return vec4<f32>(sum, 1.0);
-}}
-"#
-                ),
-            )
-        };
-        let blurs = [
-            blur("halo3 bloom small", 4, tint(small), false),
-            blur("halo3 bloom medium", 16, tint(medium), true),
-            blur("halo3 bloom large", 64, tint(large), true),
-        ];
+        let bloom = BloomChain::new(values);
         let shafts = values.view.as_ref().filter(|_| values.runs_lightshafts()).map(|v| LightshaftChain::new(&v.lightshafts));
         let ssao = values.view.as_ref().filter(|_| values.runs_ssao()).map(|v| SsaoChain::new(&v.ssao));
         let graded = values.grading.enabled.then(|| grading_lut(&values.grading));
         let composite = composite_stage(graded.as_deref(), shafts.is_none());
-        Self { threshold, blurs, composite, ssao, lightshafts: shafts }
+        Self { threshold, bloom, composite, ssao, lightshafts: shafts }
     }
 
     /// Every stage, for the frame's shader list.
     pub fn stages(&self) -> Vec<ShaderStage> {
         let mut out = vec![self.threshold.stage.clone()];
-        out.extend(self.blurs.iter().map(|b| b.stage.clone()));
+        out.extend(self.bloom.shaders().into_iter().map(|b| b.stage.clone()));
         out.push(self.composite.stage.clone());
         if let Some(ssao) = &self.ssao {
             out.extend([ssao.ssao.stage.clone(), ssao.blur.stage.clone()]);
@@ -851,12 +1013,14 @@ fn grade(c: vec3<f32>) -> vec3<f32> {{
     post_stage(
         if encode { "halo3 composite" } else { "halo3 composite (linear)" },
         &format!(
-            r#"{SECOND_INPUT}{ENCODE}{lut_source}
+            r#"{SECOND_INPUT}{LEVEL1}{ENCODE}{lut_source}
 @fragment
 fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     let p = vec2<i32>(frag.xy);
     let ldr = clamp(load0(p).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-    let c = min(ldr + max(load1(p).rgb, vec3<f32>(0.0)), vec3<f32>(1.0));
+    // `aux_small` read bilinearly at the pixel (`bloom_xform` = (1, 1, 0, 0)).
+    let bloom = level1((vec2<f32>(p) + vec2<f32>(0.5)) / 4.0, 4).rgb;
+    let c = min(ldr + max(bloom, vec3<f32>(0.0)), vec3<f32>(1.0));
     let curve = 1.5 * c - 0.5 * c * c * c;
     let toned = {grade_call};
     return vec4<f32>({out}, 1.0);
@@ -1654,7 +1818,72 @@ mod tests {
                 .validate(&module)
                 .unwrap_or_else(|e| panic!("{}: {e:?}", stage.label));
         }
-        assert_eq!(a.stages().len(), 5);
+        assert_eq!(a.stages().len(), 12);
+    }
+
+    /// F11-SUN: the coarse bloom levels are blurred in their own texels. A
+    /// 1D model of the chain, each pass as its shader reads (bilinear level
+    /// reads, the gaussian reduce, the five-tap blurs, the bilinear add), on
+    /// an 8-pixel sun of 50: its bloom falls away from the sun on both sides
+    /// and still reaches 200 px. The control, the old rule (11 taps of the
+    /// small level 4, 16 and 64 pixels apart), rises again 64 pixels out:
+    /// the grid of copies around riverworld's sun.
+    #[test]
+    fn the_coarse_bloom_levels_do_not_tile_a_bright_sun() {
+        const W: usize = 1024;
+        fn bilinear(t: &[f32], q: f32) -> f32 {
+            let b = q - 0.5;
+            let i = b.floor();
+            let f = b - i;
+            let at = |k: f32| t[(k.max(0.0) as usize).min(t.len() - 1)];
+            at(i) * (1.0 - f) + at(i + 1.0) * f
+        }
+        fn reduce(t: &[f32], len: usize) -> Vec<f32> {
+            (0..len).map(|c| {
+                let q = (c as f32 + 0.5) * 4.0;
+                0.25 * bilinear(t, q - 2.0) + 0.5 * bilinear(t, q) + 0.25 * bilinear(t, q + 2.0)
+            }).collect()
+        }
+        fn blur(t: &[f32]) -> Vec<f32> {
+            let taps = [(-4.1f32, 10.0f32), (-2.3, 120.0), (-0.5, 252.0), (1.3, 120.0), (3.1, 10.0)];
+            let pass = |t: &[f32], shift: f32| -> Vec<f32> {
+                (0..t.len()).map(|c| taps.iter().map(|(o, w)| w * bilinear(t, c as f32 + shift + o)).sum::<f32>() / 512.0).collect()
+            };
+            // Across at y + 0.5 then down at x + 0.5: along x, the second is
+            // the same kernel half a texel over.
+            let across = pass(t, 0.5);
+            pass(&across, 1.0)
+        }
+        fn add(fine: &[f32], coarse: &[f32]) -> Vec<f32> {
+            (0..fine.len()).map(|c| fine[c] + bilinear(coarse, (c as f32 + 0.5) / 4.0)).collect()
+        }
+        let mut hdr = vec![0.0f32; W];
+        hdr[508..516].fill(50.0);
+        let n = |s: usize| W.div_ceil(s);
+        let small: Vec<f32> = (0..n(4)).map(|i| hdr[i * 4..(i * 4 + 4).min(W)].iter().sum::<f32>() / 4.0).collect();
+        let tiny = reduce(&small, n(16));
+        let mini = blur(&reduce(&tiny, n(64)));
+        let tiny2 = blur(&add(&tiny, &mini));
+        let small2 = blur(&add(&small, &tiny2));
+        let game: Vec<f32> = (0..W).map(|p| bilinear(&small2, (p as f32 + 0.5) / 4.0)).collect();
+        let weights = BLUR_WEIGHTS.map(|w| w / 1024.0);
+        let sparse = |step: i64| -> Vec<f32> {
+            (0..W as i64)
+                .map(|p| (0..11).map(|k| weights[k] * small[((p + (k as i64 - 5) * step).clamp(0, W as i64 - 1) as usize) / 4]).sum())
+                .collect()
+        };
+        let (s4, s16, s64) = (sparse(4), sparse(16), sparse(64));
+        let old: Vec<f32> = (0..W).map(|p| s4[p] + s16[p] + s64[p]).collect();
+        let falls_away = |v: &[f32]| {
+            let peak = (0..W).max_by(|&a, &b| v[a].total_cmp(&v[b])).unwrap_or(0);
+            let tolerance = v[peak] * 1e-4;
+            (peak..W - 1).all(|p| v[p + 1] <= v[p] + tolerance) && (1..=peak).all(|p| v[p - 1] <= v[p] + tolerance)
+        };
+        println!("game: {:?}; old: {:?}", [0, 32, 64, 128, 200].map(|d| game[512 + d]), [0, 32, 40, 64, 128].map(|d| old[512 + d]));
+        assert!(falls_away(&game), "the game's chain falls away from the sun");
+        assert!(game[712] > 0.1, "and the mini level still spreads it 200 px");
+        assert!(!falls_away(&old), "the control: the old taps rise again 64 px out");
+        assert!(old[576] > old[552]);
     }
 
     fn validate(stage: &ShaderStage) {
@@ -1804,8 +2033,8 @@ mod tests {
         let ssao = tag.post_chain().ssao.expect("on");
         validate(&ssao.ssao.stage);
         validate(&ssao.blur.stage);
-        assert_eq!(with.stages().len(), 10);
-        assert_eq!(tag.post_chain().stages().len(), 7);
+        assert_eq!(with.stages().len(), 17);
+        assert_eq!(tag.post_chain().stages().len(), 14);
     }
 
     /// `render_ssao`'s constants, with MCC's single normal row (the camera's

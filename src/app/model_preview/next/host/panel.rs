@@ -18,6 +18,10 @@
 //!   animates in the colouring shown and Animate is on (at the display's rate
 //!   while the window has focus, ten a second without), so a hidden panel, a
 //!   debug colouring or a paused clock repaints nothing.
+//! - Layers (`super::layers`): a menu beside the colouring hides each layer
+//!   the loaded level's game has (sky, structure, objects, fog, weather…),
+//!   instantly and without rebuilding the level; the choice is the tab's,
+//!   kept across zone-set changes, every layer shown by default.
 //! - Any other previewable tab never comes here: `layout.rs` sends only
 //!   scenarios, and draws every other tag in the GL preview's own panel with
 //!   its picture from `object_view` (SW-1). One that came anyway (a caller
@@ -35,10 +39,11 @@ use blam_sim::scenario::scenario_constants::LevelFamily;
 use eframe::egui;
 
 use super::egui::LevelFrame;
+use super::layers::{AvailableLayers, LevelLayers, available_layers, draw_layers_menu, layered_frame, visible_level_layered};
 use super::state::{host, with_tab_state};
 use super::viewport::{add_level_callback, click_ndc, draw_viewport, fly_from_input, level_response, size_px};
 use crate::app::model_preview::next::level::debug_frame::{
-    DebugColour, LevelClock, VisibleLevel, advance_level, camera_ray, level_animates, visible_level,
+    DebugColour, LevelClock, VisibleLevel, advance_level, camera_ray, level_animates,
 };
 use crate::app::model_preview::next::camera::FreeCamera;
 use crate::app::model_preview::next::level::load::{LevelJob, LevelRequest, LoadedLevel, load_level_job};
@@ -91,13 +96,15 @@ pub fn scenario_path(display_path: &str) -> String {
     path.replace('/', "\\")
 }
 
-/// When the walk's input last changed: the level, the camera, the toggle.
+/// When the walk's input last changed: the level, the camera, the toggle,
+/// the layers.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct VisibleKey {
     level: u64,
     camera: FreeCamera,
     size: [u32; 2],
     all_clusters: bool,
+    layers: LevelLayers,
 }
 
 /// The level view of one tab.
@@ -120,6 +127,10 @@ pub struct LevelViewInner {
     pub clock: LevelClock,
     /// Animate off: the clock holds its moment.
     pub paused: bool,
+    /// The layers drawn (the tab's; kept across loads).
+    pub layers: LevelLayers,
+    /// The layers the loaded level has, by level.
+    available: Option<(u64, AvailableLayers)>,
 }
 
 /// [`LevelViewInner`] shared, for egui memory.
@@ -272,6 +283,11 @@ fn draw_card(ui: &mut egui::Ui, card: egui::Rect, inner: &mut LevelViewInner) ->
                     }
                 });
             inner.colour = colour;
+            if let (Some(loaded), Some((id, available))) = (&inner.loaded, inner.available)
+                && loaded.id == id
+            {
+                draw_layers_menu(ui, &mut inner.layers, available);
+            }
             ui.baboon_checkbox(&mut inner.all_clusters, "All clusters");
             let mut animate = !inner.paused;
             ui.baboon_checkbox(&mut animate, "Animate");
@@ -351,6 +367,11 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, loaded: &Arc<
     // The executor's pipelines build on workers and nothing on this thread
     // hears when they are done, so a new level repaints for a few seconds.
     let now = ui.input(|input| input.time);
+    // A layer change can build pipelines too (Halo 3's bloom off bakes new
+    // post constants): it repaints for the same while.
+    if inner.visible.as_ref().is_some_and(|(k, _)| k.level == loaded.id && k.layers != inner.layers) {
+        inner.shown_since = Some((loaded.id, now));
+    }
     let since = match inner.shown_since {
         Some((id, since)) if id == loaded.id => since,
         _ => {
@@ -362,10 +383,15 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, loaded: &Arc<
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
     inner.camera = Some((loaded.id, camera));
-    let key = VisibleKey { level: loaded.id, camera, size, all_clusters: inner.all_clusters };
+    let key = VisibleKey { level: loaded.id, camera, size, all_clusters: inner.all_clusters, layers: inner.layers };
     if inner.visible.as_ref().is_none_or(|(k, _)| *k != key) {
-        let visible = visible_level(&loaded.level, &loaded.scene, &camera, size, inner.all_clusters, &mut inner.cluster_state);
+        let visible = visible_level_layered(&loaded.level, &loaded.scene, &camera, size, inner.all_clusters, &mut inner.cluster_state, inner.layers);
         inner.visible = Some((key, Arc::new(visible)));
+    }
+    // The layers the level has, once it has been walked (its per-view
+    // stages then exist).
+    if inner.available.is_none_or(|(id, _)| id != loaded.id) {
+        inner.available = Some((loaded.id, available_layers(&loaded.scene)));
     }
     let Some((_, visible)) = inner.visible.clone() else { return };
     // The level's moment: its clock runs while it animates and Animate is
@@ -380,7 +406,7 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, loaded: &Arc<
             ui.ctx().request_repaint_after(UNFOCUSED_REPAINT);
         }
     }
-    let level = LevelFrame { frame: loaded.scene.frame(inner.colour), scene: Arc::clone(&loaded.scene), visible: visible.visible.clone(), camera, time: moment.time };
+    let level = LevelFrame { frame: layered_frame(&loaded.scene, inner.colour, inner.layers), scene: Arc::clone(&loaded.scene), visible: visible.visible.clone(), camera, time: moment.time };
     add_level_callback(ui, rect, response.id.value(), level);
     if let Some(ndc) = click_ndc(&response, rect) {
         let (origin, direction) = camera_ray(&camera, size, ndc);

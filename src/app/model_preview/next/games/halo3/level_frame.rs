@@ -63,7 +63,8 @@ use super::cubemaps::{CubemapChoice, CubemapSource, Halo3Cubemaps, cubemap_sampl
 use super::lightmaps::{Halo3Lighting, PerPixelLightmap, ProbeLighting};
 use super::shaders::{Halo3Shaders, Halo3Vertex};
 use super::sky::{self, SkyLight};
-use crate::app::model_preview::gen3::shaders::{Gen3Blend, Gen3Definition};
+use crate::app::model_preview::gen3::materials::parameter_animations;
+use crate::app::model_preview::gen3::shaders::{Gen3Animated, Gen3Animation, Gen3Blend, Gen3Definition};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
@@ -249,13 +250,14 @@ pub fn layer_targets() -> super::transparents::LayerTargets {
 // ---------------------------------------------------------------------------
 // The frame
 
-/// The frame's own targets. B-2's `FrameBuffers::target` keys a frame's
-/// targets by format and size, so each has a format of its own: albedo
-/// `Rgba8Unorm` and normal `Rgb10a2Unorm` (MCC's, 1-h3 C.1.1), dark
-/// `Bgra8Unorm` (MCC's is 8-bit too), the bloom source `Rgba32Float` (HDR
-/// range), the two bloom sums 8-bit sRGB (the composite clamps `LDR +
-/// bloom` at 1, so a sum past 1 changes nothing), the scene copy the HDR
-/// target's `Rgba16Float` (a copy needs equal formats).
+/// The frame's own targets: albedo `Rgba8Unorm` and normal `Rgb10a2Unorm`
+/// (MCC's, 1-h3 C.1.1), dark `Bgra8Unorm` (MCC's is 8-bit too), the bloom
+/// source `Rgba32Float` (HDR range), bloom a and b `Rgba16Float` (the bloom
+/// levels hold HDR values, which an 8-bit target would clamp at 1; they are
+/// also the SSAO's and the lightshafts' scratch, where float is fine), the
+/// scene copy the HDR target's `Rgba16Float` (a copy needs equal formats).
+/// Targets of one format and size are kept apart by their ordinal
+/// (`FrameDesc::target_ordinals`).
 fn frame_targets() -> Vec<TargetDesc> {
     use wgpu::TextureFormat as F;
     let target = |name, format| TargetDesc { name, format, size: None };
@@ -264,8 +266,8 @@ fn frame_targets() -> Vec<TargetDesc> {
         target("halo3 normal", F::Rgb10a2Unorm),
         target("halo3 dark", F::Bgra8Unorm),
         target("halo3 bloom source", F::Rgba32Float),
-        target("halo3 bloom a", F::Rgba8UnormSrgb),
-        target("halo3 bloom b", F::Bgra8UnormSrgb),
+        target("halo3 bloom a", F::Rgba16Float),
+        target("halo3 bloom b", F::Rgba16Float),
         target("halo3 scene copy", F::Rgba16Float),
     ]
 }
@@ -395,12 +397,21 @@ pub fn halo3_frame(post: &PostChain, layers: &[(Halo3Slot, StageDesc)], layer_sh
         ..draw_stage("halo3 transparents", lit, PassFilter::Transparent, TRANSPARENT, DrawOrder::BackToFront)
     });
     stages.extend(at(Halo3Slot::AfterTransparents));
-    let [small, medium, large] = &post.blurs;
+    // The bloom (`camera_fx::BloomChain`), each level block-constant in a
+    // full-size target: the scene copy is free after the transparents.
+    let b = &post.bloom;
     stages.extend([
         full_screen("halo3 bloom threshold", post.threshold.id(), BLOOM_SOURCE, vec![TargetRef::Hdr]),
-        full_screen("halo3 bloom small", small.id(), BLOOM_A, vec![BLOOM_SOURCE]),
-        full_screen("halo3 bloom medium", medium.id(), BLOOM_B, vec![BLOOM_SOURCE, BLOOM_A]),
-        full_screen("halo3 bloom large", large.id(), BLOOM_A, vec![BLOOM_SOURCE, BLOOM_B]),
+        full_screen("halo3 bloom tiny", b.tiny.id(), SCENE_COPY, vec![BLOOM_SOURCE]),
+        full_screen("halo3 bloom mini", b.mini.id(), BLOOM_A, vec![SCENE_COPY]),
+        full_screen("halo3 bloom mini across", b.mini_across.id(), BLOOM_B, vec![BLOOM_A]),
+        full_screen("halo3 bloom mini down", b.mini_down.id(), BLOOM_A, vec![BLOOM_B]),
+        full_screen("halo3 bloom tiny add", b.tiny_add.id(), BLOOM_B, vec![SCENE_COPY, BLOOM_A]),
+        full_screen("halo3 bloom tiny across", b.tiny_across.id(), SCENE_COPY, vec![BLOOM_B]),
+        full_screen("halo3 bloom tiny down", b.tiny_down.id(), BLOOM_B, vec![SCENE_COPY]),
+        full_screen("halo3 bloom small add", b.small_add.id(), BLOOM_A, vec![BLOOM_SOURCE, BLOOM_B]),
+        full_screen("halo3 bloom small across", b.small_across.id(), SCENE_COPY, vec![BLOOM_A]),
+        full_screen("halo3 bloom small down", b.small_down.id(), BLOOM_A, vec![SCENE_COPY]),
     ]);
     match &post.lightshafts {
         None => stages.push(full_screen("halo3 composite", post.composite.id(), TargetRef::Ldr, vec![TargetRef::Hdr, BLOOM_A])),
@@ -1181,6 +1192,8 @@ pub struct Halo3LevelMaterial {
     pub transparent: bool,
     passes: HashMap<(&'static str, VertexKind), MaterialPass>,
     params: Arc<HashMap<String, BlockValue>>,
+    /// The method's parameters that run on the clock (`Method::animations`).
+    animations: Arc<[Gen3Animation]>,
     fog: Fog,
     sort_layer: SortLayer,
     state: Arc<Halo3LevelState>,
@@ -1215,7 +1228,14 @@ impl Halo3LevelMaterial {
 
     /// A uniform's value for one draw.
     fn value(&self, name: &str, draw: &DrawContext<'_>, globals: &Halo3ViewGlobals) -> Option<BlockValue> {
-        let values = MethodValues { params: &self.params, fog: self.fog, bsp: Some(self.bsp), state: &self.state };
+        let values = MethodValues {
+            params: &self.params,
+            animations: &self.animations,
+            time: draw.scene.constants.view.time,
+            fog: self.fog,
+            bsp: Some(self.bsp),
+            state: &self.state,
+        };
         values.value(name, draw.scene.instances.get(draw.instance as usize), draw.view, globals)
     }
 }
@@ -1225,6 +1245,10 @@ impl Halo3LevelMaterial {
 /// probes.
 struct MethodValues<'a> {
     params: &'a HashMap<String, BlockValue>,
+    /// The parameters that run on the clock, and the draw's time (the
+    /// scene's view time: the live view's clock, a still's moment).
+    animations: &'a [Gen3Animation],
+    time: f32,
     fog: Fog,
     bsp: Option<u8>,
     state: &'a Halo3LevelState,
@@ -1232,6 +1256,9 @@ struct MethodValues<'a> {
 
 impl MethodValues<'_> {
     fn value(&self, name: &str, instance: Option<&Instance>, view: &View, globals: &Halo3ViewGlobals) -> Option<BlockValue> {
+        if let Some(found) = animated(self.params.get(name), self.animations, name, self.time) {
+            return Some(found);
+        }
         if let Some(found) = self.params.get(name) {
             return Some(found.clone());
         }
@@ -1261,6 +1288,25 @@ impl MethodValues<'_> {
         }
         halo3_global(name, view, globals)
     }
+}
+
+/// `name`'s value at `time` when one of `animations` writes it: its baked
+/// value (zero without one) with each of those animations applied at `time`,
+/// as `render_method_submit` updates a render method's animated parameters
+/// every frame (the object view's `Halo3Material::value` does the same from
+/// its own values). The level's structure and layers have no owning object,
+/// so `unique_id` takes no shift. `None` when none writes it.
+fn animated(base: Option<&BlockValue>, animations: &[Gen3Animation], name: &str, time: f32) -> Option<BlockValue> {
+    let mut writes = animations.iter().filter(|animation| animation.uniform == name).peekable();
+    writes.peek()?;
+    let mut slot = match base {
+        Some(BlockValue::Floats(rows)) => rows.first().copied().unwrap_or([0.0; 4]),
+        _ => [0.0; 4],
+    };
+    for animation in writes {
+        animation.apply(&mut slot, time, 0, None);
+    }
+    Some(BlockValue::vec4(slot))
 }
 
 impl MaterialPasses for Halo3LevelMaterial {
@@ -1362,6 +1408,11 @@ struct Method {
     definition: Arc<Gen3Definition>,
     options: Vec<usize>,
     params: HashMap<String, BlockValue>,
+    /// The animated parameters that run on the clock (`Gen3Animation::moves`;
+    /// image choices left out), applied over `params` per draw at the
+    /// scene's time. The rest stay as `params` holds them (their time-0
+    /// value: `xform`).
+    animations: Arc<[Gen3Animation]>,
     bitmaps: MethodBitmaps,
     /// `UserParameterTexture_<name>` of each dynamic cubemap extern.
     dynamic: Vec<String>,
@@ -1552,11 +1603,13 @@ impl Halo3MaterialBuilder {
             let mut passes = HashMap::new();
             let mut transparent = false;
             let (mut fog, mut sort_layer, mut params) = (Fog::View, SortLayer::NORMAL, HashMap::new());
+            let mut animations: Arc<[Gen3Animation]> = Arc::from(Vec::new());
             if let Some(method) = &method {
                 transparent = method.definition.blend(&method.options) != Gen3Blend::Opaque;
                 fog = method.fog;
                 sort_layer = method.sort_layer;
                 params.clone_from(&method.params);
+                animations = Arc::clone(&method.animations);
                 let entries: Vec<&'static str> = if transparent { vec![request.key.lighting.entry()] } else { vec!["albedo", request.key.lighting.entry()] };
                 for entry in entries {
                     if !method.definition.entry_points.iter().any(|e| e == entry) {
@@ -1593,6 +1646,7 @@ impl Halo3MaterialBuilder {
                     transparent,
                     passes,
                     params: Arc::new(params),
+                    animations,
                     fog,
                     sort_layer,
                     state: Arc::clone(&self.state),
@@ -1648,6 +1702,12 @@ fn resolve_method(reader: &TagReader, shaders: &mut Halo3Shaders, what: &str, me
         .ok_or_else(|| format!("{what}: {} has no shader source", method.definition_path))?;
     let resolved = ResolvedRenderMethod::resolve(method, &rmdf, |path| reader.render_method_option(path).map(|o| (*o).clone()));
     let (params, bitmaps, dynamic) = method_parameters(method, &resolved);
+    // What runs on the clock is written per draw at the scene's time
+    // (`MethodValues::value`); an image choice is not a block value.
+    let animations = parameter_animations(method, reader.rules().gen3.clock)
+        .into_iter()
+        .filter(|animation| animation.writes != Gen3Animated::Frame && animation.moves())
+        .collect();
     let fog = Fog::of(method);
     let sort_layer = match method.sort_layer.get() {
         GlobalSortLayer::PrePass => SortLayer::PRE,
@@ -1655,7 +1715,7 @@ fn resolve_method(reader: &TagReader, shaders: &mut Halo3Shaders, what: &str, me
         _ => SortLayer::NORMAL,
     };
     let options = method.options.iter().map(|o| (*o).max(0) as usize).collect();
-    Ok(Method { definition, options, params, bitmaps, dynamic, fog, sort_layer })
+    Ok(Method { definition, options, params, animations, bitmaps, dynamic, fog, sort_layer })
 }
 
 // ---------------------------------------------------------------------------
@@ -1706,6 +1766,8 @@ pub struct Halo3LayerMethodMaterial {
     textures: Vec<MaterialTexture>,
     dynamic: Vec<usize>,
     params: HashMap<String, BlockValue>,
+    /// The method's parameters that run on the clock (`Method::animations`).
+    animations: Arc<[Gen3Animation]>,
     fog: Fog,
     sort_layer: SortLayer,
     state: Arc<Halo3LevelState>,
@@ -1713,10 +1775,12 @@ pub struct Halo3LayerMethodMaterial {
 }
 
 impl Halo3LayerMethodMaterial {
-    fn block(&self, instance: Option<&Instance>, view: &View) -> Vec<u8> {
+    /// The pass's block for a draw of `instance` from `view` at `time` (the
+    /// scene's view time).
+    fn block(&self, instance: Option<&Instance>, view: &View, time: f32) -> Vec<u8> {
         let Some(interface) = self.pass.interface.as_deref() else { return Vec::new() };
         let globals = self.state.view();
-        let values = MethodValues { params: &self.params, fog: self.fog, bsp: None, state: &self.state };
+        let values = MethodValues { params: &self.params, animations: &self.animations, time, fog: self.fog, bsp: None, state: &self.state };
         write_block(interface, |name| values.value(name, instance, view, &globals))
     }
 
@@ -1740,7 +1804,7 @@ impl MaterialPasses for Halo3LayerMethodMaterial {
     }
 
     fn draw_block(&self, entry: EntryName, draw: &DrawContext<'_>) -> Option<Vec<u8>> {
-        (entry == LAYER_METHOD).then(|| self.block(draw.scene.instances.get(draw.instance as usize), draw.view))
+        (entry == LAYER_METHOD).then(|| self.block(draw.scene.instances.get(draw.instance as usize), draw.view, draw.scene.constants.view.time))
     }
 
     fn merges_instances(&self, entry: EntryName) -> bool {
@@ -1852,6 +1916,7 @@ impl Halo3LayerMaterials {
             textures,
             dynamic,
             params: resolved.params,
+            animations: resolved.animations,
             fog: resolved.fog,
             sort_layer: resolved.sort_layer,
             state: Arc::clone(&self.state),
@@ -2095,6 +2160,43 @@ mod tests {
     use super::*;
     use crate::core::shader_interface::UniformBlock;
 
+    /// A level method's parameter that runs on the clock takes the draw's
+    /// time over its baked value (the live view's water and scrolling maps:
+    /// they held their time-0 value); a name no animation writes is left to
+    /// the baked value (control), and one with no baked value starts at
+    /// zero as the object view's does.
+    #[test]
+    fn a_methods_clocked_parameter_follows_the_draws_time() {
+        use crate::app::model_preview::gen3::shaders::Gen3Clock;
+        // Identity mapped through [0, 1]: the output is the input.
+        let mut bytes = [0u8; 32];
+        bytes[8..12].copy_from_slice(&1.0f32.to_le_bytes());
+        let scroll = Gen3Animation {
+            uniform: "UserParameter_base_map_xform".to_owned(),
+            writes: Gen3Animated::Third,
+            function: blam_tags::TagFunction::parse(&bytes).expect("a 32-byte identity"),
+            input: String::new(),
+            range: String::new(),
+            period: 4.0,
+            clock: Gen3Clock::IndexShift,
+        };
+        assert!(scroll.moves(), "no input names: it runs on the clock");
+        let animations = [scroll];
+        let base = BlockValue::vec4([2.0, 3.0, 0.0, 0.5]);
+        let at = |base: Option<&BlockValue>, t: f32| -> [f32; 4] {
+            let Some(BlockValue::Floats(rows)) = animated(base, &animations, "UserParameter_base_map_xform", t) else { panic!("an animated value") };
+            rows[0]
+        };
+        let early = at(Some(&base), 1.0);
+        let late = at(Some(&base), 2.0);
+        assert!((early[2] - 0.25).abs() < 1e-6 && (late[2] - 0.5).abs() < 1e-6, "{early:?} {late:?}");
+        assert_eq!([early[0], early[1], early[3]], [2.0, 3.0, 0.5], "only the translation it writes moves");
+        assert_eq!([late[0], late[1], late[3]], [2.0, 3.0, 0.5]);
+        assert!(animated(Some(&base), &animations, "UserParameter_other_map_xform", 1.0).is_none(), "nothing writes it");
+        let unbaked = at(None, 1.0);
+        assert_eq!([unbaked[0], unbaked[1], unbaked[3]], [0.0, 0.0, 0.0]);
+    }
+
     fn member(name: &str, ty: ValueType, offset: u32, stride: u32, count: u32) -> UniformMember {
         UniformMember { name: name.to_owned(), ty, offset, stride, count }
     }
@@ -2299,8 +2401,8 @@ mod tests {
         let transparents = names.iter().position(|n| *n == "halo3 transparents").unwrap();
         assert!(lit < water && water < transparents, "{names:?}");
         assert_eq!(frame.stages.last().unwrap().targets.color, vec![TargetRef::Ldr], "the composite writes LDR");
-        // The post chain's five and the albedo copy.
-        assert_eq!(frame.shaders.len(), 6);
+        // The post chain's twelve and the albedo copy.
+        assert_eq!(frame.shaders.len(), 13);
         // `copy_albedo_pc`: the albedo copy into the lit target opens the
         // static lighting, after the albedo stage and every layer of it
         // (the decorators); the control, the layer's water, comes after.
@@ -2309,9 +2411,12 @@ mod tests {
         assert!(albedo < copy && copy + 1 == lit && copy < water, "{names:?}");
         assert_eq!(frame.stages[copy].targets.color, vec![TargetRef::Hdr]);
         assert_eq!(frame.stages[copy].targets.inputs, vec![ALBEDO_TARGET]);
-        // B-2 shares a frame's targets by format: each must have its own.
-        let formats: std::collections::HashSet<_> = frame.targets.iter().map(|t| t.format).collect();
-        assert_eq!(formats.len(), frame.targets.len(), "two frame targets of one format would be one texture");
+        // No two targets share a name; same-format targets are told apart by
+        // ordinal: the bloom source is f32, bloom a, bloom b and the scene
+        // copy are 16F (ordinals 0, 1, 2).
+        let names_of: std::collections::HashSet<_> = frame.targets.iter().map(|t| t.name).collect();
+        assert_eq!(names_of.len(), frame.targets.len(), "two frame targets of one name");
+        assert_eq!(frame.target_ordinals([1280, 720]), vec![0, 0, 0, 0, 0, 1, 2]);
         // Every full-screen stage's shader is in the frame's list.
         for stage in &frame.stages {
             if let StageKind::FullScreen(id) = stage.kind {

@@ -384,7 +384,11 @@ pub fn halo3_level_lights(level: &Level, markers: &[MarkerLightPalette], objects
         for (object_index, object) in objects.objects.iter().enumerate() {
             let Some(definition) = objects.definition_of(object_index) else { continue };
             for (attachment_index, attachment) in definition.attachments.iter().enumerate() {
-                if attachment.kind.group != "light" {
+                // `light_update` (Ares `lights.cpp:2170`): the colour is scaled by
+                // the attachment's primary scale function, which a still object
+                // reads as 0 when named (`ObjectAttachment::on_at_rest`), so the
+                // light gives none (`light_theoretically_produces_light`).
+                if attachment.kind.group != "light" || !attachment.on_at_rest() {
                     continue;
                 }
                 let Some(at) = objects.marker_frame(object_index, &attachment.marker) else { continue };

@@ -579,7 +579,9 @@ pub fn engine_point(p: [f32; 3]) -> RealPoint3d {
 /// `BABOON_LEVEL_CAMERA=x,y,z,yaw,pitch` (else the level's starting camera),
 /// at the moment `BABOON_LEVEL_TIME` (seconds on the level's clock, a still:
 /// 0 when unset), written upright to `BABOON_LEVEL_OUT` (a PNG path). Skips
-/// without them.
+/// without them. `BABOON_LEVEL_LAYERS_OFF=<comma list>` hides layers as the
+/// panel's Layers menu does (`host::layers::Layer::key` names: `sky`,
+/// `structure`, `objects`, `fog`, `post`…; `+visr` shows ODST's VISR).
 #[cfg(all(test, target_os = "macos"))]
 mod level_shot {
     use super::*;
@@ -620,14 +622,20 @@ mod level_shot {
             camera.pitch = v[4];
         }
         println!("camera {:?} yaw {} pitch {}", camera.position, camera.yaw, camera.pitch);
+        use crate::app::model_preview::next::host::layers::{Layer, LevelLayers, available_layers, layered_frame, visible_level_layered};
+        let layers = std::env::var("BABOON_LEVEL_LAYERS_OFF").map_or(LevelLayers::ALL_ON, |list| LevelLayers::parse_off(&list).expect("BABOON_LEVEL_LAYERS_OFF"));
+        let available = available_layers(&loaded.scene);
+        let hidden: Vec<&str> = Layer::ALL.into_iter().filter(|&l| !layers.shown(l)).map(Layer::key).collect();
+        let offered: Vec<&str> = Layer::ALL.into_iter().filter(|&l| available.has(l)).map(Layer::key).collect();
+        println!("layers hidden {hidden:?}, VISR {}; the level offers {offered:?} (VISR {})", layers.visr, available.visr);
         let mut state = CameraClusterState::default();
         let all = std::env::var("BABOON_LEVEL_ALL").is_ok_and(|v| v == "1");
-        let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, all, &mut state);
+        let visible = visible_level_layered(&loaded.level, &loaded.scene, &camera, SIZE, all, &mut state, layers);
         let time: f32 = std::env::var("BABOON_LEVEL_TIME").ok().map_or(0.0, |t| t.trim().parse().expect("BABOON_LEVEL_TIME: seconds"));
         advance_level(&loaded.scene, &camera, SIZE, LevelMoment::still(time));
         let timed = scene_at(&loaded.scene.scene, time);
         println!("time {time} s");
-        let mut frame = loaded.scene.frame(DebugColour::Game);
+        let mut frame = layered_frame(&loaded.scene, DebugColour::Game, layers);
         if std::env::var("BABOON_LEVEL_RED_CLEAR").is_ok_and(|v| v == "1") {
             for stage in frame.stages.iter_mut().filter(|s| s.name.ends_with(" clear")) {
                 if let Some(clear) = stage.clear.as_mut() {

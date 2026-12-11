@@ -186,6 +186,8 @@ pub struct ViewportResources {
     /// What the last level frame did (draws, instances, draws waiting on a
     /// pipeline still being built).
     last_stats: Option<FrameStats>,
+    /// The view time the last level frame drew its scene at.
+    last_level_time: Option<f32>,
     /// The object views' draws whose stages are registered (SW-1).
     registered_draws: HashSet<u64>,
     /// Object draws that met a validation error, and the error: they draw
@@ -382,6 +384,7 @@ impl ViewportResources {
             caches: None,
             level_failure: None,
             last_stats: None,
+            last_level_time: None,
             registered_draws: HashSet::new(),
             failed_draws: HashMap::new(),
             object_stats: HashMap::new(),
@@ -540,6 +543,12 @@ impl ViewportResources {
         self.pipelines_pending() == 0 && self.last_stats.as_ref().is_some_and(|stats| stats.draws_waiting == 0)
     }
 
+    /// The view time (`ViewConstants::time`) the last level frame drew its
+    /// scene at: the moment the panel's clock handed it.
+    pub fn last_level_time(&self) -> Option<f32> {
+        self.last_level_time
+    }
+
     /// Why a level could not be drawn, if so.
     pub fn level_failure(&self) -> Option<&str> {
         self.level_failure.as_deref()
@@ -638,6 +647,7 @@ impl ViewportResources {
             let caches = self.caches.get_or_insert_with(|| ResourceCaches::new(gpu, Budget::default()));
             let camera_view = level.camera.view(view.targets.size);
             let scene = timed_scene(&mut view.timed, level);
+            let drawn_at = scene.constants.view.time;
             let targets = &view.targets;
             let drawn = with_error_scope(gpu, || {
                 run_frame(gpu, &level.frame, scene, &level.visible, caches, &camera_view, encoder, targets)
@@ -646,6 +656,7 @@ impl ViewportResources {
                 Ok(stats) => {
                     caches.end_frame();
                     self.last_stats = Some(stats);
+                    self.last_level_time = Some(drawn_at);
                 }
                 Err(error) => self.level_failure = Some(error.to_string()),
             }
@@ -881,5 +892,260 @@ mod tests {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
             .validate(&module)
             .expect("the viewport's WGSL validates");
+    }
+}
+
+/// The live level clock through the panel as the app runs it (F11-CLOCK; the
+/// user's case: riverworld held still with Animate ticked). `draw_panel` runs
+/// pass after pass under egui and egui-wgpu, each pass at a later egui time,
+/// with riverworld loaded into the tab's state and the camera over its
+/// water; each pass is painted as eframe paints (the callbacks' `prepare`,
+/// then egui's pass). With Animate off (the control, which must hold) two
+/// passes half a second apart draw the same moment and the same picture;
+/// with Animate on the panel's clock reaches the executor (the view time the
+/// level frame drew at follows the egui time) and the view's picture changes
+/// between two moments 2.5 s apart.
+#[cfg(all(test, any(target_os = "macos", windows)))]
+mod panel_clock {
+    use std::sync::{Arc, PoisonError};
+    use std::time::{Duration, Instant};
+
+    use eframe::egui;
+    use eframe::egui_wgpu;
+
+    use super::ViewportResources;
+    use crate::app::model_preview::next::camera::FreeCamera;
+    use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
+    use crate::app::model_preview::next::gpu::{Gpu, GpuTexture};
+    use crate::app::model_preview::next::host::panel::{LevelView, LevelViewInner, PanelTag, draw_panel};
+    use crate::app::model_preview::next::host::state::{install_on, with_tab_state};
+    use crate::app::model_preview::next::level::debug_frame::engine_point;
+    use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
+    use crate::app::model_preview::next::scene::DrawableTags;
+    use crate::core::game::GameId;
+
+    /// egui's surface here, as the app's on Metal is a gamma-space target.
+    const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+    const SCREEN: [u32; 2] = [800, 520];
+    /// The longest the level may take to land its pipelines.
+    const SETTLE: Duration = Duration::from_secs(240);
+    const SCENARIO: &str = "levels\\multi\\riverworld\\riverworld";
+    /// The tab's key: the panel keeps its state in egui memory by it.
+    const KEY: &str = "panel-clock-riverworld";
+
+    struct Harness {
+        ctx: egui::Context,
+        gpu: &'static Gpu,
+        renderer: egui_wgpu::Renderer,
+        screen: GpuTexture,
+        /// egui's time at the last pass, seconds.
+        time: f64,
+    }
+
+    impl Harness {
+        fn new(gpu: &'static Gpu) -> Self {
+            let ctx = egui::Context::default();
+            let resources = install_on(&ctx, gpu.clone(), FORMAT);
+            assert!(resources.failure().is_none(), "the host's pipelines: {:?}", resources.failure());
+            let mut renderer = egui_wgpu::Renderer::new(&gpu.device, FORMAT, egui_wgpu::RendererOptions::default());
+            renderer.callback_resources.insert(resources);
+            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("panel clock screen"),
+                size: wgpu::Extent3d { width: SCREEN[0], height: SCREEN[1], depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let screen = GpuTexture { texture, view, format: FORMAT, size: [SCREEN[0], SCREEN[1], 1], mips: 1 };
+            Self { ctx, gpu, renderer, screen, time: 0.0 }
+        }
+
+        /// One pass of the panel `step` seconds of egui time after the last,
+        /// painted as eframe paints.
+        fn pass(&mut self, tag: &PanelTag<'_>, step: f64) {
+            self.time += step;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(SCREEN[0] as f32, SCREEN[1] as f32))),
+                time: Some(self.time),
+                focused: true,
+                ..Default::default()
+            };
+            let output = self.ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| draw_panel(ui, tag));
+            });
+            let gpu = self.gpu;
+            for (id, deltas) in &output.textures_delta.set {
+                for delta in deltas {
+                    self.renderer.update_texture(&gpu.device, &gpu.queue, *id, delta);
+                }
+            }
+            let jobs = self.ctx.tessellate(output.shapes, output.pixels_per_point);
+            let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: SCREEN, pixels_per_point: output.pixels_per_point };
+            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("panel clock") });
+            let mut buffers = self.renderer.update_buffers(&gpu.device, &gpu.queue, &mut encoder, &jobs, &screen);
+            {
+                let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("panel clock egui"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.screen.view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                let mut pass = pass.forget_lifetime();
+                self.renderer.render(&mut pass, &jobs, &screen);
+            }
+            buffers.push(encoder.finish());
+            gpu.queue.submit(buffers);
+            gpu.wait_idle();
+            for id in &output.textures_delta.free {
+                self.renderer.free_texture(id);
+            }
+        }
+
+        fn resources(&self) -> &ViewportResources {
+            self.renderer.callback_resources.get::<ViewportResources>().expect("the host's resources")
+        }
+
+        /// Run `f` on the tab's level state, as the panel keeps it.
+        fn inner<R>(&self, f: impl FnOnce(&mut LevelViewInner) -> R) -> R {
+            let view = with_tab_state::<LevelView, _>(&self.ctx, KEY, |view| view.clone());
+            let mut inner = view.0.lock().unwrap_or_else(PoisonError::into_inner);
+            f(&mut inner)
+        }
+
+        /// Passes a sixtieth of a second apart until the level frame drew
+        /// everything with no pipeline pending.
+        fn settle(&mut self, tag: &PanelTag<'_>) {
+            let started = Instant::now();
+            loop {
+                self.pass(tag, 1.0 / 60.0);
+                assert!(self.resources().level_failure().is_none(), "the level failed: {:?}", self.resources().level_failure());
+                if self.resources().level_settled() {
+                    return;
+                }
+                assert!(started.elapsed() < SETTLE, "the level never settled: {:?}", self.resources().last_stats());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// The level view's LDR target and the view time it was drawn at.
+        fn view(&self) -> (Vec<u8>, f32) {
+            let ids = self.resources().view_ids();
+            assert_eq!(ids.len(), 1, "one level view");
+            let targets = self.resources().targets(ids[0]).expect("the view's targets");
+            let time = self.resources().last_level_time().expect("a level frame drew");
+            (read_back_rgba8(self.gpu, &targets.ldr), time)
+        }
+    }
+
+    fn differing(a: &[u8], b: &[u8]) -> usize {
+        a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).filter(|(x, y)| x != y).count()
+    }
+
+    #[test]
+    fn the_panels_clock_moves_the_level_and_animate_off_holds_it() {
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("levels/multi/riverworld/riverworld.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("the_panels_clock_moves_the_level_and_animate_off_holds_it") else { return };
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let request = LevelRequest {
+            tags_root: tags.clone(),
+            game: GameId::Halo3,
+            definitions_root: definitions.clone(),
+            scenario: SCENARIO.to_owned(),
+            document: None,
+            selection: None,
+        };
+        let loaded: Arc<LoadedLevel> = load_level(request).expect("riverworld loads");
+        let document = blam_tags::TagFile::read(&file).expect("the scenario reads");
+        let tag = PanelTag {
+            key: KEY,
+            display_path: "levels/multi/riverworld/riverworld.scenario",
+            group_tag: u32::from_be_bytes(*b"scnr"),
+            group_name: Some("scenario"),
+            game: Some(GameId::Halo3),
+            tag: &document,
+            tags_root: Some(tags.as_path()),
+            definitions_root: Some(definitions.as_path()),
+        };
+        // Cameras over the first water instances, as the level clock's own
+        // test places them: their bounds' centre, 6 units back along −x and
+        // 1.5 up, looking a little down.
+        let scene = &loaded.scene.scene;
+        let water: Vec<usize> = (0..scene.instances.len()).filter(|&i| scene.instances[i].tags.intersects(DrawableTags::WATER)).collect();
+        println!("riverworld: {} water instances of {}", water.len(), scene.instances.len());
+        assert!(!water.is_empty(), "riverworld has water");
+        let cameras: Vec<FreeCamera> = water
+            .iter()
+            .take(3)
+            .map(|&i| {
+                let instance = &scene.instances[i];
+                let at = scene.meshes[instance.mesh.0 as usize].desc.bounds.transformed(&instance.transform).center();
+                FreeCamera { position: engine_point([at[0] - 6.0, at[1], at[2] + 1.5]), yaw: 0.0, pitch: -0.24, fov_y: 1.2, speed: 1.0 }
+            })
+            .collect();
+
+        let mut harness = Harness::new(gpu);
+        // The tab with the level loaded, as the panel holds it once its load
+        // job has finished.
+        harness.inner(|inner| {
+            inner.started = true;
+            inner.loaded = Some(Arc::clone(&loaded));
+        });
+        let mut best = 0;
+        for camera in &cameras {
+            // Animate off: the clock holds while the pipelines land.
+            harness.inner(|inner| {
+                inner.paused = true;
+                inner.camera = Some((loaded.id, *camera));
+            });
+            harness.settle(&tag);
+            harness.pass(&tag, 0.5);
+            let (held_a, held_at_a) = harness.view();
+            harness.pass(&tag, 0.5);
+            let (held_b, held_at_b) = harness.view();
+            let held = differing(&held_a, &held_b);
+            // Animate on: the clock runs by egui's time, at most a quarter
+            // of a second a pass.
+            harness.inner(|inner| inner.paused = false);
+            harness.pass(&tag, 0.25);
+            if !harness.resources().level_settled() {
+                harness.settle(&tag);
+            }
+            let (early, early_at) = harness.view();
+            for _ in 0..10 {
+                harness.pass(&tag, 0.25);
+            }
+            if !harness.resources().level_settled() {
+                harness.settle(&tag);
+            }
+            let (late, late_at) = harness.view();
+            let clock = harness.inner(|inner| inner.clock.time);
+            let moved = differing(&early, &late);
+            println!(
+                "  camera {:?}: Animate off {held_at_a} s and {held_at_b} s, {held} px differ; Animate on {early_at} s to {late_at} s (clock {clock} s), {moved} px differ",
+                camera.position
+            );
+            assert_eq!(held_at_a, held_at_b, "Animate off: the clock holds");
+            assert!(held <= 4, "Animate off: one moment drawn twice must agree ({held} px; the level gates allow 4)");
+            assert!(late_at - early_at >= 2.4, "Animate on: the panel's clock must reach the level frame ({early_at} s to {late_at} s)");
+            assert_eq!(late_at, clock, "the level frame draws at the panel's clock");
+            best = best.max(moved);
+        }
+        assert!(best >= 100, "riverworld's picture does not move with the panel's clock (best {best} px)");
     }
 }
