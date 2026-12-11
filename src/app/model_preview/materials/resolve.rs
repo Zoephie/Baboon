@@ -299,16 +299,28 @@ pub(in crate::app::model_preview) fn read_glow(reader: &TagReader) -> Option<Arc
     decode_image(reader, &path, SamplerKind::Texture2D, 0).map(Arc::new)
 }
 
-/// Decode a map in the shape its sampler asks for.
+/// Decode a map in the shape its sampler asks for, a flat one no longer
+/// than [`MAX_TEXTURE_EDGE`] a side.
 pub(in crate::app::model_preview) fn decode_image(
     reader: &TagReader,
     path: &str,
     kind: SamplerKind,
     index: usize,
 ) -> Option<Image> {
+    decode_image_up_to(reader, path, kind, index, MAX_TEXTURE_EDGE)
+}
+
+/// [`decode_image`], a flat map no longer than `max_edge` a side.
+pub(in crate::app::model_preview) fn decode_image_up_to(
+    reader: &TagReader,
+    path: &str,
+    kind: SamplerKind,
+    index: usize,
+    max_edge: u32,
+) -> Option<Image> {
     let tag = reader.load(path, "bitmap", *b"bitm").ok()?;
     if kind == SamplerKind::Texture2D {
-        let image = decode_thumbnail(&tag, index, MAX_TEXTURE_EDGE).ok()?;
+        let image = decode_thumbnail(&tag, index, max_edge).ok()?;
         return Some(Image::Flat(TextureImage {
             rgba: image.rgba.into(),
             width: image.width,

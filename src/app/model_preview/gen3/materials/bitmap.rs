@@ -1,7 +1,7 @@
 //! Decoding a gen3 bitmap tag into an image, with its stored mips.
 
 use blam_tags::TagFile;
-use crate::app::model_preview::{load::TagReader, materials::{TextureImage, decode_image}};
+use crate::app::model_preview::{load::TagReader, materials::{TextureImage, decode_image_up_to, slots::MAX_TEXTURE_EDGE}};
 use super::{Image, ImageTexels, SamplerKind, elements};
 use blam_tags::bitmap::BitmapCurve;
 use std::sync::Arc;
@@ -105,7 +105,20 @@ pub(in crate::app::model_preview) fn read_gen3_bitmap(
     kind: SamplerKind,
 ) -> Option<Gen3Bitmap> {
     reader.gen3_bitmap(path, index, kind as usize, || {
-        decode_gen3_bitmap(reader, path, index, kind)
+        decode_gen3_bitmap(reader, path, index, kind, MAX_TEXTURE_EDGE)
+    })
+}
+
+/// The longest side a HUD bitmap decodes to: a HUD draws its bitmaps near
+/// their size on a whole screen, so they keep every texel (Reach's compass
+/// strip is 3072 wide, and a model texture's cap drew it at a third).
+const MAX_HUD_TEXTURE_EDGE: u32 = 8192;
+
+/// [`read_gen3_bitmap`] for a HUD widget: a flat image, decoded whole.
+pub(in crate::app::model_preview) fn read_hud_bitmap(reader: &TagReader, path: &str, index: i16) -> Option<Gen3Bitmap> {
+    // Kept apart from the capped decodes of the same image.
+    reader.gen3_bitmap(path, index, usize::MAX, || {
+        decode_gen3_bitmap(reader, path, index, SamplerKind::Texture2D, MAX_HUD_TEXTURE_EDGE)
     })
 }
 
@@ -114,6 +127,7 @@ fn decode_gen3_bitmap(
     path: &str,
     index: i16,
     kind: SamplerKind,
+    max_edge: u32,
 ) -> Option<Gen3Bitmap> {
     let tag = reader.load(path, "bitmap", *b"bitm").ok();
     // `render_method_submit`: an index past the last image takes the last.
@@ -121,7 +135,7 @@ fn decode_gen3_bitmap(
         .as_ref()
         .map_or(1, |tag| elements(tag.root(), "bitmaps*").len());
     let index = (index.max(0) as usize).min(images.saturating_sub(1)) as i16;
-    let image = decode_image(reader, path, kind, index as usize);
+    let image = decode_image_up_to(reader, path, kind, index as usize, max_edge);
     image.map(|mut image| {
         // `c_rasterizer_texture_ref::allocate`: xRGB and sRGB curves.
         let stored = tag.as_ref().and_then(|tag| {

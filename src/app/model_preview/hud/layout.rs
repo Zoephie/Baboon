@@ -122,6 +122,20 @@ pub(crate) fn anchor_point(anchor: &str, curvature: &Curvature) -> [f32; 2] {
     }
 }
 
+/// The point a widget group hangs its widgets from in `mode`, when it has
+/// a placement of its own: its anchor moved by its offset (on the tilted
+/// 3D motion sensor, squashed as its widgets are).
+pub(crate) fn group_point(collection: &super::read::Collection, mode: ScreenMode, curvature: &Curvature) -> Option<[f32; 2]> {
+    let placement = placement_for(&collection.base.placements, mode)?;
+    let [x, y] = anchor_point(&placement.anchor, curvature);
+    let (x, mut y) = (x + placement.offset[0], y + placement.offset[1]);
+    if placement.anchor == "motion sensor" {
+        let origin = curvature.sensor_origin[1];
+        y = origin + (y - origin) * curvature.sensor_squash;
+    }
+    Some([x, y])
+}
+
 fn scale_of(placement: &Placement) -> [f32; 2] {
     placement.scale.map(|axis| if axis == 0.0 { 1.0 } else { axis })
 }

@@ -15,7 +15,7 @@ use super::gen3::materials::{
     gen3_xform, prepare_gen3_material, reference_shader, shader_version_update,
 };
 
-mod slots;
+pub(in crate::app::model_preview) mod slots;
 pub(in crate::app) use slots::*;
 mod textures;
 pub(in crate::app) use textures::*;

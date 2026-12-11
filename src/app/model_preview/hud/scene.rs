@@ -8,11 +8,10 @@ use blam_tags::bitmap::{Bitmap, BitmapDefinition};
 
 use super::layout::{Affine, GameStates, Motion, Values, curvature_basis, lay_out, safe_area, still_moving};
 use super::read::{Layer, Curvature, HudDefinition, HudGlobals, Render, ScreenMode};
-use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
+use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_hud_bitmap};
 use crate::app::model_preview::common::image::Image;
 use crate::app::model_preview::gen3::shaders::Gen3Pass;
 use crate::app::model_preview::load::TagReader;
-use crate::core::shader_translate::SamplerKind;
 
 /// The image a bitmap widget shows and the part of it its sprite covers.
 #[derive(Clone)]
@@ -107,7 +106,7 @@ pub(crate) fn widget_image(
         }
         None => sprite.map_or([0.0, 1.0, 0.0, 1.0], |sprite| sprite.rect()),
     };
-    let bitmap = read_gen3_bitmap(reader, path, i16::try_from(index).ok()?, SamplerKind::Texture2D)?;
+    let bitmap = read_hud_bitmap(reader, path, i16::try_from(index).ok()?)?;
     let size = [(right - left) * width / texels_per_unit, (bottom - top) * height / texels_per_unit];
     // A sprite's origin reaches only across its ink, not the padding the
     // sheet keeps around it (`sprite spacing` texels a side, before the

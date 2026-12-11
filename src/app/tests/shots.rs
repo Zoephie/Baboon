@@ -1279,6 +1279,15 @@ fn app_shots_of_a_hud_preview() {
         }
         h.idle(5);
     }
+    // `BABOON_SHOT_TAP` ("x,y") clicks a point, as a widget on the screen.
+    if let Ok(tap) = std::env::var("BABOON_SHOT_TAP") {
+        let parts: Vec<f32> = tap.split(',').map(|part| part.trim().parse().unwrap()).collect();
+        let at = egui::pos2(parts[0], parts[1]);
+        h.frame(vec![pointer_at(at)]);
+        h.frame(vec![primary(at, true)]);
+        h.frame(vec![primary(at, false)]);
+        h.idle(10);
+    }
     // `BABOON_SHOT_WHEEL` ("x,y,points") turns the wheel over a point, as
     // to scroll the sidebar down to the Widgets card.
     if let Ok(scroll) = std::env::var("BABOON_SHOT_WHEEL") {

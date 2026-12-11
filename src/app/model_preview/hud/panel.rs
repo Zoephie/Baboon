@@ -13,7 +13,7 @@ use blam_tags::TagFile;
 use crate::core::document::ContentStamp;
 
 use super::layout::{
-    GameStates, Motion, MOST_GRENADES, Values, default_states, is_count, layer_states, missing, safe_area, shows,
+    GameStates, Motion, MOST_GRENADES, Values, default_states, group_point, is_count, layer_states, missing, safe_area, shows,
 };
 use super::read::{HudDefinition, HudGlobals, Layer, ScreenMode, WidgetKind, read_hud_definition, read_hud_globals};
 use super::scene::{HiddenLayers, HudScene, HudSources, Look, SceneSettings, WidgetImage, build_scene, widget_image};
@@ -166,6 +166,12 @@ pub(in crate::app) struct HudPreviewState {
     selected: Option<(usize, usize)>,
     /// The widget group picked in the Widgets pane, when no widget is.
     group_picked: Option<usize>,
+    /// The HUD picked by its row in the Widgets pane, on a page that shows
+    /// several, when no group or widget is.
+    hud_picked: Option<Layer>,
+    /// The widget was picked on the screen: the Widgets pane opens its HUD
+    /// and group and scrolls its row into view.
+    reveal: bool,
     /// The Details card's room in the sidebar, which the tag pane fills
     /// once its own drawing is done, as the Model Preview's Materials card.
     pub(in crate::app) details_slot: Option<crate::app::model_preview::material_editor::MaterialSlot>,
@@ -245,6 +251,8 @@ impl Default for HudPreviewState {
             grid: HudGrid::Off,
             selected: None,
             group_picked: None,
+            hud_picked: None,
+            reveal: false,
             details_slot: None,
             details_height: None,
             details_documents: HashMap::new(),
@@ -393,11 +401,16 @@ impl HudPreviewState {
         self.choice = index;
     }
 
-    /// For screenshots: picks the first widget named `name`.
+    /// For screenshots: picks the first widget named `name`, or with
+    /// `group:` before it, the first group.
     pub(in crate::app) fn select_for_shot(&mut self, name: &str) {
         let Some(built) = &self.built else {
             return;
         };
+        if let Some(group) = name.strip_prefix("group:") {
+            self.group_picked = built.hud.collections.iter().position(|collection| collection.base.name == group);
+            return;
+        }
         let (group, name) = name.split_once('/').map_or((None, name), |(group, widget)| (Some(group), widget));
         self.selected = built.hud.collections.iter().enumerate().find_map(|(index, collection)| {
             if group.is_some_and(|group| group != collection.base.name) {
@@ -827,7 +840,7 @@ fn draw_header(ui: &mut Ui, state: &mut HudPreviewState) {
                 }
             });
         if picked != state.choice {
-            (state.choice, state.skin, state.selected, state.group_picked) = (picked, None, None, None);
+            (state.choice, state.skin, state.selected, state.group_picked, state.hud_picked) = (picked, None, None, None, None);
             state.boot_wanted = true;
         }
     }
@@ -1065,6 +1078,8 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
     if response.clicked() {
         state.selected = hovered.map(widget_of);
         state.group_picked = None;
+        state.hud_picked = None;
+        state.reveal = state.selected.is_some();
     }
     // The screen's edge, as the bitmap preview's, so it shows on any
     // background.
@@ -1091,15 +1106,15 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
         painter.extend(shapes(SHADOW, shadow_color));
         painter.extend(shapes(Vec2::ZERO, mark_color));
     };
-    // Outlines each copy of a widget (mirrored ones draw several) and names
-    // it once, above them all.
-    let mark = |widget: (usize, usize), width: f32| {
+    // Outlines each quad `of` picks, at `width` (each copy of a mirrored
+    // widget, or every widget of a group), and names them once, above
+    // them all; a group's whole extent is boxed too.
+    let mark = |of: &dyn Fn(usize) -> bool, name: &str, width: f32, boxed: bool| {
         let outlines: Vec<[Pos2; 4]> =
-            (0..scene.quads.len()).filter(|index| widget_of(*index) == widget).map(|index| outline(&scene, rect, index)).collect();
+            (0..scene.quads.len()).filter(|index| of(*index)).map(|index| outline(&scene, rect, index)).collect();
         let Some(bounds) = outlines.iter().map(|corners| Rect::from_points(corners)).reduce(|all, one| all.union(one)) else {
             return;
         };
-        let name = &built.hud.collections[widget.0].widgets[widget.1].base.name;
         let font = FontId::proportional(11.0);
         shadowed(&|nudge, color| {
             let mut shapes: Vec<egui::Shape> = outlines
@@ -1110,16 +1125,40 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
                     egui::Shape::line(closed, Stroke::new(width, color))
                 })
                 .collect();
-            let galley = painter.layout_no_wrap(name.clone(), font.clone(), color);
-            let at = bounds.left_top() + nudge - Vec2::new(0.0, 3.0 + galley.size().y);
+            if boxed {
+                shapes.push(egui::Shape::rect_stroke(
+                    bounds.expand(3.0).translate(nudge),
+                    0.0,
+                    Stroke::new(2.0, color),
+                    egui::StrokeKind::Middle,
+                ));
+            }
+            let galley = painter.layout_no_wrap(name.to_owned(), font.clone(), color);
+            let lift = if boxed { 6.0 } else { 3.0 };
+            let at = bounds.left_top() + nudge - Vec2::new(0.0, lift + galley.size().y);
             shapes.push(egui::Shape::galley(at, galley, color));
             shapes
         });
     };
+    let mark_widget = |widget: (usize, usize), width: f32| {
+        let name = &built.hud.collections[widget.0].widgets[widget.1].base.name;
+        mark(&|index| widget_of(index) == widget, name, width, false);
+    };
+    // An origin, the point a widget or group hangs (and a widget turns)
+    // by: a ring with a cross.
+    let origin_mark = |at: Pos2| {
+        shadowed(&|nudge, color| {
+            let (at, stroke) = (at + nudge, Stroke::new(1.5, color));
+            vec![
+                egui::Shape::circle_stroke(at, 5.0, stroke),
+                egui::Shape::line_segment([at - Vec2::new(9.0, 0.0), at + Vec2::new(9.0, 0.0)], stroke),
+                egui::Shape::line_segment([at - Vec2::new(0.0, 9.0), at + Vec2::new(0.0, 9.0)], stroke),
+            ]
+        });
+    };
     if let Some(selected) = state.selected {
-        mark(selected, 2.0);
-        // Its origin, the point it hangs and turns by: a ring with a cross,
-        // once however many mirrored copies share it.
+        mark_widget(selected, 2.0);
+        // Once however many mirrored copies share it.
         let mut drawn: Vec<Pos2> = Vec::new();
         for quad in scene.quads.iter().filter(|quad| (quad.collection, quad.widget) == selected) {
             let [x, y] = scene.project(quad.origin, [rect.width(), rect.height()], quad.flat);
@@ -1128,20 +1167,22 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
                 continue;
             }
             drawn.push(at);
-            shadowed(&|nudge, color| {
-                let (at, stroke) = (at + nudge, Stroke::new(1.5, color));
-                vec![
-                    egui::Shape::circle_stroke(at, 5.0, stroke),
-                    egui::Shape::line_segment([at - Vec2::new(9.0, 0.0), at + Vec2::new(9.0, 0.0)], stroke),
-                    egui::Shape::line_segment([at - Vec2::new(0.0, 9.0), at + Vec2::new(0.0, 9.0)], stroke),
-                ]
-            });
+            origin_mark(at);
+        }
+    } else if let Some(group) = state.group_picked
+        && let Some(collection) = built.hud.collections.get(group)
+    {
+        mark(&|index| scene.quads[index].collection == group, &collection.base.name, 1.0, true);
+        if let Some(point) = group_point(collection, state.mode, &scene.curvature) {
+            let flat = collection.base.flat || !state.curved;
+            let [x, y] = scene.project(point, [rect.width(), rect.height()], flat);
+            origin_mark(rect.min + Vec2::new(x, y));
         }
     }
     if let Some(index) = hovered
         && Some(widget_of(index)) != state.selected
     {
-        mark(widget_of(index), 1.0);
+        mark_widget(widget_of(index), 1.0);
     }
     hovered.map(widget_of)
 }
@@ -1303,26 +1344,39 @@ fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {
     let Some(built) = &state.built else {
         return;
     };
-    let selected = state.selected;
+    let (selected, group_picked, hud_picked) = (state.selected, state.group_picked, state.hud_picked);
     let values = &mut state.values;
     let values_changed = !values.0.is_empty();
     let reset_values = draw_resettable_box(ui, "Values", "hud_preview_values", values_changed, |ui, part| {
         if part != BoxPart::Body {
             return;
         }
-        // Only the values the picked widget reads: the whole HUD's are too
-        // many to find one in.
-        let Some((collection, widget)) = selected else {
-            ui.weak("Pick a widget to set the game values it reads.");
+        // Only the values the picked widget, group or HUD reads: a whole
+        // page's are too many to find one in.
+        let collections = &built.hud.collections;
+        let (bases, name): (Vec<&super::read::Base>, String) = if let Some((collection, widget)) = selected {
+            let Some(widget) = collections.get(collection).and_then(|group| group.widgets.get(widget)) else {
+                return;
+            };
+            (vec![&widget.base], widget.base.name.clone())
+        } else if let Some(group) = group_picked.and_then(|group| collections.get(group)) {
+            let widgets = group.widgets.iter().map(|widget| &widget.base);
+            (std::iter::once(&group.base).chain(widgets).collect(), group.base.name.clone())
+        } else if let Some(layer) = hud_picked {
+            let groups = collections.iter().filter(|group| group.layer == layer);
+            let bases = groups.flat_map(|group| std::iter::once(&group.base).chain(group.widgets.iter().map(|widget| &widget.base)));
+            (bases.collect(), "This HUD".to_owned())
+        } else {
+            ui.weak("Pick a widget, group or HUD to set the game values it reads.");
             return;
         };
-        let Some(widget) = built.hud.collections.get(collection).and_then(|group| group.widgets.get(widget)) else {
-            return;
-        };
-        let reads: Vec<&String> =
-            built.inputs.iter().filter(|input| widget.base.external_inputs.contains(input)).collect();
+        let reads: Vec<&String> = built
+            .inputs
+            .iter()
+            .filter(|input| bases.iter().any(|base| base.external_inputs.contains(input)))
+            .collect();
         if reads.is_empty() {
-            ui.weak(format!("{} reads no game values.", widget.base.name));
+            ui.weak(format!("{name} reads no game values."));
         }
         for input in reads {
             let mut value = values.get(input);
@@ -1422,9 +1476,18 @@ fn draw_widgets_pane(ui: &mut Ui, state: &mut HudPreviewState) {
         state.folded_huds.clear();
         state.selected = None;
         state.group_picked = None;
+        state.hud_picked = None;
         state.layers_of = Some(layers_of);
     }
-    let HudPreviewState { selected, group_picked, hidden, expanded, folded_huds, open_request, .. } = state;
+    let HudPreviewState { selected, group_picked, hud_picked, reveal, hidden, expanded, folded_huds, open_request, .. } = state;
+    // A widget picked on the screen opens its HUD and group here.
+    if *reveal
+        && let Some((collection, _)) = *selected
+        && let Some(of) = built.hud.collections.get(collection)
+    {
+        folded_huds.remove(&of.layer);
+        expanded.insert(collection);
+    }
     // The same card as the sidebar's, its body filling the pane and
     // scrolling the rows.
     let bottom = ui.max_rect().bottom();
@@ -1443,8 +1506,9 @@ fn draw_widgets_pane(ui: &mut Ui, state: &mut HudPreviewState) {
             .min_scrolled_height(height)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let mut picks = Picks { widget: selected, group: group_picked };
+                let mut picks = Picks { widget: selected, group: group_picked, hud: hud_picked, reveal };
                 draw_widget_rows(ui, built, &states, &mut picks, hidden, expanded, folded_huds, open_request);
+                *picks.reveal = false;
             });
     });
 }
@@ -1544,6 +1608,9 @@ fn draw_widget_row(ui: &mut Ui, look: &RowLook<'_>, shown: &mut bool) -> RowActi
 struct Picks<'a> {
     widget: &'a mut Option<(usize, usize)>,
     group: &'a mut Option<usize>,
+    hud: &'a mut Option<Layer>,
+    /// Scroll the picked widget's row into view.
+    reveal: &'a mut bool,
 }
 
 /// The Widgets pane's rows: on an object page each HUD (the object's own,
@@ -1576,13 +1643,20 @@ fn draw_widget_rows(
                 let mut shown = !hidden.huds.contains(&collection.layer);
                 // The icon says it is a HUD definition.
                 let name = crate::core::tag_path::name(path);
+                let picked = *picks.hud == Some(collection.layer);
                 let action = draw_widget_row(
                     ui,
-                    &RowLook { indent: 0, open: Some(!folded), hud: true, name, weak: false, strong: true, picked: false },
+                    &RowLook { indent: 0, open: Some(!folded), hud: true, name, weak: false, strong: true, picked },
                     &mut shown,
                 );
                 action.response.on_hover_text(path);
-                if action.toggled || action.clicked {
+                // Its chevron folds it; its name picks the whole HUD.
+                if action.clicked {
+                    *picks.hud = (!picked).then_some(collection.layer);
+                    *picks.group = None;
+                    *picks.widget = None;
+                }
+                if action.toggled {
                     if folded {
                         folded_huds.remove(&collection.layer);
                     } else {
@@ -1635,6 +1709,7 @@ fn draw_widget_rows(
             let picked = *picks.group == Some(collection_index);
             *picks.group = (!picked).then_some(collection_index);
             *picks.widget = None;
+            *picks.hud = None;
         }
         if action.checked {
             if shown {
@@ -1664,6 +1739,9 @@ fn draw_widget_rows(
                 },
                 &mut widget_shown,
             );
+            if picked && *picks.reveal {
+                action.response.scroll_to_me(Some(egui::Align::Center));
+            }
             if let Some(reason) = &state_hidden {
                 action.response.clone().on_hover_text(reason);
             }
@@ -1677,6 +1755,7 @@ fn draw_widget_rows(
             if action.clicked {
                 *picks.widget = (!picked).then_some(key);
                 *picks.group = None;
+                *picks.hud = None;
             }
         }
     }
