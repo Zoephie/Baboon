@@ -985,11 +985,13 @@ pub struct Halo3ShieldDraw {
 
 /// What a level object's draws read beyond the view and the probe (B-7's
 /// `Halo3LevelObject`): its change colours (the permutation it was given),
-/// its world bounding sphere (`bound_sphere`), and its function values —
-/// a device's `position` and `power` at rest, by those names, which the
-/// render method's animations read where they name them `[inferred: the
-/// object's own function block is not evaluated; a device's exports are
-/// taken as its inputs]`.
+/// its world bounding sphere (`bound_sphere`), and its function values at
+/// rest, which the render method's animations read by name: every name its
+/// definition's functions make or read, evaluated as the game does
+/// (`Halo3LevelObjects::function_values_at_rest`, Halo 3's exporters), and
+/// a device's `position` and `power`. A name its functions never reach
+/// (one a shader alone reads straight from the type) reads 0
+/// `[not followed: the type's exporters are not listed into the map]`.
 #[derive(Debug, Clone)]
 pub struct Halo3LevelObjectState {
     pub change_colors: [[f32; 3]; 4],
@@ -1003,12 +1005,22 @@ impl Halo3LevelObjectState {
         objects
             .objects
             .iter()
-            .map(|o| {
+            .enumerate()
+            .map(|(index, o)| {
                 let c = o.sphere.center;
+                let own = objects.definition_of(index).is_some_and(|d| d.functions.is_some());
+                let functions = (own || o.device.is_some()).then(|| {
+                    let mut values = objects.function_values_at_rest(index, &[], super::lights::OBJECT_FUNCTION_TIME);
+                    if let Some(d) = o.device {
+                        values.insert("position".to_owned(), d.position);
+                        values.insert("power".to_owned(), d.power);
+                    }
+                    values
+                });
                 Self {
                     change_colors: o.change_colors,
                     bound_sphere: [c[0], c[1], c[2], o.sphere.radius],
-                    functions: o.device.map(|d| FunctionValues::from([("position".to_owned(), d.position), ("power".to_owned(), d.power)])),
+                    functions,
                 }
             })
             .collect()

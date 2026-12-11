@@ -32,6 +32,8 @@ pub(in crate::app::model_preview) struct ObjectEffect {
     /// `effect_new_attached_from_marker_name` (the 360's 0x82EA7CF8) makes an
     /// attachment's.
     pub(super) vectors: bool,
+    /// The vectors sit at the object's origin (Halo 3), not its marker.
+    pub(super) vectors_at_origin: bool,
     /// Seconds after its onset that it begins: for a nested effect, when the
     /// outer effect's event that names it begins (`with_nested_effects`).
     pub(in crate::app::model_preview) offset: f32,
@@ -86,14 +88,9 @@ impl ObjectEffect {
             name.eq_ignore_ascii_case(UP).then_some(1.0)
         };
         match down {
-            Some(z) if self.vectors && !name.eq_ignore_ascii_case(&self.marker) => {
-                vec![vector_marker(
-                    markers,
-                    &self.marker,
-                    name,
-                    [0.0, 0.0, z],
-                    frame,
-                )]
+            Some(z) if self.vectors && (self.vectors_at_origin || !name.eq_ignore_ascii_case(&self.marker)) => {
+                let at = if self.vectors_at_origin { "" } else { self.marker.as_str() };
+                vec![vector_marker(markers, at, name, [0.0, 0.0, z], frame)]
             }
             _ => part_markers(markers, name, self.once),
         }
@@ -205,6 +202,7 @@ pub(in crate::app::model_preview) fn object_effects(
     let mut effects = Vec::new();
     let effect_group = u32::from_be_bytes(*b"effe");
     let vectors = reader.rules().effect_vectors;
+    let vectors_at_origin = reader.rules().effect_vectors_at_origin;
     for (path, attachment) in attachments_of(object, effect_group) {
         effects.push(ObjectEffect {
             path,
@@ -218,6 +216,7 @@ pub(in crate::app::model_preview) fn object_effects(
             change_color: function_slot_of(attachment, "change color"),
             once: false,
             vectors,
+            vectors_at_origin,
             offset: 0.0,
         });
     }
@@ -262,6 +261,7 @@ pub(in crate::app::model_preview) fn object_effects(
             secondary_by: String::new(),
             change_color: None,
             vectors: false,
+            vectors_at_origin: false,
             offset: 0.0,
         });
     }

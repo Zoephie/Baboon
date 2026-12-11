@@ -32,6 +32,11 @@ pub(crate) struct GameRules {
     /// Whether an object's effect attachments carry their vectors, as
     /// Reach's do.
     pub(crate) effect_vectors: bool,
+    /// Whether those vectors sit at the object's origin rather than the
+    /// attachment's marker: Halo 3's `effect_new_looping` (Ares
+    /// `effects.cpp:1602`) builds them from `object_get_origin`, and looks
+    /// a location's name up among them even when it is the marker's.
+    pub(crate) effect_vectors_at_origin: bool,
     /// The Halo 3 family's choices.
     pub(crate) gen3: Gen3Rules,
     /// Whether the preview resolves its materials to textures. The kits it
@@ -125,6 +130,7 @@ impl GameRules {
         ik_markers_on_weapons: false,
         particles: ParticleRules::DEFAULT,
         effect_vectors: false,
+        effect_vectors_at_origin: false,
         gen3: Gen3Rules::DEFAULT,
         textures: false,
         lit_options: true,

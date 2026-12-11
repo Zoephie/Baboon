@@ -588,3 +588,98 @@ fn function_inputs_are_kept_per_object_and_carried_by_name() {
     assert_eq!(inputs.names_of(7).count(), 0);
     assert_eq!(inputs.len(), 3);
 }
+
+fn constant(value: f32) -> Arc<TagFunction> {
+    let function = blam_tags::tag_function::H2Function::new_constant(value);
+    let encoding = blam_tags::tag_function::FunctionEncoding::H2;
+    Arc::new(TagFunction::parse_encoded(encoding, &function.to_bytes()).unwrap())
+}
+
+fn halo3_exports(kind: halo3::Halo3Kind, powered_seats: usize) -> halo3::Halo3TypeExports {
+    halo3::Halo3TypeExports { kind, has_body: true, has_shield: false, variants: 2, powered_seats, magazines: [Some((32, 32)), None] }
+}
+
+fn halo3_object(kind: halo3::Halo3Kind, powered_seats: usize, functions: Vec<ObjectFunction>) -> ObjectFunctions {
+    ObjectFunctions {
+        functions,
+        rules: FunctionRules::FirstOfNameAnswers,
+        exports: Some(Arc::new(halo3_exports(kind, powered_seats))),
+        ..Default::default()
+    }
+}
+
+/// `object_compute_function_value` and the parts after it, at rest: alive,
+/// whole, nobody aboard, a weapon on the ground turned on and full.
+#[test]
+fn a_halo_3_object_at_rest_reads_what_its_type_parts_give() {
+    use halo3::Halo3Kind::*;
+    let at_rest = |kind, seats, name: &str| halo3_object(kind, seats, Vec::new()).at_rest(name, &FunctionValues::new(), 2.0, 0);
+    assert_eq!(at_rest(Plain, 0, "alive"), (1.0, true));
+    assert_eq!(at_rest(Plain, 0, "body_vitality"), (1.0, true));
+    assert_eq!(at_rest(Plain, 0, "shield_vitality"), (0.0, false), "the model has no shield");
+    assert_eq!(at_rest(Plain, 0, "variant"), (0.5, true), "the first of two");
+    assert_eq!(at_rest(Plain, 0, "electrical_power"), (1.0, true));
+    assert_eq!(at_rest(Vehicle, 1, "driver_seat_power"), (0.0, false), "a parked banshee");
+    assert_eq!(at_rest(Vehicle, 1, "can_blink"), (1.0, true));
+    assert_eq!(at_rest(Vehicle, 1, "unit_open"), (1.0, true));
+    assert_eq!(at_rest(Weapon, 0, "turned_on"), (1.0, true));
+    assert_eq!(at_rest(Weapon, 0, "primary_ammunition"), (1.0, true));
+    assert_eq!(at_rest(Weapon, 0, "primary_ammunition_tens"), (0.3, true), "32 rounds");
+    assert_eq!(at_rest(Weapon, 0, "illumination"), (0.0, false), "not fired");
+    assert_eq!(at_rest(Device, 0, "power"), (1.0, true));
+    assert_eq!(at_rest(Plain, 0, "power"), (0.0, false), "scenery exports no power");
+    assert_eq!(at_rest(Equipment, 0, "age"), (1.0, true));
+}
+
+/// A unit claims a seat's power only for a seat it powers; otherwise the
+/// name falls to its functions.
+#[test]
+fn seat_power_is_claimed_only_for_a_powered_seat() {
+    use halo3::Halo3Kind::Vehicle;
+    let own = vec![ObjectFunction { function: constant(0.6), ..function("one", "driver_seat_power") }];
+    let none = FunctionValues::new();
+    assert_eq!(halo3_object(Vehicle, 1, own.clone()).at_rest("driver_seat_power", &none, 2.0, 0), (0.0, false));
+    let (value, on) = halo3_object(Vehicle, 0, own).at_rest("driver_seat_power", &none, 2.0, 0);
+    assert!(on && (value - 0.6).abs() < 1e-6, "{value}");
+}
+
+/// A function of a constant reads that constant at rest; its import, empty,
+/// reads 1 in full (`object_get_function_value`), and one function feeds
+/// another. Controls: a function of `driver_seat_power` reads 0 and off.
+#[test]
+fn a_halo_3_function_of_a_constant_reads_the_constant_at_rest() {
+    use halo3::Halo3Kind::Vehicle;
+    let functions = vec![
+        ObjectFunction { function: constant(0.4), ..function("", "glow") },
+        function("glow", "fed"),
+        function("driver_seat_power", "engine"),
+        ObjectFunction { function: constant(0.4), ..function("driver_seat_power", "gated") },
+    ];
+    let object = halo3_object(Vehicle, 1, functions);
+    let none = FunctionValues::new();
+    let close = |(value, on): (f32, bool), want: f32| on && (value - want).abs() < 1e-6;
+    assert!(close(object.at_rest("glow", &none, 2.0, 0), 0.4), "{:?}", object.at_rest("glow", &none, 2.0, 0));
+    assert!(close(object.at_rest("fed", &none, 2.0, 0), 0.4), "an export feeds an import");
+    assert_eq!(object.at_rest("engine", &none, 2.0, 0), (0.0, false));
+    // The constant maps the import whatever it is; the mapping decides
+    // whether it is on (`mapping does not controls active` is unset).
+    assert!(close(object.at_rest("gated", &none, 2.0, 0), 0.4), "a constant mapping turns it on");
+    let values = object.values_at_rest(&none, &["missing".to_owned()], 2.0, 0);
+    assert!((values["glow"] - 0.4).abs() < 1e-6 && values["engine"] == 0.0 && values["missing"] == 0.0);
+}
+
+/// What one placement adds: its variant, its device state, its hash.
+#[test]
+fn a_placement_gives_its_variant_device_and_random_constant() {
+    use halo3::Halo3Kind::Device;
+    let device = Some(DeviceRestValues { position: 1.0, power: 0.0 });
+    let inputs = halo3_rest_inputs(5, Some((1, 2)), device);
+    let object = halo3_object(Device, 0, Vec::new());
+    assert_eq!(object.at_rest("variant", &inputs, 2.0, 5), (1.0, true));
+    assert_eq!(object.at_rest("power", &inputs, 2.0, 5), (0.0, false));
+    assert_eq!(object.at_rest("locked", &inputs, 2.0, 5), (1.0, true), "unpowered");
+    assert_eq!(object.at_rest("loop", &inputs, 2.0, 5), (0.0, false), "open past 0.9");
+    let random = object.at_rest("random_constant", &inputs, 2.0, 5).0;
+    assert_eq!(random, ((1_664_525u32.wrapping_mul(5).wrapping_add(1_013_904_223)) >> 16) as f32 / 65_535.0);
+    assert_ne!(random, object.at_rest("random_constant", &halo3_rest_inputs(6, None, None), 2.0, 6).0);
+}

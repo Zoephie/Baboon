@@ -196,6 +196,15 @@ impl Clock {
             offset: high16_over_65535(lcg_step(u32::from(owner))),
         }
     }
+
+    /// For a level's object `object` (its index standing in for the
+    /// handle).
+    pub(super) fn of_object(time: f32, object: u32) -> Self {
+        Self {
+            time,
+            offset: high16_over_65535(lcg_step(object)),
+        }
+    }
 }
 
 /// How far `scale by` can chain before it has to be a loop.

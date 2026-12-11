@@ -374,7 +374,9 @@ fn sky_flare_sources(level: &Level, table: &mut FlareTable, out: &mut Halo3Flare
     for (sky_index, sky) in level.scenario.skies.iter().enumerate() {
         let Some(r) = &sky.sky else { continue };
         let Some((definition, model)) = halo3_object_definition(p, r, &mut out.warnings) else { continue };
-        let variant = definition.variants.iter().find(|v| v.name == definition.default_variant);
+        // The variant an unnamed sky object takes (`model_find_variant_by_name`:
+        // the default, else the first): its regions decide which markers exist.
+        let variant = definition.variant_index("").and_then(|i| definition.variants.get(i));
         let regions = model.as_ref().map(|m| m.region_mask(variant)).unwrap_or_default();
         for (attachment_index, attachment) in definition.attachments.iter().enumerate() {
             if !is_flare(&attachment.kind) {
@@ -1248,6 +1250,8 @@ mod tests {
         assert_eq!(out.sources.len(), 1, "the control: s3d_powerhouse's sky hangs its sun flare");
         assert_eq!(out.sources[0].owner, FlareOwner::Sky { sky: 0, attachment: 0 });
         assert!(table.tags[out.sources[0].tag as usize].path.ends_with("m30_settlement_sun_flare"));
-        assert!(dot3(out.sources[0].position, out.sources[0].position) > 1.0, "at the sun_flare marker, not the origin");
+        // sky_settlement's render model has no `sun_flare` marker: the game
+        // falls back to the object's root node (`internal_object_get_markers_by_string_id`).
+        assert!(dot3(out.sources[0].position, out.sources[0].position) < 1e-6, "at the sky object's root: its model has no sun_flare marker");
     }
 }

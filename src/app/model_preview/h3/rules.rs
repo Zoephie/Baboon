@@ -16,6 +16,9 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
         system_streams: true,
         ..ParticleRules::DEFAULT
     },
+    // `effect_new_looping`'s `up`/`gravity` vectors, at the object's origin.
+    effect_vectors: true,
+    effect_vectors_at_origin: true,
     ..GameRules::DEFAULT
 };
 

@@ -384,11 +384,20 @@ pub fn halo3_level_lights(level: &Level, markers: &[MarkerLightPalette], objects
         for (object_index, object) in objects.objects.iter().enumerate() {
             let Some(definition) = objects.definition_of(object_index) else { continue };
             for (attachment_index, attachment) in definition.attachments.iter().enumerate() {
-                // `light_update` (Ares `lights.cpp:2170`): the colour is scaled by
-                // the attachment's primary scale function, which a still object
-                // reads as 0 when named (`ObjectAttachment::on_at_rest`), so the
-                // light gives none (`light_theoretically_produces_light`).
-                if attachment.kind.group != "light" || !attachment.on_at_rest() {
+                if attachment.kind.group != "light" {
+                    continue;
+                }
+                // `light_update` (Ares `lights.cpp:2101`): a weapon lying
+                // loose (no parent) gives no light at all; otherwise the
+                // intensity is scaled by the attachment's primary scale
+                // function's value at rest (`object_get_function_value_simple`,
+                // `lights.cpp:2170`; `Halo3LevelObjects::function_at_rest`),
+                // and a light of colour 0 is not active.
+                if object.kind == blam_sim::objects::object_placement::ObjectType::Weapon && object.parent.is_none() {
+                    continue;
+                }
+                let (scale, _) = objects.function_at_rest(object_index, &attachment.primary_scale, OBJECT_FUNCTION_TIME);
+                if scale <= 0.0 {
                     continue;
                 }
                 let Some(at) = objects.marker_frame(object_index, &attachment.marker) else { continue };
@@ -410,7 +419,7 @@ pub fn halo3_level_lights(level: &Level, markers: &[MarkerLightPalette], objects
                     target: std::array::from_fn(|i| position[i] + forward[i] * geometry.cutoff),
                     geometry,
                     cinematic_only: false,
-                    tint: attachment.change_color.and_then(|c| object.change_colors.get(c).copied()),
+                    tint: Some(attachment.change_color.and_then(|c| object.change_colors.get(c).copied()).unwrap_or([1.0; 3]).map(|c| c * scale)),
                 });
             }
         }
@@ -419,6 +428,11 @@ pub fn halo3_level_lights(level: &Level, markers: &[MarkerLightPalette], objects
     out.tags = table.tags;
     out
 }
+
+/// The game time object lights read their attachments' functions at: the
+/// level's still moment ([`STILL_TIME`](crate::app::model_preview::next::effects::systems::STILL_TIME)),
+/// which a periodic function's value depends on.
+pub const OBJECT_FUNCTION_TIME: f32 = crate::app::model_preview::next::effects::systems::STILL_TIME;
 
 /// `light_prepare_for_window`: `size = clamp(lod_radius / (max(d, 0.1) ·
 /// 2 · fov_scale), 0, 1) ^ power[transition]`, priority between far and near

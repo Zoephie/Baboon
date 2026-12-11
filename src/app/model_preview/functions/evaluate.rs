@@ -24,7 +24,14 @@ impl ObjectFunction {
         if let Some(value) = scripted.get(&self.import) {
             return (*value, true);
         }
-        let (input, mut active) = owner.exported(&self.import, inputs);
+        // Halo 2 reads what the type exports (or the panel sets); the Halo 3
+        // family asks `object_get_function_value` in full (Ares
+        // `object_function_get_function_value`, `objects.cpp:8693`), so an
+        // empty import reads 1 and another function's export feeds it.
+        let (input, mut active) = match owner.rules {
+            FunctionRules::LastOfNameStands => owner.exported(&self.import, inputs),
+            FunctionRules::FirstOfNameAnswers => owner.value(&self.import, inputs, scripted, clock, depth + 1),
+        };
         // No name reads full, which is what an object with no such field gets.
         let range = if self.range.is_empty() {
             1.0
@@ -211,6 +218,49 @@ impl ObjectFunctions {
             Some(switch) => switch.evaluate(self, inputs, scripted, clock, depth),
             None => self.exported(name, inputs),
         }
+    }
+
+    /// Whether `object_get_function_value` finds `name` on this object
+    /// itself: `""`, `one` or `zero`, a type's exporter, a function or a
+    /// switch. A model variant's child asks its parent for any other name.
+    pub(crate) fn answers(&self, name: &str) -> bool {
+        name.is_empty()
+            || name == "one"
+            || name == "zero"
+            || self.type_exports(name)
+            || self.exports_named().any(|export| export == name)
+    }
+
+    /// `object_get_function_value` of `name` for a placed object at rest,
+    /// `time` seconds into the game: no script has set anything, `inputs`
+    /// holds what the placement gives (`halo3_rest_inputs`), and `object`
+    /// stands in for the handle a `random time offset` hashes. The value
+    /// and whether it is on.
+    pub(crate) fn at_rest(&self, name: &str, inputs: &FunctionValues, time: f32, object: u32) -> (f32, bool) {
+        self.value(name, inputs, &FunctionValues::new(), Clock::of_object(time, object), 0)
+    }
+
+    /// Whether anything `read` depends on, down through the functions
+    /// making it, is one of `names`.
+    pub(crate) fn reads_any(&self, read: &[String], names: &[&str]) -> bool {
+        self.reaching(read).iter().any(|reached| names.contains(&reached.as_str()))
+    }
+
+    /// [`Self::at_rest`]'s value of every name this object makes or reads,
+    /// and of `extra`, for what reads them by name (an attachment's
+    /// systems).
+    pub(crate) fn values_at_rest(&self, inputs: &FunctionValues, extra: &[String], time: f32, object: u32) -> FunctionValues {
+        let mut names: Vec<String> = self.imports().into_iter().map(str::to_owned).collect();
+        names.extend(self.exports_named().filter(|name| !name.is_empty()).map(str::to_owned));
+        names.extend(extra.iter().cloned());
+        let mut values = FunctionValues::new();
+        for name in names {
+            if !values.contains_key(&name) {
+                let (value, _) = self.at_rest(&name, inputs, time, object);
+                values.insert(name, value);
+            }
+        }
+        values
     }
 
     /// The names the panel can set: what a function reads, and what scales,

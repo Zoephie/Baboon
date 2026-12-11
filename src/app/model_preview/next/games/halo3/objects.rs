@@ -54,6 +54,7 @@ use blam_tags::math::RealPoint3d;
 use blam_tags::{RenderModel, TagStruct};
 
 use crate::app::model_preview::data::ModelVariantPreview;
+use crate::app::model_preview::functions::{DeviceRestValues, FunctionValues, ObjectFunctions, halo3_rest_inputs, read_halo3_object_functions};
 use crate::app::model_preview::load::{preview_node_world_transforms, read_model_variants};
 use crate::app::model_preview::next::scene::bounds::{BoundingSphere, IDENTITY_TRANSFORM, transform_point};
 use crate::app::model_preview::next::scene::instance::{DrawableTags, FadeRange, Instance, InstanceLighting, PickId};
@@ -187,31 +188,14 @@ pub struct ObjectAttachment {
     pub marker: String,
     /// `change color`: `None` for `none`, else the change colour's index.
     pub change_color: Option<usize>,
-    /// `primary scale`: the object function that scales it (empty: none).
+    /// `primary scale`: the object function that scales it (empty: none,
+    /// which reads 1). [`Halo3LevelObjects::function_at_rest`] reads it: an
+    /// effect starts while it is on (`attachments_update`, Ares
+    /// `objects.cpp:10586`), a light's intensity is scaled by its value
+    /// (`light_update`, `lights.cpp:2170`).
     pub primary_scale: String,
 }
 
-impl ObjectAttachment {
-    /// Whether the attachment is on in a still level. No `primary scale`
-    /// (or `one`) reads full (`object_get_function_value`, Ares
-    /// `objects.cpp:4022`); any other name reads an object function, which
-    /// an object at rest has inactive and 0: a vehicle's
-    /// `driver_seat_power` with no driver (`unit_compute_function_value`,
-    /// Ares `units.cpp:987`: `active = magnitude > 0`), a weapon's
-    /// `illumination`, a scripted function never set `[inferred: the
-    /// object's own function block is not evaluated; an export computed
-    /// from a constant could be on at rest]`. What it does then:
-    /// - an effect is not started (`attachments_update`, Ares
-    ///   `objects.cpp:10586`: `primary_scale_on` is the function's
-    ///   `active`);
-    /// - a light's colour is scaled by the value, 0 (`light_update`, Ares
-    ///   `lights.cpp:2170`), so it gives no light
-    ///   (`light_theoretically_produces_light`, `lights.cpp:1591`);
-    /// - a lens flare of scale 0 is not drawn (`render_object`).
-    pub fn on_at_rest(&self) -> bool {
-        self.primary_scale.is_empty() || self.primary_scale == "one" || self.primary_scale.eq_ignore_ascii_case("none")
-    }
-}
 
 /// One `model_variant_object`: a child object the variant creates with its
 /// object, attached at `parent marker` by its `child marker`.
@@ -256,6 +240,10 @@ pub struct Halo3ObjectDefinition {
     pub attachments: Vec<ObjectAttachment>,
     /// The model's `variants`, in tag order: each name and its `objects`.
     pub variant_objects: Vec<(String, Vec<VariantObject>)>,
+    /// Its `functions` with Halo 3's exporters (Halo 3 and ODST; none for
+    /// another game, and for a tag with no such block), which
+    /// [`Halo3LevelObjects::function_at_rest`] evaluates.
+    pub functions: Option<std::sync::Arc<ObjectFunctions>>,
 }
 
 impl Halo3ObjectDefinition {
@@ -328,7 +316,8 @@ impl Halo3ObjectModel {
     /// The frame of the marker `name` under `regions` (object space): the
     /// first of its group that belongs to no region, or to a region that
     /// draws its permutation (`render_model_get_markers_by_group_index`).
-    /// An empty name is the object's origin.
+    /// An empty name is the object's origin, and so is a name that finds no
+    /// marker (the game's root-node fallback).
     pub fn marker(&self, name: &str, regions: &RegionMask) -> Option<[f32; 12]> {
         if name.is_empty() {
             return Some(IDENTITY_TRANSFORM);
@@ -344,6 +333,10 @@ impl Halo3ObjectModel {
                 (None, _) => true,
             })
             .map(|m| m.frame)
+            // No marker of that name: the object's root node, one marker
+            // (`internal_object_get_markers_by_string_id`, Ares
+            // `objects.cpp:2911`, `marker_count == 0`).
+            .or(Some(IDENTITY_TRANSFORM))
     }
 
     /// Which permutation each region draws under `variant`, as the GL preview
@@ -499,10 +492,12 @@ impl Tables {
             })
             .collect();
         let model = tag_ref(&object, "model");
+        let model_tag = model.as_ref().and_then(|model| self.read(p, model));
+        if matches!(p.game(), blam_tags::game::GameId::Halo3 | blam_tags::game::GameId::Halo3Odst) {
+            out.functions = read_halo3_object_functions(&tag, model_tag.as_ref()).map(std::sync::Arc::new);
+        }
         drop(tag);
-        if let Some(model) = model
-            && let Some(model_tag) = self.read(p, &model)
-        {
+        if let Some(model_tag) = model_tag {
             let m = model_tag.root();
             out.fade = (m.read_real("begin fade distance").unwrap_or(0.0), m.read_real("disappear distance").unwrap_or(0.0));
             out.reduce_to_l1 = m.read_real("reduce to L1").unwrap_or(0.0);
@@ -735,6 +730,64 @@ impl Halo3LevelObjects {
         self.definitions.get(d as usize)
     }
 
+    /// What object `index`'s placement gives its functions at rest
+    /// ([`halo3_rest_inputs`]): its index for the handle, its variant, its
+    /// device state.
+    pub fn rest_inputs(&self, index: usize) -> FunctionValues {
+        let Some(object) = self.objects.get(index) else { return FunctionValues::new() };
+        let variant = self
+            .definition_of(index)
+            .and_then(|d| Some((d.variant_index(&object.variant)?, d.variant_objects.len())));
+        let device = object.device.map(|d| DeviceRestValues { position: d.position, power: d.power });
+        halo3_rest_inputs(index as u32, variant, device)
+    }
+
+    /// `object_get_function_value` of `name` for object `index` at rest,
+    /// `time` seconds in (Ares `objects.cpp:4022`, MCC `halo3.dll`
+    /// `sub_1803463B0`): `""` and `one` 1 and on, `zero` 0, else its
+    /// definition's functions with Halo 3's exporters
+    /// ([`ObjectFunctions::at_rest`]); a model variant's child (created with
+    /// its parent) asks the parent for a name it does not answer itself; an
+    /// object whose definition has no function block reads only the
+    /// constants. The value and whether it is on.
+    pub fn function_at_rest(&self, index: usize, name: &str, time: f32) -> (f32, bool) {
+        let mut index = index;
+        // A child of a child asks on up; the chain is capped as the
+        // children are.
+        for _ in 0..8 {
+            let functions = self.definition_of(index).and_then(|d| d.functions.as_deref());
+            if let Some(functions) = functions
+                && functions.answers(name)
+            {
+                return functions.at_rest(name, &self.rest_inputs(index), time, index as u32);
+            }
+            if name.is_empty() || name == "one" {
+                return (1.0, true);
+            }
+            match self.variant_children.iter().find(|c| c.object as usize == index) {
+                Some(child) if name != "zero" => index = child.parent as usize,
+                _ => return (0.0, false),
+            }
+        }
+        (0.0, false)
+    }
+
+    /// Every name object `index`'s functions make or read, and `extra`, at
+    /// rest, as its attachments' systems read them by name; a model
+    /// variant's child takes its parent's for `extra` names it does not
+    /// answer.
+    pub fn function_values_at_rest(&self, index: usize, extra: &[String], time: f32) -> FunctionValues {
+        let mut values = self
+            .definition_of(index)
+            .and_then(|d| d.functions.as_deref())
+            .map(|f| f.values_at_rest(&self.rest_inputs(index), &[], time, index as u32))
+            .unwrap_or_default();
+        for name in extra {
+            values.insert(name.clone(), self.function_at_rest(index, name, time).0);
+        }
+        values
+    }
+
     /// The world frame of marker `name` of object `index` (none when the
     /// model has no such marker).
     pub fn marker_frame(&self, index: usize, name: &str) -> Option<[f32; 12]> {
@@ -792,7 +845,7 @@ pub fn definition_change_colors(definition: Option<&Halo3ObjectDefinition>, vari
 }
 
 /// The device's rest values (2-h3-placed §12, G `0x180394554`).
-fn device_rest(m: &ScenarioModel, p: &Placement, position: Option<f32>) -> Option<DeviceRest> {
+pub fn device_rest(m: &ScenarioModel, p: &Placement, position: Option<f32>) -> Option<DeviceRest> {
     let device = p.device.as_ref()?;
     let group = |g: Option<u16>| g.and_then(|g| m.device_groups.get(usize::from(g))).map(|g| g.initial_value);
     let position = position.or_else(|| group(device.position_group)).unwrap_or(if device.initially_open { 1.0 } else { 0.0 });
@@ -1262,7 +1315,10 @@ mod tests {
         assert_eq!(m.marker("tip", &base).map(|f| f[11]), Some(2.0));
         assert_eq!(m.marker("tip", &mask).map(|f| f[9]), Some(9.0));
         assert_eq!(m.marker("", &mask), Some(IDENTITY_TRANSFORM));
-        assert_eq!(m.marker("nothing", &mask), None);
+        // No such marker, or none under the drawn permutations: the root node,
+        // as the game falls back (the control: a found marker is not the root).
+        assert_eq!(m.marker("nothing", &mask), Some(IDENTITY_TRANSFORM));
+        assert_ne!(m.marker("tip", &mask), Some(IDENTITY_TRANSFORM));
     }
 
     #[test]
@@ -1512,15 +1568,37 @@ mod tests {
         assert!(close(translation_of(&objects[4].transform), [0.0, 0.0, 4.0]), "each a marker above the last");
     }
 
-    /// An attachment with no primary scale (or `one`) is on in a still; one
-    /// naming an object function is off.
+    /// `object_get_function_value` at rest on a level's objects: a name
+    /// the definition's functions make reads their value (a constant curve
+    /// its constant), a powered seat nobody sits in reads 0 and off, `""`
+    /// reads 1; a model variant's child asks its parent for a name it does
+    /// not answer, and a placed object with no such name reads 0 (control).
     #[test]
-    fn an_attachment_naming_a_scale_is_off_at_rest() {
-        let attachment = |scale: &str| ObjectAttachment { kind: TagRef { group: "light".into(), path: "l".into() }, marker: String::new(), change_color: None, primary_scale: scale.into() };
-        assert!(attachment("").on_at_rest());
-        assert!(attachment("one").on_at_rest());
-        assert!(!attachment("driver_seat_power").on_at_rest(), "a parked banshee's engine");
-        assert!(!attachment("illumination").on_at_rest(), "a weapon's firing flash");
+    fn level_objects_read_their_functions_at_rest_and_children_ask_their_parent() {
+        use crate::app::model_preview::functions::halo3_test_functions;
+        let parent = Halo3ObjectDefinition {
+            functions: Some(std::sync::Arc::new(halo3_test_functions(*b"vehi", 1, &[("", "lamp", 0.7), ("driver_seat_power", "engine_glow", 0.0)]))),
+            ..Default::default()
+        };
+        let child = Halo3ObjectDefinition { functions: Some(std::sync::Arc::new(halo3_test_functions(*b"vehi", 0, &[]))), ..Default::default() };
+        let mut objects = Halo3LevelObjects { definitions: vec![parent, child], ..Default::default() };
+        objects.objects.push(placed_object(0, "", IDENTITY_TRANSFORM));
+        let mut turret = placed_object(1, "", IDENTITY_TRANSFORM);
+        turret.parent = Some(0);
+        objects.objects.push(turret.clone());
+        // The same child placed by the scenario, not created with a parent.
+        objects.objects.push(turret);
+        objects.variant_children.push(VariantChild { object: 1, parent: 0, variant_object: 0 });
+        let near = |(value, on): (f32, bool), want: f32| on && (value - want).abs() < 1e-6;
+        assert!(near(objects.function_at_rest(0, "lamp", 2.0), 0.7), "{:?}", objects.function_at_rest(0, "lamp", 2.0));
+        assert_eq!(objects.function_at_rest(0, "driver_seat_power", 2.0), (0.0, false), "a parked vehicle");
+        assert_eq!(objects.function_at_rest(0, "engine_glow", 2.0), (0.0, false), "a constant 0 curve");
+        assert_eq!(objects.function_at_rest(0, "", 2.0), (1.0, true));
+        assert!(near(objects.function_at_rest(1, "lamp", 2.0), 0.7), "the variant's child asks its parent");
+        assert_eq!(objects.function_at_rest(2, "lamp", 2.0), (0.0, false), "control: a placed child does not");
+        assert_eq!(objects.function_at_rest(1, "can_blink", 2.0), (1.0, true), "its own unit part answers first");
+        let values = objects.function_values_at_rest(1, &["lamp".to_owned()], 2.0);
+        assert!((values["lamp"] - 0.7).abs() < 1e-6);
     }
 
     /// Riverworld (F11-OBJECTS, the user's app test): each warthog makes
@@ -1531,7 +1609,7 @@ mod tests {
     /// (`light_update`); the man cannon's effect attachment is on (control).
     #[test]
     fn riverworld_warthogs_carry_their_turrets_and_banshees_rest_dark() {
-        use super::super::lights::{LightSource, halo3_level_lights};
+        use super::super::lights::{LightSource, OBJECT_FUNCTION_TIME, halo3_level_lights};
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
         use blam_tags::game::GameId;
@@ -1580,21 +1658,35 @@ mod tests {
         let banshee = objects.definitions.iter().find(|d| d.tag.path.eq_ignore_ascii_case("objects\\vehicles\\banshee\\banshee")).expect("riverworld places a banshee");
         let antigrav = banshee.attachments.iter().find(|a| a.kind.group == "light").expect("the banshee attaches its antigrav light");
         assert_eq!(antigrav.primary_scale, "driver_seat_power");
-        assert!(banshee.attachments.iter().all(|a| !a.on_at_rest()), "every banshee attachment names a scale");
-        let cannon = objects.definitions.iter().find(|d| d.tag.path.to_ascii_lowercase().ends_with("fx\\man_cannon\\man_cannon")).expect("riverworld places man cannons");
-        assert!(cannon.attachments.iter().any(|a| a.kind.group == "effect" && a.on_at_rest()), "control: the man cannon's effect is on");
+        assert!(banshee.attachments.iter().all(|a| !a.primary_scale.is_empty()), "every banshee attachment names a scale");
+        let banshees: Vec<usize> = (0..objects.objects.len()).filter(|&i| path_of(i) == "objects\\vehicles\\banshee\\banshee").collect();
+        assert!(!banshees.is_empty());
+        for &b in &banshees {
+            assert_eq!(objects.function_at_rest(b, "driver_seat_power", OBJECT_FUNCTION_TIME), (0.0, false), "a parked banshee's antigrav reads 0");
+            assert_eq!(objects.function_at_rest(b, "alive", OBJECT_FUNCTION_TIME), (1.0, true), "control: it is alive");
+        }
+        let cannons: Vec<usize> = (0..objects.objects.len()).filter(|&i| path_of(i).ends_with("fx\\man_cannon\\man_cannon")).collect();
+        assert!(!cannons.is_empty(), "riverworld places man cannons");
+        let cannon = objects.definition_of(cannons[0]).expect("a definition");
+        let effect = cannon.attachments.iter().find(|a| a.kind.group == "effect").expect("the man cannon attaches its effect");
+        assert_eq!(objects.function_at_rest(cannons[0], &effect.primary_scale, OBJECT_FUNCTION_TIME), (1.0, true), "control: the man cannon's effect is on");
 
         let lights = halo3_level_lights(&level, &[], Some(&objects), &mut provider);
         let scaled = lights
             .lights
             .iter()
             .filter(|l| match l.source {
-                LightSource::Object { object, attachment } => objects.definition_of(object as usize).and_then(|d| d.attachments.get(attachment as usize)).is_some_and(|a| !a.on_at_rest()),
+                LightSource::Object { object, attachment } => objects
+                    .definition_of(object as usize)
+                    .and_then(|d| d.attachments.get(attachment as usize))
+                    .is_some_and(|a| objects.function_at_rest(object as usize, &a.primary_scale, OBJECT_FUNCTION_TIME).0 <= 0.0),
                 _ => false,
             })
             .count();
         let attached = lights.lights.iter().filter(|l| matches!(l.source, LightSource::Object { .. })).count();
         println!("riverworld: {} lights, {attached} from object attachments, {scaled} of them scaled off", lights.lights.len());
-        assert_eq!(scaled, 0, "a light whose primary scale reads 0 at rest gives no light (needs the lights.rs change in notes-f11-objects.md)");
+        assert_eq!(scaled, 0, "a light whose primary scale reads 0 at rest gives no light");
+        let banshee_lights = lights.lights.iter().filter(|l| matches!(l.source, LightSource::Object { object, .. } if banshees.contains(&(object as usize)))).count();
+        assert_eq!(banshee_lights, 0, "no parked banshee lights its antigrav");
     }
 }

@@ -315,6 +315,7 @@ fn attachment(vectors: bool) -> ObjectEffect {
         change_color: None,
         once: false,
         vectors,
+        vectors_at_origin: false,
         offset: 0.0,
     }
 }

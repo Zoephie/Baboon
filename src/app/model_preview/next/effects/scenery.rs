@@ -6,8 +6,12 @@
 //! on (`effect_new_looping`; Ares `effects/effect_scenery.cpp`,
 //! `effects/effects.cpp:5444`; B-8's `games::halo3::effects`). Halo CE's
 //! attachments also start `particle_system`s (`particle_system_new_attached`).
-//! A still has no function on, so an attachment with a named `primary scale`
-//! starts nothing.
+//! Halo 3 and ODST, reading every attaching object, evaluate the object's
+//! functions at rest (`ObjectFunctions::at_rest` with Halo 3's exporters,
+//! placement by placement: [`SceneryFunctions`]) and start an effect whose
+//! scale is on, its systems reading the values; the other games' stills
+//! have no function on, so an attachment with a named `primary scale`
+//! starts nothing there.
 //!
 //! Which created objects [`EffectSceneryLoader`] reads is
 //! [`SceneryObjects::of_game`]: Halo 3, ODST and Halo 4 keep FX's rule, the
@@ -37,9 +41,11 @@
 //! cull draw them as they draw objects.
 //!
 //! Not done (named): objects attached to a parent's marker are placed at
-//! their own placement, not the parent's marker; no function values (a
-//! definition with a scaled and an unscaled attachment keeps the GL
-//! preview's systems, where a named scale reads 0); the systems' ground is
+//! their own placement, not the parent's marker; outside Halo 3 and ODST
+//! no function values (a definition with a scaled and an unscaled
+//! attachment keeps the GL preview's systems, where a named scale reads 0);
+//! a model variant's child is not read (it is no `Level::objects` entry);
+//! the systems' ground is
 //! the GL preview's (the model's lowest point or its origin), not the
 //! structure's collision. Halo CE: its `effect` shader is drawn as FX's
 //! particle program with a plain look (the sprite image × the vertex
@@ -168,15 +174,112 @@ struct LoadedScenery {
     systems: Vec<Arc<ParticleSystem>>,
     ce: Option<Arc<RenderModelPreview>>,
     ground: f32,
+    /// Halo 3 and ODST: what decides, per placement, which of its effect
+    /// attachments start ([`SceneryFunctions`]).
+    functions: Option<SceneryFunctions>,
+}
+
+/// A Halo 3 or ODST definition's object functions and what of it one
+/// placement's values depend on: `attachments_update` (Ares
+/// `objects.cpp:10586`) starts an effect attachment (`effect_new_looping`)
+/// while its primary scale is unset or on (`object_get_function_value`'s
+/// active), and the effect reads the scale's value as its scale A.
+#[derive(Default)]
+struct SceneryFunctions {
+    /// None for a definition with no `functions` block: only an unset
+    /// scale (`""`, `one`) reads on.
+    functions: Option<Arc<crate::app::model_preview::functions::ObjectFunctions>>,
+    /// Each effect attachment's primary scale.
+    scales: Vec<String>,
+    /// The model's variant names, and the definition's default variant.
+    variants: Vec<String>,
+    default_variant: String,
+}
+
+impl SceneryFunctions {
+    /// For `object` (its `model`'s variants, damage info), Halo 3's rules.
+    fn read(object: &blam_tags::TagFile, model: Option<&blam_tags::TagFile>) -> Self {
+        use crate::app::model_preview::common::fields::elements;
+        let effect = u32::from_be_bytes(*b"effe");
+        Self {
+            functions: crate::app::model_preview::functions::read_halo3_object_functions(object, model).map(Arc::new),
+            scales: attachment_refs(object).filter(|(group, ..)| *group == effect).map(|(_, _, a)| a.read_string_id("primary scale").unwrap_or_default()).collect(),
+            variants: model.map(|m| elements(m.root(), "variants").iter().map(|v| v.read_string_id("name").unwrap_or_default()).collect()).unwrap_or_default(),
+            default_variant: crate::app::editor::object_default_variant(object).unwrap_or_default(),
+        }
+    }
+
+    /// Whether any placement could start one of its effect attachments: one
+    /// is unset, or one is on for a placement with nothing of its own, or
+    /// one depends on what placements differ by (their hash, variant or
+    /// device state), so each placement is asked. Loading the systems is
+    /// what this saves for every vehicle and weapon whose effects wait on
+    /// a driver or a trigger.
+    fn may_start(&self) -> bool {
+        if self.scales.iter().any(|name| name.is_empty() || name == "one") {
+            return true;
+        }
+        let Some(functions) = &self.functions else { return false };
+        const PER_PLACEMENT: [&str; 6] = ["random_constant", "variant", "position", "power", "locked", "loop"];
+        if functions.reads_any(&self.scales, &PER_PLACEMENT) {
+            return !self.scales.is_empty();
+        }
+        let variant = (!self.variants.is_empty()).then_some((0, self.variants.len()));
+        let inputs = crate::app::model_preview::functions::halo3_rest_inputs(0, variant, None);
+        self.scales.iter().any(|name| functions.at_rest(name, &inputs, super::systems::STILL_TIME, 0).1)
+    }
+
+    /// What one placement gives the functions (`halo3_rest_inputs`): `object`
+    /// its `Level::objects` index, its variant (`model_find_variant_by_name`:
+    /// an empty name the default, still empty the first) and device state.
+    fn inputs(&self, level: &Level, object: usize, placement: &Placement) -> crate::app::model_preview::functions::FunctionValues {
+        use crate::app::model_preview::functions::{DeviceRestValues, halo3_rest_inputs};
+        let name = placement.variant.as_deref().filter(|v| !v.is_empty()).unwrap_or(self.default_variant.as_str());
+        let variant = if name.is_empty() { (!self.variants.is_empty()).then_some(0) } else { self.variants.iter().position(|v| v == name) };
+        let device_position = level.objects.get(object).and_then(|o| o.device_position);
+        let device = crate::app::model_preview::next::games::halo3::objects::device_rest(&level.scenario, placement, device_position)
+            .map(|d| DeviceRestValues { position: d.position, power: d.power });
+        halo3_rest_inputs(object as u32, variant.map(|v| (v, self.variants.len())), device)
+    }
+
+    /// Each scale's value and whether it is on, at `time`.
+    fn scale(&self, name: &str, inputs: &crate::app::model_preview::functions::FunctionValues, time: f32, object: usize) -> (f32, bool) {
+        match &self.functions {
+            Some(functions) => functions.at_rest(name, inputs, time, object as u32),
+            None if name.is_empty() || name == "one" => (1.0, true),
+            None => (0.0, false),
+        }
+    }
+
+    /// The function values the placement's systems read, if any of its
+    /// effect attachments starts: every name the functions make or read and
+    /// every scale, a scale that is off read as 0 (its effect never
+    /// started).
+    fn values_if_started(&self, level: &Level, object: usize, placement: &Placement, time: f32) -> Option<crate::app::model_preview::functions::FunctionValues> {
+        let inputs = self.inputs(level, object, placement);
+        let states: Vec<(f32, bool)> = self.scales.iter().map(|name| self.scale(name, &inputs, time, object)).collect();
+        if !states.iter().any(|(_, on)| *on) {
+            return None;
+        }
+        let mut values = self.functions.as_ref().map(|f| f.values_at_rest(&inputs, &[], time, object as u32)).unwrap_or_default();
+        for (name, (value, on)) in self.scales.iter().zip(states) {
+            if !name.is_empty() {
+                values.insert(name.clone(), if on { value } else { 0.0 });
+            }
+        }
+        Some(values)
+    }
 }
 
 /// A read object of a level: its `Level::objects` index, placement,
-/// definition path and loaded definition.
+/// definition path and loaded definition, and (Halo 3, ODST) the function
+/// values its systems read.
 struct Placed<'l> {
     index: usize,
     placement: &'l Placement,
     path: &'l str,
     loaded: Rc<LoadedScenery>,
+    values: Option<crate::app::model_preview::functions::FunctionValues>,
 }
 
 /// Loads object definitions once each, and places them (module doc).
@@ -226,10 +329,24 @@ impl<'a> EffectSceneryLoader<'a> {
         let root = self.source.loose_root().ok_or("only a loose kit's objects are read")?;
         let tag = crate::app::export::load_referenced_tag_from_source(self.source, path, group, group_tag).map_err(|error| error.to_string())?;
         // Effect scenery is read whatever it attaches (FX's rule); another
-        // object only when it starts something at rest.
-        if self.objects == SceneryObjects::Attached && !starts_effects_at_rest(&tag, self.game) {
-            return Ok(LoadedScenery::default());
-        }
+        // object only when it starts something at rest: Halo 3 and ODST by
+        // its functions' values ([`SceneryFunctions`]), placement by
+        // placement; other games while a scale is unset.
+        let functions = if self.objects == SceneryObjects::Attached && matches!(self.game, GameId::Halo3 | GameId::Halo3Odst) {
+            let model = crate::app::editor::object_reference(&tag, "model")
+                .filter(|path| !path.is_empty())
+                .and_then(|path| crate::app::export::load_referenced_tag_from_source(self.source, &path, "model", *b"hlmt").ok());
+            let functions = SceneryFunctions::read(&tag, model.as_ref());
+            if !functions.may_start() {
+                return Ok(LoadedScenery::default());
+            }
+            Some(functions)
+        } else {
+            if self.objects == SceneryObjects::Attached && !starts_effects_at_rest(&tag, self.game) {
+                return Ok(LoadedScenery::default());
+            }
+            None
+        };
         if self.names.is_none() {
             let definitions = self.source.definitions_root().ok_or("the source names no definitions")?;
             let names = crate::core::format::TagNameIndex::load_game(definitions, self.game).map_err(|error| error.to_string())?;
@@ -248,12 +365,12 @@ impl<'a> EffectSceneryLoader<'a> {
         let data = crate::app::model_preview::load::load_model_preview(&tag, &entry, &names, Some(self.source), &settings)?;
         let features = &data.preview.ce;
         let ce = (!features.effects.is_empty() || !features.particle_systems.is_empty()).then(|| Arc::clone(&data.preview));
-        Ok(LoadedScenery { systems: data.preview.particles.clone(), ce, ground: particle_ground(&data.preview) })
+        Ok(LoadedScenery { systems: data.preview.particles.clone(), ce, ground: particle_ground(&data.preview), functions })
     }
 
     /// Every created object of `level` this loader reads, with its
     /// placement, definition path and loaded definition.
-    fn placed<'l>(&mut self, level: &'l Level) -> Vec<Placed<'l>> {
+    fn placed<'l>(&mut self, level: &'l Level, time: f32) -> Vec<Placed<'l>> {
         let mut out = Vec::new();
         for (index, object) in level.objects.iter().enumerate() {
             let Some(placement) = level.scenario.placements.get(object.placement as usize) else { continue };
@@ -262,7 +379,14 @@ impl<'a> EffectSceneryLoader<'a> {
             }
             let Some(definition) = placement.definition.as_ref().filter(|d| !d.path.is_empty()) else { continue };
             let Some(loaded) = self.definition(&definition.path, &definition.group) else { continue };
-            out.push(Placed { index, placement, path: definition.path.as_str(), loaded });
+            let values = match &loaded.functions {
+                Some(functions) => match functions.values_if_started(level, index, placement, time) {
+                    Some(values) => Some(values),
+                    None => continue,
+                },
+                None => None,
+            };
+            out.push(Placed { index, placement, path: definition.path.as_str(), loaded, values });
         }
         out
     }
@@ -275,7 +399,7 @@ impl<'a> EffectSceneryLoader<'a> {
     pub fn sets(&mut self, level: &Level, time: f32, eye: Option<[f32; 3]>) -> Vec<ParticleSet> {
         let game = self.game;
         let mut sets = Vec::new();
-        for Placed { index, placement, path, loaded } in self.placed(level) {
+        for Placed { index, placement, path, loaded, values } in self.placed(level, time) {
             if loaded.systems.is_empty() {
                 continue;
             }
@@ -283,6 +407,10 @@ impl<'a> EffectSceneryLoader<'a> {
             set.object = Some(index as u32);
             set.ground = loaded.ground;
             set.load = index as u64;
+            if let Some(values) = values {
+                // The object's own systems are owner 0.
+                set.values.insert(0, values);
+            }
             match eye {
                 Some(eye) => set.advance_to(time, eye),
                 None => set.advance_still(time),
@@ -297,7 +425,7 @@ impl<'a> EffectSceneryLoader<'a> {
     pub fn ce_sets(&mut self, level: &Level, time: f32) -> Vec<CeScenerySet> {
         let game = self.game;
         let mut sets = Vec::new();
-        for Placed { index, placement, path, loaded } in self.placed(level) {
+        for Placed { index, placement, path, loaded, .. } in self.placed(level, time) {
             let Some(preview) = &loaded.ce else { continue };
             let mut set = CeScenerySet::new(format!("{path} (object {index})"), Arc::clone(preview), placement_transform_of(game, placement), loaded.ground, index as u64);
             set.object = Some(index as u32);
