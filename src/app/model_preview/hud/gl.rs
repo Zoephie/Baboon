@@ -193,9 +193,16 @@ unsafe fn set_blend(gl: &glow::Context, blend: Blend) {
 pub(crate) fn paint_hud(info: &egui::PaintCallbackInfo, painter: &eframe::egui_glow::Painter, scene: &HudScene) {
     let gl = painter.gl();
     let context_id = Arc::as_ptr(gl) as usize;
-    let viewport = info.viewport_in_pixels();
+    // The whole screen in pixels, past the window's edges when zoomed in
+    // (egui's own viewport stops at them, which would squash it); the
+    // scissor keeps the drawing to the preview.
+    let pixels = info.pixels_per_point;
+    let whole = info.viewport;
+    let (left, top) = ((whole.min.x * pixels).round() as i32, (whole.min.y * pixels).round() as i32);
+    let (width, height) = ((whole.width() * pixels).round() as i32, (whole.height() * pixels).round() as i32);
+    let from_bottom = info.screen_size_px[1] as i32 - top - height;
     let clip = info.clip_rect_in_pixels();
-    let screen = [viewport.width_px as f32, viewport.height_px as f32];
+    let screen = [width as f32, height as f32];
     if screen[0] <= 0.0 || screen[1] <= 0.0 {
         return;
     }
@@ -213,6 +220,7 @@ pub(crate) fn paint_hud(info: &egui::PaintCallbackInfo, painter: &eframe::egui_g
         };
         // SAFETY: egui runs paint callbacks with its context current.
         unsafe {
+            gl.viewport(left, from_bottom, width, height);
             gl.enable(glow::SCISSOR_TEST);
             gl.scissor(clip.left_px, clip.from_bottom_px, clip.width_px, clip.height_px);
             let [red, green, blue] = scene.background;

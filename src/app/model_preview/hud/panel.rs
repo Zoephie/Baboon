@@ -185,8 +185,17 @@ pub(in crate::app) struct HudPreviewState {
     edits: Vec<HudPlacementEdit>,
     /// Why the last drag in Edit mode moved nothing.
     notice: Option<String>,
-    /// Where the screen was drawn last pass.
+    /// Where the screen was drawn last pass: the part of the preview it
+    /// shows in, which zooming in leaves it larger than.
     screen_rect: Option<Rect>,
+    /// How far in the screen is zoomed: 1 fits it to the preview.
+    zoom: f32,
+    /// How far the zoomed screen's middle is moved from the fitted one's.
+    pan: Vec2,
+    /// Where the screen fits unzoomed, last pass.
+    last_fit: Option<Rect>,
+    /// The display's pixels to a point, last pass.
+    pixels_per_point: f32,
     /// The last press was on the screen, so the arrow keys nudge what is
     /// picked there.
     screen_focus: bool,
@@ -277,6 +286,10 @@ impl Default for HudPreviewState {
             edits: Vec::new(),
             notice: None,
             screen_rect: None,
+            zoom: 1.0,
+            pan: Vec2::ZERO,
+            last_fit: None,
+            pixels_per_point: 1.0,
             screen_focus: false,
             details_slot: None,
             details_height: None,
@@ -1043,6 +1056,13 @@ fn fitted(area: Rect, aspect: f32) -> Rect {
     Rect::from_center_size(area.center(), Vec2::new(width, width / aspect))
 }
 
+/// The zoom's range: from fitting the preview to eight times that.
+const ZOOM_RANGE: (f32, f32) = (1.0, 8.0);
+/// The zooms the footer's slider marks, and catches near.
+const ZOOM_MARKS: [f32; 4] = [1.0, 2.0, 4.0, 8.0];
+/// How thick the scroll bars are, once zoomed in.
+const SCROLL_BAR: f32 = 10.0;
+
 /// The screen above the footer.
 fn draw_body(ui: &mut Ui, state: &mut HudPreviewState) {
     let available = ui.available_size();
@@ -1050,8 +1070,92 @@ fn draw_body(ui: &mut Ui, state: &mut HudPreviewState) {
         Vec2::new(available.x.max(1.0), (available.y - FOOTER_HEIGHT).max(1.0)),
         Sense::hover(),
     );
-    let hovered = draw_screen(ui, fitted(canvas.shrink(8.0), state.mode.aspect()), state);
+    let fit = fitted(canvas.shrink(8.0), state.mode.aspect());
+    state.last_fit = Some(fit);
+    state.pixels_per_point = ui.ctx().pixels_per_point();
+    // Zoomed in, scroll bars take the right and bottom edges.
+    let view = if state.zoom > 1.0 { Rect::from_min_max(canvas.min, canvas.max - Vec2::splat(SCROLL_BAR)) } else { canvas };
+    let hovered = draw_screen(ui, view, fit, state);
+    if state.zoom > 1.0 {
+        draw_scroll_bars(ui, canvas, view, fit, state);
+    }
     draw_footer(ui, state, hovered);
+}
+
+/// Where the screen draws, fitted to `fit` and zoomed and moved as
+/// `state` has it.
+fn zoomed(fit: Rect, state: &HudPreviewState) -> Rect {
+    Rect::from_center_size(fit.center() + state.pan, fit.size() * state.zoom)
+}
+
+/// Keeps the zoomed screen over `view`: centred on an axis it fits
+/// across, otherwise with no gap at either edge.
+fn clamp_pan(view: Rect, fit: Rect, state: &mut HudPreviewState) {
+    let size = fit.size() * state.zoom;
+    for axis in 0..2 {
+        let (low, high, middle) = (view.min[axis], view.max[axis], fit.center()[axis]);
+        state.pan[axis] = if size[axis] <= high - low {
+            0.0
+        } else {
+            // The screen's lower edge stays at or above `low`, its upper at
+            // or below `high`.
+            let lowest = high - size[axis] * 0.5 - middle;
+            let highest = low + size[axis] * 0.5 - middle;
+            state.pan[axis].clamp(lowest, highest)
+        };
+    }
+}
+
+/// The most a graphics card draws across, in pixels, that every one
+/// takes.
+const MOST_PIXELS: f32 = 16384.0;
+
+/// Sets the zoom, keeping the point at `about` where it is. It goes no
+/// further than the graphics card can draw the whole screen at.
+fn zoom_to(state: &mut HudPreviewState, fit: Rect, zoom: f32, about: Pos2) {
+    let most = (MOST_PIXELS / (fit.width().max(fit.height()) * state.pixels_per_point.max(1.0))).min(ZOOM_RANGE.1);
+    let zoom = zoom.clamp(ZOOM_RANGE.0, most.max(ZOOM_RANGE.0));
+    let before = zoomed(fit, state);
+    let share = (about - before.min) / before.size();
+    let size = fit.size() * zoom;
+    let min = about - share * size;
+    state.zoom = zoom;
+    state.pan = min + size * 0.5 - fit.center();
+}
+
+/// The scroll bars along the bottom and right of a zoomed screen, each
+/// dragged to move it.
+fn draw_scroll_bars(ui: &mut Ui, canvas: Rect, view: Rect, fit: Rect, state: &mut HudPreviewState) {
+    let screen = zoomed(fit, state);
+    let visuals = ui.visuals().clone();
+    for axis in 0..2 {
+        if screen.size()[axis] <= view.size()[axis] + 0.5 {
+            continue;
+        }
+        let track = if axis == 0 {
+            Rect::from_min_max(Pos2::new(view.min.x, view.max.y), Pos2::new(view.max.x, canvas.max.y))
+        } else {
+            Rect::from_min_max(Pos2::new(view.max.x, view.min.y), Pos2::new(canvas.max.x, view.max.y))
+        }
+        .shrink(2.0);
+        let length = track.size()[axis];
+        let along = (view.min[axis] - screen.min[axis]) / screen.size()[axis] * length;
+        let size = (view.size()[axis] / screen.size()[axis] * length).max(16.0);
+        let thumb = if axis == 0 {
+            Rect::from_min_size(Pos2::new(track.min.x + along, track.min.y), Vec2::new(size, track.height()))
+        } else {
+            Rect::from_min_size(Pos2::new(track.min.x, track.min.y + along), Vec2::new(track.width(), size))
+        };
+        let response = ui.interact(thumb, ui.scope_id().with(("hud_preview_scroll", axis)), Sense::drag());
+        if response.dragged() {
+            // The screen moves the other way, as far as the thumb's track
+            // stands for.
+            state.pan[axis] -= response.drag_delta()[axis] * screen.size()[axis] / length;
+            ui.ctx().request_repaint();
+        }
+        let fill = if response.dragged() || response.hovered() { visuals.widgets.hovered.bg_fill } else { visuals.widgets.inactive.bg_fill };
+        ui.painter().rect_filled(thumb, track.size()[1 - axis] * 0.5, fill);
+    }
 }
 
 /// Each text widget's string for `values`, written in its font: composed
@@ -1093,15 +1197,40 @@ fn write_texts(built: &mut Built, values: &Values) -> HashMap<(usize, usize), Wi
     texts
 }
 
-/// Draws the screen into `rect`; returns the widget under the pointer.
-fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(usize, usize)> {
+/// Draws the screen in `view`, fitted to `fit` and zoomed as `state` has
+/// it; returns the widget under the pointer.
+fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) -> Option<(usize, usize)> {
     let texts = write_texts(state.built.as_mut()?, &state.values);
-    state.screen_rect = Some(rect);
-    let sense = if state.editing { Sense::click_and_drag() } else { Sense::click() };
-    let response = ui.interact(rect, ui.scope_id().with("hud_preview_screen"), sense);
+    state.screen_rect = Some(view);
+    // Zoomed in, a drag in View mode moves the screen; in Edit mode the
+    // middle button does.
+    let sense = if state.editing || state.zoom > 1.0 { Sense::click_and_drag() } else { Sense::click() };
+    let response = ui.interact(view, ui.scope_id().with("hud_preview_screen"), sense);
     if ui.input(|input| input.pointer.any_pressed()) {
         state.screen_focus = response.hovered();
     }
+    // The wheel zooms about the pointer, a sideways scroll moves across.
+    if let Some(pointer) = response.hover_pos() {
+        let (scroll, pinch) = ui.input(|input| (input.smooth_scroll_delta, input.zoom_delta()));
+        let factor = pinch * (scroll.y * 0.002).exp();
+        if factor != 1.0 {
+            zoom_to(state, fit, state.zoom * factor, pointer);
+        }
+        state.pan.x += scroll.x;
+        if scroll != Vec2::ZERO {
+            ui.input_mut(|input| input.smooth_scroll_delta = Vec2::ZERO);
+        }
+    }
+    let panning = response.dragged_by(egui::PointerButton::Middle)
+        || (!state.editing && state.zoom > 1.0 && response.dragged_by(egui::PointerButton::Primary));
+    if panning {
+        state.pan += response.drag_delta();
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else if !state.editing && state.zoom > 1.0 && response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    clamp_pan(view, fit, state);
+    let rect = zoomed(fit, state);
     if state.editing {
         edit_step(ui, &response, rect, state);
     }
@@ -1152,9 +1281,11 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
     } else {
         state.clock_from = None;
     }
-    let painter = ui.painter_at(rect);
+    // The HUD itself fills only the screen; the marks over it reach the
+    // preview's edges.
+    let painter = ui.painter_at(view);
     let drawn = Arc::clone(&scene);
-    painter.add(egui::PaintCallback {
+    painter.with_clip_rect(rect).add(egui::PaintCallback {
         rect,
         callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |info, painter| {
             super::gl::paint_hud(&info, painter, &drawn);
@@ -1901,11 +2032,12 @@ fn outline(scene: &HudScene, rect: Rect, index: usize) -> [Pos2; 4] {
 }
 
 /// The screen mode and its virtual screen, and the widget hovered or
-/// picked.
-fn draw_footer(ui: &mut Ui, state: &HudPreviewState, hovered: Option<(usize, usize)>) {
+/// picked; the zoom at the right.
+fn draw_footer(ui: &mut Ui, state: &mut HudPreviewState, hovered: Option<(usize, usize)>) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(1.0), FOOTER_HEIGHT), Sense::hover());
     ui.painter().rect_filled(rect, 0.0, foundation_section_bar());
     ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0_f32, foundation_group_edge()));
+    let text_right = draw_zoom_control(ui, rect, state);
     let Some(built) = &state.built else {
         return;
     };
@@ -1927,13 +2059,104 @@ fn draw_footer(ui: &mut Ui, state: &HudPreviewState, hovered: Option<(usize, usi
             "Drag a widget, or a group picked in Widgets, to move it; drag a picked widget's origin mark to move its origin. Esc puts a drag back.",
         ));
     }
-    ui.painter().text(
+    let text_area = Rect::from_min_max(rect.min, Pos2::new(text_right - 8.0, rect.max.y));
+    ui.painter().with_clip_rect(text_area).text(
         rect.left_center() + Vec2::new(8.0, 0.0),
         Align2::LEFT_CENTER,
         text,
         FontId::proportional(10.0),
         foundation_block_text(),
     );
+}
+
+/// The footer's zoom, at its right: the app's railed slider from fitted to
+/// eight times that, ticked (and caught) at each doubling, and its
+/// percentage in a box to drag or type in, as Settings' sliders have.
+/// Returns where it starts, which the footer's text stops short of.
+fn draw_zoom_control(ui: &mut Ui, footer: Rect, state: &mut HudPreviewState) -> f32 {
+    const SLIDER_WIDTH: f32 = 110.0;
+    const BOX_WIDTH: f32 = 52.0;
+    // How near a mark, as a share of the slider's travel, it catches.
+    const CATCH: f32 = 0.05;
+    let Some(view) = state.screen_rect else {
+        return footer.right();
+    };
+    let most = state.last_fit.map_or(ZOOM_RANGE.1, |fit| {
+        (MOST_PIXELS / (fit.width().max(fit.height()) * state.pixels_per_point.max(1.0))).clamp(ZOOM_RANGE.0, ZOOM_RANGE.1)
+    });
+    let area = Rect::from_min_max(
+        Pos2::new(footer.right() - SLIDER_WIDTH - BOX_WIDTH - 24.0, footer.top()),
+        Pos2::new(footer.right() - 8.0, footer.bottom()),
+    );
+    let mut percent = state.zoom * 100.0;
+    let mut slid = None;
+    ui.scope_builder(
+        egui::UiBuilder::new().max_rect(area).layout(egui::Layout::right_to_left(egui::Align::Center)),
+        |ui| {
+            ui.spacing_mut().slider_width = SLIDER_WIDTH;
+            ui.spacing_mut().interact_size.x = BOX_WIDTH;
+            let typed = ui
+                .add(
+                    egui::DragValue::new(&mut percent)
+                        .range(ZOOM_RANGE.0 * 100.0..=most * 100.0)
+                        .speed(1.0)
+                        .max_decimals(0)
+                        .suffix("%"),
+                )
+                .on_hover_text("Drag, or click to type a zoom. The wheel zooms where the pointer is.");
+            if typed.changed() {
+                slid = Some(percent / 100.0);
+            }
+            let span = (ZOOM_RANGE.1 / ZOOM_RANGE.0).ln();
+            let handle_shape = ui.style().visuals.handle_shape;
+            let mut on_slider = percent;
+            let response = crate::app::ui_kit::railed_slider(
+                ui,
+                egui::Slider::new(&mut on_slider, ZOOM_RANGE.0 * 100.0..=ZOOM_RANGE.1 * 100.0)
+                    .logarithmic(true)
+                    .show_value(false)
+                    .clamping(egui::SliderClamping::Always),
+                true,
+                |rect| {
+                    // Each mark where the handle's middle stands at it.
+                    let radius = rect.height() / 2.5;
+                    let radius = match handle_shape {
+                        egui::style::HandleShape::Circle => radius,
+                        egui::style::HandleShape::Rect { aspect_ratio } => radius * aspect_ratio,
+                    };
+                    let travel = rect.x_range().shrink(radius);
+                    let rail = rect.center().y;
+                    let stroke = Stroke::new(1.0, crate::app::ui_kit::style::subtle_dark());
+                    ZOOM_MARKS
+                        .iter()
+                        .map(|mark| {
+                            let x = travel.min + (mark / ZOOM_RANGE.0).ln() / span * travel.span();
+                            egui::Shape::line_segment([Pos2::new(x, rail - 5.0), Pos2::new(x, rail + 5.0)], stroke)
+                        })
+                        .collect()
+                },
+            );
+            if response.changed() {
+                let zoom = on_slider / 100.0;
+                // Near a mark, it catches there.
+                let caught =
+                    ZOOM_MARKS.iter().copied().find(|mark| ((zoom / mark).ln() / span).abs() <= CATCH);
+                slid = Some(caught.unwrap_or(zoom));
+            }
+        },
+    );
+    if let Some(zoom) = slid {
+        set_zoom(state, view, zoom);
+    }
+    area.left()
+}
+
+/// Zooms to `zoom` about the middle of `view`.
+fn set_zoom(state: &mut HudPreviewState, view: Rect, zoom: f32) {
+    let Some(fit) = state.last_fit else {
+        return;
+    };
+    zoom_to(state, fit, zoom, view.center());
 }
 
 /// Why `base` is not drawn in `states`, or `None` when it is.
