@@ -208,7 +208,9 @@ fn screen_shows_view(screen: &[u8], view: &[u8], size: [u32; 2], at: egui::Pos2)
                 continue;
             }
             total += 1;
-            let (s, v) = ((sy * SCREEN[0] as usize + sx) * 4, (y * width + x) * 4);
+            // The view's target is in GL row order (row 0 the bottom of
+            // the picture); the screen shows it upright, as the blit turns it.
+            let (s, v) = ((sy * SCREEN[0] as usize + sx) * 4, ((height - 1 - y) * width + x) * 4);
             if screen[s..s + 3].iter().zip(&view[v..v + 3]).all(|(a, b)| a.abs_diff(*b) <= 2) {
                 same += 1;
             }
