@@ -199,6 +199,15 @@ pub fn per_pixel_lightmap(lightmap: &LightmapBsp) -> Option<PerPixelLightmap> {
 /// The five `float4`s a per-vertex vertex carries (`TEXCOORD3..7`):
 /// dominant intensity, then the four SH terms, each `(v + 1)/2` with
 /// alpha 0.5 (exponent 0 after the PC unpack).
+///
+/// The block's words are the tag's `lightprobe data` element, channel by
+/// channel: intensity r, g, b, then the red terms 0..3, the green terms,
+/// the blue terms (`halo3_per_vertex_halves`, E-B's `per_vertex_probe`
+/// reads them so). The shader takes each input as one term's RGB
+/// (`probe0_3_r = (c0_3.r, c1_1.r, c1_2.r, c1_3.r)`, `static_per_vertex_vs`):
+/// term `k`'s input is `(R[k], G[k], B[k])`. Read as RGB triples in a row
+/// (F8-FOLIAGE), `TEXCOORD4` carried red terms 0–2 as its colour, and the
+/// per-vertex trees and rocks came out red, magenta and blue.
 pub fn per_vertex_attributes(block: &PerVertexBlock, vertex: usize) -> Option<[[f32; 4]; 5]> {
     if block.encoding != PerVertexEncoding::Halo3Halves {
         return None;
@@ -208,9 +217,11 @@ pub fn per_vertex_attributes(block: &PerVertexBlock, vertex: usize) -> Option<[[
         return None;
     }
     let words = block.halves.get(vertex * stride..vertex * stride + 15)?;
-    let v = |k: usize| half_to_f32(words[k]);
-    let pack = |a: usize| [(v(a) + 1.0) * 0.5, (v(a + 1) + 1.0) * 0.5, (v(a + 2) + 1.0) * 0.5, 0.5];
-    Some([pack(0), pack(3), pack(6), pack(9), pack(12)])
+    let v = |k: usize| (half_to_f32(words[k]) + 1.0) * 0.5;
+    let intensity = [v(0), v(1), v(2), 0.5];
+    // Red terms at 3..7, green at 7..11, blue at 11..15.
+    let term = |k: usize| [v(3 + k), v(7 + k), v(11 + k), 0.5];
+    Some([intensity, term(0), term(1), term(2), term(3)])
 }
 
 /// The shader's unpack of one per-vertex `float4`: `v = 2v − 1`, then
@@ -269,11 +280,21 @@ mod tests {
     }
 
     /// A per-vertex vertex goes in so that the shader's unpack returns the
-    /// stored value; read as the raw halves (no repacking) the unpack would
-    /// not.
+    /// stored value, each SH input one term's RGB from the channel-major
+    /// words; read as the raw halves (no repacking) the unpack would not.
     #[test]
     fn per_vertex_values_round_trip_through_the_unpack() {
+        // Intensity r, g, b; red terms 0..3; green terms 0..3; blue terms 0..3.
         let values = [0.25f32, 0.5, 0.75, 1.5, -0.5, 0.0, 2.0, 3.0, -1.0, 0.1, 0.2, 0.3, -0.25, 0.0, 0.125];
+        // What each input must unpack to: the intensity, then term k's RGB.
+        let wanted = |input: usize| -> [f32; 3] {
+            if input == 0 {
+                [values[0], values[1], values[2]]
+            } else {
+                let k = input - 1;
+                [values[3 + k], values[7 + k], values[11 + k]]
+            }
+        };
         // Normal numbers only, truncated: enough for these values.
         let to_half = |x: f32| -> u16 {
             if x == 0.0 {
@@ -293,15 +314,62 @@ mod tests {
         let attributes = per_vertex_attributes(&block, 0).expect("vertex 0");
         for (k, a) in attributes.iter().enumerate() {
             let back = unpack_per_vertex(*a);
-            for (c, (got, want)) in back.iter().zip(&values[k * 3..k * 3 + 3]).enumerate() {
-                assert!((got - want).abs() < 2e-3, "term {k} channel {c}: {back:?}");
+            for (c, (got, want)) in back.iter().zip(wanted(k)).enumerate() {
+                assert!((got - want).abs() < 2e-3, "input {k} channel {c}: {back:?}");
             }
         }
+        // Term 0 is (R0, G0, B0) = (1.5, 3.0, 0.3), not the red terms 0–2
+        // (1.5, -0.5, 0.0) a row-major read gives: the case that must
+        // disagree with the old layout.
+        let term0 = unpack_per_vertex(attributes[1]);
+        assert!((term0[1] - values[4]).abs() > 0.1, "term 0's green is not red term 1: {term0:?}");
         let second = per_vertex_attributes(&block, 1).expect("vertex 1");
         assert!((unpack_per_vertex(second[1])[0] + 1.5).abs() < 2e-3);
+        assert!((unpack_per_vertex(second[1])[1] + 3.0).abs() < 2e-3, "vertex 1's term 0 green is -G0");
         assert!(per_vertex_attributes(&block, 2).is_none(), "past the block");
         // The must-disagree case: the raw value through the unpack.
-        let raw = unpack_per_vertex([values[3], values[4], values[5], 0.0]);
+        let raw = unpack_per_vertex([values[3], values[7], values[11], 0.0]);
         assert!((raw[0] - values[3]).abs() > 0.1);
+    }
+
+    /// Riverworld's per-vertex blocks (its pine trees, roots and rocks are
+    /// per-vertex instances: `?tree_pine_*` take blocks 31–46, F8-FOLIAGE).
+    /// Term 0 is the probe's constant term, irradiance's mean, which no
+    /// channel takes below zero: through the unpack every vertex's term-0
+    /// input is non-negative in all three channels. The control: the old
+    /// layout's term-0 input (words 3, 4, 5: red terms 0–2, two of them
+    /// directional) goes negative on many vertices.
+    #[test]
+    fn riverworld_per_vertex_term_zero_is_never_negative() {
+        let path = crate::core::test_kits::kit_tags(crate::core::game::GameId::Halo3).join("levels/multi/riverworld/riverworld.scenario_lightmap_bsp_data");
+        if !path.is_file() {
+            crate::core::test_kits::skip_missing_kit_file("halo3_mcc", &path);
+            return;
+        }
+        let tag = blam_tags::TagFile::read(&path).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
+        let lightmap = blam_sim::scenario::scenario_lightmap::lightmap_bsp_read(&tag, blam_tags::game::GameId::Halo3)
+            .unwrap_or_else(|e| panic!("riverworld's Lbsp: {e:?}"));
+        let (mut vertices, mut negative, mut old_negative) = (0usize, 0usize, 0usize);
+        for block in &lightmap.per_vertex {
+            let stride = usize::from(block.stride);
+            if block.encoding != PerVertexEncoding::Halo3Halves || stride < 15 {
+                continue;
+            }
+            for v in 0..block.halves.len() / stride {
+                let Some(inputs) = per_vertex_attributes(block, v) else { continue };
+                vertices += 1;
+                negative += usize::from(unpack_per_vertex(inputs[1]).iter().any(|c| *c < -1e-3));
+                let word = |k: usize| half_to_f32(block.halves[v * stride + k]);
+                old_negative += usize::from([word(3), word(4), word(5)].iter().any(|c| *c < -1e-3));
+            }
+        }
+        println!(
+            "riverworld: {} per-vertex blocks, {vertices} vertices; term 0 negative: {negative} (old layout {old_negative})",
+            lightmap.per_vertex.len()
+        );
+        assert!(vertices > 1000, "riverworld's per-vertex instances hold thousands of vertices");
+        // A residual after the bake may dip a hair below zero: at most 1%.
+        assert!(negative * 100 <= vertices, "term 0 below zero on {negative} of {vertices} vertices");
+        assert!(old_negative * 20 > vertices, "the old layout's term 0 must go negative (control): {old_negative} of {vertices}");
     }
 }

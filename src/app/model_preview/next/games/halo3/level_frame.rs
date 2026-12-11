@@ -42,6 +42,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 
 use blam_sim::scenario::scenario_lightmap::PerVertexBlock;
@@ -305,6 +306,32 @@ fn full_screen(name: &'static str, shader: ShaderId, color: TargetRef, inputs: V
     }
 }
 
+/// The stage [`albedo_copy_shader`] draws.
+pub const ALBEDO_COPY: &str = "halo3 albedo copy";
+
+/// `setup_targets_static_lighting`'s PC copy (`copy_albedo_pc`, Ares
+/// `rasterizer_states.cpp:2054`, MCC `0x180670DB0`; called with it set by
+/// `static_lighting_setup_internals`, `0x18068A4F0`, at the start of
+/// `render_static_lighting`): `c_screen_postprocess::copy` with
+/// `_shader_copy` of the albedo surface into the lit target, point sampled,
+/// clamped, scale 1, depth off. It is how the decorators reach the picture:
+/// they draw in the albedo stage, writing their lit colour into the albedo
+/// target (`decorators.hlsl`'s `convert_to_albedo_target(color, ..)`), and
+/// no lit pass draws over them (F8-FOLIAGE: without it every decorator
+/// pixel kept the lit target's clear, black). Every opaque lit pass then
+/// overwrites its own pixels.
+pub fn albedo_copy_shader() -> ShaderStage {
+    const SOURCE: &str = r#"
+@group(0) @binding(0) var input0: texture_2d<f32>;
+@fragment
+fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+    let size = vec2<i32>(textureDimensions(input0));
+    return textureLoad(input0, clamp(vec2<i32>(frag.xy), vec2<i32>(0), size - vec2<i32>(1)), 0);
+}
+"#;
+    ShaderStage { label: ALBEDO_COPY, source: StageSource::Wgsl(Arc::from(SOURCE)), entry: "fs_main".to_owned() }
+}
+
 /// `_alpha_blend_multiply`: source × destination.
 pub fn multiply_blend() -> BlendKey {
     let multiply = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Dst, dst_factor: wgpu::BlendFactor::Zero, operation: wgpu::BlendOperation::Add };
@@ -351,6 +378,10 @@ pub fn halo3_frame(post: &PostChain, layers: &[(Halo3Slot, StageDesc)], layer_sh
             },
         ]);
     }
+    // `render_static_lighting` opens with the PC's albedo copy into the lit
+    // target ([`albedo_copy_shader`]), after the SSAO's multiply.
+    let copy = albedo_copy_shader();
+    stages.push(full_screen(ALBEDO_COPY, copy.id(), TargetRef::Hdr, vec![ALBEDO_TARGET]));
     stages.push(draw_stage("halo3 static lighting", lit.clone(), PassFilter::Opaque, STATIC_LIGHTING, DrawOrder::StateSorted));
     stages.extend(at(Halo3Slot::StaticLighting));
     stages.extend(at(Halo3Slot::Shadows));
@@ -386,6 +417,7 @@ pub fn halo3_frame(post: &PostChain, layers: &[(Halo3Slot, StageDesc)], layer_sh
         ]),
     }
     let mut shaders = post.stages();
+    shaders.push(copy);
     shaders.extend(layer_shaders.iter().cloned());
     FrameDesc { targets: frame_targets(), stages, shaders }
 }
@@ -630,6 +662,10 @@ pub struct Halo3LevelState {
     view: RwLock<Halo3ViewGlobals>,
     /// The level view's last camera view.
     frame_view: RwLock<Option<View>>,
+    /// The level view's moment, seconds (`f32` bits): what per-view stages
+    /// made from the state animate by (the expensive lights' colour
+    /// functions). 0 in a still.
+    frame_time: AtomicU32,
     /// `compute_cluster_weights`' fast path: a multiplayer scenario with at
     /// most one `atmosphere` palette entry weighs the camera's cluster alone.
     pub single_cluster_atmosphere: bool,
@@ -647,6 +683,17 @@ impl Halo3LevelState {
     /// shadows, expensive lights) are made from when the frame is built.
     pub fn frame_view(&self) -> Option<View> {
         self.frame_view.read().ok().and_then(|v| *v)
+    }
+
+    /// The level view's moment, seconds ([`Self::set_frame_time`]).
+    pub fn frame_time(&self) -> f32 {
+        f32::from_bits(self.frame_time.load(Ordering::Relaxed))
+    }
+
+    /// Set [`Self::frame_time`] (the level view's clock,
+    /// `debug_frame::advance_level`).
+    pub fn set_frame_time(&self, seconds: f32) {
+        self.frame_time.store(seconds.to_bits(), Ordering::Relaxed);
     }
 
     /// Set [`Self::frame_view`].
@@ -2178,7 +2225,16 @@ mod tests {
         let transparents = names.iter().position(|n| *n == "halo3 transparents").unwrap();
         assert!(lit < water && water < transparents, "{names:?}");
         assert_eq!(frame.stages.last().unwrap().targets.color, vec![TargetRef::Ldr], "the composite writes LDR");
-        assert_eq!(frame.shaders.len(), 5);
+        // The post chain's five and the albedo copy.
+        assert_eq!(frame.shaders.len(), 6);
+        // `copy_albedo_pc`: the albedo copy into the lit target opens the
+        // static lighting, after the albedo stage and every layer of it
+        // (the decorators); the control, the layer's water, comes after.
+        let copy = names.iter().position(|n| *n == ALBEDO_COPY).unwrap_or_else(|| panic!("{names:?}"));
+        let albedo = names.iter().position(|n| *n == "halo3 albedo").unwrap();
+        assert!(albedo < copy && copy + 1 == lit && copy < water, "{names:?}");
+        assert_eq!(frame.stages[copy].targets.color, vec![TargetRef::Hdr]);
+        assert_eq!(frame.stages[copy].targets.inputs, vec![ALBEDO_TARGET]);
         // B-2 shares a frame's targets by format: each must have its own.
         let formats: std::collections::HashSet<_> = frame.targets.iter().map(|t| t.format).collect();
         assert_eq!(formats.len(), frame.targets.len(), "two frame targets of one format would be one texture");

@@ -427,6 +427,9 @@ pub struct Halo2Part {
     /// (`distortions`: frame distortions, W3).
     pub effects: Range<u32>,
     pub effect_counts: crate::app::model_preview::next::effects::layer::LayerCounts,
+    /// Effect scenery's sets, which the live view runs on its clock
+    /// (`debug_frame::advance_level`); a still holds them at `STILL_TIME`.
+    pub effect_feeds: Vec<Arc<crate::app::model_preview::next::effects::layer::SetFeed>>,
     /// Each weather particle system's palette entry and instance, each
     /// cluster's weather palette entry (those with a weather system), the
     /// weights the systems read this view, and the portal graph the weights
@@ -1791,7 +1794,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     // (`effect_shader_alphablend_distortion`, W3) reads the frame copy the
     // level frame makes before the particles ([`FRAME_COPY_TARGET`],
     // `H2LevelOptions::particles`).
-    let (effects, effect_counts) = {
+    let (effects, effect_counts, effect_feeds) = {
         use crate::app::model_preview::next::effects::layer::EffectsLayer;
         use crate::app::model_preview::next::effects::scenery::{EffectSceneryLoader, name_layer_origins, object_cluster, place_in_cluster};
         use crate::app::model_preview::next::effects::systems::{STILL_TIME, default_probe_lighting};
@@ -1813,7 +1816,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         name_layer_origins(out, EFFECT_LAYER, effects.clone(), first_mesh);
         notes.extend(layer.notes.iter().map(|n| format!("effect scenery: {n}")));
         notes.push(format!("effect scenery: {:?}", layer.counts));
-        (effects, layer.counts)
+        (effects, layer.counts, layer.feeds)
     };
     timings.step("halo2 effect scenery");
 
@@ -2080,6 +2083,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         selfibloomination: counts.bloom_parts > 0,
         effects,
         effect_counts,
+        effect_feeds,
         weather,
         cluster_weather,
         weather_shared,

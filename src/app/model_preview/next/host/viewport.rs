@@ -15,14 +15,10 @@
 
 use eframe::egui;
 
-use std::sync::Arc;
 
 use super::egui::{LevelFrame, SceneUniforms, ViewCallback, paint_callback};
 use crate::app::model_preview::next::camera::FreeCamera;
 use crate::app::model_preview::next::camera::free::FlyInput;
-use crate::app::model_preview::next::level::debug_frame::DebugColour;
-use crate::app::model_preview::next::level::scene_build::LevelScene;
-use crate::app::model_preview::next::scene::VisibleSet;
 use super::state::with_tab_state;
 
 /// The orbit camera around the synthetic scene (Z up, radians).
@@ -223,22 +219,14 @@ pub fn click_ndc(response: &egui::Response, rect: egui::Rect) -> Option<[f32; 2]
 
 /// Paint `scene` as `visible` from `camera` into `rect` (route A), as view
 /// `view`, in the debug frame's `colour`.
-pub fn add_level_callback(
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    view: u64,
-    camera: FreeCamera,
-    scene: Arc<LevelScene>,
-    visible: VisibleSet,
-    colour: DebugColour,
-) {
+pub fn add_level_callback(ui: &egui::Ui, rect: egui::Rect, view: u64, level: LevelFrame) {
     let call = ViewCallback {
         view,
         size_px: size_px(ui, rect),
         // Unused while a level draws; kept valid for the synthetic pass.
         uniforms: OrbitCamera::default().uniforms(rect.width() / rect.height().max(1.0)),
         frame_nr: ui.ctx().cumulative_frame_nr(),
-        level: Some(LevelFrame { frame: scene.frame(colour), scene, visible, camera }),
+        level: Some(level),
     };
     ui.painter().add(paint_callback(rect, call));
 }

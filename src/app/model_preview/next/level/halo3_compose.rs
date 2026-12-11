@@ -149,6 +149,9 @@ impl LayerCounts {
 /// answer is the inner material's.
 pub struct ObjectEntries {
     pub inner: Arc<dyn MaterialPasses>,
+    /// Added to the inner material's sort offset: the sky's
+    /// [`sky::SKY_SORT_OFFSET`], else 0.
+    pub sort_bias: f32,
 }
 
 impl ObjectEntries {
@@ -195,7 +198,7 @@ impl MaterialPasses for ObjectEntries {
     }
 
     fn sort_offset(&self) -> f32 {
-        self.inner.sort_offset()
+        self.inner.sort_offset() + self.sort_bias
     }
 
     fn blend_constant(&self, entry: EntryName) -> Option<[f64; 4]> {
@@ -236,6 +239,9 @@ pub struct Halo3Frame {
     pub effects: Option<Arc<Halo3Effects>>,
     /// The flocks' boids placed as creatures with the objects (W4).
     pub flocks: Option<FlockPlacement>,
+    /// The sky objects' instances, by sky index (F8-SKY): the view keeps
+    /// only its `skies[0]`'s ([`Self::keep_visible_sky`]).
+    pub skies: sky::SkyInstances,
 }
 
 /// The level's particles (module doc, step 4).
@@ -279,7 +285,7 @@ impl LevelRig {
     /// This view's rig stages: shadows (default throttles), expensive
     /// lights at the view's light scale, flares.
     pub fn stages(&self, view: &View, state: &Halo3LevelState) -> Vec<(Halo3Slot, StageDesc)> {
-        let caps = LightCaps { intensity_scale: state.view().camera_fx.illum_scale(), ..LightCaps::default() };
+        let caps = LightCaps { intensity_scale: state.view().camera_fx.illum_scale(), time: state.frame_time(), ..LightCaps::default() };
         let shadows = ShadowSettings::default();
         let frame = RigFrame { objects: &self.objects, lights: &self.lights, view, shadows: &shadows, caps: &caps, flares: true };
         self.rig.frame_stages(self.base, &frame)
@@ -294,16 +300,29 @@ fn flat(m: &[[f32; 4]; 4]) -> Vec<f32> {
 }
 
 impl Halo3Frame {
+    /// Keep in `visible` only the sky object of the view's `skies[0]`
+    /// (`state.view().sky`, after `state.update_view`): `expand_sky_object`
+    /// draws that one sky; with no visible cluster seeing a sky, none.
+    pub fn keep_visible_sky(&self, visible: &mut VisibleSet, state: &Halo3LevelState) {
+        sky::keep_visible_sky(visible, &self.skies, state.view().sky);
+    }
+
     /// This frame's values for `view` (the level view's camera at its
-    /// size), after `state.update_view`.
+    /// size), after `state.update_view`, the moment held: [`Self::update_at`]
+    /// with no step.
     pub fn update(&self, state: &Halo3LevelState, view: &View) {
+        self.update_at(state, view, 0.0);
+    }
+
+    /// [`Self::update`] with the wind drifting the sheets for `dt` seconds:
+    /// the live view's step between its frames (`debug_frame::advance_level`).
+    /// A still view holds one moment (the preview's rule for every animated
+    /// layer, never the wall clock: that made two draws of one frame differ
+    /// by 30,000 px on guardian), so a still passes 0 and only the camera's
+    /// own movement moves the sheets.
+    pub fn update_at(&self, state: &Halo3LevelState, view: &View, dt: f32) {
         let Some(fog) = &self.patchy_fog else { return };
         let Ok(mut fog) = fog.lock() else { return };
-        // A still view holds one moment (the preview's rule for every
-        // animated layer): the wind does not drift the sheets between draws,
-        // only the camera's own movement does. Wall-clock time made two
-        // draws of one frame differ by 30,000 px on guardian.
-        let dt = 0.0;
         let weights = setting_weights(state, fog.settings.len());
         let weighted = PatchyFogWeighted::accumulate(&fog.settings, &weights);
         let draws = weighted.draws(&fog.fog.globals);
@@ -421,8 +440,8 @@ pub fn compose_halo3_layers(
     }
     let first_material = scene.scene.materials.len();
     let (first_instance, first_mesh) = (scene.scene.instances.len() as u32, scene.scene.meshes.len() as u32);
+    let mut shaders = Halo3Shaders::new(&tag_source);
     {
-        let mut shaders = Halo3Shaders::new(&tag_source);
         // Each object's change colours, sphere and device values reach its
         // draws through its instance's pick id (B-5's shared materials).
         let mut meshes = Halo3ObjectMeshes::new(&tag_source, &mut shaders, DepthConvention::Direct, Some(Arc::from(objects.lights.clone())))
@@ -432,10 +451,31 @@ pub fn compose_halo3_layers(
         out.notes.extend(meshes.notes.iter().cloned());
     }
     for entry in &mut scene.scene.materials[first_material..] {
-        entry.passes = Arc::new(ObjectEntries { inner: Arc::clone(&entry.passes) });
+        entry.passes = Arc::new(ObjectEntries { inner: Arc::clone(&entry.passes), sort_bias: 0.0 });
     }
     scene.record_span("halo3 objects", first_instance, first_mesh);
     timings.step("objects (placed, meshed, shaded)");
+
+    // 1b. The sky objects (`create_sky_objects`; `sky` module doc), after
+    // the placed objects, meshed apart so their materials are their own and
+    // their transparents take the sky's sort offset.
+    let mut sky_warnings = Vec::new();
+    let skies = sky::append_sky_objects(&mut objects, level, &state.skies, &mut provider, &mut sky_warnings);
+    out.notes.extend(sky_warnings);
+    let first_material = scene.scene.materials.len();
+    let (first_instance, first_mesh) = (scene.scene.instances.len() as u32, scene.scene.meshes.len() as u32);
+    {
+        let mut meshes = Halo3ObjectMeshes::new(&tag_source, &mut shaders, DepthConvention::Direct, Some(Arc::from(objects.lights.clone())))
+            .with_objects(Halo3LevelObjectState::of(&objects));
+        let mut build = |s: &mut Scene, m: &Halo3ObjectModel, r: &RegionMask| -> Vec<(MeshId, [f32; 12])> { meshes.build(s, m, r) };
+        out.frame.skies = sky::place_sky_objects(&mut scene.scene, &objects, &skies, &mut build);
+        out.notes.extend(meshes.notes.iter().map(|n| format!("sky: {n}")));
+    }
+    for entry in &mut scene.scene.materials[first_material..] {
+        entry.passes = Arc::new(ObjectEntries { inner: Arc::clone(&entry.passes), sort_bias: sky::SKY_SORT_OFFSET });
+    }
+    scene.record_span("halo3 sky", first_instance, first_mesh);
+    timings.step("sky objects");
 
     // 2. B-8's layers.
     let targets = layer_targets();
@@ -1296,6 +1336,42 @@ mod tests {
             println!("  grading changes {changed} px; the no-block control {same} px");
             assert!(same <= (SIZE[0] * SIZE[1] / 100) as usize, "an enabled grading with no block is about the identity ({same} px)");
             assert!(changed >= 1000, "grading changed {changed} px");
+        }
+
+        /// F8-SKY's gate: riverworld from its first player spawn (where the
+        /// frame's clear showed through) draws its sky object. The frame
+        /// with the sky object's instances differs from the frame without
+        /// them on many pixels; the control, the same frame twice, agrees.
+        /// The view's visible set holds only its `skies[0]`'s instances.
+        #[test]
+        fn riverworld_sky_draws_from_the_spawn() {
+            let Some((loaded, gpu)) = kit_level("levels\\multi\\riverworld\\riverworld", "riverworld_sky_draws_from_the_spawn") else { return };
+            let halo3 = loaded.scene.halo3.as_ref().expect("a Halo 3 level");
+            let skies = halo3.frame.skies.clone();
+            let camera = loaded.start_camera();
+            let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
+            let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, false, &mut walk);
+            let sky = halo3.state.view().sky;
+            let in_sky = |i: u32| skies.iter().any(|(_, r)| r.contains(&i));
+            let of_visible_sky = |i: u32| skies.iter().any(|(s, r)| Some(*s) == sky && r.contains(&i));
+            let seen: Vec<u32> = visible.visible.instances.iter().map(|(i, _)| *i).filter(|&i| in_sky(i)).collect();
+            println!(
+                "riverworld: sky objects {skies:?}, the view's sky {sky:?}, {} sky instances visible, camera {:?}",
+                seen.len(),
+                camera.position
+            );
+            assert!(!skies.is_empty(), "riverworld's sky is made an object");
+            assert!(sky.is_some(), "the spawn's clusters see a sky");
+            assert!(!seen.is_empty(), "the view draws its sky");
+            assert!(seen.iter().all(|&i| of_visible_sky(i)), "only the view's skies[0] draws");
+            let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+            let with = shoot(&loaded, gpu, &mut caches, camera, None, &|_| true);
+            let again = shoot(&loaded, gpu, &mut caches, camera, None, &|_| true);
+            let without = shoot(&loaded, gpu, &mut caches, camera, None, &|i| !in_sky(i));
+            let (changed, control) = (differing(&with, &without), differing(&with, &again));
+            println!("riverworld: the sky changes {changed} px of {}; the same frame twice {control} px", SIZE[0] * SIZE[1]);
+            assert!(control <= 4, "the same frame twice must agree ({control} px)");
+            assert!(changed * 20 >= (SIZE[0] * SIZE[1]) as usize, "the sky must cover the open sky above the spawn ({changed} px)");
         }
     }
 }

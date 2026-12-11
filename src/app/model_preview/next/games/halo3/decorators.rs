@@ -483,6 +483,63 @@ mod tests {
         assert_eq!([float(0), float(1), float(2), float(3)], [65535.0, 32768.0, 1.0, 296.0]);
     }
 
+    /// Riverworld's decorators near the first player spawn (F8-FOLIAGE,
+    /// where they drew black): the colour each instance carries
+    /// (`TEXCOORD3`, the bake's RGBE, read back as the shader reads it) is
+    /// light, not black, for nearly every instance; the black came from the
+    /// frame, which did not copy the albedo target (where the decorators
+    /// write their lit colour) into the lit target
+    /// (`level_frame::albedo_copy_shader`). The control: the RGBE decode
+    /// of a zero colour is black, so the check can fail.
+    #[test]
+    fn riverworld_decorators_carry_light_at_the_spawn() {
+        use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
+        use crate::core::game::GameId;
+        use blam_sim::decorators::decorator_bake::decode_rgbe;
+        const SPAWN: [f32; 3] = [78.09, -56.76, 2.18];
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let scenario = tags.join("levels/multi/riverworld/riverworld.scenario");
+        if !scenario.is_file() {
+            crate::core::test_kits::skip_missing_kit_file("halo3_mcc", &scenario);
+            return;
+        }
+        let request = LevelRequest {
+            tags_root: tags,
+            game: GameId::Halo3,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: "levels\\multi\\riverworld\\riverworld".to_owned(),
+            document: None,
+            selection: None,
+        };
+        let loaded = load_level(request).expect("riverworld loads");
+        let decorators = &loaded.assembly.as_ref().expect("a Halo 3 assembly").decorators;
+        let (mut all, mut all_lit, mut near, mut near_lit) = (0usize, 0usize, 0usize, 0usize);
+        for bsp in &decorators.bsps {
+            for group in bsp.clusters.iter().flatten() {
+                let Some(buffer) = bsp.buffers.get(usize::from(group.buffer)) else { continue };
+                let Ok(base) = usize::try_from(group.byte_offset) else { continue };
+                let d = (0..3).map(|k| (group.center[k] - SPAWN[k]).powi(2)).sum::<f32>().sqrt();
+                for i in 0..usize::from(group.count) {
+                    let at = base + 16 * i;
+                    let Some(colour) = buffer.get(at + 12..at + 16) else { continue };
+                    let light = decode_rgbe([colour[0], colour[1], colour[2], colour[3]]);
+                    let lit = light.iter().copied().fold(0.0f32, f32::max) > 1e-3;
+                    all += 1;
+                    all_lit += usize::from(lit);
+                    if d < 60.0 + group.radius {
+                        near += 1;
+                        near_lit += usize::from(lit);
+                    }
+                }
+            }
+        }
+        println!("riverworld decorators: {all_lit} of {all} lit; within 60 wu of the spawn {near_lit} of {near}");
+        assert_eq!(decode_rgbe([0; 4]), [0.0; 3], "the control: a zero colour decodes black");
+        assert!(near > 0, "riverworld has decorators near its first spawn");
+        assert!(near_lit * 10 >= near * 9, "decorators near the spawn decode black: {near_lit} of {near} lit");
+        assert!(all_lit * 10 >= all * 9, "decorators decode black: {all_lit} of {all} lit");
+    }
+
     #[test]
     fn lod_constants_fade_from_start_to_end() {
         let lod = lod_constants(12.0, 14.0, [1280, 720]);

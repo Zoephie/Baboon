@@ -175,6 +175,9 @@ pub struct ReachPart {
     pub planar_fogs: Option<Arc<ReachPlanarFogs>>,
     /// Effect scenery's particle counts (W11).
     pub effect_scenery: crate::app::model_preview::next::effects::layer::LayerCounts,
+    /// Effect scenery's sets, which the live view runs on its clock
+    /// (`debug_frame::advance_level`); a still holds them at `STILL_TIME`.
+    pub effect_feeds: Vec<Arc<crate::app::model_preview::next::effects::layer::SetFeed>>,
     /// The instance imposters (W8), made per view.
     pub imposters: Option<Arc<crate::app::model_preview::next::games::reach::imposters::ReachImposters>>,
     /// The patchy fog (explicit 56), made per view.
@@ -876,7 +879,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     // Effect scenery (W11): every created object's attached effects that
     // start at rest, run to the still, each part in its object's cluster;
     // drawn by the particle stage (stage 14) the rain shares.
-    let effect_scenery = {
+    let (effect_scenery, effect_feeds) = {
         use crate::app::model_preview::next::effects::layer::{EffectsLayer, particle_stage};
         use crate::app::model_preview::next::effects::scenery::{EffectSceneryLoader, object_cluster, place_in_cluster};
         use crate::app::model_preview::next::effects::systems::{STILL_TIME, default_probe_lighting};
@@ -918,7 +921,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         }
         notes.extend(layer.notes.iter().map(|n| format!("effect scenery: {n}")));
         notes.push(format!("effect scenery: {:?}", layer.counts));
-        layer.counts
+        (layer.counts, layer.feeds)
     };
     timings.step("reach effect scenery");
 
@@ -1013,6 +1016,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         screen_fog,
         planar_fogs,
         effect_scenery,
+        effect_feeds,
         imposters,
         patchy,
         flocks,
@@ -1192,6 +1196,7 @@ mod tests {
             screen_fog: None,
             planar_fogs: None,
             effect_scenery: Default::default(),
+            effect_feeds: Vec::new(),
             imposters: None,
             patchy: None,
             flocks: None,
@@ -2165,6 +2170,7 @@ mod tests {
             screen_fog: None,
             planar_fogs: None,
             effect_scenery: Default::default(),
+            effect_feeds: Vec::new(),
             imposters: None,
             patchy: None,
             flocks: None,

@@ -22,10 +22,20 @@
 //!   not drawn by the walk. A visible cluster lists its objects' instances
 //!   beside its instance buckets, so B-2's `cull` tests them against that
 //!   cluster's volumes.
+//!
+//! Time (F8-TIME): a still view holds one moment, never the wall clock. The
+//! live view runs a [`LevelClock`] on the host's frame time and hands each
+//! frame its [`LevelMoment`]: [`scene_at`] gives the executor the scene at
+//! that time (`ViewConstants::time`, which every layer's time functions,
+//! water, skies, wind and scrolling read per draw), and [`advance_level`]
+//! steps what runs by steps (Halo 3's patchy fog by the frame's `dt`, the
+//! effect scenery and weather particles to `STILL_TIME` + time, Halo 3's
+//! light functions). Tests and stills pass a fixed moment
+//! ([`LevelMoment::still`]: no step), so they stay deterministic.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use blam_sim::physics::collisions::LeafLocator;
 use blam_sim::scenario::scenario_constants::BspIndex;
@@ -45,7 +55,8 @@ use crate::app::model_preview::next::camera::free::{FREE_CAMERA_FOV_Y, FREE_CAME
 use crate::app::model_preview::next::scene::bounds::BoundingSphere;
 use crate::app::model_preview::next::scene::cull::{ClusterVolume, RegionCluster, instance_sphere};
 use crate::app::model_preview::next::scene::instance::Picked as PickedKind;
-use crate::app::model_preview::next::scene::{DrawableTags, Scene, VisibilityRegionView, VisibleSet, cull};
+use crate::app::model_preview::next::effects::systems::STILL_TIME;
+use crate::app::model_preview::next::scene::{DrawableTags, MaterialEntry, Scene, VisibilityRegionView, VisibleSet, cull};
 use crate::app::model_preview::next::stages::FrameDesc;
 use crate::app::model_preview::next::stages::plain::{PlainColour, plain_frame};
 
@@ -208,6 +219,8 @@ pub fn visible_level(
     if let Some(halo3) = &scene.halo3 {
         let eye = camera.position;
         halo3.state.update_view_at(level, visible.start, &visible.clusters, Some([eye.x, eye.y, eye.z]));
+        // Only the view's `skies[0]` draws (`expand_sky_object`).
+        halo3.frame.keep_visible_sky(&mut visible.visible, &halo3.state);
         if let Some(odst) = &halo3.odst {
             // ODST's camera fx (the vision overlay first while VISR shows,
             // no palette bloom override), and the culled set the fade
@@ -224,6 +237,114 @@ pub fn visible_level(
         halo3.frame.update(&halo3.state, &view);
     }
     visible
+}
+
+/// The longest step the live clock takes in one frame, seconds: a frame
+/// after a pause (the panel hidden, the app idle) steps this far, not the
+/// whole pause, so no stepped layer runs minutes of simulation at once.
+pub const LEVEL_CLOCK_MAX_STEP: f32 = 0.25;
+
+/// One moment of the level: its time (seconds since the view opened, on
+/// the level's clock) and the step since the last frame drawn (0 in a
+/// still).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LevelMoment {
+    pub time: f32,
+    pub dt: f32,
+}
+
+impl LevelMoment {
+    /// A still at `time`: nothing steps.
+    pub fn still(time: f32) -> Self {
+        Self { time, dt: 0.0 }
+    }
+}
+
+/// The live view's clock: the level's time, advanced by the host's frame
+/// time while running, each step at most [`LEVEL_CLOCK_MAX_STEP`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LevelClock {
+    /// Seconds the level has run.
+    pub time: f32,
+    /// The host's time at the last tick (egui's `input.time`).
+    last: Option<f64>,
+}
+
+impl LevelClock {
+    /// The moment at the host's time `now`: the step since the last tick
+    /// when `running` (0 the first tick, when paused, or when `now` goes
+    /// back), clamped to [`LEVEL_CLOCK_MAX_STEP`].
+    pub fn tick(&mut self, now: f64, running: bool) -> LevelMoment {
+        let dt = match self.last {
+            Some(last) if running => ((now - last) as f32).clamp(0.0, LEVEL_CLOCK_MAX_STEP),
+            _ => 0.0,
+        };
+        self.last = Some(now);
+        self.time += dt;
+        LevelMoment { time: self.time, dt }
+    }
+}
+
+/// `scene` at `time` seconds: the same meshes, instances, objects and
+/// materials (shared, so the caches see the same meshes), with the view's
+/// time set. The executor writes it to the view header and every layer
+/// reads it per draw (`DrawContext::scene.constants.view.time`).
+pub fn scene_at(scene: &Scene, time: f32) -> Scene {
+    let mut constants = scene.constants.clone();
+    constants.view.time = time;
+    Scene {
+        meshes: scene.meshes.clone(),
+        instances: scene.instances.clone(),
+        objects: scene.objects.clone(),
+        materials: scene.materials.iter().map(|m| MaterialEntry { passes: Arc::clone(&m.passes) }).collect(),
+        constants,
+        bounds: scene.bounds,
+    }
+}
+
+/// Whether the level's picture changes with time in `colour`: the game
+/// frame of a level with one (every game's carries some animated layer:
+/// water, sky, wind, scrolling textures, particles). The debug colourings
+/// are still.
+pub fn level_animates(scene: &LevelScene, colour: DebugColour) -> bool {
+    colour == DebugColour::Game
+        && (scene.halo3.is_some() || scene.reach.is_some() || scene.halo4.is_some() || scene.halo2.is_some() || scene.ce.is_some())
+}
+
+/// Run the level's stepped layers to `moment` as seen from `camera` in a
+/// `size` pixel view (call after [`visible_level`], each frame drawn):
+/// Halo 3's light functions take the moment's time and its patchy fog
+/// drifts by the moment's step; every game's kept particle sets (effect
+/// scenery, Halo 3's weather) run to `STILL_TIME` + time, so time 0 is the
+/// still's moment and changes nothing. A still ([`LevelMoment::still`])
+/// steps nothing that is not a function of its time.
+pub fn advance_level(scene: &LevelScene, camera: &FreeCamera, size: [u32; 2], moment: LevelMoment) {
+    let eye = [camera.position.x, camera.position.y, camera.position.z];
+    let mut feeds = Vec::new();
+    if let Some(halo3) = &scene.halo3 {
+        halo3.state.set_frame_time(moment.time);
+        if moment.dt > 0.0 {
+            halo3.frame.update_at(&halo3.state, &camera.view(size), moment.dt);
+        }
+        if let Some(effects) = &halo3.frame.effects {
+            feeds.extend(effects.feeds.iter());
+        }
+    }
+    if let Some(halo4) = &scene.halo4
+        && let Some(effects) = &halo4.effects
+    {
+        feeds.extend(effects.layer.feeds.iter());
+    }
+    if let Some(halo2) = &scene.halo2 {
+        feeds.extend(halo2.effect_feeds.iter());
+    }
+    if let Some(reach) = &scene.reach {
+        feeds.extend(reach.effect_feeds.iter());
+    }
+    let particles = STILL_TIME + moment.time;
+    for feed in feeds {
+        feed.advance_to(particles, eye);
+    }
 }
 
 fn walk_level(
@@ -456,7 +577,9 @@ pub fn engine_point(p: [f32; 3]) -> RealPoint3d {
 /// `BABOON_LEVEL_SHOT=<game id>:<scenario path>` (for example
 /// `Halo3:levels\multi\riverworld\riverworld`), the camera from
 /// `BABOON_LEVEL_CAMERA=x,y,z,yaw,pitch` (else the level's starting camera),
-/// written upright to `BABOON_LEVEL_OUT` (a PNG path). Skips without them.
+/// at the moment `BABOON_LEVEL_TIME` (seconds on the level's clock, a still:
+/// 0 when unset), written upright to `BABOON_LEVEL_OUT` (a PNG path). Skips
+/// without them.
 #[cfg(all(test, target_os = "macos"))]
 mod level_shot {
     use super::*;
@@ -500,14 +623,48 @@ mod level_shot {
         let mut state = CameraClusterState::default();
         let all = std::env::var("BABOON_LEVEL_ALL").is_ok_and(|v| v == "1");
         let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, all, &mut state);
-        let frame = loaded.scene.frame(DebugColour::Game);
+        let time: f32 = std::env::var("BABOON_LEVEL_TIME").ok().map_or(0.0, |t| t.trim().parse().expect("BABOON_LEVEL_TIME: seconds"));
+        advance_level(&loaded.scene, &camera, SIZE, LevelMoment::still(time));
+        let timed = scene_at(&loaded.scene.scene, time);
+        println!("time {time} s");
+        let mut frame = loaded.scene.frame(DebugColour::Game);
+        if std::env::var("BABOON_LEVEL_RED_CLEAR").is_ok_and(|v| v == "1") {
+            for stage in frame.stages.iter_mut().filter(|s| s.name.ends_with(" clear")) {
+                if let Some(clear) = stage.clear.as_mut() {
+                    clear.color = Some([1.0, 0.0, 0.0, 1.0]);
+                }
+            }
+        }
+        if let Ok(names) = std::env::var("BABOON_LEVEL_DROP") {
+            frame.stages.retain(|s| !names.split(',').any(|n| s.name == n));
+        }
+        for stage in &frame.stages {
+            println!("stage {:?} {:?} tags {:?} entry {:?}", stage.name, stage.kind, stage.select.tags, stage.entry.0);
+        }
+        let sky = visible.visible.instances.iter().filter(|(i, _)| loaded.scene.scene.instances[*i as usize].tags.intersects(crate::app::model_preview::next::scene::DrawableTags::SKY)).count();
+        let skies = loaded.scene.scene.instances.iter().filter(|i| i.tags.intersects(crate::app::model_preview::next::scene::DrawableTags::SKY)).count();
+        println!("sky instances: {sky} visible of {skies}");
+        if let Some(halo3) = &loaded.scene.halo3 {
+            println!("halo3 frame skies {:?}, view sky {:?}, scenario skies {}", halo3.frame.skies, halo3.state.view().sky, loaded.level.scenario.skies.len());
+            println!("attached to sky 0: {:?}", loaded.level.portals.clusters_attached_to_sky(0));
+            println!("visible clusters: {:?}", visible.clusters);
+            for bsp in &loaded.level.bsps {
+                let n = bsp.structure.clusters.len() as u16;
+                let row: Vec<Option<i16>> = (0..n).map(|c| loaded.level.portals.visible_sky(ClusterReference { bsp: bsp.index, cluster: c })).collect();
+                println!("bsp {:?} visible_sky per cluster: {:?}", bsp.index, row);
+            }
+            println!("zone set pvs present: {}", loaded.level.portals.zone_set_pvs.is_some());
+            for (i, inst) in loaded.scene.scene.instances.iter().enumerate().filter(|(_, i)| i.tags.intersects(crate::app::model_preview::next::scene::DrawableTags::SKY)) {
+                println!("  sky instance {i}: tags {:?}, visible {}", inst.tags, visible.visible.instances.iter().any(|(v, _)| *v as usize == i));
+            }
+        }
         let view = camera.view(SIZE);
         let targets = SceneTargets::new(&gpu, SIZE);
         let mut caches = ResourceCaches::new(&gpu, Budget::default());
         let mut stats = Default::default();
         for _ in 0..60 {
             let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("level shot") });
-            stats = run_frame(&gpu, &frame, &loaded.scene.scene, &visible.visible, &mut caches, &view, &mut encoder, &targets);
+            stats = run_frame(&gpu, &frame, &timed, &visible.visible, &mut caches, &view, &mut encoder, &targets);
             gpu.queue.submit([encoder.finish()]);
             caches.end_frame();
             if stats.draws_waiting == 0 && caches.pipelines.pending() == 0 {
@@ -516,6 +673,13 @@ mod level_shot {
             caches.pipelines.wait_idle();
         }
         println!("{} draws, {} waiting, {} failed, {} without pass, {} missing textures, errors {:?}", stats.draws, stats.draws_waiting, stats.pipelines_failed, stats.parts_without_pass, stats.missing_textures, stats.errors);
+        // What each missing texture is (the stand-in took its place): the
+        // textures the cache could not make, with why.
+        let mut failed: Vec<String> = caches.textures.failed.iter().map(|(key, why)| format!("{} #{}: {why}", key.tag, key.image)).collect();
+        failed.sort();
+        for line in &failed {
+            println!("texture failed: {line}");
+        }
         let pixels = read_back_rgba8(&gpu, &targets.ldr);
         let row = SIZE[0] as usize * 4;
         let upright: Vec<u8> = pixels.chunks_exact(row).rev().flatten().copied().collect();
@@ -524,9 +688,164 @@ mod level_shot {
     }
 }
 
+/// The live view's time reaches the level's picture (the user's case:
+/// riverworld's water held still in the app): drawn through the app's path
+/// (`visible_level`, `advance_level`, `scene_at`, the executor), the water
+/// moves between two moments where the same frames without the water do
+/// not, and one moment drawn twice is the same picture.
+#[cfg(test)]
+mod level_time {
+    use super::*;
+    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use crate::app::model_preview::next::gpu::SceneTargets;
+    use crate::app::model_preview::next::harness::shot::shoot_into;
+    use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
+    use crate::app::model_preview::next::stages::run_frame;
+    use crate::core::game::GameId;
+
+    const SIZE: [u32; 2] = [480, 270];
+    const SCENARIO: &str = "levels\\multi\\riverworld\\riverworld";
+
+    /// `loaded` from `camera` at the still `time`, the visible instances
+    /// `keep` keeps, drawn until every pipeline is built.
+    fn shoot_at(loaded: &LoadedLevel, gpu: &crate::app::model_preview::next::gpu::Gpu, caches: &mut ResourceCaches, camera: &FreeCamera, time: f32, keep: &dyn Fn(u32) -> bool) -> Vec<u8> {
+        let mut walk = CameraClusterState::default();
+        let mut visible = visible_level(&loaded.level, &loaded.scene, camera, SIZE, true, &mut walk);
+        advance_level(&loaded.scene, camera, SIZE, LevelMoment::still(time));
+        let scene = scene_at(&loaded.scene.scene, time);
+        let frame = loaded.scene.frame(DebugColour::Game);
+        visible.visible.instances.retain(|(i, _)| keep(*i));
+        let view = camera.view(SIZE);
+        let targets = SceneTargets::new(gpu, SIZE);
+        let mut last = Vec::new();
+        for _ in 0..12 {
+            let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, &frame, &scene, &visible.visible, caches, &view, encoder, &targets));
+            last = shot.ldr;
+            if shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0 {
+                break;
+            }
+            caches.pipelines.wait_idle();
+        }
+        last
+    }
+
+    fn pixels(a: &[u8]) -> Vec<[u8; 4]> {
+        a.as_chunks::<4>().0.to_vec()
+    }
+
+    #[test]
+    fn riverworld_water_moves_with_the_level_clock() {
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("levels/multi/riverworld/riverworld.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("riverworld_water_moves_with_the_level_clock") else { return };
+        let request = LevelRequest {
+            tags_root: tags,
+            game: GameId::Halo3,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: SCENARIO.to_owned(),
+            document: None,
+            selection: None,
+        };
+        let loaded = load_level(request).expect("riverworld loads");
+        let scene = &loaded.scene.scene;
+        let water: Vec<u32> = (0..scene.instances.len() as u32).filter(|&i| scene.instances[i as usize].tags.intersects(DrawableTags::WATER)).collect();
+        println!("riverworld: {} water instances of {}", water.len(), scene.instances.len());
+        assert!(!water.is_empty(), "riverworld has water");
+        assert!(level_animates(&loaded.scene, DebugColour::Game) && !level_animates(&loaded.scene, DebugColour::Cluster));
+        // Cameras over the first water instances: their transform's place
+        // and their bounds' centre, 6 units back along −x and 1.5 up.
+        let camera_at = |at: [f32; 3]| FreeCamera { position: engine_point([at[0] - 6.0, at[1], at[2] + 1.5]), yaw: 0.0, pitch: -0.24, fov_y: 1.2, speed: 1.0 };
+        let mut cameras = Vec::new();
+        for &i in water.iter().take(3) {
+            let instance = &scene.instances[i as usize];
+            let t = instance.transform;
+            cameras.push(camera_at([t[9], t[10], t[11]]));
+            cameras.push(camera_at(scene.meshes[instance.mesh.0 as usize].desc.bounds.transformed(&instance.transform).center()));
+        }
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        let (early, late) = (0.0, 2.5);
+        let mut best = 0;
+        for camera in &cameras {
+            let all = |_: u32| true;
+            let dry = |i: u32| !water.contains(&i);
+            // In time order, so the particles only run forward.
+            let a = pixels(&shoot_at(&loaded, gpu, &mut caches, camera, early, &all));
+            let a_dry = pixels(&shoot_at(&loaded, gpu, &mut caches, camera, early, &dry));
+            let b = pixels(&shoot_at(&loaded, gpu, &mut caches, camera, late, &all));
+            let again = pixels(&shoot_at(&loaded, gpu, &mut caches, camera, late, &all));
+            let b_dry = pixels(&shoot_at(&loaded, gpu, &mut caches, camera, late, &dry));
+            let moved = a.iter().zip(&b).filter(|(x, y)| x != y).count();
+            let dry_moved = a_dry.iter().zip(&b_dry).filter(|(x, y)| x != y).count();
+            // Pixels the water moves: they change over time with the water
+            // and hold without it.
+            let water_moved = (0..a.len()).filter(|&k| a[k] != b[k] && a_dry[k] == b_dry[k]).count();
+            let control = b.iter().zip(&again).filter(|(x, y)| x != y).count();
+            println!("  camera {:?}: {moved} px move from {early} s to {late} s, {dry_moved} without the water, {water_moved} by the water; the same moment twice {control} px", camera.position);
+            assert!(control <= 4, "one moment drawn twice must agree ({control} px; the level gates allow 4)");
+            best = best.max(water_moved);
+        }
+        assert!(best >= 100, "riverworld's water does not move with the level clock (best {best} px)");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The clock runs by the host's steps while running, at most
+    /// [`LEVEL_CLOCK_MAX_STEP`] at once, and holds when paused, on its first
+    /// tick and when the host's time goes back.
+    #[test]
+    fn the_level_clock_steps_by_the_host_and_holds_when_paused() {
+        let mut clock = LevelClock::default();
+        assert_eq!(clock.tick(10.0, true), LevelMoment { time: 0.0, dt: 0.0 }, "the first tick starts the clock");
+        let m = clock.tick(10.1, true);
+        assert!((m.dt - 0.1).abs() < 1e-6 && (m.time - 0.1).abs() < 1e-6, "{m:?}");
+        let held = clock.tick(11.0, false);
+        assert_eq!(held.dt, 0.0, "paused: no step");
+        assert!((held.time - 0.1).abs() < 1e-6);
+        // Resumed: the step is from the paused tick, not the last running one.
+        let resumed = clock.tick(11.05, true);
+        assert!((resumed.dt - 0.05).abs() < 1e-5, "{resumed:?}");
+        let long = clock.tick(100.0, true);
+        assert_eq!(long.dt, LEVEL_CLOCK_MAX_STEP, "a long pause steps at most the cap");
+        assert_eq!(clock.tick(50.0, true).dt, 0.0, "time going back steps nothing");
+        assert_eq!(LevelMoment::still(3.0), LevelMoment { time: 3.0, dt: 0.0 });
+    }
+
+    /// The scene at a time shares the level's meshes and materials and sets
+    /// only the view's time; the level's own is untouched.
+    #[test]
+    fn a_scene_at_a_time_differs_only_in_its_time() {
+        use crate::app::model_preview::next::scene::PickId;
+        let scene = Scene {
+            meshes: vec![unit_mesh()],
+            instances: vec![placed([1.0, 2.0, 3.0], DrawableTags::STRUCTURE, PickId::NONE, Some((0, 1)))],
+            ..Scene::default()
+        };
+        let later = scene_at(&scene, 4.5);
+        assert_eq!(later.constants.view.time, 4.5);
+        assert_eq!(scene.constants.view.time, 0.0, "the level's own scene keeps its moment");
+        assert_eq!(later.constants.view.exposure, scene.constants.view.exposure);
+        assert!(Arc::ptr_eq(&later.meshes[0].desc.vertices, &scene.meshes[0].desc.vertices), "the meshes are shared (the caches key them by address)");
+        assert_eq!(later.instances.len(), 1);
+        assert_eq!(later.instances[0].transform, scene.instances[0].transform);
+        // Control: two times give two view times.
+        assert_ne!(scene_at(&scene, 1.0).constants.view.time, scene_at(&scene, 2.0).constants.view.time);
+    }
+
+    /// A level with no game frame, and every debug colouring, is still.
+    #[test]
+    fn debug_colourings_and_frameless_levels_do_not_animate() {
+        let scene = door_scene(Scene::default());
+        for colour in DebugColour::ALL {
+            assert!(!level_animates(&scene, colour), "{colour:?}");
+        }
+    }
 
     #[test]
     fn each_colouring_is_its_own_plain_entry() {

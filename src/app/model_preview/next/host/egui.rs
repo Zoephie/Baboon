@@ -37,8 +37,9 @@ use crate::app::model_preview::next::gpu::{
 };
 use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
 use crate::app::model_preview::next::camera::FreeCamera;
+use crate::app::model_preview::next::level::debug_frame::scene_at;
 use crate::app::model_preview::next::level::scene_build::LevelScene;
-use crate::app::model_preview::next::scene::VisibleSet;
+use crate::app::model_preview::next::scene::{Scene, VisibleSet};
 use crate::app::model_preview::next::stages::{FrameDesc, FrameStats, run_frame};
 use super::object_view::{ObjectFrame, draw_object};
 
@@ -89,12 +90,33 @@ pub struct ViewCallback {
 }
 
 /// A level's frame for one view: its scene, the frame as data, what the
-/// camera sees, and the camera (viewed at the view's target size).
+/// camera sees, the camera (viewed at the view's target size) and the
+/// moment drawn.
 pub struct LevelFrame {
     pub scene: Arc<LevelScene>,
     pub frame: FrameDesc,
     pub visible: VisibleSet,
     pub camera: FreeCamera,
+    /// The level's time, seconds (the live view's clock,
+    /// `debug_frame::LevelClock`; a still's fixed moment): the scene's view
+    /// time the executor draws with ([`timed_scene`]).
+    pub time: f32,
+}
+
+/// The scene `level` draws at its moment: the level's own while its time is
+/// the moment's, else `held`, the view's copy of it ([`scene_at`], made once
+/// per level, its meshes and materials shared), its view time set.
+fn timed_scene<'a>(held: &'a mut Option<(Arc<LevelScene>, Scene)>, level: &'a LevelFrame) -> &'a Scene {
+    let own = &level.scene.scene;
+    if own.constants.view.time == level.time {
+        return own;
+    }
+    match held {
+        Some((scene, copy)) if Arc::ptr_eq(scene, &level.scene) => copy.constants.view.time = level.time,
+        _ => *held = Some((Arc::clone(&level.scene), scene_at(own, level.time))),
+    }
+    let held: &'a Option<(Arc<LevelScene>, Scene)> = held;
+    held.as_ref().map_or(own, |(_, copy)| copy)
 }
 
 impl CallbackTrait for ViewCallback {
@@ -132,6 +154,8 @@ struct ViewTargets {
     tonemap_group: wgpu::BindGroup,
     blit_group: wgpu::BindGroup,
     last_frame: u64,
+    /// The level it last drew and its copy at a moment ([`timed_scene`]).
+    timed: Option<(Arc<LevelScene>, Scene)>,
 }
 
 /// The viewport's shaders, layouts and pipelines.
@@ -588,6 +612,7 @@ impl ViewportResources {
             tonemap_group,
             blit_group,
             last_frame: 0,
+            timed: None,
         }
     }
 
@@ -606,12 +631,16 @@ impl ViewportResources {
             if self.level_failure.is_some() {
                 return;
             }
+            let Some(view) = self.views.get_mut(&call.view) else {
+                return;
+            };
             let gpu = &self.gpu;
             let caches = self.caches.get_or_insert_with(|| ResourceCaches::new(gpu, Budget::default()));
             let camera_view = level.camera.view(view.targets.size);
+            let scene = timed_scene(&mut view.timed, level);
             let targets = &view.targets;
             let drawn = with_error_scope(gpu, || {
-                run_frame(gpu, &level.frame, &level.scene.scene, &level.visible, caches, &camera_view, encoder, targets)
+                run_frame(gpu, &level.frame, scene, &level.visible, caches, &camera_view, encoder, targets)
             });
             match drawn {
                 Ok(stats) => {
@@ -789,6 +818,61 @@ mod tests {
     fn scene_uniforms_are_the_size_the_layout_declares() {
         let uniforms = SceneUniforms { view_proj: [0.0; 16], eye: [0.0; 4], light: [0.0; 4] };
         assert_eq!(uniforms.bytes().len() as u64, SCENE_UNIFORM_BYTES);
+    }
+
+    fn level(time: f32) -> Arc<LevelScene> {
+        use crate::app::model_preview::next::level::debug_frame::LevelWalk;
+        let mut scene = Scene::default();
+        scene.constants.view.time = time;
+        Arc::new(LevelScene {
+            scene,
+            meshes: Vec::new(),
+            origins: Vec::new(),
+            material_base: Vec::new(),
+            cluster_counts: Vec::new(),
+            bucket_instances: Default::default(),
+            halo3: None,
+            reach: None,
+            halo4: None,
+            halo2: None,
+            ce: None,
+            walk: LevelWalk::default(),
+        })
+    }
+
+    fn frame_at(scene: &Arc<LevelScene>, time: f32) -> LevelFrame {
+        LevelFrame {
+            scene: Arc::clone(scene),
+            frame: crate::app::model_preview::next::level::debug_frame::debug_frame(Default::default()),
+            visible: VisibleSet::default(),
+            camera: FreeCamera::default(),
+            time,
+        }
+    }
+
+    /// The level's own scene draws at its own time (no copy); another time
+    /// draws the view's copy with that time, kept and retimed while the
+    /// level stays, made again for a new level.
+    #[test]
+    fn a_level_draws_at_its_moment() {
+        let first = level(0.0);
+        let mut held = None;
+        let own = frame_at(&first, 0.0);
+        assert!(std::ptr::eq(timed_scene(&mut held, &own), &first.scene), "time 0: the level's own scene");
+        assert!(held.is_none(), "no copy at the level's own time");
+        let later = frame_at(&first, 2.5);
+        assert_eq!(timed_scene(&mut held, &later).constants.view.time, 2.5);
+        let copy = held.as_ref().map(|(_, s)| s as *const Scene).expect("a copy");
+        assert_eq!(first.scene.constants.view.time, 0.0, "the level itself is untouched");
+        let again = frame_at(&first, 4.0);
+        let drawn = timed_scene(&mut held, &again);
+        assert_eq!(drawn.constants.view.time, 4.0);
+        assert!(std::ptr::eq(drawn, copy), "the same level keeps its copy");
+        // Control: a new level makes a new copy at its own moment.
+        let second = level(0.0);
+        let other = frame_at(&second, 4.0);
+        assert_eq!(timed_scene(&mut held, &other).constants.view.time, 4.0);
+        assert!(held.as_ref().is_some_and(|(scene, _)| Arc::ptr_eq(scene, &second)));
     }
 
     #[test]

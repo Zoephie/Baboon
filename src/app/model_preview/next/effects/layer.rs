@@ -189,6 +189,19 @@ impl SetFeed {
         with(&mut state.set)
     }
 
+    /// Run the set to `time` seen from `eye` (world space) and drop the
+    /// quads kept for the last view, so the next view builds them again (the
+    /// live level clock, `debug_frame::advance_level`). A time the set is
+    /// already at changes nothing.
+    pub(in crate::app::model_preview) fn advance_to(&self, time: f32, eye: [f32; 3]) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.set.time() == time {
+            return;
+        }
+        state.set.advance_to(time, eye);
+        state.view = None;
+    }
+
     /// Triangles drawn at the last view.
     pub fn triangles(&self) -> usize {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).counts.1

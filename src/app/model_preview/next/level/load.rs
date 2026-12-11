@@ -389,6 +389,7 @@ mod tests {
                 frame: loaded.scene.frame(colour),
                 visible: visible.clone(),
                 camera,
+                time: 0.0,
             }),
         };
         // Pipelines build on workers, and a frame drawn while one builds
@@ -826,7 +827,7 @@ mod tests {
         // the picture; at least one must. Leaving them out removes every
         // OBJECT instance from the culled set (asserted).
         let (mut camera, mut visible, mut with_objects) = object_view.expect("the object view");
-        let candidates: Vec<usize> = scene.instances.iter().enumerate().filter(|(_, i)| i.tags.intersects(DrawableTags::OBJECT)).map(|(k, _)| k).collect();
+        let candidates: Vec<usize> = scene.instances.iter().enumerate().filter(|(_, i)| i.tags.intersects(DrawableTags::OBJECT) && !i.tags.intersects(DrawableTags::SKY)).map(|(k, _)| k).collect();
         let mut differing = 0;
         for (tried, &index) in candidates.iter().step_by((candidates.len() / 8).max(1)).take(8).enumerate() {
             if tried > 0 {
@@ -837,10 +838,11 @@ mod tests {
                 frame_nr += 1;
             }
             let objects_out = VisibleSet {
-                instances: visible.instances.iter().copied().filter(|&(i, _)| !scene.instances[i as usize].tags.intersects(DrawableTags::OBJECT)).collect(),
+                // The sky is OBJECT-tagged too (it draws as a rigid object); it stays.
+                instances: visible.instances.iter().copied().filter(|&(i, _)| { let tags = scene.instances[i as usize].tags; !tags.intersects(DrawableTags::OBJECT) || tags.intersects(DrawableTags::SKY) }).collect(),
                 objects: Vec::new(),
             };
-            assert!(objects_out.instances.iter().all(|&(i, _)| !scene.instances[i as usize].tags.intersects(DrawableTags::OBJECT)));
+            assert!(objects_out.instances.iter().all(|&(i, _)| { let tags = scene.instances[i as usize].tags; !tags.intersects(DrawableTags::OBJECT) || tags.intersects(DrawableTags::SKY) }));
             let removed = visible.instances.len() - objects_out.instances.len();
             let without = draw_visible(&gpu, &mut resources, &loaded, camera, &objects_out, frame_nr, DebugColour::Game);
             frame_nr += 1;

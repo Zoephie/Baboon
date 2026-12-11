@@ -11,6 +11,13 @@
 //!   portal walk reaches; a click names the cluster, instance and part
 //!   under it. While the level loads, or when it could not, the view shows
 //!   the synthetic scene under a note.
+//! - Time: the view runs the level on its own clock (`LevelClock`, ticked by
+//!   egui's frame time while Animate is on) and hands each frame its moment,
+//!   so water, skies, wind, scrolling textures, patchy fog and particles
+//!   move. It asks for the next frame only while it is drawn, its level
+//!   animates in the colouring shown and Animate is on (at the display's rate
+//!   while the window has focus, ten a second without), so a hidden panel, a
+//!   debug colouring or a paused clock repaints nothing.
 //! - Any other previewable tab never comes here: `layout.rs` sends only
 //!   scenarios, and draws every other tag in the GL preview's own panel with
 //!   its picture from `object_view` (SW-1). One that came anyway (a caller
@@ -27,10 +34,11 @@ use blam_tags::game::GameId;
 use blam_sim::scenario::scenario_constants::LevelFamily;
 use eframe::egui;
 
+use super::egui::LevelFrame;
 use super::state::{host, with_tab_state};
 use super::viewport::{add_level_callback, click_ndc, draw_viewport, fly_from_input, level_response, size_px};
 use crate::app::model_preview::next::level::debug_frame::{
-    DebugColour, VisibleLevel, camera_ray, visible_level,
+    DebugColour, LevelClock, VisibleLevel, advance_level, camera_ray, level_animates, visible_level,
 };
 use crate::app::model_preview::next::camera::FreeCamera;
 use crate::app::model_preview::next::level::load::{LevelJob, LevelRequest, LoadedLevel, load_level_job};
@@ -44,6 +52,8 @@ const MIN_PANEL_HEIGHT: f32 = 360.0;
 const PIPELINE_SETTLE_SECONDS: f64 = 4.0;
 /// The height of the card over the level view.
 const CARD_HEIGHT: f32 = 28.0;
+/// How often an animating level repaints while the window has no focus.
+const UNFOCUSED_REPAINT: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// What a tab not yet on the new renderer shows.
 pub const NOT_YET_NOTE: &str = "This tag is not on the new renderer yet.";
@@ -106,6 +116,10 @@ pub struct LevelViewInner {
     pub picked: Option<Picked>,
     /// When the loaded level was first shown (egui time), by level.
     shown_since: Option<(u64, f64)>,
+    /// The level's clock (module doc), restarted for each level loaded.
+    pub clock: LevelClock,
+    /// Animate off: the clock holds its moment.
+    pub paused: bool,
 }
 
 /// [`LevelViewInner`] shared, for egui memory.
@@ -129,6 +143,7 @@ impl LevelViewInner {
                 self.picked = None;
                 self.visible = None;
                 self.cluster_state = CameraClusterState::default();
+                self.clock = LevelClock::default();
             }
             Err(error) => self.error = Some(error),
         }
@@ -258,6 +273,9 @@ fn draw_card(ui: &mut egui::Ui, card: egui::Rect, inner: &mut LevelViewInner) ->
                 });
             inner.colour = colour;
             ui.baboon_checkbox(&mut inner.all_clusters, "All clusters");
+            let mut animate = !inner.paused;
+            ui.baboon_checkbox(&mut animate, "Animate");
+            inner.paused = !animate;
             let status = status_text(inner);
             ui.label(egui::RichText::new(status).weak());
         });
@@ -350,7 +368,20 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, loaded: &Arc<
         inner.visible = Some((key, Arc::new(visible)));
     }
     let Some((_, visible)) = inner.visible.clone() else { return };
-    add_level_callback(ui, rect, response.id.value(), camera, Arc::clone(&loaded.scene), visible.visible.clone(), inner.colour);
+    // The level's moment: its clock runs while it animates and Animate is
+    // on, and the next frame is asked for only then.
+    let animates = level_animates(&loaded.scene, inner.colour) && !inner.paused;
+    let moment = inner.clock.tick(now, animates);
+    advance_level(&loaded.scene, &camera, size, moment);
+    if animates {
+        if ui.input(|input| input.focused) {
+            ui.ctx().request_repaint();
+        } else {
+            ui.ctx().request_repaint_after(UNFOCUSED_REPAINT);
+        }
+    }
+    let level = LevelFrame { frame: loaded.scene.frame(inner.colour), scene: Arc::clone(&loaded.scene), visible: visible.visible.clone(), camera, time: moment.time };
+    add_level_callback(ui, rect, response.id.value(), level);
     if let Some(ndc) = click_ndc(&response, rect) {
         let (origin, direction) = camera_ray(&camera, size, ndc);
         inner.picked = pick(&loaded.scene, &visible.instance_indices(), origin, direction);
