@@ -94,7 +94,10 @@ pub(crate) fn read_h2_hud_definition(tag: &TagFile) -> HudDefinition {
                 source: ("text widgets", index),
                 base: read_base(widget, false),
                 kind: WidgetKind::Text {
-                    font: 0,
+                    // The engine's font slot, a line of `font_table.txt`:
+                    // `default` is the full screen HUD message font (6),
+                    // `number font` the HUD number font (8).
+                    font: if enum_name(widget, "fullscreen font index") == "number font" { 8 } else { 6 },
                     input: widget.read_string_id("string").unwrap_or_default(),
                     format: TextFormat { number: has_flag(widget, "flags", "string is a number"), ..TextFormat::default() },
                 },
@@ -108,17 +111,28 @@ pub(crate) fn read_h2_hud_definition(tag: &TagFile) -> HudDefinition {
 /// registration point: their offset is where their string starts.
 fn read_base(widget: TagStruct<'_>, registered: bool) -> Base {
     let anchor = enum_name(widget, "anchor");
+    // A text widget's justification is where its offset holds it: its
+    // top left, top middle or top right.
+    let justified = match enum_name(widget, "justification").as_str() {
+        "center" => [0.0, -1.0],
+        "right" => [1.0, -1.0],
+        _ => [-1.0, -1.0],
+    };
     let placements = MODES
         .iter()
         .enumerate()
         .map(|(index, (mode, modes))| {
-            let registration = if registered { point(widget, &format!("{mode} registration point")) } else { [0.0, 0.0] };
+            // A share of the sprite from its top left, where Reach's origin
+            // runs -1 to 1.
+            let origin = if registered {
+                point(widget, &format!("{mode} registration point")).map(|share| share * 2.0 - 1.0)
+            } else {
+                justified
+            };
             Placement {
                 modes: *modes,
                 anchor: anchor.clone(),
-                // A share of the sprite from its top left, where Reach's
-                // origin runs -1 to 1.
-                origin: registration.map(|share| share * 2.0 - 1.0),
+                origin,
                 offset: point(widget, &format!("{mode} offset")),
                 scale: [0.0, 0.0],
                 index,
@@ -128,8 +142,14 @@ fn read_base(widget: TagStruct<'_>, registered: bool) -> Base {
             }
         })
         .collect();
+    // The game values its inputs 1 and 2 read (`hud_input1`, `hud_input2`).
+    let input = |field: &str| {
+        let name = enum_name(unnamed_holding(widget, "input 1").unwrap_or(widget), field);
+        if name.starts_with("BASIC zero") || name.is_empty() { "zero".to_owned() } else { name }
+    };
     Base {
         name: widget.read_string_id("name").unwrap_or_default(),
+        external_inputs: [input("input 1"), input("input 2")],
         flat: true,
         h2_shader: ref_path(widget, "shader"),
         states: read_states(widget),
@@ -143,11 +163,7 @@ fn read_base(widget: TagStruct<'_>, registered: bool) -> Base {
 fn read_states(widget: TagStruct<'_>) -> States {
     let mut states = States::default();
     let mut hidden = Vec::new();
-    // They sit in the widget's unnamed state struct.
-    let holder = widget.fields().find_map(|field| {
-        field.as_struct().filter(|inner| inner.fields().any(|field| field.name().starts_with("[Y]")))
-    });
-    let holder = holder.unwrap_or(widget);
+    let holder = unnamed_holding(widget, "[Y]").unwrap_or(widget);
     for field in holder.fields() {
         // The `[Y]` and `[N]` marks are cut from the names as shown.
         let name = field.name();
@@ -169,6 +185,14 @@ fn read_states(widget: TagStruct<'_>) -> States {
         states.hidden.push(hidden);
     }
     states
+}
+
+/// The widget's unnamed struct with a field whose name starts `start`:
+/// one holds its inputs, the next its `[Y]` and `[N]` words.
+fn unnamed_holding<'a>(widget: TagStruct<'a>, start: &str) -> Option<TagStruct<'a>> {
+    widget.fields().find_map(|field| {
+        field.as_struct().filter(|inner| inner.fields().any(|field| field.name().starts_with(start)))
+    })
 }
 
 /// A `point_2d` or `real_point_2d` field.

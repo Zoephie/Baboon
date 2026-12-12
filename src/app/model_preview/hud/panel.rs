@@ -14,7 +14,7 @@ use crate::core::document::ContentStamp;
 
 use super::drag::{AlignTarget, Drag, DragKind, Guide, Hang};
 use super::layout::{
-    GameStates, Motion, MOST_GRENADES, SNAP_ANCHORS, Values, anchor_point, default_states, group_point, is_count, layer_states,
+    GameStates, Motion, SNAP_ANCHORS, Values, anchor_point, default_states, group_point, is_count, layer_states,
     missing, placement_for, safe_area, shows,
 };
 use super::read::{HudDefinition, HudGlobals, Layer, Placement, ScreenMode, WidgetKind, read_hud_definition, read_hud_globals};
@@ -1215,6 +1215,16 @@ fn write_texts(built: &mut Built, values: &Values) -> HashMap<(usize, usize), Wi
             let WidgetKind::Text { font, input, format } = &widget.kind else {
                 continue;
             };
+            // Halo 2's: `hud_input1` or `2`, its input's game value.
+            if let Some(slot) = input.strip_prefix("hud_input").and_then(|slot| slot.parse::<usize>().ok()) {
+                let value = values.of(&widget.base).get(slot.wrapping_sub(1)).copied().unwrap_or(0.0);
+                let string = if format.number { format!("{}", value.round() as i64) } else { String::new() };
+                let text = &built.text;
+                if let Some(image) = built.written.entry((*font, string)).or_insert_with_key(|(font, string)| text.image(*font, string)) {
+                    texts.insert((collection_index, widget_index), image.clone());
+                }
+                continue;
+            }
             let render = widget.base.render.as_ref().unwrap_or(&no_render);
             // `chud_out_a` to `_f`: which scalar output a number shows.
             let output = input.strip_prefix("chud_out_").and_then(|letter| letter.bytes().next()).map_or(0, |letter| {
@@ -2389,7 +2399,7 @@ fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {
             }
             ui.spacing_mut().slider_width = (ui.available_width() - 56.0).max(60.0);
             let slider = if is_count(input) {
-                egui::Slider::new(&mut value, 0.0..=MOST_GRENADES).step_by(1.0).fixed_decimals(0)
+                egui::Slider::new(&mut value, 0.0..=super::layout::most_of(input)).step_by(1.0).fixed_decimals(0)
             } else {
                 egui::Slider::new(&mut value, 0.0..=1.0).fixed_decimals(2)
             };

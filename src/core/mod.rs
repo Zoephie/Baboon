@@ -10,6 +10,7 @@ pub(crate) mod color;
 pub(crate) mod created_tags;
 pub(crate) mod document;
 pub(crate) mod font_package;
+pub(crate) mod h2_font;
 pub(crate) mod format;
 pub(crate) mod fs_atomic;
 pub(crate) mod folder_merge;

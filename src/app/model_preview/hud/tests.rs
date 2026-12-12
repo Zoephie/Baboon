@@ -351,3 +351,17 @@ fn halo_2s_master_chief_hud_reads_and_lays_out() {
     );
     assert!(laid_out.len() >= 4, "{} widgets drawn", laid_out.len());
 }
+
+/// Halo 2's font files decode, and its HUD numbers draw in them.
+#[test]
+fn halo_2s_fonts_read_their_glyphs() {
+    let Ok(tags) = std::env::var("BLAM_TEST_H2EK") else { return };
+    let root = std::path::Path::new(&tags).parent().expect("the kit's root").to_path_buf();
+    let font = crate::core::h2_font::H2Font::load(&root, 0).expect("font slot 0 loads");
+    for digit in '0'..='9' {
+        let glyph = font.glyph(digit).expect("every digit has a glyph");
+        assert_eq!(glyph.rgba.len(), glyph.width * glyph.height * 4);
+        assert!(glyph.rgba.chunks(4).any(|texel| texel[3] > 200), "{digit} has ink");
+    }
+    assert!(font.glyph('\u{4e00}').is_none(), "a character the font lacks has no glyph");
+}

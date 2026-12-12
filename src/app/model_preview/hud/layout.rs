@@ -349,13 +349,30 @@ impl Values {
 /// Whether an input is a count of things rather than a share from 0 to 1:
 /// a grenade count, which reads as the number of grenades.
 pub(crate) fn is_count(name: &str) -> bool {
-    name.ends_with("grenade count")
+    // Halo 2's grenade counts and rounds.
+    name.ends_with("grenade count") || name.ends_with("gren cnt") || is_rounds(name)
+}
+
+/// Whether an input is Halo 2's count of rounds, loaded or carried.
+pub(crate) fn is_rounds(name: &str) -> bool {
+    matches!(name, "WEAPON clip ammo" | "WEAPON total_ammo")
+}
+
+/// The most a count's slider reaches.
+pub(crate) fn most_of(name: &str) -> f32 {
+    if is_rounds(name) { 999.0 } else { MOST_GRENADES }
 }
 
 /// The most grenades a count's slider reaches.
 pub(crate) const MOST_GRENADES: f32 = 4.0;
 
 pub(crate) fn default_external(name: &str) -> f32 {
+    // A full magazine and its spares, until the weapon says.
+    match name {
+        "WEAPON clip ammo" => return 36.0,
+        "WEAPON total_ammo" => return 108.0,
+        _ => {}
+    }
     // A player starts with two of each grenade.
     if is_count(name) {
         return 2.0;

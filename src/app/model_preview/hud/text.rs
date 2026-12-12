@@ -3,7 +3,8 @@
 //! A text widget names a HUD message (`assault_rifle`, whose text is the
 //! private-use character the weapon's outline is drawn as), or shows a
 //! number the game gives it. The glyphs come from the kit's compiled font
-//! package, `maps\fonts\font_package_x3.bin`.
+//! package, `maps\fonts\font_package_x3.bin`, or for Halo 2 its font
+//! files, `h2_fonts`, drawn a texel to a HUD unit (its screen is 960 high).
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -31,6 +32,8 @@ const NUMBER_CHARACTERS: &str = "0123456789+-.:mx[]";
 struct HudFont {
     info: FontInfo,
     glyphs: HashMap<char, Glyph>,
+    /// How many HUD units a texel covers.
+    units_per_texel: f32,
 }
 
 /// The fonts and HUD messages a HUD's text widgets read, by font id.
@@ -84,6 +87,22 @@ impl HudText {
                 characters.extend(message.chars());
             }
         }
+        if reader.source.game() == Some(crate::core::game::GameId::Halo2) {
+            let fonts = reader.kit_root().map_or_else(HashMap::new, |root| {
+                wanted
+                    .into_iter()
+                    .filter_map(|(slot, characters)| {
+                        let font = crate::core::h2_font::H2Font::load(&root, slot)?;
+                        let glyphs = characters
+                            .into_iter()
+                            .filter_map(|character| Some((character, font.glyph(character)?)))
+                            .collect();
+                        Some((slot, HudFont { info: font.info, glyphs, units_per_texel: 1.0 }))
+                    })
+                    .collect()
+            });
+            return Self { fonts, messages };
+        }
         let Some(package) = reader.kit_root().and_then(|root| {
             FontPackage::load(&root, true).or_else(|| FontPackage::load(&root, false))
         }) else {
@@ -97,7 +116,8 @@ impl HudText {
                     .into_iter()
                     .filter_map(|character| Some((character, package.glyph(index, character)?)))
                     .collect();
-                Some((id, HudFont { info: info.clone(), glyphs }))
+                let units_per_texel = 1.0 / info.scale.max(1) as f32;
+                Some((id, HudFont { info: info.clone(), glyphs, units_per_texel }))
             })
             .collect();
         Self { fonts, messages }
@@ -121,7 +141,7 @@ impl HudText {
         if glyphs.is_empty() {
             return None;
         }
-        let FontInfo { ascent, descent, scale, .. } = font_data.info;
+        let FontInfo { ascent, descent, .. } = font_data.info;
         // The line, grown to take in glyphs that reach past it (an icon
         // can be twice the line's height).
         let mut pen = 0;
@@ -155,7 +175,7 @@ impl HudText {
             }
             pen += glyph.advance;
         }
-        let scale = scale.max(1) as f32;
+        let units = font_data.units_per_texel;
         let image = Image::Flat(TextureImage {
             rgba: Arc::new(rgba),
             width,
@@ -168,8 +188,8 @@ impl HudText {
             key: (format!("<text {font}> {text}"), 0),
             bitmap: (Arc::new(image), ImageTexels::Linear, None),
             uv: [1.0, 1.0, 0.0, 0.0],
-            size: [width as f32 / scale, height as f32 / scale],
-            reach: [width as f32 / scale, height as f32 / scale],
+            size: [width as f32 * units, height as f32 * units],
+            reach: [width as f32 * units, height as f32 * units],
             meter_rounds: None,
         })
     }
