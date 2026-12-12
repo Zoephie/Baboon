@@ -309,6 +309,7 @@ pub fn h2_view_settings(fog: &Halo2RenderFog, world: bool, sky_instance: Option<
         bloom: true,
         sky_instance,
         particles: false,
+        holograms: false,
     };
     let bloom = H2Bloom::overridden(fog.bloom.amount, fog.bloom.threshold, fog.bloom.brightness);
     H2ViewSettings { fog: atmospheric, options, bloom, gamma: gamma_constants(fog_gamma(&fog.bloom), 1.0, 0.0), clear: fog.clear_color }
@@ -332,6 +333,8 @@ pub struct Halo2Counts {
     pub object_models: usize,
     pub object_parts: usize,
     pub decals: usize,
+    /// Decals the started effects' `decal` parts made and drawn (H2-FX-AUDIT).
+    pub effect_decals: usize,
     /// Decorator placements read, drawn, their instances and materials.
     pub decorator_placements: usize,
     pub decorators_drawn: usize,
@@ -353,6 +356,10 @@ pub struct Halo2Counts {
     /// functions (W9b).
     pub object_change_colors: usize,
     pub object_functions: usize,
+    /// Parts drawn in a hologram group (H2-HOLO): an object whose model's
+    /// `hologram control function` is up, its own passes and its hologram
+    /// shader's.
+    pub hologram_parts: usize,
     /// Weather palette entries the clusters name, their particle systems
     /// built (one material and instance each) and the systems left out.
     pub weather_entries: usize,
@@ -439,6 +446,9 @@ pub struct Halo2Part {
     /// Each effect feed's cluster (its object's), for the particle fog's
     /// per-system c15.w ([`particle_fog_in_cluster`](crate::app::model_preview::next::games::halo2::level::particle_fog_in_cluster)).
     pub effect_clusters: Vec<Option<(BspIndex, u16)>>,
+    /// The effect instances of `expensive visibility` systems, in no cluster:
+    /// every view draws them (H2-FX-AUDIT).
+    pub expensive_effects: Vec<u32>,
     /// Each weather particle system's palette entry and instance, each
     /// cluster's weather palette entry (those with a weather system), the
     /// weights the systems read this view, and the portal graph the weights
@@ -448,6 +458,9 @@ pub struct Halo2Part {
     pub weather_shared: Arc<crate::app::model_preview::next::games::halo2::weather::H2WeatherShared>,
     /// Each background plate element and its screen quad's instance (G-H2).
     pub weather_plates: Vec<(crate::app::model_preview::next::games::halo2::weather_plates::H2WeatherPlate, u32)>,
+    /// Objects' light volumes and liquids (H2-FX-AUDIT), drawn with the
+    /// particles.
+    pub sprites: Option<crate::app::model_preview::next::games::halo2::level_volumes::Halo2LevelSprites>,
     pub portals: Arc<blam_sim::visibility::visibility_collection::PortalGraph>,
     /// Each lens flare reflection's sky (scenario sky index) and instance
     /// (W9c); a scenario light's reflections carry [`LIGHT_FLARE`].
@@ -535,13 +548,14 @@ impl Halo2Part {
         let sky = fog.sky.filter(|_| fog.draw_sky).and_then(|sky| self.skies.iter().find(|(index, _)| *index == sky).map(|&(_, instance)| instance));
         let mut settings = h2_view_settings(fog, h2_world_visible(inputs.camera.map(|c| c.cluster), inputs.all_clusters), sky);
         settings.options.particles = self.particles_drawn();
+        settings.options.holograms = self.counts.hologram_parts > 0;
         settings
     }
 
     /// Whether effect scenery's particles have anything to draw (W11): the
     /// level frame's `options.particles`.
     pub fn particles_drawn(&self) -> bool {
-        !self.effects.is_empty() && self.effect_counts.drawn > 0
+        (!self.effects.is_empty() && self.effect_counts.drawn > 0) || self.sprites.is_some()
     }
 
     /// The Halo 2 frame for the last view set (module doc).
@@ -756,16 +770,17 @@ impl Halo2Part {
     }
 
     /// `render_lightmap_shadows` (step 7, G-H2b): this view's casters
-    /// (`shadows::caster_alphas`), their alphas shared with the apply
+    /// (`H2ShadowShared::frame_alphas`), their alphas shared with the apply
     /// material, and each drawn caster's stages right before
     /// self-illumination. False when nothing casts.
     pub fn add_shadows(&self, frame: &mut FrameDesc, view: &View) -> bool {
-        use crate::app::model_preview::next::games::halo2::shadows::{caster_alphas, shadow_stages_at};
+        use crate::app::model_preview::next::games::halo2::shadows::shadow_stages_at;
         let casters = self.shadows.casters();
         if casters.is_empty() {
             return false;
         }
-        let alphas = caster_alphas(casters, view);
+        // The view's tracker on the view's clock (`H2ShadowShared::frame_alphas`).
+        let alphas = self.shadows.frame_alphas(view);
         self.shadows.set_alphas(&alphas);
         shadow_stages_at(frame, view, casters, &alphas, self.shadow_blur)
     }
@@ -1082,6 +1097,16 @@ pub(in crate::app::model_preview) struct ModelLightData {
     /// The model's PRT data when its `sh prt` passes draw (F16 H2-MAT):
     /// each placement lights its clusters at its own probe.
     prt: Option<Arc<crate::app::model_preview::h2::prt::H2Prt>>,
+    /// The object preview's light volumes and liquids (H2-FX-AUDIT,
+    /// `games::halo2::level_volumes`).
+    volumes: Vec<crate::app::model_preview::h2::light_volumes::H2LightVolume>,
+    liquids: Vec<crate::app::model_preview::h2::liquid::H2LiquidAt>,
+    antennas: Vec<crate::app::model_preview::antennas::Antenna>,
+    /// The lights its effects' `light` parts make (H2-FX-AUDIT,
+    /// `dynamic_lights::H2LevelEffectLight`) and its effects' `decal` and
+    /// `colony` parts (`games::halo2::effect_decals`).
+    effect_lights: Vec<crate::app::model_preview::h2::lights::H2PointLight>,
+    effect_decals: crate::app::model_preview::h2::effect_decals::H2EffectDecalsFound,
 }
 
 /// Builds materials, each (shader, use, mode, pass) once.
@@ -1089,7 +1114,7 @@ struct Materials {
     /// The planar fog pass's materials, implementations 0, 1 and 2.
     fog: [Option<MaterialId>; 3],
     resolver: H2LevelResolver,
-    built: HashMap<(String, H2LevelUse, H2LightmapMode, usize), Option<MaterialId>>,
+    built: HashMap<(String, H2LevelUse, H2LightmapMode, usize, bool), Option<MaterialId>>,
     failures: HashMap<String, usize>,
     instances: H2Instances,
     default_lightmap: MaterialTexture,
@@ -1101,6 +1126,10 @@ struct Materials {
     /// The view's fog, which every pass reads for its vertex fog (the
     /// `transparent_generic*` stages' c12..c15, `u_h2_fog`).
     fog_view: Option<H2FogShared>,
+    /// Each object definition's tag and object preview, read once per load
+    /// (POP-IN): a vehicle at rest and a per-vertex lit scenery build their
+    /// own mesh per placement, and each read the whole preview again.
+    previews: HashMap<String, Arc<(blam_tags::TagFile, crate::app::model_preview::data::ModelPreviewData)>>,
 }
 
 /// One mesh part per pass of `path`'s shader resolved for `level_use` in
@@ -1118,6 +1147,10 @@ struct PartRequest<'a> {
     /// PRT only for a model with `PRT info`; without it the section's
     /// streams fail and it is not drawn).
     prt: bool,
+    /// The part's object is in a hologram group (H2-HOLO): each pass draws
+    /// under its group twin ([`entries::hologram_group_entry`]), none where
+    /// the group draws no such layer.
+    hologram: bool,
 }
 
 impl Materials {
@@ -1139,11 +1172,12 @@ impl Materials {
                 (_, Dx9Layer::Bloom) => Some(entries::SELFIBLOOMINATION),
                 (_, layer) => layer_entry(layer, None),
             };
+            let entry = if request.hologram { entry.and_then(entries::hologram_group_entry) } else { entry };
             let Some(entry) = entry else { continue };
             if level_pass.layer == Dx9Layer::Prt && !request.prt {
                 continue;
             }
-            let key = (request.path.to_ascii_lowercase(), request.level_use, request.mode, k);
+            let key = (request.path.to_ascii_lowercase(), request.level_use, request.mode, k, request.hologram);
             let id = match self.built.get(&key) {
                 Some(id) => *id,
                 None => {
@@ -1298,6 +1332,7 @@ impl<'a> H2ObjectBuilder<'a> {
             bloom_parts: 0,
             light_falloff: None,
             fog_view: out.halo2.as_ref().map(|part| Arc::clone(&part.fog_view)),
+            previews: HashMap::new(),
         };
         let mut builder = Self::new(tag_source, source, materials, rest_poses);
         builder.local_mesh = u16::try_from(out.meshes.iter().filter(|m| m.layer.is_some()).count()).unwrap_or(u16::MAX);
@@ -1403,6 +1438,16 @@ fn build_object(
     // info`, mode `PerVertex`) draws lightmap implementation 1 with its own
     // bucket's colours and incident directions, so its mesh is its own.
     let per_vertex = light.and_then(|light| scenery_bucket(level, placement, object, light.mode));
+    if traced_object(&definition.path) {
+        eprintln!(
+            "h2 object trace: object {i} {} (placement {}, unique id {}): light mode {:?}, per-vertex bucket {}",
+            definition.path,
+            object.placement,
+            placement.unique_id as i32,
+            light.map(|light| light.mode),
+            per_vertex.map_or_else(|| "none".to_owned(), |bucket| format!("offsets {:?}, {} halves, stride {}, colour {}, incident {}", bucket.offsets, bucket.block.halves.len(), bucket.block.stride, bucket.block.has_color, bucket.block.has_incident_direction)),
+        );
+    }
     let key = (
         definition.path.to_ascii_lowercase(),
         placement.variant.clone(),
@@ -1438,6 +1483,7 @@ fn build_object(
                 Ok(model) => {
                     b.counts.object_parts += model.parts;
                     b.counts.object_fog_parts += model.fog_parts;
+                    b.counts.hologram_parts += model.hologram_parts;
                     b.counts.object_models += 1;
                     let posed = match &model.pose {
                         Some(Ok(_)) => true,
@@ -1498,7 +1544,7 @@ fn build_object(
         h2_prt_lighting(prt, &probes, &transform).map(Arc::new)
     });
     b.counts.prt_objects += usize::from(prt.is_some());
-    built.data = H2InstanceData { lightmap: None, lighting, object: state, light: None, prt };
+    built.data = H2InstanceData { lightmap: None, lighting, object: state, light: None, effect_light: None, prt };
     b.counts.objects += 1;
     built
 }
@@ -1520,6 +1566,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         bloom_parts: 0,
         light_falloff: None,
         fog_view: None,
+        previews: HashMap::new(),
     };
     let mut scene_materials = std::mem::take(&mut out.scene.materials);
 
@@ -1605,7 +1652,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         // The section's page (`cluster/instance render info[i].bitmap index`).
         let page = lightmap_bitmap(loaded).zip(first.lightmap_image).filter(|_| mode == H2LightmapMode::PerPixel);
         let lightmap = page.map(|(path, image)| lightmap_texture(&tag_source, &path, usize::from(image)));
-        data.insert(copy, H2InstanceData { lightmap, lighting: None, object: None, light: None, prt: None });
+        data.insert(copy, H2InstanceData { lightmap, lighting: None, object: None, light: None, effect_light: None, prt: None });
     }
     let structure = first_structure..out.scene.instances.len() as u32;
     timings.step("halo2 structure (shaders resolved, passes translated)");
@@ -1643,6 +1690,9 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     local_mesh = object_builder.local_mesh;
     counts = object_builder.counts;
     notes = object_builder.notes;
+    for note in notes.iter().filter(|note| traced_object(note)) {
+        eprintln!("h2 object trace: note: {note}");
+    }
     notes.extend(object_builder.change_warnings.into_iter().map(|w| format!("change colours: {w}")));
     for (why, count) in &object_builder.object_failures {
         notes.push(format!("{count} object models left out: {why}"));
@@ -1700,7 +1750,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
             let fade = instance.fade;
             let receiver = push_instance(out, LIGHT_LAYER, Instance { mesh: light_mesh, tags: LIGHT_RECEIVER, ..instance });
             receivers.push(H2LightReceiver { instance: receiver, light: light_index, sphere, fade });
-            data.insert(receiver, H2InstanceData { light: draw_light, ..H2InstanceData::default() });
+            data.insert(receiver, H2InstanceData { light: draw_light, effect_light: light.effect.clone(), ..H2InstanceData::default() });
             reached += 1;
         }
         for record in &object_records {
@@ -1727,7 +1777,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
             let fade = instance.fade;
             let receiver = push_instance(out, LIGHT_LAYER, Instance { mesh: light_mesh, tags: LIGHT_RECEIVER, ..instance });
             receivers.push(H2LightReceiver { instance: receiver, light: light_index, sphere, fade });
-            data.insert(receiver, H2InstanceData { light: draw_light, ..H2InstanceData::default() });
+            data.insert(receiver, H2InstanceData { light: draw_light, effect_light: light.effect.clone(), ..H2InstanceData::default() });
             reached += 1;
         }
         counts.light_receivers += reached;
@@ -1783,6 +1833,77 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         }
         for (why, count) in failures {
             notes.push(format!("{count} decals left out: {why}"));
+        }
+    }
+    // The started effects' decals (H2-FX-AUDIT, `games::halo2::effect_decals`),
+    // each standing from when its part makes it; colony parts make nothing
+    // (`h2::effect_decals`: the `colonies` global is off).
+    {
+        use crate::app::model_preview::next::effects::scenery::runs_at_rest;
+        use crate::app::model_preview::next::games::halo2::decals::{DECAL_SAMPLER, H2DecalMaterial, decal_mesh};
+        use crate::app::model_preview::next::games::halo2::dynamic_lights::attachment_value;
+        use crate::app::model_preview::next::games::halo2::effect_decals::{H2DecalPartAt, place_effect_decals};
+        use crate::app::model_preview::next::games::halo2::objects::OBJECT_FLARE_TIME;
+        let mut parts = Vec::new();
+        let mut colonies = 0usize;
+        for record in &object_records {
+            let found = &record.light.effect_decals;
+            colonies += found.colonies;
+            if found.decals.is_empty() {
+                continue;
+            }
+            let Some(placement) = level.objects.get(record.object).and_then(|o| level.scenario.placements.get(o.placement as usize)) else { continue };
+            if !runs_at_rest(source.game, placement) {
+                continue;
+            }
+            for part in &found.decals {
+                let names = [part.scale_by.as_str(), part.secondary_by.as_str()];
+                let values = record.state.as_ref().and_then(|state| state.values(OBJECT_FLARE_TIME, &names));
+                let primary = attachment_value(Some(part.scale_by.as_str()), values.as_deref());
+                // Its effect runs while its A scale is on (`sub_7D2530`).
+                if primary <= 0.0 {
+                    continue;
+                }
+                let secondary = attachment_value(Some(part.secondary_by.as_str()), values.as_deref());
+                parts.push(H2DecalPartAt { part, transform: record.transform, rows: record.light.rows.as_deref(), scale: [primary, secondary] });
+            }
+        }
+        if colonies > 0 {
+            notes.push(format!("effect colonies: {colonies} colony parts make nothing (the `colonies` global is off at load)"));
+        }
+        if !parts.is_empty() {
+            let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+            let mut warnings = Vec::new();
+            let mut definitions = HashMap::new();
+            let heads: Vec<blam_sim::tag_files::TagRef> = parts.iter().map(|p| blam_sim::tag_files::TagRef { group: "decal".to_owned(), path: p.part.decal.clone() }).collect();
+            blam_sim::structures::structure_runtime_decals_halo2::halo2_decal_definitions_add(&mut provider, &mut definitions, heads, &mut warnings);
+            notes.extend(warnings.into_iter().map(|w| format!("effect decals: {w}")));
+            let made = place_effect_decals(level, &definitions, &parts);
+            let mut drawn = 0usize;
+            for decal in &made {
+                let Some(library) = &library else { break };
+                let Some(bitmap) = definitions.get(&decal.mesh.definition.path.to_ascii_lowercase()).and_then(|d| d.bitmap.as_ref()) else { continue };
+                let texture = bitmap_texture(&tag_source, &bitmap.path, 0, DECAL_SAMPLER);
+                let [r, g, b] = decal.mesh.color;
+                let Ok(material) = H2DecalMaterial::new(library, decal.mesh.layer, &texture, [r, g, b, 1.0]) else { continue };
+                scene_materials.push(MaterialEntry { passes: Arc::new(material.with_window(decal.born, decal.dies)) });
+                let id = MaterialId(scene_materials.len() as u32 - 1);
+                let mesh = push_mesh(out, DECAL_LAYER, &mut local_mesh, decal_mesh(&decal.mesh, id));
+                let instance = Instance {
+                    mesh,
+                    transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                    lighting: InstanceLighting::None,
+                    cubemap: None,
+                    fade: FadeRange::default(),
+                    cluster: (decal.mesh.cluster != u16::MAX).then_some((decal.mesh.bsp, decal.mesh.cluster)),
+                    tags: DrawableTags::DECAL,
+                    pick: PickId::NONE,
+                };
+                push_instance(out, DECAL_LAYER, instance);
+                drawn += 1;
+            }
+            counts.effect_decals = drawn;
+            notes.push(format!("effect decals: {} parts made {} decals, {drawn} drawn", parts.len(), made.len()));
         }
     }
     let decals = first_decal..out.scene.instances.len() as u32;
@@ -2100,31 +2221,120 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     // (`effect_shader_alphablend_distortion`, W3) reads the frame copy the
     // level frame makes before the particles ([`FRAME_COPY_TARGET`],
     // `H2LevelOptions::particles`).
-    let (effects, effect_counts, effect_feeds, effect_clusters) = {
+    let (effects, effect_counts, effect_feeds, effect_clusters, expensive_effects) = {
         use crate::app::model_preview::next::effects::layer::EffectsLayer;
         use crate::app::model_preview::next::effects::scenery::{EffectSceneryLoader, name_layer_origins, object_cluster, place_in_cluster};
         use crate::app::model_preview::next::effects::systems::{STILL_TIME, default_probe_lighting};
         use crate::app::model_preview::next::games::halo2::materials::FRAME_COPY_TARGET;
-        let mut loader = EffectSceneryLoader::new(&tag_source, source.game);
+        // H2-FX-AUDIT: colliders that `collide with media` meet the planar
+        // fog planes whose fog names a global material (`H2Media`).
+        let media = {
+            use blam_sim::tag_files::TagProvider as _;
+            use crate::app::model_preview::next::effects::scenery::h2_media_planes;
+            let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+            let materials: Vec<String> = provider
+                .read_tag("globals", "globals\\globals")
+                .ok()
+                .map(|tag| crate::app::model_preview::common::fields::elements(tag.root(), "materials").iter().filter_map(|m| m.read_string_id("name")).collect())
+                .unwrap_or_default();
+            h2_media_planes(&assembly.fog, |path| {
+                provider
+                    .read_tag("planar_fog", path)
+                    .ok()
+                    .and_then(|tag| tag.root().read_string_id("global material name"))
+                    .is_some_and(|name| !name.is_empty() && materials.iter().any(|m| *m == name))
+            })
+        };
+        notes.push(format!("effect scenery: {} media planes", media.planes.len()));
+        let wind = h2_level_wind(level, source, &mut notes);
+        // Placed objects for colliders that `collide with scenery`,
+        // `vehicles` or `bipeds` (`next::effects::object_collision`).
+        let objects = crate::app::model_preview::next::effects::object_collision::ObjectCollision::build(level, &tag_source, source.game);
+        notes.push(format!("effect scenery: {} object collision BSPs placed", objects.len()));
+        notes.extend(objects.notes.iter().take(8).map(|n| format!("object collision: {n}")));
+        let mut loader = EffectSceneryLoader::new(&tag_source, source.game).with_h2_media(Arc::new(media)).with_object_collision(Arc::new(objects));
+        if let Some(wind) = wind {
+            loader = loader.with_h2_wind(Arc::new(wind));
+        }
         let mut sets = loader.sets(level, STILL_TIME, None);
         notes.extend(loader.notes.iter().map(|n| format!("effect scenery: {n}")));
         let clusters: Vec<Option<(u8, u16)>> = sets.iter().map(|set| object_cluster(level, set.object)).collect();
         for set in &mut sets {
             set.lighting = default_probe_lighting();
+            // H2-FX-AUDIT: the object's radiosity sample lights its lit
+            // particles (`sub_7D2390`).
+            if let Some(light) = set.object.and_then(|o| assembly.object_lights.get(o as usize)) {
+                set.h2_radiosity = [light.radiosity.lightmap, light.radiosity.diffuse];
+            }
         }
         let (first_instance, first_mesh) = (out.scene.instances.len() as u32, out.scene.meshes.len() as u32);
         let view = starting_camera(&out.scene).view([1280, 720]);
+        // H2-FX-AUDIT: a system with `expensive visibility` is drawn
+        // wherever the view sees it (`sub_815E80` → `sub_8B06F0`, the view's
+        // frustum), not by its cluster: no cluster, added to each view's set.
+        let expensive: Vec<Vec<bool>> = sets.iter().map(|set| set.systems().iter().map(|system| system.expensive_visibility()).collect()).collect();
         let layer = EffectsLayer::attach_reading(sets, &mut out.scene, &view, None, Some(FRAME_COPY_TARGET));
+        let mut expensive_effects = Vec::new();
         for (set, cluster) in clusters.iter().enumerate() {
-            place_in_cluster(&mut out.scene, layer.instances_of(set), *cluster);
+            for (&instance, &system) in layer.instances_of(set).iter().zip(layer.systems_of(set)) {
+                if expensive.get(set).and_then(|flags| flags.get(system)).copied().unwrap_or(false) {
+                    expensive_effects.push(instance);
+                } else {
+                    place_in_cluster(&mut out.scene, &[instance], *cluster);
+                }
+            }
         }
         let effects = first_instance..out.scene.instances.len() as u32;
         name_layer_origins(out, EFFECT_LAYER, effects.clone(), first_mesh);
         notes.extend(layer.notes.iter().map(|n| format!("effect scenery: {n}")));
         notes.push(format!("effect scenery: {:?}", layer.counts));
-        (effects, layer.counts, layer.feeds, clusters)
+        (effects, layer.counts, layer.feeds, clusters, expensive_effects)
     };
     timings.step("halo2 effect scenery");
+
+    // Objects' light volumes and liquids (H2-FX-AUDIT,
+    // `games::halo2::level_volumes`): drawn with the particles, from each
+    // object the game creates at load.
+    let sprites = {
+        use crate::app::model_preview::next::effects::scenery::{name_layer_origins, object_cluster, runs_at_rest};
+        use crate::app::model_preview::next::games::halo2::level_volumes::{Halo2LevelSprites, LevelSpriteSource};
+        use crate::app::model_preview::next::games::halo2::objects::OBJECT_FLARE_TIME;
+        let mut sources = Vec::new();
+        for record in &object_records {
+            let (volumes, liquids, antennas) = (&record.light.volumes, &record.light.liquids, &record.light.antennas);
+            let Some(placement) = level.objects.get(record.object).and_then(|o| level.scenario.placements.get(o.placement as usize)) else { continue };
+            if (volumes.is_empty() && liquids.is_empty() && antennas.is_empty()) || !runs_at_rest(source.game, placement) {
+                continue;
+            }
+            let names: Vec<&str> = volumes.iter().flat_map(|v| v.input_names()).chain(liquids.iter().map(|l| l.scale_name())).filter(|n| !n.is_empty()).collect();
+            let values = record.state.as_ref().and_then(|state| state.values(OBJECT_FLARE_TIME, &names));
+            let change_colors = record.state.as_ref().map_or([[1.0; 3]; 4], |state| state.change_colors(values.as_deref()));
+            let at = Arc::new(LevelSpriteSource {
+                to_world: record.transform,
+                values,
+                change_colors,
+                rows: record.light.rows.clone(),
+                time: OBJECT_FLARE_TIME,
+                cluster: object_cluster(level, Some(record.object as u32)),
+            });
+            sources.push((at, volumes.clone(), liquids.clone(), antennas.clone()));
+        }
+        let (first_instance, first_mesh) = (out.scene.instances.len() as u32, out.scene.meshes.len() as u32);
+        let sprites = Halo2LevelSprites::attach(sources, &mut out.scene);
+        name_layer_origins(out, EFFECT_LAYER, first_instance..out.scene.instances.len() as u32, first_mesh);
+        if let Some(sprites) = &sprites {
+            notes.push(format!("object sprites: {} light volumes, {} liquid arcs, {} antennas", sprites.volumes, sprites.liquids, sprites.antennas));
+        }
+        sprites
+    };
+    // H2-FX-AUDIT: the particles and the objects' sprites are nodes of the
+    // one transparent list (`sub_815E80` → `sub_B2DBA0`, `sub_8E0190`): their
+    // materials answer the transparent stage's entry, writing its one target.
+    {
+        use crate::app::model_preview::next::effects::sorted::{SortedEntry, sort_effects};
+        let entry = SortedEntry { sorted: crate::app::model_preview::next::games::halo2::level_frame::transparent_entry(), own: crate::app::model_preview::next::effects::shader::PARTICLE_ENTRY };
+        sort_effects(&mut out.scene, effects.start, entry, 1, |_, tags| tags.intersects(DrawableTags::PARTICLES));
+    }
 
     // Weather (W9b): every palette entry a cluster names, its tag's particle
     // systems each a material over the kit's weather blobs and a
@@ -2435,10 +2645,12 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         effect_counts,
         effect_feeds,
         effect_clusters,
+        expensive_effects,
         weather,
         cluster_weather,
         weather_shared,
         weather_plates,
+        sprites,
         portals: Arc::new(level.portals.clone()),
         lens_flares,
         light_flares,
@@ -2507,8 +2719,9 @@ fn structure_mesh(
             placement: H2Placement::Instance,
             index_start: part.index_start,
             index_count: part.index_count,
-            sort: part.sort.map(|s| SortPoint { position: [s.position.x, s.position.y, s.position.z], farther: 0.0 }),
+            sort: part.sort.map(|s| SortPoint { position: [s.position.x, s.position.y, s.position.z], farther: 0.0, plane: None }),
             prt: false,
+            hologram: false,
         };
         for (mesh_part, lightmap) in materials.parts(scene_materials, &request, notes) {
             counts.parts_by_mode[mode_index(mode)] += 1;
@@ -2537,6 +2750,73 @@ fn structure_mesh(
         streams: Vec::new(),
         bounds,
     })
+}
+
+/// The level's winds (H2-FX-AUDIT, `h2::wind`): each weather palette entry's
+/// `wind` tag, `wind direction` and `wind magnitude`, in the order
+/// `ScenarioModel::weather_palette` merges them (the scenario's block unless a
+/// cluster data resource owns it, then each such resource's), and each
+/// cluster's entry. None when nothing has a wind, or when the entries read do
+/// not line up with the merged palette (noted).
+fn h2_level_wind(level: &Level, source: &LevelSource, notes: &mut Vec<String>) -> Option<crate::app::model_preview::next::effects::scenery::H2LevelWind> {
+    use blam_sim::render::render_weather_halo2::halo2_cluster_weather;
+    use blam_sim::tag_files::TagProvider as _;
+    use crate::app::model_preview::h2::wind::{H2Wind, WindDefinition, WindEntry};
+    let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+    let scenario = provider.read_tag("scenario", &level.scenario.path).ok()?;
+    let mut merges = blam_sim::scenario::scenario::MergeLog::default();
+    let resources = blam_sim::scenario::scenario_resources::load_resources(&mut provider, scenario.root(), &mut merges);
+    let cluster_data: Vec<_> = resources.iter().filter(|r| r.kind.group == "scenario_cluster_data_resource").collect();
+    let mut blocks = Vec::new();
+    if cluster_data.iter().all(|r| r.per_bsp) {
+        blocks.extend(crate::app::model_preview::common::fields::elements(scenario.root(), "weather palette"));
+    }
+    for r in &cluster_data {
+        blocks.extend(crate::app::model_preview::common::fields::elements(r.tag.root(), "weather palette"));
+    }
+    if blocks.len() != level.scenario.weather_palette.len() {
+        notes.push(format!("wind: {} weather palette entries read, the level merged {}; no wind", blocks.len(), level.scenario.weather_palette.len()));
+        return None;
+    }
+    let mut definitions: HashMap<String, Option<WindDefinition>> = HashMap::new();
+    let entries: Vec<Option<WindEntry>> = blocks
+        .iter()
+        .map(|entry| {
+            let path = entry.read_tag_ref_path("wind").filter(|p| !p.is_empty())?;
+            let definition = definitions
+                .entry(path.to_ascii_lowercase())
+                .or_insert_with(|| {
+                    let tag = provider.read_tag("wind", &path).ok()?;
+                    let root = tag.root();
+                    let bounds = root.read_real_bounds("velocity");
+                    let area = root.read_euler2d("variation area");
+                    Some(WindDefinition {
+                        velocity: [bounds.lower, bounds.upper],
+                        variation: [area.yaw, area.pitch],
+                        local_weight: root.read_real("local variation weight").unwrap_or(0.0),
+                        local_rate: root.read_real("local variation rate").unwrap_or(0.0),
+                        damping: root.read_real("damping").unwrap_or(0.0),
+                    })
+                })
+                .clone()?;
+            let direction = entry.read_vec3("wind direction");
+            Some(WindEntry { definition, direction: [direction.i, direction.j, direction.k], magnitude: entry.read_real("wind magnitude").unwrap_or(0.0) })
+        })
+        .collect();
+    let mut clusters = HashMap::new();
+    for b in &level.bsps {
+        for c in 0..b.structure.clusters.len() as u16 {
+            if let Some(entry) = halo2_cluster_weather(level, b.index, c).filter(|&i| entries.get(i).is_some_and(Option::is_some)) {
+                clusters.insert((b.index, c), entry);
+            }
+        }
+    }
+    let wind = H2Wind::new(entries, 0x57_1D_00_00 ^ level.scenario.path.len() as u32);
+    if !wind.any() || clusters.is_empty() {
+        return None;
+    }
+    notes.push(format!("wind: {} clusters blown", clusters.len()));
+    Some(crate::app::model_preview::next::effects::scenery::H2LevelWind { wind, clusters })
 }
 
 /// The level's dynamic lights (W9d, `games::halo2::dynamic_lights`): the
@@ -2594,6 +2874,7 @@ fn place_dynamic_lights(level: &Level, source: &LevelSource, records: &[H2Object
             value: 1.0,
             shine,
             cluster: (cluster.bsp, cluster.cluster),
+            effect: None,
         });
     }
     let attachments = if records.is_empty() { Vec::new() } else { halo2_object_attachments(level, &mut provider, &mut warnings) };
@@ -2635,8 +2916,64 @@ fn place_dynamic_lights(level: &Level, source: &LevelSource, records: &[H2Object
                 value,
                 shine,
                 cluster: (cluster.bsp, cluster.cluster),
+                effect: None,
             });
         }
+    }
+    // The lights the started effects' `light` parts make (H2-FX-AUDIT,
+    // `dynamic_lights::H2LevelEffectLight`): on objects whose effects run at
+    // rest, lit per draw at the level's clock; each kept at the largest
+    // sphere it reaches, which picks its receivers.
+    let mut effect_lights = 0usize;
+    for record in records {
+        use crate::app::model_preview::next::effects::scenery::runs_at_rest;
+        use crate::app::model_preview::next::games::halo2::dynamic_lights::H2LevelEffectLight;
+        use crate::app::model_preview::next::games::halo2::objects::OBJECT_FLARE_TIME;
+        if record.light.effect_lights.is_empty() {
+            continue;
+        }
+        let Some(placement) = level.objects.get(record.object).and_then(|o| level.scenario.placements.get(o.placement as usize)) else { continue };
+        if !runs_at_rest(source.game, placement) {
+            continue;
+        }
+        for (index, point) in record.light.effect_lights.iter().enumerate() {
+            let tag = TagRef { group: "light".to_owned(), path: point.path().to_owned() };
+            let Some(definition) = definition_of(&mut known, &tag, &mut provider, &mut warnings) else { continue };
+            if !draws(&definition) {
+                continue;
+            }
+            if definition.kind != Halo2LightType::Sphere {
+                counts.frustum_lights += 1;
+                continue;
+            }
+            let radius = point.largest_radius();
+            if radius <= 0.0001 {
+                continue;
+            }
+            let names = [point.scale_name()];
+            let values = record.state.as_ref().and_then(|state| state.values(OBJECT_FLARE_TIME, &names));
+            let effect = Arc::new(H2LevelEffectLight { point: point.clone(), values, rows: record.light.rows.clone(), transform: record.transform });
+            let position = transform_point(&record.transform, point.posed_position(record.light.rows.as_deref()));
+            let Some(cluster) = level.collision.cluster_at(level.active, point3d(position)) else {
+                counts.lights_outside += 1;
+                continue;
+            };
+            let shine = blam_sim::objects::object_attachments_halo2::Halo2LightShine { diffuse: [0.0; 3], specular: [0.0; 3], brightness: 0.0, size: 1.0, radius };
+            out.push(H2DynamicLight {
+                source: Halo2LightSource::Effect { object: record.object, light: index, attached: point.attached() },
+                definition,
+                position,
+                forward: [1.0, 0.0, 0.0],
+                value: 0.0,
+                shine,
+                cluster: (cluster.bsp, cluster.cluster),
+                effect: Some(effect),
+            });
+            effect_lights += 1;
+        }
+    }
+    if effect_lights > 0 {
+        notes.push(format!("dynamic lights: {effect_lights} made by effects' light parts, lit on the level's clock"));
     }
     notes.extend(warnings.into_iter().map(|w| format!("dynamic lights: {w}")));
     out
@@ -2673,6 +3010,7 @@ fn structure_light_mesh(
             index_count: part.index_count,
             sort: None,
             prt: false,
+            hologram: false,
         };
         parts.extend(materials.parts(scene_materials, &request, notes).into_iter().map(|(part, _)| part));
     }
@@ -2693,6 +3031,7 @@ fn object_light_mesh(model: &ModelLightData, source: &MeshDesc, contrast: u8, ma
             index_count: *index_count,
             sort: None,
             prt: false,
+            hologram: false,
         };
         parts.extend(materials.parts(scene_materials, &request, notes).into_iter().map(|(part, _)| part));
     }
@@ -2746,7 +3085,7 @@ fn place_lightmap_shadows(
     counts: &mut Halo2Counts,
     notes: &mut Vec<String>,
 ) -> (Arc<H2ShadowShared>, Option<u32>) {
-    use blam_sim::render::render_lightmap_shadows_halo2::{Halo2LightmapShadow, Halo2ShadowCasting, bounding_sphere, casts_by_default, halo2_shadow_castings_load};
+    use blam_sim::render::render_lightmap_shadows_halo2::{Halo2LightmapShadow, Halo2ShadowCasting, bounding_sphere, halo2_casts_at_rest, halo2_shadow_castings_load};
     use crate::app::model_preview::next::games::halo2::shadows::{H2ShadowApplyMaterial, H2ShadowCaster, H2ShadowGenerateMaterial, SHADOW_MIRROR, SHADOW_RECEIVER, blur_materials, box_meets, shadow_mesh_over};
     let shared = Arc::new(H2ShadowShared::default());
     if inputs.objects.is_empty() {
@@ -2766,7 +3105,9 @@ fn place_lightmap_shadows(
         let Some(placement) = level.objects.get(record.object).and_then(|o| level.scenario.placements.get(o.placement as usize)) else { continue };
         let Some(definition) = placement.definition.as_ref() else { continue };
         let Some(Some(casting)) = castings.get(record.object) else { continue };
-        if definition.group.eq_ignore_ascii_case("creature") || !casting.mode.casts(casts_by_default(&definition.group), placement.parent.is_some()) {
+        // A biped placed `dead` has lain still past its shadow's three
+        // seconds (`halo2_casts_at_rest`).
+        if definition.group.eq_ignore_ascii_case("creature") || !halo2_casts_at_rest(casting.mode, &definition.group, placement.parent.is_some(), placement.flags.dead) {
             continue;
         }
         let Some(lighting) = assembly.object_lights.get(record.object).map(|light| light.lighting) else { continue };
@@ -2921,8 +3262,12 @@ struct ModelRequest<'a> {
 /// scenery's bucket (F16 H2-MAT): the render model's sections walked in the
 /// preview's order (`preview_mesh_order`, as `read_h2_prt`), section `s`'s
 /// vertex `v` at bucket vertex `offsets[s] + v`; a component the bucket
-/// does not store reads zero. `None` when the model's vertices do not line
-/// up with the preview's or the bucket runs short.
+/// does not store reads zero. The model's own vertices lead the preview's:
+/// any after them are its variants' children (`attach_variant_objects`,
+/// every variant's, so `holo_gen_static`'s 674 are followed by the 21 of
+/// its `texture_camera` variant's `holo_cam`), other objects in the game,
+/// which the bucket does not light: they read zero (H2-HOLO). `None` when
+/// the model has more vertices than the preview or the bucket runs short.
 fn scenery_vertex_lighting(tag_source: &TagSource, render_model_path: &str, count: usize, bucket: SceneryBucket<'_>) -> Option<Vec<([f32; 3], [f32; 3])>> {
     use crate::app::model_preview::next::games::halo2::level::bucket_vertex;
     let path = render_model_path.strip_suffix(".render_model").unwrap_or(render_model_path);
@@ -2937,7 +3282,24 @@ fn scenery_vertex_lighting(tag_source: &TagSource, render_model_path: &str, coun
             out.push((if bucket.block.has_color { color } else { [0.0; 3] }, if bucket.block.has_incident_direction { incident } else { [0.0; 3] }));
         }
     }
-    (out.len() == count).then_some(out)
+    if out.len() > count {
+        return None;
+    }
+    out.resize(count, ([0.0; 3], [0.0; 3]));
+    Some(out)
+}
+
+/// Whether the lasting diagnostic `BABOON_H2_TRACE_OBJECT=<text>` names
+/// `path` (a definition, render model or shader path containing the text,
+/// letter case ignored): the level build then prints that object's lighting
+/// feed (lightmap mode, per-vertex bucket and colours, each part's passes)
+/// and the build notes that mention it (H2-HOLO).
+fn traced_object(path: &str) -> bool {
+    static TRACE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    TRACE
+        .get_or_init(|| std::env::var("BABOON_H2_TRACE_OBJECT").ok().map(|text| text.to_ascii_lowercase()).filter(|text| !text.is_empty()))
+        .as_deref()
+        .is_some_and(|text| path.to_ascii_lowercase().contains(text))
 }
 
 /// A per-vertex scenery's lightmap bucket (F16 H2-MAT): its geometry
@@ -2993,6 +3355,15 @@ fn vehicle_ground(level: &Level, start: [f32; 3], vector: [f32; 3]) -> GroundRay
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// POP-IN's counters and control: object previews asked for and read
+    /// on this thread; with the memo off, every ask reads.
+    static PREVIEW_ASKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PREVIEW_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PREVIEW_MEMO: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
 /// `request`'s model loaded as the object preview loads it (the variant
 /// named, else its default; the visible batches), each batch's shader's
 /// passes for the request's use a part: the mesh and its part count. With
@@ -3011,13 +3382,11 @@ fn model_mesh(
 ) -> Result<BuiltModel, String> {
     use crate::app::model_preview::frame::visible_batch_indices;
     use crate::app::model_preview::load::{PreviewLoadSettings, load_model_preview};
-    use crate::app::model_preview::selection::{default_variant_index, reset_model_preview_selection};
+    use crate::app::model_preview::selection::reset_model_preview_selection;
     use crate::app::model_preview::state::ModelPreviewState;
     use crate::core::format::{TagNameIndex, TagNameIndexExt as _};
     use crate::core::source::{TagEntry, TagEntryLocation, intern_group_name};
     let path = request.path;
-    let tag = crate::app::export::load_referenced_tag_from_source(tag_source, path, request.extension, request.group).map_err(|e| format!("{e:#}"))?;
-    let names = TagNameIndex::load_game(definitions_root, blam_tags::game::GameId::Halo2).map_err(|e| format!("tag names: {e:#}"))?;
     let root = tag_source.loose_root().ok_or("not a loose kit")?;
     let key = format!("{path}.{}", request.extension);
     let entry = TagEntry {
@@ -3027,10 +3396,39 @@ fn model_mesh(
         location: TagEntryLocation::LooseFile(root.join(key.replace('\\', "/"))),
         key,
     };
-    let data = load_model_preview(&tag, &entry, &names, Some(tag_source), &PreviewLoadSettings::default())?;
+    // The definition's tag and preview, read once per load (POP-IN): the
+    // same inputs make the same preview. A preview used again gets its own
+    // identity, as a fresh read had (`geometry_id`: the functions'
+    // evaluation handle).
+    // H2-HOLO: an object attaches only its own variant's children, so the
+    // memo keeps each variant apart.
+    let variant_children = (request.level_use == H2LevelUse::Object).then(|| request.variant.unwrap_or_default().to_owned());
+    let memo_key = format!("{}|{}", entry.key.to_ascii_lowercase(), variant_children.as_deref().unwrap_or("*").to_ascii_lowercase());
+    #[cfg(test)]
+    PREVIEW_ASKS.set(PREVIEW_ASKS.get() + 1);
+    #[cfg(test)]
+    if !PREVIEW_MEMO.get() {
+        materials.previews.clear();
+    }
+    let (memo, geometry_id) = match materials.previews.get(&memo_key) {
+        Some(memo) => (Arc::clone(memo), crate::app::model_preview::data::NEXT_MODEL_GEOMETRY_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
+        None => {
+            // Counted as it starts: an ask that fails read too.
+            #[cfg(test)]
+            PREVIEW_READS.set(PREVIEW_READS.get() + 1);
+            let tag = crate::app::export::load_referenced_tag_from_source(tag_source, path, request.extension, request.group).map_err(|e| format!("{e:#}"))?;
+            let names = TagNameIndex::load_game(definitions_root, blam_tags::game::GameId::Halo2).map_err(|e| format!("tag names: {e:#}"))?;
+            let settings = PreviewLoadSettings { variant_children: variant_children.clone(), ..PreviewLoadSettings::default() };
+            let data = load_model_preview(&tag, &entry, &names, Some(tag_source), &settings)?;
+            let geometry_id = data.geometry_id;
+            let memo = Arc::new((tag, data));
+            materials.previews.insert(memo_key, Arc::clone(&memo));
+            (memo, geometry_id)
+        }
+    };
+    let (tag, data) = (&memo.0, &memo.1);
     let mut state = ModelPreviewState::default();
-    let named = request.variant.and_then(|name| data.variants.iter().position(|v| v.name.eq_ignore_ascii_case(name)));
-    reset_model_preview_selection(&mut state, &data, named.or(default_variant_index(&data)));
+    reset_model_preview_selection(&mut state, &data, level_variant_index(&data, request.variant, request.level_use == H2LevelUse::Object));
     // The pose an object rests in (G-H2c, `games::halo2::rest_pose`): the
     // clip sampled through the object preview's player, then the vertices
     // skinned there.
@@ -3063,6 +3461,37 @@ fn model_mesh(
     if request.per_vertex.is_some() && lit.is_none() {
         notes.push(format!("{path}: its per-vertex bucket does not fit the model; drawn dynamic"));
     }
+    // As the note says: with no bucket colours in its vertices, the
+    // per-vertex pass would draw black (H2-HOLO's base, before its children
+    // were allowed for), so such a model draws by its own record.
+    let mode = if request.per_vertex.is_some() && lit.is_none() { H2LightmapMode::Dynamic } else { request.mode };
+    let traced = traced_object(path) || traced_object(&data.render_model_path);
+    if traced {
+        let section_vertices: Option<Vec<usize>> = (|| {
+            let model_path = data.render_model_path.strip_suffix(".render_model").unwrap_or(&data.render_model_path);
+            let tag = crate::app::export::load_referenced_tag_from_source(tag_source, model_path, "render_model", *b"mode").ok()?;
+            Some(blam_tags::RenderModel::derive_render_meshes(&tag).ok()?.iter().map(|mesh| mesh.vertices.len()).collect())
+        })();
+        eprintln!(
+            "h2 object trace: {path} (render model {}): mode {:?}, {} preview vertices, section vertices {section_vertices:?}, per-vertex feed {}",
+            data.render_model_path,
+            mode,
+            preview.vertices.len(),
+            match (&request.per_vertex, &lit) {
+                (None, _) => "none (not per-vertex)".to_owned(),
+                (Some(_), None) => "MISSING (does not fit; colours stay zero)".to_owned(),
+                (Some(_), Some(lit)) => {
+                    let mean = |k: usize| lit.iter().map(|(colour, _)| colour[k]).sum::<f32>() / lit.len().max(1) as f32;
+                    let zero = lit.iter().filter(|(colour, _)| colour.iter().all(|c| *c == 0.0)).count();
+                    format!("{} vertices, mean colour [{:.3}, {:.3}, {:.3}], {zero} all-zero, first {:?}", lit.len(), mean(0), mean(1), mean(2), lit.first())
+                }
+            },
+        );
+    }
+    // H2-HOLO: an object whose model's hologram is up draws in a hologram
+    // group, its own passes under the group's entries and its hologram
+    // shader's over every batch.
+    let hologram = if request.level_use == H2LevelUse::Object { hologram_shader_on(preview, data.object_functions.as_ref()) } else { None };
     let mut parts = Vec::new();
     let mut fog = Vec::new();
     let mut batches = Vec::new();
@@ -3075,21 +3504,52 @@ fn model_mesh(
         let part = PartRequest {
             path: &material.shader_path,
             level_use: request.level_use,
-            mode: request.mode,
+            mode,
             placement: request.placement,
             index_start: batch.index_start,
             index_count: batch.index_count,
             sort: None,
             prt: prt.is_some(),
+            hologram: hologram.is_some(),
         };
         batches.push((material.shader_path.clone(), batch.index_start, batch.index_count));
         let built = materials.parts(scene_materials, &part, notes);
-        if !built.is_empty() && on_list_0.as_mut().is_some_and(|on_list_0| on_list_0(&material.shader_path)) {
+        if traced {
+            let shader = materials.resolver.shader(&material.shader_path, request.level_use, mode);
+            let passes: Vec<String> = shader.passes.iter().map(|p| format!("{:?} {:?}", p.layer, p.pass.stage)).collect();
+            eprintln!("h2 object trace:   batch {batch_index} {} ({} indices from {}): {} parts, passes {passes:?}, notes {:?}", material.shader_path, batch.index_count, batch.index_start, built.len(), shader.notes);
+        }
+        // A group's planar fog layer is not drawn (`hologram_group_stages`).
+        if hologram.is_none() && !built.is_empty() && on_list_0.as_mut().is_some_and(|on_list_0| on_list_0(&material.shader_path)) {
             fog.extend(
                 materials.fog.into_iter().flatten().map(|material| MeshPart { index_start: batch.index_start, index_count: batch.index_count, material, kind: PartKind::Opaque, sort: None }),
             );
         }
         parts.extend(built.into_iter().map(|(part, _)| part));
+    }
+    let mut hologram_parts = if hologram.is_some() { parts.len() } else { 0 };
+    if let Some(shader) = &hologram {
+        // `render_lod_new` (MCC tool `0x8EA830`, `0x77DB20`): the copy of the
+        // object in the group takes the hologram shader on every section.
+        for (_, index_start, index_count) in batches.clone() {
+            let part = PartRequest {
+                path: shader,
+                level_use: H2LevelUse::Hologram,
+                mode,
+                placement: request.placement,
+                index_start,
+                index_count,
+                sort: None,
+                prt: false,
+                hologram: true,
+            };
+            let built = materials.parts(scene_materials, &part, notes);
+            hologram_parts += built.len();
+            parts.extend(built.into_iter().map(|(part, _)| part));
+        }
+        if traced {
+            eprintln!("h2 object trace: {path}: in a hologram group, shader {shader}, {hologram_parts} group parts");
+        }
     }
     if parts.is_empty() {
         return Err(format!("no part has a {:?} pass that builds", request.level_use));
@@ -3108,11 +3568,46 @@ fn model_mesh(
         },
         parts: count,
         fog_parts,
-        light: ModelLightData { batches, markers: posed_markers(&preview.markers, rows.as_deref()), flares: preview.h2.flares.clone(), rows, prt },
+        hologram_parts,
+        light: ModelLightData { batches, markers: posed_markers(&preview.markers, rows.as_deref()), flares: preview.h2.flares.clone(), rows, prt, volumes: preview.h2.light_volumes.clone(), liquids: preview.h2.liquids.clone(), antennas: preview.antennas.clone(), effect_lights: preview.h2.point_lights.iter().filter(|p| p.effect_made()).cloned().collect(), effect_decals: preview.h2.effect_decals.clone() },
         functions: data.object_functions.clone(),
-        geometry_id: data.geometry_id,
+        geometry_id,
         pose: pose.map(|pose| pose.map(|skinning| format!("{}@{}", skinning.clip, skinning.frame))),
     })
+}
+
+/// The variant a level model draws (H2-HOLO): a placed object's as the
+/// game makes it (`placed_variant_index`: H2 MCC Sapien `0x9C76D0` /
+/// `0x61E300`, the placement's name, else the object's default; a name the
+/// model lacks is none; no name, the first variant), the same variant whose
+/// children it attaches; anything else (a sky) by `name`, else the preview's
+/// default.
+fn level_variant_index(data: &crate::app::model_preview::data::ModelPreviewData, name: Option<&str>, placed: bool) -> Option<usize> {
+    if placed {
+        return crate::app::model_preview::weapons::variants::placed_variant_index(&data.variants, name.unwrap_or_default(), data.default_variant.as_deref());
+    }
+    let named = name.and_then(|name| data.variants.iter().position(|v| v.name.eq_ignore_ascii_case(name)));
+    named.or(crate::app::model_preview::selection::default_variant_index(data))
+}
+
+/// The shader of `preview`'s model hologram when it is up at rest
+/// (H2-HOLO): `render_lod_new` (MCC tool `0x8EA830`) puts an object in a
+/// hologram group when its model names a `hologram shader` and
+/// `object_get_function_value` (`0xA75D90`) of its `hologram control
+/// function` is above 0. That lookup answers `one` (and no name) with 1 and
+/// `zero` with 0 before the object's own functions; any other name is the
+/// object's function at rest (`at_rest`, which answers the same), 0 for an
+/// object with none (the lookup's miss). The preview's loader keeps the
+/// shader as the material whose layer is `HologramBloom`.
+fn hologram_shader_on(preview: &crate::app::model_preview::data::RenderModelPreview, functions: Option<&crate::app::model_preview::functions::ObjectFunctions>) -> Option<String> {
+    let control = preview.h2.hologram_control.as_deref()?;
+    let shader = preview.materials.iter().find(|material| material.shield_layer() == Some(Dx9Layer::HologramBloom))?;
+    let value = match control {
+        "" | "one" => 1.0,
+        "zero" => 0.0,
+        name => functions.map_or(0.0, |functions| functions.at_rest(name, &crate::app::model_preview::functions::FunctionValues::new(), 0.0, 0).0),
+    };
+    (value > 0.0).then(|| shader.shader_path.clone())
 }
 
 /// A model built for the level: its mesh, its part count, and an object's
@@ -3125,6 +3620,8 @@ struct BuiltModel {
     parts: usize,
     /// Planar fog parts appended after the `parts` (objects only).
     fog_parts: usize,
+    /// Of the `parts`, those drawn in a hologram group (H2-HOLO).
+    hologram_parts: usize,
     functions: Option<crate::app::model_preview::functions::ObjectFunctions>,
     geometry_id: u64,
     /// The rest pose asked for (G-H2c): the clip and frame drawn, or why the
@@ -3298,6 +3795,123 @@ pub fn without(visible: &crate::app::model_preview::next::scene::VisibleSet, str
 mod tests {
     use super::*;
     use blam_sim::scenario::scenario_fog_halo2::{BloomOverride, FogLayer};
+
+    /// H2-HOLO: a placed object draws the variant the game makes it as,
+    /// the one whose children it gets: with no name and no object default,
+    /// the model's first variant even when another is called `default`; the
+    /// object's default when it names one; none for a name the model lacks.
+    /// The control: the preview's own pick (`default_variant_index`, which
+    /// a sky still uses) takes `default` over the first.
+    #[test]
+    fn a_placed_object_draws_the_variant_the_game_makes() {
+        use crate::app::model_preview::data::{ModelVariantPreview, RenderModelPreview, model_preview_data};
+        let variant = |name: &str| ModelVariantPreview { name: name.to_owned(), regions: Default::default(), hidden_regions: Default::default(), muted_nodes: Vec::new() };
+        let mut data = model_preview_data(String::new(), String::new(), RenderModelPreview::default(), vec![variant("first"), variant("default"), variant("chosen")]);
+        assert_eq!(level_variant_index(&data, None, true), Some(0), "no name: the first variant, not `default`");
+        assert_eq!(level_variant_index(&data, Some(""), true), Some(0));
+        assert_eq!(level_variant_index(&data, None, false), Some(1), "the control: the preview's pick takes `default`");
+        assert_eq!(level_variant_index(&data, Some("CHOSEN"), true), Some(2));
+        assert_eq!(level_variant_index(&data, Some("missing"), true), None, "an unknown name is none in Halo 2");
+        data.default_variant = Some("chosen".to_owned());
+        assert_eq!(level_variant_index(&data, None, true), Some(2), "the object's default");
+        assert_eq!(level_variant_index(&data, Some("first"), true), Some(0), "the placement's name over the object's default");
+    }
+
+    /// H2-HOLO: `object_get_function_value`'s answers decide the group: a
+    /// control `one` (and no name) is up, `zero` is down, a name the object
+    /// has no function for reads 0; the control: a model with no hologram
+    /// shader is never in a group, whatever its control says.
+    #[test]
+    fn a_hologram_is_up_by_its_control_function() {
+        use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewMaterial};
+        let preview = |control: Option<&str>, shader: bool| {
+            let mut preview = RenderModelPreview::default();
+            preview.h2.hologram_control = control.map(str::to_owned);
+            preview.materials.push(RenderModelPreviewMaterial { shader_path: "a\\plain".into(), ..Default::default() });
+            if shader {
+                let mut material = RenderModelPreviewMaterial { shader_path: "a\\hologram".into(), ..Default::default() };
+                material.h2.shield = Some(Dx9Layer::HologramBloom);
+                preview.materials.push(material);
+            }
+            preview
+        };
+        assert_eq!(hologram_shader_on(&preview(Some("one"), true), None).as_deref(), Some("a\\hologram"));
+        assert_eq!(hologram_shader_on(&preview(Some(""), true), None).as_deref(), Some("a\\hologram"));
+        assert_eq!(hologram_shader_on(&preview(Some("zero"), true), None), None);
+        assert_eq!(hologram_shader_on(&preview(Some("invincibility"), true), None), None);
+        assert_eq!(hologram_shader_on(&preview(Some("one"), false), None), None);
+        assert_eq!(hologram_shader_on(&preview(None, true), None), None);
+    }
+
+    /// H2-HOLO, the user's case: 05a BSP 0's courtyard hologram. The
+    /// throne (`court_throne`, `gravity_throne_holo`, control `one`) draws
+    /// only in its hologram group: its own passes under the group's entries
+    /// (none under the world's, so the opaque world stages leave it out)
+    /// and its model's hologram shader (`regret_holo`) on the group's last
+    /// layer. The control: the projector under it (`court_gen`,
+    /// `holo_gen_static`, no hologram shader) draws in the world's stages
+    /// and has no group pass. The projector is also the black base: lit per
+    /// vertex, its vertices carry its bucket's colours (its variant's child
+    /// follows them in the preview); the control, the dynamic throne, none.
+    #[test]
+    fn kit_hologram_objects_draw_in_their_group() {
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::scenario::scenario_level_assembly_halo2::halo2_level_assembly;
+        use blam_sim::scenario::scenario_zone_sets::BspSelection;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use crate::app::model_preview::next::scene::VertexKind;
+        use crate::app::model_preview::next::scene::instance::Picked;
+        let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::Halo2);
+        let scenario = "scenarios\\solo\\05a_deltaapproach\\05a_deltaapproach";
+        let file = tags.join("scenarios/solo/05a_deltaapproach/05a_deltaapproach.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = SourceProvider::loose(&tags, blam_tags::game::GameId::Halo2, &definitions);
+        let level = level_load(&mut provider, scenario, Some(BspSelection::SingleBsp(0)), &CreationOptions::default()).expect("05a loads");
+        let assembly = halo2_level_assembly(&level, &mut provider);
+        let source = LevelSource { tags_root: tags.clone(), game: blam_tags::game::GameId::Halo2, definitions_root: definitions.clone() };
+        let scene = build_halo2_level_scene(&level, &source, &assembly);
+        let part = scene.halo2.as_ref().expect("a Halo 2 part");
+        let group = |name: &str| entries::HOLOGRAM_GROUP.iter().find(|(_, entry)| entry.0 == name).expect("a group entry").1;
+        let colour_of = |instance: &crate::app::model_preview::next::scene::Instance| -> f32 {
+            let mesh = &scene.scene.meshes[instance.mesh.0 as usize].desc;
+            let stride = crate::app::model_preview::next::games::halo2::level::H2_LEVEL_STRIDE as usize;
+            mesh.vertices.chunks_exact(stride).map(|v| (0..3).map(|k| f32::from_le_bytes(v[108 + 4 * k..112 + 4 * k].try_into().unwrap())).sum::<f32>()).sum()
+        };
+        let (mut thrones, mut projectors) = (0, 0);
+        for instance in &scene.scene.instances {
+            let Picked::Object(i) = instance.pick.decode() else { continue };
+            let placement = &level.scenario.placements[level.objects[i as usize].placement as usize];
+            let path = placement.definition.as_ref().map(|d| d.path.to_ascii_lowercase()).unwrap_or_default();
+            let parts = &scene.scene.meshes[instance.mesh.0 as usize].desc.parts;
+            let answers = |entry: EntryName| parts.iter().any(|p| scene.scene.materials[p.material.0 as usize].passes.pass(entry, VertexKind::Rigid).is_some());
+            if path.ends_with("gravity_throne_holo") {
+                for name in ["h2 hologram group hologram", "h2 hologram group texaccum", "h2 hologram group lightmap"] {
+                    assert!(answers(group(name)), "{path}: no {name} pass");
+                }
+                for world in ["h2 texaccum", "h2 object lightmap", "h2 environment", "h2 hologram"] {
+                    assert!(!answers(EntryName(world)), "{path}: drawn by the world's {world}");
+                }
+                assert_eq!(colour_of(instance), 0.0, "{path}: a dynamic object has no bucket colour (the control)");
+                thrones += 1;
+            } else if path.ends_with("holo_gen_static") {
+                assert!(answers(EntryName("h2 texaccum")) && answers(EntryName("h2 object lightmap")), "{path}: the control draws in the world");
+                assert!(entries::HOLOGRAM_GROUP.iter().all(|(_, entry)| !answers(*entry)), "{path}: the control has a group pass");
+                // The base the user saw black: lit per vertex, its bucket's
+                // colours reach its vertices although its preview carries
+                // its `texture_camera` variant's `holo_cam` after them.
+                assert!(colour_of(instance) > 0.0, "{path}: its vertices carry no bucket colour");
+                projectors += 1;
+            }
+        }
+        assert!(thrones >= 1 && projectors >= 1, "thrones {thrones}, projectors {projectors}");
+        assert!(part.counts.hologram_parts > 0);
+        assert!(part.settings(&part.frame_inputs()).options.holograms, "the frame draws the groups");
+    }
 
     /// F16 H2-MAT: 03a BSP 1's garage doors, scenery the lightmap lights
     /// per vertex (`scenery object info`), draw with their bucket's colours
@@ -5376,3 +5990,153 @@ mod object_builder_tests {
     }
 }
 
+
+#[cfg(test)]
+mod shadow_selection_tests {
+    use super::*;
+    use crate::app::model_preview::next::camera::free::FreeCamera;
+    use crate::app::model_preview::next::games::halo2::shadows::caster_alphas;
+    use crate::app::model_preview::next::level::provider::SourceProvider;
+    use blam_sim::objects::object_placement::CreationOptions;
+    use blam_sim::render::render_lightmap_shadows_halo2::{halo2_casts_at_rest, halo2_shadow_castings_load};
+    use blam_sim::scenario::scenario_level_assembly_halo2::{Halo2AssemblyOptions, halo2_level_assembly_with};
+    use blam_sim::scenario::scenario_zone_state::level_load;
+    use blam_tags::game::GameId;
+    use blam_tags::math::RealPoint3d;
+
+    /// F15 H2-SHADOW-POP (build f15-2129): 06a's dead grunt by the crates
+    /// (≈ −458.5, 26.7, 55.0) lost and regained its shadow when the camera
+    /// moved 0.13 units (−462.54, 25.79, 56.02 ↔ −462.41, 25.80, 56.04): the
+    /// four-caster budget's cut fell between it and another caster. The game
+    /// (`render_object_get_lightmap_shadow_alpha` M `0x6B66A0`) gives a
+    /// killed biped no shadow three seconds after it last moved, so a body
+    /// placed `dead` casts at neither camera, and the two cameras cast the
+    /// same set. The controls: the same placement read alive is admitted by
+    /// the rule, and 06a still has live casters, one of which casts from a
+    /// camera 4 units behind it.
+    #[test]
+    fn kit_sentinelwalls_dead_grunt_casts_at_neither_camera() {
+        let scenario = "scenarios\\solo\\06a_sentinelwalls\\06a_sentinelwalls";
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo2);
+        let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("06a loads");
+        let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
+        let mut warnings = Vec::new();
+        let castings = halo2_shadow_castings_load(&mut provider, &level, &mut warnings);
+        let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions };
+        let scene = build_halo2_level_scene(&level, &source, &assembly);
+        let part = scene.halo2.as_ref().expect("a Halo 2 part");
+        let casters = part.shadows.casters();
+        let placement_of = |object: usize| &level.scenario.placements[level.objects[object].placement as usize];
+        // The grunt: the biped placed nearest the user's pointer.
+        let grunt_at = [-458.5f32, 26.7, 55.04];
+        let near = |object: usize| {
+            let p = placement_of(object).position;
+            ((p.x - grunt_at[0]).powi(2) + (p.y - grunt_at[1]).powi(2) + (p.z - grunt_at[2]).powi(2)).sqrt()
+        };
+        let grunt = (0..level.objects.len())
+            .filter(|&o| placement_of(o).definition.as_ref().is_some_and(|d| d.group.eq_ignore_ascii_case("biped")))
+            .min_by(|&a, &b| near(a).total_cmp(&near(b)))
+            .expect("a biped");
+        let placement = placement_of(grunt);
+        let definition = placement.definition.as_ref().expect("a definition");
+        println!("grunt: object {grunt}, {} at {:?}, {:.2} from the pointer, dead {}", definition.path, placement.position, near(grunt), placement.flags.dead);
+        assert!(near(grunt) < 1.5, "the grunt stands by the pointer");
+        assert!(definition.path.contains("grunt"), "{}", definition.path);
+        assert!(placement.flags.dead, "the grunt is placed dead");
+        let casting = castings[grunt].as_ref().expect("the grunt's shadow values");
+        // The control: alive, the same placement would cast.
+        assert!(halo2_casts_at_rest(casting.mode, &definition.group, placement.parent.is_some(), false), "the control: the grunt alive casts");
+        assert!(!casters.iter().any(|c| c.object == grunt), "the dead grunt is no caster");
+        let at = |x: f32, y: f32, z: f32, yaw: f32, pitch: f32| FreeCamera { position: RealPoint3d { x, y, z }, yaw, pitch, ..FreeCamera::default() }.view([1230, 784]);
+        let on = |alphas: &[f32]| -> Vec<usize> { alphas.iter().enumerate().filter(|(_, a)| **a > 0.0).map(|(k, _)| k).collect() };
+        for (yaw, pitch) in [(0.0f32, -0.12f32), (0.2, -0.24), (-0.1, -0.05)] {
+            let first = caster_alphas(casters, &at(-462.54, 25.79, 56.02, yaw, pitch));
+            let second = caster_alphas(casters, &at(-462.41, 25.80, 56.04, yaw, pitch));
+            println!("yaw {yaw} pitch {pitch}: casting {:?} / {:?}", on(&first), on(&second));
+        }
+        // The control: live casters remain, and one casts from 4 units
+        // behind it, looking at it.
+        assert!(!casters.is_empty(), "06a's live units still cast");
+        assert!(casters.iter().all(|c| !(placement_of(c.object).flags.dead && placement_of(c.object).definition.as_ref().is_some_and(|d| d.group.eq_ignore_ascii_case("biped")))), "no dead biped casts");
+        let live = &casters[0];
+        let c = live.light.center;
+        let view = at(c[0] - 4.0, c[1], c[2] + 1.0, 0.0, -0.24);
+        let alphas = caster_alphas(casters, &view);
+        assert!(alphas[0] > 0.0, "the control: a live caster in front of the camera casts ({:?})", placement_of(live.object).definition.as_ref().map(|d| &d.path));
+    }
+}
+
+/// POP-IN: a Halo 2 level reads each object definition's preview once. On
+/// 05a_deltaapproach (BSP 0) its per-vertex lit sceneries and vehicles at
+/// rest each build their own mesh, and each read the whole preview again.
+/// The scene is the same either way (every mesh's vertices, indices and
+/// parts; every instance's mesh and transform). Control: with the memo off,
+/// every ask is a read. With `BLAM_TEST_H2EK`.
+#[cfg(test)]
+mod preview_memo {
+    use super::*;
+    use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
+
+    fn scene_print(scene: &crate::app::model_preview::next::scene::Scene) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        for mesh in &scene.meshes {
+            mesh.desc.vertices.hash(&mut h);
+            mesh.desc.indices.hash(&mut h);
+            mesh.desc.parts.len().hash(&mut h);
+        }
+        for instance in &scene.instances {
+            instance.mesh.0.hash(&mut h);
+            instance.transform.map(f32::to_bits).hash(&mut h);
+        }
+        h.finish()
+    }
+
+    #[test]
+    fn each_object_preview_is_read_once_per_load() {
+        let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::Halo2);
+        let file = tags.join("scenarios/solo/05a_deltaapproach/05a_deltaapproach.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2EK", &file);
+            return;
+        }
+        let run = |memo: bool| {
+            PREVIEW_MEMO.set(memo);
+            PREVIEW_ASKS.set(0);
+            PREVIEW_READS.set(0);
+            let started = std::time::Instant::now();
+            let loaded = load_level(LevelRequest {
+                tags_root: tags.clone(),
+                game: blam_tags::game::GameId::Halo2,
+                definitions_root: crate::core::bundled::locate_definitions_root(),
+                scenario: "scenarios\\solo\\05a_deltaapproach\\05a_deltaapproach".to_owned(),
+                document: None,
+                selection: Some(blam_sim::scenario::scenario_zone_sets::BspSelection::SingleBsp(0)),
+            })
+            .expect("05a loads");
+            PREVIEW_MEMO.set(true);
+            (scene_print(&loaded.scene.scene), PREVIEW_ASKS.get(), PREVIEW_READS.get(), started.elapsed(), loaded.scene.scene.meshes.len())
+        };
+        let (with, asks, reads, took, warned) = run(true);
+        let (without, asks_off, reads_off, took_off, _) = run(false);
+        println!("05a: memo {asks} asks, {reads} reads, {took:?}; without {asks_off} asks, {reads_off} reads, {took_off:?}");
+        // TAG-LOAD: the tag store changes no preview: the same scene and
+        // the same warnings with it off.
+        crate::core::source::store::set_enabled(false);
+        let (store_off, asks_store_off, reads_store_off, _, warned_off) = run(true);
+        crate::core::source::store::set_enabled(true);
+        assert_eq!(with, store_off, "the scene is the same without the tag store");
+        assert_eq!((asks, reads, warned), (asks_store_off, reads_store_off, warned_off), "the same previews without the tag store");
+        assert_eq!(with, without, "the scene is the same with the memo");
+        assert_eq!(asks, asks_off);
+        assert!(reads < asks, "a definition asked for again is not read again");
+        assert_eq!(reads_off, asks_off, "control: without the memo every ask reads");
+    }
+}

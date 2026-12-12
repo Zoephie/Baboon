@@ -27,7 +27,9 @@ use std::sync::Arc;
 mod gl_render;
 pub(in crate::app::model_preview) mod oracle;
 
+// The GL snapshot tests used it; they run on wgpu now (P1), and P5 deletes it.
 #[cfg(target_os = "macos")]
+#[allow(unused_imports)]
 pub(in crate::app::model_preview) use gl_render::paint_frame;
 #[cfg(any(target_os = "macos", windows))]
 pub(in crate::app::model_preview) use gl_render::{Shown, shoot};
@@ -36,7 +38,7 @@ pub(super) use gl_render::{paint_shot, render};
 
 
 /// The `H2_SHOT_*` game flag.
-fn shot_game() -> GameId {
+pub(in crate::app::model_preview) fn shot_game() -> GameId {
     if std::env::var_os("H2_SHOT_CE").is_some() {
         GameId::HaloCe
     } else if std::env::var_os("H2_SHOT_ODST").is_some() {
@@ -165,7 +167,7 @@ impl ShotOptions {
         }
     }
 
-    fn from_env() -> Self {
+    pub(in crate::app::model_preview) fn from_env() -> Self {
         let var = |name: &str| std::env::var(name).ok();
         let set = |name: &str| std::env::var_os(name).is_some();
         let list = |name: &str| {

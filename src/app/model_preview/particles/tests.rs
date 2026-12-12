@@ -457,6 +457,7 @@ fn kit_emitter(root: &std::path::Path, path: &str) -> Arc<Emitter> {
         &read_system_parts(
             &crate::app::model_preview::load::TagReader::new(&source),
             system,
+            1.0,
         )
         .unwrap()
         .emitters[0],
@@ -1009,6 +1010,7 @@ fn a_system_step_reads_the_frames_values_once_per_system() {
 fn test_emitter(shape: EmissionShape) -> Emitter {
     let fixed = || ParticleProperty::fixed(0.0).unwrap();
     Emitter {
+        bounding_radius: 0.0,
         update_terms: None,
         update: ParticleUpdate::Gpu,
         card_lerps: false,
@@ -1040,6 +1042,7 @@ fn test_emitter(shape: EmissionShape) -> Emitter {
         black_point: fixed(),
         physics: None,
         flock: None,
+        wind: None,
         collider: None,
         one_at_a_time: false,
         persistent: false,
@@ -1048,6 +1051,7 @@ fn test_emitter(shape: EmissionShape) -> Emitter {
         volume_random: false,
         axis_scale: [1.0; 3],
         turbulence: None,
+        global_force: None,
     }
 }
 
@@ -1072,6 +1076,8 @@ fn test_particle() -> Particle {
         emission_time: 0.0,
         flip: [false; 3],
         sheltered: false,
+        collision_countdown: 0,
+        collision_wait: 0.0,
         sequence: 0,
         system_seeds: [0.0; SYSTEM_SEEDS],
     }
@@ -1094,7 +1100,7 @@ fn reachs_axis_scale_flattens_what_its_shape_emits() {
 /// A 2 by 1 texture: red on the left, green on the right, half blue.
 fn turbulence_image() -> TextureImage {
     TextureImage {
-        rgba: vec![255, 0, 128, 255, 0, 255, 128, 255].into(),
+        rgba: Arc::new(vec![255, 0, 128, 255, 0, 255, 128, 255].into()),
         width: 2,
         height: 1,
         repeat_x: true,
@@ -1423,6 +1429,7 @@ fn kit_reach_swarm_emits_from_a_flattened_plane_with_turbulence() {
         read_system_parts(
             &crate::app::model_preview::load::TagReader::new(&source),
             system,
+            1.0,
         )
     });
     let emitters: Vec<_> = parts.flat_map(|parts| parts.emitters).collect();
@@ -1653,6 +1660,33 @@ fn a_shape_draws_from_the_generator_the_game_does() {
     assert_eq!(drawn(EmissionShape::Plane), (Some(0), Some(3)));
 }
 
+/// Halo 4's orbit shapes (`initialize_particle` X 0x82BD7A28, cases 18 and
+/// 19): a planar orbit sits on the radius' circle about x and heads along it
+/// (square to the way out, in the circle's plane), its turn from the local
+/// seed; a sphere orbit sits on the sphere and heads square to the way out.
+/// The control: the globe from the same draws heads straight out.
+#[test]
+fn halo4_orbits_head_around_their_centre() {
+    use crate::app::model_preview::common::random::Random;
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    for seed in 1..20 {
+        let mut system = Random(seed);
+        let mut local = Random(seed * 7 + 3);
+        let (place, heading) = emit(EmissionShape::PlanarOrbit, 2.0, 0.0, false, ShapeDraws::Split { system: &mut system, local: &mut local });
+        assert_eq!(place[0], 0.0);
+        assert!((dot(place, place).sqrt() - 2.0).abs() < 1e-4, "{place:?}");
+        assert!(dot(place, heading).abs() < 1e-4 && (dot(heading, heading) - 1.0).abs() < 1e-4 && heading[0] == 0.0);
+        let (place, heading) = emit(EmissionShape::SphereOrbit, 3.0, 0.0, false, &mut Random(seed));
+        assert!((dot(place, place).sqrt() - 3.0).abs() < 1e-3);
+        assert!(dot(place, heading).abs() < 1e-3 && (dot(heading, heading) - 1.0).abs() < 1e-4);
+        let (globe, out) = emit(EmissionShape::Globe, 3.0, 0.0, false, &mut Random(seed));
+        assert_eq!(globe, place, "the same first draw");
+        assert!((dot(globe, out) - 3.0).abs() < 1e-3, "the control heads out");
+    }
+    assert_eq!(EmissionShape::named("sphere orbit"), Some(EmissionShape::SphereOrbit));
+    assert_eq!(EmissionShape::named("planar orbit"), Some(EmissionShape::PlanarOrbit));
+}
+
 /// WP19-b-S5-01: an impact contour's first low bit picks the side its
 /// velocity leans to, its second the sign.
 #[test]
@@ -1818,6 +1852,67 @@ fn s3d_turf_steam_probe() {
     }
 }
 
+/// F15 H3-TURF: s3d_turf's vent steam (`steam_slow_heavy_large`,
+/// placement 606 at the vents by (15.4, −1.5, 4.6)) is in flight and
+/// drawn three seconds on, every corner finite and some visible. Its
+/// self-acceleration runs between opposite ends ((0.05, 0.05, 0.05) and
+/// its negative); the control works their cosine as the regression did,
+/// `1 / sqrt` rounded and then multiplied, and finds it below −1: the
+/// shader's sine of that is NaN, and so was every corner.
+#[test]
+fn s3d_turf_vent_steam_is_drawn() {
+    use crate::app::model_preview::common::math::{cross, dot};
+    use crate::app::model_preview::next::effects::systems::STILL_TIME;
+    use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
+    use crate::app::model_preview::next::level::halo3_compose::HALO3_EFFECT_OBJECTS;
+    use crate::app::model_preview::next::level::provider::SourceProvider;
+    use crate::core::game::GameId;
+    use blam_sim::objects::object_placement::CreationOptions;
+    use blam_sim::scenario::scenario_zone_state::level_load;
+    let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+    let file = tags.join("levels/multi/s3d_turf/s3d_turf.scenario");
+    if !file.exists() {
+        crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+        return;
+    }
+    let definitions = crate::core::bundled::locate_definitions_root();
+    let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+    let level = level_load(&mut provider, "levels\\multi\\s3d_turf\\s3d_turf", None, &CreationOptions::default()).expect("s3d_turf loads");
+    let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
+    let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3).with_objects(HALO3_EFFECT_OBJECTS);
+    let mut sets = loader.sets(&level, STILL_TIME, None);
+    let vent = level.objects.iter().position(|o| o.placement == 606).expect("placement 606 is created") as u32;
+    let set = sets.iter_mut().find(|s| s.object == Some(vent)).expect("the vent's set");
+    assert!(set.name.contains("steam_slow_heavy_large"), "{}", set.name);
+
+    // Control: the regression's cosine of the steam's own ends.
+    let [from, to] = set.systems()[0].emitters[0].acceleration.ends;
+    let twice_rounded = |v: [f32; 3]| {
+        let inverse = 1.0 / dot(v, v).sqrt();
+        v.map(|axis| axis * inverse)
+    };
+    let cos = dot(twice_rounded(from), twice_rounded(to));
+    assert!(cos < -1.0, "control: rounded twice, the ends {from:?} {to:?} turn through {cos}, past −1");
+    assert!((1.0 - cos * cos).sqrt().is_nan(), "control: that cosine has no sine");
+
+    let origin = set.origin();
+    let eye = [13.69, 1.35, 4.51];
+    for frame in 1..=180 {
+        set.advance_to(STILL_TIME + frame as f32 / 60.0, eye);
+    }
+    let forward = crate::app::model_preview::common::math::unit_or_unchanged([origin[0] - eye[0], origin[1] - eye[1], origin[2] - eye[2]]);
+    let right = crate::app::model_preview::common::math::unit_or_unchanged(cross(forward, [0.0, 0.0, 1.0]));
+    let view = ViewFrame { eye, forward, right, up: cross(right, forward) };
+    let quads = set.quads(&view);
+    let corners: Vec<_> = quads.iter().flat_map(|q| q.corners.iter()).collect();
+    println!("vent steam: {} live, {} corners", set.particle_count(0), corners.len());
+    assert!(set.particle_count(0) > 0, "the steam is in flight");
+    assert!(!corners.is_empty(), "the steam is drawn");
+    assert!(corners.iter().all(|c| c.place.iter().chain(&c.color).all(|v| v.is_finite())), "every corner is finite");
+    assert!(corners.iter().any(|c| c.color[3] > 0.0), "some steam shows");
+}
+
+
 /// What a field's system `index` has in flight.
 fn in_flight(field: &ParticleField, index: usize) -> usize {
     field.running[index].iter().map(|run| run.particles.len()).sum()
@@ -1878,9 +1973,9 @@ fn kit_a_particle_whose_model_is_missing_draws_as_quads_and_notes_why() {
     let kit = crate::app::model_preview::load::TagReader::new(&source);
     let read = kit.load(path, "particle", *b"prt3").unwrap();
     drop(kit);
-    let Ok(mut tag) = Arc::try_unwrap(read) else {
-        panic!("the particle is held only here");
-    };
+    // The reader shares what it loads (the source's tag cache), so the edit
+    // below goes on a copy of its own.
+    let mut tag = (*read).clone();
     assert!(
         tag.root().read_tag_ref_path("Model").is_some_and(|model| !model.is_empty()),
         "the kit particle has a model"
@@ -1954,6 +2049,58 @@ fn advanced(system: &Arc<ParticleSystem>) -> ParticleField {
     field
 }
 
+/// REACH-FX-AUDIT: a Reach system's particles draw newest first (its GPU
+/// rows, `c_particle_emitter_gpu::render`), so its first quad is the one
+/// the spawn-order draw lays last, and the order is the spawn order
+/// reversed, quad for quad. Control: the spawn-order draw (`render in spawn
+/// order`, and every other game) keeps the order the particles were made in,
+/// which differs from the reversed one.
+#[test]
+fn a_newest_first_system_draws_its_particles_in_reverse_spawn_order() {
+    // Moving out at a speed, each particle stands where its age puts it.
+    let moving = |newest_first: bool| {
+        let mut system = drawing_system(None);
+        let emitter = Emitter {
+            rate: ParticleProperty::fixed(60.0).unwrap(),
+            lifespan: ParticleProperty::fixed(2.0).unwrap(),
+            alpha: ParticleProperty::fixed(1.0).unwrap(),
+            size: ParticleProperty::fixed(1.0).unwrap(),
+            scale: ParticleProperty::fixed(1.0).unwrap(),
+            speed: ParticleProperty::fixed(2.0).unwrap(),
+            ..test_emitter(EmissionShape::Sprayer)
+        };
+        system.emitters = vec![Arc::new(emitter)];
+        system.newest_first = newest_first;
+        system
+    };
+    let spawn_order = Arc::new(moving(false));
+    let field = advanced(&spawn_order);
+    let live = in_flight(&field, 0);
+    assert!(live > 2, "the system emits several: {live}");
+    let lighting = [[0.0; 4]; 10];
+    let view = side_view();
+    let draw = ParticleDraw {
+        values: None,
+        bones: None,
+        view: &view,
+        lighting: &lighting,
+        time: 0.5,
+        onset: 0.0,
+        stops: 0.0,
+        diffuse: [0.0; 3],
+    };
+    let newest = moving(true);
+    let forward = field.vertices(0, &spawn_order, draw);
+    let reversed = field.vertices(0, &newest, draw);
+    assert_eq!(forward.len(), reversed.len());
+    let places = |corners: &[ParticleCorner]| -> Vec<[f32; 3]> { corners.chunks(6).map(|quad| quad[0].place).collect() };
+    let (forward, reversed) = (places(&forward), places(&reversed));
+    let mut expected = forward.clone();
+    expected.reverse();
+    assert_eq!(reversed, expected, "the newest-first draw is the spawn order reversed");
+    assert_ne!(forward, expected, "the control: the spawn order is not its own reverse");
+}
+
 /// WP19b-14: `vertices_at` lays two triangles, six corners, for each live
 /// particle, and none for a wholly transparent one or a system with a
 /// material of its own.
@@ -1973,6 +2120,7 @@ fn each_live_particle_draws_six_corners() {
         time: 0.5,
         onset: 0.0,
         stops: 0.0,
+        diffuse: [0.0; 3],
     };
     assert_eq!(field.vertices(0, &system, draw).len(), 6 * live);
     let mut clear = drawing_system(None);
@@ -2015,7 +2163,7 @@ fn the_near_fade_is_per_corner() {
     assert!(in_flight(&field, 0) > 0, "the system emits");
     let lighting = [[0.0; 4]; 10];
     let view = side_view();
-    let draw = ParticleDraw { values: None, bones: None, view: &view, lighting: &lighting, time: 0.5, onset: 0.0, stops: 0.0 };
+    let draw = ParticleDraw { values: None, bones: None, view: &view, lighting: &lighting, time: 0.5, onset: 0.0, stops: 0.0, diffuse: [0.0; 3] };
     let depth = |corner: &ParticleCorner| dot(view.forward, minus(corner.place, view.eye));
     let whole = field.vertices(0, &system, draw);
     assert!(!whole.is_empty());
@@ -2153,6 +2301,7 @@ fn an_upturned_placements_world_sparks_fall_down_the_world() {
                 [0.0; 3],
                 ParticleDeaths { ended: &mut ended, dies_at_rest: false },
                 None,
+                &[],
             );
             heights.push(transform_vector(&transform, particles[0].position)[2]);
         }
@@ -2209,6 +2358,7 @@ fn a_leaning_placements_drips_land_straight_below() {
                 [0.0; 3],
                 ParticleDeaths { ended: &mut ended, dies_at_rest: false },
                 None,
+                &[],
             );
             last = transform_point(&transform, particles[0].position);
         }
@@ -2274,7 +2424,7 @@ fn a_particle_lands_only_on_a_surface_it_can_stand_on() {
     let run = |contact: Contact<'_>| {
         let mut particles = vec![Particle { velocity: [1.0, 0.0, -2.0], position: [0.0, 0.0, 0.1], ..test_particle() }];
         let mut hits = Vec::new();
-        collider.update(&mut particles, state, contact, false, &mut hits, 0.1);
+        collider.update(&mut particles, state, contact, (false, false), &mut hits, 0.1);
         (particles[0].landed, particles[0].colliding, hits.len())
     };
     let wall = OneHit(SurfaceHit { point: [0.0; 3], normal: [-1.0, 0.0, 0.0], world_up: 0.0 });
@@ -2284,4 +2434,512 @@ fn a_particle_lands_only_on_a_surface_it_can_stand_on() {
     assert_eq!(run(Contact::Surface(&slope)), (false, true, 1), "0.8 itself is too steep (the game's `>`)");
     assert_eq!(run(Contact::Surface(&floor)), (true, true, 1));
     assert_eq!(run(Contact::Plane([0.0, 0.0, 1.0], 0.0)), (true, true, 1), "control: the ground");
+}
+
+/// A surface whose structure is `structure` and whose water is `water`.
+#[derive(Debug)]
+struct Pond {
+    structure: Option<SurfaceHit>,
+    water: Option<SurfaceHit>,
+}
+
+impl ParticleSurface for Pond {
+    fn first_hit(&self, _from: [f32; 3], _step: [f32; 3]) -> Option<SurfaceHit> {
+        self.structure
+    }
+
+    fn first_hit_with(&self, from: [f32; 3], step: [f32; 3], structure: bool, media: bool) -> Option<(SurfaceHit, bool)> {
+        if structure && let Some(hit) = self.first_hit(from, step) {
+            return Some((hit, false));
+        }
+        self.water.filter(|_| media).map(|hit| (hit, true))
+    }
+}
+
+/// FX-AUDIT G.2: a collider that `collide with media` meets the water and
+/// bounces off it; `dies in media` kills on a water hit only, `dies on
+/// structure collision` on a structure hit only. Controls: a collider
+/// without the media flag passes the water by; a structure hit does not
+/// kill under `dies in media` alone.
+#[test]
+fn a_media_collider_meets_the_water_and_dies_in_it() {
+    let state = ParticleState { lod: 1.0, ..Default::default() };
+    let surface_hit = SurfaceHit { point: [0.0; 3], normal: [0.0, 0.0, 1.0], world_up: 1.0 };
+    let water = Pond { structure: None, water: Some(surface_hit) };
+    let floor = Pond { structure: Some(surface_hit), water: None };
+    let run = |collider: &ParticleCollider, pond: &Pond, dies: (bool, bool)| {
+        let mut particles = vec![Particle { velocity: [1.0, 0.0, -2.0], position: [0.0, 0.0, 0.1], ..test_particle() }];
+        let mut hits = Vec::new();
+        collider.update(&mut particles, state, Contact::Surface(pond), dies, &mut hits, 0.1);
+        (particles[0].colliding, particles[0].age >= 1.0)
+    };
+    let both = ParticleCollider::fixed(0.5, 0.25).meeting(true, true);
+    assert_eq!(run(&both, &water, (false, true)), (true, true), "dies in media on the water");
+    assert_eq!(run(&both, &water, (true, false)), (true, false), "dies on structure: not on water");
+    assert_eq!(run(&both, &floor, (false, true)), (true, false), "control: dies in media lives on structure");
+    assert_eq!(run(&both, &floor, (true, false)), (true, true), "dies on structure on the floor");
+    let structure_only = ParticleCollider::fixed(0.5, 0.25);
+    assert_eq!(run(&structure_only, &water, (false, true)), (false, false), "control: no media flag, the water is passed by");
+    let media_only = ParticleCollider::fixed(0.5, 0.25).meeting(false, true);
+    assert_eq!(run(&media_only, &floor, (true, true)), (false, false), "a media-only collider passes through structure");
+}
+
+/// FX-AUDIT G.2 (the bits 13-15 throttle): `update_particles_collider`
+/// tests a particle when its 3-bit `m_collision_countdown` is 0, resets it
+/// to `k_particle_countdown_reset` (1) after a test and takes one off every
+/// frame, so a collider's particle is tested every frame once its count is
+/// 0; the emitter starts it at `local_random_range(0, 1)` (Ares
+/// `particle_emitter.cpp:627`), `lower + ((upper − lower) × (seed >> 16)) >>
+/// 16` (`_random_range`), which is 0 for every seed: every frame from the
+/// first, as the collider here tests. Control: a range of 2 starts some
+/// particles at 1, which would skip their first frame.
+#[test]
+fn a_collider_tests_every_particle_from_its_first_frame() {
+    let start = |seed: u32, upper: u32| -> u32 { (upper * ((seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223) >> 16) & 0xFFFF)) >> 16 };
+    let seeds = (0..4096u32).map(|k| k.wrapping_mul(2_654_435_761));
+    assert!(seeds.clone().all(|seed| start(seed, 1) == 0), "local_random_range(0, 1) is always 0");
+    assert!(seeds.clone().any(|seed| start(seed, 2) == 1), "control: a range of 2 is not");
+    // And the collider meets a floor on a particle's first step.
+    let collider = ParticleCollider::fixed(0.5, 0.25);
+    let state = ParticleState { lod: 1.0, ..Default::default() };
+    let mut particles = vec![Particle { velocity: [0.0, 0.0, -2.0], position: [0.0, 0.0, 0.1], ..test_particle() }];
+    let mut hits = Vec::new();
+    collider.update(&mut particles, state, Contact::Plane([0.0, 0.0, 1.0], 0.0), (false, false), &mut hits, 0.1);
+    assert_eq!(hits.len(), 1, "met on the first step");
+}
+
+/// FX-AUDIT `tint from diffuse texture`, with `BLAM_TEST_H3EK`: brute_mist
+/// (`fx\particles\material\blood\brute_mist`, the one Halo 3 particle with
+/// the flag) reads it, and its particles' colour is the initial colour times
+/// the effect's lighting sample's diffuse (`initialize_particle`, Ares
+/// `particle_definitions.cpp:230`): a half-red, quarter-green diffuse halves
+/// red and quarters green against a white one. Control: a particle without
+/// the flag keeps its colour whatever the diffuse; and the flag is not read
+/// where the tag has none (another brute blood particle).
+#[test]
+fn kit_halo3_brute_mist_is_tinted_by_the_diffuse_sample() {
+    let Some(source) = kit_source(GameId::Halo3) else {
+        return;
+    };
+    let reader = crate::app::model_preview::load::TagReader::new(&source);
+    let mist = read_look(&reader, "fx\\particles\\material\\blood\\brute_mist").expect("brute_mist reads");
+    assert!(mist.tint_from_diffuse, "brute_mist is tinted from the diffuse texture");
+    let spray = read_look(&reader, "fx\\particles\\material\\blood\\brute_fluid_spray").expect("brute_fluid_spray reads");
+    assert!(!spray.tint_from_diffuse, "control: brute_fluid_spray is not");
+    let colours = |tinted: bool, diffuse: [f32; 3]| -> Vec<[f32; 4]> {
+        // `drawing_system`'s, its emitter and look white (`fixed`'s colour
+        // graph has zero stops: black whatever the diffuse).
+        let emitter = Emitter {
+            rate: ParticleProperty::fixed(60.0).unwrap(),
+            lifespan: ParticleProperty::fixed(2.0).unwrap(),
+            alpha: ParticleProperty::fixed(1.0).unwrap(),
+            size: ParticleProperty::fixed(1.0).unwrap(),
+            scale: ParticleProperty::fixed(1.0).unwrap(),
+            tint: ParticleProperty::fixed_color(0xFFFF_FFFF).unwrap(),
+            ..test_emitter(EmissionShape::Sprayer)
+        };
+        let mut system = ParticleSystem::for_test(0, "", vec![Arc::new(emitter)]);
+        system.look = Arc::new(ParticleLook { frames: vec![[0.0, 0.0, 1.0, 1.0]], tint_from_diffuse: tinted, color: ParticleProperty::fixed_color(0xFFFF_FFFF).unwrap(), ..ParticleLook::for_test() });
+        system.near_range = 1.0;
+        let system = Arc::new(system);
+        let field = advanced(&system);
+        let lighting = [[0.0; 4]; 10];
+        let view = side_view();
+        let draw = ParticleDraw { values: None, bones: None, view: &view, lighting: &lighting, time: 0.5, onset: 0.0, stops: 0.0, diffuse };
+        field.vertices(0, &system, draw).iter().map(|corner| corner.color).collect()
+    };
+    let white = colours(true, [1.0; 3]);
+    let tinted = colours(true, [0.5, 0.25, 1.0]);
+    assert!(!white.is_empty() && white.len() == tinted.len());
+    for (w, t) in white.iter().zip(&tinted) {
+        assert!((t[0] - w[0] * 0.5).abs() < 1e-5 && (t[1] - w[1] * 0.25).abs() < 1e-5 && (t[2] - w[2]).abs() < 1e-5 && t[3] == w[3], "{w:?} → {t:?}");
+    }
+    assert!(white.iter().any(|w| w[0] > 0.0), "something to tint");
+    assert_eq!(colours(false, [0.5, 0.25, 1.0]), colours(false, [1.0; 3]), "control: no flag, no tint");
+}
+
+/// A floor at z = 0 that answers only a cast crossing it from above.
+#[derive(Debug)]
+struct FloorAtZero;
+
+impl ParticleSurface for FloorAtZero {
+    fn first_hit(&self, from: [f32; 3], step: [f32; 3]) -> Option<SurfaceHit> {
+        let end = from[2] + step[2];
+        if from[2] < 0.0 || end > 0.0 || step[2] == 0.0 {
+            return None;
+        }
+        let t = from[2] / -step[2];
+        Some(SurfaceHit { point: [from[0] + step[0] * t, from[1] + step[1] * t, 0.0], normal: [0.0, 0.0, 1.0], world_up: 1.0 })
+    }
+}
+
+/// [`FloorAtZero`] scoring into a collision heap (REACH-FX-AUDIT).
+#[derive(Debug)]
+struct BudgetedFloor {
+    heap: super::collision_heap::CollisionHeap,
+}
+
+impl ParticleSurface for BudgetedFloor {
+    fn first_hit(&self, from: [f32; 3], step: [f32; 3]) -> Option<SurfaceHit> {
+        FloorAtZero.first_hit(from, step)
+    }
+
+    fn collision_budget(&self) -> Option<CollisionBudget<'_>> {
+        Some(CollisionBudget { heap: &self.heap, camera: self.heap.camera()?, field: 1 })
+    }
+}
+
+/// REACH-FX-AUDIT: Reach's collider tests only what the level's heap picked
+/// the frame before (`s_particle_heap::insert` keeps 7, the 360's
+/// 0x82EDF7F8). Ten particles falling onto a floor, 1 to 10 units ahead of
+/// the camera: the first frame only scores them; the second, the 7 nearest
+/// (highest priority by the distance ramp) are met and set on the floor, and
+/// the farther ones are not. Control: over later frames the seven keep
+/// outscoring the far three (8 to 10 units ahead), which are never met (a
+/// lone particle would be: the heap takes any score while it has room).
+#[test]
+fn a_budgeted_collider_meets_only_the_seven_the_heap_picked() {
+    use super::collision_heap::HeapCamera;
+    let floor = BudgetedFloor { heap: Default::default() };
+    let camera = HeapCamera { position: [0.0, 0.0, 0.05], forward: [1.0, 0.0, 0.0], vertical_fov: 1.2, fov_scale: 1.0 };
+    let collider = ParticleCollider::fixed(0.0, 0.0).budgeted();
+    let dt = 1.0 / 30.0;
+    let mut particles: Vec<Particle> = (1..=10)
+        .map(|at| Particle { id: at, position: [at as f32, 0.0, 0.05], velocity: [0.0, 0.0, -3.0], ..test_particle() })
+        .collect();
+    let mut hits = Vec::new();
+    let step = |particles: &mut Vec<Particle>, hits: &mut Vec<(u64, [f32; 3], [f32; 3])>| {
+        floor.heap.begin_frame(camera);
+        collider.update_budgeted(particles, ParticleState::default(), &floor, (false, false), hits, dt, (&floor.heap, &camera, 1, [0.0, 0.0, -1.0]));
+    };
+    step(&mut particles, &mut hits);
+    assert!(hits.is_empty(), "the first frame only scores");
+    step(&mut particles, &mut hits);
+    let met: Vec<u64> = hits.iter().map(|(id, ..)| *id).collect();
+    assert_eq!(met, (1..=7).collect::<Vec<_>>(), "the seven nearest");
+    // Later frames: the seven still outscore the rest, which are never met.
+    for _ in 0..4 {
+        step(&mut particles, &mut hits);
+    }
+    assert!(hits.iter().all(|(id, ..)| *id <= 7), "the control: the far three are never picked: {:?}", hits.iter().map(|(id, ..)| *id).collect::<Vec<_>>());
+}
+
+/// A placed scenery object (a floor at z = 0) a collider meets only when it
+/// asks for scenery, scoring into a collision heap.
+#[derive(Debug)]
+struct BudgetedScenery {
+    heap: super::collision_heap::CollisionHeap,
+}
+
+impl ParticleSurface for BudgetedScenery {
+    fn first_hit(&self, _from: [f32; 3], _step: [f32; 3]) -> Option<SurfaceHit> {
+        None
+    }
+
+    fn first_hit_meeting(&self, from: [f32; 3], step: [f32; 3], _structure: bool, _media: bool, objects: u32) -> Option<(SurfaceHit, bool)> {
+        use crate::app::model_preview::next::effects::object_collision::ObjectKinds;
+        (objects & ObjectKinds::SCENERY.0 != 0).then(|| FloorAtZero.first_hit(from, step)).flatten().map(|hit| (hit, false))
+    }
+
+    fn collision_budget(&self) -> Option<CollisionBudget<'_>> {
+        Some(CollisionBudget { heap: &self.heap, camera: self.heap.camera()?, field: 1 })
+    }
+}
+
+/// REACH-FX-AUDIT: Reach's budgeted cast asks for the placed objects its
+/// flags name (`collide with scenery` → the scenery bit,
+/// `collide_particle`'s objects flags): a picked particle over a scenery
+/// object is met. Control: a collider without the scenery bit falls through it.
+#[test]
+fn a_budgeted_collider_meets_the_objects_its_flags_name() {
+    use super::collision_heap::HeapCamera;
+    use crate::app::model_preview::next::effects::object_collision::ObjectKinds;
+    let camera = HeapCamera { position: [0.0, 0.0, 0.05], forward: [1.0, 0.0, 0.0], vertical_fov: 1.2, fov_scale: 1.0 };
+    let run = |objects: u32| {
+        let surface = BudgetedScenery { heap: Default::default() };
+        let collider = ParticleCollider::fixed(0.0, 0.0).meeting_objects(objects).budgeted();
+        let mut particles = vec![Particle { id: 1, position: [2.0, 0.0, 0.05], velocity: [0.0, 0.0, -3.0], ..test_particle() }];
+        let mut hits = Vec::new();
+        for _ in 0..2 {
+            surface.heap.begin_frame(camera);
+            collider.update_budgeted(&mut particles, ParticleState::default(), &surface, (false, false), &mut hits, 1.0 / 30.0, (&surface.heap, &camera, 1, [0.0, 0.0, -1.0]));
+        }
+        hits.len()
+    };
+    assert_eq!(run(ObjectKinds::SCENERY.0), 1, "met on the scenery");
+    assert_eq!(run(0), 0, "the control: no scenery bit, no hit");
+}
+
+/// H2-FX-AUDIT: Halo 2's collider (`sub_53DF20`, halo2_tag_test) casts from
+/// a step behind the particle over two steps, so a particle that slipped a
+/// little under a floor is still caught and set back on it (0.005 above);
+/// control: Halo 3's cast, from the particle along its step, misses it.
+#[test]
+fn a_halo2_collider_casts_from_a_step_behind() {
+    let state = ParticleState { lod: 1.0, ..Default::default() };
+    let run = |collider: &ParticleCollider| {
+        let mut particles = vec![Particle { velocity: [0.0, 0.0, -1.0], position: [0.0, 0.0, -0.05], ..test_particle() }];
+        let mut hits = Vec::new();
+        collider.update(&mut particles, state, Contact::Surface(&FloorAtZero), (false, false), &mut hits, 0.1);
+        (hits.len(), particles[0].position[2])
+    };
+    let (hits, z) = run(&ParticleCollider::fixed(0.5, 0.25).casting_from_behind());
+    assert_eq!(hits, 1, "Halo 2 meets the floor it slipped under");
+    assert!((z - 0.005).abs() < 1e-6, "set back on it, pushed out: {z}");
+    assert_eq!(run(&ParticleCollider::fixed(0.5, 0.25)), (0, -0.05), "control: Halo 3's cast misses it");
+}
+
+/// H2-FX-AUDIT: Halo 2's swarm looks `parameter 5` ahead along its velocity
+/// (`sub_53E900`) and a surface there pushes it back along the surface's
+/// normal: a particle running at a wall slows. Control: with no world it
+/// keeps its speed.
+#[test]
+fn a_halo2_swarm_turns_from_the_world_ahead() {
+    let state = ParticleState { lod: 1.0, ..Default::default() };
+    let wall = OneHit(SurfaceHit { point: [0.5, 0.0, 0.0], normal: [-1.0, 0.0, 0.0], world_up: 0.0 });
+    let run = |flock: &ParticleFlock, world: Option<&dyn ParticleSurface>| {
+        let mut particles = vec![Particle { velocity: [2.0, 0.0, 0.0], position: [0.0; 3], ..test_particle() }];
+        flock.update(&mut particles, state, [0.0; 3], 0.5, world);
+        particles[0].velocity[0]
+    };
+    let near = ParticleFlock::avoiding(1.0);
+    assert!(run(&near, Some(&wall)) < 2.0, "the wall ahead slows it");
+    assert!((run(&near, None) - 2.0).abs() < 1e-6, "control: no world");
+}
+
+/// H2-FX-AUDIT: Halo 2's collider rests a particle whose twelve-step cast met
+/// nothing for five updates (`sub_53DF20`, `0xA000`), and keeps one whose
+/// cast meets a surface beyond the step ahead tested every update. A resting
+/// particle passes a floor by; control: the same particle with its count at 0
+/// meets it.
+#[test]
+fn a_halo2_collider_rests_particles_whose_cast_meets_nothing() {
+    let state = ParticleState { lod: 1.0, ..Default::default() };
+    let collider = ParticleCollider::fixed(0.5, 0.25).casting_from_behind();
+    let step = |z: f32, countdown: u8| {
+        let mut particles = vec![Particle { velocity: [0.0, 0.0, -1.0], position: [0.0, 0.0, z], collision_countdown: countdown, ..test_particle() }];
+        let mut hits = Vec::new();
+        collider.update(&mut particles, state, Contact::Surface(&FloorAtZero), (false, false), &mut hits, 0.1);
+        (hits.len(), particles[0].collision_countdown)
+    };
+    assert_eq!(step(10.0, 0), (0, 5), "nothing within twelve steps: rest five updates");
+    assert_eq!(step(0.5, 0), (0, 0), "a floor five steps ahead: tested again next update");
+    assert_eq!(step(-0.05, 3), (0, 2), "a resting particle passes the floor by, counting down");
+    assert_eq!(step(-0.05, 0), (1, 0), "control: counted down, it meets the floor");
+}
+
+/// A surface with nothing to meet and a steady wind.
+#[derive(Debug)]
+struct Breeze([f32; 3]);
+
+impl ParticleSurface for Breeze {
+    fn first_hit(&self, _from: [f32; 3], _step: [f32; 3]) -> Option<SurfaceHit> {
+        None
+    }
+
+    fn wind(&self, _at: [f32; 3], _time: f32) -> [f32; 3] {
+        self.0
+    }
+}
+
+/// H2-FX-AUDIT: Halo 2's `wind` movement (`sub_53FF00`) adds the world's
+/// wind times `(noise(game time + rate · dt) − 0.5) · dt · strength` to a
+/// particle's velocity, and that factor times the spin to its spin.
+/// Controls: no wind moves nothing; a resting particle is left.
+#[test]
+fn a_halo2_wind_blows_by_the_periodic_noise() {
+    let state = ParticleState { lod: 1.0, game_time: 2.0, ..Default::default() };
+    let wind = ParticleWind::fixed(3.0, 0.5, 90.0);
+    let run = |surface: &Breeze, resting: bool| {
+        let mut particles = vec![Particle { velocity: [0.0; 3], position: [0.0; 3], resting, ..test_particle() }];
+        wind.update(&mut particles, state, 0.1, surface);
+        (particles[0].velocity, particles[0].rotation_rate)
+    };
+    let k = (crate::app::model_preview::h2::wind::periodic_noise(2.0 + 0.5 * 0.1) - 0.5) * 0.1;
+    let (velocity, spin) = run(&Breeze([2.0, 0.0, 0.0]), false);
+    assert!(k != 0.0 && (velocity[0] - 2.0 * k * 3.0).abs() < 1e-6 && velocity[1] == 0.0);
+    assert!((spin - k * 90.0 / 360.0).abs() < 1e-6);
+    assert_eq!(run(&Breeze([0.0; 3]), false).0, [0.0; 3], "control: no wind");
+    assert_eq!(run(&Breeze([2.0, 0.0, 0.0]), true).0, [0.0; 3], "control: at rest");
+}
+
+/// REACH-FX-AUDIT: Reach's wind (`update_particles_wind`, the 360's
+/// 0x82EE0898) is Halo 2's factor; its spin joins whole (+17, turns), and on
+/// a surface with no wind (a Reach level's: the 360 build's vector is never
+/// written) the velocity is left. Control: Halo 2's spin is over 360.
+#[test]
+fn a_reach_wind_spins_whole_and_blows_no_velocity() {
+    let state = ParticleState { lod: 1.0, game_time: 2.0, ..Default::default() };
+    let reach = ParticleWind::fixed(3.0, 0.5, 90.0).as_reach();
+    let mut particles = vec![Particle { velocity: [0.0; 3], position: [0.0; 3], ..test_particle() }];
+    reach.update(&mut particles, state, 0.1, &Breeze([0.0; 3]));
+    let k = (crate::app::model_preview::h2::wind::periodic_noise(2.0 + 0.5 * 0.1) - 0.5) * 0.1;
+    assert_eq!(particles[0].velocity, [0.0; 3]);
+    assert!((particles[0].rotation_rate - k * 90.0).abs() < 1e-6);
+    let mut halo2 = vec![Particle { velocity: [0.0; 3], position: [0.0; 3], ..test_particle() }];
+    ParticleWind::fixed(3.0, 0.5, 90.0).update(&mut halo2, state, 0.1, &Breeze([0.0; 3]));
+    assert!((halo2[0].rotation_rate - k * 90.0 / 360.0).abs() < 1e-6, "the control: Halo 2's over 360");
+}
+
+/// `c_particle_location::pulse` and `c_particle_emitter::frame_advance`'s
+/// off-screen rule (Ares `particle_location.cpp:373`, `particle_emitter.cpp:313`;
+/// Halo 4 X 0x82A95EF0): on the screen a system pulses and advances; off it
+/// a continuing system still pulses, a frozen one neither moves nor is
+/// released, and any other is released; with no LOD everything is
+/// released. Halo 4's throttle flag stops `continue` unless the system
+/// ignores throttles. Controls: each flag flipped changes the answer.
+#[test]
+fn offscreen_locations_pulse_release_and_freeze_as_the_game_does() {
+    use super::sim::{PulseRule, pulse_rule};
+    use super::system::Offscreen;
+    let plain = Offscreen { continues: false, freezes: false, ignores_throttles: false, lod_unscaled: false, releases: true };
+    let none = ParticleThrottle::NONE;
+    let rule = |pulse, release, advance| PulseRule { pulse, release, advance };
+    assert_eq!(pulse_rule(plain, 1.0, true, none), rule(true, false, true), "on the screen");
+    assert_eq!(pulse_rule(plain, 1.0, false, none), rule(false, true, true), "off it: released");
+    let continues = Offscreen { continues: true, ..plain };
+    assert_eq!(pulse_rule(continues, 1.0, false, none), rule(true, false, true), "control: continuing, it pulses on");
+    let frozen = Offscreen { freezes: true, ..plain };
+    assert_eq!(pulse_rule(frozen, 1.0, false, none), rule(false, false, false), "control: frozen, kept and still");
+    assert_eq!(pulse_rule(plain, 0.0, true, none), rule(false, true, true), "no LOD: released on the screen too");
+    let throttled = ParticleThrottle::of(1.0, true);
+    assert_eq!(pulse_rule(continues, 1.0, false, throttled), rule(false, true, true), "the throttle stops continuing");
+    let ignores = Offscreen { ignores_throttles: true, ..continues };
+    assert_eq!(pulse_rule(ignores, 1.0, false, throttled), rule(true, false, true), "control: unless it ignores throttles");
+    assert_eq!(pulse_rule(Offscreen::UNCULLED, 0.0, false, none), rule(false, false, true), "Halo 2's own systems: never released");
+}
+
+/// The observer's `field_of_view_scale`: the view's horizontal field of view
+/// over the game's reference (Ares `observer.cpp:2380`: 70°; Halo 4
+/// X 0x82B39058: `observer_suggested_field_of_view`, 78°). A square view 70°
+/// tall is 1 in Halo 3; the control, the same view under Halo 4's
+/// reference, is 70/78; Baboon's 70°-tall 16:10 view is wider (about
+/// 96.4° across).
+#[test]
+fn the_observers_field_of_view_scale_is_horizontal_over_the_reference() {
+    let seventy = 70f32.to_radians();
+    let square = FieldOfViewScale::of_view(seventy, 1.0, FieldOfViewScale::HALO3_REFERENCE).0;
+    assert!((square - 1.0).abs() < 1e-5, "{square}");
+    let halo4 = FieldOfViewScale::of_view(seventy, 1.0, FieldOfViewScale::HALO4_REFERENCE).0;
+    assert!((halo4 - 70.0 / 78.0).abs() < 1e-5, "the control: {halo4}");
+    // Reach MCC's reference is 78° as Halo 4's (`sub_1800C8554`), not 1.
+    let reach = FieldOfViewScale::of_view(seventy, 1.0, FieldOfViewScale::REACH_REFERENCE).0;
+    assert!((reach - 70.0 / 78.0).abs() < 1e-5, "{reach}");
+    let wide = FieldOfViewScale::of_view(seventy, 1.6, FieldOfViewScale::HALO3_REFERENCE).0;
+    let across = 2.0 * (35f32.to_radians().tan() * 1.6).atan();
+    assert!((wide - across / seventy).abs() < 1e-5 && wide > 1.3, "{wide}");
+    assert_eq!(FieldOfViewScale::default().0, 1.0);
+}
+
+/// `x_distance_lod_scale` = 1 / max(0.001, `effect lod distance scale`)
+/// (Ares `particle_system.cpp:578`): no throttling (the built-in entry 0,
+/// scale 1) leaves distances alone; the control, a throttle of 0.5, doubles
+/// them; a scale of 0 is held at 0.001.
+#[test]
+fn the_distance_lod_scale_is_the_throttles_inverse() {
+    assert_eq!(ParticleThrottle::NONE, ParticleThrottle { lod_distance_scale: 1.0, continue_offscreen_disabled: false });
+    assert_eq!(ParticleThrottle::default(), ParticleThrottle::NONE);
+    assert_eq!(ParticleThrottle::of(1.0, false).lod_distance_scale, 1.0);
+    assert_eq!(ParticleThrottle::of(0.5, false).lod_distance_scale, 2.0, "the control: a throttled entry");
+    assert!((ParticleThrottle::of(0.0, false).lod_distance_scale - 1000.0).abs() < 1e-2, "held at 0.001: 1/0.001 in f32");
+}
+
+/// H2-FX-AUDIT: Halo 2's lit particle colour (`sub_8154A0`): both flags take
+/// lightmap × diffuse, `receive lightmap lighting` the lightmap, `tint from
+/// diffuse texture` half the diffuse; doubled by `add_particle`, the effect's
+/// initial grey (0.5) leaves a particle as it is. Control: neither flag is
+/// the grey, whatever the samples.
+#[test]
+fn halo2_lit_particles_take_the_effects_samples() {
+    let (lightmap, diffuse) = ([0.8, 0.4, 0.2], [0.5, 1.0, 0.25]);
+    assert_eq!(h2_system_color([true, true], lightmap, diffuse), [0.4, 0.4, 0.05]);
+    assert_eq!(h2_system_color([true, false], lightmap, diffuse), lightmap);
+    assert_eq!(h2_system_color([false, true], lightmap, diffuse), [0.25, 0.5, 0.125]);
+    assert_eq!(h2_system_color([false, false], lightmap, diffuse), [0.5; 3], "control: unlit");
+    assert_eq!(h2_system_color([true, true], [0.5; 3], [1.0; 3]).map(|v| v * 2.0), [1.0; 3], "the grey sample leaves a particle white");
+}
+
+/// CE-FX-AUDIT, Halo 3 against placed objects: `update_particles_collider`
+/// (Ares `particle_movement_definitions.cpp:294`) sets one objects bit per
+/// flag: `collide with scenery` meets scenery alone, not machines or crates
+/// (bits of their own the particle never sets), and vehicles and bipeds
+/// their own. Control: no object flag, no objects.
+#[test]
+fn a_halo3_collider_meets_the_object_types_its_flags_name() {
+    use crate::app::model_preview::next::effects::object_collision::ObjectKinds;
+    use blam_sim::objects::object_placement::ObjectType;
+    let kinds = |flags: &[&str]| ObjectKinds(super::movement::halo3_collider_objects(|name: &str| flags.contains(&name)));
+    let scenery = kinds(&["collide with scenery"]);
+    assert!(scenery.contains(ObjectType::Scenery));
+    assert!(!scenery.contains(ObjectType::Machine) && !scenery.contains(ObjectType::Crate), "scenery is the scenery bit alone");
+    let all = kinds(&["collide with scenery", "collide with vehicles", "collide with bipeds", "collide with structure"]);
+    assert!(all.contains(ObjectType::Vehicle) && all.contains(ObjectType::Biped) && all.contains(ObjectType::Scenery));
+    assert!(kinds(&["collide with structure", "collide with media"]).is_empty(), "control: no object flag, no objects");
+}
+
+/// A surface whose only wall answers rays of Havok layer `.0`.
+#[derive(Debug)]
+struct LayerWall(u8, SurfaceHit);
+
+impl ParticleSurface for LayerWall {
+    fn first_hit(&self, _from: [f32; 3], _step: [f32; 3]) -> Option<SurfaceHit> {
+        None
+    }
+
+    fn first_hit_on_layer(&self, _from: [f32; 3], _step: [f32; 3], layer: u8) -> Option<SurfaceHit> {
+        (layer == self.0).then_some(self.1)
+    }
+}
+
+/// H4-FX-3 (batch 3's swarm, MCC Sapien 0x1406DDF80): Halo 4's swarm casts
+/// its avoidance (`PhysicsRayCast`) on Havok layer 27, and a wall there
+/// pushes it back along its normal. Controls: the same swarm casting the
+/// structure (Halo 2's, no layer) misses a wall only layer 27 answers, and
+/// a wall on another layer leaves it.
+#[test]
+fn a_halo4_swarm_avoids_what_layer_27_meets() {
+    let state = ParticleState { lod: 1.0, ..Default::default() };
+    let hit = SurfaceHit { point: [0.5, 0.0, 0.0], normal: [-1.0, 0.0, 0.0], world_up: 0.0 };
+    let run = |flock: &ParticleFlock, world: &dyn ParticleSurface| {
+        let mut particles = vec![Particle { velocity: [2.0, 0.0, 0.0], position: [0.0; 3], ..test_particle() }];
+        flock.update(&mut particles, state, [0.0; 3], 0.5, Some(world));
+        particles[0].velocity[0]
+    };
+    let halo4 = ParticleFlock::avoiding(1.0).on_layer(27);
+    assert!(run(&halo4, &LayerWall(27, hit)) < 2.0, "the layer-27 wall ahead slows it");
+    assert!((run(&ParticleFlock::avoiding(1.0), &LayerWall(27, hit)) - 2.0).abs() < 1e-6, "control: the structure cast misses it");
+    assert!((run(&halo4, &LayerWall(5, hit)) - 2.0).abs() < 1e-6, "control: a wall on another layer");
+}
+
+/// With `BLAM_TEST_H4EK`: ca_dropoff's flies (`doff_flies_01`, movement
+/// flag `swarm`) read their avoidance (parameter 5) on layer 27; control:
+/// the movement's `disable swarm collision` (flag 0x800) read as set leaves
+/// the swarm with no avoidance and no layer (`read_flock`).
+#[test]
+fn kit_halo4_swarm_avoids_on_layer_27_unless_disabled() {
+    let Some(source) = kit_source(GameId::Halo4) else {
+        return;
+    };
+    let reader = crate::app::model_preview::load::TagReader::new(&source);
+    let path = "levels\\dlc\\ca_dropoff\\fx\\doff_flies_01";
+    let effect = load_referenced_tag_from_source(&source, path, "effect", *b"effe").expect(path);
+    let mut read = 0;
+    for system in elements(effect.root(), "events").into_iter().flat_map(|event| elements(event, "particle systems")) {
+        for emitter in elements(system, "emitters") {
+            let movement = emitter.descend("particle movement");
+            let flagged = |wanted: &str| movement.is_some_and(|movement| has_flag(movement, "flags", wanted));
+            if !flagged("swarm") {
+                continue;
+            }
+            let own = super::movement::read_flock(&reader, emitter, flagged, &mut super::seeds::SeedAllocator::counting()).expect("the swarm reads");
+            let disabled = flagged("disable swarm collision");
+            println!("{path}: swarm avoids {:?} (disable swarm collision {disabled})", own.avoids());
+            assert_eq!(own.avoids(), if disabled { (false, None) } else { (true, Some(27)) });
+            let off = |wanted: &str| wanted == "disable swarm collision" || flagged(wanted);
+            let control = super::movement::read_flock(&reader, emitter, off, &mut super::seeds::SeedAllocator::counting()).expect("the swarm reads");
+            assert_eq!(control.avoids(), (false, None), "control: disable swarm collision");
+            read += 1;
+        }
+    }
+    assert!(read > 0, "doff_flies_01 has a swarm emitter");
 }

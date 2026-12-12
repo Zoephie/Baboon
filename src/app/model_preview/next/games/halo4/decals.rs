@@ -81,6 +81,37 @@ use crate::core::source::TagSource;
 pub const H4_DECAL_ALBEDO: EntryName = EntryName("halo4_decal_albedo");
 pub const H4_DECAL_LIT: EntryName = EntryName("halo4_decal_post_lighting");
 
+/// The model world matrix `RenderDecals` binds for every decal (M
+/// `0x14025EC50`: `xmmword_141966510`, `…530`, `…540` into
+/// `EngineSkinningVS` by `sub_1408CDCB0`): the identity rotation, each row's
+/// w 1. The decal stage's projection reads the untransformed position, so
+/// the w moves only the floating-shadow position, which no static decal
+/// reads.
+pub const DECAL_MODEL_WORLD: [[f32; 4]; 3] = [[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]];
+
+/// A test's control: the block as it was before [`DECAL_MODEL_WORLD`] was
+/// bound (the matrix left zero), on this thread only.
+pub mod control {
+    #[cfg(test)]
+    thread_local! {
+        static ZEROED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Whether this thread's decal blocks leave the model world matrix zero.
+    pub fn model_world_zeroed() -> bool {
+        #[cfg(test)]
+        return ZEROED.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        false
+    }
+
+    /// Leave (`true`) or bind (`false`) the matrix on this thread's draws.
+    #[cfg(test)]
+    pub fn zero_model_world(zeroed: bool) {
+        ZEROED.with(|cell| cell.set(zeroed));
+    }
+}
+
 /// Stencil mode 10's reference and read mask: decorator and imposter pixels
 /// (bit 5) are skipped.
 pub const DECAL_STENCIL_REFERENCE: u32 = 0x20;
@@ -261,6 +292,15 @@ impl H4DecalMaterial {
                     write_mat3(&mut bytes, member, &normal_axis(&camera_to_world));
                     continue;
                 }
+                // `RenderDecals` uploads these three rows to `EngineSkinningVS`
+                // (cbuffer 10, `vs_model_world_matrix`) before the systems
+                // draw (`sub_1408CDCB0`, from `xmmword_141966510/530/540`).
+                // The world vertex's `deform_flat_world` turns the normal and
+                // tangent by them: left zero, both normalize to NaN, the
+                // normal target (`Rgb10a2Unorm`) stores the NaN as 0, and
+                // the lit pass decodes a normal facing away (Valhalla's
+                // black cracks and cliff bandages, f15-2129).
+                "vs_model_skinning_matrices" if !control::model_world_zeroed() => Some(MemberValue::Value(Gen3Value::FloatArray(DECAL_MODEL_WORLD.to_vec()))),
                 "vs_view_view_projection_matrix" => Some(MemberValue::Matrix(std::array::from_fn(|i| vp[i / 4][i % 4]))),
                 "vs_view_camera_to_world_matrix" | "ps_camera_to_world_matrix" => Some(MemberValue::Matrix(camera_to_world)),
                 "vs_view_camera_position" | "ps_camera_position" => Some(floats([view.position[0], view.position[1], view.position[2], 0.0])),

@@ -566,7 +566,7 @@ impl H4ObjectFlares {
                 let mesh = MeshDesc {
                     layout: particle_layout(),
                     vertices: Arc::from(vec![0u8; QUAD_VERTICES as usize * 4]),
-                    parts: vec![MeshPart { index_start: 0, index_count: QUAD_VERTICES, material, kind: PartKind::Transparent, sort: Some(SortPoint { position: [0.0; 3], farther: 0.0 }) }],
+                    parts: vec![MeshPart { index_start: 0, index_count: QUAD_VERTICES, material, kind: PartKind::Transparent, sort: Some(SortPoint { position: [0.0; 3], farther: 0.0, plane: None }) }],
                     indices: Arc::from(list),
                     streams: Vec::new(),
                     bounds: Aabb { min: [-1.0e4; 3], max: [1.0e4; 3] },

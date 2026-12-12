@@ -43,14 +43,14 @@ pub(crate) enum Stage {
 }
 
 /// A shader input or output the caller must wire up, by semantic.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Interface {
     pub(crate) semantic: String,
     pub(crate) glsl: String,
     pub(crate) ty: Type,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Translated {
     pub(crate) source: String,
     /// Uniforms the entry point reads: name, then type. Names are as the
@@ -468,7 +468,7 @@ pub(crate) fn translate(
 /// two agree on every uniform, texture, sampler and buffer binding.
 // The scenario preview's pass assembly (`next::games`, behind `wgpu-preview`) and the wgpu sweeps link pairs.
 #[cfg_attr(not(test), allow(dead_code))]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct LinkedPass {
     pub(crate) vertex: String,
     pub(crate) pixel: String,

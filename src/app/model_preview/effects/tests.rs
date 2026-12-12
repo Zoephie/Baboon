@@ -706,3 +706,127 @@ fn kit_halo3_event_durations_roll_from_the_effect_seed() {
     assert_eq!(plain.begins_within(0, 1.35 - 0.001, 1.35 + 0.001).is_some(), true, "unrolled: every 1.35 s");
     assert_ne!((first - 1.35).abs() < 1e-3, true, "the roll is not the middle");
 }
+
+/// The Reach kit's `path` effect, with the kit's source.
+#[cfg(test)]
+fn reach_effect(path: &str) -> Option<TagFile> {
+    use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
+    use crate::core::game::GameId;
+    let root = kit_root(GameId::HaloReach)?;
+    let source = kit_source_at(&root, GameId::HaloReach);
+    Some(crate::app::export::load_referenced_tag_from_source(&source, path, "effect", *b"effe").expect(path))
+}
+
+/// With `BLAM_TEST_HREK` (REACH-FX-AUDIT): Reach rolls its events as Halo 3
+/// does, and a parallel effect restarts every event each cycle
+/// (`effect_restart_all_events`, the 360's 0x82EB2548): no skip draw, since
+/// `effect_get_next_event_index` (0x82EB15B0) is never asked ("Should not
+/// change events on a parallel effect!"). The large ceiling dust is
+/// parallel, so its skip fractions (0.67, 0.67, 0.33) never apply: every
+/// event runs every cycle. Control: the same events run in sequence skip,
+/// the dust (0.33) more often running than the debris (0.67).
+#[test]
+fn kit_reach_parallel_ceiling_dust_never_skips() {
+    use super::rolls::{EventDraws, RolledPass, Rolls};
+    let path = "fx\\fx_library\\ambient\\ceiling_dust\\human_dust_fall_large\\human_dust_fall_large";
+    let Some(tag) = reach_effect(path) else { return };
+    let root = tag.root();
+    let seed = effect_seed(root, path);
+    let scrub = Scrub { disabled: true, deterministic_parts: true };
+    let rolled = EffectTimes::read(root, false).rolled_by(root, seed, false, scrub);
+    let passes = rolled.rolls.as_ref().expect("rolled").passes_to(60.0);
+    let count = |passes: &[RolledPass], event: usize| passes.iter().filter(|pass| pass.event == event).count();
+    assert!(count(&passes, 0) > 10, "the dust loops");
+    assert_eq!((count(&passes, 0), count(&passes, 1)), (count(&passes, 2), count(&passes, 2)), "parallel: every event every cycle");
+    let draws: Vec<EventDraws> = elements(root, "events").iter().map(|event| event_draws(*event, root, false, scrub)).collect();
+    assert_eq!(draws.iter().map(|draw| draw.skip).collect::<Vec<_>>(), vec![0.67, 0.67, 0.33]);
+    let sequential = Rolls::new(seed, draws, false, 0, true, true, 0.0).passes_to(60.0);
+    assert!(count(&sequential, 2) > count(&sequential, 0), "the control: in sequence the debris skips more: {} against {}", count(&sequential, 2), count(&sequential, 0));
+}
+
+/// With `BLAM_TEST_HREK` (REACH-FX-AUDIT): Reach's scrubber deletes a
+/// `disabled for debugging` system, so it draws no seed: m70's smelter's
+/// systems 0 and 1 draw none, the other four do. Control: unscrubbed (Halo
+/// 3's runtime refusal) all six draw.
+#[test]
+fn kit_reach_scrubbed_systems_draw_no_seed() {
+    let path = "levels\\solo\\m70\\fx\\smelters\\smelter01_base_01";
+    let Some(tag) = reach_effect(path) else { return };
+    let event = elements(tag.root(), "events")[0];
+    let scrubbed = event_draws(event, tag.root(), false, Scrub { disabled: true, deterministic_parts: true });
+    assert_eq!(scrubbed.systems, vec![2, 3, 4, 5]);
+    let kept = event_draws(event, tag.root(), false, Scrub::default());
+    assert_eq!(kept.systems, vec![0, 1, 2, 3, 4, 5], "the control: unscrubbed, all draw");
+}
+
+/// With `BLAM_TEST_HREK` (REACH-FX-AUDIT): an effect with a light part must
+/// be deterministic (`effect_part_deterministic`): m10's warthog fire. Its
+/// gravlift's light volume part makes 35_island's heat vent not, and its
+/// location draws a speed, a cone fraction (the cone is 0: no direction)
+/// and a seed, and no offset radius.
+#[test]
+fn kit_reach_deterministic_effects_and_location_draws() {
+    let scrub = Scrub { disabled: true, deterministic_parts: true };
+    let Some(fire) = reach_effect("levels\\solo\\m10\\fx\\warthog_fire\\warthog_fire") else { return };
+    assert!(must_be_deterministic(fire.root(), scrub), "a light part");
+    let vent = reach_effect("objects\\levels\\multi\\35_island\\covy_heat_vent\\fx\\gravlift").expect("kit");
+    assert!(!must_be_deterministic(vent.root(), scrub), "a light volume part is not deterministic");
+    let draws = event_draws(elements(vent.root(), "events")[0], vent.root(), false, scrub);
+    assert_eq!((draws.location_draws, draws.part_draws), (3, 0));
+}
+
+/// With `BLAM_TEST_H2EK` (H2-FX-AUDIT): Halo 2's rules roll an event's delay
+/// and duration each pass (`sub_7D1C00`, `sub_7D28C0`, MCC halo2_mcc_tool).
+/// `sparking_light` (delay 0.5–1, duration 0.1–0.25, one looping event)
+/// begins its passes at gaps that vary within the bounds; control: the
+/// same effect unrolled begins them every 0.925 s (the middles).
+#[test]
+fn kit_halo2_event_times_roll_each_pass() {
+    use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
+    use crate::core::game::GameId;
+    assert!(crate::app::model_preview::load::rules(Some(GameId::Halo2)).particles.rolls_event_times, "Halo 2 rolls");
+    let Some(root) = kit_root(GameId::Halo2) else { return };
+    let source = kit_source_at(&root, GameId::Halo2);
+    let path = "effects\\scenery\\sparks\\sparking_light";
+    let tag = crate::app::export::load_referenced_tag_from_source(&source, path, "effect", *b"effe").expect(path);
+    let gaps = |times: &EffectTimes| {
+        let mut begins = Vec::new();
+        let mut at = 0.0f32;
+        while at < 20.0 {
+            if let Some(begin) = times.begins_within(0, at, at + 0.01) {
+                if begins.last().is_none_or(|last: &f32| begin - *last > 0.05) {
+                    begins.push(begin);
+                }
+            }
+            at += 0.01;
+        }
+        begins.windows(2).map(|pair| pair[1] - pair[0]).collect::<Vec<f32>>()
+    };
+    let rolled = gaps(&EffectTimes::read(tag.root(), true).rolled(tag.root(), effect_seed(tag.root(), path), true));
+    let plain = gaps(&EffectTimes::read(tag.root(), true));
+    println!("rolled gaps {rolled:?}\nplain gaps {plain:?}");
+    assert!(rolled.len() > 5 && rolled.iter().all(|gap| (0.55..=1.3).contains(gap)), "each pass within its bounds");
+    let spread = rolled.iter().cloned().fold(f32::MIN, f32::max) - rolled.iter().cloned().fold(f32::MAX, f32::min);
+    assert!(spread > 0.05, "the gaps vary: {spread}");
+    assert!(plain.len() > 5 && plain.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 0.02), "control: unrolled, one gap");
+}
+
+/// With `BLAM_TEST_HREK` (REACH-FX-AUDIT): Reach's scrubber deletes a
+/// `disabled for debugging` event (`scrub_events`, the 360's 0x830821C8).
+/// The Stalwart frigate's engines keep `basic_engines` (light volumes,
+/// thrust) and lose `lights` (its `gldf` engine glows), so the effect is one
+/// event long and no cheap light of it is placed. Control: unscrubbed (Halo
+/// 3's reading) it has both.
+#[test]
+fn kit_reach_scrubbed_events_are_gone() {
+    let Some(tag) = reach_effect("objects\\\\vehicles\\\\human\\\\unsc_fleet\\\\unsc_stalwart_class_frigate\\\\fx\\\\engines") else { return };
+    let root = tag.root();
+    let kept = effect_events(root, true);
+    assert_eq!(kept.iter().map(|event| event.read_string_id("event name").unwrap_or_default()).collect::<Vec<_>>(), vec!["basic_engines".to_owned()]);
+    assert_eq!(EffectTimes::read_scrubbed(root, true, true).events.len(), 1);
+    let gldf = u32::from_be_bytes(*b"gldf");
+    let cheap_lights = |events: &[blam_tags::TagStruct<'_>]| events.iter().flat_map(|event| elements(*event, "parts")).filter(|part| part.read_tag_ref_with_group("type").is_some_and(|(group, _)| group == gldf)).count();
+    assert_eq!(cheap_lights(&kept), 0, "no engine glow is placed");
+    let all = effect_events(root, false);
+    assert_eq!((all.len(), cheap_lights(&all)), (2, 1), "the control: unscrubbed, both events and the glow");
+}

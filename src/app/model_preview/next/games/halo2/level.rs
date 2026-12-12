@@ -419,11 +419,36 @@ pub struct H2LightmapSource {
 
 impl TextureSource for H2LightmapSource {
     fn load(&self) -> Result<OwnedTexture, String> {
-        let tag = crate::app::export::load_referenced_tag_from_source(&self.source, &self.path, "bitmap", *b"bitm")
-            .map_err(|e| format!("{}: {e:#}", self.path))?;
+        // Read once for every page of the bitmap a burst decodes (TAG-LOAD W1).
+        let tag = crate::app::model_preview::next::cache::burst_tags::bitmap_tag(&self.source, &self.path)?;
         let stored = blam_sim::bitmaps::bitmap_stored::stored_bitmap(&tag, self.image).map_err(|e| format!("{} image {}: {e}", self.path, self.image))?;
         if !matches!(stored.kind, BitmapType::TwoDimensional) {
             return Err(format!("{} image {}: not a 2D image", self.path, self.image));
+        }
+        // A palettized image (`p8`, `p8_bump`) has no GPU format: its stored
+        // levels decoded with the bitmap's own palette, linear, as every
+        // Halo 2 combine reads stored values (H4-WARTHOG; the upload refuses
+        // a palette it does not know).
+        if matches!(stored.format, blam_tags::bitmap::BitmapFormat::P8 | blam_tags::bitmap::BitmapFormat::P8Bump) {
+            let palette = blam_tags::bitmap::Bitmap::new(&tag).map_err(|e| format!("{}: {e}", self.path))?.p8_palette();
+            let mips = stored.mips.max(1);
+            let mut bytes = Vec::new();
+            for level in 0..mips {
+                let (w, h) = ((stored.width >> level).max(1), (stored.height >> level).max(1));
+                let at = blam_tags::bitmap::subresource_offset(stored.format, stored.width, stored.height, mips, 1, stored.order, 0, level) as usize;
+                let size = stored.format.level_bytes(w, h) as usize;
+                let input = stored.bytes.get(at..at + size).ok_or_else(|| format!("{} image {}: level {level} past its bytes", self.path, self.image))?;
+                bytes.extend(blam_tags::bitmap::decode::decode_to_rgba8(stored.format, w, h, input, palette).map_err(|e| format!("{}: {e}", self.path))?);
+            }
+            return Ok(OwnedTexture::Raw {
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                kind: TextureKind::D2,
+                width: stored.width,
+                height: stored.height,
+                mips,
+                order: blam_tags::bitmap::SubresourceOrder::ChainMajor,
+                bytes,
+            });
         }
         Ok(OwnedTexture::Bitmap {
             format: stored.format,
@@ -449,7 +474,7 @@ pub fn lightmap_texture(source: &TagSource, path: &str, image: usize) -> Materia
 /// by `sampler` (a decal's bitmap too).
 pub fn bitmap_texture(source: &TagSource, path: &str, image: usize, sampler: SamplerState) -> MaterialTexture {
     MaterialTexture {
-        key: TextureKey::new(&format!("<halo2 bitmap {path}>"), image as u32),
+        key: TextureKey::in_source(source.root_path(), &format!("<halo2 bitmap {path}>"), image as u32),
         sampler,
         source: Arc::new(H2LightmapSource { source: source.clone(), path: path.to_owned(), image }),
     }
@@ -476,6 +501,9 @@ pub struct H2InstanceData {
     pub object: Option<Arc<H2ObjectState>>,
     /// A dynamic light's receiver (W9d): the light its light passes draw.
     pub light: Option<H2DrawLight>,
+    /// An effect light's receiver (H2-FX-AUDIT): the light, worked out per
+    /// draw at the level's clock in place of [`Self::light`].
+    pub effect_light: Option<Arc<super::dynamic_lights::H2LevelEffectLight>>,
     /// A PRT model's lighting (F16 H2-MAT): `None` for anything else.
     pub prt: Option<Arc<H2PrtLighting>>,
 }
@@ -733,6 +761,11 @@ impl H2LevelPassMaterial {
         let change_colors = object.map_or([[1.0; 3]; 4], |o| o.change_colors(values.as_deref()));
         let clock = Dx9Clock { time, values: values.as_deref() };
         let lighting = data.and_then(|d| d.lighting.as_ref());
+        // A receiver's light: an effect's at `time`, else the placed one.
+        let light: Option<H2DrawLight> = match data.and_then(|d| d.effect_light.as_ref()) {
+            Some(effect) => Some(effect.draw_light_or_out(time)),
+            None => data.and_then(|d| d.light),
+        };
         let rows = self.pass.texture_rows_at(clock, &self.outputs);
         let (facing, glancing) = self.pass.tints_at(clock);
         let (right, up, back) = view_axes(view);
@@ -761,7 +794,7 @@ impl H2LevelPassMaterial {
             // A receiver's light (W9d): `LIGHT diffuse color` / `LIGHT
             // specular color` (the pass reader's `light_colors`, as the GL
             // preview's `PassValues` fill them from its `Dx9Light`).
-            if let Some(light) = data.and_then(|d| d.light.as_ref()) {
+            if let Some(light) = light.as_ref() {
                 let color = if self.specular_light { light.specular } else { light.diffuse };
                 for (changed, component) in &self.pass.light_colors {
                     if changed == register {
@@ -801,8 +834,8 @@ impl H2LevelPassMaterial {
                 "zwriteout" => vec![1.0; 4],
                 "u_fog_rows" => fog.as_ref()?.rows.as_flattened().to_vec(),
                 "u_h2_fog" => vertex_fog(fog.as_ref()?),
-                "u_light_position" => data?.light?.position.to_vec(),
-                "u_light_falloff" => vec![0.5 / data?.light?.radius],
+                "u_light_position" => light?.position.to_vec(),
+                "u_light_falloff" => vec![0.5 / light?.radius],
                 // F16 H2-MAT: a PRT object's clusters lit at its probe and
                 // the probe's bump direction (`prt_setup_draw` M `0x6CC030`:
                 // c70.. and c68).

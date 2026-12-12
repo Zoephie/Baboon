@@ -43,6 +43,7 @@
 //!   before the particles and the bloom.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::materials::{reach_skinned_layout, skinned_attributes_fed};
@@ -52,7 +53,11 @@ use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
 use crate::app::model_preview::gen3::pipeline::{SHIELD_DAMAGE, camera_to_world, view_projection};
 use crate::app::model_preview::gen3::shaders::{Gen3Texture, Gen3Value};
-use crate::app::model_preview::gen3::shield::{OSCILLATION, PLASMA, ShieldSettings};
+use crate::app::model_preview::data::RenderModelPreviewVertex;
+use crate::app::model_preview::functions::FunctionValues;
+use crate::app::model_preview::gen3::pipeline::{stops_alt_exposure, stops_exposure};
+use crate::app::model_preview::gen3::shield::{OSCILLATION, PLASMA, ShieldSettings, shield_glows};
+use crate::app::model_preview::next::scene::MeshPart;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::effects::halo4_material::{bound_texture, fade_constants};
@@ -186,14 +191,55 @@ struct ShieldFrame {
     view: [f32; 16],
     camera_to_world: [f32; 16],
     pose: Vec<[f32; 4]>,
+    /// The placement a level object's nodes take (`None` in the object
+    /// view, whose object sits at the origin).
+    transform: Option<[f32; 12]>,
     /// The engine's globals and the shield's own, by name (the shield's
     /// last, so they win).
     values: HashMap<String, Gen3Value>,
 }
 
-/// The shield on the object's parts (module doc).
+/// A level object's started effect's shield part
+/// (`level_shield`, `effects_submit_cheap_attachments`' `shit` case): what
+/// `add_effect_object` keeps of it, and what the level's draws read beside
+/// the view.
+#[derive(Debug)]
+pub struct EffectShieldSource {
+    /// The event's age over its duration (the effect object's `age`).
+    pub age: f32,
+    /// The part's location in the world (the effect object's point).
+    pub point: [f32; 3],
+    /// The object's functions at rest, which the shield's functions read by
+    /// name (`eval_string_id`'s fallback).
+    pub values: FunctionValues,
+    /// The level's exposure in stops (`f32` bits), which the view sets.
+    pub stops: Arc<AtomicU32>,
+    /// The object's own shield, not an effect's: `render always`, which
+    /// `object_get_active_shield_render_parameters` (the 360's 0x82B96818)
+    /// returns with no damage taken, drawn at rest (`state(0, ..)`, no hit,
+    /// `point` the object's bounding-sphere centre) as the object view
+    /// draws its own.
+    pub own: bool,
+}
+
+impl EffectShieldSource {
+    /// The state its draw decompresses at `time`.
+    fn state<'a>(&'a self, settings: &ShieldSettings, time: f32) -> crate::app::model_preview::gen3::shield::ShieldState<'a> {
+        if self.own { settings.state(0.0, time, Some(&self.values)) } else { settings.effect_state(self.age, time, Some(&self.values)) }
+    }
+}
+
+/// The shield on the object's parts (module doc), in the object view
+/// ([`ReachShieldMaterial::bake`]) or on a level object's started effect
+/// ([`ReachShieldMaterial::level_effect`]).
 pub struct ReachShieldMaterial {
     settings_of: Arc<crate::app::model_preview::reach::shield::ReachShield>,
+    /// The entry its pass answers: [`SHIELD`] in the object view, the level
+    /// frame's transparents entry on a level (the game adds the effect
+    /// object to the transparency list, `add_effect_object_to_transparency_list`).
+    entry: EntryName,
+    /// A level effect's source; `None` in the object view.
+    effect: Option<EffectShieldSource>,
     vertex: ShaderStage,
     fragment: ShaderStage,
     interface: Arc<crate::core::shader_interface::WgpuInterface>,
@@ -223,8 +269,8 @@ impl ReachShieldMaterial {
                 "Camera_To_World" => write_member(&mut bytes, member, &MemberValue::Matrix(frame.camera_to_world)),
                 "Nodes" => {
                     let rows = match map {
-                        Some(map) => node_rows(member.count as usize, &mapped_pose(&frame.pose, map), None),
-                        None => node_rows(member.count as usize, &frame.pose, None),
+                        Some(map) => node_rows(member.count as usize, &mapped_pose(&frame.pose, map), frame.transform.as_ref()),
+                        None => node_rows(member.count as usize, &frame.pose, frame.transform.as_ref()),
                     };
                     write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::FloatArray(rows)));
                 }
@@ -271,15 +317,157 @@ impl ReachShieldMaterial {
         let fade = fade_constants(&view_projection, &camera_to_world);
         values.insert("depth_constants".to_owned(), Gen3Value::Floats(shield_depth_constants(fade, procedural_fade)));
         let pose = frame.bones.as_deref().cloned().unwrap_or_default();
-        let made = ShieldFrame { view_projection, view: view_matrix(frame), camera_to_world, pose, values };
+        let made = ShieldFrame { view_projection, view: view_matrix(frame), camera_to_world, pose, transform: None, values };
         *self.frame.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(made));
+    }
+
+    /// A level draw's values (`render_effect_object_callback` →
+    /// `render_object_internal`): the view's matrices and the level's
+    /// globals at its exposure, then the shield's own at the effect's state
+    /// ([`ShieldSettings::effect_state`]) with its hit at the effect's
+    /// point ([`ShieldSettings::effect_impact`]); the nodes at the bind pose
+    /// under the instance's placement. `None` outside a level effect.
+    fn level_frame(&self, draw: &DrawContext<'_>) -> Option<ShieldFrame> {
+        use crate::app::model_preview::next::games::reach::materials::reach_level_global;
+        let effect = self.effect.as_ref()?;
+        let view = draw.view;
+        let (view_projection, view_matrix, camera_to_world) = level_view_matrices(view);
+        let stops = f32::from_bits(effect.stops.load(Ordering::Relaxed));
+        let mut values: HashMap<String, Gen3Value> = self
+            .uniform_names()
+            .into_iter()
+            .filter_map(|name| {
+                let value = match name {
+                    "g_exposure" => Some(Gen3Value::Floats(stops_exposure(stops))),
+                    "g_alt_exposure" => Some(Gen3Value::Floats(stops_alt_exposure(stops))),
+                    _ => reach_level_global(name, view, None),
+                };
+                value.map(|value| (name.to_owned(), value))
+            })
+            .collect();
+        let state = effect.state(self.settings(), draw.scene.constants.view.time);
+        let own = self.settings().values(&state, effect.point);
+        // Below the gate the game sets nothing up and draws nothing; here
+        // the draw stays and adds nothing: every colour it sums is zero.
+        let glows = shield_glows(&own);
+        let impact = (!effect.own).then(|| self.settings().effect_impact(&state, effect.age, effect.point));
+        for (name, mut value) in own.into_iter().chain(impact.into_iter().flatten()) {
+            if !glows && matches!(name, "edge_glow" | "plasma_color" | "plasma_edge_color" | "impact0_color") {
+                value = [0.0; 4];
+            }
+            values.insert(name.to_owned(), Gen3Value::Floats(value));
+        }
+        let procedural_fade = match values.get("depth_constants") {
+            Some(Gen3Value::Floats(value)) => value[3],
+            _ => 0.0,
+        };
+        let fade = fade_constants(&view_projection, &camera_to_world);
+        values.insert("depth_constants".to_owned(), Gen3Value::Floats(shield_depth_constants(fade, procedural_fade)));
+        let transform = draw.scene.instances.get(draw.instance as usize).map(|instance| instance.transform);
+        Some(ShieldFrame { view_projection, view: view_matrix, camera_to_world, pose: Vec::new(), transform, values })
+    }
+
+    /// `render_object_internal`'s draw gate on a level effect's shield
+    /// ([`shield_glows`]) at `time`: whether any of its colours shows.
+    pub fn level_effect_glows(&self, time: f32) -> bool {
+        let Some(effect) = self.effect.as_ref() else { return false };
+        let state = effect.state(self.settings(), time);
+        shield_glows(&self.settings().values(&state, effect.point))
+    }
+
+    /// A level object's started effect's shield (module doc;
+    /// `level_shield`), its pass translated through `shaders` for `depth`
+    /// answering `entry`; its mesh's node maps come after
+    /// ([`Self::with_maps`]).
+    pub(in crate::app::model_preview) fn level_effect(
+        shield: Arc<crate::app::model_preview::reach::shield::ReachShield>,
+        shaders: &mut ReachShaders,
+        depth: DepthConvention,
+        entry: EntryName,
+        effect: EffectShieldSource,
+    ) -> Result<Self, String> {
+        let (vertex, fragment, interface) = translate_shield(shaders, shield.settings.procedural, depth)?;
+        let textures = shield_textures(&interface, &shield.settings);
+        Ok(Self {
+            settings_of: shield,
+            entry,
+            effect: Some(effect),
+            vertex,
+            fragment,
+            interface,
+            textures,
+            layout: reach_skinned_layout().id(),
+            maps: None,
+            frame: Mutex::new(None),
+        })
+    }
+
+    /// The same, its mesh split with part `i` on node map `maps[i]`.
+    #[must_use]
+    pub fn with_maps(mut self, maps: Option<Vec<Arc<[usize]>>>) -> Self {
+        self.maps = maps;
+        self
+    }
+
+    /// The `Nodes` slots its pass holds, past which a mesh is split.
+    pub fn node_slots(&self) -> usize {
+        shield_node_slots(&self.interface)
+    }
+
+    pub fn register(&self, cache: &mut ShaderCache) {
+        cache.register(self.vertex.clone());
+        cache.register(self.fragment.clone());
+    }
+
+    /// Its stages, for a frame to register.
+    pub fn shader_stages(&self) -> [ShaderStage; 2] {
+        [self.vertex.clone(), self.fragment.clone()]
+    }
+}
+
+/// A level view's `View_Projection`, `View` and `Camera_To_World`, as the
+/// level's Reach materials make them (`ReachMaterial::draw_values`).
+fn level_view_matrices(view: &crate::app::model_preview::next::camera::projection::View) -> ([f32; 16], [f32; 16], [f32; 16]) {
+    use crate::app::model_preview::next::games::halo3::materials::camera_matrices;
+    let vp = view.view_projection();
+    let view_projection: [f32; 16] = std::array::from_fn(|i| vp[i / 4][i % 4]);
+    let row = |r: usize| [view.view[0][r], view.view[1][r], view.view[2][r]];
+    let (view_matrix, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
+    (view_projection, view_matrix, camera_to_world)
+}
+
+/// The `Nodes` slots `interface` holds ([`DEFAULT_NODE_SLOTS`] when it
+/// names none).
+fn shield_node_slots(interface: &crate::core::shader_interface::WgpuInterface) -> usize {
+    interface.block.as_ref().and_then(|block| block.members.iter().find(|member| member.name == "Nodes")).map_or(DEFAULT_NODE_SLOTS, |member| member.count as usize / 3)
+}
+
+/// The shield pass's textures in binding order ([`reach_shield_texture`]).
+fn shield_textures(interface: &crate::core::shader_interface::WgpuInterface, settings: &ShieldSettings) -> Vec<MaterialTexture> {
+    let mut bindings: Vec<_> = interface.textures.iter().collect();
+    bindings.sort_by_key(|binding| binding.binding);
+    bindings.iter().map(|binding| reach_shield_texture(&settings.textures, &binding.name, binding.kind)).collect()
+}
+
+/// The shield's mesh over `vertices` and `indices` with `parts`: the skinned
+/// vertex, split by node maps when a vertex names a node at or past the
+/// pass's spare slot (`slots − 1`), as the object's mesh is. The vertices,
+/// indices, parts and (when split) each part's node map.
+pub(in crate::app::model_preview) fn shield_mesh(vertices: &[RenderModelPreviewVertex], indices: &[u32], parts: Vec<MeshPart>, slots: usize) -> Result<(Vec<u8>, Vec<u32>, Vec<MeshPart>, Option<Vec<Arc<[usize]>>>), String> {
+    let spare = slots.saturating_sub(1);
+    let past = vertices.iter().any(|vertex| vertex.node_indices.iter().zip(vertex.node_weights).any(|(index, weight)| weight > 0.0 && index.max(0.0) as usize >= spare));
+    if past {
+        let split = split_by_node_maps(vertices, indices, parts, spare)?;
+        Ok((reach_skinned_vertices(&split.vertices, spare)?, split.indices, split.parts, Some(split.maps)))
+    } else {
+        Ok((reach_skinned_vertices(vertices, spare)?, indices.to_vec(), parts, None))
     }
 }
 
 impl MaterialPasses for ReachShieldMaterial {
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         let _ = vertex;
-        (entry == SHIELD).then(|| PassRef { vertex: self.vertex.id(), fragment: Some(self.fragment.id()), layout: self.layout, interface: Some(Arc::clone(&self.interface)), state: shield_state() })
+        (entry == self.entry).then(|| PassRef { vertex: self.vertex.id(), fragment: Some(self.fragment.id()), layout: self.layout, interface: Some(Arc::clone(&self.interface)), state: shield_state() })
     }
 
     /// Never: each draw's block holds its own part's nodes.
@@ -289,14 +477,18 @@ impl MaterialPasses for ReachShieldMaterial {
     }
 
     fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
-        if entry == SHIELD { self.textures.clone() } else { Vec::new() }
+        if entry == self.entry { self.textures.clone() } else { Vec::new() }
     }
 
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
-        if entry != SHIELD {
+        if entry != self.entry {
             return Vec::new();
         }
-        let (Some(block), Some(frame)) = (self.interface.block.as_ref(), self.frame.lock().unwrap_or_else(PoisonError::into_inner).clone()) else { return Vec::new() };
+        let frame = match self.effect.is_some() {
+            true => self.level_frame(draw).map(Arc::new),
+            false => self.frame.lock().unwrap_or_else(PoisonError::into_inner).clone(),
+        };
+        let (Some(block), Some(frame)) = (self.interface.block.as_ref(), frame) else { return Vec::new() };
         let map = self.maps.as_ref().and_then(|maps| maps.get(draw.part as usize));
         self.block_bytes(block, &frame, map.map(|map| &map[..]))
     }
@@ -357,15 +549,7 @@ impl ObjectShield {
                 return None;
             }
         };
-        let slots = interface.block.as_ref().and_then(|block| block.members.iter().find(|member| member.name == "Nodes")).map_or(DEFAULT_NODE_SLOTS, |member| member.count as usize / 3);
-        let spare = slots.saturating_sub(1);
-        let past = frame.preview.vertices.iter().any(|vertex| vertex.node_indices.iter().zip(vertex.node_weights).any(|(index, weight)| weight > 0.0 && index.max(0.0) as usize >= spare));
-        let made = if past {
-            split_by_node_maps(&frame.preview.vertices, &frame.preview.indices, parts, spare)
-                .and_then(|split| Ok((reach_skinned_vertices(&split.vertices, spare)?, split.indices, split.parts, Some(split.maps))))
-        } else {
-            reach_skinned_vertices(&frame.preview.vertices, spare).map(|vertices| (vertices, frame.preview.indices.clone(), parts, None))
-        };
+        let made = shield_mesh(&frame.preview.vertices, &frame.preview.indices, parts, shield_node_slots(&interface));
         let (vertices, indices, parts, maps) = match made {
             Ok(made) => made,
             Err(why) => {
@@ -374,12 +558,8 @@ impl ObjectShield {
             }
         };
         let layout = reach_skinned_layout();
-        let textures = {
-            let mut bindings: Vec<_> = interface.textures.iter().collect();
-            bindings.sort_by_key(|binding| binding.binding);
-            bindings.iter().map(|binding| reach_shield_texture(&shield.settings.textures, &binding.name, binding.kind)).collect()
-        };
-        let material = Arc::new(ReachShieldMaterial { settings_of: shield, vertex, fragment, interface, textures, layout: layout.id(), maps, frame: Mutex::new(None) });
+        let textures = shield_textures(&interface, &shield.settings);
+        let material = Arc::new(ReachShieldMaterial { settings_of: shield, entry: SHIELD, effect: None, vertex, fragment, interface, textures, layout: layout.id(), maps, frame: Mutex::new(None) });
         let bounds = Aabb { min: frame.preview.bounds_min, max: frame.preview.bounds_max };
         scene.materials.push(MaterialEntry { passes: material.clone() });
         scene.meshes.push(MeshEntry { desc: MeshDesc { layout, vertices: Arc::from(vertices), indices: Arc::from(indices), parts, streams: Vec::new(), bounds } });
@@ -425,6 +605,33 @@ mod tests {
         assert_eq!((stage.targets.color.clone(), stage.targets.depth), (vec![TargetRef::Hdr], Some(TargetRef::Depth)));
         assert_eq!((stage.select.tags, stage.entry), (REACH_SHIELD_TAGS, SHIELD));
         assert!(!REACH_SHIELD_TAGS.intersects(DrawableTags::OBJECT));
+    }
+
+    /// On a level's view (a free camera: reversed infinite, `Direct` depth)
+    /// the matrices the level shield makes ([`level_view_matrices`]) give a
+    /// decode that reads a stored depth back as the distance along the
+    /// view (`View::depth_of`), the shader's arithmetic for `Direct`. The
+    /// control: the object view's `GlFixup` reading of the same stored value
+    /// misses.
+    #[test]
+    fn a_level_shield_reads_the_levels_depth_back() {
+        use crate::app::model_preview::next::camera::free::FreeCamera;
+        let camera = FreeCamera { position: blam_tags::math::RealPoint3d { x: 10.0, y: -4.0, z: 2.0 }, yaw: 0.7, pitch: -0.2, fov_y: 1.2, speed: 1.0 };
+        let view = camera.view([640, 360]);
+        assert_eq!(view.depth, DepthConvention::Direct);
+        let (view_projection, _, camera_to_world) = level_view_matrices(&view);
+        let constants = shield_depth_constants(fade_constants(&view_projection, &camera_to_world), 0.5);
+        let decode = |q: f32| (constants[0] + q * constants[1]) / (q * constants[2] + (1.0 - constants[2]));
+        for distance in [0.5f32, 6.0, 90.0] {
+            let p: [f32; 3] = std::array::from_fn(|k| view.position[k] + view.forward[k] * distance + [0.3, -0.2, 0.1][k]);
+            let clip = view.clip(p);
+            let stored = clip[2] / clip[3];
+            let along = view.depth_of(p);
+            let decoded = decode(stored);
+            assert!((decoded - along).abs() < along * 1e-3, "{distance}: {decoded} against {along}");
+            let fixup = decode(1.0 - 2.0 * stored);
+            assert!((fixup - along).abs() > along * 1e-2, "control: the GL reading misses ({fixup} against {along})");
+        }
     }
 
     /// The vertex stage's renamed samplers read the oscillation maps, the

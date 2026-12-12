@@ -10,6 +10,8 @@ use crate::app::model_preview::ce::options::{CeOption, TransitionFunction};
 /// the tag's `duration`, fading by its `falloff function`.
 #[derive(Debug, Clone)]
 pub(crate) struct CeEffectLightDef {
+    /// The `light` tag's path.
+    pub(crate) path: String,
     pub(crate) light: CeLight,
     /// In ticks, as tool's postprocess (`sub_49CF90`) leaves it.
     pub(super) duration: f32,
@@ -26,6 +28,7 @@ pub(in crate::app::model_preview) fn read_effect_light(
     // Its flags are made 3 whatever the tag's: it is always dynamic.
     light.dynamic = true;
     Some(CeEffectLightDef {
+        path: path.to_owned(),
         light,
         duration: root.read_real("duration").unwrap_or(0.0) * crate::app::model_preview::common::time::TICKS_PER_SECOND,
         falloff: TransitionFunction::read(root, "falloff function").unwrap_or_default(),

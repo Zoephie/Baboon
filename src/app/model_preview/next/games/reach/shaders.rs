@@ -96,9 +96,9 @@ pub enum ReachExplicit {
     Decorator(&'static str),
     /// Explicit 58, `shaders\water\water_ripple`, by entry: `shadow_apply`
     /// the underwater fog (`#define underwater_vs shadow_apply_vs`), `albedo`
-    /// the ripple apply. (Reach renames the slope's vertex function
-    /// `default_dynamic_light_vs`, which `<entry>_vs` does not name: the
-    /// preview has no ripple source, so the slope is not asked for.)
+    /// the ripple apply (`ripple_apply`'s entry 1), `dynamic_light` the
+    /// ripple slope (`ripple_slope`'s entry 9), whose vertex function Reach
+    /// renames `default_dynamic_light_vs` ([`Self::vertex_function`]).
     WaterRipple(&'static str),
     /// `rasterizer_globals`' explicit shader 61, `explicit\shield_impact`
     /// (`false`), or 119, `explicit\shield_impact_procedural_uv` (`true`):
@@ -150,6 +150,15 @@ impl ReachExplicit {
             | Self::InstanceImposter(entry)
             | Self::WaterRipple(entry) => entry,
             Self::ShadowSinglePassApply | Self::ShadowApply(_) | Self::Decorator(_) | Self::ShieldImpact(_) => "default",
+        }
+    }
+
+    /// The vertex function: `<entry>_vs`, but for the ripple slope's
+    /// (`#define ripple_slope_vs default_dynamic_light_vs`).
+    fn vertex_function(self) -> String {
+        match self {
+            Self::WaterRipple("dynamic_light") => "default_dynamic_light_vs".to_owned(),
+            _ => format!("{}_vs", self.entry()),
         }
     }
 
@@ -261,7 +270,7 @@ impl ReachShaders {
             }
             self.sources.compile_for(target, &defines, &main, function, stage)
         };
-        let made = compile(Stage::Vertex, &format!("{entry}_vs"))
+        let made = compile(Stage::Vertex, &shader.vertex_function())
             .and_then(|vertex| Ok((vertex, compile(Stage::Pixel, &format!("{entry}_ps"))?)))
             .and_then(|(vertex, pixel)| link(&vertex, &pixel, states))
             .map(|linked| self.keep(linked, layout))
@@ -281,7 +290,7 @@ impl ReachShaders {
 }
 
 /// Every explicit shader [`ReachExplicit`] names, for the gate.
-pub const EXPLICIT: [ReachExplicit; 18] = [
+pub const EXPLICIT: [ReachExplicit; 20] = [
     ReachExplicit::ScreenAtmFog("albedo"),
     ReachExplicit::ScreenAtmFog("default"),
     ReachExplicit::ScreenAtmFog("static_sh"),
@@ -300,6 +309,8 @@ pub const EXPLICIT: [ReachExplicit; 18] = [
     ReachExplicit::InstanceImposter("default"),
     ReachExplicit::InstanceImposter("albedo"),
     ReachExplicit::WaterRipple("shadow_apply"),
+    ReachExplicit::WaterRipple("albedo"),
+    ReachExplicit::WaterRipple("dynamic_light"),
 ];
 
 #[cfg(test)]

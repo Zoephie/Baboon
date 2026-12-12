@@ -306,14 +306,18 @@ fn first_requests_build_before_the_rest() {
                 }
             }
         };
-        // The worker holds the first job until the rest are queued.
+        // The worker takes the first job and holds it until the rest are
+        // queued: the rest are asked only once it has started.
         let (release, gate) = mpsc::channel::<()>();
-        let gate = std::sync::Mutex::new(gate);
+        let (started, has_started) = mpsc::channel::<()>();
+        let (gate, started) = (std::sync::Mutex::new(gate), std::sync::Mutex::new(started));
         let gated = desc("busy", &built);
         let _ = cache.get_or_request(&key(21, PassState::opaque()), move || {
+            let _ = started.lock().unwrap().send(());
             let _ = gate.lock().unwrap().recv();
             gated()
         });
+        has_started.recv_timeout(std::time::Duration::from_secs(60)).expect("the worker takes the first job");
         let _ = cache.get_or_request(&key(22, PassState::opaque()), desc("draw a", &built));
         let _ = cache.get_or_request(&key(23, PassState::opaque()), desc("draw b", &built));
         let post = desc("post", &built);
@@ -1533,4 +1537,87 @@ fn read_back_is_deterministic_over_twelve_repeats() {
     assert!(diff.differing > 50, "a turned quad looks the same");
     let golden = check_golden(gpu, "textured_quad", QUAD_SIZE, &first.ldr, 2.0 / 255.0, 0);
     assert!(matches!(golden, Golden::Matched | Golden::Recorded | Golden::Close(_)));
+}
+
+/// H4-WARTHOG, with `BLAM_TEST_H4EK`: the storm warthog's normal map goes up
+/// as its stored blocks: the PC's signed `dxn` at its own 2048×1024 with every
+/// level, as BC5 SNORM, and each level fetches what the CPU decode of its
+/// blocks reads (within Apple's 6-bit BC5 weights, as above). The control:
+/// the decode the preview used to bind is cut to 1024 across, half the
+/// game's size, and a flipped byte in the blocks is caught.
+#[test]
+fn the_warthog_normal_map_uploads_as_its_stored_blocks() {
+    use crate::app::model_preview::gen3::materials::{read_gen3_bitmap, stored_blocks};
+    use crate::app::model_preview::harness::kit::kit_source;
+    use crate::app::model_preview::load::TagReader;
+    use crate::core::game::GameId;
+    use crate::core::shader_translate::SamplerKind;
+    let Some(source) = kit_source(GameId::Halo4) else { return };
+    let Some(gpu) = gpu_for("the_warthog_normal_map_uploads_as_its_stored_blocks") else { return };
+    let cache = PipelineCache::new(gpu, 2);
+    let reader = TagReader::with_game_shaders(&source, true);
+    let path = "objects\\vehicles\\human\\storm_warthog\\bitmaps\\storm_warthog_default\\storm_warthogexterior_normal";
+    let (image, texels, _) = read_gen3_bitmap(&reader, path, 0, SamplerKind::Texture2D).expect("the warthog's normal map decodes");
+    let crate::app::model_preview::common::image::Image::Flat(decoded) = &*image else { panic!("a flat map") };
+    assert_eq!((decoded.width, decoded.height), (1024, 512), "the control: the decode is capped at 1024");
+    assert_eq!(texels, crate::app::model_preview::common::image::ImageTexels::Signed);
+    let blocks = stored_blocks(&image).expect("the decode's stored blocks");
+    assert_eq!((blocks.format, blocks.width, blocks.height, blocks.cube), (BitmapFormat::DxnSnorm, 2048, 1024, false));
+    assert!(blocks.mips > 1, "every stored level");
+    let crate::app::model_preview::next::cache::textures::OwnedTexture::Bitmap { format, kind, width, height, mips, srgb, order, bytes } = blocks.load().expect("the blocks read again")
+    else {
+        panic!("BC5 goes up as its blocks, not decoded");
+    };
+    assert_eq!((format, kind, width, height, mips), (BitmapFormat::DxnSnorm, TextureKind::D2, 2048, 1024, blocks.mips));
+    let up = TextureUpload { format, kind, width, height, mips, srgb, order, bytes: &bytes };
+    let tol = 3.0 / 127.0 + 1e-4;
+    let (differing, chosen) = bitmap_differences(gpu, &cache, &up, &bytes, tol);
+    eprintln!("warthog normal {}×{}, {} levels as {chosen:?}: {differing} texels beyond {tol}", blocks.width, blocks.height, blocks.mips);
+    assert_eq!(chosen, wgpu::TextureFormat::Bc5RgSnorm);
+    assert_eq!(differing, 0);
+    // The control: the first block's red and green endpoints moved by a
+    // quarter of the range (signed endpoints near 0 barely move under a
+    // flipped index byte, which the 3/127 tolerance rightly takes).
+    let mut flipped = bytes.clone();
+    for at in [0, 1, 8, 9] {
+        flipped[at] ^= 0x40;
+    }
+    let (caught, _) = bitmap_differences(gpu, &cache, &TextureUpload { bytes: &flipped, ..up }, &bytes, tol);
+    assert!(caught > 0, "a flipped byte went unseen");
+}
+
+/// H4-WARTHOG: where BC5 cannot be made (a base not a multiple of 4), the
+/// signed `dxn` decodes to SNORM texels that read the values BC5 SNORM
+/// would: -1..1, not the decoder's +128 bias read as UNORM. The control: the
+/// biased bytes read as UNORM sit about 0.5 away.
+#[test]
+fn a_signed_dxn_decoded_on_the_cpu_reads_signed() {
+    let Some(gpu) = gpu_for("a_signed_dxn_decoded_on_the_cpu_reads_signed") else { return };
+    let cache = PipelineCache::new(gpu, 2);
+    let mut rng = Lcg(0xd0c5);
+    let (width, height, mips) = (18, 10, 2);
+    let bytes = rng.bytes(BitmapFormat::DxnSnorm.surface_bytes(width, height, mips) as usize);
+    let up = TextureUpload { format: BitmapFormat::DxnSnorm, kind: TextureKind::D2, width, height, mips, srgb: false, order: SubresourceOrder::ChainMajor, bytes: &bytes };
+    let texture = upload_texture(gpu, &up).expect("an odd-sized dxn upload");
+    assert_eq!(texture.format, wgpu::TextureFormat::Rgba8Snorm, "decoded, under a signed view");
+    let view = texture.texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+    let fetched = fetch_all(gpu, &cache, &view, false, [width, height], 1, texture.mips);
+    let mut worst = 0f32;
+    let mut unorm_worst = 0f32;
+    for (_, level, texels) in fetched {
+        let (w, h) = (mip_extent(width, level), mip_extent(height, level));
+        let offset = blam_tags::bitmap::subresource_offset(BitmapFormat::DxnSnorm, width, height, mips, 1, SubresourceOrder::ChainMajor, 0, level) as usize;
+        let one = BitmapFormat::DxnSnorm.level_bytes(w, h) as usize;
+        let expected = expected_texels(BitmapFormat::DxnSnorm, w, h, &bytes[offset..offset + one]);
+        let biased = blam_tags::bitmap::decode::decode_to_rgba8(BitmapFormat::DxnSnorm, w, h, &bytes[offset..offset + one], P8Palette::Halo2).expect("a CPU decode");
+        for (i, (got, want)) in texels.as_chunks::<4>().0.iter().zip(expected.as_chunks::<4>().0).enumerate() {
+            for c in 0..2 {
+                worst = worst.max((got[c] - want[c]).abs());
+                unorm_worst = unorm_worst.max((f32::from(biased[i * 4 + c]) / 255.0 - want[c]).abs());
+            }
+        }
+    }
+    eprintln!("signed dxn decoded: worst {worst}; read as UNORM it would be {unorm_worst} off");
+    assert!(worst <= 1.0 / 127.0 + 1e-4, "the decoded texels read signed");
+    assert!(unorm_worst > 0.25, "the control: biased bytes under UNORM read wrong");
 }

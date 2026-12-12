@@ -1705,7 +1705,7 @@ fn ce_cluster_group(
                     let indices = mesh.indices.get(range.start as usize..range.end as usize).unwrap_or(&[]);
                     part_centroid(&mesh.vertices, indices)
                 });
-                let sort = Some(SortPoint { position, farther: 0.0 });
+                let sort = Some(SortPoint { position, farther: 0.0, plane: None });
                 transparent.extend(materials_built.iter().map(|&material| MeshPart {
                     index_start: range.start,
                     index_count: level_part.index_count,

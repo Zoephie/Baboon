@@ -3,6 +3,7 @@
 //! state). Owned by B-2.
 
 pub mod budget;
+pub mod burst_tags;
 pub mod meshes;
 pub mod shaders;
 pub mod textures;

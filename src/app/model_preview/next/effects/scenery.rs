@@ -39,8 +39,10 @@
 //!   particles and the particle systems their parts make) and
 //!   `ce.particle_systems`, run by the GL preview's own `CeParticleField` and
 //!   `CeParticleSystemField`, attached by [`CeSceneryLayer`]: per set, one
-//!   placeholder part per sprite image, framebuffer blend and sort bias,
-//!   each fed its corners per view through FX's particle material.
+//!   placeholder part per sprite image, look (framebuffer blend, nonlinear
+//!   tint, second map) and sort bias, each fed its sprite records per view
+//!   through the object view's `effect` program (`CeFedSprites`), with the
+//!   level's vertex fog.
 //!
 //! A level's parts join the cluster their object's origin is in
 //! ([`object_cluster`], [`place_in_cluster`]), so the portal walk and the
@@ -53,13 +55,13 @@
 //! a model variant's child is not read (it is no `Level::objects` entry);
 //! the systems' ground is
 //! the GL preview's (the model's lowest point or its origin), not the
-//! structure's collision. Halo CE: its `effect` shader is drawn as FX's
-//! particle program with a plain look (the sprite image × the vertex
-//! colour) in the gen3 blend of the same factors ([`ce_gen3_blend`]);
-//! `subtract` and `component min` draw alpha blended; `nonlinear tint` and
-//! second maps (`CeSecondaryDraw`) are not drawn; each part sorts from its
-//! set's origin, where the game sorts each submitted group by its centroid
-//! (`build_sprites_end`); the simulations' `draw_random` advances per quads
+//! structure's collision (Halo 3's colliders and Halo CE's point physics
+//! meet the level: [`LevelSurface`]). Halo CE: each part sorts from its
+//! sprites' centroid in the view (`CeFedSprites::view_sort`, as the game
+//! sorts each submitted group, `build_sprites_end`), where a part is a set's
+//! sprites of one image, look and sort bias (the game's groups are per
+//! definition, which can join two images or split one); the simulations'
+//! `draw_random` advances per quads
 //! call, as the GL preview's does per drawn frame.
 
 use std::collections::HashMap;
@@ -77,7 +79,10 @@ use super::material::{CornerFeed, MaterialFeed, ParticleMaterial};
 use super::shader::pack_corners;
 use super::systems::{ParticleSet, affine_inverse, view_frame_of};
 use crate::app::model_preview::ce::blend::FramebufferBlend;
-use crate::app::model_preview::ce::effects::{CeAdvanceTo, CeEffectDef, CeEventPlays, CeObjectInputs, CeParticleField, def_key, reachable_defs};
+use crate::app::model_preview::ce::effects::{CeAdvanceTo, CeEffectDef, CeEventPlays, CeObjectInputs, CeParticleField, CeParticleLight, def_key, reachable_defs};
+use blam_sim::render::render_objects_static_lighting_halo1::light_particle;
+use blam_sim::scenario::scenario_level_assembly_halo1::{Halo1BspAssembly, Halo1LevelAssembly};
+use blam_sim::structures::structure_bsp_constants::ClusterReference;
 use crate::app::model_preview::ce::particle_systems::CeParticleSystemField;
 use crate::app::model_preview::common::attached::attachment_refs;
 use crate::app::model_preview::common::image::{Image, ImageTexels};
@@ -91,6 +96,11 @@ use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM, m
 use crate::app::model_preview::next::scene::material::{MaterialEntry, StorageData};
 use crate::app::model_preview::next::scene::{MaterialId, Scene};
 use crate::app::model_preview::particles::{ParticleCorner, ParticleSystem, SpriteShader};
+use crate::app::model_preview::ce::sprite_sheet::CeSecondaryDraw;
+use crate::app::model_preview::next::games::halo_ce::level_view::CeLevelView;
+use crate::app::model_preview::next::games::halo_ce::object_sprites::{CeFedSprites, CeObjectSprite, RunLook, effect_sprite, sprite_records};
+use super::shader::PARTICLE_ENTRY;
+use blam_sim::render::render_fog_halo1::{FogVertexConstants, vertex_fog_survival};
 use crate::app::model_preview::renderer::particle_ground;
 use crate::core::game::GameId;
 use crate::core::source::TagSource;
@@ -169,10 +179,28 @@ pub fn placement_transform_of(game: GameId, placement: &Placement) -> [f32; 12] 
 /// `0x804A60`), and its attachments start then: a10's cryotube steam
 /// (`cryotube_1_steam_1`.., `help_a10.hsc`) plays only while a pod opens.
 /// Sapien's sync still creates it (S `0x4DC800`), so its model draws; its
-/// effects are the game's at rest, as every other effect here is. The other games' `Level::objects` already leave such placements out
-/// unless Sapien's option asks for them, which is not read here.
-fn runs_at_rest(game: GameId, placement: &Placement) -> bool {
-    game != GameId::HaloCe || !placement.flags.not_automatically
+/// effects, and its dynamic lights and their flares (`level_objects`), are
+/// the game's at rest, as every other effect here is: a10's alert lights
+/// (`cryo_explosion_light_2`..) stay dark.
+///
+/// Halo 3, ODST, Reach and Halo 4 the same (RH-FX): their creation at load
+/// skips a placement with `not automatically` (placement flags bit 0) in
+/// both passes, editor or not (the test is not under `game_in_editor`):
+/// Halo 3 `object_placement_create_active_zone_set_objects` (halo3.dll
+/// 0x18037915C, `!(flags & 1)`) and `object_placement_create_global_objects`
+/// (0x180378DC0); ODST atlas_tag_test 0x140AF9620 and 0x140AF9C90; Reach
+/// reach_tag_test 0x140D31560 and `scenario_object_is_placed_globally`
+/// 0x140D34D90; Halo 4 halo4_tag_test 0x140E290E0 (0x140E2951F–37) and
+/// 0x140E2C980. `Level::objects` leaves such placements out unless the
+/// creation options ask for them (Sapien's option); when they are made,
+/// their models draw and their effects wait on the script that would
+/// create them. Halo 2 the same (H2-FX-AUDIT): its creation at load
+/// (MCC halo2_mcc_tool 0xA69800) asks `sub_A6B4B0(type, placement, 0)`
+/// (`object_placement.cpp` l.1185), which refuses `flags & 1` unless its
+/// third argument says otherwise; only the script's `object_create`
+/// (0xA6AB60) passes 1.
+pub(in crate::app::model_preview) fn runs_at_rest(_game: GameId, placement: &Placement) -> bool {
+    !placement.flags.not_automatically
 }
 
 /// Whether `object` attaches something it starts at rest: an `effect`
@@ -181,8 +209,9 @@ fn runs_at_rest(game: GameId, placement: &Placement) -> bool {
 fn starts_effects_at_rest(object: &blam_tags::TagFile, game: GameId) -> bool {
     let effect = u32::from_be_bytes(*b"effe");
     let system = u32::from_be_bytes(*b"pctl");
+    let contrail = u32::from_be_bytes(*b"cont");
     attachment_refs(object).any(|(group, _, attachment)| {
-        let wanted = group == effect || (game == GameId::HaloCe && group == system);
+        let wanted = group == effect || (game == GameId::HaloCe && (group == system || group == contrail));
         let scale = attachment.read_string_id("primary scale").or_else(|| attachment.read_enum_option("primary scale"));
         wanted && scale.is_none_or(|name| name.is_empty() || name == "one" || name.eq_ignore_ascii_case("none"))
     })
@@ -239,6 +268,19 @@ impl SceneryFunctions {
         let effect = u32::from_be_bytes(*b"effe");
         Self {
             functions: crate::app::model_preview::functions::read_gen3_object_functions(game, object, model).map(Arc::new),
+            scales: attachment_refs(object).filter(|(group, ..)| *group == effect).map(|(_, _, a)| a.read_string_id("primary scale").unwrap_or_default()).collect(),
+            variants: model.map(|m| elements(m.root(), "variants").iter().map(|v| v.read_string_id("name").unwrap_or_default()).collect()).unwrap_or_default(),
+            default_variant: crate::app::editor::object_default_variant(object).unwrap_or_default(),
+        }
+    }
+
+    /// Halo 2's: the object's functions with its type's exports
+    /// (`read_object_functions`, which takes `h2::function_exports`).
+    fn read_halo2(object: &blam_tags::TagFile, model: Option<&blam_tags::TagFile>) -> Self {
+        use crate::app::model_preview::common::fields::elements;
+        let effect = u32::from_be_bytes(*b"effe");
+        Self {
+            functions: crate::app::model_preview::functions::read_object_functions(object, model).map(Arc::new),
             scales: attachment_refs(object).filter(|(group, ..)| *group == effect).map(|(_, _, a)| a.read_string_id("primary scale").unwrap_or_default()).collect(),
             variants: model.map(|m| elements(m.root(), "variants").iter().map(|v| v.read_string_id("name").unwrap_or_default()).collect()).unwrap_or_default(),
             default_variant: crate::app::editor::object_default_variant(object).unwrap_or_default(),
@@ -327,6 +369,26 @@ pub struct EffectSceneryLoader<'a> {
     loaded: HashMap<(String, String), Option<Rc<LoadedScenery>>>,
     /// The level's collision, once read ([`Self::level_collision`]).
     collision: Option<Arc<blam_sim::physics::collisions::LevelCollision>>,
+    /// Halo CE: the decal definitions the last [`Self::ce_sets`]' effects
+    /// can make, read once (the live decals' batch keys).
+    pub(in crate::app::model_preview) decal_inputs: Option<Arc<blam_sim::structures::structure_runtime_decals_halo1::Halo1DecalInputs>>,
+    /// Halo CE: the decal vertex cache and `decals` array those makers share.
+    pub(in crate::app::model_preview) decal_cache: Option<Arc<crate::app::model_preview::next::games::halo_ce::live_decals::CeDecalCache>>,
+    /// Read objects whatever they start at rest (a test's).
+    pub(in crate::app::model_preview) every_object: bool,
+    /// Halo 3 and ODST: the level's water, which colliders that `collide
+    /// with media` meet ([`LevelSurface::with_water`]).
+    water: Option<Arc<crate::app::model_preview::next::games::halo3::water::WaterVolumes>>,
+    /// Halo 2: the level's media planes ([`H2Media`]).
+    h2_media: Option<Arc<H2Media>>,
+    /// Halo 2: the level's winds ([`H2LevelWind`]).
+    h2_wind: Option<Arc<H2LevelWind>>,
+    /// The level's placed objects' collision (`object_collision`), for
+    /// colliders that meet objects.
+    object_colliders: Option<Arc<dyn super::object_collision::ObjectColliders>>,
+    /// Reach and Halo 4: the level view's collision heap
+    /// ([`Self::with_collision_heap`]).
+    heap: Option<Arc<crate::app::model_preview::particles::collision_heap::CollisionHeap>>,
     /// What did not load, and why.
     pub notes: Vec<String>,
 }
@@ -335,7 +397,56 @@ impl<'a> EffectSceneryLoader<'a> {
     /// A loader reading `source` (a loose kit) of `game`, its objects
     /// [`SceneryObjects::of_game`].
     pub(in crate::app::model_preview) fn new(source: &'a TagSource, game: GameId) -> Self {
-        Self { source, game, objects: SceneryObjects::of_game(game), names: None, loaded: HashMap::new(), collision: None, notes: Vec::new() }
+        Self { source, game, objects: SceneryObjects::of_game(game), names: None, loaded: HashMap::new(), collision: None, decal_inputs: None, decal_cache: None, every_object: false, water: None, h2_media: None, h2_wind: None, object_colliders: None, heap: None, notes: Vec::new() }
+    }
+
+    /// The level surface a set placed by `to_world` meets (as the loader's
+    /// own sets'), scoring into the loader's heap as `key` where it has one;
+    /// none where the game's colliders meet no level (REACH-FX-AUDIT: Halo
+    /// 4's flag effects).
+    pub(in crate::app::model_preview) fn surface_for(&mut self, level: &Level, to_world: [f32; 12], key: u64) -> Option<Arc<dyn crate::app::model_preview::particles::ParticleSurface>> {
+        let collision = self.level_collision(level)?;
+        let mut surface = LevelSurface::new(collision, level.active, to_world);
+        if let Some(objects) = &self.object_colliders {
+            surface = surface.with_object_collision(Arc::clone(objects));
+        }
+        if let Some(heap) = &self.heap {
+            surface = surface.with_budget(Arc::clone(heap), key);
+        }
+        Some(Arc::new(surface))
+    }
+
+    /// The same loader, its sets' colliders scoring into `heap` (Reach,
+    /// Halo 4, REACH-FX-AUDIT): its sets come back unrun, for the caller to
+    /// run together ([`advance_sets_lockstep`](super::systems::advance_sets_lockstep)).
+    pub(in crate::app::model_preview) fn with_collision_heap(mut self, heap: Arc<crate::app::model_preview::particles::collision_heap::CollisionHeap>) -> Self {
+        self.heap = Some(heap);
+        self
+    }
+
+    /// The same loader, its Halo 2 particles blown by `wind` (H2-FX-AUDIT).
+    pub(in crate::app::model_preview) fn with_h2_wind(mut self, wind: Arc<H2LevelWind>) -> Self {
+        self.h2_wind = Some(wind);
+        self
+    }
+
+    /// The same loader, its colliders meeting `objects` (the level's placed
+    /// objects, `object_collision`).
+    pub(in crate::app::model_preview) fn with_object_collision(mut self, objects: Arc<dyn super::object_collision::ObjectColliders>) -> Self {
+        self.object_colliders = Some(objects);
+        self
+    }
+
+    /// The same loader, its Halo 2 colliders meeting `media` (H2-FX-AUDIT).
+    pub(in crate::app::model_preview) fn with_h2_media(mut self, media: Arc<H2Media>) -> Self {
+        self.h2_media = Some(media);
+        self
+    }
+
+    /// The same loader, its colliders meeting `water` (Halo 3, ODST).
+    pub(in crate::app::model_preview) fn with_water(mut self, water: Arc<crate::app::model_preview::next::games::halo3::water::WaterVolumes>) -> Self {
+        self.water = Some(water);
+        self
     }
 
     /// The same loader reading `objects` instead.
@@ -371,17 +482,27 @@ impl<'a> EffectSceneryLoader<'a> {
         // its functions' values ([`SceneryFunctions`]), placement by
         // placement; other games while a scale is unset.
         let rest_game = crate::app::model_preview::functions::RestGame::of(self.game);
-        let functions = if let (SceneryObjects::Attached, Some(rest_game)) = (self.objects, rest_game) {
+        // Halo 2 the same way (H2-FX-AUDIT): `sub_7D2530` (MCC
+        // halo2_mcc_tool) runs an attached effect while
+        // `object_get_function_value` (0xA75D90) answers its A scale active,
+        // through the type's exports (`sub_A68160`: device `power` 1 at
+        // rest, `body_vitality` 1 with a body; `h2::function_exports`) and
+        // the object's functions.
+        let halo2 = self.game == GameId::Halo2;
+        let functions = if self.objects == SceneryObjects::Attached && (rest_game.is_some() || halo2) {
             let model = crate::app::editor::object_reference(&tag, "model")
                 .filter(|path| !path.is_empty())
                 .and_then(|path| crate::app::export::load_referenced_tag_from_source(self.source, &path, "model", *b"hlmt").ok());
-            let functions = SceneryFunctions::read(rest_game, &tag, model.as_ref());
+            let functions = match rest_game {
+                Some(rest_game) => SceneryFunctions::read(rest_game, &tag, model.as_ref()),
+                None => SceneryFunctions::read_halo2(&tag, model.as_ref()),
+            };
             if !functions.may_start() {
                 return Ok(LoadedScenery::default());
             }
             Some(functions)
         } else {
-            if self.objects == SceneryObjects::Attached && !starts_effects_at_rest(&tag, self.game) {
+            if self.objects == SceneryObjects::Attached && !self.every_object && !starts_effects_at_rest(&tag, self.game) {
                 return Ok(LoadedScenery::default());
             }
             None
@@ -403,7 +524,7 @@ impl<'a> EffectSceneryLoader<'a> {
         let settings = crate::app::model_preview::load::PreviewLoadSettings { game_shaders: true, ..Default::default() };
         let data = crate::app::model_preview::load::load_model_preview(&tag, &entry, &names, Some(self.source), &settings)?;
         let features = &data.preview.ce;
-        let ce = (!features.effects.is_empty() || !features.particle_systems.is_empty()).then(|| Arc::clone(&data.preview));
+        let ce = (!features.effects.is_empty() || !features.particle_systems.is_empty() || !features.contrails.is_empty()).then(|| Arc::clone(&data.preview));
         let mut systems = data.preview.particles.clone();
         let mut volumes = data.preview.gen3.light_volumes.clone();
         let mut beams: Vec<_> = data.preview.gen3.strips.iter().filter(|strip| strip.is_beam()).cloned().collect();
@@ -466,11 +587,14 @@ impl<'a> EffectSceneryLoader<'a> {
         out
     }
 
-    /// The level's structure for Halo 3's and ODST's colliders (FX-AUDIT:
-    /// `update_particles_collider` casts against it), shared by every set
+    /// The level's structure for Halo 3's, ODST's and Halo 2's colliders
+    /// (FX-AUDIT, H2-FX-AUDIT: `update_particles_collider`, Halo 2's
+    /// `sub_53DF20`, cast against it), shared by every set
     /// and read once a load.
     fn level_collision(&mut self, level: &Level) -> Option<Arc<blam_sim::physics::collisions::LevelCollision>> {
-        if !matches!(self.game, GameId::Halo3 | GameId::Halo3Odst) {
+        // Reach's colliders meet the level as its view's heap picks them
+        // (REACH-FX-AUDIT, `with_budget`).
+        if !matches!(self.game, GameId::Halo3 | GameId::Halo3Odst | GameId::Halo2 | GameId::HaloReach | GameId::Halo4) {
             return None;
         }
         Some(Arc::clone(self.collision.get_or_insert_with(|| Arc::new(level.collision.clone()))))
@@ -502,16 +626,45 @@ impl<'a> EffectSceneryLoader<'a> {
             set.object = Some(index as u32);
             set.ground = loaded.ground;
             if let Some(collision) = self.level_collision(level) {
-                set.surface = Some(Arc::new(LevelSurface::new(collision, level.active, set.transform)));
+                let mut surface = if game == GameId::Halo2 {
+                    let mut surface = LevelSurface::halo2(collision, level.active, set.transform);
+                    if let Some(media) = &self.h2_media {
+                        surface = surface.with_h2_media(Arc::clone(media));
+                    }
+                    if let Some(wind) = &self.h2_wind {
+                        surface = surface.with_h2_wind(Arc::clone(wind));
+                    }
+                    if let Some(objects) = &self.object_colliders {
+                        surface = surface.with_object_collision(Arc::clone(objects));
+                    }
+                    surface
+                } else {
+                    let mut surface = LevelSurface::new(collision, level.active, set.transform);
+                    // Reach's and Halo 4's colliders meet placed objects too
+                    // (REACH-FX-AUDIT).
+                    if let Some(objects) = &self.object_colliders {
+                        surface = surface.with_object_collision(Arc::clone(objects));
+                    }
+                    surface
+                };
+                if let Some(water) = &self.water {
+                    surface = surface.with_water(Arc::clone(water));
+                }
+                if let Some(heap) = &self.heap {
+                    surface = surface.with_budget(Arc::clone(heap), index as u64);
+                }
+                set.surface = Some(Arc::new(surface));
             }
             set.load = index as u64;
             if let Some(values) = values {
                 // The object's own systems are owner 0.
                 set.values.insert(0, values);
             }
-            match eye {
-                Some(eye) => set.advance_to(time, eye),
-                None => set.advance_still(time),
+            match (eye, &self.heap) {
+                // Run together by the caller.
+                (_, Some(_)) => {}
+                (Some(eye), None) => set.advance_to(time, eye),
+                (None, None) => set.advance_still(time),
             }
             sets.push(set);
         }
@@ -590,19 +743,111 @@ impl<'a> EffectSceneryLoader<'a> {
     }
 
     /// Halo CE: a set for every read object of `level` whose definition
-    /// brings effects or particle systems, each run to `time`.
-    pub fn ce_sets(&mut self, level: &Level, time: f32) -> Vec<CeScenerySet> {
+    /// brings effects or particle systems, each run to `time`. With
+    /// `assembly` (the level's), the particles and systems its effects make
+    /// are lit by the structure under them ([`ce_particle_light`]); without,
+    /// grey, as in an object preview.
+    pub fn ce_sets(&mut self, level: &Level, time: f32, assembly: Option<&Arc<Halo1LevelAssembly>>) -> Vec<CeScenerySet> {
         let game = self.game;
+        let collision = assembly.map(|_| Arc::clone(self.collision.get_or_insert_with(|| Arc::new(level.collision.clone()))));
         let mut sets = Vec::new();
+        let mut landed = Vec::new();
         for Placed { index, placement, path, loaded, .. } in self.placed(level, time, None) {
             let Some(preview) = &loaded.ce else { continue };
-            let mut set = CeScenerySet::new(format!("{path} (object {index})"), Arc::clone(preview), placement_transform_of(game, placement), loaded.ground, index as u64);
+            let transform = placement_transform_of(game, placement);
+            let mut set = CeScenerySet::new(format!("{path} (object {index})"), Arc::clone(preview), transform, loaded.ground, index as u64);
             set.object = Some(index as u32);
-            set.advance_to(time);
+            if let (Some(assembly), Some(collision), Some(created)) = (assembly, &collision, level.objects.get(index)) {
+                set.light = Some(ce_particle_light(Arc::clone(assembly), Arc::clone(collision), created.bsps, transform));
+                set.surface = Some(Arc::new(LevelSurface::halo1(Arc::clone(collision), level.active, transform)));
+                set.water = Some(ce_water(Arc::clone(assembly), Arc::clone(collision), level.active, transform));
+                landed.push(sets.len());
+            }
             sets.push(set);
+        }
+        // Every decal definition the landed sets' effects can make, read
+        // once, so each set's effects make their decals inline as they run.
+        if let Some(collision) = &collision
+            && !landed.is_empty()
+        {
+            let inputs = Arc::new(self.ce_decal_inputs(landed.iter().map(|&at| &sets[at])));
+            let permanent = assembly.map_or(&[][..], |assembly| assembly.decals.meshes.as_slice());
+            let cache = Arc::new(crate::app::model_preview::next::games::halo_ce::live_decals::CeDecalCache::game(permanent));
+            for &at in &landed {
+                let set = &mut sets[at];
+                let water = set.water.clone().expect("a landed set has its water");
+                set.decal_maker = Some(ce_decal_maker(Arc::clone(collision), level.active, Arc::clone(&inputs), water, set.transform, Arc::clone(&cache)));
+            }
+            self.decal_inputs = Some(inputs);
+            self.decal_cache = Some(cache);
+        }
+        for &at in &landed {
+            sets[at].lit_and_landed();
+        }
+        for set in &mut sets {
+            set.advance_to(time);
         }
         sets
     }
+
+    /// The decal definitions `sets`' effects' `decal` parts name, and the
+    /// chains they lead (`halo1_decal_inputs_add`).
+    fn ce_decal_inputs<'s>(&self, sets: impl Iterator<Item = &'s CeScenerySet>) -> blam_sim::structures::structure_runtime_decals_halo1::Halo1DecalInputs {
+        use blam_sim::structures::structure_runtime_decals_halo1::{Halo1DecalInputs, halo1_decal_inputs_add};
+        let mut paths: Vec<String> = Vec::new();
+        for set in sets {
+            for def in set.defs.values() {
+                for path in def.decal_definitions() {
+                    if !path.is_empty() && !paths.iter().any(|p| p.eq_ignore_ascii_case(path)) {
+                        paths.push(path.to_owned());
+                    }
+                }
+            }
+        }
+        let mut inputs = Halo1DecalInputs::default();
+        if let crate::core::source::TagSource::LooseFolder { root, definitions_root, .. } = self.source {
+            let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(root, self.game, definitions_root);
+            halo1_decal_inputs_add(&mut provider, &mut inputs, paths.into_iter().map(|path| blam_sim::tag_files::TagRef { group: "decal".to_owned(), path }));
+        }
+        inputs
+    }
+}
+
+/// What makes a set's effects' decals on `collision` (CE-FX-AUDIT;
+/// `decal_new` with `a5` 0, MCC tag_test `0x5209D0`): the request carried
+/// to the world by `transform`, cast along its vector over the structure of
+/// the BSP its start is in; `collision_test_vector` with `0x100061` also
+/// tests media, so a cast from out of the water that meets the water before
+/// the structure (the point just short of the hit under water, by `water`)
+/// makes nothing, drawing nothing; else `decal_new_from_collision`
+/// (blam-sim `halo1_decal_new_from_effect`) from the effects' random seed.
+pub(in crate::app::model_preview) fn ce_decal_maker(
+    collision: Arc<blam_sim::physics::collisions::LevelCollision>,
+    active: blam_sim::scenario::scenario_constants::BspMask,
+    inputs: Arc<blam_sim::structures::structure_runtime_decals_halo1::Halo1DecalInputs>,
+    water: crate::app::model_preview::ce::effects::CeWater,
+    transform: [f32; 12],
+    cache: Arc<crate::app::model_preview::next::games::halo_ce::live_decals::CeDecalCache>,
+) -> crate::app::model_preview::ce::effects::CeDecalMaker {
+    use blam_sim::physics::collision_bsp::CollisionTestFlags;
+    use blam_sim::structures::structure_runtime_decals_halo1::halo1_decal_new_from_effect;
+    crate::app::model_preview::ce::effects::CeDecalMaker(Arc::new(move |request, seed| {
+        let start = transform_point(&transform, request.start);
+        let vector = transform_vector(&transform, request.vector);
+        let at = RealPoint3d { x: start[0], y: start[1], z: start[2] };
+        let Some(bsp) = collision.leaf_at(active, at).and_then(|(bsp, _)| collision.bsp(bsp)) else { return Vec::new() };
+        let along = blam_tags::math::RealVector3d { i: vector[0], j: vector[1], k: vector[2] };
+        if let Some(hit) = bsp.structure.test_vector(at, along, 1.0, CollisionTestFlags::front_facing()) {
+            let short = (hit.t - 1.0e-3).max(0.0);
+            let before: [f32; 3] = std::array::from_fn(|k| request.start[k] + request.vector[k] * short);
+            if !(water.underwater)(request.start) && (water.underwater)(before) {
+                return Vec::new();
+            }
+        }
+        let reference = blam_sim::tag_files::TagRef { group: "decal".to_owned(), path: request.definition.clone() };
+        let mut cache: &crate::app::model_preview::next::games::halo_ce::live_decals::CeDecalCache = &cache;
+        halo1_decal_new_from_effect(bsp, &inputs, &reference, start, vector, request.radius_modifier, seed, &mut cache).unwrap_or_default()
+    }))
 }
 
 /// The cluster `object`'s origin is in (`Level::objects` index; the
@@ -647,6 +892,16 @@ pub fn name_layer_origins(out: &mut LevelScene, layer: u16, instances: std::ops:
 /// to the distance, so it is taken off.
 const CE_SORT_BIAS: f32 = 0.25;
 
+/// The most corners one Halo CE part can draw: six a sprite for every
+/// particle the game's two arrays hold (`particles`, 1024, and `particle
+/// system particles`, 512, shared by the whole level), whatever moment the
+/// layer was sized at.
+const CE_PART_CORNERS: u32 = ((crate::app::model_preview::ce::effects::MOST_PARTICLES + crate::app::model_preview::ce::particle_systems::MOST_SYSTEM_PARTICLES) * 6) as u32;
+
+/// The later moments (seconds past the still) a layer probes its sets at,
+/// beside the still itself, to find every part they draw and its reach.
+const PROBE_MOMENTS: [f32; 3] = [1.0, 3.0, 6.0];
+
 /// What a sphere behind the eye covers on screen, for
 /// `render_frustum_sphere_diameter_in_pixels`: drawn, at its own size.
 const BEHIND_EYE: f32 = 1.0e6;
@@ -658,20 +913,6 @@ const STRIP_TRIANGLES: [usize; 6] = [0, 1, 2, 2, 1, 3];
 
 /// Each strip corner's unit square place (the zsprite stream).
 const STRIP_UNITS: [[f32; 2]; 4] = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
-
-/// A Halo CE framebuffer blend as the gen3 blend of the same factors
-/// (`srcblend_table`, `destblend_table`, `blendop_table`); `subtract` and
-/// `component min` have none and draw alpha blended.
-pub(in crate::app::model_preview) fn ce_gen3_blend(blend: FramebufferBlend) -> Gen3Blend {
-    match blend {
-        FramebufferBlend::Multiply => Gen3Blend::Multiply,
-        FramebufferBlend::DoubleMultiply => Gen3Blend::DoubleMultiply,
-        FramebufferBlend::Add => Gen3Blend::Additive,
-        FramebufferBlend::ComponentMax => Gen3Blend::Maximum,
-        FramebufferBlend::AlphaMultiplyAdd => Gen3Blend::PreMultiplied,
-        FramebufferBlend::AlphaBlend | FramebufferBlend::Subtract | FramebufferBlend::ComponentMin => Gen3Blend::AlphaBlend,
-    }
-}
 
 /// `render_frustum_sphere_diameter_in_pixels` (the GL preview's `pixels`):
 /// how many pixels across a sphere of `radius` at `center` (world space)
@@ -720,11 +961,81 @@ pub(in crate::app::model_preview) struct LevelSurface {
     active: blam_sim::scenario::scenario_constants::BspMask,
     to_world: [f32; 12],
     from_world: [f32; 12],
+    /// The cast's surface flags: [`Self::flags`] for Halo 3, front faces
+    /// only for Halo CE ([`Self::halo1`]).
+    flags: blam_sim::physics::collision_bsp::CollisionTestFlags,
+    /// Halo 3's water, for colliders that `collide with media`.
+    water: Option<Arc<crate::app::model_preview::next::games::halo3::water::WaterVolumes>>,
+    /// Halo 2's media planes, for colliders that `collide with media`.
+    h2_media: Option<Arc<H2Media>>,
+    /// Halo 2's winds and each cluster's weather palette entry.
+    h2_wind: Option<Arc<H2LevelWind>>,
+    /// The level's placed objects (`object_collision`), for colliders that
+    /// meet objects.
+    objects: Option<Arc<dyn super::object_collision::ObjectColliders>>,
+    /// Reach's and Halo 4's collision heap of the level view, and this
+    /// set's key in it (REACH-FX-AUDIT, `particles::collision_heap`).
+    budget: Option<(Arc<crate::app::model_preview::particles::collision_heap::CollisionHeap>, u64)>,
+    /// Halo 4: the Havok ray layer of a particle step
+    /// ([`blam_sim::physics::havok_environment_halo4::LAYER_PARTICLE`]),
+    /// so the cast meets the instances' Havok shapes through the level's
+    /// group filter; the other games' levels have no filter and are cast
+    /// as before.
+    havok_layer: Option<u8>,
 }
 
 impl LevelSurface {
+    /// The same surface scoring its budgeted colliders into `heap`, as set
+    /// `field` (Reach, Halo 4).
+    pub(in crate::app::model_preview) fn with_budget(self, heap: Arc<crate::app::model_preview::particles::collision_heap::CollisionHeap>, field: u64) -> Self {
+        Self { budget: Some((heap, field)), ..self }
+    }
+
     pub(in crate::app::model_preview) fn new(collision: Arc<blam_sim::physics::collisions::LevelCollision>, active: blam_sim::scenario::scenario_constants::BspMask, to_world: [f32; 12]) -> Self {
-        Self { collision, active, to_world, from_world: super::systems::affine_inverse(&to_world) }
+        let havok_layer = collision.havok_filter.is_some().then_some(blam_sim::physics::havok_environment_halo4::LAYER_PARTICLE);
+        Self { collision, active, to_world, from_world: super::systems::affine_inverse(&to_world), flags: Self::flags(), water: None, h2_media: None, h2_wind: None, objects: None, budget: None, havok_layer }
+    }
+
+    /// The same surface with the level's water (Halo 3, ODST), which
+    /// `first_hit_with` tests for media.
+    pub(in crate::app::model_preview) fn with_water(self, water: Arc<crate::app::model_preview::next::games::halo3::water::WaterVolumes>) -> Self {
+        Self { water: Some(water), ..self }
+    }
+
+    /// Halo CE's `point_physics_update` (MCC tag_test `0x826150`): with
+    /// `structure collisions`, `collision_test_vector` takes `0x21`, front
+    /// facing surfaces (bit 0) and structure (bit 5) in the HCEX
+    /// `_collision_test_*` bits; invisible surfaces are not skipped (bit 3
+    /// clear). Water (`water collisions`, media bit 6) is not tested here.
+    pub(in crate::app::model_preview) fn halo1(collision: Arc<blam_sim::physics::collisions::LevelCollision>, active: blam_sim::scenario::scenario_constants::BspMask, to_world: [f32; 12]) -> Self {
+        use blam_sim::physics::collision_bsp::CollisionTestFlags;
+        Self { flags: CollisionTestFlags::new(CollisionTestFlags::FRONT_FACING), ..Self::new(collision, active, to_world) }
+    }
+
+    /// The same surface with Halo 2's winds, which `wind` reads.
+    pub(in crate::app::model_preview) fn with_h2_wind(self, wind: Arc<H2LevelWind>) -> Self {
+        Self { h2_wind: Some(wind), ..self }
+    }
+
+    /// The same surface with the level's placed objects, which
+    /// `first_hit_meeting` tests for the kinds a collider asks for.
+    pub(in crate::app::model_preview) fn with_object_collision(self, objects: Arc<dyn super::object_collision::ObjectColliders>) -> Self {
+        Self { objects: Some(objects), ..self }
+    }
+
+    /// The same surface with Halo 2's media planes, which `first_hit_with`
+    /// tests for media.
+    pub(in crate::app::model_preview) fn with_h2_media(self, media: Arc<H2Media>) -> Self {
+        Self { h2_media: Some(media), ..self }
+    }
+
+    /// Halo 2's particle collider (`sub_53DF20`, halo2_tag_test; H2-FX-AUDIT):
+    /// `collision_test_vector` (0x503440) with `0x800000` and the structure
+    /// bits, whose surface part `sub_4FEF60` turns into the BSP walk's front
+    /// faces alone (bit 23 → 1; back faces, ignore two-sided and ignore
+    /// invisible are bits 24 to 26, unset): invisible surfaces are met.
+    pub(in crate::app::model_preview) fn halo2(collision: Arc<blam_sim::physics::collisions::LevelCollision>, active: blam_sim::scenario::scenario_constants::BspMask, to_world: [f32; 12]) -> Self {
+        Self::halo1(collision, active, to_world)
     }
 
     /// `0x4809` (`collision_test_flags_build`'s first word) in the BSP
@@ -737,15 +1048,119 @@ impl LevelSurface {
 }
 
 impl crate::app::model_preview::particles::ParticleSurface for LevelSurface {
+    /// The heap's camera carried into the field (REACH-FX-AUDIT).
+    fn collision_budget(&self) -> Option<crate::app::model_preview::particles::CollisionBudget<'_>> {
+        let (heap, field) = self.budget.as_ref()?;
+        let world = heap.camera()?;
+        let camera = crate::app::model_preview::particles::collision_heap::HeapCamera {
+            position: transform_point(&self.from_world, world.position),
+            forward: normalize(transform_vector(&self.from_world, world.forward)),
+            ..world
+        };
+        Some(crate::app::model_preview::particles::CollisionBudget { heap, camera, field: *field })
+    }
+
+    /// The structure and media hit ([`Self::first_hit_with`]) and the
+    /// nearest placed object of `objects`, whichever comes first along the
+    /// step (`collision_test_vector` keeps the smallest fraction).
+    fn first_hit_meeting(&self, from: [f32; 3], step: [f32; 3], structure: bool, media: bool, objects: u32) -> Option<(crate::app::model_preview::particles::SurfaceHit, bool)> {
+        let level = if structure || media { self.first_hit_with(from, step, structure, media) } else { None };
+        let kinds = super::object_collision::ObjectKinds(objects);
+        let Some(placed) = self.objects.as_ref().filter(|_| !kinds.is_empty()) else { return level };
+        let start = transform_point(&self.to_world, from);
+        let along = transform_vector(&self.to_world, step);
+        let Some(hit) = placed.test_vector(start, along, kinds) else { return level };
+        let object = crate::app::model_preview::particles::SurfaceHit {
+            point: transform_point(&self.from_world, hit.point),
+            normal: normalize(transform_vector(&self.from_world, hit.normal)),
+            world_up: hit.normal[2],
+        };
+        let fraction = |point: [f32; 3]| {
+            let d: [f32; 3] = std::array::from_fn(|k| point[k] - from[k]);
+            crate::app::model_preview::common::math::dot(d, d)
+        };
+        match level {
+            Some((l, water)) if fraction(l.point) <= fraction(object.point) => Some((l, water)),
+            _ => Some((object, false)),
+        }
+    }
+
+    /// Halo 2: the wind of the point's cluster's weather palette entry
+    /// (`wind_get_velocity` through cluster `+130`), carried into the field.
+    fn wind(&self, at: [f32; 3], time: f32) -> [f32; 3] {
+        let Some(wind) = &self.h2_wind else { return [0.0; 3] };
+        let world = transform_point(&self.to_world, at);
+        let Some(c) = self.collision.cluster_at(self.active, RealPoint3d { x: world[0], y: world[1], z: world[2] }) else { return [0.0; 3] };
+        let Some(&palette) = wind.clusters.get(&(c.bsp, c.cluster)) else { return [0.0; 3] };
+        transform_vector(&self.from_world, wind.wind.at(palette, world, time))
+    }
+
+    /// The structure first, then (where it meets none, and the collider
+    /// collides with media) the water (`water_physics_test_vector`), all in
+    /// the world: the hit and normal carried back.
+    fn first_hit_with(&self, from: [f32; 3], step: [f32; 3], structure: bool, media: bool) -> Option<(crate::app::model_preview::particles::SurfaceHit, bool)> {
+        // Halo 2: the structure and the media planes are one cast, the
+        // nearest hit kept (`collision_test_vector` 0x503440 replaces the
+        // result when a plane's fraction is smaller).
+        if let Some(h2) = self.h2_media.as_ref().filter(|_| media) {
+            let start = transform_point(&self.to_world, from);
+            let along = transform_vector(&self.to_world, step);
+            let solid = if structure { self.first_hit(from, step) } else { None };
+            let water = h2.test_vector(&self.collision, self.active, start, along);
+            let fraction = |point: [f32; 3]| {
+                let d: [f32; 3] = std::array::from_fn(|k| point[k] - from[k]);
+                crate::app::model_preview::common::math::dot(d, d)
+            };
+            let water = water.map(|(point, normal)| crate::app::model_preview::particles::SurfaceHit {
+                point: transform_point(&self.from_world, point),
+                normal: normalize(transform_vector(&self.from_world, normal)),
+                world_up: normal[2],
+            });
+            return match (solid, water) {
+                (Some(s), Some(w)) => Some(if fraction(w.point) < fraction(s.point) { (w, true) } else { (s, false) }),
+                (Some(s), None) => Some((s, false)),
+                (None, Some(w)) => Some((w, true)),
+                (None, None) => None,
+            };
+        }
+        if structure && let Some(hit) = self.first_hit(from, step) {
+            return Some((hit, false));
+        }
+        let water = self.water.as_ref().filter(|_| media)?;
+        let hit = water.test_vector(transform_point(&self.to_world, from), transform_vector(&self.to_world, step))?;
+        Some((
+            crate::app::model_preview::particles::SurfaceHit {
+                point: transform_point(&self.from_world, hit.point),
+                normal: normalize(transform_vector(&self.from_world, hit.normal)),
+                world_up: hit.normal[2],
+            },
+            true,
+        ))
+    }
+
     fn first_hit(&self, from: [f32; 3], step: [f32; 3]) -> Option<crate::app::model_preview::particles::SurfaceHit> {
+        self.first_hit_layer(from, step, self.havok_layer)
+    }
+
+    /// H4-FX-2: a ray of its own layer (Halo 4's swarm avoidance, 27).
+    fn first_hit_on_layer(&self, from: [f32; 3], step: [f32; 3], layer: u8) -> Option<crate::app::model_preview::particles::SurfaceHit> {
+        self.first_hit_layer(from, step, Some(layer))
+    }
+}
+
+impl LevelSurface {
+    /// The cast of [`crate::app::model_preview::particles::ParticleSurface::first_hit`]
+    /// on Havok layer `layer` (none: the structure and instances).
+    fn first_hit_layer(&self, from: [f32; 3], step: [f32; 3], layer: Option<u8>) -> Option<crate::app::model_preview::particles::SurfaceHit> {
         use blam_tags::math::RealVector3d;
         let start = transform_point(&self.to_world, from);
         let along = transform_vector(&self.to_world, step);
-        let hit = self.collision.test_vector(
+        let hit = self.collision.test_vector_layer(
             self.active,
             RealPoint3d { x: start[0], y: start[1], z: start[2] },
             RealVector3d { i: along[0], j: along[1], k: along[2] },
-            Self::flags(),
+            self.flags,
+            layer,
         )?;
         let normal = [hit.normal.i, hit.normal.j, hit.normal.k];
         Some(crate::app::model_preview::particles::SurfaceHit {
@@ -756,7 +1171,242 @@ impl crate::app::model_preview::particles::ParticleSurface for LevelSurface {
     }
 }
 
-/// What a Halo CE part draws: its sprite image, blend and sort bias.
+/// The fog region `point` is in, from its cluster `cluster`
+/// (`scenario_fog_region_index_from_location`, MCC tag_test `0x870B20`):
+/// the cluster's region, or for a cluster cut by a fog plane the plane's
+/// region where the point is behind the plane (`n·p − d`, plus the
+/// region's fog's `distance to water plane` when that fog is water, below
+/// 0), else none.
+pub(in crate::app::model_preview) fn ce_fog_region(assembly: &Halo1LevelAssembly, cluster: ClusterReference, point: [f32; 3]) -> Option<(&Halo1BspAssembly, u16)> {
+    use blam_sim::scenario::scenario_level_assembly_halo1::Halo1ClusterFog;
+    let bsp = assembly.bsp(cluster.bsp)?;
+    match bsp.clusters.get(usize::from(cluster.cluster))?.fog {
+        Halo1ClusterFog::None => None,
+        Halo1ClusterFog::Region(region) => Some((bsp, region)),
+        Halo1ClusterFog::Plane(index) => {
+            let plane = bsp.fog_planes.get(usize::from(index))?;
+            let region = plane.front_region?;
+            let offset = ce_region_fog(assembly, bsp, region).filter(|fog| fog.is_water).map_or(0.0, |fog| fog.distance_to_water_plane);
+            let [a, b, c, d] = plane.plane;
+            (a * point[0] + b * point[1] + c * point[2] - d + offset < 0.0).then_some((bsp, region))
+        }
+    }
+}
+
+/// A BSP's fog region's fog, through its fog palette entry.
+fn ce_region_fog<'a>(assembly: &'a Halo1LevelAssembly, bsp: &Halo1BspAssembly, region: u16) -> Option<&'a blam_sim::render::render_fog_halo1::FogDefinition> {
+    let palette = bsp.fog_regions.get(usize::from(region))?.fog_palette?;
+    assembly.fogs.get(bsp.fog_palette.get(usize::from(palette)).copied().flatten()?)
+}
+
+/// `scenario_location_underwater` (MCC tag_test `0x8719D0`): the point's
+/// fog region's fog is water.
+pub(in crate::app::model_preview) fn ce_underwater(assembly: &Halo1LevelAssembly, cluster: ClusterReference, point: [f32; 3]) -> bool {
+    ce_fog_region(assembly, cluster, point).and_then(|(bsp, region)| ce_region_fog(assembly, bsp, region)).is_some_and(|fog| fog.is_water)
+}
+
+/// `scenario_get_current`'s water answer (MCC tag_test `0x873A70`), which
+/// `point_physics_update` reports as being in water: the point's fog
+/// region names a fog palette entry and a weather palette entry, and its
+/// fog is water.
+pub(in crate::app::model_preview) fn ce_in_current(assembly: &Halo1LevelAssembly, cluster: ClusterReference, point: [f32; 3]) -> bool {
+    let Some((bsp, region)) = ce_fog_region(assembly, cluster, point) else { return false };
+    let has_weather = bsp.fog_regions.get(usize::from(region)).is_some_and(|r| r.weather_palette.is_some());
+    has_weather && ce_region_fog(assembly, bsp, region).is_some_and(|fog| fog.is_water)
+}
+
+/// A set's water: points of its space carried by `to_world`. `underwater`
+/// takes the point's cluster (an effect a particle spawned is located where
+/// it was made); `located` the cluster of the set's object (the location an
+/// effect the object holds asks with, `scenario_location_underwater`'s
+/// first argument); `current` the point's cluster, else, for a point in no
+/// cluster (in the solid, where the particle's tracked location keeps the
+/// last cluster it was in, `scenario_location_from_point_tracked`), the
+/// object's, the cluster it started from.
+pub(in crate::app::model_preview) fn ce_water(
+    assembly: Arc<Halo1LevelAssembly>,
+    collision: Arc<blam_sim::physics::collisions::LevelCollision>,
+    active: blam_sim::scenario::scenario_constants::BspMask,
+    to_world: [f32; 12],
+) -> crate::app::model_preview::ce::effects::CeWater {
+    let origin = RealPoint3d { x: to_world[9], y: to_world[10], z: to_world[11] };
+    let object = collision.cluster_at(active, origin);
+    let at = move |point: [f32; 3], test: fn(&Halo1LevelAssembly, ClusterReference, [f32; 3]) -> bool, assembly: &Halo1LevelAssembly, collision: &blam_sim::physics::collisions::LevelCollision, fallback: Option<ClusterReference>| {
+        let world = transform_point(&to_world, point);
+        collision.cluster_at(active, RealPoint3d { x: world[0], y: world[1], z: world[2] }).or(fallback).is_some_and(|cluster| test(assembly, cluster, world))
+    };
+    let (a, c) = (Arc::clone(&assembly), Arc::clone(&collision));
+    let underwater = Arc::new(move |point| at(point, ce_underwater, &a, &c, None));
+    let a = Arc::clone(&assembly);
+    let located = Arc::new(move |point: [f32; 3]| object.is_some_and(|cluster| ce_underwater(&a, cluster, transform_point(&to_world, point))));
+    let current = Arc::new(move |point| at(point, ce_in_current, &assembly, &collision, object));
+    crate::app::model_preview::ce::effects::CeWater { underwater, located, current }
+}
+
+/// The lights `sets`' effects can make (`light` parts, CE-FX-AUDIT;
+/// `light_new_unattached` from `sub_7F9B00`), on the level clock: one level
+/// dynamic light at each place a light part can make one
+/// ([`CeParticleField::light_places`]: the effect's location instances, which
+/// stand still on an object at rest), its `light` tag read as an attached
+/// one is (blam-sim `halo1_light_definition_read`) and made `dynamic` (an
+/// effect's light always is: the GL preview's `read_effect_light`). Each is
+/// live ([`CeLiveLight`]): [`CeSceneryFeed::advance_to`] gives it the value
+/// the light at its place has (`CeEffectLightDef::at`: its age's), or none
+/// while none is there. The level's light receivers are gathered once at
+/// load, which is why every place is: lights the effects their particles
+/// spawn make, where the particles land, are not among them.
+pub(in crate::app::model_preview) fn ce_effect_lights(
+    sets: &[CeScenerySet],
+    reader: &crate::app::model_preview::load::TagReader,
+    looks: &mut crate::app::model_preview::next::games::halo_ce::dynamic_lights::CeLightLooks,
+) -> CeEffectLights {
+    use blam_sim::scenario::scenario_level_assembly_halo1::halo1_light_definition_read;
+    use crate::app::model_preview::ce::effects::CeParticleField;
+    use crate::app::model_preview::common::view::posed_on;
+    use crate::app::model_preview::next::games::halo_ce::dynamic_lights::{CeDynamicLight, CeLiveLight};
+    let mut definitions: HashMap<String, Option<blam_sim::scenario::scenario_level_assembly_halo1::Halo1LightDefinition>> = HashMap::new();
+    let mut out = CeEffectLights::default();
+    for (at, set) in sets.iter().enumerate() {
+        let places = CeParticleField::light_places(&set.preview.ce.effects);
+        if places.is_empty() {
+            continue;
+        }
+        // How many lights each place holds at once: a copy run on, step by
+        // step (an effect that loops makes its next light before the last
+        // has gone).
+        let mut most = vec![1usize; places.len()];
+        let mut copy = set.fresh();
+        let mut time = set.time();
+        for _ in 0..(LIGHT_PROBE_SECONDS / LIGHT_PROBE_STEP) as usize {
+            time += LIGHT_PROBE_STEP;
+            copy.advance_to(time);
+            for (k, place) in places.iter().enumerate() {
+                most[k] = most[k].max(copy.effects.light_values_at(&copy.preview.ce.effects, place).len());
+            }
+        }
+        for (place, most) in places.into_iter().zip(most) {
+            for rank in 0..most {
+            let Some(path) = set.defs.get(&place.effect).and_then(|def| def.lights.get(place.light)).map(|light| light.path.clone()) else { continue };
+            let definition = definitions
+                .entry(path.to_ascii_lowercase())
+                .or_insert_with(|| {
+                    let tag = reader.load(&path, "light", *b"ligh").ok()?;
+                    let reference = blam_sim::tag_files::TagRef { group: "light".to_owned(), path: path.clone() };
+                    let mut definition = halo1_light_definition_read(reference, &tag.root());
+                    definition.dynamic = true;
+                    Some(definition)
+                })
+                .clone();
+            let Some(definition) = definition else { continue };
+            let (position, forward) = posed_on(place.node, place.position, place.forward, None);
+            let forward = normalize(transform_vector(&set.transform, forward));
+            let up = normalize(transform_vector(&set.transform, crate::app::model_preview::common::math::perpendicular(forward)));
+            let live = Arc::new(CeLiveLight::default());
+            live.set(set.effects.light_values_at(&set.preview.ce.effects, &place).get(rank).copied());
+            out.lights.push(CeDynamicLight {
+                object: set.object.map_or(usize::MAX, |object| object as usize),
+                definition,
+                look: looks.get(reader, &path),
+                position: transform_point(&set.transform, position),
+                forward,
+                up,
+                primary: None,
+                change_color: None,
+                change_colors: [[1.0; 3]; 4],
+                functions: None,
+                fixed: None,
+                live: Some(Arc::clone(&live)),
+            });
+            out.slots.push(CeLightSlot { set: at, place, rank, live });
+            }
+        }
+    }
+    out
+}
+
+/// How long and by what steps [`ce_effect_lights`] runs a copy of a set to
+/// find how many lights a place holds at once.
+const LIGHT_PROBE_SECONDS: f32 = 10.0;
+const LIGHT_PROBE_STEP: f32 = 0.25;
+
+pub(in crate::app::model_preview) use crate::app::model_preview::next::games::halo_ce::live_decals::CeLiveDecals;
+
+/// How far past their time [`ce_probe_decal_cells`] runs copies of the sets.
+const DECAL_PROBE_SECONDS: f32 = 10.0;
+
+/// The (key, cluster) cells `sets`' decals stand in now and over the next
+/// [`DECAL_PROBE_SECONDS`] (copies run on), so the live decals have a
+/// batch for each cluster they land in.
+pub(in crate::app::model_preview) fn ce_probe_decal_cells(
+    sets: &[CeScenerySet],
+) -> Vec<(crate::app::model_preview::next::games::halo_ce::live_decals::LiveDecalKey, (u8, u16))> {
+    let copies: Vec<CeScenerySet> = sets
+        .iter()
+        .filter(|set| set.decal_maker.is_some())
+        .map(|set| {
+            let mut copy = set.fresh();
+            copy.advance_to(set.time() + DECAL_PROBE_SECONDS);
+            copy
+        })
+        .collect();
+    let mut cells = CeLiveDecals::cells_of(sets);
+    for cell in CeLiveDecals::cells_of(&copies) {
+        if !cells.contains(&cell) {
+            cells.push(cell);
+        }
+    }
+    cells
+}
+
+/// What [`ce_effect_lights`] gives: the lights, and the places the feed
+/// keeps them up to date from ([`CeSceneryFeed::set_light_slots`]).
+#[derive(Default)]
+pub(in crate::app::model_preview) struct CeEffectLights {
+    pub lights: Vec<crate::app::model_preview::next::games::halo_ce::dynamic_lights::CeDynamicLight>,
+    pub slots: Vec<CeLightSlot>,
+}
+
+/// One live effect light's place: its set, where in the set's effects, and
+/// the value it shows.
+pub(in crate::app::model_preview) struct CeLightSlot {
+    pub set: usize,
+    pub place: crate::app::model_preview::ce::effects::CeLightPlace,
+    /// Which of the place's lights, newest first.
+    pub rank: usize,
+    pub live: Arc<crate::app::model_preview::next::games::halo_ce::dynamic_lights::CeLiveLight>,
+}
+
+/// Each slot's light as its set has it now.
+pub(in crate::app::model_preview) fn ce_update_effect_lights(sets: &[CeScenerySet], slots: &[CeLightSlot]) {
+    for slot in slots {
+        let Some(set) = sets.get(slot.set) else { continue };
+        slot.live.set(set.effects.light_values_at(&set.preview.ce.effects, &slot.place).get(slot.rank).copied());
+    }
+}
+
+
+/// `light_particle` for a set's effects (CE-FX-AUDIT): a point of the
+/// set's space carried by `to_world` and sampled on the first BSP of `bsps`
+/// (the object's) the assembly and collision both have, as
+/// `halo1_object_light_at` picks its BSP; grey where none has it.
+pub(in crate::app::model_preview) fn ce_particle_light(
+    assembly: Arc<Halo1LevelAssembly>,
+    collision: Arc<blam_sim::physics::collisions::LevelCollision>,
+    bsps: blam_sim::scenario::scenario_constants::BspMask,
+    to_world: [f32; 12],
+) -> CeParticleLight {
+    CeParticleLight(Arc::new(move |point| {
+        let world = transform_point(&to_world, point);
+        let found = assembly.bsps.iter().filter(|bsp| bsps.contains(bsp.index)).find_map(|bsp| collision.bsp(bsp.index).map(|c| (bsp, c)));
+        match found {
+            Some((bsp, c)) => light_particle(&bsp.lighting, c, world),
+            None => CeParticleLight::at(None, world),
+        }
+    }))
+}
+
+/// What a Halo CE part draws: its sprite image, look (blend, nonlinear
+/// tint, second map's mode), second map and sort bias.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CePartKey {
     /// The image's address (one decoded image per sheet entry).
@@ -764,7 +1414,24 @@ pub struct CePartKey {
     /// The framebuffer blend's list number.
     pub blend: i32,
     pub sort_bias: bool,
+    pub nonlinear: bool,
+    /// The second map's mode (`Anchor::shader_mode`, 0 for none).
+    pub mode: i32,
+    /// The second map's image's address (0 for none).
+    pub second: usize,
+    /// The group it is drawn in: an effect's particles of one definition
+    /// (`render_particles`), one contrail (`render_contrail`), one particle
+    /// system (`particle_system_render`, whose draws are each a batch of
+    /// their own: [`CeQuad::batch`]). `build_sprites_end` sorts a group by
+    /// its centroid.
+    pub group: (u8, usize, usize, usize),
 }
+
+/// [`CePartKey::group`]'s first field: which of `ce_groups`' sources.
+const GROUP_EFFECT_SYSTEM: u8 = 0;
+const GROUP_SYSTEM: u8 = 1;
+const GROUP_CONTRAIL: u8 = 2;
+const GROUP_PARTICLE: u8 = 3;
 
 /// One Halo CE sprite in the world, and what it draws with.
 pub(in crate::app::model_preview) struct CeQuad {
@@ -772,8 +1439,14 @@ pub(in crate::app::model_preview) struct CeQuad {
     pub(in crate::app::model_preview) image: Arc<Image>,
     pub(in crate::app::model_preview) blend: FramebufferBlend,
     pub(in crate::app::model_preview) corners: [ParticleCorner; 6],
-    /// Whether it has a second map (not drawn).
+    /// Whether it has a second map.
     pub(in crate::app::model_preview) secondary: bool,
+    /// The sprite as the `effect` program draws it, its strip in the world.
+    pub(in crate::app::model_preview) sprite: CeObjectSprite,
+    /// The batch it is sent in (`particle_system_render` sends each draw of
+    /// a particle state as its own, sorted from its own centroid); 0 where
+    /// the group is the batch.
+    pub(in crate::app::model_preview) batch: usize,
 }
 
 /// A Halo CE object's effects and particle systems placed in the world
@@ -789,8 +1462,18 @@ pub struct CeScenerySet {
     preview: Arc<RenderModelPreview>,
     /// Every effect its effects can run, by `def_key`.
     defs: HashMap<usize, Arc<CeEffectDef>>,
-    effects: CeParticleField,
+    pub(in crate::app::model_preview) effects: CeParticleField,
     systems: CeParticleSystemField,
+    /// Its contrails (`contrail_new` on its markers, `contrails_update`).
+    contrails: crate::app::model_preview::ce::contrails::CeContrailField,
+    /// What lights what its effects make (a level's structure).
+    light: Option<CeParticleLight>,
+    /// What its particles land on (a level's structure).
+    surface: Option<Arc<dyn crate::app::model_preview::particles::ParticleSurface>>,
+    /// The level's water.
+    water: Option<crate::app::model_preview::ce::effects::CeWater>,
+    /// What makes its effects' decals on the level's structure.
+    decal_maker: Option<crate::app::model_preview::ce::effects::CeDecalMaker>,
     ground: f32,
     load: u64,
     time: f32,
@@ -799,7 +1482,29 @@ pub struct CeScenerySet {
 impl CeScenerySet {
     fn new(name: String, preview: Arc<RenderModelPreview>, transform: [f32; 12], ground: f32, load: u64) -> Self {
         let defs = reachable_defs(&preview.ce.effects).into_iter().map(|def| (def_key(&def), def)).collect();
-        Self { name, object: None, transform, preview, defs, effects: CeParticleField::default(), systems: CeParticleSystemField::default(), ground, load, time: 0.0 }
+        Self { name, object: None, transform, preview, defs, effects: CeParticleField::default(), systems: CeParticleSystemField::default(), contrails: Default::default(), light: None, surface: None, water: None, decal_maker: None, ground, load, time: 0.0 }
+    }
+
+    /// A fresh copy of it (not yet run), for probing what it will draw.
+    fn fresh(&self) -> Self {
+        let mut copy = Self::new(self.name.clone(), Arc::clone(&self.preview), self.transform, self.ground, self.load);
+        copy.object = self.object;
+        copy.light = self.light.clone();
+        copy.surface = self.surface.clone();
+        copy.water = self.water.clone();
+        copy.decal_maker = self.decal_maker.clone();
+        copy.lit_and_landed();
+        copy
+    }
+
+    /// Its simulations take its light and surface.
+    fn lit_and_landed(&mut self) {
+        self.effects.set_light(self.light.clone());
+        self.effects.set_surface(self.surface.clone());
+        self.systems.set_surface(self.surface.clone());
+        self.effects.set_water(self.water.clone());
+        self.systems.set_water(self.water.clone());
+        self.effects.set_decal_maker(self.decal_maker.clone());
     }
 
     /// Where its object's space starts, in the world.
@@ -825,6 +1530,9 @@ impl CeScenerySet {
         let others = self.effects.system_particle_count();
         let to = CeAdvanceTo { bones: None, ground: self.ground, time, load: self.load };
         self.systems.advance(&self.preview.ce.particle_systems, |_object: u8| ([0.0; 4], [false; 4], [[1.0; 3]; 4]), to, others);
+        // At rest: a contrail with a primary scale is off, one without lets
+        // its points go (`contrails_update` each frame).
+        self.contrails.advance(&self.preview.ce.contrails, |_object: u8| ([0.0; 4], [false; 4]), None, self.ground, time, self.load);
         self.time = time;
     }
 
@@ -844,10 +1552,23 @@ impl CeScenerySet {
         let normal = world.forward.map(|axis| -axis);
         let preview = Arc::clone(&self.preview);
         let mut out = Vec::new();
-        let mut push = |image: Option<Arc<Image>>, blend: FramebufferBlend, sort_bias: bool, secondary: bool, color: [f32; 4], corners: [[f32; 5]; 4]| {
+        let mut push = |group: (u8, usize, usize, usize), batch: usize, image: Option<Arc<Image>>, blend: FramebufferBlend, nonlinear: bool, sort_bias: bool, second: Option<CeSecondaryDraw>, colors: [[f32; 4]; 4], corners: [[f32; 5]; 4]| {
+            let color = colors[0];
             let Some(image) = image else { return };
-            let key = CePartKey { image: Arc::as_ptr(&image) as usize, blend: blend.shader_number(), sort_bias };
-            out.push(CeQuad { key, image, blend, corners: ce_world_corners(corners, color, &to_world, normal), secondary });
+            // The strip in the world; a zsprite's radius is in world units.
+            let strip = corners.map(|[x, y, z, u, v]| {
+                let [x, y, z] = transform_point(&to_world, [x, y, z]);
+                [x, y, z, u, v]
+            });
+            let second = second.map(|mut draw| {
+                draw.radius *= scale;
+                draw
+            });
+            let sprite = effect_sprite(Arc::clone(&image), blend, nonlinear, second, colors, strip);
+            let RunLook::Effect { mode, .. } = sprite.look else { return };
+            let second_image = sprite.secondary.as_ref().map_or(0, |draw| Arc::as_ptr(&draw.map.image) as usize);
+            let key = CePartKey { image: Arc::as_ptr(&image) as usize, blend: blend.shader_number(), sort_bias, nonlinear, mode, second: second_image, group };
+            out.push(CeQuad { key, image, blend, corners: ce_world_corners(corners, color, &to_world, normal), secondary: sprite.secondary.is_some(), sprite, batch });
         };
         for (effect, system, quad) in self.effects.system_quads(&preview.ce.effects, &local, pixel_of) {
             let image = self
@@ -858,7 +1579,7 @@ impl CeScenerySet {
                 .and_then(|sheet| sheet.images.get(quad.image))
                 .cloned()
                 .flatten();
-            push(image, quad.blend, quad.sort_bias, quad.secondary.is_some(), quad.color, quad.corners);
+            push((GROUP_EFFECT_SYSTEM, effect, system, 0), quad.group + 1, image, quad.blend, quad.nonlinear_tint, quad.sort_bias, quad.secondary, [quad.color; 4], quad.corners);
         }
         for quad in self.systems.quads(&preview.ce.particle_systems, &local, pixel_of) {
             let image = preview
@@ -869,11 +1590,17 @@ impl CeScenerySet {
                 .and_then(|sheet| sheet.images.get(quad.image))
                 .cloned()
                 .flatten();
-            push(image, quad.blend, quad.sort_bias, quad.secondary.is_some(), quad.color, quad.corners);
+            push((GROUP_SYSTEM, quad.system, 0, 0), quad.group + 1, image, quad.blend, quad.nonlinear_tint, quad.sort_bias, quad.secondary, [quad.color; 4], quad.corners);
+        }
+        // `render_contrail`: a ribbon quad between each two points.
+        for quad in self.contrails.quads(&preview.ce.contrails, |_object: u8| [[1.0; 3]; 4], &local) {
+            let Some(contrail) = preview.ce.contrails.get(quad.contrail) else { continue };
+            let image = contrail.def.images.get(quad.image).cloned().flatten();
+            push((GROUP_CONTRAIL, quad.contrail, 0, 0), 0, image, contrail.def.blend, contrail.def.nonlinear_tint, contrail.def.sort_bias, None, quad.colors, quad.corners);
         }
         for quad in self.effects.quads(&preview.ce.effects, None, &local, pixels) {
             let image = self.defs.get(&quad.effect).and_then(|def| def.particles.get(quad.def)).and_then(|particle| particle.images.get(quad.image)).cloned().flatten();
-            push(image, quad.blend, quad.sort_bias, quad.secondary.is_some(), quad.color, quad.corners);
+            push((GROUP_PARTICLE, quad.effect, quad.def, 0), 0, image, quad.blend, quad.nonlinear_tint, quad.sort_bias, quad.secondary, [quad.color; 4], quad.corners);
         }
         out
     }
@@ -890,6 +1617,15 @@ struct CeFeedState {
     parts: HashMap<(usize, CePartKey), usize>,
     view: Option<View>,
     data: Vec<StorageData>,
+    /// Per (set, group), the mean of its sprites' strip corners in `view`
+    /// (`build_sprites_end`'s centroid), for every part of the group.
+    centroids: HashMap<(usize, (u8, usize, usize, usize)), [f32; 3]>,
+    /// The level's view fog, where the layer stands in a level.
+    fog: Option<Arc<CeLevelView>>,
+    /// The sets' effect lights on the level clock ([`ce_effect_lights`]).
+    lights: Vec<CeLightSlot>,
+    /// The sets' effect decals on the level clock ([`CeLiveDecals`]).
+    decals: Option<Arc<CeLiveDecals>>,
 }
 
 impl CeSceneryFeed {
@@ -903,6 +1639,12 @@ impl CeSceneryFeed {
     pub(in crate::app::model_preview) fn advance_to(&self, time: f32) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut moved = false;
+        // A time before a set's starts it afresh: so do the decals' cache.
+        if let Some(decals) = &state.decals
+            && state.sets.iter().any(|set| set.time() > time)
+        {
+            decals.cache().reset();
+        }
         for set in &mut state.sets {
             if set.time() != time {
                 set.advance_to(time);
@@ -911,7 +1653,25 @@ impl CeSceneryFeed {
         }
         if moved {
             state.view = None;
+            ce_update_effect_lights(&state.sets, &state.lights);
+            if let Some(decals) = &state.decals {
+                decals.advance(&state.sets);
+            }
         }
+    }
+
+    /// The effect lights it keeps on the clock.
+    pub(in crate::app::model_preview) fn set_light_slots(&self, slots: Vec<CeLightSlot>) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        ce_update_effect_lights(&state.sets, &slots);
+        state.lights = slots;
+    }
+
+    /// The effect decals it keeps on the clock.
+    pub(in crate::app::model_preview) fn set_decals(&self, decals: Arc<CeLiveDecals>) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        decals.advance(&state.sets);
+        state.decals = Some(decals);
     }
 
     /// How many parts it feeds (`CornerFeed::corners`' `part` runs below it).
@@ -920,25 +1680,92 @@ impl CeSceneryFeed {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).parts.len()
     }
 
-    /// Every part's corners for `view`, kept for the next ask from the same view.
+    /// Every part's sprite records for `view` (`sprite_records`, the
+    /// `effect` program's), kept for the next ask from the same view. In a
+    /// level each corner's alpha takes the view's vertex fog, as every
+    /// `effect*.vsh` folds `(1 − Af)(1 − Pf)` into `D0.w` from the window's
+    /// fog constants (c6–c9, `_rasterizer_window_set_fog` MCC `0x83F900`;
+    /// the effect draw in `rasterizer_transparent_geometry_group_draw`
+    /// `0x85F3B0` sets c13, c18 and c26 only).
     fn refresh(state: &mut CeFeedState, view: &View) {
         if state.view.as_ref() == Some(view) {
             return;
         }
-        let mut corners: Vec<Vec<ParticleCorner>> = (0..state.parts.len()).map(|_| Vec::new()).collect();
+        let fog = state.fog.as_ref().map(|level| level.fog(view).vertex_constants());
+        let mut records: Vec<Vec<f32>> = (0..state.parts.len()).map(|_| Vec::new()).collect();
+        let mut sums: HashMap<(usize, (u8, usize, usize, usize)), ([f64; 3], usize)> = HashMap::new();
         for (set, scenery) in state.sets.iter_mut().enumerate() {
-            for quad in scenery.quads(view) {
-                if let Some(part) = state.parts.get(&(set, quad.key)).and_then(|&part| corners.get_mut(part)) {
-                    part.extend(quad.corners);
+            let mut quads = scenery.quads(view);
+            ce_order_batches(&mut quads, view);
+            for mut quad in quads {
+                let sum = sums.entry((set, quad.key.group)).or_insert(([0.0; 3], 0));
+                for corner in &quad.sprite.corners {
+                    for k in 0..3 {
+                        sum.0[k] += f64::from(corner[k]);
+                    }
                 }
+                sum.1 += 4;
+                let Some(part) = state.parts.get(&(set, quad.key)).and_then(|&part| records.get_mut(part)) else { continue };
+                if let Some(fog) = &fog {
+                    fog_sprite(&mut quad.sprite, fog);
+                }
+                sprite_records(&quad.sprite, part);
             }
         }
-        state.data = corners.iter().map(|part| StorageData::new(Arc::from(pack_corners(part)))).collect();
+        state.data = records.iter().map(|part| StorageData::new(Arc::from(part.iter().flat_map(|value| value.to_le_bytes()).collect::<Vec<u8>>()))).collect();
+        state.centroids = sums.into_iter().map(|(group, (sum, count))| (group, sum.map(|v| (v / count.max(1) as f64) as f32))).collect();
         state.view = Some(*view);
     }
 }
 
+/// Within each group, its batches far to near by the distance of their
+/// centroids along `view`'s forward (`particle_system_render`'s draws each
+/// sort from their own centroid, so a group's farther particles draw
+/// first); a group with one batch keeps its order. Stable, so quads of one
+/// batch keep theirs.
+pub(in crate::app::model_preview) fn ce_order_batches(quads: &mut [CeQuad], view: &View) {
+    let mut centroids: HashMap<((u8, usize, usize, usize), usize), ([f32; 3], usize)> = HashMap::new();
+    for quad in quads.iter().filter(|quad| quad.batch != 0) {
+        let entry = centroids.entry((quad.key.group, quad.batch)).or_insert(([0.0; 3], 0));
+        for corner in &quad.sprite.corners {
+            (0..3).for_each(|k| entry.0[k] += corner[k]);
+        }
+        entry.1 += 4;
+    }
+    if centroids.is_empty() {
+        return;
+    }
+    let depth = |quad: &CeQuad| -> f32 {
+        let Some((sum, count)) = centroids.get(&(quad.key.group, quad.batch)) else { return f32::INFINITY };
+        (0..3).map(|k| (sum[k] / *count as f32 - view.position[k]) * view.forward[k]).sum()
+    };
+    // Groups keep the order they first come in; only a group's own batches move.
+    let mut first: HashMap<(u8, usize, usize, usize), usize> = HashMap::new();
+    for quad in quads.iter() {
+        let next = first.len();
+        first.entry(quad.key.group).or_insert(next);
+    }
+    quads.sort_by(|a, b| first[&a.key.group].cmp(&first[&b.key.group]).then_with(|| depth(b).total_cmp(&depth(a))));
+}
+
+/// `sprite`'s corners' alpha times the vertex fog left at each corner
+/// (`vertex_fog_survival`, the `effect*.vsh` fog block).
+pub(in crate::app::model_preview) fn fog_sprite(sprite: &mut CeObjectSprite, fog: &FogVertexConstants) {
+    for (color, corner) in sprite.colors.iter_mut().zip(&sprite.corners) {
+        color[3] *= vertex_fog_survival(fog, [corner[0], corner[1], corner[2]]);
+    }
+}
+
 impl CornerFeed for CeSceneryFeed {
+    /// The part's group's centroid in `view` (the game sorts the group, not
+    /// the part: `build_sprites_end`).
+    fn sort_point(&self, part: usize, view: &View) -> Option<[f32; 3]> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::refresh(&mut state, view);
+        let (set, key) = state.parts.iter().find(|(_, index)| **index == part).map(|(key, _)| *key)?;
+        state.centroids.get(&(set, key.group)).copied()
+    }
+
     fn corners(&self, part: usize, view: &View) -> StorageData {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         Self::refresh(&mut state, view);
@@ -986,10 +1813,10 @@ fn probe_views(origin: [f32; 3]) -> Vec<View> {
 struct PartSeen {
     key: CePartKey,
     image: Arc<Image>,
-    blend: FramebufferBlend,
+    look: RunLook,
+    second: Option<Arc<Image>>,
     most: usize,
     reach: Aabb,
-    secondary: bool,
 }
 
 impl CeSceneryLayer {
@@ -998,27 +1825,46 @@ impl CeSceneryLayer {
     /// cluster) for each part it showed from `view` (the load's camera) or
     /// from six units off it along each way, sized for twice its most
     /// sprites there and bounded by every corner it drew. A part no such
-    /// view showed has no instance. Halo CE's sprites read no depth.
-    pub fn attach(mut sets: Vec<CeScenerySet>, scene: &mut Scene, view: &View) -> Self {
+    /// view showed has no instance. Each part draws through the object
+    /// view's `effect` program ([`CeFedSprites`]): its depth tested, not
+    /// written, a zsprite's moved toward the eye. With `fog` (a level's
+    /// view), each sprite takes the view's vertex fog
+    /// ([`CeSceneryFeed::refresh`]).
+    pub fn attach(mut sets: Vec<CeScenerySet>, scene: &mut Scene, view: &View, fog: Option<Arc<CeLevelView>>) -> Self {
         let mut layer = Self { feed: None, instances: Vec::new(), set_instances: Vec::new(), notes: Vec::new(), counts: CeSceneryCounts::default() };
         let mut seen: Vec<Vec<PartSeen>> = Vec::with_capacity(sets.len());
         let origins: Vec<[f32; 3]> = sets.iter().map(CeScenerySet::origin).collect();
         for (set, origin) in sets.iter_mut().zip(&origins) {
             let mut parts: Vec<PartSeen> = Vec::new();
-            for probe in std::iter::once(*view).chain(probe_views(*origin)) {
+            // The still, then fresh copies run on to later moments: a part
+            // its definitions make only later (a system that starts after
+            // the still, a sprite of another image) still gets an instance,
+            // and its reach covers where its particles go on the clock.
+            let mut moments: Vec<CeScenerySet> = PROBE_MOMENTS
+                .iter()
+                .map(|&later| {
+                    let mut copy = set.fresh();
+                    copy.advance_to(set.time() + later);
+                    copy
+                })
+                .collect();
+            let views: Vec<View> = std::iter::once(*view).chain(probe_views(*origin)).collect();
+            for which in 0..=moments.len() {
+                for probe in &views {
+                let quads = if which == 0 { set.quads(probe) } else { moments[which - 1].quads(probe) };
                 let mut drawn: HashMap<CePartKey, usize> = HashMap::new();
-                for quad in set.quads(&probe) {
+                for quad in quads {
                     *drawn.entry(quad.key).or_default() += 1;
                     let at = match parts.iter().position(|part| part.key == quad.key) {
                         Some(at) => at,
                         None => {
                             let reach = Aabb { min: *origin, max: *origin };
-                            parts.push(PartSeen { key: quad.key, image: Arc::clone(&quad.image), blend: quad.blend, most: 0, reach, secondary: false });
+                            let second = quad.sprite.secondary.as_ref().map(|draw| Arc::clone(&draw.map.image));
+                            parts.push(PartSeen { key: quad.key, image: Arc::clone(&quad.image), look: quad.sprite.look, second, most: 0, reach });
                             parts.len() - 1
                         }
                     };
                     let part = &mut parts[at];
-                    part.secondary |= quad.secondary;
                     for corner in &quad.corners {
                         part.reach.min = std::array::from_fn(|k| part.reach.min[k].min(corner.place[k]));
                         part.reach.max = std::array::from_fn(|k| part.reach.max[k].max(corner.place[k]));
@@ -1027,28 +1873,28 @@ impl CeSceneryLayer {
                 for part in &mut parts {
                     part.most = part.most.max(drawn.get(&part.key).copied().unwrap_or(0));
                 }
+                }
             }
             seen.push(parts);
         }
         layer.counts.sets = sets.len();
-        let feed = Arc::new(CeSceneryFeed { state: Mutex::new(CeFeedState { sets, parts: HashMap::new(), view: None, data: Vec::new() }) });
+        let feed = Arc::new(CeSceneryFeed { state: Mutex::new(CeFeedState { sets, parts: HashMap::new(), view: None, data: Vec::new(), centroids: HashMap::new(), fog, lights: Vec::new(), decals: None }) });
         let mut keys: HashMap<(usize, CePartKey), usize> = HashMap::new();
-        let (mut secondary, mut unported) = (0usize, 0usize);
         for (set, parts) in seen.into_iter().enumerate() {
             let mut own = Vec::new();
             for part in parts {
-                let capacity = corner_capacity(part.most * STRIP_TRIANGLES.len());
+                // Room for the most it showed, and at least for what the
+                // game's particle arrays can hold at once (`CE_PART_CORNERS`):
+                // a part grows on the clock past what any probe saw.
+                let capacity = if part.most == 0 { 0 } else { corner_capacity(part.most * STRIP_TRIANGLES.len()).max(CE_PART_CORNERS) };
                 if capacity == 0 {
                     continue;
                 }
-                secondary += usize::from(part.secondary);
-                unported += usize::from(matches!(part.blend, FramebufferBlend::Subtract | FramebufferBlend::ComponentMin));
                 let index = keys.len();
                 keys.insert((set, part.key), index);
-                let look = SpriteShader { base_map: Some((part.image, ImageTexels::Linear, None)), ..SpriteShader::plain(ce_gen3_blend(part.blend)) };
                 let sort_offset = if part.key.sort_bias { -CE_SORT_BIAS } else { 0.0 };
-                let fed = MaterialFeed { feed: Arc::clone(&feed) as Arc<dyn CornerFeed>, part: index, sort_offset };
-                scene.materials.push(MaterialEntry { passes: Arc::new(ParticleMaterial::new(Arc::new(look), [[0.0; 4]; 10], 0.0, None, fed)) });
+                let fed = Arc::clone(&feed) as Arc<dyn CornerFeed>;
+                scene.materials.push(MaterialEntry { passes: Arc::new(CeFedSprites::new(PARTICLE_ENTRY, part.look, part.image, part.second, fed, index, sort_offset)) });
                 let material = MaterialId(scene.materials.len() as u32 - 1);
                 let instance = add_part(scene, placeholder_mesh(capacity, material, origins[set], part.reach), None);
                 own.push(instance);
@@ -1062,12 +1908,6 @@ impl CeSceneryLayer {
             let mut state = feed.state.lock().unwrap_or_else(PoisonError::into_inner);
             state.data = (0..keys.len()).map(|_| StorageData::new(Arc::from(Vec::new()))).collect();
             state.parts = keys;
-        }
-        if secondary > 0 {
-            layer.notes.push(format!("{secondary} Halo CE particle parts draw without their second map"));
-        }
-        if unported > 0 {
-            layer.notes.push(format!("{unported} Halo CE particle parts blend by subtract or component min, drawn alpha blended"));
         }
         layer.feed = Some(feed);
         layer
@@ -1117,55 +1957,6 @@ mod tests {
         assert_eq!(object_group_tag("Scenery"), None, "names are the definitions' own, lower case");
     }
 
-    /// Each Halo CE blend that has a gen3 match draws with the factors and
-    /// operation `FramebufferBlend::gl` gives (the particle pass state's
-    /// colour blend); `subtract` and `component min` fall back to alpha
-    /// blend. Control: add's factors are not alpha blend's state.
-    #[test]
-    fn ce_blends_draw_with_the_same_factors() {
-        use crate::app::model_preview::dx9::passes::{Dx9BlendEquation, Dx9BlendFactor};
-        use crate::app::model_preview::next::effects::material::particle_state;
-        use wgpu::{BlendComponent, BlendFactor, BlendOperation};
-        let factor = |f: Dx9BlendFactor| match f {
-            Dx9BlendFactor::Zero => BlendFactor::Zero,
-            Dx9BlendFactor::One => BlendFactor::One,
-            Dx9BlendFactor::SrcColor => BlendFactor::Src,
-            Dx9BlendFactor::OneMinusSrcColor => BlendFactor::OneMinusSrc,
-            Dx9BlendFactor::SrcAlpha => BlendFactor::SrcAlpha,
-            Dx9BlendFactor::OneMinusSrcAlpha => BlendFactor::OneMinusSrcAlpha,
-            Dx9BlendFactor::DstColor => BlendFactor::Dst,
-            Dx9BlendFactor::OneMinusDstColor => BlendFactor::OneMinusDst,
-            Dx9BlendFactor::DstAlpha => BlendFactor::DstAlpha,
-            Dx9BlendFactor::OneMinusDstAlpha => BlendFactor::OneMinusDstAlpha,
-            _ => BlendFactor::Constant,
-        };
-        let operation = |e: Dx9BlendEquation| match e {
-            Dx9BlendEquation::Add => BlendOperation::Add,
-            Dx9BlendEquation::Subtract => BlendOperation::Subtract,
-            Dx9BlendEquation::ReverseSubtract => BlendOperation::ReverseSubtract,
-            Dx9BlendEquation::Min => BlendOperation::Min,
-            Dx9BlendEquation::Max => BlendOperation::Max,
-        };
-        let of_ce = |blend: FramebufferBlend| {
-            let dx9 = blend.gl();
-            BlendComponent { src_factor: factor(dx9.source), dst_factor: factor(dx9.destination), operation: operation(dx9.equation) }
-        };
-        let drawn = |blend: Gen3Blend| particle_state(&SpriteShader::plain(blend)).blend[0].state().map(|state| state.color);
-        for blend in [
-            FramebufferBlend::AlphaBlend,
-            FramebufferBlend::Multiply,
-            FramebufferBlend::DoubleMultiply,
-            FramebufferBlend::Add,
-            FramebufferBlend::ComponentMax,
-            FramebufferBlend::AlphaMultiplyAdd,
-        ] {
-            assert_eq!(drawn(ce_gen3_blend(blend)), Some(of_ce(blend)), "{blend:?}");
-        }
-        assert_eq!(ce_gen3_blend(FramebufferBlend::Subtract), Gen3Blend::AlphaBlend);
-        assert_eq!(ce_gen3_blend(FramebufferBlend::ComponentMin), Gen3Blend::AlphaBlend);
-        assert_ne!(drawn(Gen3Blend::AlphaBlend), Some(of_ce(FramebufferBlend::Add)), "another blend's factors disagree");
-    }
-
     /// A strip becomes the two triangles it draws, (0, 1, 2) and (2, 1, 3),
     /// each corner keeping its uv, unit square and colour; a placement
     /// carries every corner (control: at rest they stay put, moved they
@@ -1205,6 +1996,11 @@ mod tests {
     /// `scenario` of `game`'s kit, loaded by the engine alone (no compose),
     /// and the kit as a tag source; `None` (skipped) without the kit.
     fn kit_level(game: GameId, scenario: &str) -> Option<(Level, TagSource)> {
+        kit_level_in(game, scenario, None)
+    }
+
+    /// [`kit_level`] with BSP selection `selection`.
+    fn kit_level_in(game: GameId, scenario: &str, selection: Option<blam_sim::scenario::scenario_zone_sets::BspSelection>) -> Option<(Level, TagSource)> {
         let tags = crate::core::test_kits::kit_tags(game);
         let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
         if !file.exists() {
@@ -1213,7 +2009,7 @@ mod tests {
         }
         let definitions = crate::core::bundled::locate_definitions_root();
         let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, game, &definitions);
-        let Ok(level) = level_load(&mut provider, scenario, None, &CreationOptions::default()) else { panic!("the level loads") };
+        let Ok(level) = level_load(&mut provider, scenario, selection, &CreationOptions::default()) else { panic!("the level loads") };
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, game);
         Some((level, source))
     }
@@ -1331,7 +2127,7 @@ mod tests {
         for scenario in ["levels\\a10\\a10", "levels\\b40\\b40"] {
             let (level, source) = kit_level(GameId::HaloCe, scenario)?;
             let mut loader = EffectSceneryLoader::new(&source, GameId::HaloCe);
-            let sets = loader.ce_sets(&level, time);
+            let sets = loader.ce_sets(&level, time, None);
             println!("{scenario}: {} Halo CE effect scenery sets; notes {:?}", sets.len(), loader.notes);
             let found = !sets.is_empty();
             let notes = loader.notes;
@@ -1341,6 +2137,406 @@ mod tests {
             }
         }
         last
+    }
+
+    /// CE-FX-AUDIT, with `BLAM_TEST_HCEEK`: a30's waterfall spray
+    /// (`spray_emitter_medium`, `jetspray_medium.effect`, `waterspray.particle`:
+    /// its second map `zmap_noisy_large` anchored `zsprite`), seen from the
+    /// user's camera, draws every sprite as a zsprite with its second map
+    /// and a radius of the particle's (3 to 3.5, the radius scale unset);
+    /// the view's fog takes alpha off a sprite far off (control: none at
+    /// the eye). `light_particle` on a30's structure lights a point just
+    /// above the ground there (control: a point far above every BSP stays
+    /// grey).
+    #[test]
+    fn ce_a30_spray_is_a_lit_fogged_zsprite() {
+        use crate::app::model_preview::next::games::halo_ce::level_view::CeLevelView;
+        use blam_sim::scenario::scenario_level_assembly_halo1::halo1_level_assembly;
+        let Some((level, source)) = kit_level(GameId::HaloCe, "levels\\a30\\a30") else { return };
+        let tags = crate::core::test_kits::kit_tags(GameId::HaloCe);
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::HaloCe, &definitions);
+        let assembly = Arc::new(halo1_level_assembly(&level, &mut provider));
+        let mut loader = EffectSceneryLoader::new(&source, GameId::HaloCe);
+        let mut sets = loader.ce_sets(&level, STILL_TIME, Some(&assembly));
+        let spray = sets.iter().position(|set| set.name.contains("spray_emitter_medium")).expect("a30 places the waterfall spray");
+        let view = FreeCamera { position: RealPoint3d { x: 56.41, y: -58.18, z: 63.96 }, yaw: 1.75, pitch: -0.3, fov_y: 1.2, speed: 1.0 }.view([1280, 800]);
+        let quads = sets[spray].quads(&view);
+        println!("a30 spray: {} sprites", quads.len());
+        assert!(!quads.is_empty(), "the spray is in flight at the still");
+        for quad in &quads {
+            assert_eq!(quad.key.mode, 3, "anchored zsprite");
+            assert_ne!(quad.key.second, 0, "with its second map");
+            let radius = quad.sprite.secondary.as_ref().map_or(0.0, |draw| draw.radius);
+            assert!((2.9..=3.6).contains(&radius), "the zsprite radius is the particles' ({radius})");
+        }
+        // Fog.
+        let level_view = CeLevelView::new(Arc::clone(&assembly));
+        level_view.update(&level, &view);
+        let fog = level_view.fog(&view).vertex_constants();
+        let far: [f32; 3] = std::array::from_fn(|k| view.position[k] + view.forward[k] * 600.0);
+        let at = |place: [f32; 3]| {
+            let mut sprite = quads[0].sprite.clone();
+            sprite.corners = [[place[0], place[1], place[2], 0.0, 0.0]; 4];
+            sprite.colors = [[1.0; 4]; 4];
+            fog_sprite(&mut sprite, &fog);
+            sprite.colors[0][3]
+        };
+        let (near, away) = (at(view.position), at(far));
+        println!("a30 fog: alpha {near} at the eye, {away} 600 units on");
+        assert_eq!(near, 1.0, "control: no fog at the eye");
+        assert!(away < 0.9, "fog takes alpha off a far sprite ({away})");
+        // Light.
+        let created = level.objects.get(sets[spray].object.expect("an object") as usize).expect("created");
+        let light = ce_particle_light(Arc::clone(&assembly), Arc::new(level.collision.clone()), created.bsps, IDENTITY_TRANSFORM);
+        let origin = sets[spray].origin();
+        let (lit, diffuse) = (light.0)([origin[0], origin[1], origin[2] + 1.0]);
+        let (high, high_diffuse) = (light.0)([origin[0], origin[1], origin[2] + 5000.0]);
+        println!("a30 light_particle over the pool: light {lit:?} diffuse {diffuse:?}; far above {high:?} {high_diffuse:?}");
+        assert_eq!((high, high_diffuse), ([0.5; 3], [0.5; 3]), "control: nothing under it is grey");
+        assert_ne!(lit, [0.5; 3], "the structure lights a point over it");
+        // The structure its point physics meets: front faces, from above.
+        use crate::app::model_preview::particles::ParticleSurface as _;
+        let surface = LevelSurface::halo1(Arc::new(level.collision.clone()), level.active, IDENTITY_TRANSFORM);
+        let above = [origin[0], origin[1], origin[2] + 1.0];
+        let down = surface.first_hit(above, [0.0, 0.0, -20.0]).expect("the pool's floor is under the spray");
+        println!("a30 spray floor at {:?}, normal {:?}", down.point, down.normal);
+        assert!(down.normal[2] > 0.5 && down.point[2] < above[2], "a floor facing up");
+        let from_below = [down.point[0], down.point[1], down.point[2] - 0.5];
+        assert!(surface.first_hit(from_below, [0.0, 0.0, 1.0]).is_none(), "control: the floor's back face is not met");
+        sets.clear();
+    }
+
+    /// CE-FX-AUDIT, with `BLAM_TEST_HCEEK`: x10's space battle devices (no
+    /// primary scale; their effect has `light` parts) are placed `not
+    /// automatically`, so a level at rest has none: once its script makes
+    /// one, its effect holds lights that join the level's dynamic lights,
+    /// dynamic, at the effect's value for their age. Built here at one
+    /// placement as the script would. Control: a30, whose effects have no
+    /// light parts, gives none at rest.
+    #[test]
+    fn ce_x10_space_battle_lights_join_the_dynamic_lights() {
+        use crate::app::model_preview::next::games::halo_ce::dynamic_lights::CeLightLooks;
+        let Some((level, source)) = kit_level(GameId::HaloCe, "levels\\a10\\x10") else { return };
+        let reader = crate::app::model_preview::load::TagReader::new(&source);
+        let mut loader = EffectSceneryLoader::new(&source, GameId::HaloCe);
+        let placement = level
+            .scenario
+            .placements
+            .iter()
+            .find(|p| p.definition.as_ref().is_some_and(|d| d.path.ends_with("space_battle")))
+            .expect("x10 places the space battle");
+        assert!(!runs_at_rest(GameId::HaloCe, placement), "its script makes it");
+        let definition = placement.definition.as_ref().expect("a definition");
+        let loaded = loader.definition(&definition.path, &definition.group).expect("the device loads");
+        let preview = loaded.ce.as_ref().expect("its effects are read");
+        let mut set = CeScenerySet::new("space battle".to_owned(), Arc::clone(preview), placement_transform_of(GameId::HaloCe, placement), loaded.ground, 1);
+        let mut found = Vec::new();
+        for step in 0..40 {
+            set.advance_to(STILL_TIME + step as f32 * 0.25);
+            found = ce_effect_lights(std::slice::from_ref(&set), &reader, &mut CeLightLooks::default()).lights;
+            if found.iter().any(|light| light.present()) {
+                break;
+            }
+        }
+        println!("x10 space battle: {} effect lights", found.len());
+        assert!(!found.is_empty(), "the space battle's effect holds lights");
+        assert!(found.iter().any(|light| light.present()), "a light is there at some step");
+        // A place has a light per light it holds at once (newest first):
+        // slot `rank` lights exactly while the place holds more than `rank`
+        // lights. Control: a rank past what the place holds is dark.
+        let made = ce_effect_lights(std::slice::from_ref(&set), &reader, &mut CeLightLooks::default());
+        let mut ranks: HashMap<String, usize> = HashMap::new();
+        for slot in &made.slots {
+            let held = set.effects.light_values_at(&set.preview.ce.effects, &slot.place).len();
+            assert_eq!(slot.live.get().is_some(), held > slot.rank, "rank {} of a place holding {held}", slot.rank);
+            let entry = ranks.entry(format!("{:?}", slot.place.position)).or_default();
+            *entry = (*entry).max(slot.rank + 1);
+        }
+        println!("x10 space battle: {} places, {} slots, most at one place {}", ranks.len(), made.slots.len(), ranks.values().max().copied().unwrap_or(0));
+        for light in &found {
+            assert!(light.definition.dynamic, "an effect's light is dynamic");
+            let live = light.live.as_ref().expect("an effect's light is live");
+            if let Some(value) = live.get() {
+                assert!((0.0..=1.0).contains(&value), "{value}");
+                assert_eq!(light.value(0.0), value);
+            }
+        }
+        let Some((a30, a30_source)) = kit_level(GameId::HaloCe, "levels\\a30\\a30") else { return };
+        let mut sets = EffectSceneryLoader::new(&a30_source, GameId::HaloCe).ce_sets(&a30, STILL_TIME, None);
+        for set in &mut sets {
+            set.advance_to(STILL_TIME + 1.0);
+        }
+        let a30_reader = crate::app::model_preview::load::TagReader::new(&a30_source);
+        assert!(ce_effect_lights(&sets, &a30_reader, &mut CeLightLooks::default()).lights.is_empty(), "control: a30's effects make no lights");
+    }
+
+    /// FX-AUDIT `tint from diffuse texture`, with `BLAM_TEST_H3EK`: guardian's
+    /// object lighting keeps its sample's diffuse as the game's does (Ares
+    /// `object_lights.cpp`, `geometry_sampling.cpp`): 0 for every stored or
+    /// air probe and the default sample, 1 for the default sky probe, and
+    /// for a ray the hit's albedo, which some object has (not all 0).
+    /// Control: the probe-lit objects, whose light is real, still read 0.
+    #[test]
+    fn kit_halo3_object_lighting_keeps_the_sample_diffuse() {
+        use blam_sim::render::render_objects_static_lighting::LightingSource;
+        let Some((level, _)) = kit_level(GameId::Halo3, "levels\\multi\\guardian\\guardian") else { return };
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let assembly = blam_sim::scenario::scenario_level_assembly::halo3_level_assembly(&level, &mut provider);
+        let mut by_source: HashMap<String, (usize, usize)> = HashMap::new();
+        for light in &assembly.object_lights {
+            let entry = by_source.entry(format!("{:?}", light.source)).or_default();
+            entry.0 += 1;
+            entry.1 += usize::from(light.diffuse != [0.0; 3]);
+            match light.source {
+                LightingSource::AirProbes | LightingSource::NamedAirProbe | LightingSource::SceneryProbe | LightingSource::MachineProbe | LightingSource::Default => {
+                    assert_eq!(light.diffuse, [0.0; 3], "a probe or the default sample has no diffuse ({:?})", light.source);
+                }
+                LightingSource::Sky => assert!(light.diffuse == [0.0; 3] || light.diffuse == [1.0; 3], "the sky's: 0 or 1"),
+                LightingSource::Ray => assert!(light.diffuse.iter().all(|c| (0.0..=1.0).contains(c)), "an albedo"),
+                LightingSource::Parent => {}
+            }
+        }
+        println!("guardian object lighting, by source (objects, with a diffuse): {by_source:?}");
+        let rays = by_source.get("Ray").copied().unwrap_or_default();
+        assert!(rays.1 > 0, "some ray-lit object reads its hit's albedo");
+        let probes: usize = ["SceneryProbe", "MachineProbe", "AirProbes", "NamedAirProbe"].iter().filter_map(|k| by_source.get(*k)).map(|v| v.0).sum();
+        assert!(probes > 0, "control: guardian has probe-lit objects, all 0");
+    }
+
+    /// CE-FX-AUDIT, with `BLAM_TEST_HCEEK`: the glowing drip emitters (c10,
+    /// c20, d20, d40) drop `glowingdrip bits`, whose collision effect's
+    /// `decal` part asks for a decal straight down where a drip hits the
+    /// structure; the sets make them as they run (their decal maker), and
+    /// the live decals stand on the level clock: `glowingdrip.decal` (layer
+    /// primary, add), more as the clock runs on. A request's radius is the
+    /// definition's times its modifier (`decal_new_from_collision`'s `a4`):
+    /// twice the modifier, twice the radius (control: modifier 1). And a
+    /// decal draws from the effects' random: from the same seed, the same
+    /// decal, leaving the seed where the game's would be (control: another
+    /// seed, another decal).
+    #[test]
+    fn ce_glowing_drips_leave_decals() {
+        use blam_sim::scenario::scenario_level_assembly_halo1::halo1_level_assembly;
+        use blam_sim::structures::structure_runtime_decals_halo1::{Halo1DecalInputs, halo1_decal_inputs_add, halo1_decal_new_from_effect};
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let tags = crate::core::test_kits::kit_tags(GameId::HaloCe);
+        // The drips hang in interiors, which the initial BSP may not be:
+        // each BSP alone, until one's drips meet its structure.
+        let selections = (0..8u16).map(|bsp| Some(blam_sim::scenario::scenario_zone_sets::BspSelection::SingleBsp(bsp as _)));
+        for (scenario, selection) in ["levels\\c10\\c10", "levels\\d20\\d20", "levels\\c20\\c20", "levels\\d40\\d40"].into_iter().flat_map(|scenario| selections.clone().map(move |selection| (scenario, selection))) {
+            let tags_file = crate::core::test_kits::kit_tags(GameId::HaloCe).join(format!("{}.scenario", scenario.replace('\\', "/")));
+            if !tags_file.exists() {
+                return;
+            }
+            let Some((level, source)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kit_level_in(GameId::HaloCe, scenario, selection.clone()))).ok().flatten() else { continue };
+            let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::HaloCe, &definitions);
+            let assembly = Arc::new(halo1_level_assembly(&level, &mut provider));
+            let mut loader = EffectSceneryLoader::new(&source, GameId::HaloCe);
+            let mut sets = loader.ce_sets(&level, STILL_TIME, Some(&assembly));
+            sets.retain(|set| set.name.contains("glowingdrip"));
+            if sets.is_empty() {
+                continue;
+            }
+            let keys = crate::app::model_preview::next::games::halo_ce::live_decals::live_decal_keys(loader.decal_inputs.as_deref().expect("the sets' decal definitions"));
+            let cache = loader.decal_cache.clone().expect("the sets' decal cache");
+            let live = crate::app::model_preview::next::games::halo_ce::live_decals::CeLiveDecals::new(keys.clone(), Vec::new(), Arc::clone(&cache));
+            live.advance(&sets);
+            let at_still = live.counts().0;
+            for set in &mut sets {
+                set.advance_to(STILL_TIME + 8.0);
+            }
+            live.advance(&sets);
+            let requests: usize = sets.iter().map(|set| set.effects.decal_requests().len()).sum();
+            if requests == 0 {
+                println!("{scenario} {selection:?}: {} drip sets, no requests (no structure under them here)", sets.len());
+                continue;
+            }
+            let (standing, gone, unkeyed) = live.counts();
+            // Per cluster: with the cells the decals stand in, every decal
+            // goes to its cluster's batch and none to a key's batch of no
+            // cluster; control: with none known, all go to those.
+            let clustered = crate::app::model_preview::next::games::halo_ce::live_decals::CeLiveDecals::new(keys, CeLiveDecals::cells_of(&sets), Arc::clone(&cache));
+            clustered.advance(&sets);
+            let bytes = |live: &CeLiveDecals, with_cell: bool| -> usize { live.keys().into_iter().filter(|((_, cell), _)| cell.is_some() == with_cell).map(|(_, at)| live.records(at).bytes.len()).sum() };
+            assert!(bytes(&clustered, true) > 0 && bytes(&clustered, false) == 0, "each decal in its cluster's batch");
+            assert!(bytes(&live, true) == 0 && bytes(&live, false) > 0, "control: no cells known, the keys' batches take them");
+            println!("{scenario}: {} drip sets, {requests} decal requests; standing {at_still} at the still, {standing} 8 s on ({gone} gone, {unkeyed} unkeyed)", sets.len());
+            assert!(standing > 0, "the drips' decals stand on the clock");
+            assert!(standing > at_still, "more as the clock runs on");
+            assert_eq!(unkeyed, 0, "every decal has its batch");
+            let made: Vec<&blam_sim::structures::structure_runtime_decals_halo1::Halo1DecalMesh> = sets.iter().flat_map(|set| set.effects.decal_requests().iter().filter_map(|r| r.made.as_deref())).flatten().collect();
+            assert!(made.iter().all(|mesh| mesh.definition.path.ends_with("glowingdrip") && mesh.blend_function == 3 && !mesh.indices.is_empty()));
+            // Control: a request whose own ray made a decal, pointed up.
+            let mut inputs = Halo1DecalInputs::default();
+            let reference = |path: &str| blam_sim::tag_files::TagRef { group: "decal".to_owned(), path: path.to_owned() };
+            let all: Vec<_> = sets.iter().flat_map(|set| set.effects.decal_requests().iter().map(move |request| (set, request.clone()))).collect();
+            halo1_decal_inputs_add(&mut provider, &mut inputs, all.iter().map(|(_, request)| reference(&request.definition)));
+            let found = all.iter().find_map(|(set, request)| {
+                let start = transform_point(&set.transform, request.start);
+                let vector = transform_vector(&set.transform, request.vector);
+                let collision = level.collision.leaf_at(level.active, RealPoint3d { x: start[0], y: start[1], z: start[2] }).and_then(|(bsp, _)| level.collision.bsp(bsp))?;
+                let make = |modifier: f32, seed: u32| {
+                    let mut seed = seed;
+                    let meshes = halo1_decal_new_from_effect(collision, &inputs, &reference(&request.definition), start, vector, modifier, &mut seed, &mut blam_sim::structures::structure_runtime_decals_halo1::UnlimitedDecalCache).ok()?;
+                    Some((meshes.first()?.clone(), seed))
+                };
+                let (one, left) = make(1.0, 12345)?;
+                let (two, _) = make(2.0, 12345)?;
+                let (again, left_again) = make(1.0, 12345)?;
+                let (other, _) = make(1.0, 54321)?;
+                Some((one, two, again, other, left, left_again))
+            });
+            let (one, two, again, other, left, left_again) = found.expect("some request's own ray meets the structure");
+            println!("radius at modifier 1: {}, at 2: {}", one.radius, two.radius);
+            assert!((two.radius - 2.0 * one.radius).abs() < 1e-6 && one.radius > 0.0, "the radius modifier scales the definition's radius");
+            assert!(left != 12345 && left == left_again, "the decal draws from the seed it is given and leaves it where it ends");
+            assert_eq!((one.color, one.lifetime, one.vertices.len()), (again.color, again.lifetime, again.vertices.len()), "the same seed, the same decal");
+            assert!(one.color != other.color || one.lifetime != other.lifetime || one.vertices.iter().zip(&other.vertices).any(|(a, b)| a.position != b.position), "control: another seed, another decal");
+            return;
+        }
+        panic!("no kit level places a glowing drip emitter at load");
+    }
+
+    /// CE-FX-AUDIT, with `BLAM_TEST_HCEEK`: contrails on a level's objects.
+    /// The banshee's wingtip contrails, unscaled (as an object at rest with
+    /// no primary scale runs them), let points go from its `wingtip`
+    /// markers and the set draws their ribbons (`render_contrail`). Control:
+    /// as the tag has them, scaled by `C out` (off at rest), none. And the
+    /// game's rule for a missing marker: b40_cinema's holo halo ring names
+    /// `bracket contrail` markers its model lacks, and
+    /// `object_get_markers_by_string` (MCC tag_test 0x8035A0) finds none for
+    /// a name it does not hold, so `contrail_add_points` (0x51E3E0) adds no
+    /// point: no BSP of b40_cinema makes a set of the ring.
+    #[test]
+    fn ce_level_contrails_draw_where_their_markers_are() {
+        let Some((_, source)) = kit_level(GameId::HaloCe, "levels\\a10\\a10") else { return };
+        let mut loader = EffectSceneryLoader::new(&source, GameId::HaloCe);
+        loader.every_object = true;
+        let banshee = loader.definition("vehicles\\banshee\\banshee", "vehicle").expect("the banshee loads");
+        let preview = banshee.ce.as_ref().expect("the banshee's contrails are read");
+        assert!(!preview.ce.contrails.is_empty(), "wingtip contrails");
+        let ribbons = |contrails: Vec<crate::app::model_preview::ce::contrails::CeContrailAt>| -> usize {
+            let mut changed = (**preview).clone();
+            changed.ce.contrails = contrails;
+            let mut set = CeScenerySet::new("banshee".to_owned(), Arc::new(changed), IDENTITY_TRANSFORM, banshee.ground, 1);
+            set.advance_to(STILL_TIME + 2.0);
+            let view = view_frame_of(&behind(set.origin()).view([640, 360]));
+            let drawn = set.quads(&behind(set.origin()).view([640, 360])).len();
+            let local = local_frame(&set.transform, &view);
+            let own = set.contrails.quads(&set.preview.ce.contrails, |_object: u8| [[1.0; 3]; 4], &local).len();
+            assert!(drawn >= own, "the set draws its contrails");
+            own
+        };
+        let on = ribbons(preview.ce.contrails.iter().cloned().map(|c| c.without_primary()).collect());
+        let at_rest = ribbons(preview.ce.contrails.clone());
+        println!("banshee wingtips: {on} ribbon quads unscaled, {at_rest} as tagged");
+        assert!(on > 0, "unscaled, the wingtips trail");
+        assert_eq!(at_rest, 0, "control: scaled by C out, off at rest");
+        // The ring: no BSP of b40_cinema makes it a set.
+        if crate::core::test_kits::kit_tags(GameId::HaloCe).join("levels/b40/b40_cinema.scenario").exists() {
+            for bsp in 0..11u8 {
+                let selection = Some(blam_sim::scenario::scenario_zone_sets::BspSelection::SingleBsp(bsp));
+                let Some((level, source)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kit_level_in(GameId::HaloCe, "levels\\b40\\b40_cinema", selection))).ok().flatten() else { continue };
+                let sets = EffectSceneryLoader::new(&source, GameId::HaloCe).ce_sets(&level, STILL_TIME, None);
+                assert!(!sets.iter().any(|set| set.name.contains("holo halo ring")), "BSP {bsp}: the ring's contrails find no markers");
+            }
+        }
+    }
+
+    /// CE-FX-AUDIT, with `BLAM_TEST_HCEEK`: a set's water takes the effect's
+    /// own location. An object standing in b30's water: `located` (the
+    /// object's cluster) says a point is under water where its plane says
+    /// so, whatever cluster the point is in; `current` for a point in no
+    /// cluster takes the object's cluster (the tracked location's last),
+    /// as `ce_in_current` there says. Control: `underwater` (the point's own
+    /// cluster) says a point in no cluster is dry.
+    #[test]
+    fn ce_water_asks_with_the_effects_own_location() {
+        use blam_sim::scenario::scenario_level_assembly_halo1::{Halo1ClusterFog, halo1_level_assembly};
+        let Some((level, _)) = kit_level(GameId::HaloCe, "levels\\b30\\b30") else { return };
+        let tags = crate::core::test_kits::kit_tags(GameId::HaloCe);
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::HaloCe, &definitions);
+        let assembly = Arc::new(halo1_level_assembly(&level, &mut provider));
+        let collision = Arc::new(level.collision.clone());
+        let mut found = None;
+        'search: for bsp in &assembly.bsps {
+            for (index, cluster) in bsp.clusters.iter().enumerate() {
+                let Halo1ClusterFog::Plane(plane) = cluster.fog else { continue };
+                let Some(fog_plane) = bsp.fog_planes.get(usize::from(plane)) else { continue };
+                let Some(region) = fog_plane.front_region else { continue };
+                if !ce_region_fog(&assembly, bsp, region).is_some_and(|fog| fog.is_water) {
+                    continue;
+                }
+                let reference = ClusterReference { bsp: bsp.index, cluster: index as u16 };
+                let [a, b, c, d] = fog_plane.plane;
+                for depth in [1.0f32, 2.0, 5.0, 10.0, 20.0] {
+                    let point: [f32; 3] = std::array::from_fn(|k| [a, b, c][k] * (d - depth));
+                    let here = level.collision.cluster_at(level.active, RealPoint3d { x: point[0], y: point[1], z: point[2] });
+                    if here == Some(reference) && ce_underwater(&assembly, reference, point) {
+                        found = Some((reference, point));
+                        break 'search;
+                    }
+                }
+            }
+        }
+        let Some((reference, point)) = found else {
+            println!("b30: no water cluster holds its own plane's point; nothing to test");
+            return;
+        };
+        let mut to_world = IDENTITY_TRANSFORM;
+        to_world[9..12].copy_from_slice(&point);
+        let water = ce_water(Arc::clone(&assembly), Arc::clone(&collision), level.active, to_world);
+        assert!((water.located)([0.0; 3]), "the object stands under the water");
+        let far = [0.0, 0.0, -1.0e5];
+        assert!(level.collision.cluster_at(level.active, RealPoint3d { x: point[0], y: point[1], z: point[2] - 1.0e5 }).is_none(), "far below the level is in no cluster");
+        let world_far = [point[0], point[1], point[2] - 1.0e5];
+        assert_eq!((water.current)(far), ce_in_current(&assembly, reference, world_far), "a point in no cluster takes the object's");
+        assert_eq!((water.located)(far), ce_underwater(&assembly, reference, world_far), "located asks with the object's cluster");
+        assert!((water.located)(far), "below the plane, so under water");
+        assert!(!(water.underwater)(far), "control: by its own cluster (none), a point in no cluster is dry");
+    }
+
+    /// CE-FX-AUDIT, with `BLAM_TEST_HCEEK`: b30's water. Some cluster cut by
+    /// a fog plane whose region's fog is water holds a point under the
+    /// water (`scenario_location_underwater`); the same point lifted 100
+    /// units in the same cluster is above the plane (control). Prints what
+    /// `scenario_get_current` says there (a region with a weather palette
+    /// entry).
+    #[test]
+    fn ce_b30_water_is_below_its_fog_plane() {
+        use blam_sim::scenario::scenario_level_assembly_halo1::{Halo1ClusterFog, halo1_level_assembly};
+        let Some((level, _)) = kit_level(GameId::HaloCe, "levels\\b30\\b30") else { return };
+        let tags = crate::core::test_kits::kit_tags(GameId::HaloCe);
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::HaloCe, &definitions);
+        let assembly = halo1_level_assembly(&level, &mut provider);
+        let mut checked = 0;
+        for bsp in &assembly.bsps {
+            for (index, cluster) in bsp.clusters.iter().enumerate() {
+                let Halo1ClusterFog::Plane(plane) = cluster.fog else { continue };
+                let Some(fog_plane) = bsp.fog_planes.get(usize::from(plane)) else { continue };
+                let Some(region) = fog_plane.front_region else { continue };
+                if !ce_region_fog(&assembly, bsp, region).is_some_and(|fog| fog.is_water) {
+                    continue;
+                }
+                let reference = ClusterReference { bsp: bsp.index, cluster: index as u16 };
+                let [a, b, c, d] = fog_plane.plane;
+                // A point on the plane's normal through the origin, 10 units behind it.
+                let behind: [f32; 3] = std::array::from_fn(|k| [a, b, c][k] * (d - 10.0));
+                let wet = ce_underwater(&assembly, reference, behind);
+                let lifted: [f32; 3] = std::array::from_fn(|k| behind[k] + [a, b, c][k] * 100.0);
+                let dry = ce_underwater(&assembly, reference, lifted);
+                println!("b30 cluster {index}: under water {wet}, lifted {dry}, current {}", ce_in_current(&assembly, reference, behind));
+                assert!(wet, "behind the water plane is under water");
+                assert!(!dry, "control: in front of it is not");
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "b30 has clusters cut by a water plane");
     }
 
     /// Halo CE: a level's objects' effects and particle systems run to one
@@ -1378,6 +2574,112 @@ mod tests {
         assert_ne!(first, later, "another moment is other sprites");
     }
 
+    /// Halo 2 (H2-FX-AUDIT): 03a's `e2_hunter_smoke` (a
+    /// `pelican_crash_smoke_medium` scenery flagged `not automatically`,
+    /// which the game's load does not create: 0xA69800 →
+    /// `sub_A6B4B0(.., 0)`) is in the level's objects but starts no smoke at
+    /// rest. Control: the same definition placed at load (four more in 03a)
+    /// still smokes. The level is made with Sapien's `not automatically`
+    /// option (the only load that holds such objects).
+    #[test]
+    fn halo2_script_created_objects_start_no_effects_at_rest() {
+        let Some((_, source)) = kit_level(GameId::Halo2, "scenarios\\solo\\03a_oldmombasa\\03a_oldmombasa") else { return };
+        let level = {
+            let tags = crate::core::test_kits::kit_tags(GameId::Halo2);
+            let definitions = crate::core::bundled::locate_definitions_root();
+            let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+            let options = CreationOptions { not_automatically: true, ..CreationOptions::default() };
+            level_load(&mut provider, "scenarios\\solo\\03a_oldmombasa\\03a_oldmombasa", None, &options).expect("03a loads")
+        };
+        let sets = EffectSceneryLoader::new(&source, GameId::Halo2).sets(&level, STILL_TIME, None);
+        let started: Vec<u32> = sets.iter().filter_map(|set| set.object).collect();
+        let object_of = |placement: usize| level.objects.iter().position(|o| o.placement as usize == placement).map(|i| i as u32);
+        let placement = level.scenario.object_names.iter().find(|n| n.name == "e2_hunter_smoke").and_then(|n| n.placement).expect("03a names it") as usize;
+        assert!(level.scenario.placements[placement].flags.not_automatically, "e2_hunter_smoke waits for its script");
+        let object = object_of(placement).expect("the level's objects hold it");
+        assert!(!started.contains(&object), "e2_hunter_smoke starts no smoke at rest");
+        let smoke = |p: &Placement| p.definition.as_ref().is_some_and(|d| d.path.eq_ignore_ascii_case("effects\\scenarios\\solo\\earthcity\\pelican_crash_smoke_medium"));
+        let placed: Vec<u32> = level.scenario.placements.iter().enumerate().filter(|(_, p)| smoke(p) && !p.flags.not_automatically).filter_map(|(i, _)| object_of(i)).collect();
+        println!("03a: {} sets; pelican smoke placed at load: {placed:?}, waiting: {object}", sets.len());
+        assert!(!placed.is_empty(), "03a places the smoke at load");
+        assert!(placed.iter().all(|object| started.contains(object)), "the smoke placed at load still smokes");
+    }
+
+    /// Halo 2 (H2-FX-AUDIT): an attached effect starts at rest when its
+    /// named scale reads active (`sub_7D2530` → `object_get_function_value`):
+    /// 06a's covenant watchtowers start their `antigravity_particles`
+    /// (scale `power`, a device's 1 at rest). Control: plasma pistols placed
+    /// at load start no `charging_bolt` (scale `primary_charged`, 0 at rest).
+    #[test]
+    fn halo2_attachments_start_by_their_scale_at_rest() {
+        let scenario = "scenarios\\solo\\06a_sentinelwalls\\06a_sentinelwalls";
+        let Some((first, _)) = kit_level(GameId::Halo2, scenario) else { return };
+        // The watchtowers stand in a later BSP than the initial one: the
+        // first BSP whose objects hold one.
+        let holds = |level: &Level| level.objects.iter().any(|o| level.scenario.placements.get(o.placement as usize).and_then(|p| p.definition.as_ref()).is_some_and(|d| d.path.ends_with("cov_watchtower_base")));
+        let (level, source) = (0..first.scenario.bsps.len())
+            .filter_map(|bsp| kit_level_in(GameId::Halo2, scenario, Some(blam_sim::scenario::scenario_zone_sets::BspSelection::SingleBsp(bsp as u8))))
+            .find(|(level, _)| holds(level))
+            .expect("some BSP of 06a holds the watchtowers");
+        let sets = EffectSceneryLoader::new(&source, GameId::Halo2).sets(&level, STILL_TIME, None);
+        let started: Vec<u32> = sets.iter().filter_map(|set| set.object).collect();
+        let of = |level: &Level, needle: &str| -> Vec<u32> {
+            level.objects.iter().enumerate()
+                .filter(|(_, o)| level.scenario.placements.get(o.placement as usize).and_then(|p| p.definition.as_ref()).is_some_and(|d| d.path.ends_with(needle)))
+                .map(|(i, _)| i as u32)
+                .collect()
+        };
+        let towers = of(&level, "cov_watchtower_base");
+        println!("06a: {} sets; towers {towers:?}", sets.len());
+        assert!(!towers.is_empty() && towers.iter().all(|t| started.contains(t)), "every watchtower starts its antigravity particles");
+        // Control, in the initial BSP: plasma pistols placed at load.
+        let first_sets = EffectSceneryLoader::new(&source, GameId::Halo2).sets(&first, STILL_TIME, None);
+        let first_started: Vec<u32> = first_sets.iter().filter_map(|set| set.object).collect();
+        let pistols = of(&first, "plasma_pistol");
+        println!("plasma pistols {pistols:?}");
+        assert!(!pistols.is_empty(), "06a places plasma pistols at load");
+        assert!(pistols.iter().all(|p| !first_started.contains(p)), "control: no pistol is charging at rest");
+    }
+
+    /// H2-FX-AUDIT: a Halo 2 media plane is met where the ray crosses it,
+    /// at `−d / s`, its normal facing the start; a cluster's fog plane is
+    /// media only when its planar fog names a global material. Controls: a
+    /// ray that stays on one side, or ends short of the plane, meets nothing;
+    /// a fog plane whose fog names no material is no media.
+    #[test]
+    fn halo2_media_planes_meet_rays_that_cross_them() {
+        use blam_sim::scenario::scenario_fog_halo2::{ClusterFog, FogPlane, Halo2FogBsp, Halo2FogLevel, PlanarFog};
+        let water = [0.0, 0.0, 1.0, 2.0];
+        let (t, normal) = plane_crossing(water, [0.0, 0.0, 3.0], [0.0, 0.0, -2.0]).expect("crosses from above");
+        assert!((t - 0.5).abs() < 1e-6 && normal == [0.0, 0.0, 1.0]);
+        let (_, below) = plane_crossing(water, [0.0, 0.0, 1.0], [0.0, 0.0, 2.0]).expect("crosses from below");
+        assert_eq!(below, [0.0, 0.0, -1.0], "the normal faces the start");
+        assert!(plane_crossing(water, [0.0, 0.0, 3.0], [0.0, 0.0, -0.5]).is_none(), "control: ends short");
+        assert!(plane_crossing(water, [0.0, 0.0, 3.0], [1.0, 0.0, 0.0]).is_none(), "control: stays above");
+        let tag = |path: &str| PlanarFog { tag: blam_sim::tag_files::TagRef { group: "planar_fog".to_owned(), path: path.to_owned() }, ..PlanarFog::default() };
+        let level = Halo2FogLevel {
+            planar_palette: vec![Some(tag("fog\\pool")), Some(tag("fog\\mist"))],
+            bsps: vec![Halo2FogBsp {
+                index: 0,
+                clusters: vec![
+                    ClusterFog { planar_fog_designator: 0x80u8 as i8, ..ClusterFog::default() },
+                    ClusterFog { planar_fog_designator: 0x81u8 as i8, ..ClusterFog::default() },
+                    ClusterFog { planar_fog_designator: 0, ..ClusterFog::default() },
+                ],
+                fog_planes: vec![
+                    FogPlane { planar_fog: 0, plane: blam_tags::math::RealPlane3d { i: 0.0, j: 0.0, k: 1.0, d: 2.0 } },
+                    FogPlane { planar_fog: 1, plane: blam_tags::math::RealPlane3d { i: 0.0, j: 0.0, k: 1.0, d: 5.0 } },
+                ],
+                ..Halo2FogBsp::default()
+            }],
+            ..Halo2FogLevel::default()
+        };
+        let media = h2_media_planes(&level, |path| path == "fog\\pool");
+        assert_eq!(media.planes.get(&(0, 0)), Some(&[0.0, 0.0, 1.0, 2.0]));
+        assert!(!media.planes.contains_key(&(0, 1)), "control: a fog naming no material");
+        assert!(!media.planes.contains_key(&(0, 2)), "control: a cluster's palette fog, not a plane");
+    }
+
     /// Halo CE: a10's cryotube steam (`cryotube_1_steam_1`..`_2_steam_2`,
     /// `steam jets` scenery flagged `not placed / automatically`, created by
     /// `help_a10.hsc` while a pod opens) is in the level's objects (Sapien
@@ -1387,7 +2689,7 @@ mod tests {
     #[test]
     fn ce_script_created_objects_start_no_effects_at_rest() {
         let Some((level, source)) = kit_level(GameId::HaloCe, "levels\\a10\\a10") else { return };
-        let sets = EffectSceneryLoader::new(&source, GameId::HaloCe).ce_sets(&level, STILL_TIME);
+        let sets = EffectSceneryLoader::new(&source, GameId::HaloCe).ce_sets(&level, STILL_TIME, None);
         let started: Vec<u32> = sets.iter().filter_map(|set| set.object).collect();
         let object_of = |placement: usize| level.objects.iter().position(|o| o.placement as usize == placement).map(|i| i as u32);
         let named = |name: &str| {
@@ -1405,11 +2707,160 @@ mod tests {
         println!("a10: {} sets; steam jets placed at load: {placed:?}", sets.len());
         assert!(!placed.is_empty(), "a10 places steam jets at load");
         assert!(placed.iter().all(|object| started.contains(object)), "steam jets placed at load still steam");
-        // The rule alone: Halo CE only.
+        // The rule alone: every game (Halo 2 traced by H2-FX-AUDIT).
         let mut waiting = level.scenario.placements[named("cryotube_1_steam_1").0].clone();
-        assert!(!runs_at_rest(GameId::HaloCe, &waiting));
+        for game in [GameId::HaloCe, GameId::Halo2, GameId::Halo3, GameId::Halo3Odst, GameId::HaloReach, GameId::Halo4] {
+            assert!(!runs_at_rest(game, &waiting), "{game:?}");
+        }
         waiting.flags.not_automatically = false;
-        assert!(runs_at_rest(GameId::HaloCe, &waiting), "control: placed at load");
+        assert!(runs_at_rest(GameId::HaloCe, &waiting) && runs_at_rest(GameId::HaloReach, &waiting), "control: placed at load");
+    }
+
+    /// Halo CE: a layer sized at the still holds its sets run on the clock.
+    /// Every sprite a set draws seconds later, from the still's views and
+    /// from a turned one, has a part, and no part is fed more corners than
+    /// its instance draws. Control: the same check counts a sprite whose
+    /// part is taken away as dropped.
+    #[test]
+    fn ce_effect_scenery_parts_hold_the_running_sets() {
+        let Some((_, _, sets, _)) = ce_level_with_sets(STILL_TIME) else { return };
+        let origins: Vec<[f32; 3]> = sets.iter().map(CeScenerySet::origin).collect();
+        let mut scene = Scene::default();
+        let load_view = behind(origins[0]).view([1280, 720]);
+        let layer = CeSceneryLayer::attach(sets, &mut scene, &load_view, None);
+        let feed = layer.feed.clone().expect("a feed");
+        // Each part's instance capacity, by part index.
+        let capacity_of = |part: usize| -> usize {
+            let parts = feed.state.lock().unwrap().parts.clone();
+            let Some(set) = parts.iter().find(|entry| *entry.1 == part).map(|entry| entry.0.0) else { return 0 };
+            // A set's instances are its parts in part order.
+            let ordinal = parts.iter().filter(|entry| entry.0.0 == set && *entry.1 < part).count();
+            layer.instances_of(set).get(ordinal).map_or(0, |&i| scene.meshes[scene.instances[i as usize].mesh.0 as usize].desc.parts.first().map_or(0, |p| p.index_count as usize))
+        };
+        let check = |parts: &HashMap<(usize, CePartKey), usize>, state: &mut CeFeedState, view: &View| -> (usize, usize, Vec<usize>) {
+            let (mut drawn, mut dropped) = (0usize, 0usize);
+            // By part index (the control's map lacks one, so size by the largest).
+            let mut fed = vec![0usize; parts.values().max().map_or(0, |&most| most + 1)];
+            for (set, scenery) in state.sets.iter_mut().enumerate() {
+                for quad in scenery.quads(view) {
+                    drawn += 1;
+                    match parts.get(&(set, quad.key)) {
+                        Some(&part) => fed[part] += quad.corners.len(),
+                        None => dropped += 1,
+                    }
+                }
+            }
+            (drawn, dropped, fed)
+        };
+        feed.advance_to(STILL_TIME + 5.0);
+        let mut total = 0usize;
+        for (k, origin) in origins.iter().enumerate().take(8) {
+            for view in [behind(*origin).view([1280, 720]), FreeCamera { yaw: 2.0, ..behind(*origin) }.view([1280, 720])] {
+                let mut state = feed.state.lock().unwrap();
+                let parts = state.parts.clone();
+                let (drawn, dropped, fed) = check(&parts, &mut state, &view);
+                drop(state);
+                total += drawn;
+                assert_eq!(dropped, 0, "set {k}: {dropped} of {drawn} sprites have no part");
+                for (part, &corners) in fed.iter().enumerate() {
+                    let room = capacity_of(part);
+                    assert!(corners <= room, "part {part}: fed {corners} corners, draws {room}");
+                }
+                // Control: without one of the parts it drew, its sprites are counted dropped.
+                if let Some(key) = parts.iter().find(|entry| fed.get(*entry.1).is_some_and(|&c| c > 0)).map(|entry| *entry.0) {
+                    let mut fewer = parts.clone();
+                    fewer.remove(&key);
+                    let mut state = feed.state.lock().unwrap();
+                    let (_, dropped, _) = check(&fewer, &mut state, &view);
+                    assert!(dropped > 0, "control: a missing part drops its sprites");
+                }
+            }
+        }
+        println!("Halo CE: {total} sprites five seconds on, every one in a part with room");
+        assert!(total > 0, "the sets draw five seconds on");
+    }
+
+    /// CE-FX-AUDIT: a particle system's draws are each a batch of their own
+    /// (`particle_system_render`), so within its group the farther draw's
+    /// quads come first, whatever order the system made them in. Control: a
+    /// group that is its own batch (an effect's particles of a definition,
+    /// `render_particles`) keeps its order.
+    #[test]
+    fn a_systems_farther_draw_comes_first_in_its_group() {
+        use crate::app::model_preview::materials::TextureImage;
+        let image = Arc::new(Image::Flat(TextureImage { rgba: Arc::new(vec![255; 4].into()), width: 1, height: 1, repeat_x: true, repeat_y: true, scale: [1.0; 2] }));
+        let view = behind([0.0, 0.0, 0.0]).view([640, 360]);
+        // `behind` looks along +x: x is the distance.
+        let quad = |group: (u8, usize, usize, usize), batch: usize, x: f32| {
+            let corners = [[x, -1.0, -1.0, 0.0, 0.0], [x, 1.0, -1.0, 1.0, 0.0], [x, -1.0, 1.0, 0.0, 1.0], [x, 1.0, 1.0, 1.0, 1.0]];
+            let sprite = effect_sprite(Arc::clone(&image), FramebufferBlend::Add, false, None, [[1.0; 4]; 4], corners);
+            let key = CePartKey { image: 0, blend: 3, sort_bias: false, nonlinear: false, mode: 0, second: 0, group };
+            CeQuad { key, image: Arc::clone(&image), blend: FramebufferBlend::Add, corners: [ParticleCorner::default(); 6], secondary: false, sprite, batch }
+        };
+        let forward = view.forward;
+        let along = |x: f32| x * forward[0];
+        let system = (GROUP_SYSTEM, 0, 0, 0);
+        let particles = (GROUP_PARTICLE, 7, 0, 0);
+        let mut quads = vec![quad(system, 1, 5.0), quad(particles, 0, 5.0), quad(system, 2, 20.0), quad(particles, 0, 20.0)];
+        ce_order_batches(&mut quads, &view);
+        let order: Vec<((u8, usize, usize, usize), f32)> = quads.iter().map(|q| (q.key.group, q.sprite.corners[0][0])).collect();
+        println!("{order:?} (forward {forward:?})");
+        let (near, far) = if along(20.0) > along(5.0) { (5.0, 20.0) } else { (20.0, 5.0) };
+        assert_eq!(order[..2], [(system, far), (system, near)], "the system's farther draw first");
+        assert_eq!(order[2..], [(particles, 5.0), (particles, 20.0)], "control: a group that is its batch keeps its order");
+    }
+
+    /// CE-FX-AUDIT: a Halo CE part sorts from its group's centroid (the
+    /// game's `ce_groups` key, `build_sprites_end`), not its own: every part
+    /// of one group answers the mean of all the group's strip corners in
+    /// the view, worked out here from the set's sprites. Control: parts of
+    /// different groups answer different points.
+    #[test]
+    fn ce_parts_sort_from_their_groups_centroid() {
+        let Some((_, _, sets, _)) = ce_level_with_sets(STILL_TIME) else { return };
+        let origins: Vec<[f32; 3]> = sets.iter().map(CeScenerySet::origin).collect();
+        let mut scene = Scene::default();
+        let view = behind(origins[0]).view([1280, 720]);
+        let layer = CeSceneryLayer::attach(sets, &mut scene, &view, None);
+        let feed = layer.feed.clone().expect("a feed");
+        let parts = feed.state.lock().unwrap().parts.clone();
+        // The feed's own records for the view, summed per group (six records
+        // a sprite: strip corners 0, 1, 2 then 2, 1, 3).
+        let any = *parts.values().next().expect("a part");
+        let _ = feed.sort_point(any, &view);
+        let mut expected: HashMap<(usize, (u8, usize, usize, usize)), ([f64; 3], usize)> = HashMap::new();
+        {
+            let state = feed.state.lock().unwrap();
+            let float = |bytes: &[u8], at: usize| f32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+            for (&(set, key), &part) in &parts {
+                let bytes = &state.data[part].bytes;
+                let sprite_bytes = 6 * crate::app::model_preview::next::games::halo_ce::object_sprites::RECORD_FLOATS * 4;
+                let sum = expected.entry((set, key.group)).or_insert(([0.0; 3], 0));
+                for sprite in 0..bytes.len() / sprite_bytes {
+                    for record in [0usize, 1, 2, 5] {
+                        let at = sprite * sprite_bytes + record * crate::app::model_preview::next::games::halo_ce::object_sprites::RECORD_FLOATS * 4;
+                        (0..3).for_each(|k| sum.0[k] += f64::from(float(bytes, at + 4 * k)));
+                        sum.1 += 1;
+                    }
+                }
+            }
+        }
+        let mut points: Vec<((usize, (u8, usize, usize, usize)), [f32; 3])> = Vec::new();
+        for (&(set, key), &part) in &parts {
+            let Some(point) = feed.sort_point(part, &view) else { continue };
+            let (sum, count) = expected[&(set, key.group)];
+            if count == 0 {
+                continue;
+            }
+            let mean = sum.map(|v| (v / count as f64) as f32);
+            assert!((0..3).all(|k| (point[k] - mean[k]).abs() < 1e-3), "part {part}: {point:?}, its group's mean {mean:?}");
+            points.push(((set, key.group), point));
+        }
+        assert!(!points.is_empty(), "some part sorts from its group");
+        let distinct: std::collections::HashSet<[u32; 3]> = points.iter().map(|(_, p)| p.map(f32::to_bits)).collect();
+        let groups: std::collections::HashSet<(usize, (u8, usize, usize, usize))> = points.iter().map(|(g, _)| *g).collect();
+        println!("{} parts in {} groups at {} points", points.len(), groups.len(), distinct.len());
+        assert!(groups.len() < 2 || distinct.len() > 1, "control: different groups sort from different points");
     }
 
     /// Halo CE's layer drawn by FX's particle stage over a grey clear
@@ -1430,7 +2881,7 @@ mod tests {
         let origins: Vec<[f32; 3]> = sets.iter().map(CeScenerySet::origin).collect();
         let mut scene = Scene::default();
         let load_view = behind(origins[0]).view([1280, 720]);
-        let layer = CeSceneryLayer::attach(sets, &mut scene, &load_view);
+        let layer = CeSceneryLayer::attach(sets, &mut scene, &load_view, None);
         println!("Halo CE layer: {:?}; notes {:?}", layer.counts, layer.notes);
         assert!(layer.counts.parts > 0, "some part drew from the load or probe views");
         let clear = StageDesc {
@@ -1576,6 +3027,34 @@ mod tests {
         assert!(attached.feed.drawn()[first_beam] > 0);
     }
 
+    /// With `BLAM_TEST_HREK` (RH-FX): ff45_corvette's fires and sparks are all
+    /// `not automatically` placed (reach_tag_test 0x140D31560 makes none of
+    /// them at load). Loaded with Sapien's option, the objects are made (their
+    /// models draw) but start no effect at rest. Control: the same load's
+    /// objects placed at load still start theirs.
+    #[test]
+    fn reach_scripted_placements_start_no_effects_at_rest() {
+        let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);
+        let scenario = "levels\\firefight\\ff45_corvette\\ff45_corvette";
+        if !tags.join(format!("{}.scenario", scenario.replace('\\', "/"))).exists() {
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::HaloReach, &definitions);
+        let options = CreationOptions { not_automatically: true, ..CreationOptions::default() };
+        let Ok(level) = level_load(&mut provider, scenario, None, &options) else { panic!("the level loads") };
+        let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::HaloReach);
+        let scripted = |index: u32| level.scenario.placements[level.objects[index as usize].placement as usize].flags.not_automatically;
+        let made_scripted = level.objects.iter().filter(|o| level.scenario.placements[o.placement as usize].flags.not_automatically).count();
+        let mut loader = EffectSceneryLoader::new(&source, GameId::HaloReach);
+        let sets = loader.sets(&level, STILL_TIME, None);
+        let started: Vec<u32> = sets.iter().filter_map(|set| set.object).collect();
+        println!("ff45_corvette with the option: {made_scripted} scripted objects made; {} sets", sets.len());
+        assert!(made_scripted > 0, "the option makes the scripted placements (their models draw)");
+        assert!(started.iter().all(|&object| !scripted(object)), "a scripted placement starts no effect at rest");
+        assert!(!started.is_empty(), "control: objects placed at load still start theirs");
+    }
+
     /// With `BLAM_TEST_HREK` (RH-FX): dlc_invasion's `dlc_invasion_cavefog`
     /// scenery (created at load: placement flags 0; ff20_courtyard's
     /// interpolator is `not automatically` created, and the game makes no
@@ -1679,4 +3158,90 @@ mod tests {
         assert!(floors * 2 >= points.len(), "most respawn points stand on a floor ({floors} of {})", points.len());
     }
 
+}
+
+/// Halo 2's media (H2-FX-AUDIT): `collision_test_vector` (halo2_tag_test
+/// 0x503440, `collisions.cpp` l.865–874) with the media bit takes, for each
+/// cluster the ray passes, the cluster's fog plane (its planar fog designator
+/// with bit 7 set, `& 0x7F` into the BSP's `fog planes`) where the plane's
+/// material is set (`sub_5054F0`: the planar fog's `global material name`
+/// found among the globals' materials), and meets it where the ray crosses
+/// it: `d = n·p − w` at the start, `s = n·v`, opposite signs and `|s| > |d|`
+/// (and `|s| ≥ 1e-4`), at fraction `−d / s`, the normal turned to face the
+/// start. The clusters are those of the ray's two ends (a particle's step).
+#[derive(Debug, Default)]
+pub struct H2Media {
+    /// Each media plane, by cluster: `(n, w)` with `n·p = w`.
+    pub planes: HashMap<(u8, u16), [f32; 4]>,
+}
+
+impl H2Media {
+    /// The nearest crossing of the ray from `start` along `along` (the
+    /// world), as its point and its normal facing the start.
+    pub fn test_vector(&self, collision: &blam_sim::physics::collisions::LevelCollision, active: blam_sim::scenario::scenario_constants::BspMask, start: [f32; 3], along: [f32; 3]) -> Option<([f32; 3], [f32; 3])> {
+        let point = |p: [f32; 3]| RealPoint3d { x: p[0], y: p[1], z: p[2] };
+        let end: [f32; 3] = std::array::from_fn(|k| start[k] + along[k]);
+        let mut best: Option<(f32, [f32; 3], [f32; 3])> = None;
+        let mut seen = Vec::new();
+        for p in [start, end] {
+            let Some(c) = collision.cluster_at(active, point(p)) else { continue };
+            if seen.contains(&(c.bsp, c.cluster)) {
+                continue;
+            }
+            seen.push((c.bsp, c.cluster));
+            let Some(&[a, b, c3, w]) = self.planes.get(&(c.bsp, c.cluster)) else { continue };
+            if let Some((t, normal)) = plane_crossing([a, b, c3, w], start, along)
+                && best.is_none_or(|(old, ..)| t < old)
+            {
+                best = Some((t, std::array::from_fn(|k| start[k] + along[k] * t), normal));
+            }
+        }
+        best.map(|(_, point, normal)| (point, normal))
+    }
+}
+
+/// `collision_test_vector`'s media plane test (module of [`H2Media`]): the
+/// fraction along `along` where the ray from `start` crosses the plane
+/// `n·p = w`, and the normal turned toward the start.
+pub fn plane_crossing([a, b, c, w]: [f32; 4], start: [f32; 3], along: [f32; 3]) -> Option<(f32, [f32; 3])> {
+    let d = a * start[0] + b * start[1] + c * start[2] - w;
+    let s = a * along[0] + b * along[1] + c * along[2];
+    if (d > 0.0) == (s > 0.0) || s.abs() <= d.abs() || s.abs() < 0.0001 {
+        return None;
+    }
+    let normal = if d < 0.0 { [-a, -b, -c] } else { [a, b, c] };
+    Some((-d / s, normal))
+}
+
+/// Halo 2's media planes of `fog` (the assembly's), those whose planar fog
+/// names a global material in `materials` (`media_of(path)`: whether the
+/// planar fog tag at `path` names one).
+pub fn h2_media_planes(fog: &blam_sim::scenario::scenario_fog_halo2::Halo2FogLevel, mut media_of: impl FnMut(&str) -> bool) -> H2Media {
+    let mut planes = HashMap::new();
+    let mut known: HashMap<String, bool> = HashMap::new();
+    for bsp in &fog.bsps {
+        for (cluster, c) in bsp.clusters.iter().enumerate() {
+            let designator = c.planar_fog_designator as u8;
+            if designator == 0xFF || designator & 0x80 == 0 {
+                continue;
+            }
+            let Some(plane) = bsp.fog_planes.get(usize::from(designator & 0x7F)) else { continue };
+            let Some(planar) = usize::try_from(plane.planar_fog).ok().and_then(|i| fog.planar_palette.get(i)).and_then(Option::as_ref) else { continue };
+            let path = planar.tag.path.to_ascii_lowercase();
+            let is_media = *known.entry(path.clone()).or_insert_with(|| media_of(&path));
+            if is_media {
+                let p = &plane.plane;
+                planes.insert((bsp.index, cluster as u16), [p.i, p.j, p.k, p.d]);
+            }
+        }
+    }
+    H2Media { planes }
+}
+
+/// A Halo 2 level's winds (H2-FX-AUDIT, `h2::wind`): each weather palette
+/// entry's, and the entry each cluster names (`halo2_cluster_weather`).
+#[derive(Debug)]
+pub struct H2LevelWind {
+    pub wind: crate::app::model_preview::h2::wind::H2Wind,
+    pub clusters: HashMap<(u8, u16), usize>,
 }

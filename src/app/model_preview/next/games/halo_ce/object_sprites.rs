@@ -204,7 +204,7 @@ impl Groups {
     }
 }
 
-fn effect_sprite(image: Arc<Image>, blend: FramebufferBlend, nonlinear: bool, secondary: Option<CeSecondaryDraw>, colors: [[f32; 4]; 4], corners: [[f32; 5]; 4]) -> CeObjectSprite {
+pub(in crate::app::model_preview) fn effect_sprite(image: Arc<Image>, blend: FramebufferBlend, nonlinear: bool, secondary: Option<CeSecondaryDraw>, colors: [[f32; 4]; 4], corners: [[f32; 5]; 4]) -> CeObjectSprite {
     let mode = secondary.as_ref().map_or(0, |draw| draw.anchor.shader_mode());
     CeObjectSprite { image, look: RunLook::Effect { blend, nonlinear, mode }, secondary, colors, corners }
 }
@@ -227,6 +227,35 @@ pub(in crate::app::model_preview) struct CeObjectSimulations {
     ground: Option<f32>,
     /// The lights the effects made this frame, by effect and light.
     pub frame_lights: Vec<(usize, usize, CeLight)>,
+    /// Whether a played event effect still runs after the last step
+    /// (`runs_played`): what the GL preview's `CeSlot::events_running`
+    /// holds, which keeps the view drawing ([`events_running`]).
+    pub events_running: bool,
+}
+
+/// The loads (`geometry_id`) whose played event effects still ran when an
+/// object view last stepped them: the wgpu half of `ce::draw::sprites`'
+/// `ce_events_running`, which the GL renderer's slots answer under GL.
+/// Only those running are kept, so the list stays as short as the plays.
+static EVENTS_RUNNING: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// Note whether the played event effects on the load `geometry_id` still run.
+pub(in crate::app::model_preview) fn note_events_running(geometry_id: u64, running: bool) {
+    let mut list = EVENTS_RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+    let at = list.iter().position(|id| *id == geometry_id);
+    match (at, running) {
+        (None, true) => list.push(geometry_id),
+        (Some(at), false) => {
+            list.swap_remove(at);
+        }
+        _ => {}
+    }
+}
+
+/// Whether a played event effect on the load `geometry_id` still ran when
+/// an object view last stepped it (see [`EVENTS_RUNNING`]).
+pub(in crate::app::model_preview) fn events_running(geometry_id: u64) -> bool {
+    EVENTS_RUNNING.lock().unwrap_or_else(PoisonError::into_inner).contains(&geometry_id)
 }
 
 /// A flag's first vertex and its vertices (position, normal) as they
@@ -257,6 +286,8 @@ impl CeObjectSimulations {
         self.frame_lights.clear();
         let effects = &frame.preview.ce.effects;
         if effects.is_empty() {
+            // Plays are counted per effect of the object's own: none, none played.
+            self.events_running = false;
             return None;
         }
         let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
@@ -273,6 +304,7 @@ impl CeObjectSimulations {
         let others = self.simulations.pctl.particle_count();
         let to = ce::effects::CeAdvanceTo { bones, ground, time: frame.time, load: frame.geometry_id };
         self.simulations.particles.advance(effects, &frame.ce.plays, inputs, to, others);
+        self.events_running = self.simulations.particles.runs_played(effects.len());
         self.frame_lights = self.simulations.particles.lights(effects);
         let made: Vec<CeLight> = self.frame_lights.iter().map(|(_, _, light)| light.clone()).collect();
         (!made.is_empty()).then(|| frame.ce_point_lights_with(&made))
@@ -530,6 +562,7 @@ impl CeSpriteFeed {
         let mut guard = self.lock();
         let state = &mut *guard;
         state.points = state.simulations.advance_effects(frame);
+        note_events_running(frame.geometry_id, state.simulations.events_running);
         let view = camera_view_frame(&frame.camera);
         let runs = if draws_object_sprites(frame) {
             let groups = state.simulations.groups(frame, width);
@@ -733,6 +766,139 @@ fn kind_of(look: RunLook) -> [f32; 4] {
     }
 }
 
+/// The material's part of a sprite draw's block: `kind`, then how far clip
+/// z and w move per unit away from the eye (the zsprite's
+/// `C_ZSPRITE_PARAMS` rates), from the view the stage draws.
+fn sprite_block(look: RunLook, view: &crate::app::model_preview::next::camera::View) -> Vec<u8> {
+    let eye = view.clip(view.position);
+    let ahead = view.clip(std::array::from_fn(|axis| view.position[axis] + view.forward[axis]));
+    let values = kind_of(look).into_iter().chain([0.0, ahead[2] - eye[2], ahead[3] - eye[3], 0.0]);
+    values.flat_map(f32::to_le_bytes).collect()
+}
+
+/// One part of a level's Halo CE effect scenery (CE-FX-AUDIT): the object
+/// view's `effect` program ([`SPRITE_WGSL`], `fx/eff_common.h`) for one
+/// map, look and second map, its records ([`sprite_records`], world space)
+/// from `feed`'s part `part` per view. So a level's sprites take what the
+/// object view's do: the second map over the sprite or the screen, a
+/// zsprite's depth (`effect_zsprite.vsh` with `eff_*_z.psh`, drawn when
+/// the second map is anchored `zsprite`:
+/// `rasterizer_transparent_geometry_group_draw` MCC `0x85F3B0`), a
+/// nonlinear tint, and every framebuffer blend's own factors.
+pub(in crate::app::model_preview) struct CeFedSprites {
+    entry: EntryName,
+    look: RunLook,
+    image: Arc<Image>,
+    second: Option<Arc<Image>>,
+    feed: Arc<dyn crate::app::model_preview::next::effects::material::CornerFeed>,
+    part: usize,
+    sort_offset: f32,
+    vertex: ShaderStage,
+    fragment: ShaderStage,
+}
+
+impl CeFedSprites {
+    /// `look` with `image` (and `second`) drawing `feed`'s part `part`
+    /// under `entry`, its sort key moved by `sort_offset`.
+    pub(in crate::app::model_preview) fn new(
+        entry: EntryName,
+        look: RunLook,
+        image: Arc<Image>,
+        second: Option<Arc<Image>>,
+        feed: Arc<dyn crate::app::model_preview::next::effects::material::CornerFeed>,
+        part: usize,
+        sort_offset: f32,
+    ) -> Self {
+        Self { entry, look, image, second, feed, part, sort_offset, vertex: sprite_stage("vs_sprite"), fragment: sprite_stage("fs_sprite") }
+    }
+}
+
+impl MaterialPasses for CeFedSprites {
+    fn pass(&self, entry: EntryName, _vertex: VertexKind) -> Option<PassRef> {
+        (entry == self.entry).then(|| PassRef {
+            vertex: self.vertex.id(),
+            fragment: Some(self.fragment.id()),
+            layout: particle_layout().id(),
+            interface: None,
+            state: sprite_state(self.look),
+        })
+    }
+
+    fn draw_textures(&self, entry: EntryName, _draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
+        if entry != self.entry {
+            return Vec::new();
+        }
+        let second = self.second.as_ref().map_or_else(|| solid(InterfaceTextureKind::D2, None), image_texture);
+        vec![image_texture(&self.image), second]
+    }
+
+    fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+        if entry != self.entry {
+            return Vec::new();
+        }
+        sprite_block(self.look, draw.view)
+    }
+
+    /// The part's records; a view with none gets one zero record, as the
+    /// stage's `array<Record>` binding needs at least one (its six indices
+    /// then make a triangle of no area: nothing drawn).
+    fn draw_storage(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<StorageData> {
+        if entry != self.entry {
+            return Vec::new();
+        }
+        let records = self.feed.corners(self.part, draw.view);
+        if records.bytes.len() >= RECORD_FLOATS * 4 {
+            return vec![records];
+        }
+        vec![StorageData::new(Arc::from(vec![0u8; RECORD_FLOATS * 4]))]
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        [&self.vertex, &self.fragment].into_iter().find(|stage| stage.id() == id).cloned()
+    }
+
+    fn sort_offset(&self) -> f32 {
+        self.sort_offset
+    }
+
+    /// The group's own place for `view` (`build_sprites_end`: a group sorts
+    /// from the mean of its sprites' corners, `sort bias` a quarter unit
+    /// nearer, `_rasterizer_dynamic_unlit_geometry_draw`): the mean of this
+    /// part's strip corners in the view, moved by the offset toward the eye
+    /// (a point, no plane). None while it has no sprite: its part's point.
+    fn view_sort(&self, view: &crate::app::model_preview::next::camera::View) -> Option<([f32; 3], crate::app::model_preview::next::scene::mesh::SortPlane)> {
+        let centroid = match self.feed.sort_point(self.part, view) {
+            Some(point) => point,
+            None => records_centroid(&self.feed.corners(self.part, view).bytes)?,
+        };
+        let nearer = -self.sort_offset;
+        let point = std::array::from_fn(|k| centroid[k] - view.forward[k] * nearer);
+        Some((point, crate::app::model_preview::next::scene::mesh::SortPlane::default()))
+    }
+}
+
+/// The mean of the strip corners of `bytes`' sprites ([`sprite_records`]:
+/// six records a sprite, strip corners 0, 1, 2 then 2, 1, 3), or none.
+pub(in crate::app::model_preview) fn records_centroid(bytes: &[u8]) -> Option<[f32; 3]> {
+    let sprite_bytes = 6 * RECORD_FLOATS * 4;
+    let sprites = bytes.len() / sprite_bytes;
+    if sprites == 0 {
+        return None;
+    }
+    let float = |at: usize| f32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+    let mut sum = [0.0f64; 3];
+    for sprite in 0..sprites {
+        for record in [0usize, 1, 2, 5] {
+            let at = sprite * sprite_bytes + record * RECORD_FLOATS * 4;
+            for (k, total) in sum.iter_mut().enumerate() {
+                *total += f64::from(float(at + 4 * k));
+            }
+        }
+    }
+    let count = (sprites * 4) as f64;
+    Some(sum.map(|total| (total / count) as f32))
+}
+
 /// One slot's material: whatever run the feed deals it this frame.
 pub struct CeSpriteSlot {
     slot: usize,
@@ -767,13 +933,7 @@ impl MaterialPasses for CeSpriteSlot {
 
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
         let Some((run, _)) = self.feed.run(self.slot).filter(|_| entry == self.entry) else { return Vec::new() };
-        // How clip z and w move per unit away from the eye: the zsprite's
-        // `C_ZSPRITE_PARAMS` rates, from the view the stage draws.
-        let view = draw.view;
-        let eye = view.clip(view.position);
-        let ahead = view.clip(std::array::from_fn(|axis| view.position[axis] + view.forward[axis]));
-        let values = kind_of(run.look).into_iter().chain([0.0, ahead[2] - eye[2], ahead[3] - eye[3], 0.0]);
-        values.flat_map(f32::to_le_bytes).collect()
+        sprite_block(run.look, draw.view)
     }
 
     fn draw_storage(&self, entry: EntryName, _draw: &DrawContext<'_>) -> Vec<StorageData> {
@@ -820,7 +980,7 @@ pub(in crate::app::model_preview) fn add_sprite_slots(scene: &mut Scene, entry: 
         materials.push(material);
         let start = indices.len() as u32;
         indices.extend(0..SLOT_INDICES);
-        parts.push(MeshPart { index_start: start, index_count: SLOT_INDICES, material: id, kind: PartKind::Transparent, sort: Some(SortPoint { position: [0.0; 3], farther: 0.0 }) });
+        parts.push(MeshPart { index_start: start, index_count: SLOT_INDICES, material: id, kind: PartKind::Transparent, sort: Some(SortPoint { position: [0.0; 3], farther: 0.0, plane: None }) });
     }
     // Sprites go wherever the effects take them: no bounds to cull by.
     let reach = 1.0e5;
@@ -852,7 +1012,7 @@ mod tests {
     use crate::app::model_preview::materials::TextureImage;
 
     fn image() -> Arc<Image> {
-        Arc::new(Image::Flat(TextureImage { rgba: Arc::new(vec![255; 4]), width: 1, height: 1, repeat_x: true, repeat_y: true, scale: [1.0; 2] }))
+        Arc::new(Image::Flat(TextureImage { rgba: Arc::new(vec![255; 4].into()), width: 1, height: 1, repeat_x: true, repeat_y: true, scale: [1.0; 2] }))
     }
 
     fn sprite(image: &Arc<Image>, x: f32, look: RunLook) -> CeObjectSprite {
@@ -865,6 +1025,120 @@ mod tests {
 
     const ADD: RunLook = RunLook::Effect { blend: FramebufferBlend::Add, nonlinear: false, mode: 0 };
     const OVER: RunLook = RunLook::Effect { blend: FramebufferBlend::AlphaBlend, nonlinear: false, mode: 0 };
+
+    /// A fixed set of records for [`CeFedSprites`].
+    struct FixedRecords(StorageData);
+
+    impl crate::app::model_preview::next::effects::material::CornerFeed for FixedRecords {
+        fn corners(&self, _part: usize, _view: &crate::app::model_preview::next::camera::View) -> StorageData {
+            self.0.clone()
+        }
+    }
+
+    /// CE-FX-AUDIT: a level part drawn by [`CeFedSprites`] takes the
+    /// zsprite's depth (`eff_*_z.psh`: the pixel stands `radius × green`
+    /// nearer). A white sprite half a unit behind a wall (the depth cleared
+    /// to the wall's) with radius 3 and a green second map draws in front
+    /// of it. Controls: the same sprite without the zsprite (mode 0), and
+    /// with a second map whose green is 0, draw nothing. A part with no
+    /// sprites in the view draws nothing and raises no binding error (the
+    /// build-22:07 failure: a 4-byte buffer where `array<Record>` needs 96).
+    #[test]
+    fn a_fed_zsprite_stands_nearer_by_its_radius() {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::camera::projection::DepthConvention;
+        use crate::app::model_preview::next::effects::layer::{PARTICLES, add_part, particle_stage, placeholder_mesh};
+        use crate::app::model_preview::next::effects::shader::PARTICLE_ENTRY;
+        use crate::app::model_preview::next::harness::{device, shot::shoot};
+        use crate::app::model_preview::next::stages::{ClearValues, FrameDesc, StageDesc, StageKind, TargetRef, TargetSet};
+        use blam_tags::math::RealPoint3d;
+        const SIZE: [u32; 2] = [160, 120];
+        let Some(_gpu) = device::gpu_for("a_fed_zsprite_stands_nearer_by_its_radius") else { return };
+        let view = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view(SIZE);
+        let wall: [f32; 3] = std::array::from_fn(|k| view.forward[k] * 10.0);
+        let clip = view.clip(wall);
+        let depth = clip[2] / clip[3];
+        let depth = if view.depth == DepthConvention::GlFixup { depth * 0.5 + 0.5 } else { depth };
+        let right = view_frame_of_view(&view).right;
+        let up = view_frame_of_view(&view).up;
+        let corner = |a: f32, b: f32| -> [f32; 3] { std::array::from_fn(|k| view.forward[k] * 10.5 + right[k] * a * 2.0 + up[k] * b * 2.0) };
+        let flat = |byte: u8| Arc::new(Image::Flat(TextureImage { rgba: Arc::new(vec![byte, byte, byte, 255].into()), width: 1, height: 1, repeat_x: true, repeat_y: true, scale: [1.0; 2] }));
+        let records = |radius: f32| {
+            let strip = [corner(-1.0, -1.0), corner(1.0, -1.0), corner(-1.0, 1.0), corner(1.0, 1.0)];
+            let mut out = Vec::new();
+            for k in STRIP_TRIANGLES {
+                let [a, b] = ZSPRITE_UNITS[k];
+                out.extend_from_slice(&[strip[k][0], strip[k][1], strip[k][2], 1.0, 0.5, 0.5, a, b]);
+                out.extend_from_slice(&[1.0; 4]);
+                out.extend_from_slice(&[0.0; 8]);
+                out.extend_from_slice(&[radius, 0.0, 0.0, 0.0]);
+            }
+            StorageData::new(Arc::from(out.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()))
+        };
+        let drawn_from = |mode: i32, green: u8, fed: StorageData| -> usize {
+            let mut scene = Scene::default();
+            let look = RunLook::Effect { blend: FramebufferBlend::AlphaBlend, nonlinear: false, mode };
+            let feed = Arc::new(FixedRecords(fed));
+            let material = CeFedSprites::new(PARTICLE_ENTRY, look, flat(255), Some(flat(green)), feed, 0, 0.0);
+            scene.materials.push(MaterialEntry { passes: Arc::new(material) });
+            let bounds = Aabb { min: [-20.0; 3], max: [20.0; 3] };
+            add_part(&mut scene, placeholder_mesh(6, MaterialId(0), wall, bounds), None);
+            let clear = StageDesc {
+                name: "clear",
+                kind: StageKind::Clear,
+                targets: TargetSet { color: vec![TargetRef::Ldr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+                clear: Some(ClearValues { color: Some([0.0, 0.0, 0.0, 1.0]), depth: Some(depth), stencil: Some(0) }),
+                ..StageDesc::default()
+            };
+            let mut stage = particle_stage(TargetRef::Ldr, TargetRef::Depth);
+            stage.select.tags = PARTICLES;
+            let frame = FrameDesc { targets: Vec::new(), stages: vec![clear, stage], shaders: Vec::new() };
+            let shot = shoot(&scene, &frame, &view, SIZE);
+            assert!(shot.stats.errors.is_empty(), "{:?}", shot.stats.errors);
+            shot.ldr.as_chunks::<4>().0.iter().filter(|px| px[0] > 128).count()
+        };
+        let drawn = |mode: i32, green: u8| drawn_from(mode, green, records(3.0));
+        // A view where the part has no sprites binds one zero record (the
+        // stage's storage binding needs one) and draws nothing, without error.
+        assert_eq!(drawn_from(3, 255, StorageData::new(Arc::from(Vec::new()))), 0, "an empty part draws nothing");
+        let zsprite = drawn(3, 255);
+        let plain = drawn(0, 255);
+        let flat_map = drawn(3, 0);
+        println!("zsprite {zsprite} px, without the zsprite {plain} px, green 0 {flat_map} px");
+        assert!(zsprite > 1000, "the zsprite stands in front of the wall ({zsprite} px)");
+        assert_eq!(plain, 0, "control: without the zsprite the wall hides it");
+        assert_eq!(flat_map, 0, "control: a green of 0 moves nothing");
+    }
+
+    /// A level part sorts from its sprites' corners (the group's centroid),
+    /// not its set's origin: two sprites at x = 2 and x = 6 give x = 4, and
+    /// `sort bias` (offset −0.25) puts the point a quarter unit nearer the
+    /// eye. Control: a part with no sprites keeps its part's point (none).
+    #[test]
+    fn a_fed_part_sorts_from_its_sprites_centroid() {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::effects::shader::PARTICLE_ENTRY;
+        use blam_tags::math::RealPoint3d;
+        let mut floats = Vec::new();
+        for x in [2.0, 6.0] {
+            let sprite = CeObjectSprite { image: image(), look: OVER, secondary: None, colors: [[1.0; 4]; 4], corners: [[x, -1.0, 0.0, 0.0, 0.0], [x, 1.0, 0.0, 1.0, 0.0], [x, -1.0, 2.0, 0.0, 1.0], [x, 1.0, 2.0, 1.0, 1.0]] };
+            sprite_records(&sprite, &mut floats);
+        }
+        let bytes: Vec<u8> = floats.iter().flat_map(|v| v.to_le_bytes()).collect();
+        assert_eq!(records_centroid(&bytes), Some([4.0, 0.0, 1.0]));
+        let view = FreeCamera { position: RealPoint3d { x: -5.0, y: 0.0, z: 1.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view([64, 64]);
+        let fed = |data: Vec<u8>, offset: f32| CeFedSprites::new(PARTICLE_ENTRY, OVER, image(), None, Arc::new(FixedRecords(StorageData::new(Arc::from(data)))), 0, offset);
+        let (plain, _) = fed(bytes.clone(), 0.0).view_sort(&view).expect("sprites sort from their centroid");
+        let (biased, _) = fed(bytes, -0.25).view_sort(&view).expect("sprites sort from their centroid");
+        assert!((plain[0] - 4.0).abs() < 1e-5);
+        let toward: f32 = (0..3).map(|k| (plain[k] - biased[k]) * view.forward[k]).sum();
+        assert!((toward - 0.25).abs() < 1e-5, "sort bias: a quarter unit nearer ({toward})");
+        assert!(fed(Vec::new(), 0.0).view_sort(&view).is_none(), "control: no sprites, the part's own point");
+    }
+
+    fn view_frame_of_view(view: &crate::app::model_preview::next::camera::View) -> ViewFrame {
+        crate::app::model_preview::next::effects::systems::view_frame_of(view)
+    }
 
     /// Sprites of one key make one group at the mean of their corners (a
     /// bolt's at the middle of its bounds), groups in first-seen order; the
@@ -936,6 +1210,79 @@ mod tests {
         assert_ne!(sprite_state(RunLook::Plain { additive: true }).blend, sprite_state(RunLook::Plain { additive: false }).blend);
         assert_eq!(kind_of(RunLook::Plain { additive: false })[3], 1.0);
         assert_eq!(kind_of(ADD)[0], 3.0, "add is the list's fourth");
+    }
+
+    /// The list of loads whose plays run keeps each load apart: noted
+    /// running, one load answers and another does not (the control); noted
+    /// stopped, it answers no more, and `ce_events_running` (the CE rule's
+    /// `runs_on`) asks it under wgpu.
+    #[test]
+    fn a_load_noted_running_is_answered_until_it_stops() {
+        let (load, other) = (0x51_7e_0001_u64, 0x51_7e_0002_u64);
+        assert!(!events_running(load));
+        note_events_running(load, true);
+        assert!(events_running(load));
+        assert!(crate::app::model_preview::ce::draw::ce_events_running(load), "runs_on asks the object view");
+        assert!(!events_running(other), "another load: the control");
+        note_events_running(load, true);
+        note_events_running(load, false);
+        assert!(!events_running(load), "noted twice, stopped once");
+        assert!(!crate::app::model_preview::ce::draw::ce_events_running(load));
+    }
+
+    /// With `BLAM_TEST_HCEEK`: the cyborg's held rifle's `fire bullet`,
+    /// played, keeps the view drawing under wgpu while its particles live
+    /// (the feed's bake steps the simulations and notes them), and lets it
+    /// rest once they are gone. The control: the same frames unplayed are
+    /// never running.
+    #[test]
+    fn a_played_event_keeps_the_object_view_drawing() {
+        use crate::app::model_preview::harness::kit::kit_source;
+        use crate::app::model_preview::harness::shot::{Shot, ShotOptions, shot_frame};
+        use crate::core::game::GameId;
+        let Some(source) = kit_source(GameId::HaloCe) else {
+            eprintln!("a_played_event_keeps_the_object_view_drawing: kit skipped (no Halo CE kit)");
+            return;
+        };
+        let shot = Shot { model: "characters\\cyborg\\cyborg".to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some("biped".to_owned()) };
+        let options = ShotOptions { weapon: Some("weapons\\assault rifle\\assault rifle".to_owned()), time: 10.0, ..ShotOptions::new(GameId::HaloCe) };
+        let loaded = shot_frame(&source, &shot, &options);
+        let fire = loaded
+            .data
+            .preview
+            .ce
+            .effects
+            .iter()
+            .position(|effect| effect.event.as_ref().is_some_and(|event| event.name == "firing effect: fire bullet"))
+            .expect("the held rifle's firing effect is listed");
+        // Frames a sixtieth apart from 10 s, the play from the second on;
+        // the frames each ran. The play ejects a casing
+        // (`casing h ar bullet.particle`) that lives 30 s, so the frames run
+        // 40 s, past it.
+        const STEPS: usize = 40 * 60;
+        let run = |played: bool| {
+            let feed = CeSpriteFeed::new(true);
+            let mut frame = loaded.frame.clone();
+            let mut running = Vec::new();
+            for step in 0..STEPS {
+                frame.time = 10.0 + step as f32 / 60.0;
+                if played && step == 1 {
+                    frame.ce.plays.counts[fire] = 1;
+                }
+                feed.bake(&frame, 256);
+                if events_running(frame.geometry_id) {
+                    running.push(step);
+                }
+            }
+            note_events_running(frame.geometry_id, false);
+            running
+        };
+        let unplayed = run(false);
+        assert!(unplayed.is_empty(), "unplayed, nothing runs: {unplayed:?}");
+        let played = run(true);
+        eprintln!("played: running at {} of {STEPS} frames, from {:?} to {:?}", played.len(), played.first(), played.last());
+        assert!(!played.is_empty(), "the play runs");
+        assert!(played.last().is_some_and(|last| *last < STEPS - 1), "and stops once its particles are gone");
     }
 
     /// A slot with no run answers no pass; the slots are one transparent

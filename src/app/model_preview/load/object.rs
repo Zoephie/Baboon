@@ -41,11 +41,16 @@ pub(super) fn load_object(
     let weapons_family = reader.rules().unit_weapons;
     if weapons_family {
         object.attach_unit_weapons(&mut data, &mut notes, settings);
+        // A placed object: its variant's children alone, as the game makes
+        // them (`object_create_children`, H2 MCC Sapien 0x9CB360).
+        let only = settings.variant_children.as_deref().map(|wanted| {
+            crate::app::model_preview::weapons::variants::placed_variant_index(&data.variants, wanted, data.default_variant.as_deref())
+        });
         let preview = std::sync::Arc::make_mut(&mut data.preview);
         let variants = &mut data.variants;
         let attach = |preview: &mut RenderModelPreview| {
             crate::app::model_preview::weapons::variants::attach_variant_objects(
-                reader, model, variants, preview,
+                reader, model, variants, preview, only,
             )
         };
         data.attached.extend(feature_into(

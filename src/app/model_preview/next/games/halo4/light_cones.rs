@@ -288,11 +288,21 @@ impl MaterialPasses for H4LightConeMaterial {
     }
 }
 
+/// The fan's two triangles as a list ([`cone_quad`]).
+pub const CONE_FAN: [u32; 6] = [0, 1, 2, 0, 2, 3];
+
 /// Bytes of one quad vertex ([`fog_layout`]).
 const CONE_STRIDE: usize = 32;
 
-/// The cone's quad (module doc), as two triangles of the strip, bounded by
-/// the game's sphere: `centre` ± `radius`.
+/// The cone's quad (module doc), as the two triangles of the fan the
+/// callback draws, bounded by the game's sphere: `centre` ± `radius`.
+/// `RenderCallback` draws its four vertices with primitive type 4, two
+/// primitives: a triangle fan (Ares `_primitive_type_triangle_fan`); MCC's
+/// `draw_primitive_up` (M `0x1408C99F0`) sends a two-triangle fan as the
+/// strip 0 1 3 2 (D3D11 topology 5), i.e. the triangles (0 1 2) (0 2 3).
+/// Drawn as the strip 0 1 2 3 instead, the triangles (0 1 2) (2 1 3) cross:
+/// the right half twice, the left wedge never, the user's "X" (z11_valhalla
+/// f15, shots 339 and 340).
 pub fn cone_quad(material: MaterialId, centre: [f32; 3], radius: f32) -> MeshDesc {
     let corners: [[f32; 4]; 4] = [[-0.5, 0.0, 0.0, 0.0], [0.5, 0.0, 1.0, 0.0], [0.5, 1.0, 1.0, 1.0], [-0.5, 1.0, 0.0, 1.0]];
     let mut bytes = Vec::with_capacity(4 * CONE_STRIDE);
@@ -305,9 +315,9 @@ pub fn cone_quad(material: MaterialId, centre: [f32; 3], radius: f32) -> MeshDes
     MeshDesc {
         layout: fog_layout(),
         vertices: Arc::from(bytes),
-        // The strip (0 1 2) (1 2 3) as a list.
-        indices: Arc::from([0u32, 1, 2, 2, 1, 3].as_slice()),
-        parts: vec![MeshPart { index_start: 0, index_count: 6, material, kind: PartKind::Transparent, sort: Some(SortPoint { position: centre, farther: 0.0 }) }],
+        // The fan (0 1 2) (0 2 3) as a list.
+        indices: Arc::from(CONE_FAN.as_slice()),
+        parts: vec![MeshPart { index_start: 0, index_count: 6, material, kind: PartKind::Transparent, sort: Some(SortPoint { position: centre, farther: 0.0, plane: None }) }],
         streams: Vec::new(),
         bounds: Aabb { min: [centre[0] - r, centre[1] - r, centre[2] - r], max: [centre[0] + r, centre[1] + r, centre[2] + r] },
     }
@@ -465,5 +475,41 @@ mod tests {
         assert_eq!(quad.parts[0].kind, PartKind::Transparent);
         assert_eq!(quad.parts[0].sort.as_ref().map(|s| s.position), Some([1.0, 2.0, 3.0]));
         assert_eq!(quad.bounds.min, [-4.0, -3.0, -2.0]);
+    }
+
+    /// The fan covers the quad once everywhere (`draw_primitive_up`'s type 4,
+    /// M `0x1408C99F0`): every point of a grid over −0.5..0.5 × 0..1 lies in
+    /// exactly one triangle. The control: the strip reading (0 1 2) (2 1 3),
+    /// the old indices, covers part of it twice and leaves a wedge bare (the
+    /// X of z11_valhalla's base light cones).
+    #[test]
+    fn the_cone_quad_is_covered_once() {
+        let quad = cone_quad(MaterialId(0), [0.0; 3], 1.0);
+        let corner = |i: u32| {
+            let at = i as usize * CONE_STRIDE;
+            let f = |k: usize| f32::from_le_bytes(quad.vertices[at + k * 4..at + k * 4 + 4].try_into().unwrap());
+            [f(0), f(1)]
+        };
+        let inside = |p: [f32; 2], t: &[u32]| {
+            let [a, b, c] = [corner(t[0]), corner(t[1]), corner(t[2])];
+            let side = |u: [f32; 2], v: [f32; 2]| (v[0] - u[0]) * (p[1] - u[1]) - (v[1] - u[1]) * (p[0] - u[0]);
+            let (s0, s1, s2) = (side(a, b), side(b, c), side(c, a));
+            (s0 >= 0.0 && s1 >= 0.0 && s2 >= 0.0) || (s0 <= 0.0 && s1 <= 0.0 && s2 <= 0.0)
+        };
+        let coverage = |indices: &[u32]| {
+            let mut counts = Vec::new();
+            for i in 0..20 {
+                for j in 0..20 {
+                    // Off the diagonals, so no point sits on a shared edge.
+                    let p = [-0.5 + (i as f32 + 0.37) / 20.0, (j as f32 + 0.61) / 20.0];
+                    counts.push(indices.chunks(3).filter(|t| inside(p, t)).count());
+                }
+            }
+            counts
+        };
+        assert_eq!(&*quad.indices, CONE_FAN.as_slice());
+        assert!(coverage(&quad.indices).iter().all(|&n| n == 1), "the fan covers each point once");
+        let strip = coverage(&[0, 1, 2, 2, 1, 3]);
+        assert!(strip.iter().any(|&n| n == 2) && strip.iter().any(|&n| n == 0), "the control: the strip reading double-covers and misses");
     }
 }

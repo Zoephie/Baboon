@@ -30,7 +30,7 @@ use blam_sim::scenario::scenario_lightmap_halo4::{CLEARED_VMF, Halo4Vmf, MINIMUM
 
 use super::level_frame::{ALBEDO, SHADOW_MASK_TARGET, STATIC_LIGHTING, TRANSPARENT};
 use super::materials::{H4LevelGlobals, H4Material, h4_skinned_layout};
-use super::object_frame::h4_skinned_vertices;
+use super::object_frame::{h4_skinned_vertices_with_alpha, h4_vertex_alpha};
 use super::shaders::{H4Shaders, H4Vertex};
 use crate::app::model_preview::data::{ModelPreviewLayer, RenderModelPreview, RenderModelPreviewMaterial};
 use crate::app::model_preview::gen3::shaders::{Gen3Blend, Gen3Value};
@@ -208,6 +208,9 @@ pub struct H4ObjectMeshes<'a> {
     pub spotlight: bool,
     resolve_reader: TagReader,
     resolve_caches: crate::app::model_preview::materials::ResolveCaches,
+    /// Whether each material (by shader path) takes a shield
+    /// (`gen3::shield::draws_shield`), for [`Self::shield_source`].
+    takes_shield: HashMap<String, bool>,
 }
 
 impl<'a> H4ObjectMeshes<'a> {
@@ -223,13 +226,20 @@ impl<'a> H4ObjectMeshes<'a> {
             spotlight: false,
             resolve_reader: TagReader::with_game_shaders(source, true),
             resolve_caches: crate::app::model_preview::materials::resolve_caches(source),
+            takes_shield: HashMap::new(),
         }
     }
 
     /// `model` under `regions` into `scene`: its mesh and any material not
     /// yet built, with its node frame (identity: object space).
     pub fn build(&mut self, scene: &mut Scene, model: &Halo3ObjectModel, regions: &RegionMask) -> Vec<(MeshId, [f32; 12])> {
-        match self.try_build(scene, model, regions) {
+        self.build_posed(scene, model, regions, None)
+    }
+
+    /// [`Self::build`] with the vertices posed by `pose` (skinning rows,
+    /// object space; `halo3::objects::pose_preview_vertices`).
+    pub fn build_posed(&mut self, scene: &mut Scene, model: &Halo3ObjectModel, regions: &RegionMask, pose: Option<&[[f32; 4]]>) -> Vec<(MeshId, [f32; 12])> {
+        match self.try_build(scene, model, regions, pose) {
             Ok(meshes) => meshes,
             Err(why) => {
                 self.notes.push(format!("{}: {why}", model.render_model));
@@ -300,6 +310,8 @@ impl<'a> H4ObjectMeshes<'a> {
         let subset: Vec<RenderModelPreviewMaterial> = fresh.iter().map(|&index| preview.materials[index].clone()).collect();
         let textures = crate::app::model_preview::materials::resolve_model_textures_with(&self.resolve_reader, &mut self.resolve_caches, &subset);
         for (material, resolved) in subset.iter().zip(&textures) {
+            let takes = resolved.gen3.as_ref().is_some_and(|gen3| crate::app::model_preview::gen3::shield::draws_shield(resolved.shield_only, resolved.never_shield, gen3.decal));
+            self.takes_shield.insert(material.shader_path.clone(), takes);
             let made = resolved.gen3.clone().ok_or_else(|| resolved.error.clone().unwrap_or_else(|| "no Halo 4 material".to_owned())).and_then(|gen3| {
                 let tag = self.resolve_reader.load(&material.shader_path, "material", *b"mat ").map_err(|error| error.to_string())?;
                 let shader = blam_tags::material::Material::from_tag(&tag).shader;
@@ -326,8 +338,64 @@ impl<'a> H4ObjectMeshes<'a> {
         }
     }
 
-    fn try_build(&mut self, scene: &mut Scene, model: &Halo3ObjectModel, regions: &RegionMask) -> Result<Vec<(MeshId, [f32; 12])>, String> {
+    /// The shaders its materials translate through, which a level object's
+    /// shield pass shares.
+    pub(in crate::app::model_preview) fn shaders(&mut self) -> &mut H4Shaders {
+        &mut *self.shaders
+    }
+
+    /// The shield's source on `model` under `regions` (posed by `pose`), as
+    /// Reach's (`reach::objects::ReachObjectMeshes::shield_source`): the
+    /// render parts the region mask draws whose material takes a shield
+    /// (`draws_shield`: only for shields, or not refusing them and no
+    /// decal). Builds the materials it has not seen.
+    pub(in crate::app::model_preview) fn shield_source(
+        &mut self,
+        scene: &mut Scene,
+        model: &Halo3ObjectModel,
+        regions: &RegionMask,
+        pose: Option<&[[f32; 4]]>,
+    ) -> Result<crate::app::model_preview::next::games::reach::objects::ShieldSource, String> {
         let preview = self.model(&model.render_model)?;
+        let drawn = |region: &str, permutation: &str| {
+            let Some(at) = model.regions.iter().position(|(name, _)| name.eq_ignore_ascii_case(region)) else {
+                return false;
+            };
+            let chosen = match regions.permutations.get(at) {
+                Some(Some(index)) => usize::from(*index),
+                Some(None) => return false,
+                None => 0,
+            };
+            model.regions[at].1.get(chosen).is_some_and(|name| name.eq_ignore_ascii_case(permutation))
+        };
+        let batches: Vec<_> =
+            preview.batches.iter().filter(|batch| matches!(batch.layer, ModelPreviewLayer::Render) && drawn(&batch.region_name, &batch.permutation_name)).collect();
+        let wanted: Vec<usize> = batches.iter().map(|batch| usize::from(batch.material_index)).collect();
+        self.build_materials(scene, &preview, &wanted);
+        let parts = batches
+            .iter()
+            .filter(|batch| preview.materials.get(usize::from(batch.material_index)).is_some_and(|material| self.takes_shield.get(&material.shader_path).copied().unwrap_or(false)))
+            .map(|batch| (batch.index_start, batch.index_count))
+            .collect();
+        let vertices = match pose {
+            Some(rows) => crate::app::model_preview::next::games::halo3::objects::pose_preview_vertices(&preview.vertices, rows),
+            None => preview.vertices.clone(),
+        };
+        let (min, max) = match pose {
+            Some(_) => crate::app::model_preview::next::games::halo3::objects::preview_vertex_bounds(&vertices, (preview.bounds_min, preview.bounds_max)),
+            None => (preview.bounds_min, preview.bounds_max),
+        };
+        Ok(crate::app::model_preview::next::games::reach::objects::ShieldSource { vertices, indices: preview.indices.clone(), parts, bounds: Aabb { min, max } })
+    }
+
+    fn try_build(&mut self, scene: &mut Scene, model: &Halo3ObjectModel, regions: &RegionMask, pose: Option<&[[f32; 4]]>) -> Result<Vec<(MeshId, [f32; 12])>, String> {
+        let preview = self.model(&model.render_model)?;
+        let posed = pose.map(|rows| crate::app::model_preview::next::games::halo3::objects::pose_preview_vertices(&preview.vertices, rows));
+        let source_vertices = posed.as_deref().unwrap_or(&preview.vertices);
+        let (bounds_min, bounds_max) = match &posed {
+            Some(posed) => crate::app::model_preview::next::games::halo3::objects::preview_vertex_bounds(posed, (preview.bounds_min, preview.bounds_max)),
+            None => (preview.bounds_min, preview.bounds_max),
+        };
         // A region at its chosen permutation (the first where the mask says
         // nothing of it), none where it says none (B-5's rule).
         let drawn = |region: &str, permutation: &str| {
@@ -358,7 +426,7 @@ impl<'a> H4ObjectMeshes<'a> {
                 index_count: batch.index_count,
                 material: *id,
                 kind: if *blended { PartKind::Transparent } else { PartKind::Opaque },
-                sort: batch.sort_position.map(|place| SortPoint { position: place.point, farther: 0.0 }),
+                sort: batch.sort_position.map(|place| SortPoint { position: place.point, farther: 0.0, plane: None }),
             });
         }
         if parts.is_empty() {
@@ -366,15 +434,17 @@ impl<'a> H4ObjectMeshes<'a> {
         }
         let spare = slots.saturating_sub(1);
         let mesh = MeshId(scene.meshes.len() as u32);
-        let past = preview.vertices.iter().any(|v| v.node_indices.iter().zip(v.node_weights).any(|(index, weight)| weight > 0.0 && index.max(0.0) as usize >= spare));
+        let past = source_vertices.iter().any(|v| v.node_indices.iter().zip(v.node_weights).any(|(index, weight)| weight > 0.0 && index.max(0.0) as usize >= spare));
         let (vertices, indices, parts) = if past {
-            let split = split_by_node_maps(&preview.vertices, &preview.indices, parts, spare)?;
+            let split = split_by_node_maps(source_vertices, &preview.indices, parts, spare)?;
             for (part, map) in split.maps.into_iter().enumerate() {
                 self.maps.insert((mesh.0, part as u32), map);
             }
-            (h4_skinned_vertices(&split.vertices, spare)?, split.indices, split.parts)
+            // Position w: the raw vertex colour's red (`h4_vertex_alpha`).
+            let alpha = |i: usize| split.origins.get(i).map_or(1.0, |&o| h4_vertex_alpha(&preview, o as usize));
+            (h4_skinned_vertices_with_alpha(&split.vertices, &alpha, spare)?, split.indices, split.parts)
         } else {
-            (h4_skinned_vertices(&preview.vertices, spare)?, preview.indices.clone(), parts)
+            (h4_skinned_vertices_with_alpha(source_vertices, &|i| h4_vertex_alpha(&preview, i), spare)?, preview.indices.clone(), parts)
         };
         scene.meshes.push(MeshEntry {
             desc: MeshDesc {
@@ -383,7 +453,7 @@ impl<'a> H4ObjectMeshes<'a> {
                 indices: Arc::from(indices),
                 parts,
                 streams: Vec::new(),
-                bounds: Aabb { min: preview.bounds_min, max: preview.bounds_max },
+                bounds: Aabb { min: bounds_min, max: bounds_max },
             },
         });
         Ok(vec![(mesh, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0])])

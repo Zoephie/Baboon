@@ -213,7 +213,7 @@ pub(in crate::app::model_preview) struct ModelGpuSlot {
     pub(super) uploaded_textures: Option<u64>,
     /// The GL textures `materials` bind, by the image each was made from:
     /// the slots' maps, and the DX9 passes'.
-    slot_pool: TexturePool<(usize, bool, bool), Arc<Vec<u8>>>,
+    slot_pool: TexturePool<(usize, bool, bool), Arc<crate::app::model_preview::materials::Texels>>,
     pass_pool: TexturePool<usize, Arc<crate::app::model_preview::common::image::Image>>,
     /// Halo 3's and Halo 4's lens flares of `flare_geometry`: per distinct
     /// flare, then per image, each uploaded once however many markers it is

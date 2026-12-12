@@ -38,13 +38,16 @@ use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
 use crate::app::model_preview::gen3::effects::strips::Gen3StripAt;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage};
 use crate::app::model_preview::next::camera::projection::DepthConvention;
+use crate::app::model_preview::next::games::halo2::object_decorators::{h2_decorator_set_draw, halo2_set};
 use crate::app::model_preview::next::games::halo2::object_frame::{H2ObjectScene, h2_object_scene_with};
 use crate::app::model_preview::next::games::halo3::materials::{Halo3MaterialExtras, Halo3PassLight};
+use crate::app::model_preview::next::effects::held_bloom::BloomSite;
 use crate::app::model_preview::next::games::halo3::object_features::{Halo3ObjectFeatures, halo3_featured_object_frame, halo3_frame_lights, halo3_object_particles};
 use crate::app::model_preview::next::effects::layer::EffectsLayer;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::stages::TargetRef;
 use crate::app::model_preview::common::camera::eye_position;
+use crate::app::model_preview::next::games::halo3::object_decorators::halo3_decorator_set_draw;
 use crate::app::model_preview::next::games::halo3::object_distortion::add_halo3_distortion;
 use crate::app::model_preview::next::games::halo3::object_flares::Halo3ObjectFlares;
 use crate::app::model_preview::next::games::halo3::object_frame::{Halo3ObjectScene, halo3_object_scene_with};
@@ -53,9 +56,12 @@ use crate::app::model_preview::next::games::halo3::object_screen_shaders::Halo3S
 use crate::app::model_preview::next::games::halo3::object_strips::Halo3ObjectStrips;
 use crate::app::model_preview::next::games::halo3::object_volumes::Halo3ObjectVolumes;
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
+use crate::app::model_preview::next::games::halo4::object_decorators::h4_decorator_set_draw;
 use crate::app::model_preview::next::games::halo4::object_frame::{H4CompositeSettings, H4ObjectFeatures, H4ObjectScene, h4_object_scene};
 use crate::app::model_preview::next::games::halo4::shaders::H4Shaders;
+use crate::app::model_preview::next::games::halo_ce::object_detail_objects::{ce_collection, ce_detail_set_draw};
 use crate::app::model_preview::next::games::halo_ce::object_frame::{CeObjectScene, ce_object_frame, ce_object_scene_after};
+use crate::app::model_preview::next::games::reach::object_decorators::reach_decorator_set_draw;
 use crate::app::model_preview::next::games::reach::object_features::{ObjectFeatureSwitches, ReachObjectFeatures};
 use crate::app::model_preview::next::games::reach::object_frame::{ReachCompositeSettings, ReachObjectScene, reach_object_scene};
 use crate::app::model_preview::next::games::reach::object_screen_shaders::ReachScreenShaders;
@@ -271,13 +277,23 @@ fn game_draw(source: Option<&TagSource>, frame: &ModelGpuFrame, previous: &[Arc<
     let depth = DepthConvention::GlFixup;
     let draw: Result<Arc<dyn ObjectDraw>, String> = match route(&frame.preview) {
         ObjectRoute::Plain => return None,
+        // A Halo CE detail object collection opened on its own
+        // (`object_detail_objects`).
+        ObjectRoute::HaloCe if ce_collection(frame).is_some() => ce_detail_set_draw(source, frame)?.map(|draw| Arc::new(draw) as Arc<dyn ObjectDraw>),
         ObjectRoute::HaloCe => {
             let before = previous.iter().find_map(|draw| draw.as_any().downcast_ref::<CeDraw>()).map(|draw| &draw.built);
             ce_object_scene_after(frame, before).map(|built| Arc::new(CeDraw { built }) as Arc<dyn ObjectDraw>)
         }
+        // A Halo 2 decorator set opened on its own (`object_decorators`).
+        ObjectRoute::Halo2 if halo2_set(frame).is_some() => h2_decorator_set_draw(source, frame)?.map(|draw| Arc::new(draw) as Arc<dyn ObjectDraw>),
         ObjectRoute::Halo2 => h2_object_scene_with(frame, source).map(|built| Arc::new(H2Draw { built }) as Arc<dyn ObjectDraw>),
         ObjectRoute::Halo3 => {
             let source = source?;
+            // A Halo 3 or ODST decorator set opened on its own: its patch,
+            // as the level draws a set's groups (`object_decorators`).
+            if let Some(built) = halo3_decorator_set_draw(source, frame) {
+                return Some(built.map(|draw| Arc::new(draw) as Arc<dyn ObjectDraw>));
+            }
             let mut shaders = Halo3Shaders::new(source);
             let extras = Halo3MaterialExtras::FEATURED;
             halo3_object_scene_with(source, frame, &mut shaders, depth, extras).map(|mut built| {
@@ -310,6 +326,10 @@ fn game_draw(source: Option<&TagSource>, frame: &ModelGpuFrame, previous: &[Arc<
         }
         ObjectRoute::Reach => {
             let source = source?;
+            // A Reach decorator set opened on its own (`object_decorators`).
+            if let Some(built) = reach_decorator_set_draw(source, frame) {
+                return Some(built.map(|draw| Arc::new(draw) as Arc<dyn ObjectDraw>));
+            }
             let mut shaders = ReachShaders::new(source);
             let screen = Gen3ScreenSettings::default();
             reach_object_scene(source, frame, &mut shaders, depth).map(|mut built| {
@@ -326,6 +346,10 @@ fn game_draw(source: Option<&TagSource>, frame: &ModelGpuFrame, previous: &[Arc<
         }
         ObjectRoute::Halo4 => {
             let source = source?;
+            // A Halo 4 decorator set opened on its own (`object_decorators`).
+            if let Some(built) = h4_decorator_set_draw(source, frame) {
+                return Some(built.map(|draw| Arc::new(draw) as Arc<dyn ObjectDraw>));
+            }
             let mut shaders = H4Shaders::new(source);
             let grading = frame.preview.h4.color_grading.as_ref().and_then(|(image, ..)| match &**image {
                 Image::Volume { width, height, depth, .. } => Some([*width, *height, *depth]),
@@ -361,6 +385,20 @@ struct Halo3Draw {
     /// The screen effects' composite settings and blur, sampled each bake.
     screen: Halo3ScreenEffects,
 }
+
+/// Each game frame's bloom chains, which a snapshot builds once and holds
+/// (`effects::held_bloom`, GL's `held_bloom`). Halo 3's, Reach's and Halo
+/// 4's composites read the bloom by its size at their own place (WGSL
+/// `bloom_at`, a linear sampler), so a tile takes it for each pixel; Halo
+/// 2's composite and Halo 4's hologram combine are translated shaders,
+/// whose reads keep the chain's size.
+const HALO3_BLOOM: &[BloomSite] = &[BloomSite { key: "halo3 bloom", is_chain: crate::app::model_preview::next::games::halo3::object_features::is_bloom_stage, per_pixel: true }];
+const REACH_BLOOM: &[BloomSite] = &[BloomSite { key: "reach bloom", is_chain: crate::app::model_preview::next::games::reach::level_frame::is_bloom_stage, per_pixel: true }];
+const H4_BLOOM: &[BloomSite] = &[
+    BloomSite { key: "halo4 bloom", is_chain: crate::app::model_preview::next::games::halo4::bloom::is_bloom_stage, per_pixel: true },
+    BloomSite { key: "halo4 hologram bloom", is_chain: crate::app::model_preview::next::games::halo4::object_holograms::is_hologram_bloom_stage, per_pixel: false },
+];
+const H2_BLOOM: &[BloomSite] = &[BloomSite { key: "halo2 bloom", is_chain: crate::app::model_preview::next::games::halo2::object_screen::is_bloom_build_stage, per_pixel: false }];
 
 /// The view size particle sets are attached at.
 const PARTICLE_VIEW_SIZE: [u32; 2] = [1024, 768];
@@ -436,6 +474,9 @@ impl ObjectDraw for Halo3Draw {
         let Some(flares) = &self.flares else { return Vec::new() };
         flares.frame_pass(&self.frame_desc(frame, size)).into_iter().collect()
     }
+    fn bloom_sites(&self) -> &'static [BloomSite] {
+        HALO3_BLOOM
+    }
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -478,6 +519,9 @@ impl ObjectDraw for ReachDraw {
     fn frame_passes(&self, frame: &ModelGpuFrame, size: [u32; 2]) -> Vec<(usize, Arc<dyn FramePass>)> {
         self.features.frame_passes(&self.frame_desc(frame, size))
     }
+    fn bloom_sites(&self) -> &'static [BloomSite] {
+        REACH_BLOOM
+    }
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -515,6 +559,9 @@ impl ObjectDraw for H4Draw {
     fn frame_passes(&self, frame: &ModelGpuFrame, _size: [u32; 2]) -> Vec<(usize, Arc<dyn FramePass>)> {
         self.built.frame_passes(frame.background)
     }
+    fn bloom_sites(&self) -> &'static [BloomSite] {
+        H4_BLOOM
+    }
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -544,6 +591,9 @@ impl ObjectDraw for H2Draw {
     }
     fn frame_desc(&self, frame: &ModelGpuFrame, size: [u32; 2]) -> FrameDesc {
         self.built.frame_desc_sized(frame, size)
+    }
+    fn bloom_sites(&self) -> &'static [BloomSite] {
+        H2_BLOOM
     }
     fn as_any(&self) -> &dyn std::any::Any {
         self

@@ -117,10 +117,7 @@ fn every_transparent_shader_links_with_its_stage() {
                 tag.root(),
                 **group,
                 &mut |_, kind| match kind {
-                    SamplerKind::Cube => Some(Arc::new(Image::Cube {
-                        size: 1,
-                        faces: std::array::from_fn(|_| vec![0; 4]),
-                    })),
+                    SamplerKind::Cube => Some(Arc::new(Image::cube_of(1, std::array::from_fn(|_| vec![0; 4])))),
                     SamplerKind::Volume => None,
                     SamplerKind::Texture2D => Some(flat(WHITE)),
                 },

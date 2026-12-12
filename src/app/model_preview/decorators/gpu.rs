@@ -597,7 +597,7 @@ fn lod_constants(set: &DecoratorSet) -> [f32; 4] {
 /// The light a level's lightmap would bake into a decorator, which the
 /// preview's own probe stands in for: the game's bake reads the lightmap's
 /// probe toward its dominant light.
-fn baked_light() -> [f32; 3] {
+pub(in crate::app::model_preview) fn baked_light() -> [f32; 3] {
     let (direction, _, _) = dominant_light(&DEFAULT_PROBE);
     let basis = sh_eval_direction([direction[0], direction[1], direction[2]]);
     DEFAULT_PROBE.map(|channel| {
@@ -612,7 +612,7 @@ fn baked_light() -> [f32; 3] {
 
 /// A placement's baked colour: its tint leaning toward the ground by its
 /// ground tint, lit.
-fn placement_light(placement: &Placement, light: [f32; 3]) -> [f32; 3] {
+pub(in crate::app::model_preview) fn placement_light(placement: &Placement, light: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|channel| {
         let tint = placement.tint[channel]
             + (GROUND[channel] - placement.tint[channel]) * placement.ground_tint;

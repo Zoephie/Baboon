@@ -586,21 +586,41 @@ pub fn signed_texture(image: &Arc<crate::app::model_preview::common::image::Imag
     let address = Arc::as_ptr(image) as usize;
     let key = crate::app::model_preview::next::cache::textures::TextureKey::new(&format!("<halo2 signed image {address:x}>"), 0);
     let sampler = SamplerState::wrap();
-    let top: Vec<[i8; 2]> = flat.rgba[..flat.width * flat.height * 4].chunks(4).map(|px| [px[0].wrapping_sub(128) as i8, px[1].wrapping_sub(128) as i8]).collect();
-    Some(MaterialTexture { key, sampler, source: Arc::new(SignedSource { top, width: flat.width, height: flat.height, _image: Arc::clone(image) }) })
+    // H4-WARTHOG: the top is read when the texture is made, from the
+    // bitmap's own top level at full size where its decode came from one
+    // (its stored blocks, decoded signed), else from the decode.
+    let blocks = crate::app::model_preview::gen3::materials::stored_blocks(image).filter(|blocks| !blocks.cube);
+    Some(MaterialTexture { key, sampler, source: Arc::new(SignedSource { blocks, _image: Arc::clone(image) }) })
 }
 
-/// [`signed_texture`]'s pixels.
+/// [`signed_texture`]'s pixels, read when the texture is made.
 struct SignedSource {
-    top: Vec<[i8; 2]>,
-    width: usize,
-    height: usize,
+    /// The bitmap's stored blocks, where the decode came from one.
+    blocks: Option<Arc<crate::app::model_preview::gen3::materials::StoredBlocks>>,
     /// The image the key names by address, held so the address stays its
     /// own: a flipbook decodes its images one after another, and with each
     /// dropped once converted the next took its address, so every image
     /// shared one key and the cache bound the first for all (F16: the
     /// ripples stood still in the app).
     _image: Arc<crate::app::model_preview::common::image::Image>,
+}
+
+impl SignedSource {
+    /// The top level as signed pairs, and its size.
+    fn top(&self) -> Result<(Vec<[i8; 2]>, usize, usize), String> {
+        use crate::app::model_preview::common::image::{Image, ImageTexels};
+        use crate::app::model_preview::next::cache::textures::OwnedTexture;
+        if let Some(blocks) = &self.blocks
+            && let OwnedTexture::Raw { bytes, width, height, .. } = blocks.viewed_as(ImageTexels::Signed).load()?
+        {
+            let (width, height) = (width as usize, height as usize);
+            let top = bytes.get(..width * height * 4).ok_or("a signed map short of its top")?;
+            return Ok((top.chunks(4).map(|px| [px[0] as i8, px[1] as i8]).collect(), width, height));
+        }
+        let Image::Flat(flat) = &*self._image else { return Err("a signed map that is not flat".to_owned()) };
+        let top = flat.rgba[..flat.width * flat.height * 4].chunks(4).map(|px| [px[0].wrapping_sub(128) as i8, px[1].wrapping_sub(128) as i8]).collect();
+        Ok((top, flat.width, flat.height))
+    }
 }
 
 /// Every level of a signed two-channel image from `top`, box filtered, as
@@ -643,12 +663,13 @@ pub fn signed_chain(top: &[[i8; 2]], width: usize, height: usize) -> (Vec<u8>, u
 impl crate::app::model_preview::next::cache::textures::TextureSource for SignedSource {
     fn load(&self) -> Result<crate::app::model_preview::next::cache::textures::OwnedTexture, String> {
         use crate::app::model_preview::next::cache::textures::OwnedTexture;
-        let (bytes, mips) = signed_chain(&self.top, self.width, self.height);
+        let (top, width, height) = self.top()?;
+        let (bytes, mips) = signed_chain(&top, width, height);
         Ok(OwnedTexture::Raw {
             format: wgpu::TextureFormat::Rgba8Snorm,
             kind: crate::app::model_preview::next::gpu::TextureKind::D2,
-            width: self.width as u32,
-            height: self.height as u32,
+            width: width as u32,
+            height: height as u32,
             mips,
             order: blam_tags::bitmap::SubresourceOrder::ChainMajor,
             bytes,

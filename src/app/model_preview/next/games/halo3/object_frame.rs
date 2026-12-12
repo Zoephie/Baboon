@@ -499,7 +499,7 @@ pub(in crate::app::model_preview) fn halo3_object_scene_with(
             index_count: batch.index_count,
             material: drawn,
             kind: if blended { PartKind::Transparent } else { PartKind::Opaque },
-            sort: batch.sort_position.map(|place| SortPoint { position: place.point, farther: place.farther }),
+            sort: batch.sort_position.map(|place| SortPoint { position: place.point, farther: place.farther, plane: None }),
         });
     }
     if left_out > 0 {
@@ -888,7 +888,13 @@ impl<'a> Halo3ObjectMeshes<'a> {
     /// `model` under `regions` into `scene`: its mesh and any material not
     /// yet built; the mesh with its node frame (none when nothing draws).
     pub fn build(&mut self, scene: &mut Scene, model: &Halo3ObjectModel, regions: &RegionMask) -> Vec<(MeshId, [f32; 12])> {
-        match self.try_build(scene, model, regions) {
+        self.build_posed(scene, model, regions, None)
+    }
+
+    /// [`Self::build`] with the vertices posed by `pose` (skinning rows,
+    /// object space; `objects::pose_preview_vertices`) in meshes of their own.
+    pub fn build_posed(&mut self, scene: &mut Scene, model: &Halo3ObjectModel, regions: &RegionMask, pose: Option<&[[f32; 4]]>) -> Vec<(MeshId, [f32; 12])> {
+        match self.try_build(scene, model, regions, pose) {
             Ok(meshes) => meshes,
             Err(why) => {
                 self.notes.push(format!("{}: {why}", model.render_model));
@@ -1000,10 +1006,18 @@ impl<'a> Halo3ObjectMeshes<'a> {
         self.stats.materials += started.elapsed();
     }
 
-    fn try_build(&mut self, scene: &mut Scene, model: &Halo3ObjectModel, regions: &RegionMask) -> Result<Vec<(MeshId, [f32; 12])>, String> {
+    fn try_build(&mut self, scene: &mut Scene, model: &Halo3ObjectModel, regions: &RegionMask, pose: Option<&[[f32; 4]]>) -> Result<Vec<(MeshId, [f32; 12])>, String> {
         self.stats.builds += 1;
         let loaded = self.model(&model.render_model)?;
         let preview = &*loaded.preview;
+        let (vertices, bounds) = match pose {
+            Some(rows) => {
+                let posed = super::objects::pose_preview_vertices(&preview.vertices, rows);
+                let (min, max) = super::objects::preview_vertex_bounds(&posed, (preview.bounds_min, preview.bounds_max));
+                (Arc::from(skinned_vertices(&posed, DEFAULT_NODE_SLOTS - 1)?), Aabb { min, max })
+            }
+            None => (Arc::clone(&loaded.vertices), Aabb { min: preview.bounds_min, max: preview.bounds_max }),
+        };
         // The batches the mask draws: a region at its chosen permutation (the
         // first where the mask says nothing of it), none where it says none.
         let drawn = |region: &str, permutation: &str| {
@@ -1041,7 +1055,7 @@ impl<'a> Halo3ObjectMeshes<'a> {
                 index_count: batch.index_count,
                 material: id,
                 kind: if blended { PartKind::Transparent } else { PartKind::Opaque },
-                sort: batch.sort_position.map(|place| SortPoint { position: place.point, farther: place.farther }),
+                sort: batch.sort_position.map(|place| SortPoint { position: place.point, farther: place.farther, plane: None }),
             };
             if colored { colored_parts.push(part) } else { parts.push(part) }
         }
@@ -1053,11 +1067,11 @@ impl<'a> Halo3ObjectMeshes<'a> {
             scene.meshes.push(MeshEntry {
                 desc: MeshDesc {
                     layout: skinned_layout(),
-                    vertices: Arc::clone(&loaded.vertices),
+                    vertices: Arc::clone(&vertices),
                     indices: Arc::clone(&loaded.indices),
                     parts,
                     streams,
-                    bounds: Aabb { min: preview.bounds_min, max: preview.bounds_max },
+                    bounds,
                 },
             });
             meshes.push((MeshId(scene.meshes.len() as u32 - 1), IDENTITY_FRAME));

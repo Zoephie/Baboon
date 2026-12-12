@@ -804,6 +804,9 @@ impl ReachPatchyFog {
         // The triangle's sort point is its instance's origin (no part sort
         // point): the world origin.
         let mut sorted = ViewSorted::new(material, [0.0; 3], distance);
+        // Queued with its plane (`queue_patchy_fog`, MCC `0x18026EFEC`:
+        // `n = −forward`, radius `Transparent sort distance`).
+        sorted.plane = true;
         sorted.layer = Some(layer);
         sorted.entry = Some(SortedEntry { sorted: TRANSPARENT, own: PATCHY_APPLY });
         let sort = Arc::new(sorted);

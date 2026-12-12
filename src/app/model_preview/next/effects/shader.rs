@@ -41,7 +41,7 @@
 use std::sync::{Arc, LazyLock};
 
 use crate::app::model_preview::common::image::ImageTexels;
-use crate::app::model_preview::gen3::pipeline::probe_particle_light;
+use crate::app::model_preview::gen3::pipeline::probe_of_lighting;
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
@@ -268,7 +268,8 @@ pub(in crate::app::model_preview) fn particle_block_with_fog(
     let [add_r, add_g, add_b] = look.add_at(stops, illum);
     let [tint_r, tint_g, tint_b] = constants.tint;
     let [scale, offset] = contrast.unwrap_or([0.0; 2]);
-    let light = probe_particle_light();
+    // The effect's lightprobe (its object's sample in a Reach level).
+    let light = probe_of_lighting(lighting);
     let row = |v: [f32; 3]| [v[0], v[1], v[2], 0.0];
     let frame = super::systems::view_frame_of(view);
     let [inverse_width, inverse_height, pixels_per_unit] = screen_constants(view);

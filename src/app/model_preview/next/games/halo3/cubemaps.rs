@@ -109,11 +109,12 @@ impl Halo3Cubemaps {
         CubemapChoice::Bitmap { path: r.path.clone(), image: u32::from(index) }
     }
 
-    /// The texture key a choice loads under.
-    pub fn texture_key(choice: &CubemapChoice) -> TextureKey {
+    /// The texture key a choice loads under, from the tags under `root`
+    /// (another kit's tags of the same path are another texture).
+    pub fn texture_key(root: &std::path::Path, choice: &CubemapChoice) -> TextureKey {
         match choice {
-            CubemapChoice::Bitmap { path, image } => TextureKey::new(path, *image),
-            CubemapChoice::Default => TextureKey::new(DEFAULT_DYNAMIC_CUBE_MAP, 0),
+            CubemapChoice::Bitmap { path, image } => TextureKey::in_source(root, path, *image),
+            CubemapChoice::Default => TextureKey::in_source(root, DEFAULT_DYNAMIC_CUBE_MAP, 0),
         }
     }
 }
@@ -191,9 +192,14 @@ impl TextureSource for CubemapSource {
             CubemapChoice::Bitmap { path, image } => (path.as_str(), *image),
             CubemapChoice::Default => (DEFAULT_DYNAMIC_CUBE_MAP, 0),
         };
-        let mut provider =
-            crate::app::model_preview::next::level::provider::SourceProvider::loose(&self.tags_root, self.game, &self.definitions_root);
-        let tag = provider.read_tag("bitmap", path).map_err(|e| e.to_string())?;
+        // Read once for every cube of the bitmap a burst decodes (TAG-LOAD W1):
+        // Reach's 30_settlement read its cubemaps bitmap 20 times.
+        let source = crate::core::source::TagSource::LooseFolder {
+            root: self.tags_root.clone(),
+            game: Some(self.game),
+            definitions_root: self.definitions_root.clone(),
+        };
+        let tag = crate::app::model_preview::next::cache::burst_tags::bitmap_tag(&source, path)?;
         cubemap_texture(&tag, image)
     }
 }
@@ -221,7 +227,8 @@ mod tests {
         assert_eq!(c.resolve(1, Some(0)), CubemapChoice::Default, "no bitmap on the BSP");
         assert_eq!(c.resolve(5, Some(0)), CubemapChoice::Default, "a BSP not loaded");
         assert_eq!(c.resolve(2, Some(9)), CubemapChoice::Bitmap { path: "a_002_cubemaps".into(), image: 9 }, "an unread count accepts it");
-        assert_eq!(Halo3Cubemaps::texture_key(&CubemapChoice::Default).tag.as_ref(), DEFAULT_DYNAMIC_CUBE_MAP);
+        let root = std::path::Path::new("/halo3/tags");
+        assert_eq!(Halo3Cubemaps::texture_key(root, &CubemapChoice::Default).tag.as_ref(), DEFAULT_DYNAMIC_CUBE_MAP);
     }
 
     #[test]

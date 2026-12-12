@@ -302,6 +302,31 @@ pub mod entries {
     /// Render layer 17, `selfibloomination` (template layer `bloom`): the
     /// passes that write the frame's alpha the bloom blooms (`F`).
     pub const SELFIBLOOMINATION: EntryName = EntryName("h2 selfibloomination");
+
+    /// A hologram group's layers (H2-HOLO): `render_hologram_group` (MCC
+    /// tool `0x8E0040`, the `hologram group #%d` node's draw) draws render
+    /// layers 1, 3, 8, 7, 2, 16, 15 and 21 of its objects alone, each
+    /// world entry's pass under its group twin, in that order.
+    pub const HOLOGRAM_GROUP: [(EntryName, EntryName); 7] = [
+        (EntryName("h2 texaccum"), EntryName("h2 hologram group texaccum")),
+        (EntryName("h2 object lightmap"), EntryName("h2 hologram group lightmap")),
+        (EntryName("h2 environment"), EntryName("h2 hologram group environment")),
+        (EntryName("h2 self-illumination"), EntryName("h2 hologram group self-illumination")),
+        (EntryName("h2 overlay"), EntryName("h2 hologram group overlay")),
+        (EntryName("h2 transparent"), EntryName("h2 hologram group transparent")),
+        (EntryName("h2 hologram"), EntryName("h2 hologram group hologram")),
+    ];
+
+    /// The entry an object in a hologram group draws `entry`'s pass under:
+    /// its group twin; render layer 17 (`selfibloomination`) as the world's,
+    /// which `render_scene` draws for every group after the transparents;
+    /// `None` for a layer the group does not draw (light albedo, `sh prt`).
+    pub fn hologram_group_entry(entry: EntryName) -> Option<EntryName> {
+        if entry == SELFIBLOOMINATION {
+            return Some(entry);
+        }
+        HOLOGRAM_GROUP.iter().find(|(world, _)| *world == entry).map(|(_, group)| *group)
+    }
 }
 
 /// What the level frame draws beyond its fixed passes.
@@ -326,11 +351,14 @@ pub struct H2LevelOptions {
     /// (`[inferred]`: with the transparents, steps 20–22; their order inside
     /// them is not traced).
     pub particles: bool,
+    /// Some object is in a hologram group (H2-HOLO): the frame copy and
+    /// [`entries::HOLOGRAM_GROUP`]'s stages draw before `h2 transparent`.
+    pub holograms: bool,
 }
 
 impl Default for H2LevelOptions {
     fn default() -> Self {
-        Self { world: true, sky: true, atmospheric_fog: false, sky_fog: false, bloom: true, sky_instance: None, particles: false }
+        Self { world: true, sky: true, atmospheric_fog: false, sky_fog: false, bloom: true, sky_instance: None, particles: false, holograms: false }
     }
 }
 
@@ -437,13 +465,24 @@ pub fn h2_level_frame(view: &View, screen: u32, clear: [f32; 3], options: H2Leve
             select: Select { tags: DrawableTags::WATER, pass: PassFilter::All },
             ..world("h2 water", entries::WATER, TargetRef::Ldr, PassFilter::All, DrawOrder::BackToFront)
         });
-        stages.push(world("h2 transparent", shared("transparent"), TargetRef::Ldr, PassFilter::Transparent, DrawOrder::BackToFront));
+        if options.holograms {
+            stages.extend(hologram_group_stages(&world));
+        }
         if options.particles {
-            // The particles read the frame copy for frame distortion (W3; the
-            // game copies before each such system, `sub_915630`: one copy is
-            // the deviation).
+            // H2-FX-AUDIT: the particles are nodes of the one transparent
+            // list (`sub_815E80` → `sub_B2DBA0`, type 3, sorted with the rest
+            // by `sub_8E0190`), so they draw in the transparent stage (their
+            // materials answer its entry, `halo2_compose`). They read the
+            // frame copy for frame distortion (W3; the game copies before
+            // each such system, `sub_915630`: one copy before the list is the
+            // deviation).
             stages.push(crate::app::model_preview::next::effects::distortion::frame_copy_stage(TargetRef::Ldr, FRAME_COPY_TARGET));
-            stages.push(crate::app::model_preview::next::effects::layer::particle_stage(TargetRef::Ldr, TargetRef::Depth));
+            stages.push(StageDesc {
+                select: Select { tags: WORLD.union(DrawableTags::PARTICLES), pass: PassFilter::Transparent },
+                ..world("h2 transparent", shared("transparent"), TargetRef::Ldr, PassFilter::Transparent, DrawOrder::BackToFront)
+            });
+        } else {
+            stages.push(world("h2 transparent", shared("transparent"), TargetRef::Ldr, PassFilter::Transparent, DrawOrder::BackToFront));
         }
     }
     let resolve = || StageDesc { name: "resolve", kind: StageKind::Copy { from: TargetRef::Ldr.index(), to: RESOLVED_TARGET.index() }, ..StageDesc::default() };
@@ -460,6 +499,30 @@ pub fn h2_level_frame(view: &View, screen: u32, clear: [f32; 3], options: H2Leve
     stages.push(resolve());
     stages.push(screen_pass(entries::GAMMA, TargetRef::Ldr, false));
     FrameDesc { targets: h2_level_targets(view.size), stages, shaders: vec![z_target] }
+}
+
+/// The hologram groups' stages (H2-HOLO), given the frame's world stage
+/// maker. `render_hologram_group` (MCC tool `0x8E0040`) first copies the
+/// frame (`sub_B0A820`: the `GLOBAL active camo` texture its layer-21 pass
+/// reads, the background behind the object), then draws its objects' render
+/// layers 1, 3, 8, 7, 2, 16, 15 and 21 (`sub_8D9B20`). An object in a group
+/// draws in no other layer, so its own shaders draw here, over the copy that
+/// holds what is behind it, and its hologram shader's pass blends that
+/// copy back over them. `[deviation]`: the game sorts each group among the
+/// transparents by its distance (a node of type 3 in the transparent list,
+/// `sub_8E0AE0`); every group draws here before them, together; and the
+/// planar fog layer (16) is not drawn in the group.
+fn hologram_group_stages(world: &dyn Fn(&'static str, EntryName, TargetRef, PassFilter, DrawOrder) -> StageDesc) -> Vec<StageDesc> {
+    let mut stages = vec![StageDesc { name: "hologram frame copy", kind: StageKind::Copy { from: TargetRef::Ldr.index(), to: FRAME_COPY_TARGET.index() }, ..StageDesc::default() }];
+    for (world_entry, entry) in entries::HOLOGRAM_GROUP {
+        let (target, filter) = match world_entry.0 {
+            "h2 texaccum" => (TEXACCUM_TARGET, PassFilter::Opaque),
+            "h2 transparent" => (TargetRef::Ldr, PassFilter::Transparent),
+            _ => (TargetRef::Ldr, PassFilter::Opaque),
+        };
+        stages.push(world(entry.0, entry, target, filter, DrawOrder::BackToFront));
+    }
+    stages
 }
 
 /// The object frame's layer called `name` (its entry minus `h2 `).
@@ -673,18 +736,47 @@ mod tests {
 
     /// With the sky's instance named, the sky stage draws it alone from the
     /// frame's view; without, it draws the frame's culled set (the control).
-    /// Effect scenery's particles (W11) draw right after the transparents,
-    /// reading a copy of the frame made just before them; the control: off
-    /// by default, neither stage is in the frame.
+    /// H2-FX-AUDIT: effect scenery's particles draw in the one transparent
+    /// stage, sorted with the level's transparents, reading a copy of the
+    /// frame made just before it; no stage of their own. The control: off by
+    /// default, the stage selects no particles and there is no copy.
     #[test]
-    fn the_particles_follow_the_transparents() {
+    fn the_particles_sort_with_the_transparents() {
         let desc = frame(H2LevelOptions { particles: true, ..H2LevelOptions::default() });
         let at = |name: &str| desc.stages.iter().position(|stage| stage.name == name);
         let transparent = at("h2 transparent").expect("transparent stage");
-        assert_eq!(at("fx frame copy"), Some(transparent + 1));
-        assert_eq!(at("particles"), Some(transparent + 2));
+        assert_eq!(at("fx frame copy"), Some(transparent - 1));
+        assert!(at("particles").is_none(), "no stage of their own");
+        assert!(desc.stages[transparent].select.tags.intersects(DrawableTags::PARTICLES));
         let plain = frame(H2LevelOptions::default());
         assert!(!plain.stages.iter().any(|stage| stage.name == "particles" || stage.name == "fx frame copy"));
+        let plain_transparent = plain.stages.iter().find(|stage| stage.name == "h2 transparent").expect("transparent stage");
+        assert!(!plain_transparent.select.tags.intersects(DrawableTags::PARTICLES), "control: no particles selected");
+    }
+
+    /// H2-HOLO: a hologram group copies the frame, then draws its layers in
+    /// `render_hologram_group`'s order (texaccum into its target, the
+    /// hologram layer last), all before the transparents; the control: with
+    /// no hologram object, no group stage and no extra copy.
+    #[test]
+    fn hologram_groups_copy_the_frame_then_draw_their_layers() {
+        let desc = frame(H2LevelOptions { holograms: true, ..H2LevelOptions::default() });
+        let at = |name: &str| desc.stages.iter().position(|stage| stage.name == name);
+        let copy = at("hologram frame copy").expect("the group's frame copy");
+        let order: Vec<usize> = entries::HOLOGRAM_GROUP.iter().map(|(_, entry)| at(entry.0).unwrap_or_else(|| panic!("no stage {}", entry.0))).collect();
+        assert_eq!(order, (copy + 1..copy + 1 + entries::HOLOGRAM_GROUP.len()).collect::<Vec<_>>(), "in the group's order, right after its copy");
+        assert!(at("h2 water").unwrap() < copy && *order.last().unwrap() < at("h2 transparent").unwrap());
+        let texaccum = &desc.stages[order[0]];
+        assert_eq!(texaccum.targets.color, vec![TEXACCUM_TARGET]);
+        assert!(matches!(desc.stages[copy].kind, StageKind::Copy { to, .. } if to == FRAME_COPY_TARGET.index()));
+        // Each world layer's pass draws under its twin; light albedo and
+        // PRT are not group layers; layer 17 stays the world's.
+        assert_eq!(entries::hologram_group_entry(EntryName("h2 object lightmap")), Some(EntryName("h2 hologram group lightmap")));
+        assert_eq!(entries::hologram_group_entry(EntryName("h2 prt")), None);
+        assert_eq!(entries::hologram_group_entry(EntryName("h2 light albedo")), None);
+        assert_eq!(entries::hologram_group_entry(entries::SELFIBLOOMINATION), Some(entries::SELFIBLOOMINATION));
+        let plain = frame(H2LevelOptions::default());
+        assert!(!plain.stages.iter().any(|stage| stage.name == "hologram frame copy" || stage.name.starts_with("h2 hologram group")));
     }
 
     #[test]
@@ -832,7 +924,7 @@ mod tests {
             ..Scene::default()
         };
         let view = FreeCamera::default().view(size);
-        let options = H2LevelOptions { world: false, sky: false, atmospheric_fog: false, sky_fog: false, bloom: false, sky_instance: None, particles: false };
+        let options = H2LevelOptions { world: false, sky: false, atmospheric_fog: false, sky_fog: false, bloom: false, sky_instance: None, particles: false, holograms: false };
         let grey = 0.5f32;
         let desc = h2_level_frame(&view, 0, [grey; 3], options, z_target_stage(0.01, 1024.0, 0.01));
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
@@ -862,4 +954,10 @@ mod tests {
         let dark = control.ldr[0];
         assert!(dark.abs_diff(64) <= 2, "a gamma of 2 squares 0.5: {dark}");
     }
+}
+
+/// The transparent stage's entry (the object frame's `transparent` layer),
+/// which the level's particles answer (H2-FX-AUDIT).
+pub fn transparent_entry() -> EntryName {
+    super::object_frame::layer_entry(layer_named("transparent"), None).expect("an object frame layer")
 }

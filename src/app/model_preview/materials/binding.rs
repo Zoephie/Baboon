@@ -1,11 +1,7 @@
 //! Binding a slot to its bitmap: parameters, values and the bitmap cache.
 
-use crate::app::{
-    model_preview::{materials::{ResolveCaches, TextureImage}, load::TagReader},
-    browser::decode_thumbnail,
-};
+use crate::app::model_preview::{materials::{ResolveCaches, TextureImage}, load::TagReader};
 use super::gen3_xform;
-use super::slots::MAX_TEXTURE_EDGE;
 use blam_tags::render_method::{
     BitmapAddressMode, ParameterSource, RenderMethod, RenderMethodParameter, ResolvedRenderMethod,
     ResolvedValue,
@@ -104,12 +100,12 @@ pub(in crate::app::model_preview) fn cached_bitmap(
 
 fn decode_bound_bitmap(reader: &TagReader, binding: &SlotBitmap) -> Option<TextureImage> {
     let tag = reader.load(&binding.path, "bitmap", *b"bitm").ok()?;
-    let image =
-        decode_thumbnail(&tag, binding.image_index.max(0) as usize, MAX_TEXTURE_EDGE).ok()?;
+    // Decoded when a reader first asks (H4-WARTHOG: no capped copy held).
+    let (rgba, width, height) = super::resolve::lazy_thumbnail(&reader.source, &binding.path, &tag, binding.image_index.max(0) as usize)?;
     Some(TextureImage {
-        rgba: image.rgba.into(),
-        width: image.width,
-        height: image.height,
+        rgba,
+        width,
+        height,
         repeat_x: binding.repeat_x,
         repeat_y: binding.repeat_y,
         scale: binding.scale,

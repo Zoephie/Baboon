@@ -41,6 +41,7 @@ pub(in crate::app::model_preview) use events::*;
 mod sim;
 pub(in crate::app::model_preview) use sim::*;
 mod draw;
+pub(in crate::app::model_preview) use draw::sprite_basis as ce_sprite_basis;
 mod particle;
 #[cfg(test)]
 pub(in crate::app::model_preview) use draw::*;

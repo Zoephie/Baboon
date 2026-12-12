@@ -985,7 +985,7 @@ mod tests {
         use crate::app::model_preview::common::image::{Image, ImageTexels};
         use crate::app::model_preview::materials::TextureImage;
         let image = Arc::new(Image::Flat(TextureImage {
-            rgba: vec![0; 4].into(),
+            rgba: Arc::new(vec![0; 4].into()),
             width: 1,
             height: 1,
             repeat_x: true,

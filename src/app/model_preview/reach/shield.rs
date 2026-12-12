@@ -47,8 +47,13 @@ impl ReachShield {
 
 /// The model's shield, with both its passes, if it has one.
 pub(crate) fn read_reach_shield(reader: &TagReader, model: &TagFile) -> Option<Arc<ReachShield>> {
-    let path = shield_impact_path(model)?;
-    let settings = ShieldSettings::read(reader, &path)?;
+    read_reach_shield_at(reader, &shield_impact_path(model)?)
+}
+
+/// The `shield_impact` at `path`, with both its passes (an effect's
+/// `shit` part names one).
+pub(crate) fn read_reach_shield_at(reader: &TagReader, path: &str) -> Option<Arc<ReachShield>> {
+    let settings = ShieldSettings::read(reader, path)?;
     let mut sources = Gen3Sources::new(&reader.source);
     let pass = sources
         .explicit_pass("shield_impact")

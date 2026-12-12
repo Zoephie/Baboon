@@ -189,11 +189,11 @@ pub(in crate::app::model_preview) fn generated_mips(image: &Image) -> Option<Vec
     match image {
         Image::Flat(top) => {
             let mut levels = Vec::new();
-            let (mut rgba, mut width, mut height) = ((*top.rgba).clone(), top.width, top.height);
+            let (mut rgba, mut width, mut height) = (top.rgba.to_vec(), top.width, top.height);
             while width > 1 || height > 1 {
                 (rgba, width, height) = mip_below(&rgba, width, height);
                 levels.push(Image::Flat(crate::app::model_preview::materials::TextureImage {
-                    rgba: rgba.clone().into(),
+                    rgba: std::sync::Arc::new(rgba.clone().into()),
                     width,
                     height,
                     repeat_x: top.repeat_x,
@@ -205,11 +205,11 @@ pub(in crate::app::model_preview) fn generated_mips(image: &Image) -> Option<Vec
         }
         Image::Cube { size, faces } => {
             let mut levels = Vec::new();
-            let (mut faces, mut size) = (faces.clone(), *size);
+            let (mut faces, mut size): ([Vec<u8>; 6], usize) = (faces.each_ref().map(|face| face.to_vec()), *size);
             while size > 1 {
                 faces = faces.map(|face| mip_below(&face, size, size).0);
                 size /= 2;
-                levels.push(Image::Cube { size, faces: faces.clone() });
+                levels.push(Image::cube_of(size, faces.clone()));
             }
             Some(levels)
         }
@@ -644,7 +644,7 @@ mod signed_tests {
 
     fn flat_of(rgba: Vec<u8>, side: usize) -> Image {
         Image::Flat(crate::app::model_preview::materials::TextureImage {
-            rgba: rgba.into(),
+            rgba: std::sync::Arc::new(rgba.into()),
             width: side,
             height: side,
             repeat_x: true,
@@ -682,12 +682,12 @@ mod signed_tests {
         assert_eq!(sides, [2, 1]);
         let Image::Flat(first) = &levels[0] else { unreachable!() };
         assert_eq!(*first.rgba, mip_below(&top, 4, 4).0);
-        let cube = Image::Cube { size: 2, faces: std::array::from_fn(|face| vec![face as u8 * 10; 16]) };
+        let cube = Image::cube_of(2, std::array::from_fn(|face| vec![face as u8 * 10; 16]));
         let levels = generated_mips(&cube).unwrap();
         assert_eq!(levels.len(), 1, "2 to 1: one level past the top");
         let Image::Cube { size, faces } = &levels[0] else { panic!("a cube level") };
-        assert_eq!((*size, &faces[3]), (1, &vec![30; 4]));
-        let volume = Image::Volume { width: 2, height: 2, depth: 2, rgba: vec![0; 32] };
+        assert_eq!((*size, faces[3].as_slice()), (1, &vec![30u8; 4][..]));
+        let volume = Image::volume_of(2, 2, 2, vec![0; 32]);
         assert!(generated_mips(&volume).is_none());
         assert!(generated_mips(&flat_of(vec![0; 4], 4)).is_none(), "short of its size");
     }
@@ -701,7 +701,7 @@ mod signed_tests {
         let top = flat_of(vec![1; 4 * 4 * 4], 4);
         let levels = [flat_of(vec![2; 16], 2), flat_of(vec![3; 2], 1), flat_of(vec![4; 4], 1)];
         assert_eq!(whole_levels(&top, &levels).len(), 1, "the second is cut short");
-        let cube = Image::Cube { size: 1, faces: std::array::from_fn(|_| vec![0; 4]) };
+        let cube = Image::cube_of(1, std::array::from_fn(|_| vec![0; 4]));
         assert_eq!(whole_levels(&top, &[cube]).len(), 0, "a cube level past a flat");
         assert_eq!(upload_levels(&top, Some(&levels)).map(|levels| levels.len()), Some(1));
         assert!(upload_levels(&top, None).is_none(), "the control: no bitmap stores it");
@@ -719,7 +719,7 @@ mod tests {
 
     fn flat(side: usize) -> Image {
         Image::Flat(TextureImage {
-            rgba: vec![255; side * side * 4].into(),
+            rgba: std::sync::Arc::new(vec![255; side * side * 4].into()),
             width: side,
             height: side,
             repeat_x: true,
@@ -803,7 +803,7 @@ mod tests {
         }
         let solid = |side: usize, texel: [u8; 4]| texel.repeat(side * side);
         let image = |rgba: Vec<u8>, side: usize| {
-            Image::Flat(TextureImage { rgba: rgba.into(), width: side, height: side, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] })
+            Image::Flat(TextureImage { rgba: std::sync::Arc::new(rgba.into()), width: side, height: side, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] })
         };
         // A top whose 2×2 means are all ties, and stored levels of their own.
         let top: Vec<u8> = (0..4 * 4).flat_map(|at| if at % 2 == 0 { [10, 20, 30, 255] } else { [11, 21, 31, 255] }).collect();
@@ -845,10 +845,7 @@ mod tests {
             eprintln!("skipped: GL {}.{}", version.major, version.minor);
             return;
         }
-        let cube = Image::Cube {
-            size: 2,
-            faces: std::array::from_fn(|_| vec![255; 2 * 2 * 4]),
-        };
+        let cube = Image::cube_of(2, std::array::from_fn(|_| vec![255; 2 * 2 * 4]));
         // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         let wraps = |sampler: Option<Sampler>| unsafe {
             let texture = upload_image_linear(&gl, &cube, ImageTexels::Linear, None, sampler).unwrap();

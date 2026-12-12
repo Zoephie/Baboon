@@ -14,6 +14,7 @@ pub mod level_volumes;
 pub mod lightmaps;
 pub mod lights;
 pub mod materials;
+pub mod object_decorators;
 pub mod object_distortion;
 pub mod object_features;
 pub mod object_flares;

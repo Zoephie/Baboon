@@ -278,7 +278,7 @@ mod tests {
     use crate::app::model_preview::next::games::halo_ce::sprite_quads::RECORD_FLOATS;
 
     fn image() -> Arc<Image> {
-        Arc::new(Image::Flat(TextureImage { rgba: Arc::new(vec![255; 4]), width: 1, height: 1, repeat_x: true, repeat_y: true, scale: [1.0; 2] }))
+        Arc::new(Image::Flat(TextureImage { rgba: Arc::new(vec![255; 4].into()), width: 1, height: 1, repeat_x: true, repeat_y: true, scale: [1.0; 2] }))
     }
 
     /// The offset makes the origin-sorting part's `z_sort` the volume's own:

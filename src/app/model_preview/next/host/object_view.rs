@@ -84,6 +84,11 @@ pub(in crate::app::model_preview) trait ObjectDraw: Send + Sync {
         let _ = (frame, size);
         Vec::new()
     }
+    /// Its frame's bloom chains, which a snapshot builds once and holds
+    /// (`effects::held_bloom`). None by default.
+    fn bloom_sites(&self) -> &'static [crate::app::model_preview::next::effects::held_bloom::BloomSite] {
+        &[]
+    }
     /// What was left out, and why.
     fn notes(&self) -> &[String];
     /// Itself, for a builder that carries state over from the draw it
@@ -189,8 +194,10 @@ fn run_draws(
     let mut total = FrameStats::default();
     submit_through(gpu, encoder);
     for draw in draws {
-        let desc = draw.frame_desc(frame, targets.size);
-        let passes = draw.frame_passes(frame, targets.size);
+        let mut desc = draw.frame_desc(frame, targets.size);
+        let mut passes = draw.frame_passes(frame, targets.size);
+        // A snapshot's held bloom, when one is drawing.
+        crate::app::model_preview::next::effects::held_bloom::apply(draw.bloom_sites(), &mut desc, &mut passes, targets.size);
         let stats = run_draw_frame(gpu, &**draw, &desc, &passes, frame, view, caches, encoder, targets);
         add_stats(&mut total, stats);
         submit_through(gpu, encoder);
@@ -200,7 +207,7 @@ fn run_draws(
 
 /// What `encoder` has recorded submitted, and a fresh encoder in its place
 /// for what follows (the caller's own commands, egui's pass).
-fn submit_through(gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) {
+pub(super) fn submit_through(gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) {
     let fresh = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("object view") });
     let recorded = std::mem::replace(encoder, fresh);
     gpu.queue.submit([recorded.finish()]);
@@ -329,6 +336,10 @@ pub(in crate::app::model_preview) struct ObjectViewInput {
     pub source: Option<TagSource>,
     /// Run before the view draws (SW-2's snapshot), if any.
     pub snapshot: Option<SnapshotHook>,
+    /// The token of the state drawing it (`state::GpuOwner`): the view's
+    /// state and what only it took from the shared caches go when that
+    /// state is dropped. `None`: kept (a harness).
+    pub owner: Option<u64>,
 }
 
 /// How the view stands, for the viewport and the tests.
@@ -381,6 +392,9 @@ pub(in crate::app::model_preview) struct FrameReport {
     pub stats: Option<FrameStats>,
     pub failure: Option<String>,
     pub pipelines_pending: usize,
+    /// Whether the view's picture is shown: a frame of its model left
+    /// nothing out (POP-IN, `present`).
+    pub shown: bool,
 }
 
 static NEXT_DRAWS_ID: AtomicU64 = AtomicU64::new(1);
@@ -527,6 +541,9 @@ pub(in crate::app::model_preview) fn draw_object_view(ui: &egui::Ui, rect: egui:
     let ctx = ui.ctx().clone();
     ctx.data_mut(|data| data.insert_temp(last_view_id(), input.view));
     let state = view_state(&ctx, input.view);
+    if let Some(owner) = input.owner {
+        super::state::note_object_slot::<ObjectViewState>(&ctx, owner, input.view.with("sw1-object-view"));
+    }
     let mut inner = state.0.lock().unwrap_or_else(PoisonError::into_inner);
     let key = scene_key(frame, input.source.is_some());
     inner.poll();
@@ -546,8 +563,17 @@ pub(in crate::app::model_preview) fn draw_object_view(ui: &egui::Ui, rect: egui:
         for draw in draws.iter() {
             draw.bake(frame, size);
         }
+        // Until a frame of the model leaves nothing out, its loading card,
+        // under the view (POP-IN): the callback shows nothing till then.
+        let shown = inner.report.lock().unwrap_or_else(PoisonError::into_inner).shown;
+        if !shown {
+            ui.painter_at(rect).rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
+            ui.painter_at(rect).text(rect.center(), egui::Align2::CENTER_CENTER, "Building the view…", egui::FontId::proportional(13.0), ui.visuals().strong_text_color());
+            ctx.request_repaint_after(SETTLE_REPAINT);
+        }
         let call = ObjectCallback {
             view: input.view.value(),
+            owner: input.owner,
             size_px: size,
             frame_nr: ctx.cumulative_frame_nr(),
             object: ObjectFrame {
@@ -606,6 +632,13 @@ pub(in crate::app::model_preview) fn last_view(ctx: &egui::Context) -> Option<eg
     ctx.data(|data| data.get_temp::<egui::Id>(last_view_id()))
 }
 
+/// Whether the view drawn last has settled: its draws built and drawn with
+/// nothing waiting ([`ObjectViewReport::settling`]); true when none has
+/// drawn. What the app's shots wait for.
+pub(in crate::app) fn last_view_settled(ctx: &egui::Context) -> bool {
+    last_view(ctx).and_then(|view| report(ctx, view)).is_none_or(|report| !report.settling())
+}
+
 /// How view `view` stood after its last frame, if it has drawn.
 pub(in crate::app::model_preview) fn report(ctx: &egui::Context, view: egui::Id) -> Option<ObjectViewReport> {
     let id = view.with("sw1-object-view");
@@ -628,7 +661,12 @@ impl ObjectFrame {
     /// Write what the frame did, for the UI's next frame.
     pub(in crate::app::model_preview) fn set_report(&self, stats: Option<FrameStats>, failure: Option<String>, pipelines_pending: usize) {
         let mut report = self.report.lock().unwrap_or_else(PoisonError::into_inner);
-        *report = FrameReport { stats, failure, pipelines_pending };
+        *report = FrameReport { stats, failure, pipelines_pending, shown: false };
+    }
+
+    /// Note whether the view's picture is shown (after [`Self::set_report`]).
+    pub(in crate::app::model_preview) fn set_shown(&self, shown: bool) {
+        self.report.lock().unwrap_or_else(PoisonError::into_inner).shown = shown;
     }
 }
 
@@ -636,6 +674,8 @@ impl ObjectFrame {
 /// `ViewCallback`): `prepare` draws into the view's targets, `paint` blits.
 pub(in crate::app::model_preview) struct ObjectCallback {
     pub view: u64,
+    /// The drawing state's token ([`ObjectViewInput::owner`]).
+    pub owner: Option<u64>,
     pub size_px: [u32; 2],
     pub frame_nr: u64,
     pub object: ObjectFrame,
@@ -651,7 +691,7 @@ impl CallbackTrait for ObjectCallback {
         callback_resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         if let Some(resources) = callback_resources.get_mut::<ViewportResources>() {
-            resources.prepare_object(&self.object, self.view, self.size_px, self.frame_nr, egui_encoder);
+            resources.prepare_object(&self.object, self.view, self.size_px, self.frame_nr, self.owner, egui_encoder);
         }
         Vec::new()
     }
@@ -693,6 +733,9 @@ pub(in crate::app::model_preview) fn add_stats(total: &mut FrameStats, stats: Fr
     total.instances += stats.instances;
     total.triangles += stats.triangles;
     total.draws_waiting += stats.draws_waiting;
+    total.waiting_pipelines += stats.waiting_pipelines;
+    total.waiting_screens += stats.waiting_screens;
+    total.waiting_textures += stats.waiting_textures;
     total.pipelines_pending = stats.pipelines_pending;
     total.pipelines_failed += stats.pipelines_failed;
     total.parts_without_pass += stats.parts_without_pass;

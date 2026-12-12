@@ -120,7 +120,7 @@ impl StripFeed {
                 }
                 let values = values.get(&strip.object);
                 let onset = onsets.of(strip.object, strip.scale_name(), values, *time);
-                let draw = ParticleDraw { values, bones, view: &frame_view, lighting, time: *time, onset, stops: 0.0 };
+                let draw = ParticleDraw { values, bones, view: &frame_view, lighting, time: *time, onset, stops: 0.0, diffuse: [0.0; 3] };
                 strip_field.vertices(index, strip, draw)
             }
             SpritePart::Leaves { system, look } => match leaves.get(system) {

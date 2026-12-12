@@ -393,6 +393,10 @@ pub(in crate::app) enum EditorCommand {
         label: &'static str,
         ops: DeferredOps,
     },
+    /// Hold the tags `tags` (`(group name, tag path)`) open for the tab at
+    /// `holder`, reading each not yet open: the scenario tab writes into the
+    /// resource tags holding its placements.
+    HoldDocuments { kit: KitId, holder: String, tags: Vec<(String, String)> },
     /// The color picker a function popup opened chose `argb` for `target`:
     /// set it in that popup's draft.
     FunctionDraftColor {
@@ -546,6 +550,7 @@ impl Baboon {
                 opened_at,
                 input,
             } => self.apply_picked_tag_reference(kit, &tag_key, &field_path, opened_at, input),
+            EditorCommand::HoldDocuments { kit, holder, tags } => self.hold_documents_for(kit, &holder, &tags, ctx),
             EditorCommand::CloseFunctionDraftColorPicker => {
                 let owned_by_function_editor = self
                     .dialogs
@@ -579,6 +584,34 @@ impl Baboon {
             }
         }
         true
+    }
+
+    /// [`EditorCommand::HoldDocuments`]: each tag held for `holder` and read
+    /// unless it is open or reading. One that cannot be found is said once.
+    fn hold_documents_for(&mut self, kit: KitId, holder: &str, tags: &[(String, String)], ctx: &egui::Context) {
+        let Some(index) = self.model.kit_index(kit) else { return };
+        if !self.model.kits[index].document_is_wanted(holder) {
+            return;
+        }
+        for (group, path) in tags {
+            let Some(group_tag) = self.model.kits[index].names.group_tag_for(group) else {
+                self.model.warning(format!("Cannot open {path}.{group}: the kit's definitions do not name the group"));
+                continue;
+            };
+            let key = match self.reference_entry_key(index, group_tag, path) {
+                Ok(key) => key,
+                Err(error) => {
+                    self.model.warning(error);
+                    continue;
+                }
+            };
+            let kit = &mut self.model.kits[index];
+            let held = kit.held_documents.get(&key).is_some_and(|holders| holders.contains(holder));
+            kit.hold_document(&key, holder);
+            if !kit.parsed_tags.contains_key(&key) && !kit.loading_tags.contains(&key) && !held {
+                self.load_tag_in(index, key, ctx, false);
+            }
+        }
     }
 
     fn apply_picked_tag_reference(

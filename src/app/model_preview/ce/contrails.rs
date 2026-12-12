@@ -152,6 +152,15 @@ pub(crate) struct CeContrailAt {
     markers: Vec<(usize, [f32; 3], [f32; 3])>,
 }
 
+impl CeContrailAt {
+    /// The same contrail with no primary scale (on at rest), for a test.
+    #[cfg(test)]
+    pub(crate) fn without_primary(mut self) -> Self {
+        self.primary = None;
+        self
+    }
+}
+
 /// Each of a bitmap's sequences as its first image and image count.
 pub(in crate::app::model_preview) fn sequence_ranges(bitmap: &TagFile) -> Vec<[usize; 2]> {
     BitmapDefinition::from_tag(bitmap)

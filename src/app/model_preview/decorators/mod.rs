@@ -31,20 +31,34 @@ mod wind;
 
 pub(in crate::app::model_preview) use bake::{PERMUTATION, bake_placements, relayout, type_name};
 pub(in crate::app::model_preview) use gpu::{
-    DecoratorBuffers, INSTANCE_ATTRIBUTES, decorator_value,
+    DecoratorBuffers, INSTANCE_ATTRIBUTES, baked_light, decorator_value, placement_light,
 };
+// The wgpu object view packs a set's placements as the GL preview does
+// (`next::games::halo3::object_decorators`).
+#[cfg_attr(not(feature = "wgpu-preview"), allow(unused_imports))]
+pub(in crate::app::model_preview) use instances::{INSTANCE_BYTES, InstanceLayout, pack};
 pub(in crate::app::model_preview) use halo_ce::{
     DetailFacing, bake_halo_ce, detail_object_pass, halo_ce_vertex_constants,
     read_halo_ce_collection, scatter_halo_ce,
 };
+#[cfg_attr(not(feature = "wgpu-preview"), allow(unused_imports))]
+pub(in crate::app::model_preview) use halo_ce::{DetailType as HaloCeDetailType, HaloCeCollection};
+#[cfg(test)]
+pub(in crate::app::model_preview) use halo_ce::Instance as HaloCeInstance;
 pub(in crate::app::model_preview) use halo2::{
     HALO_2_RIGID_CONSTANTS, bake_halo_2, halo_2_type_name, halo_2_vertex_constants,
     read_halo_2_set, scatter_halo_2,
 };
 #[cfg_attr(not(feature = "wgpu-preview"), allow(unused_imports))]
+pub(in crate::app::model_preview) use halo2::{PREVIEW_MODEL_LIGHT, placement_color};
+#[cfg_attr(not(feature = "wgpu-preview"), allow(unused_imports))]
 pub(in crate::app::model_preview) use halo2::{ClassKind, Halo2Set, Record};
+#[cfg(test)]
+pub(in crate::app::model_preview) use halo2::{Class as Halo2Class, Permutation as Halo2Permutation};
 pub(in crate::app::model_preview) use layout::{Layout, scatter};
 pub(in crate::app::model_preview) use lod::DetailLevels;
+#[cfg_attr(not(feature = "wgpu-preview"), allow(unused_imports))]
+pub(in crate::app::model_preview) use lod::blocks;
 pub(in crate::app::model_preview) use material::{
     resolve_decorator_material, resolve_detail_object_material,
 };

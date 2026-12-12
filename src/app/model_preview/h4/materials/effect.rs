@@ -89,8 +89,9 @@ fn resolve_with_shader(
     shader: &super::H4Shader,
     caches: &mut ResolveCaches,
 ) -> Result<H4EffectMaterial, String> {
-    let vertex = translate_pass(&shader.program, "_default", vertex_pass, Stage::Vertex)?;
-    let pixel = translate_pass(&shader.program, "_default", "_default", Stage::Pixel)?;
+    let (vertex, pixel) = shader.program.kept(&format!("effect|{vertex_pass}"), |program| {
+        Ok((translate_pass(program, "_default", vertex_pass, Stage::Vertex)?, translate_pass(program, "_default", "_default", Stage::Pixel)?))
+    })?;
     let mut pass = crate::app::model_preview::gen3::shaders::pass_of(vertex, pixel);
     // The depth fade reads the preview's depth, where the pixel shader has one.
     if pass.pixel.contains("psDepthConstants") {

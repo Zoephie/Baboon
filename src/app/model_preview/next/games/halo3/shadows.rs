@@ -779,12 +779,12 @@ pub struct RigTargets {
 }
 
 impl RigTargets {
-    /// The Halo 3 level frame's (`level_frame::halo3_frame`: its eight own
-    /// targets, `EXPOSURE_TARGET` the last).
+    /// The Halo 3 level frame's (`level_frame::halo3_frame`: its fifteen
+    /// own targets, `LAST_FRAME_TARGET` the last).
     pub fn halo3() -> Self {
-        use super::level_frame::{ALBEDO_TARGET, DARK_TARGET, EXPOSURE_TARGET, NORMAL_TARGET};
+        use super::level_frame::{ALBEDO_TARGET, DARK_TARGET, LAST_FRAME_TARGET, NORMAL_TARGET};
         Self {
-            base: EXPOSURE_TARGET.index() - TargetRef::Frame(0).index() + 1,
+            base: LAST_FRAME_TARGET.index() - TargetRef::Frame(0).index() + 1,
             depth: TargetRef::Depth,
             albedo: Some(ALBEDO_TARGET),
             normal: Some(NORMAL_TARGET),
@@ -1228,8 +1228,8 @@ mod tests {
         let t = box_transform(&b);
         let corner = crate::app::model_preview::next::scene::bounds::transform_point(&t, [1.0, 1.0, 1.0]);
         assert!((0..3).all(|k| (corner[k] - b.world([1.0, 1.0, 1.0])[k]).abs() < 1e-5));
-        assert_eq!(RigTargets::halo3().base, 7, "after the level frame's seven targets");
-        assert_eq!(RigTargets::halo3().flare_occlusion(), TargetRef::Frame(9));
+        assert_eq!(RigTargets::halo3().base, 15, "after the level frame's fifteen targets");
+        assert_eq!(RigTargets::halo3().flare_occlusion(), TargetRef::Frame(17));
     }
 
     // A ground plane and a unit cube over it, a white plain material.

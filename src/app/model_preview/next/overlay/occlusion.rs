@@ -11,8 +11,13 @@
 //! records one texel per anchor against the frame's depth
 //! ([`LabelProbe::probe`]) and hands what has come back to the view
 //! ([`LabelProbe::collect`]), which hides the labels found covered
-//! ([`LabelOcclusion::hidden`]). An anchor not yet answered stays hidden
-//! until its answer comes (a label does not pop up over a wall for a frame
+//! ([`LabelOcclusion::hidden`]). Each view has its own probe (the host keeps
+//! it with the view's targets), and a read-back buffer is mapped only once
+//! the commands copying into it are submitted
+//! (`CommandEncoder::map_buffer_on_submit`): mapped any earlier, while
+//! another view's frame is still being recorded on the same encoder, the
+//! submit fails (`Buffer ... is still mapped`). An anchor not yet answered
+//! stays hidden until its answer comes (a label does not pop up over a wall for a frame
 //! as the view turns to it); an answer from an earlier view holds until the
 //! next one lands (labels do not flicker while panning).
 
@@ -215,17 +220,23 @@ fn fs_probe(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {{
     )
 }
 
-/// A buffer's state: copied (not yet submitted), mapping, mapped, failed.
-const COPIED: u8 = 0;
+/// A buffer's state: waiting for its copy's submission and map, mapped,
+/// failed.
 const MAPPING: u8 = 1;
 const MAPPED: u8 = 2;
 const FAILED: u8 = 3;
+
+/// Collects a slot may wait for its map before it is given up: its encoder
+/// was dropped unsubmitted (a frame that failed), so its map never comes.
+const MAX_WAIT: u32 = 240;
 
 /// One frame's answer, on its way back.
 struct Slot {
     buffer: wgpu::Buffer,
     state: Arc<AtomicU8>,
     request: Arc<ProbeRequest>,
+    /// Collects it has waited through.
+    waited: u32,
 }
 
 /// The paint callback's half: tests anchors against the frame's depth and
@@ -293,11 +304,13 @@ impl LabelProbe {
         Self { pipeline, layout, answers, answers_view, slots: VecDeque::new(), free: Vec::new() }
     }
 
-    /// Hand the answers that have arrived to their views, then map the
-    /// copies already submitted (call before recording this frame's).
+    /// Hand the answers that have arrived to their views. Nothing is mapped
+    /// here: each copy maps itself once submitted ([`Self::probe`]), so a
+    /// copy recorded but not yet submitted (another view's, on the encoder
+    /// still being recorded) is never mapped under it.
     pub fn collect(&mut self, gpu: &Gpu) {
         let _ = gpu.device.poll(wgpu::PollType::Poll);
-        while let Some(slot) = self.slots.front() {
+        while let Some(slot) = self.slots.front_mut() {
             match slot.state.load(Ordering::Acquire) {
                 MAPPED => {
                     let slot = self.slots.pop_front().expect("a front slot");
@@ -311,15 +324,15 @@ impl LabelProbe {
                 FAILED => {
                     self.slots.pop_front();
                 }
-                _ => break,
-            }
-        }
-        for slot in &self.slots {
-            if slot.state.compare_exchange(COPIED, MAPPING, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-                let state = Arc::clone(&slot.state);
-                slot.buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
-                    state.store(if result.is_ok() { MAPPED } else { FAILED }, Ordering::Release);
-                });
+                _ if slot.waited >= MAX_WAIT => {
+                    // Never submitted: the buffer goes with it (it may yet
+                    // be mapped by a late submit, so it is not reused).
+                    self.slots.pop_front();
+                }
+                _ => {
+                    slot.waited += 1;
+                    break;
+                }
             }
         }
     }
@@ -340,7 +353,13 @@ impl LabelProbe {
             })
         });
         self.record(gpu, encoder, targets, view, &request.anchors, &buffer);
-        self.slots.push_back(Slot { buffer, state: Arc::new(AtomicU8::new(COPIED)), request: Arc::clone(request) });
+        // Mapped when the encoder's commands are submitted, not before.
+        let state = Arc::new(AtomicU8::new(MAPPING));
+        let mapped = Arc::clone(&state);
+        encoder.map_buffer_on_submit(&buffer, wgpu::MapMode::Read, .., move |result| {
+            mapped.store(if result.is_ok() { MAPPED } else { FAILED }, Ordering::Release);
+        });
+        self.slots.push_back(Slot { buffer, state, request: Arc::clone(request), waited: 0 });
     }
 
     /// The test's pass and the copy of its answer row into `buffer`.
@@ -485,6 +504,84 @@ mod tests {
         assert_eq!(names(false), ["open"], "see-through off: the label behind the wall is hidden");
         assert_eq!(names(true), ["open", "behind"], "see-through on: both, as Sapien draws label text");
         assert!(request_none_when_see_through(&ctx, id, &view, &frame), "see-through on asks nothing");
+    }
+
+    /// Two views on one encoder, as egui records every paint callback's
+    /// prepare before one submit (the user's split of a30 and 010_jungle:
+    /// "Buffer with 'label occlusion read-back' label is still mapped").
+    /// Each view's probe is its own, and a collect between one view's copy
+    /// and the submit maps nothing, so every submit is clean and each view
+    /// gets its own answer: view A's label behind its wall hidden, view B's
+    /// (no wall) shown. Also one probe shared by both views (the old shape)
+    /// over two frames, a copy of the first still mapping when the second
+    /// is recorded: clean. The control: the old order (a copy recorded,
+    /// mapped before its submit) does fail the submit, so the error scope
+    /// sees this error.
+    #[test]
+    fn two_views_on_one_encoder_never_submit_a_mapped_read_back() {
+        let Some(gpu) = device::gpu_for("label occlusion, two views") else { return };
+        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
+        let view = camera.view(SIZE);
+        let clip = view.clip([5.0, 0.0, 0.0]);
+        let mut wall = clip[2] / clip[3];
+        if view.depth == DepthConvention::GlFixup {
+            wall = (clip[2] + clip[3]) * 0.5 / clip[3];
+        }
+        let walled = SceneTargets::new(gpu, SIZE);
+        clear_depth(gpu, &walled, wall);
+        let open = SceneTargets::new(gpu, SIZE);
+        clear_depth(gpu, &open, 0.0);
+        let far = label([10.0, 0.5, 0.2], "far");
+        let frame = FrameOverlay { out: OverlayOut { labels: vec![far.clone()], ..Default::default() }, see_through: false, labels: true };
+        let ctx = egui::Context::default();
+        let (a, b) = (egui::Id::unique("occlusion view a"), egui::Id::unique("occlusion view b"));
+        let request_a = request(&ctx, a, &view, &frame).expect("view a asks");
+        let request_b = request(&ctx, b, &view, &frame).expect("view b asks");
+        let mut probe_a = LabelProbe::new(gpu);
+        let mut probe_b = LabelProbe::new(gpu);
+        let answered = |id: egui::Id, key: u64| occlusion(&ctx, id).inner.lock().unwrap().answered == Some(key);
+        for frame_nr in 0..6 {
+            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("occlusion two views") });
+            let submitted = crate::app::model_preview::next::gpu::with_error_scope(gpu, || {
+                probe_a.collect(gpu);
+                probe_a.probe(gpu, &mut encoder, &walled, &view, &request_a);
+                probe_b.collect(gpu);
+                probe_b.probe(gpu, &mut encoder, &open, &view, &request_b);
+                gpu.queue.submit([encoder.finish()]);
+            });
+            assert!(submitted.is_ok(), "frame {frame_nr}: {submitted:?}");
+            if answered(a, request_a.key) && answered(b, request_b.key) {
+                break;
+            }
+            let _ = gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(std::time::Duration::from_secs(5)) });
+        }
+        assert!(answered(a, request_a.key) && answered(b, request_b.key), "both views were answered");
+        assert!(occlusion(&ctx, a).hidden(far.at), "view a: its wall covers the label");
+        assert!(!occlusion(&ctx, b).hidden(far.at), "control: view b has no wall, its answer is its own");
+
+        // One probe for both views, copies still mapping across frames.
+        let mut shared = LabelProbe::new(gpu);
+        for frame_nr in 0..3 {
+            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("occlusion shared probe") });
+            let submitted = crate::app::model_preview::next::gpu::with_error_scope(gpu, || {
+                shared.collect(gpu);
+                shared.probe(gpu, &mut encoder, &walled, &view, &request_a);
+                shared.collect(gpu);
+                shared.probe(gpu, &mut encoder, &open, &view, &request_b);
+                gpu.queue.submit([encoder.finish()]);
+            });
+            assert!(submitted.is_ok(), "shared probe, frame {frame_nr}: {submitted:?}");
+        }
+
+        // Control: mapped before its copy is submitted, the submit fails.
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("occlusion control"), size: ROW, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("occlusion control") });
+        shared.record(gpu, &mut encoder, &walled, &view, &request_a.anchors, &buffer);
+        let failed = crate::app::model_preview::next::gpu::with_error_scope(gpu, || {
+            buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+            gpu.queue.submit([encoder.finish()]);
+        });
+        assert!(failed.is_err(), "control: a copy into a buffer mapped before its submit fails the submit");
     }
 
     fn request_none_when_see_through(ctx: &egui::Context, id: egui::Id, view: &View, frame: &FrameOverlay) -> bool {

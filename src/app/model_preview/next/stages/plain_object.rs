@@ -405,7 +405,7 @@ const WHITE_TAG: &str = "<plain object white>";
 /// dead one's. The weak reference keeps the address from being reused while
 /// its entry stands; dead entries are pruned as the map grows.
 struct ImageKeys {
-    by_address: HashMap<usize, (Weak<Vec<u8>>, u32)>,
+    by_address: HashMap<usize, (Weak<crate::app::model_preview::materials::Texels>, u32)>,
     next: u32,
     pruned_at: usize,
 }
@@ -413,7 +413,7 @@ struct ImageKeys {
 static IMAGE_KEYS: LazyLock<Mutex<ImageKeys>> = LazyLock::new(|| Mutex::new(ImageKeys { by_address: HashMap::new(), next: 0, pruned_at: 0 }));
 
 /// `rgba`'s texture key ([`ImageKeys`]).
-fn image_key(rgba: &Arc<Vec<u8>>) -> TextureKey {
+fn image_key(rgba: &Arc<crate::app::model_preview::materials::Texels>) -> TextureKey {
     let mut keys = IMAGE_KEYS.lock().unwrap_or_else(PoisonError::into_inner);
     let address = Arc::as_ptr(rgba) as usize;
     let known = keys.by_address.get(&address).and_then(|(weak, id)| weak.upgrade().filter(|live| Arc::ptr_eq(live, rgba)).map(|_| *id));
@@ -798,6 +798,16 @@ impl MaterialPasses for PlainObjectMaterial {
         (0..SLOT_COUNT)
             .map(|i| match self.slots.as_ref().and_then(|slots| slots.bound(i)) {
                 Some(image) => {
+                    // A slot map from a game bitmap goes up as its stored
+                    // levels at full size, read linear as the slot upload
+                    // reads its decode (H4-WARTHOG); no CPU copy is made.
+                    if let Some((key, source)) = crate::app::model_preview::next::games::halo3::materials::stored_blocks_texture(
+                        &crate::app::model_preview::common::image::Image::Flat(image.clone()),
+                        crate::app::model_preview::common::image::ImageTexels::Linear,
+                        false,
+                    ) {
+                        return MaterialTexture { key, sampler: slot_sampler(image), source };
+                    }
                     let ties = self.slots.as_ref().map_or(SlotTies::Up, |slots| slots.ties);
                     let key = match ties {
                         SlotTies::Up => image_key(&image.rgba),
@@ -1343,7 +1353,7 @@ mod tests {
     #[test]
     fn slot_images_carry_their_mip_chain() {
         let image = |width: usize, height: usize, bytes: usize| TextureImage {
-            rgba: Arc::new(vec![200; bytes]),
+            rgba: Arc::new(vec![200; bytes].into()),
             width,
             height,
             repeat_x: true,
@@ -1377,13 +1387,13 @@ mod tests {
     /// is gone and its address may be reused.
     #[test]
     fn image_keys_follow_identity() {
-        let a = Arc::new(vec![1u8; 4]);
+        let a = Arc::new(crate::app::model_preview::materials::Texels::from(vec![1u8; 4]));
         assert_eq!(image_key(&a), image_key(&Arc::clone(&a)));
-        let b = Arc::new(vec![1u8; 4]);
+        let b = Arc::new(crate::app::model_preview::materials::Texels::from(vec![1u8; 4]));
         assert_ne!(image_key(&a), image_key(&b), "equal bytes, another image");
         let old = image_key(&a);
         drop(a);
-        let c = Arc::new(vec![1u8; 4]);
+        let c = Arc::new(crate::app::model_preview::materials::Texels::from(vec![1u8; 4]));
         assert_ne!(image_key(&c), old);
     }
 

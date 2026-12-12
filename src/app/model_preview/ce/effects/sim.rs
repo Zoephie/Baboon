@@ -16,12 +16,14 @@ use super::{
 use crate::app::model_preview::common::math::rotate_about_scaled_last;
 use blam_tags::TagStruct;
 use std::sync::Arc;
+use crate::app::model_preview::common::point_physics::Ground;
+use crate::app::model_preview::particles::ParticleSurface;
 
 /// `effect_update` runs at most this many events in a tick.
 pub(super) const MOST_EVENTS_A_TICK: usize = 8;
 
 /// The game's pool is shared by the whole level.
-const MOST_PARTICLES: usize = 1024;
+pub(crate) const MOST_PARTICLES: usize = 1024;
 
 /// `effect_datum`, the parts the preview keeps.
 #[derive(Debug, Clone)]
@@ -91,7 +93,7 @@ impl CeParticle {
 #[derive(Clone, Copy)]
 struct FrameStep<'a> {
     bones: Option<&'a [[f32; 4]]>,
-    ground: f32,
+    ground: Ground<'a>,
     dt: f32,
     ticked: f32,
     others: usize,
@@ -101,6 +103,17 @@ struct FrameStep<'a> {
 /// than this many render frames; `render_particles` leaves one at or below
 /// its `fade end size` on screen undrawn, so small and distant ones die.
 const MOST_UNDRAWN_FRAMES: u32 = 15;
+
+/// Where an effect's light part can make a light ([`CeEffectSim::light_places`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CeLightPlace {
+    /// [`def_key`] of the effect.
+    pub(crate) effect: usize,
+    pub(crate) light: usize,
+    pub(crate) node: usize,
+    pub(crate) position: [f32; 3],
+    pub(crate) forward: [f32; 3],
+}
 
 /// A light an effect's part made: `light_new_unattached` on its location.
 #[derive(Debug, Clone)]
@@ -115,9 +128,44 @@ pub(super) struct CeRunningLight {
     scale: f32,
 }
 
+/// What `light_particle` (MCC tag_test `0x7F9BE0`) finds under a point of
+/// the object's space: `(light, diffuse)`. A level gives one
+/// (`blam_sim::render::render_objects_static_lighting_halo1::light_particle`
+/// on the structure); without it, as in an object preview, both are the
+/// grey the game starts from.
+#[derive(Clone)]
+pub(crate) struct CeParticleLight(pub(crate) Arc<dyn Fn([f32; 3]) -> ([f32; 3], [f32; 3]) + Send + Sync>);
+
+impl std::fmt::Debug for CeParticleLight {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CeParticleLight")
+    }
+}
+
+impl CeParticleLight {
+    /// `(light, diffuse)` at `point`, or grey without a sampler.
+    pub(crate) fn at(light: Option<&Self>, point: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+        light.map_or(([PARTICLE_GREY; 3], [PARTICLE_GREY; 3]), |light| (light.0)(point))
+    }
+}
+
 /// Every effect's particles, carried from frame to frame.
 #[derive(Debug, Default)]
 pub(crate) struct CeParticleField {
+    /// What lights the particles and systems it makes.
+    light: Option<CeParticleLight>,
+    /// What its particles and systems land on (a level's structure), in
+    /// place of the ground plane.
+    surface: Option<Arc<dyn ParticleSurface>>,
+    /// The level's water (none in an object preview).
+    water: Option<CeWater>,
+    /// What makes a `decal` part's decals in a level (none in an object
+    /// preview, where the requests alone are kept).
+    decal_maker: Option<CeDecalMaker>,
+    /// The decals its effects' `decal` parts asked for, in the order made.
+    decals: Vec<CeDecalRequest>,
+    /// The clock time tick 0 stands at (the last restart's start).
+    started_at: f32,
     clock: SimClock,
     effects: Vec<RunningEffect>,
     particles: Vec<CeParticle>,
@@ -249,6 +297,10 @@ impl CeParticleField {
         others: usize,
     ) {
         let CeAdvanceTo { bones, ground, time, load } = to;
+        let surface = self.surface.clone();
+        let water = self.water.clone();
+        let current = water.as_ref().map(|water| Arc::clone(&water.current));
+        let ground = Ground { height: ground, surface: surface.as_deref(), water: current.as_deref() };
         let own = effects.len();
         // The clock first, so it takes the load whatever else restarts it.
         if self.clock.needs_reset(time, load) || self.effects.len() != own + self.spawned.len() {
@@ -257,6 +309,7 @@ impl CeParticleField {
             self.lights.clear();
             self.systems.clear();
             self.spawned.clear();
+            self.decals.clear();
             // Plays made before the restart are not made again.
             self.played.clone_from(&plays.counts);
             self.system_random = CeRandom::seeded(0x5eed_4321);
@@ -269,6 +322,7 @@ impl CeParticleField {
                 set_event(running, &effect.def, 0, &mut self.random);
             }
             self.clock.start(time - PRE_ROLL);
+            self.started_at = time - PRE_ROLL;
         }
         let Some(now) = self.clock.last() else {
             return;
@@ -303,6 +357,40 @@ impl CeParticleField {
         }
         self.clock.record(time);
         self.random = random;
+    }
+
+    /// Land what it makes on `surface` (a level's structure) in place of
+    /// the ground plane.
+    pub(crate) fn set_surface(&mut self, surface: Option<Arc<dyn ParticleSurface>>) {
+        self.surface = surface;
+    }
+
+    /// The decals asked for since the last restart (a level makes them on
+    /// its structure).
+    pub(crate) fn decal_requests(&self) -> &[CeDecalRequest] {
+        &self.decals
+    }
+
+    /// The clock time a request's tick stands at.
+    pub(crate) fn time_of_tick(&self, tick: u32) -> f32 {
+        self.started_at + tick as f32 * STEP
+    }
+
+    /// The level's water, which decides `create in` and the water and air
+    /// deaths.
+    pub(crate) fn set_water(&mut self, water: Option<CeWater>) {
+        self.water = water;
+    }
+
+    /// Make each `decal` part's decals from now on with `maker` (a level's
+    /// structure), inline, from the effects' own random.
+    pub(crate) fn set_decal_maker(&mut self, maker: Option<CeDecalMaker>) {
+        self.decal_maker = maker;
+    }
+
+    /// Light what it makes from now on by `light` (a level's structure).
+    pub(crate) fn set_light(&mut self, light: Option<CeParticleLight>) {
+        self.light = light;
     }
 
     /// How many particles are alive.
@@ -363,7 +451,7 @@ impl CeParticleField {
         effects: EffectList<'_>,
         inputs: &impl Fn(u8) -> CeObjectInputs,
         bones: Option<&[[f32; 4]]>,
-        ground: f32,
+        ground: Ground<'_>,
         others: usize,
         random: &mut CeRandom,
     ) {
@@ -387,6 +475,10 @@ impl CeParticleField {
                 ground,
                 tick: self.tick,
                 bones,
+                light: self.light.as_ref(),
+                water: self.water.as_ref(),
+                decals: &mut self.decals,
+                decal_maker: self.decal_maker.as_ref(),
             };
             update_effect(index, running, effect, &state, made, random, STEP);
         }
@@ -551,6 +643,50 @@ impl CeParticleField {
             }
         }
         quads
+    }
+
+    /// Every place a light part of `effects` (the object's own effects, not
+    /// those its particles spawn) can make a light: the effect's key, the
+    /// light, and the location instance's node, position and forward, as
+    /// [`generate_parts`] makes them; each once.
+    pub(crate) fn light_places(effects: &[CeEffectAt]) -> Vec<CeLightPlace> {
+        let mut out: Vec<CeLightPlace> = Vec::new();
+        for effect in effects {
+            for event in &effect.def.events {
+                for part in &event.lights {
+                    let Some(instances) = effect.locations.get(part.location) else { continue };
+                    for instance in instances {
+                        let place = CeLightPlace { effect: def_key(&effect.def), light: part.light, node: instance.node, position: instance.position, forward: instance.axes[0] };
+                        if !out.contains(&place) {
+                            out.push(place);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The values of the lights now at `place`, newest first ([`Self::lights`]'
+    /// values): one each, as the game has one light each (an effect that
+    /// loops can make the next before the last is gone).
+    pub(crate) fn light_values_at(&self, effects: &[CeEffectAt], place: &CeLightPlace) -> Vec<f32> {
+        let list = EffectList::new(effects, &self.spawned);
+        let mut found: Vec<(u32, f32)> = self
+            .lights
+            .iter()
+            .filter(|light| light.def == place.light && light.node == place.node && light.position == place.position)
+            .filter_map(|light| {
+                let effect = list.get(light.effect)?;
+                if def_key(&effect.def) != place.effect {
+                    return None;
+                }
+                let made = effect.def.lights.get(light.def)?.at(effect.object, light.node, light.position, light.forward, self.tick - light.born, light.scale)?;
+                Some((light.born, made.placed().3?))
+            })
+            .collect();
+        found.sort_by(|a, b| b.0.cmp(&a.0));
+        found.into_iter().map(|(_, value)| value).collect()
     }
 
     /// The lights effects' parts have made, as `lights_preprocess_scene`
@@ -855,9 +991,99 @@ pub(super) struct Made<'a> {
     pub(super) system_random: &'a mut CeRandom,
     /// What is left of the particle systems' shared particles.
     pub(super) system_room: &'a mut usize,
-    pub(super) ground: f32,
+    pub(super) ground: Ground<'a>,
     pub(super) tick: u32,
     pub(super) bones: Option<&'a [[f32; 4]]>,
+    pub(super) light: Option<&'a CeParticleLight>,
+    pub(super) water: Option<&'a CeWater>,
+    pub(super) decals: &'a mut Vec<CeDecalRequest>,
+    pub(super) decal_maker: Option<&'a CeDecalMaker>,
+}
+
+/// What makes a `decal` part's decals where it asks (`decal_new` with `a5`
+/// 0, MCC tag_test `0x5209D0`): given the request (in the object's space)
+/// and the effects' random seed, which the decal draws from and leaves where
+/// it ends (`decal_new_from_collision`'s `local_random_range`s on
+/// `get_global_local_random_seed_address`, the stream the effect parts draw
+/// from), the decal's meshes in the world.
+#[derive(Clone)]
+pub(crate) struct CeDecalMaker(pub(crate) Arc<dyn Fn(&CeDecalRequest, &mut u32) -> Vec<blam_sim::structures::structure_runtime_decals_halo1::Halo1DecalMesh> + Send + Sync>);
+
+impl std::fmt::Debug for CeDecalMaker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CeDecalMaker")
+    }
+}
+
+/// A decal an effect's `decal` part asks for (`sub_524E40` →
+/// `decal_new`): from `start` along `vector` (both in the object's space),
+/// the definition's radius times `radius_modifier`, at tick `tick`.
+#[derive(Debug, Clone)]
+pub(crate) struct CeDecalRequest {
+    pub(crate) definition: String,
+    pub(crate) start: [f32; 3],
+    pub(crate) vector: [f32; 3],
+    pub(crate) radius_modifier: f32,
+    pub(crate) tick: u32,
+    /// What the field's [`CeDecalMaker`] made of it, when made (in the world).
+    pub(crate) made: Option<Arc<Vec<blam_sim::structures::structure_runtime_decals_halo1::Halo1DecalMesh>>>,
+}
+
+/// `effect_generate_parts` for the parts that make decals: at every
+/// instance of the location the part may be made at, the vector
+/// `effect_random_translational_velocity` (`sub_5272C0`) gives along the
+/// location's forward (or straight down), then the radius modifier
+/// (`real_random_range` of its bounds), as `sub_524E40`'s `deca` case
+/// draws them; not the effect's own velocity.
+pub(super) fn generate_decals(
+    running: &RunningEffect,
+    effect: &CeEffectAt,
+    (decals, maker): (&mut Vec<CeDecalRequest>, Option<&CeDecalMaker>),
+    (bones, water, tick, only): (Option<&[[f32; 4]]>, Option<&CeWater>, u32, usize),
+    random: &mut CeRandom,
+) {
+    for part in effect.def.events[running.event].decals.get(only).map(std::slice::from_ref).unwrap_or_default() {
+        if !part.created {
+            continue;
+        }
+        let Some(instances) = effect.locations.get(part.location) else { continue };
+        for instance in instances {
+            let (point, mut forward) = posed_on(instance.node, instance.position, instance.axes[0], bones);
+            if !part.create_in.allows(water, point, effect.spawn.is_some()) {
+                continue;
+            }
+            if part.face_down {
+                forward = [0.0, 0.0, -1.0];
+            }
+            let speed = effect_random_range(part.velocity, running, part.scales_a.velocity, part.scales_b.velocity, random);
+            let mut cone = part.cone;
+            if part.scales_a.cone {
+                cone *= running.scale_a;
+            }
+            if part.scales_b.cone {
+                cone *= running.scale_b;
+            }
+            let angle = random.next() * cone;
+            let mut direction = forward;
+            if angle != 0.0 {
+                let (sine, cosine) = angle.sin_cos();
+                direction = rotate_about_scaled_last(direction, random.direction3d(), sine, cosine);
+            }
+            let radius_modifier = random.range(part.radius_modifier[0], part.radius_modifier[1]);
+            let mut request = CeDecalRequest {
+                definition: part.definition.clone(),
+                start: point,
+                vector: direction.map(|axis| axis * speed),
+                radius_modifier,
+                tick,
+                made: None,
+            };
+            if let Some(maker) = maker {
+                request.made = Some(Arc::new((maker.0)(&request, &mut random.0)));
+            }
+            decals.push(request);
+        }
+    }
 }
 
 /// Where an effect's event puts the particle systems it makes: the list, the
@@ -868,21 +1094,77 @@ pub(super) struct MadeSystems<'a> {
     pub(super) system_random: &'a mut CeRandom,
     pub(super) room: &'a mut usize,
     pub(super) bones: Option<&'a [[f32; 4]]>,
-    pub(super) ground: f32,
+    pub(super) ground: Ground<'a>,
+    pub(super) light: Option<&'a CeParticleLight>,
+    pub(super) water: Option<&'a CeWater>,
 }
 
-/// Whether an event's particle or part is made for the preview's object:
-/// violent (`effect_part_allowed_by_disposition` leaves out what is for
-/// nonviolent mode only) and in air with no level about it
-/// (`effect_allowed_by_environment`: water needs water under the point, and
-/// space only is never made).
+/// Whether an event's particle or part can be made for the object: violent
+/// (`effect_part_allowed_by_disposition` leaves out what is for nonviolent
+/// mode only) and not `space only` (never made). Air and water are
+/// decided per location ([`CreateIn::allows`]).
 pub(super) fn created_here(entry: TagStruct<'_>) -> bool {
     let environment = entry.read_enum_option("create in");
     let violence = entry.read_enum_option("violence mode");
-    matches!(
-        environment.as_deref(),
-        None | Some("any environment" | "air only")
-    ) && violence.as_deref() != Some("nonviolent mode only")
+    environment.as_deref() != Some("space only") && violence.as_deref() != Some("nonviolent mode only")
+}
+
+/// An event particle's or part's `create in`, by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum CreateIn {
+    #[default]
+    Any,
+    AirOnly,
+    WaterOnly,
+    SpaceOnly,
+}
+
+impl CreateIn {
+    pub(super) fn read(entry: TagStruct<'_>) -> Self {
+        match entry.read_enum_option("create in").as_deref() {
+            Some("air only") => Self::AirOnly,
+            Some("water only") => Self::WaterOnly,
+            Some("space only") => Self::SpaceOnly,
+            _ => Self::Any,
+        }
+    }
+
+    /// Whether it is made at `point` (the location's origin): the effect
+    /// part and particle loops (MCC tag_test `sub_526210`, `sub_525640`)
+    /// ask `scenario_location_underwater` (`0x8719D0`) with the effect's own
+    /// location (`a1 + 16`: its object's, for an effect an object holds;
+    /// where it was made, for one a particle spawned) for `air only` (not
+    /// under water) and `water only` (under water). With no water sampler
+    /// (an object preview) nothing is under water.
+    pub(super) fn allows(self, water: Option<&CeWater>, point: [f32; 3], spawned: bool) -> bool {
+        let under = || water.is_some_and(|water| if spawned { (water.underwater)(point) } else { (water.located)(point) });
+        match self {
+            Self::Any => true,
+            Self::AirOnly => !under(),
+            Self::WaterOnly => under(),
+            Self::SpaceOnly => false,
+        }
+    }
+}
+
+/// A level's water for points of the object's space: `underwater`
+/// (`scenario_location_underwater`: the point's fog region's fog is water)
+/// and `current` (`scenario_get_current`'s answer, which `point_physics_update`
+/// reports as being in water: the same, for a region with a weather palette
+/// entry).
+#[derive(Clone)]
+pub(crate) struct CeWater {
+    pub(crate) underwater: Arc<dyn Fn([f32; 3]) -> bool + Send + Sync>,
+    /// `underwater` asked with the object's own location (its cluster) for
+    /// the point: an effect the object holds is located where the object is.
+    pub(crate) located: Arc<dyn Fn([f32; 3]) -> bool + Send + Sync>,
+    pub(crate) current: Arc<dyn Fn([f32; 3]) -> bool + Send + Sync>,
+}
+
+impl std::fmt::Debug for CeWater {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CeWater")
+    }
 }
 
 /// `effect_generate_parts`, for the parts that make lights: one at every
@@ -892,9 +1174,10 @@ pub(super) fn generate_parts(
     running: &RunningEffect,
     effect: &CeEffectAt,
     lights: &mut Vec<CeRunningLight>,
-    tick: u32,
+    (tick, only): (u32, usize),
+    (bones, water): (Option<&[[f32; 4]]>, Option<&CeWater>),
 ) {
-    for part in &effect.def.events[running.event].lights {
+    for part in effect.def.events[running.event].lights.get(only).map(std::slice::from_ref).unwrap_or_default() {
         if !part.created {
             continue;
         }
@@ -910,6 +1193,9 @@ pub(super) fn generate_parts(
             scale *= running.scale_b;
         }
         for instance in instances {
+            if !part.create_in.allows(water, posed_on(instance.node, instance.position, instance.axes[0], bones).0, effect.spawn.is_some()) {
+                continue;
+            }
             lights.push(CeRunningLight {
                 effect: index,
                 def: part.light,
@@ -943,7 +1229,7 @@ pub(super) fn generate_systems(
     index: usize,
     running: &RunningEffect,
     effect: &CeEffectAt,
-    made: MadeSystems<'_>,
+    (made, only): (MadeSystems<'_>, usize),
     random: &mut CeRandom,
 ) {
     let MadeSystems {
@@ -952,8 +1238,10 @@ pub(super) fn generate_systems(
         room,
         bones,
         ground,
+        light,
+        water,
     } = made;
-    for part in &effect.def.events[running.event].systems {
+    for part in effect.def.events[running.event].systems.get(only).map(std::slice::from_ref).unwrap_or_default() {
         if !part.created {
             continue;
         }
@@ -973,6 +1261,9 @@ pub(super) fn generate_systems(
         for instance in instances {
             let (point, mut forward) =
                 posed_on(instance.node, instance.position, instance.axes[0], bones);
+            if !part.create_in.allows(water, point, effect.spawn.is_some()) {
+                continue;
+            }
             if part.face_down {
                 forward = [0.0, 0.0, -1.0];
             }
@@ -1009,7 +1300,9 @@ pub(super) fn generate_systems(
                 color: [1.0, red, green, blue],
                 scale,
             };
-            let made = new_unattached(def, start, ground, system_random, room);
+            // `particle_system_new` (`0x529D90`) lights it where it starts.
+            let (lighting, _) = CeParticleLight::at(light, start.position);
+            let made = new_unattached(def, start, ground, lighting, system_random, room);
             systems.push((index, part.system, made));
         }
     }
@@ -1023,6 +1316,8 @@ pub(super) fn generate_particles(
     particles: &mut Vec<CeParticle>,
     random: &mut CeRandom,
     bones: Option<&[[f32; 4]]>,
+    light: Option<&CeParticleLight>,
+    water: Option<&CeWater>,
 ) {
     let def = &effect.def;
     let fraction = if running.duration <= 0.0 {
@@ -1043,6 +1338,9 @@ pub(super) fn generate_particles(
         };
         let particle_def = &def.particles[entry.def];
         for location in instances {
+            if !entry.create_in.allows(water, posed_on(location.node, location.position, location.axes[0], bones).0, effect.spawn.is_some()) {
+                continue;
+            }
             for _ in 0..due {
                 // A full pool refuses the rest, but the fraction still moves
                 // on below, or what it refused would all come out at once
@@ -1142,15 +1440,22 @@ pub(super) fn generate_particles(
                 } else {
                     rgb
                 };
-                // `particle_new`: `light_particle` finds no structure under a
-                // preview's particle, so both its light and the diffuse color
-                // below it are grey.
+                // `particle_new` (`0x52BE40`): unless it is self-illuminated
+                // and not tinted from the diffuse texture, `light_particle`
+                // at its point (grey with no structure under it, as in a
+                // preview) gives the light it takes unless self-illuminated,
+                // and the diffuse colour it takes with `tint from diffuse
+                // texture`.
                 let mut tinted = tinted;
-                if !particle_def.flags.self_illuminated {
-                    tinted = tinted.map(|channel| channel * PARTICLE_GREY);
-                }
-                if particle_def.flags.tint_from_diffuse {
-                    tinted = tinted.map(|channel| channel * PARTICLE_GREY);
+                if !particle_def.flags.self_illuminated || particle_def.flags.tint_from_diffuse {
+                    let world = if attached { posed_on(location.node, local, direction, bones).0 } else { place };
+                    let (light, diffuse) = CeParticleLight::at(light, world);
+                    if !particle_def.flags.self_illuminated {
+                        tinted = std::array::from_fn(|channel| tinted[channel] * light[channel]);
+                    }
+                    if particle_def.flags.tint_from_diffuse {
+                        tinted = std::array::from_fn(|channel| tinted[channel] * diffuse[channel]);
+                    }
                 }
                 let alpha = (1.0 - mix) * low[3] + high[3] * mix;
                 let mut lifespan = random.range(particle_def.lifespan[0], particle_def.lifespan[1]);

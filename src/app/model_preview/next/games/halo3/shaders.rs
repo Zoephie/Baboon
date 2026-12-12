@@ -265,6 +265,25 @@ impl Halo3Shaders {
     /// material's textures need more than 16 samplers). A blended method
     /// compiles its own albedo (`sub_140C587A0`'s `maybe_calc_albedo`).
     /// Water ignores `vertex` and reads [`WATER_LAYOUT`].
+    /// What [`Self::method_pass`] translates for `definition`'s `entry` on
+    /// `vertex` with `states`, for a prewarm (LOAD-PERF F); `None` where it
+    /// translates nothing.
+    pub(in crate::app::model_preview) fn prewarm_pass(definition: &Arc<Gen3Definition>, options: &[usize], entry: &str, vertex: Halo3Vertex, states: &[(&str, u32)]) -> Option<crate::app::model_preview::gen3::shaders::PrewarmPass> {
+        if entry == "stipple" || !definition.entry_points.iter().any(|known| known == entry) {
+            return None;
+        }
+        let vertex = if definition.name == "water" { Halo3Vertex::World } else { vertex };
+        Some(crate::app::model_preview::gen3::shaders::PrewarmPass {
+            definition: Arc::clone(definition),
+            options: options.to_vec(),
+            entry: entry.to_owned(),
+            vertex_type: vertex.index(),
+            own_albedo: definition.blend(options) != Gen3Blend::Opaque,
+            backend: Backend::Wgpu450,
+            states: states.iter().map(|(name, id)| ((*name).to_owned(), *id)).collect(),
+        })
+    }
+
     pub fn method_pass(
         &mut self,
         definition: &Gen3Definition,

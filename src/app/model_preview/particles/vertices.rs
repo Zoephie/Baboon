@@ -7,8 +7,7 @@ use super::shader::{ParticleCorner, ParticleDraw, frame_variant, particle_exposu
 use super::sim::{FieldWorld, RunTerms, RunningEmitter, emitter_frame, resting_state};
 use super::system::ParticleSystem;
 use super::{
-    FunctionValues, ViewFrame, clamped_unit, cross, dot, minus, probe_lightmap_tint,
-    probe_particle_light,
+    FunctionValues, ViewFrame, clamped_unit, cross, dot, minus, probe_of_lighting,
 };
 
 impl ParticleSystem {
@@ -199,6 +198,7 @@ impl ParticleSystem {
         running: &[RunningEmitter],
         (origin, axes, run): ([f32; 3], [[f32; 3]; 3], Option<RunTerms>),
         (draw, world): (ParticleDraw<'_>, FieldWorld),
+        cull: super::sim::DrawCull<'_>,
         vertices: &mut Vec<ParticleCorner>,
     ) {
         let ParticleDraw {
@@ -208,6 +208,7 @@ impl ParticleSystem {
             time,
             onset,
             stops,
+            diffuse,
             ..
         } = draw;
         let system = self;
@@ -220,9 +221,14 @@ impl ParticleSystem {
         let initial = match (look.tint_from_lightmap, look.later_look) {
             (false, _) => [1.0; 3],
             (true, false) => lightmap_tint(lighting),
-            (true, true) => probe_lightmap_tint(),
+            // The effect's lightprobe: its object's sample in a Reach level.
+            (true, true) => probe_of_lighting(lighting).lightmap_tint(),
         };
-        let ambient = probe_particle_light().ambient;
+        // `initialize_particle` (Ares `particle_definitions.cpp:230`): `tint
+        // from diffuse texture` multiplies the initial colour by the effect's
+        // lighting sample's diffuse.
+        let initial = if look.tint_from_diffuse { std::array::from_fn(|k| initial[k] * diffuse[k]) } else { initial };
+        let ambient = probe_of_lighting(lighting).ambient;
         // `particle_render_fast.hlsl`: no aspect, no blur, no quarter turn.
         let style = if look.cheap {
             cheap_billboard(look.billboard)
@@ -232,7 +238,15 @@ impl ParticleSystem {
         let location = system.location_state((origin, run), values, view.eye, time, onset);
         for (emitter, running) in system.emitters.iter().zip(running) {
             let (base, offset, turned) = system.emitter_space(emitter, running, (origin, axes), location);
-            for particle in &running.particles {
+            let at = if system.world { emitter_frame(emitter, origin, axes, &base).0 } else { offset };
+            if !super::sim::emitter_drawn(system, emitter, at, cull) {
+                continue;
+            }
+            // In the order the game draws them: Reach's GPU rows newest
+            // first unless `render in spawn order` (`newest_first`).
+            let count = running.particles.len();
+            for at in 0..count {
+                let particle = &running.particles[if system.newest_first { count - 1 - at } else { at }];
                 // Hidden under the weather occlusion: `m_color.w` 0, dead to `default_vs`.
                 if particle.sheltered {
                     continue;

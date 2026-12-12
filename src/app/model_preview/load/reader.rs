@@ -9,7 +9,6 @@ use std::sync::Arc;
 use blam_tags::TagFile;
 use blam_tags::render_method::{RenderMethodDefinition, RenderMethodOption};
 
-use crate::app::export::load_referenced_tag_from_source;
 use crate::app::model_preview::gen3::materials::Gen3Bitmap;
 use crate::core::source::TagSource;
 
@@ -248,7 +247,7 @@ impl TagReader {
         {
             return Ok(open);
         }
-        load_referenced_tag_from_source(&self.source, reference, extension, group).map(Arc::new)
+        crate::app::export::load_referenced_tag_shared(&self.source, reference, extension, group)
     }
 }
 

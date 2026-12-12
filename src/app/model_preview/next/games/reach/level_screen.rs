@@ -18,7 +18,10 @@
 //!   fogs, the effects).
 //! - **Composite.** Gamma, the colour matrix (hue, saturation) and the view
 //!   scale go to Reach's composite (`ReachCompositeSettings::from_screen`),
-//!   whose stage is rebuilt when they change.
+//!   one shader reading them as constants each frame
+//!   (`reach_screen_composite_stage`): rebuilt when they changed, the
+//!   composite was a new shader every frame the camera moved near an
+//!   effect, its pipeline still building when drawn (H3-ORBS).
 //!
 //! Not drawn `[named]`: the screen effects' blur and screen shaders, and the
 //! composite's noise (the level composite has none); the camera effects'
@@ -32,19 +35,19 @@ use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::games::halo3::level_screen::Halo3LevelScreen;
 
-use super::object_frame::{ReachCompositeSettings, reach_bloomed_composite_stage};
+use super::object_frame::{ReachCompositeSettings, reach_composite_constants, reach_screen_composite_stage};
 
-/// A level's screen effects and the composite they last asked for.
+/// A level's screen effects and the composite that reads them.
 pub struct ReachLevelScreen {
     screen: Halo3LevelScreen,
     /// The level's clock: the still's moment until the live view runs it.
     time: Mutex<f32>,
-    composite: Mutex<Option<(ReachCompositeSettings, ShaderStage)>>,
+    composite: ShaderStage,
 }
 
 impl ReachLevelScreen {
     pub fn new(screen: Halo3LevelScreen, time: f32) -> Self {
-        Self { screen, time: Mutex::new(time), composite: Mutex::new(None) }
+        Self { screen, time: Mutex::new(time), composite: reach_screen_composite_stage() }
     }
 
     /// How many effects it holds (the global one aside).
@@ -67,18 +70,9 @@ impl ReachLevelScreen {
         self.screen.sample(view, time)
     }
 
-    /// Reach's composite at `settings`, the one built last while they hold.
-    pub fn composite(&self, settings: &Gen3ScreenSettings) -> ShaderStage {
-        let wanted = ReachCompositeSettings::from_screen(settings);
-        let mut held = self.composite.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((last, stage)) = held.as_ref()
-            && *last == wanted
-        {
-            return stage.clone();
-        }
-        let stage = reach_bloomed_composite_stage(&wanted);
-        *held = Some((wanted, stage.clone()));
-        stage
+    /// Reach's composite, and the constants it reads at `settings`.
+    pub fn composite(&self, settings: &Gen3ScreenSettings) -> (ShaderStage, Vec<[f32; 4]>) {
+        (self.composite.clone(), reach_composite_constants(&ReachCompositeSettings::from_screen(settings)))
     }
 }
 

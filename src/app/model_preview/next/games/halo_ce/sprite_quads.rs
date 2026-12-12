@@ -562,7 +562,7 @@ pub(in crate::app::model_preview) fn add_quad_slots(scene: &mut Scene, entry: En
         materials.push(material);
         let start = indices.len() as u32;
         indices.extend(0..SLOT_INDICES);
-        parts.push(MeshPart { index_start: start, index_count: SLOT_INDICES, material: id, kind: PartKind::Transparent, sort: Some(SortPoint { position: [0.0; 3], farther: 0.0 }) });
+        parts.push(MeshPart { index_start: start, index_count: SLOT_INDICES, material: id, kind: PartKind::Transparent, sort: Some(SortPoint { position: [0.0; 3], farther: 0.0, plane: None }) });
     }
     // The quads go wherever the object's markers take them: no bounds to
     // cull by.
@@ -640,7 +640,7 @@ mod tests {
     use crate::app::model_preview::materials::TextureImage;
 
     fn image() -> Arc<Image> {
-        Arc::new(Image::Flat(TextureImage { rgba: Arc::new(vec![255; 4]), width: 1, height: 1, repeat_x: true, repeat_y: true, scale: [1.0; 2] }))
+        Arc::new(Image::Flat(TextureImage { rgba: Arc::new(vec![255; 4].into()), width: 1, height: 1, repeat_x: true, repeat_y: true, scale: [1.0; 2] }))
     }
 
     fn looking_along_y() -> ViewFrame {

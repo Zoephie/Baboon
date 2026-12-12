@@ -126,6 +126,7 @@ fn place_h2_light(
             light: light.clone(),
             effect: at.effect.clone(),
             only_under: at.only_under.clone(),
+            path: path.to_owned(),
         });
     }
     // A preview is a third person view.

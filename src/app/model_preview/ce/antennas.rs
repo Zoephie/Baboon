@@ -238,7 +238,7 @@ mod tests {
             fade: 1.0,
             images: vec![Arc::new(Image::Flat(
                 crate::app::model_preview::materials::TextureImage {
-                    rgba: Vec::new().into(),
+                    rgba: std::sync::Arc::new(Vec::new().into()),
                     width: 0,
                     height: 0,
                     repeat_x: true,

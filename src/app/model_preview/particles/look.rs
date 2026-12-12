@@ -148,8 +148,18 @@ pub(crate) struct ParticleLook {
     pub(in crate::app::model_preview) vertical: bool,
     /// `dies on structure collision`.
     pub(in crate::app::model_preview) dies_on_ground: bool,
+    /// `dies in media`: killed by a collider's hit on water
+    /// (`update_particles_collider`, a `_collision_result_media` hit).
+    pub(in crate::app::model_preview) dies_in_media: bool,
     /// `tint from lightmap`.
     pub(in crate::app::model_preview) tint_from_lightmap: bool,
+    /// `tint from diffuse texture` (Ares `particle_definitions.cpp:230`).
+    pub(in crate::app::model_preview) tint_from_diffuse: bool,
+    /// Halo 2's `receive lightmap lighting` and `tint from diffuse texture`
+    /// (H2-FX-AUDIT, `add_particle` 0x53CEA0 and `sub_8154A0`): the colour
+    /// takes twice the system's colour made from the effect's lightmap and
+    /// diffuse samples ([`h2_system_color`]).
+    pub(in crate::app::model_preview) h2_lighting: [bool; 2],
     pub(in crate::app::model_preview) double_sided: bool,
     /// `fade when viewed edge-on`: `1 / range` and the cutoff, in radians.
     pub(in crate::app::model_preview) edge_fade: Option<[f32; 2]>,
@@ -487,8 +497,11 @@ pub(super) fn read_look(reader: &TagReader, path: &str) -> Option<ParticleLook> 
         model,
         vertical: flagged("bitmap authored vertically"),
         dies_on_ground: has_flag(root, "main flags", "dies on structure collision"),
+        dies_in_media: has_flag(root, "main flags", "dies in media"),
         dies_at_rest: has_flag(root, "main flags", "dies at rest"),
         tint_from_lightmap: flagged("tint from lightmap"),
+        tint_from_diffuse: flagged("tint from diffuse texture"),
+        h2_lighting: [false; 2],
         double_sided: flagged("double-sided"),
         attachments: elements(root, "attachments")
             .iter()
@@ -585,7 +598,10 @@ impl ParticleLook {
             model: None,
             vertical: false,
             dies_on_ground: false,
+            dies_in_media: false,
             tint_from_lightmap: false,
+            tint_from_diffuse: false,
+            h2_lighting: [false; 2],
             double_sided: false,
             edge_fade: None,
             blur_aspect: None,
@@ -607,5 +623,22 @@ impl ParticleLook {
             cheap: false,
             used_states: 0,
         }
+    }
+}
+
+/// Halo 2's system colour (H2-FX-AUDIT, `sub_8154A0`, MCC halo2_mcc_tool):
+/// from the effect's two lighting colours (`sub_7D2390`: its object's
+/// radiosity sample, `lightmap` at render record `+44`, `diffuse` at `+40`;
+/// grey `0x404040` both for an unattached effect whose cast meets nothing):
+/// both flags, their product; `receive lightmap lighting` alone, the
+/// lightmap's; `tint from diffuse texture` alone, half the diffuse; none,
+/// none (`0x808080`, which the doubling makes white). A particle's colour is
+/// then `2 × this` (`add_particle` 0x53CEA0, flags `0x180`), clamped to 1.
+pub(in crate::app::model_preview) fn h2_system_color([lightmap_on, diffuse_on]: [bool; 2], lightmap: [f32; 3], diffuse: [f32; 3]) -> [f32; 3] {
+    match (lightmap_on, diffuse_on) {
+        (true, true) => std::array::from_fn(|k| lightmap[k] * diffuse[k]),
+        (true, false) => lightmap,
+        (false, true) => diffuse.map(|v| v * 0.5),
+        (false, false) => [0.5; 3],
     }
 }

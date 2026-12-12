@@ -4,7 +4,7 @@ use super::*;
 
 mod kit_objects;
 mod sprite_reads;
-#[cfg(target_os = "macos")]
+#[cfg(feature = "wgpu-preview")]
 mod material_highlight;
-#[cfg(target_os = "macos")]
+#[cfg(feature = "wgpu-preview")]
 mod snapshot;

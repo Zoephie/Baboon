@@ -306,6 +306,8 @@ unsafe fn read_shot(gl: &glow::Context, target: &ShotTarget, [width, height]: [i
 /// `frame` painted as the viewport paints it, into a byte framebuffer of
 /// `size` cleared to its background: RGBA, bottom row first. Only the snapshot tests,
 /// which run on macOS, use it.
+// Unused since the snapshot tests moved to wgpu (P1); P5 deletes it.
+#[allow(dead_code)]
 #[cfg(target_os = "macos")]
 pub(in crate::app::model_preview) unsafe fn paint_frame(
     gl: &glow::Context,

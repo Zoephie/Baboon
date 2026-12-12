@@ -85,7 +85,7 @@ pub(super) fn update_particle(
     particle: &mut CeParticle,
     def: &CeParticleDef,
     random: &mut CeRandom,
-    ground: f32,
+    ground: crate::app::model_preview::common::point_physics::Ground<'_>,
     dt: f32,
 ) -> (Fate, Option<f32>) {
     let first = particle.age == 0.0;
@@ -152,7 +152,7 @@ pub(super) fn update_particle(
             resting = true;
         }
         (None, Some(physics)) => {
-            if physics.step(
+            if let Some(up) = physics.step_touching(
                 &mut particle.place,
                 &mut particle.velocity,
                 radius,
@@ -172,11 +172,15 @@ pub(super) fn update_particle(
                     };
                     return (fate, collided);
                 }
-                resting = true;
+                // At rest only on a surface facing up (normal z above 0.8).
+                resting = up > 0.8;
                 particle.frame_span += def.contact_deterioration;
             }
-            // Always in air: the preview has no water.
-            if def.flags.dies_in_air {
+            // `particles_update` (MCC tag_test `0x52C850`): what
+            // `point_physics_update` says of the water (in a current, else
+            // in air; always air in a preview) kills by the flags.
+            let in_water = ground.water.is_some_and(|current| current(particle.place));
+            if (def.flags.dies_in_air && !in_water) || (def.flags.dies_in_water && in_water) {
                 return (Fate::Died, collided);
             }
         }

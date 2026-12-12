@@ -26,7 +26,7 @@ use super::gen3::materials::{
 };
 use super::gen3::pipeline::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
 use super::gen3::pipeline::{
-    probe_lightmap_tint, probe_particle_light, stops_alt_exposure, stops_exposure,
+    probe_of_lighting, stops_alt_exposure, stops_exposure,
 };
 use super::gen3::shaders::{Gen3Blend, read_h3_definition};
 use super::materials::{TextureImage, decode_image};
@@ -50,6 +50,8 @@ pub(in crate::app::model_preview) use look::*;
 mod emitter;
 pub(in crate::app::model_preview) use emitter::*;
 mod movement;
+mod global_force;
+pub(in crate::app::model_preview) mod collision_heap;
 pub(in crate::app::model_preview) use movement::*;
 mod system;
 pub(in crate::app::model_preview) use system::*;

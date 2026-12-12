@@ -80,7 +80,7 @@ fn screen_material(
             return Err(error.to_string());
         }
     };
-    let pixel = translate_pass(&shader.program, "", "screen", Stage::Pixel);
+    let pixel = shader.program.kept("screen pixel", |program| translate_pass(program, "", "screen", Stage::Pixel));
     let baked = bake_material(reader, &material, &shader.shader, caches);
     caches
         .h4

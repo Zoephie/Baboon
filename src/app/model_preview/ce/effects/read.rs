@@ -2,7 +2,7 @@
 
 use crate::app::model_preview::load::TagReader;
 use super::events::Distribution;
-use super::sim::created_here;
+use super::sim::{CreateIn, created_here};
 use super::{
     CeEffectLightDef, CePctlDef, CeSecondaryMap, CeSpriteFrame, CeSpriteSheet, FramebufferBlend,
     Image, PointPhysics, argb, elements, has_flag, read_effect_light, read_pctl_def,
@@ -23,6 +23,7 @@ pub(super) struct ParticleFlags {
     pub(super) dies_at_rest: bool,
     pub(super) dies_on_structure: bool,
     pub(super) dies_in_air: bool,
+    pub(super) dies_in_water: bool,
     pub(super) tint_from_diffuse: bool,
     pub(super) self_illuminated: bool,
     pub(super) random_horizontal_mirror: bool,
@@ -40,6 +41,7 @@ impl ParticleFlags {
             dies_at_rest: set("dies at rest"),
             dies_on_structure: set("dies on contact with structure"),
             dies_in_air: set("dies on contact with air"),
+            dies_in_water: set("dies on contact with water"),
             tint_from_diffuse: set("tint from diffuse texture"),
             self_illuminated: set("self-illuminated"),
             random_horizontal_mirror: set("random horizontal mirroring"),
@@ -188,6 +190,11 @@ impl CeEffectCache {
 }
 
 impl CeEffectDef {
+    /// The decal tags its events' `decal` parts name.
+    pub(crate) fn decal_definitions(&self) -> impl Iterator<Item = &str> {
+        self.events.iter().flat_map(|event| event.decals.iter().map(|part| part.definition.as_str()))
+    }
+
     /// Whether it names events to loop, which only an attachment does.
     #[cfg(test)]
     pub(crate) fn loops(&self) -> bool {
@@ -347,6 +354,8 @@ pub(super) struct CeEffectParticle {
     pub(super) first_person_only: bool,
     /// Whether the preview's object would make it; see [`created_here`].
     pub(super) created: bool,
+    /// Where (`create in`), per location.
+    pub(super) create_in: CreateIn,
     pub(super) direction: [f32; 3],
     pub(super) offset: [f32; 3],
     pub(super) def: usize,
@@ -370,6 +379,8 @@ pub(super) struct CeLightPart {
     pub(super) location: usize,
     /// Whether the preview's object would make it; see [`created_here`].
     pub(super) created: bool,
+    /// Where (`create in`), per location.
+    pub(super) create_in: CreateIn,
     pub(super) light: usize,
     pub(super) scales_a: Scales,
     pub(super) scales_b: Scales,
@@ -383,6 +394,37 @@ pub(super) struct CeEvent {
     pub(super) particles: Vec<CeEffectParticle>,
     pub(super) lights: Vec<CeLightPart>,
     pub(super) systems: Vec<CeSystemPart>,
+    pub(super) decals: Vec<CeDecalPart>,
+    /// The parts above in the tag's order (`effect_generate_parts`,
+    /// `sub_526210`, takes the parts in order, each at every instance of its
+    /// location, so a system's and a decal's draws from the effects' random
+    /// come in this order).
+    pub(super) order: Vec<CePartRef>,
+}
+
+/// One of an event's modelled parts, by kind and index into its list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CePartRef {
+    Light(usize),
+    System(usize),
+    Decal(usize),
+}
+
+/// One of an event's `parts` that makes a decal (`decal_new`).
+#[derive(Debug, Clone)]
+pub(super) struct CeDecalPart {
+    pub(super) location: usize,
+    pub(super) created: bool,
+    pub(super) create_in: CreateIn,
+    /// `face down regardless of location`.
+    pub(super) face_down: bool,
+    /// The `decal` tag's path.
+    pub(super) definition: String,
+    pub(super) velocity: [f32; 2],
+    pub(super) cone: f32,
+    pub(super) radius_modifier: [f32; 2],
+    pub(super) scales_a: Scales,
+    pub(super) scales_b: Scales,
 }
 
 /// One of an event's `parts` that makes a particle system.
@@ -391,6 +433,8 @@ pub(super) struct CeSystemPart {
     pub(super) location: usize,
     /// Whether the preview's object would make it; see [`created_here`].
     pub(super) created: bool,
+    /// Where (`create in`), per location.
+    pub(super) create_in: CreateIn,
     /// `face down regardless of location`.
     pub(super) face_down: bool,
     pub(super) velocity: [f32; 2],
@@ -466,11 +510,29 @@ fn read_effect_def(
     for event in elements(root, "events") {
         let mut light_parts = Vec::new();
         let mut system_parts = Vec::new();
+        let mut decal_parts = Vec::new();
+        let mut order = Vec::new();
         for part in elements(event, "parts") {
             let Some((group, path)) = part.read_tag_ref_with_group("type") else {
                 continue;
             };
             if path.is_empty() {
+                continue;
+            }
+            if group == u32::from_be_bytes(*b"deca") {
+                order.push(CePartRef::Decal(decal_parts.len()));
+                decal_parts.push(CeDecalPart {
+                    location: part.read_int_any("location").unwrap_or(-1).max(0) as usize,
+                    created: created_here(part),
+                    create_in: CreateIn::read(part),
+                    face_down: has_flag(part, "flags", "face down regardless of location (decals)"),
+                    definition: path,
+                    velocity: bounds_of(part, "velocity bounds"),
+                    cone: part.read_real("velocity cone angle").unwrap_or(0.0),
+                    radius_modifier: bounds_of(part, "radius modifier bounds"),
+                    scales_a: Scales::read(part, "A scales values"),
+                    scales_b: Scales::read(part, "B scales values"),
+                });
                 continue;
             }
             if group == system_group {
@@ -485,9 +547,11 @@ fn read_effect_def(
                         systems.len() - 1
                     }
                 };
+                order.push(CePartRef::System(system_parts.len()));
                 system_parts.push(CeSystemPart {
                     location: part.read_int_any("location").unwrap_or(-1).max(0) as usize,
                     created: created_here(part),
+                    create_in: CreateIn::read(part),
                     face_down: has_flag(part, "flags", "face down regardless of location (decals)"),
                     velocity: bounds_of(part, "velocity bounds"),
                     cone: part.read_real("velocity cone angle").unwrap_or(0.0),
@@ -511,9 +575,11 @@ fn read_effect_def(
                     lights.len() - 1
                 }
             };
+            order.push(CePartRef::Light(light_parts.len()));
             light_parts.push(CeLightPart {
                 location: part.read_int_any("location").unwrap_or(-1).max(0) as usize,
                 created: created_here(part),
+                create_in: CreateIn::read(part),
                 light,
                 scales_a: Scales::read(part, "A scales values"),
                 scales_b: Scales::read(part, "B scales values"),
@@ -545,6 +611,7 @@ fn read_effect_def(
                     .field("create")
                     .is_some_and(|create| create.enum_is("only in first person")),
                 created: created_here(entry),
+                create_in: CreateIn::read(entry),
                 direction: direction_of(entry, "relative direction"),
                 offset: match entry
                     .field("relative offset")
@@ -574,9 +641,12 @@ fn read_effect_def(
             particles: entries,
             lights: light_parts,
             systems: system_parts,
+            decals: decal_parts,
+            order,
         });
     }
-    if events.is_empty() || (particles.is_empty() && lights.is_empty() && systems.is_empty()) {
+    let decals = events.iter().any(|event: &CeEvent| !event.decals.is_empty());
+    if events.is_empty() || (particles.is_empty() && lights.is_empty() && systems.is_empty() && !decals) {
         return None;
     }
     Some(CeEffectDef {

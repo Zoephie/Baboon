@@ -29,4 +29,5 @@ pub(in crate::app::model_preview) mod sprite_gl;
 pub(in crate::app::model_preview) mod sprites;
 pub(in crate::app::model_preview) mod streams;
 pub(in crate::app::model_preview) mod time;
+pub(in crate::app::model_preview) mod translation_cache;
 pub(in crate::app::model_preview) mod view;

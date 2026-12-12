@@ -450,12 +450,17 @@ pub(in crate::app::model_preview) fn image_texture(image: &Arc<Image>) -> Materi
         Image::Cube { .. } => [wgpu::AddressMode::ClampToEdge; 3],
         Image::Volume { .. } => [wgpu::AddressMode::Repeat; 3],
     };
-    let key = TextureKey::new(&format!("<ce image {:x}>", Arc::as_ptr(image) as usize), 0);
-    MaterialTexture {
-        key,
-        sampler: SamplerState { address, filter: Filter::Trilinear, anisotropy: 1, border: None },
-        source: Arc::new(CeImageSource { image: image.clone() }),
+    let sampler = SamplerState { address, filter: Filter::Trilinear, anisotropy: 1, border: None };
+    // A game bitmap goes up as its stored levels at its own size, as
+    // `hcex_tex_2d_copytohw` creates it (H4-WARTHOG); the capped decode only
+    // for what has none.
+    if let Some((key, source)) =
+        crate::app::model_preview::next::games::halo3::materials::stored_blocks_texture(image, crate::app::model_preview::common::image::ImageTexels::Linear, true)
+    {
+        return MaterialTexture { key, sampler, source };
     }
+    let key = TextureKey::new(&format!("<ce image {:x}>", Arc::as_ptr(image) as usize), 0);
+    MaterialTexture { key, sampler, source: Arc::new(CeImageSource { image: image.clone() }) }
 }
 
 /// Whether `image` has the shape `kind` binds.
@@ -927,23 +932,23 @@ mod tests {
     #[test]
     fn a_halo_ce_map_loads_its_stored_levels_only() {
         use crate::app::model_preview::materials::{TextureImage, register_flat_levels, register_whole_levels};
-        let flat = |rgba: Arc<Vec<u8>>, side: usize| Image::Flat(TextureImage { rgba, width: side, height: side, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] });
+        let flat = |rgba: Arc<crate::app::model_preview::materials::Texels>, side: usize| Image::Flat(TextureImage { rgba, width: side, height: side, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] });
         let load = |image: Arc<Image>| match (CeImageSource { image }).load().unwrap() {
             OwnedTexture::Raw { mips, bytes, .. } => (mips, bytes),
             OwnedTexture::Bitmap { .. } => panic!("raw"),
         };
-        let bare = Arc::new(vec![40u8; 4 * 4 * 4]);
+        let bare = Arc::new(vec![40u8; 4 * 4 * 4].into());
         register_flat_levels(&bare, Arc::from(Vec::new()));
         assert_eq!(load(Arc::new(flat(Arc::clone(&bare), 4))), (1, bare.to_vec()), "built without mips: one level");
-        let mipped = Arc::new(vec![40u8; 4 * 4 * 4]);
-        register_flat_levels(&mipped, Arc::from(vec![flat(Arc::new(vec![9u8; 2 * 2 * 4]), 2)]));
+        let mipped = Arc::new(vec![40u8; 4 * 4 * 4].into());
+        register_flat_levels(&mipped, Arc::from(vec![flat(Arc::new(vec![9u8; 2 * 2 * 4].into()), 2)]));
         let (mips, bytes) = load(Arc::new(flat(Arc::clone(&mipped), 4)));
         assert_eq!((mips, &bytes[64..]), (2, &[9u8; 16][..]), "its one stored level, not the means (40)");
-        let cube = Arc::new(Image::Cube { size: 2, faces: std::array::from_fn(|_| vec![50u8; 16]) });
+        let cube = Arc::new(Image::cube_of(2, std::array::from_fn(|_| vec![50u8; 16])));
         register_whole_levels(&cube, Arc::from(Vec::new()));
         assert_eq!(load(Arc::clone(&cube)).0, 1, "a cube built without mips");
         // The control.
-        let (mips, _) = load(Arc::new(flat(Arc::new(vec![40u8; 4 * 4 * 4]), 4)));
+        let (mips, _) = load(Arc::new(flat(Arc::new(vec![40u8; 4 * 4 * 4].into()), 4)));
         assert_eq!(mips, 3, "no bitmap stores it: generated to 1×1");
     }
 
@@ -987,7 +992,7 @@ mod tests {
     #[test]
     fn units_bind_their_image_or_the_placeholder() {
         let flat = Arc::new(Image::Flat(crate::app::model_preview::materials::TextureImage {
-            rgba: Arc::new(vec![9; 16]),
+            rgba: Arc::new(vec![9; 16].into()),
             width: 2,
             height: 2,
             repeat_x: false,

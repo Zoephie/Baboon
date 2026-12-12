@@ -194,6 +194,101 @@ pub(crate) struct H4CheapLight {
     intensity: Arc<TagFunction>,
     falloff_end: Arc<TagFunction>,
     begin_ratio: f32,
+    /// `near fade distance`, `far fade begin`, `far fade cutoff` (the
+    /// definition's floats 29–31), which an effect's cheap light fades by
+    /// from the camera (`EffectsSubmitCheapAttachment`); objects' do not.
+    pub(crate) fades: [f32; 3],
+}
+
+impl H4CheapLight {
+    /// An effect's `gldf` part at `position` (`EffectsSubmitCheapAttachment`,
+    /// X360 0x82F0A568): every function at `input` (its `function input`:
+    /// 0 the event's age over its duration; 1 and 2 the effect's scale A and
+    /// B), colour × intensity, the falloff end and its begin ratio, then
+    /// `AddCheapLightToDrawList` as an object's (no change colour, no gate
+    /// by an attachment's scale). The camera fades are the draw's
+    /// ([`cheap_light_fade`]).
+    pub(crate) fn lit_at(&self, input: f32, position: [f32; 3]) -> Option<H4LitLight> {
+        let color = self.color.evaluate_color(input, 1.0);
+        let intensity = self.intensity.evaluate(input, 1.0);
+        let end = self.falloff_end.evaluate(input, 1.0);
+        let color = [color.red, color.green, color.blue].map(|channel| channel * intensity);
+        if too_dark(color) || end <= SMALLEST {
+            return None;
+        }
+        Some(H4LitLight {
+            physical: false,
+            spot: false,
+            specular: 0.0,
+            diffuse: 1.0,
+            position,
+            forward: [1.0, 0.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+            color,
+            start: end * self.begin_ratio,
+            end,
+            outer: 2.0 * PI,
+            inner: 2.0 * PI,
+        })
+    }
+
+    /// Whether its `function input` is the event's age (else an effect
+    /// scale).
+    pub(crate) fn reads_age(&self) -> bool {
+        self.on_time
+    }
+}
+
+/// An effect's `ligh` part (`EffectsSubmitCheapAttachment`'s marker light).
+#[derive(Debug, Clone)]
+pub(crate) struct H4MarkerLight(Arc<H4LightTag>);
+
+/// The `light` tag at `path` as an effect's marker light.
+pub(crate) fn read_marker_light(reader: &TagReader, path: &str) -> Option<H4MarkerLight> {
+    read_light_tag(reader, path).map(|tag| H4MarkerLight(Arc::new(tag)))
+}
+
+impl H4MarkerLight {
+    /// An effect's `ligh` part this frame at game seconds `time`, at
+    /// `position` facing `forward` with `up` (`effect_get_part_to_world`):
+    /// `EffectsSubmitCheapAttachment` (X360 0x82F0A568, MCC 0x14036B960)
+    /// takes the colour × `EvaluateIntensity(def, 0, 1)` (MCC
+    /// 0x140F831F0: an unnamed input reads game seconds less 0, range 1),
+    /// and `AddMarkerLightToDrawList` (MCC 0x1408DB390) drops it as too
+    /// dark, else `MidnightLightFromDefinition` creates it at time 0 (its
+    /// functions on game seconds less 0, range 1) and sets its place and
+    /// axes. No change colour, no attachment scale. Seen from its own
+    /// place: no camera fade (as the attached lights). Directional lights
+    /// are not drawn (as [`H4Light::lit`]).
+    pub(crate) fn lit_at(&self, time: f32, position: [f32; 3], forward: [f32; 3], up: [f32; 3]) -> Option<H4LitLight> {
+        let tag = &*self.0;
+        if tag.kind == H4LightKind::Directional {
+            return None;
+        }
+        let intensity = tag.intensity.evaluate(time, 0.0, 1.0);
+        let color = tag.color.map(|channel| channel * intensity);
+        if too_dark(color) {
+            return None;
+        }
+        from_definition(tag, color, time, 0.0, position, forward, up, position)
+    }
+}
+
+/// `EffectsSubmitCheapAttachment`'s camera fade of an effect's cheap light
+/// `distance` from the camera, `fades` its [`H4CheapLight::fades`]: with a
+/// near fade distance past 1e-4, `clamp(d / near − 1, 0, 1)`; with a far
+/// fade begin ≥ 0 under its cutoff, times `clamp(1 − (d − begin) / (cutoff −
+/// begin), 0, 1)`. At 1e-4 or less the light is not drawn (here: 0).
+pub(crate) fn cheap_light_fade(fades: [f32; 3], distance: f32) -> f32 {
+    let [near, begin, cutoff] = fades;
+    let mut scale = 1.0;
+    if near > SMALLEST {
+        scale *= (distance / near - 1.0).clamp(0.0, 1.0);
+    }
+    if begin >= 0.0 && cutoff > begin {
+        scale *= (1.0 - (distance - begin) / (cutoff - begin)).clamp(0.0, 1.0);
+    }
+    if scale <= SMALLEST { 0.0 } else { scale }
 }
 
 /// A light as one frame draws it: a `MidnightLight` on the draw list.
@@ -290,7 +385,7 @@ impl H4Light {
         if !self.scale_by.is_empty() {
             intensity *= scale;
         }
-        let mut color = rgb.map(|channel| channel * intensity);
+        let color = rgb.map(|channel| channel * intensity);
         // `AddDatumLightToDrawList` (X360 0x82A27E10) asks
         // `light_color_too_dark` of the datum's colour (`light_update_state`'s
         // colour, intensity and scale in) before `MidnightLightFromDefinition`
@@ -299,64 +394,82 @@ impl H4Light {
         if too_dark(color) {
             return None;
         }
+        let (position, forward) = posed_on(self.node, self.position, self.forward, bones);
+        let (_, up) = posed_on(self.node, self.position, self.up, bones);
         // `MidnightLightFromDefinition` (X360 0x83AE3488): every other
         // function runs on `game seconds - (float)creation tick`, mixing
         // units as the code does, at range 1.
-        let created = ATTACHED_CREATION_TICK;
-        let end = tag.end.evaluate(time, created, 1.0);
-        let outer = tag.outer.evaluate(time, created, 1.0).to_radians();
-        if end <= SMALLEST || outer <= SMALLEST {
-            return None;
-        }
-        // `EvaluateColorInterpolant` (X360 0x84BCA628): none while default.
-        let interpolant = tag
-            .interpolation
-            .as_ref()
-            .filter(|function| !function.is_default())
-            .map_or(0.0, |function| function.evaluate(time, created, 1.0));
-        if interpolant > 0.0 {
-            let target = tag.intensity.evaluate(time, created, 0.5);
-            color = std::array::from_fn(|axis| {
-                (1.0 - interpolant) * color[axis] + interpolant * target * tag.target_color[axis]
-            });
-        }
-        let spot = tag.kind == H4LightKind::Spot;
-        // A spot that is neither screen space nor physically correct draws
-        // forward, re-rendering what it lights (`RenderSpotlightInternal`),
-        // which is not built; no kit object at rest has one.
-        if spot && !tag.screenspace && !tag.physical {
-            return None;
-        }
-        let (position, forward) = posed_on(self.node, self.position, self.forward, bones);
-        let (_, up) = posed_on(self.node, self.position, self.up, bones);
-        // `ApplyThrottles`: the camera fade, at a fade scale of 1.
-        let [fade_start, fade_end] = tag.fade;
-        let distance = (0..3)
-            .map(|axis| (position[axis] - eye[axis]).powi(2))
-            .sum::<f32>()
-            .sqrt();
-        if fade_end != 0.0 && distance >= fade_end {
-            return None;
-        }
-        if distance > fade_start && fade_end > fade_start {
-            let fade = 1.0 - (distance - fade_start) / (fade_end - fade_start);
-            color = color.map(|channel| channel * fade);
-        }
-        Some(H4LitLight {
-            physical: tag.physical,
-            spot,
-            specular: tag.specular,
-            diffuse: tag.diffuse,
-            position,
-            forward: unit_unless_under_micro(forward),
-            up: unit_unless_under_micro(up),
-            color,
-            start: tag.start.min(end),
-            end,
-            outer,
-            inner: tag.inner.to_radians().min(outer),
-        })
+        from_definition(tag, color, time, ATTACHED_CREATION_TICK, position, forward, up, eye)
     }
+}
+
+/// `MidnightLightFromDefinition` (X360 0x83AE3488, MCC 0x1408DD5A0) and
+/// `ApplyThrottles` for a light of definition `tag` whose datum colour
+/// (colour × intensity, not too dark) is `color`, its functions run at
+/// `time` less `created` at range 1, at `position` facing `forward`, seen
+/// from `eye`.
+#[allow(clippy::too_many_arguments)]
+fn from_definition(
+    tag: &H4LightTag,
+    mut color: [f32; 3],
+    time: f32,
+    created: f32,
+    position: [f32; 3],
+    forward: [f32; 3],
+    up: [f32; 3],
+    eye: [f32; 3],
+) -> Option<H4LitLight> {
+    let end = tag.end.evaluate(time, created, 1.0);
+    let outer = tag.outer.evaluate(time, created, 1.0).to_radians();
+    if end <= SMALLEST || outer <= SMALLEST {
+        return None;
+    }
+    // `EvaluateColorInterpolant` (X360 0x84BCA628): none while default.
+    let interpolant = tag
+        .interpolation
+        .as_ref()
+        .filter(|function| !function.is_default())
+        .map_or(0.0, |function| function.evaluate(time, created, 1.0));
+    if interpolant > 0.0 {
+        let target = tag.intensity.evaluate(time, created, 0.5);
+        color = std::array::from_fn(|axis| {
+            (1.0 - interpolant) * color[axis] + interpolant * target * tag.target_color[axis]
+        });
+    }
+    let spot = tag.kind == H4LightKind::Spot;
+    // A spot that is neither screen space nor physically correct draws
+    // forward, re-rendering what it lights (`RenderSpotlightInternal`),
+    // which is not built; no kit object at rest has one.
+    if spot && !tag.screenspace && !tag.physical {
+        return None;
+    }
+    // `ApplyThrottles`: the camera fade, at a fade scale of 1.
+    let [fade_start, fade_end] = tag.fade;
+    let distance = (0..3)
+        .map(|axis| (position[axis] - eye[axis]).powi(2))
+        .sum::<f32>()
+        .sqrt();
+    if fade_end != 0.0 && distance >= fade_end {
+        return None;
+    }
+    if distance > fade_start && fade_end > fade_start {
+        let fade = 1.0 - (distance - fade_start) / (fade_end - fade_start);
+        color = color.map(|channel| channel * fade);
+    }
+    Some(H4LitLight {
+        physical: tag.physical,
+        spot,
+        specular: tag.specular,
+        diffuse: tag.diffuse,
+        position,
+        forward: unit_unless_under_micro(forward),
+        up: unit_unless_under_micro(up),
+        color,
+        start: tag.start.min(end),
+        end,
+        outer,
+        inner: tag.inner.to_radians().min(outer),
+    })
 }
 
 impl H4CheapLight {
@@ -601,7 +714,7 @@ pub(crate) fn read_h4_lights(
     )
 }
 
-fn read_cheap_light(reader: &TagReader, path: &str) -> Option<H4CheapLight> {
+pub(crate) fn read_cheap_light(reader: &TagReader, path: &str) -> Option<H4CheapLight> {
     let tag = reader.load(path, "cheap_light", *b"gldf").ok()?;
     let root = tag.root();
     let function = |name: &str| {
@@ -628,6 +741,11 @@ fn read_cheap_light(reader: &TagReader, path: &str) -> Option<H4CheapLight> {
             .read_real("Falloff Begin Ratio")
             .unwrap_or(0.0)
             .clamp(0.0, 1.0),
+        fades: [
+            root.read_real("near fade distance").unwrap_or(0.0),
+            root.read_real("far fade begin").unwrap_or(0.0),
+            root.read_real("far fade cutoff").unwrap_or(0.0),
+        ],
     })
 }
 
@@ -636,6 +754,24 @@ attached!(H4Light, H4CheapLight);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `EffectsSubmitCheapAttachment`'s camera fade: no distances, whole;
+    /// a near fade distance of 2 dark at 2 and whole from 4; a far fade from
+    /// 8 to 10 half at 9 and dark past 10; at or under 1e-4, dropped (0).
+    /// The control: the same distances with no fades stay whole.
+    #[test]
+    fn effect_cheap_lights_fade_from_the_camera() {
+        assert_eq!(cheap_light_fade([0.0; 3], 50.0), 1.0);
+        assert_eq!(cheap_light_fade([2.0, 0.0, 0.0], 2.0), 0.0);
+        assert!((cheap_light_fade([2.0, 0.0, 0.0], 3.0) - 0.5).abs() < 1e-6);
+        assert_eq!(cheap_light_fade([2.0, 0.0, 0.0], 5.0), 1.0);
+        assert!((cheap_light_fade([0.0, 8.0, 10.0], 9.0) - 0.5).abs() < 1e-6);
+        assert_eq!(cheap_light_fade([0.0, 8.0, 10.0], 11.0), 0.0);
+        assert_eq!(cheap_light_fade([0.0, 8.0, 10.0], 9.99999), 0.0, "1e-4 or less is not drawn");
+        for d in [2.0, 3.0, 9.0, 11.0] {
+            assert_eq!(cheap_light_fade([0.0; 3], d), 1.0, "the control at {d}");
+        }
+    }
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;
 

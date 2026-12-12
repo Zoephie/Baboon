@@ -509,6 +509,8 @@ fn light_values(light: &ReachScreenLight, camera: &LightCamera) -> Vec<f32> {
         v4(light.color, light.power),
         [tan, aspect, frustum, if light.specular { 1.0 } else { 0.0 }],
         v4(camera.eye, 1.0),
+        // The object view's lights keep the whole screen.
+        super::lights::FULL_SCREEN_RECT,
     ] {
         values.extend(row);
     }

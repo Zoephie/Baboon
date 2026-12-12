@@ -30,6 +30,18 @@ use eframe::glow::{self, HasContext as _};
 /// `shield_impact` `flags`.
 const PROCEDURAL_UV: &str = "use procedural uv generation";
 const RENDER_ALWAYS: &str = "render always";
+/// Bit 3 of the flags word: `add_effect_object_to_transparency_list` (the
+/// 360's 0x82790A40) submits no third person effect shield when it is set
+/// (`(*(_WORD *)params & 8) == 0`).
+const NOT_THIRD_PERSON: &str = "dont render third person";
+/// `render_object_internal`'s gate (0x82790E30): it sets the pass up and
+/// draws only when the brightest channel of the edge glow, plasma centre
+/// and plasma edge colours passes this.
+const SHOWN_COLOR: f32 = 1e-4;
+/// The scale `render_object_internal` (the 360's 0x82790E30) puts on the
+/// hit colour of a cached impact: `scale_real_rgb_color(.., flt_852145D0)`,
+/// 4.0 in the 360 build (REACH-FX-AUDIT's read).
+const HIT_COLOR_SCALE: f32 = 4.0;
 /// `s_shield_parameters::postprocess`'s floor under a range it divides by.
 const SMALLEST: f32 = 1e-4;
 
@@ -163,7 +175,7 @@ impl ShieldChannel {
             "current_shield_damage" => state.current,
             "shield_intensity" => state.intensity,
             "render_time" => state.time,
-            "event_time" => 0.0,
+            "event_time" => state.event_time,
             "shield_vitality" if state.vitality.is_some() => state.vitality?,
             other => state
                 .values
@@ -176,7 +188,15 @@ impl ShieldChannel {
     /// `eval_scalar_function`'s input and range: time, and a fresh random
     /// number on every call, when none is named.
     fn sample(&self, state: &ShieldState<'_>, salt: u32) -> (f32, f32) {
-        let input = Self::lookup(&self.input, state).unwrap_or(state.time);
+        self.sample_at(state, salt, state.time)
+    }
+
+    /// [`Self::sample`] with `input` for an unnamed input:
+    /// `eval_scalar_function` (0x827918E0) hands `eval_string_id` its
+    /// caller's value, the render time for every function but the hit's,
+    /// which takes the impact's age.
+    fn sample_at(&self, state: &ShieldState<'_>, salt: u32, input: f32) -> (f32, f32) {
+        let input = Self::lookup(&self.input, state).unwrap_or(input);
         let range =
             Self::lookup(&self.range, state).unwrap_or_else(|| hashed_real(state.time, salt));
         (input, range)
@@ -206,6 +226,10 @@ pub(crate) struct ShieldState<'a> {
     values: Option<&'a FunctionValues>,
     /// `shield_vitality`, when the caller answers it rather than the object.
     vitality: Option<f32>,
+    /// `state[6]`, `event_time`: 0 for the object's own shield
+    /// (`render_object_callback` passes 0), the event's age fraction for an
+    /// effect's (`render_effect_object_callback`).
+    event_time: f32,
 }
 
 impl ShieldState<'_> {
@@ -224,6 +248,13 @@ impl ShieldState<'_> {
 pub(crate) struct ShieldSettings {
     pub(in crate::app::model_preview) procedural: bool,
     render_always: bool,
+    /// Not `dont render third person` ([`NOT_THIRD_PERSON`]).
+    third_person: bool,
+    /// `1 / max(Hit Time, 1e-4)`, as `postprocess` (0x833B17A0) leaves
+    /// `+0x164`.
+    inverse_hit_time: f32,
+    hit_color: Option<ShieldChannel>,
+    hit_radius: Option<ShieldChannel>,
     recent_intensity: f32,
     current_intensity: f32,
     scroll_speed: f32,
@@ -296,6 +327,10 @@ impl ShieldSettings {
         Some(Self {
             procedural: flagged(PROCEDURAL_UV),
             render_always: flagged(RENDER_ALWAYS),
+            third_person: !flagged(NOT_THIRD_PERSON),
+            inverse_hit_time: 1.0 / real("Hit Time").max(SMALLEST),
+            hit_color: ShieldChannel::read(root, "Hit Color"),
+            hit_radius: ShieldChannel::read(root, "Hit Radius"),
             recent_intensity: real("Recent Damage Intensity"),
             current_intensity: real("Current Damage Intensity"),
             scroll_speed: real("Scroll Speed"),
@@ -347,7 +382,52 @@ impl ShieldSettings {
             time,
             values,
             vitality: None,
+            event_time: 0.0,
         }
+    }
+
+    /// The state an effect's shield part draws with
+    /// (`render_effect_object_callback`, 0x82790CC8, calling
+    /// `render_object_internal` with 1, 1, 1 and the effect object's age):
+    /// recent and current damage 1, so the intensity is the sum of both
+    /// damage intensities, vitality 1, and `event_time` the event's `age`
+    /// fraction (`effects_submit_cheap_attachments`, 0x82EA9570: the event's
+    /// age over its duration).
+    pub(crate) fn effect_state<'a>(&self, age: f32, time: f32, values: Option<&'a FunctionValues>) -> ShieldState<'a> {
+        ShieldState {
+            recent: 1.0,
+            current: 1.0,
+            intensity: self.recent_intensity + self.current_intensity,
+            time,
+            values,
+            vitality: Some(1.0),
+            event_time: age,
+        }
+    }
+
+    /// The hit `render_object_internal` puts at a cached impact (the effect
+    /// object's point and age): `impact0_params` the point with the `Hit
+    /// Radius` function's value, `impact0_color` the `Hit Color` function's
+    /// colour (no intensity) times [`HIT_COLOR_SCALE`] with alpha 1, both
+    /// read at `pin(age / Hit Time)` (the unnamed input's value).
+    pub(crate) fn effect_impact(&self, state: &ShieldState<'_>, age: f32, point: [f32; 3]) -> [(&'static str, [f32; 4]); 2] {
+        let at = (age * self.inverse_hit_time).clamp(0.0, 1.0);
+        let radius = self.hit_radius.as_ref().map_or(0.0, |channel| {
+            let (input, range) = channel.sample_at(state, 9, at);
+            channel.function.evaluate(input, range)
+        });
+        let color = self.hit_color.as_ref().map_or([0.0; 3], |channel| {
+            let (input, range) = channel.sample_at(state, 8, at);
+            let color = channel.function.evaluate_color(input, range);
+            [color.red, color.green, color.blue].map(|channel| channel * HIT_COLOR_SCALE)
+        });
+        [("impact0_params", [point[0], point[1], point[2], radius]), ("impact0_color", [color[0], color[1], color[2], 1.0])]
+    }
+
+    /// Whether an effect may submit this shield third person
+    /// ([`NOT_THIRD_PERSON`]).
+    pub(crate) fn shows_third_person(&self) -> bool {
+        self.third_person
     }
 
     /// Every constant the pass reads, but the depth decode, by uniform.
@@ -417,6 +497,17 @@ impl ShieldSettings {
 
 /// The constants [`ShieldSettings::values`] gives a shield pass, by uniform.
 pub(crate) type ShieldValues = [(&'static str, [f32; 4]); 13];
+
+/// `render_object_internal`'s draw gate ([`SHOWN_COLOR`]): the brightest
+/// channel of the edge glow, the plasma centre and the plasma edge colour
+/// (`plasma_edge_color` holds the edge less the centre, so the edge is the
+/// two summed back).
+pub(crate) fn shield_glows(values: &ShieldValues) -> bool {
+    let get = |name: &str| values.iter().find(|(known, _)| *known == name).map_or([0.0; 4], |(_, value)| *value);
+    let (edge, plasma, edge_less) = (get("edge_glow"), get("plasma_color"), get("plasma_edge_color"));
+    let brightest = (0..3).map(|c| edge[c].max(plasma[c]).max(edge_less[c] + plasma[c])).fold(f32::MIN, f32::max);
+    brightest > SHOWN_COLOR
+}
 
 /// `object_get_active_shield_render_parameters`' choice of `shield_impact`,
 /// third person: from the last damage section back, the first that is a
@@ -609,6 +700,28 @@ mod tests {
         assert!(!draws_shield(false, false, true));
     }
 
+    /// `render_object_internal`'s gate: nothing shows while every colour
+    /// is black; any channel past 1e-4 of the edge glow, the plasma centre,
+    /// or the plasma edge (centre plus `plasma_edge_color`) shows. The
+    /// control: an edge equal to the centre leaves `plasma_edge_color` 0,
+    /// and the centre alone still shows.
+    #[test]
+    fn a_shield_shows_only_past_its_colour_gate() {
+        let values = |edge: [f32; 3], plasma: [f32; 3], edge_less: [f32; 3]| -> ShieldValues {
+            let four = |c: [f32; 3]| [c[0], c[1], c[2], 1.0];
+            let mut out: ShieldValues = [("", [0.0; 4]); 13];
+            out[0] = ("edge_glow", four(edge));
+            out[1] = ("plasma_color", four(plasma));
+            out[2] = ("plasma_edge_color", four(edge_less));
+            out
+        };
+        assert!(!shield_glows(&values([0.0; 3], [0.0; 3], [0.0; 3])), "black");
+        assert!(!shield_glows(&values([5e-5, 0.0, 0.0], [0.0; 3], [0.0; 3])), "under the gate");
+        assert!(shield_glows(&values([0.0, 0.0, 2e-4], [0.0; 3], [0.0; 3])), "the edge glow");
+        assert!(shield_glows(&values([0.0; 3], [0.0; 3], [0.0, 3e-4, 0.0])), "the plasma edge");
+        assert!(shield_glows(&values([0.0; 3], [0.5, 0.0, 0.0], [0.0; 3])), "control: the centre alone");
+    }
+
     fn kit() -> Option<TagSource> {
         crate::app::model_preview::harness::kit::kit_source(crate::core::game::GameId::HaloReach)
     }
@@ -637,6 +750,39 @@ mod tests {
         );
         let grunt = model(&source, "objects\\characters\\grunt\\grunt");
         assert_eq!(shield_impact_path(&grunt), None);
+    }
+
+    /// With `BLAM_TEST_HREK` (REACH-SHIELDCAMO): m52's club hologram's
+    /// effect shield (`m52_club_holo_shield1`: recent 0.4, current 0.6, hit
+    /// time 1) as `render_effect_object_callback` draws it: intensity 1
+    /// (both damage intensities at damage 1), vitality 1, `event_time` the
+    /// event's age; its hit at the effect's point, read at age / hit time;
+    /// it shows third person. Controls: the object's own state reads
+    /// `event_time` 0 and intensity 0 at no damage, and `hologram_spawn_1p`
+    /// (`dont render third person`) submits none.
+    #[test]
+    fn an_effect_shield_draws_at_its_events_age() {
+        let Some(source) = kit() else {
+            return;
+        };
+        let reader = crate::app::model_preview::load::TagReader::new(&source);
+        let settings = ShieldSettings::read(&reader, "objects\\levels\\solo\\m52\\m52_club_hologram\\fx\\m52_club_holo_shield1").unwrap();
+        assert!(settings.shows_third_person());
+        assert!((settings.inverse_hit_time - 1.0).abs() < 1e-6);
+        let state = settings.effect_state(0.25, 3.0, None);
+        assert!((state.intensity - 1.0).abs() < 1e-6, "{}", state.intensity);
+        assert_eq!(ShieldChannel::lookup("event_time", &state), Some(0.25));
+        assert_eq!(ShieldChannel::lookup("shield_vitality", &state), Some(1.0));
+        assert_eq!(ShieldChannel::lookup("current_shield_damage", &state), Some(1.0));
+        let own = settings.state(0.0, 3.0, None);
+        assert_eq!((ShieldChannel::lookup("event_time", &own), own.intensity), (Some(0.0), 0.0), "control: the object's own");
+        let [(params_name, params), (color_name, color)] = settings.effect_impact(&state, 0.25, [1.0, 2.0, 3.0]);
+        assert_eq!((params_name, color_name), ("impact0_params", "impact0_color"));
+        assert_eq!(params[..3], [1.0, 2.0, 3.0]);
+        assert_eq!(color[3], 1.0);
+        eprintln!("NOTE m52_club_holo_shield1: hit radius {}, hit colour {:?}; values {:?}", params[3], &color[..3], settings.values(&state, [1.0, 2.0, 3.0]));
+        let first_person = ShieldSettings::read(&reader, "fx\\shield_impacts\\hologram_spawn_1p").unwrap();
+        assert!(!first_person.shows_third_person(), "control: dont render third person");
     }
 
     /// With `BLAM_TEST_HREK`: spartan_3p as the 360's postprocess leaves
@@ -695,6 +841,7 @@ mod tests {
             time: 0.0,
             values: Some(&values),
             vitality: None,
+            event_time: 0.0,
         };
         assert_eq!(ShieldChannel::lookup("shield_vitality", &state), Some(0.25));
         let state = state.with_vitality(1.0);

@@ -365,7 +365,7 @@ mod tests {
     /// A one-texel map pushing along `u` (unsigned: `(255, 128)` reads as
     /// `(1, 0)`).
     fn push_map() -> (Arc<Image>, ImageTexels, Option<Arc<[Image]>>) {
-        let image = TextureImage { rgba: Arc::new(vec![255, 128, 0, 255]), width: 1, height: 1, repeat_x: true, repeat_y: true, scale: [1.0; 2] };
+        let image = TextureImage { rgba: Arc::new(vec![255, 128, 0, 255].into()), width: 1, height: 1, repeat_x: true, repeat_y: true, scale: [1.0; 2] };
         (Arc::new(Image::Flat(image)), ImageTexels::Linear, None)
     }
 

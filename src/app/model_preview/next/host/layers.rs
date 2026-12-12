@@ -559,6 +559,11 @@ fn apply_before_walk(scene: &LevelScene, layers: LevelLayers) {
     if let Some(ce) = &scene.ce {
         ce.view.set_object_fog(fog);
     }
+    // Halo 4's transparents and particles fog themselves with the view's
+    // atmosphere: hidden with the screen fog.
+    if let Some(halo4) = &scene.halo4 {
+        halo4.lighting.exposure.set_fog_hidden(!fog);
+    }
 }
 
 /// What a layer sets after the walk (which rebuilds the view's values):

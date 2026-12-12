@@ -201,8 +201,7 @@ pub enum PartKind {
 
 /// A part's sorting point, for transparents: the position of the
 /// geometry's `part sorting position` record, which 1-h3-level §2.2 hands
-/// to `c_transparency_renderer::add_element`. (The record's plane and
-/// radius feed only the plane split, which is not ported.)
+/// to `c_transparency_renderer::add_element`.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SortPoint {
     pub position: [f32; 3],
@@ -210,6 +209,21 @@ pub struct SortPoint {
     /// ODST's object parts a tenth per region (`add_transparent_mesh_part`'s
     /// `region_index × 0.1`, Ares `render_objects.cpp:687`), else 0.
     pub farther: f32,
+    /// The record's plane and radius, in the mesh's space, where the game
+    /// hands them to `add_element` (Halo 3's and ODST's structure cluster
+    /// and instance parts, Ares `render_structure.cpp:483, 586`): the plane
+    /// split orders the part against the other transparents of its layer
+    /// ([`crate::app::model_preview::next::stages::sort`]). `None` sorts as
+    /// a point.
+    pub plane: Option<SortPlane>,
+}
+
+/// A transparent's sorting plane: `s_positioning`'s `plane` (`n·p − d`)
+/// and `radius`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SortPlane {
+    pub plane: [f32; 4],
+    pub radius: f32,
 }
 
 /// One draw range.

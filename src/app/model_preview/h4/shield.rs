@@ -53,8 +53,13 @@ impl H4Shield {
 /// The model's shield and its pass, if it has one: technique 0, as no hit
 /// lands in the preview for the hit blob (technique 1) to shape.
 pub(crate) fn read_h4_shield(reader: &TagReader, model: &TagFile) -> Option<Arc<H4Shield>> {
-    let path = shield_impact_path(model)?;
-    let settings = ShieldSettings::read(reader, &path)?;
+    read_h4_shield_at(reader, &shield_impact_path(model)?)
+}
+
+/// The `shield_impact` at `path` and its pass, as [`read_h4_shield`] reads
+/// a model's (a level effect's `shit` part names its own).
+pub(crate) fn read_h4_shield_at(reader: &TagReader, path: &str) -> Option<Arc<H4Shield>> {
+    let settings = ShieldSettings::read(reader, path)?;
     let pass = h4_shield_pass(reader, 0)
         .map_err(|error| reader.note(format!("Halo 4 shield pass not translated: {error}")))
         .ok()?;

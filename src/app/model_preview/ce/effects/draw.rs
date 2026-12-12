@@ -26,7 +26,7 @@ pub(crate) struct CeParticleQuad {
 /// across it, square to world up, or to world left (which the game calls
 /// `viewer_space_world_forward`) where it is near vertical, turned a quarter
 /// about it.
-pub(super) fn sprite_basis(
+pub(in crate::app::model_preview) fn sprite_basis(
     orientation: ParticleOrientation,
     direction: [f32; 3],
     to_particle: [f32; 3],

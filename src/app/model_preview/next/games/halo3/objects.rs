@@ -54,7 +54,7 @@ use blam_sim::tag_files::{TagProvider, TagRef};
 use blam_tags::math::RealPoint3d;
 use blam_tags::{RenderModel, TagStruct};
 
-use crate::app::model_preview::data::{ModelVariantPreview, RenderModelPreviewNode};
+use crate::app::model_preview::data::{ModelVariantPreview, RenderModelPreviewNode, RenderModelPreviewVertex};
 use crate::app::model_preview::functions::{DeviceRestValues, FunctionValues, ObjectFunctions, halo3_rest_inputs};
 use crate::app::model_preview::load::{preview_node_world_transforms, preview_skeleton_nodes, read_model_variants};
 use crate::app::model_preview::next::scene::bounds::{BoundingSphere, IDENTITY_TRANSFORM, transform_point};
@@ -979,6 +979,14 @@ pub fn mcc_object_fade_modifier(tag: f32, setting: u8) -> f32 {
 /// video setting 2 (`sub_180006BB0` writes `0x02020202`), the highest.
 pub const OBJECT_FADE_MODIFIER: f32 = 3.0;
 
+/// The object fade modifier a Halo 3-family level draws at: Halo 3 MCC's
+/// [`OBJECT_FADE_MODIFIER`]; ODST the tags' 1, as atlas_tag_test leaves it
+/// (its video-settings scale `sub_140345B10` never runs: the gate
+/// `sub_14014E0F0` returns 0; the user: ODST follows atlas_tag_test).
+pub fn object_fade_modifier(game: blam_tags::game::GameId) -> f32 {
+    if game == blam_tags::game::GameId::Halo3Odst { mcc_object_fade_modifier(1.0, 1) } else { OBJECT_FADE_MODIFIER }
+}
+
 /// A Reach model's `(begin fade distance, disappear distance)` as
 /// `model_postprocess_lod` (X `0x831EA968`) leaves them, `radius` the
 /// model's runtime bounding radius (`model_postprocess_bounding_sphere`: half
@@ -1026,10 +1034,13 @@ pub const REACH_OBJECT_FADE_MODIFIER: f32 = 3.0;
 /// visibility `sub_18024A588`): with `D = (bias + disappear)·m` and `B =
 /// (bias + begin)·m` (bias the throttle's `object imposter cutoff offset`,
 /// 0 in the tags), alpha = `clamp((d − D) / w, 0, 1)` with `w = B − D` when
-/// below −1e-4, else −1e-4 (a cut at `D`); `d` the distance to the object.
-pub fn reach_object_fade(begin: f32, disappear: f32, m: f32) -> FadeRange {
+/// below −1e-4, else −1e-4 (a cut at `D`); `d` the object's LOD distance,
+/// `max(0, |centre − eye| − radius)` times the collection's LOD
+/// (`sub_18024B2F4` → `sub_18014E9E0`), `sphere` the root object's.
+pub fn reach_object_fade(begin: f32, disappear: f32, m: f32, sphere: &BoundingSphere) -> FadeRange {
     let (b, d) = (begin * m, disappear * m);
-    FadeRange { distance: Some(DistanceFade::Linear { begin: b.min(d - 0.000_1), disappear: d }), ..FadeRange::default() }
+    let fade = DistanceFade::ObjectLod { center: sphere.center, radius: sphere.radius, begin: b.min(d - 0.000_1), disappear: d };
+    FadeRange { distance: Some(fade), ..FadeRange::default() }
 }
 
 /// A Halo 3 object's fade with MCC's object fade modifier `m`:
@@ -1160,9 +1171,7 @@ fn build_objects(level: &Level, inputs: &Halo3ObjectInputs<'_>, p: &mut dyn TagP
         }
     }
 
-    if matches!(p.game(), blam_tags::game::GameId::Halo3 | blam_tags::game::GameId::Halo3Odst) {
-        stored_poses(m, &mut objects, &tables.definitions, &tables.models, p, &mut tables.warnings);
-    }
+    stored_poses(m, &mut objects, &tables.definitions, &tables.models, p, &mut tables.warnings);
 
     let variant_children = create_variant_children(&mut objects, &mut tables, p);
 
@@ -1170,6 +1179,7 @@ fn build_objects(level: &Level, inputs: &Halo3ObjectInputs<'_>, p: &mut dyn TagP
     let roots: Vec<usize> = (0..objects.len()).map(|i| ultimate_parent(&objects, i)).collect();
     let root_info: Vec<(u32, Option<u32>)> = roots.iter().map(|&r| (objects[r].created, objects[r].definition)).collect();
     let mut lights = Vec::with_capacity(objects.len());
+    let root_spheres: Vec<BoundingSphere> = roots.iter().map(|&r| objects[r].sphere).collect();
     for (index, object) in objects.iter_mut().enumerate() {
         let (root_created, root_definition) = root_info[index];
         object.root = roots[index] as u32;
@@ -1181,7 +1191,11 @@ fn build_objects(level: &Level, inputs: &Halo3ObjectInputs<'_>, p: &mut dyn TagP
             object.parent.is_none() && def.is_some_and(|d| casts_lightmap_shadow(object.kind, d.lightmap_shadow_mode, d.does_not_cast_shadow));
         let root_def = root_definition.and_then(|d| tables.definitions.get(d as usize));
         object.fade = root_def.map_or(FadeRange::halo3_object(0.0, 0.0), |d| {
-            if d.reach_fade { reach_object_fade(d.fade.0, d.fade.1, REACH_OBJECT_FADE_MODIFIER) } else { mcc_object_fade(d.fade.0, d.fade.1, OBJECT_FADE_MODIFIER) }
+            if d.reach_fade {
+                reach_object_fade(d.fade.0, d.fade.1, REACH_OBJECT_FADE_MODIFIER, &root_spheres[index])
+            } else {
+                mcc_object_fade(d.fade.0, d.fade.1, object_fade_modifier(level.scenario.game))
+            }
         });
         let center = object.sphere.center;
         if let Some((bsp, cluster)) = cluster_at(level, center) {
@@ -1335,7 +1349,25 @@ pub(crate) fn stored_pose_rows(nodes: &[RenderModelPreviewNode], stored: &Stored
 /// No other type keeps one (none of the H3 and ODST levels stores one for
 /// another type but a live vehicle). `None`: keeps none; else the
 /// placements' scenario block and its resource block.
-fn stored_pose_block(kind: ObjectType, dead: bool) -> Option<(&'static str, &'static str)> {
+///
+/// Reach and Halo 4 load the pose the same way (`reach_tag_test`
+/// `0x140D4A0E0`, `halo4_tag_test` `0x140E46FF0`; `object_new` skips its own
+/// node computation when it loaded one, Reach `0x140D4B280`, H4
+/// `0x140E48050`), and their dead bipeds freeze it (`biped_died` asks an
+/// immediate death whose relaxation finish freezes the orientations, Reach
+/// `0x140E797C0`, H4 `0x140FD8B40` → `0x140FA9E40`; `biped_fix_transform`
+/// keeps a dead biped's up). Crates and weapons keep it as in Halo 3.
+/// Scenery: Reach's `scenery_new` starts the graph's `idle` (found as
+/// [`idle_frame_count`] finds it) and its update moves it while that clip
+/// has more than one frame (`0x140E38DB0` → `0x140E38480`, `0x140E39A80`);
+/// Halo 4's scenery starts no idle and has no update (its type table,
+/// `0x1425D9950`), so it always keeps it. Equipment without a graph keeps it
+/// in every game ([`keeps_stored_pose_with_graph`]).
+fn stored_pose_block(game: blam_tags::game::GameId, kind: ObjectType, dead: bool) -> Option<(&'static str, &'static str)> {
+    use blam_tags::game::GameId;
+    if !matches!(game, GameId::Halo3 | GameId::Halo3Odst | GameId::HaloReach | GameId::Halo4) {
+        return None;
+    }
     Some(match kind {
         ObjectType::Biped if dead => ("bipeds", "bipeds"),
         ObjectType::Crate => ("crates", "crates"),
@@ -1344,6 +1376,23 @@ fn stored_pose_block(kind: ObjectType, dead: bool) -> Option<(&'static str, &'st
         ObjectType::Equipment => ("equipment", "equipments"),
         _ => return None,
     })
+}
+
+/// Whether a scenery or equipment object of `game` keeps its stored pose
+/// ([`stored_pose_block`]); `graph`: none when its model has no animation
+/// graph, else whether that graph's `idle` plays ([`idle_frame_count`] above
+/// 1). Without a graph nothing animates it. Scenery: Halo 3, ODST and Reach
+/// start the idle and move it while that clip plays; Halo 4 starts none.
+/// Equipment with a graph: Halo 3's `equipment_update` moves an animating
+/// one; Reach's and Halo 4's are not traced, so it keeps none.
+fn keeps_stored_pose_with_graph(game: blam_tags::game::GameId, kind: ObjectType, graph: Option<bool>) -> bool {
+    use blam_tags::game::GameId;
+    match (game, kind, graph) {
+        (_, _, None) => true,
+        (GameId::Halo4, ObjectType::Scenery, Some(_)) => true,
+        (GameId::Halo3 | GameId::Halo3Odst | GameId::HaloReach, ObjectType::Scenery, Some(idle_plays)) => !idle_plays,
+        _ => false,
+    }
 }
 
 /// The animation graph of `definition`'s model, if it has one.
@@ -1355,14 +1404,29 @@ fn definition_animation_graph(p: &mut dyn TagProvider, definition: &TagRef) -> O
     p.read_tag(&graph.group, &graph.path).ok()
 }
 
-/// Whether `graph`'s `idle` plays (more than one frame): what
-/// `scenery_update` moves the scenery for. The graph's own animations are
-/// searched by name `[not followed: an inherited graph's]`.
-pub fn idle_animation_plays(graph: &TagStruct<'_>) -> bool {
-    let Some(resources) = graph.field("resources").and_then(|f| f.as_struct()) else { return false };
-    elements(&resources, "animations")
-        .iter()
-        .any(|a| a.read_string_id("name").as_deref() == Some("idle") && a.read_int_any("frame count").unwrap_or(0) > 1)
+/// The frame count of the `idle` animation `find_animation` finds from
+/// `graph`: the graph's own animations by name, then each graph it inherits
+/// in turn (`c_model_animation_graph::find_animation`, Ares
+/// `animation_definitions.cpp:1392`; Reach `reach_tag_test` `0x14017D780`,
+/// the same walk over the inheritance list, which the kit tags leave to the
+/// `parent animation graph` chain the object preview follows). `None`: no
+/// `idle` anywhere on the chain.
+pub fn idle_frame_count(p: &mut dyn TagProvider, graph: blam_tags::TagFile) -> Option<i64> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut current = Some(graph);
+    while let Some(tag) = current.take() {
+        let animation = blam_tags::Animation::new(&tag).ok()?;
+        if let Some(group) = animation.iter().find(|group| group.name.as_deref() == Some("idle")) {
+            return Some(i64::from(group.frame_count));
+        }
+        let parent = animation.parent()?.to_owned();
+        if seen.iter().any(|known| known.eq_ignore_ascii_case(&parent)) {
+            return None;
+        }
+        seen.push(parent.clone());
+        current = p.read_tag("model_animation_graph", &parent).ok();
+    }
+    None
 }
 
 /// Each placement's stored pose, where the game keeps it
@@ -1370,19 +1434,24 @@ pub fn idle_animation_plays(graph: &TagStruct<'_>) -> bool {
 /// matched by `object id/unique id`.
 fn stored_poses(m: &ScenarioModel, objects: &mut [Halo3LevelObject], definitions: &[Halo3ObjectDefinition], models: &[Halo3ObjectModel], p: &mut dyn TagProvider, warnings: &mut Vec<String>) {
     use blam_sim::scenario::scenario::PlacementSource;
+    let game = p.game();
+    // Per definition: whether it keeps its stored pose.
     let mut animated: HashMap<TagRef, bool> = HashMap::new();
     let mut by_source: Vec<(PlacementSource, Vec<usize>)> = Vec::new();
     for (index, object) in objects.iter().enumerate() {
         let Some(placement) = m.placements.get(object.placement as usize) else { continue };
-        if stored_pose_block(object.kind, placement.flags.dead).is_none() || object.parent.is_some() || placement.parent.is_some() || object.model.is_none() {
+        if stored_pose_block(game, object.kind, placement.flags.dead).is_none() || object.parent.is_some() || placement.parent.is_some() || object.model.is_none() {
             continue;
         }
         if matches!(object.kind, ObjectType::Scenery | ObjectType::Equipment) {
             let Some(definition) = object.definition.and_then(|d| definitions.get(d as usize)) else { continue };
             let kind = object.kind;
-            let keeps = !*animated.entry(definition.tag.clone()).or_insert_with(|| match definition_animation_graph(p, &definition.tag) {
-                Some(graph) => kind == ObjectType::Equipment || idle_animation_plays(&graph.root()),
-                None => false,
+            let keeps = *animated.entry(definition.tag.clone()).or_insert_with(|| match definition_animation_graph(p, &definition.tag) {
+                Some(graph) => {
+                    let plays = idle_frame_count(p, graph).is_some_and(|frames| frames > 1);
+                    keeps_stored_pose_with_graph(game, kind, Some(plays))
+                }
+                None => keeps_stored_pose_with_graph(game, kind, None),
             });
             if !keeps {
                 continue;
@@ -1411,7 +1480,7 @@ fn stored_poses(m: &ScenarioModel, objects: &mut [Halo3LevelObject], definitions
         let root = tag.root();
         for index in indices {
             let placement = &m.placements[objects[index].placement as usize];
-            let Some((scenario_block, resource_block)) = stored_pose_block(objects[index].kind, placement.flags.dead) else { continue };
+            let Some((scenario_block, resource_block)) = stored_pose_block(game, objects[index].kind, placement.flags.dead) else { continue };
             let block_name = if resource { resource_block } else { scenario_block };
             let Some(object_data) = root
                 .field(block_name)
@@ -1440,6 +1509,101 @@ fn stored_poses(m: &ScenarioModel, objects: &mut [Halo3LevelObject], definitions
             }
         }
     }
+}
+
+/// The action a placed-dead biped with no stored pose freezes in: `unit_new`
+/// sets mode and state `default:default` at 0 s (`units.cpp:546`,
+/// `_allow_default_state`), which `internal_determine_goal_state`
+/// (`animation_manager.cpp:1295`) makes `combat:unarmed:any:idle` and
+/// `c_model_animation_graph::find_action` (`animation_definitions.cpp:946`,
+/// `c_animation_search_path_iterator`: the type, the class, then the mode
+/// falling back to `any`) finds; `object_new` computes the nodes from it, and
+/// `unit_place` kills the unit, whose relaxation finish freezes them (see
+/// [`stored_pose_block`]). Frame 0.
+pub fn halo3_dead_rest_clip() -> blam_sim::objects::object_rest_pose_halo2::Halo2RestPose {
+    use blam_sim::objects::object_rest_pose_halo2::{Halo2RestClip, Halo2RestFrame, Halo2RestPose};
+    Halo2RestPose {
+        clip: Halo2RestClip::UnitAction { mode: "combat".to_owned(), class: "unarmed".to_owned(), kind: "any".to_owned(), action: "idle" },
+        frame: Halo2RestFrame::First,
+    }
+}
+
+/// Whether `object` (of a level of `game`) is a placed-dead biped the stored
+/// pose left unposed: it rests in [`halo3_dead_rest_clip`] (Halo 3 and ODST).
+/// `placed_dead`: its placement's `dead` flag, with no parent named.
+pub fn takes_dead_rest_pose(game: blam_tags::game::GameId, placed_dead: bool, object: &Halo3LevelObject) -> bool {
+    use blam_tags::game::GameId;
+    matches!(game, GameId::Halo3 | GameId::Halo3Odst) && placed_dead && object.kind == ObjectType::Biped && object.pose.is_none() && object.parent.is_none() && object.model.is_some()
+}
+
+/// Each placed-dead biped without a stored pose posed in
+/// [`halo3_dead_rest_clip`], sampled through the object preview's player
+/// (`games::halo2::rest_pose::rest_skinning`: the graph's search, the
+/// decode, the clip's solvers) from the biped's definition, once per
+/// definition. What cannot be posed keeps the default pose, noted.
+pub fn halo3_dead_rest_poses(source: &crate::core::source::TagSource, game: blam_tags::game::GameId, m: &ScenarioModel, objects: &mut Halo3LevelObjects, notes: &mut Vec<String>) {
+    use crate::core::format::{TagNameIndex, TagNameIndexExt as _};
+    let placed_dead = |object: &Halo3LevelObject| m.placements.get(object.placement as usize).is_some_and(|p| p.flags.dead && p.parent.is_none());
+    let wanted: Vec<usize> = (0..objects.objects.len()).filter(|&i| takes_dead_rest_pose(game, placed_dead(&objects.objects[i]), &objects.objects[i])).collect();
+    if wanted.is_empty() {
+        return;
+    }
+    let Some(definitions) = source.definitions_root() else { return };
+    let names = match TagNameIndex::load_game(definitions, crate::core::game::GameId::Halo3) {
+        Ok(names) => names,
+        Err(error) => {
+            notes.push(format!("dead rest poses: tag names: {error}"));
+            return;
+        }
+    };
+    let rest = halo3_dead_rest_clip();
+    let mut by_definition: HashMap<String, Option<Arc<[[f32; 4]]>>> = HashMap::new();
+    for index in wanted {
+        let Some(definition) = objects.objects[index].definition.and_then(|d| objects.definitions.get(d as usize)) else { continue };
+        let tag_ref = definition.tag.clone();
+        let rows = by_definition
+            .entry(tag_ref.path.to_ascii_lowercase())
+            .or_insert_with(|| {
+                let made = dead_rest_rows(source, &names, &tag_ref, &rest);
+                match made {
+                    Ok(rows) => Some(Arc::from(rows)),
+                    Err(why) => {
+                        notes.push(format!("dead rest pose: {}: {why}", tag_ref.path));
+                        None
+                    }
+                }
+            })
+            .clone();
+        objects.objects[index].pose = rows;
+    }
+}
+
+/// The skinning rows (object space, three a render-model node) of the biped
+/// `definition` in `rest`, through the object preview's player.
+pub(crate) fn dead_rest_rows(
+    source: &crate::core::source::TagSource,
+    names: &crate::core::format::TagNameIndex,
+    definition: &TagRef,
+    rest: &blam_sim::objects::object_rest_pose_halo2::Halo2RestPose,
+) -> Result<Vec<[f32; 4]>, String> {
+    use crate::app::model_preview::load::{PreviewLoadSettings, load_model_preview};
+    use crate::app::model_preview::selection::{default_variant_index, reset_model_preview_selection};
+    use crate::app::model_preview::state::ModelPreviewState;
+    use crate::core::source::{TagEntry, TagEntryLocation, intern_group_name};
+    let root = source.loose_root().ok_or("not a loose kit")?;
+    let tag = crate::app::export::load_referenced_tag_from_source(source, &definition.path, &definition.group, *b"bipd").map_err(|e| format!("{e:#}"))?;
+    let key = format!("{}.{}", definition.path, definition.group);
+    let entry = TagEntry {
+        display_path: key.clone(),
+        group_tag: u32::from_be_bytes(*b"bipd"),
+        group_name: Some(intern_group_name(&definition.group)),
+        location: TagEntryLocation::LooseFile(root.join(key.replace('\\', "/"))),
+        key,
+    };
+    let data = load_model_preview(&tag, &entry, names, Some(source), &PreviewLoadSettings::default())?;
+    let mut state = ModelPreviewState::default();
+    reset_model_preview_selection(&mut state, &data, default_variant_index(&data));
+    Ok(crate::app::model_preview::next::games::halo2::rest_pose::rest_skinning(source, &entry, &tag, &data, &mut state, rest)?.rows)
 }
 
 /// How deep model variant children nest before creation stops (a variant
@@ -1570,97 +1734,74 @@ pub struct PlacedObjects {
 /// Meshes built, by model and region mask.
 type BuiltMeshes = HashMap<(u32, Vec<Option<u16>>), Vec<(MeshId, [f32; 12])>>;
 
-/// `Nodes`' spare slot (Halo 3's `Nodes[70]`): an unweighted vertex's.
-const SPARE_NODE: usize = 69;
-
-/// `vertices` in Halo 3's skinned layout (`materials::skinned_layout`)
-/// skinned on the CPU by `rows` (three a node, object space), as the
-/// skinned vertex shader blends them: position by `Σ wᵢ Mᵢ`, the normal,
-/// tangent and binormal by its rotation part, renormalised. Each vertex is
-/// then left on the spare node (identity) with weight 1. An unweighted
-/// vertex, or a node past `rows`, takes the identity.
-pub fn pose_skinned_vertices(vertices: &[u8], rows: &[[f32; 4]]) -> Vec<u8> {
-    use crate::app::model_preview::next::games::halo3::materials::SKINNED_STRIDE;
-    let stride = SKINNED_STRIDE as usize;
-    let mut out = vertices.to_vec();
-    let read = |v: &[u8], at: usize| f32::from_le_bytes([v[at], v[at + 1], v[at + 2], v[at + 3]]);
-    for vertex in out.chunks_exact_mut(stride) {
-        let indices: [f32; 4] = std::array::from_fn(|k| read(vertex, 56 + k * 4));
-        let weights: [f32; 4] = std::array::from_fn(|k| read(vertex, 72 + k * 4));
-        let mut m = [[0.0f32; 4]; 3];
-        let mut total = 0.0;
-        for (index, weight) in indices.iter().zip(weights) {
-            if weight <= 0.0 {
-                continue;
-            }
-            let node = index.max(0.0) as usize;
-            let block: [[f32; 4]; 3] = if node < SPARE_NODE && node * 3 + 2 < rows.len() {
-                [rows[node * 3], rows[node * 3 + 1], rows[node * 3 + 2]]
-            } else {
-                [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]
-            };
-            for r in 0..3 {
-                for c in 0..4 {
-                    m[r][c] += weight * block[r][c];
+/// `vertices` (the preview's, naming the skeleton's nodes) skinned on the
+/// CPU by `rows` (three a node, object space), as the games' skinned vertex
+/// shaders blend them: the position by `Σ wᵢ Mᵢ`, the normal, tangent and
+/// binormal by its rotation part, renormalised. The posed vertices carry no
+/// weights, so every game's skinned layout puts them on its spare node
+/// (identity): the pose is in the vertices, for every reader of them (the
+/// draw, the shadow mirror, picking). An unweighted vertex, or a node past
+/// `rows`, takes the identity.
+pub(crate) fn pose_preview_vertices(vertices: &[RenderModelPreviewVertex], rows: &[[f32; 4]]) -> Vec<RenderModelPreviewVertex> {
+    vertices
+        .iter()
+        .map(|vertex| {
+            let mut m = [[0.0f32; 4]; 3];
+            let mut total = 0.0;
+            for (index, weight) in vertex.node_indices.iter().zip(vertex.node_weights) {
+                if weight <= 0.0 {
+                    continue;
                 }
+                let node = index.max(0.0) as usize;
+                let block: [[f32; 4]; 3] = if node * 3 + 2 < rows.len() {
+                    [rows[node * 3], rows[node * 3 + 1], rows[node * 3 + 2]]
+                } else {
+                    [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]
+                };
+                for r in 0..3 {
+                    for c in 0..4 {
+                        m[r][c] += weight * block[r][c];
+                    }
+                }
+                total += weight;
             }
-            total += weight;
-        }
-        if total <= 0.0 {
-            continue;
-        }
-        let point = |at: usize| -> [f32; 3] { std::array::from_fn(|k| read(vertex, at + k * 4)) };
-        let (p, n, t, b) = (point(0), point(12), point(32), point(44));
-        let placed: [f32; 3] = std::array::from_fn(|r| m[r][0] * p[0] + m[r][1] * p[1] + m[r][2] * p[2] + m[r][3]);
-        let turn = |v: [f32; 3]| normalize3(std::array::from_fn(|r| m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2]));
-        let write = |vertex: &mut [u8], at: usize, v: [f32; 3]| {
-            for (k, value) in v.iter().enumerate() {
-                vertex[at + k * 4..at + k * 4 + 4].copy_from_slice(&value.to_le_bytes());
+            if total <= 0.0 {
+                return *vertex;
             }
-        };
-        write(vertex, 0, placed);
-        write(vertex, 12, turn(n));
-        write(vertex, 32, turn(t));
-        write(vertex, 44, turn(b));
-        for (k, value) in [SPARE_NODE as f32; 4].into_iter().chain([1.0, 0.0, 0.0, 0.0]).enumerate() {
-            vertex[56 + k * 4..60 + k * 4].copy_from_slice(&value.to_le_bytes());
-        }
-    }
-    out
+            let p = vertex.position;
+            let turn = |v: [f32; 3]| normalize3(std::array::from_fn(|r| m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2]));
+            RenderModelPreviewVertex {
+                position: std::array::from_fn(|r| m[r][0] * p[0] + m[r][1] * p[1] + m[r][2] * p[2] + m[r][3]),
+                normal: turn(vertex.normal),
+                tangent: turn(vertex.tangent),
+                binormal: turn(vertex.binormal),
+                node_indices: [0.0; 4],
+                node_weights: [0.0; 4],
+                ..*vertex
+            }
+        })
+        .collect()
 }
 
-/// A copy of `mesh` posed by `rows` ([`pose_skinned_vertices`]), its bounds
-/// the posed vertices'; `mesh` itself when it is not in the skinned layout.
-fn posed_mesh(scene: &mut Scene, mesh: MeshId, rows: &[[f32; 4]]) -> MeshId {
-    use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
-    use crate::app::model_preview::next::scene::bounds::Aabb;
-    use crate::app::model_preview::next::scene::mesh::MeshEntry;
-    let Some(entry) = scene.meshes.get(mesh.0 as usize) else { return mesh };
-    if entry.desc.layout.id() != skinned_layout().id() {
-        return mesh;
+/// The bounds of `vertices`' positions; `fallback` when there are none.
+pub(crate) fn preview_vertex_bounds(vertices: &[RenderModelPreviewVertex], fallback: ([f32; 3], [f32; 3])) -> ([f32; 3], [f32; 3]) {
+    if vertices.is_empty() {
+        return fallback;
     }
-    let mut desc = entry.desc.clone();
-    let vertices = pose_skinned_vertices(&desc.vertices, rows);
-    let mut bounds = Aabb { min: [f32::MAX; 3], max: [f32::MIN; 3] };
-    for vertex in vertices.chunks_exact(crate::app::model_preview::next::games::halo3::materials::SKINNED_STRIDE as usize) {
+    let mut bounds = ([f32::MAX; 3], [f32::MIN; 3]);
+    for vertex in vertices {
         for k in 0..3 {
-            let v = f32::from_le_bytes([vertex[k * 4], vertex[k * 4 + 1], vertex[k * 4 + 2], vertex[k * 4 + 3]]);
-            bounds.min[k] = bounds.min[k].min(v);
-            bounds.max[k] = bounds.max[k].max(v);
+            bounds.0[k] = bounds.0[k].min(vertex.position[k]);
+            bounds.1[k] = bounds.1[k].max(vertex.position[k]);
         }
     }
-    if bounds.min[0] <= bounds.max[0] {
-        desc.bounds = bounds;
-    }
-    desc.vertices = Arc::from(vertices);
-    scene.meshes.push(MeshEntry { desc });
-    MeshId(scene.meshes.len() as u32 - 1)
+    bounds
 }
 
 /// B-5's builder: push the meshes (and their materials) of a render model
 /// under a region mask into the scene, returning each mesh with its
 /// default-pose node frame (object space).
-pub type ObjectMeshes<'a> = dyn FnMut(&mut Scene, &Halo3ObjectModel, &RegionMask) -> Vec<(MeshId, [f32; 12])> + 'a;
+pub type ObjectMeshes<'a> = dyn FnMut(&mut Scene, &Halo3ObjectModel, &RegionMask, Option<&[[f32; 4]]>) -> Vec<(MeshId, [f32; 12])> + 'a;
 
 /// Put the objects into `scene`: their [`ObjectInstance`]s into
 /// `scene.objects`, and an `OBJECT`-tagged [`Instance`] per mesh the
@@ -1686,19 +1827,19 @@ pub fn halo3_place_object_meshes_except(scene: &mut Scene, objects: &Halo3LevelO
         }
         let (Some(instance), Some(model)) = (object.instance, object.model) else { continue };
         let Some(model_data) = objects.models.get(model as usize) else { continue };
-        let key = (model, object.regions.permutations.clone());
-        let pieces = built.entry(key).or_insert_with(|| meshes(scene, model_data, &object.regions)).clone();
+        // A stored pose is built into a mesh of the object's own
+        // ([`pose_preview_vertices`]); the rest share one per model and mask.
+        let pieces = match &object.pose {
+            Some(rows) => meshes(scene, model_data, &object.regions, Some(rows)),
+            None => {
+                let key = (model, object.regions.permutations.clone());
+                built.entry(key).or_insert_with(|| meshes(scene, model_data, &object.regions, None)).clone()
+            }
+        };
         if pieces.is_empty() {
             empty += 1;
         }
         for (mesh, node) in pieces {
-            // A stored pose is baked into a mesh of the object's own, so
-            // every reader of its vertices (the draw, the shadow mirror,
-            // picking) meets the posed shape.
-            let mesh = match &object.pose {
-                Some(rows) => posed_mesh(scene, mesh, rows),
-                None => mesh,
-            };
             scene.instances.push(Instance {
                 mesh,
                 transform: compose(&object.transform, &node),
@@ -3008,6 +3149,8 @@ mod mcc_fade_tests {
         assert_eq!(warthog.alpha(&view, &at(390.0)), 0.0);
         assert_eq!(mcc_object_fade(120.0, 130.0, 1.0).alpha(&view, &at(200.0)), 0.0, "control: the tag's fade alone");
         assert_eq!(mcc_object_fade(0.0, 0.0, OBJECT_FADE_MODIFIER).distance, None);
+        assert_eq!(object_fade_modifier(blam_tags::game::GameId::Halo3Odst), 1.0, "ODST: the tag's");
+        assert_eq!(object_fade_modifier(blam_tags::game::GameId::Halo3), 3.0, "control: Halo 3 MCC's");
     }
 
     /// Reach: a model with neither distance set takes 100 × its radius (at
@@ -3029,18 +3172,28 @@ mod mcc_fade_tests {
         assert_eq!(reach_object_fade_modifier(4.0, 2), 8.0, "Reach clamps to 8, not 3");
         let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: std::f32::consts::FRAC_PI_2, speed: 1.0 };
         let view = camera.view([1280, 720]);
-        let at = |d: f32| BoundingSphere { center: [d, 0.0, 0.0], radius: 1.0 };
+        // The object at the eye's +x, radius 1: its LOD distance is
+        // (x − 1)·s, s the collection's LOD of a 90° view, (π/2)/0.86.
+        let s = crate::app::model_preview::next::scene::instance::collection_lod_scale(&view);
+        assert!((s - std::f32::consts::FRAC_PI_2 / 0.86).abs() < 1e-4);
+        let sphere = |x: f32| BoundingSphere { center: [x, 0.0, 0.0], radius: 1.0 };
+        let x_at = |lod: f32| 1.0 + lod / s;
+        // The fade reads the object's sphere it was made with, not the one
+        // handed to `alpha` (a part's): the probe sphere only places nothing.
+        let probe = BoundingSphere { center: [0.0; 3], radius: 0.0 };
+        let fade_at = |begin: f32, disappear: f32, m: f32, lod: f32| reach_object_fade(begin, disappear, m, &sphere(x_at(lod))).alpha(&view, &probe);
         let (b, d) = reach_model_lod_postprocess(0.0, 0.0, 1.0);
-        let crate_fade = reach_object_fade(b, d, REACH_OBJECT_FADE_MODIFIER);
-        assert_eq!(crate_fade.alpha(&view, &at(200.0)), 1.0);
-        assert!((crate_fade.alpha(&view, &at(270.0)) - 0.5).abs() < 1e-3);
-        assert_eq!(crate_fade.alpha(&view, &at(300.0)), 0.0);
+        assert_eq!(fade_at(b, d, REACH_OBJECT_FADE_MODIFIER, 239.0), 1.0);
+        assert!((fade_at(b, d, REACH_OBJECT_FADE_MODIFIER, 270.0) - 0.5).abs() < 1e-3);
+        assert_eq!(fade_at(b, d, REACH_OBJECT_FADE_MODIFIER, 300.5), 0.0);
         // A cut where begin meets disappear.
-        let cut = reach_object_fade(60.0, 60.0, 1.0);
-        assert_eq!((cut.alpha(&view, &at(59.9)), cut.alpha(&view, &at(60.0))), (1.0, 0.0));
+        assert_eq!((fade_at(60.0, 60.0, 1.0, 59.9), fade_at(60.0, 60.0, 1.0, 60.1)), (1.0, 0.0));
         // Controls.
         assert_eq!(mcc_object_fade(0.0, 0.0, OBJECT_FADE_MODIFIER).distance, None, "Halo 3's rule fades a 0/0 model by size");
-        assert_eq!(reach_object_fade(b, d, 1.0).alpha(&view, &at(200.0)), 0.0, "the tag's modifier alone");
+        assert_eq!(fade_at(b, d, 1.0, 200.0), 0.0, "the tag's modifier alone");
+        // The centre distance alone (no radius, no LOD scale) would keep the
+        // object at x = 200 whole; the game's LOD distance, 199·s ≈ 363, is past 300.
+        assert_eq!(reach_object_fade(b, d, REACH_OBJECT_FADE_MODIFIER, &sphere(200.0)).alpha(&view, &probe), 0.0, "control: the LOD distance");
     }
 }
 
@@ -3196,7 +3349,7 @@ mod stored_pose_tests {
         for object in &objects.objects {
             let Some(placement) = level.scenario.placements.get(object.placement as usize) else { continue };
             if object.pose.is_some() {
-                assert!(stored_pose_block(object.kind, placement.flags.dead).is_some(), "a {:?} is posed", object.kind);
+                assert!(stored_pose_block(GameId::Halo3, object.kind, placement.flags.dead).is_some(), "a {:?} is posed", object.kind);
                 *counts.entry(format!("{:?}", object.kind)).or_default() += 1;
             }
             if matches!(object.kind, ObjectType::Vehicle) || (object.kind == ObjectType::Biped && !placement.flags.dead) {
@@ -3207,11 +3360,18 @@ mod stored_pose_tests {
         assert!(counts.get("Crate").copied().unwrap_or(0) > 0, "its crates keep their stored poses");
     }
 
-    /// One vertex in Halo 3's skinned layout at `p`, on `node` with weight 1
-    /// (the normal +z, the tangent +x, the binormal +y).
-    fn skinned_vertex(p: [f32; 3], node: f32) -> Vec<u8> {
-        let values = p.iter().chain(&[0.0, 0.0, 1.0, 0.5, 0.5, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]).chain(&[node, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]).copied().collect::<Vec<f32>>();
-        values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    /// A preview vertex at `p` on `node` with weight 1 (the normal +z, the
+    /// tangent +x, the binormal +y).
+    fn vertex(p: [f32; 3], node: f32) -> RenderModelPreviewVertex {
+        RenderModelPreviewVertex {
+            position: p,
+            normal: [0.0, 0.0, 1.0],
+            texcoord: [0.5, 0.5],
+            tangent: [1.0, 0.0, 0.0],
+            binormal: [0.0, 1.0, 0.0],
+            node_indices: [node, 0.0, 0.0, 0.0],
+            node_weights: [1.0, 0.0, 0.0, 0.0],
+        }
     }
 
     /// The skinning rows of node 0 still and node 1 turned a quarter about
@@ -3227,43 +3387,35 @@ mod stored_pose_tests {
         ]
     }
 
-    /// The CPU skin moves a vertex as the shader would (`Σ wᵢ Mᵢ`), turns
-    /// its normal with it and leaves it on the spare node at weight 1. The
+    /// The CPU skin moves a vertex as the skinned shaders would (`Σ wᵢ
+    /// Mᵢ`), turns its normal and tangent frame with it and drops its
+    /// weights (every game's layout then puts it on the spare node). The
     /// control: a vertex on the still node and an unweighted one stay.
     #[test]
     fn a_pose_skins_the_vertices_on_the_cpu() {
-        use crate::app::model_preview::next::games::halo3::materials::SKINNED_STRIDE;
-        let vertices: Vec<u8> = [skinned_vertex([0.0, 0.0, 1.0], 1.0), skinned_vertex([0.0, 0.0, 1.0], 0.0), {
-            let mut v = skinned_vertex([0.0, 0.0, 1.0], 1.0);
-            v[72..76].copy_from_slice(&0.0f32.to_le_bytes());
-            v
-        }]
-        .concat();
-        let posed = pose_skinned_vertices(&vertices, &turned_rows());
-        let stride = SKINNED_STRIDE as usize;
-        let read = |v: usize, at: usize| -> [f32; 3] { std::array::from_fn(|k| f32::from_le_bytes(posed[v * stride + at + k * 4..v * stride + at + k * 4 + 4].try_into().unwrap())) };
-        assert!(near(read(0, 0), [0.0, -1.0, 0.0]), "{:?}", read(0, 0));
-        assert!(near(read(0, 12), [0.0, -1.0, 0.0]), "the normal turns: {:?}", read(0, 12));
-        assert_eq!(read(0, 56)[0], SPARE_NODE as f32, "left on the spare node");
-        assert_eq!(read(0, 72), [1.0, 0.0, 0.0]);
-        assert!(near(read(1, 0), [0.0, 0.0, 1.0]), "a vertex on the still node stays");
-        assert!(near(read(2, 0), [0.0, 0.0, 1.0]), "an unweighted vertex stays");
+        let mut unweighted = vertex([0.0, 0.0, 1.0], 1.0);
+        unweighted.node_weights = [0.0; 4];
+        let posed = pose_preview_vertices(&[vertex([0.0, 0.0, 1.0], 1.0), vertex([0.0, 0.0, 1.0], 0.0), unweighted], &turned_rows());
+        assert!(near(posed[0].position, [0.0, -1.0, 0.0]), "{:?}", posed[0].position);
+        assert!(near(posed[0].normal, [0.0, -1.0, 0.0]), "the normal turns: {:?}", posed[0].normal);
+        assert!(near(posed[0].binormal, [0.0, 0.0, 1.0]) && near(posed[0].tangent, [1.0, 0.0, 0.0]));
+        assert_eq!(posed[0].node_weights, [0.0; 4], "the pose is in the vertex");
+        assert!(near(posed[1].position, [0.0, 0.0, 1.0]), "a vertex on the still node stays");
+        assert!(near(posed[2].position, [0.0, 0.0, 1.0]), "an unweighted vertex stays");
+        let (min, max) = preview_vertex_bounds(&posed, ([0.0; 3], [0.0; 3]));
+        assert!(near(min, [0.0, -1.0, 0.0]) && near(max, [0.0, 0.0, 1.0]), "{min:?} {max:?}");
     }
 
-    /// A posed object draws a mesh of its own whose vertices are posed, the
-    /// mesh every vertex reader takes (the shadow mirror copies
-    /// `scene.meshes[instance.mesh]`, picking reads its positions). The
-    /// control: an unposed object of the same model shares the built mesh,
-    /// unposed.
+    /// A posed object asks the builder for a build of its own with its pose
+    /// (the builder poses the vertices, so the draw, the shadow mirror,
+    /// which copies `scene.meshes[instance.mesh]`, and picking all meet the
+    /// posed shape); the control: an unposed object of the same model asks
+    /// with none and shares one build with any other.
     #[test]
-    fn a_posed_object_places_a_posed_mesh_and_an_unposed_one_shares_the_built_mesh() {
-        use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
-        use crate::app::model_preview::next::level::scene_build::mesh_vertex_position;
-        use crate::app::model_preview::next::scene::bounds::Aabb;
-        use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshEntry};
+    fn a_posed_object_builds_its_own_posed_mesh_and_unposed_ones_share_one() {
         let identity = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
         let mut objects = Halo3LevelObjects { models: vec![Halo3ObjectModel::default()], ..Default::default() };
-        for (index, pose) in [None, Some(Arc::from(turned_rows()))].into_iter().enumerate() {
+        for (index, pose) in [None, Some(Arc::from(turned_rows())), None].into_iter().enumerate() {
             let mut object = super::tests::placed_object(0, "", identity);
             object.instance = Some(index as u32);
             object.pose = pose;
@@ -3283,25 +3435,129 @@ mod stored_pose_tests {
             });
         }
         let mut scene = Scene::default();
-        let mut build = |scene: &mut Scene, _: &Halo3ObjectModel, _: &RegionMask| -> Vec<(MeshId, [f32; 12])> {
-            scene.meshes.push(MeshEntry {
-                desc: MeshDesc {
-                    layout: skinned_layout(),
-                    vertices: Arc::from(skinned_vertex([0.0, 0.0, 1.0], 1.0)),
-                    indices: Arc::from(vec![0u32, 0, 0]),
+        let mut asked: Vec<Option<Vec<[f32; 4]>>> = Vec::new();
+        let mut build = |scene: &mut Scene, _: &Halo3ObjectModel, _: &RegionMask, pose: Option<&[[f32; 4]]>| -> Vec<(MeshId, [f32; 12])> {
+            asked.push(pose.map(<[_]>::to_vec));
+            let made = scene.meshes.len() as u32;
+            scene.meshes.push(crate::app::model_preview::next::scene::mesh::MeshEntry {
+                desc: crate::app::model_preview::next::scene::mesh::MeshDesc {
+                    layout: crate::app::model_preview::next::games::halo3::materials::skinned_layout(),
+                    vertices: Arc::from(Vec::<u8>::new()),
+                    indices: Arc::from(Vec::<u32>::new()),
                     parts: Vec::new(),
                     streams: Vec::new(),
-                    bounds: Aabb { min: [0.0, 0.0, 1.0], max: [0.0, 0.0, 1.0] },
+                    bounds: Default::default(),
                 },
             });
-            vec![(MeshId(scene.meshes.len() as u32 - 1), identity)]
+            vec![(MeshId(made), identity)]
         };
         halo3_place_object_meshes(&mut scene, &objects, &mut build);
-        let (plain, posed) = (scene.instances[0].mesh, scene.instances[1].mesh);
-        assert_ne!(plain, posed, "the posed object draws its own mesh");
-        let at = |mesh: MeshId| mesh_vertex_position(&scene.meshes[mesh.0 as usize].desc, 0);
-        assert!(near(at(plain), [0.0, 0.0, 1.0]), "the built mesh stays unposed");
-        assert!(near(at(posed), [0.0, -1.0, 0.0]), "the posed mesh: {:?}", at(posed));
-        assert!(near(scene.meshes[posed.0 as usize].desc.bounds.min, [0.0, -1.0, 0.0]), "its bounds follow the pose");
+        assert_eq!(asked.len(), 2, "one shared build and one posed: {asked:?}");
+        assert_eq!(asked.iter().filter(|a| a.is_none()).count(), 1, "the unposed share a build");
+        assert_eq!(asked.iter().flatten().next().map(Vec::as_slice), Some(turned_rows().as_slice()), "the posed build has the pose");
+        let meshes: Vec<MeshId> = scene.instances.iter().map(|i| i.mesh).collect();
+        assert_eq!(meshes[0], meshes[2], "the unposed objects share a mesh");
+        assert_ne!(meshes[0], meshes[1], "the posed object draws its own");
+    }
+
+    /// Only a placed-dead, unparented H3/ODST biped the stored pose left
+    /// unposed takes the idle rest pose. The controls: a live one, one with
+    /// a stored pose, and a Reach one do not.
+    #[test]
+    fn only_an_unposed_placed_dead_biped_takes_the_idle_rest_pose() {
+        let identity = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+        let mut object = super::tests::placed_object(0, "", identity);
+        object.kind = ObjectType::Biped;
+        assert!(takes_dead_rest_pose(GameId::Halo3, true, &object));
+        assert!(takes_dead_rest_pose(GameId::Halo3Odst, true, &object));
+        assert!(!takes_dead_rest_pose(GameId::HaloReach, true, &object), "Reach's creation pose is not traced");
+        assert!(!takes_dead_rest_pose(GameId::Halo3, false, &object), "a live biped");
+        let stored = Halo3LevelObject { pose: Some(Arc::from(turned_rows())), ..object.clone() };
+        assert!(!takes_dead_rest_pose(GameId::Halo3, true, &stored), "a stored pose stands");
+        let crate_object = Halo3LevelObject { kind: ObjectType::Crate, ..object.clone() };
+        assert!(!takes_dead_rest_pose(GameId::Halo3, true, &crate_object), "not a biped");
+        let clip = halo3_dead_rest_clip();
+        assert_eq!(clip.key(), halo3_dead_rest_clip().key());
+        assert!(clip.key().starts_with("combat:unarmed:any:idle"), "{}", clip.key());
+    }
+
+    /// With `BLAM_TEST_H3EK`: the marine's `combat:unarmed:any:idle` frame 0
+    /// poses every node (rows for each, not the default pose); the control:
+    /// an action the graph lacks finds no clip.
+    #[test]
+    fn the_marine_rests_dead_in_its_idle_first_frame() {
+        use crate::core::format::{TagNameIndex, TagNameIndexExt as _};
+        use crate::core::source::TagSource;
+        use blam_sim::objects::object_rest_pose_halo2::{Halo2RestClip, Halo2RestFrame, Halo2RestPose};
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("objects/characters/marine/marine.biped");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let source = TagSource::LooseFolder { root: tags, game: Some(GameId::Halo3), definitions_root: definitions.clone() };
+        let names = TagNameIndex::load_game(&definitions, GameId::Halo3).expect("tag names");
+        let marine = TagRef { group: "biped".into(), path: "objects\\characters\\marine\\marine".into() };
+        let rows = dead_rest_rows(&source, &names, &marine, &halo3_dead_rest_clip()).unwrap_or_else(|why| panic!("the marine keeps its default pose: {why}"));
+        assert!(rows.len() >= 3 && rows.len() % 3 == 0, "{} rows", rows.len());
+        let moved = rows.iter().enumerate().any(|(i, row)| (0..4).any(|c| (row[c] - if c == i % 3 { 1.0 } else { 0.0 }).abs() > 0.05));
+        assert!(moved, "the idle frame is not the default pose");
+        let nothing = Halo2RestPose {
+            clip: Halo2RestClip::UnitAction { mode: "combat".into(), class: "unarmed".into(), kind: "any".into(), action: "no_such_action" },
+            frame: Halo2RestFrame::First,
+        };
+        assert!(dead_rest_rows(&source, &names, &marine, &nothing).is_err(), "an action the graph lacks");
+        println!("marine: {} nodes posed in its idle frame 0", rows.len() / 3);
+    }
+
+    /// Which games keep which types' stored poses: every one of the four
+    /// keeps a dead biped's, a crate's, a weapon's and graphless scenery's
+    /// and equipment's; Halo 4's scenery keeps it even with a graph, the
+    /// others' unless their idle plays; equipment with a graph only where
+    /// traced (none). The controls: a live biped and a vehicle keep none
+    /// anywhere, and Halo 2 keeps none.
+    #[test]
+    fn each_game_keeps_the_stored_poses_it_does() {
+        for game in [GameId::Halo3, GameId::Halo3Odst, GameId::HaloReach, GameId::Halo4] {
+            assert!(stored_pose_block(game, ObjectType::Biped, true).is_some(), "{game:?} dead biped");
+            assert!(stored_pose_block(game, ObjectType::Crate, false).is_some());
+            assert!(stored_pose_block(game, ObjectType::Weapon, false).is_some());
+            assert!(stored_pose_block(game, ObjectType::Biped, false).is_none(), "{game:?} live biped");
+            assert!(stored_pose_block(game, ObjectType::Vehicle, true).is_none(), "{game:?} vehicle");
+            assert!(keeps_stored_pose_with_graph(game, ObjectType::Scenery, None), "{game:?} scenery without a graph");
+        }
+        assert!(stored_pose_block(GameId::Halo2, ObjectType::Biped, true).is_none());
+        assert!(stored_pose_block(GameId::HaloReach, ObjectType::Equipment, false).is_some());
+        assert!(keeps_stored_pose_with_graph(GameId::HaloReach, ObjectType::Equipment, None), "graphless equipment");
+        assert!(!keeps_stored_pose_with_graph(GameId::Halo4, ObjectType::Equipment, Some(false)), "H4 equipment with a graph: not traced");
+        assert!(keeps_stored_pose_with_graph(GameId::Halo4, ObjectType::Scenery, Some(true)), "Halo 4's scenery plays no idle");
+        assert!(keeps_stored_pose_with_graph(GameId::HaloReach, ObjectType::Scenery, Some(false)), "Reach: a still idle");
+        assert!(!keeps_stored_pose_with_graph(GameId::HaloReach, ObjectType::Scenery, Some(true)), "Reach: a playing idle moves it");
+        assert!(keeps_stored_pose_with_graph(GameId::Halo3, ObjectType::Scenery, Some(false)), "a still idle");
+        assert!(!keeps_stored_pose_with_graph(GameId::Halo3, ObjectType::Scenery, Some(true)), "a playing idle moves it");
+        assert!(!keeps_stored_pose_with_graph(GameId::Halo3, ObjectType::Equipment, Some(false)), "animated equipment");
+    }
+
+    /// With `BLAM_TEST_H3EK`: the `idle` `find_animation` reaches and its
+    /// frames: the texture camera's plays (100 frames), the Forerunner
+    /// ship's holds (1 frame); the control: the ghost's graph has none.
+    #[test]
+    fn the_idle_lookup_finds_each_graphs_idle() {
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("objects/cinematics/texture_camera/texture_camera.model_animation_graph");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let mut p = SourceProvider::loose(&tags, GameId::Halo3, &crate::core::bundled::locate_definitions_root());
+        let mut frames = |path: &str| {
+            let graph = p.read_tag("model_animation_graph", path).unwrap_or_else(|e| panic!("{path}: {e:?}"));
+            idle_frame_count(&mut p, graph)
+        };
+        assert_eq!(frames("objects\\cinematics\\texture_camera\\texture_camera"), Some(100));
+        assert_eq!(frames("objects\\cinematics\\forerunner\\forerunner_ship\\forerunner_ship"), Some(1));
+        assert_eq!(frames("objects\\vehicles\\ghost\\ghost"), None, "no idle on the ghost's chain");
     }
 }

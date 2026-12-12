@@ -572,6 +572,14 @@ fn unit_texture_with(source: Option<&Dx9TextureSource>, mips: Option<&Arc<[Image
                 Image::Cube { .. } => SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], ..SamplerState::wrap() },
                 Image::Volume { .. } => SamplerState::wrap(),
             };
+            // A game bitmap goes up as its stored levels at its own size,
+            // as `upload_dx9_image`'s texture is created (H4-WARTHOG); the
+            // capped decode only for what has none.
+            if let Some((key, source)) =
+                crate::app::model_preview::next::games::halo3::materials::stored_blocks_texture(image, crate::app::model_preview::common::image::ImageTexels::Linear, true)
+            {
+                return MaterialTexture { key, sampler, source };
+            }
             let address = Arc::as_ptr(image) as usize;
             let name = match ties {
                 MipTies::Up => format!("<halo2 image {address:x}>"),
@@ -1102,7 +1110,7 @@ mod tests {
         assert_eq!(volume_chain(&ones, 2, 2, 2).0[32], 1);
         let fewer: Vec<u8> = (0..8).flat_map(|at| [u8::from(at < 3), 0, 0, 0]).collect();
         assert_eq!(volume_chain(&fewer, 2, 2, 2).0[32], 0);
-        let image = Image::Volume { width: 4, height: 2, depth: 2, rgba: top };
+        let image = Image::volume_of(4, 2, 2, top);
         match (H2ImageSource { image: Arc::new(image), mips: None, ties: MipTies::Up }).load().unwrap() {
             OwnedTexture::Raw { mips, bytes: loaded, kind, .. } => {
                 assert_eq!((kind, mips), (TextureKind::D3(2), 3), "the control: the top alone would be one level");
@@ -1120,8 +1128,8 @@ mod tests {
     #[test]
     fn a_volume_loads_its_stored_levels() {
         let top: Vec<u8> = (0..16u8).flat_map(|at| [at * 10, 0, 255, 3]).collect();
-        let image = Arc::new(Image::Volume { width: 4, height: 2, depth: 2, rgba: top.clone() });
-        let level = |width: usize, height: usize, depth: usize, value: u8| Image::Volume { width, height, depth, rgba: vec![value; width * height * depth * 4] };
+        let image = Arc::new(Image::volume_of(4, 2, 2, top.clone()));
+        let level = |width: usize, height: usize, depth: usize, value: u8| Image::volume_of(width, height, depth, vec![value; width * height * depth * 4]);
         let stored: Arc<[Image]> = Arc::from(vec![level(2, 1, 1, 77), level(1, 1, 1, 9)]);
         match (H2ImageSource { image: Arc::clone(&image), mips: Some(stored), ties: MipTies::Up }).load().unwrap() {
             OwnedTexture::Raw { mips, bytes, kind, .. } => {
@@ -1133,7 +1141,7 @@ mod tests {
             OwnedTexture::Bitmap { .. } => panic!("raw"),
         }
         // The control.
-        let short = Image::Volume { width: 2, height: 1, depth: 1, rgba: vec![77; 4] };
+        let short = Image::volume_of(2, 1, 1, vec![77; 4]);
         let cut: Arc<[Image]> = Arc::from(vec![short, level(1, 1, 1, 9)]);
         match (H2ImageSource { image, mips: Some(cut), ties: MipTies::Up }).load().unwrap() {
             OwnedTexture::Raw { bytes, mips, .. } => {
@@ -1153,7 +1161,7 @@ mod tests {
     #[test]
     fn a_map_loads_its_stored_levels() {
         let flat = |rgba: Vec<u8>, side: usize| {
-            Image::Flat(crate::app::model_preview::materials::TextureImage { rgba: rgba.into(), width: side, height: side, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] })
+            Image::Flat(crate::app::model_preview::materials::TextureImage { rgba: Arc::new(rgba.into()), width: side, height: side, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] })
         };
         let top: Vec<u8> = (0..4 * 4).flat_map(|at| if at % 2 == 0 { [10, 20, 30, 255] } else { [11, 21, 31, 255] }).collect();
         let stored: Arc<[Image]> = Arc::from(vec![flat([200, 100, 50, 255].repeat(4), 2), flat(vec![7, 8, 9, 255], 1)]);
@@ -1178,7 +1186,7 @@ mod tests {
         assert_eq!((mips, &generated), (3, &gl_chain), "none known: the GL preview's CPU chain");
         assert_ne!(generated, chained, "the control: stored is not generated");
         // A cube: each storage face's top and its stored levels together.
-        let cube = |size: usize, base: u8| Image::Cube { size, faces: std::array::from_fn(|face| vec![base + face as u8; size * size * 4]) };
+        let cube = |size: usize, base: u8| Image::cube_of(size, std::array::from_fn(|face| vec![base + face as u8; size * size * 4]));
         let (mips, bytes) = load(cube(2, 0), Some(Arc::from(vec![cube(1, 100)])));
         assert_eq!(mips, 2);
         let face = |at: usize| bytes[at * 20..at * 20 + 20].to_vec();
@@ -1281,7 +1289,7 @@ mod tests {
         assert_eq!((test.front.compare, test.front.pass_op, test.write_mask), (wgpu::CompareFunction::Equal, wgpu::StencilOperation::Keep, 0));
         // A gel unit: the gel where given, the white placeholder without.
         let gel = Arc::new(Image::Flat(crate::app::model_preview::materials::TextureImage {
-            rgba: vec![10, 20, 30, 255].into(),
+            rgba: Arc::new(vec![10, 20, 30, 255].into()),
             width: 1,
             height: 1,
             repeat_x: false,

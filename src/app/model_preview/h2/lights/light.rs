@@ -46,6 +46,8 @@ pub(crate) struct H2PointLight {
     pub(super) effect: Option<H2EffectLight>,
     /// The region and permutation its marker belongs to, if only one.
     pub(super) only_under: Option<(String, String)>,
+    /// The `light` tag's path.
+    pub(super) path: String,
 }
 
 /// A frustum's shape.
@@ -309,6 +311,35 @@ struct Shine {
 }
 
 impl H2PointLight {
+    /// Whether an effect's `light` part made it (`effect_generate_part` →
+    /// `sub_A861F0`), not an attachment.
+    pub(crate) fn effect_made(&self) -> bool {
+        self.effect.is_some()
+    }
+
+    /// The `light` tag's path.
+    pub(crate) fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Whether it rides a node of its object (`sub_A861F0` with an object:
+    /// attached), not left where it began.
+    pub(crate) fn attached(&self) -> bool {
+        self.node != crate::app::model_preview::effects::NO_NODE
+    }
+
+    /// Where it stands in its model's posed space (`bones`), lit or not.
+    pub(crate) fn posed_position(&self, bones: Option<&[[f32; 4]]>) -> [f32; 3] {
+        posed_on(self.node, self.position, [1.0, 0.0, 0.0], bones).0
+    }
+
+    /// The largest radius it can reach: `max(radius, specular radius)` by
+    /// the larger `size` bound (the size interpolates between them).
+    pub(crate) fn largest_radius(&self) -> f32 {
+        let light = &self.light;
+        light.radius.max(light.specular_radius) * light.size[0].max(light.size[1]).max(0.0)
+    }
+
     /// The layer its diffuse draws on.
     pub(crate) fn diffuse_layer(&self) -> Dx9Layer {
         self.light.diffuse_layer

@@ -3,8 +3,10 @@
 //! and skips. The GL oracle (`model_preview::harness`) keeps working beside
 //! it. Owned by B-1.
 
+pub mod decorator_shots;
 pub mod device;
 pub mod gates;
+pub mod object_shot;
 pub mod shot;
 pub mod synthetic;
 #[cfg(any(target_os = "macos", windows))]

@@ -14,6 +14,7 @@
 //! one uniform block.
 
 pub mod decals;
+pub mod live_decals;
 pub mod detail_objects;
 pub mod dynamic_lights;
 pub mod flares;
@@ -21,6 +22,7 @@ pub mod fog_screen;
 pub mod level_objects;
 pub mod level_view;
 pub mod materials;
+pub mod object_detail_objects;
 pub mod object_flares;
 pub mod object_frame;
 pub mod object_sprites;

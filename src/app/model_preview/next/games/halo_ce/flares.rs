@@ -749,6 +749,8 @@ pub(in crate::app::model_preview) fn ce_object_light_flares(
                     change_color: attachment.change_color,
                     change_colors,
                     functions: functions.cloned(),
+                    fixed: None,
+                    live: None,
                 },
                 // A placed object has no scale of its own in Halo CE: the
                 // marker's world scale is its own.
@@ -1093,6 +1095,8 @@ mod tests {
                 change_color: None,
                 change_colors: [[1.0; 3]; 4],
                 functions: None,
+                fixed: None,
+                live: None,
             },
             marker_scale,
         }

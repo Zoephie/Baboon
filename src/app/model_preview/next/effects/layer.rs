@@ -80,7 +80,7 @@ pub fn corner_capacity(corners: usize) -> u32 {
 /// by `bounds` (none when it draws nothing).
 pub(in crate::app::model_preview) fn placeholder_mesh(capacity: u32, material: MaterialId, sort: [f32; 3], bounds: Aabb) -> MeshDesc {
     let parts = if capacity >= 3 {
-        vec![MeshPart { index_start: 0, index_count: capacity, material, kind: PartKind::Transparent, sort: Some(SortPoint { position: sort, farther: 0.0 }) }]
+        vec![MeshPart { index_start: 0, index_count: capacity, material, kind: PartKind::Transparent, sort: Some(SortPoint { position: sort, farther: 0.0, plane: None }) }]
     } else {
         Vec::new()
     };
@@ -203,6 +203,21 @@ impl SetFeed {
         state.view = None;
     }
 
+    /// Every feed's set run to `time` together with `heap` (Reach, Halo 4:
+    /// [`advance_sets_lockstep`](super::systems::advance_sets_lockstep)),
+    /// their kept quads dropped: the live clock's lockstep.
+    pub(in crate::app::model_preview) fn advance_together(feeds: &[Arc<SetFeed>], heap: &crate::app::model_preview::particles::collision_heap::CollisionHeap, time: f32, view: &View) {
+        let mut states: Vec<_> = feeds.iter().map(|feed| feed.state.lock().unwrap_or_else(PoisonError::into_inner)).collect();
+        if states.iter().all(|state| state.set.time() == time) {
+            return;
+        }
+        let mut sets: Vec<&mut ParticleSet> = states.iter_mut().map(|state| &mut state.set).collect();
+        super::systems::advance_sets_lockstep(&mut sets, heap, time, view, Some(view.position));
+        for state in &mut states {
+            state.view = None;
+        }
+    }
+
     /// Draw the set through the view's atmosphere constants (its fogging
     /// systems') and at the view's exposure (`v_exposure.x`,
     /// `V_ILLUM_EXPOSURE`), dropping the quads kept when either changes.
@@ -274,6 +289,8 @@ pub struct EffectsLayer {
     instances: Vec<u32>,
     /// Per set, the scene instances of its drawn systems.
     set_instances: Vec<Vec<u32>>,
+    /// Per set, which of its systems each of those instances draws.
+    set_systems: Vec<Vec<usize>>,
     /// What was left out, and why.
     pub notes: Vec<String>,
     pub counts: LayerCounts,
@@ -298,7 +315,7 @@ impl EffectsLayer {
     /// (the level's fog table target) for their particle fog.
     pub fn attach_with(sets: Vec<ParticleSet>, scene: &mut Scene, view: &View, (depth, frame_copy, fog_table): (Option<TargetRef>, Option<TargetRef>, Option<TargetRef>)) -> Self {
         let frame = view_frame_of(view);
-        let mut layer = Self { feeds: Vec::with_capacity(sets.len()), instances: Vec::new(), set_instances: Vec::new(), notes: Vec::new(), counts: LayerCounts::default() };
+        let mut layer = Self { feeds: Vec::with_capacity(sets.len()), instances: Vec::new(), set_instances: Vec::new(), set_systems: Vec::new(), notes: Vec::new(), counts: LayerCounts::default() };
         let mut left: HashMap<&'static str, usize> = HashMap::new();
         let mut own = 0usize;
         for mut set in sets {
@@ -340,6 +357,7 @@ impl EffectsLayer {
             let (lighting, stops, origin) = (set.lighting, set.stops, set.origin());
             let feed = Arc::new(SetFeed::new(set));
             let mut own_instances = Vec::new();
+            let mut own_systems = Vec::new();
             for (quad, (look, (place, offset))) in quads.iter().zip(looks.into_iter().zip(places)) {
                 layer.counts.systems += 1;
                 if feed.with_set(|set| set.own_material(quad.system)) {
@@ -373,9 +391,11 @@ impl EffectsLayer {
                 let instance = add_part(scene, mesh, None);
                 layer.instances.push(instance);
                 own_instances.push(instance);
+                own_systems.push(quad.system);
             }
             layer.feeds.push(feed);
             layer.set_instances.push(own_instances);
+            layer.set_systems.push(own_systems);
         }
         if own > 0 {
             layer.notes.push(format!("{own} particle systems draw through a material of their own (Halo 4: halo4_material)"));
@@ -389,6 +409,11 @@ impl EffectsLayer {
     /// Set `set`'s scene instances (in the order the sets were given).
     pub fn instances_of(&self, set: usize) -> &[u32] {
         self.set_instances.get(set).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    /// Set `set`'s systems, one for each of [`Self::instances_of`].
+    pub fn systems_of(&self, set: usize) -> &[usize] {
+        self.set_systems.get(set).map(Vec::as_slice).unwrap_or_default()
     }
 
     /// The layer's instances, whole (fade 1), for a frame's visible set.

@@ -26,9 +26,9 @@
 //!
 //! Vertices: `s_screen_vertex` (position, texcoord, colour). The renderer
 //! turns every stage's y over, so each corner's texcoord is the picture's
-//! (v down) at its displayed place, and `ps_view_transform_inverse` folds
-//! that turn in: it takes `(position.xy as stored, stored depth, 1)` to the
-//! world. The table pass is not turned: its quad (`sub_1408C62C0`, M
+//! (v down) at its displayed place, and `ps_view_transform_inverse`
+//! ([`view_inverse`]) takes `(position.xy as stored, stored depth, 1)` to the
+//! world: the stored position is the view's clip, no turn. The table pass is not turned: its quad (`sub_1408C62C0`, M
 //! `0x140890280`'s) maps (−1, 1) to uv (0, 0) and (1, −1) to (1, 1), the D3D
 //! convention, so its rows stay where the source writes them.
 
@@ -106,6 +106,18 @@ pub fn atmosphere_constants(constants: &Halo4ScreenFogConstants, table: bool) ->
     out
 }
 
+/// The atmosphere `submit_default_atmosphere(…, 0)` leaves for a view's
+/// transparents ([`super::level_frame::H4ViewAtmosphere`]): the apply's
+/// `s_atmosphere_constant_0..6` and the fog light's enable (fog type bit 4);
+/// `None` without fog (`fog_type` −1: the submit writes nothing).
+pub fn view_atmosphere(constants: &Halo4ScreenFogConstants) -> Option<super::level_frame::H4ViewAtmosphere> {
+    if constants.fog_type < 0 {
+        return None;
+    }
+    let rows = atmosphere_constants(constants, false);
+    Some(super::level_frame::H4ViewAtmosphere { constants: std::array::from_fn(|k| rows[k]), fog_light: constants.fog_type & 4 != 0 })
+}
+
 /// Bytes of one [`fog_layout`] vertex.
 const FOG_STRIDE: u32 = 32;
 
@@ -144,13 +156,31 @@ pub fn fog_quad(materials: &[MaterialId]) -> MeshDesc {
     }
 }
 
-/// `ps_view_transform_inverse` for `view`: stored position and depth to the
-/// world (the y turn folded in), its rows in order: the source's
-/// `mul(p, transpose(M))` reads M's rows as the matrix's.
+/// The view's clip inverse with the y turn folded in, its rows in order:
+/// for a source that rebuilds y from a texcoord as `v · −2 + 1` (patchy
+/// fog's `texcoord.zw`), whose sign the turn undoes.
 pub fn view_transform_inverse(view_projection: &[[f32; 4]; 4]) -> Option<[f32; 16]> {
     let clip: Rows<4> = std::array::from_fn(|row| std::array::from_fn(|column| view_projection[column][row]));
     let turn: Rows<4> = [[1.0, 0.0, 0.0, 0.0], [0.0, -1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
     let m = rows_product(rows4_inverse(&clip)?, turn);
+    Some(std::array::from_fn(|i| m[i / 4][i % 4]))
+}
+
+/// `ps_view_transform_inverse` for `view`: the view's clip inverse, its
+/// rows in order (the source's `mul(p, transpose(M))` reads M's rows as the
+/// matrix's), with no turn. `AtmosphericFogApplyVS` hands the pixel shader
+/// the quad's stored `position.xy`; every stage turns its clip y, so the
+/// corner stored at y −1 draws on row 0, which holds the view's bottom
+/// (clip y −1; the top of the view is on the last row), and the depth read
+/// at its texcoord (v 0) is that row's. The stored position is the view's
+/// clip as it is. MCC (`render_screen_atm_fog` 0x140890280) draws the D3D
+/// quad, (−1, 1) at the top, and inverts the plain view-projection. The
+/// turned matrix ([`view_transform_inverse`]) rebuilt every pixel at its
+/// mirrored row (ca_gore_valley: the horizon's row showed through the sky
+/// as a lighter band, `the_apply_rebuilds_its_own_row`).
+pub fn view_inverse(view_projection: &[[f32; 4]; 4]) -> Option<[f32; 16]> {
+    let clip: Rows<4> = std::array::from_fn(|row| std::array::from_fn(|column| view_projection[column][row]));
+    let m = rows4_inverse(&clip)?;
     Some(std::array::from_fn(|i| m[i / 4][i % 4]))
 }
 
@@ -165,6 +195,12 @@ pub struct H4FogPass {
     functions: Mutex<Option<Halo4FogFunctionTables>>,
     /// The level's view exposure (the apply's `ps_view_exposure`).
     exposure: Arc<H4Exposure>,
+    /// A test's control: the apply given the turned matrix
+    /// ([`view_transform_inverse`]), as before [`view_inverse`].
+    turned: std::sync::atomic::AtomicBool,
+    /// How many blocks the control's turned matrix went into (a test
+    /// asserts its switch reached the draw).
+    turned_blocks: std::sync::atomic::AtomicUsize,
 }
 
 impl H4FogPass {
@@ -229,7 +265,7 @@ impl H4FogPass {
             }
         };
         let pass = PassRef { vertex, fragment, layout: fog_layout().id(), interface: Some(interface.clone()), state };
-        Ok(Self { entry, table, stages, pass, interface, constants: Mutex::new(Halo4ScreenFogConstants::default()), functions: Mutex::new(None), exposure: Arc::new(H4Exposure::preview()) })
+        Ok(Self { entry, table, stages, pass, interface, constants: Mutex::new(Halo4ScreenFogConstants::default()), functions: Mutex::new(None), exposure: Arc::new(H4Exposure::preview()), turned: std::sync::atomic::AtomicBool::new(false), turned_blocks: std::sync::atomic::AtomicUsize::new(0) })
     }
 
     pub fn entry(&self) -> EntryName {
@@ -241,6 +277,23 @@ impl H4FogPass {
     pub fn with_exposure(mut self, exposure: Arc<H4Exposure>) -> Self {
         self.exposure = exposure;
         self
+    }
+
+    /// The level's shared view exposure (which carries the view's
+    /// atmosphere for the transparents).
+    pub fn exposure(&self) -> &Arc<H4Exposure> {
+        &self.exposure
+    }
+
+    /// The control's switch: give the apply the turned matrix (`true`), or
+    /// the game's (`false`, the default).
+    pub fn set_turned(&self, turned: bool) {
+        self.turned.store(turned, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Blocks written with the turned matrix so far.
+    pub fn turned_blocks(&self) -> usize {
+        self.turned_blocks.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// This view's constants.
@@ -272,7 +325,12 @@ impl H4FogPass {
             }
             match name {
                 "ps_view_transform_inverse" => {
-                    if let Some(matrix) = view_transform_inverse(&vp) {
+                    let turned = self.turned.load(std::sync::atomic::Ordering::Relaxed);
+                    if turned {
+                        self.turned_blocks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    let matrix = if turned { view_transform_inverse(&vp) } else { view_inverse(&vp) };
+                    if let Some(matrix) = matrix {
                         write_member(&mut bytes, member, &MemberValue::Matrix(matrix));
                     }
                 }
@@ -410,5 +468,39 @@ mod tests {
         assert!((0..3).all(|k| (found[k] - point[k]).abs() < 1e-2), "{found:?} {point:?}");
         let wrong = back([ndc[0], ndc[1], ndc[2], 1.0]);
         assert!((0..3).any(|k| (wrong[k] - point[k]).abs() > 1e-2));
+    }
+
+    /// The apply's matrix takes a quad corner's stored position (the
+    /// view's clip: the corner at stored y lies on the row whose texcoord v
+    /// is `(1 + y) / 2`, the row holding clip y `2v − 1`, B-2's convention)
+    /// and the depth there back to the point, above and below the axis. The
+    /// control: the turned matrix rebuilds it at the mirrored row.
+    #[test]
+    fn the_apply_rebuilds_its_own_row() {
+        let camera = crate::app::model_preview::next::camera::FreeCamera { fov_y: 1.0, ..Default::default() };
+        let view = camera.view([200, 100]);
+        let vp = view.view_projection();
+        let quad = fog_quad(&[MaterialId(0)]);
+        let float = |at: usize| f32::from_le_bytes(quad.vertices[at..at + 4].try_into().unwrap());
+        for corner in 0..4 {
+            assert_eq!(2.0 * float(corner * 32 + 12) - 1.0, float(corner * 32 + 4), "corner {corner}: the row's clip y is the stored y");
+        }
+        let fixed = view_inverse(&vp).unwrap();
+        let turned = view_transform_inverse(&vp).unwrap();
+        let back = |m: &[f32; 16], stored: [f32; 4]| -> [f32; 3] {
+            let out: [f32; 4] = std::array::from_fn(|r| (0..4).map(|c| m[r * 4 + c] * stored[c]).sum());
+            [out[0] / out[3], out[1] / out[3], out[2] / out[3]]
+        };
+        for up in [0.6f32, -0.6] {
+            let p = view.position;
+            let f = view.forward;
+            let point = [p[0] + 4.0 * f[0] + 0.3, p[1] + 4.0 * f[1], p[2] + 4.0 * f[2] + up];
+            let clip = view.clip(point);
+            let stored = [clip[0] / clip[3], clip[1] / clip[3], clip[2] / clip[3], 1.0];
+            let found = back(&fixed, stored);
+            assert!((0..3).all(|k| (found[k] - point[k]).abs() < 1e-2), "{found:?} {point:?}");
+            let mirrored = back(&turned, stored);
+            assert!((mirrored[2] - p[2]).signum() != (point[2] - p[2]).signum(), "the control lands on the other side of the axis: {mirrored:?}");
+        }
     }
 }

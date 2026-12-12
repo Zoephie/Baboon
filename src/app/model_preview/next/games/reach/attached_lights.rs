@@ -77,6 +77,9 @@ pub struct AttachedLightCounts {
     /// started effects' `gldf` parts place (RH-FX).
     pub cheap: usize,
     pub effect_cheap: usize,
+    /// Lights its started effects' `ligh` parts make that shine at rest
+    /// (REACH-FX-AUDIT).
+    pub effect_lights: usize,
 }
 
 impl AttachedLightCounts {
@@ -230,10 +233,16 @@ pub(in crate::app::model_preview) fn screen_light_of(lit: &ReachLitLight, up: [f
 }
 
 /// Every attached light of `objects` that shines at rest (module doc).
-pub(in crate::app::model_preview) fn reach_attached_lights(objects: &Halo3LevelObjects, source: &TagSource) -> (Vec<ReachScreenLight>, AttachedLightCounts) {
+/// The third list: the `Inline` lights of the objects' started effects
+/// (REACH-FX-AUDIT), for the level's inline (`simple_lights`) list.
+/// `level` (its collision and active BSPs) moves a light part marked
+/// `offset origin away from geometry` off the geometry
+/// (`next::effects::unobstructed`); none leaves it where it is.
+pub(in crate::app::model_preview) fn reach_attached_lights(objects: &Halo3LevelObjects, source: &TagSource, level: Option<&blam_sim::scenario::scenario_zone_state::Level>) -> (Vec<ReachScreenLight>, AttachedLightCounts, Vec<super::lights::ReachSimpleLight>) {
     let reader = TagReader::new(source);
     let mut counts = AttachedLightCounts::default();
     let mut out = Vec::new();
+    let mut inline = Vec::new();
     for (index, object) in objects.objects.iter().enumerate() {
         let Some(definition) = objects.definition_of(index) else { continue };
         let Some(group) = object_group_tag(&definition.tag.group) else { continue };
@@ -255,6 +264,14 @@ pub(in crate::app::model_preview) fn reach_attached_lights(objects: &Halo3LevelO
         for made in effect_cheap_lights(objects, index, &tag, &reader) {
             counts.effect_cheap += 1;
             out.push(made);
+        }
+        // REACH-FX-AUDIT: the lights its started effects' `ligh` parts make.
+        for (lit, up) in effect_part_lights(objects, index, &tag, &reader, level) {
+            counts.effect_lights += 1;
+            match lit.method {
+                ReachLightMethod::Inline => inline.push(simple_light_of(&lit, up)),
+                _ => out.extend(screen_light_of(&lit, up)),
+            }
         }
         // `light_update_active_status`: a weapon lying loose.
         let loose_weapon = object.kind == ObjectType::Weapon && object.parent.is_none();
@@ -285,7 +302,31 @@ pub(in crate::app::model_preview) fn reach_attached_lights(objects: &Halo3LevelO
             }
         }
     }
-    (out, counts)
+    (out, counts, inline)
+}
+
+/// An effect's `Inline` light as an entry of the level's inline list
+/// (`simple_lights`): its place, forward, up and colour, its cone, its
+/// `attenuation end`/`start` as the inline far bounds (`simple_light_rows`'
+/// reading of `ReachLitLight::range`). It joins the `stli` inline lights
+/// nearest first, unfaded: how `build_simple_light_draw_list` ranks dynamic
+/// lights against the level's is not traced.
+fn simple_light_of(lit: &ReachLitLight, up: [f32; 3]) -> super::lights::ReachSimpleLight {
+    let [end, start] = lit.range;
+    let [_, _, cutoff, ratio] = lit.attenuation;
+    super::lights::ReachSimpleLight {
+        bsp: 0,
+        instance: u32::MAX,
+        position: lit.position,
+        forward: normalize(lit.forward),
+        up: normalize(up),
+        color: lit.color,
+        cone: [cutoff, ratio, lit.falloff_power],
+        far: [start, end],
+        fade_out: f32::INFINITY,
+        fade_start: f32::INFINITY,
+        spot: lit.frustum,
+    }
 }
 
 /// How much brighter a cheap light's colour is exposed than a tag light's:
@@ -363,6 +404,73 @@ fn effect_cheap_lights(objects: &Halo3LevelObjects, index: usize, tag: &blam_tag
             // functions' input: here the event's age).
             if let Some(lit) = placed.lit(None, &object.change_colors, None, age) {
                 out.push(cheap_screen_light(&lit, light.near_fading));
+            }
+        }
+    });
+    out
+}
+
+/// The lights the started effects of object `index` make with their `ligh`
+/// parts (REACH-FX-AUDIT), shining at the still. `event_generate_part`'s
+/// `ligh` case (the 360's 0x82EB4FB8) makes one with `light_new_unattached`
+/// (0x82B73578) at each of the part's locations as its event's pass starts
+/// (`effect_start_event` → `event_generate_parts`), only while the event has
+/// not run already unless the part is `create even when event loops back to
+/// self` ([`EffectLightClock`], Halo 3's rule, which Reach's code shares:
+/// `effect_start_event` 0x82EB1890 sets the running bit after the parts).
+/// Each is valued by [`ReachLight::lit_effect`]; an effect starts while its
+/// attachment's primary scale is unset or on, and an event effect waits on
+/// its event, which a level at rest never sends.
+fn effect_part_lights(objects: &Halo3LevelObjects, index: usize, tag: &blam_tags::TagFile, reader: &TagReader, level: Option<&blam_sim::scenario::scenario_zone_state::Level>) -> Vec<(ReachLitLight, [f32; 3])> {
+    use crate::app::model_preview::effects::{part_frame, read_part_placement};
+    use crate::app::model_preview::functions::object_value;
+    use crate::app::model_preview::next::games::halo3::lights::EffectLightClock;
+    use crate::app::model_preview::reach::lights::ReachLight;
+    let light_group = u32::from_be_bytes(*b"ligh");
+    let markers = effect_markers(objects, index, tag, reader);
+    let mut out = Vec::new();
+    crate::app::model_preview::effects::for_each_attached_part(reader, tag, |part| {
+        if part.group != light_group || part.effect.once {
+            return;
+        }
+        let scale = part.effect.scale_by.as_str();
+        if !scale.is_empty() {
+            let values = objects.function_values_at_rest(index, &[scale.to_owned()], OBJECT_FUNCTION_TIME);
+            if object_value(Some(&values), scale) <= 0.0 {
+                return;
+            }
+        }
+        let Ok(effect) = reader.load(&part.effect.path, "effect", *b"effe") else { return };
+        let reuse = !crate::app::model_preview::common::fields::has_flag(effect.root(), "flags", "do not re-use parts when looping");
+        let every_pass = crate::app::model_preview::common::fields::has_flag(part.part, "flags", "create even when event loops back to self");
+        let clock = EffectLightClock { times: std::sync::Arc::clone(&part.times), event: part.event, first_only: reuse && !every_pass && part.times.loops_back_to_itself(part.event) };
+        let (offset, yaw, pitch) = read_part_placement(part.part);
+        for marker in part.effect.locations(&markers, &part.marker, &world_frame) {
+            let (place, node) = world_frame(&marker);
+            let (place, _, _) = part.placed(place, node);
+            let mut place = part_frame(&place, offset, yaw, pitch);
+            // `offset origin away from geometry`: a radius drawn from the
+            // part's `radius modifier bounds` (from the global seed: a light
+            // part makes its effect deterministic, so the preview's stand-in
+            // stream draws it), the origin moved off what that sphere meets.
+            if let Some(level) = level
+                && crate::app::model_preview::common::fields::has_flag(part.part, "flags", "offset origin away from geometry (lights)")
+            {
+                let bounds = part.part.read_real_bounds("radius modifier bounds");
+                let seed = crate::app::model_preview::effects::effect_seed(effect.root(), &part.effect.path) ^ (part.event as u32).wrapping_mul(0x9E37_79B9);
+                let radius = crate::app::model_preview::common::random::Random(seed).range(bounds.lower, bounds.upper);
+                let (center, _, _) = crate::app::model_preview::next::effects::unobstructed::level_unobstructed_point(&level.collision, level.active, place.position, radius);
+                place.position = center;
+            }
+            let Some(light) = ReachLight::effect_light(reader, &part.path, &place) else { continue };
+            if light.first_person_only() {
+                continue;
+            }
+            let Some(age) = clock.age(OBJECT_FUNCTION_TIME, light.destroy_after()) else { continue };
+            let wanted: Vec<String> = light.inputs().filter(|n| !n.is_empty()).map(str::to_owned).collect();
+            let values = objects.function_values_at_rest(index, &wanted, OBJECT_FUNCTION_TIME);
+            if let Some(lit) = light.lit_effect(Some(&values), age) {
+                out.push((lit, place.axes[2]));
             }
         }
     });
@@ -498,8 +606,19 @@ pub(in crate::app::model_preview) mod tests {
     /// A kit level's objects, through the engine and B-7's placement;
     /// `None` (skipped) without the kit.
     pub(in crate::app::model_preview) fn kit_objects(game: blam_tags::game::GameId, scenario: &str) -> Option<(Halo3LevelObjects, TagSource)> {
+        kit_objects_with(game, scenario, None, &blam_sim::objects::object_placement::CreationOptions::default())
+    }
+
+    /// [`kit_objects`] with a zone set (by name; `None`: Sapien's first
+    /// selection) and Sapien's creation options.
+    pub(in crate::app::model_preview) fn kit_objects_with(
+        game: blam_tags::game::GameId,
+        scenario: &str,
+        zone_set: Option<&str>,
+        options: &blam_sim::objects::object_placement::CreationOptions,
+    ) -> Option<(Halo3LevelObjects, TagSource)> {
         use crate::app::model_preview::next::games::halo3::objects::{Halo3ObjectInputs, halo3_level_objects};
-        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::scenario::scenario_zone_sets::BspSelection;
         use blam_sim::scenario::scenario_zone_state::level_load;
         let tags = crate::core::test_kits::kit_tags(game);
         let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
@@ -509,7 +628,11 @@ pub(in crate::app::model_preview) mod tests {
         }
         let definitions = crate::core::bundled::locate_definitions_root();
         let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, game, &definitions);
-        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("the level loads");
+        let mut level = level_load(&mut provider, scenario, None, options).expect("the level loads");
+        if let Some(name) = zone_set {
+            let index = level.scenario.zone_sets.iter().position(|z| z.name.eq_ignore_ascii_case(name)).unwrap_or_else(|| panic!("{scenario} has {name}"));
+            level = level_load(&mut provider, scenario, Some(BspSelection::ZoneSet(index as u16)), options).expect("the zone set loads");
+        }
         let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, game);
         Some((objects, source))
@@ -548,12 +671,14 @@ pub(in crate::app::model_preview) mod tests {
                 assert!(moved > 0.1, "the gun sits at the warthog's marker, off its origin");
             }
         }
-        let (lights, counts) = reach_attached_lights(&objects, &source);
+        let (lights, counts, inline) = reach_attached_lights(&objects, &source, None);
         println!("35_island attached lights: {}; lit {:?}; dark {:?}", counts.summary(), counts.lit_scales, counts.dark_scales);
         assert!(counts.dark_scales.iter().any(|s| s == "driver_seat_power"), "parked vehicles' driver lights are placed, and dark");
         assert!(!counts.lit_scales.iter().any(|s| s == "driver_seat_power" || s == "gunner_seat_power" || s == "illumination"), "nobody drives or fires: {:?}", counts.lit_scales);
         assert!(counts.lit_scales.iter().any(String::is_empty), "the control: the banshee's unscaled engine light shines");
-        assert_eq!(lights.len(), counts.lit_scales.len());
+        // Tag lights, the objects' cheap lights and their effects' lights,
+        // the inline ones drawn apart (35_island: one attached cheap light).
+        assert_eq!(lights.len(), counts.lit_scales.len() + counts.cheap + counts.effect_cheap + counts.effect_lights - inline.len());
         assert!(lights.iter().all(|l| l.color.iter().any(|c| *c > 0.0) && l.attenuation[0] > 0.0));
     }
 
@@ -592,49 +717,76 @@ pub(in crate::app::model_preview) mod tests {
         assert_eq!(light_fade(&plain, [9.0, 0.0, 0.0]), Some(1.0), "control: no closeup distance, no near fade");
     }
 
-    /// With `BLAM_TEST_HREK` (RH-FX): ff20_courtyard's fires (the
-    /// `m20_fire_*`, `m40_large_fire_*`; its sparks are not created at
-    /// load) place cheap lights through their effects' `gldf` parts, each with a
-    /// colour and a radius. Control: the tag lights the level's objects
-    /// attach are counted apart and unchanged in kind (screen space only).
+    /// With `BLAM_TEST_HREK` (RH-FX, REACH-REGRESS): m20's fires (the
+    /// `m20_fire_*`, `m40_large_fire_*` effect scenery of its burning
+    /// interior, `zoneset_interior`) place cheap lights through their
+    /// effects' `gldf` parts, each with a colour and a radius. Control:
+    /// ff20_courtyard carries the same fires, placed in m20's interior with
+    /// no `can attach to bsp flags`, manual flags or origin BSP, so its four
+    /// BSPs (m20_000/010/015/020) hold none of them and the game creates
+    /// none (MCC Sapien `0x14109B1A0`: policy bits, stored flags and the
+    /// geometric BSPs only); the tag lights the level's objects attach are
+    /// counted apart (screen space only).
     #[test]
-    fn kit_courtyard_fires_place_effect_cheap_lights() {
-        let Some((objects, source)) = kit_objects(blam_tags::game::GameId::HaloReach, "levels\\firefight\\ff20_courtyard\\ff20_courtyard") else { return };
-        let (lights, counts) = reach_attached_lights(&objects, &source);
-        println!("ff20_courtyard: {}", counts.summary());
-        // What each fire's path to its cheap lights finds (the sparks and the
-        // area screen effect are `not automatically` created: placement
-        // flag 0, so the game makes none of them at load).
-        let reader = TagReader::new(&source);
-        for (index, object) in objects.objects.iter().enumerate() {
-            let Some(definition) = objects.definition_of(index) else { continue };
-            if !definition.tag.path.contains("fire") {
-                continue;
-            }
-            let Some(group) = object_group_tag(&definition.tag.group) else { continue };
-            let Ok(tag) = reader.load(&definition.tag.path, &definition.tag.group, group) else { continue };
-            let markers = effect_markers(&objects, index, &tag, &reader);
-            let mut parts = Vec::new();
-            crate::app::model_preview::effects::for_each_attached_part(&reader, &tag, |part| {
-                let light = crate::app::model_preview::reach::lights::read_cheap_light(&reader, &part.path);
-                let age = part.times.age(part.event, OBJECT_FUNCTION_TIME).unwrap_or(0.0);
-                let lit = light.as_ref().and_then(|light| light.placed_at([0.0; 3]).lit(None, &object.change_colors, None, age));
-                let located = part.effect.locations(&markers, &part.marker, &world_frame).len();
-                parts.push(format!(
-                    "{} at '{}': running {}, read {}, lit {}, located {located}",
-                    String::from_utf8_lossy(&part.group.to_be_bytes()),
-                    part.marker,
-                    part.times.age(part.event, OBJECT_FUNCTION_TIME).is_some(),
-                    light.is_some(),
-                    lit.is_some()
-                ));
-            });
-            println!("  {} (model {:?}): markers {:?}; parts {parts:?}", definition.tag.path, object.model, markers.iter().map(|m| m.name.as_str()).collect::<Vec<_>>());
-        }
+    fn kit_m20_fires_place_effect_cheap_lights() {
+        use blam_sim::objects::object_placement::CreationOptions;
+        let fires = |objects: &Halo3LevelObjects| -> usize {
+            (0..objects.objects.len()).filter(|&i| objects.definition_of(i).is_some_and(|d| d.tag.path.contains("\\ambient\\") && d.tag.path.contains("fire"))).count()
+        };
+        let Some((objects, source)) = kit_objects_with(blam_tags::game::GameId::HaloReach, "levels\\solo\\m20\\m20", Some("zoneset_interior"), &CreationOptions::default()) else { return };
+        let (lights, counts, inline) = reach_attached_lights(&objects, &source, None);
+        println!("m20 zoneset_interior: {} fires; {}", fires(&objects), counts.summary());
+        assert!(fires(&objects) >= 5, "the interior's fires are created");
         assert!(counts.effect_cheap >= 5, "the fires place cheap lights: {}", counts.effect_cheap);
         let cheap: Vec<_> = lights.iter().filter(|l| l.color.iter().any(|c| *c > 0.0) && l.frustum.is_none() && l.instance == u32::MAX && l.near_fading >= 0.0).collect();
         assert!(cheap.len() >= counts.effect_cheap);
-        assert_eq!(lights.len(), counts.lit_scales.len() + counts.cheap + counts.effect_cheap, "control: tag lights counted apart");
+        assert_eq!(lights.len(), counts.lit_scales.len() + counts.cheap + counts.effect_cheap + counts.effect_lights - inline.len(), "control: tag lights counted apart");
         assert!(lights.iter().all(|l| l.attenuation[0] > 0.0));
+
+        let Some((courtyard, source)) = kit_objects(blam_tags::game::GameId::HaloReach, "levels\\firefight\\ff20_courtyard\\ff20_courtyard") else { return };
+        let (_, counts, _) = reach_attached_lights(&courtyard, &source, None);
+        println!("ff20_courtyard: {} fires; {}", fires(&courtyard), counts.summary());
+        assert_eq!((fires(&courtyard), counts.effect_cheap), (0, 0), "control: ff20's BSPs hold none of the fires");
+    }
+
+    /// With `BLAM_TEST_HREK` (REACH-FX-AUDIT): cex_headlong's building fires
+    /// (`flame30fps_direction`, a parallel effect whose one event makes the
+    /// `Inline` `building_fire_small` light, `destroy light after` 0) light
+    /// their places at rest: each is an inline light whose colour is the
+    /// tag's at its age in seconds, none a screen light. Control: 30_settlement
+    /// places no effect light.
+    #[test]
+    fn kit_headlong_fires_make_inline_effect_lights() {
+        let Some((objects, source)) = kit_objects(blam_tags::game::GameId::HaloReach, "levels\\dlc\\cex_headlong\\cex_headlong") else { return };
+        let (_, counts, inline) = reach_attached_lights(&objects, &source, None);
+        println!("cex_headlong: {}; {} inline", counts.summary(), inline.len());
+        assert!(!inline.is_empty(), "the fires light their places");
+        assert!(inline.iter().all(|light| light.color.iter().any(|c| *c > 0.0) && light.far[1] > 0.0));
+        let Some((objects, source)) = kit_objects(blam_tags::game::GameId::HaloReach, "levels\\multi\\30_settlement\\30_settlement") else { return };
+        let (_, counts, inline) = reach_attached_lights(&objects, &source, None);
+        assert_eq!((counts.effect_lights, inline.len()), (0, 0), "the control: no effect light part at rest");
+    }
+
+    /// With `BLAM_TEST_HREK` (REACH-FX-AUDIT): an effect's light reads its age
+    /// over `destroy light after` and is gone once that passes
+    /// (`light_update_state`, `light_expired`): the destroyed warthog's
+    /// `body_destroyed` (20 s) shines at 5 s and is gone at 25 s. Control:
+    /// the same light with no lifetime (headlong's `building_fire_small`,
+    /// 0) still shines at 25 s.
+    #[test]
+    fn kit_effect_lights_expire_after_their_lifetime() {
+        use crate::app::model_preview::common::marker::MarkerFrame;
+        use crate::app::model_preview::reach::lights::ReachLight;
+        let Some(root) = crate::app::model_preview::harness::kit::kit_root(blam_tags::game::GameId::HaloReach) else { return };
+        let source = crate::app::model_preview::harness::kit::kit_source_at(&root, blam_tags::game::GameId::HaloReach);
+        let reader = TagReader::new(&source);
+        let place = MarkerFrame { axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], position: [0.0; 3], node: 0, bind: None };
+        let warthog = ReachLight::effect_light(&reader, "objects\\vehicles\\human\\warthog\\fx\\destruction\\body_destroyed", &place).expect("the light reads");
+        assert_eq!(warthog.destroy_after(), 20.0);
+        assert!(warthog.lit_effect(None, 5.0).is_some(), "alive at 5 s");
+        assert!(warthog.lit_effect(None, 25.0).is_none(), "expired at 25 s");
+        let fire = ReachLight::effect_light(&reader, "levels\\dlc\\cex_headlong\\fx\\building_fire_small", &place).expect("the light reads");
+        assert_eq!(fire.destroy_after(), 0.0);
+        assert!(fire.lit_effect(None, 25.0).is_some(), "the control: no lifetime, still alive");
     }
 }

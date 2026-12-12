@@ -133,7 +133,7 @@ pub(in crate::app::model_preview) unsafe fn upload_cheap_render_texture(
                 gl.delete_texture(texture);
                 return None;
             }
-            let data = glow::PixelUnpackData::Slice(Some(rgba));
+            let data = glow::PixelUnpackData::Slice(Some(rgba.as_slice()));
             let [width, height, layers] = [width, height, render.layers].map(|size| size as i32);
             gl.tex_image_3d(
                 glow::TEXTURE_2D_ARRAY,

@@ -41,6 +41,12 @@ pub(in crate::app::model_preview) enum EmissionShape {
     UnweightedLine,
     /// Reach's: a box of `emission radius` that `axis scale` flattens.
     Plane,
+    /// Halo 4's `planar orbit`: on a circle of `emission radius` about the
+    /// emitter's x, heading along the circle (`sim::emit`).
+    PlanarOrbit,
+    /// Halo 4's `sphere orbit`: on a sphere of `emission radius`, heading
+    /// square to the way out (`sim::emit`).
+    SphereOrbit,
 }
 
 /// ODST's `s_particle_emitter_custom_points::s_point`, decompressed.
@@ -123,6 +129,8 @@ impl EmissionShape {
             "cylinder" => Self::Cylinder,
             "unweighted line" => Self::UnweightedLine,
             "plane" => Self::Plane,
+            "planar orbit" => Self::PlanarOrbit,
+            "sphere orbit" => Self::SphereOrbit,
             // Among the rest, `boat hull surface` and `jetwash`: Reach's
             // `particle_simulation_initialize_particle`, which needs a boat
             // or a jetwash simulation the preview does not run.
@@ -225,6 +233,8 @@ pub(in crate::app::model_preview) struct Emitter {
     pub(in crate::app::model_preview) black_point: ParticleProperty,
     pub(in crate::app::model_preview) physics: Option<ParticlePhysics>,
     pub(in crate::app::model_preview) flock: Option<ParticleFlock>,
+    /// Halo 2's `wind` movement (H2-FX-AUDIT, `sub_53FF00`).
+    pub(in crate::app::model_preview) wind: Option<super::movement::ParticleWind>,
     pub(in crate::app::model_preview) collider: Option<ParticleCollider>,
     /// Halo 2's `looping particle`: another only when none are left.
     pub(in crate::app::model_preview) one_at_a_time: bool,
@@ -241,8 +251,67 @@ pub(in crate::app::model_preview) struct Emitter {
     pub(in crate::app::model_preview) axis_scale: [f32; 3],
     /// Reach's `turbulence` movement, which only the card runs.
     pub(in crate::app::model_preview) turbulence: Option<ParticleTurbulence>,
+    /// Halo 4's `global force` movement and the emitter's attractors and
+    /// repulsors (H4-FX-2, [`super::global_force`]).
+    pub(in crate::app::model_preview) global_force: Option<super::global_force::ParticleGlobalForce>,
     /// The game's own update terms.
     pub(in crate::app::model_preview) update_terms: Option<Box<dyn EmitterTerms>>,
+    /// The radius `c_particle_emitter::submit` tests against the view
+    /// around the emitter (with its location's bounding sphere): see
+    /// [`emitter_bounding_radius`].
+    pub(in crate::app::model_preview) bounding_radius: f32,
+}
+
+/// The radius `c_particle_emitter::submit` adds to its location's bounding
+/// sphere for the visibility test (Ares `particle_emitter.cpp:459`; Halo 4
+/// X 0x82A66720 reads +44): the emitter's `bounding radius estimate` as
+/// stored, which Halo 3 keeps (Ares `m_bounding_radius`). The `override` is
+/// not read at run time. Halo 4 works it out again at load
+/// ([`h4_emitter_bounding_radius`]).
+pub(in crate::app::model_preview) fn emitter_bounding_radius(emitter: TagStruct<'_>) -> f32 {
+    emitter.read_real("bounding radius estimate").unwrap_or(0.0)
+}
+
+/// Halo 4's emitter bounding radius: `effect_postprocess` (X 0x831F5C58)
+/// calls `c_particle_emitter_definition::calc_bounding_radius` (X
+/// 0x83823978) on every emitter with `√2/2 × global size scale` (a particle
+/// model's own bounding radius instead, × the same) and the global size
+/// scale, which writes +44:
+/// `(r · size · scale · max(scale x, scale y) + emission radius + life · v +
+/// life² · a) × global`, each term the property's `get_max` (X 0x83828B68:
+/// the clamp range's larger end, its low end for a constant), `v` the
+/// initial velocity's, `a` the self-acceleration's less the physics
+/// movement's air friction `get_min` (0 without physics), and `life` the
+/// lifespan's, shortened to `v / −a` when `a` is negative. [A particle
+/// model's bounding radius is not read: √2/2.]
+pub(in crate::app::model_preview) fn h4_emitter_bounding_radius(emitter: TagStruct<'_>, global: f32) -> f32 {
+    let most = |name: &str| emitter.descend(name).and_then(|holder| ParticleProperty::unallocated(holder)).map_or(0.0, |property| property.range_most());
+    let least_friction = emitter
+        .descend("particle movement")
+        .filter(|movement| has_flag(*movement, "flags", "physics"))
+        .map(|movement| {
+            elements(movement, "movements")
+                .into_iter()
+                .find(|entry| entry.read_enum_option("type").as_deref() == Some("physics"))
+                .and_then(|entry| {
+                    elements(entry, "parameters")
+                        .into_iter()
+                        .find(|parameter| parameter.read_int_any("parameter id") == Some(1))
+                        .and_then(|parameter| parameter.descend("property"))
+                        .and_then(|holder| ParticleProperty::unallocated(holder))
+                })
+                .map_or(1.0, |property| property.range_least())
+        })
+        .unwrap_or(0.0);
+    let base = std::f32::consts::FRAC_1_SQRT_2 * global;
+    let speed = most("particle initial velocity").abs();
+    let pull = most("particle self-acceleration").abs() - least_friction;
+    let mut life = most("particle lifespan");
+    if pull < 0.0 {
+        life = life.min(-speed / pull);
+    }
+    let size = base * most("particle size") * most("particle scale") * most("particle scale x").max(most("particle scale y"));
+    (size + most("emission radius") + (life * speed + life * life * pull)) * global
 }
 
 /// What a game's own update adds over the shared one, on each emitter: how
@@ -262,11 +331,18 @@ pub(in crate::app::model_preview) trait EmitterTerms:
 
     /// The alpha white point, where the emitter names one.
     fn white_point(&self) -> Option<&ParticleProperty>;
+
+    /// What a new particle's place in the emitter's shape is scaled by
+    /// before the emitter's frame takes it; 1 where the game scales none.
+    fn spawn_scale(&self) -> f32 {
+        1.0
+    }
 }
 
 /// What the shared emitter reader has read that a game's terms build on:
 /// the movement's `particles live forever` and `disable velocity`, and the
-/// system's `size scale`.
+/// system's size scale (its own `size scale` times its effect's share,
+/// `particles::system::effect_size_scale`).
 #[derive(Debug, Clone, Copy)]
 pub(in crate::app::model_preview) struct EmitterTermsRead {
     pub(in crate::app::model_preview) live_forever: bool,
@@ -374,7 +450,7 @@ pub(super) fn read_emitter(
     emitter: TagStruct<'_>,
     system_flagged: impl Fn(&str) -> bool,
     look: &ParticleLook,
-    size_scale: f32,
+    (size_scale, effect_size): (f32, f32),
 ) -> Option<Emitter> {
     // Halo 4 seeds and moves as Reach does, with terms of its own.
     let rules = ParticleRules::of(reader.source.game());
@@ -395,6 +471,9 @@ pub(super) fn read_emitter(
         particle_update(system_flagged, look.any_attachments, movement_flagged);
     let controllers = flagged_controllers(movement_flagged);
     let (physics, flock, collider, turbulence);
+    let mut wind = None;
+    let mut wind_used = 0;
+    let mut global_force = None;
     if rules.postprocess_seeds {
         // `c_particle_controller::fully_index_parameters_and_postprocess`
         // (tool 0x140DD92D0): each controller first, with a mask of its own.
@@ -403,11 +482,27 @@ pub(super) fn read_emitter(
         let mut seeds = [(); 4].map(|_| SeedAllocator::by_taken_controller());
         physics = read_physics(reader, emitter, movement_flagged, &mut seeds[0]);
         flock = read_flock(reader, emitter, movement_flagged, &mut seeds[1]);
-        collider = read_collider(reader, emitter, movement_flagged, &mut seeds[2]);
+        collider = if reader.rules().particles.collision_budget {
+            super::movement::read_reach_collider(reader, emitter, movement_flagged, &mut seeds[2])
+        } else {
+            read_collider(reader, emitter, movement_flagged, &mut seeds[2])
+        };
         turbulence = read_turbulence(reader, emitter, movement_flagged, &mut seeds[3]);
+        // REACH-FX-AUDIT: Reach's and Halo 4's wind, its own mask too.
+        if reader.rules().particles.collision_budget {
+            let mut wind_seeds = SeedAllocator::by_taken_controller();
+            wind = super::movement::read_reach_wind(reader, emitter, movement_flagged, &mut wind_seeds);
+            wind_used = wind_seeds.used();
+        }
+        // H4-FX-2: Halo 4's global force, its own mask too.
+        {
+            let mut force_seeds = SeedAllocator::by_taken_controller();
+            global_force = super::global_force::read_global_force(reader, emitter, movement_flagged, &mut force_seeds);
+            wind_used |= force_seeds.used();
+        }
         // `get_used_particle_states` (0x140DD9B40) of the movement, the
         // emitter's own postprocess (0x140AE36E0), then its particle's.
-        let movement_used = seeds.iter().fold(0, |used, seeds| used | seeds.used());
+        let movement_used = seeds.iter().fold(wind_used, |used, seeds| used | seeds.used());
         let own = (movement_used | used_states_of(&properties)) & ALLOCATED_STATES;
         let mut seeds = SeedAllocator::by_taken(own | look.used_states);
         for at in emitter_seed_order(true) {
@@ -446,6 +541,9 @@ pub(super) fn read_emitter(
     let scroll = emitter.read_vec2("uv scrolling");
     let raw_scale = emitter.read_point3d("axis scale");
     Some(Emitter {
+        // Halo 4 (the game with update terms of its own) works it out at
+        // load; the others keep the tag's.
+        bounding_radius: if rules.read_emitter_terms.is_some() { h4_emitter_bounding_radius(emitter, effect_size) } else { emitter_bounding_radius(emitter) },
         update,
         card_lerps: rules.card_lerps,
         card_at_rest,
@@ -487,6 +585,7 @@ pub(super) fn read_emitter(
         black_point,
         physics,
         flock,
+        wind,
         collider,
         one_at_a_time: false,
         persistent: false,
@@ -504,6 +603,7 @@ pub(super) fn read_emitter(
             [1.0; 3]
         },
         turbulence,
+        global_force,
         update_terms: rules.read_emitter_terms.map(|read| {
             let read_so_far = EmitterTermsRead {
                 live_forever,

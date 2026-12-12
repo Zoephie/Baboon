@@ -238,6 +238,22 @@ pub struct ViewportState {
     /// The egui frame whose input was last read (a discarded pass that
     /// runs again must not fly twice).
     pub last_frame: Option<u64>,
+    /// The level view's horizontal field of view in degrees, set in the
+    /// Camera card; `None` is the game's own default
+    /// (`camera::game_fov::default_horizontal_fov_degrees`).
+    pub fov_degrees: Option<f32>,
+}
+
+/// The level camera's vertical field of view (radians) for `game` in a view
+/// `size` pixels: the Camera card's horizontal field of view (else the
+/// game's default) as the game builds its render camera
+/// (`camera::game_fov::game_vertical_fov`). Without a game, the free
+/// camera's own.
+pub fn level_fov_y(game: Option<crate::core::game::GameId>, fov_degrees: Option<f32>, size: [u32; 2]) -> f32 {
+    use crate::app::model_preview::next::camera::game_fov::{default_horizontal_fov_degrees, game_vertical_fov};
+    let Some(game) = game else { return crate::app::model_preview::next::camera::free::FREE_CAMERA_FOV_Y };
+    let aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
+    game_vertical_fov(game, fov_degrees.unwrap_or_else(|| default_horizontal_fov_degrees(game)), aspect)
 }
 
 /// Run `f` on the tab's viewport state. `f` runs inside egui's memory
@@ -283,6 +299,17 @@ mod tests {
     use super::*;
     use blam_tags::game::GameId;
     use bindings::speed_steps;
+
+    /// The level camera takes the game's field of view: Halo 4 at 16:9 is
+    /// 0.785 of the observer's 48.98° (≈ 38.45°), a Camera card setting of
+    /// 90° wider; the control: no game keeps the free camera's 70°.
+    #[test]
+    fn the_level_camera_takes_the_games_field_of_view() {
+        let h4 = level_fov_y(Some(GameId::Halo4), None, [1920, 1080]).to_degrees();
+        assert!((h4 - 38.45).abs() < 0.05, "{h4}");
+        assert!(level_fov_y(Some(GameId::Halo4), Some(90.0), [1920, 1080]).to_degrees() > h4);
+        assert_eq!(level_fov_y(None, None, [1920, 1080]), crate::app::model_preview::next::camera::free::FREE_CAMERA_FOV_Y, "control");
+    }
 
     #[test]
     fn shift_taps_cycle_each_games_table() {

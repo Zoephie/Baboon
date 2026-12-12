@@ -81,6 +81,7 @@ use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::{DepthConvention, mat_vec};
 use crate::app::model_preview::next::gpu::ShaderId;
+use crate::app::model_preview::next::stages::StageKind;
 
 /// `tone_curve_white_point / 1.4938016` with the white point at 1: the
 /// constant every exposure carries (C.2.6).
@@ -758,12 +759,40 @@ pub const BLUR_WEIGHTS: [f32; 11] = [1.0, 10.0, 45.0, 120.0, 210.0, 252.0, 210.0
 pub struct PostShader {
     pub name: &'static str,
     pub stage: ShaderStage,
+    /// The values the shader reads from its constants block
+    /// ([`constants_block`]), rows of four: what moves between frames (the
+    /// metered exposure, the sun's place on screen, the view's axes, the
+    /// screen effects' colour), as the game sets its shader constants each
+    /// frame. Written into the source they made a new shader, and a new
+    /// pipeline still being built, each frame they moved (H3-ORBS).
+    pub constants: Option<Arc<[[f32; 4]]>>,
 }
 
 impl PostShader {
     pub fn id(&self) -> ShaderId {
         self.stage.id()
     }
+
+    /// The stage kind that draws it: full screen, with its constants.
+    pub fn kind(&self) -> StageKind {
+        match &self.constants {
+            Some(constants) => StageKind::FullScreenWith { fragment: self.id(), constants: Arc::clone(constants) },
+            None => StageKind::FullScreen(self.id()),
+        }
+    }
+
+    fn with_constants(mut self, rows: Vec<[f32; 4]>) -> Self {
+        self.constants = Some(Arc::from(rows));
+        self
+    }
+}
+
+/// The WGSL of a post shader's constants block, `rows` rows of four, at
+/// group 0 binding `binding` (the stage's input count: the executor binds
+/// it after the inputs, `StageKind::FullScreenWith`), read as
+/// `constants.rows[i]`.
+fn constants_block(binding: u32, rows: usize) -> String {
+    format!("\nstruct PostConstants {{\n    rows: array<vec4<f32>, {rows}>,\n}};\n@group(0) @binding({binding}) var<uniform> constants: PostConstants;\n")
 }
 
 /// The post chain's fragment shaders, in order: threshold, the bloom
@@ -796,6 +825,7 @@ fn post_stage(name: &'static str, body: &str) -> PostShader {
     PostShader {
         name,
         stage: ShaderStage { label: name, source: StageSource::Wgsl(Arc::from(source)), entry: "fs_main".to_owned() },
+        constants: None,
     }
 }
 
@@ -857,6 +887,14 @@ fn level1(q: vec2<f32>, s: i32) -> vec4<f32> {
 /// `aux_tiny`, `aux_mini`: a quarter, a sixteenth, a sixty-fourth).
 pub const BLOOM_LEVELS: [i32; 3] = [4, 16, 64];
 
+/// Whether the bloom levels, the exposure surface's source and the
+/// composite's bloom read targets of each level's own size (FRAME-PERF:
+/// they were full-size, every level's work done once a pixel: about 15 ms a
+/// frame at 2460×1568). Off only under FRAME-PERF's test switch (`bloom`).
+pub fn bloom_levels_own_size() -> bool {
+    !crate::app::model_preview::next::stages::executor::frame_caches_off("bloom")
+}
+
 /// The bloom (1-h3 C.4 steps 5–8; MCC `sub_18029C058`, `gaussian_blur_fixed`
 /// `sub_180299CB4`): the threshold's small level reduced twice by
 /// `downsample_4x4_gaussian` (tiny, mini); the mini level blurred × I·L; the
@@ -867,6 +905,12 @@ pub const BLOOM_LEVELS: [i32; 3] = [4, 16, 64];
 /// copies (F11-SUN, riverworld).
 #[derive(Debug, Clone)]
 pub struct BloomChain {
+    /// Each level in a target of its own size (`aux_small`, `aux_tiny`,
+    /// `aux_mini`: `TargetDesc::divided_up` 4, 16, 64), as the game keeps
+    /// them; else block-constant in full-size targets (the old form, kept
+    /// for FRAME-PERF's picture test under its `bloom` switch). The same
+    /// texels either way: a level's texel `i` is the block from pixel `i·s`.
+    pub small: bool,
     pub tiny: PostShader,
     pub mini: PostShader,
     pub mini_across: PostShader,
@@ -884,20 +928,23 @@ impl BloomChain {
         // `hdr_bloom_intensity` scaling is off unless scripted, so I′ = I.
         let intensity = values.bloom_intensity;
         let [large, medium, small] = values.bloom_colors;
-        let tint = |c: [f32; 3]| format!("vec3<f32>({}, {}, {})", lit(c[0] * intensity), lit(c[1] * intensity), lit(c[2] * intensity));
-        let one = "vec3<f32>(1.0, 1.0, 1.0)";
+        let tint = |c: [f32; 3]| c.map(|v| v * intensity);
         let [s, t, m] = BLOOM_LEVELS;
+        let own = bloom_levels_own_size();
+        // A level's pixels a texel in the target holding it.
+        let b = |level: i32| if own { 1 } else { level };
         Self {
-            tiny: reduce_stage("halo3 bloom tiny", s),
-            mini: reduce_stage("halo3 bloom mini", t),
-            mini_across: across_stage("halo3 bloom mini across", m),
-            mini_down: down_stage("halo3 bloom mini down", m, &tint(large)),
-            tiny_add: add_stage("halo3 bloom tiny add", t, &tint(medium)),
-            tiny_across: across_stage("halo3 bloom tiny across", t),
-            tiny_down: down_stage("halo3 bloom tiny down", t, one),
-            small_add: add_stage("halo3 bloom small add", s, &tint(small)),
-            small_across: across_stage("halo3 bloom small across", s),
-            small_down: down_stage("halo3 bloom small down", s, one),
+            small: own,
+            tiny: reduce_stage("halo3 bloom tiny", b(s), b(t)),
+            mini: reduce_stage("halo3 bloom mini", b(t), b(m)),
+            mini_across: across_stage("halo3 bloom mini across", b(m)),
+            mini_down: down_stage("halo3 bloom mini down", b(m), Some(tint(large))),
+            tiny_add: add_stage("halo3 bloom tiny add", b(t), b(m), tint(medium)),
+            tiny_across: across_stage("halo3 bloom tiny across", b(t)),
+            tiny_down: down_stage("halo3 bloom tiny down", b(t), None),
+            small_add: add_stage("halo3 bloom small add", b(s), b(t), tint(small)),
+            small_across: across_stage("halo3 bloom small across", b(s)),
+            small_down: down_stage("halo3 bloom small down", b(s), None),
         }
     }
 
@@ -924,8 +971,10 @@ impl BloomChain {
 /// four channels (the kit's shader filters the `float4`): the threshold's
 /// alpha, the source intensity, reaches the mini level, which the exposure
 /// surface meters ([`exposure_stage`]).
-fn reduce_stage(name: &'static str, from: i32) -> PostShader {
-    let to = from * 4;
+///
+/// `from` and `to`: the pixels a texel of each level in the targets that
+/// hold them (the level four times coarser either way).
+fn reduce_stage(name: &'static str, from: i32, to: i32) -> PostShader {
     post_stage(
         name,
         &format!(
@@ -972,12 +1021,17 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
 }
 
 /// `kernel_5` with `gaussian_blur_fixed`'s kernel at the level `s` pixels a
-/// texel: x +0.5, y −4.1 … 3.1, then × `tint` (the level's colour × I, or 1).
-fn down_stage(name: &'static str, s: i32, tint: &str) -> PostShader {
-    post_stage(
+/// texel: x +0.5, y −4.1 … 3.1, then × `tint` (the level's colour × I, a
+/// constant), or × 1 with none.
+fn down_stage(name: &'static str, s: i32, tint: Option<[f32; 3]>) -> PostShader {
+    let (block, times) = match tint {
+        Some(_) => (constants_block(1, 1), "constants.rows[0].rgb"),
+        None => (String::new(), "vec3<f32>(1.0)"),
+    };
+    let shader = post_stage(
         name,
         &format!(
-            r#"{LEVEL0}
+            r#"{LEVEL0}{block}
 fn at(q: vec2<f32>, x: f32, y: f32) -> vec3<f32> {{
     return level0(q + vec2<f32>(x, y), {s}).rgb;
 }}
@@ -987,32 +1041,39 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     let q = vec2<f32>(vec2<i32>(frag.xy) / {s}) + vec2<f32>(0.5);
     let r = at(q, 0.5, -4.1) * 0.01953125 + at(q, 0.5, -2.3) * 0.234375 + at(q, 0.5, -0.5) * 0.4921875
         + at(q, 0.5, 1.3) * 0.234375 + at(q, 0.5, 3.1) * 0.01953125;
-    return vec4<f32>(r * {tint}, 1.0);
+    return vec4<f32>(r * {times}, 1.0);
 }}
 "#
         ),
-    )
+    );
+    match tint {
+        Some(c) => shader.with_constants(vec![[c[0], c[1], c[2], 0.0]]),
+        None => shader,
+    }
 }
 
 /// `bloom_add_alpha1` / `add` at the level `s` pixels a texel: its own texel
 /// (input 0) × `tint` plus the level four times coarser (input 1) read
 /// bilinearly at the texel's centre (the alpha the game multiplies by is 1).
-fn add_stage(name: &'static str, s: i32, tint: &str) -> PostShader {
-    let coarse = s * 4;
+///
+/// `coarse`: the pixels a texel of the coarser level in its target.
+fn add_stage(name: &'static str, s: i32, coarse: i32, tint: [f32; 3]) -> PostShader {
+    let block = constants_block(2, 1);
     post_stage(
         name,
         &format!(
-            r#"{SECOND_INPUT}{LEVEL0}{LEVEL1}
+            r#"{SECOND_INPUT}{LEVEL0}{LEVEL1}{block}
 @fragment
 fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     let c = vec2<i32>(frag.xy) / {s};
     let q = (vec2<f32>(c) + vec2<f32>(0.5)) / 4.0;
-    let r = texel0(c, {s}).rgb * {tint} + level1(q, {coarse}).rgb;
+    let r = texel0(c, {s}).rgb * constants.rows[0].rgb + level1(q, {coarse}).rgb;
     return vec4<f32>(r, 1.0);
 }}
 "#
         ),
     )
+    .with_constants(vec![[tint[0], tint[1], tint[2], 0.0]])
 }
 
 /// `shaders\default_bitmaps\bitmaps\auto_exposure_weight`'s green channel
@@ -1047,6 +1108,12 @@ pub const EXPOSURE_WEIGHTS: [u8; 180] = [
 /// (`ps_postprocess_scale.x` = `m_auto_exposure_sensitivity`): the value
 /// written to red, which the meter reads back ([`ExposureMeter`]).
 pub fn exposure_stage(sensitivity: f32) -> PostShader {
+    // The mini level's texels and the pixels each takes in its target.
+    let (count, mini_block) = if bloom_levels_own_size() {
+        ("vec2<f32>(textureDimensions(input0))", 1)
+    } else {
+        ("vec2<f32>((vec2<i32>(textureDimensions(input0)) + vec2<i32>(63)) / 64)", 64)
+    };
     let mut weights = String::with_capacity(EXPOSURE_WEIGHTS.len() * 4);
     for (i, w) in EXPOSURE_WEIGHTS.iter().enumerate() {
         if i > 0 {
@@ -1054,10 +1121,11 @@ pub fn exposure_stage(sensitivity: f32) -> PostShader {
         }
         let _ = write!(weights, "{w}.0");
     }
+    let block = constants_block(1, 1);
     post_stage(
         "halo3 exposure",
         &format!(
-            r#"{LEVEL0}
+            r#"{LEVEL0}{block}
 var<private> weights: array<f32, 180> = array<f32, 180>({weights});
 fn weight_texel(i: vec2<i32>) -> f32 {{
     let c = clamp(i, vec2<i32>(0), vec2<i32>(17, 9));
@@ -1076,25 +1144,25 @@ fn weight_at(uv: vec2<f32>) -> f32 {{
 @fragment
 fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     // The mini level's texels (`level0`'s count).
-    let n = vec2<f32>((vec2<i32>(textureDimensions(input0)) + vec2<i32>(63)) / 64);
+    let n = {count};
     var average = vec3<f32>(0.0);
     for (var x = -3; x <= 3; x += 2) {{
         for (var y = -7; y <= 7; y += 2) {{
             let uv = vec2<f32>(0.5) + vec2<f32>(f32(x), f32(y)) / n;
             let weight = weight_at(uv);
-            let intensity = level0(uv * n, 64).a;
+            let intensity = level0(uv * n, {mini_block}).a;
             average += weight * vec3<f32>(log2(0.00001 + intensity), intensity, 1.0);
         }}
     }}
     let mean = average.xy / average.z;
     let log_of_mean = log2(0.00001 + mean.y);
-    let s = {sensitivity};
+    let s = constants.rows[0].x;
     return vec4<f32>(log_of_mean * s + mean.x * (1.0 - s), 0.0, 0.0, 1.0);
 }}
 "#,
-            sensitivity = lit(sensitivity),
         ),
     )
+    .with_constants(vec![[sensitivity, 0.0, 0.0, 0.0]])
 }
 
 /// `MAX_EXPOSURE_BUFFER`: the targets the adaptation remembers.
@@ -1189,6 +1257,20 @@ impl ExposureMeter {
         }
     }
 
+    /// The surfaces read back since the last call (`measured`, oldest
+    /// first), each in its turn: it joins the queue, then the meter takes
+    /// one update, as the game updates once a frame with that frame's
+    /// surface (`get_next_exposure_surface`). None read back: no update
+    /// (POP-IN). One update a drawn frame instead reused the queue's oldest
+    /// surface while read-backs lagged, and skipped surfaces when several
+    /// landed at once, so the meter's steps followed the GPU's timing.
+    pub fn step(&mut self, exposure: &Exposure, measured: &[f32]) {
+        for &m in measured {
+            self.sampled(m);
+            self.update(exposure);
+        }
+    }
+
     /// The exposure a still view settles at: from the meter's exposure,
     /// `measure(e)` the exposure surface of the view drawn at `e`; the
     /// target recomputed from each measurement until it moves less than a
@@ -1219,7 +1301,7 @@ impl PostChain {
         let threshold = post_stage(
             "halo3 bloom threshold",
             &format!(
-                r#"
+                r#"{block}
 // One pixel as the game's threshold reads it: `accum_HDR` ("dark", MCC
 // R8G8B8A8_UNORM_SRGB) holds E·L/128, so × DARK_COLOR_MULTIPLIER (2^7) each
 // channel is 0..128, and the UNORM write turns a NaN into 0 and an
@@ -1239,7 +1321,7 @@ fn dark(p: vec2<i32>) -> vec3<f32> {{
 @fragment
 fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     // The 4x4 block the pixel's quarter-resolution texel covers.
-    let base = (vec2<i32>(frag.xy) / vec2<i32>(4)) * vec2<i32>(4);
+    let base = {base};
     var c = vec3<f32>(0.0);
     for (var y = 0; y < 4; y++) {{
         for (var x = 0; x < 4; x++) {{
@@ -1254,15 +1336,20 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     if (i <= 0.0) {{
         return vec4<f32>(0.0, 0.0, 0.0, max(i, 0.0));
     }}
-    let luma = max(i * {inherent}, i - {threshold});
+    // The threshold and the inherent share: constants, the threshold moving
+    // with the metered exposure every frame.
+    let luma = max(i * constants.rows[0].y, i - constants.rows[0].x);
     return vec4<f32>(c * luma / i, i);
 }}
 "#,
-                inherent = lit(values.bloom_inherent),
-                threshold = lit(values.bloom_threshold()),
                 dark_max = lit(2f32.powf(HDR_TARGET_STOPS)),
+                block = constants_block(1, 1),
+                // The texel: the target's own pixel (`aux_small`), else the
+                // pixel's 4×4 block in a full-size target.
+                base = if bloom_levels_own_size() { "vec2<i32>(frag.xy) * vec2<i32>(4)" } else { "(vec2<i32>(frag.xy) / vec2<i32>(4)) * vec2<i32>(4)" },
             ),
-        );
+        )
+        .with_constants(vec![[values.bloom_threshold(), values.bloom_inherent, 0.0, 0.0]]);
         let bloom = BloomChain::new(values);
         let exposure = exposure_stage(values.exposure_sensitivity);
         let shafts = values.view.as_ref().filter(|_| values.runs_lightshafts()).map(|v| LightshaftChain::new(&v.lightshafts));
@@ -1303,23 +1390,31 @@ fn encode(toned: vec3<f32>) -> vec3<f32> {
 /// target the lightshafts read). With `screen` colouring
 /// ([`ScreenFx::colours`]), `default_ps`' hue and saturation matrix and
 /// contrast between the add and the tone curve ([`screen_colour`]).
+///
+/// The LUT goes in as constants after the colouring's rows, four entries a
+/// row, each its three bytes packed (`r | g << 8 | b << 16`, below 2^24 so
+/// exact as a float). FRAME-PERF: it was a `var<private>` array written
+/// into the source, which every fragment invocation initialised in full
+/// (16 KB a pixel): s3d_reactor's composite took 580 ms a frame at
+/// 2460×1568.
 fn composite_stage(lut: Option<&[[u8; 3]]>, encode: bool, screen: &ScreenFx) -> PostShader {
+    // The small level's pixels a texel in the target holding it.
+    let bloom_block = if bloom_levels_own_size() { 1 } else { 4 };
+    // The colouring's rows (the matrix's columns, then the contrast) first.
+    let colour_rows = if screen.colours() { 5 } else { 0 };
+    let lut_rows: Vec<[f32; 4]> = lut.map_or_else(Vec::new, |lut| {
+        lut.chunks(4)
+            .map(|four| std::array::from_fn(|k| four.get(k).map_or(0.0, |e| (u32::from(e[0]) | u32::from(e[1]) << 8 | u32::from(e[2]) << 16) as f32)))
+            .collect()
+    });
     let (lut_source, grade_call) = match lut {
-        Some(lut) => {
-            let mut words = String::with_capacity(lut.len() * 9);
-            for (i, e) in lut.iter().enumerate() {
-                if i > 0 {
-                    words.push(',');
-                }
-                let packed = u32::from(e[0]) | u32::from(e[1]) << 8 | u32::from(e[2]) << 16;
-                let _ = write!(words, "{packed}u");
-            }
+        Some(_) => {
             (
                 format!(
                     r#"
-var<private> lut: array<u32, 4096> = array<u32, 4096>({words});
 fn lut_at(i: vec3<i32>) -> vec3<f32> {{
-    let v = lut[i.x + i.y * 16 + i.z * 256];
+    let k = i.x + i.y * 16 + i.z * 256;
+    let v = u32(constants.rows[{colour_rows} + k / 4][k % 4]);
     return vec3<f32>(f32(v & 255u), f32((v >> 8u) & 255u), f32((v >> 16u) & 255u)) / 255.0;
 }}
 // The 16^3 texture read bilinearly at c*15/16 + 1/32: lattice coordinate c*15.
@@ -1342,48 +1437,54 @@ fn grade(c: vec3<f32>) -> vec3<f32> {{
         None => (String::new(), "curve * (15.0 / 16.0)"),
     };
     let out = if encode { "encode(toned)" } else { "toned" };
-    let added = if screen.colours() {
+    // The screen effects' colour moves as the camera nears an area screen
+    // effect: constants (the matrix's columns, then the contrast).
+    let colours = screen.colours().then(|| {
         let m = screen.hue_saturation;
-        let column = |c: usize| format!("vec4<f32>({}, {}, {}, {})", lit(m[0][c]), lit(m[1][c]), lit(m[2][c]), lit(m[3][c]));
+        let mut rows: Vec<[f32; 4]> = (0..4).map(|c| [m[0][c], m[1][c], m[2][c], m[3][c]]).collect();
+        rows.push([screen.contrast, 0.0, 0.0, 0.0]);
+        rows
+    });
+    let rows = colour_rows + lut_rows.len();
+    let block = if rows > 0 { constants_block(2, rows) } else { String::new() };
+    let added = if colours.is_some() {
         format!(
             r#"
     // `default_ps`: `mul(float4(blend, 1), ps_postprocess_hue_saturation_matrix)`,
     // then the contrast about the mean (DX11's `luminance > 0` guard).
-    let hue_saturation = mat4x4<f32>({c0}, {c1}, {c2}, {c3});
+    let hue_saturation = mat4x4<f32>(constants.rows[0], constants.rows[1], constants.rows[2], constants.rows[3]);
     var blend = (vec4<f32>(ldr + max(bloom, vec3<f32>(0.0)), 1.0) * hue_saturation).xyz;
     let luminance = dot(blend, vec3<f32>(0.333));
     if (luminance > 0.0) {{
-        blend = blend * (pow(luminance, {contrast}) / luminance);
+        blend = blend * (pow(luminance, constants.rows[4].x) / luminance);
     }}
     // `min(blend, 1)`; below 0 the tone curve is below 0 too, which the LUT's
     // clamped read (and the UNORM write) takes as 0.
     let c = clamp(blend, vec3<f32>(0.0), vec3<f32>(1.0));"#,
-            c0 = column(0),
-            c1 = column(1),
-            c2 = column(2),
-            c3 = column(3),
-            contrast = lit(screen.contrast),
         )
     } else {
         "\n    let c = min(ldr + max(bloom, vec3<f32>(0.0)), vec3<f32>(1.0));".to_owned()
     };
-    post_stage(
+    let shader = post_stage(
         if encode { "halo3 composite" } else { "halo3 composite (linear)" },
         &format!(
-            r#"{SECOND_INPUT}{LEVEL1}{ENCODE}{lut_source}
+            r#"{SECOND_INPUT}{LEVEL1}{ENCODE}{lut_source}{block}
 @fragment
 fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     let p = vec2<i32>(frag.xy);
     let ldr = clamp(load0(p).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     // `aux_small` read bilinearly at the pixel (`bloom_xform` = (1, 1, 0, 0)).
-    let bloom = level1((vec2<f32>(p) + vec2<f32>(0.5)) / 4.0, 4).rgb;{added}
+    let bloom = level1((vec2<f32>(p) + vec2<f32>(0.5)) / 4.0, {bloom_block}).rgb;{added}
     let curve = 1.5 * c - 0.5 * c * c * c;
     let toned = {grade_call};
     return vec4<f32>({out}, 1.0);
 }}
 "#
         ),
-    )
+    );
+    let mut constants = colours.unwrap_or_default();
+    constants.extend(lut_rows);
+    if constants.is_empty() { shader } else { shader.with_constants(constants) }
 }
 
 // ---------------------------------------------------------------------------
@@ -1826,21 +1927,30 @@ pub struct LightshaftChain {
     pub downsample: PostShader,
     pub blurs: [PostShader; 2],
     pub add: PostShader,
+    /// The downsample and both blurs write the quarter-size `aux_small`
+    /// and `aux_small2` (Ares `render_lightshafts`; `rasterizer_render_
+    /// targets.cpp`: 1/4 each way, `R16G16B16A16F`), and the add reads
+    /// `aux_small` bilinearly, as the game does. FRAME-PERF: they ran at
+    /// full size (12 ms a frame at 2460×1568). Off only under FRAME-PERF's
+    /// test switch (`lightshafts`), for the picture test.
+    pub small: bool,
 }
 
 impl LightshaftChain {
     pub fn new(c: &LightshaftConstants) -> Self {
+        // The sun's place on screen and the frustum's: constants, moving as
+        // the camera turns.
         let mask = post_stage(
             "halo3 lightshafts",
             &format!(
-                r#"{SECOND_INPUT}
+                r#"{SECOND_INPUT}{block}
 @fragment
 fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     let p = vec2<i32>(frag.xy);
     let size = vec2<f32>(textureDimensions(input0));
     let uv = frag.xy / size;
-    let sun = {sun};
-    let inner_size = {inner};
+    let sun = constants.rows[0];
+    let inner_size = constants.rows[1];
     var color = load0(p).rgb;
     let depth = load1(p).r;
     var offs = uv - sun.xy;
@@ -1851,15 +1961,40 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     let g = clamp(dot(inner, inner), 0.0, 1.0);
     let inner_falloff = clamp(g * g, 0.0, 1.0);
     let lum = dot(color, vec3<f32>(0.299, 0.587, 0.114));
-    color = color * clamp((lum - {clamp}) * 10.0, 0.0, 1.0);
+    color = color * clamp((lum - constants.rows[2].x) * 10.0, 0.0, 1.0);
     color = color * clamp(depth * inner_size.z + inner_size.w, 0.0, 1.0);
     color = color * falloff * inner_falloff;
     return vec4<f32>(color, 0.0);
 }}
 "#,
-                sun = vec4_lit(c.sun_pos),
-                inner = vec4_lit(c.inner_size),
-                clamp = lit(c.intensity_clamp),
+                block = constants_block(2, 3),
+            ),
+        )
+        .with_constants(vec![c.sun_pos, c.inner_size, [c.intensity_clamp, 0.0, 0.0, 0.0]]);
+        let small = !crate::app::model_preview::next::stages::executor::frame_caches_off("lightshafts");
+        // `downsample_4x4_gaussian`'s nine `tex2D_offset` taps, 2 source
+        // texels apart, bilinear, at the quarter texel's centre.
+        let downsample_small = post_stage(
+            "halo3 lightshafts downsample",
+            &format!(
+                r#"{BILINEAR0}
+@fragment
+fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
+    let uv = frag.xy / (vec2<f32>(textureDimensions(input0)) / 4.0);
+    let texel = 1.0 / vec2<f32>(textureDimensions(input0));
+    var c = vec4<f32>(0.00000001);
+    c += 0.0625 * bilinear0(uv + vec2<f32>(-2.0, -2.0) * texel);
+    c += 0.125 * bilinear0(uv + vec2<f32>(0.0, -2.0) * texel);
+    c += 0.0625 * bilinear0(uv + vec2<f32>(2.0, -2.0) * texel);
+    c += 0.125 * bilinear0(uv + vec2<f32>(-2.0, 0.0) * texel);
+    c += 0.25 * bilinear0(uv);
+    c += 0.125 * bilinear0(uv + vec2<f32>(2.0, 0.0) * texel);
+    c += 0.0625 * bilinear0(uv + vec2<f32>(-2.0, 2.0) * texel);
+    c += 0.125 * bilinear0(uv + vec2<f32>(0.0, 2.0) * texel);
+    c += 0.0625 * bilinear0(uv + vec2<f32>(2.0, 2.0) * texel);
+    return c;
+}}
+"#
             ),
         );
         let downsample = post_stage(
@@ -1886,16 +2021,19 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let squares: [f32; 16] = std::array::from_fn(|i| ((i + 1) * (i + 1)) as f32 / sum);
         let radial = |name: &'static str, scale: f32, weights: [f32; 16], tint: [f32; 3]| {
             let weights = weights.map(lit).join(", ");
+            // The centre (the sun on screen) and the tint (its depth's
+            // share): constants, moving as the camera turns.
             let center = [c.blur_center_scale[0], c.blur_center_scale[1], scale, scale];
+            let block = constants_block(1, 2);
             post_stage(
                 name,
                 &format!(
-                    r#"{BILINEAR0}
+                    r#"{BILINEAR0}{block}
 @fragment
 fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     let size = vec2<f32>(textureDimensions(input0));
     let uv = frag.xy / size;
-    let center_scale = {center};
+    let center_scale = constants.rows[0];
     let center = center_scale.xy;
     let scale = center_scale.zw;
     var weights = array<f32, 16>({weights});
@@ -1907,13 +2045,12 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
         let mask = clamp(12.0 * at.x * (1.0 - at.x) + 1.0, 0.0, 1.0) * clamp(12.0 * at.y * (1.0 - at.y) + 1.0, 0.0, 1.0);
         blurred += bilinear0(at).rgb * weights[i] * mask;
     }}
-    return vec4<f32>(blurred * {tint}, 0.0);
+    return vec4<f32>(blurred * constants.rows[1].rgb, 0.0);
 }}
 "#,
-                    center = vec4_lit(center),
-                    tint = vec3_lit(tint),
                 ),
             )
+            .with_constants(vec![center, [tint[0], tint[1], tint[2], 0.0]])
         };
         let blurs = [
             radial("halo3 lightshafts radial blur", c.blur_center_scale[2], squares, c.tint),
@@ -1932,7 +2069,35 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
 "#
             ),
         );
-        Self { mask, downsample, blurs, add }
+        // The additive `copy` of `aux_small` into the screen, read
+        // bilinearly at the pixel.
+        let add_small = post_stage(
+            "halo3 lightshafts add",
+            &format!(
+                r#"{SECOND_INPUT}{ENCODE}
+fn bilinear1(uv: vec2<f32>) -> vec4<f32> {{
+    let size = vec2<f32>(textureDimensions(input1));
+    let t = uv * size - vec2<f32>(0.5);
+    let i = vec2<i32>(floor(t));
+    let f = t - floor(t);
+    let a = mix(load1(i), load1(i + vec2<i32>(1, 0)), f.x);
+    let b = mix(load1(i + vec2<i32>(0, 1)), load1(i + vec2<i32>(1, 1)), f.x);
+    return mix(a, b, f.y);
+}}
+@fragment
+fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
+    let p = vec2<i32>(frag.xy);
+    let uv = frag.xy / vec2<f32>(textureDimensions(input0));
+    let c = min(clamp(load0(p).rgb, vec3<f32>(0.0), vec3<f32>(1.0)) + max(bilinear1(uv).rgb, vec3<f32>(0.0)), vec3<f32>(1.0));
+    return vec4<f32>(encode(c), 1.0);
+}}
+"#
+            ),
+        );
+        if small {
+            return Self { mask, downsample: downsample_small, blurs, add: add_small, small };
+        }
+        Self { mask, downsample, blurs, add, small }
     }
 
     /// The five shaders, in order.
@@ -1970,10 +2135,12 @@ impl SsaoChain {
         };
         let kernel = kernel.map(vec3_lit).join(", ");
         let noise = ssao_noise().map(vec4_lit).join(", ");
+        // The frustum, the view's up axis and the tag's parameters:
+        // constants, the axis moving as the camera turns.
         let ssao = post_stage(
             "halo3 ssao",
             &format!(
-                r#"{SECOND_INPUT}
+                r#"{SECOND_INPUT}{block}
 fn depth_at(uv: vec2<f32>) -> f32 {{
     let size = vec2<f32>(textureDimensions(input0));
     return load0(vec2<i32>(floor(uv * size))).r;
@@ -1984,8 +2151,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     let p = vec2<i32>(frag.xy);
     let size = vec2<f32>(textureDimensions(input0));
     let uv = frag.xy / size;
-    let params = {params};
-    let frustum = {frustum};
+    let params = constants.rows[0];
+    let frustum = constants.rows[1];
     // The depth surface read as the shader reads it (module doc).
     let lin_depth = load0(p).r;
     if (lin_depth > 2000.0) {{
@@ -1994,7 +2161,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     var kernel_const = array<vec3<f32>, 8>({kernel});
     var noise = array<vec4<f32>, 16>({noise});
     let n2 = load1(p).rgb * 2.0 - 1.0;
-    let n = vec3<f32>(dot(n2, {mv1}), 0.0, 0.0);
+    let n = vec3<f32>(dot(n2, constants.rows[2].xyz), 0.0, 0.0);
     let rot = noise[(p.x & 3) + (p.y & 3) * 4];
     var kernel: array<vec3<f32>, 8>;
     let axis = normalize(n + vec3<f32>(0.0, 0.0, -1.0));
@@ -2029,11 +2196,10 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     return vec4<f32>(mix(1.0, color * color, intensity));
 }}
 "#,
-                params = vec4_lit(c.params),
-                frustum = vec4_lit(c.frustum),
-                mv1 = vec3_lit(c.mv1),
+                block = constants_block(2, 3),
             ),
-        );
+        )
+        .with_constants(vec![c.params, c.frustum, [c.mv1[0], c.mv1[1], c.mv1[2], 0.0]]);
         let blur = post_stage(
             "halo3 ssao blur",
             &format!(
@@ -2224,10 +2390,21 @@ mod tests {
             cache: None,
         });
         let input_view = input.create_view(&wgpu::TextureViewDescriptor::default());
+        // The threshold's constants block after its input, as the executor
+        // binds it (`StageKind::FullScreenWith`).
+        let rows = chain.threshold.constants.clone().expect("the threshold takes its values as constants");
+        let block: Vec<u8> = rows.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+        let constants = {
+            use wgpu::util::DeviceExt;
+            gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("threshold constants"), contents: &block, usage: wgpu::BufferUsages::UNIFORM })
+        };
         let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("threshold"),
             layout: &pipeline.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&input_view) }],
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&input_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: constants.as_entire_binding() },
+            ],
         });
         let output_view = output.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("threshold") });
@@ -2267,13 +2444,60 @@ mod tests {
         }
     }
 
-    /// Each set of values makes its own shaders, and they parse as WGSL.
+    /// H3-ORBS: a live view's post chain, frame after frame, as the camera
+    /// turns and the meter moves the exposure, with SSAO and lightshafts on:
+    /// every frame's shaders are the first frame's (so no new pipeline is
+    /// asked for), and the values that moved are in the constants. The
+    /// control: the threshold's, the lightshaft mask's and the SSAO's
+    /// constants are another value each frame, so written into the source,
+    /// as they were, each frame was that many new shaders.
     #[test]
-    fn the_post_chain_is_valid_wgsl_and_bakes_its_values() {
+    fn a_turning_live_view_with_a_moving_exposure_keeps_its_post_shaders() {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use std::collections::HashSet;
+        const FRAMES: usize = 12;
+        let base = CameraFxValues {
+            exposure: Exposure { auto: true, ..CameraFxValues::default().exposure },
+            lightshafts: Lightshafts::defaults(true),
+            ssao: Ssao::filled(true),
+            // MCC starts `ssao_enable` at 0 (off); the console's 1 runs it.
+            ssao_console: SsaoConsole::On,
+            // 040_voi's `voi_camera` (anti-bloom 0.2): above 0 stops the
+            // threshold follows the exposure.
+            anti_bloom: 0.2,
+            ..CameraFxValues::default()
+        };
+        let chains: Vec<PostChain> = (0..FRAMES)
+            .map(|k| {
+                let camera = FreeCamera { yaw: 0.3 * k as f32, pitch: 0.4 - 0.05 * k as f32, ..FreeCamera::default() };
+                let values = CameraFxValues { metered: Some(3.0 - 0.013 * k as f32), ..base.clone() };
+                values.with_view(&camera.view([1280, 720])).post_chain()
+            })
+            .collect();
+        assert!(chains.iter().all(|c| c.lightshafts.is_some() && c.ssao.is_some()), "SSAO and lightshafts run");
+        let ids = |c: &PostChain| c.stages().iter().map(ShaderStage::id).collect::<Vec<_>>();
+        let first = ids(&chains[0]);
+        let every: HashSet<ShaderId> = chains.iter().flat_map(ids).collect();
+        println!("{FRAMES} frames: {} shaders in all, {} in the first", every.len(), first.len());
+        assert_eq!(every, first.iter().copied().collect::<HashSet<_>>(), "every frame draws the first frame's shaders");
+        let distinct = |f: &dyn Fn(&PostChain) -> Option<Arc<[[f32; 4]]>>| chains.iter().map(|c| format!("{:?}", f(c))).collect::<HashSet<_>>().len();
+        let thresholds = distinct(&|c| c.threshold.constants.clone());
+        let masks = distinct(&|c| c.lightshafts.as_ref().and_then(|l| l.mask.constants.clone()));
+        let ssao = distinct(&|c| c.ssao.as_ref().and_then(|s| s.ssao.constants.clone()));
+        println!("distinct constants over the frames: threshold {thresholds}, lightshaft mask {masks}, ssao {ssao}");
+        assert_eq!((thresholds, masks, ssao), (FRAMES, FRAMES, FRAMES), "control: each frame's values moved");
+    }
+
+    /// The post chain's shaders parse as WGSL, and another set of values is
+    /// the same shaders with other constants: another bloom point is another
+    /// threshold constant, not another threshold shader (H3-ORBS).
+    #[test]
+    fn the_post_chain_is_valid_wgsl_and_takes_its_values_as_constants() {
         let a = CameraFxValues::default().post_chain();
         let other = CameraFxValues { bloom_point: 3.0, ..CameraFxValues::default() };
         let b = other.post_chain();
-        assert_ne!(a.threshold.id(), b.threshold.id(), "another threshold is another shader");
+        assert_eq!(a.threshold.id(), b.threshold.id(), "another threshold is the same shader");
+        assert_ne!(a.threshold.constants, b.threshold.constants, "with another threshold constant");
         assert_eq!(a.composite.id(), b.composite.id(), "the composite reads no value");
         for stage in a.stages() {
             let StageSource::Wgsl(source) = &stage.source else { panic!("wgsl") };
@@ -2436,6 +2660,34 @@ mod tests {
     /// the same through the HSL round trip; brightness 0.5 lifts the middle
     /// grey (8/16) to 0.75 (byte 191), contrast 0.5 spreads it; the control,
     /// the same struct with `enable` clear, stays at 127.
+    /// FRAME-PERF: the graded composite reads its LUT from its constants,
+    /// after the screen colouring's rows, every entry exact; its source
+    /// holds no per-invocation array (s3d_reactor's composite initialised
+    /// 16 KB a pixel and took 580 ms a frame). The control: the ungraded
+    /// composite takes no LUT rows.
+    #[test]
+    fn the_graded_composite_reads_its_lut_from_constants() {
+        let grading = ColorGrading { enabled: true, brightness_contrast: Some([0.3, 0.2]), ..ColorGrading::OFF };
+        let lut = grading_lut(&grading);
+        let unpack = |rows: &[[f32; 4]]| -> Vec<[u8; 3]> {
+            rows.iter().flatten().map(|&v| {
+                let v = v as u32;
+                [(v & 255) as u8, (v >> 8 & 255) as u8, (v >> 16 & 255) as u8]
+            }).collect()
+        };
+        for (screen, base) in [(ScreenFx::default(), 0), (ScreenFx { contrast: 1.5, ..ScreenFx::default() }, 5)] {
+            let shader = composite_stage(Some(&lut), true, &screen);
+            let StageSource::Wgsl(source) = &shader.stage.source else { panic!("wgsl") };
+            assert!(!source.contains("var<private>"), "no per-invocation array");
+            let rows = shader.constants.as_deref().expect("constants");
+            assert_eq!(rows.len(), base + 1024);
+            assert_eq!(unpack(&rows[base..]), lut, "every entry exact after {base} colour rows");
+            validate(&shader.stage);
+        }
+        let plain = composite_stage(None, true, &ScreenFx::default());
+        assert!(plain.constants.is_none(), "control: no grading, no rows");
+    }
+
     #[test]
     fn the_grading_lut_follows_update_color_grading() {
         let off = grading_lut(&ColorGrading::OFF);

@@ -115,8 +115,14 @@ impl EffectTimes {
     /// `baked` is the game's `bakes_event_durations`: whether its effect
     /// postprocess turns a duration that can be 0 into a tick.
     pub(in crate::app::model_preview) fn read(effect: TagStruct<'_>, baked: bool) -> Self {
+        Self::read_scrubbed(effect, baked, false)
+    }
+
+    /// [`Self::read`] of the events a game's scrubber keeps
+    /// ([`effect_events`]): `scrubbed` is its `scrubs_disabled`.
+    pub(in crate::app::model_preview) fn read_scrubbed(effect: TagStruct<'_>, baked: bool, scrubbed: bool) -> Self {
         Self {
-            events: elements(effect, "events")
+            events: effect_events(effect, scrubbed)
                 .iter()
                 .map(|event| EventTime::read(*event, baked))
                 .collect(),
@@ -133,12 +139,21 @@ impl EffectTimes {
     /// its onset, or for a run that loops a pre-roll before it
     /// (`PRE_ROLL`: the field steps from there), as `effect_new_looping`
     /// made it with its object.
-    pub(in crate::app::model_preview) fn rolled(mut self, effect: TagStruct<'_>, seed: u32, baked: bool) -> Self {
-        let events: Vec<EventDraws> = elements(effect, "events").iter().map(|event| event_draws(*event, effect, baked)).collect();
+    pub(in crate::app::model_preview) fn rolled(self, effect: TagStruct<'_>, seed: u32, baked: bool) -> Self {
+        self.rolled_by(effect, seed, baked, Scrub::default())
+    }
+
+    /// [`Self::rolled`] under a game's postprocess rules ([`Scrub`]).
+    pub(in crate::app::model_preview) fn rolled_by(mut self, effect: TagStruct<'_>, seed: u32, baked: bool, scrub: Scrub) -> Self {
+        let events: Vec<EventDraws> = effect_events(effect, scrub.disabled).iter().map(|event| event_draws(*event, effect, baked, scrub)).collect();
         let loop_start = usize::try_from(effect.read_block_index("loop start event")).unwrap_or(0);
         let reuse_parts = !crate::app::model_preview::common::fields::has_flag_labelled(effect, "flags", &["do not re-use parts when looping"]);
         let origin = if self.once || self.offset > 0.0 { 0.0 } else { -crate::app::model_preview::particles::PRE_ROLL };
-        self.rolls = Some(Arc::new(Rolls::new(seed, events, self.parallel, loop_start, !self.once, reuse_parts, origin)));
+        let mut rolls = Rolls::new(seed, events, self.parallel, loop_start, !self.once, reuse_parts, origin);
+        if scrub.deterministic_parts && must_be_deterministic(effect, scrub) {
+            rolls = rolls.with_global_timing(global_seed_stand_in(seed));
+        }
+        self.rolls = Some(Arc::new(rolls));
         self
     }
 
@@ -356,7 +371,7 @@ impl EffectTimes {
     /// (parallel where `parallel`, parts reused, no skips or systems).
     #[cfg(test)]
     pub(in crate::app::model_preview) fn rolled_events(mut self, events: &[([f32; 2], [f32; 2])], seed: u32, parallel: bool) -> Self {
-        let draws = events.iter().map(|&(delay, duration)| EventDraws { delay, duration, skip: 0.0, systems: Vec::new(), part_draws: 0 }).collect();
+        let draws = events.iter().map(|&(delay, duration)| EventDraws { delay, duration, skip: 0.0, systems: Vec::new(), part_draws: 0, location_draws: 0 }).collect();
         self.parallel = parallel;
         let origin = if self.once || self.offset > 0.0 { 0.0 } else { -crate::app::model_preview::particles::PRE_ROLL };
         self.rolls = Some(Arc::new(Rolls::new(seed, draws, parallel, self.loop_start, !self.once, true, origin)));
@@ -445,6 +460,16 @@ impl EffectTimes {
     /// When `index` first begins, half a tick in as [`Self::begins_within`]
     /// gives it, rolling no further than that pass: a looping rolled run
     /// asked for every onset to the end of time never finishes rolling.
+    /// Whether event `index` stays `_event_running_already` after its first
+    /// pass where the effect reuses its parts: `effect_set_event` clears the
+    /// bit only when the event datum moves to another block index (Ares
+    /// `effects.cpp:4084`; Reach's 0x82EAD690), so a parallel effect, a loop
+    /// of one event, or an event before the loop start (run once) keeps it.
+    pub(in crate::app::model_preview) fn loops_back_to_itself(&self, index: usize) -> bool {
+        let loop_from = self.loop_from();
+        self.parallel || self.events.len().saturating_sub(loop_from) <= 1 || index < loop_from
+    }
+
     pub(in crate::app::model_preview) fn first_begins(&self, index: usize) -> Option<f32> {
         let begin = match self.timed() {
             Some(rolls) => rolls.first_begin(index)?,
@@ -546,8 +571,73 @@ pub(in crate::app::model_preview) fn play_seed(path: &str) -> u32 {
     })
 }
 
+/// An effect's events as its game's postprocess leaves them. Reach's
+/// scrubber deletes an event marked `disabled for debugging`
+/// (`s_effect_scrubber::scrub_events`, the 360's 0x830821C8,
+/// `tag_block_delete_element`), so those after it move down one and its
+/// `loop start event`, which nothing moves, then names the event that took
+/// its place (`effect_get_next_event_index` reads it raw, 0x82EB15B0).
+/// `scrubbed` is the game's `ParticleRules::scrubs_disabled`; every reader of
+/// an effect's events by index takes this list, so the indices agree.
+pub(in crate::app::model_preview) fn effect_events(effect: TagStruct<'_>, scrubbed: bool) -> Vec<TagStruct<'_>> {
+    elements(effect, "events")
+        .into_iter()
+        .filter(|event| !(scrubbed && has_flag(*event, "flags", DISABLED)))
+        .collect()
+}
+
+/// What a game's effect postprocess leaves for the rolls to read.
+#[derive(Debug, Clone, Copy, Default)]
+pub(in crate::app::model_preview) struct Scrub {
+    /// `ParticleRules::scrubs_disabled`: parts and systems marked `disabled
+    /// for debugging` are gone.
+    pub(in crate::app::model_preview) disabled: bool,
+    /// `ParticleRules::deterministic_parts`.
+    pub(in crate::app::model_preview) deterministic_parts: bool,
+}
+
+impl Scrub {
+    /// The game's, from its particle rules.
+    pub(in crate::app::model_preview) fn of(rules: &crate::app::model_preview::particles::ParticleRules) -> Self {
+        Self { disabled: rules.scrubs_disabled, deterministic_parts: rules.deterministic_parts }
+    }
+
+    /// Whether `element` (a part or a system) is still in the effect.
+    fn keeps(self, element: TagStruct<'_>) -> bool {
+        !(self.disabled && super::parts::part_disabled(element))
+    }
+}
+
+/// The groups `effect_part_deterministic` names (Reach, the 360's
+/// `?effect_part_deterministic@@YA_NJ@Z`): damage, object, light, character.
+const DETERMINISTIC_GROUPS: [[u8; 4]; 4] = [*b"jpt!", *b"obje", *b"ligh", *b"char"];
+
+/// `s_effect_scrubber::scrub_event_parts`: an effect keeping a part of a
+/// [`DETERMINISTIC_GROUPS`] group must be deterministic.
+pub(super) fn must_be_deterministic(effect: TagStruct<'_>, scrub: Scrub) -> bool {
+    effect_events(effect, scrub.disabled).iter().flat_map(|event| elements(*event, "parts")).any(|part| {
+        scrub.keeps(part)
+            && part
+                .read_tag_ref_with_group("type")
+                .is_some_and(|(group, _)| DETERMINISTIC_GROUPS.iter().any(|named| u32::from_be_bytes(*named) == group))
+    })
+}
+
+/// The preview's stand-in for the game's global seed, which a deterministic
+/// effect's timing draws come from: one of its own, from the effect's seed.
+fn global_seed_stand_in(seed: u32) -> u32 {
+    seed.rotate_left(16) ^ 0x9E37_79B9
+}
+
+/// `effect_random_translational_velocity`'s draws (Ares `effects.cpp:3812`;
+/// Reach's 0x82EB6470): a speed, a cone fraction, and a direction (one
+/// `_random_range` into the direction table) only where the cone is not 0.
+fn velocity_draws(part: TagStruct<'_>) -> usize {
+    2 + usize::from(part.read_real("velocity cone angle").unwrap_or(0.0) != 0.0)
+}
+
 /// What `event` of `effect` draws from the effect's seed ([`super::rolls`]).
-fn event_draws(event: TagStruct<'_>, effect: TagStruct<'_>, baked: bool) -> EventDraws {
+pub(super) fn event_draws(event: TagStruct<'_>, effect: TagStruct<'_>, baked: bool, scrub: Scrub) -> EventDraws {
     let bounds = |field: &str| {
         let read = event.read_real_bounds(field);
         [read.lower, read.upper]
@@ -557,29 +647,35 @@ fn event_draws(event: TagStruct<'_>, effect: TagStruct<'_>, baked: bool) -> Even
     if baked && duration[0] <= 0.0 && duration[1] >= 0.0 {
         duration = [ONE_TICK; 2];
     }
+    // A scrubbed system is gone and draws nothing; the rest keep the index
+    // the preview reads them by (their block's).
     let systems = elements(event, "particle systems")
-        .iter()
+        .into_iter()
         .enumerate()
-        .filter(|(_, system)| super::parts::allowed_by(**system, "environment", "disposition"))
+        .filter(|(_, system)| scrub.keeps(*system) && super::parts::allowed_by(*system, "environment", "disposition"))
         .map(|(at, _)| at)
         .collect();
     let locations = elements(effect, "locations").len();
-    // `event_generate_parts`' draws a pass: a beam's, contrail's or light
-    // volume's location seed and an offset sphere's radius, at each location
-    // (one instance each).
+    // `event_generate_parts`' draws, at each location (one instance each):
+    // an offset sphere's radius each pass; a beam's, contrail's or light
+    // volume's velocity and seed on the event's first pass (module doc of
+    // `rolls`).
     let drawing = [u32::from_be_bytes(*b"beam"), u32::from_be_bytes(*b"cntl"), u32::from_be_bytes(*b"ltvl")];
-    let part_draws = elements(event, "parts")
-        .iter()
+    let parts: Vec<(TagStruct<'_>, u32)> = elements(event, "parts")
+        .into_iter()
+        .filter(|part| scrub.keeps(*part))
         .filter(|part| usize::try_from(part.read_block_index("location")).is_ok_and(|at| at < locations))
-        .filter(|part| super::parts::allowed_by(**part, "create in", super::parts::part_violence(**part)))
-        .filter_map(|part| part.read_tag_ref_with_group("type").filter(|(_, path)| !path.is_empty()).map(|(group, _)| (*part, group)))
-        .map(|(part, group)| usize::from(drawing.contains(&group)) + usize::from(has_flag(part, "flags", "offset origin away from geometry (lights)")))
-        .sum();
+        .filter(|part| super::parts::allowed_by(*part, "create in", super::parts::part_violence(*part)))
+        .filter_map(|part| part.read_tag_ref_with_group("type").filter(|(_, path)| !path.is_empty()).map(|(group, _)| (part, group)))
+        .collect();
+    let part_draws = parts.iter().filter(|(part, _)| has_flag(*part, "flags", "offset origin away from geometry (lights)")).count();
+    let location_draws = parts.iter().filter(|(_, group)| drawing.contains(group)).map(|(part, _)| velocity_draws(*part) + 1).sum();
     EventDraws {
         delay: bounds("delay bounds"),
         duration,
         skip: event.read_real("skip fraction").unwrap_or(0.0),
         systems,
         part_draws,
+        location_draws,
     }
 }

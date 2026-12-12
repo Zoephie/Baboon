@@ -786,6 +786,8 @@ pub(in crate::app) fn draw_tag_body(
         string_list_help_requested: _,
         string_row_request: _,
         labelled_steps,
+        labelled_steps_elsewhere,
+        hold_documents,
     } = outputs;
     if model_setup_width != cx.model.prefs.model_setup_width {
         cx.edit_prefs(move |prefs| prefs.model_setup_width = model_setup_width);
@@ -896,7 +898,17 @@ pub(in crate::app) fn draw_tag_body(
             label,
             ops,
         })
+        .chain(labelled_steps_elsewhere.into_iter().map(|step| EditorCommand::ApplyPopupOps {
+            opened_from: Some(kit_id),
+            opened_at: Some(step.opened_at),
+            tag_key: step.tag_key,
+            label: step.label,
+            ops: step.ops,
+        }))
         .collect();
+    if !hold_documents.is_empty() {
+        cx.send(EditorCommand::HoldDocuments { kit: kit_id, holder: key.clone(), tags: hold_documents });
+    }
     cx.send(EditorCommand::PaneDrawn(Box::new(PaneDrawn {
         kit: kit_id,
         key,

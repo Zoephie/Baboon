@@ -21,7 +21,7 @@ use crate::core::shader_interface::{
 
 /// A uniform's shape in the block, after the wgpu back end's rewrites: no
 /// `bool` (a `uint` stands for it) and no array of scalars or 2-vectors.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Layout {
     Value(ValueType),
     /// An array of scalars or 2-vectors, each element in the first
@@ -135,7 +135,7 @@ pub(crate) const BINDINGS_END: &str = "// end of wgpu bindings\n";
 
 /// One member of a stage's uniform block, enough to declare it again in
 /// the other stage of a pass.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct BlockMember {
     /// The uniform's name, as the interface reports it.
     pub(crate) name: String,
@@ -147,13 +147,14 @@ pub(crate) struct BlockMember {
 /// What a wgpu stage binds, as declarations: both stages of a pass must
 /// agree on every binding, so a pass declares the union of its two stages'
 /// in each ([`link`](super::emit::link)). A stage alone declares its own.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct WgpuBindings {
     /// The struct definitions the block's members need (`T_` and `U_`), by
     /// name, dependencies first.
     pub(crate) structs: Vec<(String, String)>,
     pub(crate) block: Vec<BlockMember>,
     /// Textures in binding order: name, kind, the GLSL texture type.
+    #[serde(with = "crate::core::hlsl::serde_binding_textures")]
     pub(crate) textures: Vec<(String, TextureKind, &'static str)>,
     /// Storage buffers in binding order.
     pub(crate) buffers: Vec<String>,
@@ -498,5 +499,17 @@ mod tests {
         assert_eq!(varying_location("TEXCOORD0"), Some(0));
         assert_eq!(varying_location("FOG0"), Some(15));
         assert_eq!(varying_location("SV_POSITION"), None);
+    }
+}
+
+/// The separate GLSL texture type a wgpu stage declares for a binding of
+/// `kind`: the emitter's `texture_type` for the source kind each binding
+/// kind comes from (a 1D texture and a buffer have no binding kind).
+pub(crate) fn glsl_texture_type(kind: TextureKind) -> &'static str {
+    match kind {
+        TextureKind::D2 => "texture2D",
+        TextureKind::D2Array => "texture2DArray",
+        TextureKind::D3 => "texture3D",
+        TextureKind::Cube => "textureCube",
     }
 }

@@ -1,111 +1,70 @@
 use crate::core::format::TagNameIndexExt as _;
 use super::*;
 
+#[cfg(feature = "wgpu-preview")]
 impl Harness {
-    /// Paint the last frame, the 3D viewport included, through egui's own
-    /// GL painter into an offscreen framebuffer, and save it as a PNG.
-    /// Needs [`Harness::recording`]. Nothing is shown, so this works with
-    /// no screen: what a screenshot of the window would be, without one.
-    #[cfg(any(target_os = "macos", windows))]
-    pub(super) fn shoot(&self, path: &std::path::Path) {
-        use eframe::glow::{self, HasContext as _};
-        let recording = self.recording.as_ref().expect("a recording harness");
-        let pixels_per_point = recording.pixels_per_point;
-        let width = (self.screen.x * pixels_per_point).round() as u32;
-        let height = (self.screen.y * pixels_per_point).round() as u32;
-        let gl = std::sync::Arc::new(crate::app::model_preview::headless_gl());
-        let mut painter =
-            eframe::egui_glow::Painter::new(std::sync::Arc::clone(&gl), "", None, false)
-                .expect("egui's GL painter");
-        for (id, delta) in &recording.textures {
-            painter.set_texture(*id, delta);
+    /// A recording harness on a windowless wgpu device of its own, with the
+    /// new renderer installed on it as the app installs it: what
+    /// [`Harness::shoot`] paints with. A shot is asked for by hand, so a
+    /// machine with no adapter panics rather than skipping.
+    pub(super) fn shooting() -> Self {
+        let mut harness = Self::recording();
+        let render_state = wgpu_render_state().expect("a wgpu adapter to shoot with");
+        crate::app::model_preview::next::host::install(&harness.ctx, Some(&render_state));
+        if let Some(recording) = &mut harness.recording {
+            recording.wgpu = Some(render_state);
         }
-        let primitives = self.ctx.tessellate(recording.shapes.clone(), pixels_per_point);
-        let mut pixels = vec![0_u8; width as usize * height as usize * 4];
-        let (gl_width, gl_height) = (
-            i32::try_from(width).expect("the shot's width fits GL"),
-            i32::try_from(height).expect("the shot's height fits GL"),
-        );
-        // SAFETY: `headless_gl()` made its context current on this thread
-        // and `painter` draws through that same context, so every call
-        // below goes to a live context on the thread that owns it. The
-        // objects made here are used only inside this block and deleted
-        // before it ends; `pixels` holds exactly width × height RGBA bytes,
-        // the size `read_pixels` writes.
-        unsafe {
-            let color = gl.create_renderbuffer().unwrap();
-            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(color));
-            gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, gl_width, gl_height);
-            let depth = gl.create_renderbuffer().unwrap();
-            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth));
-            gl.renderbuffer_storage(
-                glow::RENDERBUFFER,
-                glow::DEPTH24_STENCIL8,
-                gl_width,
-                gl_height,
-            );
-            let framebuffer = gl.create_framebuffer().unwrap();
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
-            gl.framebuffer_renderbuffer(
-                glow::FRAMEBUFFER,
-                glow::COLOR_ATTACHMENT0,
-                glow::RENDERBUFFER,
-                Some(color),
-            );
-            gl.framebuffer_renderbuffer(
-                glow::FRAMEBUFFER,
-                glow::DEPTH_STENCIL_ATTACHMENT,
-                glow::RENDERBUFFER,
-                Some(depth),
-            );
-            assert_eq!(
-                gl.check_framebuffer_status(glow::FRAMEBUFFER),
-                glow::FRAMEBUFFER_COMPLETE
-            );
-            gl.viewport(0, 0, gl_width, gl_height);
-            let background = self.ctx.global_style().visuals.panel_fill;
-            let [r, g, b, _] = egui::Rgba::from(background).to_array();
-            gl.disable(glow::SCISSOR_TEST);
-            gl.clear_color(r, g, b, 1.0);
-            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
-            painter.paint_primitives([width, height], pixels_per_point, &primitives);
-            // The viewport's own passes may leave another framebuffer
-            // bound; read the one painted into.
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
-            gl.read_pixels(
-                0,
-                0,
-                gl_width,
-                gl_height,
-                glow::RGBA,
-                glow::UNSIGNED_BYTE,
-                glow::PixelPackData::Slice(Some(&mut pixels)),
-            );
-            // One shot after another on the same context would otherwise
-            // leak a framebuffer and two renderbuffers each time.
-            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-            gl.delete_framebuffer(framebuffer);
-            gl.delete_renderbuffer(color);
-            gl.delete_renderbuffer(depth);
-        }
-        painter.destroy();
-        let row = width as usize * 4;
-        let upright: Vec<u8> = pixels
-            .chunks_exact(row)
-            .rev()
-            .flatten()
-            .copied()
-            .enumerate()
-            // Opaque: the window has no see-through parts.
-            .map(|(index, byte)| if index % 4 == 3 { 255 } else { byte })
-            .collect();
-        let image = image::RgbaImage::from_raw(width, height, upright).unwrap();
+        harness
+    }
+
+    /// Paint the last frame, the 3D viewport included, through egui's wgpu
+    /// renderer (its paint callbacks prepared and painted as eframe does)
+    /// into an offscreen target, and save it as a PNG. Needs
+    /// [`Harness::shooting`]. Nothing is shown, so this works with no
+    /// screen: what a screenshot of the window would be, without one. While
+    /// a model view's draws build or its pipelines land, frames run until
+    /// it has settled, so the shot shows it drawn; a frame with no view is
+    /// shot as it is.
+    pub(super) fn shoot(&mut self, path: &std::path::Path) {
+        let render_state = self
+            .recording
+            .as_ref()
+            .and_then(|recording| recording.wgpu.clone())
+            .expect("a shooting harness (Harness::shooting)");
+        let started = Instant::now();
+        let image = loop {
+            let image = self.shoot_wgpu(&render_state);
+            if self.views_settled(&render_state) || started.elapsed() > SHOT_SETTLE {
+                break image;
+            }
+            self.frame(Vec::new());
+            std::thread::sleep(Duration::from_millis(20));
+        };
         if let Some(folder) = path.parent() {
             let _ = std::fs::create_dir_all(folder);
         }
         image.save(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     }
+
+    /// Whether the last frame's views are drawn whole: none queued a paint
+    /// callback, or every pipeline has landed and the object view is no
+    /// longer building or waiting.
+    fn views_settled(&self, render_state: &eframe::egui_wgpu::RenderState) -> bool {
+        if self.paint_callback_rects().is_empty() {
+            return true;
+        }
+        let renderer = render_state.renderer.read();
+        let idle = renderer
+            .callback_resources
+            .get::<crate::app::model_preview::next::host::egui::ViewportResources>()
+            .is_none_or(crate::app::model_preview::next::host::egui::ViewportResources::pipelines_idle);
+        idle && crate::app::model_preview::next::host::object_view::last_view_settled(&self.ctx)
+    }
 }
+
+/// The longest [`Harness::shoot`] waits for a view to settle.
+#[cfg(feature = "wgpu-preview")]
+const SHOT_SETTLE: Duration = Duration::from_secs(120);
 
 /// Opens a kit's `subtree` as the active kit, from the kit at `root`.
 pub(super) fn install_kit_subtree(
@@ -191,7 +150,7 @@ pub(super) fn open_model_page(h: &mut Harness, entries: &[TagEntry], rel: &str) 
 /// Screenshots of the whole app with Reach's banshee imposter open, on
 /// its own and beside its model, as PNGs in `BABOON_APP_SHOTS`, with
 /// `BLAM_TEST_HREK` naming the kit's tags.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
 fn app_shots_of_the_banshee_imposter() {
@@ -204,7 +163,7 @@ fn app_shots_of_the_banshee_imposter() {
     // The kit's own separators, as a folder load would name its tags.
     let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
     let dir = std::path::PathBuf::from(dir);
-    let mut h = Harness::recording();
+    let mut h = Harness::shooting();
     h.frame(Vec::new());
     let entries = install_kit_subtree(
         &mut h,
@@ -231,7 +190,7 @@ fn app_shots_of_the_banshee_imposter() {
 /// `shader_simplified.png` and `shader_classic.png` in `BABOON_APP_SHOTS`.
 /// `BLAM_TEST_H2EK` names the kit's tags (any game's, with
 /// `BABOON_SHOT_GAME`), and `BABOON_SHOT_TAG` the shader.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
 fn app_shots_of_a_shader_page() {
@@ -247,7 +206,7 @@ fn app_shots_of_a_shader_page() {
     let game = std::env::var("BABOON_SHOT_GAME")
         .map_or(GameId::Halo2, |id| id.parse().expect("a game id"));
     let subtree = tag.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned();
-    let mut h = Harness::recording().with_theme(std::env::var_os("BABOON_SHOT_DARK").is_some());
+    let mut h = Harness::shooting().with_theme(std::env::var_os("BABOON_SHOT_DARK").is_some());
     h.frame(Vec::new());
     let entries = install_kit_subtree(&mut h, &root, game, &subtree);
     let key = entry_ending_with(&entries, &tag).key.clone();
@@ -277,7 +236,7 @@ fn app_shots_of_a_shader_page() {
 }
 
 /// The Help window on each of its tabs, as PNGs in `BABOON_APP_SHOTS`.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
 #[test]
 #[ignore = "writes pictures; run with BABOON_APP_SHOTS"]
 fn app_shots_of_the_help_window() {
@@ -293,7 +252,7 @@ fn app_shots_of_the_help_window() {
         (HelpPanelTab::TagCompat, "tag_compat"),
         (HelpPanelTab::MapNames, "map_names"),
     ] {
-        let mut h = Harness::recording();
+        let mut h = Harness::shooting();
         h.frame(Vec::new());
         h.app.dialogs.open(HelpWindow::new(&h.app.help, tab));
         for _ in 0..6 {
@@ -307,7 +266,7 @@ fn app_shots_of_the_help_window() {
 /// values, an added entry, a removed one and a move. With
 /// `BABOON_APP_SHOTS` naming a folder for the pictures and
 /// `BLAM_TEST_H3EK` the kit's tags.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
 #[test]
 #[ignore = "writes pictures; run with BABOON_APP_SHOTS and BLAM_TEST_H3EK"]
 fn app_shots_of_the_compare_view() {
@@ -322,7 +281,7 @@ fn app_shots_of_the_compare_view() {
     // The block list, each edit's status and the diff as text, for
     // working out why a shot looks wrong; quiet unless asked for.
     let verbose = std::env::var_os("BABOON_SHOT_VERBOSE").is_some();
-    let mut h = Harness::recording();
+    let mut h = Harness::shooting();
     h.frame(Vec::new());
     let folder = "objects/weapons/rifle/assault_rifle";
     let entries = install_kit_subtree(&mut h, &root, GameId::Halo3, folder);
@@ -475,7 +434,7 @@ fn app_shots_of_the_compare_view() {
 /// `BLAM_TEST_H2EK` naming the kit's tags. With `BABOON_SHOT_CLICK` as
 /// `x,y`, it then clicks there (the Other menu, say) and saves
 /// `model_light_clicked.png`.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
 fn app_shots_of_the_model_preview() {
@@ -496,7 +455,7 @@ fn app_shots_of_the_model_preview() {
         .map_or(GameId::Halo2, |id| id.parse().expect("a game id"));
     let dark = std::env::var_os("BABOON_SHOT_DARK").is_some();
     let theme = if dark { "dark" } else { "light" };
-    let mut h = Harness::recording().with_theme(dark);
+    let mut h = Harness::shooting().with_theme(dark);
     h.frame(Vec::new());
     let entries = install_kit_subtree(&mut h, &root, game, &subtree);
     let key = open_model_page(&mut h, &entries, &tag);
@@ -622,7 +581,7 @@ fn app_shots_of_the_model_preview() {
 /// (under `BLAM_TEST_H2EK`'s tags, in `BABOON_SHOT_GAME`'s kit), light and
 /// dark, at the full width and about half of it, and its mini player after
 /// moving on to `BABOON_SHOT_OTHER`.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
 fn app_shots_of_the_sound_players() {
@@ -642,7 +601,7 @@ fn app_shots_of_the_sound_players() {
     // The whole window, then about half its width for the player's
     // two-row header.
     for (dark, width) in [(false, SCREEN.x), (true, SCREEN.x), (false, 960.0), (true, 960.0)] {
-        let mut h = Harness::recording().with_theme(dark);
+        let mut h = Harness::shooting().with_theme(dark);
         h.screen = egui::vec2(width, SCREEN.y);
         h.frame(Vec::new());
         let entries = install_kit_subtree(&mut h, &root, game, &subtree);
@@ -688,7 +647,7 @@ fn app_shots_of_the_sound_players() {
     }
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
 fn app_shots_of_git_review_loading() {
@@ -697,7 +656,7 @@ fn app_shots_of_git_review_loading() {
     };
     let dir = std::path::PathBuf::from(dir);
     for dark in [false, true] {
-        let mut h = Harness::recording().with_theme(dark);
+        let mut h = Harness::shooting().with_theme(dark);
         h.frame(Vec::new());
         staged_git_review(&mut h);
         let theme = if dark { "dark" } else { "light" };
@@ -711,7 +670,7 @@ fn app_shots_of_git_review_loading() {
 /// Port Tags, light and dark: as a typical port shows it, with every
 /// hint, and asking about one conflict. `BABOON_APP_SHOTS` names the
 /// folder for the PNGs.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
 fn app_shots_of_port_tags() {
@@ -740,7 +699,7 @@ fn app_shots_of_port_tags() {
             "port_tags_close",
             "port_tags_routed",
         ] {
-            let mut h = Harness::recording().with_theme(dark);
+            let mut h = Harness::shooting().with_theme(dark);
             h.frame(Vec::new());
             loose_kit(&mut h);
             h.frame(Vec::new());
@@ -882,7 +841,7 @@ fn app_shots_of_port_tags() {
 /// `BABOON_APP_SHOTS` shots of the changed-on-disk banner over
 /// `BABOON_SHOT_TAG` (under `BLAM_TEST_H2EK`'s tags), light and dark, at
 /// the full width and about half of it.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
 fn app_shots_of_the_disk_banner() {
@@ -897,7 +856,7 @@ fn app_shots_of_the_disk_banner() {
     let dir = std::path::PathBuf::from(dir);
     let subtree = tag.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned();
     for (dark, width) in [(false, SCREEN.x), (true, SCREEN.x), (false, 960.0), (true, 960.0)] {
-        let mut h = Harness::recording().with_theme(dark);
+        let mut h = Harness::shooting().with_theme(dark);
         h.screen = egui::vec2(width, SCREEN.y);
         h.frame(Vec::new());
         let entries = install_kit_subtree(&mut h, &root, GameId::Halo2, &subtree);
@@ -944,7 +903,7 @@ fn app_shots_of_the_disk_banner() {
 /// (under `BLAM_TEST_H2EK`'s tags) open in a folder tab, its subfolders
 /// and tags carrying keywords, then the keyword field's suggestions with
 /// "bru" typed. Light and dark.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
 fn app_shots_of_folder_keywords() {
@@ -966,7 +925,7 @@ fn app_shots_of_folder_keywords() {
         }
     };
     for dark in [false, true] {
-        let mut h = Harness::recording().with_theme(dark);
+        let mut h = Harness::shooting().with_theme(dark);
         h.frame(Vec::new());
         let entries = install_kit_subtree(&mut h, &root, game, &folder);
         let active = h.app.model.active;
@@ -1021,7 +980,7 @@ fn app_shots_of_folder_keywords() {
 }
 
 /// `BABOON_APP_SHOTS` shots of the theme with `BABOON_SHOT_TAG` open.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
 fn app_shots_of_the_themes() {
@@ -1056,7 +1015,7 @@ fn app_shots_of_the_themes() {
         ("nightfall", true, "theme_nightfall.png"),
         ("assembly", true, "theme_assembly.png"),
     ] {
-        let mut h = Harness::recording().with_theme(dark);
+        let mut h = Harness::shooting().with_theme(dark);
         if dark {
             h.app.model.prefs.dark_theme = theme.to_owned();
         } else {
@@ -1101,7 +1060,7 @@ fn app_shots_of_the_themes() {
 
 /// `BABOON_APP_SHOTS` shots of Settings' Interface tab in each theme,
 /// to compare its sliders.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
 fn app_shots_of_the_interface_settings() {
@@ -1115,7 +1074,7 @@ fn app_shots_of_the_interface_settings() {
         (BuiltIn::ClassicLight, "settings_classic_light.png"),
         (BuiltIn::Dark, "settings_dark.png"),
     ] {
-        let mut h = Harness::recording().with_theme(built_in.appearance().is_dark());
+        let mut h = Harness::shooting().with_theme(built_in.appearance().is_dark());
         if built_in.appearance().is_dark() {
             h.app.model.prefs.dark_theme = built_in.id().to_owned();
         } else {
@@ -1131,7 +1090,7 @@ fn app_shots_of_the_interface_settings() {
 
 /// `BABOON_APP_SHOTS` shots of the Theme Editor in a light and a dark
 /// built-in, with the accent edited live and the picker open on it.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
 fn app_shots_of_the_theme_editor() {
@@ -1145,7 +1104,7 @@ fn app_shots_of_the_theme_editor() {
         (BuiltIn::Light, "theme_editor_light.png"),
         (BuiltIn::Dark, "theme_editor_dark.png"),
     ] {
-        let mut h = Harness::recording().with_theme(built_in.appearance().is_dark());
+        let mut h = Harness::shooting().with_theme(built_in.appearance().is_dark());
         for _ in 0..5 {
             h.frame(Vec::new());
         }
@@ -1448,4 +1407,64 @@ fn app_on_wgpu_draws_a_scenario_through_route_a() {
     open_preview(&mut h, &bsp, &|h: &Harness| h.painted.iter().any(|text| text.ends_with(" triangles")));
     assert!(!h.painted.iter().any(|text| text == panel::NOT_YET_NOTE), "the structure BSP is on the new renderer");
     assert_eq!(h.paint_callback_rects().len(), 1, "the object view's paint callback draws the structure BSP");
+}
+
+/// The app's shots paint through wgpu ([`Harness::shoot`]): a Halo 3 model
+/// page shot on a shooting harness shows the object view's picture, drawn
+/// by the new renderer's paint callback and settled, in the viewport's
+/// rect. The control: the same page with the render model hidden, whose
+/// viewport holds only the backdrop and grid. With `BLAM_TEST_H3EK` naming
+/// the kit's tags.
+#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
+#[test]
+fn app_shots_paint_the_model_view_through_wgpu() {
+    let root = crate::core::test_kits::kit_tags(GameId::Halo3);
+    let folder = "objects/characters/ambient_life/butterfly_b";
+    if !root.join(folder).exists() {
+        crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &root.join(folder));
+        return;
+    }
+    if wgpu_render_state().is_none() {
+        eprintln!("skip: no wgpu adapter");
+        return;
+    }
+    let dir = crate::core::test_kits::guarded_temp_dir("app-shots-wgpu");
+    let mut h = Harness::shooting();
+    h.frame(Vec::new());
+    let entries = install_kit_subtree(&mut h, &root, GameId::Halo3, folder);
+    let key = open_model_page(&mut h, &entries, &format!("{folder}/butterfly_b.render_model"));
+    let path = dir.join("model.png");
+    h.shoot(&path);
+    let rects = h.paint_callback_rects();
+    assert_eq!(rects.len(), 1, "the object view's one paint callback");
+    assert!(crate::app::model_preview::next::host::object_view::last_view_settled(&h.ctx), "shot once the view settled");
+    // The control: the render model hidden, as its header toggle hides it.
+    let id = h.app.model.kits[h.app.model.active].id;
+    h.app.views[id].caches.model_previews.get_mut(&key).expect("the page's preview").show_render = false;
+    for _ in 0..10 {
+        h.frame(Vec::new());
+    }
+    let hidden_path = dir.join("hidden.png");
+    h.shoot(&hidden_path);
+    let ppp = h.recording.as_ref().map_or(1.0, |recording| recording.pixels_per_point);
+    let shot = image::open(&path).expect("the shot's PNG").to_rgba8();
+    let hidden = image::open(&hidden_path).expect("the control's PNG").to_rgba8();
+    // The viewport's inside, short of its frame's edge.
+    let inside = rects[0].shrink(4.0);
+    let changed = changed_pixels(&shot, &hidden, inside, ppp);
+    let (drawn, flat) = (distinct_colours(&shot, inside, ppp), distinct_colours(&hidden, inside, ppp));
+    println!("{drawn} colours in the view, {flat} with the model hidden; {changed} pixels changed");
+    assert!(drawn >= 16, "the view holds a drawn model: {drawn} colours");
+    assert!(changed >= 500, "hiding the model changes the shot's view: {changed} pixels");
+}
+
+/// Pixels of `a` and `b` inside `rect` (points at `pixels_per_point`) whose
+/// colours differ.
+#[cfg(feature = "wgpu-preview")]
+fn changed_pixels(a: &image::RgbaImage, b: &image::RgbaImage, rect: egui::Rect, pixels_per_point: f32) -> usize {
+    let x0 = (rect.min.x * pixels_per_point).max(0.0) as u32;
+    let y0 = (rect.min.y * pixels_per_point).max(0.0) as u32;
+    let x1 = ((rect.max.x * pixels_per_point) as u32).min(a.width()).min(b.width());
+    let y1 = ((rect.max.y * pixels_per_point) as u32).min(a.height()).min(b.height());
+    (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).filter(|&(x, y)| a.get_pixel(x, y).0[..3] != b.get_pixel(x, y).0[..3]).count()
 }

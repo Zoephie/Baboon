@@ -214,6 +214,7 @@ fn at<'a>(view: &'a ViewFrame, lighting: &'a [[f32; 4]; 10], time: f32) -> Parti
         time,
         onset: 0.0,
         stops: 0.0,
+        diffuse: [0.0; 3],
     }
 }
 

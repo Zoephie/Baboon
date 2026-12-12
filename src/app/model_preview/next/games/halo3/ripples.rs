@@ -33,7 +33,7 @@ use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::tag_files::TagProvider;
 
 use super::water::{
-    InteractionEvent, MAXIMUM_RIPPLE_LIFE_TICKS, RippleDefinition, RippleState, WaterSetup, WaterVolumes, game_ticks, ripple_pattern,
+    InteractionEvent, MAXIMUM_RIPPLE_LIFE_TICKS, RippleDefinition, RippleRules, RippleState, WaterSetup, WaterVolumes, game_ticks, ripple_pattern,
 };
 use crate::app::model_preview::common::random::Random;
 use crate::app::model_preview::effects::ONE_TICK;
@@ -48,7 +48,8 @@ use crate::core::source::TagSource;
 pub const WATER_SURFACE_EPSILON: f32 = 0.025;
 /// `k_water_physics_epsilon` (0x1808469DC): the tested sphere's radius.
 pub const WATER_PHYSICS_EPSILON: f32 = 0.01;
-/// `k_water_ripple_interaction_distance_maximum` (0x180847350).
+/// `k_water_ripple_interaction_distance_maximum` (0x180847350); Reach's
+/// default ([`RippleDefinition::interaction_max_distance`]).
 pub const RIPPLE_INTERACTION_DISTANCE: f32 = 40.0;
 /// How far before a moment the ring is run from when it starts over: the
 /// activity window, past which nothing earlier shows.
@@ -79,15 +80,18 @@ impl RippleSource {
         Some(Self { object, part, surface, water_velocity: hit.water_velocity, definition })
     }
 
-    /// `active_user_close_to_point_not_deterministic(surface, 40)` for a
-    /// camera at `eye`.
+    /// `active_user_close_to_point_not_deterministic(surface, distance)`
+    /// for a camera at `eye`: 40 in Halo 3, the ripple's own in Reach
+    /// ([`RippleDefinition::interaction_max_distance`]; Reach's test itself
+    /// is not read and is taken as Halo 3's [inferred]).
     pub fn close_to(&self, eye: [f32; 3]) -> bool {
         let d2: f32 = (0..3).map(|k| (self.surface[k] - eye[k]).powi(2)).sum();
-        d2 < RIPPLE_INTERACTION_DISTANCE * RIPPLE_INTERACTION_DISTANCE
+        let distance = self.definition.interaction_max_distance();
+        d2 < distance * distance
     }
 
-    fn event(&self) -> (RippleDefinition, InteractionEvent) {
-        (self.definition, InteractionEvent { position: self.surface, object_velocity: [0.0; 3], water_velocity: self.water_velocity })
+    fn event(&self, rules: RippleRules) -> (RippleDefinition, InteractionEvent) {
+        (self.definition, rules.interaction_event(self.surface, [0.0; 3], self.water_velocity))
     }
 }
 
@@ -105,12 +109,19 @@ pub struct Halo3Ripples {
     /// Shared with the water's [`WaterSetup::ripples`].
     pub state: Arc<Mutex<RippleState>>,
     clock: Mutex<Option<Clock>>,
+    /// Halo 3's ripple code or Reach's (`next::games::reach::ripples`).
+    rules: RippleRules,
 }
 
 impl Halo3Ripples {
     /// Over `sources`; none without any.
     pub fn new(sources: Vec<RippleSource>) -> Option<Self> {
-        (!sources.is_empty()).then(|| Self { sources, state: Arc::new(Mutex::new(RippleState::default())), clock: Mutex::new(None) })
+        Self::with_rules(sources, RippleRules::Halo3)
+    }
+
+    /// Over `sources`, run by `rules`'s code; none without any.
+    pub fn with_rules(sources: Vec<RippleSource>, rules: RippleRules) -> Option<Self> {
+        (!sources.is_empty()).then(|| Self { sources, state: Arc::new(Mutex::new(RippleState::with_rules(rules))), clock: Mutex::new(None), rules })
     }
 
     /// The ripple parts of `level`'s started attachments (`loader`'s, at
@@ -118,6 +129,11 @@ impl Halo3Ripples {
     /// read through `p`. Parts over no water, or whose ripple does not
     /// read, are noted and left out.
     pub fn load(loader: &mut EffectSceneryLoader, level: &Level, p: &mut dyn TagProvider, volumes: &WaterVolumes, notes: &mut Vec<String>) -> Option<Self> {
+        Self::load_with(loader, level, p, volumes, notes, RippleRules::Halo3)
+    }
+
+    /// [`Self::load`] for `rules`'s game.
+    pub fn load_with(loader: &mut EffectSceneryLoader, level: &Level, p: &mut dyn TagProvider, volumes: &WaterVolumes, notes: &mut Vec<String>, rules: RippleRules) -> Option<Self> {
         let mut definitions: HashMap<String, Option<RippleDefinition>> = HashMap::new();
         let mut sources = Vec::new();
         for (object, part, origin) in loader.ripple_parts(level, STILL_TIME) {
@@ -139,7 +155,7 @@ impl Halo3Ripples {
                 None => notes.push(format!("ripples: {path} (object {object}) at {origin:?} is over no water")),
             }
         }
-        Self::new(sources)
+        Self::with_rules(sources, rules)
     }
 
     /// Name the ring, its two surfaces and the pattern in `setup`, so the
@@ -157,7 +173,7 @@ impl Halo3Ripples {
         self.sources
             .iter()
             .filter(|source| source.part.made_within(STILL_TIME + from, STILL_TIME + to) && source.close_to(eye))
-            .map(RippleSource::event)
+            .map(|source| source.event(self.rules))
             .collect()
     }
 
@@ -169,7 +185,7 @@ impl Halo3Ripples {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let restart = clock.as_ref().is_none_or(|c| time < c.time || time - c.time > PRE_ROLL);
         if restart {
-            *state = RippleState::default();
+            *state = RippleState::with_rules(self.rules);
             *clock = Some(Clock { time: time - PRE_ROLL, random: Random(RIPPLE_SEED) });
         }
         let Some(clock) = clock.as_mut() else { return };

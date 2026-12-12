@@ -14,6 +14,11 @@ pub(in crate::app) const MAX_MODEL_SETUP_WIDTH: f32 = 1200.0;
 /// `loaded_key` prevents data and variant choices from being reused for a newly
 /// selected document whose preview has not yet been resolved.
 pub(in crate::app) struct ModelPreviewState {
+    /// The new renderer's claim on its view (`next::host::state::GpuOwner`):
+    /// dropped with this state (its tab closed), the view's state and what
+    /// only it took from the shared GPU caches are freed.
+    #[cfg(feature = "wgpu-preview")]
+    pub(in crate::app) gpu_owner: crate::app::model_preview::next::host::state::GpuOwner,
     pub(in crate::app) loaded_key: Option<String>,
     /// Identifies the base geometry/variant build currently running. A newer
     /// request replaces it; late worker replies are ignored by id.
@@ -217,6 +222,8 @@ const MAX_SETTLE_SECONDS: f64 = 3.0;
 impl Default for ModelPreviewState {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "wgpu-preview")]
+            gpu_owner: Default::default(),
             loaded_key: None,
             preview_load_id: None,
             reloading: None,

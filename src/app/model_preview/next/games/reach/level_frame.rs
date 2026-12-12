@@ -201,7 +201,10 @@ pub const LEVEL_TAGS: DrawableTags = DrawableTags::STRUCTURE.union(DrawableTags:
 /// `Transparent sort layer`, invalid taken as normal). Stage 14 is the
 /// cheap particles and rain alone. Their materials answer [`TRANSPARENT`]
 /// through `effects::sorted`.
-pub const TRANSPARENTS_SELECT: DrawableTags = LEVEL_TAGS.union(DrawableTags::PARTICLES).union(DrawableTags::PATCHY_FOG);
+///
+/// The level objects' started effects' shields (`level_shield`) join them,
+/// as `add_effect_object_to_transparency_list` adds them to the game's list.
+pub const TRANSPARENTS_SELECT: DrawableTags = LEVEL_TAGS.union(DrawableTags::PARTICLES).union(DrawableTags::PATCHY_FOG).union(DrawableTags::SHIELD);
 
 fn draw(name: &'static str, targets: TargetSet, pass: PassFilter, entry: EntryName) -> StageDesc {
     StageDesc { name, kind: StageKind::Draw, targets, select: Select { tags: LEVEL_TAGS, pass }, entry, ..StageDesc::default() }

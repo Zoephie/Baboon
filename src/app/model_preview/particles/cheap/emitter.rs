@@ -493,6 +493,19 @@ pub(crate) struct CheapEmitterAt {
     /// keeps its forward and up still, as the particle systems' are, and on
     /// a Reach object's own marker moves it by the node's origin alone.
     pub(super) follow: PartFollow,
+    /// The intensity `effects_submit_cheap_attachments` (the 360's
+    /// 0x82EA9570) passes: its effect lightprobe's `get_intensity`, which in
+    /// a level is its object's sample (REACH-FX-AUDIT); 1 with none. An
+    /// effect has a probe where an emitter `requires_lighting_sample`
+    /// (`s_effect_scrubber::build_flags` 0x83082A30); one that does not packs
+    /// the same lighting whatever the intensity.
+    pub(crate) intensity: f32,
+    /// [`ParticleRules::cheap_needs_event_duration`](crate::app::model_preview::particles::ParticleRules).
+    pub(super) needs_duration: bool,
+    /// On no object (Halo 4: a `structure_meta` flag's effect): the spawn's
+    /// function input is the render time and its range the roll, whatever
+    /// the emitter names (MCC 0x1403839A0 reads names only off an object).
+    pub(crate) objectless: bool,
 }
 
 /// The cheap particle emitters an object's attached effects run, one at each
@@ -546,6 +559,9 @@ pub(in crate::app::model_preview) fn read_reach_cheap_emitters(
                 event: part.event,
                 definition: Arc::clone(&definition),
                 follow,
+                intensity: super::NO_PROBE_INTENSITY,
+                needs_duration: reader.rules().particles.cheap_needs_event_duration,
+                objectless: false,
             });
         }
     });
@@ -582,10 +598,11 @@ impl CheapEmitterAt {
         onset: f32,
     ) -> Option<CheapSubmission> {
         self.times.age(self.event, time - onset)?;
-        if !self
-            .times
-            .duration(self.event)
-            .is_some_and(|duration| duration > 0.0)
+        if self.needs_duration
+            && !self
+                .times
+                .duration(self.event)
+                .is_some_and(|duration| duration > 0.0)
         {
             return None;
         }

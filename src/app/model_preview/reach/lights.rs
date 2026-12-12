@@ -65,6 +65,10 @@ struct ReachLightTag {
     intensity: NamedFunction,
     /// Version 2 and before: the intensity rescaled by `1 / distance diffusion`.
     intensity_scale: f32,
+    /// `destroy light after` (offset 148): an effect's light lives this long,
+    /// its functions reading its age over it (`light_new_unattached` sets
+    /// datum flag 0x10 for it above 0); 0 lives on, reading seconds.
+    destroy_after: f32,
 }
 
 fn read_light_tag(reader: &TagReader, path: &str) -> Option<ReachLightTag> {
@@ -133,6 +137,7 @@ fn read_light_tag(reader: &TagReader, path: &str) -> Option<ReachLightTag> {
         color,
         intensity,
         intensity_scale,
+        destroy_after: real("destroy light after"),
     })
 }
 
@@ -312,6 +317,65 @@ impl ReachLight {
             color.blue * tint[2],
         ]
         .map(|channel| channel * intensity);
+        self.shine(color, bones)
+    }
+
+    /// An effect part's light (REACH-FX-AUDIT): `event_generate_part`'s
+    /// `ligh` case (the 360's 0x82EB4FB8) makes it with
+    /// `light_new_unattached` (0x82B73578) at the part's place, its forward
+    /// and up the part's.
+    pub(in crate::app::model_preview) fn effect_light(reader: &TagReader, path: &str, place: &MarkerFrame) -> Option<Self> {
+        let tag = read_light_tag(reader, path)?;
+        Some(Self {
+            object: 0,
+            node: 0,
+            position: place.position,
+            forward: place.axes[0],
+            up: place.axes[2],
+            only_under: None,
+            scale_by: String::new(),
+            change_color: None,
+            tag: Arc::new(tag),
+        })
+    }
+
+    /// `destroy light after`, 0 for none.
+    pub(crate) fn destroy_after(&self) -> f32 {
+        self.tag.destroy_after
+    }
+
+    /// Whether only a first-person view draws it.
+    pub(crate) fn first_person_only(&self) -> bool {
+        self.tag.first_person_only
+    }
+
+    /// `light_update_state` (the 360's 0x82B75170) for an effect's light
+    /// `age` seconds after it was made: an input it does not name reads its
+    /// age over `destroy light after` where that is above 0 (datum flag
+    /// 0x10), else its age in seconds, colour and intensity alike; one it
+    /// names reads its object's function (`values`); a range it does not
+    /// name reads 0.5. No change colour: no scale multiplies it (that step
+    /// is the change colour's). `light_expired` (0x82B75AB0): none once its
+    /// age passes `destroy light after`.
+    pub(crate) fn lit_effect(&self, values: Option<&FunctionValues>, age: f32) -> Option<ReachLitLight> {
+        let tag = &*self.tag;
+        if tag.method == ReachLightMethod::Rerender {
+            return None;
+        }
+        if tag.destroy_after > 0.0 && age > tag.destroy_after {
+            return None;
+        }
+        let clock = if tag.destroy_after > 0.0 { age / tag.destroy_after.max(SMALLEST) } else { age };
+        let read = |name: &str, unnamed: f32| if name.is_empty() { unnamed } else { object_value(values, name) };
+        let color = tag.color.function.evaluate_color(read(&tag.color.input, clock), read(&tag.color.range, DEFAULT_RANGE));
+        let intensity = tag.intensity.function.evaluate(read(&tag.intensity.input, clock), read(&tag.intensity.range, DEFAULT_RANGE)) * tag.intensity_scale;
+        self.shine([color.red, color.green, color.blue].map(|channel| channel * intensity), None)
+    }
+
+    /// The light of `color` (intensity in) at its place, as a frame draws
+    /// it; none where `light_theoretically_produces_light` says it gives none.
+    fn shine(&self, color: [f32; 3], bones: Option<&[[f32; 4]]>) -> Option<ReachLitLight> {
+        let tag = &*self.tag;
         // `light_theoretically_produces_light`.
         if color.iter().all(|channel| *channel <= 0.01) || tag.end <= SMALLEST {
             return None;
@@ -631,6 +695,7 @@ mod tests {
             color: named(&white),
             intensity: named(&one),
             intensity_scale: 1.0,
+            destroy_after: 0.0,
         }
     }
 

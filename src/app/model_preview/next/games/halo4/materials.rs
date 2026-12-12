@@ -46,7 +46,7 @@ use super::shaders::{H4Shaders, H4Vertex};
 use crate::app::model_preview::common::image::Image;
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::gen3::shaders::{Gen3Blend, Gen3Material, Gen3Value, Gen3Values};
-use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw, object_parameters};
+use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw, blend_constant_in_view, object_parameters};
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -474,6 +474,40 @@ pub struct H4Material {
     /// Drawn through `RenderHolograms` ([`Self::hologram`]): it casts no
     /// self shadow (`H4Game::split` takes holograms out before the shadow).
     hologram: bool,
+    /// FRAME-PERF: [`bound_texture`]'s answers by (binding, kind, frame):
+    /// of the material's own maps and the stored blocks registered for
+    /// them, so kept while the stored blocks' generation holds.
+    bound: GenerationMemo<(String, InterfaceTextureKind, Option<usize>), BoundTexture>,
+}
+
+/// Values kept by key while a generation holds: a lookup at another
+/// generation drops them all first (what they were made from may have
+/// changed).
+pub(super) struct GenerationMemo<K, V> {
+    held: Mutex<(u64, HashMap<K, V>)>,
+}
+
+impl<K, V> Default for GenerationMemo<K, V> {
+    fn default() -> Self {
+        Self { held: Mutex::new((0, HashMap::new())) }
+    }
+}
+
+impl<K: std::hash::Hash + Eq, V: Clone> GenerationMemo<K, V> {
+    /// `key`'s value at `generation`: the one kept, else `make`'s, kept.
+    pub(super) fn get_or_make(&self, key: K, generation: u64, make: impl FnOnce() -> V) -> V {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        if held.0 != generation {
+            held.1.clear();
+            held.0 = generation;
+        }
+        if let Some(found) = held.1.get(&key) {
+            return found.clone();
+        }
+        let made = make();
+        held.1.insert(key, made.clone());
+        made
+    }
 }
 
 impl std::fmt::Debug for H4Material {
@@ -551,7 +585,7 @@ impl H4Material {
                 }
             }
         }
-        Ok(Self { gen3, passes, stages, object: Mutex::new(None), level: Mutex::new(None), node_maps: Mutex::new(None), entries, hologram: false })
+        Ok(Self { gen3, passes, stages, object: Mutex::new(None), level: Mutex::new(None), node_maps: Mutex::new(None), entries, hologram: false, bound: GenerationMemo::default() })
     }
 
     /// The object view's hologram (S4-H4): `shader`'s
@@ -685,7 +719,10 @@ impl H4Material {
     /// What one draw reads: the object view's values if set, else the
     /// level's from the draw's view and instance (white change colours, no
     /// functions, the bind pose: a level object's own are not yet carried).
-    fn draw_values(&self, draw: &DrawContext<'_>) -> Arc<H4ObjectValues> {
+    /// The level's globals are looked up for `names` alone, the members the
+    /// caller reads (FRAME-PERF: every pass's names were looked up and
+    /// sorted per draw, twice, for the one block read).
+    fn draw_values(&self, draw: &DrawContext<'_>, names: &[&str]) -> Arc<H4ObjectValues> {
         if let Some(object) = self.object.lock().unwrap_or_else(PoisonError::into_inner).clone() {
             return object;
         }
@@ -697,7 +734,10 @@ impl H4Material {
         let row = |r: usize| [view.view[0][r], view.view[1][r], view.view[2][r]];
         let (_, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
         let mut globals: HashMap<String, Gen3Value> = match &level {
-            Some(level) => self.uniform_names().into_iter().filter_map(|name| level.global(name, view, instance).map(|value| (name.to_owned(), value))).collect(),
+            Some(level) if crate::app::model_preview::next::stages::executor::frame_caches_off("globals") => {
+                self.uniform_names().into_iter().filter_map(|name| level.global(name, view, instance).map(|value| (name.to_owned(), value))).collect()
+            }
+            Some(level) => names.iter().filter_map(|&name| level.global(name, view, instance).map(|value| (name.to_owned(), value))).collect(),
             None => HashMap::new(),
         };
         // `ComputeDepthFade` (`depth_fade.fxh`) decodes the frame's depth
@@ -705,10 +745,26 @@ impl H4Material {
         // which the engine sets per view and no level global answers.
         if level.is_some()
             && !globals.contains_key(H4_DEPTH_CONSTANTS)
-            && self.uniform_names().contains(&H4_DEPTH_CONSTANTS)
+            && (names.contains(&H4_DEPTH_CONSTANTS) || crate::app::model_preview::next::stages::executor::frame_caches_off("globals") && self.uniform_names().contains(&H4_DEPTH_CONSTANTS))
             && let Some(constants) = h4_depth_constants(view)
         {
             globals.insert(H4_DEPTH_CONSTANTS.to_owned(), Gen3Value::Floats(constants));
+        }
+        // The view's atmosphere is what `render_transparents` submits
+        // (`submit_default_atmosphere(…, 0)`) and its fog table is drawn just
+        // before that stage: a level draw elsewhere reads none. The fog
+        // flag is kept whether or not the block reads it: the blend
+        // constant follows it (`submit_values`).
+        if let Some(level) = &level {
+            let fogged = draw.stage == H4_DEPTH_READ_STAGE && matches!(level.global(ATMOSPHERE_ON, view, instance), Some(Gen3Value::Integer(1)));
+            if !fogged {
+                for (name, value) in globals.iter_mut() {
+                    if let Some(off) = super::level_frame::H4ViewAtmosphere::off_value(name) {
+                        *value = off;
+                    }
+                }
+            }
+            globals.insert(ATMOSPHERE_ON.to_owned(), Gen3Value::Integer(i32::from(fogged)));
         }
         Arc::new(H4ObjectValues {
             view_projection,
@@ -732,13 +788,23 @@ impl H4Material {
         let Some(submit) = self.gen3.h4() else { return Gen3Values::new() };
         let object = DrawnObject { values: values.functions.as_ref(), time: values.time, owner: values.owner };
         let mut drawn = submit.draw_values(draw, &object, values.hologram_node);
+        // With the view's fog on, `set_alpha_blend_mode` sets the fogged
+        // blend constant (y 0 under the additive states: no inscatter).
+        if matches!(values.globals.get(ATMOSPHERE_ON), Some(Gen3Value::Integer(1))) {
+            let constant = Gen3Value::Floats(blend_constant_in_view(submit.blend_state(draw), true));
+            for name in ["ps_material_blend_constant", "vs_material_blend_constant"] {
+                drawn.insert(name.to_owned(), constant.clone());
+            }
+        }
         let count = if values.owner == 0 { values.change_color_count } else { 0 };
         drawn.insert("ps_material_object_parameters".to_owned(), Gen3Value::FloatArray(object_parameters(values.change_colors, count)));
         drawn
     }
 
     /// `block` as this material fills it for `values` (see the module doc).
-    fn block_bytes(&self, block: &UniformBlock, draw: H4Draw, values: &H4ObjectValues, map: Option<&[usize]>) -> Vec<u8> {
+    /// `lazy`: a level draw's globals asked for member by member
+    /// ([`LazyGlobals`]) after `values.globals`.
+    fn block_bytes(&self, block: &UniformBlock, draw: H4Draw, values: &H4ObjectValues, map: Option<&[usize]>, lazy: Option<&LazyGlobals<'_>>) -> Vec<u8> {
         let mut bytes = vec![0u8; block.size as usize];
         let drawn = self.submit_values(draw, values);
         for member in &block.members {
@@ -759,7 +825,15 @@ impl H4Material {
                     write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::FloatArray(rows)));
                 }
                 name => {
-                    let value = values.globals.get(name).or_else(|| drawn.get(name)).or_else(|| self.gen3.values.get(name));
+                    let asked;
+                    let global = match values.globals.get(name) {
+                        Some(found) => Some(found),
+                        None => {
+                            asked = lazy.and_then(|lazy| lazy.get(name));
+                            asked.as_ref()
+                        }
+                    };
+                    let value = global.or_else(|| drawn.get(name)).or_else(|| self.gen3.values.get(name));
                     match value {
                         Some(Gen3Value::FloatArray(rows)) if member.ty == ValueType::Mat4x3 => write_mat4x3(&mut bytes, member, rows),
                         Some(value) => write_member(&mut bytes, member, &MemberValue::Value(value.clone())),
@@ -785,7 +859,7 @@ impl H4Material {
                 None => {
                     let frame = self.gen3.h4().and_then(|submit| submit.frame(&binding.name, &object));
                     let real = self.gen3.textures.iter().any(|texture| texture.uniform == binding.name) || matches!(binding.name.as_str(), "albedo_texture" | "ps_view_albedo" | "normal_texture" | "ps_view_normal");
-                    (bound_texture(&self.gen3, &binding.name, binding.kind, frame), real)
+                    (self.bound_texture(&binding.name, binding.kind, frame), real)
                 }
             })
             .collect();
@@ -799,6 +873,15 @@ impl H4Material {
             .collect()
     }
 
+    /// [`bound_texture`] of this material, kept once made.
+    fn bound_texture(&self, name: &str, kind: InterfaceTextureKind, frame: Option<usize>) -> BoundTexture {
+        if crate::app::model_preview::next::stages::executor::frame_caches_off("bound") {
+            return bound_texture(&self.gen3, name, kind, frame);
+        }
+        let generation = crate::app::model_preview::gen3::materials::stored_blocks_generation();
+        self.bound.get_or_make((name.to_owned(), kind, frame), generation, || bound_texture(&self.gen3, name, kind, frame))
+    }
+
     fn entry_pass(&self, entry: EntryName, vertex: Option<VertexKind>) -> Option<&EntryPass> {
         let exact = vertex.and_then(|vertex| self.passes.iter().find(|pass| pass.entry == entry && pass.vertex == vertex));
         exact.or_else(|| self.passes.iter().find(|pass| pass.entry == entry))
@@ -808,6 +891,38 @@ impl H4Material {
     /// otherwise.
     fn drawn_pass(&self, entry: EntryName, draw: &DrawContext<'_>) -> Option<&EntryPass> {
         self.passes.iter().find(|pass| pass.entry == entry && pass.pass.vertex == draw.pass.vertex).or_else(|| self.entry_pass(entry, None))
+    }
+}
+
+/// A level draw's globals, asked for one member at a time: what
+/// [`H4Material::draw_values`] gathers for the names it is given, the same
+/// value for each (the level's, `psDepthConstants` from the view where the
+/// level has none, an atmosphere value switched off outside the fogged
+/// stage).
+pub(super) struct LazyGlobals<'a> {
+    level: &'a dyn H4LevelGlobals,
+    view: &'a View,
+    instance: Option<&'a Instance>,
+    fogged: bool,
+}
+
+impl LazyGlobals<'_> {
+    fn get(&self, name: &str) -> Option<Gen3Value> {
+        if name == ATMOSPHERE_ON {
+            // In the values themselves.
+            return None;
+        }
+        let mut value = self.level.global(name, self.view, self.instance);
+        if value.is_none() && name == H4_DEPTH_CONSTANTS {
+            value = h4_depth_constants(self.view).map(Gen3Value::Floats);
+        }
+        if !self.fogged
+            && value.is_some()
+            && let Some(off) = super::level_frame::H4ViewAtmosphere::off_value(name)
+        {
+            value = Some(off);
+        }
+        value
     }
 }
 
@@ -878,6 +993,10 @@ pub const H4_DEPTH_CONSTANTS: &str = "psDepthConstants";
 /// `srf_plasma`, `srf_env_distancefade*`) are blended.
 pub const H4_DEPTH_READ_STAGE: &str = "transparents";
 
+/// The engine's fog flag for single-pass and particle draws
+/// (`s_atmosphere_fog_enable`): 1 where the view's atmosphere is on.
+const ATMOSPHERE_ON: &str = "s_atmosphere_fog_enable";
+
 /// `psDepthConstants` for `view`: `ComputeDepthFade` reads the scene's
 /// distance as `1 / ((x + y) − y·d)` from the depth `d` at pixel `vPos ·
 /// z`, so `y = −b`, `x = a + b` of [`direct_depth_decode`] and `z` 1 (whole
@@ -934,7 +1053,8 @@ impl MaterialPasses for H4Material {
         let Some(pass) = self.drawn_pass(entry, draw) else { return Vec::new() };
         let level = self.level.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let instance = draw.scene.instances.get(draw.instance as usize);
-        let mut textures = self.pass_textures(&pass.interface, &self.draw_values(draw), level.as_deref(), instance);
+        // The textures read no global (`pass_textures`): none looked up.
+        let mut textures = self.pass_textures(&pass.interface, &self.draw_values(draw, &[]), level.as_deref(), instance);
         let level_draw = level.is_some() && self.object.lock().unwrap_or_else(PoisonError::into_inner).is_none();
         if level_draw && draw.stage == H4_DEPTH_READ_STAGE && h4_depth_constants(draw.view).is_some() {
             bind_depth_sampler(&pass.interface, &mut textures);
@@ -947,7 +1067,19 @@ impl MaterialPasses for H4Material {
         let Some(block) = pass.interface.block.as_ref() else { return Vec::new() };
         let maps = self.node_maps.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let map = maps.as_deref().and_then(|maps| maps.get(&(draw.mesh.0, draw.part)));
-        self.block_bytes(block, pass.draw, &self.draw_values(draw), map.map(|map| &map[..]))
+        let level = self.level.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let level_draw = level.is_some() && self.object.lock().unwrap_or_else(PoisonError::into_inner).is_none();
+        if level_draw && !crate::app::model_preview::next::stages::executor::frame_caches_off("globals") {
+            // FRAME-PERF: the level's globals asked for each member as it is
+            // written, not gathered into a map first; the values carry the
+            // fog flag alone (`submit_values` reads it).
+            let values = self.draw_values(draw, &[]);
+            let fogged = matches!(values.globals.get(ATMOSPHERE_ON), Some(Gen3Value::Integer(1)));
+            let lazy = level.as_deref().map(|level| LazyGlobals { level, view: draw.view, instance: draw.scene.instances.get(draw.instance as usize), fogged });
+            return self.block_bytes(block, pass.draw, &values, map.map(|map| &map[..]), lazy.as_ref());
+        }
+        let names: Vec<&str> = block.members.iter().map(|member| member.name.as_str()).collect();
+        self.block_bytes(block, pass.draw, &self.draw_values(draw, &names), map.map(|map| &map[..]), None)
     }
 
     fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
@@ -971,6 +1103,45 @@ pub fn lit_bsp(instance: Option<&Instance>) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A bound texture kept by `H4Material`'s memo follows the stored
+    /// blocks registered for its image: bound before the image's blocks
+    /// are registered, it is the decode; the next frame, after they are,
+    /// it is the blocks. The control: the same memo held at its first
+    /// generation (not validated) keeps the decode.
+    #[test]
+    fn a_kept_binding_follows_the_stored_blocks_registered_for_its_image() {
+        use crate::app::model_preview::common::image::{Image, ImageTexels};
+        use crate::app::model_preview::gen3::materials::{BlocksView, StoredBlocks, register_stored_blocks, stored_blocks_generation};
+        use crate::app::model_preview::next::games::halo3::materials::stored_blocks_texture;
+        let image = Arc::new(Image::volume_of(1, 1, 1, vec![0; 4]));
+        let bind = || stored_blocks_texture(&image, ImageTexels::Linear, true).map(|(key, _)| key);
+        let memo: GenerationMemo<&str, Option<crate::app::model_preview::next::cache::textures::TextureKey>> = GenerationMemo::default();
+        let unvalidated: GenerationMemo<&str, Option<crate::app::model_preview::next::cache::textures::TextureKey>> = GenerationMemo::default();
+        let first = stored_blocks_generation();
+        assert_eq!(memo.get_or_make("map", first, bind), None, "frame 1: no blocks, the decode");
+        assert_eq!(unvalidated.get_or_make("map", first, bind), None);
+        let blocks = StoredBlocks {
+            source: crate::core::source::TagSource::SingleFile { path: std::path::PathBuf::from("t") },
+            path: "t".to_owned(),
+            index: 0,
+            format: blam_tags::bitmap::BitmapFormat::A8r8g8b8,
+            cube: false,
+            depth: Some(1),
+            array: None,
+            width: 1,
+            height: 1,
+            mips: 1,
+            order: blam_tags::bitmap::SubresourceOrder::ChainMajor,
+            view: BlocksView::Native { srgb: false },
+        };
+        register_stored_blocks(&image, Arc::new(blocks));
+        let second = stored_blocks_generation();
+        assert_ne!(first, second, "registering moves the generation");
+        let now = memo.get_or_make("map", second, bind);
+        assert!(now.as_ref().is_some_and(|key| key.tag.starts_with("<blocks")), "frame 2: the blocks ({now:?})");
+        assert_eq!(unvalidated.get_or_make("map", first, bind), None, "control: held at its first generation, the decode stays");
+    }
 
     /// A binormal on `N × T`'s side keeps +1, a mirrored one −1: the GL
     /// patch's sign.

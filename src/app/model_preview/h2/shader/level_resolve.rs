@@ -97,6 +97,10 @@ pub(in crate::app::model_preview) enum H2LevelUse {
     Object,
     /// A sky's part: render layer 15 alone (1-h2-level §4.3).
     Sky,
+    /// A model's `hologram shader` laid over every section of an object in
+    /// a hologram group (H2-HOLO): its template layer `hologram` alone,
+    /// which only `render_hologram_group` draws (render layer 21).
+    Hologram,
     /// A part a dynamic light reaches (W9d, `rasterizer_render_light` M
     /// `0x6B9840`): render layer 12 (`lightaccum diffuse`, template layer
     /// `diffuse`) of the light's `diffuse contrast` (0 default, 1 high, 2
@@ -139,6 +143,8 @@ impl H2LevelUse {
                 Dx9Layer::Transparent,
             ],
             Self::Sky => &[Dx9Layer::Transparent],
+            // `render_hologram_group`'s last layer (render layer 21).
+            Self::Hologram => &[Dx9Layer::Hologram],
             Self::Light { contrast } => match contrast {
                 1 => &[Dx9Layer::LightAlbedo, Dx9Layer::LightDiffuseHigh],
                 2 => &[Dx9Layer::LightAlbedo, Dx9Layer::LightDiffuseLow],
@@ -509,7 +515,7 @@ impl H2LevelResolver {
             let frames: Vec<(Arc<Image>, Option<Arc<[Image]>>)> = (0..count)
                 .filter_map(|index| {
                     let image = Arc::new(decode_image(&self.reader, path, kind, index)?);
-                    let mips = crate::app::model_preview::materials::stored_levels(&image).unwrap_or_else(|| crate::app::model_preview::materials::bitmap_stored_levels(&tag, index, &image));
+                    let mips = crate::app::model_preview::materials::stored_levels(&image).unwrap_or_else(|| crate::app::model_preview::materials::bitmap_stored_levels_lazy(&self.reader.source, path, &tag, index, &image));
                     Some((image, Some(mips)))
                 })
                 .collect();
@@ -1012,6 +1018,73 @@ mod tests {
         }
         let structure = resolver.shader(shader, H2LevelUse::Structure, H2LightmapMode::PerPixel);
         assert!(!structure.passes.iter().any(|p| p.layer == Dx9Layer::Prt));
+    }
+
+    /// F15 H2-BRIDGE (05a's bridge, "too bright"), the kit: what the game
+    /// defines of the bridge's two object passes. `prt_simple`'s vertex
+    /// shader scales the transfer by `PRT_SCALE` = `c[18 + 3].x`, the
+    /// pass's `vs constants[2]` (`prt_diffuse_scale`, bank Cn, register 3,
+    /// mask `x (value)`), which `delta_bridge` sets to 0.6. Control: the
+    /// template's and the pass's default is 1. `default_texture_zwrite`'s
+    /// texaccum is `2 · base · detail · diffuse_color`, so both maps must
+    /// decode (a unit without its image draws white): the base map's
+    /// stored DXT5 colour averages (0.338, 0.327, 0.292) and the detail map
+    /// (`metal_crackle`, DXT1) about 0.5. Control: white reads 1.
+    #[test]
+    fn kit_05a_bridge_passes_carry_the_shaders_values() {
+        use crate::app::model_preview::dx9::passes::Dx9TextureSource;
+        use crate::app::model_preview::harness::kit::kit_source;
+        use crate::core::game::GameId;
+        let Some(source) = kit_source(GameId::Halo2) else {
+            eprintln!("kit_05a_bridge_passes_carry_the_shaders_values: kit skipped (no Halo 2 kit)");
+            return;
+        };
+        let mut resolver = H2LevelResolver::new(&source);
+        let shader = "scenarios\\objects\\solo\\deltatemple\\bridge\\shaders\\delta_bridge";
+        let object = resolver.shader(shader, H2LevelUse::Object, H2LightmapMode::Dynamic);
+        eprintln!("delta_bridge layers {:?} notes {:?}", object.passes.iter().map(|p| p.layer).collect::<Vec<_>>(), object.notes);
+        let prt = object.passes.iter().find(|p| p.layer == Dx9Layer::Prt).expect("a PRT pass");
+        eprintln!("prt rows {:?} constants {:?}", prt.pass.texture_rows, prt.pass.constants);
+        for unit in &prt.pass.textures {
+            let what = match &unit.source {
+                Dx9TextureSource::Image(Some(image)) => match &**image {
+                    crate::app::model_preview::common::image::Image::Cube { size, faces } => {
+                        let texels = faces.iter().map(|f| f.len() / 4).sum::<usize>().max(1);
+                        let sum: [f32; 4] = std::array::from_fn(|c| faces.iter().flat_map(|f| f.chunks_exact(4).map(move |t| f32::from(t[c]))).sum::<f32>() / texels as f32 / 255.0);
+                        format!("cube {size} mean {sum:?}")
+                    }
+                    crate::app::model_preview::common::image::Image::Flat(flat) => format!("flat {}x{}", flat.width, flat.height),
+                    crate::app::model_preview::common::image::Image::Volume { .. } => "volume".to_owned(),
+                },
+                other => format!("{other:?}"),
+            };
+            eprintln!("prt unit {} {:?}: {what}", unit.slot, unit.kind);
+        }
+        assert!((prt.pass.texture_rows[3][0] - 0.6).abs() < 1e-6, "PRT_SCALE is the shader's prt_diffuse_scale: {:?}", prt.pass.texture_rows[3]);
+        assert!((prt.pass.texture_rows[3][0] - 1.0).abs() > 0.1, "control: not the template's default");
+        let mean = |image: &crate::app::model_preview::common::image::Image| -> [f32; 3] {
+            let crate::app::model_preview::common::image::Image::Flat(flat) = image else { panic!("a 2D map") };
+            let texels = flat.rgba.len() / 4;
+            std::array::from_fn(|c| flat.rgba.chunks_exact(4).map(|t| f32::from(t[c])).sum::<f32>() / texels as f32 / 255.0)
+        };
+        let texaccum = object.passes.iter().find(|p| p.layer == Dx9Layer::Texaccum).expect("a texaccum pass");
+        eprintln!("texaccum stage {:?} rows {:?} constants {:?}", texaccum.pass.stage, texaccum.pass.texture_rows, texaccum.pass.constants);
+        let means: Vec<[f32; 3]> = texaccum
+            .pass
+            .textures
+            .iter()
+            .map(|unit| match &unit.source {
+                Dx9TextureSource::Image(Some(image)) => mean(image),
+                other => panic!("texaccum unit {} has no image: {other:?}", unit.slot),
+            })
+            .collect();
+        eprintln!("texaccum unit means {means:?}");
+        let [base, detail] = means[..] else { panic!("two units: {means:?}") };
+        for (got, want) in base.iter().zip([0.338, 0.327, 0.292]) {
+            assert!((got - want).abs() < 0.03, "base map {base:?}");
+        }
+        assert!(detail.iter().all(|c| (c - 0.5).abs() < 0.06), "detail map {detail:?}");
+        assert!(detail.iter().all(|c| (c - 1.0).abs() > 0.3), "control: not a white placeholder");
     }
 
     #[test]

@@ -45,8 +45,16 @@
 //! The pixel stage rebuilds the world point from the pixel and the depth
 //! through the matrix in the constants' first four registers. The GL
 //! preview's (`screen_to_relative_world`) is GL's: y up, depth `2z − 1`.
-//! Here it is wgpu's: y down (`1 − 2y/h`) and the level view's direct
-//! reversed depth (`z` as stored).
+//! Here it is the level picture's: every gen3+ stage turns its clip y
+//! (`patch_stage`, B-2's convention, as Reach's `view_xform_inverse` and
+//! the objects' `object_pixel_to_relative_world` read it), so pixel row `y`
+//! holds clip `y / w = 2y/h − 1`; and the level view's direct reversed depth
+//! (`z` as stored). Read unturned (`1 − 2y/h`), each pixel took the depth of
+//! its own row and the direction of the mirrored row: points behind a spot
+//! were rebuilt inside its cone and read its shadow map wherever the
+//! mirrored ray fell (H4-LSHAPE, z11_valhalla's entrance light: bright
+//! blocks with straight edges on the floor decals and lower walls that
+//! moved with the camera).
 
 use std::sync::Arc;
 
@@ -207,12 +215,20 @@ impl H4Gobo {
 }
 
 /// The matrix taking `(pixel x, pixel y, stored depth, 1)` to the world less
-/// `origin`, under wgpu's conventions (see the module doc). `view_projection`
-/// is the level view's (columns, as `View::view_projection` gives them).
+/// `origin`, for the level picture's turned rows (see the module doc).
+/// `view_projection` is the level view's (columns, as
+/// `View::view_projection` gives them).
 pub fn wgpu_pixel_to_relative_world(view_projection: &[[f32; 4]; 4], size: [u32; 2], origin: [f32; 3]) -> Option<Rows<4>> {
+    pixel_to_relative_world(view_projection, size, origin, true)
+}
+
+/// [`wgpu_pixel_to_relative_world`], or with `turned` false the defect's
+/// unturned rows (`1 − 2y/h`): the gates' control only.
+pub fn pixel_to_relative_world(view_projection: &[[f32; 4]; 4], size: [u32; 2], origin: [f32; 3], turned: bool) -> Option<Rows<4>> {
     let clip: Rows<4> = std::array::from_fn(|row| std::array::from_fn(|column| view_projection[column][row]));
     let [width, height] = size.map(|side| side.max(1) as f32);
-    let pixel_to_ndc: Rows<4> = [[2.0 / width, 0.0, 0.0, -1.0], [0.0, -2.0 / height, 0.0, 1.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+    let rows = if turned { [0.0, 2.0 / height, 0.0, -1.0] } else { [0.0, -2.0 / height, 0.0, 1.0] };
+    let pixel_to_ndc: Rows<4> = [[2.0 / width, 0.0, 0.0, -1.0], rows, [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
     let [x, y, z] = origin;
     let translate: Rows<4> = [[1.0, 0.0, 0.0, -x], [0.0, 1.0, 0.0, -y], [0.0, 0.0, 1.0, -z], [0.0, 0.0, 0.0, 1.0]];
     Some(rows_product(translate, rows_product(rows4_inverse(&clip)?, pixel_to_ndc)))
@@ -264,20 +280,24 @@ pub fn light_sampler_group(name: &str) -> u32 {
 pub fn light_pixel_stage(shaders: &mut H4Shaders, reader_source: &crate::core::source::TagSource, index: usize, technique: usize) -> Result<(ShaderStage, Arc<WgpuInterface>), String> {
     let reader = crate::app::model_preview::load::TagReader::new(reader_source);
     let path = h4_explicit_path(&reader, index, ExplicitStage::Pixel)?;
-    let program = shaders.program(&path)?;
-    let found = program.techniques.get(technique).ok_or_else(|| format!("{path}: no technique {technique}"))?;
-    let (_, passes) = found.passes.iter().find(|(name, _)| &**name == "tiny_position").ok_or_else(|| format!("{path}: no tiny_position pass"))?;
-    let shader = passes.iter().find(|shader| &*shader.stage == "ps").ok_or_else(|| format!("{path}: no pixel shader"))?;
-    // Textures share sampler slots: the G-buffer and depth (point,
-    // clamped), and the rest, which bind white; so a pass binds ≤ 16.
-    let first = translate(&program, &shader.function, Stage::Pixel, &TranslateOptions { arguments: &shader.arguments, backend: Backend::Wgpu450, ..TranslateOptions::default() })?;
-    let groups: Vec<(String, u32)> = first
-        .textures
-        .iter()
-        .map(|(name, _)| (name.clone(), light_sampler_group(name)))
-        .collect();
-    let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
-    let translated = translate(&program, &shader.function, Stage::Pixel, &TranslateOptions { arguments: &shader.arguments, backend: Backend::Wgpu450, sampler_states: &states, ..TranslateOptions::default() })?;
+    // Kept on disk between runs (TAG-LOAD step 3): read back, the shader is
+    // not parsed.
+    let translated = shaders.kept(&[&path], &format!("light pixel|{technique}"), |shaders| {
+        let program = shaders.program(&path)?;
+        let found = program.techniques.get(technique).ok_or_else(|| format!("{path}: no technique {technique}"))?;
+        let (_, passes) = found.passes.iter().find(|(name, _)| &**name == "tiny_position").ok_or_else(|| format!("{path}: no tiny_position pass"))?;
+        let shader = passes.iter().find(|shader| &*shader.stage == "ps").ok_or_else(|| format!("{path}: no pixel shader"))?;
+        // Textures share sampler slots: the G-buffer and depth (point,
+        // clamped), and the rest, which bind white; so a pass binds ≤ 16.
+        let first = translate(&program, &shader.function, Stage::Pixel, &TranslateOptions { arguments: &shader.arguments, backend: Backend::Wgpu450, ..TranslateOptions::default() })?;
+        let groups: Vec<(String, u32)> = first
+            .textures
+            .iter()
+            .map(|(name, _)| (name.clone(), light_sampler_group(name)))
+            .collect();
+        let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
+        translate(&program, &shader.function, Stage::Pixel, &TranslateOptions { arguments: &shader.arguments, backend: Backend::Wgpu450, sampler_states: &states, ..TranslateOptions::default() })
+    })?;
     let interface = translated.interface.clone().ok_or("a pass without an interface")?;
     let text = patch_stage(&translated.source, Stage::Pixel, DepthConvention::Direct)?;
     let stage = ShaderStage { label: "halo4 screen light", source: StageSource::Glsl { source: Arc::from(text), fragment: true }, entry: "main".to_owned() };
@@ -297,6 +317,12 @@ pub struct H4ScreenLight {
     gobo: Option<H4Gobo>,
     /// A shadowed spot's map (read when the technique has the shadow bit).
     shadow: Option<super::light_shadows::H4LightShadow>,
+    /// Set, the pixel matrix reads the rows unturned (the H4-LSHAPE
+    /// defect): the gates' control only.
+    unturned: Arc<std::sync::atomic::AtomicBool>,
+    /// An effect's cheap light's camera fades (`h4::lights::cheap_light_fade`),
+    /// applied to its colour per view; `None` for every other light.
+    fades: Option<[f32; 3]>,
 }
 
 impl H4ScreenLight {
@@ -308,7 +334,7 @@ impl H4ScreenLight {
         let vertex = light_vertex_stage();
         let subtract = !light.color.iter().any(|channel| *channel > 0.0);
         let pass = PassRef { vertex: vertex.id(), fragment: Some(fragment.id()), layout: screen_layout().id(), interface: Some(interface.clone()), state: light_state(subtract) };
-        Ok(Self { light, vertex, fragment, pass, interface, exposure: Arc::new(H4Exposure::preview()), gobo: None, shadow: None })
+        Ok(Self { light, vertex, fragment, pass, interface, exposure: Arc::new(H4Exposure::preview()), gobo: None, shadow: None, unturned: Arc::default(), fades: None })
     }
 
     /// A light with stand-in stages and no interface (no kit): for tests of
@@ -323,7 +349,7 @@ impl H4ScreenLight {
         };
         let interface = Arc::new(WgpuInterface::default());
         let pass = PassRef { vertex: vertex.id(), fragment: Some(fragment.id()), layout: screen_layout().id(), interface: Some(interface.clone()), state: light_state(false) };
-        Self { light, vertex, fragment, pass, interface, exposure: Arc::new(H4Exposure::preview()), gobo: None, shadow: None }
+        Self { light, vertex, fragment, pass, interface, exposure: Arc::new(H4Exposure::preview()), gobo: None, shadow: None, unturned: Arc::default(), fades: None }
     }
 
     /// The light reading `shadow`'s map (its technique must carry the
@@ -356,6 +382,33 @@ impl H4ScreenLight {
         self.gobo.as_ref()
     }
 
+    /// The light sharing `unturned` (see the field): a gate's switch.
+    #[must_use]
+    pub fn with_unturned_switch(mut self, unturned: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.unturned = unturned;
+        self
+    }
+
+    /// An effect's cheap light, faded from each view's camera by `fades`
+    /// (`EffectsSubmitCheapAttachment`, `h4::lights::cheap_light_fade`).
+    #[must_use]
+    pub fn with_cheap_fades(mut self, fades: [f32; 3]) -> Self {
+        self.fades = Some(fades);
+        self
+    }
+
+    /// The light as `view` draws it: an effect cheap light's colour faded by
+    /// its distance from the camera.
+    pub fn light_for(&self, eye: [f32; 3]) -> H4LitLight {
+        let mut light = self.light.clone();
+        if let Some(fades) = self.fades {
+            let distance = (0..3).map(|k| (light.position[k] - eye[k]).powi(2)).sum::<f32>().sqrt();
+            let fade = crate::app::model_preview::h4::lights::cheap_light_fade(fades, distance);
+            light.color = light.color.map(|channel| channel * fade);
+        }
+        light
+    }
+
     /// The light reading the level's shared view exposure.
     #[must_use]
     pub fn with_exposure(mut self, exposure: Arc<H4Exposure>) -> Self {
@@ -376,8 +429,10 @@ impl H4ScreenLight {
         let row = |r: usize| [view.view[0][r], view.view[1][r], view.view[2][r]];
         let (_, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
         let exposure = self.exposure.dark_exposure();
-        let constants = wgpu_pixel_to_relative_world(&vp, view.size, self.light.position).map(|matrix| {
-            let mut constants = self.light.constants(&matrix, view.position, exposure);
+        let turned = !self.unturned.load(std::sync::atomic::Ordering::Relaxed);
+        let light = self.light_for(view.position);
+        let constants = pixel_to_relative_world(&vp, view.size, light.position, turned).map(|matrix| {
+            let mut constants = light.constants(&matrix, view.position, exposure);
             if let Some(gobo) = &self.gobo {
                 constants[7..10].copy_from_slice(&gobo.rows);
             }
@@ -482,6 +537,20 @@ impl MaterialPasses for H4ScreenLight {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An effect cheap light's colour fades per view by its distance from
+    /// the camera; the control: the same light without fades keeps its
+    /// colour at every eye.
+    #[test]
+    fn effect_cheap_lights_fade_per_view() {
+        let lit = H4LitLight { physical: false, spot: false, specular: 0.0, diffuse: 1.0, position: [0.0; 3], forward: [1.0, 0.0, 0.0], up: [0.0, 0.0, 1.0], color: [2.0, 1.0, 0.5], start: 1.0, end: 5.0, outer: 6.3, inner: 6.3 };
+        let faded = H4ScreenLight::for_tests(lit.clone()).with_cheap_fades([0.0, 8.0, 10.0]);
+        assert_eq!(faded.light_for([1.0, 0.0, 0.0]).color, [2.0, 1.0, 0.5]);
+        assert_eq!(faded.light_for([9.0, 0.0, 0.0]).color, [1.0, 0.5, 0.25]);
+        assert_eq!(faded.light_for([12.0, 0.0, 0.0]).color, [0.0; 3]);
+        let plain = H4ScreenLight::for_tests(lit);
+        assert_eq!(plain.light_for([12.0, 0.0, 0.0]).color, [2.0, 1.0, 0.5], "the control");
+    }
     use blam_sim::structures::structure_lighting_info_halo4::Halo4LightDefinition;
 
     fn dynamic(screen_space: bool, colour: [f32; 3], light_type: Halo4LightType) -> Halo4DynamicLight {
@@ -606,27 +675,43 @@ mod tests {
         assert!(v[0].abs() < 1e-6 && (v[1] - 1.0).abs() < 1e-6 && v[2].abs() < 1e-6, "{v:?}");
     }
 
-    /// The pixel matrix inverts the view: the screen centre at a stored depth
-    /// maps back onto the view axis, and wgpu's y runs down (the control: the
-    /// top row of pixels lies above the eye, where GL's matrix would put it
-    /// below).
+    /// The pixel matrix inverts the level picture's projection: a world
+    /// point drawn through the view (clip y turned, as `patch_stage` turns
+    /// every gen3+ stage's, then wgpu's viewport) lands at a pixel and
+    /// stored depth the matrix takes back to the point less the origin, so
+    /// pixel row 0 lies below the view axis (the picture is drawn upside
+    /// down). The control: the unturned rows (the H4-LSHAPE defect) rebuild
+    /// the point mirrored, off by metres, and put row 0 above the axis.
     #[test]
-    fn the_pixel_matrix_follows_wgpu_conventions() {
+    fn the_pixel_matrix_inverts_the_turned_picture() {
         let camera = crate::app::model_preview::next::camera::FreeCamera { fov_y: 1.0, ..Default::default() };
         let view = camera.view([200, 100]);
         let vp = view.view_projection();
-        let origin = view.position;
-        let matrix = wgpu_pixel_to_relative_world(&vp, view.size, origin).unwrap();
-        let apply = |p: [f32; 4]| -> [f32; 3] {
-            let out: [f32; 4] = std::array::from_fn(|r| (0..4).map(|c| matrix[r][c] * p[c]).sum());
-            [out[0] / out[3], out[1] / out[3], out[2] / out[3]]
-        };
-        let centre = apply([100.0, 50.0, 0.5, 1.0]);
-        let length = (centre[0] * centre[0] + centre[1] * centre[1] + centre[2] * centre[2]).sqrt();
-        let along = (centre[0] * view.forward[0] + centre[1] * view.forward[1] + centre[2] * view.forward[2]) / length;
-        assert!(along > 0.999, "the centre lies ahead: {centre:?}");
-        let top = apply([100.0, 0.5, 0.5, 1.0]);
+        let origin = [view.position[0] + 0.5, view.position[1] - 0.25, view.position[2] + 1.0];
         let up = [view.view[0][1], view.view[1][1], view.view[2][1]];
-        assert!(top[0] * up[0] + top[1] * up[1] + top[2] * up[2] > 0.0, "pixel row 0 is above the axis");
+        let right = [view.view[0][0], view.view[1][0], view.view[2][0]];
+        // A point ahead, up and to the right of the axis.
+        let p: [f32; 3] = std::array::from_fn(|k| view.position[k] + 6.0 * view.forward[k] + 1.5 * up[k] + 0.7 * right[k]);
+        let clip: [f32; 4] = std::array::from_fn(|r| vp[0][r] * p[0] + vp[1][r] * p[1] + vp[2][r] * p[2] + vp[3][r]);
+        let (x, y, z, w) = (clip[0], -clip[1], clip[2], clip[3]);
+        let [width, height] = view.size.map(|side| side as f32);
+        let pixel = [(x / w + 1.0) * 0.5 * width, (1.0 - y / w) * 0.5 * height, z / w];
+        assert!(pixel[1] > 0.5 * height, "a point above the axis is drawn in the lower half: {pixel:?}");
+        let back = |m: &Rows<4>, q: [f32; 3]| -> [f32; 3] {
+            let h: [f32; 4] = std::array::from_fn(|r| m[r][0] * q[0] + m[r][1] * q[1] + m[r][2] * q[2] + m[r][3]);
+            [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+        };
+        let wanted: [f32; 3] = std::array::from_fn(|k| p[k] - origin[k]);
+        let found = back(&wgpu_pixel_to_relative_world(&vp, view.size, origin).unwrap(), pixel);
+        assert!(found.iter().zip(wanted).all(|(a, b)| (a - b).abs() < 1e-3), "{found:?} {wanted:?}");
+        let unturned = pixel_to_relative_world(&vp, view.size, origin, false).unwrap();
+        let mirrored = back(&unturned, pixel);
+        let miss = mirrored.iter().zip(wanted).map(|(a, b)| (a - b) * (a - b)).sum::<f32>().sqrt();
+        assert!(miss > 2.0, "the unturned rows must miss the point: {mirrored:?} {wanted:?}");
+        // Row 0 at a stored depth: below the axis turned, above it unturned.
+        let top = back(&wgpu_pixel_to_relative_world(&vp, view.size, view.position).unwrap(), [100.0, 0.5, 0.5]);
+        assert!(top[0] * up[0] + top[1] * up[1] + top[2] * up[2] < 0.0, "pixel row 0 is below the axis: {top:?}");
+        let top = back(&pixel_to_relative_world(&vp, view.size, view.position, false).unwrap(), [100.0, 0.5, 0.5]);
+        assert!(top[0] * up[0] + top[1] * up[1] + top[2] * up[2] > 0.0, "the control reads row 0 above the axis: {top:?}");
     }
 }

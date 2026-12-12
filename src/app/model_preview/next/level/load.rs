@@ -73,6 +73,8 @@ pub struct LoadedLevel {
     /// The kit it was read from: a single-object rebuild (P3-C/P3-F) reads
     /// the edited object's tags from it.
     pub source: LevelSource,
+    /// What the load's parsed-program memo did (LOAD-PERF C).
+    pub(in crate::app::model_preview) memo: crate::app::model_preview::common::program_memo::MemoStats,
 }
 
 /// What an ODST load keeps beyond Halo 3's assembly.
@@ -85,11 +87,23 @@ pub struct OdstLoaded {
 /// What a load sends back.
 pub type LevelLoadResult = Result<Arc<LoadedLevel>, String>;
 
-/// A load in flight.
+/// A load in flight. Dropped (its tab closed, or another load replaced
+/// it), the load stops at its next step and its result is dropped on the
+/// worker: nothing holds the level.
 pub struct LevelJob {
     rx: Mutex<Receiver<LevelLoadResult>>,
     pub selection: Option<BspSelection>,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
 }
+
+impl Drop for LevelJob {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// What a load stopped by its job's drop answers.
+pub const LOAD_CANCELLED: &str = "the level load was cancelled";
 
 impl LevelJob {
     /// The load's result, once it has come.
@@ -104,6 +118,14 @@ impl LevelJob {
 }
 
 static NEXT_LEVEL_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Whether a level load's materials bind from their parameters with no
+/// translation (LOAD-PERF E3, GL removal P4): on, unless
+/// `BABOON_LEVEL_REFLECTION=0` asks for the translated reflection (an A/B
+/// of one build).
+fn level_reflection_only() -> bool {
+    std::env::var("BABOON_LEVEL_REFLECTION").map_or(true, |v| v.trim() != "0")
+}
 
 /// Why a level didn't load, for the panel.
 pub fn describe_level_error(error: &LevelError) -> String {
@@ -120,9 +142,46 @@ pub fn load_level(request: LevelRequest) -> LevelLoadResult {
 /// [`load_level`] with the engine's creation options (the game-mode
 /// filter, not-automatically-created objects: `overlay::creation_options`).
 pub fn load_level_with(request: LevelRequest, creation: &CreationOptions) -> LevelLoadResult {
+    load_level_cancellable(request, creation, &std::sync::atomic::AtomicBool::new(false))
+}
+
+/// [`load_level_with`], stopping with [`LOAD_CANCELLED`] at the next step
+/// after `cancel` is set (each step itself runs to its end).
+pub fn load_level_cancellable(request: LevelRequest, creation: &CreationOptions, cancel: &std::sync::atomic::AtomicBool) -> LevelLoadResult {
+    load_level_cancellable_with(request, creation, cancel, Vec::new())
+}
+
+/// [`load_level_cancellable`] with the editor's copies of other tags,
+/// `(group, path, tag)` (the scenario's open resource tags, unsaved edits
+/// and all), read instead of their files.
+pub fn load_level_cancellable_with(request: LevelRequest, creation: &CreationOptions, cancel: &std::sync::atomic::AtomicBool, documents: Vec<(String, String, TagFile)>) -> LevelLoadResult {
+    // Every HLSL program the load parses is kept for the load's other
+    // readers (LOAD-PERF C), and its materials learn their values and
+    // textures from the wgpu translation alone (LOAD-PERF E).
+    // Each tag file the load reads is read and parsed once (TAG-LOAD step 2:
+    // the tag store, pinned for the load).
+    let (loaded, memo) = crate::core::source::store::scope(|| {
+        crate::app::model_preview::common::program_memo::with_level_memo(level_reflection_only(), || load_level_memoized(request, creation, cancel, documents))
+    });
+    loaded.map(|mut loaded| {
+        if let Some(level) = Arc::get_mut(&mut loaded) {
+            level.memo = memo;
+        }
+        loaded
+    })
+}
+
+fn load_level_memoized(request: LevelRequest, creation: &CreationOptions, cancel: &std::sync::atomic::AtomicBool, documents: Vec<(String, String, TagFile)>) -> LevelLoadResult {
+    let stopped = || -> Result<(), String> {
+        if cancel.load(Ordering::Relaxed) { Err(LOAD_CANCELLED.to_owned()) } else { Ok(()) }
+    };
+    stopped()?;
     let started = Instant::now();
     let LevelRequest { tags_root, game, definitions_root, scenario, document, selection } = request;
     let mut provider = SourceProvider::loose(&tags_root, game, &definitions_root);
+    for (group, path, tag) in documents {
+        provider = provider.with_document(&group, &path, tag);
+    }
     if let Some(document) = document {
         provider = provider.with_document("scenario", &scenario, document);
     }
@@ -130,6 +189,7 @@ pub fn load_level_with(request: LevelRequest, creation: &CreationOptions) -> Lev
     let mut level = level_load(&mut provider, &scenario, selection, creation)
         .map_err(|error| describe_level_error(&error))?;
     timings.step("engine level_load");
+    stopped()?;
     // The subject table as the engine merges the level (P1-E), for the
     // overlays and the P2 cards.
     let subjects = match blam_sim::scenario::scenario_subjects::read_subjects_merged(&mut provider, &scenario) {
@@ -148,6 +208,7 @@ pub fn load_level_with(request: LevelRequest, creation: &CreationOptions) -> Lev
         }
     };
     timings.step("AI shapes");
+    stopped()?;
     // The game frame's assembly (every builder: object lighting, decals,
     // decorators), materials and layers are read and translated here, on
     // the worker.
@@ -191,6 +252,7 @@ pub fn load_level_with(request: LevelRequest, creation: &CreationOptions) -> Lev
         timings.step("scene build and dressing");
         (assembly, scene, None)
     };
+    stopped()?;
     let spawn = first_player_spawn(&mut provider, &scenario);
     scene.walk = super::debug_frame::LevelWalk::with_doors(blam_sim::visibility::visibility_doors_level::level_doors(&level, &mut provider));
     timings.step("door state");
@@ -226,6 +288,7 @@ pub fn load_level_with(request: LevelRequest, creation: &CreationOptions) -> Lev
         subjects,
         ai_shapes,
         source,
+        memo: Default::default(),
     }))
 }
 
@@ -269,20 +332,49 @@ pub fn load_level_job(ctx: &egui::Context, request: LevelRequest) -> LevelJob {
 
 /// [`load_level_job`] with the engine's creation options.
 pub fn load_level_job_with(ctx: &egui::Context, request: LevelRequest, creation: CreationOptions) -> LevelJob {
+    load_level_job_with_documents(ctx, request, creation, Vec::new())
+}
+
+/// [`load_level_job_with`], reading the editor's copies of other tags
+/// ([`load_level_cancellable_with`]).
+pub fn load_level_job_with_documents(ctx: &egui::Context, request: LevelRequest, creation: CreationOptions, documents: Vec<(String, String, TagFile)>) -> LevelJob {
     let (tx, rx) = std::sync::mpsc::channel();
     let selection = request.selection;
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop = Arc::clone(&cancel);
     crate::app::shell::spawn_worker(
         &tx,
         ctx,
-        move || load_level_with(request, &creation),
+        move || load_level_cancellable_with(request, &creation, &stop, documents),
         |panic| Err(format!("the level load panicked: {panic}")),
     );
-    LevelJob { rx: Mutex::new(rx), selection }
+    LevelJob { rx: Mutex::new(rx), selection, cancel }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cancelled load stops before reading anything; the control, the
+    /// same request not cancelled, goes on to read (and fails on its
+    /// missing scenario with another error).
+    #[test]
+    fn a_cancelled_load_stops_before_it_reads() {
+        let request = LevelRequest {
+            tags_root: PathBuf::from("/nonexistent-kit/tags"),
+            game: GameId::Halo3,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: "levels\\multi\\nowhere\\nowhere".to_owned(),
+            document: None,
+            selection: None,
+        };
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        let stopped = load_level_cancellable(request.clone(), &CreationOptions::default(), &cancelled).err();
+        assert_eq!(stopped.as_deref(), Some(LOAD_CANCELLED));
+        let running = std::sync::atomic::AtomicBool::new(false);
+        let failed = load_level_cancellable(request, &CreationOptions::default(), &running).err();
+        assert!(failed.is_some_and(|why| why != LOAD_CANCELLED), "not cancelled: it reads, and finds no scenario");
+    }
 
     /// Guardian's level (Halo 3, Sapien's initial selection) loads from the
     /// kit and its scene names every mesh and instance it placed.
@@ -434,7 +526,10 @@ mod tests {
                 overlay: Default::default(),
                 scene_override: None,
                 label_probe: None,
+                warm: None,
+                gate: None,
             }),
+            owner: None,
         };
         // Pipelines build on workers, and a frame drawn while one builds
         // leaves its draws out: draw until a frame drew everything.
@@ -568,6 +663,187 @@ mod tests {
         level_gate(GameId::Halo2, "scenarios\\solo\\07a_highcharity\\07a_highcharity", "BLAM_TEST_H2EK", None, true);
     }
 
+    /// The user's split (build f15-2129): a30 (the CE kit) and 010_jungle
+    /// (the Halo 3 kit) drawn in one renderer on one device, both views
+    /// recorded on one encoder before one submit as egui records its paint
+    /// callbacks, frame after frame. Each view's picture is its picture
+    /// drawn alone, and no submit meets a validation error. The control:
+    /// each view drawn alone twice matches itself (the picture is still:
+    /// Halo 3's exposure meter, which moves every live frame, is held once
+    /// warm, and the held phase must not step it).
+    /// Before the fix both views wrote the uniform ring and the instance
+    /// records from offset 0 with `Queue::write_buffer` for one submit, so
+    /// the first drew with the second's, and the label read-back was mapped
+    /// under the second view's copy.
+    #[test]
+    fn two_games_in_one_frame_draw_as_each_alone() {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::gpu::with_error_scope;
+        use crate::app::model_preview::next::host::egui::{LevelFrame, ViewCallback, ViewportResources};
+        use crate::app::model_preview::next::host::viewport::OrbitCamera;
+        use crate::app::model_preview::next::level::debug_frame::{DebugColour, visible_level};
+        use crate::app::model_preview::next::level::scene_build::starting_camera;
+        use crate::app::model_preview::next::overlay::occlusion;
+        const SIZE: [u32; 2] = [640, 360];
+        let load = |game: GameId, var: &str, scenario: &str| -> Option<Arc<LoadedLevel>> {
+            let tags = crate::core::test_kits::kit_tags(game);
+            let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+            if !file.exists() {
+                crate::core::test_kits::skip_missing(var, &file);
+                return None;
+            }
+            let request = LevelRequest {
+                tags_root: tags,
+                game,
+                definitions_root: crate::core::bundled::locate_definitions_root(),
+                scenario: scenario.to_owned(),
+                document: None,
+                selection: Some(BspSelection::SingleBsp(0)),
+            };
+            Some(load_level(request).unwrap_or_else(|error| panic!("{scenario}: {error}")))
+        };
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("two games in one frame") else { return };
+        let Some(a30) = load(GameId::HaloCe, "BLAM_TEST_HCEEK", "levels\\a30\\a30") else { return };
+        let Some(jungle) = load(GameId::Halo3, "BLAM_TEST_H3EK", "levels\\solo\\010_jungle\\010_jungle") else { return };
+        let levels = [a30, jungle];
+        let mut resources = ViewportResources::new(gpu, wgpu::TextureFormat::Rgba8Unorm);
+        let ctx = eframe::egui::Context::default();
+        // Each view's parts: its level's game frame from its starting
+        // camera, with a label (so the label read-back runs, as in the app).
+        type Parts = (Arc<LoadedLevel>, FreeCamera, crate::app::model_preview::next::scene::VisibleSet, Option<Arc<occlusion::ProbeRequest>>, crate::app::model_preview::next::stages::FrameDesc);
+        let parts: Vec<Parts> = levels
+            .iter()
+            .enumerate()
+            .map(|(i, loaded)| {
+                let camera: FreeCamera = starting_camera(&loaded.scene.scene);
+                let mut state = blam_sim::visibility::visibility_collection::CameraClusterState::default();
+                let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, true, &mut state).visible;
+                let f = camera.forward();
+                let p = camera.position;
+                let ahead = [p.x + f[0] * 3.0, p.y + f[1] * 3.0, p.z + f[2] * 3.0];
+                let frame = crate::app::model_preview::next::overlay::FrameOverlay {
+                    out: crate::app::model_preview::next::overlay::OverlayOut {
+                        labels: vec![crate::app::model_preview::next::overlay::WorldLabel { at: ahead, text: "probe".to_owned(), colour: [255; 4], role: crate::app::model_preview::next::overlay::LabelRole::Name, subject: None }],
+                        ..Default::default()
+                    },
+                    see_through: false,
+                    labels: true,
+                };
+                let id = eframe::egui::Id::unique(("two games view", i));
+                let label_probe = occlusion::request(&ctx, id, &camera.view(SIZE), &frame);
+                assert!(label_probe.is_some(), "view {i} asks for its label's depth test");
+                (Arc::clone(loaded), camera, visible, label_probe, loaded.scene.frame(DebugColour::Game))
+            })
+            .collect();
+        let view_id = |i: usize| 100 + i as u64;
+        // Each level's scene at its moment, drawn in its place once the
+        // pictures are compared: a level drawn with an override does not
+        // step Halo 3's exposure meter (`ViewportResources::prepare`), so
+        // the exposure it settled at is held. Metered, the meter moves every
+        // frame (`ExposureMeter::update` blends toward its target without
+        // ever arriving, and how many read-backs have landed differs frame
+        // to frame), so one view drawn alone twice is two pictures: the
+        // game's adaptation, not a leak between views.
+        let held: Vec<Arc<crate::app::model_preview::next::scene::Scene>> =
+            parts.iter().map(|(loaded, ..)| Arc::new(crate::app::model_preview::next::level::debug_frame::scene_at(&loaded.scene.scene, 0.0))).collect();
+        let call = |i: usize, frame_nr: u64, metered: bool| {
+            let (loaded, camera, visible, label_probe, frame) = &parts[i];
+            ViewCallback {
+                view: view_id(i),
+                size_px: SIZE,
+                uniforms: OrbitCamera::default().uniforms(SIZE[0] as f32 / SIZE[1] as f32),
+                frame_nr,
+                level: Some(LevelFrame {
+                    scene: Arc::clone(&loaded.scene),
+                    frame: frame.clone(),
+                    visible: visible.clone(),
+                    camera: *camera,
+                    time: 0.0,
+                    overlay: Default::default(),
+                    scene_override: (!metered).then(|| Arc::clone(&held[i])),
+                    label_probe: label_probe.clone(),
+                    warm: None,
+                    gate: None,
+                }),
+                owner: Some(1 + i as u64),
+            }
+        };
+        let mut frame_nr = 0u64;
+        // One egui frame: `order`'s views prepared on one encoder, one
+        // submit; whether it met a validation error.
+        let mut run = |resources: &mut ViewportResources, order: &[usize], metered: bool| {
+            frame_nr += 1;
+            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("two games frame") });
+            let submitted = with_error_scope(gpu, || {
+                for &i in order {
+                    resources.prepare(&call(i, frame_nr, metered), &mut encoder);
+                }
+                gpu.queue.submit([encoder.finish()]);
+            });
+            gpu.wait_idle();
+            assert!(submitted.is_ok(), "frame {frame_nr} ({order:?}): {submitted:?}");
+            for &i in order {
+                assert!(resources.level_failure_of(view_id(i)).is_none(), "view {i}: {:?}", resources.level_failure_of(view_id(i)));
+            }
+        };
+        // Each metered, alone and interleaved, until its pipelines and
+        // textures are in and its exposure has metered a while: the live
+        // path (the exposure and label read-backs of two views on one
+        // encoder) with every submit clean.
+        let metered = |levels: &[Arc<LoadedLevel>]| levels.iter().map(|l| l.scene.halo3.as_ref().and_then(|h| h.state.metered_exposure())).collect::<Vec<_>>();
+        for order in [&[0usize][..], &[1], &[0, 1], &[1, 0]] {
+            let started = Instant::now();
+            for _ in 0..30 {
+                run(&mut resources, order, true);
+            }
+            while !resources.pipelines_idle() {
+                assert!(started.elapsed() < Duration::from_secs(300), "{order:?}: pipelines never settled");
+                run(&mut resources, order, true);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let held_exposure = metered(&levels);
+        println!("metered exposure (stops) once warm: {held_exposure:?}");
+        // Then the exposure held: each alone until its picture is still,
+        // the picture drawn alone.
+        let mut alone = Vec::new();
+        for i in 0..parts.len() {
+            let started = Instant::now();
+            let mut last = Vec::new();
+            loop {
+                run(&mut resources, &[i], false);
+                let picture = read_ldr(gpu, &resources, view_id(i));
+                if resources.pipelines_idle() && picture == last {
+                    break;
+                }
+                assert!(started.elapsed() < Duration::from_secs(300), "view {i} never settled");
+                last = picture;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            println!("view {i}: {} colours alone", distinct(&last));
+            assert!(distinct(&last) >= 32, "view {i}: a flat picture");
+            alone.push(last);
+        }
+        // Control: alone again, each matches itself.
+        for i in 0..parts.len() {
+            run(&mut resources, &[i], false);
+            let again = read_ldr(gpu, &resources, view_id(i));
+            let differing = again.as_chunks::<4>().0.iter().zip(alone[i].as_chunks::<4>().0).filter(|(a, b)| a != b).count();
+            assert_eq!(differing, 0, "control: view {i} drawn alone again is its picture ({differing} px differ)");
+        }
+        assert!(alone[0] != alone[1], "control: the two games draw different pictures");
+        // Interleaved, both orders, several frames: each view as alone.
+        for order in [[0, 1], [1, 0], [0, 1], [1, 0], [0, 1]] {
+            run(&mut resources, &order, false);
+            for i in 0..parts.len() {
+                let picture = read_ldr(gpu, &resources, view_id(i));
+                let differing = picture.as_chunks::<4>().0.iter().zip(alone[i].as_chunks::<4>().0).filter(|(a, b)| a != b).count();
+                assert_eq!(differing, 0, "order {order:?}: view {i} differs from its picture alone in {differing} px");
+            }
+        }
+        assert_eq!(metered(&levels), held_exposure, "the held phase stepped no meter");
+    }
+
     /// Guardian's level for the Halo 3 tests, or `None` (the kit is skipped).
     fn guardian() -> Option<Arc<LoadedLevel>> {
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
@@ -585,6 +861,67 @@ mod tests {
             selection: None,
         };
         Some(load_level(request).expect("guardian loads"))
+    }
+
+    /// LOAD-PERF C: a level loaded with the parsed-program memo makes the
+    /// same frame shaders, text for text, as one loaded without it (each
+    /// program parsed by every reader), and the memo answered some asks.
+    /// Prints both load times. Halo 3's guardian (its level shaders), Reach's
+    /// 30_settlement and Halo 4's z11_valhalla (their frames'); the memo's
+    /// load runs the prewarms (LOAD-PERF F) and reflects (E), the plain one
+    /// neither.
+    #[test]
+    fn the_program_memo_changes_no_shader() {
+        use crate::app::model_preview::next::cache::shaders::ShaderStage;
+        use crate::app::model_preview::next::level::debug_frame::DebugColour;
+        // The memo is what is measured: translations kept on disk would
+        // answer first (TAG-LOAD step 3), so the disk cache is off here.
+        crate::app::model_preview::common::translation_cache::set_enabled(false);
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                crate::app::model_preview::common::translation_cache::set_enabled(true);
+            }
+        }
+        let _restore = Restore;
+        for (game, scenario) in [
+            (GameId::Halo3, "levels\\multi\\guardian\\guardian"),
+            (GameId::HaloReach, "levels\\multi\\30_settlement\\30_settlement"),
+            (GameId::Halo4, "levels\\multi\\z11_valhalla\\z11_valhalla"),
+        ] {
+            let tags = crate::core::test_kits::kit_tags(game);
+            let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+            if !file.exists() {
+                crate::core::test_kits::skip_missing("the kit", &file);
+                continue;
+            }
+            let request = || LevelRequest {
+                tags_root: tags.clone(),
+                game,
+                definitions_root: crate::core::bundled::locate_definitions_root(),
+                scenario: scenario.to_owned(),
+                document: None,
+                selection: None,
+            };
+            let shaders = |loaded: &LoadedLevel| -> Vec<ShaderStage> {
+                match &loaded.scene.halo3 {
+                    Some(halo3) => halo3.shaders.clone(),
+                    None => loaded.scene.frame(DebugColour::Game).shaders,
+                }
+            };
+            let memoized = load_level(request()).expect("loads with the memo");
+            assert!(crate::app::model_preview::common::program_memo::current().is_none());
+            let plain = load_level_memoized(request(), &CreationOptions::default(), &std::sync::atomic::AtomicBool::new(false), Vec::new()).expect("loads without it");
+            println!("{scenario}: with the memo {:?} ({:?}), without {:?}", memoized.elapsed, memoized.memo, plain.elapsed);
+            assert_eq!(plain.memo, Default::default(), "control: no memo outside a load's scope");
+            assert!(memoized.memo.hits > 0, "{scenario}: the memo answered nothing");
+            let (with, without) = (shaders(&memoized), shaders(&plain));
+            assert!(!with.is_empty());
+            assert_eq!(with.len(), without.len(), "{scenario}");
+            for (a, b) in with.iter().zip(&without) {
+                assert_eq!(a, b, "{scenario}: a shader differs");
+            }
+        }
     }
 
     /// LOAD-PERF D: guardian's level shaders are each kept once, and the
@@ -1048,6 +1385,172 @@ mod tests {
             let _ = std::fs::create_dir_all(&dir);
             let _ = image::RgbaImage::from_raw(GATE_SIZE[0], GATE_SIZE[1], plain).map(|image| image.save(dir.join("level_sc100_odst.png")));
             let _ = image::RgbaImage::from_raw(GATE_SIZE[0], GATE_SIZE[1], visr).map(|image| image.save(dir.join("level_sc100_visr.png")));
+        }
+    }
+}
+
+/// TAG-LOAD step 2: whole level loads through the tag store and without it.
+#[cfg(test)]
+mod tag_store_tests {
+    use super::*;
+    use crate::core::source::store;
+
+    fn scene_print(scene: &crate::app::model_preview::next::scene::Scene) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        for mesh in &scene.meshes {
+            mesh.desc.vertices.hash(&mut h);
+            mesh.desc.indices.hash(&mut h);
+            mesh.desc.parts.len().hash(&mut h);
+        }
+        for instance in &scene.instances {
+            instance.mesh.0.hash(&mut h);
+            instance.transform.map(f32::to_bits).hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// TAG-LOAD step 3: a level loaded with its shader translations read
+    /// back from disk (a second load over a fresh cache folder) has the
+    /// frame shaders of the load that made them, and of a load with the
+    /// cache off (the control). Prints the three times and the hits.
+    #[test]
+    fn a_level_loads_the_same_from_the_shader_cache() {
+        use crate::app::model_preview::common::translation_cache;
+        use crate::app::model_preview::next::level::debug_frame::DebugColour;
+        let folder = crate::core::test_kits::unique_temp_dir("level-shader-cache");
+        translation_cache::set_folder(folder.clone());
+        for (game, scenario) in [
+            (GameId::Halo3, "levels\\multi\\riverworld\\riverworld"),
+            (GameId::HaloReach, "levels\\multi\\30_settlement\\30_settlement"),
+            (GameId::Halo4, "levels\\multi\\z11_valhalla\\z11_valhalla"),
+        ] {
+            let tags = crate::core::test_kits::kit_tags(game);
+            let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+            if !file.exists() {
+                crate::core::test_kits::skip_missing("the kit", &file);
+                continue;
+            }
+            let run = |cache: bool| {
+                translation_cache::set_enabled(cache);
+                let (hits, misses) = translation_cache::stats();
+                let started = Instant::now();
+                let loaded = load_level(LevelRequest {
+                    tags_root: tags.clone(),
+                    game,
+                    definitions_root: crate::core::bundled::locate_definitions_root(),
+                    scenario: scenario.to_owned(),
+                    document: None,
+                    selection: None,
+                })
+                .expect("loads");
+                let took = started.elapsed();
+                let (hits_now, misses_now) = translation_cache::stats();
+                let shaders = match &loaded.scene.halo3 {
+                    Some(halo3) => halo3.shaders.clone(),
+                    None => loaded.scene.frame(DebugColour::Game).shaders,
+                };
+                (shaders, took, hits_now - hits, misses_now - misses)
+            };
+            // Cold first (the cache empty for this kit), then the cache off
+            // and warm alternating twice, the best of each compared (one
+            // run's time is mostly the machine's).
+            let (cold, cold_took, _, cold_made) = run(true);
+            translation_cache::flush();
+            let mut off_best = Duration::MAX;
+            let mut warm_best = Duration::MAX;
+            let mut shaders = Vec::new();
+            let (mut read_back, mut made_warm) = (0, 0);
+            for on in [false, true, false, true] {
+                let (stages, took, hits, made) = run(on);
+                if on {
+                    warm_best = warm_best.min(took);
+                    (read_back, made_warm) = (hits, made);
+                } else {
+                    off_best = off_best.min(took);
+                }
+                shaders.push((on, stages));
+            }
+            translation_cache::set_enabled(true);
+            println!("{scenario}: cold {cold_took:?} ({cold_made} made); best off {off_best:?}; best warm {warm_best:?} ({read_back} read back, {made_warm} made)");
+            for (on, stages) in &shaders {
+                assert!(*stages == cold, "{scenario}: the shaders differ (cache {on})");
+            }
+            assert!(read_back > 0, "{scenario}: nothing was read back");
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The same scene and frame shaders with the store and without (the
+    /// control); prints each load's time and what the store parsed and
+    /// shared.
+    #[test]
+    fn a_level_loads_the_same_through_the_tag_store() {
+        use crate::app::model_preview::next::level::debug_frame::DebugColour;
+        for (game, scenario) in [
+            (GameId::Halo2, "scenarios\\solo\\03a_oldmombasa\\03a_oldmombasa"),
+            (GameId::Halo3, "levels\\multi\\riverworld\\riverworld"),
+            (GameId::HaloReach, "levels\\multi\\30_settlement\\30_settlement"),
+            (GameId::Halo4, "levels\\multi\\z11_valhalla\\z11_valhalla"),
+        ] {
+            let tags = crate::core::test_kits::kit_tags(game);
+            let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+            if !file.exists() {
+                crate::core::test_kits::skip_missing("the kit", &file);
+                continue;
+            }
+            let run = |on: bool| {
+                store::set_enabled(on);
+                let before = store::stats();
+                let started = Instant::now();
+                let loaded = load_level(LevelRequest {
+                    tags_root: tags.clone(),
+                    game,
+                    definitions_root: crate::core::bundled::locate_definitions_root(),
+                    scenario: scenario.to_owned(),
+                    document: None,
+                    selection: None,
+                })
+                .expect("loads");
+                let took = started.elapsed();
+                let after = store::stats();
+                let shaders = match &loaded.scene.halo3 {
+                    Some(halo3) => halo3.shaders.clone(),
+                    None => loaded.scene.frame(DebugColour::Game).shaders,
+                };
+                (scene_print(&loaded.scene.scene), shaders, took, after.parsed - before.parsed, after.shared - before.shared)
+            };
+            // A first load warms the machine for both (discarded); then the
+            // store off and on twice each, alternating, the best of each
+            // compared. `BABOON_STORE_AB=off,off` (or `on,on`): one setting
+            // against itself.
+            let order = std::env::var("BABOON_STORE_AB").unwrap_or_else(|_| "off,on".to_owned());
+            let (a, b) = order.split_once(',').map(|(a, b)| (a.trim() == "on", b.trim() == "on")).unwrap_or((false, true));
+            let _ = run(true);
+            let mut runs = Vec::new();
+            for on in [a, b, a, b] {
+                runs.push((on, run(on)));
+            }
+            store::set_enabled(true);
+            let best = |on: bool| runs.iter().filter(|(o, _)| *o == on).map(|(_, r)| r.2).min();
+            let parses = |on: bool| runs.iter().find(|(o, _)| *o == on).map(|(_, r)| (r.3, r.4));
+            println!("{scenario} ({order}): best off {:?} {:?}; best on {:?} {:?} (parses, shared)", best(false), parses(false), best(true), parses(true));
+            let (first_print, first_shaders) = (&runs[0].1.0, &runs[0].1.1);
+            for (on, (print, shaders, ..)) in &runs[1..] {
+                assert_eq!(print, first_print, "{scenario}: the same scene (store {on})");
+                if shaders != first_shaders {
+                    let differing: Vec<usize> = (0..shaders.len().min(first_shaders.len())).filter(|&i| shaders[i] != first_shaders[i]).collect();
+                    let show = |stage: &crate::app::model_preview::next::cache::shaders::ShaderStage| format!("{stage:?}").chars().take(400).collect::<String>();
+                    println!("{scenario}: {} vs {} shaders, {} differ at {:?}", first_shaders.len(), shaders.len(), differing.len(), &differing[..differing.len().min(10)]);
+                    if let Some(&at) = differing.first() {
+                        println!("first: {}\nthis: {}", show(&first_shaders[at]), show(&shaders[at]));
+                    }
+                    panic!("{scenario}: the shaders differ (store {on})");
+                }
+            }
+            if let (Some((off_parsed, _)), Some((on_parsed, _))) = (parses(false), parses(true)) {
+                assert!(on_parsed < off_parsed, "{scenario}: the store parsed no less");
+            }
         }
     }
 }

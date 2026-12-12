@@ -31,6 +31,7 @@ pub mod sound; // P2-D
 pub mod objects; // P2-E
 pub mod ruler; // P2-E
 pub mod grid; // P2-E
+pub mod outside_bsp;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -331,6 +332,7 @@ pub struct OverlayOut {
 impl OverlayOut {
     pub fn extend(&mut self, other: OverlayOut) {
         self.lines.vertices.extend(other.lines.vertices);
+        self.lines.triangles.extend(other.lines.triangles);
         self.labels.extend(other.labels);
         self.markers.extend(other.markers);
     }
@@ -438,6 +440,11 @@ pub fn frame_overlay(
     };
     let mut out = (*statics).clone();
     out.extend(build_where(&cx, |kind| kind.dynamic));
+    // Sapien's automatic wireframe with the camera outside the BSP (no
+    // toggle: `debug_structure_automatic` is on and on no menu).
+    if let Some(outside) = outside_bsp::frame(ctx, tab_key, loaded, view.position) {
+        out.extend(outside);
+    }
     Arc::new(FrameOverlay { out, see_through: state.see_through, labels: state.labels })
 }
 

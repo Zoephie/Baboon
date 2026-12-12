@@ -153,6 +153,24 @@ impl H4Shaders {
         program.map_err(|error| error.to_string())
     }
 
+    /// `make`'s translation from the `material_shader`s at `paths` (each
+    /// carries its own sources), kept on disk between runs under `what`
+    /// (TAG-LOAD step 3): read back, no shader is parsed.
+    pub(crate) fn kept<T: serde::Serialize + serde::de::DeserializeOwned + Clone + Send + 'static>(
+        &mut self,
+        paths: &[&str],
+        what: &str,
+        make: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let kit = self.reader.source.loose_root().map(std::path::Path::to_path_buf);
+        let key = kit.as_ref().map(|root| format!("h4|{}|{}|{what}", root.display(), paths.join("|")));
+        let sources: Vec<std::path::PathBuf> = kit
+            .as_ref()
+            .map(|root| paths.iter().map(|path| crate::core::tag_path::resolve_tag_path(root, path, "material_shader")).collect())
+            .unwrap_or_default();
+        crate::app::model_preview::common::translation_cache::get_or_make_from(key.as_deref(), kit.as_deref(), &sources, || make(self))
+    }
+
     /// Whether the shader at `path` has `technique`.
     pub fn has_technique(&mut self, path: &str, technique: &str) -> bool {
         self.program(path).is_ok_and(|program| program.techniques.iter().any(|candidate| &*candidate.name == technique))
@@ -177,17 +195,22 @@ impl H4Shaders {
         if let Some(known) = self.passes.get(&key) {
             return known.clone().map_err(|error| error.to_string());
         }
-        let made = self
-            .program(path)
-            .and_then(|program| {
-                if !program.techniques.iter().any(|candidate| &*candidate.name == technique) {
-                    return Err(format!("no technique {technique}"));
-                }
-                let vertex_stage = technique_stage(&program, technique, vertex.pass(), Stage::Vertex, states)?;
-                let pixel_stage = technique_stage(&program, technique, vertex.pass(), Stage::Pixel, states)?;
-                link(&vertex_stage, &pixel_stage, states)
-            })
-            .map(|linked| self.keep(linked, layout))
+        // Kept on disk between runs (TAG-LOAD step 3): a pass is made from
+        // its `material_shader` alone, which carries its sources.
+        let kit = self.reader.source.loose_root().map(std::path::Path::to_path_buf);
+        let disk_key = kit.as_ref().map(|root| format!("h4 pass|{}|{path}|{technique}|{}|{states:?}", root.display(), vertex.pass()));
+        let sources: Vec<std::path::PathBuf> =
+            kit.as_ref().map(|root| crate::core::tag_path::resolve_tag_path(root, path, "material_shader")).into_iter().collect();
+        let made = crate::app::model_preview::common::translation_cache::get_or_make_from(disk_key.as_deref(), kit.as_deref(), &sources, || {
+            let program = self.program(path)?;
+            if !program.techniques.iter().any(|candidate| &*candidate.name == technique) {
+                return Err(format!("no technique {technique}"));
+            }
+            let vertex_stage = technique_stage(&program, technique, vertex.pass(), Stage::Vertex, states)?;
+            let pixel_stage = technique_stage(&program, technique, vertex.pass(), Stage::Pixel, states)?;
+            link(&vertex_stage, &pixel_stage, states)
+        })
+        .map(|linked| self.keep(linked, layout))
             .map_err(|error| Arc::<str>::from(format!("{path} {technique} {}: {error}", vertex.pass())));
         self.passes.insert(key, made.clone());
         made.map_err(|error| error.to_string())
@@ -213,11 +236,13 @@ impl H4Shaders {
     fn explicit_linked(&mut self, index: usize, technique: usize, pass: &str, states: &[(&str, u32)]) -> Result<LinkedPass, String> {
         let vertex_path = h4_explicit_path(&self.reader, index, ExplicitStage::Vertex)?;
         let pixel_path = h4_explicit_path(&self.reader, index, ExplicitStage::Pixel)?;
-        let vertex_program = self.program(&vertex_path)?;
-        let pixel_program = self.program(&pixel_path)?;
-        let vertex = indexed_stage(&vertex_program, technique, pass, Stage::Vertex, states)?;
-        let pixel = indexed_stage(&pixel_program, technique, pass, Stage::Pixel, states)?;
-        link(&vertex, &pixel, states)
+        self.kept(&[&vertex_path, &pixel_path], &format!("explicit|{technique}|{pass}|{states:?}"), |shaders| {
+            let vertex_program = shaders.program(&vertex_path)?;
+            let pixel_program = shaders.program(&pixel_path)?;
+            let vertex = indexed_stage(&vertex_program, technique, pass, Stage::Vertex, states)?;
+            let pixel = indexed_stage(&pixel_program, technique, pass, Stage::Pixel, states)?;
+            link(&vertex, &pixel, states)
+        })
     }
 
     fn keep(&mut self, linked: LinkedPass, layout: VertexLayoutId) -> PassRef {

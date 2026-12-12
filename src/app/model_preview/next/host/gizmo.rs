@@ -788,11 +788,18 @@ pub fn drag_edits(drag: &Drag, now: [f32; 2], inputs: &DragInputs<'_>) -> Option
             let factor = factor.clamp(0.01, 100.0);
             drag.start
                 .iter()
-                .map(|(_, t)| SubjectTransform { scale: t.scale.map(|s| (if s > 0.0 { s } else { 1.0 }) * factor), ..*t })
+                .map(|(_, t)| scaled(t, factor))
                 .collect()
         }
     };
     Some(drag.start.iter().zip(after).map(|(&(subject, before), after)| TransformEdit { subject, before, after }).collect())
+}
+
+/// `t` scaled by `factor` from the scale the engine draws: a stored 0 or
+/// less is 1 (`Placement::scale_or_one`; H2 M `0x8E6D80`, H3 G
+/// `0x18037867C`), so an object stored at 0 grows from 1, not from 0.
+pub fn scaled(t: &SubjectTransform, factor: f32) -> SubjectTransform {
+    SubjectTransform { scale: t.scale.map(|s| (if s > 0.0 { s } else { 1.0 }) * factor), ..*t }
 }
 
 fn translate_all(drag: &Drag, delta: V3) -> Vec<SubjectTransform> {
@@ -1495,9 +1502,12 @@ pub fn frame(cx: &mut GizmoCx<'_>, out: &mut Vec<GizmoOutput>) {
     }
 
     // A committed drag's preview goes once the sync has followed (or the
-    // session refused).
+    // session refused). It stays while the commit waits in the queue (for
+    // the resource tag it writes into to be read): dropped then, the object
+    // jumped back until the edit landed.
     let frame_nr = cx.ctx.cumulative_frame_nr();
     match cx.state(|state| state.settle) {
+        Some(at) if frame_nr >= at && edit::has_pending(cx.ctx, cx.tab_key) => cx.ctx.request_repaint(),
         Some(at) if frame_nr >= at => {
             cx.state(|state| state.settle = None);
             out.push(GizmoOutput::Cancel);
@@ -2036,6 +2046,93 @@ mod tests {
         let p = pose(&before).unwrap();
         assert_eq!(pose_transform(LevelFamily::Halo1, p).scale, None);
         assert_eq!(pose_transform(LevelFamily::Halo3, p).scale, Some(1.0));
+    }
+
+    /// F15 (the user's report: a move reset on release). A release commits
+    /// one "Move objects" step for every selected object, each moved by the
+    /// drag; the control, Esc mid-drag, drops the preview and asks for
+    /// nothing.
+    #[test]
+    fn a_release_commits_every_selected_object_and_esc_commits_nothing() {
+        let ctx = egui::Context::default();
+        let camera = camera();
+        let first = SubjectTransform { position: [1.0, 2.0, 3.0], rotation: Some(RealEulerAngles3d::default()), scale: Some(1.0) };
+        let second = SubjectTransform { position: [4.0, 2.0, 3.0], ..first };
+        let transforms = [(subject(0), first), (subject(1), second)];
+        let mut selection = Selection::single(subject(0));
+        selection.add(subject(1));
+        let transform_of = |s: &SubjectRef| transforms.iter().find(|(t, _)| t == s).map(|(_, t)| *t);
+        let snap = SnapTargets::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let press = screen(&eye(&camera), first.position);
+        let release = screen(&eye(&camera), add(first.position, [1.5, 0.0, 0.0]));
+        let pos = |p: [f32; 2]| egui::pos2(p[0], p[1]);
+        let route_on = |key: &str, intent: Intent| -> Vec<GizmoOutput> {
+            let drag = Drag { start: transforms.to_vec(), ..drag_of(Handle::Axis(0), press, first) };
+            with_tab_state::<GizmoState, _>(&ctx, key, |state| state.drag = Some(drag));
+            let mut pick = |_: V3, _: V3| -> Option<(Option<SubjectRef>, V3)> { None };
+            let mut cx = GizmoCx {
+                ctx: &ctx,
+                tab_key: key,
+                game: Some(GameId::Halo3),
+                family: LevelFamily::Halo3,
+                level: 1,
+                camera: &camera,
+                size: [800, 600],
+                rect,
+                selection: &selection,
+                lock_selection: false,
+                transform_of: &transform_of,
+                collision: &no_collision,
+                pick: &mut pick,
+                snap: &snap,
+                keyboard: false,
+            };
+            let mut out = Vec::new();
+            assert!(route(&mut cx, intent, &mut out).is_none(), "the gizmo takes its own drag");
+            assert!(!dragging(&ctx, key), "the drag is over");
+            out
+        };
+
+        let modifiers = egui::Modifiers::default();
+        let released = route_on("commit", Intent::ToolDrag { mode: ToolMode::Move, origin: pos(press), pos: pos(release), modifiers, finished: true });
+        assert!(released.is_empty(), "the preview stays until the commit settles: {released:?}");
+        assert!(edit::has_pending(&ctx, "commit"), "the release asked for its commit");
+        let queued = edit::take_queued_actions(&ctx, "commit");
+        let [EditAction::SetTransforms { label, edits }] = queued.as_slice() else { panic!("one transform step, not {queued:?}") };
+        assert_eq!(*label, "Move objects");
+        assert_eq!(edits.len(), 2, "every selected object moves");
+        for (edit, (subject, start)) in edits.iter().zip(&transforms) {
+            assert_eq!(edit.subject, *subject);
+            let p = edit.position.expect("a new position");
+            assert!(p.x - start.position[0] > 1.0, "{subject:?} moved along x: {p:?}");
+            assert!((p.y - start.position[1]).abs() < 1e-4 && (p.z - start.position[2]).abs() < 1e-4, "only along x: {p:?}");
+            assert_eq!((edit.orientation.is_none(), edit.scale), (true, None), "a move writes only the position");
+        }
+        assert!((edits[0].position.unwrap().x - first.position[0] - (edits[1].position.unwrap().x - second.position[0])).abs() < 1e-4, "both by the same offset");
+
+        // Control: Esc mid-drag.
+        let cancelled = route_on("cancel", Intent::ToolCancelled { mode: ToolMode::Move });
+        assert!(matches!(cancelled.as_slice(), [GizmoOutput::Cancel]), "the preview goes: {cancelled:?}");
+        assert!(!edit::has_pending(&ctx, "cancel"), "a cancelled drag asks for no edit");
+        assert!(edit::take_queued_actions(&ctx, "cancel").is_empty());
+    }
+
+    /// A scale drag starts from the scale the game draws: a stored 0 is
+    /// drawn as 1, so half again makes it 1.5 (0 × 1.5 left it 0, the edit
+    /// changed nothing). Control: a stored 2 becomes 3; Halo CE's none stays none.
+    #[test]
+    fn a_scale_starts_from_the_drawn_scale() {
+        let t = |scale| SubjectTransform { position: [1.0, 2.0, 3.0], rotation: Some(RealEulerAngles3d::default()), scale };
+        assert_eq!(scaled(&t(Some(0.0)), 1.5).scale, Some(1.5));
+        assert_eq!(scaled(&t(Some(-1.0)), 1.5).scale, Some(1.5), "below 0 draws as 1 too");
+        assert_eq!(scaled(&t(Some(2.0)), 1.5).scale, Some(3.0), "control: a stored scale is kept");
+        assert_eq!(scaled(&t(None), 1.5).scale, None);
+        let before = t(Some(0.0));
+        let session = session_edits(&[TransformEdit { subject: subject(0), before, after: scaled(&before, 1.5) }]);
+        assert_eq!(session.len(), 1, "the drag writes the new scale");
+        assert_eq!(session[0].scale, Some(1.5));
+        assert_eq!(scaled(&before, 1.5).position, before.position, "only the scale changes");
     }
 
     #[test]

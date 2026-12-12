@@ -1054,7 +1054,7 @@ pub fn read_entry_stamped(source: &TagSource, entry: &TagEntry) -> Result<(TagFi
 /// editor is the document copied. A reader that only looks asks
 /// [`read_entry_shared`] instead.
 pub fn read_entry(source: &TagSource, entry: &TagEntry) -> Result<TagFile> {
-    read_entry_shared(source, entry).map(Arc::unwrap_or_clone)
+    read_entry_as(source, entry, super::store::Use::Own).map(Arc::unwrap_or_clone)
 }
 
 /// [`read_entry`] for a reader that only looks: a loose tag open in the
@@ -1062,6 +1062,12 @@ pub fn read_entry(source: &TagSource, entry: &TagEntry) -> Result<TagFile> {
 /// copied (a whole copy of a large tag was hundreds of milliseconds). Drop
 /// it once read, so the document's next edit does not pay for a copy.
 pub fn read_entry_shared(source: &TagSource, entry: &TagEntry) -> Result<Arc<TagFile>> {
+    read_entry_as(source, entry, super::store::Use::Share)
+}
+
+/// [`read_entry_shared`], a loose tag taken from the tag store as `how`
+/// says ([`super::store`]).
+fn read_entry_as(source: &TagSource, entry: &TagEntry, how: super::store::Use) -> Result<Arc<TagFile>> {
     match (&entry.location, source) {
         (
             TagEntryLocation::LooseFile(path),
@@ -1070,7 +1076,7 @@ pub fn read_entry_shared(source: &TagSource, entry: &TagEntry) -> Result<Arc<Tag
                 definitions_root,
                 ..
             },
-        ) => read_loose_tag(path, entry, *game, definitions_root)
+        ) => read_loose_tag(path, entry, *game, definitions_root, how)
             .with_context(|| format!("failed to load {}", path.display())),
         (TagEntryLocation::LooseFile(path), _) => read_non_classic_tag(path)
             .map(Arc::new)
@@ -1194,11 +1200,13 @@ fn read_loose_tag(
     entry: &TagEntry,
     game: Option<GameId>,
     definitions_root: &Path,
+    how: super::store::Use,
 ) -> Result<Arc<TagFile>> {
-    // Work drawing from open tags reads the document instead, shared.
+    // Work drawing from open tags reads the document instead, shared; any
+    // other read is the tag store's (TAG-LOAD step 2).
     match super::reads::note_read(path) {
         Some(open) => Ok(open),
-        None => parse_loose_tag(&std::fs::read(path)?, entry, game, definitions_root).map(Arc::new),
+        None => super::store::read(path, how, |bytes| parse_loose_tag(bytes, entry, game, definitions_root)),
     }
 }
 
@@ -1208,7 +1216,11 @@ fn parse_loose_tag(
     game: Option<GameId>,
     definitions_root: &Path,
 ) -> Result<TagFile> {
-    read_tag_bytes(bytes, entry.group_tag, || {
+    // The layout file is looked for only when reading failed (TAG-LOAD W2):
+    // a `stat` per classic tag read was 1.2 % of a Halo 2 level load, and a
+    // missing definition still gets its own message.
+    let mut layout = None;
+    let read = read_tag_bytes(bytes, entry.group_tag, || {
         let game = game.context(
             "classic Halo CE / Halo 2 tags require a detected game profile to locate definitions",
         )?;
@@ -1221,7 +1233,11 @@ fn parse_loose_tag(
         let def_path = definitions_root
             .join(game.as_str())
             .join(format!("{group_name}.json"));
-        if !def_path.is_file() {
+        layout = Some(def_path.clone());
+        Ok(def_path)
+    });
+    match (read, layout) {
+        (Err(_), Some(def_path)) if !def_path.is_file() => {
             if !definitions_root.is_dir() {
                 anyhow::bail!(
                     "{}",
@@ -1234,8 +1250,8 @@ fn parse_loose_tag(
                 def_path.display()
             );
         }
-        Ok(def_path)
-    })
+        (read, _) => read,
+    }
 }
 
 /// Like classic tags, extracted Halo 5 tags use external JSON definitions. No
@@ -2184,6 +2200,32 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{definition} from disk: {error:#}"));
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// TAG-LOAD W2: a loose classic tag no longer `stat`s its layout file
+    /// before reading, yet still reads, and a missing layout or definitions
+    /// folder still says so, as the check before the read did (the control:
+    /// the same bytes read with the layout present).
+    #[test]
+    fn a_classic_tag_without_its_layout_still_says_what_is_missing() {
+        let defs = crate::core::test_kits::definitions();
+        let bytes = classic_bytes("haloce_mcc/model.json", blam_tags::classic::ClassicEngine::HaloCe);
+        let entry = TagEntry {
+            key: "a".into(),
+            display_path: "a.model".into(),
+            group_tag: u32::from_be_bytes(*b"mode"),
+            group_name: Some(crate::core::source::intern_group_name("model")),
+            location: TagEntryLocation::LooseFile(PathBuf::from("a.model")),
+        };
+        parse_loose_tag(&bytes, &entry, Some(GameId::HaloCe), defs).expect("reads with its layout");
+        let empty = crate::core::test_kits::unique_temp_dir("classic-no-layout");
+        std::fs::create_dir_all(empty.join("haloce_mcc")).unwrap();
+        let error = format!("{:#}", parse_loose_tag(&bytes, &entry, Some(GameId::HaloCe), &empty).unwrap_err());
+        assert!(error.starts_with("no group definition for mode at "), "{error}");
+        let gone = empty.join("not_there");
+        let error = format!("{:#}", parse_loose_tag(&bytes, &entry, Some(GameId::HaloCe), &gone).unwrap_err());
+        assert_eq!(error, crate::core::bundled::definitions_missing_message(&gone));
+        let _ = std::fs::remove_dir_all(&empty);
     }
 
     /// Undo and redo snapshot a document as `write_to_bytes` and restore it

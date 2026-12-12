@@ -560,7 +560,7 @@ pub(in crate::app::model_preview) fn h2_stored_mips(
     let tag = reader.load(path, "bitmap", *b"bitm").ok()?;
     Some(
         crate::app::model_preview::materials::stored_levels(image)
-            .unwrap_or_else(|| crate::app::model_preview::materials::bitmap_stored_levels(&tag, 0, image)),
+            .unwrap_or_else(|| crate::app::model_preview::materials::bitmap_stored_levels_lazy(&reader.source, path, &tag, 0, image)),
     )
 }
 
@@ -646,7 +646,7 @@ mod stored_mip_tests {
         let Image::Volume { width, height, rgba, .. } = &*image else {
             panic!("the noise decodes as a volume");
         };
-        let half = Image::Volume { width: *width, height: *height, depth: 16, rgba: rgba[..width * height * 16 * 4].to_vec() };
+        let half = Image::volume_of(*width, *height, 16, rgba[..width * height * 16 * 4].to_vec());
         assert_eq!(h2_stored_mips(&reader, path, &half).map(|mips| mips.len()), Some(0));
     }
 }

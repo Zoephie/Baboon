@@ -44,34 +44,83 @@ pub(crate) struct ProbeParticleLight {
     pub(crate) ambient: [f32; 3],
 }
 
-/// The default sample's [`ProbeParticleLight`], from its dual vMF's colours
-/// (`c1`, `c3`), their masks and the analytical light's colour `L`.
-pub(crate) fn probe_particle_light() -> ProbeParticleLight {
-    use std::f32::consts::PI;
-    let [_, first, second, third] = DEFAULT_DUAL_VMF;
-    let light = DEFAULT_LIGHT_COLOR;
-    ProbeParticleLight {
-        direction: DEFAULT_LIGHT_DIRECTION,
-        bright: std::array::from_fn(|at| {
-            (first[at] * first[3] + third[at] + second[3] * second[3] * light[at]) / PI
-        }),
-        dark: std::array::from_fn(|at| (third[at] + first[at] * (1.0 - first[3])) / PI),
-        ambient: std::array::from_fn(|at| {
-            (first[at] + third[at] + second[3] * light[at]) * 0.5 / PI
-        }),
+impl ProbeParticleLight {
+    /// A geometry sample's, from its dual vMF's colours (`c1`, `c3`), their
+    /// masks and its analytical light (`direction`, colour `L`).
+    pub(crate) fn of_sample(dual_vmf: &[[f32; 4]; 4], direction: [f32; 3], light: [f32; 3]) -> Self {
+        use std::f32::consts::PI;
+        let [_, first, second, third] = *dual_vmf;
+        Self {
+            direction,
+            bright: std::array::from_fn(|at| {
+                (first[at] * first[3] + third[at] + second[3] * second[3] * light[at]) / PI
+            }),
+            dark: std::array::from_fn(|at| (third[at] + first[at] * (1.0 - first[3])) / PI),
+            ambient: std::array::from_fn(|at| {
+                (first[at] + third[at] + second[3] * light[at]) * 0.5 / PI
+            }),
+        }
+    }
+
+    /// `effect_lightprobe_get_lightmap_tint_rgbe` (the 360's 0x82ED2F38, MCC
+    /// sub_1405CE1B0), as `tint from lightmap` comes out in `default_vs`:
+    /// the ambient over its exponent in 255ths of a stop (of at most one),
+    /// back up by it as `initial.rgb · exp2(initial.w)`. The colour goes out
+    /// as an `argb_color`, so it holds at most 1 \[inferred\].
+    /// `s_lightmap_sample::get_intensity(…, true)` (the 360's 0x8273F820):
+    /// the ambient's luminance, `0.3 r + 0.59 g + 0.11 b`, which a cheap
+    /// emitter's lighting packs (`effects_submit_cheap_attachments`).
+    pub(crate) fn intensity(&self) -> f32 {
+        self.ambient[0] * 0.3 + self.ambient[1] * 0.59 + self.ambient[2] * 0.11
+    }
+
+    pub(crate) fn lightmap_tint(&self) -> [f32; 3] {
+        let ambient = self.ambient;
+        let brightest = ambient[0].max(ambient[1]).max(ambient[2]).max(1e-4);
+        let exponent = (brightest.log2().clamp(0.0, 1.0) * 255.0).floor() / 255.0;
+        ambient.map(|channel| (channel * 2f32.powf(-exponent)).min(1.0) * 2f32.powf(exponent))
     }
 }
 
-/// `effect_lightprobe_get_lightmap_tint_rgbe` (the 360's 0x82ED2F38, MCC
-/// sub_1405CE1B0) of the default sample, as `tint from lightmap` comes out
-/// in `default_vs`: the ambient over its exponent in 255ths of a stop (of at
-/// most one), back up by it as `initial.rgb · exp2(initial.w)`. The colour
-/// goes out as an `argb_color`, so it holds at most 1 \[inferred\].
+/// The default sample's [`ProbeParticleLight`].
+pub(crate) fn probe_particle_light() -> ProbeParticleLight {
+    ProbeParticleLight::of_sample(&DEFAULT_DUAL_VMF, DEFAULT_LIGHT_DIRECTION, DEFAULT_LIGHT_COLOR)
+}
+
+/// The default sample's [`ProbeParticleLight::lightmap_tint`].
+#[cfg(test)]
 pub(crate) fn probe_lightmap_tint() -> [f32; 3] {
-    let ambient = probe_particle_light().ambient;
-    let brightest = ambient[0].max(ambient[1]).max(ambient[2]).max(1e-4);
-    let exponent = (brightest.log2().clamp(0.0, 1.0) * 255.0).floor() / 255.0;
-    ambient.map(|channel| (channel * 2f32.powf(-exponent)).min(1.0) * 2f32.powf(exponent))
+    probe_particle_light().lightmap_tint()
+}
+
+/// What marks a set's ten lighting constants as an effect lightprobe's
+/// [`ProbeParticleLight`] ([`pack_probe_lighting`]) rather than a Halo 3
+/// probe's `ravi_constants`: row 9's w, a value no packed SH coefficient
+/// takes (bits compared, -3.4e38).
+const PROBE_MARK: u32 = 0xFF7F_BEEF;
+
+/// An effect lightprobe's light as a set's ten lighting constants (rows 0–3:
+/// direction, bright, dark, ambient; row 9's w the mark), so it reaches both
+/// the vertices (`ParticleDraw::lighting`) and the level's particle block.
+pub(crate) fn pack_probe_lighting(light: &ProbeParticleLight) -> [[f32; 4]; 10] {
+    let row = |v: [f32; 3]| [v[0], v[1], v[2], 0.0];
+    let mut rows = [[0.0; 4]; 10];
+    rows[0] = row(light.direction);
+    rows[1] = row(light.bright);
+    rows[2] = row(light.dark);
+    rows[3] = row(light.ambient);
+    rows[9][3] = f32::from_bits(PROBE_MARK);
+    rows
+}
+
+/// The lightprobe a set's constants carry ([`pack_probe_lighting`]), else the
+/// default sample's (an object with no level around it).
+pub(crate) fn probe_of_lighting(lighting: &[[f32; 4]; 10]) -> ProbeParticleLight {
+    if lighting[9][3].to_bits() != PROBE_MARK {
+        return probe_particle_light();
+    }
+    let xyz = |row: [f32; 4]| [row[0], row[1], row[2]];
+    ProbeParticleLight { direction: xyz(lighting[0]), bright: xyz(lighting[1]), dark: xyz(lighting[2]), ambient: xyz(lighting[3]) }
 }
 
 /// `c_camera_fx_values::g_HDR_target_stops`: the lit target holds light this
@@ -150,5 +199,40 @@ mod tests {
     fn the_lit_target_is_three_stops_down_and_comes_back_up_by_as_much() {
         assert_eq!(HDR_TARGET_DARK, 2f32.powf(HDR_TARGET_STOPS));
         assert_eq!(HDR_TARGET_DARK, REACH_DARK_MULTIPLIER);
+    }
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+
+    /// REACH-FX-AUDIT: an effect lightprobe packed into a set's lighting
+    /// constants comes back whole, and the default sample's is the preview's
+    /// probe. A darker sample (a shaded object's: its colours a tenth) lights
+    /// a particle a tenth as bright, ambient and lightmap tint alike.
+    /// Control: unmarked constants (a Halo 3 probe's `ravi_constants`, or
+    /// none) read as the default sample.
+    #[test]
+    fn a_packed_lightprobe_comes_back_and_unmarked_constants_are_the_default() {
+        let default = probe_particle_light();
+        let mut dark = DEFAULT_DUAL_VMF;
+        for row in [1, 3] {
+            for channel in 0..3 {
+                dark[row][channel] *= 0.1;
+            }
+        }
+        let shaded = ProbeParticleLight::of_sample(&dark, DEFAULT_LIGHT_DIRECTION, DEFAULT_LIGHT_COLOR.map(|c| c * 0.1));
+        assert_eq!(probe_of_lighting(&pack_probe_lighting(&shaded)), shaded);
+        for channel in 0..3 {
+            assert!((shaded.ambient[channel] - default.ambient[channel] * 0.1).abs() < 1e-6);
+        }
+        assert!(shaded.lightmap_tint()[0] < default.lightmap_tint()[0]);
+        assert_eq!(ProbeParticleLight::of_sample(&DEFAULT_DUAL_VMF, DEFAULT_LIGHT_DIRECTION, DEFAULT_LIGHT_COLOR), default);
+        assert_eq!(probe_of_lighting(&[[0.0; 4]; 10]), default, "the control: unmarked constants");
+        let luminance = default.ambient[0] * 0.3 + default.ambient[1] * 0.59 + default.ambient[2] * 0.11;
+        assert!((default.intensity() - luminance).abs() < 1e-6 && (shaded.intensity() - luminance * 0.1).abs() < 1e-5, "`get_intensity`: the ambient's luminance");
+        let mut sh = [[0.5; 4]; 10];
+        sh[9][3] = -3.0e38;
+        assert_eq!(probe_of_lighting(&sh), default, "the control: a near value is not the mark");
     }
 }

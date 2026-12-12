@@ -178,24 +178,68 @@ pub(in crate::app::model_preview) struct CeDynamicLight {
     pub change_color: Option<u8>,
     pub change_colors: [[f32; 3]; 4],
     pub functions: Option<Arc<CeObjectFunctionState>>,
+    /// A light an effect made (`light_new_unattached`): the value its age
+    /// gives it (`1 − falloff(age / duration)` × the part's scale), in
+    /// place of a function's, and a colour of the bounds alone.
+    pub fixed: Option<f32>,
+    /// An effect's light on the level clock: the value the light at its
+    /// place has now, none while there is none (it then lights nothing).
+    pub live: Option<Arc<CeLiveLight>>,
+}
+
+/// An effect light's place on the level clock (CE-FX-AUDIT): what the
+/// effect scenery's feed found there at its last step
+/// ([`CeParticleField::light_value_at`](crate::app::model_preview::ce::effects::CeParticleField::light_value_at)).
+#[derive(Debug, Default)]
+pub(in crate::app::model_preview) struct CeLiveLight(std::sync::Mutex<Option<f32>>);
+
+impl CeLiveLight {
+    pub fn set(&self, value: Option<f32>) {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = value;
+    }
+
+    pub fn get(&self) -> Option<f32> {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 impl CeDynamicLight {
+    /// Whether it lights at all: a live light only while one is at its place.
+    pub fn present(&self) -> bool {
+        self.live.as_ref().is_none_or(|live| live.get().is_some())
+    }
+
     /// What `object_get_function_value` gives it at `time`: 1 with no
     /// `primary scale`, else its output (0 for an object without functions).
     pub fn value(&self, time: f32) -> f32 {
+        if let Some(live) = &self.live {
+            return live.get().unwrap_or(0.0);
+        }
+        if let Some(value) = self.fixed {
+            return value;
+        }
         let Some(slot) = self.primary else { return 1.0 };
         self.functions.as_ref().map_or(0.0, |f| f.outputs(time)[usize::from(slot)])
     }
 
     pub fn color(&self, time: f32) -> [f32; 3] {
-        let change = self.change_color.map_or([1.0; 3], |k| self.change_colors[usize::from(k)]);
         let d = &self.definition;
+        if !self.present() {
+            return [0.0; 3];
+        }
+        if self.fixed.is_some() || self.live.is_some() {
+            let rgb = |c: [f32; 4]| [c[1], c[2], c[3]];
+            return rgb_colors_interpolate(self.look.interpolation, rgb(d.color_lower), rgb(d.color_upper), self.value(time));
+        }
+        let change = self.change_color.map_or([1.0; 3], |k| self.change_colors[usize::from(k)]);
         light_color(self.look.interpolation, rgba(d.color_lower), rgba(d.color_upper), change, self.value(time))
     }
 
     /// `radius × lerp(radius modifier)`.
     pub fn radius(&self, time: f32) -> f32 {
+        if !self.present() {
+            return 0.0;
+        }
         let (lo, hi) = self.definition.radius_modifier;
         self.definition.radius * (lo + (hi - lo) * self.value(time))
     }
@@ -262,6 +306,8 @@ pub(in crate::app::model_preview) fn ce_object_lights(
             change_color: attachment.change_color,
             change_colors,
             functions: functions.cloned(),
+            fixed: None,
+            live: None,
         });
     }
     out
@@ -470,6 +516,42 @@ pub(in crate::app::model_preview) fn ce_place_light_receivers(
 mod tests {
     use super::*;
 
+    /// CE-FX-AUDIT: an effect's light (`fixed`) takes its age's value for
+    /// its colour (the bounds alone) and radius, whatever its primary scale
+    /// says; control: the same light attached, with a primary scale and no
+    /// functions, reads 0.
+    #[test]
+    fn an_effect_light_takes_its_fixed_value() {
+        let mut fading = light([1.0, 1.0, 0.0, 0.0], 4.0);
+        fading.definition.color_lower = [1.0, 0.0, 0.0, 0.0];
+        fading.definition.color_upper = [1.0, 1.0, 1.0, 1.0];
+        fading.primary = Some(0);
+        fading.fixed = Some(0.5);
+        assert_eq!(fading.value(3.0), 0.5);
+        assert_eq!(fading.color(3.0), [0.5, 0.5, 0.5]);
+        let attached = CeDynamicLight { fixed: None, ..fading.clone() };
+        assert_eq!(attached.value(3.0), 0.0, "control: a primary scale with no functions reads 0");
+    }
+
+    /// CE-FX-AUDIT: an effect light on the level clock lights with the
+    /// value its place has now, and not at all (no radius, black, no point
+    /// rows) while no light is there; control: the same light, there again,
+    /// lights.
+    #[test]
+    fn a_live_effect_light_lights_only_while_its_light_is_there() {
+        let mut fading = light([1.0, 1.0, 1.0, 1.0], 4.0);
+        fading.definition.color_lower = [1.0, 0.0, 0.0, 0.0];
+        let live = Arc::new(CeLiveLight::default());
+        fading.live = Some(Arc::clone(&live));
+        assert_eq!((fading.radius(0.0), fading.color(0.0)), (0.0, [0.0; 3]), "none there: it lights nothing");
+        assert!(fading.point_rows(0.0).is_none());
+        live.set(Some(0.25));
+        assert_eq!(fading.value(0.0), 0.25);
+        assert_eq!(fading.color(0.0), [0.25; 3]);
+        assert_eq!(fading.radius(0.0), 4.0);
+        assert!(fading.point_rows(0.0).is_some(), "control: there again, it lights");
+    }
+
     fn light(color: [f32; 4], radius: f32) -> CeDynamicLight {
         CeDynamicLight {
             object: 0,
@@ -487,6 +569,8 @@ mod tests {
             position: [0.0; 3],
             forward: [1.0, 0.0, 0.0],
             up: [0.0, 0.0, 1.0],
+            fixed: None,
+            live: None,
             primary: None,
             change_color: None,
             change_colors: [[1.0; 3]; 4],

@@ -127,7 +127,20 @@ pub(in crate::app::model_preview) fn anchors_in<'a>(
         .map(|(index, _)| index)
 }
 
+/// What a pass binds, from its two stages' reflections, with no text
+/// (LOAD-PERF E): the uniforms and textures [`pass_of`] keeps, the node
+/// palette sized as there. What a level load's materials learn their
+/// values and textures from, translated for wgpu.
+pub(crate) fn reflection_of(vertex: Translated, pixel: Translated) -> Gen3Pass {
+    pass_of_texts(vertex, pixel, false)
+}
+
 pub(crate) fn pass_of(vertex: Translated, pixel: Translated) -> Gen3Pass {
+    pass_of_texts(vertex, pixel, true)
+}
+
+/// [`pass_of`]; without `texts`, only its reflection is worked out.
+fn pass_of_texts(vertex: Translated, pixel: Translated, texts: bool) -> Gen3Pass {
     let mut uniforms = vertex.uniforms;
     // Halo 4 calls them `vs_model_skinning_matrices`, the same shape.
     let nodes = uniforms.iter_mut().find_map(|(name, ty)| match ty {
@@ -150,6 +163,9 @@ pub(crate) fn pass_of(vertex: Translated, pixel: Translated) -> Gen3Pass {
         if !textures.iter().any(|known| known.0 == texture.0) {
             textures.push(texture);
         }
+    }
+    if !texts {
+        return Gen3Pass { fullscreen: false, vertex: String::new(), pixel: String::new(), uniforms, textures };
     }
     // The albedo pass lays depth that later passes test equal against, from
     // other shaders' arithmetic: Direct3D's `precise` positions, in GLSL terms.

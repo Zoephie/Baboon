@@ -64,6 +64,13 @@ pub(in crate::app::model_preview) fn distorts(look: &SpriteShader) -> bool {
 pub trait CornerFeed: Send + Sync {
     fn corners(&self, part: usize, view: &View) -> StorageData;
 
+    /// Where part `part` sorts from in `view`, where the feed knows better
+    /// than the part's own corners (Halo CE: its sorted group's centroid).
+    fn sort_point(&self, part: usize, view: &View) -> Option<[f32; 3]> {
+        let _ = (part, view);
+        None
+    }
+
     /// The view's `V_ILLUM_EXPOSURE` the feed's looks stand at, where a
     /// level's camera fx gives one ([`ParticleSet::exposure`](super::systems::ParticleSet)).
     fn illum_exposure(&self) -> Option<f32> {
@@ -384,6 +391,11 @@ pub(in crate::app::model_preview) fn map_texture(map: Option<&SpriteMap>, sample
     let Some((image, texels, mips)) = map else {
         return black();
     };
+    // A game bitmap goes up as its stored blocks, as the engines upload it
+    // (H4-WARTHOG).
+    if let Some((key, source)) = crate::app::model_preview::next::games::halo3::materials::stored_blocks_texture(image, *texels, false) {
+        return MaterialTexture { key, sampler: map_sampler(image, sampler), source };
+    }
     let stored = if mips.is_some() { " stored" } else { "" };
     let key = TextureKey::new(&format!("<fx image {:x}>\\{texels:?}{stored}", Arc::as_ptr(image) as usize), 0);
     MaterialTexture {

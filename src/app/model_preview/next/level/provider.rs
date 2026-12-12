@@ -2,12 +2,10 @@
 //! classic layouts, case and the source's own reading rules are Baboon's.
 //! Owned by B-4 (stage 2).
 //!
-//! The open scenario is read from the editor's document (unsaved edits and
-//! all) through [`SourceProvider::with_document`]; every other tag is read
-//! from the source as it is on disk. Open documents of other tags are not
-//! seen yet: the GL preview reaches them through the app's read recording
-//! (`core::source::reads::record_reads`), which needs the app's open-tag
-//! table, out of the panel's reach.
+//! The open scenario, and the open documents of its resource tags, are read
+//! from the editor's documents (unsaved edits and all) through
+//! [`SourceProvider::with_document`]; every other tag is read from the
+//! source as it is on disk.
 
 use blam_sim::tag_files::{TagLoadError, TagProvider};
 use blam_tags::TagFile;
@@ -22,8 +20,8 @@ pub struct SourceProvider {
     game: GameId,
     /// Group name to group tag, from the game's `_meta.json`.
     names: TagNameIndex,
-    /// The editor's copy of a tag, by group name and `\` path (lower case).
-    document: Option<(String, String, TagFile)>,
+    /// The editor's copies of tags, by group name and `\` path (lower case).
+    documents: Vec<(String, String, TagFile)>,
     /// Every tag read, in order, as `group:path`: the load's record, for
     /// notes and tests.
     pub reads: Vec<String>,
@@ -39,7 +37,7 @@ impl SourceProvider {
     /// definitions under `definitions_root`.
     pub fn new(source: TagSource, game: GameId, definitions_root: &std::path::Path) -> Self {
         let names = TagNameIndex::load_game_folder(definitions_root, game.as_str()).unwrap_or_default();
-        SourceProvider { source, game, names, document: None, reads: Vec::new() }
+        SourceProvider { source, game, names, documents: Vec::new(), reads: Vec::new() }
     }
 
     /// A loose kit's tags folder as a provider.
@@ -52,9 +50,12 @@ impl SourceProvider {
         Self::new(source, game, definitions_root)
     }
 
-    /// Read `group:path` from `tag` instead of the source: the editor's copy.
+    /// Read `group:path` from `tag` instead of the source: the editor's copy
+    /// (a later copy of the same tag replaces an earlier one).
     pub fn with_document(mut self, group: &str, path: &str, tag: TagFile) -> Self {
-        self.document = Some((group.to_owned(), normalize_tag_path(path), tag));
+        let path = normalize_tag_path(path);
+        self.documents.retain(|(g, p, _)| !(g == group && *p == path));
+        self.documents.push((group.to_owned(), path, tag));
         self
     }
 }
@@ -66,24 +67,49 @@ impl TagProvider for SourceProvider {
 
     fn read_tag(&mut self, group: &str, path: &str) -> Result<TagFile, TagLoadError> {
         self.reads.push(format!("{group}:{path}"));
-        if let Some((document_group, document_path, tag)) = &self.document
-            && document_group == group
-            && *document_path == normalize_tag_path(path)
-        {
+        if let Some(tag) = self.document(group, path) {
             return Ok(tag.clone());
         }
+        let (reference, group_tag) = self.reference(group, path)?;
+        crate::app::export::load_referenced_tag_from_source(&self.source, &reference, group, group_tag)
+            .map_err(|error| read_error(&reference, group, error))
+    }
+
+    /// The tag store's shared tag (TAG-LOAD step 2): read and parsed once
+    /// per load however many readers ask, never copied.
+    fn read_tag_shared(&mut self, group: &str, path: &str) -> Result<std::sync::Arc<TagFile>, TagLoadError> {
+        self.reads.push(format!("{group}:{path}"));
+        if let Some(tag) = self.document(group, path) {
+            return Ok(std::sync::Arc::new(tag.clone()));
+        }
+        let (reference, group_tag) = self.reference(group, path)?;
+        crate::app::export::load_referenced_tag_shared(&self.source, &reference, group, group_tag)
+            .map_err(|error| read_error(&reference, group, error))
+    }
+}
+
+impl SourceProvider {
+    /// The editor's copy of `group:path`, if it was given one.
+    fn document(&self, group: &str, path: &str) -> Option<&TagFile> {
+        let normalized = normalize_tag_path(path);
+        self.documents.iter().find(|(g, p, _)| g == group && *p == normalized).map(|(_, _, tag)| tag)
+    }
+
+    /// `path` as a `\\` reference, and `group`'s tag.
+    fn reference(&self, group: &str, path: &str) -> Result<(String, [u8; 4]), TagLoadError> {
         let group_tag = self.names.group_tag_for(group).ok_or_else(|| TagLoadError::UnknownGroup(group.to_owned()))?;
-        let reference = path.replace('/', "\\");
-        crate::app::export::load_referenced_tag_from_source(&self.source, &reference, group, group_tag.to_be_bytes())
-            .map_err(|error| {
-                let shown = std::path::PathBuf::from(format!("{reference}.{group}"));
-                let text = format!("{error:#}");
-                if text.contains("No such file") || text.contains("not found") || text.contains("cannot find") {
-                    TagLoadError::NotFound(shown)
-                } else {
-                    TagLoadError::Unreadable(shown, text)
-                }
-            })
+        Ok((path.replace('/', "\\"), group_tag.to_be_bytes()))
+    }
+}
+
+/// A read's failure as the level readers take it.
+fn read_error(reference: &str, group: &str, error: anyhow::Error) -> TagLoadError {
+    let shown = std::path::PathBuf::from(format!("{reference}.{group}"));
+    let text = format!("{error:#}");
+    if text.contains("No such file") || text.contains("not found") || text.contains("cannot find") {
+        TagLoadError::NotFound(shown)
+    } else {
+        TagLoadError::Unreadable(shown, text)
     }
 }
 
@@ -116,5 +142,32 @@ mod tests {
         assert_eq!(provider.reads, [format!("scenario:{rel}")]);
         let missing = provider.read_tag("scenario", "levels\\multi\\guardian\\no_such_level");
         assert!(missing.is_err(), "a missing tag must not read");
+    }
+
+    /// F15: the scenario's open resource tags are read from the editor's
+    /// copies as the scenario is. Each copy given is served (it held only
+    /// one, so the view read a moved placement's resource tag from disk), a
+    /// later copy of a tag replaces the earlier one, and, the control, a tag
+    /// with no copy still reads from the kit.
+    #[test]
+    fn every_copy_given_is_read_instead_of_its_file() {
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let rel = "levels\\multi\\guardian\\guardian";
+        let weapons = "levels\\multi\\guardian\\resources\\guardian";
+        let file = tags.join("levels/multi/guardian/resources/guardian.scenario_weapons_resource");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let copy = |group: &str| TagFile::new(definitions.join(format!("halo3_mcc/{group}.json"))).unwrap();
+        let group = |tag: &TagFile| tag.header.group_tag.to_be_bytes();
+        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions)
+            .with_document("scenario", rel, copy("sound"))
+            .with_document("scenario_scenery_resource", "Levels/Multi/Guardian/Resources/Guardian", copy("bitmap"))
+            .with_document("scenario", rel, copy("shader"));
+        assert_eq!(group(&provider.read_tag("scenario", rel).unwrap()), *b"rmsh", "the later copy of the scenario");
+        assert_eq!(group(&provider.read_tag("scenario_scenery_resource", weapons).unwrap()), *b"bitm", "the resource tag's copy");
+        assert_eq!(group(&provider.read_tag("scenario_weapons_resource", weapons).unwrap()), *b"*eap", "control: no copy, the kit's file");
     }
 }

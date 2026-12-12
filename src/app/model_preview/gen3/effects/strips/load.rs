@@ -560,9 +560,10 @@ pub(in crate::app::model_preview) fn read_carried_strips(
         return strips;
     };
     let baked = reader.rules().particles.bakes_event_durations;
-    let times = Arc::new(EffectTimes::read(effect.root(), baked));
+    let scrubbed = reader.rules().particles.scrubs_disabled;
+    let times = Arc::new(EffectTimes::read_scrubbed(effect.root(), baked, scrubbed));
     let contrail_group = u32::from_be_bytes(*b"cntl");
-    for (at, event) in elements(effect.root(), "events").into_iter().enumerate() {
+    for (at, event) in crate::app::model_preview::effects::effect_events(effect.root(), scrubbed).into_iter().enumerate() {
         for part in elements(event, "parts") {
             let Some((group, path)) = part.read_tag_ref_with_group("type") else {
                 continue;

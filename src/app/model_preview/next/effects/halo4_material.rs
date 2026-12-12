@@ -52,8 +52,9 @@
 //!
 //! Not carried here: a level's probe lighting (the GL preview's default probe
 //! is used, as in the object view: Halo 4's
-//! `effect_lightprobe_setup_lighting_constants` is not traced); a level's
-//! atmosphere fog on particles (`s_atmosphere_fog_enable` stays 0); a slot's emitter is the slot-th live one
+//! `effect_lightprobe_setup_lighting_constants` is not traced); outside a
+//! level, atmosphere fog (`s_atmosphere_fog_enable` stays 0; in a level the
+//! view's, [`particle_atmosphere`]); a slot's emitter is the slot-th live one
 //! of the view (an emitter with no live particle drops out of the list as in
 //! `live_emitters`, so a later one moves up a slot); particles past a slot's
 //! capacity (twice the most seen when attached) are not drawn, and counted.
@@ -74,7 +75,7 @@ use crate::app::model_preview::gen3::shaders::{Gen3Texture, Gen3Value, Gen3Value
 use crate::app::model_preview::h4::effects::particle_pass::H4EmitterDraw;
 use crate::app::model_preview::h4::effects::particles::{H4ParticleRender, custom_vert_registers};
 use crate::app::model_preview::h4::lighting::h4_frame_value;
-use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw, blend_constant};
+use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw, blend_constant, blend_constant_in_view};
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
 use crate::app::model_preview::next::camera::View;
@@ -113,8 +114,11 @@ pub const STATE_WORDS: usize = 20;
 
 /// `effect_lightprobe_setup_lighting_constants` with the default probe (the
 /// GL preview's `DEFAULT_LIGHTING`): bright direction, bright and dark
-/// colours, ambient.
-const DEFAULT_LIGHTING: [[f32; 3]; 4] = [[0.0, 0.0, 1.0], [0.413_803, 0.381_972, 0.381_972], [1.177_747, 1.145_916, 1.145_916], [0.5, 0.48, 0.48]];
+/// colours, ambient. In a level each set's own (`games::halo4::effects::
+/// effect_lighting_constants`, [`H4ParticleParts::set_lighting`]) replaces it;
+/// that rule gives these four from `s_lightmap_sample::SetDefaultLighting`.
+pub const DEFAULT_LIGHTING: [[f32; 4]; 4] =
+    [[0.0, 0.0, 1.0, 0.0], [0.413_803, 0.381_972, 0.381_972, 0.0], [1.177_747, 1.145_916, 1.145_916, 0.0], [0.5, 0.48, 0.48, 0.0]];
 
 /// The system postprocess's far fade when the tag has none (the GL
 /// preview's `NO_FAR_FADE`, which it draws every system with).
@@ -535,6 +539,13 @@ pub(in crate::app::model_preview) fn bound_texture(textures: &[Gen3Texture], nam
     if !array && kind != InterfaceTextureKind::D2 {
         return fallback(kind);
     }
+    // A lone map from a game bitmap goes up as its stored blocks
+    // (H4-WARTHOG); an array's frames keep their decodes.
+    if !array
+        && let Some((key, source)) = crate::app::model_preview::next::games::halo3::materials::stored_blocks_texture(&texture.image, texture.texels, false)
+    {
+        return MaterialTexture { key, sampler: map_sampler(texture, array), source };
+    }
     let layers = if array && !texture.frames.is_empty() { texture.frames.clone() } else { vec![Arc::clone(&texture.image)] };
     let made = EffectMap { layers, texels: texture.texels, mips: texture.mips.clone(), array, _keyed: Arc::clone(&texture.image) };
     if !made.uploads() {
@@ -691,12 +702,9 @@ impl DrawValues<'_> {
 
 /// `draw_h4_particles`' value for a uniform the particle itself sets, before
 /// the shared ones, or `None` to fall through to them.
-fn particle_value(name: &str, render: &ParticleConstants, draw: &H4EmitterDraw, depth: bool) -> Option<Gen3Value> {
+fn particle_value(name: &str, render: &ParticleConstants, draw: &H4EmitterDraw, depth: bool, lighting: &[[f32; 4]; 4]) -> Option<Gen3Value> {
     let floats = |value: [f32; 4]| Some(Gen3Value::Floats(value));
-    let lit = |index: usize| {
-        let [r, g, b] = DEFAULT_LIGHTING[index];
-        floats([r, g, b, 0.0])
-    };
+    let lit = |index: usize| floats(lighting[index]);
     let bools = render.bools;
     let model = render.model.as_ref();
     match name {
@@ -781,7 +789,7 @@ pub(in crate::app::model_preview) fn level_effect_value(
 }
 
 /// `block` as `draw_h4_particles` fills it for one emitter's draw.
-fn block_bytes(block: &UniformBlock, render: &ParticleConstants, draw: &H4EmitterDraw, far_fade: [f32; 2], values: &DrawValues<'_>) -> Vec<u8> {
+fn block_bytes(block: &UniformBlock, render: &ParticleConstants, draw: &H4EmitterDraw, far_fade: [f32; 2], values: &DrawValues<'_>, lighting: &[[f32; 4]; 4]) -> Vec<u8> {
     let mut bytes = vec![0u8; block.size as usize];
     let vertex_count = render.vertex_count();
     let own: HashMap<String, Vec<f32>> = render_state_members(render, draw, far_fade, values.values.time, vertex_count).into_iter().collect();
@@ -815,13 +823,38 @@ fn block_bytes(block: &UniformBlock, render: &ParticleConstants, draw: &H4Emitte
             }
             _ => {}
         }
-        let value = particle_value(name, render, draw, values.depth_fade).or_else(|| shared_value(name, values));
+        let value = particle_value(name, render, draw, values.depth_fade, lighting).or_else(|| particle_atmosphere(name, values)).or_else(|| shared_value(name, values));
         if let Some(value) = value {
             write_member(&mut bytes, member, &MemberValue::Value(value));
         }
     }
     bytes
 }
+
+/// A particle's atmosphere in a level: `particle.fxh` fogs every particle in
+/// its VS (`ComputeAtmosphericScattering`, the inscatter × the blend
+/// constant's `y` × the exposure, the colour × the extinction) with what
+/// `render_transparents` submitted (`submit_default_atmosphere(…, 0)`,
+/// [`H4ViewAtmosphere`](crate::app::model_preview::next::games::halo4::level_frame::H4ViewAtmosphere)),
+/// which the level's globals answer, and with the fog on the blend constant
+/// `set_alpha_blend_mode` sets then (`blend_constant_in_view`: an additive
+/// particle adds no inscatter); `None` outside a level or for any other name
+/// (then [`shared_value`]'s: no fog).
+fn particle_atmosphere(name: &str, values: &DrawValues<'_>) -> Option<Gen3Value> {
+    let (level, view) = values.level?;
+    if name == "vs_material_blend_constant" {
+        let fogged = matches!(level.global("s_atmosphere_fog_enable", view, None), Some(Gen3Value::Integer(1)));
+        return Some(Gen3Value::Floats(blend_constant_in_view(values.mode, fogged)));
+    }
+    if !name.starts_with("s_atmosphere_") {
+        return None;
+    }
+    level.global(name, view, None)
+}
+
+/// The fog table the particle VS samples (`vs_atmosphere_fog_table`, s2):
+/// the level's, in a level.
+const PARTICLE_FOG_TABLE: &str = "vs_atmosphere_fog_table";
 
 // ---------------------------------------------------------------- the feed
 
@@ -962,6 +995,9 @@ struct SharedPass {
     /// A particle model's strip as `mesh_vertices`.
     mesh: Option<StorageData>,
     depth_fade: bool,
+    /// The pass's vertex and fragment ids, hashed once (FRAME-PERF: each
+    /// `pass` call hashed both GLSL sources, every draw every frame).
+    ids: (ShaderId, ShaderId),
 }
 
 impl SharedPass {
@@ -988,6 +1024,9 @@ pub struct H4ParticleMaterial {
     values: Mutex<Option<Arc<H4ObjectValues>>>,
     /// The level's globals ([`Self::set_level`]); `None` outside a level.
     level: Mutex<Option<Arc<dyn H4LevelGlobals>>>,
+    /// `effect_lightprobe_setup_lighting_constants`' four vectors for its
+    /// set ([`H4ParticleParts::set_lighting`]); [`DEFAULT_LIGHTING`] until set.
+    lighting: Mutex<[[f32; 4]; 4]>,
 }
 
 impl H4ParticleMaterial {
@@ -1037,8 +1076,8 @@ impl MaterialPasses for H4ParticleMaterial {
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         let _ = vertex;
         (entry == PARTICLE_ENTRY).then(|| PassRef {
-            vertex: self.shared.pass.vertex.id(),
-            fragment: Some(self.shared.pass.fragment.id()),
+            vertex: self.shared.ids.0,
+            fragment: Some(self.shared.ids.1),
             layout: particle_layout().id(),
             interface: Some(Arc::clone(&self.shared.pass.interface)),
             state: self.shared.state.clone(),
@@ -1052,7 +1091,23 @@ impl MaterialPasses for H4ParticleMaterial {
     }
 
     fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
-        if entry == PARTICLE_ENTRY { self.shared.textures.clone() } else { Vec::new() }
+        if entry != PARTICLE_ENTRY {
+            return Vec::new();
+        }
+        let mut textures = self.shared.textures.clone();
+        // In a level, the fog table its VS samples (`particle_atmosphere`).
+        if let Some(level) = self.level.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            let mut bindings: Vec<_> = self.shared.pass.interface.textures.iter().collect();
+            bindings.sort_by_key(|binding| binding.binding);
+            for (slot, binding) in textures.iter_mut().zip(bindings) {
+                if binding.name.strip_suffix("_texture").unwrap_or(&binding.name) == PARTICLE_FOG_TABLE
+                    && let Some(table) = level.texture(PARTICLE_FOG_TABLE, None)
+                {
+                    *slot = table;
+                }
+            }
+        }
+        textures
     }
 
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
@@ -1076,7 +1131,8 @@ impl MaterialPasses for H4ParticleMaterial {
             depth_fade: self.shared.depth_fade,
             level: level.as_deref().map(|globals| (globals, draw.view)),
         };
-        block_bytes(block, &self.shared.constants, emitter, self.far_fade, &values)
+        let lighting = *self.lighting.lock().unwrap_or_else(PoisonError::into_inner);
+        block_bytes(block, &self.shared.constants, emitter, self.far_fade, &values, &lighting)
     }
 
     /// The pass's storage buffers in its interface's order: the states, the
@@ -1149,7 +1205,7 @@ fn slot_mesh(capacity: u32, vertex_count: u32, model: bool, material: MaterialId
     MeshDesc {
         layout: particle_layout(),
         vertices: Arc::from(vec![0u8; (capacity * vertex_count) as usize * 4]),
-        parts: vec![MeshPart { index_start: 0, index_count: indices.len() as u32, material, kind: PartKind::Transparent, sort: Some(SortPoint { position: sort, farther: 0.0 }) }],
+        parts: vec![MeshPart { index_start: 0, index_count: indices.len() as u32, material, kind: PartKind::Transparent, sort: Some(SortPoint { position: sort, farther: 0.0, plane: None }) }],
         indices: Arc::from(indices),
         streams: Vec::new(),
         bounds,
@@ -1206,6 +1262,8 @@ pub struct H4Counts {
 pub struct H4ParticleParts {
     pub feeds: Vec<Arc<H4Feed>>,
     materials: Vec<Arc<H4ParticleMaterial>>,
+    /// Per material, its set (the layer's order).
+    material_sets: Vec<usize>,
     instances: Vec<u32>,
     /// Per set of the layer (its order), the scene instances of its slots.
     set_instances: Vec<Vec<u32>>,
@@ -1220,7 +1278,7 @@ impl H4ParticleParts {
     /// `shaders` for `convention`, its soft fade reading `depth`; sized from
     /// `view` and six probe views of each set.
     pub fn attach(layer: &EffectsLayer, scene: &mut Scene, shaders: &mut H4Shaders, view: &View, depth: Option<TargetRef>, convention: DepthConvention) -> Self {
-        let mut parts = Self { feeds: Vec::new(), materials: Vec::new(), instances: Vec::new(), set_instances: Vec::new(), notes: Vec::new(), counts: H4Counts::default() };
+        let mut parts = Self { feeds: Vec::new(), materials: Vec::new(), material_sets: Vec::new(), instances: Vec::new(), set_instances: Vec::new(), notes: Vec::new(), counts: H4Counts::default() };
         let mut passes: HashMap<usize, Result<Arc<SharedPass>, String>> = HashMap::new();
         let frame = view_frame_of(view);
         for set_feed in &layer.feeds {
@@ -1268,7 +1326,7 @@ impl H4ParticleParts {
                                 let words: Vec<u8> = model.vertices.iter().flatten().flat_map(|word| word.to_le_bytes()).collect();
                                 StorageData::new(Arc::from(words))
                             });
-                            Arc::new(SharedPass { render: Arc::clone(material), constants: ParticleConstants::of(render), state: particle_state(render.material.blend_mode), pass, textures, mesh, depth_fade: depth.is_some() })
+                            Arc::new(SharedPass { render: Arc::clone(material), constants: ParticleConstants::of(render), state: particle_state(render.material.blend_mode), ids: (pass.vertex.id(), pass.fragment.id()), pass, textures, mesh, depth_fade: depth.is_some() })
                         })
                     })
                     .clone();
@@ -1301,6 +1359,7 @@ impl H4ParticleParts {
                         far_fade: system.far_fade,
                         values: Mutex::new(None),
                         level: Mutex::new(None),
+                        lighting: Mutex::new(DEFAULT_LIGHTING),
                     });
                     scene.materials.push(MaterialEntry { passes: material.clone() });
                     let id = MaterialId(scene.materials.len() as u32 - 1);
@@ -1309,6 +1368,7 @@ impl H4ParticleParts {
                     parts.instances.push(instance);
                     own_instances.push(instance);
                     parts.materials.push(material);
+                    parts.material_sets.push(parts.set_instances.len());
                     parts.counts.slots += 1;
                     parts.counts.particles += load.get(slot).map_or(0, |draw| draw.states.len());
                 }
@@ -1322,6 +1382,22 @@ impl H4ParticleParts {
     /// Set `set`'s scene instances (the layer's set order).
     pub fn instances_of(&self, set: usize) -> &[u32] {
         self.set_instances.get(set).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    /// Set `set`'s draws (the layer's set order) read `lighting`, the four
+    /// lighting vectors `effect_lightprobe_setup_lighting_constants` gives
+    /// its effect's lightprobe, in place of [`DEFAULT_LIGHTING`].
+    pub fn set_lighting(&self, set: usize, lighting: [[f32; 4]; 4]) {
+        for (material, _) in self.materials.iter().zip(&self.material_sets).filter(|(_, at)| **at == set) {
+            *material.lighting.lock().unwrap_or_else(PoisonError::into_inner) = lighting;
+        }
+    }
+
+    /// The lighting vectors set `set`'s draws read ([`Self::set_lighting`]);
+    /// `None` when it has no own-material slot.
+    pub fn lighting_of(&self, set: usize) -> Option<[[f32; 4]; 4]> {
+        let at = self.material_sets.iter().position(|at| *at == set)?;
+        Some(*self.materials[at].lighting.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// Every slot's draws read `globals` (a level's) before the preview's.
@@ -1584,7 +1660,7 @@ mod tests {
         let functions = Gen3Values::new();
         let baked = Gen3Values::new();
         let shared = DrawValues { values: &values, functions: &functions, baked: &baked, mode: MaterialAlphaBlendMode::AlphaBlend, depth_fade: true, level: None };
-        let bytes = block_bytes(&block, &test_constants(), &draw, NO_FAR_FADE, &shared);
+        let bytes = block_bytes(&block, &test_constants(), &draw, NO_FAR_FADE, &shared, &DEFAULT_LIGHTING);
         assert_eq!([float(&bytes, 0), float(&bytes, 4), float(&bytes, 8), float(&bytes, 12)], [1.0, 4.0, 7.0, 10.0], "row 0: each axis's x and the position's");
         assert_eq!(float(&bytes, 32 + 12), 12.0);
         assert_eq!(float(&bytes, 48), 4.0, "a billboard's four vertices");
@@ -2198,6 +2274,7 @@ mod gate {
                     far_fade: old.far_fade,
                     values: Mutex::new(old.values.lock().unwrap_or_else(PoisonError::into_inner).clone()),
                     level: Mutex::new(None),
+                    lighting: Mutex::new(DEFAULT_LIGHTING),
                 };
                 swapped.materials[id.0 as usize] = MaterialEntry { passes: Arc::new(flipped) };
             }

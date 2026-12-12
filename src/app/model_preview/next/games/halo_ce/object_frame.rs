@@ -299,7 +299,7 @@ fn build_object_scene(frame: &ModelGpuFrame, features: Option<&CeSpriteSlots>) -
                 Some(sort) => crate::app::model_preview::common::view::posed_on(sort.node, sort.point, [0.0; 3], bones).0,
                 None => points.get(batch_index).map_or(frame.camera.center, |(point, _)| *point),
             };
-            let sort = Some(SortPoint { position: point, farther: 0.0 });
+            let sort = Some(SortPoint { position: point, farther: 0.0, plane: None });
             parts.extend(transparent.iter().map(|&material| part(material, PartKind::Transparent, sort)));
         }
     }

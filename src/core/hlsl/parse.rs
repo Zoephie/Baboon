@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::pre::{Token, TokenKind};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Scalar {
     Bool,
     Int,
@@ -12,7 +12,7 @@ pub(crate) enum Scalar {
     Float,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) enum TextureKind {
     /// `Texture1D`: a row of texels, read by one coordinate.
     Line,
@@ -24,7 +24,7 @@ pub(crate) enum TextureKind {
     Bytes,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Type {
     Void,
     Scalar(Scalar),
@@ -33,7 +33,7 @@ pub(crate) enum Type {
     Matrix(Scalar, usize, usize),
     /// Element and length; none for a size left to its initializer.
     Array(Box<Type>, Option<usize>),
-    Named(Arc<str>),
+    Named(#[serde(with = "crate::core::hlsl::serde_arc_str")] Arc<str>),
     Texture(TextureKind),
     /// `StructuredBuffer<T>`: elements of `T`, read by index.
     Structured(Box<Type>),

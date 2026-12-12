@@ -32,7 +32,7 @@ pub const fn sampler_binding(i: u32) -> u32 {
 }
 
 /// A value's type in the interface.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ValueType {
     Float,
     Vec2,
@@ -52,7 +52,7 @@ pub enum ValueType {
 }
 
 /// A texture's dimensionality as the shader declares it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum TextureKind {
     D2,
     D2Array,
@@ -112,7 +112,7 @@ pub fn texture_binding_name(binding: &str) -> (TextureOrigin, &str) {
 }
 
 /// How a varying is interpolated.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Interpolation {
     Smooth,
     Centroid,
@@ -121,7 +121,7 @@ pub enum Interpolation {
 }
 
 /// One member of the uniform block, std140.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UniformMember {
     pub name: String,
     pub ty: ValueType,
@@ -134,7 +134,7 @@ pub struct UniformMember {
 }
 
 /// The pass's uniform block ([`UNIFORM_GROUP`], binding 0).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UniformBlock {
     /// Bytes, std140.
     pub size: u32,
@@ -142,7 +142,7 @@ pub struct UniformBlock {
 }
 
 /// A texture the pass samples.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TextureBinding {
     pub name: String,
     pub kind: TextureKind,
@@ -153,7 +153,7 @@ pub struct TextureBinding {
 }
 
 /// A sampler slot.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SamplerBinding {
     pub slot: u32,
     /// Its binding in [`TEXTURE_GROUP`] ([`sampler_binding`]).
@@ -161,14 +161,14 @@ pub struct SamplerBinding {
 }
 
 /// A read-only storage buffer ([`STORAGE_GROUP`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StorageBinding {
     pub name: String,
     pub binding: u32,
 }
 
 /// A vertex attribute.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Attribute {
     /// The HLSL semantic (`POSITION`, `TEXCOORD0`).
     pub semantic: String,
@@ -177,7 +177,7 @@ pub struct Attribute {
 }
 
 /// A varying between the stages, located by semantic so both agree.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Varying {
     pub semantic: String,
     pub location: u32,
@@ -186,7 +186,7 @@ pub struct Varying {
 }
 
 /// What a wgpu translation binds and passes.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WgpuInterface {
     pub block: Option<UniformBlock>,
     pub textures: Vec<TextureBinding>,

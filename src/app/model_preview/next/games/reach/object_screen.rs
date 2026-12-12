@@ -228,6 +228,11 @@ impl TextureSource for NoiseSource {
 /// The frame's noise map as the composite binds it, or none.
 fn noise_texture(frame: &ModelGpuFrame) -> Option<MaterialTexture> {
     let (image, texels, _) = frame.preview.reach.screen_noise.as_ref()?;
+    // The game's noise map at its own size, from its stored blocks
+    // (H4-WARTHOG); the composite reads its level 0 by its own dimensions.
+    if let Some((key, source)) = crate::app::model_preview::next::games::halo3::materials::stored_blocks_texture(image, *texels, false) {
+        return Some(MaterialTexture { key, sampler: SamplerState::point_clamp(), source });
+    }
     let key = TextureKey::new(&format!("<reach screen noise {:x}>\\{texels:?}", Arc::as_ptr(image) as usize), 0);
     Some(MaterialTexture { key, sampler: SamplerState::point_clamp(), source: Arc::new(NoiseSource { image: Arc::clone(image), texels: *texels }) })
 }

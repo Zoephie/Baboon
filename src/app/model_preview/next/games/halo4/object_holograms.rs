@@ -151,6 +151,13 @@ pub fn scissor_of(crop: [i32; 4]) -> [u32; 4] {
     [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
 }
 
+/// Whether `name` is one of the hologram bloom chain's stages (its curve
+/// among them): what a snapshot builds once and holds
+/// (`effects::held_bloom`), as GL holds `held_hologram_bloom`.
+pub fn is_hologram_bloom_stage(name: &str) -> bool {
+    name.starts_with("halo4 hologram bloom ")
+}
+
 /// The chain's stage named `name` under the holograms' own name, so it
 /// neither collides with the view bloom's stages nor is taken for one
 /// (`is_bloom_stage`).

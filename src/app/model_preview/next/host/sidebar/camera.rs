@@ -138,6 +138,12 @@ fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
     let table = steps.iter().map(|&step| speed_value(step)).collect::<Vec<_>>().join(" · ");
     ui.label(egui::RichText::new(format!("Tap Shift to cycle {table}. Hold Ctrl ×10, Shift ×4 while moving.")).weak().small());
 
+    // Field of view: the game's own by default, so LOD and fades switch
+    // where they do in the game (`camera::game_fov`).
+    if let Some(game) = cx.game {
+        draw_fov(ui, game, &mut state.fov_degrees);
+    }
+
     // Going to things.
     let focus = state.focus;
     ui.horizontal_wrapped(|ui| {
@@ -272,6 +278,7 @@ fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
             stored.orbit = state.orbit;
             stored.snap = state.snap;
             stored.bookmarks = state.bookmarks;
+            stored.fov_degrees = state.fov_degrees;
         });
     }
     for line in log {
@@ -279,9 +286,39 @@ fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
     }
 }
 
+/// The Camera card's field-of-view row: a slider in horizontal degrees (the
+/// game's own measure) and a button back to the game's default; `fov` is
+/// `None` at the default.
+fn draw_fov(ui: &mut egui::Ui, game: GameId, fov: &mut Option<f32>) {
+    use crate::app::model_preview::next::camera::game_fov::default_horizontal_fov_degrees;
+    let default = default_horizontal_fov_degrees(game);
+    let mut degrees = fov.unwrap_or(default);
+    ui.horizontal(|ui| {
+        ui.label("Field of view");
+        let slider = egui::Slider::new(&mut degrees, FOV_MIN_DEGREES..=FOV_MAX_DEGREES).step_by(1.0).suffix("°");
+        if ui.add(slider).on_hover_text("Horizontal field of view, as the game measures it: LOD and fades read it").changed() {
+            *fov = fov_setting(degrees, default);
+        }
+        if ui.add_enabled(fov.is_some(), egui::Button::new("Game")).on_hover_text(format!("The game's own: {default}°")).clicked() {
+            *fov = None;
+        }
+    });
+}
+
+/// The Camera card's field-of-view range, horizontal degrees.
+pub const FOV_MIN_DEGREES: f32 = 30.0;
+pub const FOV_MAX_DEGREES: f32 = 120.0;
+
+/// What the slider stores for `degrees`: `None` at the game's default.
+fn fov_setting(degrees: f32, default: f32) -> Option<f32> {
+    let degrees = degrees.clamp(FOV_MIN_DEGREES, FOV_MAX_DEGREES);
+    ((degrees - default).abs() > 1e-3).then_some(degrees)
+}
+
 /// What the card can change of the viewport's state, to compare.
 #[derive(Clone, Debug, PartialEq)]
 struct CardSnapshot {
+    fov: Option<f32>,
     speed: f32,
     prefs: InputPrefs,
     orbit: Option<[f32; 3]>,
@@ -290,7 +327,7 @@ struct CardSnapshot {
 }
 
 fn snapshot(state: &ViewportState) -> CardSnapshot {
-    CardSnapshot { speed: state.speed.multiplier, prefs: state.prefs, orbit: state.orbit, snap: state.snap, bookmarks: state.bookmarks.clone() }
+    CardSnapshot { fov: state.fov_degrees, speed: state.speed.multiplier, prefs: state.prefs, orbit: state.orbit, snap: state.snap, bookmarks: state.bookmarks.clone() }
 }
 
 fn draw_menu(ui: &mut egui::Ui, menu: ToolbarMenu, cx: &mut CardCx<'_, '_>) {
@@ -336,6 +373,17 @@ fn draw_menu(ui: &mut egui::Ui, menu: ToolbarMenu, cx: &mut CardCx<'_, '_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The slider keeps the game's default as `None` (so a different game's
+    /// view follows its own) and anything else, clamped, as set; the control:
+    /// a value one degree off the default is kept.
+    #[test]
+    fn the_fov_slider_stores_none_at_the_games_default() {
+        assert_eq!(fov_setting(78.0, 78.0), None);
+        assert_eq!(fov_setting(79.0, 78.0), Some(79.0), "control");
+        assert_eq!(fov_setting(200.0, 70.0), Some(FOV_MAX_DEGREES));
+        assert_eq!(fov_setting(10.0, 70.0), Some(FOV_MIN_DEGREES));
+    }
 
     #[test]
     fn facing_turns_a_forward_vector_into_yaw_and_pitch() {

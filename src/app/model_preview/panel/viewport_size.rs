@@ -140,13 +140,23 @@ pub(in crate::app::model_preview) fn draw_model_viewport_with_stats(
 /// "drawn plainly" among them), under GL the GL renderer's.
 fn renderer_notes(ctx: &egui::Context, geometry_id: u64) -> Option<(Vec<String>, String)> {
     #[cfg(feature = "wgpu-preview")]
-    if crate::app::model_preview::next::host::active(ctx) {
-        return crate::app::model_preview::next::host::object_view::model_view_notes(ctx, geometry_id)
-            .map(|notes| (notes, String::new()));
+    if let Some(host) = crate::app::model_preview::next::host::state::host(ctx) {
+        let view = crate::app::model_preview::next::host::object_view::model_view_notes(ctx, geometry_id);
+        return wgpu_notes(view, host.failure.as_deref(), host.context());
     }
     #[cfg(not(feature = "wgpu-preview"))]
     let _ = ctx;
     model_gl_notes(geometry_id)
+}
+
+/// Under wgpu, what the footer says: why the renderer could not start (as
+/// GL said why there was no renderer), then what the object view left out,
+/// with the adapter as the context; `None` when there is neither.
+#[cfg(feature = "wgpu-preview")]
+fn wgpu_notes(view: Option<Vec<String>>, failure: Option<&str>, context: String) -> Option<(Vec<String>, String)> {
+    let mut notes: Vec<String> = failure.map(|failure| format!("the renderer could not start: {failure}")).into_iter().collect();
+    notes.extend(view.unwrap_or_default());
+    (!notes.is_empty()).then_some((notes, context))
 }
 
 /// "N vertices · N triangles", the dot muted as the other footers' are.
@@ -335,6 +345,25 @@ mod tests {
     use crate::app::model_preview::data::{
         ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewVertex,
     };
+
+    /// Under wgpu the footer's notes carry the adapter as their context,
+    /// and a renderer that could not start says so first, as GL's footer
+    /// said why it had none; a clean view and a started renderer say
+    /// nothing (the control), whatever the adapter.
+    #[cfg(feature = "wgpu-preview")]
+    #[test]
+    fn the_wgpu_footer_notes_carry_the_adapter() {
+        use super::{game_shaders_note, wgpu_notes};
+        let adapter = || "Apple M5 (Metal, IntegratedGpu)".to_owned();
+        assert_eq!(wgpu_notes(None, None, adapter()), None, "nothing to say: the control");
+        let left_out = wgpu_notes(Some(vec!["drawn plainly".to_owned()]), None, adapter());
+        assert_eq!(left_out, Some((vec!["drawn plainly".to_owned()], adapter())));
+        let (summary, detail) = game_shaders_note(left_out, &[], &[]).expect("a note");
+        assert_eq!(summary, "Game Shaders not drawn — hover for why");
+        assert!(detail.ends_with("Context: Apple M5 (Metal, IntegratedGpu)"), "{detail}");
+        let failed = wgpu_notes(Some(vec!["a".to_owned()]), Some("no pipelines"), adapter()).expect("notes");
+        assert_eq!(failed.0, ["the renderer could not start: no pipelines", "a"]);
+    }
 
     /// The footer counts the render model alone: collision drawn with it
     /// adds nothing.

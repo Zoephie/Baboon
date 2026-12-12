@@ -432,6 +432,10 @@ pub struct H4LightShadows {
     /// On by default; off, each generate stage draws no caster (the map stays
     /// cleared to 1, so every pixel is lit): the gates' "without" picture.
     pub casters_shown: Arc<AtomicBool>,
+    /// Off by default; on, every shadowed light rebuilds its pixels' world
+    /// points from unturned rows (`super::lights`' module doc, H4-LSHAPE):
+    /// the valhalla gate's control.
+    pub unturned: Arc<AtomicBool>,
 }
 
 impl H4LightShadows {
@@ -567,11 +571,12 @@ pub fn h4_light_shadows_layer(scene: &mut Scene, lights: Vec<H4ScreenLight>) -> 
         });
     }
     built.mirrors = mirrors.len();
-    let mut out = H4LightShadows { lights: Vec::new(), base, casters_shown: Arc::new(AtomicBool::new(true)) };
+    let mut out = H4LightShadows { lights: Vec::new(), base, casters_shown: Arc::new(AtomicBool::new(true)), unturned: Arc::default() };
     for ((shadow, light), planes) in kept.into_iter().zip(&frusta) {
         let drawn: Vec<u32> = mirrors.iter().filter(|(_, sphere, object)| !(*object && shadow.ignore_objects) && sphere_test(planes, sphere) != SphereTest::Outside).map(|(i, _, _)| *i).collect();
         built.drawn += drawn.len();
         let (position, forward) = (light.light.position, light.light.forward);
+        let light = light.with_unturned_switch(out.unturned.clone());
         scene.materials.push(MaterialEntry { passes: Arc::new(light) });
         let material = MaterialId(scene.materials.len() as u32 - 1);
         scene.meshes.push(MeshEntry { desc: screen_quad(&[material]) });

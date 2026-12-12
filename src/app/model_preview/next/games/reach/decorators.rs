@@ -276,6 +276,9 @@ pub struct ReachDecoratorMaterial {
     /// The level's wind, one clock for every block (`wind_data`,
     /// `wind_data2`, the gust texture; the camera's BSP picks it).
     wind: Arc<H4DecoratorWind>,
+    /// `T`: the level throttle's `decorator fade dist scale` after MCC's
+    /// video setting ([`mcc_decorator_throttle`]); 0 draws none.
+    throttle: f32,
 }
 
 /// The tag throttle's `decorator fade dist scale`: the best throttle's
@@ -358,7 +361,10 @@ impl ReachDecoratorMaterial {
         let [x, y, z] = self.centre;
         let p = view.position;
         let distance = ((x - p[0]).powi(2) + (y - p[1]).powi(2) + (z - p[2]).powi(2)).sqrt();
-        let lod = reach_lod_distance(distance, self.radius, reach_fov_scale(view), DECORATOR_THROTTLE);
+        if self.throttle <= 0.0 {
+            return None;
+        }
+        let lod = reach_lod_distance(distance, self.radius, reach_fov_scale(view), self.throttle);
         reach_lod_draw(self.level, reach_lod_choice(&self.levels, lod))
     }
 
@@ -579,6 +585,7 @@ pub fn reach_decorators_layer(
     sun: ([f32; 3], [f32; 3]),
     stops: f32,
     wind: Arc<H4DecoratorWind>,
+    throttle: f32,
 ) -> ReachDecoratorsBuilt {
     let mut out = ReachDecoratorsBuilt { stops: Arc::new(AtomicU32::new(stops.to_bits())), ..ReachDecoratorsBuilt::default() };
     let mut sets: Vec<Option<Option<SetDraw>>> = (0..decorators.definitions.len()).map(|_| None).collect();
@@ -645,6 +652,7 @@ pub fn reach_decorators_layer(
                             inverted: draw.inverted.clone(),
                             frame_view: Arc::clone(&out.view),
                             wind: Arc::clone(&wind),
+                            throttle,
                         }),
                     });
                     let lo = [x, y, z];

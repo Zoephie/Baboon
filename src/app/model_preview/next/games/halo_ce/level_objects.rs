@@ -461,7 +461,7 @@ impl<'a> CeObjectBuilder<'a> {
                     index_count: batch.index_count,
                     material,
                     kind,
-                    sort: (kind == PartKind::Transparent && !sky).then_some(SortPoint { position: point, farther: 0.0 }),
+                    sort: (kind == PartKind::Transparent && !sky).then_some(SortPoint { position: point, farther: 0.0, plane: None }),
                 });
             }
         }
@@ -683,8 +683,11 @@ pub(in crate::app::model_preview) fn ce_build_level_object(
         tags: DrawableTags::OBJECT,
         pick: PickId::object(index as u32),
     });
-    // Its dynamic lights, at its markers, and its lights' lens flares.
+    // Its dynamic lights, at its markers, and its lights' lens flares; none
+    // for a placement the game creates only by script (`runs_at_rest`:
+    // its attachments start when `object_create` makes it).
     if facts.attachments.iter().any(|a| a.tag.group == "light")
+        && crate::app::model_preview::next::effects::scenery::runs_at_rest(crate::core::game::GameId::HaloCe, placement)
         && let Some(markers) = builder.markers(&model)
     {
         out.lights = ce_object_lights(index, &facts.attachments, assembly, &markers, &transform, change, functions.as_ref(), &builder.reader, &mut caches.looks);
@@ -1006,6 +1009,49 @@ mod tests {
         let assembly = halo1_level_assembly(&level, &mut provider);
         let scene = crate::app::model_preview::next::level::ce_compose::build_halo1_level_scene(&level, &source, assembly);
         Some((level, source, scene))
+    }
+
+    /// a10's alert lights (`alert_light` machines, each attaching a dynamic
+    /// `light` and a lens-flare light): `cryo_explosion_light_2` is flagged
+    /// `not placed / automatically` (a script creates it when the cryo bay
+    /// blows), so built at rest it has no lights or flares, though its model
+    /// draws. Control: `cryo_explosion_light_1`, the same definition placed
+    /// at load, has both.
+    #[test]
+    fn script_created_objects_have_no_lights_at_rest() {
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::scenario::scenario_level_assembly_halo1::halo1_level_assembly;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        let scenario = "levels\\a10\\a10";
+        let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::HaloCe);
+        let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_HCEEK", &file);
+            return;
+        }
+        let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root() };
+        let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("a10 loads");
+        let assembly = halo1_level_assembly(&level, &mut provider);
+        let tag_source = source.tag_source();
+        let mut builder = CeObjectBuilder::new(&tag_source);
+        let mut caches = CeObjectCaches::default();
+        let mut scene = Scene::default();
+        let mut notes = Vec::new();
+        let mut build = |name: &str| {
+            let placement = level.scenario.object_names.iter().find(|n| n.name == name).and_then(|n| n.placement).expect("a10 names it");
+            let index = level.objects.iter().position(|o| o.placement == placement).expect("Sapien creates every placement");
+            let p = &level.scenario.placements[placement as usize];
+            let built = ce_build_level_object(&level, &assembly, index, Some(p), &level.objects[index], assembly.object_lights.get(index), &mut builder, &mut provider, &mut caches, &mut scene, &mut notes);
+            (p.flags.not_automatically, p.definition.as_ref().map(|d| d.path.clone()), built)
+        };
+        let (waits, waiting_definition, waiting) = build("cryo_explosion_light_2");
+        let (placed_waits, placed_definition, placed) = build("cryo_explosion_light_1");
+        assert!(waits && !placed_waits, "light_2 waits for its script, light_1 is placed at load");
+        assert_eq!(waiting_definition, placed_definition, "the same alert light");
+        assert!(waiting.instance.is_some(), "its model still draws (Sapien creates it)");
+        assert!(waiting.lights.is_empty() && waiting.light_flares.is_empty(), "no light at rest: {} lights, {} flares", waiting.lights.len(), waiting.light_flares.len());
+        assert!(!placed.lights.is_empty() && !placed.light_flares.is_empty(), "control: placed at load, it is lit ({} lights, {} flares)", placed.lights.len(), placed.light_flares.len());
     }
 
     /// P3-F1: every a10 object built alone (a fresh builder and caches, a

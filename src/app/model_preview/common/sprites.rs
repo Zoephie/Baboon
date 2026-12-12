@@ -453,6 +453,7 @@ pub(in crate::app::model_preview) unsafe fn draw_particle_system(
                 time: frame.time,
                 onset,
                 stops: targets.stops,
+                diffuse: [0.0; 3],
             },
         );
         if drawn.is_empty() {

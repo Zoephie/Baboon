@@ -626,6 +626,10 @@ pub struct WaterVolume {
     /// `direction · (angle · 2/π · 3 + 0.5)`
     /// (`water_physics_velocity_maximum`, `_minimum`).
     pub velocity: [f32; 3],
+    /// Reach: the instance's own `fog color` and `fog murkiness`, which
+    /// `scenario_position_underwater` (the 360's 0x82D195D8) returns for a
+    /// point in it (REACH-FX-AUDIT); Halo 3 takes the skya's by group name.
+    pub fog: Option<([f32; 3], f32)>,
 }
 
 /// `water_physics_velocity_minimum`, `water_physics_velocity_maximum`.
@@ -638,6 +642,18 @@ const MAXIMUM_SURFACE_DISTANCE: f32 = 2.0;
 pub fn water_velocity(angle: f32, direction: [f32; 3]) -> [f32; 3] {
     let magnitude = angle * (2.0 / std::f32::consts::PI) * WATER_VELOCITY_MAXIMUM + WATER_VELOCITY_MINIMUM;
     direction.map(|d| magnitude * d)
+}
+
+/// What `water_physics_test_vector` found ([`WaterVolumes::test_vector`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WaterVectorHit {
+    /// The [`WaterVolumes::instances`] index.
+    pub volume: usize,
+    /// How far along the vector the surface is.
+    pub t: f32,
+    /// The plane crossed (its outward normal).
+    pub normal: [f32; 3],
+    pub point: [f32; 3],
 }
 
 /// What `water_physics_test_sphere` found: how far up the surface is, and
@@ -678,6 +694,10 @@ pub struct WaterVolumes {
     pub instances: Vec<WaterVolume>,
     pub settings: Vec<UnderwaterSetting>,
     pub warnings: Vec<String>,
+    /// Reach: what `c_water_renderer::setup_for_frame` (the 360's 0x8277E4B8)
+    /// multiplies the frame's murkiness by, under water or not (1.442695,
+    /// log2 e); none for Halo 3 (REACH-FX-AUDIT).
+    pub murkiness_scale: Option<f32>,
 }
 
 impl WaterVolumes {
@@ -756,6 +776,58 @@ impl WaterVolumes {
         best.map(|(_, hit)| hit)
     }
 
+    /// `water_physics_test_vector` (Ares `physics/water_physics.cpp:407`,
+    /// halo3.dll `sub_18016B608`): the first water surface the segment from
+    /// `position` along `vector` (whole) crosses into an instance. Per
+    /// instance, each plane the start is in front of (`distance > −0.001`)
+    /// moves the entry to its crossing (`t`) when later, and one met only
+    /// backwards (`t ≤ 0`) leaves the instance; each plane it is behind
+    /// keeps the earliest crossing out. A start behind every plane is
+    /// inside the water: the test stops with no hit. An entry within the
+    /// segment (`t ≤ 1`), before the best so far, and before the first way
+    /// out wins. Candidates are every instance, BSP by BSP, in block order,
+    /// where the engine walks the water MOPP's hits along the ray.
+    pub fn test_vector(&self, position: [f32; 3], vector: [f32; 3]) -> Option<WaterVectorHit> {
+        let mut best: Option<WaterVectorHit> = None;
+        for (index, volume) in self.instances.iter().enumerate() {
+            let mut behind = 0;
+            let mut hit_instance = false;
+            let mut entry = 0.0f32;
+            let mut leave = 1.0f32;
+            let mut normal = [0.0; 3];
+            for plane in &volume.planes {
+                let n = [plane[0], plane[1], plane[2]];
+                let distance = n[0] * position[0] + n[1] * position[1] + n[2] * position[2] - plane[3];
+                let along = n[0] * vector[0] + n[1] * vector[1] + n[2] * vector[2];
+                // `vector_intersect_plane3d`: 0 for a ray along the plane.
+                let t = if along != 0.0 { -distance / along } else { 0.0 };
+                if distance > -0.001 {
+                    if t > entry {
+                        entry = t;
+                        normal = n;
+                        hit_instance = true;
+                    } else if t <= 0.0 {
+                        hit_instance = false;
+                        break;
+                    }
+                } else {
+                    if t > 0.0 && t < leave {
+                        leave = t;
+                    }
+                    behind += 1;
+                }
+            }
+            if behind == volume.planes.len() {
+                return None;
+            }
+            if hit_instance && entry <= 1.0 && best.is_none_or(|b| entry < b.t) && leave >= entry {
+                let point = std::array::from_fn(|k| position[k] + vector[k] * entry);
+                best = Some(WaterVectorHit { volume: index, t: entry, normal, point });
+            }
+        }
+        best
+    }
+
     /// `scenario_position_underwater(p)` and the settings
     /// `update_water_part_list` takes for it (Ares `render_water.cpp:615-639`):
     /// the skya element whose `Name` is the instance's group name, else the
@@ -764,12 +836,11 @@ impl WaterVolumes {
         let volume = self.test_point(p)?;
         let group = self.instances[volume].group.clone();
         let setting = group.as_deref().and_then(|name| self.settings.iter().find(|s| s.name == name));
-        Some(Underwater {
-            volume,
-            group,
-            murkiness: setting.map_or(DEFAULT_UNDERWATER_MURKINESS, |s| s.murkiness),
-            fog_color: setting.map_or(DEFAULT_UNDERWATER_FOG_COLOR, |s| s.fog_color),
-        })
+        let (fog_color, murkiness) = match self.instances[volume].fog {
+            Some(fog) => fog,
+            None => (setting.map_or(DEFAULT_UNDERWATER_FOG_COLOR, |s| s.fog_color), setting.map_or(DEFAULT_UNDERWATER_MURKINESS, |s| s.murkiness)),
+        };
+        Some(Underwater { volume, group, murkiness: murkiness * self.murkiness_scale.unwrap_or(1.0), fog_color })
     }
 }
 
@@ -801,7 +872,7 @@ fn read_design(root: &TagStruct<'_>, bsp: BspIndex, out: &mut Vec<WaterVolume>) 
             .unwrap_or_default();
         let direction = instance.read_vec3("direction");
         let velocity = water_velocity(instance.read_real("angle").unwrap_or(0.0), [direction.i, direction.j, direction.k]);
-        out.push(WaterVolume { bsp, group, planes, debug_points, velocity });
+        out.push(WaterVolume { bsp, group, planes, debug_points, velocity, fog: None });
     }
 }
 
@@ -971,7 +1042,8 @@ impl WaterFrame {
     /// set, by name, for a draw seen from `view` at scene time `seconds`.
     pub fn constants(&self, view: &View, seconds: f32) -> Vec<(&'static str, BlockValue)> {
         let underwater = self.underwater_at(view.position);
-        let (murkiness, fog) = underwater.as_ref().map_or((DEFAULT_UNDERWATER_MURKINESS, DEFAULT_UNDERWATER_FOG_COLOR), |u| (u.murkiness, u.fog_color));
+        let scale = self.setup.volumes.murkiness_scale.unwrap_or(1.0);
+        let (murkiness, fog) = underwater.as_ref().map_or((DEFAULT_UNDERWATER_MURKINESS * scale, DEFAULT_UNDERWATER_FOG_COLOR), |u| (u.murkiness, u.fog_color));
         let p = view.position;
         let center = ripple_buffer_center(view);
         let mut out = vec![
@@ -1304,7 +1376,7 @@ pub fn screen_strip_layout() -> VertexLayout {
 
 /// One four-corner strip (`draw_vertices(strip, 0, 4)`) as two triangles
 /// of `material`, its vertices only counted (`SV_VertexID` 0..3).
-fn screen_strip(material: MaterialId) -> MeshDesc {
+pub fn screen_strip(material: MaterialId) -> MeshDesc {
     MeshDesc {
         layout: screen_strip_layout(),
         vertices: Arc::from(vec![0u8; 64]),
@@ -1317,7 +1389,7 @@ fn screen_strip(material: MaterialId) -> MeshDesc {
 
 /// Push a drawable the frame always holds (tagged water and sky: every
 /// visible set keeps it) of `desc` with `material`'s passes.
-fn push_screen_drawable(scene: &mut Scene, passes: Arc<dyn MaterialPasses>, desc: impl FnOnce(MaterialId) -> MeshDesc) {
+pub fn push_screen_drawable(scene: &mut Scene, passes: Arc<dyn MaterialPasses>, desc: impl FnOnce(MaterialId) -> MeshDesc) {
     let material = MaterialId(scene.materials.len() as u32);
     scene.materials.push(MaterialEntry { passes });
     let mesh = MeshId(scene.meshes.len() as u32);
@@ -1421,6 +1493,10 @@ pub fn ripple_stages(height: TargetRef, slope: TargetRef) -> Vec<LayerStage> {
 /// The ring as the translated `vs_ripple_buffer` reads it: each particle's
 /// 116 bytes at a [`RIPPLE_STORAGE_STRIDE`] step (the same 116: no gaps).
 pub fn ripple_storage_bytes(state: &RippleState) -> Vec<u8> {
+    // Reach's `s_ripple` is its own 32 words, pads included.
+    if state.rules == RippleRules::Reach {
+        return state.bytes();
+    }
     let mut bytes = vec![0u8; state.particles.len() * RIPPLE_STORAGE_STRIDE];
     for (particle, slot) in state.particles.iter().zip(bytes.as_chunks_mut::<RIPPLE_STORAGE_STRIDE>().0) {
         slot[..RIPPLE_PARTICLE_BYTES].copy_from_slice(&particle.bytes());
@@ -1454,6 +1530,10 @@ impl RippleMaterial {
         let p = view.position;
         values.push(("k_vs_camera_position", BlockValue::vec4([p[0], p[1], p[2], 0.0])));
         values.push(("k_vs_ripple_pattern_count", BlockValue::vec4([self.pattern_count, 0.0, 0.0, 0.0])));
+        // Reach names the window's centre `k_view_dependent_buffer_center_shifting`
+        // (`ripple_apply` sets it from the same `setup_for_frame` value).
+        let center = ripple_buffer_center(view);
+        values.push(("k_view_dependent_buffer_center_shifting", BlockValue::vec4([center[0], center[1], 0.0, 0.0])));
         values
     }
 }
@@ -1540,6 +1620,20 @@ pub fn ripple_slope_textures(names: &[String], height: TargetRef) -> Vec<Materia
         .collect()
 }
 
+/// `ripple_apply`'s textures by name: `tex_ripple_pattern` the pattern
+/// ([`ripple_pattern`]'s; clamp, bilinear, a 2D array).
+pub fn ripple_apply_textures(names: &[String], pattern: Option<&(TagSource, String, f32)>) -> Vec<MaterialTexture> {
+    names
+        .iter()
+        .map(|name| match (name.strip_prefix("GlobalTexture_").or_else(|| name.strip_prefix("LocalTexture_")).unwrap_or(name.as_str()), pattern) {
+            ("tex_ripple_pattern", Some((source, path, _))) => {
+                BitmapSource { source: source.clone(), path: path.clone(), image: 0, kind: crate::core::shader_interface::TextureKind::D2Array }.texture(bilinear_clamp())
+            }
+            (other, _) => missing_texture(other),
+        })
+        .collect()
+}
+
 /// The ripple pattern (`rasterizer_globals` `default bitmaps[11]`) and its
 /// array size (its first image's depth; 1 where unread).
 pub fn ripple_pattern(p: &mut dyn TagProvider) -> Option<(String, f32)> {
@@ -1550,7 +1644,12 @@ pub fn ripple_pattern(p: &mut dyn TagProvider) -> Option<(String, f32)> {
     let depth = p
         .read_tag("bitmap", &path)
         .ok()
-        .and_then(|bitmap| bitmap.root().field_path("images").and_then(|f| f.as_block()).and_then(|b| b.element(0)).and_then(|e| e.read_int_any("depth")))
+        .and_then(|bitmap| {
+            // Halo 3's block is `images`, Reach's `bitmaps`.
+            let root = bitmap.root();
+            let images = root.field_path("images").or_else(|| root.field_path("bitmaps")).and_then(|f| f.as_block());
+            images.and_then(|b| b.element(0)).and_then(|e| e.read_int_any("depth"))
+        })
         .map_or(1.0, |d| d.max(1) as f32);
     Some((path, depth))
 }
@@ -1571,21 +1670,7 @@ pub fn ripple_passes(
     match ExplicitMaterial::explicit(shaders, apply, ripple_apply_layout_id(), ripple_apply_state(), RIPPLE_APPLY_ENTRY, SortLayer::NORMAL) {
         Ok(mut material) => {
             let count = pattern.as_ref().map_or(1.0, |(_, _, count)| *count);
-            material.textures = material
-                .texture_names()
-                .iter()
-                .map(|name| match (name.strip_prefix("GlobalTexture_").or_else(|| name.strip_prefix("LocalTexture_")).unwrap_or(name.as_str()), &pattern) {
-                    // `ripple_apply`: clamp, bilinear, a 2D array.
-                    ("tex_ripple_pattern", Some((source, path, _))) => BitmapSource {
-                        source: source.clone(),
-                        path: path.clone(),
-                        image: 0,
-                        kind: crate::core::shader_interface::TextureKind::D2Array,
-                    }
-                    .texture(bilinear_clamp()),
-                    (other, _) => missing_texture(other),
-                })
-                .collect();
+            material.textures = ripple_apply_textures(&material.texture_names(), pattern);
             stages.extend(material.stages.iter().cloned());
             push_screen_drawable(scene, Arc::new(RippleMaterial::new(material, Arc::clone(frame), count)), ripple_apply_mesh);
         }
@@ -1810,6 +1895,8 @@ pub const MAXIMUM_NEW_INTERACTION_EVENTS: usize = 128;
 pub const MAXIMUM_RIPPLE_LIFE_TICKS: i64 = 300;
 /// `sizeof(s_ripple_particle)`.
 pub const RIPPLE_PARTICLE_BYTES: usize = 116;
+/// Reach's `s_ripple`: 32 words, `ripple_add`'s 128-byte step.
+pub const REACH_RIPPLE_PARTICLE_BYTES: usize = 128;
 /// `k_ripple_time_per_frame` on the CPU (`render_water.cpp`) and in the
 /// shader (`water_ripple_hlsl`): the two differ in the source.
 const RIPPLE_TIME_PER_FRAME: f32 = 0.033;
@@ -1826,6 +1913,10 @@ pub struct RippleDefinition {
     pub spread: f32,
     pub speed_bias: f32,
     pub position_random_range: f32,
+    /// Reach's `max visibility distance` (the 80-byte definition's word 6;
+    /// Halo 3's 76 bytes have none, so 0 there): how near a player's camera
+    /// must be for a part to add the ripple ([`Self::interaction_max_distance`]).
+    pub interaction_distance: f32,
     pub duration_max: f32,
     pub duration_min: f32,
     pub rise_period_ratio: f32,
@@ -1854,6 +1945,7 @@ impl RippleDefinition {
             spread: real("spread speed"),
             speed_bias: real("speed bias"),
             position_random_range: real("position random range"),
+            interaction_distance: real("max visibility distance"),
             duration_max: real("duration max"),
             duration_min: real("duration min"),
             rise_period_ratio: real("rise period ratio"),
@@ -1875,6 +1967,51 @@ impl RippleDefinition {
     pub fn load(p: &mut dyn TagProvider, path: &str) -> Result<Self, String> {
         let tag = p.read_tag("render_water_ripple", path).map_err(|error| format!("{path}: {error:?}"))?;
         Ok(Self::read(&tag.root()))
+    }
+
+    /// How near a player's camera must be for a ripple part to add an
+    /// event: Reach's `water_physics_get_water_ripple_interaction_max_distance`
+    /// (360 `0x83014D28`) is the tag's distance when above 0, else 40;
+    /// Halo 3's `event_generate_part` passes
+    /// `k_water_ripple_interaction_distance_maximum` (40) and its tags have
+    /// no distance, so the rule gives 40 there too.
+    pub fn interaction_max_distance(&self) -> f32 {
+        if self.interaction_distance > 0.0 { self.interaction_distance } else { 40.0 }
+    }
+}
+
+/// Where Reach's ripple code differs from Halo 3's (Ares `render_water.cpp`),
+/// read from the 360 build (`render_water.cpp` of Reach, module
+/// `next::games::reach::ripples`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RippleRules {
+    #[default]
+    Halo3,
+    /// `game_interation_event_add` (`0x8277E068`) writes `20·|flow|²` over
+    /// the event's flow z when `|flow|² > 1e-4`; `ripple_check_new`
+    /// (`0x8277F118`) wants `game_dt > 1e-5`; `ripple_add` (`0x8277F260`)
+    /// advances the ring's count by the events twice, once after the copy
+    /// into the staging buffer and once after the export into the ring
+    /// (which lands at the once-advanced count); `ripple_update_main`
+    /// (kit `water_ripple.hlsl`) ages a particle while `life > −0.1`;
+    /// `is_active_ripple_exist` (`0x8277F1E8`) is `now − last ≤ 300`; the
+    /// structured buffer holds `s_ripple` (kit `ripple.hlsl`) with its three
+    /// pads, 32 words.
+    Reach,
+}
+
+impl RippleRules {
+    /// `game_interation_event_add`'s event for a part's surface point and
+    /// flows.
+    pub fn interaction_event(self, position: [f32; 3], object_velocity: [f32; 3], water_velocity: [f32; 3]) -> InteractionEvent {
+        let mut water_velocity = water_velocity;
+        if self == Self::Reach {
+            let squared: f32 = water_velocity.iter().map(|v| v * v).sum();
+            if squared > 0.0001 {
+                water_velocity[2] = 20.0 * squared;
+            }
+        }
+        InteractionEvent { position, object_velocity, water_velocity }
     }
 }
 
@@ -2008,7 +2145,13 @@ impl RippleParticle {
     /// `ripple_update_main` (`water_ripple_hlsl`) for one step of `ratio`
     /// frames.
     pub fn update(&mut self, ratio: f32) {
-        if self.life > 0.0 {
+        self.update_alive_above(ratio, 0.0);
+    }
+
+    /// [`Self::update`] for a particle that ages while `life > floor`:
+    /// Halo 3's shader takes 0, Reach's −0.1 ([`RippleRules::Reach`]).
+    pub fn update_alive_above(&mut self, ratio: f32, floor: f32) {
+        if self.life > floor {
             self.size += self.spread * ratio;
             self.pendulum_phase += self.pendulum_phase_revolution * ratio;
             if self.flag_drift {
@@ -2018,6 +2161,22 @@ impl RippleParticle {
             self.life -= SHADER_RIPPLE_TIME_PER_FRAME * ratio;
             self.foam_life -= SHADER_RIPPLE_TIME_PER_FRAME * ratio;
         }
+    }
+
+    /// Its 128 bytes as Reach's `s_ripple` lays them out (kit
+    /// `water\ripple.hlsl`, and `ripple_add`'s writes at `0x8277F260`):
+    /// [`Self::bytes`]' words with a pad after `pendulum_repeat` (word 15)
+    /// and two after `pattern_end_index` (18, 19), so the foam starts at
+    /// word 20, the flags at 24 and the functions at 28.
+    pub fn reach_bytes(&self) -> [u8; REACH_RIPPLE_PARTICLE_BYTES] {
+        let halo3 = self.bytes();
+        let mut out = [0u8; REACH_RIPPLE_PARTICLE_BYTES];
+        // Words 0..15 as Halo 3's, then pattern (2), then foam, flags and
+        // functions (16) after the pads.
+        out[..60].copy_from_slice(&halo3[..60]);
+        out[64..72].copy_from_slice(&halo3[60..68]);
+        out[80..].copy_from_slice(&halo3[68..]);
+        out
     }
 
     /// Its 116 bytes, as `s_ripple_particle` lays them out.
@@ -2071,21 +2230,31 @@ pub struct RippleState {
     /// `g_ripple_particle_count`: where the next particle goes.
     cursor: usize,
     last_add: Option<i64>,
+    /// Halo 3's or Reach's ([`RippleRules`]).
+    pub rules: RippleRules,
 }
 
 impl Default for RippleState {
     fn default() -> Self {
-        Self { particles: vec![RippleParticle::DEAD; MAXIMUM_RIPPLE_PARTICLES], cursor: 0, last_add: None }
+        Self::with_rules(RippleRules::Halo3)
     }
 }
 
 impl RippleState {
+    /// An empty ring run by `rules`'s code. Reach's ring starts as Halo 3's,
+    /// every particle dead (`life = −1`) [inferred: Reach's `initialize` is
+    /// not read; a zeroed ring would draw nothing either, its sizes 0].
+    pub fn with_rules(rules: RippleRules) -> Self {
+        Self { particles: vec![RippleParticle::DEAD; MAXIMUM_RIPPLE_PARTICLES], cursor: 0, last_add: None, rules }
+    }
+
     /// One frame's events at game tick `tick` (`ripple_check_new` then
     /// `ripple_add`): nothing when `game_dt` is under 1e-5; at most 128
     /// events; each becomes a particle written round the ring; any event
     /// stamps the add time. Returns the particles added.
     pub fn add(&mut self, tick: i64, game_dt: f32, events: &[(RippleDefinition, InteractionEvent)], random: &mut dyn FnMut(f32, f32) -> f32) -> usize {
-        if game_dt < 0.00001 {
+        let reach = self.rules == RippleRules::Reach;
+        if game_dt < 0.00001 || (reach && game_dt <= 0.00001) {
             return 0;
         }
         let events = &events[..events.len().min(MAXIMUM_NEW_INTERACTION_EVENTS)];
@@ -2093,6 +2262,11 @@ impl RippleState {
             return 0;
         }
         self.last_add = Some(tick);
+        // Reach: the count moves past the batch before the export writes
+        // it, and again after ([`RippleRules::Reach`]).
+        if reach {
+            self.cursor = (self.cursor + events.len()) % MAXIMUM_RIPPLE_PARTICLES;
+        }
         for (definition, event) in events {
             self.particles[self.cursor] = RippleParticle::new(definition, event, random);
             self.cursor = (self.cursor + 1) % MAXIMUM_RIPPLE_PARTICLES;
@@ -2107,26 +2281,56 @@ impl RippleState {
             return;
         }
         let ratio = game_dt * 30.30303;
+        let floor = if self.rules == RippleRules::Reach { -0.1 } else { 0.0 };
         for particle in &mut self.particles {
-            particle.update(ratio);
+            particle.update_alive_above(ratio, floor);
         }
     }
 
     /// `is_active_ripple_exist` at game tick `tick`: a ripple added within
     /// the last 300 ticks.
     pub fn is_active(&self, tick: i64) -> bool {
-        self.last_add.is_some_and(|last| tick - last < MAXIMUM_RIPPLE_LIFE_TICKS)
+        match self.rules {
+            RippleRules::Halo3 => self.last_add.is_some_and(|last| tick - last < MAXIMUM_RIPPLE_LIFE_TICKS),
+            RippleRules::Reach => self.last_add.is_some_and(|last| tick - last <= MAXIMUM_RIPPLE_LIFE_TICKS),
+        }
     }
 
-    /// The ring as the structured buffer holds it.
+    /// The ring as the structured buffer holds it: Halo 3's
+    /// `s_ripple_particle`s, or Reach's padded `s_ripple`s.
     pub fn bytes(&self) -> Vec<u8> {
-        self.particles.iter().flat_map(|p| p.bytes()).collect()
+        match self.rules {
+            RippleRules::Halo3 => self.particles.iter().flat_map(|p| p.bytes()).collect(),
+            RippleRules::Reach => self.particles.iter().flat_map(|p| p.reach_bytes()).collect(),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FX-AUDIT G.2 (`collide with media`): `water_physics_test_vector`
+    /// meets a box of water (top at z = 0) where a step from above crosses
+    /// its top, half way, the top's normal up; a step from inside it finds
+    /// nothing (the test stops inside water), nor one going up from above
+    /// (control: the same step reversed), nor one stopping short.
+    #[test]
+    fn a_step_into_the_water_meets_its_surface() {
+        let pool = WaterVolumes {
+            instances: vec![WaterVolume {
+                planes: vec![[1.0, 0.0, 0.0, 10.0], [-1.0, 0.0, 0.0, 10.0], [0.0, 1.0, 0.0, 10.0], [0.0, -1.0, 0.0, 10.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, -1.0, 5.0]],
+                ..WaterVolume::default()
+            }],
+            ..WaterVolumes::default()
+        };
+        let hit = pool.test_vector([1.0, 2.0, 1.0], [0.0, 0.0, -2.0]).expect("the step crosses the top");
+        assert_eq!((hit.t, hit.normal, hit.point), (0.5, [0.0, 0.0, 1.0], [1.0, 2.0, 0.0]));
+        assert_eq!(pool.test_vector([1.0, 2.0, -1.0], [0.0, 0.0, -2.0]), None, "inside the water");
+        assert_eq!(pool.test_vector([1.0, 2.0, 1.0], [0.0, 0.0, 2.0]), None, "control: going up");
+        assert_eq!(pool.test_vector([1.0, 2.0, 1.0], [0.0, 0.0, -0.5]), None, "control: stopping short");
+        assert_eq!(pool.test_vector([20.0, 2.0, 1.0], [0.0, 0.0, -2.0]), None, "control: beside the pool");
+    }
     use blam_sim::geometry::geometry_definitions::{LevelPart, LevelVertex};
     use blam_tags::math::{RealPoint2d, RealPoint3d, RealVector3d};
 
@@ -2537,6 +2741,7 @@ mod tests {
             ],
             debug_points: Vec::new(),
             velocity: [0.0; 3],
+            fog: None,
         }
     }
 
@@ -2553,6 +2758,7 @@ mod tests {
             instances: vec![sides_only, box_volume([0.0, 0.0, 0.0], 5.0, Some("pool")), box_volume([2.0, 0.0, 0.0], 5.0, Some("other"))],
             settings: vec![UnderwaterSetting { name: "pool".to_owned(), murkiness: 1.0, fog_color: [0.5, 0.25, 0.125] }],
             warnings: Vec::new(),
+            murkiness_scale: None,
         };
         assert_eq!(volumes.test_point([0.0, 0.0, 0.0]), Some(1), "the first holding instance wins; the open one holds nothing");
         assert_eq!(volumes.test_point([6.0, 0.0, 0.0]), Some(2));
@@ -2783,6 +2989,7 @@ mod tests {
                 instances: vec![box_volume(center, 5.0, Some("pool"))],
                 settings: vec![UnderwaterSetting { name: "pool".to_owned(), murkiness: 0.8, fog_color: [1.0, 0.0, 0.0] }],
                 warnings: Vec::new(),
+                murkiness_scale: None,
             };
             let frame = Arc::new(WaterFrame::new(WaterSetup { volumes, state: Some(state), ..WaterSetup::default() }));
             let mut shaders = Halo3Shaders::new(&source);
@@ -2862,6 +3069,7 @@ mod tests {
                 instances: vec![box_volume(center, 5.0, Some("pool"))],
                 settings: vec![UnderwaterSetting { name: "pool".to_owned(), murkiness: 0.8, fog_color: [1.0, 0.0, 0.0] }],
                 warnings: Vec::new(),
+                murkiness_scale: None,
             };
             let frame = Arc::new(WaterFrame::new(WaterSetup { volumes, state: Some(Arc::clone(&state)), ..WaterSetup::default() }));
             let stage = |id| shaders.stage(id).map(|s| (Arc::clone(&s.source), s.stage == Stage::Pixel));

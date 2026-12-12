@@ -150,6 +150,11 @@ pub struct LevelViewInner {
     pub placement_index: Option<(u64, Arc<PlacementIndex>)>,
     /// The live sync with the scenario document (P3-C): patches, drag overrides, reload carry.
     pub live: crate::app::model_preview::next::editor::sync::LiveSync,
+    /// The level walked with every cluster, by level and layers: drawn
+    /// first while the view waits to be shown (POP-IN, `present`).
+    warm: Option<((u64, LevelLayers), Arc<crate::app::model_preview::next::scene::VisibleSet>)>,
+    /// The view's gate as its last frame left it, by level (`present`).
+    gate: (u64, Arc<Mutex<super::present::GateReport>>),
 }
 
 /// [`LevelViewInner`] shared, for egui memory.
@@ -158,8 +163,14 @@ pub struct LevelView(pub Arc<Mutex<LevelViewInner>>);
 
 impl LevelViewInner {
     fn start(&mut self, ctx: &egui::Context, request: LevelRequest, creation: blam_sim::objects::object_placement::CreationOptions) {
+        self.start_with(ctx, request, creation, Vec::new());
+    }
+
+    /// [`Self::start`], reading the editor's copies of the scenario's open
+    /// resource tags (`edit::load_documents`) instead of their files.
+    fn start_with(&mut self, ctx: &egui::Context, request: LevelRequest, creation: blam_sim::objects::object_placement::CreationOptions, documents: Vec<(String, String, blam_tags::TagFile)>) {
         self.started = true;
-        self.job = Some(crate::app::model_preview::next::level::load::load_level_job_with(ctx, request, creation));
+        self.job = Some(crate::app::model_preview::next::level::load::load_level_job_with_documents(ctx, request, creation, documents));
     }
 
     /// Take a finished load: a new level resets the camera and the pick.
@@ -180,6 +191,14 @@ impl LevelViewInner {
         }
         Some(result)
     }
+}
+
+/// The camera a finished load starts with: a later load of the tab's
+/// scenario (another zone set or BSP) keeps the camera where it was, moved
+/// to the new level's id; with no camera yet (the first load) there is none,
+/// and the level's start camera is used.
+fn carried_camera(camera: Option<(u64, FreeCamera)>, level: u64) -> Option<(u64, FreeCamera)> {
+    camera.map(|(_, camera)| (level, camera))
 }
 
 /// Draw the preview panel for `tag` under wgpu, with the tab's field-edit
@@ -230,7 +249,11 @@ fn draw_page(ui: &mut egui::Ui, page: egui::Rect, tag: &PanelTag<'_>, edit: Opti
     let rects = panel_rects(ui.ctx(), tag.key, page);
     let state = with_tab_state::<LevelView, _>(ui.ctx(), tag.key, |view| view.clone());
     let mut inner = state.0.lock().unwrap_or_else(PoisonError::into_inner);
-    let stamp = edit.as_ref().map(|edit| edit.document_revision);
+    // The scenario's open resource tags (F15: the moves of the placements
+    // they hold are written there): the view's stamp, sync and reloads read
+    // them as they read the scenario's document.
+    let merged_docs = crate::app::model_preview::next::editor::edit::merged_documents(edit.as_ref().and_then(|edit| edit.open_tags), inner.loaded.as_deref());
+    let stamp = edit.as_ref().map(|edit| crate::app::model_preview::next::editor::edit::level_stamp(edit.document_revision, &merged_docs));
     let request = |selection: Option<BspSelection>| -> Option<LevelRequest> {
         Some(LevelRequest {
             tags_root: tag.tags_root?.to_path_buf(),
@@ -257,6 +280,10 @@ fn draw_page(ui: &mut egui::Ui, page: egui::Rect, tag: &PanelTag<'_>, edit: Opti
     if let Some(finished) = inner.poll() {
         match &finished {
             Ok(loaded) => {
+                // A later load of this tab's scenario (another zone set or
+                // BSP) keeps the camera where the user left it; only the
+                // first load starts at the level's start camera.
+                inner.camera = carried_camera(inner.camera, loaded.id);
                 if let Some((camera, clock)) = inner.live.adopt(loaded.id) {
                     if let Some(camera) = camera {
                         inner.camera = Some((loaded.id, camera));
@@ -277,8 +304,11 @@ fn draw_page(ui: &mut egui::Ui, page: egui::Rect, tag: &PanelTag<'_>, edit: Opti
         let creation = crate::app::model_preview::next::overlay::creation_options(ui.ctx(), tag.key);
         let mut builder = crate::app::model_preview::next::level::object_patch::object_builder(&loaded);
         let provider = || {
-            let provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(tag.tags_root?, tag.game?, tag.definitions_root?)
+            let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(tag.tags_root?, tag.game?, tag.definitions_root?)
                 .with_document("scenario", &scenario_path(tag.display_path), tag.tag.clone());
+            for (group, path, document) in crate::app::model_preview::next::editor::edit::load_documents(&merged_docs) {
+                provider = provider.with_document(&group, &path, document);
+            }
             Some(Box::new(provider) as Box<dyn blam_sim::tag_files::TagProvider>)
         };
         match inner.live.sync(&loaded, stamp, &creation, provider, builder.as_deref_mut()) {
@@ -292,7 +322,7 @@ fn draw_page(ui: &mut egui::Ui, page: egui::Rect, tag: &PanelTag<'_>, edit: Opti
                     let camera = inner.camera.filter(|(id, _)| *id == loaded.id).map(|(_, camera)| camera);
                     let clock = inner.clock;
                     inner.live.begin_reload(loaded.id, stamp, camera, clock);
-                    inner.start(ui.ctx(), request, creation);
+                    inner.start_with(ui.ctx(), request, creation, crate::app::model_preview::next::editor::edit::load_documents(&merged_docs));
                     sidebar::log::push(ui.ctx(), tag.key, LogLevel::Info, format!("reloaded: {why}"));
                 }
             }
@@ -336,7 +366,12 @@ fn draw_page(ui: &mut egui::Ui, page: egui::Rect, tag: &PanelTag<'_>, edit: Opti
         && let Some(request) = request(selection)
     {
         inner.live.load_started(stamp);
-        inner.start(ui.ctx(), request, crate::app::model_preview::next::overlay::creation_options(ui.ctx(), tag.key));
+        inner.start_with(
+            ui.ctx(),
+            request,
+            crate::app::model_preview::next::overlay::creation_options(ui.ctx(), tag.key),
+            crate::app::model_preview::next::editor::edit::load_documents(&merged_docs),
+        );
     }
     // The lighting and sound overlays' reads (P2-D): when a kind is on but
     // its card is closed, and after a reload.
@@ -542,6 +577,10 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
         Some((id, camera)) if id == loaded.id => camera,
         _ => loaded.start_camera(),
     };
+    // The game's own field of view (or the Camera card's), so LOD and
+    // fades switch where the game switches them.
+    let fov_degrees = super::input::with_viewport_state(ui.ctx(), key, |state| state.fov_degrees);
+    camera.fov_y = crate::app::model_preview::next::host::input::level_fov_y(game, fov_degrees, size);
     // The editor's placement index, built once per level (P1-C).
     if inner.placement_index.as_ref().is_none_or(|(id, _)| *id != loaded.id) {
         inner.placement_index = Some((loaded.id, Arc::new(PlacementIndex::build(&loaded.level, &loaded.scene))));
@@ -717,6 +756,32 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
     let hidden = super::sidebar::hierarchy::hidden_types(ui.ctx(), key, loaded.level.scenario.game);
     inner.camera = Some((loaded.id, camera));
     let tab_key = key;
+    // POP-IN: the view is shown once a frame of it leaves nothing out;
+    // until then its loading card, and every cluster's draws asked for.
+    if inner.gate.0 != loaded.id {
+        inner.gate = (loaded.id, Arc::default());
+    }
+    let gate = Arc::clone(&inner.gate.1);
+    let report = *gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let warm = if report.shown {
+        inner.warm = None;
+        None
+    } else {
+        let warm_key = (loaded.id, inner.layers);
+        if inner.warm.as_ref().is_none_or(|(k, _)| *k != warm_key) {
+            let mut state = CameraClusterState::default();
+            let all = visible_level_layered(&loaded.level, &loaded.scene, &camera, size, true, &mut state, inner.layers);
+            inner.warm = Some((warm_key, Arc::new(all.visible)));
+        }
+        inner.warm.as_ref().map(|(_, set)| Arc::clone(set))
+    };
+    if !report.shown {
+        // Under the view: its picture covers it once shown.
+        ui.painter().rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
+        let line = if report.frames == 0 { "Building the view…".to_owned() } else { report.line() };
+        centre_note(ui, rect, &line, ui.visuals().strong_text_color());
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+    }
     let key = VisibleKey { level: loaded.id, camera, size, all_clusters: inner.all_clusters, layers: inner.layers, hidden };
     if inner.visible.as_ref().is_none_or(|(k, _)| *k != key) || inner.live.has_overrides() {
         let mut visible = visible_level_layered(&loaded.level, &loaded.scene, &camera, size, inner.all_clusters, &mut inner.cluster_state, inner.layers);
@@ -761,12 +826,19 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
         overlay,
         scene_override: scene_override.or(drawn_scene.clone()),
         label_probe,
+        warm,
+        gate: Some(gate),
     };
-    add_level_callback(ui, rect, response.id.value(), level);
+    add_level_callback(ui, rect, response.id.value(), Some(super::state::tab_owner(ui.ctx(), tab_key)), level);
+    // The view's own memory (its labels' occlusion answers) goes when the tab closes.
+    super::state::note_tab_slot::<Arc<crate::app::model_preview::next::overlay::occlusion::LabelOcclusion>>(ui.ctx(), tab_key, response.id.with("label occlusion"));
     // Over the picture, so added after it: the box-select band and the Space hint.
     super::viewport::draw_view_marks(ui, rect, tab_key, space_claim);
     let occlusion = crate::app::model_preview::next::overlay::occlusion::occlusion(ui.ctx(), response.id);
-    crate::app::model_preview::next::overlay::labels::draw_labels(ui, rect, &camera.view(size), &frame_overlay, &occlusion);
+    // No labels over the loading card.
+    if report.shown {
+        crate::app::model_preview::next::overlay::labels::draw_labels(ui, rect, &camera.view(size), &frame_overlay, &occlusion);
+    }
     let weak = ui.visuals().weak_text_color();
     if visible.start.is_none()
         && !inner.all_clusters
@@ -783,6 +855,16 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn switching_the_zone_set_keeps_the_camera() {
+        use blam_tags::math::RealPoint3d;
+        let camera = FreeCamera { position: RealPoint3d { x: 12.0, y: -3.0, z: 4.5 }, yaw: 1.1, pitch: -0.2, fov_y: 1.2, speed: 4.0 };
+        // A load after the first keeps the camera, under the new level's id.
+        assert_eq!(super::carried_camera(Some((7, camera)), 8), Some((8, camera)));
+        // Control: the first load has no camera to keep, so the start camera is used.
+        assert_eq!(super::carried_camera(None, 8), None);
+    }
+
     use super::*;
 
     #[test]

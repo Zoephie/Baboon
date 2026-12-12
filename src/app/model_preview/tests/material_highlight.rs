@@ -1,7 +1,9 @@
 //! The Material Editor's hover, drawn: a real model of each game through the
-//! real renderer, headless, with and without its first material lit.
+//! object view's draws on wgpu, headless, with and without its first
+//! material lit.
 
-use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, save_shot_png, shoot};
+use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions};
+use crate::app::model_preview::next::harness::object_shot::{save_png, shoot_shots};
 use crate::core::game::GameId;
 use crate::app::model_preview::harness::kit::kit_source;
 
@@ -41,7 +43,7 @@ fn grown(mask: &[bool]) -> Vec<bool> {
 /// Keep `pixels` as a PNG under `BABOON_HIGHLIGHT_SHOTS`, when it is set.
 fn keep(name: &str, pixels: &[u8]) {
     let Some(folder) = std::env::var_os("BABOON_HIGHLIGHT_SHOTS") else { return };
-    save_shot_png(&std::path::PathBuf::from(folder).join(format!("{name}.png")), pixels);
+    save_png(&std::path::PathBuf::from(folder).join(format!("{name}.png")), pixels, SHOT_SIZE);
 }
 
 /// Lighting a material changes the picture where that material draws, and
@@ -51,6 +53,9 @@ fn keep(name: &str, pixels: &[u8]) {
 /// draws alone; and what it lights is the same under either shading.
 #[test]
 fn the_highlight_lights_its_material_and_nothing_else() {
+    let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("the_highlight_lights_its_material_and_nothing_else") else {
+        return;
+    };
     let mut ran = 0;
     for (game, model, kind, material) in MODELS {
         let mut lit_by_shading = Vec::new();
@@ -80,7 +85,8 @@ fn the_highlight_lights_its_material_and_nothing_else() {
                     }
                     options
                 };
-                let shown = shoot(
+                let shown = shoot_shots(
+                    gpu,
                     &source,
                     &[
                         (shot.clone(), options(None, None)),
@@ -88,7 +94,7 @@ fn the_highlight_lights_its_material_and_nothing_else() {
                         (shot, options(None, Some(material))),
                     ],
                 );
-                let (plain, lit, alone) = (&shown[0].pixels, &shown[1].pixels, &shown[2].pixels);
+                let (plain, lit, alone) = (&shown[0], &shown[1], &shown[2]);
                 let lit_changed = differs(plain, lit);
                 // Where it draws alone: what differs from the empty backdrop,
                 // as its corner shows it.

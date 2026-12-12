@@ -824,6 +824,33 @@ impl TextureSource for ImageSource {
     }
 }
 
+/// A game bitmap's stored blocks
+/// ([`crate::app::model_preview::gen3::materials::StoredBlocks`]) as a
+/// binding views them, uploaded as stored: `upload_texture` takes them
+/// natively, or decodes them where the device cannot sample the format.
+/// Holds the registered blocks its key names by address.
+pub(in crate::app::model_preview) struct StoredBlocksSource {
+    blocks: crate::app::model_preview::gen3::materials::StoredBlocks,
+    _keyed: Arc<crate::app::model_preview::gen3::materials::StoredBlocks>,
+}
+
+/// `image`'s stored blocks as a texture read as `texels` mean it: its key
+/// and source, where its decode came from a game bitmap (a flat, or a cube
+/// or volume where `cube` allows), the image's texels never decoded on the
+/// CPU.
+pub(in crate::app::model_preview) fn stored_blocks_texture(image: &Image, texels: ImageTexels, cube: bool) -> Option<(TextureKey, Arc<dyn TextureSource>)> {
+    let registered = crate::app::model_preview::gen3::materials::stored_blocks(image).filter(|blocks| cube || (!blocks.cube && blocks.depth.is_none()))?;
+    let key = TextureKey::new(&format!("<blocks {:x}>\\{texels:?}", Arc::as_ptr(&registered) as usize), 0);
+    let source = StoredBlocksSource { blocks: registered.viewed_as(texels), _keyed: registered };
+    Some((key, Arc::new(source)))
+}
+
+impl TextureSource for StoredBlocksSource {
+    fn load(&self) -> Result<OwnedTexture, String> {
+        self.blocks.load()
+    }
+}
+
 /// One texel of `rgba` in every layer of `kind`: what a sampler reads where
 /// its map is not drawn (`SamplerFallbacks`: white flat, black cube, volume
 /// and array).
@@ -948,6 +975,12 @@ pub fn gen3_texture(texture: &Gen3Texture, frame: Option<usize>) -> BoundTexture
     let image = index.map_or_else(|| texture.image.clone(), |at| texture.frames[at].clone());
     // A chosen image has no stored levels of its own here.
     let mips = if index.is_some() { None } else { texture.mips.clone() };
+    // A game bitmap goes up as its stored blocks, at full size with every
+    // level, as the engines upload it (H4-WARTHOG); the decode is for what
+    // has none.
+    if let Some((key, source)) = stored_blocks_texture(&image, texture.texels, true) {
+        return (key, source, sampler_state(texture));
+    }
     let key = TextureKey::new(
         &format!("<halo3 image {:x}>\\{:?}{}", Arc::as_ptr(&image) as usize, texture.texels, if mips.is_some() { " stored" } else { "" }),
         index.unwrap_or(0) as u32,
@@ -977,6 +1010,11 @@ fn gel_texture(gel: &Arc<Image>) -> BoundTexture {
         Image::Volume { .. } => [wgpu::AddressMode::Repeat; 3],
     };
     let sampler = SamplerState { address, filter: Filter::Trilinear, anisotropy: 1, border: None };
+    // A gel from a game bitmap goes up as its stored levels, as the game
+    // creates every bitmap texture (MIP-RULE; H4-WARTHOG).
+    if let Some((key, source)) = stored_blocks_texture(gel, ImageTexels::Srgb, true) {
+        return (key, source, sampler);
+    }
     (key, Arc::new(ImageSource { image: Arc::clone(gel), texels: ImageTexels::Srgb, mips: None }), sampler)
 }
 
@@ -1719,7 +1757,8 @@ impl Halo3Material {
         });
         let mut value = change_color
             .or_else(|| values.globals.get(name).cloned())
-            .or_else(|| self.gen3.values.get(name).cloned());
+            .or_else(|| self.gen3.values.get(name).cloned())
+            .or_else(|| crate::app::model_preview::gen3::materials::unbound_xform(name));
         for animation in self.gen3.animations.iter().filter(|animation| animation.uniform == name) {
             let mut slot = match value {
                 Some(Gen3Value::Floats(slot)) => slot,
@@ -2291,22 +2330,22 @@ mod tests {
     #[test]
     fn a_gen3_map_loads_its_stored_levels_only() {
         use crate::app::model_preview::materials::{TextureImage, register_flat_levels};
-        let flat = |rgba: Arc<Vec<u8>>, side: usize| Image::Flat(TextureImage { rgba, width: side, height: side, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] });
+        let flat = |rgba: Arc<crate::app::model_preview::materials::Texels>, side: usize| Image::Flat(TextureImage { rgba, width: side, height: side, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] });
         let load = |image: Image, mips: Option<Arc<[Image]>>| match (ImageSource { image: Arc::new(image), texels: ImageTexels::Linear, mips }).load().unwrap() {
             OwnedTexture::Raw { mips, bytes, .. } => (mips, bytes),
             OwnedTexture::Bitmap { .. } => panic!("raw"),
         };
-        assert_eq!(load(flat(Arc::new(vec![7u8; 64]), 4), Some(Arc::from(Vec::new()))).0, 1, "built without mips");
-        let volume = Image::Volume { width: 2, height: 2, depth: 2, rgba: vec![100u8; 32] };
-        let stored: Arc<[Image]> = Arc::from(vec![Image::Volume { width: 1, height: 1, depth: 1, rgba: vec![3u8; 4] }]);
+        assert_eq!(load(flat(Arc::new(vec![7u8; 64].into()), 4), Some(Arc::from(Vec::new()))).0, 1, "built without mips");
+        let volume = Image::volume_of(2, 2, 2, vec![100u8; 32]);
+        let stored: Arc<[Image]> = Arc::from(vec![Image::volume_of(1, 1, 1, vec![3u8; 4])]);
         let (mips, bytes) = load(volume, Some(stored));
         assert_eq!((mips, &bytes[32..]), (2, &[3u8; 4][..]), "a volume's stored level");
-        let registered = Arc::new(vec![7u8; 64]);
-        register_flat_levels(&registered, Arc::from(vec![flat(Arc::new(vec![1u8; 16]), 2), flat(Arc::new(vec![2u8; 4]), 1)]));
+        let registered = Arc::new(vec![7u8; 64].into());
+        register_flat_levels(&registered, Arc::from(vec![flat(Arc::new(vec![1u8; 16].into()), 2), flat(Arc::new(vec![2u8; 4].into()), 1)]));
         let (mips, bytes) = load(flat(Arc::clone(&registered), 4), None);
         assert_eq!((mips, &bytes[64..80]), (3, &[1u8; 16][..]), "the decode's registered levels");
         // The control.
-        assert_eq!(load(flat(Arc::new(vec![7u8; 64]), 4), None).0, 3, "no bitmap stores it: generated");
+        assert_eq!(load(flat(Arc::new(vec![7u8; 64].into()), 4), None).0, 3, "no bitmap stores it: generated");
     }
 
     /// A level averages its four texels; sRGB texels in linear light (two
@@ -2577,7 +2616,7 @@ mod tests {
         use crate::app::model_preview::gen3::shaders::Gen3ShieldSettings;
         use crate::app::model_preview::materials::TextureImage;
         let image = |width| {
-            Arc::new(Image::Flat(TextureImage { rgba: vec![0; 4 * width].into(), width, height: 1, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] }))
+            Arc::new(Image::Flat(TextureImage { rgba: Arc::new(vec![0; 4 * width].into()), width, height: 1, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] }))
         };
         let settings = Gen3ShieldSettings {
             procedural: false,

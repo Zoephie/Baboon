@@ -68,10 +68,22 @@ impl TargetDesc {
         Self { name, format, size: Some([0, divisor]) }
     }
 
+    /// A target `1/divisor` of the scene each way rounded up: `ceil(side /
+    /// divisor)`, the texels a level `divisor` pixels a texel needs to
+    /// cover the scene (Halo 3's bloom levels, `camera_fx`: the sizes its
+    /// block-constant full-size levels held, so a level four times coarser
+    /// is exactly a quarter of the finer one each way). A divisor of 0 or 1
+    /// is the scene's size.
+    pub const fn divided_up(name: &'static str, format: wgpu::TextureFormat, divisor: u32) -> Self {
+        Self { name, format, size: Some([u32::MAX, divisor]) }
+    }
+
     /// Its size at scene size `scene`.
     pub fn size_at(&self, scene: [u32; 2]) -> [u32; 2] {
         match self.size {
             None => scene,
+            Some([u32::MAX, divisor]) if divisor > 1 => scene.map(|side| side.div_ceil(divisor).max(1)),
+            Some([u32::MAX, _]) => scene,
             Some([0, divisor]) if divisor > 1 => scene.map(|side| ((side as f32 / divisor as f32 + 0.5).floor() as u32).max(1)),
             Some([0, _]) => scene,
             Some(size) => size,
@@ -182,6 +194,13 @@ pub enum StageKind {
     /// One full-screen triangle with this fragment shader, reading the
     /// target set's inputs.
     FullScreen(ShaderId),
+    /// [`Self::FullScreen`], its fragment shader also reading `constants`
+    /// (rows of four floats) as a uniform block at group 0, the binding
+    /// after its inputs' (`@binding(<input count>)`): the values a pass
+    /// takes anew each frame (an exposure, a place on screen), as the
+    /// game's shader constants are, without a new shader each time they
+    /// move.
+    FullScreenWith { fragment: ShaderId, constants: Arc<[[f32; 4]]> },
     /// Copy target `from` to `to` ([`TargetRef::index`] numbers), one size.
     /// Colour targets copy texel for texel (`copy_texture_to_texture`, one
     /// format). Two targets that both have a depth aspect, of one format or
@@ -196,6 +215,24 @@ pub enum StageKind {
     Copy { from: u32, to: u32 },
     /// Only clear.
     Clear,
+}
+
+impl StageKind {
+    /// The fragment shader of a full-screen stage, with constants or not.
+    pub fn full_screen_shader(&self) -> Option<ShaderId> {
+        match self {
+            Self::FullScreen(fragment) | Self::FullScreenWith { fragment, .. } => Some(*fragment),
+            _ => None,
+        }
+    }
+
+    /// The constants of a [`Self::FullScreenWith`] stage.
+    pub fn full_screen_constants(&self) -> Option<&[[f32; 4]]> {
+        match self {
+            Self::FullScreenWith { constants, .. } => Some(constants),
+            _ => None,
+        }
+    }
 }
 
 /// The order a stage draws in.

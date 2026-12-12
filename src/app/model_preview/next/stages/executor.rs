@@ -38,11 +38,11 @@ use std::sync::{Arc, LazyLock};
 
 use super::desc::{DrawOrder, FrameDesc, StageDesc, StageKind, TargetFormats, TargetRef, TargetSet};
 use super::plain;
-use super::sort::{SortKey, back_to_front};
+use super::sort::{SortKey, back_to_front_split};
 use crate::app::model_preview::next::cache::ResourceCaches;
 use crate::app::model_preview::next::cache::textures::Refusal;
-use crate::app::model_preview::next::cache::meshes::GpuMesh;
-use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource, StandardLayout};
+use crate::app::model_preview::next::cache::meshes::{GpuMesh, TextureGroups};
+use crate::app::model_preview::next::cache::shaders::{FullScreenSlot, ShaderStage, StageSource, StandardLayout};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::gpu::pipeline::{CompareKey, PolygonKey, StencilKey};
@@ -50,10 +50,10 @@ use crate::app::model_preview::next::gpu::{
     Filter, Gpu, GpuTexture, PassState, PipelineDesc, PipelineKey, PipelineState, SamplerState, SceneTargets, TargetSetId,
     VertexLayoutId, with_error_scope,
 };
-use crate::app::model_preview::next::scene::bounds::transform_point;
+use crate::app::model_preview::next::scene::bounds::{dot, length, normalize, transform_point, transform_vector};
 use crate::app::model_preview::next::scene::cull::instance_sphere;
 use crate::app::model_preview::next::scene::material::DrawContext;
-use crate::app::model_preview::next::scene::{DrawableTags, MaterialId, MeshId, PassRef, Scene, VertexKind, VisibleSet};
+use crate::app::model_preview::next::scene::{DrawableTags, MaterialId, MeshId, PassRef, Scene, SortPlane, VertexKind, VisibleSet};
 use crate::core::shader_interface::{
     INSTANCE_GROUP, STORAGE_GROUP, TEXTURE_GROUP, TextureKind as InterfaceTextureKind, UNIFORM_GROUP,
 };
@@ -66,6 +66,66 @@ pub const RECORD_BYTES: usize = 80;
 /// view-projection, eye (w: exposure), params (x: GL depth fix-up, y and z:
 /// viewport, w: time). The material's own uniforms follow.
 pub const HEADER_BYTES: usize = 96;
+
+#[cfg(test)]
+thread_local! {
+    /// POP-IN's control, the old ordering: a draw meeting a texture still
+    /// being decoded stops there, asking for neither its other textures nor
+    /// its pipeline until that one lands (each a frame's round trip after
+    /// the last). Per thread, so other tests drawing at once keep the new.
+    pub static OLD_TEXTURE_WAIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// FRAME-PERF: where [`run_frame`] writes each render pass's GPU
+    /// begin and end timestamps (`level::frame_perf`), when set.
+    pub static STAGE_TIMER: std::cell::RefCell<Option<StageTimer>> = const { std::cell::RefCell::new(None) };
+    /// FRAME-PERF's control: the per-frame work as it was before its
+    /// caches (every texture group made, Halo 4's globals looked up for
+    /// every pass's names and its bound textures made per draw).
+    pub static FRAME_CACHES_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// FRAME-PERF's control for one part alone ([`frame_caches_off`]'s names).
+    pub static FRAME_PART_OFF: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// FRAME-PERF's optimisations, by the names [`frame_caches_off`] takes.
+pub const FRAME_PARTS: [&str; 6] = ["groups", "lights", "globals", "bound", "lightshafts", "bloom"];
+
+/// Whether FRAME-PERF's optimisation `part` is off: all of them under
+/// [`FRAME_CACHES_OFF`], or those `BABOON_FRAME_OFF` lists (`groups`,
+/// `lights`, `globals`, `bound`; for A/B shots). Always on outside tests.
+pub fn frame_caches_off(part: &str) -> bool {
+    #[cfg(test)]
+    {
+        static LISTED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        let listed = LISTED.get_or_init(|| std::env::var("BABOON_FRAME_OFF").map(|v| v.split(',').map(str::to_owned).collect()).unwrap_or_default());
+        FRAME_CACHES_OFF.get() || FRAME_PART_OFF.get() == Some(part) || listed.iter().any(|p| p == part)
+    }
+    #[cfg(not(test))]
+    {
+        let _ = part;
+        false
+    }
+}
+
+/// FRAME-PERF: a query set taking two timestamps per render pass, and the
+/// stage each pair belongs to, in the order written.
+#[cfg(test)]
+pub struct StageTimer {
+    pub set: wgpu::QuerySet,
+    pub capacity: u32,
+    pub names: Vec<&'static str>,
+}
+
+#[cfg(test)]
+impl StageTimer {
+    /// The next pair's first index, or `None` when the set is full.
+    fn next(&mut self, name: &'static str) -> Option<(wgpu::QuerySet, u32)> {
+        let at = self.names.len() as u32 * 2;
+        if at + 2 > self.capacity {
+            return None;
+        }
+        self.names.push(name);
+        Some((self.set.clone(), at))
+    }
+}
 
 /// What a frame did.
 #[derive(Debug, Clone, Default)]
@@ -81,6 +141,14 @@ pub struct FrameStats {
     pub triangles: u64,
     /// Draws skipped because their pipeline is still being built.
     pub draws_waiting: u32,
+    /// Of `draws_waiting` (POP-IN's breakdown): draws and depth copies
+    /// whose own pipeline is being built ...
+    pub waiting_pipelines: u32,
+    /// ... full-screen stages whose pipeline is being built (each drawn
+    /// with the one it last drew with, if any) ...
+    pub waiting_screens: u32,
+    /// ... and draws waiting on a texture being decoded.
+    pub waiting_textures: u32,
     /// Pipeline requests not yet built, after this frame.
     pub pipelines_pending: u32,
     /// Draws skipped because their pipeline failed.
@@ -100,6 +168,22 @@ pub struct FrameStats {
     pub texture_evictions: u64,
     pub mesh_uploads: u64,
     pub mesh_evictions: u64,
+    /// FRAME-PERF: pipelines set (each draw's `set_pipeline` where it
+    /// differs from the last in its pass, full-screen stages included).
+    pub pipeline_switches: u32,
+    /// FRAME-PERF: bind groups made this frame (texture, storage, shared
+    /// and full-screen groups).
+    pub bind_groups_made: u32,
+    /// FRAME-PERF: bytes written to the GPU this frame: the uniform ring
+    /// and the instance records.
+    pub uniform_bytes: u64,
+    pub record_bytes: u64,
+    /// FRAME-PERF: CPU microseconds in [`plan_frame`], in preparing the
+    /// draws (textures, pipelines, bind groups, uniforms) and in recording
+    /// the passes.
+    pub plan_us: u32,
+    pub prepare_us: u32,
+    pub record_us: u32,
     /// Distinct failures.
     pub errors: Vec<String>,
 }
@@ -227,7 +311,7 @@ pub fn vertex_kind(tags: DrawableTags) -> VertexKind {
     if tags.intersects(DrawableTags::INSTANCE.union(DrawableTags::OBJECT)) { VertexKind::Rigid } else { VertexKind::World }
 }
 
-fn gather(stage: &StageDesc, scene: &Scene, vis: &VisibleSet, target: TargetSetId, layouts: &[VertexLayoutId], plan: &mut FramePlan) -> Vec<Item> {
+fn gather(stage: &StageDesc, scene: &Scene, vis: &VisibleSet, target: TargetSetId, layouts: &mut [Option<VertexLayoutId>], plan: &mut FramePlan) -> Vec<Item> {
     let mut items = Vec::new();
     for &(index, fade) in &vis.instances {
         let Some(instance) = scene.instances.get(index as usize) else { continue };
@@ -244,7 +328,10 @@ fn gather(stage: &StageDesc, scene: &Scene, vis: &VisibleSet, target: TargetSetI
                 plan.parts_without_pass += 1;
                 continue;
             };
-            if pass.layout != layouts[instance.mesh.0 as usize] {
+            // Each drawn mesh's layout id, worked out once a frame
+            // (FRAME-PERF: every scene mesh's was hashed every frame).
+            let layout = *layouts[instance.mesh.0 as usize].get_or_insert_with(|| mesh.desc.layout_id());
+            if pass.layout != layout {
                 plan.layout_mismatches += 1;
                 continue;
             }
@@ -270,6 +357,25 @@ fn sort_centroid(scene: &Scene, item: &Item) -> [f32; 3] {
         None if instance.tags.intersects(DrawableTags::STRUCTURE) => transform_point(&instance.transform, mesh.desc.bounds.center()),
         None => [instance.transform[9], instance.transform[10], instance.transform[11]],
     }
+}
+
+/// A transparent part's sorting plane placed by its instance
+/// (`matrix4x3_transform_plane` of the record's plane by the instance's
+/// transform, Ares `render_structure.cpp:579`); `None` for a part that
+/// sorts as a point.
+fn sort_plane(scene: &Scene, item: &Item) -> Option<SortPlane> {
+    let instance = &scene.instances[item.instance as usize];
+    let sort = scene.meshes[item.mesh.0 as usize].desc.parts[item.part as usize].sort?.plane?;
+    let [i, j, k, d] = sort.plane;
+    let scale = length([i, j, k]);
+    if scale <= 0.0 {
+        return Some(sort);
+    }
+    let unit = [i / scale, j / scale, k / scale];
+    let normal = normalize(transform_vector(&instance.transform, unit));
+    let on_plane = transform_point(&instance.transform, unit.map(|x| x * d / scale));
+    // The normal keeps its length, which `add_element` tests.
+    Some(SortPlane { plane: [normal[0] * scale, normal[1] * scale, normal[2] * scale, dot(normal, on_plane) * scale], radius: sort.radius })
 }
 
 fn order(stage: &StageDesc, items: Vec<Item>, scene: &Scene, view: &View) -> Vec<Item> {
@@ -306,15 +412,23 @@ fn order(stage: &StageDesc, items: Vec<Item>, scene: &Scene, view: &View) -> Vec
             });
         }
         DrawOrder::BackToFront => {
+            // An element the material queues per view (`view_sort`) sorts
+            // from its own point and plane with offset 0.
+            let queued: Vec<Option<([f32; 3], SortPlane)>> = items.iter().map(|item| scene.materials[item.material.0 as usize].passes.view_sort(view)).collect();
+            let centroids: Vec<[f32; 3]> = items.iter().zip(&queued).map(|(item, queued)| queued.map_or_else(|| sort_centroid(scene, item), |(point, _)| point)).collect();
             let keys: Vec<SortKey> = items
                 .iter()
-                .map(|item| {
+                .zip(&centroids)
+                .zip(&queued)
+                .map(|((item, &centroid), queued)| {
                     let material = &scene.materials[item.material.0 as usize].passes;
                     let farther = scene.meshes[item.mesh.0 as usize].desc.parts[item.part as usize].sort.map_or(0.0, |sort| sort.farther);
-                    SortKey::new(view, material.sort_layer(), sort_centroid(scene, item), material.sort_offset() + farther)
+                    let offset = if queued.is_some() { 0.0 } else { material.sort_offset() + farther };
+                    SortKey::new(view, material.sort_layer(), centroid, offset)
                 })
                 .collect();
-            order = back_to_front(&keys);
+            let planes: Vec<Option<SortPlane>> = items.iter().zip(&queued).map(|(item, queued)| queued.map_or_else(|| sort_plane(scene, item), |(_, plane)| Some(plane))).collect();
+            order = back_to_front_split(view, &keys, &centroids, &planes);
         }
         DrawOrder::ClusterTwoPass => {
             let keys = cluster_two_pass_keys(scene, &items);
@@ -361,12 +475,12 @@ fn take_in_order(items: Vec<Item>, order: &[usize]) -> Vec<Item> {
 /// (a stage with its own view draws its own view and visible set).
 pub fn plan_frame(frame: &FrameDesc, scene: &Scene, vis: &VisibleSet, view: &View, formats: &TargetFormats) -> FramePlan {
     let mut plan = FramePlan::default();
-    let layouts: Vec<VertexLayoutId> = scene.meshes.iter().map(|mesh| mesh.desc.layout_id()).collect();
+    let mut layouts: Vec<Option<VertexLayoutId>> = vec![None; scene.meshes.len()];
     for stage in &frame.stages {
         let mut planned = PlannedStage::default();
         if matches!(stage.kind, StageKind::Draw) {
             let (view, vis) = stage_view(stage, view, vis);
-            let items = gather(stage, scene, vis, stage.targets.id(formats), &layouts, &mut plan);
+            let items = gather(stage, scene, vis, stage.targets.id(formats), &mut layouts, &mut plan);
             for item in order(stage, items, scene, view) {
                 let first = plan.record_count();
                 push_record(&mut plan.records, scene, &item);
@@ -545,17 +659,12 @@ fn pipeline(
     pipeline_state(state, stats)
 }
 
-/// [`pipeline`], built before every draw's (LOAD-PERF B): a full-screen
-/// stage (the post chain, the composite) that waits behind a level's
-/// hundreds of material pipelines leaves the whole picture the clear colour.
-fn pipeline_first(
-    caches: &ResourceCaches,
-    key: &PipelineKey,
-    stats: &mut FrameStats,
-    build: impl FnOnce() -> PipelineDesc + Send + 'static,
-) -> Option<Arc<wgpu::RenderPipeline>> {
-    let state = caches.pipelines.peek(key).unwrap_or_else(|| caches.pipelines.get_or_request_first(key, build));
-    pipeline_state(state, stats)
+/// `key`'s state, requested to be built before every draw's (LOAD-PERF B):
+/// a full-screen stage (the post chain, the composite) that waits behind a
+/// level's hundreds of material pipelines leaves the whole picture the
+/// clear colour.
+fn request_first(caches: &ResourceCaches, key: &PipelineKey, build: impl FnOnce() -> PipelineDesc + Send + 'static) -> PipelineState {
+    caches.pipelines.peek(key).unwrap_or_else(|| caches.pipelines.get_or_request_first(key, build))
 }
 
 fn pipeline_state(state: PipelineState, stats: &mut FrameStats) -> Option<Arc<wgpu::RenderPipeline>> {
@@ -563,6 +672,7 @@ fn pipeline_state(state: PipelineState, stats: &mut FrameStats) -> Option<Arc<wg
         PipelineState::Ready(pipeline) => Some(pipeline),
         PipelineState::Pending => {
             stats.draws_waiting += 1;
+            stats.waiting_pipelines += 1;
             None
         }
         PipelineState::Failed(why) => {
@@ -603,9 +713,11 @@ fn prepare_batch(
     };
     // A material's own stages, registered the first time they are needed.
     for id in [Some(batch.pass.vertex), batch.pass.fragment].into_iter().flatten() {
-        if caches.shaders.stage(id).is_none()
-            && let Some(own) = material.stage(id)
-        {
+        if caches.shaders.stage(id).is_some() {
+            // Registered by another tab, or by this one before: noted as
+            // this tab's too, so closing the other keeps it.
+            caches.shaders.note_use(id);
+        } else if let Some(own) = material.stage(id) {
             caches.shaders.register(own);
         }
     }
@@ -635,6 +747,7 @@ fn prepare_batch(
     // more than the material gives.
     let mut slots: Vec<(Slot, SamplerState)> = Vec::with_capacity(kinds.len());
     let mut unfilterable = 0u64;
+    let mut textures_pending = false;
     for (i, kind) in kinds.iter().enumerate() {
         let resolved = match textures.get(i) {
             Some(texture) => match texture.frame_target() {
@@ -657,7 +770,14 @@ fn prepare_batch(
                 // A texture of the binding's shape and a float sample type,
                 // else the stand-in: anything else makes the bind group
                 // invalid, and recording it fails the frame's command buffer.
-                None => match caches.textures.get_or_upload_as(gpu, texture, *kind) {
+                None => match caches.textures.get_or_upload_noting(gpu, texture, *kind).map(|(cached, filterable, note)| {
+                    // An array or cube on a 2D binding: its layer 0 is
+                    // bound, and the mismatch still reported.
+                    if let Some(note) = note {
+                        stats.error(format!("stage {}: {note}", stage.name));
+                    }
+                    (cached, filterable)
+                }) {
                     Ok((cached, true)) => Some((Slot::Cached(cached), texture.sampler)),
                     Ok((cached, false)) if i < 64 => {
                         unfilterable |= 1 << i;
@@ -673,6 +793,21 @@ fn prepare_batch(
                         None
                     }
                     Err(Refusal::Failed) => None,
+                    // Being decoded on a worker (LOAD-PERF H): the draw
+                    // waits for it, as for a pipeline, but asks for its
+                    // other textures and its pipeline first (POP-IN), so
+                    // they are decoded and built at once rather than one
+                    // after another, a frame's round trip each.
+                    Err(Refusal::Pending) => {
+                        #[cfg(test)]
+                        if OLD_TEXTURE_WAIT.get() {
+                            stats.draws_waiting += 1;
+                            stats.waiting_textures += 1;
+                            return None;
+                        }
+                        textures_pending = true;
+                        None
+                    }
                 },
             },
             None => None,
@@ -685,7 +820,9 @@ fn prepare_batch(
                 found
             }
             None => {
-                stats.missing_textures += 1;
+                if !textures_pending {
+                    stats.missing_textures += 1;
+                }
                 let sampler = match textures.get(i) {
                     Some(texture) => texture.sampler,
                     None => SamplerState::wrap(),
@@ -708,7 +845,7 @@ fn prepare_batch(
     let layout = caches.shaders.standard_layout_slotted(gpu, &kinds, &sampler_slots, unfilterable, wanted as u32);
     let key = key_with_layout(&batch.key, unfilterable);
     let pipeline = if caches.pipelines.peek(&key).is_some() {
-        pipeline(caches, &key, stats, PipelineDesc::default)?
+        pipeline(caches, &key, stats, PipelineDesc::default)
     } else {
         let Some(vertex) = caches.shaders.stage(batch.pass.vertex).cloned() else {
             stats.pipelines_failed += 1;
@@ -740,9 +877,20 @@ fn prepare_batch(
             depth_format,
             state: PassState::default(),
             sample_count: 1,
-        })?
+        })
     };
+    // The mesh is uploaded even while the draw waits, so it is ready with
+    // the rest (POP-IN).
     let mesh = caches.meshes.get_or_upload(gpu, &mesh_entry.desc);
+    if textures_pending {
+        // Counted once: a pending pipeline counted the draw already.
+        if pipeline.is_some() {
+            stats.draws_waiting += 1;
+        }
+        stats.waiting_textures += 1;
+        return None;
+    }
+    let pipeline = pipeline?;
     // A sampler a slot: a member's state; an unfilterable slot its
     // unfilterable member's (point) one.
     let filtering = crate::app::model_preview::next::cache::shaders::slot_filtering(&sampler_slots, unfilterable);
@@ -755,6 +903,18 @@ fn prepare_batch(
             caches.samplers.get(gpu, pick.and_then(|i| slots.get(i)).map_or_else(SamplerState::wrap, |s| s.1))
         })
         .collect();
+    // FRAME-PERF: the group is kept, and taken again by any later draw
+    // binding the same views (cached textures and frame targets) and
+    // samplers through the same layout.
+    let views: Option<Vec<wgpu::TextureView>> = slots
+        .iter()
+        .map(|(slot, _)| match slot {
+            Slot::Cached(texture) => Some(texture.view.clone()),
+            Slot::Target(target) => cx.sample_view(*target).cloned(),
+        })
+        .collect();
+    let group_key = views.filter(|_| !frame_caches_off("groups")).map(|views| TextureGroups::key(&layout.groups[1], views, &samplers));
+    let kept = group_key.as_ref().and_then(|key| caches.meshes.frame.texture_groups.get(key));
     let mut entries: Vec<wgpu::BindGroupEntry<'_>> = Vec::with_capacity(slots.len() + samplers.len());
     for (i, (slot, _)) in slots.iter().enumerate() {
         let view = match slot {
@@ -776,11 +936,14 @@ fn prepare_batch(
     // drops this draw (an invalid group recorded fails the whole command
     // buffer, which panics the app when egui submits it).
     let made = with_error_scope(gpu, || {
-        let texture_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("pass textures"),
-            layout: &layout.groups[1],
-            entries: &entries,
-        });
+        let texture_group = match &kept {
+            Some(group) => group.clone(),
+            None => gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("pass textures"),
+                layout: &layout.groups[1],
+                entries: &entries,
+            }),
+        };
         let storage = (wanted > 0).then(|| {
             let entries: Vec<wgpu::BindGroupEntry<'_>> = storage[..wanted]
                 .iter()
@@ -791,8 +954,16 @@ fn prepare_batch(
         });
         (texture_group, storage)
     });
+    stats.bind_groups_made += u32::from(kept.is_none()) + u32::from(wanted > 0);
     let (texture_group, storage) = match made {
-        Ok(groups) => groups,
+        Ok(groups) => {
+            if kept.is_none()
+                && let Some(key) = group_key
+            {
+                caches.meshes.frame.texture_groups.insert(key, groups.0.clone(), Arc::clone(&layout.groups[1]), samplers.clone());
+            }
+            groups
+        }
         Err(error) => {
             let why = format!("stage {}: material {} mesh {} part {}: wgpu refused its bind groups, the draw is dropped: {error}", stage.name, batch.material.0, batch.mesh.0, batch.part);
             eprintln!("{why}");
@@ -825,7 +996,17 @@ fn prepare_batch(
     })
 }
 
-fn prepare_full_screen(cx: &Context<'_>, stage: &StageDesc, fragment: crate::app::model_preview::next::gpu::ShaderId, caches: &mut ResourceCaches, stats: &mut FrameStats) -> Option<PreparedFullScreen> {
+/// A full-screen stage's pipeline and bind group: its inputs at bindings
+/// 0, 1, …, and its `constants` (`StageKind::FullScreenWith`), if any, as a
+/// uniform block at the binding after them.
+fn prepare_full_screen(
+    cx: &Context<'_>,
+    stage: &StageDesc,
+    fragment: crate::app::model_preview::next::gpu::ShaderId,
+    constants: Option<&[[f32; 4]]>,
+    caches: &mut ResourceCaches,
+    stats: &mut FrameStats,
+) -> Option<PreparedFullScreen> {
     let gpu = cx.gpu;
     let state = stage.state_override.clone().unwrap_or_else(plain::full_screen_state);
     let key = PipelineKey {
@@ -835,7 +1016,7 @@ fn prepare_full_screen(cx: &Context<'_>, stage: &StageDesc, fragment: crate::app
         targets: stage.targets.id(cx.formats),
         state: if stage.depth_read_only { read_only_state(state) } else { state },
     };
-    let layout = caches.shaders.full_screen_layout(gpu, stage.targets.inputs.len());
+    let layout = caches.shaders.full_screen_layout_with(gpu, stage.targets.inputs.len(), constants.is_some());
     let (Some(vertex), Some(fragment_stage)) = (caches.shaders.stage(key.vertex).cloned(), caches.shaders.stage(fragment).cloned()) else {
         stats.pipelines_failed += 1;
         stats.error(format!("full-screen stage {} has an unregistered shader", stage.name));
@@ -844,7 +1025,7 @@ fn prepare_full_screen(cx: &Context<'_>, stage: &StageDesc, fragment: crate::app
     let (color_formats, depth_format) = stage.targets.formats(cx.formats);
     let group = layout.clone();
     let label = stage.name.to_owned();
-    let pipeline = pipeline_first(caches, &key, stats, move || PipelineDesc {
+    let build = move || PipelineDesc {
         label,
         vertex: vertex.desc(),
         fragment: Some(fragment_stage.desc()),
@@ -854,17 +1035,51 @@ fn prepare_full_screen(cx: &Context<'_>, stage: &StageDesc, fragment: crate::app
         depth_format,
         state: PassState::default(),
         sample_count: 1,
-    })?;
+    };
+    // A full-screen stage loads its target (it clears nothing), so skipped
+    // it would leave there what the stage drew in some earlier frame, from
+    // another view: a picture stuck to the screen under every later one
+    // (H3-ORBS). Values that move every frame go in as constants
+    // (`StageKind::FullScreenWith`), so the pipeline stays; a new shader
+    // still comes now and then (an area's settings, a resize), and its
+    // request is pending in the frame that made it. So the stage draws, as
+    // the game draws every pass every frame, with the pipeline it last drew
+    // with until its own is built: the same targets, inputs and layout. The
+    // frame still counts as waiting, so a still view is drawn again with
+    // its own.
+    let slot = FullScreenSlot::new(stage.name, &key, stage.targets.inputs.len(), constants.is_some());
+    let pipeline = match request_first(caches, &key, build) {
+        PipelineState::Ready(pipeline) => {
+            caches.shaders.drew_full_screen(slot, Arc::clone(&pipeline));
+            pipeline
+        }
+        PipelineState::Pending => {
+            stats.draws_waiting += 1;
+            stats.waiting_screens += 1;
+            caches.shaders.last_full_screen(&slot)?
+        }
+        failed => pipeline_state(failed, stats)?,
+    };
     let views: Vec<&wgpu::TextureView> = stage.targets.inputs.iter().filter_map(|t| cx.sample_view(*t)).collect();
     if views.len() != stage.targets.inputs.len() {
         stats.error(format!("full-screen stage {} reads a target the frame does not have", stage.name));
         return None;
     }
-    let entries: Vec<wgpu::BindGroupEntry<'_>> = views
+    let block = constants.map(|rows| {
+        use wgpu::util::DeviceExt;
+        let bytes: Vec<u8> = rows.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+        // A uniform block is at least one row.
+        let bytes = if bytes.is_empty() { vec![0u8; 16] } else { bytes };
+        gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("full-screen constants"), contents: &bytes, usage: wgpu::BufferUsages::UNIFORM })
+    });
+    let mut entries: Vec<wgpu::BindGroupEntry<'_>> = views
         .iter()
         .enumerate()
         .map(|(i, view)| wgpu::BindGroupEntry { binding: i as u32, resource: wgpu::BindingResource::TextureView(view) })
         .collect();
+    if let Some(block) = &block {
+        entries.push(wgpu::BindGroupEntry { binding: views.len() as u32, resource: block.as_entire_binding() });
+    }
     let inputs = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("full-screen inputs"), layout: &layout, entries: &entries });
     Some(PreparedFullScreen { pipeline, inputs })
 }
@@ -1149,6 +1364,10 @@ pub fn run_frame(
     out: &SceneTargets,
 ) -> FrameStats {
     caches.begin_frame();
+    caches.meshes.frame.texture_groups.next_frame();
+    // What the texture workers decoded since the last frame, under the
+    // frame's upload budget (LOAD-PERF H; nothing without workers).
+    caches.textures.upload_decoded(gpu, crate::app::model_preview::next::cache::textures::UPLOAD_BYTES_PER_FRAME);
     // Caches made without `ResourceCaches::new` lack the built-in stages.
     if caches.shaders.stage(plain::full_screen_vertex()).is_none() {
         plain::register(&mut caches.shaders);
@@ -1163,7 +1382,10 @@ pub fn run_frame(
         depth: out.depth.format,
         frame: frame.targets.iter().map(|t| t.format).collect(),
     };
+    let planning = std::time::Instant::now();
     let plan = plan_frame(frame, scene, vis, view, &formats);
+    stats.plan_us = planning.elapsed().as_micros() as u32;
+    let preparing = std::time::Instant::now();
     stats.parts_without_pass = plan.parts_without_pass;
     stats.layout_mismatches = plan.layout_mismatches;
     let uploads_before = (caches.textures.uploads, caches.meshes.uploads);
@@ -1179,15 +1401,7 @@ pub fn run_frame(
     let depth_views: Vec<Option<wgpu::TextureView>> = [&out.hdr, &out.ldr, &out.depth]
         .into_iter()
         .chain(extra.iter().map(|t| &**t))
-        .map(|t| {
-            t.format.has_stencil_aspect().then(|| {
-                t.texture.create_view(&wgpu::TextureViewDescriptor {
-                    label: Some("sampled depth"),
-                    aspect: wgpu::TextureAspect::DepthOnly,
-                    ..wgpu::TextureViewDescriptor::default()
-                })
-            })
-        })
+        .map(|t| t.format.has_stencil_aspect().then(|| caches.meshes.frame.texture_groups.depth_view(&t.texture)))
         .collect();
     // Each stage's header, from its own view where it has one.
     let headers: Vec<Vec<u8>> = frame.stages.iter().map(|stage| header(stage_view(stage, view, vis).0, scene)).collect();
@@ -1215,7 +1429,8 @@ pub fn run_frame(
                     }
                 }
             }
-            StageKind::FullScreen(fragment) => screen = prepare_full_screen(&cx, stage, *fragment, caches, &mut stats),
+            StageKind::FullScreen(fragment) => screen = prepare_full_screen(&cx, stage, *fragment, None, caches, &mut stats),
+            StageKind::FullScreenWith { fragment, constants } => screen = prepare_full_screen(&cx, stage, *fragment, Some(constants), caches, &mut stats),
             StageKind::Copy { from, to } => {
                 let (from, to) = (TargetRef::from_index(*from), TargetRef::from_index(*to));
                 if cx.depth_copy(from, to) {
@@ -1229,6 +1444,8 @@ pub fn run_frame(
         depth_copies.push(depth_copy);
     }
 
+    stats.uniform_bytes = caches.meshes.frame.uniforms.len() as u64;
+    stats.record_bytes = plan.records.len() as u64;
     caches.meshes.frame.uniforms.flush(gpu);
     let records = caches.meshes.frame.write_records(gpu, &plan.records).clone();
     let uniforms = caches.meshes.frame.uniforms.buffer().cloned();
@@ -1238,9 +1455,15 @@ pub fn run_frame(
         for draw in draws.iter().flatten() {
             shared
                 .entry(Arc::as_ptr(&draw.layout) as usize)
-                .or_insert_with(|| shared_groups(gpu, &draw.layout, uniforms, binding_size, &records, draw.storage.is_none()));
+                .or_insert_with(|| {
+                    stats.bind_groups_made += 2 + u32::from(draw.storage.is_none());
+                    shared_groups(gpu, &draw.layout, uniforms, binding_size, &records, draw.storage.is_none())
+                });
         }
     }
+    stats.bind_groups_made += full_screen.iter().flatten().count() as u32;
+    stats.prepare_us = preparing.elapsed().as_micros() as u32;
+    let recording = std::time::Instant::now();
 
     for (s, stage) in frame.stages.iter().enumerate() {
         if let StageKind::Copy { from, to } = stage.kind {
@@ -1311,11 +1534,20 @@ pub fn run_frame(
             stencil_ops: (!read_only && texture.format.has_stencil_aspect())
                 .then(|| wgpu::Operations { load: load(clear.stencil), store: wgpu::StoreOp::Store }),
         });
+        #[cfg(test)]
+        let timing = STAGE_TIMER.with_borrow_mut(|timer| timer.as_mut().and_then(|timer| timer.next(stage.name)));
+        #[cfg(not(test))]
+        let timing: Option<(wgpu::QuerySet, u32)> = None;
+        let timestamp_writes = timing.as_ref().map(|(set, at)| wgpu::RenderPassTimestampWrites {
+            query_set: set,
+            beginning_of_pass_write_index: Some(*at),
+            end_of_pass_write_index: Some(at + 1),
+        });
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(stage.name),
             color_attachments: &color_attachments,
             depth_stencil_attachment,
-            timestamp_writes: None,
+            timestamp_writes,
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -1340,6 +1572,7 @@ pub fn run_frame(
             pass.set_scissor_rect(x, y, w, h);
         }
         let stage_draws: &[Prepared] = if empty { &[] } else { &draws[s] };
+        let mut last_pipeline: Option<&wgpu::RenderPipeline> = None;
         for draw in stage_draws {
             let Some(groups) = shared.get(&(Arc::as_ptr(&draw.layout) as usize)) else {
                 // No uniform buffer was made (no draw pushed a block): the
@@ -1357,6 +1590,10 @@ pub fn run_frame(
             if wanted != reference {
                 pass.set_stencil_reference(wanted);
                 reference = wanted;
+            }
+            if last_pipeline.is_none_or(|last| *last != *draw.pipeline) {
+                stats.pipeline_switches += 1;
+                last_pipeline = Some(&draw.pipeline);
             }
             pass.set_pipeline(&draw.pipeline);
             let Some(storage) = draw.storage.as_ref().or(groups.1.as_ref()) else {
@@ -1377,6 +1614,7 @@ pub fn run_frame(
             pass.draw_indexed(draw.indices.clone(), 0, draw.instances.clone());
         }
         if let (Some(screen), false) = (&full_screen[s], empty) {
+            stats.pipeline_switches += 1;
             pass.set_pipeline(&screen.pipeline);
             pass.set_bind_group(0, &screen.inputs, &[]);
             pass.draw(0..3, 0..1);
@@ -1384,6 +1622,7 @@ pub fn run_frame(
         stats.stages += 1;
     }
 
+    stats.record_us = recording.elapsed().as_micros() as u32;
     let (texture_evictions, mesh_evictions) = caches.end_frame();
     stats.texture_evictions = texture_evictions;
     stats.mesh_evictions = mesh_evictions;
@@ -1646,7 +1885,7 @@ pub(crate) mod tests {
         };
         let mut sorted = cube(MaterialId(0), PartKind::Transparent, 1.0);
         // A sorting record 100 units ahead of the mesh origin.
-        sorted.desc.parts[0].sort = Some(SortPoint { position: [100.0, 0.0, 0.0], farther: 0.0 });
+        sorted.desc.parts[0].sort = Some(SortPoint { position: [100.0, 0.0, 0.0], farther: 0.0, plane: None });
         scene.meshes = vec![cube(MaterialId(0), PartKind::Transparent, 1.0), sorted, cube(MaterialId(1), PartKind::Transparent, 1.0)];
         scene.instances = vec![
             place(0, scale_translation(1.0, [10.0, 0.0, 0.0]), 0),
@@ -1678,6 +1917,50 @@ pub(crate) mod tests {
         let counts: Vec<u32> = plan.stages[0].batches.iter().map(|b| b.count).collect();
         assert_eq!(counts, vec![1, 1, 3]);
         assert!(plan.stages[0].batches.iter().all(|b| b.key.state.blend[0] == BlendKey::alpha()));
+    }
+
+    /// H3-SPLASH (010_jungle's waterfall pool and its splash): a sheet
+    /// below the eye in two structure parts, each with its record's plane,
+    /// and an emitter (a point) above the sheet whose distance lies between
+    /// the parts'. The engine's plane split draws the emitter after the
+    /// whole sheet, as it lies on the eye's side of it; by distance alone
+    /// (the control: the same parts without planes) the nearer part drew
+    /// over the splash, cutting it along the part's edges. An emitter below
+    /// the sheet draws before it. Part B's record is in its mesh's space,
+    /// placed 2 down by its instance, so the plane follows the instance.
+    #[test]
+    fn plane_parts_sort_about_their_planes_with_the_particles() {
+        let sheet = |position: [f32; 3], d: f32, plane: bool| {
+            let mut mesh = cube(MaterialId(0), PartKind::Transparent, 1.0);
+            mesh.desc.parts[0].sort = Some(SortPoint { position, farther: 0.0, plane: plane.then_some(SortPlane { plane: [0.0, 0.0, 1.0, d], radius: 1.0 }) });
+            mesh
+        };
+        let order_with = |planes: bool, emitter_z: f32| {
+            let mut emitter = cube(MaterialId(0), PartKind::Transparent, 1.0);
+            emitter.desc.parts[0].sort = Some(SortPoint { position: [6.0, 0.0, emitter_z], farther: 0.0, plane: None });
+            let mut scene = Scene { materials: vec![material([1.0, 1.0, 1.0, 0.5])], ..Scene::default() };
+            scene.meshes = vec![sheet([4.0, 0.0, -2.0], -2.0, planes), sheet([8.0, 0.0, 0.0], 0.0, planes), emitter];
+            scene.instances = vec![
+                place(0, scale_translation(1.0, [0.0; 3]), 0),         // A, near
+                place(1, scale_translation(1.0, [0.0, 0.0, -2.0]), 1), // B, far
+                place(2, scale_translation(1.0, [0.0; 3]), 2),         // the emitter
+            ];
+            let stage = StageDesc {
+                name: "transparents",
+                kind: StageKind::Draw,
+                targets: TargetSet { color: vec![TargetRef::Hdr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+                select: Select { tags: DrawableTags::ALL, pass: PassFilter::Transparent },
+                entry: plain::MATERIAL,
+                order: DrawOrder::BackToFront,
+                state_override: Some(plain::transparent_state()),
+                ..StageDesc::default()
+            };
+            let plan = plan_frame(&FrameDesc { stages: vec![stage], ..FrameDesc::default() }, &scene, &all_visible(&scene), &view_down_x(0.0), &formats());
+            (0..plan.record_count()).map(|r| plan.record_instance(r)).collect::<Vec<u32>>()
+        };
+        assert_eq!(order_with(true, -1.0), vec![1, 0, 2], "the splash above the sheet draws after all of it");
+        assert_eq!(order_with(false, -1.0), vec![1, 2, 0], "the control: by distance the near part covers the splash");
+        assert_eq!(order_with(true, -3.0), vec![2, 1, 0], "a splash below the sheet draws before it");
     }
 
     /// A plain material that keeps every instance its own draw, coloured
@@ -2833,6 +3116,87 @@ struct Out { @builtin(position) clip: vec4<f32>, @location(0) colour: vec4<f32> 
         assert_eq!(differing(&expanded, &instanced, 0), 0, "the instanced patches draw the expanded picture");
         assert!(differing(&expanded, &one, 0) > 200, "control: one GPU instance leaves the green triangle out");
         assert!(differing(&expanded, &other, 0) > 200, "control: the comparison sees a recoloured triangle");
+    }
+
+    /// H3-ORBS: a full-screen stage whose constant is written into its
+    /// source (as Halo 3's bloom threshold holds the metered exposure) asks
+    /// for a new pipeline when the constant moves, and in that frame the
+    /// pipeline is still pending. The frame is the scene cleared to a
+    /// colour, a stage scaling it by the constant into a frame target, and a
+    /// copy of that target to the LDR. Drawn red at ×1 until built, then
+    /// once green at ×0.5 (the live view's next frame): the scaling stage
+    /// draws this frame's green with the pipeline it last drew with (×1),
+    /// where it once left the red of the frame before in its target, stuck
+    /// under every later view. The control draws the green frame until its
+    /// own pipeline is built: half green, so the constant is the source's.
+    #[test]
+    fn a_full_screen_stage_waiting_on_its_pipeline_draws_this_frame_with_its_last() {
+        use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+        use crate::app::model_preview::next::stages::desc::TargetDesc;
+        let Some(gpu) = gpu() else { return };
+        let out = targets(&gpu);
+        let mut caches = ResourceCaches::new(&gpu, Budget::UNLIMITED);
+        let scene = Scene::default();
+        let view = ahead();
+        let vis = cull(&scene, &view, None);
+        let shader = |label: &'static str, scale: f32| ShaderStage {
+            label,
+            source: StageSource::Wgsl(Arc::from(format!(
+                "@group(0) @binding(0) var input0: texture_2d<f32>;\n\
+                 @fragment fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{\n\
+                     let c = textureLoad(input0, vec2<i32>(frag.xy), 0);\n\
+                     return vec4<f32>(c.rgb * {scale:?}, 1.0);\n\
+                 }}\n"
+            ))),
+            entry: "fs_main".to_owned(),
+        };
+        let frame = |colour: [f64; 4], scale: f32| {
+            let (scaled, copy) = (shader("scaled", scale), shader("copy", 1.0));
+            FrameDesc {
+                targets: vec![TargetDesc { name: "scaled", format: wgpu::TextureFormat::Rgba16Float, size: None }],
+                stages: vec![
+                    StageDesc {
+                        name: "clear",
+                        targets: TargetSet { color: vec![TargetRef::Hdr], depth: None, inputs: Vec::new() },
+                        clear: Some(ClearValues { color: Some(colour), depth: None, stencil: None }),
+                        ..StageDesc::default()
+                    },
+                    StageDesc {
+                        name: "scale",
+                        kind: StageKind::FullScreen(scaled.id()),
+                        targets: TargetSet { color: vec![TargetRef::Frame(0)], depth: None, inputs: vec![TargetRef::Hdr] },
+                        ..StageDesc::default()
+                    },
+                    StageDesc {
+                        name: "copy",
+                        kind: StageKind::FullScreen(copy.id()),
+                        targets: TargetSet { color: vec![TargetRef::Ldr], depth: None, inputs: vec![TargetRef::Frame(0)] },
+                        ..StageDesc::default()
+                    },
+                ],
+                shaders: vec![scaled, copy],
+            }
+        };
+        let centre = || pixel(&read_back_rgba8(&gpu, &out.ldr), SIZE[0] / 2, SIZE[1] / 2);
+        frame_once(&gpu, &mut caches, &scene, &frame([1.0, 0.0, 0.0, 1.0], 1.0), &view, &vis, &out);
+        let red = centre();
+        let green = frame([0.0, 1.0, 0.0, 1.0], 0.5);
+        let next = with_error_scope(&gpu, || {
+            let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            let stats = run_frame(&gpu, &green, &scene, &vis, &mut caches, &view, &mut enc, &out);
+            gpu.queue.submit([enc.finish()]);
+            stats
+        })
+        .unwrap_or_else(|error| panic!("wgpu refused the frame: {error}"));
+        gpu.wait_idle();
+        let waiting = centre();
+        frame_once(&gpu, &mut caches, &scene, &green, &view, &vis, &out);
+        let built = centre();
+        println!("first frame {red:?}; next frame, its pipeline waiting ({} waiting): {waiting:?}; built: {built:?}", next.draws_waiting);
+        assert_eq!(red, [255, 0, 0, 255], "the first frame draws red at ×1");
+        assert!(next.draws_waiting > 0, "the next frame's scaling pipeline was still being built");
+        assert_eq!(waiting, [0, 255, 0, 255], "the waiting frame shows this frame's green (at the last pipeline's ×1), not the red before");
+        assert!(built[0] == 0 && (120..=136).contains(&built[1]), "control: built, the stage scales by its own ×0.5: {built:?}");
     }
 
     /// A box filling the view, drawn by a stage with a scissor: red exactly

@@ -118,6 +118,12 @@ pub(super) fn light_color(
 }
 
 impl CeLight {
+    /// Where it hangs (node, position and forward in the node's space) and
+    /// the value an effect's light has (none for an attached one).
+    pub(crate) fn placed(&self) -> (usize, [f32; 3], [f32; 3], Option<f32>) {
+        (self.node, self.position, self.forward, self.fixed)
+    }
+
     /// What `object_get_function_value` gives it.
     fn value(&self, outputs: &[f32; 4]) -> f32 {
         self.fixed

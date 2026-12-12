@@ -38,12 +38,15 @@
 //!   from the level view (`next::level::halo2_compose` builds the scene).
 
 pub mod decals;
+pub mod effect_decals;
 pub mod decorators;
 pub mod dynamic_lights;
 pub mod lens_flares;
 pub mod level;
 pub mod level_frame;
+pub mod level_volumes;
 pub mod materials;
+pub mod object_decorators;
 pub mod object_frame;
 pub mod object_screen;
 pub mod object_sprites;

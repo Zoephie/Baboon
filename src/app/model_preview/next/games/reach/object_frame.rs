@@ -150,15 +150,57 @@ fn fs_reach_composite(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f
 /// bilinearly at the pixel's place, as the GL preview's `composite.frag`
 /// samples its bloom texture.
 pub fn reach_bloomed_composite_stage(settings: &ReachCompositeSettings) -> ShaderStage {
+    bloomed_composite(Some(settings))
+}
+
+/// [`reach_bloomed_composite_stage`] for a level whose area screen effects
+/// move its settings as the camera moves (`level_screen`): one shader, the
+/// settings read from its constants block ([`reach_composite_constants`],
+/// binding 3, `StageKind::FullScreenWith`), as the game sets them each
+/// frame. Written into the source, each frame's were a new shader and a
+/// new pipeline still being built when drawn (H3-ORBS).
+pub fn reach_screen_composite_stage() -> ShaderStage {
+    bloomed_composite(None)
+}
+
+/// The constants [`reach_screen_composite_stage`] reads for `settings`: the
+/// colour matrix's columns, then `(view scale, gamma, 0, 0)`.
+pub fn reach_composite_constants(settings: &ReachCompositeSettings) -> Vec<[f32; 4]> {
     let m = settings.hue_saturation;
-    let column = |c: usize| format!("vec4<f32>({}, {}, {}, {})", literal(m[0][c]), literal(m[1][c]), literal(m[2][c]), literal(m[3][c]));
+    let mut rows: Vec<[f32; 4]> = (0..4).map(|c| [m[0][c], m[1][c], m[2][c], m[3][c]]).collect();
+    rows.push([settings.view_scale, settings.gamma, 0.0, 0.0]);
+    rows
+}
+
+/// The bloomed composite, its settings written in (`Some`) or read from
+/// its constants block (`None`).
+fn bloomed_composite(settings: Option<&ReachCompositeSettings>) -> ShaderStage {
+    let (hue_decl, view_scale, gamma) = match settings {
+        Some(settings) => {
+            let m = settings.hue_saturation;
+            let column = |c: usize| format!("vec4<f32>({}, {}, {}, {})", literal(m[0][c]), literal(m[1][c]), literal(m[2][c]), literal(m[3][c]));
+            (
+                format!("const HUE: mat4x4<f32> = mat4x4<f32>({}, {}, {}, {});", column(0), column(1), column(2), column(3)),
+                literal(settings.view_scale),
+                literal(settings.gamma),
+            )
+        }
+        None => (
+            "struct CompositeConstants {\n    rows: array<vec4<f32>, 5>,\n};\n@group(0) @binding(3) var<uniform> constants: CompositeConstants;\n\
+             fn hue() -> mat4x4<f32> {\n    return mat4x4<f32>(constants.rows[0], constants.rows[1], constants.rows[2], constants.rows[3]);\n}\n"
+                .to_owned(),
+            "constants.rows[4].x".to_owned(),
+            "constants.rows[4].y".to_owned(),
+        ),
+    };
+    let hue = if settings.is_some() { "HUE" } else { "hue()" };
     let source = format!(
         r#"
 @group(0) @binding(0) var accumulation: texture_2d<f32>;
 @group(0) @binding(1) var scene_depth: texture_2d<f32>;
 @group(0) @binding(2) var bloom: texture_2d<f32>;
 
-const HUE: mat4x4<f32> = mat4x4<f32>({c0}, {c1}, {c2}, {c3});
+{hue_decl}
 
 fn bloom_at(uv: vec2<f32>) -> vec3<f32> {{
     let size = vec2<i32>(textureDimensions(bloom));
@@ -187,17 +229,11 @@ fn fs_reach_composite(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f
     let drawn = textureLoad(scene_depth, texel, 0).r > 0.0;
     let combined = max((accumulated.rgb + bloom_at(place)) * {dark}, vec3<f32>(0.0));
     let raised = select(pow(combined, vec3<f32>({gamma})), vec3<f32>(0.0), combined <= vec3<f32>(0.0));
-    let color = clamp((vec4<f32>(raised, 1.0) * HUE).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let color = clamp((vec4<f32>(raised, 1.0) * {hue}).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     return vec4<f32>(color, select(accumulated.a, 1.0, drawn));
 }}
 "#,
-        c0 = column(0),
-        c1 = column(1),
-        c2 = column(2),
-        c3 = column(3),
-        view_scale = literal(settings.view_scale),
         dark = literal(REACH_DARK_MULTIPLIER),
-        gamma = literal(settings.gamma),
     );
     ShaderStage { label: "reach bloomed composite", source: StageSource::Wgsl(Arc::from(source)), entry: "fs_reach_composite".to_owned() }
 }
@@ -551,7 +587,7 @@ pub(in crate::app::model_preview) fn reach_object_scene(source: &TagSource, fram
             index_count: batch.index_count,
             material: drawn,
             kind: if blended { PartKind::Transparent } else { PartKind::Opaque },
-            sort: batch.sort_position.map(|place| SortPoint { position: place.point, farther: 0.0 }),
+            sort: batch.sort_position.map(|place| SortPoint { position: place.point, farther: 0.0, plane: None }),
         });
     }
     if left_out > 0 {

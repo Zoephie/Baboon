@@ -43,22 +43,34 @@
 //! output is not clamped; the target's UNORM clamp before the blend is
 //! kept by the final clamp.
 //!
-//! Who casts, per view ([`caster_alphas`]): a placed caster
-//! (`LightmapShadowMode::casts`) whose sphere is in the view, its fade at
-//! the camera's distance × the view's field-of-view scale (horizontal field
-//! of view over [`DEFAULT_HORIZONTAL_FIELD_OF_VIEW`], Ares'
+//! Who casts, per view ([`caster_candidates`], [`H2ShadowShared::
+//! frame_alphas`]): a placed caster (`halo2_casts_at_rest`) the view's
+//! visibility collects (`visibility_collection_collect_objects_and_lights`
+//! M `0x579930`: an object in a cluster the portal walk reaches whose
+//! bounding sphere passes that cluster's volumes, `visibility_collection_
+//! test_sphere` M `0x57D4D0`; here, its instance in the walk's visible
+//! set, else the view's frustum on its sphere), its fade at the camera's
+//! distance × the view's field-of-view scale (horizontal field of view
+//! over [`DEFAULT_HORIZONTAL_FIELD_OF_VIEW`], Ares'
 //! `observer_result.field_of_view_scale` `[inferred: Halo 2's default
-//! field of view]`), × the settled tracker's strength, × its record's
-//! shadow opacity, above 0.09. Not ported: creatures' blob shadows, a
+//! field of view]`; `render_object_compute_fade` M `0x6BFB90`: 1 to the
+//! model's cutoff, linearly down over 7 radii, cut below 0.095), run
+//! through the view's tracker (`Halo2ShadowTracker`: four kept, the rest
+//! faded out over about 20 frames on the view's clock; a still settles),
+//! × the fade again × its record's shadow opacity, above 0.09
+//! (`render_lightmap_shadow_object` M `0x6BA7F0` recomputes the fade and
+//! multiplies by the tracker's strength). No distance or size cutoff of
+//! its own: the distance fade is linear to its 0.095 cut; leaving the
+//! view drops a caster at once, joining it starts at its fade. Not ported: creatures' blob shadows, a
 //! caster's children growing its bounds, the volume's on-screen test (the
 //! sphere's stands for it), self-shadowing (implementation 3).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use blam_sim::render::render_lightmap_shadows_halo2::{
-    HALO2_SHADOW_DARKENING, HALO2_SHADOW_TARGET_SIDE, Halo2LightmapShadow, Halo2ShadowCasting, halo2_lightmap_shadow_alpha, halo2_shadow_blur_kernel, halo2_shadow_fade, halo2_shadow_strengths,
+    HALO2_SHADOW_DARKENING, HALO2_SHADOW_TARGET_SIDE, Halo2LightmapShadow, Halo2ShadowCandidate, Halo2ShadowCasting, Halo2ShadowTracker, halo2_lightmap_shadow_alpha, halo2_shadow_blur_kernel, halo2_shadow_fade, halo2_shadow_projected_size, halo2_shadow_tracker_frames,
 };
 
 use super::level::{bone_rows, h2_level_layout};
@@ -235,6 +247,20 @@ pub struct H2ShadowShared {
     /// Each mirror's and receiver's caster.
     by_instance: OnceLock<HashMap<u32, usize>>,
     alphas: Mutex<Vec<f32>>,
+    /// The view's tracker and clock.
+    tracking: Mutex<H2ShadowTracking>,
+}
+
+/// The view's tracker (`render_shadow_tracker_*`, one per window: the
+/// collect picks `unk_12347F8 + 1156·window`), the level clock it last
+/// stepped at, this frame's moment, and the walk's visible instances.
+#[derive(Default)]
+struct H2ShadowTracking {
+    tracker: Halo2ShadowTracker,
+    stepped_at: Option<f32>,
+    time: f32,
+    dt: f32,
+    visible: Option<HashSet<u32>>,
 }
 
 impl H2ShadowShared {
@@ -265,6 +291,47 @@ impl H2ShadowShared {
         alphas.clone_into(&mut self.alphas.lock().unwrap_or_else(PoisonError::into_inner));
     }
 
+    /// This frame's moment on the view's clock (`debug_frame::
+    /// advance_level`): `dt` 0 is a still.
+    pub fn set_moment(&self, time: f32, dt: f32) {
+        let mut tracking = self.tracking.lock().unwrap_or_else(PoisonError::into_inner);
+        tracking.time = time;
+        tracking.dt = dt;
+    }
+
+    /// The instances the view's walk keeps (`debug_frame::visible_level`);
+    /// `None` leaves the frustum to choose.
+    pub fn set_visible(&self, visible: Option<HashSet<u32>>) {
+        self.tracking.lock().unwrap_or_else(PoisonError::into_inner).visible = visible;
+    }
+
+    /// This frame's alphas, by caster: the collect, then the view's
+    /// tracker, updated and limited once per tracker frame crossed since
+    /// it last stepped (a still, `dt` 0, settles), then the opacity and
+    /// the 0.09 cut.
+    pub fn frame_alphas(&self, view: &View) -> Vec<f32> {
+        let casters = self.casters();
+        let mut tracking = self.tracking.lock().unwrap_or_else(PoisonError::into_inner);
+        let collected = caster_candidates(casters, view, tracking.visible.as_ref());
+        let (time, dt) = (tracking.time, tracking.dt);
+        if dt <= 0.0 {
+            tracking.tracker.settle(&collected);
+        } else {
+            let frames = tracking.stepped_at.map_or(1, |at| halo2_shadow_tracker_frames(at, time));
+            tracking.tracker.update(&collected);
+            for _ in 0..frames {
+                tracking.tracker.limit();
+            }
+        }
+        tracking.stepped_at = Some(time);
+        tracked_alphas(casters, &collected, &tracking.tracker)
+    }
+
+    /// Whether a shadow is mid-fade (the view keeps drawing).
+    pub fn fading(&self) -> bool {
+        self.tracking.lock().unwrap_or_else(PoisonError::into_inner).tracker.fading()
+    }
+
     pub fn alpha(&self, caster: usize) -> f32 {
         self.alphas.lock().unwrap_or_else(PoisonError::into_inner).get(caster).copied().unwrap_or(0.0)
     }
@@ -276,16 +343,21 @@ pub fn field_of_view_scale(view: &View) -> f32 {
     if p > 0.0 { 2.0 * (1.0 / p).atan() / DEFAULT_HORIZONTAL_FIELD_OF_VIEW } else { 1.0 }
 }
 
-/// Each caster's alpha from `view` (module doc; 0 casts nothing).
-pub fn caster_alphas(casters: &[H2ShadowCaster], view: &View) -> Vec<f32> {
+/// The view's collect (`render_lightmap_shadows_collect` M `0x6B8BA0`):
+/// each caster the view sees (its instance in `visible` when given, else
+/// its sphere in the frustum) whose shadow fade is above 0, keyed by its
+/// caster index, its alpha the fade and its size the tracker's key.
+pub fn caster_candidates(casters: &[H2ShadowCaster], view: &View, visible: Option<&HashSet<u32>>) -> Vec<Halo2ShadowCandidate> {
     let planes = view.frustum();
     let scale = field_of_view_scale(view);
-    let mut fades = vec![0.0f32; casters.len()];
-    let mut sizes = Vec::new();
-    let mut seen = Vec::new();
+    let mut out = Vec::new();
     for (k, caster) in casters.iter().enumerate() {
         let c = caster.light.center;
-        if planes.iter().any(|p| p[0] * c[0] + p[1] * c[1] + p[2] * c[2] - p[3] > caster.radius) {
+        let seen = match visible {
+            Some(visible) => visible.contains(&caster.instance),
+            None => !planes.iter().any(|p| p[0] * c[0] + p[1] * c[1] + p[2] * c[2] - p[3] > caster.radius),
+        };
+        if !seen {
             continue;
         }
         let d: [f32; 3] = std::array::from_fn(|i| c[i] - view.position[i]);
@@ -294,16 +366,34 @@ pub fn caster_alphas(casters: &[H2ShadowCaster], view: &View) -> Vec<f32> {
         if fade <= 0.0 {
             continue;
         }
-        fades[k] = fade;
-        sizes.push(caster.radius / distance.max(0.001));
-        seen.push(k);
-    }
-    let strengths = halo2_shadow_strengths(&sizes);
-    let mut out = vec![0.0; casters.len()];
-    for (at, &k) in seen.iter().enumerate() {
-        out[k] = halo2_lightmap_shadow_alpha(fades[k] * strengths[at], casters[k].opacity).unwrap_or(0.0);
+        // The tracker's key (`sub_6A92D0`): the size over the view depth.
+        let size = halo2_shadow_projected_size(caster.radius, d[0] * view.forward[0] + d[1] * view.forward[1] + d[2] * view.forward[2]);
+        out.push(Halo2ShadowCandidate { key: k, alpha: fade, size });
     }
     out
+}
+
+/// Each caster's drawn alpha (`render_lightmap_shadow_object` M
+/// `0x6BA7F0`): its fade this frame (`collected`) × the tracker's strength
+/// × its record's opacity, 0 at or below the 0.09 cut. The fade counts
+/// twice for a caster that joined faded (its strength starts at its fade),
+/// as in the game.
+pub fn tracked_alphas(casters: &[H2ShadowCaster], collected: &[Halo2ShadowCandidate], tracker: &Halo2ShadowTracker) -> Vec<f32> {
+    let mut out = vec![0.0; casters.len()];
+    for (k, strength) in tracker.strengths() {
+        let (Some(caster), Some(fade)) = (casters.get(k), collected.iter().find(|c| c.key == k).map(|c| c.alpha)) else { continue };
+        out[k] = halo2_lightmap_shadow_alpha(fade * strength, caster.opacity).unwrap_or(0.0);
+    }
+    out
+}
+
+/// Each caster's settled alpha from `view` (a still; module doc; 0 casts
+/// nothing).
+pub fn caster_alphas(casters: &[H2ShadowCaster], view: &View) -> Vec<f32> {
+    let mut tracker = Halo2ShadowTracker::default();
+    let collected = caster_candidates(casters, view, None);
+    tracker.settle(&collected);
+    tracked_alphas(casters, &collected, &tracker)
 }
 
 /// The generate pass's state: no blend, depth off, every channel written,
@@ -651,6 +741,76 @@ mod tests {
         let alphas = caster_alphas(&six, &view);
         assert_eq!(alphas.iter().filter(|a| **a > 0.0).count(), 4);
         assert_eq!(alphas[4], 0.0, "the farther two fade out");
+    }
+
+    /// F15 H2-SHADOW-POP: the game at the distance boundary
+    /// (`render_object_compute_fade` × the tracker's strength,
+    /// `render_lightmap_shadow_object`). A caster seen near (fade 1, its
+    /// strength 1) drawn while the camera backs away on a live clock: its
+    /// alpha follows its distance fade down (a fade: some frame draws it
+    /// between 0.2 and 0.8), stays its fade to within a byte, and is cut
+    /// only at the fade's 0.095 floor. The controls, on the same clock: a fifth
+    /// caster ranked past four loses only 0.005 in its first frame and is
+    /// gone 20 frames on (a fade, not a cut); one leaving the walk's
+    /// visible set drops to 0 in one frame (a cut, as the game's collect
+    /// drops it); a still (dt 0) settles at once.
+    #[test]
+    fn the_shadow_fades_at_distance_and_past_four_on_the_views_clock() {
+        let base = FreeCamera::default().view([640, 360]);
+        let ahead = |d: f32| -> [f32; 3] { std::array::from_fn(|k| base.position[k] + base.forward[k] * d) };
+        let mut walker = caster(ahead(1.0));
+        walker.casting = Halo2ShadowCasting { shadow_fade_distance: 0, reduce: [0.0, 0.0, 0.0, 0.0, 2.0], ..Halo2ShadowCasting::default() };
+        let shared = H2ShadowShared::default();
+        shared.set(vec![walker.clone()]);
+        let scale = field_of_view_scale(&base);
+        let (mut time, step) = (0.0f32, 1.0 / 30.0);
+        let (mut between, mut last_lit) = (false, 1.0f32);
+        for frame in 0..200 {
+            let back = frame as f32 * 0.05;
+            let mut view = base;
+            view.position = std::array::from_fn(|k| base.position[k] - base.forward[k] * back);
+            time += step;
+            shared.set_moment(time, step);
+            let alpha = shared.frame_alphas(&view)[0];
+            let fade = halo2_shadow_fade(&walker.casting, walker.radius, (1.0 + back) * scale);
+            let want = if fade > 0.09 { fade } else { 0.0 };
+            assert!((alpha - want).abs() <= 1.0 / 255.0 + 1e-6, "frame {frame}: alpha {alpha}, fade {fade}");
+            between |= (0.2..0.8).contains(&alpha);
+            if alpha > 0.0 {
+                last_lit = alpha;
+            }
+        }
+        assert!(between, "the shadow fades with distance");
+        assert!(last_lit < 0.13, "it is cut only near the 0.095 floor ({last_lit})");
+        // The control: five casters on the clock; the fifth fades.
+        let five: Vec<H2ShadowCaster> = (1..=5).map(|k| caster(ahead(2.0 + k as f32))).collect();
+        let crowd = H2ShadowShared::default();
+        crowd.set(five);
+        crowd.set_moment(10.0, step);
+        let first = crowd.frame_alphas(&base);
+        assert!((first[4] - 0.995).abs() < 1e-5, "one frame past four: {first:?}");
+        assert!(first[..4].iter().all(|a| (*a - 1.0).abs() < 1e-6));
+        assert!(crowd.fading());
+        crowd.set_moment(10.0 + 20.0 * step + 1e-4, step);
+        assert_eq!(crowd.frame_alphas(&base)[4], 0.0, "gone 20 frames on");
+        // Leaving the visible set: a cut.
+        let mut visible: HashSet<u32> = HashSet::new();
+        visible.insert(walker.instance);
+        let lone = H2ShadowShared::default();
+        lone.set(vec![walker.clone()]);
+        lone.set_visible(Some(visible));
+        lone.set_moment(1.0, step);
+        assert!(lone.frame_alphas(&base)[0] > 0.9);
+        lone.set_visible(Some(HashSet::new()));
+        lone.set_moment(1.0 + step, step);
+        assert_eq!(lone.frame_alphas(&base)[0], 0.0, "dropped at once");
+        // A still settles: the fifth is out without frames passing.
+        let still = H2ShadowShared::default();
+        still.set((1..=5).map(|k| caster(ahead(2.0 + k as f32))).collect());
+        still.set_moment(0.0, 0.0);
+        let settled = still.frame_alphas(&base);
+        assert_eq!(settled[4], 0.0);
+        assert!(!still.fading());
     }
 
     /// The stages sit right before self-illumination in order generate,

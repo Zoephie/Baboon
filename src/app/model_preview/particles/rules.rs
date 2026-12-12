@@ -61,28 +61,73 @@ pub(in crate::app::model_preview) struct ParticleRules {
     /// 0x831EA4E0, takes 128 off the first spawn step; H4EK
     /// `cheap_particle_core.fxh` adds it back). Reach keeps the type as is.
     pub(in crate::app::model_preview) cheap_type_offset: i32,
+    /// Whether a cheap emitter's event must have a duration past 0 to
+    /// submit it (Reach's `effects_submit_cheap_attachments`). Halo 4's
+    /// `EffectsSubmitCheapAttachment` `cpem` case (MCC 0x14036B960) asks
+    /// nothing of the event's duration, unlike its `gldf` and `ligh` cases.
+    pub(in crate::app::model_preview) cheap_needs_event_duration: bool,
+    /// Halo 4: a swarm's parameter 5 avoids the world ahead, cast on this
+    /// Havok layer (27, `physical_projectile`: MCC Sapien 0x1406DDF80);
+    /// none where the swarm avoids nothing (Halo 3, ODST, Reach `[not
+    /// traced]`; Halo 2 reads its own, [`super::movement::read_h2_flock`]).
+    pub(in crate::app::model_preview) swarm_avoidance_layer: Option<u8>,
     /// Whether the effect postprocess bakes an event's duration that can be
-    /// 0 to a tick: Halo 3's and ODST's do, and Halo 2 Anniversary MP's
-    /// (halo2a_tag_test `sub_1403ABE40`); Reach's and Halo 4's `fix_events`
-    /// are empty loops (the 360's 0x830844C8 and 0x831F68A8), so their
-    /// durations roll as authored. Halo 2's is kept baked, untraced.
+    /// 0 to a tick: Halo 3's and ODST's do, Halo 2 Anniversary MP's
+    /// (halo2a_tag_test `sub_1403ABE40`), and Reach's in its scrubber
+    /// (`s_effect_scrubber::build_flags`, the 360's 0x83082A30: both bounds
+    /// 1/30 s), though its `fix_events` is an empty loop (0x830844C8).
+    /// Halo 4's `fix_events` is empty too (0x831F68A8); its scrubber is not
+    /// traced. Halo 2's is kept baked, untraced.
     pub(in crate::app::model_preview) bakes_event_durations: bool,
     /// Halo 3, ODST and Reach: a system's seeds come from one stream of its
     /// own, seeded from its effect's (`SystemSeeding::Stream`).
     pub(in crate::app::model_preview) system_streams: bool,
-    /// Halo 3 (and ODST, which shares its rules): what else makes a system's
+    /// Halo 3, ODST and Reach: what else makes a system's
     /// particles die when it is orphaned, besides its own `particles die when
     /// effect ends`. `particles freeze when offscreen`:
     /// `c_particle_system::create` (MCC halo3.dll 0x180222434; Ares
     /// `particle_system.cpp:381`; ODST atlas_tag_test 0x1406D6120 alike) sets
     /// the die-when-orphaned bit for either definition flag (`& 0x1001`). Its event's `particles die when effect
     /// ends`: `event_create_particle_systems` (Ares `effects.cpp:4619`,
-    /// 4720). Not traced in Reach or Halo 4.
+    /// 4720). Reach's alike (the 360's `c_particle_system::create` 0x82ECE4D0,
+    /// `event_create_particle_systems` 0x82EB1AF0). Not traced in Halo 4.
     pub(in crate::app::model_preview) orphan_flags: bool,
-    /// Halo 3 (and ODST): an attached effect's events roll their delays and
-    /// durations, and its systems their seeds, from the effect's seed in the
-    /// game's order (`effects::rolls`); otherwise each bound's middle.
+    /// Halo 3, ODST and Reach: an attached effect's events roll their delays
+    /// and durations, and its systems their seeds, from the effect's seed in
+    /// the game's order (`effects::rolls`); otherwise each bound's middle.
+    /// Reach's `effect_start` (the 360's 0x82EAB1D8), `effect_start_event`
+    /// (0x82EB1890), `effect_get_next_event_index` (0x82EB15B0) and
+    /// `effect_should_skip_event` (0x82EB75A0) are Halo 3's.
     pub(in crate::app::model_preview) rolls_event_times: bool,
+    /// Reach: the effect postprocess' scrubber (`s_effect_scrubber`, the
+    /// 360's 0x83081FC8, called by `effect_postprocess`) deletes a part or a
+    /// particle system marked `disabled for debugging` (`scrub_event_parts`
+    /// 0x830824A0, `scrub_event_particle_systems` 0x83082758), so neither
+    /// draws from the effect's seed. Halo 3's systems are refused at
+    /// creation, after their seed is drawn (FX-AUDIT).
+    pub(in crate::app::model_preview) scrubs_disabled: bool,
+    /// Reach: the scrubber marks an effect that keeps a `jpt!`, `obje`,
+    /// `ligh` or `char` part "must be deterministic"
+    /// (`effect_part_deterministic`, the 360's `?effect_part_deterministic@@YA_NJ@Z`;
+    /// definition flag 9), and `effect_seed` (0x82EB0598) then gives every
+    /// draw made "potentially deterministic" (event delays, durations and
+    /// skips, the offset-origin radius) the game's global seed, leaving the
+    /// effect's own to its systems' and locations' seeds. Not traced in
+    /// Halo 3's tool.
+    pub(in crate::app::model_preview) deterministic_parts: bool,
+    /// Reach: a GPU emitter draws its particles newest first
+    /// (`c_particle_emitter_gpu::allocate_particle`, the 360's 0x826C6B78,
+    /// fills each 16-particle row from its end and puts a new row at the
+    /// head; `render`, 0x826C79C8, draws the rows from the head, each from
+    /// `s_row::get_used_start`, 0x826C6B28), and oldest first under the
+    /// system's `render in spawn order` (flag 0x8000: rows appended at the
+    /// tail, slots from the start). No particle is sorted by depth.
+    pub(in crate::app::model_preview) draws_newest_first: bool,
+    /// Reach: a collider tests only the particles the level's collision heap
+    /// picked (`particles::collision_heap`), casting five frames ahead
+    /// (`collide_particle`, the 360's 0x82EDE3B8), with Reach's parameter
+    /// defaults and flags.
+    pub(in crate::app::model_preview) collision_budget: bool,
 }
 
 impl ParticleRules {
@@ -102,10 +147,16 @@ impl ParticleRules {
         only_facing_still_particles_move: false,
         cheap_turbulence_types: false,
         cheap_type_offset: 0,
+        cheap_needs_event_duration: true,
+        swarm_avoidance_layer: None,
         bakes_event_durations: true,
         system_streams: false,
         orphan_flags: false,
         rolls_event_times: false,
+        scrubs_disabled: false,
+        deterministic_parts: false,
+        draws_newest_first: false,
+        collision_budget: false,
     };
 
     /// The kit's game's, by its rules.
@@ -270,6 +321,8 @@ pub(in crate::app::model_preview) enum ParticleController {
     Physics,
     Collider,
     Flock,
+    /// Halo 2's `wind` (`sub_53FF00`).
+    Wind,
 }
 
 /// Where an emitter's particles are updated, as tool's `effect_postprocess`
@@ -315,6 +368,10 @@ pub(super) fn particle_update(
 pub(super) fn flagged_controllers(flagged: impl Fn(&str) -> bool) -> Vec<ParticleController> {
     [
         (flagged("physics"), ParticleController::Physics),
+        // Run only where the emitter read a wind (Reach, Halo 4: the
+        // 360's `compare_controllers` table 0x852716F8 orders physics,
+        // wind, swarm, collider, turbulence).
+        (flagged("wind"), ParticleController::Wind),
         (flagged("swarm"), ParticleController::Flock),
         (collides(&flagged), ParticleController::Collider),
     ]

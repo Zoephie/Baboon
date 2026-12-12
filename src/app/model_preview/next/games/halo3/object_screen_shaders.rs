@@ -488,7 +488,7 @@ impl ScreenShaderMaterial {
             let [r, g, b] = draw.change_colors.get(*channel).copied().unwrap_or([1.0; 3]);
             Gen3Value::Floats([r, g, b, 1.0])
         });
-        let mut value = change_color.or_else(|| draw.globals.get(name).cloned()).or_else(|| self.gen3.values.get(name).cloned());
+        let mut value = change_color.or_else(|| draw.globals.get(name).cloned()).or_else(|| self.gen3.values.get(name).cloned()).or_else(|| crate::app::model_preview::gen3::materials::unbound_xform(name));
         for animation in self.gen3.animations.iter().filter(|animation| animation.uniform == name) {
             let mut slot = match value {
                 Some(Gen3Value::Floats(slot)) => slot,
@@ -880,7 +880,7 @@ mod tests {
         use crate::app::model_preview::common::image::{Image, ImageTexels, Sampler};
         use crate::app::model_preview::materials::TextureImage;
         use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
-        let image = || Arc::new(Image::Flat(TextureImage { rgba: vec![0; 4].into(), width: 1, height: 1, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] }));
+        let image = || Arc::new(Image::Flat(TextureImage { rgba: Arc::new(vec![0; 4].into()), width: 1, height: 1, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] }));
         let sampled = |name: &str, address: BitmapAddressMode| {
             Gen3Texture::sampled(name, image(), ImageTexels::Linear, None, Some(Sampler { address: [address; 2], filter: BitmapFilterMode::Bilinear }))
         };

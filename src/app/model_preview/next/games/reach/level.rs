@@ -392,6 +392,11 @@ impl ReachStructureBuilder {
         let mut methods: HashMap<String, Option<Arc<Method>>> = HashMap::new();
         let mut level_bindings: HashMap<(u8, ReachPartLighting), Arc<ReachLevelBindings>> = HashMap::new();
         let mut out = Vec::with_capacity(requests.len());
+        // Every method resolved first, then the passes the loop below asks
+        // for translated ahead on several threads (LOAD-PERF F). A method's
+        // failure is noted where the loop first meets it, as before.
+        let mut resolved = self.resolve_methods(&reader, &mut caches, &requests);
+        self.prewarm(shaders, &requests, &resolved);
         for (key, reference, colour) in &requests {
             let method = match reference {
                 Some(reference) => {
@@ -399,8 +404,8 @@ impl ReachStructureBuilder {
                     if let Some(known) = methods.get(&id) {
                         known.clone()
                     } else {
-                        let made = match self.method(&reader, &mut caches, reference) {
-                            Ok(method) => Some(Arc::new(method)),
+                        let made = match resolved.remove(&id).unwrap_or_else(|| self.method(&reader, &mut caches, reference).map(Arc::new)) {
+                            Ok(method) => Some(method),
                             Err(why) => {
                                 self.stats.fail(why);
                                 None
@@ -443,6 +448,63 @@ impl ReachStructureBuilder {
     /// The finished materials as scene entries.
     pub fn entries(materials: Vec<StructureMaterial>) -> Vec<MaterialEntry> {
         materials.into_iter().map(|material| MaterialEntry { passes: Arc::new(material) }).collect()
+    }
+
+    /// Each distinct method `requests` names, resolved in their order, by
+    /// the key [`Self::finish`] keeps them under.
+    fn resolve_methods(
+        &self,
+        reader: &TagReader,
+        caches: &mut crate::app::model_preview::materials::ResolveCaches,
+        requests: &[(StructureKey, Option<TagRef>, [f32; 4])],
+    ) -> HashMap<String, Result<Arc<Method>, String>> {
+        let mut resolved = HashMap::new();
+        for (_, reference, _) in requests {
+            let Some(reference) = reference else { continue };
+            let id = format!("{}.{}", reference.path, reference.group).to_ascii_lowercase();
+            if !resolved.contains_key(&id) {
+                let made = self.method(reader, caches, reference).map(Arc::new);
+                resolved.insert(id, made);
+            }
+        }
+        resolved
+    }
+
+    /// The passes [`Self::material`] will ask for, translated ahead into
+    /// the load's memo (LOAD-PERF F): its entries, vertex and sampler
+    /// states. Changes nothing it gets; outside a load's memo, nothing runs.
+    fn prewarm(&self, shaders: &mut ReachShaders, requests: &[(StructureKey, Option<TagRef>, [f32; 4])], resolved: &HashMap<String, Result<Arc<Method>, String>>) {
+        use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
+        if crate::app::model_preview::common::program_memo::current().is_none() {
+            return;
+        }
+        let mut passes = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (key, reference, _) in requests {
+            let Some(reference) = reference else { continue };
+            let id = format!("{}.{}", reference.path, reference.group).to_ascii_lowercase();
+            let Some(Ok(method)) = resolved.get(&id) else { continue };
+            let Some(definition) = shaders.definition(&method.method.definition_path) else { continue };
+            if definition.name == "water" {
+                continue;
+            }
+            let transparent = method.gen3.blend != crate::app::model_preview::gen3::shaders::Gen3Blend::Opaque;
+            let wanted = if definition.is_decal() {
+                decal_entries(&definition.entry_points, method.gen3.after_lighting).unwrap_or_default()
+            } else {
+                part_entries(&definition.entry_points, transparent, key.cannot_two_pass, key.lighting)
+            };
+            let options: Vec<usize> = method.method.options.iter().map(|option| (*option).max(0) as usize).collect();
+            let groups = crate::app::model_preview::next::games::halo3::materials::sampler_groups(&method.gen3);
+            let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
+            let vertex = level_spec(key.vertex).vertex;
+            for (_, entry) in wanted {
+                if seen.insert((id.clone(), entry, vertex)) {
+                    passes.extend(Halo3Shaders::prewarm_pass(&definition, &options, entry, vertex, &states));
+                }
+            }
+        }
+        crate::app::model_preview::gen3::shaders::prewarm_passes(&self.source, &passes);
     }
 
     fn method(&self, reader: &TagReader, caches: &mut crate::app::model_preview::materials::ResolveCaches, reference: &TagRef) -> Result<Method, String> {

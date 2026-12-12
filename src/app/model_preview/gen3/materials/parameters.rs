@@ -31,6 +31,16 @@ pub(in crate::app::model_preview) fn gen3_xform(values: &Values<'_>, parameter: 
     xform
 }
 
+/// A bitmap transform uniform (`UserParameter_<name>_xform`) the material
+/// binds no value for: identity, as [`gen3_xform`] gives one the material
+/// does not name (`update_real_parameter`). A level load binds no
+/// translation's list of uniforms (LOAD-PERF E3), so a pass can read the
+/// transform of a bitmap neither the options nor the material declare (a
+/// light volume's `opacity_texture`); this is what the reflection bound it.
+pub(in crate::app::model_preview) fn unbound_xform(name: &str) -> Option<Gen3Value> {
+    (name.starts_with("UserParameter_") && name.ends_with("_xform")).then_some(Gen3Value::Floats([1.0, 1.0, 0.0, 0.0]))
+}
+
 /// The value a `UserParameter_` uniform holds in this shader.
 pub(super) fn gen3_parameter_value(values: &Values<'_>, name: &str) -> Option<Gen3Value> {
     let resolved = values.resolved?.find(name)?;

@@ -16,11 +16,14 @@ mod object_gate;
 pub mod object_draws;
 pub mod object_view;
 pub mod panel;
+pub mod present;
 pub mod readouts;
 pub mod sidebar;
 pub mod snapshot;
 pub mod state;
 pub mod toolbar;
+#[cfg(test)]
+mod view_menu_gate;
 pub mod viewport;
 
 pub use panel::draw_panel;

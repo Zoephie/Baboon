@@ -59,11 +59,12 @@ impl ObjectEffect {
         &self,
         effect: TagStruct<'_>,
         baked: bool,
+        scrubbed: bool,
     ) -> EffectTimes {
         EffectTimes {
             once: self.once,
             offset: self.offset,
-            ..EffectTimes::read(effect, baked)
+            ..EffectTimes::read_scrubbed(effect, baked, scrubbed)
         }
     }
 

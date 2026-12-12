@@ -111,7 +111,7 @@ impl Default for Gen3ScreenSettings {
 
 impl Gen3ScreenSettings {
     /// `accumulate_settings`: the strongest of each, not their sum.
-    fn accumulate(&mut self, other: &Self, falloff: f32, toward: [f32; 3]) {
+    pub(crate) fn accumulate(&mut self, other: &Self, falloff: f32, toward: [f32; 3]) {
         let falloff = falloff.clamp(0.0, 1.0);
         let most = |mine: &mut f32, theirs: f32| *mine = mine.max(falloff * theirs);
         most(&mut self.exposure_boost, other.exposure_boost);
@@ -235,6 +235,41 @@ impl Gen3ScreenSettings {
     /// Reach's bright and dark noise, for `apply_noise`.
     pub(crate) fn noise(&self) -> [f32; 2] {
         [self.bright_noise, self.dark_noise]
+    }
+}
+
+/// Halo 4's `s_single_screen_effect_definition` camera settings (its +108,
+/// what `screen_effect_sample` hands `accumulate_settings`, MCC
+/// halo4_tag_test 0x1403BCC70): Reach's terms, its `motion suck` the sum of
+/// `motion suck` and `bloom buffer motion suck` (0x1403BCC70 adds both
+/// along the way to the effect). Its `fov in` / `fov out` are the update
+/// thread's (0x1403BE440), not this sample's, so they stay 0; the colour
+/// replace, `tron` and the grading lookup have no field here.
+pub(crate) fn read_h4_screen_settings(element: TagStruct<'_>) -> Gen3ScreenSettings {
+    let real = |name: &str| element.read_real(name).unwrap_or(0.0);
+    let color = |name: &str| {
+        let color = element.read_rgb(name);
+        [color.red, color.green, color.blue]
+    };
+    Gen3ScreenSettings {
+        exposure_boost: real("exposure boost"),
+        exposure_deboost: real("exposure deboost"),
+        hue_left: real("hue left"),
+        hue_right: real("hue right"),
+        saturate: real("saturation"),
+        desaturate: real("desaturation"),
+        contrast_enhance: real("contrast enhance"),
+        gamma_enhance: real("gamma enhance"),
+        gamma_reduce: real("gamma reduce"),
+        bright_noise: real("bright noise"),
+        dark_noise: real("dark noise"),
+        color_filter: color("color filter"),
+        color_floor: color("color floor"),
+        blur: [real("horizontal blur"), real("vertical blur")],
+        fov: [0.0; 2],
+        vision: real("vision mode"),
+        suck: real("motion suck") + real("bloom buffer motion suck"),
+        suck_toward: [0.0; 3],
     }
 }
 

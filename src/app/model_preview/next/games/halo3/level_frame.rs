@@ -58,7 +58,7 @@ use blam_tags::render_method::{
 };
 
 use super::atmosphere::{self, AtmosphereConstants, LevelAtmosphere};
-use super::camera_fx::{CameraFxLayer, CameraFxValues, PaletteOverride, PostChain, SsaoConsole, camera_fx_values};
+use super::camera_fx::{CameraFxLayer, CameraFxValues, PaletteOverride, PostChain, PostShader, SsaoConsole, camera_fx_values};
 use super::cubemaps::{CubemapChoice, CubemapSource, Halo3Cubemaps, cubemap_sampler};
 use super::lightmaps::{Halo3Lighting, PerPixelLightmap, ProbeLighting};
 use super::shaders::{Halo3Shaders, Halo3Vertex};
@@ -148,6 +148,27 @@ pub const SCENE_COPY: TargetRef = TargetRef::Frame(6);
 pub const EXPOSURE_TARGET: TargetRef = TargetRef::Frame(7);
 /// [`EXPOSURE_TARGET`]'s name, by which a frame's readers find it.
 pub const EXPOSURE_TARGET_NAME: &str = "halo3 exposure";
+/// `aux_small` and `aux_small2`: a quarter of the screen each way,
+/// `R16G16B16A16F` (Ares `rasterizer_render_targets.cpp`): the small bloom
+/// level, then the lightshafts' downsample and blurs.
+pub const AUX_SMALL: TargetRef = TargetRef::Frame(8);
+pub const AUX_SMALL2: TargetRef = TargetRef::Frame(9);
+/// The threshold's small level, in the bloom source's format
+/// (`R32G32B32A32F`: the HDR range the full-size form kept).
+pub const AUX_SMALL_SOURCE: TargetRef = TargetRef::Frame(10);
+/// `aux_tiny`, `aux_tiny2` (a sixteenth) and `aux_mini`, `aux_mini2` (a
+/// sixty-fourth), `R16G16B16A16F`.
+pub const AUX_TINY: TargetRef = TargetRef::Frame(11);
+pub const AUX_TINY2: TargetRef = TargetRef::Frame(12);
+pub const AUX_MINI: TargetRef = TargetRef::Frame(13);
+pub const AUX_MINI2: TargetRef = TargetRef::Frame(14);
+/// The last of the frame's own targets (the rig's come after it).
+pub const LAST_FRAME_TARGET: TargetRef = AUX_MINI2;
+
+/// `small` when the lightshafts run on the quarter surfaces, else `full`.
+fn small_or(small: bool, small_target: TargetRef, full: TargetRef) -> TargetRef {
+    if small { small_target } else { full }
+}
 
 /// Where a layer's stages go in the frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -303,6 +324,13 @@ fn frame_targets() -> Vec<TargetDesc> {
         target("halo3 bloom b", F::Rgba16Float),
         target("halo3 scene copy", F::Rgba16Float),
         TargetDesc { name: EXPOSURE_TARGET_NAME, format: F::Rgba16Float, size: Some([1, 1]) },
+        TargetDesc::divided_up("halo3 aux small", F::Rgba16Float, 4),
+        TargetDesc::divided_up("halo3 aux small2", F::Rgba16Float, 4),
+        TargetDesc::divided_up("halo3 aux small source", F::Rgba32Float, 4),
+        TargetDesc::divided_up("halo3 aux tiny", F::Rgba16Float, 16),
+        TargetDesc::divided_up("halo3 aux tiny2", F::Rgba16Float, 16),
+        TargetDesc::divided_up("halo3 aux mini", F::Rgba16Float, 64),
+        TargetDesc::divided_up("halo3 aux mini2", F::Rgba16Float, 64),
     ]
 }
 
@@ -322,6 +350,11 @@ fn draw_stage(name: &'static str, color: Vec<TargetRef>, pass: PassFilter, entry
         blend_constant: None,
         scissor: None,
     }
+}
+
+/// A post stage ([`PostShader`]): full screen, with its constants.
+fn post_screen(name: &'static str, shader: &PostShader, color: TargetRef, inputs: Vec<TargetRef>) -> StageDesc {
+    StageDesc { kind: shader.kind(), ..full_screen(name, shader.id(), color, inputs) }
 }
 
 fn full_screen(name: &'static str, shader: ShaderId, color: TargetRef, inputs: Vec<TargetRef>) -> StageDesc {
@@ -406,11 +439,11 @@ pub fn halo3_frame(post: &PostChain, layers: &[(Halo3Slot, StageDesc)], layer_sh
     // into the albedo target (`_alpha_blend_multiply`).
     if let Some(ssao) = &post.ssao {
         stages.extend([
-            full_screen("halo3 ssao", ssao.ssao.id(), BLOOM_SOURCE, vec![TargetRef::Depth, NORMAL_TARGET]),
-            full_screen("halo3 ssao blur", ssao.blur.id(), BLOOM_B, vec![TargetRef::Depth, BLOOM_SOURCE]),
+            post_screen("halo3 ssao", &ssao.ssao, BLOOM_SOURCE, vec![TargetRef::Depth, NORMAL_TARGET]),
+            post_screen("halo3 ssao blur", &ssao.blur, BLOOM_B, vec![TargetRef::Depth, BLOOM_SOURCE]),
             StageDesc {
                 state_override: Some(PassState { cull: CullKey::NONE, ..PassState::blended(multiply_blend()) }),
-                ..full_screen("halo3 ssao apply", ssao.blur.id(), ALBEDO_TARGET, vec![TargetRef::Depth, BLOOM_B])
+                ..post_screen("halo3 ssao apply", &ssao.blur, ALBEDO_TARGET, vec![TargetRef::Depth, BLOOM_B])
             },
         ]);
     }
@@ -441,34 +474,41 @@ pub fn halo3_frame(post: &PostChain, layers: &[(Halo3Slot, StageDesc)], layer_sh
     // The bloom (`camera_fx::BloomChain`), each level block-constant in a
     // full-size target: the scene copy is free after the transparents.
     let b = &post.bloom;
+    // Each level in its own size's targets (`aux_small` …), else the old
+    // full-size form, each level block-constant ([`BloomChain::small`]).
+    let [source, tiny, tiny2, mini, mini2, small, small2] = if b.small {
+        [AUX_SMALL_SOURCE, AUX_TINY, AUX_TINY2, AUX_MINI, AUX_MINI2, AUX_SMALL, AUX_SMALL2]
+    } else {
+        [BLOOM_SOURCE, SCENE_COPY, BLOOM_B, BLOOM_A, BLOOM_B, BLOOM_A, SCENE_COPY]
+    };
     stages.extend([
-        full_screen("halo3 bloom threshold", post.threshold.id(), BLOOM_SOURCE, vec![TargetRef::Hdr]),
-        full_screen("halo3 bloom tiny", b.tiny.id(), SCENE_COPY, vec![BLOOM_SOURCE]),
-        full_screen("halo3 bloom mini", b.mini.id(), BLOOM_A, vec![SCENE_COPY]),
+        post_screen("halo3 bloom threshold", &post.threshold, source, vec![TargetRef::Hdr]),
+        post_screen("halo3 bloom tiny", &b.tiny, tiny, vec![source]),
+        post_screen("halo3 bloom mini", &b.mini, mini, vec![tiny]),
         // The exposure surface from the unblurred mini level
         // (`downsample_generate`), before the blur reuses it.
-        full_screen("halo3 exposure", post.exposure.id(), EXPOSURE_TARGET, vec![BLOOM_A]),
-        full_screen("halo3 bloom mini across", b.mini_across.id(), BLOOM_B, vec![BLOOM_A]),
-        full_screen("halo3 bloom mini down", b.mini_down.id(), BLOOM_A, vec![BLOOM_B]),
-        full_screen("halo3 bloom tiny add", b.tiny_add.id(), BLOOM_B, vec![SCENE_COPY, BLOOM_A]),
-        full_screen("halo3 bloom tiny across", b.tiny_across.id(), SCENE_COPY, vec![BLOOM_B]),
-        full_screen("halo3 bloom tiny down", b.tiny_down.id(), BLOOM_B, vec![SCENE_COPY]),
-        full_screen("halo3 bloom small add", b.small_add.id(), BLOOM_A, vec![BLOOM_SOURCE, BLOOM_B]),
-        full_screen("halo3 bloom small across", b.small_across.id(), SCENE_COPY, vec![BLOOM_A]),
-        full_screen("halo3 bloom small down", b.small_down.id(), BLOOM_A, vec![SCENE_COPY]),
+        post_screen("halo3 exposure", &post.exposure, EXPOSURE_TARGET, vec![mini]),
+        post_screen("halo3 bloom mini across", &b.mini_across, mini2, vec![mini]),
+        post_screen("halo3 bloom mini down", &b.mini_down, mini, vec![mini2]),
+        post_screen("halo3 bloom tiny add", &b.tiny_add, tiny2, vec![tiny, mini]),
+        post_screen("halo3 bloom tiny across", &b.tiny_across, tiny, vec![tiny2]),
+        post_screen("halo3 bloom tiny down", &b.tiny_down, tiny2, vec![tiny]),
+        post_screen("halo3 bloom small add", &b.small_add, small, vec![source, tiny2]),
+        post_screen("halo3 bloom small across", &b.small_across, small2, vec![small]),
+        post_screen("halo3 bloom small down", &b.small_down, small, vec![small2]),
     ]);
     match &post.lightshafts {
-        None => stages.push(full_screen("halo3 composite", post.composite.id(), TargetRef::Ldr, vec![TargetRef::Hdr, BLOOM_A])),
+        None => stages.push(post_screen("halo3 composite", &post.composite, TargetRef::Ldr, vec![TargetRef::Hdr, small])),
         // `postprocess_player_view` with lightshafts on: the composite into
         // the albedo surface, `render_lightshafts` (albedo → albedo), then
         // the copy to the screen (here the add stage, which encodes).
         Some(shafts) => stages.extend([
-            full_screen("halo3 composite", post.composite.id(), ALBEDO_TARGET, vec![TargetRef::Hdr, BLOOM_A]),
-            full_screen("halo3 lightshafts", shafts.mask.id(), BLOOM_SOURCE, vec![ALBEDO_TARGET, TargetRef::Depth]),
-            full_screen("halo3 lightshafts downsample", shafts.downsample.id(), BLOOM_A, vec![BLOOM_SOURCE]),
-            full_screen("halo3 lightshafts radial blur", shafts.blurs[0].id(), SCENE_COPY, vec![BLOOM_A]),
-            full_screen("halo3 lightshafts radial blur 2", shafts.blurs[1].id(), BLOOM_SOURCE, vec![SCENE_COPY]),
-            full_screen("halo3 lightshafts add", shafts.add.id(), TargetRef::Ldr, vec![ALBEDO_TARGET, BLOOM_SOURCE]),
+            post_screen("halo3 composite", &post.composite, ALBEDO_TARGET, vec![TargetRef::Hdr, small]),
+            post_screen("halo3 lightshafts", &shafts.mask, BLOOM_SOURCE, vec![ALBEDO_TARGET, TargetRef::Depth]),
+            post_screen("halo3 lightshafts downsample", &shafts.downsample, small_or(shafts.small, AUX_SMALL, BLOOM_A), vec![BLOOM_SOURCE]),
+            post_screen("halo3 lightshafts radial blur", &shafts.blurs[0], small_or(shafts.small, AUX_SMALL2, SCENE_COPY), vec![small_or(shafts.small, AUX_SMALL, BLOOM_A)]),
+            post_screen("halo3 lightshafts radial blur 2", &shafts.blurs[1], small_or(shafts.small, AUX_SMALL, BLOOM_SOURCE), vec![small_or(shafts.small, AUX_SMALL2, SCENE_COPY)]),
+            post_screen("halo3 lightshafts add", &shafts.add, TargetRef::Ldr, vec![ALBEDO_TARGET, small_or(shafts.small, AUX_SMALL, BLOOM_SOURCE)]),
         ]),
     }
     let mut shaders = post.stages();
@@ -810,11 +850,10 @@ impl Halo3LevelState {
         }
     }
 
-    /// One frame's exposure update (a live view, once a frame): the
-    /// exposure surfaces read back since the last frame (`measured`, oldest
-    /// first) queue, then the meter steps toward the target the surface
-    /// three frames back gives (`ExposureMeter::update`). Nothing for a
-    /// fixed level.
+    /// A live view's exposure update, once a frame: one meter update for
+    /// each exposure surface read back since the last frame (`measured`,
+    /// oldest first; `ExposureMeter::step`), none when none came back.
+    /// Nothing for a fixed level.
     pub fn meter_exposure(&self, measured: &[f32]) {
         let exposure = self.view().camera_fx.exposure;
         if !exposure.auto {
@@ -822,10 +861,7 @@ impl Halo3LevelState {
         }
         let Ok(mut meter) = self.exposure.lock() else { return };
         let meter = meter.get_or_insert_with(Default::default);
-        for &m in measured {
-            meter.sampled(m);
-        }
-        meter.update(&exposure);
+        meter.step(&exposure, measured);
         let stops = meter.exposure;
         self.hold_metered(stops);
     }
@@ -898,7 +934,7 @@ impl Halo3LevelState {
             return constant_texture(InterfaceTextureKind::Cube, [255; 4]);
         };
         MaterialTexture {
-            key: Halo3Cubemaps::texture_key(&choice),
+            key: Halo3Cubemaps::texture_key(&source.tags_root, &choice),
             sampler: cubemap_sampler(),
             source: Arc::new(CubemapSource {
                 tags_root: source.tags_root.clone(),
@@ -1080,12 +1116,61 @@ pub fn curve_reads_srgb(curve: BitmapCurve, format: blam_tags::bitmap::BitmapFor
     }
 }
 
+/// Every (bitmap path, its image's kind, the binding's kind) a
+/// [`BitmapSource`] answered with white, in this process.
+static KIND_MISMATCHES: std::sync::Mutex<std::collections::BTreeSet<(String, String, String)>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// One mismatch, reported the first time it is seen.
+fn report_kind_mismatch(path: &str, stored: TextureKind, bound: InterfaceTextureKind) {
+    let entry = (path.to_owned(), format!("{stored:?}"), format!("{bound:?}"));
+    let fresh = KIND_MISMATCHES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(entry);
+    if fresh {
+        eprintln!("warning: bitmap {path} is a {stored:?} image bound as {bound:?}; drawn white");
+    }
+}
+
+/// The [`BitmapSource`] kind mismatches seen so far: (path, the image's
+/// kind, the binding's kind).
+pub fn kind_mismatches() -> Vec<(String, String, String)> {
+    KIND_MISMATCHES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().cloned().collect()
+}
+
+/// A test's control: a 2D image bound where the shader reads an array
+/// answered with white, as [`BitmapSource`] did before it went up as a
+/// one-layer array (Halo 4's per-vertex AO read sun 1), on this thread only
+/// (a cache without decode workers loads on its caller's thread).
+pub mod bitmap_control {
+    #[cfg(test)]
+    thread_local! {
+        static WHITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Whether this thread's 2D-as-array bindings load white.
+    pub fn white_2d_as_array() -> bool {
+        #[cfg(test)]
+        return WHITE.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        false
+    }
+
+    /// Load (`true`) or stop loading (`false`) this thread's 2D-as-array
+    /// bindings white.
+    #[cfg(test)]
+    pub fn set_white_2d_as_array(white: bool) {
+        WHITE.with(|cell| cell.set(white));
+    }
+}
+
 /// An image of a bitmap tag as stored, read from `source` whenever the
 /// texture cache needs it: BC formats upload as they are, sRGB by the
 /// bitmap's curve (`c_rasterizer_texture_ref::allocate`: xRGB and sRGB
-/// curves; an unknown curve the format's default). An image of another
-/// kind than the binding's comes back as a white texture of the binding's
-/// kind.
+/// curves; an unknown curve the format's default). A 2D image bound where
+/// the shader reads an array goes up as a one-layer array (the game binds
+/// the resource; the shader's `Load(int4(x, y, 0, 0))` reads slice 0:
+/// Halo 4's per-vertex AO bitmap); a cube image bound as 2D reads its
+/// face 0 (+X, D3D's slice 0). An image of any other kind than the
+/// binding's comes back as a white texture of the binding's kind, and is
+/// reported once ([`kind_mismatches`]).
 pub struct BitmapSource {
     pub source: TagSource,
     pub path: String,
@@ -1095,15 +1180,17 @@ pub struct BitmapSource {
 
 impl BitmapSource {
     pub fn texture(self, sampler: SamplerState) -> MaterialTexture {
-        let key = TextureKey::new(&format!("{}:{:?}", self.path, self.kind), self.image.max(0) as u32);
+        // Keyed by the tags it is read from as well as its path: one cache
+        // serves every kit open (Halo 3 and ODST share paths).
+        let key = TextureKey::in_source(self.source.root_path(), &format!("{}:{:?}", self.path, self.kind), self.image.max(0) as u32);
         MaterialTexture { key, sampler, source: Arc::new(self) }
     }
 }
 
 impl TextureSource for BitmapSource {
     fn load(&self) -> Result<OwnedTexture, String> {
-        let tag = crate::app::export::load_referenced_tag_from_source(&self.source, &self.path, "bitmap", *b"bitm")
-            .map_err(|e| format!("{}: {e:#}", self.path))?;
+        // Read once for every image of the bitmap a burst decodes (TAG-LOAD W1).
+        let tag = crate::app::model_preview::next::cache::burst_tags::bitmap_tag(&self.source, &self.path)?;
         let bitmap = blam_tags::bitmap::Bitmap::new(&tag).map_err(|e| format!("{}: {e}", self.path))?;
         // `render_method_submit`: an index past the last image takes the last.
         let count = (0..).take_while(|i| bitmap.image(*i).is_some()).count();
@@ -1117,6 +1204,37 @@ impl TextureSource for BitmapSource {
             BitmapType::Array => TextureKind::D2Array(stored.depth.max(1)),
             BitmapType::ThreeDimensional => TextureKind::D3(stored.depth.max(1)),
         };
+        let kind = match (self.kind, kind) {
+            (InterfaceTextureKind::D2Array, TextureKind::D2) if !bitmap_control::white_2d_as_array() => TextureKind::D2Array(1),
+            (_, kind) => kind,
+        };
+        // A cube image bound where the shader reads a 2D texture (Halo 3's
+        // `env_map_from_flat_texture` `flat_environment_map` given a level's
+        // cubemaps, lockout's `metal_pipes`): the game binds the cube's view
+        // unchanged (`render_method_submit_set_texture` → the slot's SRV,
+        // `PSSetShaderResources`, halo3.dll 0x18028827C / 0x1802792EC). D3D
+        // lays a cube out as six array slices, +X first; a 2D fetch reads
+        // slice 0, face +X (stored slot 0) with its mip chain [inferred:
+        // the hardware's reading of a mismatched view].
+        if self.kind == InterfaceTextureKind::D2 && kind == TextureKind::Cube {
+            let mips = stored.mips.max(1);
+            let mut face = Vec::new();
+            for level in 0..mips {
+                let at = blam_tags::bitmap::subresource_offset(stored.format, stored.width, stored.height, mips, 6, stored.order, 0, level) as usize;
+                let size = stored.format.level_bytes(blam_tags::bitmap::format::mip_extent(stored.width, level), blam_tags::bitmap::format::mip_extent(stored.height, level)) as usize;
+                face.extend_from_slice(stored.bytes.get(at..at + size).ok_or_else(|| format!("{}: cube face 0 level {level} past the data", self.path))?);
+            }
+            return Ok(OwnedTexture::Bitmap {
+                format: stored.format,
+                kind: TextureKind::D2,
+                width: stored.width,
+                height: stored.height,
+                mips,
+                srgb: curve_reads_srgb(curve, stored.format),
+                order: SubresourceOrder::ChainMajor,
+                bytes: face,
+            });
+        }
         let wanted = matches!(
             (self.kind, kind),
             (InterfaceTextureKind::D2, TextureKind::D2)
@@ -1125,6 +1243,7 @@ impl TextureSource for BitmapSource {
                 | (InterfaceTextureKind::D3, TextureKind::D3(_))
         );
         if !wanted {
+            report_kind_mismatch(&self.path, kind, self.kind);
             return ConstantTexture { kind: texture_kind(self.kind), rgba: [255; 4] }.load();
         }
         let srgb = curve_reads_srgb(curve, stored.format);
@@ -1430,10 +1549,13 @@ impl MethodValues<'_> {
         if let Some(found) = param_override(name) {
             return Some(found);
         }
-        if let Some(found) = animated(self.params.get(name), self.animations, name, self.time) {
+        // Looked up once (FRAME-PERF: twice a member a draw was a fifth of
+        // the frame's CPU on s3d_reactor).
+        let param = self.params.get(name);
+        if let Some(found) = animated(param, self.animations, name, self.time) {
             return Some(found);
         }
-        if let Some(found) = self.params.get(name) {
+        if let Some(found) = param {
             return Some(found.clone());
         }
         if name == "Nodes" {
@@ -1844,6 +1966,28 @@ impl Halo3MaterialBuilder {
         made
     }
 
+    /// Every pass `requests` will ask for, translated ahead on several
+    /// threads into the load's memo (LOAD-PERF F): the same entries and
+    /// vertices [`Self::finish_with_methods`] asks for, so its own asks find
+    /// them. Changes nothing it gets; outside a load's memo, nothing runs.
+    fn prewarm(&mut self, requests: &[MaterialRequest]) {
+        if crate::app::model_preview::common::program_memo::current().is_none() {
+            return;
+        }
+        let mut passes = Vec::new();
+        for request in requests {
+            let Some(method) = request.method.as_ref().and_then(|m| self.method(m)) else { continue };
+            let transparent = method.definition.blend(&method.options) != Gen3Blend::Opaque;
+            let entries: Vec<&'static str> = if transparent { vec![request.key.lighting.entry()] } else { vec!["albedo", request.key.lighting.entry()] };
+            for entry in entries {
+                for &vertex in &request.vertices {
+                    passes.extend(Halo3Shaders::prewarm_pass(&method.definition, &method.options, entry, Halo3Vertex::from(vertex), &[]));
+                }
+            }
+        }
+        crate::app::model_preview::gen3::shaders::prewarm_passes(&self.source, &passes);
+    }
+
     fn read_method(&mut self, reference: &TagRef) -> Result<Method, String> {
         let group = self
             .names
@@ -1948,6 +2092,7 @@ impl Halo3MaterialBuilder {
     /// (`odst::stipple::stipple_passes`).
     pub fn finish_with_methods(mut self) -> (Vec<MaterialEntry>, Vec<ShaderStage>, Halo3BuildStats, Vec<Option<BuiltMethod>>) {
         let requests = std::mem::take(&mut self.requests);
+        self.prewarm(&requests);
         let mut materials = Vec::with_capacity(requests.len());
         let mut built = Vec::with_capacity(requests.len());
         let mut stages: Vec<ShaderStage> = Vec::new();
@@ -2560,6 +2705,38 @@ pub fn halo3_level_state(level: &Level, assembly: &Halo3LevelAssembly, source: &
 mod tests {
     use super::*;
 
+    /// With the Halo 3 kit: lockout's `metal_pipes` binds the level's
+    /// cubemaps (`lockout_lockout_cubemaps`, a 128² DXT5 cube) as
+    /// `flat_environment_map`, a 2D sampler (`env_map_from_flat_texture`).
+    /// It goes up as face 0 with its mip chain: a 2D image whose bytes are
+    /// the stored cube's slot 0 at each level, not the white stand-in. The
+    /// control: bound as a cube it stays a cube of all six faces, and as a
+    /// 3D texture it is the reported white stand-in.
+    #[test]
+    fn lockout_cubemap_bound_as_2d_reads_face_0() {
+        use crate::app::model_preview::harness::kit::kit_source;
+        let Some(source) = kit_source(crate::core::game::GameId::Halo3) else {
+            eprintln!("lockout_cubemap_bound_as_2d_reads_face_0: kit skipped (no Halo 3 kit)");
+            return;
+        };
+        let path = "levels\\dlc\\lockout\\lockout_lockout_cubemaps";
+        let bound = |kind| BitmapSource { source: source.clone(), path: path.to_owned(), image: 0, kind }.load().expect("the cubemap loads");
+        let OwnedTexture::Bitmap { kind, width, height, mips, bytes: face, order, format, .. } = bound(InterfaceTextureKind::D2) else { panic!("bound as 2D: a stand-in") };
+        assert_eq!((kind, width, height, order), (TextureKind::D2, 128, 128, SubresourceOrder::ChainMajor));
+        let OwnedTexture::Bitmap { kind: cube_kind, bytes: cube, order: cube_order, .. } = bound(InterfaceTextureKind::Cube) else { panic!("bound as a cube: a stand-in") };
+        assert_eq!(cube_kind, TextureKind::Cube);
+        let mut expected = Vec::new();
+        for level in 0..mips {
+            let at = blam_tags::bitmap::subresource_offset(format, 128, 128, mips, 6, cube_order, 0, level) as usize;
+            let size = format.level_bytes(blam_tags::bitmap::format::mip_extent(128, level), blam_tags::bitmap::format::mip_extent(128, level)) as usize;
+            expected.extend_from_slice(&cube[at..at + size]);
+        }
+        assert_eq!(face, expected, "face 0's chain");
+        assert!(cube.len() >= 6 * face.len(), "the control: the cube keeps its six faces");
+        assert!(matches!(bound(InterfaceTextureKind::D3), OwnedTexture::Raw { width: 1, height: 1, .. }), "the control: a 3D binding is the white stand-in");
+        assert!(kind_mismatches().iter().any(|(p, _, b)| p == path && b == "D3"), "the control's mismatch is reported");
+    }
+
     /// The lit passes read the view's simple lights through the per-view
     /// globals (`simple_lights.fx`'s `simple_light_count` and
     /// `simple_lights`), kept across `update_view`, which replaces the rest.
@@ -3014,7 +3191,7 @@ mod tests {
         assert_eq!(frame.target_ordinals([1280, 720]), vec![0, 0, 0, 0, 0, 1, 2]);
         // Every full-screen stage's shader is in the frame's list.
         for stage in &frame.stages {
-            if let StageKind::FullScreen(id) = stage.kind {
+            if let Some(id) = stage.kind.full_screen_shader() {
                 assert!(frame.shaders.iter().any(|s| s.id() == id), "{}", stage.name);
                 assert!(stage.targets.inputs.iter().all(|i| !stage.targets.color.contains(i)), "{} reads what it writes", stage.name);
             }
@@ -3067,6 +3244,23 @@ mod tests {
     /// An instance's dynamic cubemap is its index of its cluster's BSP's
     /// bitmap; past the image count, without a cluster or a bitmap, the
     /// default cube (B-7's resolve).
+    /// One texture cache serves every kit open: a bitmap of one path read
+    /// from two kits' tags (Halo 3 and ODST, or a kit and its mod) is two
+    /// textures, and so is a cubemap of one path. The control: the same
+    /// path, image and kind from the same tags is one texture.
+    #[test]
+    fn bitmaps_of_one_path_in_two_kits_are_two_textures() {
+        use crate::core::source::TagSource;
+        let kit = |root: &str| TagSource::LooseFolder { root: PathBuf::from(root), game: Some(blam_tags::game::GameId::Halo3), definitions_root: PathBuf::from("/defs") };
+        let key = |root: &str| BitmapSource { source: kit(root), path: "shaders\\default_bitmaps\\bitmaps\\default_detail".to_owned(), image: 0, kind: InterfaceTextureKind::D2 }.texture(SamplerState::wrap()).key;
+        assert_ne!(key("/halo3/tags"), key("/halo3odst/tags"), "two kits' tags of one path are two textures");
+        assert_eq!(key("/halo3/tags"), key("/halo3/tags"), "control: the same tags are one texture");
+        let choice = super::super::cubemaps::CubemapChoice::Bitmap { path: "levels\\a\\cubes".into(), image: 1 };
+        let cube = |root: &str| Halo3Cubemaps::texture_key(std::path::Path::new(root), &choice);
+        assert_ne!(cube("/halo3/tags"), cube("/halo3odst/tags"), "a cubemap of one path in two kits");
+        assert_eq!(cube("/halo3/tags"), cube("/halo3/tags"), "control: one kit, one cubemap");
+    }
+
     #[test]
     fn dynamic_cubemaps_follow_the_instance() {
         use super::super::cubemaps::{BspCubemaps, DEFAULT_DYNAMIC_CUBE_MAP};
@@ -3142,7 +3336,7 @@ mod tests {
         let last = frame.stages.last().expect("stages");
         assert_eq!((last.name, last.targets.color.clone()), ("halo3 lightshafts add", vec![TargetRef::Ldr]));
         for stage in &frame.stages {
-            if let StageKind::FullScreen(id) = stage.kind {
+            if let Some(id) = stage.kind.full_screen_shader() {
                 assert!(frame.shaders.iter().any(|s| s.id() == id), "{} has its shader", stage.name);
             }
         }

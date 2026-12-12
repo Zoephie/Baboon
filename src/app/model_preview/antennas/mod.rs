@@ -590,7 +590,7 @@ mod tests {
             only_under: None,
             gen3_bitmap: None,
             image: Arc::new(Image::Flat(crate::app::materials::TextureImage {
-                rgba: Vec::new().into(),
+                rgba: std::sync::Arc::new(Vec::new().into()),
                 width: 0,
                 height: 0,
                 repeat_x: true,

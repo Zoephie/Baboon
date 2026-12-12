@@ -11,7 +11,7 @@ use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use crate::app::model_preview::particles::{
     AlbedoConstants, Billboard, EmissionShape, Emitter, MOST_FRAMES, ParticleAlbedo, ParticleAxis,
     ParticleController, ParticleLook, ParticleProperty, ParticleTrigger, ParticleUpdate,
-    SeedAllocator, SpriteShader, plate_aspect, read_collider_of, read_movement, sprite_corner,
+    SeedAllocator, SpriteShader, plate_aspect, read_collider_of, read_h2_flock, read_movement, sprite_corner,
     sprite_frame,
 };
 use crate::app::model_preview::particles::{H2_LOD, baked_lod_with};
@@ -32,28 +32,25 @@ pub(in crate::app::model_preview) fn h2_baked_lod(
     baked_lod_with(raw, any_camera, rates, H2_LOD)
 }
 
-/// A Halo 2 `particle_physics`' movements, its own or its template's.
-fn h2_controllers(reader: &TagReader, movement: TagStruct<'_>) -> Vec<ParticleController> {
-    let template = movement
-        .read_tag_ref_path("template")
-        .filter(|path| !path.is_empty())
-        .and_then(|path| reader.load(&path, "particle_physics", *b"pmov").ok());
-    let own = elements(movement, "movements");
-    let movements = if own.is_empty() {
-        template
-            .as_ref()
-            .map_or(Vec::new(), |tag| elements(tag.root(), "movements"))
-    } else {
-        own
-    };
-    movements
+/// A Halo 2 `particle_physics`' movements as tool's postprocess leaves them
+/// (`sub_6A0E80`, MCC halo2_mcc_tool): one for each type the tag's own flags
+/// ask for (`physics`; any `collide with`; `swarm`; `wind`), the others
+/// removed, sorted by type, which is the order `sub_53DE50` (halo2_tag_test)
+/// runs them in.
+fn h2_controllers(movement: TagStruct<'_>) -> Vec<ParticleController> {
+    let flagged = |name: &str| has_flag(movement, "flags", name);
+    let collides = ["collide with structure", "collide with media", "collide with scenery", "collide with vehicles", "collide with bipeds"]
         .into_iter()
-        .filter_map(|entry| match entry.read_enum_option("type").as_deref() {
-            Some("physics") => Some(ParticleController::Physics),
-            Some("collider") => Some(ParticleController::Collider),
-            _ => None,
-        })
-        .collect()
+        .any(flagged);
+    [
+        (flagged("physics"), ParticleController::Physics),
+        (collides, ParticleController::Collider),
+        (flagged("swarm"), ParticleController::Flock),
+        (flagged("wind"), ParticleController::Wind),
+    ]
+    .into_iter()
+    .filter_map(|(on, controller)| on.then_some(controller))
+    .collect()
 }
 
 /// Halo 2's `sequences`: the sprites of `first`, on a plate of its own shape.
@@ -220,9 +217,12 @@ pub(in crate::app::model_preview) fn read_h2_look(
         model: None,
         vertical: flagged("bitmap authored vertically"),
         dies_on_ground: flagged("dies on structure collision"),
+        dies_in_media: false,
         dies_at_rest: flagged("dies at rest"),
         // The doubled tint of what is lit comes from a level.
         tint_from_lightmap: false,
+        tint_from_diffuse: false,
+        h2_lighting: [flagged("receive lightmap lighting"), flagged("tint from diffuse texture")],
         double_sided: true,
         // `sub_61AE40`: a death's `effect` is made where the particle died, and
         // a collision's where it first struck (`sub_53DF20`). A material effect
@@ -311,19 +311,28 @@ pub(in crate::app::model_preview) fn read_h2_emitter(
     let collider = movement
         .as_ref()
         .and_then(|tag| read_collider_of(reader, tag.root(), &mut seeds));
-    // In the order the tag lists them, as the game runs its movements.
+    let flock = movement
+        .as_ref()
+        .and_then(|tag| read_h2_flock(reader, tag.root(), &mut seeds));
+    let wind = movement
+        .as_ref()
+        .and_then(|tag| crate::app::model_preview::particles::read_h2_wind(reader, tag.root(), &mut seeds));
+    // As tool's postprocess leaves them (`h2_controllers`).
     let controllers = movement
         .as_ref()
-        .map_or_else(Vec::new, |tag| h2_controllers(reader, tag.root()));
+        .map_or_else(Vec::new, |tag| h2_controllers(tag.root()));
     let controllers = controllers
         .into_iter()
         .filter(|controller| match controller {
             ParticleController::Physics => physics.is_some(),
             ParticleController::Collider => collider.is_some(),
-            ParticleController::Flock => false,
+            ParticleController::Flock => flock.is_some(),
+            ParticleController::Wind => wind.is_some(),
         })
         .collect();
     Some(Emitter {
+        // Halo 2's own systems are not culled by the gen3 test.
+        bounding_radius: 0.0,
         update_terms: None,
         update: ParticleUpdate::Cpu,
         card_lerps: false,
@@ -358,7 +367,8 @@ pub(in crate::app::model_preview) fn read_h2_emitter(
         alpha,
         black_point: ParticleProperty::fixed(0.0)?,
         physics,
-        flock: None,
+        flock,
+        wind,
         collider,
         one_at_a_time: flagged("looping particle"),
         persistent: flagged("persistent particle"),
@@ -367,6 +377,7 @@ pub(in crate::app::model_preview) fn read_h2_emitter(
         volume_random: false,
         axis_scale: [1.0; 3],
         turbulence: None,
+        global_force: None,
     })
 }
 
@@ -374,6 +385,28 @@ pub(in crate::app::model_preview) fn read_h2_emitter(
 mod tests {
     use crate::app::model_preview::particles::lod_amount;
     use super::*;
+
+    /// H2-FX-AUDIT, kit: `particle_physics\default` (flags physics, collide
+    /// with structure, swarm, wind) runs physics, the collider and the swarm,
+    /// in that order (tool's postprocess sorts by type), its swarm read with
+    /// its parameters; wind is left out. Control: `leaf_falling` (physics,
+    /// collide with structure and media, wind; no swarm), whose template is
+    /// `default`, swarms not: the postprocess reads the tag's own flags.
+    #[test]
+    fn halo2_movements_follow_their_own_flags_in_type_order() {
+        use crate::app::model_preview::harness::kit::kit_source;
+        use crate::core::game::GameId;
+        let Some(source) = kit_source(GameId::Halo2) else { return };
+        let reader = TagReader::new(&source);
+        let read = |path: &str| {
+            let tag = reader.load(path, "particle_physics", *b"pmov").expect("the kit has it");
+            let mut seeds = SeedAllocator::default();
+            (h2_controllers(tag.root()), read_h2_flock(&reader, tag.root(), &mut seeds).is_some())
+        };
+        use ParticleController::{Collider, Flock, Physics, Wind};
+        assert_eq!(read("effects\\particle_physics\\default"), (vec![Physics, Collider, Flock, Wind], true));
+        assert_eq!(read("effects\\particle_physics\\leaf_falling"), (vec![Physics, Collider, Wind], false), "control: no swarm of its own");
+    }
 
     #[test]
     fn halo_2_passes_come_from_their_templates_and_distortion_reads_the_frame() {

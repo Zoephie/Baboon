@@ -179,7 +179,17 @@ pub fn upload_texture(gpu: &Gpu, up: &TextureUpload<'_>) -> Result<GpuTexture, U
             }, |w, h| up.format.level_bytes(w, h))
         }
         Plan::Decode => {
-            let format = if up.srgb { wgpu::TextureFormat::Rgba8UnormSrgb } else { wgpu::TextureFormat::Rgba8Unorm };
+            // The signed BC5 decodes biased by 128 (`decode_bc5`): back to
+            // two's complement under an SNORM view, so a device without BC
+            // reads the values BC5_SNORM would (H4-WARTHOG).
+            let signed = up.format == BitmapFormat::DxnSnorm;
+            let format = if signed {
+                wgpu::TextureFormat::Rgba8Snorm
+            } else if up.srgb {
+                wgpu::TextureFormat::Rgba8UnormSrgb
+            } else {
+                wgpu::TextureFormat::Rgba8Unorm
+            };
             let shape = Shape::new(up.kind, up.width, up.height, up.mips, up.order);
             upload_subresources(gpu, format, &shape, |level, width, height, slices, offset| {
                 let one = up.format.level_bytes(width, height) as usize;
@@ -188,7 +198,11 @@ pub fn upload_texture(gpu: &Gpu, up: &TextureUpload<'_>) -> Result<GpuTexture, U
                     let input = slice(up.bytes, offset + slice_index * one, one, level)?;
                     let rgba = blam_tags::bitmap::decode::decode_to_rgba8(up.format, width, height, input, P8Palette::Halo2)
                         .map_err(|error| UploadError::Unsupported(format!("{:?}: {error}", up.format)))?;
-                    out.extend_from_slice(&rgba);
+                    if signed {
+                        out.extend(rgba.iter().map(|byte| byte.wrapping_sub(128)));
+                    } else {
+                        out.extend_from_slice(&rgba);
+                    }
                 }
                 Ok(out)
             }, |w, h| up.format.level_bytes(w, h))

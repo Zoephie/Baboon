@@ -18,6 +18,8 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
         read_emitter_terms: Some(super::effects::emitter_terms::read_h4_emitter_terms),
         cheap_turbulence_types: true,
         cheap_type_offset: 128,
+        cheap_needs_event_duration: false,
+        swarm_avoidance_layer: Some(27),
         ..SIMULATION
     },
     // `effect_new_looping` (X 0x82F08FB0): `up`/`gravity` at the object's origin,

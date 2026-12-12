@@ -330,7 +330,7 @@ pub fn place_sky_objects(scene: &mut Scene, objects: &Halo3LevelObjects, skies: 
                 pick,
             });
         };
-        for (mesh, node) in meshes(scene, model_data, &object.regions) {
+        for (mesh, node) in meshes(scene, model_data, &object.regions, None) {
             push(scene, mesh, compose(&object.transform, &node), None, PickId::object(sky.object));
         }
         if let Some(listed) = objects.instances.get(instance as usize) {
@@ -342,7 +342,7 @@ pub fn place_sky_objects(scene: &mut Scene, objects: &Halo3LevelObjects, skies: 
             let Some(model_data) = objects.models.get(model as usize) else { continue };
             let pick = objects.instances.get(instance as usize).map_or(PickId::object(child), |i| i.pick);
             let key = (model, object.regions.permutations.clone());
-            let pieces = built.entry(key).or_insert_with(|| meshes(scene, model_data, &object.regions)).clone();
+            let pieces = built.entry(key).or_insert_with(|| meshes(scene, model_data, &object.regions, None)).clone();
             for (mesh, node) in pieces {
                 push(scene, mesh, compose(&object.transform, &node), object.cubemap.map(|c| c.bitmap_index), pick);
             }
@@ -458,7 +458,7 @@ mod tests {
         let lights = sky_lights(&level, &mut provider, &mut warnings);
         let mut objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
         let mut scene = Scene::default();
-        let mut fake = |_: &mut Scene, _: &super::super::objects::Halo3ObjectModel, _: &crate::app::model_preview::next::scene::RegionMask| vec![(MeshId(0), IDENTITY_TRANSFORM)];
+        let mut fake = |_: &mut Scene, _: &super::super::objects::Halo3ObjectModel, _: &crate::app::model_preview::next::scene::RegionMask, _: Option<&[[f32; 4]]>| vec![(MeshId(0), IDENTITY_TRANSFORM)];
         let placed = halo3_place_object_meshes(&mut scene, &objects, &mut fake);
         let sky_before = scene.instances.iter().filter(|i| i.tags.intersects(DrawableTags::SKY)).count();
         let made = append_sky_objects(&mut objects, &level, &lights, &mut provider, &mut warnings);
@@ -529,7 +529,7 @@ mod tests {
         assert!(others > 100, "the control: construct's other objects ({others}) are no sky children");
 
         let mut scene = Scene::default();
-        let mut fake = |_: &mut Scene, _: &super::super::objects::Halo3ObjectModel, _: &crate::app::model_preview::next::scene::RegionMask| vec![(MeshId(0), IDENTITY_TRANSFORM)];
+        let mut fake = |_: &mut Scene, _: &super::super::objects::Halo3ObjectModel, _: &crate::app::model_preview::next::scene::RegionMask, _: Option<&[[f32; 4]]>| vec![(MeshId(0), IDENTITY_TRANSFORM)];
         let left_out: Vec<u32> = children.iter().map(|&(o, _)| o).collect();
         let placed = halo3_place_object_meshes_except(&mut scene, &objects, &left_out, &mut fake);
         let picked = |i: &Instance| matches!(i.pick.decode(), Picked::Object(o) if o == waterfall);

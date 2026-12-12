@@ -92,6 +92,175 @@ pub(in crate::app::model_preview) fn h4_attached_lights(objects: &Halo3LevelObje
     (out, counts)
 }
 
+/// The cheap lights (`gldf` parts) every started effect of a Halo 4 level
+/// draws at rest, each with its camera fades: `EffectsSubmitCheapParts` (X360
+/// 0x82F0B0D8) walks every live effect each frame and, for each event whose
+/// part is a `ligh`, `gldf` or `cpem`, calls `EffectsSubmitCheapAttachment`
+/// (0x82F0A568); the `gldf` case, while the event lasts (`*(event + 0x18) >
+/// 0`), values the light at its `function input` (the event's age over its
+/// duration, or the effect's scale A / B) and adds one at every location
+/// instance of the part (`effect_get_part_to_world`), faded from the camera
+/// (`h4::lights::cheap_light_fade`). The effects are the objects' started
+/// attachments (`attachments_update`: while the primary scale is unset or on;
+/// an event effect waits on an event a level at rest never sends) and the
+/// `structure_meta` flags' (`effects::spawned_flag_effects`, read on the
+/// spawn's stand-in object at the flag, its scales A and B 1 as
+/// `effect_creation_data_initialize` sets them). Not ported: the effect's
+/// runtime flag 29, which skips its cheap lights and is not set at rest
+/// `[inferred]`.
+pub(in crate::app::model_preview) fn h4_effect_cheap_lights(
+    objects: &Halo3LevelObjects,
+    flags: &[&blam_sim::scenario::scenario_level_assembly_halo4::Halo4AttachedAtFlag],
+    source: &TagSource,
+    definitions: &std::path::Path,
+) -> Vec<(H4LitLight, [f32; 3])> {
+    let mut out = Vec::new();
+    effect_hosts(objects, flags, source, definitions, &mut |reader, tag, markers, scale_of, to_world| {
+        effect_cheap_parts(reader, tag, markers, scale_of, &mut |mut light, fades| {
+            if let Some(to_world) = to_world {
+                light.position = crate::app::model_preview::next::scene::bounds::transform_point(to_world, light.position);
+            }
+            out.push((light, fades));
+        });
+    });
+    out
+}
+
+/// The marker lights (`ligh` parts) every started effect of a Halo 4 level
+/// draws at rest: `EffectsSubmitCheapAttachment`'s `ligh` case (X360
+/// 0x82F0A568, MCC 0x14036B960), unless the effect's runtime flag 29 is set
+/// (not set at rest `[inferred]`, as the cheap lights), while the event
+/// lasts, one per location instance of the part at its part-to-world frame
+/// ([`crate::app::model_preview::h4::lights::H4MarkerLight::lit_at`] at the
+/// still's game time). The effects are [`h4_effect_cheap_lights`]'.
+pub(in crate::app::model_preview) fn h4_effect_marker_lights(
+    objects: &Halo3LevelObjects,
+    flags: &[&blam_sim::scenario::scenario_level_assembly_halo4::Halo4AttachedAtFlag],
+    source: &TagSource,
+    definitions: &std::path::Path,
+) -> Vec<H4LitLight> {
+    use crate::app::model_preview::next::scene::bounds::{transform_point, transform_vector};
+    let mut out = Vec::new();
+    effect_hosts(objects, flags, source, definitions, &mut |reader, tag, markers, scale_of, to_world| {
+        effect_parts_lasting(reader, tag, markers, scale_of, *b"ligh", &mut |part, _, place| {
+            let Some(light) = crate::app::model_preview::h4::lights::read_marker_light(reader, &part.path) else { return };
+            let (mut position, mut forward, mut up) = (place.position, place.axes[0], place.axes[2]);
+            if let Some(to_world) = to_world {
+                position = transform_point(to_world, position);
+                forward = transform_vector(to_world, forward);
+                up = transform_vector(to_world, up);
+            }
+            out.extend(light.lit_at(OBJECT_FUNCTION_TIME, position, forward, up));
+        });
+    });
+    out
+}
+
+/// The hosts of a level's started effects at rest: each object's started
+/// attachments (`attachments_update`: while the primary scale is unset or
+/// on), and each `structure_meta` flag's effect on its spawn's stand-in
+/// object at the flag. `visit` takes the host's tag, its effect markers,
+/// its function values at rest (an attachment's scales; the flag effect's
+/// scales A and B, 1 as `effect_creation_data_initialize` sets them), and
+/// a flag's frame (objects' markers are in the world already).
+#[allow(clippy::type_complexity)]
+pub(in crate::app::model_preview) fn effect_hosts(
+    objects: &Halo3LevelObjects,
+    flags: &[&blam_sim::scenario::scenario_level_assembly_halo4::Halo4AttachedAtFlag],
+    source: &TagSource,
+    definitions: &std::path::Path,
+    visit: &mut dyn FnMut(&TagReader, &blam_tags::TagFile, &[crate::app::model_preview::data::RenderModelPreviewMarker], &dyn Fn(&str) -> f32, Option<&[f32; 12]>),
+) {
+    use crate::app::model_preview::functions::object_value;
+    use crate::app::model_preview::next::games::reach::attached_lights::effect_markers;
+    let reader = TagReader::new(source);
+    for index in 0..objects.objects.len() {
+        let Some(definition) = objects.definition_of(index) else { continue };
+        let Some(group) = object_group_tag(&definition.tag.group) else { continue };
+        let Ok(tag) = reader.load(&definition.tag.path, &definition.tag.group, group) else { continue };
+        let markers = effect_markers(objects, index, &tag, &reader);
+        let scale_of = |name: &str| {
+            if name.is_empty() {
+                return 1.0;
+            }
+            let values = objects.function_values_at_rest(index, &[name.to_owned()], OBJECT_FUNCTION_TIME);
+            object_value(Some(&values), name)
+        };
+        visit(&reader, &tag, &markers, &scale_of, None);
+    }
+    for flag in flags {
+        let path = flag.tag.path.as_str();
+        let Ok(object) = crate::app::model_preview::next::effects::weather::stand_in_object(definitions, crate::core::game::GameId::Halo4, path) else { continue };
+        let Ok(effect) = reader.load(path, "effect", *b"effe") else { continue };
+        let names: Vec<String> = std::iter::once(String::new())
+            .chain(crate::app::model_preview::common::fields::elements(effect.root(), "locations").into_iter().map(|location| crate::app::model_preview::effects::marker_name(location, "marker name")))
+            .collect();
+        let markers = super::effects::flag_markers(&names);
+        let to_world = super::effects::flag_transform(flag.position, flag.facing);
+        let scale_of = |_: &str| 1.0;
+        visit(&reader, &object, &markers, &scale_of, Some(&to_world));
+    }
+}
+
+/// [`h4_effect_cheap_lights`] for one object (or a flag's stand-in) `tag`
+/// whose effect locations are among `markers`, `scale_of` its function
+/// values at rest (an attachment's primary scale; the effect's scales A and
+/// B): `found` takes each lit light (placed among `markers`) and its fades.
+fn effect_cheap_parts(
+    reader: &TagReader,
+    tag: &blam_tags::TagFile,
+    markers: &[crate::app::model_preview::data::RenderModelPreviewMarker],
+    scale_of: &dyn Fn(&str) -> f32,
+    found: &mut dyn FnMut(H4LitLight, [f32; 3]),
+) {
+    effect_parts_lasting(reader, tag, markers, scale_of, *b"gldf", &mut |part, age, place| {
+        let Some(light) = crate::app::model_preview::h4::lights::read_cheap_light(reader, &part.path) else { return };
+        // `function input`: the age, else the effect's scale A or B (an
+        // attachment's primary and secondary scale; 1 at a flag).
+        let input = if light.reads_age() { age } else { scale_of(&part.effect.scale_by) };
+        if let Some(lit) = light.lit_at(input, place.position) {
+            found(lit, light.fades);
+        }
+    });
+}
+
+/// `EffectsSubmitCheapAttachment`'s walk for parts of `group`: each started
+/// effect's part (not a one-shot) whose scale is on, while its event runs at
+/// the still (its `*(event + 0x18) > 0` always holds once baked), at every location
+/// instance (`effect_get_part_to_world`): `found` takes the part, its
+/// event's age and its frame (placed among `markers`).
+pub(in crate::app::model_preview) fn effect_parts_lasting(
+    reader: &TagReader,
+    tag: &blam_tags::TagFile,
+    markers: &[crate::app::model_preview::data::RenderModelPreviewMarker],
+    scale_of: &dyn Fn(&str) -> f32,
+    group: [u8; 4],
+    found: &mut dyn FnMut(&crate::app::model_preview::effects::EffectPart<'_>, f32, &crate::app::model_preview::common::marker::MarkerFrame),
+) {
+    use crate::app::model_preview::effects::{part_frame, read_part_placement};
+    use crate::app::model_preview::next::games::reach::attached_lights::world_frame;
+    let wanted = u32::from_be_bytes(group);
+    crate::app::model_preview::effects::for_each_attached_part(reader, tag, |part| {
+        if part.group != wanted || part.effect.once {
+            return;
+        }
+        if !part.effect.scale_by.is_empty() && scale_of(&part.effect.scale_by) <= 0.0 {
+            return;
+        }
+        // The event runs at the still. Its duration (`event + 0x18`) is past
+        // 0: the effect postprocess (MCC 0x1403AF650) bakes an event of no
+        // duration to a tick (`bakes_event_durations`), which `age` sees at 0.
+        let Some(age) = part.times.age(part.event, OBJECT_FUNCTION_TIME) else { return };
+        let (offset, yaw, pitch) = read_part_placement(part.part);
+        for marker in part.effect.locations(markers, &part.marker, &world_frame) {
+            let (place, node) = world_frame(&marker);
+            let (place, _, _) = part.placed(place, node);
+            let place = part_frame(&place, offset, yaw, pitch);
+            found(&part, age, &place);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,5 +331,77 @@ mod tests {
         assert_eq!(counts.placed, placed_without + cannons.len(), "the control adds exactly the cannons' lights");
         assert_eq!(lights.len(), counts.lit_scales.len());
         assert!(lights.iter().all(|l| l.end > 0.0 && l.color.iter().any(|c| c.abs() > 0.0)));
+    }
+
+    /// With the Halo 4 kit: ca_warhouse's grav lift effect (a
+    /// `structure_meta` flag's) adds its `gldf` cheap light at the flag
+    /// (`EffectsSubmitCheapAttachment` at the event's age), lit and carrying
+    /// its tag's camera fades; the flag's frame moves it with the flag. The
+    /// controls: the valhalla launch pad effect (particles only) adds none,
+    /// and no flag and no object adds none.
+    #[test]
+    fn warhouse_grav_lift_effect_adds_its_cheap_light() {
+        use blam_sim::scenario::scenario_level_assembly_halo4::Halo4AttachedAtFlag;
+        use blam_sim::tag_files::TagRef;
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(crate::core::game::GameId::Halo4) else { return };
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let objects = Halo3LevelObjects::default();
+        let flag = |path: &str, position: [f32; 3]| Halo4AttachedAtFlag { bsp: 0, position, facing: [0.0; 3], tag: TagRef { group: "effect".to_owned(), path: path.to_owned() } };
+        let lift = flag("levels\\multi\\ca_warhouse\\fx\\ca_gravlift_warhouse_01a", [10.0, 20.0, 3.0]);
+        let lights = h4_effect_cheap_lights(&objects, &[&lift], &source, &definitions);
+        println!("grav lift cheap lights: {lights:?}");
+        assert!(!lights.is_empty(), "the grav lift's cheap light is not added");
+        for (light, _) in &lights {
+            assert!(light.color.iter().any(|c| *c > 0.0) && light.end > 0.0, "{light:?}");
+            assert!((0..3).map(|k| (light.position[k] - lift.position[k]).powi(2)).sum::<f32>().sqrt() < 10.0, "far from its flag: {:?}", light.position);
+        }
+        let moved = flag(&lift.tag.path, [110.0, 20.0, 3.0]);
+        let there = h4_effect_cheap_lights(&objects, &[&moved], &source, &definitions);
+        assert_eq!(there.len(), lights.len());
+        assert!((there[0].0.position[0] - lights[0].0.position[0] - 100.0).abs() < 1e-3, "the light follows its flag");
+        let pad = flag("levels\\firefight\\ff92_valhalla\\fx\\energy\\valhalla_launchpad_energy_rt", [0.0; 3]);
+        assert!(h4_effect_cheap_lights(&objects, &[&pad], &source, &definitions).is_empty(), "the control: a particles-only effect adds none");
+        assert!(h4_effect_cheap_lights(&objects, &[], &source, &definitions).is_empty(), "the control: nothing started, nothing lit");
+    }
+
+    /// With the Halo 4 kit: ca_warhouse's burner effect (a `structure_meta`
+    /// flag's) adds its `ligh` marker light at the flag
+    /// (`EffectsSubmitCheapAttachment`'s `ligh` case, MCC 0x14036B960), lit;
+    /// moving the flag moves the light, and turning the flag a quarter turn
+    /// about up turns the light's forward with it. The controls: the grav
+    /// lift effect (a cheap light, no `ligh`) adds no marker light, and no
+    /// flag adds none.
+    #[test]
+    fn warhouse_burner_effect_adds_its_marker_light() {
+        use blam_sim::scenario::scenario_level_assembly_halo4::Halo4AttachedAtFlag;
+        use blam_sim::tag_files::TagRef;
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(crate::core::game::GameId::Halo4) else { return };
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let objects = Halo3LevelObjects::default();
+        let flag = |path: &str, position: [f32; 3], facing: [f32; 3]| Halo4AttachedAtFlag { bsp: 0, position, facing, tag: TagRef { group: "effect".to_owned(), path: path.to_owned() } };
+        let burner = flag("levels\\multi\\ca_warhouse\\fx\\ca_burner_01a", [10.0, 20.0, 3.0], [0.0; 3]);
+        let lights = h4_effect_marker_lights(&objects, &[&burner], &source, &definitions);
+        println!("burner marker lights: {lights:?}");
+        assert!(!lights.is_empty(), "the burner's marker light is not added");
+        for light in &lights {
+            assert!(light.color.iter().any(|c| *c > 0.0) && light.end > 0.0, "{light:?}");
+            assert!((0..3).map(|k| (light.position[k] - burner.position[k]).powi(2)).sum::<f32>().sqrt() < 10.0, "far from its flag: {:?}", light.position);
+        }
+        let moved = flag(&burner.tag.path, [110.0, 20.0, 3.0], [0.0; 3]);
+        let there = h4_effect_marker_lights(&objects, &[&moved], &source, &definitions);
+        assert_eq!(there.len(), lights.len());
+        assert!((there[0].position[0] - lights[0].position[0] - 100.0).abs() < 1e-3, "the light follows its flag");
+        let turned = flag(&burner.tag.path, burner.position, [std::f32::consts::FRAC_PI_2, 0.0, 0.0]);
+        let turned = h4_effect_marker_lights(&objects, &[&turned], &source, &definitions);
+        // The part's own forward: the unturned flag's columns undone.
+        let unturned = super::super::effects::flag_transform(burner.position, [0.0; 3]);
+        let local: [f32; 3] = std::array::from_fn(|c| (0..3).map(|i| unturned[3 * c + i] * lights[0].forward[i]).sum());
+        let to_world = super::super::effects::flag_transform(burner.position, [std::f32::consts::FRAC_PI_2, 0.0, 0.0]);
+        let expected = crate::app::model_preview::next::scene::bounds::transform_vector(&to_world, local);
+        assert!((0..3).any(|k| (expected[k] - lights[0].forward[k]).abs() > 1e-2), "the control: the quarter turn moves this forward");
+        assert!((0..3).all(|k| (turned[0].forward[k] - expected[k]).abs() < 1e-3), "the light turns with its flag: {:?} vs {expected:?}", turned[0].forward);
+        let lift = flag("levels\\multi\\ca_warhouse\\fx\\ca_gravlift_warhouse_01a", [0.0; 3], [0.0; 3]);
+        assert!(h4_effect_marker_lights(&objects, &[&lift], &source, &definitions).is_empty(), "the control: a cheap light is not a marker light");
+        assert!(h4_effect_marker_lights(&objects, &[], &source, &definitions).is_empty(), "the control: nothing started, nothing lit");
     }
 }

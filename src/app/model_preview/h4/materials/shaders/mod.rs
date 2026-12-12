@@ -154,6 +154,18 @@ pub(crate) fn translate_pass_feeding(
     stage: Stage,
     integer_inputs: &[&str],
 ) -> Result<Translated, String> {
+    translate_pass_for(program, technique, pass, stage, integer_inputs, crate::core::hlsl::emit::Backend::Gl410)
+}
+
+/// [`translate_pass_feeding`] for `backend`.
+pub(crate) fn translate_pass_for(
+    program: &Program,
+    technique: &str,
+    pass: &str,
+    stage: Stage,
+    integer_inputs: &[&str],
+    backend: crate::core::hlsl::emit::Backend,
+) -> Result<Translated, String> {
     let stage_name = match stage {
         Stage::Vertex => "vs",
         Stage::Pixel => "ps",
@@ -173,7 +185,7 @@ pub(crate) fn translate_pass_feeding(
     let shader = program
         .pass_function(technique, pass, stage_name)
         .ok_or_else(|| format!("no {stage_name} in {technique}/{pass}"))?;
-    translate(program, &shader.function, stage, &TranslateOptions { arguments: &shader.arguments, integer_inputs, ..TranslateOptions::default() })
+    translate(program, &shader.function, stage, &TranslateOptions { arguments: &shader.arguments, integer_inputs, backend, ..TranslateOptions::default() })
 }
 
 /// Which of an explicit shader's two stages a path names.

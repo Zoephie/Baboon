@@ -38,9 +38,13 @@
 //! the diffuse passes add (their own blend), so the game's per-light order
 //! (albedo, diffuse, next light) gives the same targets. Of the kit's
 //! templates only `tex_bump_one_change_color` has a `light albedo` layer.
+//! - **Effects' lights** (H2-FX-AUDIT, [`H2LevelEffectLight`]): the
+//!   started effects' `light` parts on created objects, lit per draw at the
+//!   level's clock; a receiver is any surface its largest sphere meets.
+//!
 //! Not composed (labelled): frustum lights (their gel passes, layer 12
-//! implementation 3), the light shadows (layers 10 and 11), lights made by
-//! effects, and the light's own projected-size cut (`render_lights` drops
+//! implementation 3), the light shadows (layers 10 and 11), and the light's
+//! own projected-size cut (`render_lights` drops
 //! a light whose projected size is at most 0.07: not applied).
 
 use std::sync::Arc;
@@ -89,6 +93,51 @@ pub struct H2DynamicLight {
     pub value: f32,
     pub shine: Halo2LightShine,
     pub cluster: (BspIndex, u16),
+    /// An effect's light (H2-FX-AUDIT): lit on the level's clock by its
+    /// effect's events ([`H2LevelEffectLight`]); its `shine` then holds only
+    /// the largest radius it reaches, for what it is drawn on.
+    pub effect: Option<Arc<H2LevelEffectLight>>,
+}
+
+/// A light an effect's `light` part makes on a level object
+/// (`effect_generate_part` MCC halo2_mcc_tool `0x7CEB90` → `sub_A861F0`):
+/// the object preview's reading of it, attached to its object's node unless
+/// the part is `never attached to object` or `offset origin away from
+/// geometry (lights)` (`sub_7CF420` passes either as unattached), valued
+/// on the level's clock by `H2EffectLight::value` (it comes on with its
+/// event, falls off over its `duration` and goes out after; with none it
+/// stays), at the object's values at rest.
+#[derive(Debug, Clone)]
+pub struct H2LevelEffectLight {
+    pub(in crate::app::model_preview) point: crate::app::model_preview::h2::lights::H2PointLight,
+    /// The object's function values at rest (its `primary scale`).
+    pub values: Option<Arc<FunctionValues>>,
+    /// The object's rest-pose skinning rows.
+    pub rows: Option<Arc<[[f32; 4]]>>,
+    /// The object's placement.
+    pub transform: [f32; 12],
+}
+
+impl H2LevelEffectLight {
+    /// What its passes read at the level's clock `time`, or none while it
+    /// does not exist (`sub_8ED2A0` through the object preview's `lit`).
+    pub fn draw_light(&self, time: f32) -> Option<H2DrawLight> {
+        use crate::app::model_preview::next::scene::bounds::transform_point;
+        let lit = self.point.lit(self.values.as_deref(), self.rows.as_deref(), time, 0.0)?;
+        Some(H2DrawLight { position: transform_point(&self.transform, lit.position), radius: lit.radius, diffuse: lit.color, specular: lit.specular })
+    }
+
+    /// What a receiver's passes read at `time`: the light, or one that adds
+    /// nothing (black, at its place) while it does not exist.
+    pub fn draw_light_or_out(&self, time: f32) -> H2DrawLight {
+        use crate::app::model_preview::next::scene::bounds::transform_point;
+        self.draw_light(time).unwrap_or_else(|| H2DrawLight {
+            position: transform_point(&self.transform, self.point.posed_position(self.rows.as_deref())),
+            radius: 1.0,
+            diffuse: [0.0; 3],
+            specular: [0.0; 3],
+        })
+    }
 }
 
 impl H2DynamicLight {
@@ -106,7 +155,13 @@ impl H2DynamicLight {
     /// "don't illuminate or shadow the single object we are attached to").
     pub fn ignores_object(&self, object: usize) -> bool {
         use blam_sim::objects::object_attachments_halo2::light_flags;
-        matches!(self.source, Halo2LightSource::Object { object: own, .. } if own == object) && self.definition.has(light_flags::IGNORE_PARENT_OBJECT)
+        let parent = match self.source {
+            Halo2LightSource::Object { object: own, .. } => own == object,
+            // An unattached effect light has no parent object.
+            Halo2LightSource::Effect { object: own, attached, .. } => attached && own == object,
+            Halo2LightSource::Scenario(_) => false,
+        };
+        parent && self.definition.has(light_flags::IGNORE_PARENT_OBJECT)
     }
 }
 

@@ -47,6 +47,12 @@ pub(crate) struct ParticleSystem {
     /// Contrails its particles start, each following the particle.
     pub(super) carried: Vec<Arc<Gen3StripAt>>,
     pub(super) hidden: bool,
+    /// `expensive visibility` (Halo 2: `sub_815E80` tests the location's
+    /// sphere against the whole view, `sub_8B06F0`, not its cluster).
+    pub(super) expensive_visibility: bool,
+    /// Its particles drawn newest first ([`ParticleRules::draws_newest_first`]
+    /// without `render in spawn order`).
+    pub(super) newest_first: bool,
     pub(super) die_with_effect: bool,
     pub(super) lod: Option<[f32; 4]>,
     /// How its random seeds are drawn.
@@ -62,6 +68,39 @@ pub(crate) struct ParticleSystem {
     /// under the geometry seen from above (`c_particle_emitter_gpu::
     /// frame_advance`'s `collision`).
     pub(super) gpu_occlusion: bool,
+    /// What it does off the screen ([`Offscreen`]).
+    pub(super) offscreen: Offscreen,
+}
+
+/// A system's off-screen flags, as `c_particle_location::pulse` and
+/// `c_particle_emitter::frame_advance` read them (Ares
+/// `particle_location.cpp:373`, `particle_emitter.cpp:313`; Halo 4 X
+/// 0x82A95EF0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Offscreen {
+    /// `particles continue as usual when offscreen` (bit 1): it pulses off
+    /// the screen.
+    pub(crate) continues: bool,
+    /// `particles freeze when offscreen` (bit 0): off the screen it neither
+    /// advances nor releases.
+    pub(crate) freezes: bool,
+    /// Halo 4's `continue when offscreen ignores .performance_throttles
+    /// tag` (bit 22): a throttle's `disable particles continue offscreen`
+    /// leaves it continuing.
+    pub(crate) ignores_throttles: bool,
+    /// `lod same in splitscreen` (bit 3): its LOD distance is not scaled by
+    /// `x_distance_lod_scale` (`c_particle_system_definition::
+    /// calc_lod_amount`, Ares `particle_system_definitions.cpp:480`).
+    pub(crate) lod_unscaled: bool,
+    /// Whether the gen3 pulse rule releases its particles at all (false for
+    /// Halo 2's own systems, which no gen3 rule reaches).
+    pub(crate) releases: bool,
+}
+
+impl Offscreen {
+    /// Never culled or released: a system no gen3 visibility test reaches
+    /// (Halo 2's own systems).
+    pub(crate) const UNCULLED: Self = Self { continues: true, freezes: false, ignores_throttles: true, lod_unscaled: true, releases: false };
 }
 
 /// A system's `far fade range` and `far fade cutoff` as Halo 4's
@@ -79,6 +118,10 @@ pub(crate) fn far_fade(range: f32, cutoff: f32) -> [f32; 2] {
 pub(super) struct ParticleSystemParts {
     /// `don't render system`: it still runs, for what its particles start.
     hidden: bool,
+    expensive_visibility: bool,
+    /// Its particles drawn newest first (Reach, unless `render in spawn
+    /// order`: [`ParticleRules::draws_newest_first`]).
+    newest_first: bool,
     /// `particles die when effect ends`.
     die_with_effect: bool,
     lod: Option<[f32; 4]>,
@@ -91,6 +134,7 @@ pub(super) struct ParticleSystemParts {
     far_fade: [f32; 2],
     /// `gpu occlusion (weather only)` (`_particle_system_gpu_occlusion`, bit 13).
     gpu_occlusion: bool,
+    offscreen: Offscreen,
     look: Arc<ParticleLook>,
     pub(super) emitters: Vec<Arc<Emitter>>,
 }
@@ -108,9 +152,34 @@ pub(super) const FREEZE_WHEN_OFFSCREEN: &str = "particles freeze when offscreen"
 /// A system's `particles die when effect ends`, and its older label.
 const DIE_WITH_EFFECT: [&str; 2] = ["particles die when effect ends", "die when orphaned"];
 
+/// What a postprocess leaves of a size scale: under 1e-4 is taken as 1.
+/// Halo 4's `effect_postprocess` (X 0x831F5C58) does this to an effect's
+/// `global size scale`, `c_particle_system_definition::postprocess_block_proc`
+/// to a system's `size scale`.
+fn postprocessed_size_scale(value: f32) -> f32 {
+    if value < 1e-4 { 1.0 } else { value }
+}
+
+/// An effect's own share of its systems' size scale: its `global size
+/// scale` as `effect_postprocess` leaves it, times the effect's creation
+/// scale, which is 1 for every effect Baboon starts (`effect_creation_data_
+/// initialize`, X, sets it to 1 and neither the scenario flags'
+/// `EffectsSpawnScenarioEffects` nor an attachment's start changes it).
+/// Halo 4's `effect_datum::GetSizeScale` (X 0x82F119F0). 1 for a layout
+/// without the field (before Halo 4).
+pub(in crate::app::model_preview) fn effect_size_scale(effect: TagStruct<'_>) -> f32 {
+    effect
+        .read_real("global size scale")
+        .map_or(1.0, postprocessed_size_scale)
+}
+
+/// The system's parts; `effect_size` is its effect's share of the size
+/// scale ([`effect_size_scale`]): `c_particle_system::GetSizeScale` (X
+/// 0x834ED3A8) multiplies it by the system's own `size scale`.
 pub(super) fn read_system_parts(
     reader: &TagReader,
     system: TagStruct<'_>,
+    effect_size: f32,
 ) -> Option<ParticleSystemParts> {
     let flagged = |wanted: &str| has_flag(system, "flags", wanted);
     if !part_runs_by(system, "environment", "disposition") {
@@ -124,9 +193,11 @@ pub(super) fn read_system_parts(
         (own.read)(reader, system, &path)?
     } else {
         let look = read_look(reader, &path).map(Arc::new)?;
-        let size_scale = system.read_real("size scale").unwrap_or(1.0);
+        // `GetSizeScale`: the effect's share times the system's own, each
+        // as its postprocess leaves it.
+        let size_scale = postprocessed_size_scale(system.read_real("size scale").unwrap_or(1.0)) * effect_size;
         let read = |emitter: &TagStruct<'_>| {
-            read_emitter(reader, *emitter, flagged, &look, size_scale).map(Arc::new)
+            read_emitter(reader, *emitter, flagged, &look, (size_scale, effect_size)).map(Arc::new)
         };
         let emitters = elements(system, "emitters")
             .iter()
@@ -145,6 +216,8 @@ pub(super) fn read_system_parts(
     };
     Some(ParticleSystemParts {
         hidden: flagged("don't render system"),
+        expensive_visibility: flagged("expensive visibility"),
+        newest_first: reader.rules().particles.draws_newest_first && !flagged("render in spawn order"),
         die_with_effect: has_flag_labelled(system, "flags", &DIE_WITH_EFFECT)
             || (reader.rules().particles.orphan_flags
                 && flagged(FREEZE_WHEN_OFFSCREEN)),
@@ -178,6 +251,17 @@ pub(super) fn read_system_parts(
         near_cutoff: cutoff,
         far_fade: far_fade(real("far fade range"), real("far fade cutoff")),
         gpu_occlusion: flagged("gpu occlusion (weather only)"),
+        offscreen: if own.is_some() {
+            Offscreen::UNCULLED
+        } else {
+            Offscreen {
+                continues: flagged("particles continue as usual when offscreen"),
+                freezes: flagged(FREEZE_WHEN_OFFSCREEN),
+                ignores_throttles: flagged("continue when offscreen ignores .performance_throttles tag"),
+                lod_unscaled: flagged("lod same in splitscreen"),
+                releases: true,
+            }
+        },
         look,
         emitters,
     })
@@ -217,10 +301,14 @@ fn read_attached_parts(
             continue;
         };
         let baked = reader.rules().particles.bakes_event_durations;
-        let times = Arc::new(EffectTimes::read(effect.root(), baked));
-        for (at, event) in elements(effect.root(), "events").into_iter().enumerate() {
+        let scrubbed = reader.rules().particles.scrubs_disabled;
+        let times = Arc::new(EffectTimes::read_scrubbed(effect.root(), baked, scrubbed));
+        // The started effect's own share [its creation scale, which a
+        // particle's attachment might set, is not traced: 1].
+        let effect_size = effect_size_scale(effect.root());
+        for (at, event) in crate::app::model_preview::effects::effect_events(effect.root(), scrubbed).into_iter().enumerate() {
             for system in elements(event, "particle systems") {
-                if let Some(read) = read_system_parts(reader, system) {
+                if let Some(read) = read_system_parts(reader, system, effect_size) {
                     parts.push((*trigger, read.dying_with(reader, event), Arc::clone(&times), at));
                 }
             }
@@ -230,7 +318,8 @@ fn read_attached_parts(
     if let Some(tag) = carried.and_then(|path| reader.load(path, "particle", *b"prt3").ok()) {
         let lasting = Arc::new(EffectTimes::lasting());
         for system in elements(tag.root(), "attached particle systems") {
-            if let Some(read) = read_system_parts(reader, system) {
+            // [Which effect's share these take is not traced: none.]
+            if let Some(read) = read_system_parts(reader, system, 1.0) {
                 parts.push((ParticleTrigger::Carried, read, Arc::clone(&lasting), 0));
             }
         }
@@ -253,6 +342,12 @@ pub(in crate::app::model_preview) fn carried_strips(
 }
 
 impl ParticleSystem {
+    /// `expensive visibility`: drawn wherever the view sees it, not by its
+    /// cluster (Halo 2, `sub_815E80`).
+    pub(in crate::app::model_preview) fn expensive_visibility(&self) -> bool {
+        self.expensive_visibility
+    }
+
     /// A weather effect's system (`effect_new_weather` sets
     /// `_system_is_weather_bit`): its level of detail is its cluster's
     /// atmosphere effect weight, not its distance (`c_particle_location::
@@ -340,13 +435,22 @@ impl ParticleSystem {
             follow: PartFollow::Turned,
             carried: Vec::new(),
             hidden: parts.hidden,
+            expensive_visibility: parts.expensive_visibility,
+            newest_first: parts.newest_first,
             die_with_effect: parts.die_with_effect,
             lod: parts.lod,
             seeding: SystemSeeding::Indexed,
             weather: false,
             tile: None,
             gpu_occlusion: parts.gpu_occlusion,
+            offscreen: parts.offscreen,
         }
+    }
+
+    /// Its emitters' largest culling radius (`calc_bounding_radius`, the
+    /// sphere `c_particle_emitter::submit` tests), for tests and probes.
+    pub(crate) fn largest_bounding_radius(&self) -> f32 {
+        self.emitters.iter().map(|emitter| emitter.bounding_radius).fold(0.0, f32::max)
     }
 
     pub(crate) fn scale_name(&self) -> &str {
@@ -419,6 +523,8 @@ pub(in crate::app::model_preview) fn read_particles(
         let streams = reader.rules().particles.system_streams;
         let effect_seed = crate::app::model_preview::effects::effect_seed(root, &object_effect.path);
         let mut effect_stream = Random(effect_seed);
+        // Its share of every system's size scale (`effect_datum::GetSizeScale`).
+        let effect_size = effect_size_scale(root);
         for (at, event) in open.events() {
             for (index, system) in elements(event, "particle systems").into_iter().enumerate() {
                 // Each system of the event draws its seed in block order; where
@@ -430,7 +536,7 @@ pub(in crate::app::model_preview) fn read_particles(
                     continue;
                 };
                 let name = object_effect.marker_of(location);
-                let Some(parts) = read_system_parts(reader, system) else {
+                let Some(parts) = read_system_parts(reader, system, effect_size) else {
                     continue;
                 };
                 let parts = parts.dying_with(reader, event);
@@ -560,12 +666,15 @@ impl ParticleSystem {
             follow: PartFollow::Turned,
             carried: Vec::new(),
             hidden: false,
+            expensive_visibility: false,
+            newest_first: false,
             die_with_effect: false,
             lod: None,
             seeding: SystemSeeding::Indexed,
             weather: false,
             tile: None,
             gpu_occlusion: false,
+            offscreen: Offscreen::UNCULLED,
         }
     }
 }
@@ -592,7 +701,7 @@ mod orphan_tests {
     /// With `BLAM_TEST_H3EK`: Halo 3's `c_particle_system::create` (halo3.dll
     /// 0x180222434, `& 0x1001`) makes a `particles freeze when offscreen`
     /// system die when orphaned. salvation's holo trails' first system sets
-    /// that flag alone. Controls: the same system read under Reach's rules
+    /// that flag alone. Controls: the same system read under Halo 4's rules
     /// (not traced there) stays as its own flags say, and riverworld's
     /// waterfall spray (old layout: `cinematics`, `expensive visibility`)
     /// does not die.
@@ -606,7 +715,7 @@ mod orphan_tests {
                 if at.get() == index {
                     let flagged = has_flag(system, "flags", FREEZE_WHEN_OFFSCREEN);
                     let own = has_flag_labelled(system, "flags", &DIE_WITH_EFFECT);
-                    found.set(read_system_parts(reader, system).map(|parts| (flagged, own, parts.die_with_effect)));
+                    found.set(read_system_parts(reader, system, 1.0).map(|parts| (flagged, own, parts.die_with_effect)));
                 }
                 at.set(at.get() + 1);
             });
@@ -614,7 +723,7 @@ mod orphan_tests {
         };
         let trails = "levels\\multi\\salvation\\fx\\guardian_holo_trails\\guadian_holo_trails";
         assert_eq!(read(GameId::Halo3, trails, 0), (true, false, true), "freeze alone dies when orphaned");
-        assert_eq!(read(GameId::HaloReach, trails, 0), (true, false, false), "control: not under Reach's rules");
+        assert_eq!(read(GameId::HaloReach, trails, 0), (true, false, true), "Reach's create alike (REACH-FX-AUDIT)");
         let spray = "levels\\multi\\riverworld\\fx\\waterfall\\waterfall_base";
         assert_eq!(read(GameId::Halo3, spray, 1), (false, false, false), "control: an unflagged system");
     }
@@ -633,12 +742,146 @@ mod orphan_tests {
             if !has_flag_labelled(event, "flags", &EVENT_DIE_WITH_EFFECT) || has_flag_labelled(system, "flags", &DIE_WITH_EFFECT) {
                 return;
             }
-            let Some(parts) = read_system_parts(reader, system) else { return };
+            let Some(parts) = read_system_parts(reader, system, 1.0) else { return };
             assert!(!parts.die_with_effect, "control: the system's own flags leave it ({:?})", system.field("flags").and_then(|field| field.value()));
             assert!(parts.dying_with(reader, event).die_with_effect, "the event's flag makes it die when orphaned");
             count.set(count.get() + 1);
         });
         checked += count.get();
         assert!(checked > 0, "the bubble shield's flagged event has systems");
+    }
+}
+
+#[cfg(test)]
+mod reach_system_tests {
+    use super::*;
+    use crate::app::export::load_referenced_tag_from_source;
+    use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
+    use crate::core::game::GameId;
+
+    /// m70's first smelter: systems 0 and 1 `disabled for debugging`, 3 and
+    /// 4 `render in spawn order`, 2 and 5 neither.
+    const SMELTER: &str = "levels\\solo\\m70\\fx\\smelters\\smelter01_base_01";
+
+    /// Each system of `path`'s first event as `game` reads it: (its flags
+    /// `render in spawn order`, its parts if read).
+    fn first_event_systems(root: &std::path::Path, game: GameId, path: &str) -> Vec<(bool, Option<ParticleSystemParts>)> {
+        let source = kit_source_at(root, game);
+        let effect = load_referenced_tag_from_source(&source, path, "effect", *b"effe").expect(path);
+        let reader = TagReader::new(&source);
+        let event = elements(effect.root(), "events")[0];
+        elements(event, "particle systems")
+            .into_iter()
+            .map(|system| (has_flag(system, "flags", "render in spawn order"), read_system_parts(&reader, system, 1.0)))
+            .collect()
+    }
+
+    /// With `BLAM_TEST_HREK` (REACH-FX-AUDIT): a Reach system draws its
+    /// particles newest first unless `render in spawn order`
+    /// (`c_particle_emitter_gpu::render`, the 360's 0x826C79C8). The smelter's
+    /// spawn-order smoke draws oldest first, its embers and its last smoke
+    /// newest first; the disabled systems read as none. Control: the same
+    /// systems under Halo 3's rules all draw in spawn order.
+    #[test]
+    fn kit_reach_systems_draw_newest_first_unless_in_spawn_order() {
+        let Some(root) = kit_root(GameId::HaloReach) else { return };
+        let reach = first_event_systems(&root, GameId::HaloReach, SMELTER);
+        assert_eq!(reach.len(), 6);
+        assert!(reach[0].1.is_none() && reach[1].1.is_none(), "the disabled systems are not made");
+        let order: Vec<(bool, bool)> = reach[2..].iter().map(|(flag, parts)| (*flag, parts.as_ref().expect("the system reads").newest_first)).collect();
+        assert_eq!(order, vec![(false, true), (true, false), (true, false), (false, true)]);
+        let halo3 = first_event_systems(&root, GameId::Halo3, SMELTER);
+        assert!(halo3[2..].iter().all(|(_, parts)| parts.as_ref().is_some_and(|parts| !parts.newest_first)), "the control: Halo 3's rules keep the spawn order");
+    }
+
+    /// With `BLAM_TEST_HREK`: Reach's `c_particle_system::create` (the 360's
+    /// 0x82ECE4D0) makes a `particles freeze when offscreen` system die when
+    /// orphaned. 30_settlement's waterfall grate: systems 0 and 2 freeze
+    /// alone and die when orphaned; system 1 is `disabled for debugging` and
+    /// not made. Control: the smelter's embers, flagged neither way, live on.
+    #[test]
+    fn kit_reach_freeze_when_offscreen_dies_when_orphaned() {
+        let Some(root) = kit_root(GameId::HaloReach) else { return };
+        let source = kit_source_at(&root, GameId::HaloReach);
+        let reader = TagReader::new(&source);
+        let read = |path: &str| -> Vec<Option<(bool, bool, bool)>> {
+            let effect = load_referenced_tag_from_source(&source, path, "effect", *b"effe").expect(path);
+            let event = elements(effect.root(), "events")[0];
+            elements(event, "particle systems")
+                .into_iter()
+                .map(|system| {
+                    let parts = read_system_parts(&reader, system, 1.0)?;
+                    Some((has_flag(system, "flags", FREEZE_WHEN_OFFSCREEN), has_flag_labelled(system, "flags", &DIE_WITH_EFFECT), parts.die_with_effect))
+                })
+                .collect()
+        };
+        let grate = read("levels\\multi\\30_settlement\\fx\\waterfalls\\mul_30_waterfall_grate");
+        assert_eq!(grate, vec![Some((true, false, true)), None, Some((true, false, true))]);
+        let smelter = read(SMELTER);
+        assert_eq!(smelter[2], Some((false, false, false)), "the control: the embers live on");
+    }
+}
+
+#[cfg(test)]
+mod size_scale_tests {
+    use super::*;
+    use crate::app::export::load_referenced_tag_from_source;
+    use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
+    use crate::app::model_preview::particles::ParticleState;
+    use crate::core::game::GameId;
+
+    /// `effect_postprocess` (an effect's `global size scale`) and the
+    /// system's postprocess (its `size scale`) take a value under 1e-4 as 1;
+    /// the rest stand.
+    #[test]
+    fn a_size_scale_under_the_epsilon_counts_as_one() {
+        assert_eq!(postprocessed_size_scale(0.0), 1.0);
+        assert_eq!(postprocessed_size_scale(0.000_05), 1.0);
+        assert_eq!(postprocessed_size_scale(0.25), 0.25);
+        assert_eq!(postprocessed_size_scale(3.0), 3.0);
+    }
+
+    /// With `BLAM_TEST_H4EK`: z11_valhalla's launch pad effect
+    /// (`valhalla_launchpad_energy_rt`, `global size scale` 0.25) hands its
+    /// first stream system `GetSizeScale` = 0.25 × 1: the update's size
+    /// factor is scale y 2.6 × 0.25, and a new particle's place is scaled
+    /// by 0.25 (`spawn_particle`). The control: the same system read with
+    /// no share of the effect's (as before H4-MANCANNON) sizes 2.6 and
+    /// spawns unscaled. With `BLAM_TEST_H3EK`, a Halo 3 effect (no such
+    /// field: riverworld's man cannon) has a share of 1.
+    #[test]
+    fn kit_halo4_systems_take_their_effects_global_size_scale() {
+        let Some(root) = kit_root(GameId::Halo4) else { return };
+        let source = kit_source_at(&root, GameId::Halo4);
+        let path = "levels\\firefight\\ff92_valhalla\\fx\\energy\\valhalla_launchpad_energy_rt";
+        let effect = load_referenced_tag_from_source(&source, path, "effect", *b"effe").expect(path);
+        let share = effect_size_scale(effect.root());
+        assert_eq!(share, 0.25, "the launch pads' global size scale");
+        let reader = TagReader::new(&source);
+        let event = elements(effect.root(), "events").into_iter().next().expect("the light streams event");
+        let system = elements(event, "particle systems").into_iter().next().expect("launchpad_tech_streams_01");
+        let read = |share: f32| {
+            let parts = read_system_parts(&reader, system, share).expect("the system reads");
+            let terms = parts.emitters[0].update_terms.as_ref().expect("Halo 4's update terms");
+            (terms.size_and_aspect(&ParticleState::default())[0], terms.spawn_scale())
+        };
+        let (size, spawn) = read(share);
+        assert!((size - 2.6 * 0.25).abs() < 1e-5, "size factor {size}");
+        assert_eq!(spawn, 0.25);
+        let (size, spawn) = read(1.0);
+        assert!((size - 2.6).abs() < 1e-5, "the control: no share, size factor {size}");
+        assert_eq!(spawn, 1.0, "the control: no share, an unscaled spawn");
+        // `calc_bounding_radius` (X 0x83823978): 0.25 × (√2/2·0.25 × 3 ×
+        // 1 × 2.6 + 8 × 1e-4); the control: the tag's 0.1656 estimate.
+        let parts = read_system_parts(&reader, system, share).expect("the system reads");
+        let radius = parts.emitters[0].bounding_radius;
+        assert!((radius - 0.25 * (std::f32::consts::FRAC_1_SQRT_2 * 0.25 * 3.0 * 2.6 + 8.0e-4)).abs() < 1e-3, "{radius}");
+        assert!((radius - 0.1656).abs() > 0.1, "the control: not the stored estimate");
+        if let Some(h3) = kit_root(GameId::Halo3) {
+            let source = kit_source_at(&h3, GameId::Halo3);
+            let path = "levels\\multi\\riverworld\\fx\\man_cannon\\man_cannon";
+            let effect = load_referenced_tag_from_source(&source, path, "effect", *b"effe").expect(path);
+            assert_eq!(effect_size_scale(effect.root()), 1.0, "a layout without the field: a share of 1");
+        }
     }
 }

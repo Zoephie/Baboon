@@ -2,9 +2,9 @@
 
 use super::CeRandom;
 use super::place::CeEffectAt;
-use super::read::CeEffectDef;
+use super::read::{CeEffectDef, CePartRef};
 use super::sim::{
-    CeObjectInputs, MOST_EVENTS_A_TICK, Made, MadeSystems, RunningEffect, generate_particles, generate_parts,
+    CeObjectInputs, MOST_EVENTS_A_TICK, Made, MadeSystems, RunningEffect, generate_decals, generate_particles, generate_parts,
     generate_systems, scaled,
 };
 use blam_tags::TagStruct;
@@ -181,6 +181,10 @@ fn run_events(
         ground,
         tick,
         bones,
+        light,
+        water,
+        decals,
+        decal_maker,
     } = made;
     let def = &effect.def;
     let mut dt = dt;
@@ -199,7 +203,7 @@ fn run_events(
             ended = true;
         }
         if running.in_event {
-            generate_particles(index, running, effect, particles, random, bones);
+            generate_particles(index, running, effect, particles, random, bones, light, water);
             if ended {
                 // `effect_update` loops back only for a looping effect, one
                 // `effect_new_looping` made (flag 2): an attachment.
@@ -240,15 +244,25 @@ fn run_events(
                     event_particle_count(lower + random.range(0.0, delta))
                 })
                 .collect();
-            generate_parts(index, running, effect, lights, tick);
-            let made = MadeSystems {
-                systems: &mut *systems,
-                system_random: &mut *system_random,
-                room: &mut *system_room,
-                bones,
-                ground,
-            };
-            generate_systems(index, running, effect, made, random);
+            // `effect_generate_parts` (`sub_526210`): the parts in the tag's order.
+            for part in &effect.def.events[running.event].order {
+                match *part {
+                    CePartRef::Light(only) => generate_parts(index, running, effect, lights, (tick, only), (bones, water)),
+                    CePartRef::System(only) => {
+                        let made = MadeSystems {
+                            systems: &mut *systems,
+                            system_random: &mut *system_random,
+                            room: &mut *system_room,
+                            bones,
+                            ground,
+                            light,
+                            water,
+                        };
+                        generate_systems(index, running, effect, (made, only), random);
+                    }
+                    CePartRef::Decal(only) => generate_decals(running, effect, (&mut *decals, decal_maker), (bones, water, tick, only), random),
+                }
+            }
         }
     }
 }

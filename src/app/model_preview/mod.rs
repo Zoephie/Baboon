@@ -69,6 +69,3 @@ pub(in crate::app) use state::{
     DEFAULT_MODEL_SETUP_WIDTH, MAX_MODEL_SETUP_WIDTH, MIN_MODEL_SETUP_WIDTH, ModelPreviewState,
     ModelPreviewBackground, ModelRegionSelection, ModelShading, ModelTagPanelTab,
 };
-// A headless GL context, for the app's whole-window tests.
-#[cfg(all(test, any(target_os = "macos", windows)))]
-pub(in crate::app) use harness::headless_gl;

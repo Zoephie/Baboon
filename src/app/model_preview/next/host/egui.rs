@@ -87,6 +87,10 @@ pub struct ViewCallback {
     pub frame_nr: u64,
     /// A level to draw in place of the synthetic scene.
     pub level: Option<LevelFrame>,
+    /// The tab it is drawn for (`state::tab_owner`): what its frame takes
+    /// from the shared caches is noted as that tab's, and let go of when
+    /// the tab closes. `None`: no tab's (a harness, a shot), kept.
+    pub owner: Option<u64>,
 }
 
 /// A level's frame for one view: its scene, the frame as data, what the
@@ -109,6 +113,13 @@ pub struct LevelFrame {
     /// The labels' anchors to test against the frame's depth
     /// (`overlay::occlusion`); `None` while see-through overlays are on.
     pub label_probe: Option<Arc<crate::app::model_preview::next::overlay::occlusion::ProbeRequest>>,
+    /// The level walked with every cluster, drawn first while the view
+    /// waits to be shown so everything it can draw is asked for (POP-IN,
+    /// `present`); `None`: the frame's own set alone.
+    pub warm: Option<Arc<VisibleSet>>,
+    /// Where the view's gate is written for the panel's loading card
+    /// (`present::GateReport`).
+    pub gate: Option<Arc<std::sync::Mutex<super::present::GateReport>>>,
 }
 
 /// The scene `level` draws at its moment: the level's own while its time is
@@ -180,6 +191,22 @@ struct ViewTargets {
     timed: Option<(Arc<LevelScene>, Scene)>,
     /// The override scene it last drew and its copy at a moment ([`timed_override`]).
     timed_override: Option<(Arc<Scene>, Scene)>,
+    /// The tab it was last drawn for: closing the tab drops it.
+    owner: Option<u64>,
+    /// Halo 3's exposure surface read back for this view's meter, a few
+    /// frames late (`games::halo3::exposure`): the view's own, so another
+    /// view's surface never meters its level.
+    exposure: crate::app::model_preview::next::games::halo3::exposure::ExposureReadback,
+    /// The labels' depth test for this view, made the first time its level
+    /// asks for one: the view's own read-back buffers.
+    label_probe: Option<crate::app::model_preview::next::overlay::occlusion::LabelProbe>,
+    /// Whether its level is shown yet (POP-IN, `present`).
+    gate: super::present::PresentGate,
+    /// Whether `paint` shows its picture: a level's once its gate opened;
+    /// any other view's always.
+    shown: bool,
+    /// Where a waiting level's warm-up draws (`present::gated_level_frame`).
+    warm: Option<SceneTargets>,
 }
 
 /// The viewport's shaders, layouts and pipelines.
@@ -205,16 +232,14 @@ pub struct ViewportResources {
     target_failure: Option<String>,
     /// B-2's caches, made the first time a level is drawn.
     caches: Option<ResourceCaches>,
-    /// A validation error drawing a level; levels draw nothing after.
-    level_failure: Option<String>,
+    /// A validation error drawing a level, by view: that view draws its
+    /// level no more; another view (another game in a split) still draws.
+    level_failures: HashMap<u64, String>,
     /// What the last level frame did (draws, instances, draws waiting on a
     /// pipeline still being built).
     last_stats: Option<FrameStats>,
     /// The view time the last level frame drew its scene at.
     last_level_time: Option<f32>,
-    /// Halo 3's exposure surface read back for its meter, a few frames late
-    /// (`games::halo3::exposure`).
-    exposure: crate::app::model_preview::next::games::halo3::exposure::ExposureReadback,
     /// The object views' draws whose stages are registered (SW-1).
     registered_draws: HashSet<u64>,
     /// Object draws that met a validation error, and the error: they draw
@@ -224,10 +249,15 @@ pub struct ViewportResources {
     object_stats: HashMap<u64, FrameStats>,
     /// The editor overlay's renderer, made the first time a level draws one.
     overlay: Option<crate::app::model_preview::next::stages::overlay::OverlayRenderer>,
-    /// The labels' depth test, made the first time a level asks for one.
-    label_probe: Option<crate::app::model_preview::next::overlay::occlusion::LabelProbe>,
     /// Asks for a repaint when a pipeline lands ([`Self::repaint_on_pipelines`]).
     repaint: Option<crate::app::model_preview::next::gpu::pipeline::DoneHook>,
+    /// Texture decoders, when textures decode off the UI thread
+    /// ([`Self::decode_textures_on_workers`]).
+    decoders: usize,
+    /// Tabs closed whose views and cache entries are still to be let go
+    /// of ([`Self::release_queue`]): taken at the next prepare, or at once
+    /// by the host when it can reach the renderer.
+    released: Arc<std::sync::Mutex<Vec<u64>>>,
 }
 
 const SHADER: &str = r"
@@ -415,16 +445,72 @@ impl ViewportResources {
             views: HashMap::new(),
             target_failure: None,
             caches: None,
-            level_failure: None,
+            level_failures: HashMap::new(),
             last_stats: None,
             last_level_time: None,
-            exposure: Default::default(),
-            label_probe: None,
             registered_draws: HashSet::new(),
             failed_draws: HashMap::new(),
             object_stats: HashMap::new(),
             overlay: None,
             repaint: None,
+            decoders: 0,
+            released: Arc::default(),
+        }
+    }
+
+    /// Where a closed tab's token is put for these resources to let go of
+    /// its views and cache entries ([`Self::release_queued`]).
+    pub fn release_queue(&self) -> Arc<std::sync::Mutex<Vec<u64>>> {
+        Arc::clone(&self.released)
+    }
+
+    /// Let go of every closed tab's views and cache entries queued so far.
+    pub fn release_queued(&mut self) {
+        let owners = std::mem::take(&mut *self.released.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        for owner in owners {
+            self.release_owner(owner);
+        }
+    }
+
+    /// Let go of what tab `owner` alone held: its views' targets (and the
+    /// level scene each holds a timed copy of), their stats, and the
+    /// textures, meshes, shader stages and pipelines only it drew with.
+    pub fn release_owner(&mut self, owner: u64) -> Option<crate::app::model_preview::next::cache::budget::Released> {
+        self.views.retain(|_, view| view.owner != Some(owner));
+        self.forget_gone_views();
+        self.caches.as_mut().map(|caches| caches.release(owner))
+    }
+
+    /// Let go of what is kept by view for views whose targets are gone:
+    /// their stats, level failures and full-screen slots.
+    fn forget_gone_views(&mut self) {
+        let alive = &self.views;
+        self.object_stats.retain(|view, _| alive.contains_key(view));
+        self.level_failures.retain(|view, _| alive.contains_key(view));
+        if let Some(caches) = &mut self.caches {
+            caches.shaders.retain_views(|view| alive.contains_key(&view));
+        }
+    }
+
+    /// How many entries each shared cache holds (`None` before the first
+    /// level or object frame made them).
+    pub fn cache_sizes(&self) -> Option<crate::app::model_preview::next::cache::budget::CacheSizes> {
+        self.caches.as_ref().map(ResourceCaches::sizes)
+    }
+
+    /// The views drawn for tab `owner`.
+    pub fn views_of(&self, owner: u64) -> usize {
+        self.views.values().filter(|view| view.owner == Some(owner)).count()
+    }
+
+    /// Decode textures on `threads` workers rather than on the UI thread
+    /// as a frame first needs them (LOAD-PERF H): the app's. A draw waits
+    /// for its textures as it waits for its pipeline, and each decode
+    /// landing repaints ([`Self::repaint_on_pipelines`]'s hook).
+    pub fn decode_textures_on_workers(&mut self, threads: usize) {
+        self.decoders = threads;
+        if let Some(caches) = &mut self.caches {
+            caches.textures.decode_on_workers(threads, self.repaint.clone());
         }
     }
 
@@ -442,10 +528,13 @@ impl ViewportResources {
 
 /// New caches on `gpu`, their pipeline workers calling `repaint` as each
 /// pipeline lands.
-fn new_caches(gpu: &Gpu, repaint: Option<&crate::app::model_preview::next::gpu::pipeline::DoneHook>) -> ResourceCaches {
-    let caches = ResourceCaches::new(gpu, Budget::default());
+fn new_caches(gpu: &Gpu, repaint: Option<&crate::app::model_preview::next::gpu::pipeline::DoneHook>, decoders: usize) -> ResourceCaches {
+    let mut caches = ResourceCaches::new(gpu, Budget::default());
     if let Some(hook) = repaint {
         caches.pipelines.on_done(Arc::clone(hook));
+    }
+    if decoders > 0 {
+        caches.textures.decode_on_workers(decoders, repaint.cloned());
     }
     caches
 }
@@ -607,9 +696,14 @@ impl ViewportResources {
         self.last_level_time
     }
 
-    /// Why a level could not be drawn, if so.
+    /// Why a level could not be drawn in some view, if so.
     pub fn level_failure(&self) -> Option<&str> {
-        self.level_failure.as_deref()
+        self.level_failures.values().next().map(String::as_str)
+    }
+
+    /// Why view `view`'s level could not be drawn, if so.
+    pub fn level_failure_of(&self, view: u64) -> Option<&str> {
+        self.level_failures.get(&view).map(String::as_str)
     }
 
     /// Views with targets alive.
@@ -681,14 +775,41 @@ impl ViewportResources {
             last_frame: 0,
             timed: None,
             timed_override: None,
+            owner: None,
+            exposure: Default::default(),
+            label_probe: None,
+            gate: Default::default(),
+            shown: true,
+            warm: None,
         }
     }
 
     /// Render `call`'s view into its targets on `encoder`: the scene into
     /// HDR and depth, then the tone map into LDR.
     pub fn prepare(&mut self, call: &ViewCallback, encoder: &mut wgpu::CommandEncoder) {
-        if !self.ensure_view(call.view, call.size_px, call.frame_nr) {
+        self.release_queued();
+        if !self.ensure_view(call.view, call.size_px, call.frame_nr, call.owner) {
             return;
+        }
+        // The synthetic scene is whole every frame (POP-IN's gate is a level's).
+        if call.level.is_none()
+            && let Some(view) = self.views.get_mut(&call.view)
+        {
+            view.shown = true;
+        }
+        // A level's warm-up targets: small, the view's formats.
+        if call.level.is_some() && self.views.get(&call.view).is_some_and(|view| view.warm.is_none()) {
+            let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC;
+            let size = super::present::WARM_SIZE;
+            let warm = SceneTargets {
+                size,
+                hdr: self.texture("next host warm hdr", size, HDR_FORMAT, usage),
+                depth: self.texture("next host warm depth", size, self.depth_format, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING),
+                ldr: self.texture("next host warm ldr", size, LDR_FORMAT, usage),
+            };
+            if let Some(view) = self.views.get_mut(&call.view) {
+                view.warm = Some(warm);
+            }
         }
         let (Ok(pipelines), Some(view)) = (&self.pipelines, self.views.get(&call.view)) else {
             return;
@@ -696,7 +817,7 @@ impl ViewportResources {
         self.gpu.queue.write_buffer(&view.uniforms, 0, &call.uniforms.bytes());
         // A level: B-2's executor draws the frame, its last stage the LDR.
         if let Some(level) = &call.level {
-            if self.level_failure.is_some() {
+            if self.level_failures.contains_key(&call.view) {
                 return;
             }
             let Some(view) = self.views.get_mut(&call.view) else {
@@ -704,7 +825,9 @@ impl ViewportResources {
             };
             let overlay = &mut self.overlay;
             let gpu = &self.gpu;
-            let caches = self.caches.get_or_insert_with(|| new_caches(gpu, self.repaint.as_ref()));
+            let caches = self.caches.get_or_insert_with(|| new_caches(gpu, self.repaint.as_ref(), self.decoders));
+            caches.set_owner(call.owner);
+            caches.set_view(Some(call.view));
             let camera_view = level.camera.view(view.targets.size);
             let scene = match &level.scene_override {
                 Some(scene) => timed_override(&mut view.timed_override, scene, level.time),
@@ -712,9 +835,19 @@ impl ViewportResources {
             };
             let drawn_at = scene.constants.view.time;
             let targets = &view.targets;
-            let exposure = &mut self.exposure;
-            let label_probe = &mut self.label_probe;
+            let exposure = &mut view.exposure;
+            let label_probe = &mut view.label_probe;
+            let gate = &mut view.gate;
+            let shown = &mut view.shown;
+            let warm_targets = view.warm.as_ref();
             let drawn = with_error_scope(gpu, || {
+                // The frame writes the uniform ring and the instance records
+                // from offset 0 with `Queue::write_buffer`, which lands at
+                // the next submit, before any of its commands: two views on
+                // one encoder (a split) would both draw with the last one's.
+                // So what the encoder holds is submitted before this view's
+                // frame and its frame after (`object_view::submit_through`).
+                super::object_view::submit_through(gpu, encoder);
                 // Halo 3's auto exposure: what has come back of earlier
                 // frames' exposure surfaces steps the meter, then this
                 // frame's surface is copied for a later frame.
@@ -722,7 +855,27 @@ impl ViewportResources {
                 if let Some(halo3) = halo3 {
                     halo3.state.meter_exposure(&exposure.collect(gpu));
                 }
-                let stats = run_frame(gpu, &level.frame, scene, &level.visible, caches, &camera_view, encoder, targets);
+                // Shown only once a frame leaves nothing out (POP-IN): until
+                // then each frame also asks for every cluster's draws.
+                let stats = super::present::gated_level_frame(
+                    gpu,
+                    &level.frame,
+                    scene,
+                    &level.visible,
+                    level.warm.as_deref(),
+                    caches,
+                    &camera_view,
+                    encoder,
+                    targets,
+                    warm_targets.unwrap_or(targets),
+                    Arc::as_ptr(&level.scene) as usize,
+                    gate,
+                    super::object_view::submit_through,
+                );
+                *shown = gate.shown();
+                if let Some(report) = &level.gate {
+                    *report.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = gate.report();
+                }
                 if halo3.is_some()
                     && let Some(texture) = crate::app::model_preview::next::games::halo3::exposure::exposure_texture(gpu, caches, &level.frame, targets.size)
                 {
@@ -743,15 +896,20 @@ impl ViewportResources {
                         .get_or_insert_with(|| crate::app::model_preview::next::overlay::occlusion::LabelProbe::new(gpu))
                         .probe(gpu, encoder, targets, &camera_view, request);
                 }
+                super::object_view::submit_through(gpu, encoder);
                 stats
             });
+            caches.set_owner(None);
+            caches.set_view(None);
             match drawn {
                 Ok(stats) => {
                     caches.end_frame();
                     self.last_stats = Some(stats);
                     self.last_level_time = Some(drawn_at);
                 }
-                Err(error) => self.level_failure = Some(error.to_string()),
+                Err(error) => {
+                    self.level_failures.insert(call.view, error.to_string());
+                }
             }
             return;
         }
@@ -810,19 +968,26 @@ impl ViewportResources {
     /// letting go of views not drawn for a while, and mark it drawn in
     /// `frame_nr`. False when nothing can be drawn: the pipelines or a
     /// view's targets failed.
-    fn ensure_view(&mut self, id: u64, size_px: [u32; 2], frame_nr: u64) -> bool {
+    fn ensure_view(&mut self, id: u64, size_px: [u32; 2], frame_nr: u64, owner: Option<u64>) -> bool {
+        if self.pipelines.is_err() || self.target_failure.is_some() {
+            return false;
+        }
+        // Views not drawn for a while let go of their targets.
+        self.views.retain(|_, view| view.last_frame + VIEW_KEEP_FRAMES >= frame_nr);
+        self.forget_gone_views();
         let (Ok(pipelines), None) = (&self.pipelines, &self.target_failure) else {
             return false;
         };
-        // Views not drawn for a while let go of their targets.
-        self.views.retain(|_, view| view.last_frame + VIEW_KEEP_FRAMES >= frame_nr);
-        let alive = &self.views;
-        self.object_stats.retain(|view, _| alive.contains_key(view));
         let max = self.gpu.limits.max_texture_dimension_2d.max(1);
         let size = [size_px[0].clamp(1, max), size_px[1].clamp(1, max)];
         if self.views.get(&id).is_none_or(|view| view.targets.size != size) {
             match with_error_scope(&self.gpu, || self.make_view(pipelines, size)) {
-                Ok(view) => {
+                Ok(mut view) => {
+                    // A resize keeps the view's read-backs in flight.
+                    if let Some(old) = self.views.remove(&id) {
+                        view.exposure = old.exposure;
+                        view.label_probe = old.label_probe;
+                    }
                     self.views.insert(id, view);
                 }
                 Err(error) => {
@@ -835,6 +1000,7 @@ impl ViewportResources {
         match self.views.get_mut(&id) {
             Some(view) => {
                 view.last_frame = frame_nr;
+                view.owner = owner;
                 true
             }
             None => false,
@@ -846,8 +1012,9 @@ impl ViewportResources {
     /// time it draws, and write what the frame did to the object's report.
     /// A draw that met a validation error draws no more; another model's
     /// draws are not stopped by it.
-    pub(in crate::app::model_preview) fn prepare_object(&mut self, object: &ObjectFrame, view: u64, size_px: [u32; 2], frame_nr: u64, encoder: &mut wgpu::CommandEncoder) {
-        if !self.ensure_view(view, size_px, frame_nr) {
+    pub(in crate::app::model_preview) fn prepare_object(&mut self, object: &ObjectFrame, view: u64, size_px: [u32; 2], frame_nr: u64, owner: Option<u64>, encoder: &mut wgpu::CommandEncoder) {
+        self.release_queued();
+        if !self.ensure_view(view, size_px, frame_nr, owner) {
             object.set_report(None, Some(self.failure().unwrap_or("the view's targets could not be made").to_owned()), 0);
             return;
         }
@@ -856,19 +1023,33 @@ impl ViewportResources {
             return;
         }
         let gpu = &self.gpu;
-        let caches = self.caches.get_or_insert_with(|| new_caches(gpu, self.repaint.as_ref()));
+        let caches = self.caches.get_or_insert_with(|| new_caches(gpu, self.repaint.as_ref(), self.decoders));
+        // Its stages are the tab's, as what its frame takes is.
+        caches.set_owner(owner);
         if self.registered_draws.insert(object.draws_id) {
             for draw in object.draws.iter() {
                 draw.register(&mut caches.shaders);
             }
         }
         let Some(targets) = self.views.get(&view).map(|view| &view.targets) else {
+            caches.set_owner(None);
             return;
         };
-        match with_error_scope(gpu, || draw_object(gpu, object, caches, encoder, targets)) {
+        caches.set_view(Some(view));
+        let drawn = with_error_scope(gpu, || draw_object(gpu, object, caches, encoder, targets));
+        caches.set_view(None);
+        caches.set_owner(None);
+        // Shown once a frame of these draws leaves nothing out (POP-IN):
+        // until then the view's loading card.
+        if let (Ok(stats), Some(targets)) = (&drawn, self.views.get_mut(&view)) {
+            let report = targets.gate.note(object.frame.geometry_id as usize, stats, None, true, caches.pipelines.pending(), caches.textures.pending());
+            targets.shown = report.shown;
+        }
+        match drawn {
             Ok(stats) => {
                 caches.end_frame();
                 object.set_report(Some(stats.clone()), None, caches.pipelines.pending());
+                object.set_shown(self.views.get(&view).is_some_and(|v| v.shown));
                 self.object_stats.insert(view, stats);
             }
             Err(error) => {
@@ -903,6 +1084,11 @@ impl ViewportResources {
         let Some(view) = self.views.get(&view) else {
             return;
         };
+        // A level still building shows nothing of itself: the panel's
+        // loading card, painted under the view, stays (POP-IN).
+        if !view.shown {
+            return;
+        }
         render_pass.set_pipeline(&pipelines.blit);
         render_pass.set_bind_group(0, &view.blit_group, &[]);
         render_pass.draw(0..3, 0..1);
@@ -954,6 +1140,8 @@ mod tests {
             overlay: Default::default(),
             scene_override: None,
             label_probe: None,
+            warm: None,
+            gate: None,
         }
     }
 
@@ -1063,6 +1251,12 @@ mod panel_clock {
         /// One pass of the panel `step` seconds of egui time after the last,
         /// painted as eframe paints.
         fn pass(&mut self, tag: &PanelTag<'_>, step: f64) {
+            self.pass_with(step, |ui| draw_panel(ui, tag, None));
+        }
+
+        /// One pass drawing `draw` in the central panel, `step` seconds of
+        /// egui time after the last, painted as eframe paints.
+        fn pass_with(&mut self, step: f64, mut draw: impl FnMut(&mut egui::Ui)) {
             self.time += step;
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(SCREEN[0] as f32, SCREEN[1] as f32))),
@@ -1071,7 +1265,7 @@ mod panel_clock {
                 ..Default::default()
             };
             let output = self.ctx.run_ui(input, |ui| {
-                egui::CentralPanel::default().show(ui, |ui| draw_panel(ui, tag, None));
+                egui::CentralPanel::default().show(ui, |ui| draw(ui));
             });
             let gpu = self.gpu;
             for (id, deltas) in &output.textures_delta.set {
@@ -1110,6 +1304,10 @@ mod panel_clock {
 
         fn resources(&self) -> &ViewportResources {
             self.renderer.callback_resources.get::<ViewportResources>().expect("the host's resources")
+        }
+
+        fn resources_mut(&mut self) -> &mut ViewportResources {
+            self.renderer.callback_resources.get_mut::<ViewportResources>().expect("the host's resources")
         }
 
         /// Run `f` on the tab's level state, as the panel keeps it.
@@ -1210,10 +1408,65 @@ mod panel_clock {
                 inner.camera = Some((loaded.id, *camera));
             });
             harness.settle(&tag);
+            // Halo 3's auto exposure keeps metering with Animate off, as the
+            // game's does (the clock holds, the meter does not). After a
+            // camera move it closes on the new view's target by
+            // 0.05·distance² a surface, the game's own creep, for minutes.
+            // Steps of under 1e-4 stops still move a handful of pixels by
+            // more than a level (6–11 at the third camera, against 0 at the
+            // first two, whose exposure is fixed) [inferred: roundings in
+            // the 8-bit accumulation target, carried out by the tone curve
+            // and bloom]. What this test
+            // holds is the clock: once the meter is near its target, the
+            // exposure is held where it is, as the game's own auto-exposure
+            // lock holds it, for the two held pictures.
+            let stops = || loaded.scene.halo3.as_ref().map_or(0.0, |h| h.state.view().camera_fx.stops());
+            let (mut metered, mut still) = (0, 0);
+            while still < 3 {
+                let before = stops();
+                harness.pass(&tag, 0.0);
+                metered += 1;
+                still = if (stops() - before).abs() < 1e-3 { still + 1 } else { 0 };
+                assert!(metered < 2000, "the exposure meter is still adapting after {metered} passes ({} stops)", stops());
+            }
+            // Control: two held pictures with the meter running.
+            harness.pass(&tag, 0.5);
+            let (running_a, _) = harness.view();
+            let running_stops_a = stops();
+            harness.pass(&tag, 0.5);
+            let (running_b, _) = harness.view();
+            let running_stops_b = stops();
+            let running = differing(&running_a, &running_b);
+            let lock = |held: bool| {
+                if let Some(halo3) = loaded.scene.halo3.as_ref() {
+                    let mut fx = halo3.state.view().camera_fx;
+                    if held && fx.exposure.auto {
+                        fx.exposure.stops = fx.stops();
+                        fx.exposure.auto = false;
+                        halo3.state.set_camera_fx(fx);
+                        return true;
+                    }
+                    if !held && !fx.exposure.auto {
+                        fx.exposure.auto = true;
+                        halo3.state.set_camera_fx(fx);
+                    }
+                }
+                false
+            };
+            let locked = lock(true);
             harness.pass(&tag, 0.5);
             let (held_a, held_at_a) = harness.view();
+            let stops_a = stops();
             harness.pass(&tag, 0.5);
             let (held_b, held_at_b) = harness.view();
+            let stops_b = stops();
+            if locked {
+                lock(false);
+            }
+            println!(
+                "  exposure near its target after {metered} passes; meter running: {running_stops_a} then {running_stops_b} stops, {running} px differ; held at {stops_a} and {stops_b} stops (locked {locked})"
+            );
+            assert_eq!(stops_a.to_bits(), stops_b.to_bits(), "the held pictures share one exposure");
             let held = differing(&held_a, &held_b);
             // Animate on: the clock runs by egui's time, at most a quarter
             // of a second a pass.
@@ -1237,11 +1490,138 @@ mod panel_clock {
                 camera.position
             );
             assert_eq!(held_at_a, held_at_b, "Animate off: the clock holds");
-            assert!(held <= 4, "Animate off: one moment drawn twice must agree ({held} px; the level gates allow 4)");
+            assert!(held <= 4, "Animate off: one moment drawn twice must agree ({held} px; the level gates allow 4; exposure {stops_a} then {stops_b} stops)");
+            // The control is reported, not asserted: the meter may land on
+            // the same value twice (no surface back between the passes).
+            if running_stops_a != running_stops_b {
+                println!("  control: the running meter moved {} stops and {running} px", running_stops_b - running_stops_a);
+            }
             assert!(late_at - early_at >= 2.4, "Animate on: the panel's clock must reach the level frame ({early_at} s to {late_at} s)");
             assert_eq!(late_at, clock, "the level frame draws at the panel's clock");
             best = best.max(moved);
         }
         assert!(best >= 100, "riverworld's picture does not move with the panel's clock (best {best} px)");
+    }
+    /// Closing a tab frees all it held. Two guardian tabs, each its own
+    /// load, drawn side by side; closing the first (by the app's path, the
+    /// tab gone from the open set) lets its level go (its `Arc`'s count is
+    /// zero), drops its view and its own meshes, while the second tab, the
+    /// control, keeps its level, view and every shared texture, stage and
+    /// pipeline, and draws again making nothing new. Closing the second too
+    /// leaves the caches as a fresh renderer's.
+    #[test]
+    fn closing_a_tab_frees_its_level_and_its_caches_and_keeps_the_other_tabs() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use super::super::state::{free_closed_tabs, holds_tab, tab_owner};
+        const A: &str = "free-tab-guardian-a";
+        const B: &str = "free-tab-guardian-b";
+        const GUARDIAN: &str = "levels\\multi\\guardian\\guardian";
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("levels/multi/guardian/guardian.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let name = "closing_a_tab_frees_its_level_and_its_caches_and_keeps_the_other_tabs";
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for(name) else { return };
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let load = || {
+            load_level(LevelRequest {
+                tags_root: tags.clone(),
+                game: GameId::Halo3,
+                definitions_root: definitions.clone(),
+                scenario: GUARDIAN.to_owned(),
+                document: None,
+                selection: None,
+            })
+            .expect("guardian loads")
+        };
+        let document = blam_tags::TagFile::read(&file).expect("the scenario reads");
+        let tag = |key| PanelTag {
+            key,
+            display_path: "levels/multi/guardian/guardian.scenario",
+            group_tag: u32::from_be_bytes(*b"scnr"),
+            group_name: Some("scenario"),
+            game: Some(GameId::Halo3),
+            tag: &document,
+            tags_root: Some(tags.as_path()),
+            definitions_root: Some(definitions.as_path()),
+        };
+        let (tag_a, tag_b) = (tag(A), tag(B));
+        let mut harness = Harness::new(gpu);
+        let baseline = ResourceCaches::new(gpu, Budget::default()).sizes();
+        // Each tab with its own load, as the panel holds it once its job
+        // has finished; only the tabs hold the levels.
+        let (level_a, level_b) = (load(), load());
+        let (weak_a, weak_b) = (Arc::downgrade(&level_a), Arc::downgrade(&level_b));
+        let (scene_a, scene_b) = (Arc::downgrade(&level_a.scene), Arc::downgrade(&level_b.scene));
+        for (key, level) in [(A, level_a), (B, level_b)] {
+            let view = with_tab_state::<LevelView, _>(&harness.ctx, key, |view| view.clone());
+            let mut inner = view.0.lock().unwrap_or_else(PoisonError::into_inner);
+            inner.started = true;
+            inner.paused = true;
+            inner.loaded = Some(level);
+        }
+        let (owner_a, owner_b) = (tab_owner(&harness.ctx, A), tab_owner(&harness.ctx, B));
+        let both = |ui: &mut egui::Ui| {
+            ui.columns(2, |columns| {
+                draw_panel(&mut columns[0], &tag_a, None);
+                draw_panel(&mut columns[1], &tag_b, None);
+            });
+        };
+        let started = Instant::now();
+        loop {
+            harness.pass_with(1.0 / 60.0, both);
+            assert!(harness.resources().level_failure().is_none(), "{:?}", harness.resources().level_failure());
+            if harness.resources().level_settled() {
+                break;
+            }
+            assert!(started.elapsed() < SETTLE, "the two views never settled");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // One more pass, every pipeline built: both views' frames whole.
+        harness.pass_with(1.0 / 60.0, both);
+        let drawn = harness.resources().cache_sizes().expect("the caches");
+        println!("two tabs: {drawn:?}; views {} and {}", harness.resources().views_of(owner_a), harness.resources().views_of(owner_b));
+        assert_eq!((harness.resources().views_of(owner_a), harness.resources().views_of(owner_b)), (1, 1));
+        assert!(drawn.meshes > baseline.meshes && drawn.pipelines > baseline.pipelines && drawn.textures > baseline.textures);
+
+        // Close A: the app's per-frame pass finds it no longer open.
+        free_closed_tabs(&harness.ctx, |key| key == B);
+        harness.resources_mut().release_queued();
+        assert!(!holds_tab(&harness.ctx, A) && holds_tab(&harness.ctx, B));
+        assert_eq!(weak_a.strong_count(), 0, "the closed tab's level is still held");
+        assert_eq!(scene_a.strong_count(), 0, "the closed tab's scene is still held");
+        assert!(weak_b.strong_count() > 0 && scene_b.strong_count() > 0, "the control: the open tab keeps its level");
+        assert_eq!(harness.resources().views_of(owner_a), 0, "the closed tab's view is dropped");
+        assert_eq!(harness.resources().views_of(owner_b), 1, "the control: the open tab keeps its view");
+        let after_a = harness.resources().cache_sizes().expect("the caches");
+        println!("A closed: {after_a:?}");
+        assert!(after_a.meshes < drawn.meshes, "the closed tab's own meshes go");
+        assert!(after_a.meshes > baseline.meshes, "the control: the open tab's meshes stay");
+        // Same level, same camera: what both drew with (textures by tag,
+        // stages by source, pipelines by key) stays for the open tab; only
+        // what A's own load made (images keyed by their address) may go.
+        for (kind, left, before, base) in [
+            ("textures", after_a.textures, drawn.textures, baseline.textures),
+            ("stages", after_a.stages, drawn.stages, baseline.stages),
+            ("pipelines", after_a.pipelines, drawn.pipelines, baseline.pipelines),
+        ] {
+            assert!(left <= before && left > base, "{kind}: {left} left of {before} (baseline {base})");
+        }
+        // B draws on, making nothing again: all it uses was kept.
+        // In its own column, as before: the same view, the same size.
+        harness.pass_with(1.0 / 60.0, |ui| ui.columns(2, |columns| draw_panel(&mut columns[1], &tag_b, None)));
+        assert!(harness.resources().level_settled(), "the open tab draws whole at once");
+        assert_eq!(harness.resources().cache_sizes(), Some(after_a), "the open tab's resources were all kept");
+
+        // Close B too: back to a fresh renderer's caches.
+        free_closed_tabs(&harness.ctx, |_| false);
+        harness.resources_mut().release_queued();
+        assert_eq!(weak_b.strong_count(), 0, "the last tab's level is still held");
+        assert_eq!(scene_b.strong_count(), 0, "the last tab's scene is still held");
+        assert_eq!(harness.resources().view_count(), 0);
+        assert_eq!(harness.resources().cache_sizes(), Some(baseline), "the caches return to their baseline");
+        assert_eq!(harness.resources().pipelines_pending(), 0);
     }
 }

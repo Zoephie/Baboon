@@ -61,4 +61,8 @@ pub(crate) struct H4Features {
     /// block, at most four): those its materials read as theirs, the rest
     /// as white.
     pub change_color_count: u8,
+    /// Beside the preview's vertices: each one's raw `vertex color` red,
+    /// saturated, which Halo 4 writes as the position's w for every vertex
+    /// type (`next::games::halo4::object_frame::h4_vertex_alpha`).
+    pub vertex_alpha: Vec<f32>,
 }

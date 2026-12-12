@@ -18,7 +18,7 @@ use crate::app::model_preview::common::view::ViewFrame;
 use crate::app::model_preview::effects::EffectOnsets;
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::scene::bounds::{IDENTITY_TRANSFORM, cross, length, max_axis_scale, normalize, transform_point, transform_vector, translation};
+use crate::app::model_preview::next::scene::bounds::{IDENTITY_TRANSFORM, cross, dot, length, max_axis_scale, normalize, transform_point, transform_vector, translation};
 use crate::app::model_preview::next::games::halo3::atmosphere::{AtmosphereConstants, compute_scattering};
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use crate::app::model_preview::particles::{FieldWorld, ParticleCorner, ParticleDraw, ParticleField, ParticleLook, ParticleSystem, particle_exposure, SimFrame, SpriteShader, lod_amount};
@@ -182,6 +182,15 @@ pub struct ParticleSet {
     /// The ten lighting constants lit looks read (`ravi_constants` of the
     /// placement's probe; the GL preview's `gen3_lighting_constants`).
     pub lighting: [[f32; 4]; 10],
+    /// The placement's lighting sample's diffuse (blam-sim
+    /// `ObjectLight::diffuse`), for `tint from diffuse texture`; the default
+    /// sample's 0 where no level lights it.
+    pub diffuse: [f32; 3],
+    /// Halo 2: the placement's radiosity sample's lightmap and diffuse
+    /// colours (blam-sim `Halo2Radiosity`), which make the lit systems'
+    /// colour (`particles::h2_system_color`); the effect's initial grey
+    /// (`0x808080`, `sub_7CCFB0`) where no level lights it.
+    pub h2_radiosity: [[f32; 3]; 2],
     /// Reach's area screen effects' exposure stops.
     pub stops: f32,
     /// Where particles land, in the systems' space (`particle_ground`).
@@ -223,6 +232,66 @@ pub struct ParticleSet {
     time: f32,
 }
 
+/// The render camera a view's collision heap scores by
+/// (`particles::collision_heap`): its eye and forward, its vertical field of
+/// view (from the projection), and `field_of_view_scale` as the decorators
+/// take it (`camera_fov_scale`).
+pub(in crate::app::model_preview) fn heap_camera_of(view: &View) -> crate::app::model_preview::particles::collision_heap::HeapCamera {
+    let py = view.projection[1][1].abs();
+    crate::app::model_preview::particles::collision_heap::HeapCamera {
+        position: view.position,
+        forward: normalize(view.forward),
+        vertical_fov: if py > 0.0 { 2.0 * (1.0 / py).atan() } else { std::f32::consts::FRAC_PI_2 },
+        fov_scale: crate::app::model_preview::next::games::halo3::decorators::camera_fov_scale(view),
+    }
+}
+
+/// How long one lockstep frame is: the fields' pre-roll frame.
+pub const LOCKSTEP_FRAME: f32 = 1.0 / 60.0;
+
+/// Every set of a level view run to `time` together, a frame at a time,
+/// with `heap` (REACH-FX-AUDIT, Reach and Halo 4): each frame begins the
+/// heap (`frame_advance_all` flags last frame's picks and clears it), then
+/// steps every set one frame, so every collider's scores are in before the
+/// next frame picks. Sets not yet run together start a pre-roll short of
+/// `time` with no pre-roll of their own; sets already in step carry on from
+/// where they are (a time behind them starts them all again). `eye` picks
+/// the systems' level of detail as [`ParticleSet::advance_to`]'s does;
+/// `None` sees each set from its still eye ([`ParticleSet::advance_still`]),
+/// as the level's still picture is run. The heap scores from `view` either
+/// way.
+pub(in crate::app::model_preview) fn advance_sets_lockstep(sets: &mut [&mut ParticleSet], heap: &crate::app::model_preview::particles::collision_heap::CollisionHeap, time: f32, view: &View, eye: Option<[f32; 3]>) {
+    use crate::app::model_preview::particles::PRE_ROLL;
+    if sets.is_empty() {
+        return;
+    }
+    let camera = heap_camera_of(view);
+    let eye_of = |set: &ParticleSet| eye.unwrap_or_else(|| set.still_eye_point());
+    let together = sets.iter().all(|set| set.field.no_pre_roll && set.time <= time && set.time > time - PRE_ROLL && set.time == sets[0].time);
+    let mut now = if together {
+        sets[0].time
+    } else {
+        let start = time - PRE_ROLL;
+        for set in sets.iter_mut() {
+            set.field.no_pre_roll = true;
+            // A time behind where its field ran (or none run) starts it
+            // again, at `start`, with nothing stepped.
+            let eye = eye_of(set);
+            set.advance_to(start, eye);
+        }
+        start
+    };
+    while now < time {
+        let next = (now + LOCKSTEP_FRAME).min(time);
+        heap.begin_frame(camera);
+        for set in sets.iter_mut() {
+            let eye = eye_of(set);
+            set.advance_to(next, eye);
+        }
+        now = next;
+    }
+}
+
 impl ParticleSet {
     /// `systems` placed by `transform`, not yet run.
     pub(in crate::app::model_preview) fn new(name: String, systems: Vec<Arc<ParticleSystem>>, transform: [f32; 12]) -> Self {
@@ -235,6 +304,8 @@ impl ParticleSet {
             transform,
             object: None,
             lighting: [[0.0; 4]; 10],
+            diffuse: [0.0; 3],
+            h2_radiosity: [[0.5; 3]; 2],
             stops: 0.0,
             ground: 0.0,
             surface: None,
@@ -374,12 +445,36 @@ impl ParticleSet {
         self.time = time;
     }
 
+    /// The view just drawn (world space, `View::frustum`'s outward planes),
+    /// which the next advance's pulses read as `c_particle_emitter::submit`'s
+    /// visibility flags are read the frame after (`particles::sim`'s
+    /// `onscreen`); `None` forgets it (every location on the screen).
+    pub fn set_drawn_view(&mut self, planes: Option<&[[f32; 4]]>) {
+        self.field.seen = planes.map(|planes| planes.iter().map(|plane| local_plane(&self.transform, *plane)).collect());
+    }
+
+    /// The current performance throttle's particle terms (`ParticleThrottle`).
+    pub fn set_throttle(&mut self, throttle: crate::app::model_preview::particles::ParticleThrottle) {
+        self.field.throttle = throttle;
+    }
+
+    /// The observer's field-of-view scale for the LOD distance
+    /// (`FieldOfViewScale`), from the view the next advance runs for.
+    pub fn set_field_of_view(&mut self, scale: crate::app::model_preview::particles::FieldOfViewScale) {
+        self.field.field_of_view = scale;
+    }
+
     /// Run everything to `time` seen from `still_eye` off its place (whole
     /// detail for unset LODs).
     pub fn advance_still(&mut self, time: f32) {
-        let origin = self.origin();
-        let eye = std::array::from_fn(|k| origin[k] + self.still_eye[k]);
+        let eye = self.still_eye_point();
         self.advance_to(time, eye);
+    }
+
+    /// The world point [`Self::advance_still`] sees it from.
+    pub(in crate::app::model_preview) fn still_eye_point(&self) -> [f32; 3] {
+        let origin = self.origin();
+        std::array::from_fn(|k| origin[k] + self.still_eye[k])
     }
 
     /// Where system `index` sorts from in the world, and its sort offset:
@@ -426,8 +521,18 @@ impl ParticleSet {
             }
             let values = self.values.get(&system.object);
             let onset = self.onsets.of(system.object, system.scale_name(), values, self.time);
-            let draw = ParticleDraw { values, bones, view: &local, lighting: &self.lighting, time: self.time, onset, stops: self.stops };
+            let draw = ParticleDraw { values, bones, view: &local, lighting: &self.lighting, time: self.time, onset, stops: self.stops, diffuse: self.diffuse };
             let mut corners = self.field.vertices(index, system, draw);
+            // Halo 2's lit particles (`add_particle`): twice the system's
+            // colour, clamped.
+            if system.look.h2_lighting.iter().any(|&on| on) {
+                let tint = crate::app::model_preview::particles::h2_system_color(system.look.h2_lighting, self.h2_radiosity[0], self.h2_radiosity[1]);
+                for corner in &mut corners {
+                    for k in 0..3 {
+                        corner.color[k] = (corner.color[k] * 2.0 * tint[k]).clamp(0.0, 1.0);
+                    }
+                }
+            }
             // The sort distance is the local one scaled back to the world's
             // (a placement turns and scales uniformly).
             let distance = self.field.distance(index, system, bones, &local) * if identity { 1.0 } else { scale };
@@ -476,6 +581,88 @@ impl ParticleSet {
     }
 }
 
+/// The particle terms of a level's current performance throttle, as
+/// `c_performance_throttles::update_current_performance_throttles` picks it
+/// for one view (Ares `rasterizer_performance_throttles.cpp:127`; Halo 4 MCC
+/// tag_test `sub_1408883E0`): entry 0 of the scenario's `performance
+/// throttles`, else of `globals\globals`' rasterizer globals' `default
+/// performance throttles`, else the built-in entry 0 (Halo 3: flags 0, scale
+/// 1, Ares `m_default_throttles[0]`; Halo 4: the same, MCC 0x142492EB0: so
+/// [`ParticleThrottle::NONE`]; Reach's built-in table not read, taken as
+/// the same). Halo 4's `disable particles continue offscreen` is read where
+/// the layout has it.
+///
+/// The scale is MCC's ([`mcc_effect_lod_distance_scale`]) for `game`.
+pub fn level_particle_throttle(reader: &crate::app::model_preview::load::TagReader, scenario: &str, game: crate::core::game::GameId) -> crate::app::model_preview::particles::ParticleThrottle {
+    use crate::app::model_preview::common::fields::{elements, has_flag};
+    use crate::app::model_preview::particles::ParticleThrottle;
+    let Some(tag) = level_throttles_tag(reader, scenario) else { return ParticleThrottle::NONE };
+    let Some(first) = elements(tag.root(), "Performance Throttles").into_iter().next() else { return ParticleThrottle::NONE };
+    let scale = mcc_effect_lod_distance_scale(game, first.read_real("effect lod distance scale").unwrap_or(1.0));
+    ParticleThrottle::of(scale, has_flag(first, "flags", "disable particles continue offscreen"))
+}
+
+/// MCC's video setting the effect LOD scale is drawn at: 2, the default
+/// (Halo 3 `0x182D3A24C`, Reach `0x1829F5908`: `0x02020202`) and highest.
+pub const MCC_EFFECTS_SETTING: u8 = 2;
+
+/// The throttle's `effect lod distance scale` as MCC draws it: Halo 3 MCC
+/// (`performance_throttles_apply_video_settings_mcc` `0x1800D862C`, field
+/// +12) and Reach MCC (`sub_18003AEF8`, +12) multiply it by 0.5, 1 or 3 for
+/// setting 0, 1 or 2 and keep it in [0, 8]: the tags' 1 is 3, so particle
+/// LOD distances reach 3 times as far. ODST and Halo 4: as the tag holds it
+/// (their MCC game DLLs are not on hand; Halo 4's tag_test copies the
+/// throttle unchanged, `sub_1408883E0`).
+pub fn mcc_effect_lod_distance_scale(game: crate::core::game::GameId, tag: f32) -> f32 {
+    use crate::core::game::GameId;
+    match game {
+        GameId::Halo3 | GameId::HaloReach => {
+            let f = match MCC_EFFECTS_SETTING {
+                0 => 0.5,
+                2 => 3.0,
+                _ => 1.0,
+            };
+            (tag * f).max(0.0).min(8.0)
+        }
+        _ => tag,
+    }
+}
+
+/// The level's `performance_throttles` tag as
+/// `update_current_performance_throttles` finds it: the scenario's
+/// `performance throttles`, else `globals\globals`' rasterizer globals'
+/// `default performance throttles` ([`level_particle_throttle`]).
+pub fn level_throttles_tag(reader: &crate::app::model_preview::load::TagReader, scenario: &str) -> Option<std::sync::Arc<blam_tags::TagFile>> {
+    let tag_at = |path: Option<String>| path.filter(|path| !path.is_empty()).and_then(|path| reader.load(&path, "performance_throttles", *b"perf").ok());
+    let from_scenario = reader.load(scenario, "scenario", *b"scnr").ok().and_then(|tag| tag.root().read_tag_ref_path("performance throttles"));
+    tag_at(from_scenario).or_else(|| {
+        let globals = reader.load("globals\\globals", "globals", *b"matg").ok()?;
+        let rasterizer = globals.root().read_tag_ref_path("rasterizer_globals_ref").filter(|path| !path.is_empty())?;
+        let rasterizer = reader.load(&rasterizer, "rasterizer_globals", *b"rasg").ok()?;
+        tag_at(rasterizer.root().read_tag_ref_path("default performance throttles"))
+    })
+}
+
+/// A real of the level's current throttle (entry 0, one view), as the tag
+/// holds it (before MCC's video settings); `None` with no throttle tag.
+pub fn level_throttle_real(reader: &crate::app::model_preview::load::TagReader, scenario: &str, field: &str) -> Option<f32> {
+    let tag = level_throttles_tag(reader, scenario)?;
+    let first = crate::app::model_preview::common::fields::elements(tag.root(), "Performance Throttles").into_iter().next()?;
+    first.read_real(field)
+}
+
+/// A world plane `(n, d)` (`n·p − d`, outward) in the space `transform`
+/// carries into the world: `(Aᵀn, d − n·t)` over `|Aᵀn|`, so distances come
+/// out in that space's units.
+fn local_plane(transform: &[f32; 12], plane: [f32; 4]) -> [f32; 4] {
+    let n = [plane[0], plane[1], plane[2]];
+    let column = |c: usize| [transform[3 * c], transform[3 * c + 1], transform[3 * c + 2]];
+    let local = [dot(column(0), n), dot(column(1), n), dot(column(2), n)];
+    let size = length(local).max(1e-12);
+    let d = plane[3] - dot(n, [transform[9], transform[10], transform[11]]);
+    [local[0] / size, local[1] / size, local[2] / size, d / size]
+}
+
 /// `corner` carried from the systems' space to the world by `transform`:
 /// its place, its distortion sides (at scale) and its normal (unit length).
 fn place_corner(transform: &[f32; 12], corner: &mut ParticleCorner) {
@@ -491,6 +678,67 @@ fn place_corner(transform: &[f32; 12], corner: &mut ParticleCorner) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With the Reach and Halo 3 kits: a level's throttle is entry 0 of its
+    /// scenario's `performance throttles` (`level_particle_throttle`).
+    /// Reach's ff45_corvette sets `effect lod distance scale` 0.9, so its
+    /// LOD distances read 1/0.9 as far; riverworld's entry 0 is 1, as is the
+    /// rasterizer globals' default a scenario without one falls back to (the
+    /// controls: a different answer from the same reader).
+    #[test]
+    fn a_levels_particle_throttle_is_its_scenarios_first_entry() {
+        use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
+        use crate::app::model_preview::load::TagReader;
+        use crate::app::model_preview::particles::ParticleThrottle;
+        use crate::core::game::GameId;
+        if let Some(root) = kit_root(GameId::HaloReach) {
+            let source = kit_source_at(&root, GameId::HaloReach);
+            let reader = TagReader::new(&source);
+            let corvette = level_particle_throttle(&reader, "levels\\firefight\\ff45_corvette\\ff45_corvette", GameId::HaloReach);
+            assert!((corvette.lod_distance_scale - 1.0 / (0.9 * 3.0)).abs() < 1e-4, "{corvette:?}");
+            assert!(!corvette.continue_offscreen_disabled, "Reach's throttles have no such flag");
+            assert_eq!(level_particle_throttle(&reader, "levels\\no_such\\level", GameId::HaloReach), ParticleThrottle::of(3.0, false), "the control: the rasterizer default's entry 0, at MCC's 3");
+        }
+        if let Some(root) = kit_root(GameId::Halo3) {
+            let source = kit_source_at(&root, GameId::Halo3);
+            let reader = TagReader::new(&source);
+            assert_eq!(level_particle_throttle(&reader, "levels\\multi\\riverworld\\riverworld", GameId::Halo3), ParticleThrottle::of(3.0, false), "riverworld's entry 0 is 1, MCC's 3");
+        }
+    }
+
+    /// With the Reach kit: the level throttle's reals are the scenario's
+    /// own entry 0. m05 sets `decorator fade dist scale` 7 (MCC: ×3 into
+    /// [0, 8] = 8), m70 0.95; the control: a scenario without one falls back
+    /// to the rasterizer globals' default (1).
+    #[test]
+    fn a_levels_throttle_reals_are_its_scenarios() {
+        use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
+        use crate::app::model_preview::load::TagReader;
+        use crate::app::model_preview::next::games::reach::decorators::{MCC_VIDEO_SETTING, mcc_decorator_throttle};
+        use crate::core::game::GameId;
+        let Some(root) = kit_root(GameId::HaloReach) else { return };
+        let source = kit_source_at(&root, GameId::HaloReach);
+        let reader = TagReader::new(&source);
+        let field = "decorator fade dist scale";
+        assert_eq!(level_throttle_real(&reader, "levels\\solo\\m05\\m05", field), Some(7.0));
+        assert_eq!(mcc_decorator_throttle(7.0, MCC_VIDEO_SETTING), 8.0);
+        assert_eq!(level_throttle_real(&reader, "levels\\solo\\m70\\m70", field), Some(0.95));
+        assert_eq!(level_throttle_real(&reader, "levels\\no_such\\level", field), Some(1.0), "the control: the default throttle");
+    }
+
+    /// MCC's effect LOD scale: Halo 3's and Reach's tag 1 is 3 at the
+    /// default setting, 4 clamps to 8, 0 stays 0; the controls: Halo 4 and
+    /// ODST keep the tag's, and setting 1 would too.
+    #[test]
+    fn the_effect_lod_scale_is_mccs() {
+        use crate::core::game::GameId;
+        assert_eq!(mcc_effect_lod_distance_scale(GameId::Halo3, 1.0), 3.0);
+        assert_eq!(mcc_effect_lod_distance_scale(GameId::HaloReach, 0.9), 0.9 * 3.0);
+        assert_eq!(mcc_effect_lod_distance_scale(GameId::HaloReach, 4.0), 8.0);
+        assert_eq!(mcc_effect_lod_distance_scale(GameId::Halo3, 0.0), 0.0);
+        assert_eq!(mcc_effect_lod_distance_scale(GameId::Halo4, 0.5), 0.5, "control: Halo 4 unscaled");
+        assert_eq!(mcc_effect_lod_distance_scale(GameId::Halo3Odst, 1.0), 1.0, "control: ODST unscaled");
+    }
 
     /// A Halo 3 look's corners, built at the object preview's fixed exposure,
     /// stand at the view's in a level: an `add_src_times_srcalpha` spark at

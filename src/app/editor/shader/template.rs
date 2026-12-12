@@ -75,6 +75,24 @@ pub(in crate::app) type ShaderTemplateCache = HashMap<String, Option<Arc<LoadedT
 /// shaders its unsaved values; the grid does the same through this.
 pub(in crate::app) trait OpenTags {
     fn open_tag(&self, group_tag: u32, path: &str) -> Option<&TagFile>;
+
+    /// The open document of the tag with file `extension` (its group's name)
+    /// at `path`, with its key and stamps: for an editor that writes into
+    /// another open document (the scenario view's resource tags). `None`
+    /// where the tags are not this kind of source, or the tag is not open.
+    fn open_document(&self, _extension: &str, _path: &str) -> Option<OpenDocument<'_>> {
+        None
+    }
+}
+
+/// One open document, as [`OpenTags::open_document`] finds it.
+pub(in crate::app) struct OpenDocument<'a> {
+    /// The kit's key for it (`EditorCommand::ApplyPopupOps`' `tag_key`).
+    pub(in crate::app) key: String,
+    pub(in crate::app) tag: &'a TagFile,
+    /// `(id, edit revision)`, as `FieldEditContext::document_revision`.
+    pub(in crate::app) revision: (u64, u64),
+    pub(in crate::app) layout: crate::core::document::LayoutStamp,
 }
 
 /// A loose kit's open documents, found by reference as the browser keys them.
@@ -83,16 +101,29 @@ pub(in crate::app) struct OpenDocuments<'a> {
     pub(in crate::app) root: &'a Path,
 }
 
-impl OpenTags for OpenDocuments<'_> {
-    fn open_tag(&self, group_tag: u32, path: &str) -> Option<&TagFile> {
-        let extension = blam_tags::paths::group_tag_to_extension(group_tag)?;
+impl OpenDocuments<'_> {
+    /// The key a tab opened by reference has for the file `path`.`extension`.
+    fn key_of(&self, extension: &str, path: &str) -> Option<String> {
         let file = blam_tags::paths::resolve_tag_path(self.root, path, extension);
         if !file.exists() {
             return None;
         }
         // Keyed as the scan spells the file, as a tab opened by reference is.
         let file = crate::core::source::path_spelled_on_disk(self.root, &file);
-        self.documents.get(&file_entry_key(&file)).map(|document| document.tag())
+        Some(file_entry_key(&file))
+    }
+}
+
+impl OpenTags for OpenDocuments<'_> {
+    fn open_tag(&self, group_tag: u32, path: &str) -> Option<&TagFile> {
+        let extension = blam_tags::paths::group_tag_to_extension(group_tag)?;
+        self.documents.get(&self.key_of(extension, path)?).map(|document| document.tag())
+    }
+
+    fn open_document(&self, extension: &str, path: &str) -> Option<OpenDocument<'_>> {
+        let key = self.key_of(extension, path)?;
+        let document = self.documents.get(&key)?;
+        Some(OpenDocument { revision: (document.id, document.dirty.revision()), layout: document.layout_stamp(), tag: document.tag(), key })
     }
 }
 

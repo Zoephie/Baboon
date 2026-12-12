@@ -17,8 +17,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Whether a played event effect on `geometry_id` still needs frames: what
-/// the slot drawing it found when its last frame stepped the effects.
+/// the slot drawing it found when its last frame stepped the effects; under
+/// wgpu, what the object view's simulations found
+/// (`next::games::halo_ce::object_sprites::events_running`).
 pub(in crate::app::model_preview) fn ce_events_running(geometry_id: u64) -> bool {
+    #[cfg(feature = "wgpu-preview")]
+    if crate::app::model_preview::next::games::halo_ce::object_sprites::events_running(geometry_id) {
+        return true;
+    }
     crate::app::model_preview::renderer::model_gl_ce_events_running(geometry_id)
 }
 

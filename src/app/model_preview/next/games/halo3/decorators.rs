@@ -237,6 +237,16 @@ pub fn decorator_distance_scale(view: &View) -> f32 {
     mcc_decorator_throttle(DECORATOR_TAG_THROTTLE, MCC_DECORATOR_QUALITY) / camera_fov_scale(view) * res
 }
 
+/// ODST's decorator throttle over Halo 3's: the tags' 1 (atlas_tag_test's
+/// `performance_throttles_update` `0x14092DB30` calls the video-settings
+/// scale `sub_140345B10` only when `sub_14014E0F0`, which returns 0,
+/// agrees; the user: ODST follows atlas_tag_test) over MCC Halo 3's 8.
+/// [`decorator_distance_scale`] carries Halo 3's throttle, so ODST's start
+/// and end fades are multiplied by this (the same products).
+pub fn odst_fade_ratio() -> f32 {
+    DECORATOR_TAG_THROTTLE / mcc_decorator_throttle(DECORATOR_TAG_THROTTLE, MCC_DECORATOR_QUALITY)
+}
+
 /// The distance from the eye past which `render_decorators` skips a group
 /// whose sphere has `radius`: `(1 − early cull)(scaled end + radius)`.
 pub fn decorator_cull_distance(view: &View, end_fade: f32, radius: f32, early_cull: f32) -> f32 {
@@ -453,7 +463,12 @@ pub fn halo3_decorators(
                     continue;
                 }
                 let mut material = ExplicitMaterial::sharing(&template);
-                material.lod = Some((definition.start_fade, definition.end_fade));
+                // ODST draws at the tag's throttle (atlas_tag_test never
+                // runs the video-settings scale), Halo 3 at MCC's 8: the
+                // view's scale `S` carries Halo 3's, so ODST's fades are
+                // taken in by the ratio ([`odst_fade_ratio`]).
+                let k = if odst { odst_fade_ratio() } else { 1.0 };
+                material.lod = Some((definition.start_fade * k, definition.end_fade * k));
                 let material = Arc::new(material);
                 let n = model.geometry.subpart_indices.first().map_or(0, Vec::len) as f32;
                 let sun = sun(*bsp_index, cluster as u16).unwrap_or(([0.0, 0.0, 1.0], [0.0; 3]));
@@ -478,7 +493,7 @@ pub fn halo3_decorators(
                     },
                 });
                 // Culled past `(1 − early cull)(scaled end + radius)`, per view.
-                let cull = DistanceFade::Halo3Decorator { end: definition.end_fade, radius: r, early_cull: definition.early_cull };
+                let cull = DistanceFade::Halo3Decorator { end: definition.end_fade * k, radius: r, early_cull: definition.early_cull };
                 scene.instances.push(Instance {
                     mesh,
                     transform: IDENTITY_TRANSFORM,
@@ -762,6 +777,10 @@ mod tests {
     fn decorator_distances_follow_mccs_scale() {
         use crate::app::model_preview::next::scene::bounds::BoundingSphere;
         assert_eq!(mcc_decorator_throttle(1.0, 2), 8.0, "3 · 3 clamped to 8");
+        // ODST draws at the tag's 1: its fades taken in by 1/8, so a set
+        // ending at 12 culls where Halo 3's ending at 1.5 would.
+        assert_eq!(odst_fade_ratio(), 0.125);
+        assert_ne!(odst_fade_ratio(), 1.0, "control: not Halo 3's");
         assert_eq!(mcc_decorator_throttle(1.0, 1), 1.0, "the control: setting 1 keeps the tag's");
         assert_eq!(mcc_decorator_throttle(1.0, 0), 0.25);
         assert_eq!(mcc_decorator_throttle(0.5, 2), 4.5);

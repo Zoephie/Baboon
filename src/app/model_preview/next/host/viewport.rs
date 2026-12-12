@@ -175,6 +175,7 @@ pub fn draw_viewport(ui: &mut egui::Ui, rect: egui::Rect, tag_key: &str) {
         uniforms: camera.uniforms(rect.width() / rect.height().max(1.0)),
         frame_nr: ui.ctx().cumulative_frame_nr(),
         level: None,
+        owner: Some(super::state::tab_owner(ui.ctx(), tag_key)),
     };
     ui.painter().add(paint_callback(rect, call));
 }
@@ -186,8 +187,8 @@ pub fn level_response(ui: &mut egui::Ui, rect: egui::Rect, tag_key: &str) -> egu
 }
 
 /// Paint `scene` as `visible` from `camera` into `rect` (route A), as view
-/// `view`, in the debug frame's `colour`.
-pub fn add_level_callback(ui: &egui::Ui, rect: egui::Rect, view: u64, level: LevelFrame) {
+/// `view` of the tab `owner` (`state::tab_owner`), in the debug frame's `colour`.
+pub fn add_level_callback(ui: &egui::Ui, rect: egui::Rect, view: u64, owner: Option<u64>, level: LevelFrame) {
     let call = ViewCallback {
         view,
         size_px: size_px(ui, rect),
@@ -195,6 +196,7 @@ pub fn add_level_callback(ui: &egui::Ui, rect: egui::Rect, view: u64, level: Lev
         uniforms: OrbitCamera::default().uniforms(rect.width() / rect.height().max(1.0)),
         frame_nr: ui.ctx().cumulative_frame_nr(),
         level: Some(level),
+        owner,
     };
     ui.painter().add(paint_callback(rect, call));
 }

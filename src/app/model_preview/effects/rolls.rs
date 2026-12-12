@@ -11,11 +11,20 @@
 //! `effect_get_next_event_index` considers it), `event_create_particle_systems`'
 //! seed for each system it asks for (each allowed one, on the first pass of an
 //! event, or every pass under `do not re-use parts`, `running_already`), and
-//! `event_generate_parts`' draws (a beam's, contrail's or light volume's
-//! location seed and an `offset origin away from geometry` radius, each
-//! location). The effect's seed is its `fixed random seed`, else
-//! `local_random` at its making: the preview takes the path's seed for that
-//! ([`super::effect_seed`]).
+//! `event_generate_parts`' draws: an `offset origin away from geometry`
+//! radius each pass, and for a beam, contrail or light volume, while the
+//! event has not run already, its location's velocity (a speed, a cone
+//! fraction and, where the cone is not 0, a direction: `effect_part_random_
+//! translational_velocity`) then its seed (`event_request_*_system_location`,
+//! Ares `effects.cpp:5017`; Reach's 0x82EB6A30 alike), each location. The
+//! effect's seed is its `fixed random seed`, else `local_random` at its
+//! making: the preview takes the path's seed for that ([`super::effect_seed`]).
+//!
+//! An effect that must be deterministic (Reach: one with a damage, object,
+//! light or character part, `ParticleRules::deterministic_parts`) draws its
+//! delays, durations, skips and offset radii from the game's global seed
+//! instead (`effect_seed(true, …)`), which the preview stands in for with a
+//! stream of its own ([`Rolls::with_global_timing`]).
 //!
 //! Sequential events run one after another (looping from `loop start event`,
 //! 0 when none, as `effect_new_looping`'s effects all loop); parallel ones
@@ -40,8 +49,11 @@ pub(in crate::app::model_preview) struct EventDraws {
     /// The systems that draw a seed: allowed by environment, disposition
     /// and camera, in block order, by their index in the event's block.
     pub(in crate::app::model_preview) systems: Vec<usize>,
-    /// Draws its parts make each pass.
+    /// Draws its parts make each pass (offset-origin radii).
     pub(in crate::app::model_preview) part_draws: usize,
+    /// Draws its beams', contrails' and light volumes' locations make while
+    /// the event has not run already (velocity, then seed).
+    pub(in crate::app::model_preview) location_draws: usize,
 }
 
 /// One pass of one event: it starts its delay at `start`.
@@ -63,9 +75,19 @@ impl RolledPass {
     }
 }
 
+impl RollState {
+    /// Where the "potentially deterministic" draws come from.
+    fn timing(&mut self) -> &mut Random {
+        self.timing.as_mut().unwrap_or(&mut self.random)
+    }
+}
+
 #[derive(Debug)]
 struct RollState {
     random: Random,
+    /// The global seed's stand-in, for an effect that must be
+    /// deterministic: its timing draws ([`Rolls::with_global_timing`]).
+    timing: Option<Random>,
     passes: Vec<RolledPass>,
     /// Per event, the seed each of its systems drew on its first pass.
     system_seeds: Vec<Vec<(usize, u32)>>,
@@ -122,6 +144,7 @@ impl Rolls {
             origin,
             state: Mutex::new(RollState {
                 random: Random(seed),
+                timing: None,
                 passes: Vec::new(),
                 system_seeds: vec![Vec::new(); count],
                 last: None,
@@ -130,6 +153,15 @@ impl Rolls {
                 done: count == 0,
             }),
         }
+    }
+
+    /// The same, its timing draws (delays, durations, skips, offset radii)
+    /// made from `global` rather than the effect's seed: an effect that must
+    /// be deterministic (module doc). `global` stands in for the game's
+    /// global seed, which a still cannot know.
+    pub(in crate::app::model_preview) fn with_global_timing(self, global: u32) -> Self {
+        self.lock().timing = Some(Random(global));
+        self
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, RollState> {
@@ -232,15 +264,22 @@ impl Rolls {
     /// its systems' seeds where it has not run already, its parts'.
     fn enter_duration(&self, state: &mut RollState, event: usize) -> f32 {
         let draws = &self.events[event];
-        let duration = roll(&mut state.random, draws.duration);
-        if !state.running_already[event] {
+        let duration = roll(state.timing(), draws.duration);
+        let first = !state.running_already[event];
+        if first {
             let seeds: Vec<(usize, u32)> = draws.systems.iter().map(|&system| (system, system_seed(&mut state.random))).collect();
             if state.system_seeds[event].is_empty() {
                 state.system_seeds[event] = seeds;
             }
         }
+        // `event_generate_parts`, before the event is marked as run.
         for _ in 0..draws.part_draws {
-            state.random.next();
+            state.timing().next();
+        }
+        if first {
+            for _ in 0..draws.location_draws {
+                state.random.next();
+            }
         }
         if self.reuse_parts {
             state.running_already[event] = true;
@@ -269,7 +308,7 @@ impl Rolls {
                 break None;
             }
             let skip = self.events[candidate].skip;
-            if skip > 0.0 && state.random.range(0.0, 1.0) < skip {
+            if skip > 0.0 && state.timing().range(0.0, 1.0) < skip {
                 next = Some(candidate);
                 continue;
             }
@@ -284,7 +323,7 @@ impl Rolls {
             state.running_already[event] = false;
         }
         state.last = Some(event);
-        let delay = roll(&mut state.random, self.events[event].delay);
+        let delay = roll(state.timing(), self.events[event].delay);
         let duration = self.enter_duration(state, event);
         let start = state.next_start;
         state.passes.push(RolledPass { event, start, delay, duration });
@@ -302,7 +341,7 @@ impl Rolls {
         let mut delays = vec![0.0f32; count];
         let mut durations = vec![None; count];
         for event in 0..count {
-            delays[event] = roll(&mut state.random, self.events[event].delay);
+            delays[event] = roll(state.timing(), self.events[event].delay);
             if delays[event] == 0.0 {
                 durations[event] = Some(self.enter_duration(state, event));
             }
@@ -332,7 +371,7 @@ mod tests {
     use super::*;
 
     fn fixed(delay: f32, duration: f32) -> EventDraws {
-        EventDraws { delay: [delay; 2], duration: [duration; 2], skip: 0.0, systems: Vec::new(), part_draws: 0 }
+        EventDraws { delay: [delay; 2], duration: [duration; 2], skip: 0.0, systems: Vec::new(), part_draws: 0, location_draws: 0 }
     }
 
     /// Fixed bounds draw nothing: the passes are the tag's, one after
@@ -355,13 +394,54 @@ mod tests {
         assert!(a.iter().all(|pass| (0.2..=2.5).contains(&pass.duration)));
     }
 
+    /// REACH-FX-AUDIT: a beam's, contrail's or light volume's location draws
+    /// (velocity, then seed) come only while its event has not run already
+    /// (`event_request_*_system_location`), after the systems' seeds. A
+    /// single looping event runs already after its first pass, so its second
+    /// duration follows the first and the three location draws directly.
+    /// Control: offset radii (`part_draws`) draw every pass, so the same
+    /// three draws come before the second duration too.
+    #[test]
+    fn location_draws_come_only_on_an_events_first_pass() {
+        let event = |part_draws, location_draws| EventDraws { duration: [0.5, 2.0], part_draws, location_draws, ..fixed(0.0, 0.0) };
+        let first_only = Rolls::new(5, vec![event(0, 3)], false, 0, true, true, 0.0).passes_to(10.0);
+        let mut expected = Random(5);
+        assert_eq!(first_only[0].duration, expected.range(0.5, 2.0));
+        (0..3).for_each(|_| { expected.next(); });
+        assert_eq!(first_only[1].duration, expected.range(0.5, 2.0), "after the first pass's location draws");
+        assert_eq!(first_only[2].duration, expected.range(0.5, 2.0), "the event ran already: no location draws");
+        let every = Rolls::new(5, vec![event(3, 0)], false, 0, true, true, 0.0).passes_to(10.0);
+        assert_eq!(every[1].duration, first_only[1].duration);
+        assert_ne!(every[2].duration, first_only[2].duration, "the control: offset radii draw every pass");
+        let unreused = Rolls::new(5, vec![event(0, 3)], false, 0, true, false, 0.0).passes_to(10.0);
+        assert_eq!(unreused[2].duration, every[2].duration, "`do not re-use parts`: every pass is a first pass");
+    }
+
+    /// REACH-FX-AUDIT: an effect that must be deterministic draws its times
+    /// from the global seed's stand-in and leaves its own seed to its systems,
+    /// so its first system's seed is the effect seed's first draw. Control:
+    /// otherwise the duration draws first and the seed is the second draw.
+    #[test]
+    fn a_deterministic_effects_times_leave_its_own_seed_to_its_systems() {
+        let event = EventDraws { duration: [0.5, 2.0], systems: vec![0], ..fixed(0.0, 0.0) };
+        let global = Rolls::new(11, vec![event.clone()], false, 0, true, true, 0.0).with_global_timing(99);
+        let passes = global.passes_to(5.0);
+        assert_eq!(passes[0].duration, Random(99).range(0.5, 2.0), "the duration from the global stream");
+        assert_eq!(global.system_seed(0, 0), Some(system_seed(&mut Random(11))), "the system's seed is the effect's first draw");
+        let own = Rolls::new(11, vec![event], false, 0, true, true, 0.0);
+        let mut expected = Random(11);
+        assert_eq!(own.passes_to(5.0)[0].duration, expected.range(0.5, 2.0));
+        assert_eq!(own.system_seed(0, 0), Some(system_seed(&mut expected)), "the control: the seed after the duration");
+        assert_ne!(own.system_seed(0, 0), global.system_seed(0, 0));
+    }
+
     /// On its first pass an event draws its systems' seeds after its delay
     /// and duration; a single looping event runs already after it, so later
     /// passes draw none (a restart). Control: a sequence of two events makes
     /// each new block index draw again.
     #[test]
     fn systems_draw_on_an_events_first_pass_after_its_times() {
-        let event = EventDraws { delay: [0.0, 1.0], duration: [1.0, 2.0], skip: 0.0, systems: vec![0, 2], part_draws: 0 };
+        let event = EventDraws { delay: [0.0, 1.0], duration: [1.0, 2.0], skip: 0.0, systems: vec![0, 2], part_draws: 0, location_draws: 0 };
         let rolls = Rolls::new(3, vec![event.clone()], false, 0, true, true, 0.0);
         let passes = rolls.passes_to(20.0);
         let mut expected = Random(3);

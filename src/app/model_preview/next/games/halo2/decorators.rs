@@ -604,7 +604,7 @@ impl DecoratorMaterials<'_> {
                 index_count: range.end - range.start,
                 material,
                 kind: if transparent { PartKind::Transparent } else { PartKind::Opaque },
-                sort: transparent.then_some(SortPoint { position: sort, farther: 0.0 }),
+                sort: transparent.then_some(SortPoint { position: sort, farther: 0.0, plane: None }),
             });
         }
         out
@@ -654,6 +654,174 @@ fn run_parts(materials: &mut DecoratorMaterials<'_>, run: Option<((usize, usize)
     materials.parts(scene, shader, class_slot(kind), fade_row(perm.fade), start..end, sort, notes)
 }
 
+/// One placement as the per-set build takes it: its record, its colour
+/// (`decorator_placement_colors`), and for a model its position and c203
+/// row (the level decodes both from its cache record; a set opened on its
+/// own gives the GL preview's).
+#[derive(Debug, Clone, Copy)]
+pub(in crate::app::model_preview) struct SetPlacement {
+    pub record: Record,
+    pub colour: [f32; 3],
+    pub model: Option<([f32; 3], [f32; 4])>,
+}
+
+/// Where a run of one set's placements stands: the set's palette index,
+/// its cluster and octree leaf, the octree's least corner (which the
+/// records' cells count from) and the leaf's centre less it.
+pub(in crate::app::model_preview) struct SetAt {
+    pub set_index: u8,
+    pub cluster: u16,
+    pub cell: u16,
+    pub root: [f32; 3],
+    pub local_centre: [f32; 3],
+}
+
+/// One set's placements as meshes, materials (pushed into `scene`) and
+/// instances (module doc): each model placement one draw of its
+/// permutation's model, the quads and decals of the run one mesh.
+#[allow(clippy::too_many_arguments)]
+fn set_drawables(at: &SetAt, entry: &mut SetEntry, mut placed: Vec<SetPlacement>, materials: &mut DecoratorMaterials<'_>, model_meshes: &mut HashMap<(u8, usize, usize), Option<usize>>, scene: &mut Vec<MaterialEntry>, out: &mut DecoratorDrawables, notes: &mut Vec<String>) {
+    let SetAt { set_index, cluster, cell, root, local_centre } = *at;
+    placed.sort_by_key(|p| (p.record.class, p.record.permutation));
+    let mut quad_bytes = Vec::new();
+    let mut quad_indices: Vec<u32> = Vec::new();
+    let mut quad_parts: Vec<MeshPart> = Vec::new();
+    let mut quad_points: Vec<[f32; 3]> = Vec::new();
+    let mut run: Option<((usize, usize), u32)> = None;
+    for p in &placed {
+        let (class, permutation) = (p.record.class, p.record.permutation);
+        let Some(class_entry) = entry.set.classes.get(class) else { continue };
+        let Some(kind) = class_entry.kind else { continue };
+        let Some(perm) = class_entry.permutations.get(permutation) else { continue };
+        if perm.shader.is_none_or(|s| s >= entry.set.shaders.len()) {
+            continue;
+        }
+        let colour = p.colour;
+        if kind == ClassKind::Model {
+            // One draw per placement, its rows its own.
+            let Some((position, light)) = p.model else { continue };
+            let key = (set_index, class, permutation);
+            let mesh = match model_meshes.get(&key) {
+                Some(mesh) => *mesh,
+                None => {
+                    let shader = &entry.set.shaders[perm.shader.unwrap_or(0)];
+                    let parts = materials.parts(scene, shader, DecoratorSlot::Rigid, fade_row(perm.fade), 0..0, [0.0; 3], notes);
+                    let mesh = if parts.is_empty() {
+                        None
+                    } else {
+                        model_mesh(&entry.set, perm.index, parts).map(|desc| {
+                            out.meshes.push(desc);
+                            out.meshes.len() - 1
+                        })
+                    };
+                    model_meshes.insert(key, mesh);
+                    mesh
+                }
+            };
+            let Some(mesh) = mesh else { continue };
+            let scale = p.record.scale(perm.scale);
+            let transform = model_transform(&p.record, perm.align_to_normal, scale, position);
+            let [r, g, b] = colour;
+            out.instances.push(DecoratorInstanceDesc { mesh, transform, cluster, cell, rows: Some([light, [r, g, b, 1.0]]) });
+            out.drawn += 1;
+            continue;
+        }
+        // A quad or decal: the GL preview's bake of this one record.
+        if run.is_none_or(|(key, _)| key != (class, permutation)) {
+            let end = quad_indices.len() as u32;
+            quad_parts.extend(run_parts(materials, run.take(), end, entry, scene, local_centre, notes));
+            run = Some(((class, permutation), quad_indices.len() as u32));
+        }
+        entry.set.records = vec![p.record];
+        let baked = bake_halo_2(&entry.set, 1.0);
+        if baked.vertices.len() != baked.decorator_stream.len() {
+            continue;
+        }
+        let base = (quad_bytes.len() / DECORATOR_STRIDE as usize) as u32;
+        let packed = vertex_colour(colour);
+        for (v, s) in baked.vertices.iter().zip(&baked.decorator_stream) {
+            DecoratorVertex { position: s.origin, normal: v.normal, texcoord: v.texcoord, tangent: v.tangent, binormal: v.binormal, color: packed, offset: s.offset, axis: s.axis }.write(&mut quad_bytes);
+            // A quad turns about its placement: its corners lie
+            // within its offset's length of it.
+            let reach = (s.offset[0] * s.offset[0] + s.offset[1] * s.offset[1] + s.offset[2] * s.offset[2]).sqrt();
+            quad_points.push(s.origin.map(|c| c - reach));
+            quad_points.push(s.origin.map(|c| c + reach));
+        }
+        quad_indices.extend(baked.indices.iter().map(|&i| base + i));
+        out.drawn += 1;
+    }
+    let end = quad_indices.len() as u32;
+    quad_parts.extend(run_parts(materials, run.take(), end, entry, scene, local_centre, notes));
+    if !quad_parts.is_empty() && !quad_indices.is_empty() {
+        out.meshes.push(MeshDesc {
+            layout: decorator_layout(),
+            vertices: Arc::from(quad_bytes),
+            indices: Arc::from(quad_indices),
+            parts: quad_parts,
+            streams: Vec::new(),
+            bounds: Aabb::from_points(quad_points),
+        });
+        let transform = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, root[0], root[1], root[2]];
+        out.instances.push(DecoratorInstanceDesc { mesh: out.meshes.len() - 1, transform, cluster, cell, rows: None });
+    }
+}
+
+/// `set` as the GL preview draws it: with the Distance card's fade off no
+/// permutation fades (`c53` held at 1, as `h2::prt` leaves it); on, each
+/// its own `fade distance`.
+pub(in crate::app::model_preview) fn faded(set: &Halo2Set, fade: bool) -> Halo2Set {
+    let mut set = set.clone();
+    if !fade {
+        for permutation in set.classes.iter_mut().flat_map(|class| class.permutations.iter_mut()) {
+            permutation.fade = None;
+        }
+    }
+    set
+}
+
+/// A Halo 2 set opened on its own (`load_halo_2_decorator_set`): its
+/// preview records of the `shown` types (`Halo2Set::type_index`) as one run
+/// of one set, cluster 0, leaf 0, the records' cells counted from the
+/// origin; each record's colour and a model's c203 as the GL preview's bake
+/// gives them at the Lighting card's `light` (no level lightmap), faded as
+/// [`faded`] says.
+pub(in crate::app::model_preview) fn set_preview_drawables(
+    set: &Halo2Set,
+    light: f32,
+    fade: bool,
+    shown: &[bool],
+    reader: &TagReader,
+    scene: &mut Vec<MaterialEntry>,
+    rows: &H2DecoratorRows,
+    notes: &mut Vec<String>,
+) -> DecoratorDrawables {
+    use crate::app::model_preview::decorators::{PREVIEW_MODEL_LIGHT, placement_color};
+    let mut out = DecoratorDrawables::default();
+    let mut materials = DecoratorMaterials { reader, caches: Default::default(), rows: Arc::clone(rows), passes: HashMap::new(), built: HashMap::new(), failures: HashMap::new() };
+    let mut model_meshes = HashMap::new();
+    let first_material = scene.len();
+    let mut entry = SetEntry { set: faded(set, fade), terms: lighting_terms(0.0, 0.0) };
+    let placements: Vec<SetPlacement> = set
+        .records
+        .iter()
+        .filter(|record| set.classes.get(record.class).is_some_and(|class| record.permutation < class.permutations.len()))
+        .filter(|record| shown.get(set.type_index(record.class, record.permutation)).copied().unwrap_or(false))
+        .map(|record| {
+            let class = &set.classes[record.class];
+            let colour = placement_color(&class.permutations[record.permutation], record, light);
+            SetPlacement { record: *record, colour, model: (class.kind == Some(ClassKind::Model)).then(|| (record.position(), PREVIEW_MODEL_LIGHT)) }
+        })
+        .collect();
+    out.placements = placements.len();
+    let at = SetAt { set_index: 0, cluster: 0, cell: 0, root: [0.0; 3], local_centre: [0.0; 3] };
+    set_drawables(&at, &mut entry, placements, &mut materials, &mut model_meshes, scene, &mut out, notes);
+    for (why, count) in &materials.failures {
+        notes.push(format!("{count} decorator passes left out: {why}"));
+    }
+    out.materials = scene.len() - first_material;
+    out
+}
+
 /// Every placement of `decorators` as meshes, materials (pushed into
 /// `scene`) and instances (module doc). `rows` receives nothing here: the
 /// caller fills it from the instances' `rows` once they are numbered.
@@ -683,7 +851,7 @@ pub(in crate::app::model_preview) fn decorator_drawables(decorators: &Halo2Decor
                 }
             }
         }
-        for ((set_index, cluster), mut placed) in by_key {
+        for ((set_index, cluster), placed) in by_key {
             let entry = sets.entry(set_index).or_insert_with(|| {
                 let path = decorators.palette.get(usize::from(set_index)).and_then(|r| r.as_ref()).map(|r| r.path.clone())?;
                 let tag = reader.load(&path, "decorator_set", *b"DECR").map_err(|e| notes.push(format!("decorator set {path}: {e}"))).ok()?;
@@ -698,91 +866,22 @@ pub(in crate::app::model_preview) fn decorator_drawables(decorators: &Halo2Decor
                 }
             });
             let Some(entry) = entry.as_mut() else { continue };
-            placed.sort_by_key(|p| (p.record.class, p.record.permutation));
-            let mut quad_bytes = Vec::new();
-            let mut quad_indices: Vec<u32> = Vec::new();
-            let mut quad_parts: Vec<MeshPart> = Vec::new();
-            let mut quad_points: Vec<[f32; 3]> = Vec::new();
-            let mut run: Option<((usize, usize), u32)> = None;
-            let local_centre: [f32; 3] = std::array::from_fn(|k| corner[k] + CELL * 0.5 - root[k]);
-            for p in &placed {
-                let (class, permutation) = (p.record.class, p.record.permutation);
-                let Some(class_entry) = entry.set.classes.get(class) else { continue };
-                let Some(kind) = class_entry.kind else { continue };
-                let Some(perm) = class_entry.permutations.get(permutation) else { continue };
-                if perm.shader.is_none_or(|s| s >= entry.set.shaders.len()) {
-                    continue;
-                }
-                let colour = placement_colour(perm.tints, perm.base_map_tint, perm.lightmap_tint, p.record.tint, p.raw.tint, p.raw.lightmap);
-                let group: &DecoratorGroup = &decorators.groups[p.group];
-                if kind == ClassKind::Model {
-                    // One draw per placement, its rows its own.
-                    let decoded = decode_placement(p.group as u32, group, &p.raw, p.corner);
-                    let key = (set_index, class, permutation);
-                    let mesh = match model_meshes.get(&key) {
-                        Some(mesh) => *mesh,
-                        None => {
-                            let shader = &entry.set.shaders[perm.shader.unwrap_or(0)];
-                            let parts = materials.parts(scene, shader, DecoratorSlot::Rigid, fade_row(perm.fade), 0..0, [0.0; 3], notes);
-                            let mesh = if parts.is_empty() {
-                                None
-                            } else {
-                                model_mesh(&entry.set, perm.index, parts).map(|desc| {
-                                    out.meshes.push(desc);
-                                    out.meshes.len() - 1
-                                })
-                            };
-                            model_meshes.insert(key, mesh);
-                            mesh
-                        }
-                    };
-                    let Some(mesh) = mesh else { continue };
-                    let scale = p.record.scale(perm.scale);
-                    let transform = model_transform(&p.record, perm.align_to_normal, scale, decoded.position);
-                    let [r, g, b] = colour;
-                    let light = model_light_row(decoded.light_direction, decoded.light_scale, entry.terms);
-                    out.instances.push(DecoratorInstanceDesc { mesh, transform, cluster, cell, rows: Some([light, [r, g, b, 1.0]]) });
-                    out.drawn += 1;
-                    continue;
-                }
-                // A quad or decal: the GL preview's bake of this one record.
-                if run.is_none_or(|(key, _)| key != (class, permutation)) {
-                    let end = quad_indices.len() as u32;
-                    quad_parts.extend(run_parts(&mut materials, run.take(), end, entry, scene, local_centre, notes));
-                    run = Some(((class, permutation), quad_indices.len() as u32));
-                }
-                entry.set.records = vec![p.record];
-                let baked = bake_halo_2(&entry.set, 1.0);
-                if baked.vertices.len() != baked.decorator_stream.len() {
-                    continue;
-                }
-                let base = (quad_bytes.len() / DECORATOR_STRIDE as usize) as u32;
-                let packed = vertex_colour(colour);
-                for (v, s) in baked.vertices.iter().zip(&baked.decorator_stream) {
-                    DecoratorVertex { position: s.origin, normal: v.normal, texcoord: v.texcoord, tangent: v.tangent, binormal: v.binormal, color: packed, offset: s.offset, axis: s.axis }.write(&mut quad_bytes);
-                    // A quad turns about its placement: its corners lie
-                    // within its offset's length of it.
-                    let reach = (s.offset[0] * s.offset[0] + s.offset[1] * s.offset[1] + s.offset[2] * s.offset[2]).sqrt();
-                    quad_points.push(s.origin.map(|c| c - reach));
-                    quad_points.push(s.origin.map(|c| c + reach));
-                }
-                quad_indices.extend(baked.indices.iter().map(|&i| base + i));
-                out.drawn += 1;
-            }
-            let end = quad_indices.len() as u32;
-            quad_parts.extend(run_parts(&mut materials, run.take(), end, entry, scene, local_centre, notes));
-            if !quad_parts.is_empty() && !quad_indices.is_empty() {
-                out.meshes.push(MeshDesc {
-                    layout: decorator_layout(),
-                    vertices: Arc::from(quad_bytes),
-                    indices: Arc::from(quad_indices),
-                    parts: quad_parts,
-                    streams: Vec::new(),
-                    bounds: Aabb::from_points(quad_points),
-                });
-                let transform = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, root[0], root[1], root[2]];
-                out.instances.push(DecoratorInstanceDesc { mesh: out.meshes.len() - 1, transform, cluster, cell, rows: None });
-            }
+            // Each placement's colour, and a model's place and light row.
+            let placements: Vec<SetPlacement> = placed
+                .iter()
+                .filter_map(|p| {
+                    let class_entry = entry.set.classes.get(p.record.class)?;
+                    let perm = class_entry.permutations.get(p.record.permutation)?;
+                    let colour = placement_colour(perm.tints, perm.base_map_tint, perm.lightmap_tint, p.record.tint, p.raw.tint, p.raw.lightmap);
+                    let model = (class_entry.kind == Some(ClassKind::Model)).then(|| {
+                        let decoded = decode_placement(p.group as u32, &decorators.groups[p.group], &p.raw, p.corner);
+                        (decoded.position, model_light_row(decoded.light_direction, decoded.light_scale, entry.terms))
+                    });
+                    Some(SetPlacement { record: p.record, colour, model })
+                })
+                .collect();
+            let at = SetAt { set_index, cluster, cell, root, local_centre: std::array::from_fn(|k| corner[k] + CELL * 0.5 - root[k]) };
+            set_drawables(&at, entry, placements, &mut materials, &mut model_meshes, scene, &mut out, notes);
         }
     }
     for (why, count) in &materials.failures {

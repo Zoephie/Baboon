@@ -630,6 +630,8 @@ unsafe fn matte(gl: &glow::Context, black: &SceneTarget, white: &SceneTarget) ->
 /// # Safety
 ///
 /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
+// Unused since the snapshot tests moved to wgpu (P1); P5 deletes it.
+#[allow(dead_code)]
 #[cfg(all(test, target_os = "macos"))]
 pub(in crate::app::model_preview) unsafe fn draw_floats(
     gl: &glow::Context,
@@ -668,6 +670,8 @@ pub(in crate::app::model_preview) unsafe fn draw_floats(
     }
 }
 
+// Unused since the snapshot tests moved to wgpu (P1); P5 deletes it.
+#[allow(dead_code)]
 #[cfg(all(test, target_os = "macos"))]
 fn bytemuck_floats(floats: &mut [f32]) -> &mut [u8] {
     // SAFETY: f32 has no invalid bit patterns, and u8 no alignment.

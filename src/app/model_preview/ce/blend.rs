@@ -41,6 +41,13 @@ impl FramebufferBlend {
             .map_or(Self::AlphaBlend, |(blend, _)| *blend)
     }
 
+    /// The blend at `number` in the list (a weather type's
+    /// `framebuffer blend function` as blam-sim reads it); a number past
+    /// the list blends as alpha blend.
+    pub(in crate::app::model_preview) fn from_list_number(number: u8) -> Self {
+        Self::NAMED.get(usize::from(number)).map_or(Self::AlphaBlend, |(blend, _)| *blend)
+    }
+
     /// Its place in the list: what the effect shader's `blend` and the
     /// shader passes' stage macros switch on.
     pub(in crate::app::model_preview) fn shader_number(self) -> i32 {

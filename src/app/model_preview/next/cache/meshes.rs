@@ -2,6 +2,7 @@
 //! place it, under the budget; and the buffers a frame streams (its uniform
 //! ring and instance records). Owned by B-2.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use wgpu::util::DeviceExt;
@@ -59,6 +60,101 @@ pub struct FrameBuffers {
     /// The frame's own targets, by format, size and ordinal (the how-manyth
     /// target of that format and size in the frame: `FrameDesc::target_ordinals`).
     pub targets: Vec<(wgpu::TextureFormat, [u32; 2], u32, Arc<GpuTexture>)>,
+    /// FRAME-PERF: draws' texture bind groups, kept from frame to frame.
+    pub texture_groups: TextureGroups,
+}
+
+/// A texture bind group's key: its layout and samplers by address, and the
+/// texture view of each binding (a view keeps its texture). The entry holds
+/// the layout and samplers, so no address is reused while its key lives.
+pub type TextureGroupKey = (usize, Vec<wgpu::TextureView>, Vec<usize>);
+
+struct TextureGroup {
+    group: wgpu::BindGroup,
+    last_used: u64,
+    _held: (Arc<wgpu::BindGroupLayout>, Vec<Arc<wgpu::Sampler>>),
+}
+
+/// FRAME-PERF: the texture bind groups draws made, by what they bind. A
+/// draw binding the same textures and samplers through the same layout as
+/// in a recent frame takes the group made then instead of making its own
+/// (a bind group is immutable, so the two are the same binding). Groups not
+/// used for [`TextureGroups::KEPT_FRAMES`] frames are let go, and with them
+/// the textures they held.
+#[derive(Default)]
+pub struct TextureGroups {
+    groups: HashMap<TextureGroupKey, TextureGroup>,
+    /// Each depth-stencil target's depth-only view, kept as the groups are,
+    /// so a group sampling it is the same group next frame.
+    depth_views: HashMap<wgpu::Texture, (wgpu::TextureView, u64)>,
+    frame: u64,
+    /// Groups made, and groups taken from the cache, since it was made.
+    pub made: u64,
+    pub reused: u64,
+}
+
+impl TextureGroups {
+    /// Frames (`run_frame` calls, over every view) a group is kept unused.
+    pub const KEPT_FRAMES: u64 = 8;
+
+    /// The key of a group binding `textures` and `samplers` through
+    /// `layout`.
+    pub fn key(layout: &Arc<wgpu::BindGroupLayout>, views: Vec<wgpu::TextureView>, samplers: &[Arc<wgpu::Sampler>]) -> TextureGroupKey {
+        (Arc::as_ptr(layout) as usize, views, samplers.iter().map(|s| Arc::as_ptr(s) as usize).collect())
+    }
+
+    /// `texture`'s depth-only view (what sampling a depth-stencil target
+    /// binds), made once and kept while used.
+    pub fn depth_view(&mut self, texture: &wgpu::Texture) -> wgpu::TextureView {
+        let frame = self.frame;
+        let entry = self.depth_views.entry(texture.clone()).or_insert_with(|| {
+            let view = texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("sampled depth"),
+                aspect: wgpu::TextureAspect::DepthOnly,
+                ..wgpu::TextureViewDescriptor::default()
+            });
+            (view, frame)
+        });
+        entry.1 = frame;
+        entry.0.clone()
+    }
+
+    /// The group made for `key`, marked used this frame.
+    pub fn get(&mut self, key: &TextureGroupKey) -> Option<wgpu::BindGroup> {
+        let frame = self.frame;
+        let found = self.groups.get_mut(key)?;
+        found.last_used = frame;
+        self.reused += 1;
+        Some(found.group.clone())
+    }
+
+    /// Keep `group`, made for `key` from `layout`, `textures` and `samplers`.
+    pub fn insert(&mut self, key: TextureGroupKey, group: wgpu::BindGroup, layout: Arc<wgpu::BindGroupLayout>, samplers: Vec<Arc<wgpu::Sampler>>) {
+        self.made += 1;
+        self.groups.insert(key, TextureGroup { group, last_used: self.frame, _held: (layout, samplers) });
+    }
+
+    /// The next frame: groups unused for [`Self::KEPT_FRAMES`] go.
+    pub fn next_frame(&mut self) {
+        self.frame += 1;
+        let frame = self.frame;
+        self.groups.retain(|_, group| frame - group.last_used <= Self::KEPT_FRAMES);
+        self.depth_views.retain(|_, (_, used)| frame - *used <= Self::KEPT_FRAMES);
+    }
+
+    /// Let every group go (a tab closed: what it held is freed now).
+    pub fn clear(&mut self) {
+        self.groups.clear();
+        self.depth_views.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.groups.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.groups.is_empty()
+    }
 }
 
 impl FrameBuffers {

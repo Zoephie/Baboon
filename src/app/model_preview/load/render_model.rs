@@ -718,6 +718,11 @@ fn append_render_mesh_to_preview(
     else {
         return;
     };
+    // Every mesh's raw colour red, saturated, beside its vertices: Halo 4's
+    // position w (`rasterizer_vertex_write`; `h4_vertex_alpha`).
+    let alpha = &mut preview.h4.vertex_alpha;
+    alpha.resize(first_vertex, 1.0);
+    alpha.extend(mesh.vertices.iter().map(|vertex| vertex.vert_color.i.clamp(0.0, 1.0)));
     // A vertex-coloured mesh's colours, beside its vertices (`mesh has vertex
     // color`; Halo 3's sky meshes bake them, black included).
     if mesh.has_vertex_color {

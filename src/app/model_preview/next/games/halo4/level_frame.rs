@@ -109,8 +109,9 @@ pub const LEVEL_TAGS: DrawableTags = DrawableTags::STRUCTURE.union(DrawableTags:
 /// `c_light_volume::submit` and `c_player_view::queue_patchy_fog`, at the
 /// render camera's position + forward × the atmosphere globals'
 /// `Transparent sort distance`). Their materials answer [`TRANSPARENT`]
-/// through `effects::sorted`.
-pub const TRANSPARENTS_SELECT: DrawableTags = LEVEL_TAGS.union(DrawableTags::PARTICLES).union(DrawableTags::PATCHY_FOG);
+/// through `effects::sorted`. Level objects' shields join them
+/// (`level_shield`, [`DrawableTags::SHIELD`]).
+pub const TRANSPARENTS_SELECT: DrawableTags = LEVEL_TAGS.union(DrawableTags::PARTICLES).union(DrawableTags::PATCHY_FOG).union(DrawableTags::SHIELD);
 
 fn draw(name: &'static str, targets: TargetSet, pass: PassFilter, entry: EntryName) -> StageDesc {
     StageDesc { name, kind: StageKind::Draw, targets, select: Select { tags: LEVEL_TAGS, pass }, entry, ..StageDesc::default() }
@@ -222,11 +223,53 @@ pub fn cluster_entry(lightmapped: bool, per_vertex_part: bool) -> Halo4Entry {
     }
 }
 
+/// The w a level vertex's position carries: its raw `vertex color` red,
+/// clamped to 0..1. The engine's raw-to-GPU writer (`rasterizer_vertex_write`,
+/// midnight X360 `0x83ACD7C0`, `rasterizer_vertex_definitions.cpp`, called by
+/// `add_vertex_buffer` from the `per mesh temporary` raw vertices) writes the
+/// position register as `(position, saturate(raw[+84]))`, byte 84 being
+/// `vertex color`'s first float. The material source reads it as the vertex
+/// alpha before the deformer resets w (`deform.fxh` `apply_transform`:
+/// `vertexColor = float4(1, 1, 1, vertex.position.w)`), and `VERTEX_ALPHA`
+/// materials (`srf_blinn_detail_vertalpha`: z11_valhalla's waterfall) fade
+/// their edges by it.
+pub fn vertex_alpha(vertex: &blam_sim::geometry::geometry_definitions::LevelVertex) -> f32 {
+    if vertex_alpha_control::opaque() {
+        return 1.0;
+    }
+    vertex.color.i.clamp(0.0, 1.0)
+}
+
+/// A test's control: level vertices built with w 1 (every vertex opaque),
+/// as before [`vertex_alpha`], on this thread only (a level loads on its
+/// caller's thread).
+pub mod vertex_alpha_control {
+    #[cfg(test)]
+    thread_local! {
+        static OPAQUE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Whether this thread's level vertices take w 1.
+    pub fn opaque() -> bool {
+        #[cfg(test)]
+        return OPAQUE.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        false
+    }
+
+    /// Build (`true`) or stop building (`false`) this thread's level
+    /// vertices with w 1.
+    #[cfg(test)]
+    pub fn set_opaque(opaque: bool) {
+        OPAQUE.with(|cell| cell.set(opaque));
+    }
+}
+
 /// `mesh`'s vertices as [`h4_level_layout`](super::materials::h4_level_layout)
-/// records: position and normal with w 1, the texcoord, the second UV zero,
-/// the tangent with the handedness in w, and the lightmap UV (`uvs` when an
-/// instance has its own, `per_instance_lightmap_texcoords[i]`, else the
-/// mesh's).
+/// records: position with the vertex alpha in w ([`vertex_alpha`]), normal
+/// with w 1, the texcoord, the second UV zero, the tangent with the
+/// handedness in w, and the lightmap UV (`uvs` when an instance has its own,
+/// `per_instance_lightmap_texcoords[i]`, else the mesh's).
 pub fn level_vertices(mesh: &LevelMesh, uvs: Option<&[blam_tags::math::RealPoint2d]>) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(mesh.vertices.len() * H4_LEVEL_STRIDE as usize);
     for (index, v) in mesh.vertices.iter().enumerate() {
@@ -238,7 +281,7 @@ pub fn level_vertices(mesh: &LevelMesh, uvs: Option<&[blam_tags::math::RealPoint
             v.position.x,
             v.position.y,
             v.position.z,
-            1.0,
+            vertex_alpha(v),
             normal[0],
             normal[1],
             normal[2],
@@ -270,13 +313,126 @@ pub fn level_vertices(mesh: &LevelMesh, uvs: Option<&[blam_tags::math::RealPoint
 pub struct H4Exposure {
     stops: AtomicU32,
     illum: AtomicU32,
+    /// The view's atmosphere as `submit_default_atmosphere` leaves it for
+    /// the transparents ([`H4ViewAtmosphere`]); `None` without fog. Set per
+    /// view by the screen fog's layer, which computes it.
+    atmosphere: std::sync::Mutex<Option<H4ViewAtmosphere>>,
+    /// The Fog layer is hidden: the view submits no atmosphere (its
+    /// transparents and particles draw unfogged, as with no fog).
+    fog_hidden: std::sync::atomic::AtomicBool,
+}
+
+/// What `c_player_view::render_transparents` (M `0x1408B8DB0`) submits
+/// before the sky's and the sorted transparents (particles among them):
+/// `submit_default_atmosphere(parameters, 0)` (M `0x140890BB0`, mode 0),
+/// which, with fog on (`parameters + 384`), writes the LUT
+/// `s_atmosphere_constant_0..3` (id `0x8B0000`, 4 vectors from `+536`), the
+/// fog light `_4..6` (`0x8B0004`, 3 from `+456`) and
+/// `s_atmosphere_fog_light_enable` (bool `0x8C0000` byte 0: `+80 > 0 && +96
+/// > 0`, which is fog type bit 4, M `0x14090BA90`). `s_atmosphere_fog_enable`
+/// (byte 4) is the screen fog's (`submit_default_atmosphere(…, 2)` writes 1,
+/// M `0x1408B63C0`), so it is on with fog. The single-pass VS
+/// (`single_pass_lighting.fxh`) and the particle VS (`particle.fxh`) read
+/// them with the fog table (`vs_atmosphere_fog_table`, the screen fog's
+/// table target, drawn before the transparents).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct H4ViewAtmosphere {
+    /// `s_atmosphere_constant_0..6`: the LUT then the fog light rows (zero
+    /// without one).
+    pub constants: [[f32; 4]; 7],
+    pub fog_light: bool,
+}
+
+impl H4ViewAtmosphere {
+    /// `name`'s value (`s_atmosphere_constant_0..9`, the two enables);
+    /// `None` for any other name.
+    pub fn value(&self, name: &str) -> Option<Gen3Value> {
+        if let Some(index) = name.strip_prefix("s_atmosphere_constant_").and_then(|i| i.parse::<usize>().ok()) {
+            return Some(Gen3Value::Floats(self.constants.get(index).copied().unwrap_or([0.0; 4])));
+        }
+        match name {
+            "s_atmosphere_fog_enable" => Some(Gen3Value::Integer(1)),
+            "s_atmosphere_fog_light_enable" => Some(Gen3Value::Integer(i32::from(self.fog_light))),
+            _ => None,
+        }
+    }
+
+    /// No fog: both enables 0 and the constants zero (the view submits none).
+    pub fn off_value(name: &str) -> Option<Gen3Value> {
+        match name {
+            "s_atmosphere_fog_enable" | "s_atmosphere_fog_light_enable" => Some(Gen3Value::Integer(0)),
+            name if name.starts_with("s_atmosphere_constant_") => Some(Gen3Value::Floats([0.0; 4])),
+            _ => None,
+        }
+    }
+}
+
+/// A test's control: level transparents and particles drawn without the
+/// view's atmosphere, as before H4-FALLS, on this thread only.
+pub mod atmosphere_control {
+    #[cfg(test)]
+    thread_local! {
+        static OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Whether this thread's level draws ignore the view's atmosphere.
+    pub fn off() -> bool {
+        #[cfg(test)]
+        return OFF.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        false
+    }
+
+    /// Draw (`true`) or stop drawing (`false`) without the atmosphere.
+    #[cfg(test)]
+    pub fn set_off(off: bool) {
+        OFF.with(|cell| cell.set(off));
+    }
 }
 
 impl H4Exposure {
     /// At `stops`, self-illumination scaled by `illum`
     /// (`get_illum_render_scale`, X360 `0x829A1D50`).
     pub fn new(stops: f32, illum: f32) -> Self {
-        Self { stops: AtomicU32::new(stops.to_bits()), illum: AtomicU32::new(illum.to_bits()) }
+        Self { stops: AtomicU32::new(stops.to_bits()), illum: AtomicU32::new(illum.to_bits()), atmosphere: std::sync::Mutex::new(None), fog_hidden: std::sync::atomic::AtomicBool::new(false) }
+    }
+
+    /// This view's atmosphere (`None`: no fog).
+    pub fn set_atmosphere(&self, atmosphere: Option<H4ViewAtmosphere>) {
+        *self.atmosphere.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = atmosphere;
+    }
+
+    /// Hide (`true`) or show the Fog layer's atmosphere on the view's
+    /// transparents and particles.
+    pub fn set_fog_hidden(&self, hidden: bool) {
+        self.fog_hidden.store(hidden, Ordering::Relaxed);
+    }
+
+    /// The atmosphere the view's transparents draw with: the view's, unless
+    /// the Fog layer is hidden (or a test's control turned it off).
+    fn drawn_atmosphere(&self) -> Option<H4ViewAtmosphere> {
+        let atmosphere = *self.atmosphere.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        atmosphere.filter(|_| !atmosphere_control::off() && !self.fog_hidden.load(Ordering::Relaxed))
+    }
+
+    /// Whether the view's fog is on for its transparents (the player
+    /// view's `+384`, which `set_alpha_blend_mode` reads for the blend
+    /// constant: `blend_constant_in_view`).
+    pub fn atmosphere_on(&self) -> bool {
+        self.drawn_atmosphere().is_some()
+    }
+
+    /// The view's atmosphere constant `name` for a level's single-pass and
+    /// particle draws ([`H4ViewAtmosphere`]): the view's with fog, else off;
+    /// `None` for any other name.
+    pub fn atmosphere_value(&self, name: &str) -> Option<Gen3Value> {
+        if !name.starts_with("s_atmosphere_") {
+            return None;
+        }
+        match self.drawn_atmosphere() {
+            Some(atmosphere) => atmosphere.value(name).or_else(|| H4ViewAtmosphere::off_value(name)),
+            None => H4ViewAtmosphere::off_value(name),
+        }
     }
 
     /// The object preview's camera fx (`H4_PREVIEW_STOPS`): where a level
@@ -341,12 +497,19 @@ pub struct H4ExposedGlobals {
 }
 
 impl H4LevelGlobals for H4ExposedGlobals {
+    /// The exposure's, the view's atmosphere (objects' and the sky's
+    /// single-pass transparents fog themselves as the structure's do:
+    /// `render_transparents` submits it before the sky and the sorted
+    /// transparents), then the inner globals'.
     fn global(&self, name: &str, view: &View, instance: Option<&Instance>) -> Option<Gen3Value> {
-        self.exposure.value(name).or_else(|| self.inner.global(name, view, instance))
+        self.exposure.value(name).or_else(|| self.exposure.atmosphere_value(name)).or_else(|| self.inner.global(name, view, instance))
     }
 
     fn texture(&self, name: &str, instance: Option<&Instance>) -> Option<MaterialTexture> {
-        self.inner.texture(name, instance)
+        match name.strip_suffix("_texture").unwrap_or(name) {
+            "vs_atmosphere_fog_table" => Some(MaterialTexture::frame(FOG_TABLE_TARGET, BILINEAR_CLAMP)),
+            _ => self.inner.texture(name, instance),
+        }
     }
 }
 
@@ -386,7 +549,7 @@ pub struct H4Bitmap(pub BitmapSource);
 
 impl H4Bitmap {
     pub fn texture(self, sampler: SamplerState) -> MaterialTexture {
-        let key = TextureKey::new(&format!("{}:{:?}:halo4", self.0.path, self.0.kind), self.0.image.max(0) as u32);
+        let key = TextureKey::in_source(self.0.source.root_path(), &format!("{}:{:?}:halo4", self.0.path, self.0.kind), self.0.image.max(0) as u32);
         MaterialTexture { key, sampler, source: Arc::new(self) }
     }
 }
@@ -449,6 +612,39 @@ impl H4LevelLighting {
     }
 }
 
+/// A test's control: probe instances given the cleared probe's
+/// `ps_model_sh_lighting` (row 7 `w` 1, no SH) as before
+/// [`probe_sh_constants`] was bound, on this thread only.
+pub mod control {
+    #[cfg(test)]
+    thread_local! {
+        static CLEARED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Whether this thread's probe instances read the cleared probe's SH.
+    pub fn cleared_probe_sh() -> bool {
+        #[cfg(test)]
+        return CLEARED.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        false
+    }
+
+    /// Give (`true`) or stop giving (`false`) probe instances the cleared
+    /// probe's SH on this thread's draws.
+    #[cfg(test)]
+    pub fn clear_probe_sh(cleared: bool) {
+        CLEARED.with(|cell| cell.set(cleared));
+    }
+}
+
+/// `ps_model_sh_lighting[8]` for a structure instance's probe `sh`, as
+/// `update_cluster_instance_stream_and_determine_lighting_attributes` (M
+/// `0x14088ECB0`) sets it: `SetLightmapSHConstants(sh, NULL, 1.0)` (M
+/// `0x1408C38F0`), no normal, the confidence 1, so row 7 is `(0, 0, −1, 0)`.
+pub fn probe_sh_constants(sh: &blam_sim::scenario::scenario_lightmap_halo4::Sh27) -> [[f32; 4]; 8] {
+    blam_sim::render::render_objects_static_lighting_halo4::halo4_pack_sh_constants(sh, None, 1.0)
+}
+
 /// `c_structure_renderer::SetAnalyticLightConstants` (M `0x14088AD70`) for
 /// one instance's light: the five vectors at id `0x22000F`
 /// (`GetAnalyticLightData`): `ps_analytic_light_position` the `stli`
@@ -482,6 +678,20 @@ impl H4LevelGlobals for H4LevelLighting {
                 let vmf = record.and_then(|r| r.probe.as_ref()).map_or(H4_DEFAULT_VMF, |(vmf, _)| *vmf);
                 Some(Gen3Value::FloatArray(vmf.to_vec()))
             }
+            // A probe instance's SH (`update_cluster_instance_stream_and_
+            // determine_lighting_attributes`, M `0x14088ECB0`: the probe's 27
+            // halves as floats, `SetLightmapSHConstants(sh, no normal, 1.0)`,
+            // so row 7 is `(0, 0, −1, 0)`). Its `w` 0 turns the vMF lobes'
+            // diffuse off in the probe modes (`LinearSHClampedCosineConvolution`
+            // multiplies by it); the quadratic SH, times the per-vertex
+            // visibility, is their diffuse (`CompSH`). Left at the cleared
+            // probe (`w` 1, no SH), the lobes lit `static_per_vertex_ao`
+            // instances in full: Valhalla's boulders glowed in the cliff's
+            // shadow (f15-2129).
+            "ps_model_sh_lighting" => match record.and_then(|r| r.probe.as_ref()).filter(|_| !control::cleared_probe_sh()) {
+                Some((_, sh)) => Some(Gen3Value::FloatArray(probe_sh_constants(sh).to_vec())),
+                None => h4_level_frame_value(&self.exposure, name),
+            },
             "ps_bsp_lightmap_compress_constant_1" => lighting.and_then(|l| floats(l.compress_1)),
             "ps_bsp_lightmap_compress_constant_2" => lighting.and_then(|l| floats(l.compress_2)),
             "vs_bsp_lightmap_compress_constant" => lighting.and_then(|l| floats(l.vs_compress)),
@@ -507,6 +717,9 @@ impl H4LevelGlobals for H4LevelLighting {
                 let ambient = lighting.map_or(blam_sim::scenario::scenario_lightmap_halo4::DEBUG_AMBIENT_WITHOUT_LIGHTMAP, |l| l.debug_ambient);
                 floats([ambient[0], ambient[1], ambient[2], 0.0])
             }
+            // The view's atmosphere (`submit_default_atmosphere`, mode 0):
+            // the single-pass transparents fog themselves in their VS.
+            name if name.starts_with("s_atmosphere_") => self.exposure.atmosphere_value(name),
             _ => h4_level_frame_value(&self.exposure, name),
         }
     }
@@ -520,6 +733,9 @@ impl H4LevelGlobals for H4LevelLighting {
         match name {
             "ps_view_shadow_mask" => return Some(MaterialTexture::frame(SHADOW_MASK_TARGET, SamplerState::point_clamp())),
             "ps_lightmap_sharpen_falloff" => return self.sharpen_falloff.clone(),
+            // The screen fog's table (sampler s2), drawn before the
+            // transparents that read it ([`H4ViewAtmosphere`]).
+            "vs_atmosphere_fog_table" => return Some(MaterialTexture::frame(FOG_TABLE_TARGET, BILINEAR_CLAMP)),
             _ => {}
         }
         let bsp = self.bsp_of(instance, instance.map(|i| i.pick.0 as usize))?;
@@ -530,6 +746,35 @@ impl H4LevelGlobals for H4LevelLighting {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With the Halo 4 kit: `z11_valhalla`'s per-vertex AO bitmap (a `2D
+    /// texture`) bound as `vs_bsp_lightprobe_ao_data` (an array) goes up as
+    /// a one-layer array of its own 1024 × 152 texels; the boulder of the
+    /// user's shot 314 (BSP instance 889, texels from 141632) reads sun 0
+    /// there (before, `BitmapSource` answered the kind mismatch with white:
+    /// sun 1). The control: the same image bound as a cube, still a
+    /// mismatch, is the 1 × 1 white stand-in, reported.
+    #[test]
+    fn valhalla_per_vertex_ao_bitmap_uploads_as_an_array() {
+        use crate::app::model_preview::harness::kit::kit_source;
+        use crate::core::shader_interface::TextureKind as Interface;
+        let Some(source) = kit_source(crate::core::game::GameId::Halo4) else {
+            eprintln!("valhalla_per_vertex_ao_bitmap_uploads_as_an_array: kit skipped (no Halo 4 kit)");
+            return;
+        };
+        let path = "levels\\multi\\z11_valhalla\\z11_valhalla_z11_valhalla_bsp01_dualvmf_hybrid_vertex_ao_565";
+        let bitmap = || BitmapSource { source: source.clone(), path: path.to_owned(), image: 0, kind: Interface::D2Array };
+        let OwnedTexture::Bitmap { format, kind, width, height, bytes, .. } = H4Bitmap(bitmap()).load().expect("the AO bitmap loads") else { panic!("the AO bitmap came back as a stand-in") };
+        assert_eq!((format, kind, width, height), (BitmapFormat::R5g6b5, crate::app::model_preview::next::gpu::texture::TextureKind::D2Array(1), 1024, 152));
+        let texel = |index: usize| u16::from_le_bytes([bytes[2 * index], bytes[2 * index + 1]]);
+        assert!((141_632..141_874).all(|i| texel(i) >> 11 == 0), "the shadowed boulder's vertices read sun 0");
+        let control = BitmapSource { kind: Interface::Cube, ..bitmap() }.load().expect("the control loads");
+        assert!(
+            matches!(control, OwnedTexture::Raw { width: 1, height: 1, ref bytes, .. } if bytes.iter().all(|b| *b == 255)),
+            "the control: a cube binding of a 2D image is the white stand-in"
+        );
+        assert!(crate::app::model_preview::next::games::halo3::level_frame::kind_mismatches().iter().any(|(p, _, bound)| p == path && bound == "Cube"), "the control's mismatch is reported");
+    }
     use crate::app::model_preview::next::stages::desc::TargetFormats;
 
     fn names(frame: &FrameDesc) -> Vec<&'static str> {
@@ -692,5 +937,40 @@ mod tests {
             pick: crate::app::model_preview::next::scene::PickId(0),
         };
         assert_eq!(level.global("ps_boolean_using_analytic_light", &View::default(), Some(&instance)), Some(Gen3Value::Integer(0)));
+    }
+
+    /// A level's objects and sky (`H4ExposedGlobals`) fog their single-pass
+    /// transparents with the view's atmosphere and bind its fog table, as
+    /// the structure does; with the Fog layer hidden none of them does, and
+    /// the fog flag is off. The controls: the object view's globals alone
+    /// (`h4_frame_value`) answer no atmosphere, and showing the layer again
+    /// brings it back.
+    #[test]
+    fn objects_take_the_views_fog_and_the_fog_layer_hides_it() {
+        struct Plain;
+        impl H4LevelGlobals for Plain {
+            fn global(&self, name: &str, _: &View, _: Option<&Instance>) -> Option<Gen3Value> {
+                h4_frame_value(name)
+            }
+        }
+        let exposure = Arc::new(H4Exposure::new(0.0, 1.0));
+        let mut constants = [[0.0; 4]; 7];
+        constants[0] = [0.5, 0.25, -10.0, 90.0];
+        exposure.set_atmosphere(Some(H4ViewAtmosphere { constants, fog_light: true }));
+        let objects = H4ExposedGlobals { inner: Arc::new(Plain), exposure: exposure.clone() };
+        let view = View::default();
+        assert_eq!(Plain.global("s_atmosphere_constant_0", &view, None), None, "the control: the object view has no atmosphere");
+        assert_eq!(objects.global("s_atmosphere_constant_0", &view, None), Some(Gen3Value::Floats(constants[0])));
+        assert_eq!(objects.global("s_atmosphere_fog_enable", &view, None), Some(Gen3Value::Integer(1)));
+        assert_eq!(objects.global("s_atmosphere_fog_light_enable", &view, None), Some(Gen3Value::Integer(1)));
+        assert!(objects.texture("vs_atmosphere_fog_table_texture", None).is_some_and(|t| t.frame_target() == Some(FOG_TABLE_TARGET)));
+        assert!(exposure.atmosphere_on());
+        exposure.set_fog_hidden(true);
+        assert!(!exposure.atmosphere_on());
+        assert_eq!(objects.global("s_atmosphere_fog_enable", &view, None), Some(Gen3Value::Integer(0)));
+        assert_eq!(objects.global("s_atmosphere_constant_0", &view, None), Some(Gen3Value::Floats([0.0; 4])));
+        assert_eq!(exposure.atmosphere_value("s_atmosphere_fog_light_enable"), Some(Gen3Value::Integer(0)));
+        exposure.set_fog_hidden(false);
+        assert_eq!(objects.global("s_atmosphere_constant_0", &view, None), Some(Gen3Value::Floats(constants[0])), "shown again: the view's");
     }
 }

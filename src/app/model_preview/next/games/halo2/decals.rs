@@ -140,6 +140,10 @@ fn vs_h2_decal(v: VsIn) -> VsOut {{
     var clip = decal.view_projection * vec4<f32>(v.position, 1.0);
     clip.z = clip.z - decal.misc.x * clip.w;
     clip.y = -clip.y;
+    // An effect's decal stands from misc.y to misc.z of the clock (misc.w).
+    if (decal.misc.w < decal.misc.y || decal.misc.w >= decal.misc.z) {{
+        clip = vec4<f32>(0.0, 0.0, -2.0, 1.0);
+    }}
     out.position = clip;
     out.color0 = decal.color;
     out.color1 = vec4<f32>(1.0);
@@ -161,7 +165,13 @@ pub struct H2DecalMaterial {
     /// `cb0`'s bytes (`rows × 16`).
     constants: Vec<u8>,
     color: [f32; 4],
+    /// When it stands, level clock seconds (an effect's decal, H2-FX-AUDIT;
+    /// a scenario decal always does).
+    window: [f32; 2],
 }
+
+/// A decal that always stands.
+pub const ALWAYS: [f32; 2] = [-1.0e30, 1.0e30];
 
 impl H2DecalMaterial {
     /// `layer`'s pass from `library` sampling `bitmap`, in `color`.
@@ -189,17 +199,24 @@ impl H2DecalMaterial {
             state: decal_state(layer),
         };
         let textures = stage.texture_slots.iter().map(|_| bitmap.clone()).collect();
-        Ok(Self { entry, stage, vertex, pass_ref, textures, constants, color })
+        Ok(Self { entry, stage, vertex, pass_ref, textures, constants, color, window: ALWAYS })
     }
 
     pub fn entry(&self) -> EntryName {
         self.entry
     }
 
-    /// The whole block for a draw from `view`.
-    pub fn block_for(&self, view: &View) -> Vec<u8> {
+    /// It stands from `born` to `dies` on the level clock (an effect's
+    /// decal, `games::halo2::effect_decals`).
+    pub fn with_window(self, born: f32, dies: f32) -> Self {
+        Self { window: [born, dies.min(ALWAYS[1])], ..self }
+    }
+
+    /// The whole block for a draw from `view` at the clock's `time`.
+    pub fn block_for(&self, view: &View, time: f32) -> Vec<u8> {
         let mut bytes = self.constants.clone();
-        for value in view.view_projection().iter().flatten().chain(&self.color).chain(&[DECAL_DEPTH_BIAS, 0.0, 0.0, 0.0]) {
+        let [born, dies] = self.window;
+        for value in view.view_projection().iter().flatten().chain(&self.color).chain(&[DECAL_DEPTH_BIAS, born, dies, time]) {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
         bytes
@@ -217,7 +234,7 @@ impl MaterialPasses for H2DecalMaterial {
     }
 
     fn draw_block(&self, entry: EntryName, draw: &DrawContext<'_>) -> Option<Vec<u8>> {
-        (entry == self.entry).then(|| self.block_for(draw.view))
+        (entry == self.entry).then(|| self.block_for(draw.view, draw.scene.constants.view.time))
     }
 
     fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
@@ -296,6 +313,7 @@ mod tests {
         for rows in [0, 1] {
             let StageSource::Wgsl(text) = decal_vertex_stage(rows).source else { panic!("WGSL") };
             assert!(text.contains("@location(10) tc7") && text.contains("out.color0 = decal.color;"));
+            assert!(text.contains("decal.misc.w < decal.misc.y"), "an effect decal's window");
             let module = naga::front::wgsl::parse_str(&text).unwrap();
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap();
         }

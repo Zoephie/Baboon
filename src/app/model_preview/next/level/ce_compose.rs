@@ -473,7 +473,7 @@ pub fn oblique(projection: &Mat4, view: &Mat4, plane: [f32; 4]) -> Mat4 {
 /// centre names and that has a system, built at that centre (the
 /// population fills a box around the camera and is drawn around each
 /// view's eye; its height fade takes the building centre's height).
-fn build_weather(assembly: &Halo1LevelAssembly, reader: &TagReader, part: &mut CeLevelPart, structure_instances: u32, notes: &mut Vec<String>) -> Vec<CeWeatherLayer> {
+fn build_weather(assembly: &Halo1LevelAssembly, reader: &TagReader, part: &mut CeLevelPart, structure_instances: u32, notes: &mut Vec<String>, fog: &Arc<CeLevelView>) -> Vec<CeWeatherLayer> {
     let mut tried: std::collections::HashSet<(usize, u16)> = std::collections::HashSet::new();
     let mut places: Vec<(ClusterReference, [f32; 3])> = Vec::new();
     for index in 0..structure_instances as usize {
@@ -490,7 +490,7 @@ fn build_weather(assembly: &Halo1LevelAssembly, reader: &TagReader, part: &mut C
     }
     let mut layers = Vec::new();
     for (reference, center) in places {
-        let layer = CeWeatherLayer::build(reader, assembly, reference, center, WEATHER_SEED, &mut part.scene);
+        let layer = CeWeatherLayer::build(reader, assembly, reference, center, WEATHER_SEED, &mut part.scene, Some(Arc::clone(fog)));
         if layer.palette.is_some() && layer.feed.is_some() {
             layers.push(layer);
         } else {
@@ -562,6 +562,23 @@ pub fn build_halo1_level_scene_with(level: &Level, source: &LevelSource, assembl
             object_builder.integrated_lights_on = options.integrated_lights_on;
             objects = ce_place_level_objects(level, &assembly, &mut object_builder, &mut provider, &mut part.scene);
             timings.step("ce objects and skies");
+            // Effect scenery's sets run to the still first (CE-FX-AUDIT): the
+            // lights their effects hold join the dynamic lights, and the
+            // decals they made (`decal` parts) join the structure's.
+            let mut loader = crate::app::model_preview::next::effects::scenery::EffectSceneryLoader::new(&tag_source, source.game);
+            let sets = loader.ce_sets(level, crate::app::model_preview::next::effects::systems::STILL_TIME, Some(&assembly));
+            let effect_light_slots;
+            // The clusters the effects' decals land in (copies run on).
+            let mut decal_cells = crate::app::model_preview::next::effects::scenery::ce_probe_decal_cells(&sets);
+            {
+                let reader = TagReader::new(&tag_source);
+                let mut looks = crate::app::model_preview::next::games::halo_ce::dynamic_lights::CeLightLooks::default();
+                let effect_lights = crate::app::model_preview::next::effects::scenery::ce_effect_lights(&sets, &reader, &mut looks);
+                notes.push(format!("effect lights: {} places on the level clock", effect_lights.lights.len()));
+                objects.lights.extend(effect_lights.lights.into_iter().map(Arc::new));
+                effect_light_slots = effect_lights.slots;
+            }
+            timings.step("ce effect scenery sets");
             // Object shadows' mirrors and receivers, then the dynamic lights'
             // receivers (W10b).
             let first_shadow = part.scene.instances.len() as u32;
@@ -574,13 +591,15 @@ pub fn build_halo1_level_scene_with(level: &Level, source: &LevelSource, assembl
             specular = ce_place_specular_receivers(&mut builder, &mut part.scene, &part.structure_ids, &part.structure, structure_instances, &objects.lights);
             specular_instances = first_specular..part.scene.instances.len() as u32;
             timings.step("ce object shadows and dynamic lights");
+            // The effects' own decals stand on the level clock (the effect
+            // scenery's live decals, placed with it below).
             decals = ce_place_decals(&mut builder, &assembly.decals.meshes, &mut part.scene, |i| PickId::new(DECAL_PICK_KIND, i));
             timings.step("ce decals");
             details = ce_place_detail_objects(&mut builder, &assembly, &mut part.scene);
             timings.step("ce detail objects");
             let first_weather = part.scene.instances.len() as u32;
             let reader = TagReader::new(&tag_source);
-            weather = build_weather(&assembly, &reader, &mut part, structure_instances, &mut notes);
+            weather = build_weather(&assembly, &reader, &mut part, structure_instances, &mut notes, &view);
             weather_instances = first_weather..part.scene.instances.len() as u32;
             timings.step("ce weather");
             // Effect scenery (W11): every created object's attached effects
@@ -588,14 +607,26 @@ pub fn build_halo1_level_scene_with(level: &Level, source: &LevelSource, assembl
             // the GL preview's CE simulations, then on the level clock
             // (`effect_scenery_feed`, `debug_frame::advance_level`).
             let first_effects = part.scene.instances.len() as u32;
-            let mut loader = crate::app::model_preview::next::effects::scenery::EffectSceneryLoader::new(&tag_source, source.game);
-            let sets = loader.ce_sets(level, crate::app::model_preview::next::effects::systems::STILL_TIME);
             notes.extend(loader.notes.iter().map(|n| format!("effect scenery: {n}")));
             let start = super::scene_build::starting_camera(&part.scene).view([1280, 720]);
-            let layer = crate::app::model_preview::next::effects::scenery::CeSceneryLayer::attach(sets, &mut part.scene, &start);
+            let layer = crate::app::model_preview::next::effects::scenery::CeSceneryLayer::attach(sets, &mut part.scene, &start, Some(Arc::clone(&view)));
             notes.extend(layer.notes.iter().map(|n| format!("effect scenery: {n}")));
             notes.push(format!("effect scenery: {:?}", layer.counts));
             effect_scenery = layer.instances();
+            if let Some(feed) = &layer.feed {
+                feed.set_light_slots(effect_light_slots);
+                // Their decals, made as they run: a storage-fed batch per key.
+                if let (Some(inputs), Some(cache)) = (&loader.decal_inputs, &loader.decal_cache) {
+                    use crate::app::model_preview::next::games::halo_ce::live_decals::{CeLiveDecals, ce_place_live_decals, live_decal_keys};
+                    let live = Arc::new(CeLiveDecals::new(live_decal_keys(inputs), std::mem::take(&mut decal_cells), Arc::clone(cache)));
+                    let bounds = part.scene.bounds;
+                    let placed = ce_place_live_decals(&mut builder, &live, &mut part.scene, bounds, |_| PickId::NONE);
+                    feed.set_decals(Arc::clone(&live));
+                    let (standing, gone, unkeyed) = live.counts();
+                    notes.push(format!("effect decals: {} batches on the level clock; at the still {standing} standing, {gone} gone, {unkeyed} with no batch", placed.len()));
+                    notes.extend(inputs.warnings.iter().map(|w| format!("effect decals: {w}")));
+                }
+            }
             effect_scenery_feed = layer.feed.clone();
             effect_instances = first_effects..part.scene.instances.len() as u32;
             timings.step("ce effect scenery");

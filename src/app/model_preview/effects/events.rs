@@ -58,8 +58,9 @@ pub(super) fn with_nested_effects(
             };
             let locations = elements(tag.root(), "locations");
             let baked = reader.rules().particles.bakes_event_durations;
-            let times = EffectTimes::read(tag.root(), baked);
-            let parts = elements(tag.root(), "events")
+            let scrubbed = reader.rules().particles.scrubs_disabled;
+            let times = EffectTimes::read_scrubbed(tag.root(), baked, scrubbed);
+            let parts = super::times::effect_events(tag.root(), scrubbed)
                 .into_iter()
                 .enumerate()
                 .flat_map(|(at, event)| {

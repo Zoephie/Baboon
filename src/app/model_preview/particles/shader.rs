@@ -22,13 +22,19 @@ use blam_tags::{TagFieldData, TagStruct};
 /// NaN, as the shader's 0/0 does; ends whose rounding stops just short of −1
 /// (s3d_turf's steam self-acceleration, (0.05, 0.05, 0.05) to its negative:
 /// −0.99999994) are finite, the turn's limit `from · cos(tπ)` within single
-/// precision's cancellation. `rsqrt` is taken as `1 / sqrt` `[inferred: a
-/// GPU's own reciprocal root may round otherwise]`.
+/// precision's cancellation. `rsqrt` is one instruction with one rounding
+/// (D3D `rsq`, the PC branch of `utilities_fx`'s `safe_normalize`; MCC runs
+/// `c_particle_emitter_gpu`'s update on the GPU), so it is taken as the
+/// correctly rounded reciprocal root, worked in double and rounded once
+/// `[inferred: a GPU's own rsq may round otherwise; the game shows the
+/// steam, so its cosine is not below −1]`. Rounding twice (`1 / sqrt` in
+/// single precision, then the multiply) gives −1.0000002 for the steam's
+/// ends, a NaN sine and no steam (F15 H3-TURF).
 pub(in crate::app::model_preview) fn slerped([from, to]: [[f32; 3]; 2], t: f32) -> [f32; 3] {
     let unit = |v: [f32; 3]| {
         let length = dot(v, v);
         if length > 0.0 {
-            let inverse = 1.0 / length.sqrt();
+            let inverse = (1.0 / f64::from(length).sqrt()) as f32;
             v.map(|axis| axis * inverse)
         } else {
             [0.0; 3]
@@ -489,6 +495,16 @@ pub(crate) struct ParticleDraw<'a> {
     pub(crate) time: f32,
     pub(crate) onset: f32,
     pub(crate) stops: f32,
+    /// The effect's lighting sample's diffuse (`effect_lightprobe_get_diffuse_tint`),
+    /// which `tint from diffuse texture` multiplies a particle by: the
+    /// object's lighting sample's (blam-sim `ObjectLight::diffuse`), as an
+    /// effect that samples its lightprobe adopts its object's sample (Ares
+    /// `effects.cpp:6741`); an object with no level around it has the
+    /// default sample's 0. `[inferred]` The effect's `samples diffuse
+    /// texture` bit (11, `effect_create_lighting_samples` `:6696`) is set
+    /// by no tag field (the tool's): a particle with the tint is taken to
+    /// set it; without it the default sample's 0 would stand.
+    pub(crate) diffuse: [f32; 3],
 }
 
 /// `default_vs`' exposure: none for a multiply, nor for Halo 2, whose colours

@@ -130,10 +130,13 @@ pub struct ShieldPass {
 /// the Halo 4 skinned vertex.
 pub fn translate_shield_pass(shaders: &mut H4Shaders, reader: &TagReader, states: &[(&str, u32)], depth: DepthConvention) -> Result<ShieldPass, String> {
     let path = h4_explicit_path(reader, SHIELD_IMPACT, ExplicitStage::Pixel)?;
-    let program = shaders.program(&path)?;
-    let vertex = indexed_stage(&program, 0, "skinned", Stage::Vertex, states)?;
-    let pixel = indexed_stage(&program, 0, "_default", Stage::Pixel, states)?;
-    let linked = link(&vertex, &pixel, states).map_err(|why| format!("{path}: {why}"))?;
+    // Kept on disk between runs (TAG-LOAD step 3).
+    let linked = shaders.kept(&[&path], &format!("shield|{states:?}"), |shaders| {
+        let program = shaders.program(&path)?;
+        let vertex = indexed_stage(&program, 0, "skinned", Stage::Vertex, states)?;
+        let pixel = indexed_stage(&program, 0, "_default", Stage::Pixel, states)?;
+        link(&vertex, &pixel, states).map_err(|why| format!("{path}: {why}"))
+    })?;
     skinned_attributes_fed(&linked.interface).map_err(|why| format!("{path}: {why}"))?;
     let vertex = patch_stage(&linked.vertex, Stage::Vertex, depth).map_err(|why| format!("{path}: {why}"))?;
     let pixel = patch_pixel(&linked.pixel, depth).map_err(|why| format!("{path}: {why}"))?;
@@ -175,15 +178,46 @@ struct ShieldFrame {
     view_projection: [f32; 16],
     camera_to_world: [f32; 16],
     pose: Vec<[f32; 4]>,
+    /// The placement a level object's nodes take (`None` in the object
+    /// view, whose object sits at the origin).
+    transform: Option<[f32; 12]>,
     /// The engine's globals and the shield's own, by name (the shield's
     /// last, so they win).
     values: HashMap<String, Gen3Value>,
     depth_constants: [f32; 4],
 }
 
+/// A Halo 4 level object's shield (`level_shield`): its own `render always`
+/// shield, or a started effect's `shit` part as M 0x1408EDD00 keeps it.
+#[derive(Debug)]
+pub struct H4LevelShieldSource {
+    /// The object's own shield (no damage, no hit), not an effect's.
+    pub own: bool,
+    /// An effect's event age over its duration (`event_time`).
+    pub age: f32,
+    /// An effect's scale A, which `render_object_internal` (M 0x1408EE840)
+    /// reads where Reach reads vitality 1.
+    pub scale: f32,
+    /// The hit's point (an effect's location) or, for the object's own, its
+    /// bounding sphere's centre, in the world.
+    pub point: [f32; 3],
+    /// The object's functions at rest, which the shield's functions read by
+    /// name.
+    pub values: crate::app::model_preview::functions::FunctionValues,
+}
+
 /// The shield on the object's parts (module doc).
 pub struct H4ShieldMaterial {
     shield: Arc<H4Shield>,
+    /// The entry its pass answers: [`SHIELD`] in the object view, the level
+    /// frame's transparents entry on a level (the game adds the shield's
+    /// object to the transparency list).
+    entry: EntryName,
+    /// A level object's shield; `None` in the object view.
+    level: Option<H4LevelShieldSource>,
+    /// The level's globals a level draw reads (set once the level's object
+    /// lighting is made, [`Self::set_level`]).
+    globals: Mutex<Option<Arc<dyn super::materials::H4LevelGlobals>>>,
     pass: ShieldPass,
     textures: Vec<MaterialTexture>,
     layout: VertexLayoutId,
@@ -212,8 +246,8 @@ impl H4ShieldMaterial {
                 "ps_worldspace_normal_axis" => write_mat3(&mut bytes, member, &normal_axis(&frame.camera_to_world)),
                 "vs_model_skinning_matrices" => {
                     let rows = match map {
-                        Some(map) => node_rows(member.count as usize, &mapped_pose(&frame.pose, map), None),
-                        None => node_rows(member.count as usize, &frame.pose, None),
+                        Some(map) => node_rows(member.count as usize, &mapped_pose(&frame.pose, map), frame.transform.as_ref()),
+                        None => node_rows(member.count as usize, &frame.pose, frame.transform.as_ref()),
                     };
                     write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::FloatArray(rows)));
                 }
@@ -243,14 +277,140 @@ impl H4ShieldMaterial {
         let camera_to_world = camera_to_world(frame);
         let depth_constants = fade_constants(&view_projection, &camera_to_world);
         let pose = frame.bones.as_deref().cloned().unwrap_or_default();
-        *self.frame.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(ShieldFrame { view_projection, camera_to_world, pose, values, depth_constants }));
+        *self.frame.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(ShieldFrame { view_projection, camera_to_world, pose, transform: None, values, depth_constants }));
+    }
+}
+
+impl H4ShieldMaterial {
+    /// A level object's shield (`level_shield`), its pass translated
+    /// through `shaders` for `depth` answering `entry`; its mesh's node maps
+    /// come after ([`Self::with_maps`]), the level's globals at
+    /// [`Self::set_level`].
+    pub(in crate::app::model_preview) fn level_shield(
+        shield: Arc<H4Shield>,
+        shaders: &mut H4Shaders,
+        reader: &TagReader,
+        depth: DepthConvention,
+        entry: EntryName,
+        source: H4LevelShieldSource,
+    ) -> Result<Self, String> {
+        let groups = sampler_groups(&shield.textures);
+        let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
+        let pass = translate_shield_pass(shaders, reader, &states, depth)?;
+        let textures = {
+            let mut bindings: Vec<_> = pass.interface.textures.iter().collect();
+            bindings.sort_by_key(|binding| binding.binding);
+            bindings.iter().map(|binding| shield_texture(&shield.textures, &binding.name, binding.kind)).collect()
+        };
+        Ok(Self {
+            shield,
+            entry,
+            level: Some(source),
+            globals: Mutex::new(None),
+            pass,
+            textures,
+            layout: h4_skinned_layout().id(),
+            maps: None,
+            frame: Mutex::new(None),
+        })
+    }
+
+    /// The same, its mesh split with part `i` on node map `maps[i]`.
+    #[must_use]
+    pub fn with_maps(mut self, maps: Option<Vec<Arc<[usize]>>>) -> Self {
+        self.maps = maps;
+        self
+    }
+
+    /// The `vs_model_skinning_matrices` slots its pass holds, past which a
+    /// mesh is split.
+    pub fn node_slots(&self) -> usize {
+        shield_node_slots(&self.pass.interface)
+    }
+
+    /// The level's globals (exposure and the rest) its level draws read.
+    pub fn set_level(&self, globals: Arc<dyn super::materials::H4LevelGlobals>) {
+        *self.globals.lock().unwrap_or_else(PoisonError::into_inner) = Some(globals);
+    }
+
+    /// Its stages, for a frame to register.
+    pub fn shader_stages(&self) -> [ShaderStage; 2] {
+        [self.pass.vertex.clone(), self.pass.fragment.clone()]
+    }
+
+    /// A level draw's values (`render_object_internal`, M 0x1408EE840): the
+    /// view's matrices and the level's globals as the level's Halo 4
+    /// materials read them (`H4Material::draw_values`), then the shield's
+    /// own: the object's own at no damage (`H4Shield::values`, as the
+    /// object view), an effect's at recent and current damage 1, vitality
+    /// its scale A and `event_time` its age, with the hit at its point; the
+    /// nodes at the bind pose under the instance's placement. `None`
+    /// outside a level.
+    fn level_frame(&self, draw: &DrawContext<'_>) -> Option<ShieldFrame> {
+        use crate::app::model_preview::next::games::halo3::materials::camera_matrices;
+        let source = self.level.as_ref()?;
+        let view = draw.view;
+        let instance = draw.scene.instances.get(draw.instance as usize);
+        let vp = view.view_projection();
+        let view_projection: [f32; 16] = std::array::from_fn(|i| vp[i / 4][i % 4]);
+        let row = |r: usize| [view.view[0][r], view.view[1][r], view.view[2][r]];
+        let (_, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
+        let globals = self.globals.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let mut values: HashMap<String, Gen3Value> = match &globals {
+            Some(globals) => self.uniform_names().into_iter().filter_map(|name| globals.global(name, view, instance).map(|value| (name.to_owned(), value))).collect(),
+            None => HashMap::new(),
+        };
+        let time = draw.scene.constants.view.time;
+        let settings = &self.shield.settings;
+        if source.own {
+            for (name, value) in self.shield.values(0.0, time, Some(&source.values), source.point) {
+                values.insert(name.to_owned(), Gen3Value::Floats(value));
+            }
+        } else {
+            let state = settings.effect_state(source.age, time, Some(&source.values)).with_vitality(source.scale);
+            let own = settings.values(&state, source.point);
+            let impact = settings.effect_impact(&state, source.age, source.point);
+            for (name, value) in own.into_iter().chain(impact) {
+                values.insert(name.to_owned(), Gen3Value::Floats(value));
+            }
+        }
+        let depth_constants = super::materials::h4_depth_constants(view).unwrap_or_else(|| fade_constants(&view_projection, &camera_to_world));
+        Some(ShieldFrame { view_projection, camera_to_world, pose: Vec::new(), transform: instance.map(|instance| instance.transform), values, depth_constants })
+    }
+}
+
+/// The `vs_model_skinning_matrices` slots `interface` holds (70 when it
+/// names none).
+fn shield_node_slots(interface: &WgpuInterface) -> usize {
+    interface.block.as_ref().and_then(|block| block.members.iter().find(|member| member.name == "vs_model_skinning_matrices")).map_or(70, |member| member.count as usize / 3)
+}
+
+/// The shield's mesh over `vertices` and `indices` with `parts`: Halo 4's
+/// skinned vertex, split by node maps when a vertex names a node at or past
+/// the pass's spare slot (`slots − 1`), as [`H4ObjectShield::new`] splits
+/// the object view's. The vertices, indices, parts and (when split) each
+/// part's node map.
+#[allow(clippy::type_complexity)]
+pub(in crate::app::model_preview) fn h4_shield_mesh(
+    vertices: &[crate::app::model_preview::data::RenderModelPreviewVertex],
+    indices: &[u32],
+    parts: Vec<MeshPart>,
+    slots: usize,
+) -> Result<(Vec<u8>, Vec<u32>, Vec<MeshPart>, Option<Vec<Arc<[usize]>>>), String> {
+    let spare = slots.saturating_sub(1);
+    let past = vertices.iter().any(|vertex| vertex.node_indices.iter().zip(vertex.node_weights).any(|(index, weight)| weight > 0.0 && index.max(0.0) as usize >= spare));
+    if past {
+        let split = split_by_node_maps(vertices, indices, parts, spare)?;
+        Ok((h4_skinned_vertices(&split.vertices, spare)?, split.indices, split.parts, Some(split.maps)))
+    } else {
+        Ok((h4_skinned_vertices(vertices, spare)?, indices.to_vec(), parts, None))
     }
 }
 
 impl MaterialPasses for H4ShieldMaterial {
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         let _ = vertex;
-        (entry == SHIELD).then(|| PassRef {
+        (entry == self.entry).then(|| PassRef {
             vertex: self.pass.vertex.id(),
             fragment: Some(self.pass.fragment.id()),
             layout: self.layout,
@@ -266,14 +426,18 @@ impl MaterialPasses for H4ShieldMaterial {
     }
 
     fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
-        if entry == SHIELD { self.textures.clone() } else { Vec::new() }
+        if entry == self.entry { self.textures.clone() } else { Vec::new() }
     }
 
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
-        if entry != SHIELD {
+        if entry != self.entry {
             return Vec::new();
         }
-        let (Some(block), Some(frame)) = (self.pass.interface.block.as_ref(), self.frame.lock().unwrap_or_else(PoisonError::into_inner).clone()) else { return Vec::new() };
+        let frame = match self.level.is_some() {
+            true => self.level_frame(draw).map(Arc::new),
+            false => self.frame.lock().unwrap_or_else(PoisonError::into_inner).clone(),
+        };
+        let (Some(block), Some(frame)) = (self.pass.interface.block.as_ref(), frame) else { return Vec::new() };
         let map = self.maps.as_ref().and_then(|maps| maps.get(draw.part as usize));
         self.block_bytes(block, &frame, map.map(|map| &map[..]))
     }
@@ -366,7 +530,7 @@ impl H4ObjectShield {
             bindings.sort_by_key(|binding| binding.binding);
             bindings.iter().map(|binding| shield_texture(&shield.textures, &binding.name, binding.kind)).collect()
         };
-        let material = Arc::new(H4ShieldMaterial { shield, pass, textures, layout: layout.id(), maps, frame: Mutex::new(None) });
+        let material = Arc::new(H4ShieldMaterial { shield, entry: SHIELD, level: None, globals: Mutex::new(None), pass, textures, layout: layout.id(), maps, frame: Mutex::new(None) });
         let bounds = Aabb { min: frame.preview.bounds_min, max: frame.preview.bounds_max };
         let mesh = MeshDesc { layout, vertices: Arc::from(vertices), indices: Arc::from(indices), parts, streams: Vec::new(), bounds };
         Some(Self { material, mesh })

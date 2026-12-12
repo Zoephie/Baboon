@@ -4,7 +4,7 @@ use crate::app::model_preview::load::TagReader;
 use super::defines::{base_defines, option_defines};
 use super::definition::{Gen3Definition, VERTEX_SKINNED, entry_functions, read_h3_definition};
 use super::dialect::RenderMethodDialect;
-use super::pass::{Gen3Pass, SCREEN_VERTEX, pass_of};
+use super::pass::{Gen3Pass, SCREEN_VERTEX, pass_of, reflection_of};
 use super::{Preprocessor, Stage, TagSource, Translated, parse};
 use crate::core::hlsl::emit::{Backend, TranslateOptions, translate};
 use crate::core::hlsl::parse::Program;
@@ -85,6 +85,8 @@ struct PassKey {
     options: [Vec<Option<usize>>; 2],
     entry: String,
     own_albedo: bool,
+    /// Kept as its reflection alone ([`reflection_of`]).
+    reflection: bool,
 }
 
 /// A kit's sources, read once.
@@ -210,7 +212,21 @@ impl Gen3Sources {
         stage: Stage,
     ) -> Result<Translated, String> {
         let options = TranslateOptions { backend: target.backend, sampler_states: target.sampler_states, integer_inputs: target.integer_inputs, ..TranslateOptions::default() };
-        translate(&self.program(defines, main)?, entry, stage, &options)
+        // A stage is a pure function of its program and these options: kept
+        // for the load's other readers too (LOAD-PERF E: the material
+        // resolve's reflection and the wgpu passes translate the same).
+        let key = self.program_key(defines, main).map(|program| {
+            format!("{program}|{entry}|{stage:?}|{:?}|{:?}|{:?}", options.backend, options.sampler_states, options.integer_inputs)
+        });
+        // Kept on disk between runs too (TAG-LOAD step 3).
+        let kit = self.reader.source.loose_root().map(std::path::Path::to_path_buf);
+        let disk_key = key.clone();
+        crate::app::model_preview::common::program_memo::memo_translation(key, || {
+            crate::app::model_preview::common::translation_cache::get_or_make(disk_key.as_deref(), kit.as_deref(), || {
+                let program = self.program(defines, main)?;
+                translate(&program, entry, stage, &options)
+            })
+        })
     }
 
     /// [`Self::compile`], with the vertex inputs `integer_inputs` names fed
@@ -223,7 +239,7 @@ impl Gen3Sources {
         stage: Stage,
         integer_inputs: &[&str],
     ) -> Result<Translated, String> {
-        translate(&self.program(defines, main)?, entry, stage, &TranslateOptions { integer_inputs, ..TranslateOptions::default() })
+        self.compile_for(TranslateOptions { integer_inputs, ..TranslateOptions::default() }, defines, main, entry, stage)
     }
 
     /// `main` preprocessed with `defines` and its includes, and parsed:
@@ -234,7 +250,7 @@ impl Gen3Sources {
     /// [`memo_program`]: crate::app::model_preview::common::program_memo::memo_program
     fn program(&mut self, defines: &[(String, String)], main: &str) -> Result<Arc<Program>, String> {
         use crate::app::model_preview::common::program_memo::memo_program;
-        let key = self.reader.source.loose_root().map(|root| format!("gen3|{}|{:?}|{main}|{defines:?}", root.display(), self.dialect));
+        let key = self.program_key(defines, main);
         memo_program(key, || {
             let borrowed: Vec<_> = defines
                 .iter()
@@ -244,6 +260,12 @@ impl Gen3Sources {
             let tokens = Preprocessor::new(&borrowed, &mut include).run(main)?;
             parse(&tokens)
         })
+    }
+
+    /// What [`Self::program`] keeps its program by: the kit, the dialect,
+    /// `main` and `defines` (`None` for a source that is not a loose kit).
+    fn program_key(&self, defines: &[(String, String)], main: &str) -> Option<String> {
+        self.reader.source.loose_root().map(|root| format!("gen3|{}|{:?}|{main}|{defines:?}", root.display(), self.dialect))
     }
 
     /// A decorator set's explicit shader, `file`: Halo 3's `shaders\<file>`,
@@ -371,6 +393,21 @@ impl Gen3Sources {
 }
 
 impl Gen3Sources {
+    /// An entry point's reflection (LOAD-PERF E, a level load): translated
+    /// for wgpu, as the level's own passes are (and shared with them through
+    /// the load's memo), kept as its uniforms and textures with no text. A
+    /// pass past the wgpu back end's sampler limit, or one it refuses,
+    /// reflects its OpenGL translation instead: the sweep's gate holds the
+    /// two reflections equal wherever both translate.
+    fn reflected(&mut self, definition: &Gen3Definition, options: &[usize], entry: &str, own_albedo: bool) -> Result<Arc<Gen3Pass>, String> {
+        let wgpu = TranslateOptions { backend: Backend::Wgpu450, ..TranslateOptions::default() };
+        let (vertex, pixel) = match self.stages(definition, options, entry, VERTEX_SKINNED, own_albedo, wgpu) {
+            Ok(stages) => stages,
+            Err(_) => self.stages(definition, options, entry, VERTEX_SKINNED, own_albedo, TranslateOptions::default())?,
+        };
+        Ok(Arc::new(reflection_of(vertex, pixel)))
+    }
+
     /// The reader its definitions and files came through (its render method
     /// definitions, options and bitmaps are kept there too).
     pub(crate) fn reader(&self) -> &TagReader {
@@ -397,14 +434,18 @@ impl Gen3Sources {
             // Only Halo 3's compile reads it (`stage`), so Reach materials
             // that differ in it alone share their pass.
             own_albedo: own_albedo && self.dialect == RenderMethodDialect::Halo3,
+            reflection: crate::app::model_preview::common::program_memo::reflection_only(),
         };
         if let Some(pass) = self.passes.get(&key) {
             return pass.clone().map_err(|error| error.to_string());
         }
-        let pass = self
-            .stages(definition, options, entry, VERTEX_SKINNED, own_albedo, TranslateOptions::default())
-            .map(|(vertex, pixel)| Arc::new(pass_of(vertex, pixel)))
-            .map_err(Arc::<str>::from);
+        let pass = if key.reflection {
+            self.reflected(definition, options, entry, own_albedo)
+        } else {
+            self.stages(definition, options, entry, VERTEX_SKINNED, own_albedo, TranslateOptions::default())
+                .map(|(vertex, pixel)| Arc::new(pass_of(vertex, pixel)))
+        }
+        .map_err(Arc::<str>::from);
         self.passes.insert(key, pass.clone());
         pass.map_err(|error| error.to_string())
     }

@@ -33,7 +33,7 @@ impl Baboon {
         if self.refuse_read_only_edit(self.model.active) {
             return;
         }
-        let Some(key) = self.history_target() else {
+        let Some(key) = self.history_target_for(redo) else {
             self.model.warning(if redo { "Nothing to redo" } else { "Nothing to undo" });
             return;
         };
@@ -240,6 +240,14 @@ impl Baboon {
             .or_else(|| kit.selected_key.clone())
     }
 
+    /// The document Undo (`redo` false) or Redo steps: the history target's,
+    /// or for a scenario tab the newest step of it and the resource tags it
+    /// edits (`Kit::history_document`).
+    fn history_target_for(&self, redo: bool) -> Option<String> {
+        let key = self.history_target()?;
+        Some(self.model.kits[self.model.active].history_document(&key, redo))
+    }
+
     /// A tag reading again from disk (after a move rewrote it, say) is
     /// read-only until the read lands. Undo, Redo, Replace or Fix Tag
     /// Dependencies then would mark the old document dirty, the fresh read
@@ -294,7 +302,7 @@ impl Baboon {
             return false;
         }
         let kit = &self.model.kits[self.model.active];
-        self.history_target()
+        self.history_target_for(redo)
             .as_ref()
             .filter(|key| !kit.loading_tags.contains(*key))
             .and_then(|key| kit.parsed_tags.get(key))

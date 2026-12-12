@@ -60,7 +60,15 @@ pub(in crate::app::model_preview) fn prepare_gen3_material(
     ) {
         material.shield = gen3_shield(reader, caches);
     }
-    let passes = material_passes(&material);
+    // A level load translates nothing here (LOAD-PERF E3): the level's own
+    // passes bind their textures and values by name from what this binds,
+    // which is every parameter the method's options declare rather than
+    // those a translation of each entry reflects.
+    let passes = if crate::app::model_preview::common::program_memo::reflection_only() {
+        vec![Arc::new(parameter_pass(reader, values))]
+    } else {
+        material_passes(&material)
+    };
     let clock = animation_clock(reader, compiled.screen);
     material.animations = parameter_animations(method, clock);
     for pass in &passes {
@@ -71,6 +79,61 @@ pub(in crate::app::model_preview) fn prepare_gen3_material(
         }
     }
     Ok(material)
+}
+
+/// Every user parameter the resolved method declares, as a translation
+/// names them (`UserParameter_<n>`, a bitmap's `UserParameter_<n>_xform`
+/// and `UserParameterTexture_<n>`), in the options' order, as one pass with
+/// no text (LOAD-PERF E3). A texture's shape is its bitmap's (a cube map or
+/// a volume), which a sampler of the kit's sources declares alike. With
+/// `environment_maps` (Reach), the rasterizer's two dynamic cube maps too,
+/// which [`default_environment_maps`] binds by name.
+fn parameter_pass(reader: &TagReader, values: &Values<'_>) -> Gen3Pass {
+    use crate::core::hlsl::parse::{Scalar, Type};
+    let mut uniforms = Vec::new();
+    let mut textures = Vec::new();
+    for parameter in values.resolved.map_or(&[][..], |resolved| resolved.parameters.as_slice()) {
+        let name = &parameter.name;
+        if parameter.parameter_type == RenderMethodParameterType::Bitmap {
+            let uniform = format!("UserParameterTexture_{name}");
+            let kind = bitmap_shape(reader, values, &uniform);
+            textures.push((uniform, kind));
+            uniforms.push((format!("UserParameter_{name}_xform"), Type::Vector(Scalar::Float, 4)));
+        } else {
+            uniforms.push((format!("UserParameter_{name}"), Type::Vector(Scalar::Float, 4)));
+        }
+    }
+    // The material's own parameters the options do not declare (a water's
+    // bump maps, scaled by its own animated parameters): their transform,
+    // as [`gen3_xform`] reads it from the material (the textures bind
+    // only through the options, as a translation's did).
+    for parameter in &values.method.parameters {
+        let xform = format!("UserParameter_{}_xform", parameter.parameter_name);
+        let bitmap = parameter.parameter_type.is_none_or(|kind| kind.get() == RenderMethodParameterType::Bitmap);
+        if bitmap && !uniforms.iter().any(|(name, _)| *name == xform) {
+            uniforms.push((xform, Type::Vector(Scalar::Float, 4)));
+        }
+    }
+    if reader.rules().gen3.environment_maps {
+        for name in ["GlobalTexture_dynamic_environment_map_0", "GlobalTexture_dynamic_environment_map_1"] {
+            textures.push((name.to_owned(), TextureKind::Cube));
+        }
+    }
+    Gen3Pass { fullscreen: false, vertex: String::new(), pixel: String::new(), uniforms, textures }
+}
+
+/// The shape of the bitmap a user texture `uniform` binds: a cube map, a
+/// volume, else flat.
+fn bitmap_shape(reader: &TagReader, values: &Values<'_>, uniform: &str) -> TextureKind {
+    let Some((path, index, _)) = parameter_bitmap(values, uniform) else { return TextureKind::Flat };
+    let Ok(tag) = reader.load(&path, "bitmap", *b"bitm") else { return TextureKind::Flat };
+    let images = elements(tag.root(), "bitmaps*");
+    let Some(image) = images.get((index.max(0) as usize).min(images.len().saturating_sub(1))) else { return TextureKind::Flat };
+    match image.field("type") {
+        Some(kind) if kind.enum_is("cube map") => TextureKind::Cube,
+        Some(kind) if kind.enum_is("3D texture") => TextureKind::Volume,
+        _ => TextureKind::Flat,
+    }
 }
 
 /// Whether a material's parts take the shield impact pass. Halo 3's and
@@ -113,6 +176,11 @@ fn compile_passes(
     let sources = caches
         .gen3_sources
         .get_or_insert_with(|| Gen3Sources::new(&reader.source));
+    // A level load translates no entry here (LOAD-PERF E3): each pass is
+    // kept empty, for what the material draws through, and the bindings
+    // come from its parameters ([`parameter_pass`]).
+    let reflection = crate::app::model_preview::common::program_memo::reflection_only();
+    let untranslated = || Arc::new(Gen3Pass { fullscreen: false, vertex: String::new(), pixel: String::new(), uniforms: Vec::new(), textures: Vec::new() });
     let definition = sources
         .definition(&method.definition_path)
         .ok_or_else(|| format!("{} did not read", method.definition_path))?;
@@ -151,25 +219,32 @@ fn compile_passes(
     // `render_albedo_decals`: into the albedo target, to be lit with what's under.
     let decal = definition.is_decal();
     let lit_entry = if decal { &"default" } else { lit_entry };
-    let lit = if definition.name == "screen" {
+    let lit = if reflection {
+        untranslated()
+    } else if definition.name == "screen" {
         sources.screen_pass(&definition, &options)?
     } else {
         sources.pass(&definition, &options, lit_entry, own_albedo)?
+    };
+    let mut pass = |entry: &str, own_albedo: bool| -> Result<Arc<Gen3Pass>, String> {
+        if reflection { Ok(untranslated()) } else { sources.pass(&definition, &options, entry, own_albedo) }
     };
     let albedo = (opaque
         && definition
             .entry_points
             .iter()
             .any(|entry| entry == "albedo"))
-    .then(|| sources.pass(&definition, &options, "albedo", false))
+    .then(|| pass("albedo", false))
     .transpose()?;
     let camo = (definition
         .entry_points
         .iter()
         .any(|entry| entry == "active_camo"))
-    .then(|| sources.pass(&definition, &options, "active_camo", false))
+    .then(|| pass("active_camo", false))
     .transpose()?;
+    // An untranslated pass has no text to rewrite (LOAD-PERF E3).
     let camo = match rules.camo_pass {
+        Some(_) if reflection => camo,
         Some(camo_pass) => camo.and_then(|pass| {
             camo_pass(&pass)
                 .map_err(|error| reader.note(format!("active camo not drawn: {error}")))
@@ -179,14 +254,14 @@ fn compile_passes(
         None => camo,
     };
     let shadow_generate = (rules.shadow_generate && opaque && has("shadow_generate"))
-        .then(|| sources.pass(&definition, &options, "shadow_generate", false))
+        .then(|| pass("shadow_generate", false))
         .transpose()?;
     let dynamic_light = (opaque
         && definition
             .entry_points
             .iter()
             .any(|entry| entry == "dynamic_light"))
-    .then(|| sources.pass(&definition, &options, "dynamic_light", false))
+    .then(|| pass("dynamic_light", false))
     .transpose()?;
     // `render_mesh_part_default`: a mesh's `PRT vertex type` picks one.
     let mut prt = [None, None, None];
@@ -196,11 +271,11 @@ fn compile_passes(
         "static_prt_quadratic",
     ]) {
         if opaque && has(entry) {
-            *slot = Some(sources.pass(&definition, &options, entry, own_albedo)?);
+            *slot = Some(pass(entry, own_albedo)?);
         }
     }
     if let Some((_, ambient)) = single_pass_entries.filter(|(_, ambient)| has(ambient)) {
-        prt[0] = Some(sources.pass(&definition, &options, ambient, own_albedo)?);
+        prt[0] = Some(pass(ambient, own_albedo)?);
     }
     Ok(CompiledPasses {
         dialect,

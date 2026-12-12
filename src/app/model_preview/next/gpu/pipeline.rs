@@ -573,8 +573,14 @@ pub fn create_pipeline(gpu: &Gpu, desc: &PipelineDesc) -> Result<wgpu::RenderPip
 
 type Build = Box<dyn FnOnce() -> PipelineDesc + Send>;
 
+/// A pipeline's state and the tabs that drew with it (`ResourceCaches::set_owner`).
+struct Entry {
+    state: PipelineState,
+    owners: crate::app::model_preview::next::cache::budget::Owners,
+}
+
 struct Shared {
-    states: Mutex<HashMap<PipelineKey, PipelineState>>,
+    states: Mutex<HashMap<PipelineKey, Entry>>,
     /// Signalled whenever a request finishes.
     done: Condvar,
     pending: AtomicUsize,
@@ -588,7 +594,7 @@ struct Shared {
 pub type DoneHook = Arc<dyn Fn() + Send + Sync>;
 
 impl Shared {
-    fn states(&self) -> MutexGuard<'_, HashMap<PipelineKey, PipelineState>> {
+    fn states(&self) -> MutexGuard<'_, HashMap<PipelineKey, Entry>> {
         self.states.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -637,6 +643,8 @@ pub struct PipelineCache {
     shared: Arc<Shared>,
     queue: Arc<Queue>,
     workers: Vec<JoinHandle<()>>,
+    /// The tab drawing now ([`Self::set_owner`]).
+    owner: Option<u64>,
 }
 
 impl PipelineCache {
@@ -655,7 +663,52 @@ impl PipelineCache {
                     .expect("a pipeline worker thread")
             })
             .collect();
-        Self { shared, queue, workers }
+        Self { shared, queue, workers, owner: None }
+    }
+
+    /// Note what is requested or found from now on as `owner`'s (a tab's
+    /// token; `None`: no tab's, kept).
+    pub fn set_owner(&mut self, owner: Option<u64>) {
+        self.owner = owner;
+    }
+
+    /// Let go of the pipelines only `owner` (a closed tab) drew with: built
+    /// or failed ones are dropped, queued ones taken off the queue (never
+    /// built), and one a worker is building is dropped when it lands. How
+    /// many went.
+    pub fn release(&mut self, owner: u64) -> u64 {
+        let mut states = self.shared.states();
+        let gone: std::collections::HashSet<PipelineKey> =
+            states.iter_mut().filter_map(|(key, entry)| entry.owners.release(owner).then(|| key.clone())).collect();
+        if gone.is_empty() {
+            return 0;
+        }
+        states.retain(|key, _| !gone.contains(key));
+        let unqueued = {
+            let mut jobs = self.queue.jobs();
+            let before = jobs.first.len() + jobs.rest.len();
+            jobs.first.retain(|(key, _)| !gone.contains(key));
+            jobs.rest.retain(|(key, _)| !gone.contains(key));
+            before - jobs.first.len() - jobs.rest.len()
+        };
+        self.shared.pending.fetch_sub(unqueued, Ordering::SeqCst);
+        drop(states);
+        if unqueued > 0 {
+            self.shared.done.notify_all();
+        }
+        gone.len() as u64
+    }
+
+    /// Whether `key` is held, noting no use (a test's look).
+    #[cfg(test)]
+    fn has(&self, key: &PipelineKey) -> bool {
+        self.shared.states().contains_key(key)
+    }
+
+    /// Requests waiting for a worker, not yet started.
+    pub fn queued(&self) -> usize {
+        let jobs = self.queue.jobs();
+        jobs.first.len() + jobs.rest.len()
     }
 
     /// The pipeline for `key`, or `Pending` while a worker builds it from
@@ -674,8 +727,9 @@ impl PipelineCache {
 
     fn request(&self, key: &PipelineKey, build: Build, first: bool) -> PipelineState {
         let mut states = self.shared.states();
-        if let Some(state) = states.get(key) {
-            return state.clone();
+        if let Some(entry) = states.get_mut(key) {
+            entry.owners.note(self.owner);
+            return entry.state.clone();
         }
         let state = {
             let mut jobs = self.queue.jobs();
@@ -688,7 +742,9 @@ impl PipelineCache {
             }
         };
         self.queue.work.notify_one();
-        states.insert(key.clone(), state.clone());
+        let mut owners = crate::app::model_preview::next::cache::budget::Owners::default();
+        owners.note(self.owner);
+        states.insert(key.clone(), Entry { state: state.clone(), owners });
         state
     }
 
@@ -697,14 +753,29 @@ impl PipelineCache {
         *self.shared.on_done.lock().unwrap_or_else(PoisonError::into_inner) = Some(hook);
     }
 
+    /// Pipelines requested so far, built, building or failed: what the
+    /// cache holds.
+    pub fn len(&self) -> usize {
+        self.shared.states().len()
+    }
+
+    /// Whether nothing was requested yet.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     /// Requests not yet built.
     pub fn pending(&self) -> usize {
         self.shared.pending.load(Ordering::SeqCst)
     }
 
-    /// `key`'s state now, without requesting it.
+    /// `key`'s state now, without requesting it (noted as the drawing
+    /// tab's, as a request is).
     pub fn peek(&self, key: &PipelineKey) -> Option<PipelineState> {
-        self.shared.states().get(key).cloned()
+        let mut states = self.shared.states();
+        let entry = states.get_mut(key)?;
+        entry.owners.note(self.owner);
+        Some(entry.state.clone())
     }
 
     /// Request `key` and wait for its worker. Never on the UI thread: for
@@ -713,7 +784,7 @@ impl PipelineCache {
         let _ = self.get_or_request(key, build);
         let mut states = self.shared.states();
         loop {
-            match states.get(key) {
+            match states.get(key).map(|entry| &entry.state) {
                 Some(PipelineState::Pending) => {
                     states = self.shared.done.wait(states).unwrap_or_else(PoisonError::into_inner);
                 }
@@ -746,7 +817,10 @@ fn worker(gpu: &Gpu, shared: &Shared, queue: &Queue) {
             Err(_) => PipelineState::Failed("the pipeline's build closure panicked".to_owned()),
         };
         let mut states = shared.states();
-        states.insert(key, state);
+        // Gone: its tabs closed while it was built ([`PipelineCache::release`]).
+        if let Some(entry) = states.get_mut(&key) {
+            entry.state = state;
+        }
         shared.pending.fetch_sub(1, Ordering::SeqCst);
         drop(states);
         shared.done.notify_all();
@@ -838,5 +912,49 @@ mod tests {
         // An integer target drops the blend instead of failing validation.
         assert_eq!(PassState::blended(BlendKey::alpha()).color_target(0, wgpu::TextureFormat::R32Uint).blend, None);
         assert!(PassState::blended(BlendKey::alpha()).color_target(0, format).blend.is_some());
+    }
+
+    fn test_key(id: u64) -> PipelineKey {
+        PipelineKey { vertex: ShaderId(id), fragment: None, layout: VertexLayoutId(id as u32), targets: TargetSetId(id as u32), state: PassState::opaque() }
+    }
+
+    /// Releasing a closed tab drops its pipelines, built or not: a queued
+    /// request leaves the queue unbuilt, and one a worker is building is
+    /// not put back when it lands. Another tab's (the control) and one
+    /// requested with no tab stay, and nothing is left pending.
+    #[test]
+    fn releasing_a_tab_drops_its_pipelines_and_unqueues_its_requests() {
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("releasing_a_tab_drops_its_pipelines_and_unqueues_its_requests") else { return };
+        let mut cache = PipelineCache::new(gpu, 1);
+        // The one worker is held on tab 1's first request while the rest queue.
+        let (release_worker, held) = std::sync::mpsc::channel::<()>();
+        let (started, worker_started) = std::sync::mpsc::channel::<()>();
+        cache.set_owner(Some(1));
+        let _ = cache.get_or_request(&test_key(1), move || {
+            let _ = started.send(());
+            let _ = held.recv();
+            PipelineDesc::default()
+        });
+        worker_started.recv().expect("the worker takes the first request");
+        let _ = cache.get_or_request(&test_key(2), PipelineDesc::default);
+        let _ = cache.get_or_request(&test_key(3), PipelineDesc::default);
+        cache.set_owner(Some(2));
+        let _ = cache.get_or_request(&test_key(3), PipelineDesc::default);
+        let _ = cache.get_or_request(&test_key(4), PipelineDesc::default);
+        cache.set_owner(None);
+        let _ = cache.get_or_request(&test_key(5), PipelineDesc::default);
+        assert_eq!((cache.len(), cache.queued(), cache.pending()), (5, 4, 5));
+        assert_eq!(cache.release(1), 2, "tab 1's own: the one building and the one queued");
+        assert_eq!(cache.queued(), 3, "the shared request stays queued for tab 2");
+        assert!(!cache.has(&test_key(2)) && !cache.has(&test_key(1)));
+        assert_eq!(cache.pending(), 4, "the one building still counts until it lands");
+        release_worker.send(()).expect("the held build");
+        cache.wait_idle();
+        assert!(!cache.has(&test_key(1)), "landed after its tab closed: not put back");
+        assert_eq!(cache.len(), 3);
+        assert!(cache.has(&test_key(3)) && cache.has(&test_key(4)) && cache.has(&test_key(5)));
+        assert_eq!(cache.release(2), 2);
+        assert_eq!(cache.len(), 1, "requested with no tab: kept");
+        assert_eq!(cache.pending(), 0);
     }
 }

@@ -586,7 +586,7 @@ pub(super) fn strip_mesh(list: Vec<u32>, vertices: usize, material: MaterialId, 
     MeshDesc {
         layout: particle_layout(),
         vertices: Arc::from(vec![0u8; vertices * 4]),
-        parts: vec![MeshPart { index_start: 0, index_count: list.len() as u32, material, kind: PartKind::Transparent, sort: Some(SortPoint { position: origin, farther: 0.0 }) }],
+        parts: vec![MeshPart { index_start: 0, index_count: list.len() as u32, material, kind: PartKind::Transparent, sort: Some(SortPoint { position: origin, farther: 0.0, plane: None }) }],
         indices: Arc::from(list),
         streams: Vec::new(),
         bounds,

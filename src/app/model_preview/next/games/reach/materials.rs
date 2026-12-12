@@ -1157,7 +1157,7 @@ impl ReachMaterial {
             let [r, g, b] = values.change_colors.get(*channel).copied().unwrap_or([1.0; 3]);
             Gen3Value::Floats([r, g, b, 1.0])
         });
-        let mut value = change_color.or_else(|| values.globals.get(name).cloned()).or_else(|| self.gen3.values.get(name).cloned());
+        let mut value = change_color.or_else(|| values.globals.get(name).cloned()).or_else(|| self.gen3.values.get(name).cloned()).or_else(|| crate::app::model_preview::gen3::materials::unbound_xform(name));
         for animation in self.gen3.animations.iter().filter(|animation| animation.uniform == name) {
             let mut slot = match value {
                 Some(Gen3Value::Floats(slot)) => slot,
@@ -1265,7 +1265,11 @@ impl ReachMaterial {
         *self.instance_lights.lock().unwrap_or_else(PoisonError::into_inner) = Some(lights);
     }
 
-    fn draw_values(&self, draw: &DrawContext<'_>, entry: EntryName) -> Arc<ReachObjectValues> {
+    /// What one draw reads: the object view's values if set, else the
+    /// level's, its globals looked up for `names` alone, the members the
+    /// caller reads (FRAME-PERF: every pass's names were looked up and
+    /// sorted per draw, twice, for the one block read).
+    fn draw_values(&self, draw: &DrawContext<'_>, entry: EntryName, names: &[&str]) -> Arc<ReachObjectValues> {
         if let Some(object) = self.object.lock().unwrap_or_else(PoisonError::into_inner).clone() {
             return object;
         }
@@ -1290,9 +1294,16 @@ impl ReachMaterial {
         let stops = f32::from_bits(self.stops.load(Ordering::Relaxed));
         let shadow_mask = *self.shadow_mask.lock().unwrap_or_else(PoisonError::into_inner);
         let simple_lights = self.simple_lights.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let globals = self
-            .uniform_names()
-            .into_iter()
+        let every;
+        let names = if crate::app::model_preview::next::stages::executor::frame_caches_off("globals") {
+            every = self.uniform_names();
+            &every[..]
+        } else {
+            names
+        };
+        let globals = names
+            .iter()
+            .copied()
             .filter_map(|name| {
                 let value = match name {
                     "g_exposure" => Some(Gen3Value::Floats(stops_exposure(stops))),
@@ -1467,7 +1478,8 @@ impl MaterialPasses for ReachMaterial {
 
     fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
         let Some(pass) = self.entry_pass(canonical(entry)) else { return Vec::new() };
-        let mut textures = self.pass_textures(&pass.interface, &self.draw_values(draw, entry), self.draw_cubemap(draw).as_ref(), canonical(entry) == DYNAMIC_LIGHT);
+        // The textures read no global (`pass_textures`): none looked up.
+        let mut textures = self.pass_textures(&pass.interface, &self.draw_values(draw, entry, &[]), self.draw_cubemap(draw).as_ref(), canonical(entry) == DYNAMIC_LIGHT);
         let level = self.object.lock().unwrap_or_else(PoisonError::into_inner).is_none();
         if level && draw.stage == REACH_DEPTH_READ_STAGE && reach_depth_constants(draw.view).is_some() {
             bind_depth_buffer(&pass.interface, &mut textures);
@@ -1490,7 +1502,8 @@ impl MaterialPasses for ReachMaterial {
         let Some(block) = self.entry_pass(canonical(entry)).and_then(|pass| pass.interface.block.as_ref()) else { return Vec::new() };
         let maps = self.node_maps.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let map = maps.as_deref().and_then(|maps| maps.get(&(draw.mesh.0, draw.part)));
-        let mut values = self.draw_values(draw, entry);
+        let names: Vec<&str> = block.members.iter().map(|member| member.name.as_str()).collect();
+        let mut values = self.draw_values(draw, entry, &names);
         // The shadow map is drawn from the light (`generate_shadow_depth`
         // sets `shadow_view_projection` over the camera's for its draws).
         if canonical(entry) == OBJECT_SHADOW_GENERATE

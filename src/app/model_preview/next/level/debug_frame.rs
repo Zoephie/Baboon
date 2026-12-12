@@ -347,6 +347,16 @@ pub fn visible_level(
     }
     if let Some(halo2) = &scene.halo2 {
         halo2.set_frame_view(camera.view(size), visible.start, all_clusters);
+        // H2-FX-AUDIT: `expensive visibility` systems are drawn wherever the
+        // view sees them, not by cluster (`sub_815E80`).
+        for &instance in &halo2.expensive_effects {
+            if !visible.visible.instances.iter().any(|&(i, _)| i == instance) {
+                visible.visible.instances.push((instance, 1.0));
+            }
+        }
+        // The lightmap shadows collect what the walk keeps
+        // (`visibility_collection_collect_objects_and_lights`).
+        halo2.shadows.set_visible(Some(visible.visible.instances.iter().map(|&(i, _)| i).collect()));
     }
     if let Some(ce) = &scene.ce {
         ce.update(level, &camera.view(size));
@@ -501,14 +511,46 @@ pub fn advance_level(scene: &LevelScene, camera: &FreeCamera, size: [u32; 2], mo
     if let Some(halo4) = &scene.halo4
         && let Some(effects) = &halo4.effects
     {
-        feeds.extend(effects.layer.feeds.iter());
+        // REACH-FX-AUDIT: the sets run together with the view's collision heap.
+        match &effects.collision_heap {
+            Some(heap) => {
+                let view = camera.view(size);
+                // The observer's field-of-view scale for the LOD distance
+                // (Halo 4's reference, `FieldOfViewScale`).
+                {
+                    use crate::app::model_preview::particles::FieldOfViewScale;
+                    let fov_y = if camera.fov_y > 0.0 { camera.fov_y } else { crate::app::model_preview::next::camera::free::FREE_CAMERA_FOV_Y };
+                    let aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
+                    let field_of_view = FieldOfViewScale::of_view(fov_y, aspect, FieldOfViewScale::HALO4_REFERENCE);
+                    for feed in &effects.layer.feeds {
+                        feed.with_set(|set| set.set_field_of_view(field_of_view));
+                    }
+                }
+                crate::app::model_preview::next::effects::layer::SetFeed::advance_together(&effects.layer.feeds, heap, STILL_TIME + moment.time, &view);
+                let planes = view.frustum();
+                for feed in &effects.layer.feeds {
+                    feed.with_set(|set| set.set_drawn_view(Some(&planes)));
+                }
+            }
+            None => feeds.extend(effects.layer.feeds.iter()),
+        }
         // The light volumes and tracers run on the same clock (RH-FX).
         if let Some(strips) = &effects.strips {
             strips.advance_to(STILL_TIME + moment.time);
         }
     }
+    // Halo 4's patchy fog: the wind scrolls by the clock's step (H4-PATCHY).
+    if let Some(patchy) = scene.halo4.as_ref().and_then(|halo4| halo4.patchy_fog.as_ref()) {
+        patchy.advance(moment.dt);
+    }
     if let Some(halo2) = &scene.halo2 {
         feeds.extend(halo2.effect_feeds.iter());
+        // Objects' light volumes and liquids on the same clock (H2-FX-AUDIT).
+        if let Some(sprites) = &halo2.sprites {
+            sprites.feed.advance_to(crate::app::model_preview::next::games::halo2::objects::OBJECT_FLARE_TIME + moment.time);
+        }
+        // The lightmap shadow tracker steps on the same clock (a still settles).
+        halo2.shadows.set_moment(moment.time, moment.dt);
     }
     if let Some(reach) = &scene.reach {
         // Reach's patchy fog drifts with the wind by the live view's step
@@ -518,7 +560,23 @@ pub fn advance_level(scene: &LevelScene, camera: &FreeCamera, size: [u32; 2], mo
         {
             patchy.state.advance(&camera.view(size), moment.dt);
         }
-        feeds.extend(reach.effect_feeds.iter());
+        // The effects' water ripples on the same clock, seen from the camera (REACH-RIPPLE).
+        if let Some(ripples) = &reach.ripples {
+            ripples.advance_to(moment.time, eye);
+        }
+        // REACH-FX-AUDIT: the sets run together with the view's collision
+        // heap (`particles::collision_heap`), from this frame's view.
+        match &reach.collision_heap {
+            Some(heap) => {
+                let view = camera.view(size);
+                crate::app::model_preview::next::effects::layer::SetFeed::advance_together(&reach.effect_feeds, heap, STILL_TIME + moment.time, &view);
+                let planes = view.frustum();
+                for feed in &reach.effect_feeds {
+                    feed.with_set(|set| set.set_drawn_view(Some(&planes)));
+                }
+            }
+            None => feeds.extend(reach.effect_feeds.iter()),
+        }
         // The light volumes and beams run on the same clock (RH-FX).
         if let Some(parts) = &reach.effect_parts {
             parts.feed.advance_to(STILL_TIME + moment.time);
@@ -531,14 +589,42 @@ pub fn advance_level(scene: &LevelScene, camera: &FreeCamera, size: [u32; 2], mo
         }
     }
     let particles = STILL_TIME + moment.time;
-    // Halo CE's effect scenery on the same clock (its own simulations).
-    if let Some(ce) = &scene.ce
-        && let Some(feed) = &ce.effect_scenery_feed
-    {
-        feed.advance_to(particles);
+    // Halo CE's effect scenery on the same clock (its own simulations), and
+    // its weather (from its still at time 0: §D.1.5 motion and wind).
+    if let Some(ce) = &scene.ce {
+        if let Some(feed) = &ce.effect_scenery_feed {
+            feed.advance_to(particles);
+        }
+        for feed in ce.weather.iter().filter_map(|layer| layer.feed.as_ref()) {
+            feed.advance_to(moment.time);
+        }
     }
+    // The view this frame draws: the next advance's pulses read it as the
+    // game reads the visibility flags `c_particle_emitter::submit` set the
+    // frame before (`particles::sim`'s off-screen release).
+    let planes = camera.view(size).frustum();
+    // The observer's field-of-view scale for the LOD distance, against the
+    // game's reference (`FieldOfViewScale`): Halo 3 and ODST 70°, Reach
+    // and Halo 4 78° (MCC's suggested field of view).
+    use crate::app::model_preview::particles::FieldOfViewScale;
+    let fov_y = if camera.fov_y > 0.0 { camera.fov_y } else { crate::app::model_preview::next::camera::free::FREE_CAMERA_FOV_Y };
+    let aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
+    // The observer's vertical field of view behind the render camera's
+    // (`camera::game_fov`: the render camera is 0.785 of the observer's).
+    let observer_fov_y = fov_y / crate::app::model_preview::next::camera::game_fov::SINGLE_WIDE_FOV_SCALE;
+    let field_of_view = if scene.halo4.is_some() {
+        FieldOfViewScale::of_view(observer_fov_y, aspect, FieldOfViewScale::HALO4_REFERENCE)
+    } else if scene.reach.is_some() {
+        FieldOfViewScale::of_view(observer_fov_y, aspect, FieldOfViewScale::REACH_REFERENCE)
+    } else if scene.halo3.is_some() {
+        FieldOfViewScale::of_view(observer_fov_y, aspect, FieldOfViewScale::HALO3_REFERENCE)
+    } else {
+        FieldOfViewScale::default()
+    };
     for feed in feeds {
+        feed.with_set(|set| set.set_field_of_view(field_of_view));
         feed.advance_to(particles, eye);
+        feed.with_set(|set| set.set_drawn_view(Some(&planes)));
     }
 }
 
@@ -823,6 +909,20 @@ pub fn draw_until_ready(
     stats
 }
 
+/// An LDR read-back `rgba` as the app shows it: opaque. The host's blit
+/// (`host::egui` `fs_blit_gamma` / `fs_blit_linear`) writes alpha 1 whatever
+/// the frame's alpha holds, and that alpha is the games' own scratch (Halo
+/// 2's post leaves it 0: its bloom reads it as the self-illumination mask).
+/// A still saved with it would show white in any viewer that composites over
+/// white (H2-WHITE).
+#[cfg(test)]
+pub fn as_shown(mut rgba: Vec<u8>) -> Vec<u8> {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        pixel[3] = 255;
+    }
+    rgba
+}
+
 /// `p` as the engine's point.
 pub fn engine_point(p: [f32; 3]) -> RealPoint3d {
     RealPoint3d { x: p[0], y: p[1], z: p[2] }
@@ -860,6 +960,7 @@ mod level_shot {
     /// them.
     fn pick_lit_pass(scene: &crate::app::model_preview::next::scene::Scene, view: &crate::app::model_preview::next::camera::View, instance: u32, part: u32) {
         use crate::app::model_preview::next::cache::shaders::StageSource;
+        use crate::app::model_preview::next::games::halo4::decals::{H4_DECAL_ALBEDO, H4_DECAL_LIT};
         use crate::app::model_preview::next::games::halo4::level_frame::{ALBEDO, STATIC_LIGHTING, TRANSPARENT};
         use crate::app::model_preview::next::scene::DrawContext;
         use crate::app::model_preview::next::stages::executor::vertex_kind;
@@ -868,7 +969,11 @@ mod level_shot {
         let Some(mesh_part) = scene.meshes[placed.mesh.0 as usize].desc.parts.get(part as usize) else { return };
         let passes = &scene.materials[mesh_part.material.0 as usize].passes;
         println!("pick: instance {instance} part {part} material {:?} lighting {:?} pick {:?} tags {:?} cluster {:?} vertex {:?}", mesh_part.material, placed.lighting, placed.pick, placed.tags, placed.cluster, vertex_kind(placed.tags));
-        for (entry, stage) in [(ALBEDO, "albedo"), (STATIC_LIGHTING, "static lighting"), (TRANSPARENT, "transparents")] {
+        let stride = scene.meshes[placed.mesh.0 as usize].desc.layout.stride.max(1) as usize;
+        println!("pick: mesh {:?}: {} vertices, {} indices", placed.mesh, scene.meshes[placed.mesh.0 as usize].desc.vertices.len() / stride, scene.meshes[placed.mesh.0 as usize].desc.indices.len());
+        // H4-VALHALLA: a decal's two calls (`games::halo4::decals`) list
+        // too, so a decal's pass and block print as a structure part's do.
+        for (entry, stage) in [(ALBEDO, "albedo"), (STATIC_LIGHTING, "static lighting"), (TRANSPARENT, "transparents"), (H4_DECAL_ALBEDO, "decals"), (H4_DECAL_LIT, "decals post lighting")] {
             let Some(pass) = passes.pass(entry, vertex_kind(placed.tags)) else {
                 println!("pick: {entry:?}: no pass");
                 continue;
@@ -900,6 +1005,186 @@ mod level_shot {
                 }
             }
         }
+    }
+
+    /// `BABOON_LEVEL_PICK_TERMS` (see its use in [`level_shot`]).
+    #[allow(clippy::too_many_arguments)]
+    fn pick_terms(
+        gpu: &crate::app::model_preview::next::gpu::Gpu,
+        caches: &mut ResourceCaches,
+        frame: &crate::app::model_preview::next::stages::FrameDesc,
+        targets: &SceneTargets,
+        size: [u32; 2],
+        spec: &str,
+        loaded: &crate::app::model_preview::next::level::load::LoadedLevel,
+        view: &crate::app::model_preview::next::camera::View,
+        camera: &FreeCamera,
+        picked: Option<(u32, u32, [u32; 3])>,
+        game: GameId,
+    ) {
+        use crate::app::model_preview::next::games::halo4::level_frame::STATIC_LIGHTING;
+        use crate::app::model_preview::next::gpu::readback::{half_to_f32, read_back};
+        use crate::app::model_preview::next::scene::{DrawContext, InstanceLighting};
+        use crate::app::model_preview::next::stages::executor::vertex_kind;
+        let v: Vec<f32> = spec.split(',').map(|n| n.trim().parse().expect("a number")).collect();
+        let (px, py) = (v[0].max(0.0) as u32, v[1].max(0.0) as u32);
+        let texel = |texture: &wgpu::Texture, extent: [u32; 2]| -> Result<Vec<f32>, String> {
+            // The level frame draws upside down (the translated stages
+            // negate `gl_Position.y`; the composite turns it upright), so
+            // the picked pixel's row is counted from the bottom.
+            let (x, y) = ((px * extent[0] / size[0].max(1)).min(extent[0] - 1), extent[1] - 1 - (py * extent[1] / size[1].max(1)).min(extent[1] - 1));
+            let format = texture.format();
+            let Some(bytes_per) = format.block_copy_size(None).filter(|_| format.block_dimensions() == (1, 1)) else { return Err(format!("{format:?} unread")) };
+            let bytes = read_back(gpu, texture, wgpu::TextureAspect::All, 0, 0);
+            let at = ((y * extent[0] + x) * bytes_per) as usize;
+            let Some(b) = bytes.get(at..at + bytes_per as usize) else { return Err("out of range".to_owned()) };
+            use wgpu::TextureFormat as F;
+            Ok(match format {
+                F::Rgba16Float => b.as_chunks::<2>().0.iter().map(|h| half_to_f32(u16::from_le_bytes(*h))).collect(),
+                F::Rgba32Float | F::R32Float | F::Rg32Float => b.as_chunks::<4>().0.iter().map(|f| f32::from_le_bytes(*f)).collect(),
+                F::Rgba8Unorm | F::Bgra8Unorm | F::R8Unorm | F::Rg8Unorm => b.iter().map(|&c| f32::from(c) / 255.0).collect(),
+                // As a shader's fetch reads it: the colour linear, the alpha
+                // as stored.
+                F::Rgba8UnormSrgb | F::Bgra8UnormSrgb => b
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &c)| {
+                        let v = f32::from(c) / 255.0;
+                        if k == 3 { v } else if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+                    })
+                    .collect(),
+                F::Rgb10a2Unorm => {
+                    let w = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                    vec![(w & 1023) as f32 / 1023.0, ((w >> 10) & 1023) as f32 / 1023.0, ((w >> 20) & 1023) as f32 / 1023.0, (w >> 30) as f32 / 3.0]
+                }
+                other => return Err(format!("{other:?} unread")),
+            })
+        };
+        let mut read: std::collections::HashMap<&str, Vec<f32>> = std::collections::HashMap::new();
+        let hdr = texel(&targets.hdr.texture, targets.size);
+        println!("terms at ({px}, {py}): scene hdr {hdr:?}");
+        if let Ok(values) = hdr {
+            read.insert("scene hdr", values);
+        }
+        for (target, ordinal) in frame.targets.iter().zip(frame.target_ordinals(size)) {
+            let extent = target.size_at(size);
+            let texture = caches.meshes.frame.target_nth(gpu, target.format, extent, ordinal);
+            let values = texel(&texture.texture, extent);
+            println!("terms at ({px}, {py}): {} {:?} {values:?}", target.name, target.format);
+            if let Ok(values) = values {
+                read.insert(target.name, values);
+            }
+        }
+        let Some((instance, part, tri)) = picked else { return };
+        let scene = &loaded.scene.scene;
+        let placed = &scene.instances[instance as usize];
+        println!("terms: instance {instance} part {part} lighting {:?} triangle {tri:?}", placed.lighting);
+        let InstanceLighting::PerVertex { bsp, offset } = placed.lighting else { return };
+        let desc = &scene.meshes[placed.mesh.0 as usize].desc;
+        let vertices = (desc.vertices.len() / desc.layout.stride.max(1) as usize) as u32;
+        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&crate::core::test_kits::kit_tags(game), game, &crate::core::bundled::locate_definitions_root());
+        let sampling = blam_sim::geometry::geometry_sampling_halo4::halo4_sampling_load(&mut provider, &loaded.level, &[]);
+        let Some(ao) = sampling.bsp(bsp).and_then(|b| b.texels.per_vertex_ao.as_ref()) else {
+            println!("terms: BSP {bsp} has no per-vertex AO texture");
+            return;
+        };
+        let fetch = |index: u32| ao.texel(0, (offset + index) % 1024, (offset + index) / 1024);
+        for index in tri {
+            println!("terms: vertex {index}: AO texel {} = {:?}", offset + index, fetch(index));
+        }
+        let all: Vec<[f32; 4]> = (0..vertices).filter_map(fetch).collect();
+        let range = |c: usize| all.iter().fold((f32::MAX, f32::MIN), |(lo, hi), t| (lo.min(t[c]), hi.max(t[c])));
+        println!("terms: mesh of {vertices} vertices reads texels {offset}..{}: x {:?} y {:?} z {:?}", offset + vertices, range(0), range(1), range(2));
+        // The static lighting pass's block as the draw binds it, by name.
+        let Some(mesh_part) = desc.parts.get(part as usize) else { return };
+        let passes = &scene.materials[mesh_part.material.0 as usize].passes;
+        let Some(pass) = passes.pass(STATIC_LIGHTING, vertex_kind(placed.tags)) else { return };
+        let Some(layout) = pass.interface.as_ref().and_then(|i| i.block.clone()) else { return };
+        let instances = [instance];
+        let draw = DrawContext { stage: "static lighting", view, scene, instance, instances: &instances, mesh: placed.mesh, part, pass: &pass };
+        let block = passes.draw_uniforms(STATIC_LIGHTING, &draw);
+        let member = |name: &str| -> Vec<f32> {
+            let Some(m) = layout.members.iter().find(|m| m.name == name) else { return Vec::new() };
+            let floats = match m.ty {
+                crate::core::shader_interface::ValueType::Mat3 => 12,
+                _ => m.count.max(1) as usize * 4,
+            };
+            (0..floats).filter_map(|k| block.get(m.offset as usize + 4 * k..m.offset as usize + 4 * k + 4)).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+        };
+        let uint = |name: &str| member(name).first().is_some_and(|f| f.to_bits() != 0);
+        // `static_per_vertex_ao_default_ps` (mode 13), its diffuse terms on
+        // the CPU from what the draw binds and the frame targets hold (the
+        // vertex texels averaged over the picked triangle), so the specular
+        // and anything unaccounted for is the HDR's remainder.
+        let (Some(albedo), Some(normal), Some(mask), Some(hdr)) = (read.get("albedo"), read.get("normal"), read.get("shadow_mask"), read.get("scene hdr")) else { return };
+        let axis = member("ps_worldspace_normal_axis");
+        let vmf = member("ps_lighting_constants");
+        let sh = member("ps_model_sh_lighting");
+        let exposure = member("ps_view_exposure");
+        let scale = member("ps_bsp_lightmap_scale_constants");
+        let sun_direction = member("ps_floating_shadow_light_direction");
+        let sun_intensity = member("ps_floating_shadow_light_intensity");
+        let compress = member("vs_mesh_lightmap_compress_constant");
+        if axis.len() < 12 || vmf.len() < 16 || sh.len() < 32 || exposure.is_empty() || scale.len() < 2 || sun_direction.len() < 3 || sun_intensity.len() < 3 || compress.len() < 4 {
+            println!("terms: the static lighting block lacks a member mode 13 reads");
+            return;
+        }
+        // `DecodeWorldspaceNormal`: the view-space normal times the axis
+        // (`n * M`: n's components weight M's columns).
+        let e = [normal[0] - 512.0 / 1023.0, normal[1] - 512.0 / 1023.0];
+        let f = e[0] * e[0] + e[1] * e[1];
+        let g = [(16.0 - 64.0 * f).max(0.0).sqrt(), 1.0 - 8.0 * f];
+        let n_view = [e[0] * g[0], e[1] * g[0], g[1]];
+        let n: [f32; 3] = std::array::from_fn(|c| n_view[0] * axis[c * 4] + n_view[1] * axis[c * 4 + 1] + n_view[2] * axis[c * 4 + 2]);
+        // The varying at the pixel: the vertex texels weighted by the
+        // picked ray's hit (world-space barycentrics, which perspective-
+        // correct interpolation reproduces), not their mean.
+        let weights = {
+            use crate::app::model_preview::next::level::scene_build::mesh_vertex_position;
+            use crate::app::model_preview::next::scene::bounds::transform_point;
+            let ndc = [(px as f32 + 0.5) / size[0] as f32 * 2.0 - 1.0, 1.0 - (py as f32 + 0.5) / size[1] as f32 * 2.0];
+            let (o, d) = camera_ray(camera, size, ndc);
+            let c: [[f32; 3]; 3] = std::array::from_fn(|k| transform_point(&placed.transform, mesh_vertex_position(desc, tri[k] as usize)));
+            let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+            let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+            let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            let normal = cross(sub(c[1], c[0]), sub(c[2], c[0]));
+            let t = dot(normal, sub(c[0], o)) / dot(normal, d);
+            let p = [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t];
+            let area = dot(normal, normal).max(1e-20);
+            let w = |a: [f32; 3], b: [f32; 3]| dot(cross(sub(b, a), sub(p, a)), normal) / area;
+            [w(c[1], c[2]), w(c[2], c[0]), w(c[0], c[1])]
+        };
+        let texels: Vec<[f32; 4]> = tri.iter().filter_map(|&i| fetch(i)).collect();
+        let mean = |c: usize| if texels.len() == 3 { (0..3).map(|k| texels[k][c] * weights[k]).sum::<f32>() } else { 0.0 };
+        println!("terms: barycentrics {weights:?}");
+        let (ao_x, visibility, ao_z) = (mean(0), mean(1) * 2.0, mean(2));
+        let analytic = ao_x + compress[3] * vmf[7];
+        let lobe = |k: usize| -> [f32; 3] {
+            let c = &vmf[k * 8..k * 8 + 4];
+            let factor = ((0.488_602_5 * (c[0] * n[0] + c[1] * n[1] + c[2] * n[2]) + 0.282_094_8 * c[3]) * sh[31]).clamp(0.0, 1.0);
+            std::array::from_fn(|i| vmf[k * 8 + 4 + i] * visibility * factor)
+        };
+        let floating = uint("ps_boolean_using_floating_sun");
+        let shadow_term = (mask[1] + scale[1]).clamp(0.0, 1.0);
+        let saved = if floating { analytic } else { 0.0 };
+        let lobe0 = lobe(0).map(|v| v * (shadow_term + (1.0 - shadow_term) * saved));
+        let lobe1 = lobe(1);
+        let nb = [n[0], n[1], n[2], 1.0];
+        let vb = [n[0] * n[1], n[1] * n[2], n[2] * n[2], n[2] * n[0]];
+        let dot4 = |r: usize, x: [f32; 4]| (0..4).map(|k| sh[r * 4 + k] * x[k]).sum::<f32>();
+        let vc = n[0] * n[0] - n[1] * n[1];
+        let sh_term: [f32; 3] = std::array::from_fn(|i| (dot4(i, nb) + dot4(3 + i, vb) + sh[24 + i] * vc) * visibility);
+        let sun_on = sun_intensity[..3].iter().any(|v| *v != 0.0);
+        let sun_scalar = if floating { analytic } else { analytic * mask[2] };
+        let n_dot_l = (-(sun_direction[0] * n[0] + sun_direction[1] * n[1] + sun_direction[2] * n[2])).clamp(0.0, 1.0);
+        let sun: [f32; 3] = std::array::from_fn(|i| if sun_on { n_dot_l * sun_scalar * ao_z * sun_intensity[i] / std::f32::consts::PI } else { 0.0 });
+        let diffuse: [f32; 3] = std::array::from_fn(|i| lobe0[i] + lobe1[i] + sh_term[i] + sun[i]);
+        let lit: [f32; 3] = std::array::from_fn(|i| diffuse[i] * albedo[i] * exposure[0]);
+        println!("terms: mode 13 at normal {n:?}: AO x {ao_x:.3} visibility {visibility:.3} AO {ao_z:.3}, floating sun {floating}");
+        println!("terms: lobe 0 {lobe0:?} lobe 1 {lobe1:?} SH {sh_term:?} sun {sun:?} (analytic scalar {analytic:.3})");
+        println!("terms: diffuse {diffuse:?} × albedo × exposure {:.4} = {lit:?}; the HDR holds {:?}: remainder {:?}", exposure[0], &hdr[..3], [hdr[0] - lit[0], hdr[1] - lit[1], hdr[2] - lit[2]]);
+        println!("terms: HDR ÷ (albedo × exposure) per channel {:?} against the diffuse sum {diffuse:?}", std::array::from_fn::<f32, 3, _>(|i| hdr[i] / (albedo[i] * exposure[0]).max(1e-9)));
     }
 
     #[test]
@@ -1051,7 +1336,7 @@ mod level_shot {
                 println!("  sky instance {i}: tags {:?}, visible {}", inst.tags, visible.visible.instances.iter().any(|(v, _)| *v as usize == i));
             }
         }
-        let mut picked_nearest: Option<(f32, u32, u32)> = None;
+        let mut picked_nearest: Option<(f32, u32, u32, [u32; 3])> = None;
         // F15-STRIP diagnostic: `BABOON_LEVEL_PICK=px,py` lists every
         // triangle the pixel's ray meets (nearest first) with its mesh part
         // and material.
@@ -1064,7 +1349,11 @@ mod level_shot {
             let (o, d) = camera_ray(&camera, size, ndc);
             let scene = &loaded.scene.scene;
             let mut hits = Vec::new();
-            for &i in &visible.instance_indices() {
+            // `BABOON_LEVEL_PICK_ALL=1`: every instance of the scene, drawn
+            // or not (REACH-REGRESS: what the walk left out).
+            let candidates: Vec<u32> =
+                if std::env::var("BABOON_LEVEL_PICK_ALL").is_ok_and(|v| v == "1") { (0..scene.instances.len() as u32).collect() } else { visible.instance_indices() };
+            for &i in &candidates {
                 let instance = &scene.instances[i as usize];
                 let desc = &scene.meshes[instance.mesh.0 as usize].desc;
                 if desc.stream_instances().is_some() {
@@ -1085,8 +1374,8 @@ mod level_shot {
                         let path = loaded.scene.halo3.as_ref().and_then(|h| h.material_origin.get(part.material.0 as usize).copied()).and_then(|(bsp, local)| {
                             loaded.level.bsps.iter().find(|b| b.index == bsp).and_then(|b| b.structure.materials.get(usize::from(local))).map(|m| m.path.clone())
                         });
-                        if picked_nearest.is_none_or(|(d, _, _)| dist < d) {
-                            picked_nearest = Some((dist, i, p as u32));
+                        if picked_nearest.is_none_or(|(d, _, _, _)| dist < d) {
+                            picked_nearest = Some((dist, i, p as u32, *tri));
                         }
                         // H3-RECT: `BABOON_LEVEL_PICK_VERTS=1` adds each
                         // vertex's whole record (as f32s) and the instance's
@@ -1100,7 +1389,21 @@ mod level_shot {
                         } else {
                             String::new()
                         };
-                        hits.push((dist, format!("inst {i} {origin:?} tags {:?} part {p} kind {:?} tri {t} n·d {facing:.3} mat {:?} {path:?} verts {c:?}{records}", instance.tags, part.kind, part.material)));
+                        // REACH-REGRESS: the instance's fade rule and the
+                        // alpha the visible set carries for it.
+                        let shown = visible.visible.instances.iter().find(|(v, _)| *v == i).map(|(_, a)| *a);
+                        hits.push((
+                            dist,
+                            format!(
+                                "inst {i} {origin:?} tags {:?} part {p} kind {:?} tri {t} n·d {facing:.3} mat {:?} {path:?} fade {:?} alpha here {:?} cluster {:?} visible alpha {shown:?} verts {c:?}{records}",
+                                instance.tags,
+                                part.kind,
+                                part.material,
+                                instance.fade,
+                                crate::app::model_preview::next::scene::cull::instance_sphere(scene, i).map(|sphere| instance.fade.alpha(&camera.view(size), &sphere)),
+                                instance.cluster
+                            ),
+                        ));
                     }
                 }
             }
@@ -1114,7 +1417,7 @@ mod level_shot {
         // draws it: the instance's lighting, each texture binding's key, the
         // block's lighting members; `BABOON_LEVEL_PICK_DUMP=<dir>` writes the
         // pass's stages there.
-        if let Some((_, instance, part)) = picked_nearest
+        if let Some((_, instance, part, _)) = picked_nearest
             && loaded.scene.halo4.is_some()
         {
             pick_lit_pass(&loaded.scene.scene, &view, instance, part);
@@ -1149,6 +1452,64 @@ mod level_shot {
             caches.pipelines.wait_idle();
         }
         println!("{} draws, {} waiting, {} failed, {} without pass, {} missing textures, errors {:?}", stats.draws, stats.draws_waiting, stats.pipelines_failed, stats.parts_without_pass, stats.missing_textures, stats.errors);
+        // H4-VALHALLA diagnostic: `BABOON_LEVEL_PICK_TERMS=1` with
+        // `BABOON_LEVEL_PICK=px,py`: the picked pixel's value in the scene's
+        // HDR target and in every frame target (albedo, normal, shadow
+        // mask, …), and for a per-vertex lit Halo 4 instance the per-vertex
+        // AO texels its triangle's vertices fetch
+        // (`sample_lightprobe_texture_565_ao_vs`: texel `offset + index`,
+        // `(i % 1024, i / 1024)`; x the sun scalar, y the visibility (× 2 in
+        // the shader), z the AO) with the range over its whole mesh: the
+        // terms of the lit sum, told apart.
+        if std::env::var("BABOON_LEVEL_PICK_TERMS").is_ok_and(|v| v == "1")
+            && let Ok(spec) = std::env::var("BABOON_LEVEL_PICK")
+        {
+            pick_terms(gpu, &mut caches, &frame, &targets, size, &spec, &loaded, &view, &camera, picked_nearest.map(|(_, i, p, tri)| (i, p, tri)), game);
+        }
+        // F15 H2-BRIDGE diagnostic: `BABOON_LEVEL_TEXELS=x,y[;x,y…]` prints
+        // each pixel's texel in the HDR and LDR targets and in every frame
+        // target of the frame's size (rows as the targets store them).
+        if let Ok(spec) = std::env::var("BABOON_LEVEL_TEXELS") {
+            use crate::app::model_preview::next::gpu::readback::{half_to_f32, read_back};
+            let pixels: Vec<[u32; 2]> = spec
+                .split(';')
+                .map(|p| {
+                    let v: Vec<u32> = p.split(',').map(|n| n.trim().parse().expect("BABOON_LEVEL_TEXELS: x,y")).collect();
+                    [v[0], v[1]]
+                })
+                .collect();
+            let texels = |format: wgpu::TextureFormat, texture: &wgpu::Texture| -> Option<Vec<f32>> {
+                Some(match format {
+                    wgpu::TextureFormat::Rgba16Float => read_back(gpu, texture, wgpu::TextureAspect::All, 0, 0).as_chunks::<2>().0.iter().map(|b| half_to_f32(u16::from_le_bytes(*b))).collect(),
+                    wgpu::TextureFormat::Rgba32Float => read_back(gpu, texture, wgpu::TextureAspect::All, 0, 0).as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect(),
+                    wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => read_back(gpu, texture, wgpu::TextureAspect::All, 0, 0).iter().map(|&b| f32::from(b) / 255.0).collect(),
+                    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => read_back(gpu, texture, wgpu::TextureAspect::All, 0, 0).as_chunks::<4>().0.iter().flat_map(|b| [b[2], b[1], b[0], b[3]]).map(|b| f32::from(b) / 255.0).collect(),
+                    _ => return None,
+                })
+            };
+            let report = |name: &str, format: wgpu::TextureFormat, texture: &wgpu::Texture| {
+                let Some(all) = texels(format, texture) else {
+                    println!("texels {name}: format {format:?} not read");
+                    return;
+                };
+                let width = texture.width();
+                for [x, y] in &pixels {
+                    let at = (*y * width + *x) as usize * 4;
+                    println!("texel {name} ({format:?}) at ({x}, {y}): {:?}", all.get(at..at + 4));
+                }
+            };
+            report("scene hdr", targets.hdr.texture.format(), &targets.hdr.texture);
+            report("scene ldr", targets.ldr.texture.format(), &targets.ldr.texture);
+            let ordinals = frame.target_ordinals(size);
+            for (target, ordinal) in frame.targets.iter().zip(ordinals) {
+                let extent = target.size_at(size);
+                if extent != size {
+                    continue;
+                }
+                let texture = caches.meshes.frame.target_nth(gpu, target.format, extent, ordinal);
+                report(target.name, target.format, &texture.texture);
+            }
+        }
         // H3-RECT diagnostic: `BABOON_LEVEL_NONFINITE=1` scans the HDR
         // target and the frame's float targets for non-finite texels (a
         // NaN or infinity the bloom spreads into a block-edged rectangle).
@@ -1496,7 +1857,27 @@ mod level_shot {
                 gpu.queue.submit([encoder.finish()]);
             }
         }
-        let pixels = read_back_rgba8(gpu, &targets.ldr);
+        // Sapien's automatic wireframe with the camera outside the BSP
+        // (`overlay::outside_bsp`), as the app draws it; no toggle in
+        // Sapien, so on unless `BABOON_LEVEL_OUTSIDE_BSP=0`.
+        if std::env::var("BABOON_LEVEL_OUTSIDE_BSP").as_deref() != Ok("0") {
+            use crate::app::model_preview::next::overlay::outside_bsp;
+            use crate::app::model_preview::next::stages::overlay::{OverlayInput, OverlayRenderer};
+            let eye = [camera.position.x, camera.position.y, camera.position.z];
+            let lost = outside_bsp::camera_lost(&loaded.level, eye);
+            println!("outside BSP: camera {}", if lost { "lost (no cluster): wireframe drawn" } else { "in the level" });
+            if lost {
+                let bounds = outside_bsp::level_world_bounds(&loaded.level, &loaded.source);
+                let out = outside_bsp::compose(&outside_bsp::geometry_out(&loaded.level), bounds.as_ref());
+                println!("outside BSP: {} edges, {} invisible-surface triangles, world bounds {bounds:?}", out.lines.len(), out.lines.triangles.len() / 3);
+                let input = OverlayInput { lines: out.lines, see_through: false };
+                let renderer = OverlayRenderer::new(gpu, targets.depth.format);
+                let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("level shot outside BSP") });
+                renderer.draw(gpu, &mut encoder, &targets, &view, &input);
+                gpu.queue.submit([encoder.finish()]);
+            }
+        }
+        let pixels = as_shown(read_back_rgba8(gpu, &targets.ldr));
         let row = size[0] as usize * 4;
         let upright: Vec<u8> = pixels.chunks_exact(row).rev().flatten().copied().collect();
         image::RgbaImage::from_raw(size[0], size[1], upright).expect("a whole picture").save(&out).expect("the PNG saves");
@@ -1605,6 +1986,116 @@ mod level_time {
             best = best.max(water_moved);
         }
         assert!(best >= 100, "riverworld's water does not move with the level clock (best {best} px)");
+    }
+}
+
+/// H2-WHITE: every game's level still at its start camera, as the app shows
+/// it, has a sane luminance histogram (neither blown out nor blank).
+#[cfg(test)]
+mod start_stills {
+    use super::*;
+    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use crate::app::model_preview::next::gpu::SceneTargets;
+    use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
+    use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame, visible_level_layered};
+    use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
+    use crate::core::game::GameId;
+
+    const SIZE: [u32; 2] = [640, 360];
+
+    /// Rec. 601 luma of each pixel of `rgba`, composited over white by its
+    /// own alpha (what a viewer that honours alpha shows; opaque pixels are
+    /// themselves).
+    fn luma_over_white(rgba: &[u8]) -> Vec<u8> {
+        rgba.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| {
+                let a = f32::from(p[3]) / 255.0;
+                let c = |v: u8| f32::from(v) * a + 255.0 * (1.0 - a);
+                (0.299 * c(p[0]) + 0.587 * c(p[1]) + 0.114 * c(p[2])).round() as u8
+            })
+            .collect()
+    }
+
+    /// The histogram's verdict: `Ok(mean)` when under a quarter of the
+    /// pixels are saturated (luma ≥ 250), the mean is under 230 and above
+    /// 1 (some picture), else why not.
+    fn sane(luma: &[u8]) -> Result<f32, String> {
+        let mean = luma.iter().map(|&l| f32::from(l)).sum::<f32>() / luma.len() as f32;
+        let saturated = luma.iter().filter(|&&l| l >= 250).count() as f32 / luma.len() as f32;
+        if saturated >= 0.25 || mean >= 230.0 {
+            return Err(format!("saturated: {:.0}% of pixels at luma ≥ 250, mean {mean:.1}", saturated * 100.0));
+        }
+        if mean <= 1.0 {
+            return Err(format!("blank: mean {mean:.2}"));
+        }
+        Ok(mean)
+    }
+
+    /// The level's start still, every layer on (the app's default), read back
+    /// raw (the frame's own alpha kept).
+    fn start_still(game: GameId, scenario: &str, gpu: &crate::app::model_preview::next::gpu::Gpu) -> Vec<u8> {
+        let request = LevelRequest {
+            tags_root: crate::core::test_kits::kit_tags(game),
+            game,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: scenario.to_owned(),
+            document: None,
+            selection: None,
+        };
+        let loaded = load_level(request).unwrap_or_else(|e| panic!("{scenario} loads: {e}"));
+        let camera = loaded.start_camera();
+        let mut walk = CameraClusterState::default();
+        let visible = visible_level_layered(&loaded.level, &loaded.scene, &camera, SIZE, false, &mut walk, LevelLayers::ALL_ON);
+        advance_level(&loaded.scene, &camera, SIZE, LevelMoment::still(0.0));
+        let scene = scene_at(&loaded.scene.scene, 0.0);
+        let frame = layered_frame(&loaded.scene, DebugColour::Game, LevelLayers::ALL_ON);
+        let targets = SceneTargets::new(gpu, SIZE);
+        let mut caches = ResourceCaches::new(gpu, Budget::default());
+        let stats = draw_until_ready(gpu, &frame, &scene, &visible.visible, &mut caches, &camera.view(SIZE), &targets);
+        assert_eq!(stats.draws_waiting, 0, "{scenario}: every draw ready");
+        read_back_rgba8(gpu, &targets.ldr)
+    }
+
+    /// Halo 2's 03a and 06a, CE's a30, Halo 3's guardian, Reach's
+    /// 30_settlement and Halo 4's z11_valhalla: each start still, as the app
+    /// shows it ([`as_shown`]: opaque), is neither saturated nor blank.
+    /// Controls: an all-white picture fails the check; and Halo 2's raw still,
+    /// its frame alpha kept (0 after its post) and composited over white as
+    /// a viewer does, saturates: the "all white" stills H2-FX-AUDIT saw.
+    #[test]
+    fn level_start_stills_are_not_saturated() {
+        assert!(sane(&vec![255u8; 1000]).is_err(), "control: a white picture fails");
+        assert!(sane(&vec![0u8; 1000]).is_err(), "control: a black picture fails");
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("level_start_stills_are_not_saturated") else { return };
+        let levels = [
+            (GameId::Halo2, "scenarios\\solo\\03a_oldmombasa\\03a_oldmombasa"),
+            (GameId::Halo2, "scenarios\\solo\\06a_sentinelwalls\\06a_sentinelwalls"),
+            (GameId::HaloCe, "levels\\a30\\a30"),
+            (GameId::Halo3, "levels\\multi\\guardian\\guardian"),
+            (GameId::HaloReach, "levels\\multi\\30_settlement\\30_settlement"),
+            (GameId::Halo4, "levels\\multi\\z11_valhalla\\z11_valhalla"),
+        ];
+        let mut failures = Vec::new();
+        for (game, scenario) in levels {
+            let file = crate::core::test_kits::kit_tags(game).join(format!("{}.scenario", scenario.replace('\\', "/")));
+            if !file.exists() {
+                crate::core::test_kits::skip_missing(crate::core::test_kits::kit_var(game).unwrap_or("the kit"), &file);
+                continue;
+            }
+            let raw = start_still(game, scenario, gpu);
+            let shown = sane(&luma_over_white(&as_shown(raw.clone())));
+            let over_white = sane(&luma_over_white(&raw));
+            println!("{game:?} {scenario}: as shown {shown:?}; raw alpha over white {over_white:?}");
+            if let Err(why) = shown {
+                failures.push(format!("{scenario}: {why}"));
+            }
+            if game == GameId::Halo2 {
+                assert!(over_white.is_err(), "control: {scenario}'s raw still over white saturates (its post leaves alpha 0)");
+            }
+        }
+        assert!(failures.is_empty(), "start stills not sane: {failures:#?}");
     }
 }
 
@@ -2671,5 +3162,142 @@ mod halo2_object_location {
             assert_eq!(drawn(&camera(yaw, -0.25)), (true, true), "yaw {yaw}");
         }
         assert_eq!(drawn(&camera(3.05 - std::f32::consts::PI, 0.3)), (false, false), "control: turned away");
+    }
+}
+
+/// H3-ORBS: the live view's post chain while it turns. On 040_voi (zone set
+/// 2, faa_lakea, bsp 040_bsp_010 cluster 0) the user saw a row of soft
+/// glows held at the same pixels whatever the camera looked at: the bloom
+/// of a view drawn earlier. The live view meters its exposure every frame,
+/// and Halo 3's bloom threshold held the exposure in its source, so each
+/// frame asked for a new threshold pipeline and, finding it pending, left
+/// the bloom source as an earlier frame drew it.
+#[cfg(all(test, target_os = "macos"))]
+mod live_post {
+    use super::*;
+    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use crate::app::model_preview::next::gpu::SceneTargets;
+    use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
+    use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame, visible_level_layered};
+    use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
+    use crate::app::model_preview::next::stages::run_frame;
+
+    const SIZE: [u32; 2] = [640, 360];
+
+    /// The camera at the user's place, looking along `yaw` and `pitch`.
+    fn at(loaded: &super::super::load::LoadedLevel, yaw: f32, pitch: f32) -> FreeCamera {
+        let mut camera = loaded.start_camera();
+        camera.position = RealPoint3d { x: 23.15, y: -97.16, z: -0.73 };
+        camera.yaw = yaw;
+        camera.pitch = pitch;
+        camera
+    }
+
+    /// Two views from the user's place drawn until built, then live frames
+    /// turning between them while the meter moves the exposure (a fiftieth
+    /// of a stop a frame): no live frame asks for a new pipeline or waits on
+    /// one, and the last is the picture its view draws once everything is
+    /// built (no earlier frame's bloom held in it). The controls: the
+    /// threshold's constant is another value every frame (written into its
+    /// source, as it was, every frame was a new shader), and the two views'
+    /// pictures differ, so the comparison sees whose picture it is.
+    #[test]
+    fn a_turning_live_view_asks_for_no_new_pipelines_as_its_exposure_moves() {
+        let root = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = root.join("levels/solo/040_voi/040_voi.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("a_turning_live_view_asks_for_no_new_pipelines_as_its_exposure_moves") else { return };
+        let loaded = load_level(LevelRequest {
+            tags_root: root,
+            game: GameId::Halo3,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: "levels\\solo\\040_voi\\040_voi".to_owned(),
+            document: None,
+            selection: Some(blam_sim::scenario::scenario_zone_sets::BspSelection::ZoneSet(2)),
+        })
+        .expect("040_voi loads");
+        let halo3 = loaded.scene.halo3.as_ref().expect("a Halo 3 level");
+        let mut caches = ResourceCaches::new(gpu, Budget::default());
+        let targets = SceneTargets::new(gpu, SIZE);
+        let mut walk = CameraClusterState::default();
+        // One frame from `camera`: drawn once (a live frame), or until every
+        // pipeline is built; its picture.
+        let mut draw = |caches: &mut ResourceCaches, camera: &FreeCamera, settle: bool| {
+            let visible = visible_level_layered(&loaded.level, &loaded.scene, camera, SIZE, false, &mut walk, LevelLayers::ALL_ON);
+            advance_level(&loaded.scene, camera, SIZE, LevelMoment::still(0.0));
+            let timed = scene_at(&loaded.scene.scene, 0.0);
+            let frame = layered_frame(&loaded.scene, DebugColour::Game, LevelLayers::ALL_ON);
+            let view = camera.view(SIZE);
+            let stats = if settle {
+                draw_until_ready(gpu, &frame, &timed, &visible.visible, caches, &view, &targets)
+            } else {
+                let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("live frame") });
+                let stats = run_frame(gpu, &frame, &timed, &visible.visible, caches, &view, &mut encoder, &targets);
+                gpu.queue.submit([encoder.finish()]);
+                caches.end_frame();
+                stats
+            };
+            (read_back_rgba8(gpu, &targets.ldr), stats)
+        };
+        let differing = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(x, y)| x.iter().zip(*y).any(|(p, q)| p.abs_diff(*q) > 2)).count();
+        // The hall ahead, and the floor behind.
+        let views = [at(&loaded, 0.0, 0.0), at(&loaded, 2.0, -0.6)];
+        // The first view drawn walks the camera's cluster, whose camera fx
+        // the view then holds (040_voi's `voi_camera`: auto exposure within
+        // 0.5..5 stops, anti-bloom 0.2). Then the meter settled three stops
+        // up (a surface that much darker than the target brightness, then
+        // on it), as the lit hall's meter holds it (5 stops settled): above
+        // 0 stops the threshold follows the exposure (`2^(S·anti_bloom)`, at
+        // least 1).
+        draw(&mut caches, &views[0], true);
+        let brightness = halo3.state.view().camera_fx.exposure.brightness;
+        let mut under = true;
+        halo3.state.settle_exposure(|_| {
+            let measured = if under { brightness - 3.0 } else { brightness };
+            under = false;
+            Some(measured)
+        });
+        let start = halo3.state.view().camera_fx;
+        println!("exposure {} stops (bounds {}..{}, auto {}), anti-bloom {}", start.stops(), start.exposure.min, start.exposure.max, start.exposure.auto, start.anti_bloom);
+        assert!(start.exposure.auto && start.stops() > 0.5 && start.anti_bloom > 0.0, "the threshold follows this view's exposure");
+        let (first, _) = draw(&mut caches, &views[0], true);
+        let (second, _) = draw(&mut caches, &views[1], true);
+        let warmed = caches.pipelines.len();
+        let (mut thresholds, mut stops) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+        let mut last = None;
+        const LIVE: usize = 8;
+        for k in 0..LIVE {
+            // The meter's step: a measurement a fiftieth of a stop over the
+            // target brightness, then on it.
+            let mut over = true;
+            halo3.state.settle_exposure(|_| {
+                let measured = if over { brightness + 0.02 } else { brightness };
+                over = false;
+                Some(measured)
+            });
+            let values = halo3.state.view().camera_fx;
+            stops.insert(values.stops().to_bits());
+            thresholds.insert(format!("{:?}", values.post_chain().threshold.constants));
+            let camera = &views[k % 2];
+            let (picture, stats) = draw(&mut caches, camera, false);
+            assert_eq!(stats.draws_waiting, 0, "live frame {k} waits on a pipeline: {:?}", stats.errors);
+            last = Some((k % 2, picture));
+        }
+        let live_pipelines = caches.pipelines.len();
+        let (view, live) = last.expect("live frames");
+        let (built, _) = draw(&mut caches, &views[view], true);
+        let (stale, apart) = (differing(&live, &built), differing(&first, &second));
+        println!(
+            "pipelines: {warmed} warmed, {live_pipelines} after {LIVE} live frames; {} threshold constants; the last live frame differs from its view built at {stale} pixels, the two views at {apart}",
+            thresholds.len()
+        );
+        assert_eq!(stops.len(), LIVE, "the meter moved the exposure every frame");
+        assert_eq!(live_pipelines, warmed, "the live frames asked for no new pipeline");
+        assert_eq!(thresholds.len(), LIVE, "control: the threshold's constant moved every frame");
+        assert!(apart > (SIZE[0] * SIZE[1] / 10) as usize, "control: the two views differ ({apart} pixels)");
+        assert!(stale * 1000 < (SIZE[0] * SIZE[1]) as usize, "the last live frame is its own view's picture ({stale} pixels differ)");
     }
 }

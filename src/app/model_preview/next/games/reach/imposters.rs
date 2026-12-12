@@ -229,6 +229,18 @@ pub struct ImposterSelection {
     pub entries: Vec<ImposterEntry>,
     /// Per BSP, the build's groups (their distances taken again).
     pub groups: Vec<(u8, Vec<InstanceGroup>)>,
+    /// The throttle's instance modifier as MCC applies it
+    /// ([`mcc_instance_lod_modifier`]); `None` scales by 1. The instances'
+    /// distances scale per view by it over the collection's LOD
+    /// (`instance_lod_scale`); so do Reach's groups.
+    pub lod: Option<f32>,
+    /// Halo 4's group rule: the group's distance scales by the modifier
+    /// alone, without the collection's LOD
+    /// (`c_visibility_collection__AddInstanceGroupsToVisibilityViaFrusta`,
+    /// MCC tag_test `0x14077D4F0`: `|eye − centre| > IO fade modifier ·
+    /// maximum imposter distance + minimum centrifugal distance`, outside a
+    /// cinematic). Reach's (`sub_18022684C` M) takes the collector's `s`.
+    pub group_unscaled_by_view: bool,
 }
 
 impl ImposterSelection {
@@ -251,19 +263,18 @@ impl ImposterSelection {
     /// imposters through the visible clusters' queries).
     pub fn drawn_in(&self, view: &View, clusters: Option<&[(u8, u16)]>) -> Vec<(u32, f32, u8)> {
         let frustum = view.frustum();
+        let scale = self.lod.map_or(1.0, |lod| crate::app::model_preview::next::scene::instance::instance_lod_scale(view, lod));
+        let group_scale = if self.group_unscaled_by_view { self.lod.unwrap_or(1.0) } else { scale };
         self.entries
             .iter()
-            .filter(|e| match (clusters, e.cluster) {
-                (Some(reached), Some(cluster)) => reached.contains(&cluster),
-                _ => true,
-            })
+            .filter(|e| imposter_reached(clusters, e.cluster))
             .filter_map(|e| {
                 let group = self.groups.iter().find(|(b, _)| *b == e.bsp).and_then(|(_, g)| g.get(usize::from(e.imposter.group)));
-                let whole = group.is_some_and(|g| blam_sim::structures::structure_instance_imposters_reach::group_draws_as_imposter(g, view.position, 1.0));
+                let whole = group.is_some_and(|g| blam_sim::structures::structure_instance_imposters_reach::group_draws_as_imposter(g, view.position, group_scale));
                 let alpha = match &e.instance {
                     _ if whole => 1.0,
                     Some((fade, sphere)) => 1.0 - fade.alpha(view, sphere),
-                    None => imposter_alpha(&e.imposter, group, view.position, 1.0),
+                    None => imposter_alpha(&e.imposter, None, view.position, scale),
                 };
                 let byte = super::stipple::fade_byte(1.0 - alpha);
                 (alpha > 0.0 && byte < 255 && sphere_test(&frustum, &e.sphere) != SphereTest::Outside).then_some((e.scene, alpha, byte))
@@ -382,6 +393,23 @@ pub fn place_imposters(
     (selection, placed)
 }
 
+/// Whether the walk that reached `clusters` (`None`: every cluster) reaches
+/// an imposter whose instance sits in `cluster`. The game finds imposters
+/// only through the visible clusters' instance-group queries (MCC
+/// haloreach.dll `sub_18022638C` → `sub_18022684C` / `sub_1802269F0`): a
+/// walk that reaches no cluster (the camera lost: m52's seam slab, where
+/// MCC reach_tag_test's leaf test `0x14008B660` finds none too) draws no
+/// imposter at all. An instance with no cluster of its own (its group is
+/// reached through another cluster's query, which the preview's cluster
+/// list does not carry) follows any walk that reached something.
+pub fn imposter_reached(clusters: Option<&[(u8, u16)]>, cluster: Option<(u8, u16)>) -> bool {
+    match (clusters, cluster) {
+        (None, _) => true,
+        (Some(reached), Some(cluster)) => reached.contains(&cluster),
+        (Some(reached), None) => !reached.is_empty(),
+    }
+}
+
 /// A placed instance's fade once the imposter build has run (the BSP
 /// connect writes the build's distance and policy onto the sbsp instance):
 ///
@@ -392,19 +420,57 @@ pub fn place_imposters(
 ///   policy 5 (`rainbow box`), which keeps its geometry; elsewhere whole
 ///   (`visibility_instance_fade_or_imposter_r4` M `0x14077E0F0`,
 ///   5-h4-visibility-sapien §A.4).
-pub fn imposter_instance_fade(rules: ImposterRules, has_tag: bool, built: Option<(f32, i8)>, stored: f32) -> FadeRange {
+///
+/// `lod` the throttle's instance modifier as MCC applies it
+/// ([`mcc_instance_lod_modifier`]): the distance is scaled per view
+/// ([`FadeRange::transition_lod`]).
+pub fn imposter_instance_fade(rules: ImposterRules, has_tag: bool, built: Option<(f32, i8)>, stored: f32, lod: f32) -> FadeRange {
     let distance = built.map_or(stored, |(d, _)| d);
     let policy = built.map(|(_, p)| p);
     let faded = match rules {
         ImposterRules::Reach => distance > 0.0,
         ImposterRules::Halo4 => has_tag && policy != Some(POLICY_NEVER_OR_RAINBOW) && distance > 0.0,
     };
-    if faded { FadeRange::transition(distance) } else { FadeRange::default() }
+    if faded { FadeRange::transition_lod(distance, lod) } else { FadeRange::default() }
+}
+
+/// Reach's tags' `structure instance lod modifier` (entry 0 of the level's
+/// throttle; 1 in most kit tags) when no tag is found.
+pub const REACH_TAG_INSTANCE_LOD_MODIFIER: f32 = 1.0;
+
+/// Halo 4's tags' `IO fade modifier` when no tag is found (1 in the
+/// default throttles).
+pub const HALO4_TAG_IO_FADE_MODIFIER: f32 = 1.0;
+
+/// The instance LOD modifier MCC draws with, from the tag's:
+/// - Reach: `structure instance lod modifier` (+36) times 0.5, 1 or 3 for
+///   video setting 0, 1 or 2, kept in [0.1, 8] (`sub_18003AEF8` M, the
+///   setting the decorators' scale reads, default 2: `sub_1800062C4`
+///   writes `0x02020202`), so the tags' 1 is 3;
+/// - Halo 4: `IO fade modifier` (+32) as the tag holds it, times the
+///   debug global `0x14234CF54` (1.0, written nowhere)
+///   (`visibility_instance_fade_or_imposter_r4`, MCC tag_test `0x14077E0F0`).
+///   tag_test has the video-settings scale too (`sub_1400DE8B0`: ×3 at
+///   setting 2 on +8, +12, +20, +24, +32), but `sub_1408883E0` calls it only
+///   when a check that returns 0 in tag_test passes, so the throttle stays
+///   as the tag holds it; tag_test is Halo 4's game reference.
+pub fn mcc_instance_lod_modifier(rules: ImposterRules, tag: f32) -> f32 {
+    match rules {
+        ImposterRules::Reach => {
+            let scale = match super::decorators::MCC_VIDEO_SETTING {
+                0 => 0.5,
+                2 => 3.0,
+                _ => 1.0,
+            };
+            (scale * tag).max(0.1).min(8.0)
+        }
+        ImposterRules::Halo4 => tag,
+    }
 }
 
 /// Every placed instance of `scene` (by `origins`) given its fade after the
 /// build ([`imposter_instance_fade`]); how many changed.
-pub fn apply_instance_fades(scene: &mut Scene, origins: &[InstanceOrigin], level: &Level, found: &LevelInstanceImposters) -> usize {
+pub fn apply_instance_fades(scene: &mut Scene, origins: &[InstanceOrigin], level: &Level, found: &LevelInstanceImposters, lod: f32) -> usize {
     let Some(rules) = found.rules else { return 0 };
     let mut changed = 0;
     for (instance, origin) in scene.instances.iter_mut().zip(origins) {
@@ -413,7 +479,7 @@ pub fn apply_instance_fades(scene: &mut Scene, origins: &[InstanceOrigin], level
         let Some(info) = loaded.structure.instances.get(usize::from(index)) else { continue };
         let build = found.bsp(bsp).map(|b| &b.build);
         let built = build.and_then(|b| Some((b.transition_distances.get(usize::from(index)).copied().flatten()?, b.policies.get(usize::from(index)).copied().flatten()?)));
-        let fade = imposter_instance_fade(rules, found.with_tag.contains(&bsp), built, info.imposter_transition_distance);
+        let fade = imposter_instance_fade(rules, found.with_tag.contains(&bsp), built, info.imposter_transition_distance, lod);
         if fade != instance.fade {
             instance.fade = fade;
             changed += 1;
@@ -706,11 +772,19 @@ mod tests {
         let selection = ImposterSelection {
             entries: vec![ImposterEntry { scene: 7, bsp: 2, imposter, sphere: BoundingSphere { center: [0.0; 3], radius: 1.0 }, instance: None, cluster: Some((2, 5)) }],
             groups: Vec::new(),
+            lod: None,
+            group_unscaled_by_view: false,
         };
         let view = FreeCamera { position: RealPoint3d { x: 200.0, y: 0.0, z: 0.0 }, yaw: std::f32::consts::PI, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([640, 360]);
         assert!(selection.drawn_in(&view, Some(&[(0, 1)])).is_empty(), "the walk misses the instance's cluster");
         assert_eq!(selection.drawn_in(&view, Some(&[(0, 1), (2, 5)])).len(), 1, "control: the cluster reached");
         assert_eq!(selection.drawn_in(&view, None).len(), 1, "control: every cluster");
+        // A lost camera (the walk reached nothing) draws no imposter, not
+        // even one whose instance has no cluster; the control: any reached
+        // cluster lets the clusterless one through.
+        assert!(selection.drawn_in(&view, Some(&[])).is_empty(), "a lost camera draws no imposter");
+        assert!(!imposter_reached(Some(&[]), None));
+        assert!(imposter_reached(Some(&[(0, 1)]), None), "control");
     }
 
     /// A view 200 wu from an imposter whose instance completes at 100 draws
@@ -722,6 +796,8 @@ mod tests {
         let selection = ImposterSelection {
             entries: vec![ImposterEntry { scene: 7, bsp: 0, imposter, sphere: BoundingSphere { center: [0.0; 3], radius: 1.0 }, instance: None, cluster: None }],
             groups: Vec::new(),
+            lod: None,
+            group_unscaled_by_view: false,
         };
         let at = |x: f32, yaw: f32| {
             FreeCamera { position: RealPoint3d { x, y: 0.0, z: 0.0 }, yaw, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([640, 360])
@@ -745,8 +821,8 @@ mod tests {
         let imposter = InstanceImposter { transition_distance: 100.0, world_center: [-1.0, 0.0, 0.0], world_radius: 1.0, ..InstanceImposter::default() };
         let fade = FadeRange::transition(100.0);
         let entry = |instance| ImposterEntry { scene: 7, bsp: 0, imposter: imposter.clone(), sphere, instance, cluster: None };
-        let linked = ReachImposters { selection: ImposterSelection { entries: vec![entry(Some((fade, sphere)))], groups: Vec::new() }, ..ReachImposters::default() };
-        let unlinked = ReachImposters { selection: ImposterSelection { entries: vec![entry(None)], groups: Vec::new() }, ..ReachImposters::default() };
+        let linked = ReachImposters { selection: ImposterSelection { entries: vec![entry(Some((fade, sphere)))], groups: Vec::new(), lod: None, group_unscaled_by_view: false }, ..ReachImposters::default() };
+        let unlinked = ReachImposters { selection: ImposterSelection { entries: vec![entry(None)], groups: Vec::new(), lod: None, group_unscaled_by_view: false }, ..ReachImposters::default() };
         let at = |x: f32| FreeCamera { position: RealPoint3d { x, y: 0.0, z: 0.0 }, yaw: std::f32::consts::PI, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([640, 360]);
         // 98.6 wu: the instance's alpha (100 − 98.6) / 3 ≈ 0.47, level 2.
         let view = at(98.6);
@@ -906,12 +982,56 @@ mod tests {
     #[test]
     fn the_instance_fade_follows_each_games_visibility() {
         let built = Some((120.0, 0i8));
-        assert_eq!(imposter_instance_fade(ImposterRules::Reach, true, built, 30.0), FadeRange::transition(120.0));
-        assert_eq!(imposter_instance_fade(ImposterRules::Reach, false, None, 30.0), FadeRange::transition(30.0));
-        assert_eq!(imposter_instance_fade(ImposterRules::Reach, false, None, 0.0), FadeRange::default());
-        assert_eq!(imposter_instance_fade(ImposterRules::Halo4, true, built, 30.0), FadeRange::transition(120.0));
-        assert_eq!(imposter_instance_fade(ImposterRules::Halo4, false, None, 30.0), FadeRange::default(), "no tag: the geometry stays");
-        assert_eq!(imposter_instance_fade(ImposterRules::Halo4, true, Some((400.0, POLICY_NEVER_OR_RAINBOW)), 30.0), FadeRange::default());
-        assert_eq!(imposter_instance_fade(ImposterRules::Reach, true, Some((400.0, POLICY_NEVER_OR_RAINBOW)), 30.0), FadeRange::transition(400.0));
+        let lod = 3.0;
+        assert_eq!(imposter_instance_fade(ImposterRules::Reach, true, built, 30.0, lod), FadeRange::transition_lod(120.0, lod));
+        assert_eq!(imposter_instance_fade(ImposterRules::Reach, false, None, 30.0, lod), FadeRange::transition_lod(30.0, lod));
+        assert_eq!(imposter_instance_fade(ImposterRules::Reach, false, None, 0.0, lod), FadeRange::default());
+        assert_eq!(imposter_instance_fade(ImposterRules::Halo4, true, built, 30.0, 1.0), FadeRange::transition_lod(120.0, 1.0));
+        assert_eq!(imposter_instance_fade(ImposterRules::Halo4, false, None, 30.0, 1.0), FadeRange::default(), "no tag: the geometry stays");
+        assert_eq!(imposter_instance_fade(ImposterRules::Halo4, true, Some((400.0, POLICY_NEVER_OR_RAINBOW)), 30.0, 1.0), FadeRange::default());
+        assert_eq!(imposter_instance_fade(ImposterRules::Reach, true, Some((400.0, POLICY_NEVER_OR_RAINBOW)), 30.0, lod), FadeRange::transition_lod(400.0, lod));
     }
+
+    /// MCC's instance modifier: Reach's tag 1 at the default video setting
+    /// is 3 (`sub_18003AEF8`), kept in [0.1, 8]; Halo 4's is the tag's
+    /// (MCC tag_test). Controls: Reach's 4 clamps to 8, Halo 4's 1.65 stays.
+    #[test]
+    fn the_instance_lod_modifier_is_mccs() {
+        assert_eq!(mcc_instance_lod_modifier(ImposterRules::Reach, 1.0), 3.0);
+        assert_eq!(mcc_instance_lod_modifier(ImposterRules::Reach, 4.0), 8.0);
+        assert_eq!(mcc_instance_lod_modifier(ImposterRules::Reach, 0.0), 0.1);
+        assert_eq!(mcc_instance_lod_modifier(ImposterRules::Halo4, 1.65), 1.65);
+    }
+
+    /// An imposter group draws whole past `maximum imposter distance · s +
+    /// minimum centrifugal distance`, `s` the view's LOD scale: at MCC
+    /// Reach's modifier 3 and a 60° view (`s` = 3 / (1.047 / 0.86) ≈ 2.46)
+    /// a group of distance 100 still draws its instances at 200 wu. The
+    /// control: unscaled (`lod: None`), the same view draws the group whole.
+    #[test]
+    fn imposter_groups_scale_by_the_views_lod() {
+        let imposter = InstanceImposter { transition_distance: 100.0, world_center: [0.0; 3], world_radius: 1.0, group: 0, ..InstanceImposter::default() };
+        let group = InstanceGroup { maximum_imposter_distance: 100.0, ..InstanceGroup::default() };
+        let mut selection = ImposterSelection {
+            entries: vec![ImposterEntry { scene: 7, bsp: 0, imposter, sphere: BoundingSphere { center: [0.0; 3], radius: 1.0 }, instance: None, cluster: None }],
+            groups: vec![(0, vec![group])],
+            lod: Some(3.0),
+            group_unscaled_by_view: false,
+        };
+        let view = FreeCamera { position: RealPoint3d { x: 200.0, y: 0.0, z: 0.0 }, yaw: std::f32::consts::PI, pitch: 0.0, fov_y: std::f32::consts::FRAC_PI_3, speed: 1.0 }.view([640, 360]);
+        assert!(selection.visible(&view).is_empty(), "MCC's scale keeps the instance at 200 wu");
+        selection.lod = None;
+        assert_eq!(selection.visible(&view), vec![(7, 1.0)], "control: unscaled, the group draws whole");
+        // Halo 4's group rule takes the modifier alone: at 1.0 the group
+        // (100) draws whole at 200 wu whatever the view, though the
+        // instance's own fade (100 · 1/1.218 = 82) would also hide it.
+        selection.lod = Some(1.0);
+        selection.group_unscaled_by_view = true;
+        assert_eq!(selection.visible(&view), vec![(7, 1.0)]);
+        // ...and at 2.5 (250 > 200) the group stays instances; the instance
+        // (100 · 2.5/1.218 = 205 > 200) is whole, so no imposter.
+        selection.lod = Some(2.5);
+        assert!(selection.visible(&view).is_empty(), "Halo 4: the group's 250 keeps the instances");
+    }
+
 }

@@ -914,7 +914,7 @@ pub(in crate::app::model_preview) fn h2_object_scene_with(frame: &ModelGpuFrame,
                     index_count: batch.index_count,
                     material: *id,
                     kind: if sorted { PartKind::Transparent } else { PartKind::Opaque },
-                    sort: Some(SortPoint { position: if sorted { point } else { [0.0; 3] }, farther: 0.0 }),
+                    sort: Some(SortPoint { position: if sorted { point } else { [0.0; 3] }, farther: 0.0, plane: None }),
                 });
             }
         }

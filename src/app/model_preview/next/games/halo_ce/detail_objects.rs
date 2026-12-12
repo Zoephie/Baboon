@@ -279,6 +279,21 @@ impl CeStructureBuilder {
 /// Every BSP's detail objects into `scene`: per layer (palette collection),
 /// sprite page and cell, one mesh placed once, tagged [`DETAIL_TAG`].
 pub(in crate::app::model_preview) fn ce_place_detail_objects(builder: &mut CeStructureBuilder, assembly: &Halo1LevelAssembly, scene: &mut Scene) -> CeDetailObjects {
+    let collection_of = |layer: u8| assembly.detail_collections.get(usize::from(layer)).and_then(Option::as_ref);
+    let instances = assembly.bsps.iter().flat_map(|bsp| bsp.detail_objects.instances.iter());
+    ce_place_detail_instances(builder, &collection_of, instances, scene)
+}
+
+/// `instances` (each naming its collection by `layer`, which
+/// `collection_of` gives) into `scene`: per layer, sprite page and cell, one
+/// mesh placed once, tagged [`DETAIL_TAG`]. The level's detail objects run
+/// through it, and a collection opened on its own (`object_detail_objects`).
+pub(in crate::app::model_preview) fn ce_place_detail_instances<'a>(
+    builder: &mut CeStructureBuilder,
+    collection_of: &dyn Fn(u8) -> Option<&'a Halo1DetailCollection>,
+    instances: impl Iterator<Item = &'a blam_sim::structures::structure_detail_objects_halo1::DetailObjectInstance>,
+    scene: &mut Scene,
+) -> CeDetailObjects {
     let mut out = CeDetailObjects { instances: scene.instances.len() as u32..scene.instances.len() as u32, ..CeDetailObjects::default() };
     let first = scene.instances.len() as u32;
     let mut plates: HashMap<u8, Option<SpritePlate>> = HashMap::new();
@@ -287,9 +302,9 @@ pub(in crate::app::model_preview) fn ce_place_detail_objects(builder: &mut CeStr
     type DetailGroup = ((u8, usize, [i16; 3]), Vec<u8>, Aabb);
     let mut groups: Vec<DetailGroup> = Vec::new();
     let mut index_of: HashMap<(u8, usize, [i16; 3]), usize> = HashMap::new();
-    for bsp in &assembly.bsps {
-        for instance in &bsp.detail_objects.instances {
-            let Some(collection) = assembly.detail_collections.get(usize::from(instance.layer)).and_then(Option::as_ref) else { continue };
+    {
+        for instance in instances {
+            let Some(collection) = collection_of(instance.layer) else { continue };
             if collection.types.len() > MAXIMUM_TYPES {
                 out.notes.push(format!("{}: {} types, past the {MAXIMUM_TYPES} the constants hold", collection.tag.path, collection.types.len()));
                 continue;

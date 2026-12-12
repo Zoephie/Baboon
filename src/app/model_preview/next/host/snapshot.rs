@@ -18,8 +18,12 @@
 //!
 //! Differences from GL, stated: the two renders are the LDR target's
 //! `Rgba8Unorm` (GL's are `RGBA16F`), so light added past 1.0 over white
-//! clamps, and the matte reads byte inputs; no whole-picture bloom is held
-//! across tiles (GL's `held_bloom`).
+//! clamps, and the matte reads byte inputs.
+//!
+//! The bloom is built once, from the whole picture at the viewport's size
+//! on black, and every draw after adds it through its window (GL's
+//! `held_bloom`, `effects::held_bloom`): on white the background would
+//! otherwise bloom, and a tile's own bloom would stop at its edges.
 
 use eframe::egui;
 use eframe::egui_wgpu;
@@ -28,7 +32,9 @@ use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::next::gpu::readback::read_back;
 use crate::app::model_preview::next::gpu::targets::LDR_FORMAT;
 use crate::app::model_preview::next::gpu::{Gpu, SceneTargets, with_error_scope};
+use crate::app::model_preview::next::effects::held_bloom::HeldBloom;
 use crate::app::model_preview::next::stages::FrameStats;
+use std::sync::Arc;
 use crate::app::model_preview::snapshot::{SnapshotImage, SnapshotRequest, TiledFinish, snapshot_refusal};
 
 /// The largest tile a snapshot draws, as GL's `TILE_LIMIT`.
@@ -110,7 +116,28 @@ pub(in crate::app::model_preview) fn draw_snapshot(
         return Err(format!("there is not the memory for a {width} × {height} snapshot"));
     }
     rgba.resize(bytes, 0u8);
-    let mut snapshot = Snapshot { gpu, request, font, helpers: None, matte: None, notes };
+    let held = HeldBloom::new();
+    // The bloom, from the whole picture at the viewport's size on black:
+    // the viewport's own, which every draw after adds (GL's `held_bloom`).
+    if request.frame.game_shaders {
+        let on_screen = request.size.map(|side| ((side as f32 / request.scale).round() as i32).clamp(1, limit) as u32);
+        let mut frame = (*request.frame).clone();
+        frame.show_grid = false;
+        frame.highlight.clear();
+        frame.background = [0.0; 3];
+        let made = with_error_scope(gpu, || -> Result<(), String> {
+            let targets = SceneTargets::new(gpu, on_screen);
+            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("snapshot bloom") });
+            held.capture(|| draw(gpu, &SnapshotDraw { frame: &frame, targets: &targets, tiled: false }, &mut encoder))?;
+            gpu.queue.submit([encoder.finish()]);
+            Ok(())
+        });
+        match made {
+            Ok(result) => result?,
+            Err(error) => return Err(format!("the snapshot's bloom failed: {error}")),
+        }
+    }
+    let mut snapshot = Snapshot { gpu, request, font, helpers: None, matte: None, notes, held };
     // One tile draws everything, its composite zooming the model under the
     // helpers. Tiles draw the model alone, and the helpers in a pass of
     // their own, both finished on the clipboard's worker.
@@ -393,6 +420,9 @@ struct Snapshot<'a> {
     helpers: Option<egui_wgpu::Renderer>,
     matte: Option<Matte>,
     notes: &'a mut Vec<String>,
+    /// The bloom built once from the whole picture, which every tile's
+    /// draws add (`effects::held_bloom`).
+    held: Arc<HeldBloom>,
 }
 
 impl Snapshot<'_> {
@@ -438,7 +468,9 @@ impl Snapshot<'_> {
                 match &targets {
                     Some(targets) => {
                         frame.background = [background; 3];
-                        let drawn = draw(gpu, &SnapshotDraw { frame: &frame, targets, tiled }, &mut encoder)?;
+                        // Through its window of the whole picture, from the bottom left.
+                        let bloom_window = [x as f32 / width, y as f32 / height, w as f32 / width, h as f32 / height];
+                        let drawn = self.held.hold(bloom_window, || draw(gpu, &SnapshotDraw { frame: &frame, targets, tiled }, &mut encoder))?;
                         for error in drawn.stats.errors {
                             if !self.notes.contains(&error) {
                                 self.notes.push(error);

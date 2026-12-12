@@ -7,9 +7,12 @@ use crate::app::model_preview::particles::{
 };
 
 /// What Halo 4's `particle_update.fx` adds over Reach's: its system's
-/// `particles live forever` and `disable velocity`, its `size scale`
-/// (`m_scaleMultiplier`), and the emitter's scale x and y and alpha white
-/// point.
+/// `particles live forever` and `disable velocity`, its size scale
+/// (`m_scaleMultiplier`: `c_particle_system::GetSizeScale`, which
+/// `c_particle_emitter_gpu::SetMaterialUpdateState`, X 0x82A7F570, hands
+/// the update as vertex constant 37's w: the effect's `global size scale`
+/// times the system's `size scale`), and the emitter's scale x and y and
+/// alpha white point.
 #[derive(Debug)]
 pub(in crate::app::model_preview) struct H4EmitterTerms {
     live_forever: bool,
@@ -33,12 +36,12 @@ pub(in crate::app::model_preview) fn read_h4_emitter_terms(
     let scale = property("particle scale x")
         .zip(property("particle scale y"))
         .map(|(x, y)| [x, y]);
-    let size_scale = read.size_scale;
     Box::new(H4EmitterTerms {
         live_forever: read.live_forever,
         disable_velocity: read.disable_velocity,
-        // `c_particle_system_definition::postprocess_block_proc`.
-        size_scale: if size_scale < 1e-4 { 1.0 } else { size_scale },
+        // Already `GetSizeScale`'s product, each factor as its postprocess
+        // leaves it (`particles::system::read_system_parts`).
+        size_scale: read.size_scale,
         scale,
         white_point: property("particle alpha white point"),
     })
@@ -75,6 +78,13 @@ impl EmitterTerms for H4EmitterTerms {
 
     fn white_point(&self) -> Option<&ParticleProperty> {
         self.white_point.as_ref()
+    }
+
+    /// `c_particle_emitter::spawn_particle` (X 0x82A74FC8) scales the place
+    /// `initialize_particle` gave a new particle by the system's
+    /// `GetSizeScale` before the emitter's matrix takes it.
+    fn spawn_scale(&self) -> f32 {
+        self.size_scale
     }
 }
 

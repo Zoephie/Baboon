@@ -41,7 +41,7 @@ use blam_tags::render_model::GeometryPartType;
 use crate::app::model_preview::next::scene::bounds::transform_point;
 use crate::app::model_preview::next::scene::{
     Aabb, DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry,
-    MeshId, MeshPart, PartKind, PickId, Scene, SortPoint, VertexLayout, VisibleSet,
+    MeshId, MeshPart, PartKind, PickId, Scene, SortPlane, SortPoint, VertexLayout, VisibleSet,
 };
 
 use super::debug_frame::{DebugColour, debug_frame, material_colour};
@@ -285,7 +285,7 @@ fn mesh_desc(mesh: &LevelMesh, material_base: u32) -> MeshDesc {
             index_count: part.index_count,
             material: MaterialId(material_base + u32::from(part.material)),
             kind: if part.part_flags.transparent { PartKind::Transparent } else { PartKind::Opaque },
-            sort: part.sort.map(|s| SortPoint { position: [s.position.x, s.position.y, s.position.z], farther: 0.0 }),
+            sort: part.sort.map(|s| SortPoint { position: [s.position.x, s.position.y, s.position.z], farther: 0.0, plane: None }),
         })
         .collect();
     MeshDesc {
@@ -397,9 +397,22 @@ pub fn build_level_scene(level: &Level) -> LevelScene {
                     cubemap: None,
                     fade: match family {
                         LevelFamily::Halo3 => FadeRange::halo3_instance(instance.fade_pixels, default_fade),
-                        LevelFamily::Reach | LevelFamily::Halo4 if instance.imposter_transition_distance > 0.0 => {
-                            FadeRange::transition(instance.imposter_transition_distance)
-                        }
+                        // MCC's instance LOD at the tags' usual throttle (1):
+                        // the composes put the level's own throttle on.
+                        LevelFamily::Reach if instance.imposter_transition_distance > 0.0 => FadeRange::transition_lod(
+                            instance.imposter_transition_distance,
+                            crate::app::model_preview::next::games::reach::imposters::mcc_instance_lod_modifier(
+                                blam_sim::structures::structure_instance_imposters_reach::ImposterRules::Reach,
+                                crate::app::model_preview::next::games::reach::imposters::REACH_TAG_INSTANCE_LOD_MODIFIER,
+                            ),
+                        ),
+                        LevelFamily::Halo4 if instance.imposter_transition_distance > 0.0 => FadeRange::transition_lod(
+                            instance.imposter_transition_distance,
+                            crate::app::model_preview::next::games::reach::imposters::mcc_instance_lod_modifier(
+                                blam_sim::structures::structure_instance_imposters_reach::ImposterRules::Halo4,
+                                crate::app::model_preview::next::games::reach::imposters::HALO4_TAG_IO_FADE_MODIFIER,
+                            ),
+                        ),
                         _ => FadeRange::default(),
                     },
                     cluster: cluster.map(|c| (bsp.index, c)),
@@ -529,7 +542,9 @@ fn odst_visr(source: &LevelSource, odst: &OdstLevelAssembly, notes: &mut Vec<Str
 
 /// What a part of a Halo 3 mesh draws as: its material, its kind, its
 /// sorting point (`mesh_desc`'s rule, water surfaces left to the water
-/// layer: `render_cluster_mesh_part` skips them, 1-h3 §2.3).
+/// layer: `render_cluster_mesh_part` skips them, 1-h3 §2.3) with the
+/// record's plane and radius, which `add_element` takes for the plane split
+/// (Ares `render_structure.cpp:483, 586`).
 fn halo3_parts(mesh: &LevelMesh, mut material: impl FnMut(&blam_sim::geometry::geometry_definitions::LevelPart) -> u32) -> Vec<MeshPart> {
     mesh.parts
         .iter()
@@ -539,7 +554,7 @@ fn halo3_parts(mesh: &LevelMesh, mut material: impl FnMut(&blam_sim::geometry::g
             index_count: part.index_count,
             material: MaterialId(material(part)),
             kind: if part.part_flags.transparent { PartKind::Transparent } else { PartKind::Opaque },
-            sort: part.sort.map(|s| SortPoint { position: [s.position.x, s.position.y, s.position.z], farther: 0.0 }),
+            sort: part.sort.map(|s| SortPoint { position: [s.position.x, s.position.y, s.position.z], farther: 0.0, plane: Some(SortPlane { plane: [s.plane.i, s.plane.j, s.plane.k, s.plane.d], radius: s.radius }) }),
         })
         .collect()
 }

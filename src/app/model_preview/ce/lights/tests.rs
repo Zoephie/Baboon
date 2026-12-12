@@ -315,6 +315,7 @@ fn a_change_color_tints_by_the_bounds_alpha() {
 #[test]
 fn an_effects_light_fades_by_its_age_and_then_is_gone() {
     let def = CeEffectLightDef {
+        path: String::new(),
         light: light(Vec::new()),
         duration: 30.0,
         falloff: TransitionFunction::Linear,

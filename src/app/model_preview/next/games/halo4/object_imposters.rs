@@ -202,31 +202,35 @@ pub fn object_imposter_state() -> PassState {
 }
 
 /// A model instance's fade (its alpha the model's of `compute_lod_and_alpha`
-/// at throttle 1 and `S` 1, the distance to a sphere of radius `radius`):
-/// past the imposter render distance when `imposter` (the imposter is
-/// drawn), else from begin to disappear; never for policy `always` with an
-/// imposter.
-pub fn model_fade(lod: &Halo4ModelLod, imposter: bool, radius: f32) -> FadeRange {
+/// at the throttle's `object fade modifier` `s`, over the LOD distance of
+/// the instance's sphere: `max(0, d − radius)` times the view's collection
+/// LOD, [`DistanceFade::SphereLod`]): past the imposter render distance when
+/// `imposter` (the imposter is drawn), else from begin to disappear; never
+/// for policy `always` with an imposter.
+pub fn model_fade(lod: &Halo4ModelLod, imposter: bool, s: f32) -> FadeRange {
     let swaps = imposter && lod.has_imposter && lod.policy != Halo4ImposterPolicy::Never;
-    let linear = |begin: f32, disappear: f32| FadeRange { distance: Some(DistanceFade::Linear { begin: begin + radius, disappear: disappear + radius }), ..FadeRange::default() };
+    let linear = |begin: f32, disappear: f32| FadeRange { distance: Some(DistanceFade::SphereLod { begin, disappear }), ..FadeRange::default() };
     if swaps && lod.policy == Halo4ImposterPolicy::Always {
         // `d ≥ disappear` everywhere: the model is never drawn.
         return FadeRange { distance: Some(DistanceFade::Linear { begin: -1.0, disappear: 0.0 }), ..FadeRange::default() };
     }
     if swaps {
-        // fade(dd, imposter render, 1, 2): w = min(D, 2) + ε, 0 from D; past
-        // begin the model is 0 whatever the fade.
-        let end = lod.imposter_render;
+        // fade(dd, imposter render, 1, 2, s): end = D·s, w = min(end, 2) + ε,
+        // 0 from end; past begin·s the model is 0 whatever the fade.
+        let end = lod.imposter_render * s;
         let w = end.min(2.0) + EPSILON;
-        if lod.begin_fade < end {
-            let cut = lod.begin_fade.max(0.0);
+        let begin = lod.begin_fade * s;
+        if begin < end {
+            let cut = begin.max(0.0);
             return linear(cut.min(end - w).min(cut - 1e-3), cut);
         }
         return linear(end - w, end);
     }
-    // fade(dd, disappear, (D − B)/D, D − B): w = D − B + ε.
-    let w = (lod.disappear - lod.begin_fade) + EPSILON;
-    linear(lod.disappear - w, lod.disappear)
+    // fade(dd, disappear, (D − B)/D, D − B, s): end = D·s, w = min((D − B)·s, D − B) + ε.
+    let end = lod.disappear * s;
+    let band = lod.disappear - lod.begin_fade;
+    let w = (band * s).min(band) + EPSILON;
+    linear(end - w, end)
 }
 
 /// Whether the `impo`'s regions and permutations lie as the render
@@ -497,14 +501,18 @@ pub struct H4ObjectImposterEntry {
     /// The model's first instance's sphere (the LOD distance's).
     pub sphere: BoundingSphere,
     pub lod: Halo4ModelLod,
+    /// The throttle's `object fade modifier` (`compute_lod_and_alpha`'s `s`).
+    pub object_fade: f32,
     reference: Arc<AtomicU32>,
 }
 
 impl H4ObjectImposterEntry {
-    /// The model's and the imposter's alpha from `eye` (`S` and the
-    /// throttle 1).
-    pub fn alphas(&self, eye: [f32; 3]) -> (f32, f32) {
-        self.lod.alphas(halo4_lod_distance(self.sphere.center, self.sphere.radius, eye, 1.0), 1.0)
+    /// The model's and the imposter's alpha from `view`: the LOD distance
+    /// at the view's collection LOD (`collection_lod_scale`), the
+    /// throttle's object fade modifier.
+    pub fn alphas(&self, view: &View) -> (f32, f32) {
+        let scale = crate::app::model_preview::next::scene::instance::collection_lod_scale(view);
+        self.lod.alphas(halo4_lod_distance(self.sphere.center, self.sphere.radius, view.position, scale), self.object_fade)
     }
 
     /// Its stipple reference now.
@@ -526,7 +534,7 @@ impl H4ObjectImposters {
         let frustum = view.frustum();
         let mut out = Vec::new();
         for entry in &self.entries {
-            let (_, imposter) = entry.alphas(view.position);
+            let (_, imposter) = entry.alphas(view);
             entry.reference.store(imposter_reference(imposter), Ordering::Relaxed);
             if imposter > 0.0 && sphere_test(&frustum, &entry.sphere) != SphereTest::Outside {
                 out.push((entry.scene, imposter));
@@ -623,6 +631,7 @@ pub fn h4_object_imposters_layer(
     source: &TagSource,
     shaders: &mut H4Shaders,
     lighting: &Arc<dyn H4LevelGlobals>,
+    object_fade: f32,
     notes: &mut Vec<String>,
 ) -> (H4ObjectImposters, H4ObjectImpostersBuilt) {
     let mut built = H4ObjectImpostersBuilt::default();
@@ -720,7 +729,7 @@ pub fn h4_object_imposters_layer(
                             pick: object.pick,
                         });
                         let sphere = crate::app::model_preview::next::scene::cull::instance_sphere(scene, instances[0]).unwrap_or(BoundingSphere { center: [0.0; 3], radius: 0.0 });
-                        out.entries.push(H4ObjectImposterEntry { object: object.object, scene: at, model_instances: instances.clone(), sphere, lod, reference });
+                        out.entries.push(H4ObjectImposterEntry { object: object.object, scene: at, model_instances: instances.clone(), sphere, lod, object_fade, reference });
                         drawn = true;
                         built.drawn += 1;
                     }
@@ -734,9 +743,11 @@ pub fn h4_object_imposters_layer(
             }
         }
         for &i in instances {
-            let Some(sphere) = crate::app::model_preview::next::scene::cull::instance_sphere(scene, i) else { continue };
+            if crate::app::model_preview::next::scene::cull::instance_sphere(scene, i).is_none() {
+                continue;
+            }
             if let Some(instance) = scene.instances.get_mut(i as usize) {
-                instance.fade = model_fade(&lod, drawn, sphere.radius);
+                instance.fade = model_fade(&lod, drawn, object_fade);
                 built.faded += 1;
             }
         }
@@ -816,29 +827,41 @@ mod tests {
     }
 
     /// The model instance's fade is the model alpha of `compute_lod_and_alpha`
-    /// at every distance (with an imposter drawn: gone past the imposter
-    /// render distance; without: begin to disappear). The control: the Halo
-    /// 3 rule from the same distances disagrees with the imposter case.
+    /// at every LOD distance (with an imposter drawn: gone past the imposter
+    /// render distance; without: begin to disappear), under the throttle's
+    /// object fade modifier (1 and the DLC throttle's 1.1), the LOD distance
+    /// being the distance less the radius times the view's collection LOD
+    /// (1.2/0.86 at this 1.2-radian view). The controls: the Halo 3 rule
+    /// from the same distances disagrees with the imposter case, and the
+    /// world distance alone (no LOD scale) puts the hand-over elsewhere.
     #[test]
     fn model_fades_follow_the_alphas() {
         let radius = 0.7;
-        let sphere_at = |dd: f32| BoundingSphere { center: [dd + radius + 10.0, 0.0, 0.0], radius };
         let view = view_at([10.0, 0.0, 0.0]);
-        for (imposter, policy) in [(true, Halo4ImposterPolicy::Default), (false, Halo4ImposterPolicy::Default), (true, Halo4ImposterPolicy::Always)] {
-            let l = lod(imposter, policy);
-            let fade = model_fade(&l, true, radius);
-            for k in 0..120 {
-                let dd = k as f32 * 0.5;
-                let want = l.alphas(dd, 1.0).0;
-                let got = fade.alpha(&view, &sphere_at(dd));
-                assert!((want - got).abs() < 2e-3, "{imposter} {policy:?} at {dd}: {want} vs {got}");
+        let scale = crate::app::model_preview::next::scene::instance::collection_lod_scale(&view);
+        assert!((scale - 1.2 / 0.86).abs() < 1e-4);
+        let sphere_at = |dd: f32| BoundingSphere { center: [dd / scale + radius + 10.0, 0.0, 0.0], radius };
+        for object_fade in [1.0, 1.1] {
+            for (imposter, policy) in [(true, Halo4ImposterPolicy::Default), (false, Halo4ImposterPolicy::Default), (true, Halo4ImposterPolicy::Always)] {
+                let l = lod(imposter, policy);
+                let fade = model_fade(&l, true, object_fade);
+                for k in 0..120 {
+                    let dd = k as f32 * 0.5;
+                    let want = l.alphas(dd, object_fade).0;
+                    let got = fade.alpha(&view, &sphere_at(dd));
+                    assert!((want - got).abs() < 2e-3, "{imposter} {policy:?} ×{object_fade} at {dd}: {want} vs {got}");
+                }
             }
         }
         // An imposter that does not draw leaves the model to its far fade.
         let l = lod(true, Halo4ImposterPolicy::Default);
-        assert_eq!(model_fade(&l, false, radius).alpha(&view, &sphere_at(20.0)), 1.0);
+        assert_eq!(model_fade(&l, false, 1.0).alpha(&view, &sphere_at(20.0)), 1.0);
         let h3 = FadeRange::halo3_object(l.begin_fade, l.disappear);
-        assert_ne!(h3.alpha(&view, &sphere_at(20.0)), model_fade(&l, true, radius).alpha(&view, &sphere_at(20.0)), "the control: the Halo 3 rule keeps the model");
+        assert_ne!(h3.alpha(&view, &sphere_at(20.0)), model_fade(&l, true, 1.0).alpha(&view, &sphere_at(20.0)), "the control: the Halo 3 rule keeps the model");
+        // The control: just short of the imposter distance in world units
+        // the LOD distance is past it, so the model is gone.
+        let world = BoundingSphere { center: [l.imposter_render - 0.1 + radius + 10.0, 0.0, 0.0], radius };
+        assert_eq!(model_fade(&l, true, 1.0).alpha(&view, &world), 0.0, "the control: world distance alone would keep the model");
     }
 
     /// The selection draws an imposter past the imposter render distance,
@@ -848,9 +871,12 @@ mod tests {
     fn the_selection_hands_over_in_the_band() {
         let l = lod(true, Halo4ImposterPolicy::Default);
         let sphere = BoundingSphere { center: [0.0; 3], radius: 0.5 };
-        let entry = H4ObjectImposterEntry { object: 0, scene: 7, model_instances: vec![3], sphere, lod: l, reference: Arc::new(AtomicU32::new(0)) };
+        let entry = H4ObjectImposterEntry { object: 0, scene: 7, model_instances: vec![3], sphere, lod: l, object_fade: 1.0, reference: Arc::new(AtomicU32::new(0)) };
         let imposters = H4ObjectImposters { entries: vec![entry] };
-        let at = |dd: f32| view_at([-(dd + 0.5), 0.0, 0.0]);
+        // `dd` is the LOD distance: the world distance less the radius times
+        // the collection LOD of the 1.2-radian view.
+        let scale = 1.2 / crate::app::model_preview::next::scene::instance::COLLECTION_FOV_DIVISOR;
+        let at = |dd: f32| view_at([-(dd / scale + 0.5), 0.0, 0.0]);
         assert!(imposters.visible(&at(5.0)).is_empty(), "near: the model");
         assert_eq!(imposters.visible(&at(20.0)), vec![(7, 1.0)]);
         assert_eq!(imposters.entries[0].reference(), 0xA0);
@@ -858,7 +884,7 @@ mod tests {
         assert!(band.len() == 1 && band[0].1 > 0.0 && band[0].1 < 1.0, "{band:?}");
         assert!(imposters.entries[0].reference() > 0xA0 && imposters.entries[0].reference() < 0xAF);
         assert!(imposters.visible(&at(55.0)).is_empty(), "past disappear");
-        let behind = view_at([20.5, 0.0, 0.0]);
+        let behind = view_at([20.0 / scale + 0.5, 0.0, 0.0]);
         assert!(imposters.visible(&behind).is_empty(), "the control: out of the frustum");
         assert!(imposters.stage(&at(20.0)).is_some_and(|s| s.name == OBJECT_IMPOSTER_STAGE && s.targets.color == vec![ALBEDO_TARGET, NORMAL_TARGET]));
     }

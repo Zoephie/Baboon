@@ -73,8 +73,12 @@
 //! `water_ripple`'s `shadow_apply`, renamed from `underwater_vs/ps`;
 //! [`reach_underwater_fog`], through Halo 3's
 //! [`push_underwater_fog`](crate::app::model_preview::next::games::halo3::water::push_underwater_fog)).
-//! Left out: the ripple passes (no event source), the inline
-//! `simple_lights` (water reads 0). MCC writes
+//! The effects' ripples (`next::games::reach::ripples`): where the frame
+//! names the two interaction surfaces and the setup holds the ripple
+//! passes ([`ReachWaterSetup::ripples`]), the layer draws `ripple_apply`
+//! and `ripple_slope` ahead of the copy, and while a ripple is active the
+//! parts read the slope at `tex_ripple_buffer_slope_height`.
+//! Left out: the inline `simple_lights` (water reads 0). MCC writes
 //! depth (z mode 0); here the depth is attached read-only, since the water
 //! samples it.
 
@@ -100,8 +104,8 @@ use crate::app::model_preview::next::games::halo3::transparents::{
     push_f32s,
 };
 use crate::app::model_preview::next::games::halo3::water::{
-    CORNER_BC, UNDERWATER_FOG_ENTRY, WaterFrame, WaterPatchMesh, overlay_block, push_underwater_fog, ripple_buffer_center, screen_strip_layout, underwater_fog_state,
-    underwater_fog_textures,
+    CORNER_BC, UNDERWATER_FOG_ENTRY, WaterFrame, WaterPatchMesh, overlay_block, push_underwater_fog, ripple_buffer_center, ripple_stages, screen_strip_layout,
+    underwater_fog_state, underwater_fog_textures,
 };
 use crate::app::model_preview::next::gpu::pipeline::CullKey;
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, VertexLayoutId};
@@ -548,6 +552,11 @@ impl MaterialPasses for ReachWaterMaterial {
             let replacement = match engine_name(&binding.name) {
                 "scene_ldr_texture" => Some(MaterialTexture::frame(self.scene_copy, bilinear_clamp())),
                 "depth_buffer" => Some(MaterialTexture::frame(self.depth, SamplerState::point_clamp())),
+                // The ripple slope (`ripple_slope`'s surface 63), where the
+                // frame has it; read only while interacting.
+                "tex_ripple_buffer_slope_height" | "ps_tex_ripple_buffer_slope_height" | "vs_tex_ripple_buffer_slope_height" => {
+                    self.frame.setup.ripple_slope.map(|slope| MaterialTexture::frame(slope, bilinear_clamp()))
+                }
                 // `render_method_submit_dynamic_cubemap`: the cluster's.
                 "dynamic_environment_map_0" | "dynamic_environment_map_1" => self.cubemaps.as_ref().map(|table| table.texture(instance.and_then(|i| i.cluster), instance.and_then(|i| i.cubemap))),
                 _ => level_texture(&binding.name, &self.level),
@@ -590,6 +599,9 @@ pub struct ReachWaterSetup {
     pub cubemaps: Option<Arc<ReachCubemapTable>>,
     /// The light table index a draw lit by no probe reads.
     pub sky_light: Option<u32>,
+    /// The ripple passes over [`Self::frame`]'s ring (REACH-RIPPLE), drawn
+    /// where the frame names both interaction surfaces.
+    pub ripples: Option<super::ripples::ReachRipplePasses>,
 }
 
 /// What the layer built, for notes and gates.
@@ -812,8 +824,22 @@ pub fn reach_water_layer_with(
         }
         _ => false,
     };
+    // The ripple passes ahead of the copy (`animate_water_ripples`), where
+    // the frame has the two surfaces and water to read them.
+    let mut ripple_stage_list = Vec::new();
+    if let (Some(passes), Some(height), Some(slope), true) = (&setup.ripples, setup.frame.setup.ripple_height, setup.frame.setup.ripple_slope, stats.parts > 0) {
+        let added = passes.push(&mut scene);
+        out.notes.extend(passes.notes.iter().cloned());
+        if added > 0 {
+            out.instances += added;
+            out.meshes += added;
+            shaders.extend(passes.stages.iter().cloned());
+            ripple_stage_list = ripple_stages(height, slope);
+        }
+    }
     if out.instances > 0 {
-        out.stages = reach_water_stages_with(targets, fog);
+        ripple_stage_list.extend(reach_water_stages_with(targets, fog));
+        out.stages = ripple_stage_list;
     }
     (Layer::from_output("reach water", scene, out, shaders), stats)
 }

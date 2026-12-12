@@ -1,5 +1,6 @@
 //! Running particle systems: their types' states, emission and particles, a tick at a time.
 
+use crate::app::model_preview::common::point_physics::Ground;
 use crate::app::model_preview::common::clock::{SimClock, frame_steps, resume_point};
 use crate::app::model_preview::ce::effects::CeAdvanceTo;
 use crate::app::model_preview::ce::ticks::{PRE_ROLL, STEP};
@@ -197,6 +198,11 @@ impl CeRunningSystem {
 /// Every particle system of the object, carried from frame to frame.
 #[derive(Debug, Default)]
 pub(crate) struct CeParticleSystemField {
+    /// What its particles land on (a level's structure), in place of the
+    /// ground plane.
+    surface: Option<std::sync::Arc<dyn crate::app::model_preview::particles::ParticleSurface>>,
+    /// Whether a point of the object's space is in water (a current).
+    water: Option<crate::app::model_preview::ce::effects::CeWater>,
     clock: SimClock,
     systems: Vec<CeRunningSystem>,
     /// Seeded at each restart.
@@ -260,6 +266,17 @@ pub(super) fn next_state(
 }
 
 impl CeParticleSystemField {
+    /// Land its particles on `surface` (a level's structure) in place of
+    /// the ground plane.
+    pub(crate) fn set_surface(&mut self, surface: Option<std::sync::Arc<dyn crate::app::model_preview::particles::ParticleSurface>>) {
+        self.surface = surface;
+    }
+
+    /// The level's water for its particles' deaths.
+    pub(crate) fn set_water(&mut self, water: Option<crate::app::model_preview::ce::effects::CeWater>) {
+        self.water = water;
+    }
+
     /// How many particles its systems hold.
     pub(crate) fn particle_count(&self) -> usize {
         self.systems
@@ -279,6 +296,9 @@ impl CeParticleSystemField {
         others: usize,
     ) {
         let CeAdvanceTo { bones, ground, time, load } = to;
+        let surface = self.surface.clone();
+        let water = self.water.clone();
+        let ground = Ground { height: ground, surface: surface.as_deref(), water: water.as_ref().map(|water| water.current.as_ref()) };
         if self.clock.needs_reset(time, load) {
             self.random = CeRandom(0x5eed_1234);
             self.draw_random = CeRandom(0x5eed_d4a4);
@@ -385,12 +405,14 @@ pub(crate) struct UnattachedStart {
 
 /// `particle_system_new_unattached`, as an effect's part makes one: at a
 /// point, going, tinted and scaled as the effect says, lit by what
-/// `light_particle` finds below it, which in a preview is nothing: grey.
-/// `particle_system_initialize` steps it a thousandth of a second at once.
+/// `light_particle` finds below it (`lighting`; grey in a preview, with no
+/// structure). `particle_system_initialize` steps it a thousandth of a
+/// second at once.
 pub(crate) fn new_unattached(
     def: &CePctlDef,
     start: UnattachedStart,
-    ground: f32,
+    ground: Ground<'_>,
+    lighting: [f32; 3],
     random: &mut CeRandom,
     room: &mut usize,
 ) -> CeRunningSystem {
@@ -405,8 +427,7 @@ pub(crate) fn new_unattached(
     running.velocity = velocity;
     running.color = color;
     running.scale = scale;
-    // `light_particle` with no structure under it: `global_real_rgb_grey`.
-    running.lighting = [0.5; 3];
+    running.lighting = lighting;
     update_unattached(def, &mut running, ground, 0.001, random, room);
     running.first = false;
     running
@@ -419,14 +440,14 @@ pub(crate) fn new_unattached(
 pub(crate) fn update_unattached(
     def: &CePctlDef,
     running: &mut CeRunningSystem,
-    ground: f32,
+    ground: Ground<'_>,
     dt: f32,
     random: &mut CeRandom,
     room: &mut usize,
 ) -> bool {
     // `particle_system_update_default`, which explosion uses too.
     if let Some(physics) = def.physics {
-        physics.step(
+        physics.step_over(
             &mut running.position,
             &mut running.velocity,
             1.0,
@@ -445,8 +466,8 @@ type SystemInputs<'a> = (&'a [f32; 4], &'a [bool; 4], &'a [[f32; 3]; 4]);
 /// One step of a system: the height of the ground its particles land on,
 /// and how long the step is.
 #[derive(Clone, Copy)]
-struct SystemStep {
-    ground: f32,
+struct SystemStep<'a> {
+    ground: Ground<'a>,
     dt: f32,
 }
 
@@ -455,7 +476,7 @@ fn update_system(
     running: &mut CeRunningSystem,
     (outputs, active, change_colors): SystemInputs<'_>,
     bones: Option<&[[f32; 4]]>,
-    step: SystemStep,
+    step: SystemStep<'_>,
     random: &mut CeRandom,
     room: &mut usize,
 ) {
@@ -488,7 +509,7 @@ fn step_types(
     def: &CePctlDef,
     running: &mut CeRunningSystem,
     markers: &[([f32; 3], [f32; 3])],
-    ground: f32,
+    ground: Ground<'_>,
     dt: f32,
     random: &mut CeRandom,
     room: &mut usize,
@@ -718,7 +739,7 @@ pub(super) fn jet(
 fn update_particles(
     kind: &ParticleType,
     run: &mut RunningType,
-    ground: f32,
+    ground: Ground<'_>,
     dt: f32,
     random: &mut CeRandom,
 ) {
@@ -805,14 +826,19 @@ fn update_particles(
         if let Some(physics) = physics {
             // Always in air: the preview has no water. Touching the floor is
             // touching structure.
-            let grounded = physics.step(
+            let grounded = physics.step_over(
                 &mut particle.position,
                 &mut particle.velocity,
                 radius,
                 ground,
                 dt,
             );
-            if kind.flags.die_in_air || (grounded && kind.flags.die_on_ground) {
+            // `sub_52B220`: `point_physics_update`'s answer, in air (1), in
+            // water (2, a current) or touching (4), against the type's
+            // `particles die in air` (0x20), `in water` (0x10), `on ground`
+            // (0x40).
+            let in_water = ground.water.is_some_and(|current| current(particle.position));
+            if (kind.flags.die_in_air && !in_water) || (kind.flags.die_in_water && in_water) || (grounded && kind.flags.die_on_ground) {
                 particle.valid = false;
             }
         }

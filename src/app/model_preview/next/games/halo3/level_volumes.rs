@@ -140,7 +140,7 @@ impl LevelBeam {
     pub(in crate::app::model_preview) fn corners(&self, view: &View, atmosphere: Option<&AtmosphereConstants>, exposure: [f32; 2], time: f32) -> Vec<ParticleCorner> {
         let world = view_frame_of(view);
         let local = local_frame(&self.to_world, &world);
-        let draw = ParticleDraw { values: self.values.as_deref(), bones: None, view: &local, lighting: &self.lighting, time, onset: 0.0, stops: 0.0 };
+        let draw = ParticleDraw { values: self.values.as_deref(), bones: None, view: &local, lighting: &self.lighting, time, onset: 0.0, stops: 0.0, diffuse: [0.0; 3] };
         // A beam is worked out whole: the field keeps nothing for it.
         let mut corners = Gen3StripField::default().vertices(0, &self.strip, draw);
         let look = self.strip.shader();

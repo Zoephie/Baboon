@@ -76,6 +76,8 @@ const REACH: f32 = 1.0e5;
 
 /// The load key each object's field runs for (another starts it again).
 const LOAD_BASE: u64 = 0xC4EA_0000_0000;
+/// Past every object's key: a flag effect's, by its place among the hosts.
+const FLAG_LOADS: u64 = 0x1_0000_0000;
 
 /// One object's emitters and what runs them.
 struct ObjectCheap {
@@ -100,6 +102,39 @@ struct FeedState {
 /// Every object's cheap particles for the views they are drawn from.
 pub struct CheapFeed {
     state: Mutex<FeedState>,
+    exposure: CheapExposure,
+}
+
+/// The two exposures `cheap_particles_render`'s pixel shader mixes by the
+/// texel's alpha: `lerp(ps_view_exposure.x, ps_view_self_illum_exposure.y,
+/// a)`.
+pub enum CheapExposure {
+    /// Reach's one exposure twice, at the view's stops (`set_stops`).
+    Reach,
+    /// Halo 4's pair (H4EK `cheap_particles_render.fx`, the kit's
+    /// `cheap_particles_render` material shader's source): the view's
+    /// `E/8` and its self-illumination's `illum·E/8`, as the level's
+    /// exposure holds them per view.
+    Halo4(Arc<crate::app::model_preview::next::games::halo4::level_frame::H4Exposure>),
+}
+
+impl CheapExposure {
+    fn pair(&self, stops: f32) -> [f32; 2] {
+        match self {
+            Self::Reach => {
+                let exposure = stops_exposure(stops)[0];
+                [exposure, exposure]
+            }
+            Self::Halo4(exposure) => {
+                use crate::app::model_preview::gen3::shaders::Gen3Value;
+                let at = |name: &str, k: usize| match exposure.value(name) {
+                    Some(Gen3Value::Floats(value)) => value[k],
+                    _ => 1.0,
+                };
+                [at("ps_view_exposure", 0), at("ps_view_self_illum_exposure", 1)]
+            }
+        }
+    }
 }
 
 impl CheapFeed {
@@ -209,15 +244,14 @@ impl MaterialPasses for CheapLevelPart {
         if entry == CHEAP_ENTRY { vec![self.texture.clone()] } else { Vec::new() }
     }
 
-    /// Reach's one exposure, twice (`Gen3Game::cheap_exposures`), at the
-    /// view's stops.
+    /// The game's exposure pair ([`CheapExposure`]) at the view's stops.
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
         if entry != CHEAP_ENTRY {
             return Vec::new();
         }
         let (_, stops) = self.feed.records(self.part, draw.view);
-        let exposure = stops_exposure(stops)[0];
-        [exposure, exposure, 0.0, 0.0].iter().flat_map(|value| value.to_le_bytes()).collect()
+        let [exposure, illum] = self.feed.exposure.pair(stops);
+        [exposure, illum, 0.0, 0.0].iter().flat_map(|value| value.to_le_bytes()).collect()
     }
 
     fn draw_storage(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<StorageData> {
@@ -235,8 +269,9 @@ impl MaterialPasses for CheapLevelPart {
 /// A level's cheap particles in its scene (module doc).
 pub struct ReachLevelCheap {
     pub feed: Arc<CheapFeed>,
-    /// Each object's instance, and its index in the level's objects.
+    /// Each host's instance.
     pub instances: Vec<u32>,
+    /// The hosts' objects (a flag's effect has none).
     pub objects: Vec<usize>,
     /// Each object's cluster (`Halo3LevelObject::cluster`), its part's.
     pub clusters: Vec<Option<(u8, u16)>>,
@@ -245,22 +280,48 @@ pub struct ReachLevelCheap {
     pub notes: Vec<String>,
 }
 
+/// What starts cheap emitters in a level: an object, or (Halo 4) a
+/// `structure_meta` flag's effect on its stand-in object.
+pub(in crate::app::model_preview) struct CheapHost {
+    pub tag: Arc<blam_tags::TagFile>,
+    /// Its effects' markers, in the world.
+    pub markers: Vec<crate::app::model_preview::data::RenderModelPreviewMarker>,
+    /// Where its part sits (the draw's sort and cull point).
+    pub origin: [f32; 3],
+    pub cluster: Option<(u8, u16)>,
+    /// Its effect lightprobe's intensity, none for 1.
+    pub intensity: Option<f32>,
+    /// Its object, for its functions at rest; none for a flag's effect,
+    /// whose scales A and B are 1 and which has no object functions.
+    pub object: Option<usize>,
+}
+
 impl ReachLevelCheap {
     /// Every object of `objects` whose started effects emit cheap
     /// particles, one part each in `scene`, at `stops` until a view gives
     /// its own, run to `time`; none when none does.
-    pub fn attach(objects: &Halo3LevelObjects, source: &TagSource, scene: &mut Scene, stops: f32, time: f32) -> Option<Self> {
+    /// `intensity_of` gives object `index`'s effect lightprobe intensity
+    /// (`ProbeParticleLight::intensity` of its sample), none for 1.
+    pub fn attach(objects: &Halo3LevelObjects, source: &TagSource, scene: &mut Scene, stops: f32, time: f32, intensity_of: &dyn Fn(usize) -> Option<f32>) -> Option<Self> {
+        let hosts = object_hosts(objects, source, intensity_of);
+        Self::attach_hosts(objects, hosts, source, scene, stops, time, CheapExposure::Reach)
+    }
+
+    /// [`Self::attach`] for any `hosts`, drawn at `exposure`.
+    pub(in crate::app::model_preview) fn attach_hosts(objects: &Halo3LevelObjects, hosts: Vec<CheapHost>, source: &TagSource, scene: &mut Scene, stops: f32, time: f32, exposure: CheapExposure) -> Option<Self> {
         let reader = TagReader::new(source);
         let mut held = Vec::new();
-        let mut indices = Vec::new();
+        let mut kept = Vec::new();
         let mut render: Option<(CheapRenderTexture, usize)> = None;
         let mut notes = Vec::new();
-        for index in 0..objects.objects.len() {
-            let Some(definition) = objects.definition_of(index) else { continue };
-            let Some(group) = object_group_tag(&definition.tag.group) else { continue };
-            let Ok(tag) = reader.load(&definition.tag.path, &definition.tag.group, group) else { continue };
-            let markers = effect_markers(objects, index, &tag, &reader);
-            let emitters = read_reach_cheap_emitters(&reader, &tag, 0, &markers, world_frame);
+        for (at, host) in hosts.into_iter().enumerate() {
+            let mut emitters = read_reach_cheap_emitters(&reader, &host.tag, 0, &host.markers, world_frame);
+            if let Some(intensity) = host.intensity {
+                emitters.iter_mut().for_each(|at| at.intensity = intensity);
+            }
+            if host.object.is_none() {
+                emitters.iter_mut().for_each(|at| at.objectless = true);
+            }
             let Some(first) = emitters.first() else { continue };
             if render.is_none() {
                 match first.library().render_texture() {
@@ -268,14 +329,19 @@ impl ReachLevelCheap {
                     None => notes.push("cheap particles: their library has no render texture (the game draws none)".to_owned()),
                 }
             }
-            let wanted: Vec<String> = emitters.iter().flat_map(|at| at.scale_names()).filter(|name| !name.is_empty()).map(str::to_owned).collect();
-            let values = objects.function_values_at_rest(index, &wanted, time);
-            held.push(ObjectCheap { emitters, values, field: CheapField::default(), onsets: EffectOnsets::default(), load: LOAD_BASE + index as u64 });
-            indices.push(index);
+            let values = match host.object {
+                Some(index) => {
+                    let wanted: Vec<String> = emitters.iter().flat_map(|at| at.scale_names()).filter(|name| !name.is_empty()).map(str::to_owned).collect();
+                    objects.function_values_at_rest(index, &wanted, time)
+                }
+                None => FunctionValues::default(),
+            };
+            held.push(ObjectCheap { emitters, values, field: CheapField::default(), onsets: EffectOnsets::default(), load: LOAD_BASE + host.object.map_or(FLAG_LOADS + at as u64, |index| index as u64) });
+            kept.push(host);
         }
         let (render, library) = render?;
         let emitters = held.iter().map(|object| object.emitters.len()).sum();
-        let feed = Arc::new(CheapFeed { state: Mutex::new(FeedState { view: None, time, stops, objects: held, parts: Vec::new(), drawn: Vec::new() }) });
+        let feed = Arc::new(CheapFeed { state: Mutex::new(FeedState { view: None, time, stops, objects: held, parts: Vec::new(), drawn: Vec::new() }), exposure });
         let interface = Arc::new(WgpuInterface {
             textures: vec![TextureBinding { name: "render".to_owned(), kind: InterfaceTextureKind::D2Array, binding: texture_binding(0), sampler_slot: 0 }],
             samplers: vec![SamplerBinding { slot: 0, binding: sampler_binding(0) }],
@@ -285,8 +351,8 @@ impl ReachLevelCheap {
         // `upload_cheap_render_texture`: clamped, trilinear.
         let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Trilinear, anisotropy: 1, border: None };
         let texture = MaterialTexture { key: TextureKey::new(&format!("<reach cheap render {library:x}>"), 0), sampler, source: Arc::new(CheapSource { render }) };
-        let mut instances = Vec::with_capacity(indices.len());
-        for part in 0..indices.len() {
+        let mut instances = Vec::with_capacity(kept.len());
+        for (part, host) in kept.iter().enumerate() {
             let material = CheapLevelPart {
                 texture: texture.clone(),
                 interface: Arc::clone(&interface),
@@ -298,14 +364,30 @@ impl ReachLevelCheap {
             };
             let id = MaterialId(scene.materials.len() as u32);
             scene.materials.push(MaterialEntry { passes: Arc::new(material) });
-            let origin = objects.objects[indices[part]].transform;
-            let mesh = placeholder_mesh(CHEAP_CORNERS, id, [origin[9], origin[10], origin[11]], Aabb { min: [-REACH; 3], max: [REACH; 3] });
+            let mesh = placeholder_mesh(CHEAP_CORNERS, id, host.origin, Aabb { min: [-REACH; 3], max: [REACH; 3] });
             instances.push(add_part(scene, mesh, None));
         }
-        notes.push(format!("cheap particles: {} objects, {emitters} emitters", indices.len()));
-        let clusters = indices.iter().map(|&index| objects.objects[index].cluster).collect();
-        Some(Self { feed, instances, objects: indices, clusters, emitters, notes })
+        notes.push(format!("cheap particles: {} objects and effects, {emitters} emitters", kept.len()));
+        let clusters = kept.iter().map(|host| host.cluster).collect();
+        let objects = kept.iter().filter_map(|host| host.object).collect();
+        Some(Self { feed, instances, objects, clusters, emitters, notes })
     }
+}
+
+/// Every object of `objects` as a [`CheapHost`] (`intensity_of` as
+/// [`ReachLevelCheap::attach`]'s).
+pub(in crate::app::model_preview) fn object_hosts(objects: &Halo3LevelObjects, source: &TagSource, intensity_of: &dyn Fn(usize) -> Option<f32>) -> Vec<CheapHost> {
+    let reader = TagReader::new(source);
+    let mut hosts = Vec::new();
+    for index in 0..objects.objects.len() {
+        let Some(definition) = objects.definition_of(index) else { continue };
+        let Some(group) = object_group_tag(&definition.tag.group) else { continue };
+        let Ok(tag) = reader.load(&definition.tag.path, &definition.tag.group, group) else { continue };
+        let markers = effect_markers(objects, index, &tag, &reader);
+        let origin = objects.objects[index].transform;
+        hosts.push(CheapHost { tag, markers, origin: [origin[9], origin[10], origin[11]], cluster: objects.objects[index].cluster, intensity: intensity_of(index), object: Some(index) });
+    }
+    hosts
 }
 
 #[cfg(test)]

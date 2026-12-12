@@ -435,8 +435,13 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
         let pane_kind = pane_key.map(|key| PaneKind::of(key));
         let folder_icon = pane_kind == Some(PaneKind::Folder);
         let git_icon = pane_kind == Some(PaneKind::GitReview);
-        let dirty = pane_key.is_some_and(|key| self.cx.model.kits[self.kit_index]
-            .parsed_tags.get(key).is_some_and(|document| document.dirty.is_set()));
+        // A scenario tab's dot also shows for the resource tags its moves
+        // wrote into, which its Save writes.
+        let dirty = pane_key.is_some_and(|key| {
+            let kit = &self.cx.model.kits[self.kit_index];
+            kit.parsed_tags.get(key).is_some_and(|document| document.dirty.is_set())
+                || !kit.dirty_scenario_documents_held_by(key).is_empty()
+        });
         // A tag whose file was deleted: its dot shows, in red, edited or not.
         let missing = pane_key.is_some_and(|key| self.cx.model.kits[self.kit_index]
             .disk.missing_entry(key).is_some());

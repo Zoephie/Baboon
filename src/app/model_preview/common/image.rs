@@ -1,7 +1,8 @@
 //! A decoded map of any shape a pass samples, what its texels mean to the
 //! card, and how it is sampled: shared by every game's drawing.
 
-use crate::app::model_preview::materials::TextureImage;
+use crate::app::model_preview::materials::{TextureImage, Texels};
+use std::sync::Arc;
 use blam_tags::bitmap::{BitmapCurve, BitmapFormat};
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 
@@ -10,19 +11,31 @@ use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 pub(crate) enum Image {
     Flat(TextureImage),
     /// Six RGBA faces of `size` texels a side, in +X -X +Y -Y +Z -Z order.
+    /// Each decoded when first read, shared as a flat's texels are
+    /// ([`Texels`]; H4-WARTHOG).
     Cube {
         size: usize,
-        faces: [Vec<u8>; 6],
+        faces: [Arc<Texels>; 6],
     },
     Volume {
         width: usize,
         height: usize,
         depth: usize,
-        rgba: Vec<u8>,
+        rgba: Arc<Texels>,
     },
 }
 
 impl Image {
+    /// A cube of `faces`, decoded already.
+    pub(crate) fn cube_of(size: usize, faces: [Vec<u8>; 6]) -> Self {
+        Self::Cube { size, faces: faces.map(Texels::shared) }
+    }
+
+    /// A volume of `rgba`, decoded already.
+    pub(crate) fn volume_of(width: usize, height: usize, depth: usize, rgba: Vec<u8>) -> Self {
+        Self::Volume { width, height, depth, rgba: Texels::shared(rgba) }
+    }
+
     /// Whether its pixels fill its size, which is how much GL reads.
     pub(crate) fn whole(&self) -> bool {
         use crate::app::model_preview::materials::rgba_fills;
@@ -110,26 +123,13 @@ mod tests {
     #[test]
     fn an_image_short_of_its_size_is_not_whole() {
         let face = |side: usize| vec![0u8; side * side * 4];
-        let cube = |last: Vec<u8>| Image::Cube {
-            size: 4,
-            faces: [face(4), face(4), face(4), face(4), face(4), last],
-        };
+        let cube = |last: Vec<u8>| Image::cube_of(4, [face(4), face(4), face(4), face(4), face(4), last]);
         assert!(cube(face(4)).whole());
         assert!(!cube(vec![0; 4 * 2 * 4]).whole());
-        let volume = |bytes: usize| Image::Volume {
-            width: 2,
-            height: 2,
-            depth: 3,
-            rgba: vec![0; bytes],
-        };
+        let volume = |bytes: usize| Image::volume_of(2, 2, 3, vec![0; bytes]);
         assert!(volume(48).whole());
         assert!(!volume(47).whole());
-        let huge = Image::Volume {
-            width: usize::MAX,
-            height: 2,
-            depth: 1,
-            rgba: Vec::new(),
-        };
+        let huge = Image::volume_of(usize::MAX, 2, 1, Vec::new());
         assert!(
             !huge.whole(),
             "a size past the address space is never whole"

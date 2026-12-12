@@ -54,6 +54,15 @@ impl Baboon {
             ctx.input_mut(|input| input.time = input.time.max(now));
         }
         self.window_state.observe(ctx);
+        // A tab closed since the last frame (any way: its button, Close
+        // All, a workspace closed, a tag deleted) frees what the new
+        // renderer held for it: its level, scene and views, and what only
+        // it used in the shared GPU caches. An object preview's go with its
+        // dropped preview state.
+        #[cfg(feature = "wgpu-preview")]
+        crate::app::model_preview::next::host::state::free_closed_tabs(ctx, |key| {
+            self.views.all().any(|view| view.has_pane(key))
+        });
         if self.dialogs.get::<FirstRunWizardState>().is_none() {
             self.process_worker_messages(ctx);
             self.show_source_notices();

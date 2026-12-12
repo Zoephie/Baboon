@@ -31,9 +31,9 @@
 //!   target of its own ([`water_scene_copy_target`]); the colour draw over
 //!   the read-only depth; the depth-only draw.
 //! - **Constants** (§8.3): `k_ps_water_view_xform_inverse` takes `(2u − 1,
-//!   2v − 1, stored depth, 1)` (the source's screen position, v down) to the
-//!   world: this renderer's clip inverse with its y turn folded in (the screen
-//!   fog's [`view_transform_inverse`]), laid out for the source's `mul(p, M)`
+//!   2v − 1, stored depth, 1)` (the source's window position: its pixel row) to the
+//!   world: on this renderer's turned picture the plain clip inverse (the
+//!   screen fog's [`view_inverse`]; [`water_view_xform_inverse`]), laid out for the source's `mul(p, M)`
 //!   (the fog's source transposes, this one does not); `k_ps_water_player_
 //!   view_constant` (0, 0, 1, 1) (one view); `k_ripple_buffer_radius` 10;
 //!   `ps_pixel_size`; the view's camera and matrix; the material's own values
@@ -64,7 +64,7 @@ use std::sync::Arc;
 
 use blam_sim::geometry::water_halo4::{Halo4BspWater, Halo4WaterPart, WATER_VERTEX_FLOATS};
 
-use super::fog::view_transform_inverse;
+use super::fog::view_inverse;
 use super::level_frame::{BILINEAR_CLAMP, H4Slot};
 use super::materials::{H4LevelGlobals, engine_sampler_groups, slot_states};
 use super::shaders::H4Shaders;
@@ -157,10 +157,16 @@ pub fn water_depth_state() -> PassState {
 }
 
 /// `k_ps_water_view_xform_inverse` for `view` (module doc): the screen
-/// fog's matrix (its rows in order) transposed, since the water source reads
-/// it as `mul(p, M)` where the fog's reads `mul(p, transpose(M))`.
+/// fog's matrix ([`view_inverse`], its rows in order) transposed, since the
+/// water source reads it as `mul(p, M)` where the fog's reads `mul(p,
+/// transpose(M))`. The DX11 shading (`water_dx11_shading.fxh`) builds
+/// `position_ss = SV_Position.xy / size · 2 − 1` (and the refraction's from
+/// its texcoord the same way), the window's pixel with no turn. Every stage
+/// turns its clip y, so pixel row y holds clip `2y/h − 1` (B-2's convention,
+/// `lights::wgpu_pixel_to_relative_world`): the plain inverse. The turned
+/// one rebuilt each pixel's under-water point at its mirrored row.
 pub fn water_view_xform_inverse(view: &View) -> Option<[f32; 16]> {
-    let rows = view_transform_inverse(&view.view_projection())?;
+    let rows = view_inverse(&view.view_projection())?;
     Some(std::array::from_fn(|i| rows[(i % 4) * 4 + i / 4]))
 }
 
@@ -623,9 +629,11 @@ mod tests {
 
     /// `k_ps_water_view_xform_inverse` is the fog's inverse transposed: read
     /// as the source reads it (`mul(p, M)`: column j of the array is output
-    /// j), a point's screen position (v down) and depth come back to its
-    /// world position. The control: the fog's own layout read the same way
-    /// does not.
+    /// j), a point's `position_ss · 2 − 1` (its pixel row's, which holds
+    /// clip `2y/h − 1`: the clip as it is) and depth come back to its world
+    /// position. The controls: the fog's own layout read the same way does
+    /// not, and the turned matrix rebuilds the point mirrored about the
+    /// view's axis.
     #[test]
     fn the_water_inverse_rebuilds_the_world() {
         use crate::app::model_preview::next::camera::FreeCamera;
@@ -634,8 +642,8 @@ mod tests {
         let vp = view.view_projection();
         let clip: [f32; 4] = std::array::from_fn(|r| (0..4).map(|c| vp[c][r] * if c < 3 { world[c] } else { 1.0 }).sum());
         let ndc = [clip[0] / clip[3], clip[1] / clip[3], clip[2] / clip[3]];
-        // The source's position_ss·2 − 1 with v down is (x, −y).
-        let p = [ndc[0], -ndc[1], ndc[2], 1.0];
+        // The source's position_ss·2 − 1 on the turned picture is (x, y).
+        let p = [ndc[0], ndc[1], ndc[2], 1.0];
         let read = |m: &[f32; 16]| -> [f32; 3] {
             let out: [f32; 4] = std::array::from_fn(|j| (0..4).map(|i| p[i] * m[i * 4 + j]).sum());
             [out[0] / out[3], out[1] / out[3], out[2] / out[3]]
@@ -643,9 +651,17 @@ mod tests {
         let water = water_view_xform_inverse(&view).expect("invertible");
         let back = read(&water);
         assert!((0..3).all(|k| (back[k] - world[k]).abs() < 1e-2), "{back:?} vs {world:?}");
-        let fog = view_transform_inverse(&vp).expect("invertible");
+        let fog = view_inverse(&vp).expect("invertible");
         let wrong = read(&fog);
         assert!((0..3).any(|k| (wrong[k] - world[k]).abs() > 1e-1), "the fog's layout read as mul(p, M) should not rebuild the point");
+        let turned = super::super::fog::view_transform_inverse(&vp).expect("invertible");
+        let turned: [f32; 16] = std::array::from_fn(|i| turned[(i % 4) * 4 + i / 4]);
+        let mirrored = read(&turned);
+        let ndc_y = |q: [f32; 3]| {
+            let c = view.clip(q);
+            c[1] / c[3]
+        };
+        assert!(ndc_y(world).abs() > 0.05 && ndc_y(mirrored).signum() != ndc_y(world).signum(), "the turned control rebuilds the point across the axis: {mirrored:?}");
     }
 
     /// With `BLAM_TEST_H4EK`: the kit's `materials\water\water` shader

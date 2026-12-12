@@ -373,7 +373,7 @@ mod tests {
             nonlinear_tint: false,
             sort_bias: false,
             image: Arc::new(Image::Flat(TextureImage {
-                rgba: vec![0; 4].into(),
+                rgba: Arc::new(vec![0; 4].into()),
                 width: 1,
                 height: 1,
                 repeat_x: true,

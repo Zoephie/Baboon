@@ -424,6 +424,12 @@ mod tests {
             against_polygon: 0,
             wrapped_polygons: 0,
             radius: 1.0,
+            intensity: 255,
+            lifetime: 0.0,
+            decay: 0.0,
+            pages: 0,
+            cache_id: None,
+            locked: true,
         };
         let bytes = decal_vertices(&mesh);
         assert_eq!(bytes.len(), DECAL_STRIDE as usize);

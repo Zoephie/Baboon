@@ -49,7 +49,41 @@ pub(crate) enum H4Draw {
 /// (`srf_char_hair`) clip below near-white under w = 1 and above it under
 /// w = −1, so one material's opaque and blended halves meet.
 pub(crate) fn blend_constant(state_mode: MaterialAlphaBlendMode) -> [f32; 4] {
+    blend_constant_in_view(state_mode, false)
+}
+
+/// `c_rasterizer_states::set_alpha_blend_mode` (MCC halo4_tag_test
+/// `0x1408576D0`): from `(0, 1, 0, 1)` (`0x141966530`), with the player
+/// view's fog on (`submit_default_atmosphere`'s parameters `+384`,
+/// `atmosphere`) x is 1 under `additive`, `multiply`, `alpha_blend`,
+/// `double_multiply`, `pre_multiplied_alpha`, `maximum`, `multiply_add`,
+/// `add_src_times_dstalpha`, `add_src_times_srcalpha`, `inv_alpha_blend`,
+/// `alpha_blend_constant`, `minimum` and `alpha_blend_additive_transparent`,
+/// and y 0 under `additive`, `add_src_times_srcalpha` and
+/// `alpha_blend_additive_transparent` (an additive draw adds no inscatter:
+/// the single-pass and particle VS scale theirs by y). z and w as
+/// [`blend_constant`]. Written to the VS's and the PS's constant (ids
+/// `0x1A0000`, `0x210008`).
+pub(crate) fn blend_constant_in_view(state_mode: MaterialAlphaBlendMode, atmosphere: bool) -> [f32; 4] {
     use MaterialAlphaBlendMode as Mode;
+    let (x, y) = if atmosphere {
+        match state_mode {
+            Mode::Additive | Mode::AddSrcTimesSrcAlpha | Mode::AlphaBlendAdditiveTransparent => (1.0, 0.0),
+            Mode::Multiply
+            | Mode::AlphaBlend
+            | Mode::DoubleMultiply
+            | Mode::PreMultipliedAlpha
+            | Mode::Maximum
+            | Mode::MultiplyAdd
+            | Mode::AddSrcTimesDstAlpha
+            | Mode::InvAlphaBlend
+            | Mode::AlphaBlendConstant
+            | Mode::Minimum => (1.0, 1.0),
+            _ => (0.0, 1.0),
+        }
+    } else {
+        (0.0, 1.0)
+    };
     let z = if matches!(state_mode, Mode::Multiply | Mode::DoubleMultiply | Mode::MultiplyAdd) {
         1.0
     } else {
@@ -60,7 +94,7 @@ pub(crate) fn blend_constant(state_mode: MaterialAlphaBlendMode) -> [f32; 4] {
     } else {
         1.0
     };
-    [0.0, 1.0, z, w]
+    [x, y, z, w]
 }
 
 /// `ps_material_object_parameters` for an object's change colours
@@ -318,6 +352,29 @@ impl H4Submit {
         values
     }
 
+    /// The phases `draw`'s functions run for and the blend state the game
+    /// sets for it.
+    fn phases_and_state(&self, draw: H4Draw) -> (u8, MaterialAlphaBlendMode) {
+        match draw {
+            H4Draw::Albedo => (self.albedo_phases, self.alpha_blend_mode),
+            H4Draw::Lit => (self.lit_phases, self.alpha_blend_mode),
+            H4Draw::Fringe => (
+                // `single_pass_single_probe`, the fringe's entry.
+                blam_tags::material::entry_point_phase_mask(super::options::ENTRY_SINGLE_PASS_SINGLE_PROBE),
+                MaterialAlphaBlendMode::AlphaBlend,
+            ),
+            H4Draw::HologramOpaque => (self.lit_phases, MaterialAlphaBlendMode::Opaque),
+            H4Draw::HologramBlend => (self.lit_phases, MaterialAlphaBlendMode::AlphaBlendMax),
+            H4Draw::HologramPostBloom => (self.lit_phases, self.alpha_blend_mode),
+        }
+    }
+
+    /// The blend state the game sets for `draw` (`set_alpha_blend_mode`'s
+    /// argument, [`blend_constant_in_view`]).
+    pub(crate) fn blend_state(&self, draw: H4Draw) -> MaterialAlphaBlendMode {
+        self.phases_and_state(draw).1
+    }
+
     /// What this draw sets over the bake: `SetMaterialVertexConstants`,
     /// `SetMaterialPixelConstants` and `SetMaterialTextureTransformConstants`
     /// (MCC 0x1408CA980), each only when the bake queued functions of its
@@ -330,23 +387,12 @@ impl H4Submit {
         node: [[f32; 4]; 3],
     ) -> Gen3Values {
         let baked = &self.baked;
-        let (phases, state) = match draw {
-            H4Draw::Albedo => (self.albedo_phases, self.alpha_blend_mode),
-            H4Draw::Lit => (self.lit_phases, self.alpha_blend_mode),
-            H4Draw::Fringe => (
-                // `single_pass_single_probe`, the fringe's entry.
-                blam_tags::material::entry_point_phase_mask(super::options::ENTRY_SINGLE_PASS_SINGLE_PROBE),
-                MaterialAlphaBlendMode::AlphaBlend,
-            ),
-            H4Draw::HologramOpaque => (self.lit_phases, MaterialAlphaBlendMode::Opaque),
-            H4Draw::HologramBlend => (self.lit_phases, MaterialAlphaBlendMode::AlphaBlendMax),
-            H4Draw::HologramPostBloom => (self.lit_phases, self.alpha_blend_mode),
-        };
+        let (phases, state) = self.phases_and_state(draw);
         let mut values = Gen3Values::new();
-        values.insert(
-            "ps_material_blend_constant".to_owned(),
-            Gen3Value::Floats(blend_constant(state)),
-        );
+        // `set_alpha_blend_mode` writes the VS's constant and the PS's.
+        for name in ["ps_material_blend_constant", "vs_material_blend_constant"] {
+            values.insert(name.to_owned(), Gen3Value::Floats(blend_constant(state)));
+        }
         let queued = |flag: u16| baked.flags & flag != 0;
         if queued(postprocess_flags::VERTEX_CONSTANT_FUNCTIONS) {
             let mut vertex = registers(&baked.real_vertex_vectors, VERTEX_REGISTERS.1);
@@ -708,6 +754,44 @@ mod tests {
         assert_eq!(blend_constant(Mode::DoubleMultiply), [0.0, 1.0, 1.0, 1.0]);
         assert_eq!(blend_constant(Mode::MultiplyAdd), [0.0, 1.0, 1.0, 1.0]);
         assert_eq!(blend_constant(Mode::Opaque), [0.0, 1.0, 0.0, 1.0]);
+    }
+
+    /// With the view's fog on (`set_alpha_blend_mode`, MCC `0x1408576D0`)
+    /// an alpha-blended draw keeps its inscatter (y 1) and an additive one
+    /// adds none (y 0); the opaque states keep `(0, 1, z, w)`. The control:
+    /// with no fog every state's x is 0 and y 1.
+    #[test]
+    fn the_fogged_blend_constant_drops_the_additive_inscatter() {
+        use MaterialAlphaBlendMode as Mode;
+        assert_eq!(blend_constant_in_view(Mode::AlphaBlend, true), [1.0, 1.0, 0.0, -1.0]);
+        assert_eq!(blend_constant_in_view(Mode::Additive, true), [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(blend_constant_in_view(Mode::AddSrcTimesSrcAlpha, true), [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(blend_constant_in_view(Mode::AlphaBlendAdditiveTransparent, true), [1.0, 0.0, 0.0, -1.0]);
+        assert_eq!(blend_constant_in_view(Mode::Multiply, true), [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(blend_constant_in_view(Mode::Opaque, true), [0.0, 1.0, 0.0, 1.0]);
+        assert_eq!(blend_constant_in_view(Mode::OpaqueAlphaBlend, true), [0.0, 1.0, 0.0, 1.0]);
+        assert_eq!(blend_constant_in_view(Mode::AlphaBlendMax, true), [0.0, 1.0, 0.0, 1.0]);
+        for mode in [Mode::AlphaBlend, Mode::Additive, Mode::Multiply, Mode::AlphaBlendAdditiveTransparent] {
+            assert_eq!(blend_constant_in_view(mode, false), blend_constant(mode));
+            assert_eq!(blend_constant(mode)[..2], [0.0, 1.0]);
+        }
+    }
+
+    /// The draw writes the VS's blend constant beside the PS's (the
+    /// single-pass VS scales its inscatter by `vs_material_blend_constant.y`;
+    /// left unset it was 0 and the fogged falls only darkened). The control:
+    /// the PS's was already written.
+    #[test]
+    fn the_draw_writes_both_blend_constants() {
+        let mut baked = BakedMaterial::default();
+        baked.alpha_blend_mode = MaterialAlphaBlendMode::AlphaBlend;
+        let submit = H4Submit::new(baked, 1, 23, None);
+        let object = DrawnObject { values: None, time: 0.0, owner: 0 };
+        let drawn = submit.draw_values(H4Draw::Lit, &object, IDENTITY);
+        let expected = Gen3Value::Floats(blend_constant(MaterialAlphaBlendMode::AlphaBlend));
+        assert_eq!(drawn.get("ps_material_blend_constant"), Some(&expected));
+        assert_eq!(drawn.get("vs_material_blend_constant"), Some(&expected));
+        assert_eq!(submit.blend_state(H4Draw::Fringe), MaterialAlphaBlendMode::AlphaBlend);
     }
 
     /// The colours the object has come through packed to bytes; the rest

@@ -264,6 +264,9 @@ pub fn light_apply_source() -> String {
     frustum: vec4<f32>,
     // The eye.
     eye_position: vec4<f32>,
+    // The light's screen rectangle in NDC (min x, min y, max x, max y):
+    // what the triangle covers ([`light_rect`]).
+    rect: vec4<f32>,
 }};
 @group(0) @binding(0) var<uniform> draw: Draw;
 @group(1) @binding(0) var zbuffer: texture_2d<f32>;
@@ -276,11 +279,13 @@ struct VsOut {{
     @location(0) @interpolate(flat) fade: f32,
 }};
 
-// A full-screen triangle, its corners in clip space.
+// The full-screen triangle (corners −1 and 3), its [−1, 1] square laid on
+// the light's rectangle.
 @vertex
 fn vs_light(@location(0) position: vec3<f32>, @builtin(instance_index) i: u32) -> VsOut {{
     var out: VsOut;
-    out.clip = vec4<f32>(position.xy, 0.0, 1.0);
+    let t = (position.xy + vec2<f32>(1.0)) * 0.5;
+    out.clip = vec4<f32>(mix(draw.rect.xy, draw.rect.zw, t), 0.0, 1.0);
     out.fade = records[i].fade.x;
     return out;
 }}
@@ -348,6 +353,52 @@ pub fn light_state() -> PassState {
 /// A position-only layout (location 0, `Float32x3`).
 fn position_layout() -> VertexLayout {
     VertexLayout { stride: 12, attributes: vec![VertexAttribute { location: 0, format: VertexFormat::Float32x3, offset: 0 }] }
+}
+
+/// The whole screen as a light's rectangle (NDC).
+pub const FULL_SCREEN_RECT: [f32; 4] = [-1.0, -1.0, 1.0, 1.0];
+
+/// The screen rectangle (NDC: min x, min y, max x, max y) a light reaching
+/// `end` from `position` can light, seen by `view`: the bounds of its
+/// sphere's box projected, a pixel wider each side; the whole screen when
+/// the box reaches from in front of the eye to behind it, none when all of
+/// it is behind.
+///
+/// FRAME-PERF: every light drew the whole screen (30_settlement's start
+/// view: 33 of its 40 GPU ms at 2460×1568); the game draws each light's
+/// sphere or frustum (`light_get_geometry_from_lighting_info_definition`).
+/// The light adds nothing past its far end (`distance_falloff` is 0 there),
+/// so a pixel outside the rectangle took nothing: the picture is the same.
+pub fn light_rect(view: &View, position: [f32; 3], end: f32) -> [f32; 4] {
+    use crate::app::model_preview::next::camera::projection::mat_vec;
+    let vp = view.view_projection();
+    let r = end.max(0.0);
+    let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    let clips: Vec<[f32; 4]> = (0..8)
+        .map(|corner: u32| {
+            let p: [f32; 3] = std::array::from_fn(|k| position[k] + if corner >> k & 1 == 1 { r } else { -r });
+            mat_vec(&vp, [p[0], p[1], p[2], 1.0])
+        })
+        .collect();
+    // All behind the eye's plane: nothing on screen.
+    if clips.iter().all(|clip| clip[3] <= 0.0) {
+        return [2.0; 4];
+    }
+    for clip in clips {
+        // Reaching to or behind the eye's plane: unbounded on screen.
+        if clip[3].is_nan() || clip[3] <= 1e-4 {
+            return FULL_SCREEN_RECT;
+        }
+        for k in 0..2 {
+            let ndc = clip[k] / clip[3];
+            lo[k] = lo[k].min(ndc);
+            hi[k] = hi[k].max(ndc);
+        }
+    }
+    let pad = [2.0 / view.size[0].max(1) as f32, 2.0 / view.size[1].max(1) as f32];
+    let (x0, y0) = ((lo[0] - pad[0]).max(-1.0), (lo[1] - pad[1]).max(-1.0));
+    // Off the screen: an empty rectangle (min = max), no pixel.
+    [x0, y0, (hi[0] + pad[0]).min(1.0).max(x0), (hi[1] + pad[1]).min(1.0).max(y0)]
 }
 
 /// The full-screen triangle every light draws.
@@ -428,7 +479,14 @@ impl MaterialPasses for ReachLightMaterial {
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
         let _ = entry;
         let inverse = invert4(&draw.view.view_projection()).unwrap_or(MAT4_IDENTITY);
-        block(&self.values(&inverse, draw.view.position))
+        let mut values = self.values(&inverse, draw.view.position);
+        let rect = if crate::app::model_preview::next::stages::executor::frame_caches_off("lights") {
+            FULL_SCREEN_RECT
+        } else {
+            light_rect(draw.view, self.light.position, self.light.attenuation[0])
+        };
+        values.extend(rect);
+        block(&values)
     }
 }
 
@@ -942,6 +1000,50 @@ mod tests {
         assert_eq!(circle, [0.5f32.tan(), 1.0]);
         let wide = light_frustum(GenericLightShape::Rectangle, BungieLightType::ScreenSpaceLight, 2.0, 1.0);
         assert!((wide[1] - 0.5).abs() < 1e-6 && (wide[0] - 0.5f32.tan() / 0.5f32.sqrt()).abs() < 1e-5);
+    }
+
+    /// FRAME-PERF: every point a light can reach (inside its far end) seen
+    /// in front of the camera projects inside its rectangle; a light the
+    /// eye stands in takes the whole screen. The control: a small light far
+    /// off takes a small part of the screen.
+    #[test]
+    fn a_light_rectangle_holds_everything_the_light_reaches() {
+        let camera = crate::app::model_preview::next::camera::FreeCamera {
+            position: blam_tags::math::RealPoint3d { x: 0.0, y: 0.0, z: 0.0 },
+            yaw: 0.0,
+            pitch: 0.0,
+            fov_y: 1.2,
+            speed: 1.0,
+        };
+        let view = camera.view([640, 360]);
+        let vp = view.view_projection();
+        let (position, end) = ([20.0, 3.0, 1.0], 4.0);
+        let rect = light_rect(&view, position, end);
+        let area = (rect[2] - rect[0]) * (rect[3] - rect[1]) / 4.0;
+        assert!(area > 0.0 && area < 0.25, "a part of the screen: {rect:?}");
+        let mut seed = 7u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0
+        };
+        let mut inside = 0;
+        for _ in 0..20_000 {
+            let p = [position[0] + next() * end, position[1] + next() * end, position[2] + next() * end];
+            let d = ((p[0] - position[0]).powi(2) + (p[1] - position[1]).powi(2) + (p[2] - position[2]).powi(2)).sqrt();
+            if d >= end {
+                continue;
+            }
+            let clip = crate::app::model_preview::next::camera::projection::mat_vec(&vp, [p[0], p[1], p[2], 1.0]);
+            let (x, y) = (clip[0] / clip[3], clip[1] / clip[3]);
+            if x.abs() <= 1.0 && y.abs() <= 1.0 {
+                inside += 1;
+                assert!(x >= rect[0] && x <= rect[2] && y >= rect[1] && y <= rect[3], "{p:?} at ({x}, {y}) outside {rect:?}");
+            }
+        }
+        assert!(inside > 1000);
+        assert_eq!(light_rect(&view, [1.0, 0.0, 0.0], 4.0), FULL_SCREEN_RECT, "the eye inside the light: the whole screen");
+        let behind = light_rect(&view, [-30.0, 0.0, 0.0], 4.0);
+        assert!(behind[2] <= behind[0] || behind[3] <= behind[1], "a light behind the eye takes no pixel: {behind:?}");
     }
 
     /// The block carries the exposed colour, the attenuation and the

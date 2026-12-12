@@ -6,12 +6,14 @@
 
 pub mod ce_compose;
 pub mod debug_frame;
+mod frame_perf;
 pub mod halo2_compose;
 pub mod halo3_compose;
 pub mod halo4_compose;
 pub mod load;
 pub mod object_patch;
 pub mod picking;
+mod pop_in;
 pub mod provider;
 pub mod reach_compose;
 pub mod scene_build;

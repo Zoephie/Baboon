@@ -391,7 +391,7 @@ fn add_placeholder(scene: &mut Scene, material: Arc<dyn MaterialPasses>, indices
         layout: particle_layout(),
         vertices: Arc::from(vec![0u8; indices as usize * 4]),
         indices: Arc::from((0..indices).collect::<Vec<u32>>()),
-        parts: vec![MeshPart { index_start: 0, index_count: indices, material: id, kind: PartKind::Transparent, sort: Some(SortPoint { position: sort, farther: 0.0 }) }],
+        parts: vec![MeshPart { index_start: 0, index_count: indices, material: id, kind: PartKind::Transparent, sort: Some(SortPoint { position: sort, farther: 0.0, plane: None }) }],
         streams: Vec::new(),
         bounds: Aabb { min: [-REACH; 3], max: [REACH; 3] },
     };
@@ -484,7 +484,7 @@ impl StripState {
             .enumerate()
             .map(|(index, strip)| {
                 let Some(&(onset, true)) = self.drawn.get(index) else { return empty_storage() };
-                let draw = ParticleDraw { values: self.values.get(&strip.object), bones, view: &frame, lighting: &self.lighting, time: self.time, onset, stops: self.stops };
+                let draw = ParticleDraw { values: self.values.get(&strip.object), bones, view: &frame, lighting: &self.lighting, time: self.time, onset, stops: self.stops, diffuse: [0.0; 3] };
                 let mut drawn = self.field.vertices(index, strip, draw);
                 drawn.truncate(STRIP_CORNERS as usize);
                 corners += drawn.len();
@@ -584,6 +584,10 @@ fn cheap_stage(entry: &str) -> ShaderStage {
 /// The render texture array as `upload_cheap_render_texture` uploads it:
 /// every level's layers together, RGBA8; none where a level is short.
 pub fn cheap_texture_bytes(render: &CheapRenderTexture) -> Result<OwnedTexture, String> {
+    // The array as stored, where the GPU takes it (H4-WARTHOG).
+    if let Some(blocks) = &render.blocks {
+        return blocks.load();
+    }
     let mut bytes = Vec::new();
     for (level, rgba) in render.levels.iter().enumerate() {
         let (width, height) = ((render.width >> level).max(1), (render.height >> level).max(1));
@@ -1048,12 +1052,12 @@ mod tests {
     /// level short of its size is refused (the GL's upload fails too).
     #[test]
     fn the_cheap_render_texture_goes_up_level_major() {
-        let render = CheapRenderTexture { width: 4, height: 2, layers: 3, levels: vec![vec![7; 4 * 2 * 3 * 4], vec![9; 2 * 3 * 4]] };
+        let render = CheapRenderTexture { width: 4, height: 2, layers: 3, levels: vec![crate::app::model_preview::materials::Texels::shared(vec![7; 4 * 2 * 3 * 4]), crate::app::model_preview::materials::Texels::shared(vec![9; 2 * 3 * 4])], blocks: None };
         let Ok(OwnedTexture::Raw { kind, width, height, mips, order, bytes, format }) = cheap_texture_bytes(&render) else { panic!("a raw texture") };
         assert_eq!((kind, width, height, mips, order, format), (TextureKind::D2Array(3), 4, 2, 2, SubresourceOrder::LevelMajor, wgpu::TextureFormat::Rgba8Unorm));
         assert_eq!(bytes.len(), 96 + 24);
         assert_eq!((bytes[95], bytes[96]), (7, 9));
-        let short = CheapRenderTexture { levels: vec![vec![0; 10]], ..render };
+        let short = CheapRenderTexture { levels: vec![crate::app::model_preview::materials::Texels::shared(vec![0; 10])], ..render };
         assert!(cheap_texture_bytes(&short).is_err());
     }
 

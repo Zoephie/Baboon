@@ -274,7 +274,7 @@ struct GradingSource {
 impl TextureSource for GradingSource {
     fn load(&self) -> Result<OwnedTexture, String> {
         let (width, height, depth, mut bytes) = match self.image.as_deref() {
-            Some(Image::Volume { width, height, depth, rgba }) => (*width as u32, *height as u32, *depth as u32, rgba.clone()),
+            Some(Image::Volume { width, height, depth, rgba }) => (*width as u32, *height as u32, *depth as u32, rgba.to_vec()),
             Some(_) => return Err("the colour grading lookup is not a volume".to_owned()),
             None => (1, 1, 1, vec![255; 4]),
         };
@@ -412,12 +412,34 @@ pub fn h4_object_frame(background: [f32; 3]) -> FrameDesc {
 
 /// The preview's vertices as [`h4_skinned_layout`] records: the tangent's w
 /// the handedness ([`tangent_sign`]); a vertex with no weight rides the spare
-/// node `spare`; a weighted index past it is refused.
+/// node `spare`; a weighted index past it is refused. Position w 1 (see
+/// [`h4_skinned_vertices_with_alpha`]).
 pub(in crate::app::model_preview) fn h4_skinned_vertices(vertices: &[RenderModelPreviewVertex], spare: usize) -> Result<Vec<u8>, String> {
+    h4_skinned_vertices_with_alpha(vertices, &|_| 1.0, spare)
+}
+
+/// Vertex `index`'s position w: its raw `vertex color` red, saturated
+/// (`H4Features::vertex_alpha`; 1 where the preview has none). The engine's
+/// `rasterizer_vertex_write` (X `0x83ACD7C0`) writes every vertex type's
+/// position register as `(position, saturate(raw vertex color.r))`, and the
+/// kit's `deform.fxh` `apply_transform` reads `vertexColor = float4(1, 1, 1,
+/// position.w)` for rigid and skinned vertices too: a `VERT_MASK` material
+/// (ca_gore_valley's sky mist, `srf_ca_color_warp_vertmask`) fades its edges
+/// by it. A test's control (`level_frame::vertex_alpha_control`) builds
+/// them all with w 1, as before.
+pub(in crate::app::model_preview) fn h4_vertex_alpha(preview: &crate::app::model_preview::data::RenderModelPreview, index: usize) -> f32 {
+    if super::level_frame::vertex_alpha_control::opaque() {
+        return 1.0;
+    }
+    preview.h4.vertex_alpha.get(index).copied().unwrap_or(1.0)
+}
+
+/// [`h4_skinned_vertices`] with vertex `i`'s position w `alpha(i)`.
+pub(in crate::app::model_preview) fn h4_skinned_vertices_with_alpha(vertices: &[RenderModelPreviewVertex], alpha: &dyn Fn(usize) -> f32, spare: usize) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::with_capacity(vertices.len() * H4_SKINNED_STRIDE as usize);
     let put = |bytes: &mut Vec<u8>, value: f32| bytes.extend_from_slice(&value.to_le_bytes());
-    for vertex in vertices {
-        for value in vertex.position.into_iter().chain([1.0]).chain(vertex.normal).chain([1.0]).chain(vertex.texcoord).chain([0.0, 0.0]).chain(vertex.tangent) {
+    for (index, vertex) in vertices.iter().enumerate() {
+        for value in vertex.position.into_iter().chain([alpha(index)]).chain(vertex.normal).chain([1.0]).chain(vertex.texcoord).chain([0.0, 0.0]).chain(vertex.tangent) {
             put(&mut bytes, value);
         }
         put(&mut bytes, tangent_sign(vertex.normal, vertex.tangent, vertex.binormal));
@@ -646,7 +668,7 @@ pub(in crate::app::model_preview) fn h4_object_scene_with(
             kind: if blended { PartKind::Transparent } else { PartKind::Opaque },
             // A hologram part draws in the holograms' passes in its order
             // (`object_holograms::hologram_stages`).
-            sort: if hologram { None } else { batch.sort_position.map(|place| SortPoint { position: place.point, farther: 0.0 }) },
+            sort: if hologram { None } else { batch.sort_position.map(|place| SortPoint { position: place.point, farther: 0.0, plane: None }) },
         });
     }
     if left_out > 0 {
@@ -666,9 +688,10 @@ pub(in crate::app::model_preview) fn h4_object_scene_with(
         }
         node_maps = Some(maps);
         notes.push(format!("{} nodes: each part skinned through its own node map", frame.preview.nodes.len()));
-        (h4_skinned_vertices(&split.vertices, spare)?, split.indices, split.parts)
+        let alpha = |i: usize| split.origins.get(i).map_or(1.0, |&o| h4_vertex_alpha(&frame.preview, o as usize));
+        (h4_skinned_vertices_with_alpha(&split.vertices, &alpha, spare)?, split.indices, split.parts)
     } else {
-        (h4_skinned_vertices(&frame.preview.vertices, spare)?, frame.preview.indices.clone(), parts)
+        (h4_skinned_vertices_with_alpha(&frame.preview.vertices, &|i| h4_vertex_alpha(&frame.preview, i), spare)?, frame.preview.indices.clone(), parts)
     };
     let bounds = Aabb { min: frame.preview.bounds_min, max: frame.preview.bounds_max };
     let mesh = MeshDesc { layout: h4_skinned_layout(), vertices: Arc::from(vertices), indices: Arc::from(indices), parts, streams: Vec::new(), bounds };
@@ -1111,7 +1134,7 @@ mod tests {
     fn a_missing_lookup_is_white() {
         let Ok(OwnedTexture::Raw { kind, bytes, .. }) = (GradingSource { image: None }).load() else { panic!("a raw volume") };
         assert_eq!((kind, bytes), (TextureKind::D3(1), vec![255; 4]));
-        let volume = Image::Volume { width: 2, height: 2, depth: 2, rgba: vec![7; 32] };
+        let volume = Image::volume_of(2, 2, 2, vec![7; 32]);
         let Ok(OwnedTexture::Raw { kind, width, bytes, .. }) = (GradingSource { image: Some(Arc::new(volume)) }).load() else { panic!("a raw volume") };
         assert_eq!((kind, width, bytes.len()), (TextureKind::D3(2), 2, 32));
         let cube = Image::Cube { size: 1, faces: Default::default() };

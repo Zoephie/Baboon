@@ -293,6 +293,16 @@ impl<I: PropertyInput> EditableProperty<I> {
         low.max(if self.function.is_constant() { low } else { high })
     }
 
+    /// `get_min` (Halo 4 X 0x83828AC8): the smaller end of the function's
+    /// range, its low end alone for a constant.
+    pub(in crate::app::model_preview) fn range_least(&self) -> f32 {
+        let (low, high) = match &*self.function {
+            TagFunction::Blob(blob) => (blob.header().clamp_range_min(), blob.header().clamp_range_max()),
+            TagFunction::H2(h2) => (h2.clamp_range_min(), h2.clamp_range_max()),
+        };
+        low.min(if self.function.is_constant() { low } else { high })
+    }
+
     /// `get_max` over the mean of `get_min` and it, sampled. 1, no peak,
     /// for a function whose mean is nothing (0 everywhere, say), whose ratio
     /// would otherwise be NaN and carry into every profile's alpha.
@@ -350,6 +360,15 @@ impl ParticleProperty {
             0
         };
         self.input.state_bit() | range | modifier
+    }
+
+    /// A constant colour (`argb`), for a test: [`Self::fixed`]'s function
+    /// has a colour graph of zero stops, so it reads black as a colour.
+    #[cfg(test)]
+    pub(in crate::app::model_preview) fn fixed_color(argb: u32) -> Option<Self> {
+        use blam_tags::tag_function::{FunctionEncoding, H2Function};
+        let function = H2Function::new_constant_color(argb);
+        Some(Self { function: Arc::new(TagFunction::parse_encoded(FunctionEncoding::H2, &function.to_bytes()).ok()?), ..Self::fixed(1.0)? })
     }
 
     pub(in crate::app::model_preview) fn fixed_vector(vector: [f32; 3]) -> Option<Self> {

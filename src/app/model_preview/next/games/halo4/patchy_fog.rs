@@ -23,8 +23,9 @@
 //! kit), so it sorts behind every transparent nearer than that: here its
 //! sheets pass draws at `H4Slot::Transparents` and its apply in the sorted
 //! transparents, on a quad of its own ([`H4PatchyFogLayer::sorted`]) whose
-//! material sorts that far ahead of each view (`effects::sorted::ViewSorted`). `dt` is 0: a still preview does not scroll
-//! the wind (named in the engine module).
+//! material sorts that far ahead of each view (`effects::sorted::ViewSorted`). The wind
+//! scrolls by the live clock's step (`c_patchy_fog::frame_advance_all`'s `dt`,
+//! [`H4PatchyFogLayer::advance`]); a still steps nothing.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -305,6 +306,9 @@ pub struct H4PatchyFogLayer {
     /// The apply's material on that quad: `Transparent sort distance` ahead
     /// of each view, answering the sorted list's entry.
     pub sort: Arc<ViewSorted>,
+    /// The clock's seconds not yet given to an evaluation
+    /// (`c_patchy_fog::ms_dt`, [`Self::advance`]).
+    pub pending_dt: Mutex<f32>,
 }
 
 impl H4PatchyFogLayer {
@@ -315,14 +319,24 @@ impl H4PatchyFogLayer {
         clusters.get(usize::from(cluster)).copied().flatten()
     }
 
-    /// The view's constants (`None`: the fog does not draw for it).
+    /// The live clock stepped `dt` seconds (`c_patchy_fog::frame_advance_all`):
+    /// the next evaluation scrolls the wind by it.
+    pub fn advance(&self, dt: f32) {
+        if dt > 0.0 {
+            *self.pending_dt.lock().unwrap_or_else(PoisonError::into_inner) += dt;
+        }
+    }
+
+    /// The view's constants (`None`: the fog does not draw for it); takes
+    /// the clock's pending step ([`Self::advance`]).
     pub fn constants(&self, view: &View, cluster: Option<(u8, u16)>) -> Option<Halo4PatchyFogConstants> {
         let eye = RealPoint3d { x: view.position[0], y: view.position[1], z: view.position[2] };
         let sun = cluster.and_then(|(bsp, _)| self.suns.iter().find(|(b, _)| *b == bsp)).map(|(_, s)| *s);
         let blend = self.level.sample(&self.atmosphere, self.palette_entry(cluster), eye, sun);
         let parameters = self.level.parameters(&blend)?;
+        let dt = std::mem::take(&mut *self.pending_dt.lock().unwrap_or_else(PoisonError::into_inner));
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.evaluate(&parameters, &patchy_view(view), 0.0)
+        state.evaluate(&parameters, &patchy_view(view), dt)
     }
 
     /// The stage for `view`: pass 1 into the buffers (pass 2 onto the

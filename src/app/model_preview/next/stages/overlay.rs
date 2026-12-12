@@ -36,16 +36,32 @@ pub const PLACEMENT_COLOUR: [u8; 4] = [96, 160, 255, 200];
 /// The opacity of a line's hidden parts in the see-through pass.
 pub const SEE_THROUGH_ALPHA: f32 = 0.35;
 
-/// A line list: each pair of vertices is one line.
+/// A line list (each pair of vertices is one line) and a triangle list
+/// (each three of `triangles` one filled triangle, for Sapien's debug
+/// polygons: Halo CE's and Halo 2's invisible collision surfaces with the
+/// camera outside the BSP, `overlay::outside_bsp`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OverlayLines {
     pub vertices: Vec<OverlayVertex>,
+    pub triangles: Vec<OverlayVertex>,
+    /// The lines write the depth they pass at, so the triangles (drawn
+    /// after them) are hidden behind a nearer line: Halo 2 Sapien's
+    /// immediate debug lines (`rasterizer_debug_begin(1)`, MCC `0xA95B30`:
+    /// `ZWRITEENABLE` 1, `ZFUNC` `LESSEQUAL`). Off: the depth is only read.
+    pub write_depth: bool,
 }
 
 impl OverlayLines {
     pub fn line(&mut self, a: [f32; 3], b: [f32; 3], colour: [u8; 4]) {
         self.vertices.push(OverlayVertex { position: a, colour });
         self.vertices.push(OverlayVertex { position: b, colour });
+    }
+
+    /// One filled triangle.
+    pub fn triangle(&mut self, a: [f32; 3], b: [f32; 3], c: [f32; 3], colour: [u8; 4]) {
+        for position in [a, b, c] {
+            self.triangles.push(OverlayVertex { position, colour });
+        }
     }
 
     /// The twelve edges of a box whose corner `k` is `corner(k)` (bit 0 x,
@@ -91,10 +107,13 @@ impl OverlayLines {
 
     pub fn extend(&mut self, other: &OverlayLines) {
         self.vertices.extend_from_slice(&other.vertices);
+        self.triangles.extend_from_slice(&other.triangles);
+        self.write_depth |= other.write_depth;
     }
 
+    /// No lines and no triangles.
     pub fn is_empty(&self) -> bool {
-        self.vertices.is_empty()
+        self.vertices.is_empty() && self.triangles.is_empty()
     }
 
     /// Lines held.
@@ -103,15 +122,19 @@ impl OverlayLines {
     }
 
     fn bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.vertices.len() * VERTEX_BYTES as usize);
-        for v in &self.vertices {
-            for c in v.position {
-                out.extend_from_slice(&c.to_le_bytes());
-            }
-            out.extend_from_slice(&v.colour);
-        }
-        out
+        vertex_bytes(&self.vertices)
     }
+}
+
+fn vertex_bytes(vertices: &[OverlayVertex]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(vertices.len() * VERTEX_BYTES as usize);
+    for v in vertices {
+        for c in v.position {
+            out.extend_from_slice(&c.to_le_bytes());
+        }
+        out.extend_from_slice(&v.colour);
+    }
+    out
 }
 
 /// What one view's overlay draws.
@@ -181,6 +204,10 @@ pub struct OverlayRenderer {
     layout: wgpu::BindGroupLayout,
     visible: wgpu::RenderPipeline,
     hidden: wgpu::RenderPipeline,
+    visible_triangles: wgpu::RenderPipeline,
+    hidden_triangles: wgpu::RenderPipeline,
+    /// `visible` writing depth ([`OverlayLines::write_depth`]).
+    visible_writing: wgpu::RenderPipeline,
 }
 
 impl OverlayRenderer {
@@ -210,15 +237,15 @@ impl OverlayRenderer {
             alpha: wgpu::BlendComponent::OVER,
         };
         let targets = [Some(wgpu::ColorTargetState { format: crate::app::model_preview::next::gpu::targets::LDR_FORMAT, blend: Some(blend), write_mask: wgpu::ColorWrites::COLOR })];
-        let pipeline = |label, fragment: &str, compare| {
+        let pipeline = |label, fragment: &str, compare, topology, write: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pipeline_layout),
                 vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_overlay"), compilation_options: wgpu::PipelineCompilationOptions::default(), buffers: &buffers },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::LineList, front_face: wgpu::FrontFace::Cw, cull_mode: None, ..Default::default() },
+                primitive: wgpu::PrimitiveState { topology, front_face: wgpu::FrontFace::Cw, cull_mode: None, ..Default::default() },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: depth_format,
-                    depth_write_enabled: Some(false),
+                    depth_write_enabled: Some(write),
                     depth_compare: Some(compare),
                     stencil: wgpu::StencilState::default(),
                     bias: wgpu::DepthBiasState::default(),
@@ -231,9 +258,13 @@ impl OverlayRenderer {
         };
         // Reversed depth: in front of what is drawn is GreaterEqual; behind
         // it, Less.
-        let visible = pipeline("editor overlay", "fs_visible", wgpu::CompareFunction::GreaterEqual);
-        let hidden = pipeline("editor overlay see-through", "fs_hidden", wgpu::CompareFunction::Less);
-        Self { depth_format, layout, visible, hidden }
+        let (lines, triangles) = (wgpu::PrimitiveTopology::LineList, wgpu::PrimitiveTopology::TriangleList);
+        let visible = pipeline("editor overlay", "fs_visible", wgpu::CompareFunction::GreaterEqual, lines, false);
+        let hidden = pipeline("editor overlay see-through", "fs_hidden", wgpu::CompareFunction::Less, lines, false);
+        let visible_triangles = pipeline("editor overlay triangles", "fs_visible", wgpu::CompareFunction::GreaterEqual, triangles, false);
+        let hidden_triangles = pipeline("editor overlay see-through triangles", "fs_hidden", wgpu::CompareFunction::Less, triangles, false);
+        let visible_writing = pipeline("editor overlay depth-writing lines", "fs_visible", wgpu::CompareFunction::GreaterEqual, lines, true);
+        Self { depth_format, layout, visible, hidden, visible_triangles, hidden_triangles, visible_writing }
     }
 
     /// The depth format its pipelines were made for.
@@ -260,7 +291,10 @@ impl OverlayRenderer {
             uniform.extend_from_slice(&v.to_le_bytes());
         }
         let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("editor overlay"), contents: &uniform, usage: wgpu::BufferUsages::UNIFORM });
-        let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("editor overlay lines"), contents: &input.lines.bytes(), usage: wgpu::BufferUsages::VERTEX });
+        // wgpu refuses an empty buffer: one of the two lists may be.
+        let buffer = |label, bytes: Vec<u8>| (!bytes.is_empty()).then(|| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: &bytes, usage: wgpu::BufferUsages::VERTEX }));
+        let vertices = buffer("editor overlay lines", input.lines.bytes());
+        let triangles = buffer("editor overlay triangles", vertex_bytes(&input.lines.triangles));
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("editor overlay"),
             layout: &self.layout,
@@ -274,21 +308,38 @@ impl OverlayRenderer {
                 resolve_target: None,
                 ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
             })],
-            // Read-only: no depth or stencil operations.
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &targets.depth.view, depth_ops: None, stencil_ops: None }),
+            // Read-only (no depth or stencil operations) unless the lines
+            // write depth.
+            depth_stencil_attachment: Some(match input.lines.write_depth {
+                false => wgpu::RenderPassDepthStencilAttachment { view: &targets.depth.view, depth_ops: None, stencil_ops: None },
+                true => {
+                    let depth = wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store };
+                    let stencil = targets.depth.format.has_stencil_aspect().then_some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store });
+                    wgpu::RenderPassDepthStencilAttachment { view: &targets.depth.view, depth_ops: Some(depth), stencil_ops: stencil }
+                }
+            }),
             timestamp_writes: None,
             occlusion_query_set: None,
             multiview_mask: None,
         });
         pass.set_bind_group(0, &group, &[]);
-        pass.set_vertex_buffer(0, vertices.slice(..));
-        let count = input.lines.vertices.len() as u32;
-        if input.see_through {
-            pass.set_pipeline(&self.hidden);
+        // The lines, then the triangles over them (Sapien's translucent
+        // debug polygons come after its opaque lines: Halo CE's cache draws
+        // its opaque list first, Halo 2's cached polygons follow the
+        // immediate lines).
+        let lines_visible = if input.lines.write_depth { &self.visible_writing } else { &self.visible };
+        let lists = [(vertices.as_ref(), input.lines.vertices.len(), &self.hidden, lines_visible), (triangles.as_ref(), input.lines.triangles.len(), &self.hidden_triangles, &self.visible_triangles)];
+        for (buffer, count, hidden, visible) in lists {
+            let Some(buffer) = buffer else { continue };
+            let count = count as u32;
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            if input.see_through {
+                pass.set_pipeline(hidden);
+                pass.draw(0..count, 0..1);
+            }
+            pass.set_pipeline(visible);
             pass.draw(0..count, 0..1);
         }
-        pass.set_pipeline(&self.visible);
-        pass.draw(0..count, 0..1);
     }
 }
 
@@ -393,5 +444,47 @@ mod tests {
         assert!((1..=3).any(|k| (f32::from(faint) - blended(k)).abs() <= 3.0), "behind the depth: faint ({faint}), the alpha over 1 to 3 edges");
         let off = shoot(1.0, &OverlayInput { lines, see_through: false });
         assert_eq!(red_near(&off, gl), 0, "control: see-through off hides it");
+    }
+
+    /// Halo 2's debug lines write depth: a translucent triangle drawn after
+    /// a nearer line is hidden on the line's pixels, which stay the line's
+    /// colour; the control, the same lines reading depth only, has the
+    /// triangle's red blended over them. Away from the line the triangle
+    /// shows either way.
+    #[test]
+    fn depth_writing_lines_hide_the_triangles_behind_them() {
+        let Some(gpu) = device::gpu_for("overlay") else { return };
+        let targets = SceneTargets::new(gpu, SIZE);
+        let renderer = OverlayRenderer::new(gpu, targets.depth.format);
+        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 };
+        let view = camera.view(SIZE);
+        let mut lines = OverlayLines::default();
+        lines.line([10.0, -1.0, 0.0], [10.0, 1.0, 0.0], [0, 255, 0, 255]);
+        lines.triangle([12.0, -3.0, -3.0], [12.0, 3.0, -3.0], [12.0, 0.0, 3.0], [255, 0, 0, 64]);
+        let shoot = |write_depth: bool| {
+            clear(gpu, &targets, 0.0);
+            let input = OverlayInput { lines: OverlayLines { write_depth, ..lines.clone() }, see_through: false };
+            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("overlay depth-writing test") });
+            renderer.draw(gpu, &mut encoder, &targets, &view, &input);
+            gpu.queue.submit([encoder.finish()]);
+            read_back_rgba8(gpu, &targets.ldr)
+        };
+        // The line's greenest pixel in the middle column, and a pixel of the
+        // triangle off the line (the middle column, three eighths up).
+        let at = |pixels: &[u8], x: u32, y: u32| -> [u8; 4] {
+            let i = (y as usize * SIZE[0] as usize + x as usize) * 4;
+            [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+        };
+        let on_line = |pixels: &[u8]| (0..SIZE[1]).map(|y| at(pixels, SIZE[0] / 2, y)).max_by_key(|p| p[1]).expect("a column");
+        let written = shoot(true);
+        let read_only = shoot(false);
+        let (w, r) = (on_line(&written), on_line(&read_only));
+        println!("on the line: writing {w:?}, reading only {r:?}");
+        assert!(w[1] > 240 && w[0] <= 4, "writing depth: the line stays green ({w:?})");
+        assert!(r[0] >= 40 && r[1] < 230, "control, reading only: the triangle's red over the line ({r:?})");
+        for pixels in [&written, &read_only] {
+            let off = at(pixels, SIZE[0] / 2, SIZE[1] * 3 / 8);
+            assert!(off[0] >= 40 && off[1] == 0, "the triangle off the line ({off:?})");
+        }
     }
 }

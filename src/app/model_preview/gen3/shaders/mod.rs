@@ -30,3 +30,5 @@ mod material;
 pub(in crate::app::model_preview) use material::*;
 mod animation;
 pub(in crate::app::model_preview) use animation::*;
+mod prewarm;
+pub(in crate::app::model_preview) use prewarm::{PrewarmPass, prewarm_passes};

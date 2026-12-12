@@ -1389,15 +1389,16 @@ mod tests {
             length3([p[0] - hangar.position[0], p[1] - hangar.position[1], p[2] - hangar.position[2]]) < 1e-3
         });
         let ground = [10.7_f32, -4.1, 0.0];
-        let lit = |rows: &SimpleLightRows| -> f32 {
+        let lit_at = |rows: &SimpleLightRows, point: [f32; 3]| -> f32 {
             (0..rows.count as usize)
                 .map(|slot| {
                     let mut five = [[0.0; 4]; 5];
                     five.copy_from_slice(&rows.rows[slot * 5..slot * 5 + 5]);
-                    simple_light_radiance(&five, ground, [0.0, 0.0, 1.0]).iter().sum::<f32>()
+                    simple_light_radiance(&five, point, [0.0, 0.0, 1.0]).iter().sum::<f32>()
                 })
                 .sum()
         };
+        let lit = |rows: &SimpleLightRows| lit_at(rows, ground);
         // On just after the next pass starts; out once `destroy light after`
         // is past (still within that pass).
         // The view path, through a copy whose effect did not reuse its
@@ -1426,7 +1427,21 @@ mod tests {
         };
         let pass = long.unwrap_or_else(|| panic!("precondition: a rolled pass outlasts the flash among {passes:?}"));
         println!("hangar light: the pass tested starts at {pass}");
-        let (on_at, off_at) = (pass + 0.1, pass + destroy + 0.05);
+        // Its colour runs on its age over `destroy light after`
+        // (`light_update_state`), so the flash may ramp up from dark: take
+        // the brightest of the flash's moments as "on".
+        let copy = &every_pass.lights[index];
+        let copy_clock = copy.effect.as_ref().expect("the copy's clock");
+        let samples: Vec<(f32, Option<f32>, Option<f32>, [f32; 3])> = (1..10)
+            .map(|k| pass + destroy * k as f32 / 10.0)
+            .map(|t| (t, copy_clock.age(OBJECT_FUNCTION_TIME + t, destroy), copy_clock.times.since_begun(copy_clock.event, OBJECT_FUNCTION_TIME + t), every_pass.color(copy, t)))
+            .collect();
+        for (t, age, since, color) in &samples {
+            println!("copy at {t:.3}: age {age:?}, since begun {since:?}, colour {color:?}");
+        }
+        let brightest = samples.iter().map(|&(t, _, _, c)| (t, c[0].max(c[1]).max(c[2]))).max_by(|a, b| a.1.total_cmp(&b.1)).expect("samples");
+        assert!(brightest.1 > 0.08, "the copy's light is on (brighter than 0.08) at some moment of its flash: {samples:?}");
+        let (on_at, off_at) = (brightest.0, pass + destroy + 0.05);
         let on = every_pass.for_view(&view, &LightCaps { time: on_at, ..LightCaps::default() }).simple_rows();
         let off = every_pass.for_view(&view, &LightCaps { time: off_at, ..LightCaps::default() }).simple_rows();
         let real = lights.for_view(&view, &LightCaps { time: on_at, ..LightCaps::default() }).simple_rows();
@@ -1434,7 +1449,15 @@ mod tests {
         println!("simple lights on {} (ground {:.3}), off {} (ground {:.3})", on.count, lit(&on), off.count, lit(&off));
         assert!(has_hangar(&on), "the flash is among the view's simple lights");
         assert!(!has_hangar(&off), "control: out after half a second");
-        assert!(lit(&on) > lit(&off) + 0.1, "it lights the ground under the sparks");
+        // `hangar_light` is a sharp flash (its colour 0.95 at 0.06 s, 0.03
+        // at 0.11 s, then dark) reaching 15 m: the floor 6 m under the
+        // ceiling crack gets a little of it (0.066 summed over the channels
+        // on build 20:27), the concrete round the crack much more.
+        let ceiling = [hangar.position[0], hangar.position[1], hangar.position[2] - 1.0];
+        println!("lit under the crack 1 m: on {:.3}, off {:.3}", lit_at(&on, ceiling), lit_at(&off, ceiling));
+        assert!(lit(&on) > lit(&off) + 0.02, "it lights the ground under the sparks");
+        assert!(lit_at(&on, ceiling) > 4.0 * lit(&on), "and the concrete by the crack far more than the floor");
+        assert_eq!(lit_at(&off, ceiling), 0.0, "control: nothing once it is out");
     }
     use crate::app::model_preview::next::camera::FreeCamera;
     use blam_tags::math::RealPoint3d;

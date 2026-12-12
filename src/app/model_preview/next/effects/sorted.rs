@@ -29,7 +29,7 @@ use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::gpu::ShaderId;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture, SortLayer};
-use crate::app::model_preview::next::scene::{DrawableTags, EntryName, MaterialPasses, PassRef, Scene, StorageData, VertexKind};
+use crate::app::model_preview::next::scene::{DrawableTags, EntryName, MaterialPasses, PassRef, Scene, SortPlane, StorageData, VertexKind};
 
 /// An entry mapping: `sorted` (the sorted list's entry) answered with the
 /// inner material's `own`; `own` itself answered by nothing.
@@ -154,15 +154,27 @@ pub struct ViewSorted {
     pub distance: f32,
     pub layer: Option<SortLayer>,
     pub entry: Option<SortedEntry>,
+    /// Queued with a plane facing the eye at the sort point, its distance
+    /// the radius ([`MaterialPasses::view_sort`]): Halo 3's
+    /// `queue_patchy_fog` (MCC `0x18068BFB0`, Ares
+    /// `render_player_view.cpp:936`) hands `add_element` the plane
+    /// `n = −forward`, `d = n · point`, so the fog takes part in the plane
+    /// split; Reach's (MCC `0x18026EFEC`) and Halo 4's patchy fog and
+    /// volume fog apply (Sapien `0x140C70460`, the calls for
+    /// `0x140C728B0` and `0x140C732F0`) do the same. `false`: a point.
+    pub plane: bool,
     /// The view's correction, `f32` bits.
     offset: AtomicU32,
+    /// The distance ahead it was last queued at ([`Self::follow_at`]),
+    /// `f32` bits.
+    followed: AtomicU32,
     /// Whether the element is queued for the view ([`Self::set_shown`]).
     shown: AtomicBool,
 }
 
 impl ViewSorted {
     pub fn new(inner: Arc<dyn MaterialPasses>, point: [f32; 3], distance: f32) -> Self {
-        ViewSorted { inner, point, distance, layer: None, entry: None, offset: AtomicU32::new(0f32.to_bits()), shown: AtomicBool::new(true) }
+        ViewSorted { inner, point, distance, layer: None, entry: None, plane: false, offset: AtomicU32::new(0f32.to_bits()), followed: AtomicU32::new(distance.to_bits()), shown: AtomicBool::new(true) }
     }
 
     /// Whether the view queues the element (Reach's patchy fog draws only
@@ -182,6 +194,7 @@ impl ViewSorted {
     pub fn follow_at(&self, view: &View, distance: f32) {
         let ahead: f32 = (0..3).map(|k| view.forward[k] * (self.point[k] - view.position[k])).sum();
         self.offset.store((distance - ahead).to_bits(), Ordering::Relaxed);
+        self.followed.store(distance.to_bits(), Ordering::Relaxed);
     }
 
     fn map(&self, entry: EntryName) -> Option<EntryName> {
@@ -247,6 +260,20 @@ impl MaterialPasses for ViewSorted {
     fn sort_offset(&self) -> f32 {
         self.inner.sort_offset() + f32::from_bits(self.offset.load(Ordering::Relaxed))
     }
+
+    /// With [`Self::plane`]: the distance it was last queued at ahead of
+    /// `view`'s eye, on the plane facing it there, of that radius
+    /// (`queue_patchy_fog`'s `far_forward_point` and `fit_plane`).
+    fn view_sort(&self, view: &View) -> Option<([f32; 3], SortPlane)> {
+        if !self.plane {
+            return None;
+        }
+        let distance = f32::from_bits(self.followed.load(Ordering::Relaxed));
+        let point: [f32; 3] = std::array::from_fn(|k| view.position[k] + view.forward[k] * distance);
+        let n = view.forward.map(|x| -x);
+        let d = (0..3).map(|k| n[k] * point[k]).sum();
+        Some((point, SortPlane { plane: [n[0], n[1], n[2], d], radius: distance }))
+    }
 }
 
 #[cfg(test)]
@@ -278,5 +305,81 @@ mod tests {
         assert_eq!(pass.state.write_mask[0], inner.pass(OWN, VertexKind::World).expect("own").state.write_mask[0]);
         assert!(pass.state.write_mask[1..].iter().all(|&m| m == 0));
         assert!(sorted.pass(OWN, VertexKind::World).is_none(), "not twice");
+    }
+
+    /// A transparent sort bias of −30 at 120 ahead, nearer than patchy
+    /// fog's 100 by key (`z_sort` −90 against −100), still lies behind the
+    /// plane the engine queues the fog with (`queue_patchy_fog`'s
+    /// `fit_plane`, radius `Transparent sort distance`), so the plane split
+    /// draws it before the fog. The control: the fog queued as a point
+    /// (`plane` false) draws before the biased element.
+    #[test]
+    fn patchy_fog_queued_with_its_plane_takes_part_in_the_split() {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::scene::PartKind;
+        use crate::app::model_preview::next::scene::bounds::scale_translation;
+        use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId};
+        use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageKind, TargetFormats, TargetSet};
+        use crate::app::model_preview::next::stages::executor::plan_frame;
+        use crate::app::model_preview::next::stages::executor::tests::{cube, place};
+        use crate::app::model_preview::next::stages::{FrameDesc, StageDesc, TargetRef, plain};
+        use crate::app::model_preview::next::scene::VisibleSet;
+        struct Biased(f32);
+        impl MaterialPasses for Biased {
+            fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+                PlainMaterial::new([1.0; 4]).pass(entry, vertex)
+            }
+            fn sort_offset(&self) -> f32 {
+                self.0
+            }
+        }
+        let view = FreeCamera { fov_y: 1.2, speed: 1.0, ..FreeCamera::default() }.view([256, 144]);
+        let order = |plane: bool| -> Vec<u32> {
+            let mut fog = ViewSorted::new(Arc::new(PlainMaterial::new([1.0; 4])), [0.0; 3], 100.0);
+            fog.plane = plane;
+            fog.follow(&view);
+            let mut scene = Scene::default();
+            scene.materials = vec![MaterialEntry { passes: Arc::new(fog) }, MaterialEntry { passes: Arc::new(Biased(-30.0)) }];
+            scene.meshes = vec![cube(MaterialId(0), PartKind::Transparent, 1.0), cube(MaterialId(1), PartKind::Transparent, 1.0)];
+            scene.instances = vec![place(0, scale_translation(1.0, [0.0; 3]), 0), place(1, scale_translation(1.0, [120.0, 0.0, 0.0]), 1)];
+            let stage = StageDesc {
+                name: "transparents",
+                kind: StageKind::Draw,
+                targets: TargetSet { color: vec![TargetRef::Hdr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+                select: Select { tags: DrawableTags::ALL, pass: PassFilter::Transparent },
+                entry: plain::MATERIAL,
+                order: DrawOrder::BackToFront,
+                state_override: Some(plain::transparent_state()),
+                ..StageDesc::default()
+            };
+            let frame = FrameDesc { stages: vec![stage], ..FrameDesc::default() };
+            let visible = VisibleSet { instances: vec![(0, 1.0), (1, 1.0)], objects: Vec::new() };
+            let plan = plan_frame(&frame, &scene, &visible, &view, &TargetFormats::scene(&FrameDesc::default()));
+            (0..plan.record_count()).map(|r| plan.record_instance(r)).collect()
+        };
+        assert_eq!(order(true), vec![1, 0], "behind the fog's plane, the biased element draws first");
+        assert_eq!(order(false), vec![0, 1], "the control: as a point the fog sorts by key alone");
+    }
+
+    /// The queued plane sits at the distance the element was last queued
+    /// at (Halo 4's volume fog: its nearest part, `follow_at`), facing the
+    /// eye, that distance its radius. The control: without `plane` the
+    /// element has no queued place and sorts from its part.
+    #[test]
+    fn the_queued_plane_follows_the_last_distance() {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        let view = FreeCamera { fov_y: 1.2, speed: 1.0, ..FreeCamera::default() }.view([256, 144]);
+        let mut fog = ViewSorted::new(Arc::new(PlainMaterial::new([1.0; 4])), [0.0; 3], 0.0);
+        assert!(fog.view_sort(&view).is_none(), "the control: a point");
+        fog.plane = true;
+        fog.follow_at(&view, 37.5);
+        let (point, plane) = fog.view_sort(&view).expect("queued with a plane");
+        let ahead: f32 = (0..3).map(|k| view.forward[k] * (point[k] - view.position[k])).sum();
+        assert!((ahead - 37.5).abs() < 1e-4, "{ahead}");
+        assert_eq!(plane.radius, 37.5);
+        let n = [plane.plane[0], plane.plane[1], plane.plane[2]];
+        assert!((0..3).all(|k| (n[k] + view.forward[k]).abs() < 1e-6), "facing the eye: {n:?}");
+        let on: f32 = (0..3).map(|k| n[k] * point[k]).sum::<f32>() - plane.plane[3];
+        assert!(on.abs() < 1e-4, "the point is on its plane: {on}");
     }
 }

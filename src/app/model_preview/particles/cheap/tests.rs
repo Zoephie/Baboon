@@ -96,6 +96,9 @@ fn emitter(definition: CheapEmitterDefinition, times: Arc<EffectTimes>) -> Cheap
         event: 0,
         definition: Arc::new(definition),
         follow: PartFollow::Turned,
+        intensity: 1.0,
+        needs_duration: true,
+        objectless: false,
     }
 }
 
@@ -1109,7 +1112,7 @@ fn kit_the_type_table_matches_the_shipped_type_texture() {
 
 /// With `BLAM_TEST_HREK`: m52's electrical fire reads its sparks as
 /// `postprocess` would leave them, at the effect scenery's marker, and
-/// they are submitted only in the first tenth of a second of its cycle.
+/// they are submitted only in the first tenth of a second of its rolled cycle.
 #[test]
 fn kit_an_electrical_fire_reads_its_postprocessed_sparks() {
     let Some(source) = kit_source(GameId::HaloReach) else {
@@ -1182,9 +1185,17 @@ fn kit_an_electrical_fire_reads_its_postprocessed_sparks() {
             .submission(None, None, [0.0; 3], time, 0.0)
             .is_some()
     };
-    assert!(on(0.05), "in its event of a tenth of a second");
-    assert!(!on(0.5), "after it");
-    assert!(on(15.05), "the next cycle, 15 seconds on");
+    // Reach rolls its events' times (`rules.rolls_event_times`): the
+    // sparks' pass begins where the rolls put it, and the parallel cycle
+    // restarts once `raging_inferno`'s rolled 10 to 20 seconds are over.
+    let begins = emitters[0].times.first_begins(emitters[0].event).expect("the sparks' event runs");
+    assert!(on(begins + 0.05), "in its event of a tenth of a second (from {begins})");
+    assert!(!on(begins + 0.5), "after it");
+    let again = (0..=210).map(|step| begins + 9.9 + step as f32 * 0.05).find(|&time| on(time));
+    assert!(
+        again.is_some_and(|time| (begins + 10.0..begins + 20.1).contains(&time)),
+        "the next cycle, once the inferno's 10 to 20 seconds are over: {again:?}"
+    );
 }
 
 /// With `BLAM_TEST_HREK`: m45's huge space junk attaches its effect on
@@ -1303,5 +1314,77 @@ fn kit_the_cheap_library_comes_from_the_rasterizer_globals() {
         assert_eq!(libraries.len(), 1, "{game:?}: read once");
         let again = CheapLibrary::global(&reader, &mut libraries).expect("the global library");
         assert!(Arc::ptr_eq(&global, &again), "{game:?}: the cached one");
+    }
+}
+
+/// REACH-FX-AUDIT: a spawned particle packs its emitter's lightprobe
+/// intensity (`effects_submit_cheap_attachments` → `setup_emitter_spawn_state`):
+/// a quarter's exposure is two stops down, `-2·256/22 + 128` ≈ 104.7, packed
+/// 104. Control: the default intensity 1 packs 128, held to 127.
+#[test]
+fn a_cheap_particle_packs_its_lightprobe_intensity() {
+    let lit = |intensity: f32| {
+        let mut one = emitter(definition(library(vec![kind(0.0, 0.0, 0.0)], [0.0; 4])), times(0.0, 100.0));
+        one.intensity = intensity;
+        let all = vec![one];
+        let mut onsets = EffectOnsets::default();
+        let mut field = CheapField::default();
+        field.advance(&all, &[], |_| None, &mut onsets, SimFrame { bones: None, eye: [0.0; 3], time: 0.0, load: 3 });
+        let spawned: Vec<i8> = field.particles.iter().filter(|p| **p != EMPTY).map(|p| p.parameters[1]).collect();
+        assert!(!spawned.is_empty(), "the pre-roll spawned");
+        assert!(spawned.iter().all(|&packed| packed == spawned[0]));
+        spawned[0]
+    };
+    assert_eq!(lit(0.25), 104);
+    assert_eq!(lit(1.0), 127, "the control: no probe");
+}
+
+/// H4-WARTHOG, with `BLAM_TEST_HREK`: the render texture array is decoded
+/// only when read, and then reads what the eager decode read, level for
+/// level and layer for layer; its stored blocks go up as the array they
+/// store (D2Array of 14 layers and every level), whose bytes decode to the
+/// same texels. The control: nothing decoded before the read.
+#[test]
+fn kit_the_render_texture_reads_on_demand_as_before() {
+    let Some(source) = kit_source(GameId::HaloReach) else {
+        return;
+    };
+    let library = CheapLibrary::read(&crate::app::model_preview::load::TagReader::new(&source), "globals\\global").expect("the library");
+    let render = library.render_texture().expect("the render texture");
+    assert!(render.levels.iter().all(|level| !level.is_decoded()), "the control: nothing decoded before a read");
+    let tag = load_referenced_tag_from_source(&source, "globals\\global_render_texture", "bitmap", *b"bitm").unwrap();
+    let bitmap = blam_tags::bitmap::Bitmap::new(&tag).unwrap();
+    let image = bitmap.image(0).unwrap();
+    let format = image.format().unwrap();
+    let eager = |level: u32| -> Vec<u8> {
+        let (across, down) = ((image.width() >> level).max(1), (image.height() >> level).max(1));
+        (0..image.depth())
+            .flat_map(|layer| {
+                let bytes = crate::app::model_preview::materials::array_layer_bytes(&image, layer, level).expect("the layer");
+                blam_tags::bitmap::decode::decode_to_rgba8(format, across, down, bytes, bitmap.p8_palette()).expect("a decode")
+            })
+            .collect()
+    };
+    for (level, lazy) in render.levels.iter().enumerate() {
+        assert!(lazy.as_slice() == eager(level as u32).as_slice(), "level {level}");
+    }
+    #[cfg(feature = "wgpu-preview")]
+    {
+        use crate::app::model_preview::next::cache::textures::OwnedTexture;
+        use crate::app::model_preview::next::gpu::TextureKind;
+        let blocks = render.blocks.as_ref().expect("the array's stored blocks");
+        let Ok(OwnedTexture::Bitmap { kind, width, height, mips, bytes, order, .. }) = blocks.load() else { panic!("the array as stored") };
+        assert_eq!((kind, width, height, mips), (TextureKind::D2Array(14), image.width(), image.height(), 7));
+        for level in 0..mips {
+            let (across, down) = ((width >> level).max(1), (height >> level).max(1));
+            let decoded: Vec<u8> = (0..14)
+                .flat_map(|layer| {
+                    let at = blam_tags::bitmap::subresource_offset(format, width, height, mips, 14, order, layer, level) as usize;
+                    let one = format.level_bytes(across, down) as usize;
+                    blam_tags::bitmap::decode::decode_to_rgba8(format, across, down, &bytes[at..at + one], bitmap.p8_palette()).expect("a decode")
+                })
+                .collect();
+            assert!(decoded == eager(level), "the stored array's level {level}");
+        }
     }
 }

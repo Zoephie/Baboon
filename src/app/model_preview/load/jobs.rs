@@ -458,6 +458,12 @@ pub(in crate::app::model_preview) struct PreviewLoadSettings {
     pub(in crate::app::model_preview) detail_level: Option<usize>,
     /// A decorator set's patch (`model_preview::decorators`).
     pub(in crate::app::model_preview) decorator_layout: crate::app::model_preview::decorators::Layout,
+    /// A placed object's variant, by name (`""`: the object's default, as
+    /// the level draws it): only that variant's child objects attach, as
+    /// the game creates only the chosen variant's (H2-HOLO). `None` attaches
+    /// every variant's, each drawn under the variants naming it, for the
+    /// object view's variant picker.
+    pub(in crate::app::model_preview) variant_children: Option<String>,
 }
 
 /// A load of everything, Game Shaders' share too, as a test reads it.
@@ -474,6 +480,7 @@ impl Default for PreviewLoadSettings {
             kit_root: None,
             detail_level: None,
             decorator_layout: Default::default(),
+            variant_children: None,
         }
     }
 }
@@ -507,6 +514,7 @@ impl PreviewLoadSettings {
             kit_root: None,
             detail_level: state.detail_level,
             decorator_layout: state.decorator_layout,
+            variant_children: None,
         }
     }
 }
@@ -663,8 +671,11 @@ impl Baboon {
         let (worker_key, panic_key) = (key.to_owned(), key.to_owned());
         let load = move || -> Result<_, String> {
             let _recording = crate::core::source::reads::record_reads(&reads);
-            let model_tag = read_opened_tag(&source, &entry, edits)?;
-            load_model_preview(&model_tag, &entry, &names, Some(&source), &settings)
+            // Each tag file the preview reads is read once (TAG-LOAD step 2).
+            crate::core::source::store::scope(|| {
+                let model_tag = read_opened_tag(&source, &entry, edits)?;
+                load_model_preview(&model_tag, &entry, &names, Some(&source), &settings)
+            })
         };
         spawn_worker(
             &self.tx,

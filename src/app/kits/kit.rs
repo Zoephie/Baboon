@@ -201,6 +201,52 @@ impl Kit {
             .insert(holder.to_owned());
     }
 
+    /// The document Undo (`redo` false) or Redo in the tab at `key` steps: a
+    /// scenario tab edits the resource tags it holds as one level (its moves
+    /// write into the tag that holds the placement), so its history is theirs
+    /// and its own together, newest step first for Undo and the step undone
+    /// last first for Redo. Any other tab steps its own document.
+    pub(in crate::app) fn history_document(&self, key: &str, redo: bool) -> String {
+        const SCENARIO: u32 = u32::from_be_bytes(*b"scnr");
+        let Some(own) = self.parsed_tags.get(key).filter(|doc| doc.tag().header.group_tag == SCENARIO) else {
+            return key.to_owned();
+        };
+        let order = |doc: &crate::core::document::TagDocument| if redo { doc.journal.redo_order() } else { doc.journal.undo_order() };
+        let mut best = (key, order(own));
+        for (held, holders) in &self.held_documents {
+            if !holders.contains(key) {
+                continue;
+            }
+            let Some(at) = self.parsed_tags.get(held).and_then(|doc| order(doc)) else { continue };
+            let better = match best.1 {
+                None => true,
+                Some(current) => if redo { at < current } else { at > current },
+            };
+            if better {
+                best = (held, Some(at));
+            }
+        }
+        best.0.to_owned()
+    }
+
+    /// The documents with unsaved edits a scenario tab at `key` holds (the
+    /// resource tags its moves wrote into), for its Save; none for any
+    /// other tab.
+    pub(in crate::app) fn dirty_scenario_documents_held_by(&self, key: &str) -> Vec<String> {
+        const SCENARIO: u32 = u32::from_be_bytes(*b"scnr");
+        if !self.parsed_tags.get(key).is_some_and(|doc| doc.tag().header.group_tag == SCENARIO) {
+            return Vec::new();
+        }
+        let mut keys: Vec<String> = self
+            .held_documents
+            .iter()
+            .filter(|(held, holders)| holders.contains(key) && self.parsed_tags.get(held.as_str()).is_some_and(|doc| doc.dirty.is_set()))
+            .map(|(held, _)| held.clone())
+            .collect();
+        keys.sort();
+        keys
+    }
+
     /// The documents held only by holders `closing` names: closing those
     /// leaves them with nothing holding them.
     pub(in crate::app) fn documents_held_only_by(&self, closing: impl Fn(&str) -> bool) -> Vec<String> {
@@ -944,6 +990,49 @@ mod tests {
             .insert("file:m.render_model".to_owned());
         assert!(kit.holds_clean_document_for("file:m.render_model"));
         assert!(!kit.holds_clean_document_for("file:other.render_model"));
+    }
+
+    /// F15: a scenario tab's moves of resource-tag placements are steps in
+    /// the resource tags it holds. Its Undo takes the newest step of it and
+    /// them, its Redo the one undone last, and its Save and dot count them.
+    /// Control: a model tab holding a Material Editor's shader keeps its own
+    /// history and its own dot.
+    #[test]
+    fn a_scenario_tab_steps_and_saves_the_resource_tags_it_holds() {
+        let mut kit = Kit::empty(KitId(0), Default::default());
+        let tag = |group: &str| TagFile::new(test_definition_path(&format!("halo3_mcc/{group}.json"))).unwrap();
+        let (scenario, resource) = ("file:l.scenario", "file:l.scenario_scenery_resource");
+        let (model, shader) = ("file:m.render_model", "file:m.shader");
+        for (key, group) in [(scenario, "scenario"), (resource, "scenario_scenery_resource"), (model, "render_model"), (shader, "shader")] {
+            kit.parsed_tags.insert(key.to_owned(), TagDocument::clean(tag(group)));
+        }
+        kit.hold_document(resource, scenario);
+        kit.hold_document(shader, model);
+        let step = |kit: &mut Kit, key: &str| {
+            let doc = kit.parsed_tags.get_mut(key).unwrap();
+            let (before, _) = doc.share();
+            doc.journal_record_step(before, "Move objects");
+            doc.dirty.touch();
+        };
+        let undo = |kit: &mut Kit, key: &str| {
+            kit.parsed_tags.get_mut(key).unwrap().journal_undo().expect("a step");
+        };
+        step(&mut kit, scenario);
+        step(&mut kit, resource);
+        assert_eq!(kit.history_document(scenario, false), resource, "the newest step is the resource tag's");
+        assert_eq!(kit.history_document(scenario, true), scenario, "nothing to redo: the tab's own");
+        undo(&mut kit, resource);
+        assert_eq!(kit.history_document(scenario, false), scenario, "then the scenario's");
+        assert_eq!(kit.history_document(scenario, true), resource, "and Redo takes the resource step back");
+        undo(&mut kit, scenario);
+        assert_eq!(kit.history_document(scenario, true), scenario, "Redo goes in the order the steps were made");
+        assert_eq!(kit.dirty_scenario_documents_held_by(scenario), [resource.to_owned()], "the tab's Save writes the resource tag");
+
+        // Control: the model tab's newer shader step stays the shader's.
+        step(&mut kit, model);
+        step(&mut kit, shader);
+        assert_eq!(kit.history_document(model, false), model);
+        assert!(kit.dirty_scenario_documents_held_by(model).is_empty());
     }
 
     fn kit_holding(location: TagEntryLocation, endian: blam_tags::Endian) -> Kit {

@@ -75,8 +75,12 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
         inspect::pick_inspected(ui, &response, data, posing, &frame, &camera, camera_settling);
     // Under wgpu the new renderer draws the picture (`next::host::object_view`);
     // the overlays below draw over it as over the GL picture.
-    let failure = match paint_on_wgpu(ui, rect, response.id, data, &frame, snapshot.as_ref()) {
-        Some(failure) => failure.map(|message| format!("The new renderer could not draw this: {message}")),
+    #[cfg(feature = "wgpu-preview")]
+    let owner = state.gpu_owner.token(ui.ctx());
+    #[cfg(not(feature = "wgpu-preview"))]
+    let owner: Option<u64> = None;
+    let failure = match paint_on_wgpu(ui, rect, response.id, owner, data, &frame, snapshot.as_ref()) {
+        Some(failure) => failure,
         None => {
             let repaint = ui.ctx().clone();
             let frame = Arc::clone(&frame);
@@ -166,6 +170,7 @@ fn paint_on_wgpu(
     ui: &Ui,
     rect: egui::Rect,
     view: egui::Id,
+    owner: Option<u64>,
     data: &ModelPreviewData,
     frame: &Arc<super::frame::ModelGpuFrame>,
     requested: Option<&Arc<super::snapshot::SnapshotRequest>>,
@@ -184,18 +189,40 @@ fn paint_on_wgpu(
         Arc::new(move |cx: &mut object_view::SnapshotCx<'_>| {
             let (draws, caches) = (cx.draws, &mut *cx.caches);
             paint_snapshot(cx.gpu, &request, Some(&font), &mut |gpu: &Gpu, draw: &SnapshotDraw<'_>, encoder: &mut wgpu::CommandEncoder| {
-                let stats = object_view::draw_with_frame(gpu, draws, draw.frame, caches, encoder, draw.targets);
+                let mut stats = object_view::draw_with_frame(gpu, draws, draw.frame, caches, encoder, draw.targets);
+                // A tile's size the view has not drawn at builds its size's
+                // shaders first: the snapshot waits for them and draws again,
+                // rather than leave out what waited (as GL drew it whole).
+                for _ in 0..8 {
+                    if stats.draws_waiting == 0 && caches.pipelines.pending() == 0 {
+                        break;
+                    }
+                    caches.pipelines.wait_idle();
+                    stats = object_view::draw_with_frame(gpu, draws, draw.frame, caches, encoder, draw.targets);
+                }
                 // The frames' composites are at the default settings, whose
                 // zoom is 1: a tile leaves nothing out.
                 Ok(SnapshotDrawn { stats, view_scale_left: 1.0 })
             });
         }) as object_view::SnapshotHook
     });
-    let report = object_view::draw_object_view(ui, rect, frame, object_view::ObjectViewInput { view, source, snapshot });
+    let report = object_view::draw_object_view(ui, rect, frame, object_view::ObjectViewInput { view, source, snapshot, owner });
     if !report.drawing && report.building {
         crate::app::shell::loading::paint_loading_rings(ui, rect);
     }
-    Some(report.failure_text())
+    let context = super::next::host::state::host(ui.ctx()).map(|host| host.context());
+    Some(report.failure_text().map(|message| wgpu_failure_note(&message, context.as_deref())))
+}
+
+/// What the viewport says when the new renderer could not draw the model:
+/// GL's `model_gl_failure` said what crashed; this says what failed and on
+/// which adapter and backend.
+#[cfg(feature = "wgpu-preview")]
+fn wgpu_failure_note(message: &str, context: Option<&str>) -> String {
+    match context {
+        Some(context) => format!("The new renderer could not draw this on {context}: {message}"),
+        None => format!("The new renderer could not draw this: {message}"),
+    }
 }
 
 /// Under GL: nothing; the GL callback paints.
@@ -204,6 +231,7 @@ fn paint_on_wgpu(
     _ui: &Ui,
     _rect: egui::Rect,
     _view: egui::Id,
+    _owner: Option<u64>,
     _data: &ModelPreviewData,
     _frame: &Arc<super::frame::ModelGpuFrame>,
     _snapshot: Option<&Arc<super::snapshot::SnapshotRequest>>,

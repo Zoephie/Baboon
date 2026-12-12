@@ -193,8 +193,12 @@ pub enum DistanceFade {
     /// 5-reach-visibility-sapien §A4; Halo 4 `visibility_instance_fade_or_imposter_r4`
     /// `0x14077E0F0`, 5-h4-visibility-sapien §A.4). `complete` is the
     /// instance's `imposter transition complete distance` as the engine
-    /// rebuilds it, times the throttle (1 in the preview).
-    Transition { complete: f32 },
+    /// rebuilds it. `lod`: the throttle's modifier as MCC applies it
+    /// ([`collection_lod_scale`]); `complete` is multiplied by
+    /// `lod / collection_lod_scale(view)` before the band is taken
+    /// (`fade(d, D, 0.15, 3, s)` = clamp((D·s − d)/(min(0.15·D·s, 3) + 1e-4))).
+    /// `None` takes `s` = 1 (the rule without a view's LOD).
+    Transition { complete: f32, lod: Option<f32> },
     /// Halo 3 objects: full at `begin`, nothing from `disappear`
     /// (`visibility_render_objects_compute_lod_transparency`, Ares
     /// `visibility/visibility_render_objects.cpp:299`, 2-h3-placed §11).
@@ -205,6 +209,19 @@ pub enum DistanceFade {
     /// resolution; `games::halo3::decorators::decorator_cull_distance`,
     /// `c_structure_renderer::render_decorators`, MCC `0x18027F8B4`).
     Halo3Decorator { end: f32, radius: f32, early_cull: f32 },
+    /// Reach objects: the `Linear` rule over the object's LOD distance
+    /// `max(0, |centre − eye| − radius) · collection_lod_scale(view)`
+    /// (`sub_18014E9E0` M haloreach.dll, the camera collection's LOD at
+    /// +12; [`collection_lod_scale`]), the centre and radius the root
+    /// object's bounding sphere, whatever part is drawn.
+    ObjectLod { center: [f32; 3], radius: f32, begin: f32, disappear: f32 },
+    /// Halo 4 object models: the `Linear` rule over the LOD distance of the
+    /// sphere `alpha` is given, `max(0, |centre − eye| − radius) ·
+    /// collection_lod_scale(view)` (`c_visibility_collection::
+    /// bounding_sphere_compute_lod_distance`, MCC tag_test `0x140495580`:
+    /// the distance less the radius times the collection's +28, the LOD
+    /// `c_player_view::compute_visibility` hands it).
+    SphereLod { begin: f32, disappear: f32 },
 }
 
 /// Where an instance fades. The pixel rule is on when `start_px > 0` and
@@ -247,9 +264,16 @@ impl FadeRange {
         FadeRange { start_px: f32::from(start), end_px: f32::from(end), whole_pixels: true, distance: None }
     }
 
-    /// A Reach or Halo 4 instance's fade over its transition distance.
+    /// A Reach or Halo 4 instance's fade over its transition distance,
+    /// without the view's LOD scale (`s` = 1).
     pub fn transition(complete: f32) -> FadeRange {
-        FadeRange { distance: Some(DistanceFade::Transition { complete }), ..FadeRange::default() }
+        FadeRange { distance: Some(DistanceFade::Transition { complete, lod: None }), ..FadeRange::default() }
+    }
+
+    /// [`Self::transition`] scaled per view as MCC scales it: `lod` the
+    /// throttle's modifier after MCC's video setting ([`collection_lod_scale`]).
+    pub fn transition_lod(complete: f32, lod: f32) -> FadeRange {
+        FadeRange { distance: Some(DistanceFade::Transition { complete, lod: Some(lod) }), ..FadeRange::default() }
     }
 
     /// A Halo 3 object's fade from its model's `begin fade distance` and
@@ -285,24 +309,66 @@ impl FadeRange {
         if let Some(fade) = self.distance {
             let d = length(sub(sphere.center, view.position));
             alpha *= match fade {
-                DistanceFade::Transition { complete } => {
+                DistanceFade::Transition { complete, lod } => {
+                    let complete = complete * lod.map_or(1.0, |lod| instance_lod_scale(view, lod));
                     ((complete - d) / ((0.15 * complete).min(3.0) + 1e-4)).clamp(0.0, 1.0)
                 }
                 DistanceFade::Halo3Decorator { end, radius, early_cull } => {
                     let cull = crate::app::model_preview::next::games::halo3::decorators::decorator_cull_distance(view, end, radius, early_cull);
                     if d > cull { 0.0 } else { 1.0 }
                 }
-                DistanceFade::Linear { begin, disappear } => {
-                    if d >= disappear {
-                        0.0
-                    } else {
-                        ((disappear - d) / (disappear - begin)).clamp(0.0, 1.0)
-                    }
+                DistanceFade::Linear { begin, disappear } => linear_fade(d, begin, disappear),
+                DistanceFade::SphereLod { begin, disappear } => {
+                    let lod = (d - sphere.radius).max(0.0) * collection_lod_scale(view);
+                    linear_fade(lod, begin, disappear)
+                }
+                DistanceFade::ObjectLod { center, radius, begin, disappear } => {
+                    let lod = (length(sub(center, view.position)) - radius).max(0.0) * collection_lod_scale(view);
+                    linear_fade(lod, begin, disappear)
                 }
             };
         }
         alpha
     }
+}
+
+/// Whole to `begin`, nothing from `disappear`, linear between.
+fn linear_fade(d: f32, begin: f32, disappear: f32) -> f32 {
+    if d >= disappear {
+        0.0
+    } else {
+        ((disappear - d) / (disappear - begin)).clamp(0.0, 1.0)
+    }
+}
+
+/// The visibility collection's LOD scale for a whole-screen view, as Reach
+/// and Halo 4 MCC compute it: `render_camera_build_projection` stores
+/// `1 / max(0.001, (vertical fov / 0.86) · (backbuffer height div window
+/// height) · stereo)` at projection +0xC0 (Reach MCC `0x1802884BC`, Halo 4
+/// MCC tag_test `render_camera_build_projection` `0x1408ACBB0`; the
+/// backbuffer height global is 1080 by default and the window is the whole
+/// backbuffer, so the integer ratio is 1); `c_player_view::compute_visibility`
+/// passes `1 / max(that, 1e-4)` to the collection (Halo 4 MCC `0x1408B57F0`).
+pub fn collection_lod_scale(view: &View) -> f32 {
+    let py = view.projection[1][1].abs();
+    let vfov = if py > 0.0 { 2.0 * (1.0 / py).atan() } else { std::f32::consts::FRAC_PI_2 };
+    (vfov / COLLECTION_FOV_DIVISOR).max(0.001)
+}
+
+/// The divisor of the vertical field of view in [`collection_lod_scale`]
+/// (Reach MCC `0x180A8AE7C`, Halo 4 MCC tag_test `0x141B75E7C`: 0.86).
+pub const COLLECTION_FOV_DIVISOR: f32 = 0.86;
+
+/// What an instance's transition distance (and an instance group's
+/// imposter distance) is multiplied by for `view`: the throttle's modifier
+/// `lod` over [`collection_lod_scale`]. Reach MCC: the collector's
+/// `structure instance lod modifier / collection lod` (`sub_18022607C`),
+/// read by `compute_alpha_fade_from_distance` (`0x18014EA48`) and the group
+/// test (`sub_18022684C`). Halo 4 MCC tag_test: `IO fade modifier · (1 /
+/// collection lod) · 1.0` (`visibility_instance_fade_or_imposter_r4`
+/// `0x14077E0F0`).
+pub fn instance_lod_scale(view: &View, lod: f32) -> f32 {
+    lod / collection_lod_scale(view)
 }
 
 /// One placed mesh.
@@ -318,6 +384,68 @@ pub struct Instance {
     pub cluster: Option<(u8, u16)>,
     pub tags: DrawableTags,
     pub pick: PickId,
+}
+
+/// Test support: every jump of an instance's fade of at least `jump`
+/// between consecutive views of a camera path, `(instance, step, before,
+/// after)` (the camera-path pop reproduction). Instances without a rule are
+/// skipped.
+#[cfg(test)]
+pub(crate) fn path_pops(scene: &super::Scene, views: &[View], jump: f32) -> Vec<(u32, usize, f32, f32)> {
+    let mut out = Vec::new();
+    for (index, instance) in scene.instances.iter().enumerate() {
+        if instance.fade == FadeRange::default() {
+            continue;
+        }
+        let Some(sphere) = super::cull::instance_sphere(scene, index as u32) else { continue };
+        let mut before: Option<f32> = None;
+        for (step, view) in views.iter().enumerate() {
+            let alpha = instance.fade.alpha(view, &sphere);
+            if let Some(last) = before
+                && (alpha - last).abs() >= jump
+            {
+                out.push((index as u32, step, last, alpha));
+            }
+            before = Some(alpha);
+        }
+    }
+    out
+}
+
+/// Test support: the width (world units along the view's distance) over
+/// which `fade`'s distance rule goes from whole to gone for `view`; `None`
+/// for the pixel rule or none.
+#[cfg(test)]
+pub(crate) fn fade_band(fade: &FadeRange, view: &View) -> Option<f32> {
+    let lod = collection_lod_scale(view);
+    match fade.distance? {
+        DistanceFade::Transition { complete, lod: m } => Some((0.15 * complete * m.map_or(1.0, |m| instance_lod_scale(view, m))).min(3.0)),
+        DistanceFade::Linear { begin, disappear } => Some(disappear - begin),
+        DistanceFade::ObjectLod { begin, disappear, .. } | DistanceFade::SphereLod { begin, disappear } => Some((disappear - begin) / lod),
+        DistanceFade::Halo3Decorator { .. } => Some(0.0),
+    }
+}
+
+/// Test support: a straight camera path of `steps` views from `from` to
+/// `to`, looking along it, `fov_y` tall at `size`.
+#[cfg(test)]
+pub(crate) fn straight_path(from: [f32; 3], to: [f32; 3], steps: usize, fov_y: f32, size: [u32; 2]) -> Vec<View> {
+    let d = sub(to, from);
+    let yaw = d[1].atan2(d[0]);
+    (0..=steps)
+        .map(|k| {
+            let t = k as f32 / steps.max(1) as f32;
+            let p = [from[0] + d[0] * t, from[1] + d[1] * t, from[2] + d[2] * t];
+            crate::app::model_preview::next::camera::FreeCamera {
+                position: blam_tags::math::RealPoint3d { x: p[0], y: p[1], z: p[2] },
+                yaw,
+                pitch: 0.0,
+                fov_y,
+                speed: 1.0,
+            }
+            .view(size)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -377,6 +505,35 @@ mod tests {
         camera.view([1280, 720])
     }
 
+    /// The pop detector: an instance cut at 10 wu (begin = disappear) jumps
+    /// 1 → 0 on a path walking past it in 0.25 wu steps; the transition
+    /// rule's 1.5 wu band (0.15 · 10) over the same path never jumps more
+    /// than 0.25/1.5.
+    #[test]
+    fn the_path_detector_finds_a_cut_and_not_a_band() {
+        use super::super::{Aabb, MeshDesc, MeshEntry, MeshId, Scene};
+        let mut scene = Scene::default();
+        let bounds = Aabb { min: [-1.0; 3], max: [1.0; 3] };
+        let desc = MeshDesc { layout: Default::default(), vertices: std::sync::Arc::from(Vec::new()), indices: std::sync::Arc::from(Vec::new()), parts: Vec::new(), streams: Vec::new(), bounds };
+        scene.meshes.push(MeshEntry { desc });
+        let at = |fade: FadeRange| Instance {
+            mesh: MeshId(0),
+            transform: super::super::bounds::IDENTITY_TRANSFORM,
+            lighting: InstanceLighting::None,
+            cubemap: None,
+            fade,
+            cluster: None,
+            tags: DrawableTags::INSTANCE,
+            pick: PickId::NONE,
+        };
+        scene.instances.push(at(FadeRange { distance: Some(DistanceFade::Linear { begin: 10.0, disappear: 10.0001 }), ..FadeRange::default() }));
+        scene.instances.push(at(FadeRange::transition(10.0)));
+        let views = straight_path([-2.0, 0.0, 0.0], [-20.0, 0.0, 0.0], 72, 1.0, [640, 360]);
+        let pops = path_pops(&scene, &views, 0.5);
+        assert_eq!(pops.len(), 1, "{pops:?}");
+        assert_eq!(pops[0].0, 0, "the cut pops, the band does not");
+    }
+
     #[test]
     fn pick_ids_round_trip() {
         assert_eq!(PickId::instance(12345).decode(), Picked::Instance(12345));
@@ -430,6 +587,20 @@ mod tests {
         assert_eq!(reach.alpha(&view, &at(100.0)), 0.0);
         // A short transition: band 0.15·10 = 1.5.
         assert!((FadeRange::transition(10.0).alpha(&view, &at(9.25)) - 0.5).abs() < 1e-3);
+        // MCC's per-view LOD: a 90° view has collection LOD (π/2)/0.86, so
+        // Reach's modifier 3 scales 100 by 3·0.86/(π/2) ≈ 1.643: the
+        // instance is whole at 160 and gone only past 164.3. The control:
+        // unscaled it is gone from 100.
+        let scaled = FadeRange::transition_lod(100.0, 3.0);
+        let s = 3.0 * COLLECTION_FOV_DIVISOR / std::f32::consts::FRAC_PI_2;
+        assert!((instance_lod_scale(&view, 3.0) - s).abs() < 1e-4);
+        assert_eq!(scaled.alpha(&view, &at(160.0)), 1.0);
+        assert!((scaled.alpha(&view, &at(100.0 * s - 1.5)) - 0.5).abs() < 1e-3, "band min(0.15·164, 3) = 3");
+        assert_eq!(scaled.alpha(&view, &at(100.0 * s + 0.01)), 0.0);
+        assert_eq!(reach.alpha(&view, &at(160.0)), 0.0, "control: unscaled");
+        // A 1.0 modifier at a narrower view (60°) reaches farther: LOD below 1.
+        let narrow = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: std::f32::consts::FRAC_PI_3, speed: 1.0 }.view([1280, 720]);
+        assert!((collection_lod_scale(&narrow) - std::f32::consts::FRAC_PI_3 / 0.86).abs() < 1e-4);
         // Halo 3 object: warthog 120 / 130.
         let warthog = FadeRange::halo3_object(120.0, 130.0);
         assert_eq!(warthog.alpha(&view, &at(110.0)), 1.0);

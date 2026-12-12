@@ -262,7 +262,11 @@ pub struct PatchyFogDraw {
 fn view_sorted_fog(layer: &mut Layer, distance: f32, built: &View) -> Arc<ViewSorted> {
     let point = layer.scene.meshes.first().and_then(|mesh| mesh.desc.parts.first()).and_then(|part| part.sort).map_or(built.position, |sort| sort.position);
     let entry = &mut layer.scene.materials[0];
-    let sort = Arc::new(ViewSorted::new(Arc::clone(&entry.passes), point, distance));
+    // Queued with its plane (`ViewSorted::plane`): the plane split orders
+    // it against the structure's planes and the points about it.
+    let mut sorted = ViewSorted::new(Arc::clone(&entry.passes), point, distance);
+    sorted.plane = true;
+    let sort = Arc::new(sorted);
     sort.follow(built);
     entry.passes = sort.clone();
     sort
@@ -555,6 +559,9 @@ pub fn compose_halo3_layers(
     let cubemaps: Vec<Option<ClusterCubemaps>> = assembly.bsps.iter().map(|b| b.cubemaps.clone()).collect();
     let mut objects = halo3_level_objects(level, &Halo3ObjectInputs { lighting: &lighting, cubemaps: &cubemaps }, &mut provider);
     out.notes.extend(objects.warnings.iter().cloned());
+    // A placed-dead biped with no stored pose freezes in its idle frame 0
+    // (`objects::halo3_dead_rest_clip`).
+    crate::app::model_preview::next::games::halo3::objects::halo3_dead_rest_poses(&tag_source, source.game, &level.scenario, &mut objects, &mut out.notes);
     // The flocks' settled boids, creatures beside the placed objects
     // (`effects::flocks`), so they mesh, light, cast and fade as objects do.
     match provider.read_tag("scenario", &level.scenario.path) {
@@ -583,7 +590,7 @@ pub fn compose_halo3_layers(
             // Placed objects fog and expose as the level's view does, as the
             // sky does (every render method's fog, `render_method_submit`).
             .with_level(Arc::clone(state));
-        let mut build = |s: &mut Scene, m: &Halo3ObjectModel, r: &RegionMask| -> Vec<(MeshId, [f32; 12])> { meshes.build(s, m, r) };
+        let mut build = |s: &mut Scene, m: &Halo3ObjectModel, r: &RegionMask, pose: Option<&[[f32; 4]]>| -> Vec<(MeshId, [f32; 12])> { meshes.build_posed(s, m, r, pose) };
         out.placed = halo3_place_object_meshes_except(&mut scene.scene, &objects, &sky_children.iter().map(|&(o, _)| o).collect::<Vec<_>>(), &mut build);
         out.notes.extend(meshes.notes.iter().cloned());
     }
@@ -610,7 +617,7 @@ pub fn compose_halo3_layers(
         let mut meshes = Halo3ObjectMeshes::new(&tag_source, &mut shaders, DepthConvention::Direct, Some(Arc::from(objects.lights.clone())))
             .with_objects(Halo3LevelObjectState::of(&objects))
             .with_level(Arc::clone(state));
-        let mut build = |s: &mut Scene, m: &Halo3ObjectModel, r: &RegionMask| -> Vec<(MeshId, [f32; 12])> { meshes.build(s, m, r) };
+        let mut build = |s: &mut Scene, m: &Halo3ObjectModel, r: &RegionMask, pose: Option<&[[f32; 4]]>| -> Vec<(MeshId, [f32; 12])> { meshes.build_posed(s, m, r, pose) };
         out.frame.skies = sky::place_sky_objects(&mut scene.scene, &objects, &skies, &sky_children, &mut build);
         out.notes.extend(meshes.notes.iter().map(|n| format!("sky: {n}")));
     }
@@ -629,7 +636,15 @@ pub fn compose_halo3_layers(
     let mut water_setup = WaterSetup { volumes: water_volumes_load(&mut provider, level), state: Some(Arc::clone(state)), ..WaterSetup::default() };
     // H3-RIPPLE: the started attachments' `rwrd` parts over the water feed
     // the ripple ring; its two surfaces follow W3's distortion target.
-    let mut effect_loader = EffectSceneryLoader::new(&tag_source, source.game).with_objects(HALO3_EFFECT_OBJECTS);
+    // FX-AUDIT G.2: colliders that `collide with media` meet this water.
+    // And placed objects, for colliders that `collide with scenery`,
+    // `vehicles` or `bipeds` (CE-FX-AUDIT, `next::effects::object_collision`).
+    let placed_objects = crate::app::model_preview::next::effects::object_collision::ObjectCollision::build(level, &tag_source, source.game);
+    out.notes.push(format!("effect scenery: {} object collision BSPs placed", placed_objects.len()));
+    let mut effect_loader = EffectSceneryLoader::new(&tag_source, source.game)
+        .with_objects(HALO3_EFFECT_OBJECTS)
+        .with_water(Arc::new(water_setup.volumes.clone()))
+        .with_object_collision(Arc::new(placed_objects));
     let ripples = Halo3Ripples::load(&mut effect_loader, level, &mut provider, &water_setup.volumes, &mut out.notes);
     if let Some(ripples) = &ripples {
         let first = RigTargets::halo3().base + RigTargets::descs().len() as u32 + 1;
@@ -804,6 +819,7 @@ fn compose_effects(
     for set in &mut sets {
         if let Some(light) = set.object.and_then(|object| assembly.object_lights.get(object as usize)) {
             set.lighting = ravi_constants(&light.light, 1.0);
+            set.diffuse = light.diffuse;
         }
     }
     let scenery_sets = sets.len();
@@ -862,6 +878,11 @@ fn compose_effects(
     notes.extend(loader.notes.iter().skip(notes_read).cloned());
     if sets.is_empty() && parts.is_empty() && screen.is_none() {
         return None;
+    }
+    // H4-MANCANNON: every set pulses under the level's throttle.
+    let throttle = crate::app::model_preview::next::effects::systems::level_particle_throttle(&crate::app::model_preview::load::TagReader::new(&tag_source), &level.scenario.path, source.game);
+    for set in &mut sets {
+        set.set_throttle(throttle);
     }
     let origins: Vec<[f32; 3]> = sets.iter().map(ParticleSet::origin).collect();
     let layer = EffectsLayer::attach(sets, scene, &built, Some(layer_targets().depth));
@@ -1913,5 +1934,107 @@ mod tests {
             assert!(with[2] >= BLUE_FLOOR && with[2] > with[0], "the fogged sky is bright blue: {with:?}");
             assert!(without[2] < BLUE_FLOOR, "the control: unfogged, the dome is the dark night sky: {without:?}");
         }
+    }
+
+    /// H3-SPLASH, the user's case: 010_jungle (BSP 010_bsp_030), from
+    /// `-6.42, 4.74, -7.85` looking down at the waterfall's pool, the
+    /// splash's particles were cut along straight lines: the pool's sheet
+    /// (`waterfall_030`, alpha blended, its cluster parts each with a
+    /// `part sorting position` plane) drew part by part in the shared
+    /// transparent sort, and the parts sorted nearer than the splash's
+    /// emitters by distance drew over them. The engine's plane split
+    /// (`sort_plane_and_point`) orders a point by the side of the plane it
+    /// is on. Asserted: every waterfall part drawn carries its record's
+    /// plane, the splash's emitters sort as points, and fewer pool parts
+    /// that the splash lies above draw after it than by distance alone
+    /// (the control, the order before the split).
+    #[test]
+    fn jungle_waterfall_pool_sorts_under_its_splash() {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::games::halo3::level_frame::TRANSPARENTS_STAGE;
+        use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, engine_point, visible_level};
+        use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
+        use crate::app::model_preview::next::scene::bounds::{dot, length, plane_distance, sub, transform_point};
+        use crate::app::model_preview::next::stages::desc::TargetFormats;
+        use crate::app::model_preview::next::stages::executor::plan_frame;
+        use crate::app::model_preview::next::stages::sort::SortKey;
+        use crate::core::game::GameId;
+        const SIZE: [u32; 2] = [1280, 720];
+        const SPLASH: [f32; 3] = [-7.5, 5.9, -10.0];
+        let scenario = "levels\\solo\\010_jungle\\010_jungle";
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let request = LevelRequest {
+            tags_root: tags,
+            game: GameId::Halo3,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: scenario.to_owned(),
+            document: None,
+            selection: Some(blam_sim::scenario::scenario_zone_sets::BspSelection::SingleBsp(5)),
+        };
+        let loaded = load_level(request).expect("010_jungle loads");
+        assert!(loaded.level.bsps.iter().any(|b| b.structure.materials.iter().any(|m| m.path.to_string().ends_with("waterfall_030"))), "BSP 5 is 010_bsp_030, with the waterfall");
+        let halo3 = loaded.scene.halo3.as_ref().expect("a Halo 3 level");
+        let scene = &loaded.scene.scene;
+        let waterfall = |material: u32| {
+            halo3.material_origin.get(material as usize).and_then(|&(bsp, local)| loaded.level.bsps.iter().find(|b| b.index == bsp)?.structure.materials.get(usize::from(local))).is_some_and(|m| m.path.to_string().ends_with("waterfall_030"))
+        };
+        let camera = FreeCamera { position: engine_point([-6.42, 4.74, -7.85]), yaw: 2.3, pitch: -0.7, ..loaded.start_camera() };
+        let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
+        let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, false, &mut walk);
+        advance_level(&loaded.scene, &camera, SIZE, LevelMoment::still(3.0));
+        let frame = loaded.scene.frame(DebugColour::Game);
+        let view = camera.view(SIZE);
+        let plan = plan_frame(&frame, scene, &visible.visible, &view, &TargetFormats::scene(&frame));
+        let stage = frame.stages.iter().position(|s| s.name == TRANSPARENTS_STAGE).expect("the shared transparent sort");
+        // (instance, mesh part) of each record of the shared sort, in order.
+        let drawn: Vec<(u32, u32, u32)> = plan.stages[stage]
+            .batches
+            .iter()
+            .flat_map(|b| plan.record_instances[b.first as usize..(b.first + b.count) as usize].iter().map(move |&i| (i, b.mesh.0, b.part)))
+            .collect();
+        let part_of = |&(_, mesh, part): &(u32, u32, u32)| scene.meshes[mesh as usize].desc.parts[part as usize].clone();
+        let sort_point = |entry: &(u32, u32, u32)| transform_point(&scene.instances[entry.0 as usize].transform, part_of(entry).sort.map_or([0.0; 3], |s| s.position));
+        let sheet: Vec<usize> = (0..drawn.len()).filter(|&k| waterfall(part_of(&drawn[k]).material.0)).collect();
+        let splash: Vec<usize> = (0..drawn.len())
+            .filter(|&k| scene.instances[drawn[k].0 as usize].tags.intersects(DrawableTags::PARTICLES) && length(sub(sort_point(&drawn[k]), SPLASH)) < 2.5)
+            .collect();
+        println!("shared sort: {} records, {} of the waterfall, {} of the splash", drawn.len(), sheet.len(), splash.len());
+        assert!(!sheet.is_empty() && !splash.is_empty(), "the pool and its splash are in the shared sort");
+        for &k in &sheet {
+            let plane = part_of(&drawn[k]).sort.and_then(|s| s.plane).expect("a waterfall part carries its sorting record's plane");
+            assert!(plane.radius > 1e-4, "with a radius: the engine sorts it as a plane");
+        }
+        assert!(splash.iter().all(|&k| part_of(&drawn[k]).sort.is_some_and(|s| s.plane.is_none())), "an emitter sorts as a point");
+        // Pool parts (planes facing up) with the splash's emitter above
+        // them: drawn after it, the part covers the splash.
+        let key = |entry: &(u32, u32, u32)| {
+            let passes = &scene.materials[part_of(entry).material.0 as usize].passes;
+            SortKey::new(&view, passes.sort_layer(), sort_point(entry), passes.sort_offset())
+        };
+        let (mut split, mut by_distance, mut pairs) = (0, 0, 0);
+        for &p in &sheet {
+            let plane = part_of(&drawn[p]).sort.and_then(|s| s.plane).expect("checked above").plane;
+            let n = [plane[0], plane[1], plane[2]];
+            if dot(n, [0.0, 0.0, 1.0]).abs() < 0.7 * length(n) {
+                continue;
+            }
+            for &e in &splash {
+                let above = |q: [f32; 3]| plane_distance(&plane, q) >= 0.0;
+                if above(sort_point(&drawn[e])) != above(view.position) || key(&drawn[p]).layer != key(&drawn[e]).layer {
+                    continue;
+                }
+                pairs += 1;
+                split += usize::from(p > e);
+                by_distance += usize::from(key(&drawn[p]).z_sort > key(&drawn[e]).z_sort);
+            }
+        }
+        println!("pool part / emitter pairs {pairs}: the part draws over the emitter in {split} with the split, {by_distance} by distance");
+        assert!(by_distance > 0, "the control: by distance some pool parts drew over the splash");
+        assert!(split < by_distance, "the plane split draws the splash over the pool it lies above");
     }
 }

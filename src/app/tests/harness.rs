@@ -109,6 +109,10 @@ pub(super) struct Recording {
     pub(super) textures: Vec<(egui::TextureId, egui::epaint::ImageDelta)>,
     pub(super) shapes: Vec<egui::epaint::ClippedShape>,
     pub(super) pixels_per_point: f32,
+    /// The wgpu device a shooting harness paints with ([`Harness::shooting`]),
+    /// the new renderer installed on it.
+    #[cfg(feature = "wgpu-preview")]
+    pub(super) wgpu: Option<eframe::egui_wgpu::RenderState>,
 }
 
 impl Harness {

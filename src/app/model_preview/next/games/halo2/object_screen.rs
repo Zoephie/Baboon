@@ -224,6 +224,13 @@ pub fn screen_pass(name: &'static str, entry: EntryName, color: TargetRef, view:
     }
 }
 
+/// Whether `name` is one of the passes that build the bloom the chain's
+/// composite adds (every [`BLOOM_PASSES`] pass but the composite): what a
+/// snapshot builds once and holds (`effects::held_bloom`).
+pub fn is_bloom_build_stage(name: &str) -> bool {
+    BLOOM_PASSES[..BLOOM_PASSES.len() - 1].iter().any(|(entry, ..)| entry.0 == name)
+}
+
 /// The chain's stages after the bloom layers: the resolve, then
 /// [`BLOOM_PASSES`] each into its target.
 pub fn bloom_chain_stages(view: &View, screen: u32) -> Vec<StageDesc> {
@@ -256,6 +263,19 @@ mod tests {
             let other = if entry == ALPHA_CLEAR { ALPHA_FILL } else { ALPHA_CLEAR };
             assert!(fill.pass(other, VertexKind::World).is_none());
         }
+    }
+
+    /// The held bloom's chain is the passes that build the bloom, the last
+    /// of them writing what the composite reads; the composite and the
+    /// resolve are not in it (the control).
+    #[test]
+    fn the_bloom_build_is_every_pass_but_the_composite() {
+        let stages = bloom_chain_stages(&View { size: [64, 64], ..View::default() }, 1);
+        let built: Vec<&StageDesc> = stages.iter().filter(|stage| is_bloom_build_stage(stage.name)).collect();
+        assert_eq!(built.len(), BLOOM_PASSES.len() - 1);
+        assert_eq!(built.last().map(|stage| stage.targets.color.clone()), Some(vec![BLOOM_PASSES.last().unwrap().3]), "what the composite reads");
+        assert!(!is_bloom_build_stage(BLOOM_PASSES.last().unwrap().0.0), "the composite");
+        assert!(!is_bloom_build_stage("resolve"));
     }
 
     /// The chain draws each pass into the target the level frame does, never

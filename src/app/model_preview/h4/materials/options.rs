@@ -22,7 +22,9 @@ pub(super) const ENTRY_SINGLE_PASS_SINGLE_PROBE: usize = 23;
 /// A material shader read once: its parameters and its parsed effect.
 pub(in crate::app::model_preview) struct H4Shader {
     pub(super) shader: MaterialShader,
-    pub(super) program: Arc<Program>,
+    /// The parsed effect, parsed on first use: a translation read back from
+    /// disk needs none (TAG-LOAD step 3).
+    pub(super) program: LazyProgram,
     /// Translated passes by technique, kept for every material of the shader.
     passes: HashMap<&'static str, Option<Arc<Gen3Pass>>>,
 }
@@ -113,29 +115,86 @@ pub(super) fn read_shader(reader: &TagReader, path: &str) -> Result<H4Shader, St
     let tag = reader
         .load(path, "material_shader", *b"mats")
         .map_err(|error| error.to_string())?;
-    let program = super::shaders::h4_parsed(reader, path)?;
     Ok(H4Shader {
         shader: MaterialShader::from_tag(&tag),
-        program,
+        program: LazyProgram { source: reader.source.clone(), path: path.to_owned(), parsed: std::sync::OnceLock::new() },
         passes: HashMap::new(),
     })
+}
+
+/// A `material_shader`'s effect, parsed with Halo 4's defines the first
+/// time it is asked for ([`super::shaders::h4_parsed`]: once a load).
+pub(in crate::app::model_preview) struct LazyProgram {
+    source: crate::core::source::TagSource,
+    path: String,
+    parsed: std::sync::OnceLock<Result<Arc<Program>, String>>,
+}
+
+impl LazyProgram {
+    /// The parsed effect.
+    pub(super) fn get(&self) -> Result<Arc<Program>, String> {
+        self.parsed.get_or_init(|| super::shaders::h4_parsed(&TagReader::new(&self.source), &self.path)).clone()
+    }
+
+    /// `make`'s translation from this effect, kept on disk between runs
+    /// under `what` with the shader file's size and time (TAG-LOAD step 3):
+    /// read back, the effect is not parsed.
+    pub(super) fn kept<T: serde::Serialize + serde::de::DeserializeOwned + Clone + Send + 'static>(
+        &self,
+        what: &str,
+        make: impl FnOnce(&Program) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let kit = self.source.loose_root().map(std::path::Path::to_path_buf);
+        let key = kit.as_ref().map(|root| format!("h4 object|{}|{}|{what}", root.display(), self.path));
+        let sources: Vec<std::path::PathBuf> =
+            kit.as_ref().map(|root| crate::core::tag_path::resolve_tag_path(root, &self.path, "material_shader")).into_iter().collect();
+        crate::app::model_preview::common::translation_cache::get_or_make_from(key.as_deref(), kit.as_deref(), &sources, || make(&*self.get()?))
+    }
 }
 
 impl H4Shader {
     /// A technique drawn on the preview's skinned vertices.
     pub(super) fn pass(&mut self, technique: &'static str) -> Option<Arc<Gen3Pass>> {
-        let program = &self.program;
+        let lazy = &self.program;
+        // A level load keeps the reflection alone, translated for wgpu
+        // (LOAD-PERF E); a pass the wgpu back end refuses reflects its
+        // OpenGL translation.
+        let reflection = crate::app::model_preview::common::program_memo::reflection_only();
         self.passes
             .entry(technique)
             .or_insert_with(|| {
-                if !program
-                    .techniques
-                    .iter()
-                    .any(|candidate| &*candidate.name == technique)
-                {
-                    return None;
+                if reflection {
+                    use crate::core::hlsl::emit::Backend;
+                    let stages = |program: &Program, backend| {
+                        let vertex = super::shaders::translate_pass_for(program, technique, "skinned", Stage::Vertex, &[], backend)?;
+                        let pixel = match super::shaders::translate_pass_for(program, technique, "_default", Stage::Pixel, &[], backend) {
+                            Err(_) if technique == "shadow_generate" => crate::core::hlsl::emit::Translated {
+                                source: String::new(),
+                                uniforms: Vec::new(),
+                                textures: Vec::new(),
+                                attributes: Vec::new(),
+                                interface: None,
+                                bindings: None,
+                            },
+                            other => other?,
+                        };
+                        Ok::<_, String>((vertex, pixel))
+                    };
+                    let (vertex, pixel) = lazy
+                        .kept(&format!("pass|{technique}|reflection"), |program| {
+                            if !program.techniques.iter().any(|candidate| &*candidate.name == technique) {
+                                return Err(format!("no technique {technique}"));
+                            }
+                            stages(program, Backend::Wgpu450).or_else(|_| stages(program, Backend::Gl410))
+                        })
+                        .ok()?;
+                    return Some(Arc::new(crate::app::model_preview::gen3::shaders::reflection_of(vertex, pixel)));
                 }
-                let vertex = translate_pass(program, technique, "skinned", Stage::Vertex).ok()?;
+                let (vertex, pixel) = lazy.kept(&format!("pass|{technique}|gl"), |program| {
+                if !program.techniques.iter().any(|candidate| &*candidate.name == technique) {
+                    return Err(format!("no technique {technique}"));
+                }
+                let vertex = translate_pass(program, technique, "skinned", Stage::Vertex)?;
                 // `MAKE_TECHNIQUE_VS_ONLY`: the plain `shadow_generate` writes
                 // depth alone; the textured override clips in its own.
                 let pixel = match translate_pass(program, technique, "_default", Stage::Pixel) {
@@ -150,8 +209,11 @@ impl H4Shader {
                             bindings: None,
                         }
                     }
-                    Err(_) => return None,
+                    Err(error) => return Err(error),
                 };
+                Ok((vertex, pixel))
+                })
+                .ok()?;
                 Some(Arc::new(crate::app::model_preview::gen3::shaders::pass_of(
                     vertex, pixel,
                 )))

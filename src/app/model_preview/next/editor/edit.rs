@@ -41,8 +41,8 @@ use std::sync::Arc;
 use blam_sim::objects::object_placement::ObjectType;
 use blam_sim::render::render_objects_static_lighting::euler_basis;
 use blam_sim::scenario::scenario_edit::{
-    NewPlacement, PlacementPaths, PlacementTransform, TagRole, UniqueIdContext, editor_unique_id, new_placement_element, next_unique_id,
-    placement_paths, read_placements_document,
+    EditTag, NewPlacement, PlacementPaths, PlacementTransform, TagRole, UniqueIdContext, editor_unique_id, new_placement_element, next_unique_id,
+    placement_paths, read_placements_document, role_of, subject_paths,
 };
 use blam_sim::scenario::scenario_structure_objects_halo2::euler_of_quaternion;
 use blam_sim::scenario::scenario_subjects::{
@@ -60,6 +60,9 @@ use crate::app::model_preview::next::host::input::bindings::Chord;
 use crate::app::model_preview::next::host::sidebar::{CardCx, LogLevel};
 use crate::app::model_preview::next::host::state::with_tab_state;
 use crate::app::model_preview::next::level::load::LoadedLevel;
+use crate::app::editor::ElsewhereStep;
+use crate::app::editor::shader::OpenTags;
+use crate::core::document::LayoutStamp;
 use crate::core::document::apply::DeferredOps;
 use crate::core::document::ops::{BlockOp, BlockOpKind, PendingFieldEdit};
 
@@ -243,6 +246,99 @@ pub struct EditEnv<'a> {
     /// The scenario's tag path (Halo 4's unique-id hash takes the current
     /// layer's path; P3-A: the scenario's is safe).
     pub scenario_path: &'a str,
+    /// The open documents of the level's merged tags: a transform of a
+    /// placement one of them holds is written there.
+    pub merged_docs: &'a [MergedDocument<'a>],
+}
+
+/// An open document of one of the level's merged tags (a resource tag, or a
+/// Halo CE / Halo 4 child scenario): Sapien edits the scenario and its
+/// resources as one level and saves "the scenario and its modified tags",
+/// so a placement's transform goes to the tag that holds it.
+pub struct MergedDocument<'a> {
+    /// Its place in the level's merge sources (`SubjectSource::Merged`).
+    pub source: u16,
+    /// Its group's name and tag path, as the merge log names it.
+    pub group: String,
+    pub path: String,
+    /// The kit's key for it.
+    pub key: String,
+    pub tag: &'a TagFile,
+    /// `(id, edit revision)`, as the scenario's `document_revision`.
+    pub revision: (u64, u64),
+    /// Its layout when the batch was built: the step is refused if its
+    /// blocks changed shape before it applied.
+    pub layout: LayoutStamp,
+}
+
+/// The level view's document stamp: the scenario's `(id, revision)` with
+/// every open merged document's folded in, so an edit of a resource tag
+/// (a move here, a Tag Fields edit, an undo) moves it as the scenario's do.
+pub fn level_stamp(scenario: (u64, u64), merged: &[MergedDocument<'_>]) -> (u64, u64) {
+    if merged.is_empty() {
+        return scenario;
+    }
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    scenario.1.hash(&mut hasher);
+    for doc in merged {
+        (doc.source, doc.revision).hash(&mut hasher);
+    }
+    (scenario.0, hasher.finish())
+}
+
+/// The merged documents as a level load reads them instead of their files:
+/// `(group, path, tag)`.
+pub fn load_documents(merged: &[MergedDocument<'_>]) -> Vec<(String, String, TagFile)> {
+    merged.iter().map(|doc| (doc.group.clone(), doc.path.clone(), doc.tag.clone())).collect()
+}
+
+/// The open documents of `loaded`'s merged tags, from the kit's `open`
+/// tags (none where the kit has none to look in).
+pub fn merged_documents<'a>(open: Option<&'a dyn OpenTags>, loaded: Option<&LoadedLevel>) -> Vec<MergedDocument<'a>> {
+    let (Some(open), Some(loaded)) = (open, loaded) else { return Vec::new() };
+    loaded
+        .level
+        .scenario
+        .merges
+        .sources
+        .iter()
+        .enumerate()
+        .filter_map(|(i, source)| {
+            let document = open.open_document(&source.group, &source.path)?;
+            Some(MergedDocument {
+                source: u16::try_from(i).ok()?,
+                group: source.group.clone(),
+                path: source.path.clone(),
+                key: document.key,
+                tag: document.tag,
+                revision: document.revision,
+                layout: document.layout,
+            })
+        })
+        .collect()
+}
+
+/// The merged tags `action` writes into that are not open in `open`, as
+/// `(group, path)`: a transform of a placement a resource tag holds needs
+/// that tag's document.
+pub fn documents_missing(open: Option<&dyn OpenTags>, loaded: Option<&LoadedLevel>, game: GameId, action: &EditAction) -> Vec<(String, String)> {
+    let (EditAction::SetTransforms { edits, .. }, Some(loaded)) = (action, loaded) else { return Vec::new() };
+    let mut out: Vec<(String, String)> = Vec::new();
+    for edit in edits {
+        let (Some(SubjectSource::Merged(m)), Some(block)) = (edit.subject.source(), edit.subject.block_id()) else { continue };
+        let Some(source) = loaded.level.scenario.merges.sources.get(usize::from(m)) else { continue };
+        let tag = EditTag::Merged { group: source.group.clone(), path: source.path.clone() };
+        let Some(role) = role_of(&tag) else { continue };
+        if subject_paths(game, block, role).is_none() || open.is_some_and(|open| open.open_document(&source.group, &source.path).is_some()) {
+            continue;
+        }
+        let wanted = (source.group.clone(), source.path.clone());
+        if !out.contains(&wanted) {
+            out.push(wanted);
+        }
+    }
+    out
 }
 
 /// What the selection becomes once the batch applies.
@@ -265,6 +361,9 @@ pub struct EditBatch {
     pub after: SelectionAfter,
     /// What was left out, and why.
     pub skipped: Vec<String>,
+    /// Steps for other open documents (a resource tag's placements): the
+    /// document's key, its layout when built, its ops.
+    pub elsewhere: Vec<(String, LayoutStamp, DeferredOps)>,
 }
 
 /// The reason a structural op is refused when the structure is locked.
@@ -278,6 +377,9 @@ pub fn build(env: &EditEnv<'_>, action: &EditAction) -> Result<EditBatch, String
         return Err(reason.to_owned());
     }
     match action {
+        // An empty session is a drag or nudge that changed nothing (the
+        // gizmo asks for none, but say so if one comes).
+        EditAction::SetTransforms { edits, .. } if edits.is_empty() => Err("nothing changed".to_owned()),
         EditAction::SetTransforms { label, edits } => build_transforms(env, label, edits),
         EditAction::Create { kind, palette_index, position, rotation, origin_bsp } => {
             build_create(env, *kind, *palette_index, *position, *rotation, *origin_bsp)
@@ -422,47 +524,110 @@ fn by_block(game: GameId, subjects: &[SubjectRef]) -> Vec<(String, Vec<SubjectRe
 // --- Transforms -------------------------------------------------------------
 
 fn build_transforms(env: &EditEnv<'_>, label: &'static str, edits: &[TransformEdit]) -> Result<EditBatch, String> {
-    let subjects: Vec<SubjectRef> = edits.iter().map(|e| e.subject).collect();
-    let (here, mut skipped) = partition(env, &subjects);
-    nothing_left(&here, &skipped)?;
+    if edits.is_empty() {
+        return Err("nothing is selected".to_owned());
+    }
     let mut ops = DeferredOps::default();
+    let mut elsewhere: Vec<(String, LayoutStamp, DeferredOps)> = Vec::new();
+    let mut skipped = Vec::new();
+    let mut seen: Vec<SubjectRef> = Vec::new();
     let mut moved = 0;
-    for edit in edits.iter().filter(|e| here.contains(&e.subject)) {
-        match transform_edits(env, edit) {
-            Ok(pending) => {
-                if !pending.is_empty() {
-                    moved += 1;
-                }
-                ops.pending.extend(pending);
+    for edit in edits {
+        if seen.contains(&edit.subject) {
+            continue;
+        }
+        seen.push(edit.subject);
+        let target = match transform_target(env, &edit.subject) {
+            Ok(target) => target,
+            Err(why) => {
+                skipped.push(why);
+                continue;
             }
-            Err(why) => skipped.push(format!("{}: {why}", edit.subject.label())),
+        };
+        let (tag, role) = match target {
+            None => (env.tag, TagRole::Scenario),
+            Some((doc, role)) => (env.merged_docs[doc].tag, role),
+        };
+        let pending = match transform_edits(tag, env.game, role, edit) {
+            Ok(pending) if pending.is_empty() => continue,
+            Ok(pending) => pending,
+            Err(why) => {
+                skipped.push(format!("{}: {why}", edit.subject.label()));
+                continue;
+            }
+        };
+        moved += 1;
+        match target {
+            None => ops.pending.extend(pending),
+            Some((doc, _)) => {
+                let doc = &env.merged_docs[doc];
+                match elsewhere.iter_mut().find(|(key, ..)| *key == doc.key) {
+                    Some((_, _, ops)) => ops.pending.extend(pending),
+                    None => elsewhere.push((doc.key.clone(), doc.layout, DeferredOps { pending, ..DeferredOps::default() })),
+                }
+            }
         }
     }
-    if ops.pending.is_empty() {
+    if ops.pending.is_empty() && elsewhere.is_empty() {
         return Err(if skipped.is_empty() { "nothing to change".to_owned() } else { skipped.join("; ") });
     }
-    Ok(EditBatch { label, message: format!("{label}: {moved} changed"), ops, after: SelectionAfter::Keep, skipped })
+    Ok(EditBatch { label, message: format!("{label}: {moved} changed"), ops, after: SelectionAfter::Keep, skipped, elsewhere })
 }
 
-/// One subject's field edits.
-fn transform_edits(env: &EditEnv<'_>, edit: &TransformEdit) -> Result<Vec<PendingFieldEdit>, String> {
+/// Where `subject`'s transform is written: the scenario (`None`), or the
+/// open merged document (`env.merged_docs[i]`) that holds it, with that
+/// tag's role. `Err`: why it is left out.
+fn transform_target(env: &EditEnv<'_>, subject: &SubjectRef) -> Result<Option<(usize, TagRole)>, String> {
+    match subject.source() {
+        None => Err(format!("{}: not an element", subject.label())),
+        Some(SubjectSource::Scenario) if !element_exists(env.tag, env.game, subject) => Err(format!("{}: no longer in the scenario", subject.label())),
+        Some(SubjectSource::Scenario) => Ok(None),
+        Some(SubjectSource::Merged(m)) => {
+            let name = env.merged.get(usize::from(m)).map_or_else(|| format!("merged tag {m}"), String::clone);
+            let Some(doc) = env.merged_docs.iter().position(|doc| doc.source == m) else {
+                return Err(format!("{} lives in {name}, which could not be opened", subject.label()));
+            };
+            let open = &env.merged_docs[doc];
+            let role = role_of(&EditTag::Merged { group: open.group.clone(), path: open.path.clone() })
+                .ok_or_else(|| format!("{} lives in {name}; open it to edit", subject.label()))?;
+            let (Some(block), Some(index)) = (subject.block_id(), subject.element_index()) else {
+                return Err(format!("{}: not an element", subject.label()));
+            };
+            let paths = subject_paths(env.game, block, role).ok_or_else(|| format!("{}: {name} does not hold its block", subject.label()))?;
+            let element = paths.element_path(&index);
+            let held = element
+                .rsplit_once('[')
+                .and_then(|(block, _)| block_len(open.tag, block))
+                .is_some_and(|len| (index.own() as usize) < len);
+            if !held {
+                return Err(format!("{}: no longer in {name}", subject.label()));
+            }
+            Ok(Some((doc, role)))
+        }
+    }
+}
+
+/// One subject's field edits in `tag`, a tag of `role` (the scenario, or
+/// the resource tag holding it).
+fn transform_edits(tag: &TagFile, game: GameId, role: TagRole, edit: &TransformEdit) -> Result<Vec<PendingFieldEdit>, String> {
     let (Some(block), Some(index)) = (edit.subject.block_id(), edit.subject.element_index()) else {
         return Err("not an element".to_owned());
     };
-    let row = row(env.game, block).ok_or("its block has no row in this game")?;
+    let paths = subject_paths(game, block, role).ok_or("its block has no row in this game")?;
+    let row = paths.row;
     let mut out = Vec::new();
     if let Some(p) = edit.position {
         let field = row.position.ok_or_else(|| format!("{} keep their position in their shape", row.label))?;
-        out.push(PendingFieldEdit { path: row.field_path(&index, field), input: point_text(p) });
+        out.push(PendingFieldEdit { path: paths.field_path(&index, field), input: point_text(p) });
     }
     if let Some(o) = &edit.orientation {
-        orientation_edits(env.tag, row, &index, o, &mut out)?;
+        orientation_edits_at(tag, row, &|field| paths.field_path(&index, field), o, &mut out)?;
     }
     if let Some(scale) = edit.scale {
         let SubjectRef::Placement { kind, block_index, .. } = edit.subject else {
             return Err("only objects have a scale".to_owned());
         };
-        let paths = paths_of(env.tag, env.game, kind)?;
+        let paths = placement_paths(tag.root().definition(), game, kind, role).map_err(|e| e.to_string())?;
         let field = paths.scale.ok_or("objects of this game have no scale")?;
         out.push(PendingFieldEdit { path: paths.field_path(block_index, field), input: real_text(scale) });
     }
@@ -474,11 +639,17 @@ fn transform_edits(env: &EditEnv<'_>, edit: &TransformEdit) -> Result<Vec<Pendin
 /// basis convert into each other through the engine's basis
 /// (`euler_basis`, H3 G 0x1800A1540, and [`euler_of_basis`]).
 pub fn orientation_edits(tag: &TagFile, row: &SubjectBlock, index: &ElementIndex, o: &SubjectOrientation, out: &mut Vec<PendingFieldEdit>) -> Result<(), String> {
+    orientation_edits_at(tag, row, &|field| row.field_path(index, field), o, out)
+}
+
+/// [`orientation_edits`] with the element's field paths from `path_of` (a
+/// resource tag names its blocks its own way).
+fn orientation_edits_at(tag: &TagFile, row: &SubjectBlock, path_of: &dyn Fn(&str) -> String, o: &SubjectOrientation, out: &mut Vec<PendingFieldEdit>) -> Result<(), String> {
     let mismatch = |stored: &str| format!("{} store {stored}, not {}", row.label, orientation_name(o));
     match row.orientation {
         Orientation::Yaw(field) | Orientation::Euler2d(field) | Orientation::Euler3d(field) => {
             let e = as_euler(o).ok_or_else(|| mismatch("euler angles"))?;
-            let path = row.field_path(index, field);
+            let path = path_of(field);
             let input = match field_type_at(tag, &path) {
                 Some(TagFieldType::Angle) => angle_text(e.yaw),
                 Some(TagFieldType::RealEulerAngles2d) => euler_text(e, 2),
@@ -489,28 +660,28 @@ pub fn orientation_edits(tag: &TagFile, row: &SubjectBlock, index: &ElementIndex
         }
         Orientation::YawPitch { yaw, pitch } => {
             let e = as_euler(o).ok_or_else(|| mismatch("a yaw and a pitch"))?;
-            out.push(PendingFieldEdit { path: row.field_path(index, yaw), input: angle_text(e.yaw) });
-            out.push(PendingFieldEdit { path: row.field_path(index, pitch), input: angle_text(e.pitch) });
+            out.push(PendingFieldEdit { path: path_of(yaw), input: angle_text(e.yaw) });
+            out.push(PendingFieldEdit { path: path_of(pitch), input: angle_text(e.pitch) });
         }
         Orientation::Quaternion(field) => {
             let SubjectOrientation::Quaternion(q) = o else { return Err(mismatch("a quaternion")) };
             let input = format!("{}, {}, {}, {}", real_text(q.i), real_text(q.j), real_text(q.k), real_text(q.w));
-            out.push(PendingFieldEdit { path: row.field_path(index, field), input });
+            out.push(PendingFieldEdit { path: path_of(field), input });
         }
         Orientation::Forward(field) => {
             let (forward, _) = as_basis(o).ok_or_else(|| mismatch("a forward vector"))?;
-            out.push(PendingFieldEdit { path: row.field_path(index, field), input: vector_text(forward) });
+            out.push(PendingFieldEdit { path: path_of(field), input: vector_text(forward) });
         }
         Orientation::ForwardUp { forward, up } => {
             let (f, u) = as_basis(o).ok_or_else(|| mismatch("a forward and an up vector"))?;
             let u = u.ok_or_else(|| mismatch("a forward and an up vector"))?;
-            out.push(PendingFieldEdit { path: row.field_path(index, forward), input: vector_text(f) });
-            out.push(PendingFieldEdit { path: row.field_path(index, up), input: vector_text(u) });
+            out.push(PendingFieldEdit { path: path_of(forward), input: vector_text(f) });
+            out.push(PendingFieldEdit { path: path_of(up), input: vector_text(u) });
         }
         Orientation::DecalYawPitch { yaw, pitch } => {
             let SubjectOrientation::DecalYawPitch { yaw: y, pitch: p } = *o else { return Err(mismatch("a raw decal yaw and pitch")) };
-            out.push(PendingFieldEdit { path: row.field_path(index, yaw), input: y.to_string() });
-            out.push(PendingFieldEdit { path: row.field_path(index, pitch), input: p.to_string() });
+            out.push(PendingFieldEdit { path: path_of(yaw), input: y.to_string() });
+            out.push(PendingFieldEdit { path: path_of(pitch), input: p.to_string() });
         }
         Orientation::None | Orientation::Halo1TriggerVolume => return Err(format!("{} store no orientation of their own", row.label)),
     }
@@ -599,7 +770,7 @@ fn build_create(env: &EditEnv<'_>, kind: ObjectType, palette_index: u16, positio
     ops.pending.extend(ids.salt_edits());
     ops.block_ops.push(BlockOp { path: paths.block.to_owned(), kind: BlockOpKind::Paste { at: len, elements: Arc::from(vec![element]) } });
     let created = SubjectRef::Placement { source: SubjectSource::Scenario, kind, block_index: len as u32 };
-    Ok(EditBatch { label: "Create object", message: format!("Created {}", created.label()), ops, after: SelectionAfter::Select(vec![created]), skipped: Vec::new() })
+    Ok(EditBatch { label: "Create object", message: format!("Created {}", created.label()), ops, after: SelectionAfter::Select(vec![created]), skipped: Vec::new(), elsewhere: Vec::new() })
 }
 
 fn build_delete(env: &EditEnv<'_>, label: &'static str, subjects: &[SubjectRef]) -> Result<EditBatch, String> {
@@ -615,7 +786,7 @@ fn build_delete(env: &EditEnv<'_>, label: &'static str, subjects: &[SubjectRef])
         }
     }
     let message = format!("{label}: {} removed", order.len());
-    Ok(EditBatch { label, message, ops, after: SelectionAfter::Deleted(order), skipped })
+    Ok(EditBatch { label, message, ops, after: SelectionAfter::Deleted(order), skipped, elsewhere: Vec::new() })
 }
 
 /// P3-A's placement paths for `kind`, resolved in the scenario's own layout.
@@ -720,7 +891,7 @@ fn build_duplicate(env: &EditEnv<'_>, subjects: &[SubjectRef]) -> Result<EditBat
         }
     }
     ops.pending.extend(ids.salt_edits());
-    Ok(EditBatch { label: "Duplicate", message: format!("Duplicated {}", created.len()), ops, after: SelectionAfter::Select(created), skipped })
+    Ok(EditBatch { label: "Duplicate", message: format!("Duplicated {}", created.len()), ops, after: SelectionAfter::Select(created), skipped, elsewhere: Vec::new() })
 }
 
 /// Whether any placement of the document names object name `name`.
@@ -787,7 +958,7 @@ fn build_paste(env: &EditEnv<'_>, at: Option<RealPoint3d>) -> Result<EditBatch, 
         return Err(if skipped.is_empty() { "the clipboard is empty".to_owned() } else { skipped.join("; ") });
     }
     ops.pending.extend(ids.salt_edits());
-    Ok(EditBatch { label: "Paste", message: format!("Pasted {}", created.len()), ops, after: SelectionAfter::Select(created), skipped })
+    Ok(EditBatch { label: "Paste", message: format!("Pasted {}", created.len()), ops, after: SelectionAfter::Select(created), skipped, elsewhere: Vec::new() })
 }
 
 // --- Transform copy, rename ---------------------------------------------------
@@ -892,7 +1063,7 @@ fn build_rename(env: &EditEnv<'_>, targets: &[SubjectRef], scheme: &RenameScheme
     if ops.is_empty() {
         return Err(skipped.join("; "));
     }
-    Ok(EditBatch { label: "Rename objects", message: format!("Renamed {} objects", here.len()), ops, after: SelectionAfter::Keep, skipped })
+    Ok(EditBatch { label: "Rename objects", message: format!("Renamed {} objects", here.len()), ops, after: SelectionAfter::Keep, skipped, elsewhere: Vec::new() })
 }
 
 // --- Scenario commands ----------------------------------------------------------
@@ -931,7 +1102,7 @@ fn build_drop_at_markers(env: &EditEnv<'_>, kind: ObjectType, palette_index: u16
     ops.pending.extend(ids.salt_edits());
     ops.block_ops.push(BlockOp { path: paths.block.to_owned(), kind: BlockOpKind::Paste { at: len, elements: Arc::from(elements) } });
     let created: Vec<SubjectRef> = (0..n).map(|k| SubjectRef::Placement { source: SubjectSource::Scenario, kind, block_index: (len + k) as u32 }).collect();
-    Ok(EditBatch { label: "Drop objects", message: format!("Dropped {n} objects at markers"), ops, after: SelectionAfter::Select(created), skipped: Vec::new() })
+    Ok(EditBatch { label: "Drop objects", message: format!("Dropped {n} objects at markers"), ops, after: SelectionAfter::Select(created), skipped: Vec::new(), elsewhere: Vec::new() })
 }
 
 /// A rotation matrix (rows) turning `angle` radians about unit `axis`.
@@ -1087,6 +1258,7 @@ fn build_duplicate_between_bsps(env: &EditEnv<'_>, from: u8, to: u8) -> Result<E
         ops,
         after: SelectionAfter::Select(created),
         skipped: Vec::new(),
+        elsewhere: Vec::new(),
     })
 }
 
@@ -1263,7 +1435,14 @@ pub fn take_commands(events: &mut Vec<egui::Event>, game: Option<GameId>) -> Vec
 enum Pending {
     Action(EditAction),
     Command(EditCommand),
+    /// An action waiting, since `since` (seconds, egui's clock), for the
+    /// merged tags it writes into to be read ([`documents_missing`]).
+    Waiting { action: EditAction, since: f64 },
 }
+
+/// How long an action waits for the merged tags it writes into to be read
+/// before it runs without them (and refuses their part).
+const DOCUMENT_WAIT_SECONDS: f64 = 20.0;
 
 #[derive(Debug, Clone, Default)]
 struct EditQueue(VecDeque<Pending>);
@@ -1272,6 +1451,25 @@ struct EditQueue(VecDeque<Pending>);
 pub fn request(ctx: &egui::Context, tab_key: &str, action: EditAction) {
     with_tab_state::<EditQueue, _>(ctx, tab_key, |q| q.0.push_back(Pending::Action(action)));
     ctx.request_repaint();
+}
+
+/// Whether `tab_key` has an action or command waiting for a flush (a
+/// drag's preview stays while its commit does).
+pub fn has_pending(ctx: &egui::Context, tab_key: &str) -> bool {
+    with_tab_state::<EditQueue, _>(ctx, tab_key, |q| !q.0.is_empty())
+}
+
+/// The actions waiting in `tab_key`'s queue, taken out of it (tests).
+#[cfg(test)]
+pub fn take_queued_actions(ctx: &egui::Context, tab_key: &str) -> Vec<EditAction> {
+    with_tab_state::<EditQueue, _>(ctx, tab_key, |q| {
+        q.0.drain(..)
+            .filter_map(|pending| match pending {
+                Pending::Action(action) | Pending::Waiting { action, .. } => Some(action),
+                Pending::Command(_) => None,
+            })
+            .collect()
+    })
 }
 
 /// Queue `command` for `tab_key`'s next flush.
@@ -1396,12 +1594,35 @@ pub fn flush(cx: &mut CardCx<'_, '_>) {
         cx.ctx.request_repaint();
     }
     match next {
-        Some(Pending::Action(action)) => {
-            let _ = run(cx, &action);
-        }
+        Some(Pending::Action(action)) => run_or_wait(cx, action, None),
+        Some(Pending::Waiting { action, since }) => run_or_wait(cx, action, Some(since)),
         Some(Pending::Command(command)) => run_command(cx, command),
         None => {}
     }
+}
+
+/// Run `action`, unless it writes into merged tags (resource tags) not open
+/// yet: those are asked for once (held for the tab, as the Material Editor
+/// holds its shader) and the action waits at the front of the queue for
+/// them, up to [`DOCUMENT_WAIT_SECONDS`], then runs and refuses what is
+/// still not open. `since`: when it started waiting.
+fn run_or_wait(cx: &mut CardCx<'_, '_>, action: EditAction, since: Option<f64>) {
+    let now = cx.ctx.input(|input| input.time);
+    let missing = match (cx.game, cx.edit.as_deref()) {
+        (Some(game), Some(edit)) => documents_missing(edit.open_tags, cx.loaded.as_deref(), game, &action),
+        _ => Vec::new(),
+    };
+    if !missing.is_empty() && since.is_none_or(|since| now - since < DOCUMENT_WAIT_SECONDS) {
+        if since.is_none()
+            && let Some(edit) = cx.edit.as_deref_mut()
+        {
+            edit.out.hold_documents.extend(missing);
+        }
+        cx.tab_state::<EditQueue, _>(|q| q.0.push_front(Pending::Waiting { action, since: since.unwrap_or(now) }));
+        cx.ctx.request_repaint();
+        return;
+    }
+    let _ = run(cx, &action);
 }
 
 /// Run `command` on the tab's selection now.
@@ -1477,7 +1698,7 @@ pub fn why_refused(cx: &CardCx<'_, '_>, subjects: &[SubjectRef], structural: boo
     }
     let game = cx.game?;
     let merged = merged_names(cx.loaded.as_deref());
-    let env = EditEnv { tag: cx.tag, game, structure_locked: None, merged: &merged, document_id: 0, clipboard: None, copied: None, markers: &[], scenario_path: "" };
+    let env = EditEnv { tag: cx.tag, game, structure_locked: None, merged: &merged, document_id: 0, clipboard: None, copied: None, markers: &[], scenario_path: "", merged_docs: &[] };
     let (here, skipped) = partition(&env, subjects);
     (!subjects.is_empty() && here.is_empty()).then(|| skipped.join("; "))
 }
@@ -1496,6 +1717,8 @@ pub fn run(cx: &mut CardCx<'_, '_>, action: &EditAction) -> Result<(), String> {
     let markers = markers_of(cx.loaded.as_deref());
     let merged = merged_names(cx.loaded.as_deref());
     let scenario_path = cx.loaded.as_ref().map_or_else(String::new, |l| l.level.scenario.path.clone());
+    let open = cx.edit.as_deref().and_then(|edit| edit.open_tags);
+    let merged_docs = merged_documents(open, cx.loaded.as_deref());
     let env = EditEnv {
         tag: cx.tag,
         game,
@@ -1506,6 +1729,7 @@ pub fn run(cx: &mut CardCx<'_, '_>, action: &EditAction) -> Result<(), String> {
         copied,
         markers: &markers,
         scenario_path: &scenario_path,
+        merged_docs: &merged_docs,
     };
     let batch = match build(&env, action) {
         Ok(batch) => batch,
@@ -1529,19 +1753,22 @@ fn refuse(cx: &CardCx<'_, '_>, label: &str, why: String) -> Result<(), String> {
 
 /// Queue `ops` as one labelled undo step (P3-E's multi-select edits).
 pub fn submit_ops(cx: &mut CardCx<'_, '_>, label: &'static str, ops: DeferredOps) -> Result<(), String> {
-    submit(cx, EditBatch { label, message: String::new(), ops, after: SelectionAfter::Keep, skipped: Vec::new() })
+    submit(cx, EditBatch { label, message: String::new(), ops, after: SelectionAfter::Keep, skipped: Vec::new(), elsewhere: Vec::new() })
 }
 
 /// Hand `batch` to the pane (`EditOutputs::labelled_steps`, applied after
 /// the draw with `UndoStep::Own`) and move the selection as it says.
 fn submit(cx: &mut CardCx<'_, '_>, batch: EditBatch) -> Result<(), String> {
-    let EditBatch { label, message, ops, after, skipped } = batch;
+    let EditBatch { label, message, ops, after, skipped, elsewhere } = batch;
     let queued = match cx.edit.as_deref_mut() {
         None => Err("the tab has no editor".to_owned()),
         Some(edit) if !edit.editable => Err("the kit is read-only".to_owned()),
         Some(edit) => {
             if !ops.is_empty() {
                 edit.out.labelled_steps.push((label, ops));
+            }
+            for (tag_key, opened_at, ops) in elsewhere {
+                edit.out.labelled_steps_elsewhere.push(ElsewhereStep { tag_key, opened_at, label, ops });
             }
             Ok(())
         }
@@ -1714,7 +1941,7 @@ mod tests {
     }
 
     fn env<'a>(tag: &'a TagFile, merged: &'a [String]) -> EditEnv<'a> {
-        EditEnv { tag, game: GAME, structure_locked: None, merged, document_id: 1, clipboard: None, copied: None, markers: &[], scenario_path: "levels\\test\\test" }
+        EditEnv { tag, game: GAME, structure_locked: None, merged, document_id: 1, clipboard: None, copied: None, markers: &[], scenario_path: "levels\\test\\test", merged_docs: &[] }
     }
 
     /// Apply a batch as the pane does: index targets loaded, one call, the
@@ -1759,7 +1986,7 @@ mod tests {
         let mut ops = DeferredOps::default();
         ops.block_ops.push(BlockOp { path: "scenery".to_owned(), kind: BlockOpKind::Delete(2) });
         ops.block_ops.push(BlockOp { path: "scenery".to_owned(), kind: BlockOpKind::Delete(5) });
-        apply(&mut wrong, EditBatch { label: "x", message: String::new(), ops, after: SelectionAfter::Keep, skipped: Vec::new() });
+        apply(&mut wrong, EditBatch { label: "x", message: String::new(), ops, after: SelectionAfter::Keep, skipped: Vec::new(), elsewhere: Vec::new() });
         assert_ne!(xs(wrong.tag()), [0.0, 1.0, 3.0, 4.0]);
     }
 
@@ -1949,6 +2176,18 @@ mod tests {
         assert_eq!(value_at(doc.tag(), "scenery[1]/name").as_ref().and_then(index_value), Some(1));
     }
 
+    /// An empty transform session is "nothing changed", not "nothing is
+    /// selected" (a scale of a stored 0 used to arrive as one). Control: a
+    /// session with a change builds.
+    #[test]
+    fn an_empty_session_says_nothing_changed() {
+        let tag = six_scenery();
+        let empty = build(&env(&tag, &[]), &EditAction::SetTransforms { label: "Scale objects", edits: Vec::new() });
+        assert_eq!(empty.err().as_deref(), Some("nothing changed"));
+        let edits = vec![TransformEdit { subject: scenery(1), position: None, orientation: None, scale: Some(1.5) }];
+        assert!(build(&env(&tag, &[]), &EditAction::SetTransforms { label: "Scale objects", edits }).is_ok(), "control: a change builds");
+    }
+
     /// The edit shortcuts: Delete and Backspace delete, Cmd/Ctrl+Shift+D
     /// duplicates, Cmd/Ctrl+D is Drop objects only in CE and H2; none takes
     /// a camera chord. A copy event and its key make one command.
@@ -1974,5 +2213,315 @@ mod tests {
         ];
         assert_eq!(take_commands(&mut events, Some(GAME)), [EditCommand::Copy]);
         assert_eq!(events.len(), 1, "the camera's W stays");
+    }
+
+    /// F15, the user's report: "the object move/rotate/scale tools don't
+    /// actually apply … as soon as you release the mouse button the object
+    /// resets". In every game but CE and Halo 4's multiplayer maps the
+    /// placements live in the scenario's resource tags, and the commit was
+    /// refused ("lives in …; open it to edit"), so the preview dropped back.
+    /// Against each family's kit level: the gizmo's commit (its own session
+    /// edits) is written into the tag that holds the placement, the view's
+    /// patch reads the written values and draws its instances there, and
+    /// undo restores both; scale is written where placements have one.
+    /// Controls: the same commit with the resource tag not open is refused
+    /// by name (the old behaviour), and a cancelled drag leaves the document
+    /// and the view as they were.
+    mod kits {
+        use super::*;
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::scenario::scenario::Placement;
+        use blam_sim::scenario::scenario_edit::{edit_tag_of, read_placement_transform};
+        use blam_sim::scenario::scenario_zone_state::Level;
+        use blam_sim::tag_files::TagProvider;
+
+        use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
+        use crate::app::model_preview::next::editor::sync::{LiveSync, SyncResponse};
+        use crate::app::model_preview::next::effects::scenery::placement_transform_of;
+        use crate::app::model_preview::next::host::gizmo;
+        use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
+        use crate::app::model_preview::next::level::object_patch::PlacementPose;
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use crate::core::document::journal::StepState;
+
+        const RESOURCE_KEY: &str = "file:resource";
+
+        fn near(a: &[f32; 12], b: &[f32; 12]) -> bool {
+            a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1e-3)
+        }
+
+        /// Where `placement` is written: its tag and that tag's role, when
+        /// it has paths there.
+        fn target(level: &Level, game: GameId, placement: &Placement) -> Option<(EditTag, TagRole)> {
+            let tag = edit_tag_of(placement.source, &level.scenario.merges)?;
+            let role = role_of(&tag)?;
+            subject_paths(game, SubjectBlockId::Object(placement.kind), role)?;
+            Some((tag, role))
+        }
+
+        /// The scenario document, and the resource document if the edit
+        /// target is one (`(merge index, group, path, document)`).
+        struct Documents {
+            scenario: TagDocument,
+            resource: Option<(u16, String, String, TagDocument)>,
+        }
+
+        impl Documents {
+            fn merged(&self) -> Vec<MergedDocument<'_>> {
+                self.resource
+                    .iter()
+                    .map(|(source, group, path, doc)| MergedDocument {
+                        source: *source,
+                        group: group.clone(),
+                        path: path.clone(),
+                        key: RESOURCE_KEY.to_owned(),
+                        tag: doc.tag(),
+                        revision: (doc.id, doc.dirty.revision()),
+                        layout: doc.layout_stamp(),
+                    })
+                    .collect()
+            }
+
+            fn stamp(&self) -> (u64, u64) {
+                level_stamp((self.scenario.id, self.scenario.dirty.revision()), &self.merged())
+            }
+
+            fn target(&mut self) -> &mut TagDocument {
+                match &mut self.resource {
+                    Some((_, _, _, doc)) => doc,
+                    None => &mut self.scenario,
+                }
+            }
+
+            fn provider(&self, tags: &std::path::Path, game: GameId, definitions: &std::path::Path, scenario: &str) -> Box<dyn TagProvider> {
+                let mut provider = SourceProvider::loose(tags, game, definitions).with_document("scenario", scenario, self.scenario.tag().clone());
+                for (group, path, tag) in load_documents(&self.merged()) {
+                    provider = provider.with_document(&group, &path, tag);
+                }
+                Box::new(provider)
+            }
+        }
+
+        fn commit(game: GameId, var: &str, scenario: &'static str) {
+            let tags = crate::core::test_kits::kit_tags(game);
+            let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+            if !file.exists() {
+                crate::core::test_kits::skip_missing(var, &file);
+                return;
+            }
+            let definitions = locate_definitions_root();
+            let read = |group: &str, path: &str| {
+                SourceProvider::loose(&tags, game, &definitions).read_tag(group, path).unwrap_or_else(|e| panic!("{path}.{group} reads: {e:?}"))
+            };
+            let original = read("scenario", scenario);
+            let request = LevelRequest {
+                tags_root: tags.clone(),
+                game,
+                definitions_root: definitions.clone(),
+                scenario: scenario.to_owned(),
+                document: Some(original.clone()),
+                selection: None,
+            };
+            let loaded = load_level(request).unwrap_or_else(|e| panic!("{scenario} loads: {e}"));
+            let level = &loaded.level;
+            let base = &loaded.scene.scene;
+            let index = PlacementIndex::build(level, &loaded.scene);
+            let placements = &level.scenario.placements;
+
+            // A root placement with no children, drawn at its placement
+            // matrix, whose tag has paths for it; the first one held by a
+            // resource tag when the level has any.
+            let candidate = |p: u32| {
+                let placement = &placements[p as usize];
+                let subject = SubjectRef::of_placement(placement);
+                target(level, game, placement).is_some()
+                    && placement.parent.is_none()
+                    && row(game, SubjectBlockId::Object(placement.kind)).is_some_and(|r| r.position.is_some())
+                    && !placements.iter().any(|q| q.parent.as_ref().is_some_and(|r| Some(r.name) == placement.name))
+                    && index.instances_of(&subject).iter().any(|&i| near(&base.instances[i as usize].transform, &placement_transform_of(game, placement)))
+            };
+            let drawn: Vec<u32> = level.objects.iter().map(|o| o.placement).filter(|&p| candidate(p)).collect();
+            let chosen = drawn
+                .iter()
+                .copied()
+                .find(|&p| matches!(placements[p as usize].source, blam_sim::scenario::scenario::PlacementSource::Merged(_)))
+                .or_else(|| drawn.first().copied())
+                .unwrap_or_else(|| panic!("{scenario}: no root placement to move"));
+            let placement = &placements[chosen as usize];
+            let subject = SubjectRef::of_placement(placement);
+            let (tag, role) = target(level, game, placement).expect("a target");
+            let mut docs = Documents { scenario: TagDocument::clean(original.clone()), resource: None };
+            if let (EditTag::Merged { group, path }, SubjectSource::Merged(m)) = (&tag, subject.source().expect("an element")) {
+                docs.resource = Some((m, group.clone(), path.clone(), TagDocument::clean(read(group, path))));
+            }
+            println!("{scenario}: moving {} in {tag:?}", subject.label());
+            let merged_names: Vec<String> = level.scenario.merges.sources.iter().map(|s| format!("{}.{}", s.path, s.group)).collect();
+            let creation = CreationOptions::default();
+            let mut live = LiveSync::default();
+            live.load_started(Some(docs.stamp()));
+            live.adopt(loaded.id);
+
+            // The gizmo's commit, as its release builds it: two units along
+            // x and half a radian of yaw.
+            let before = gizmo::pose_transform(level.scenario.family, live.pose_of(&loaded, &subject).expect("a pose"));
+            let mut after = before;
+            after.position[0] += 2.0;
+            after.rotation = before.rotation.map(|r| RealEulerAngles3d { yaw: r.yaw + 0.5, ..r });
+            let session = gizmo::session_edits(&[gizmo::TransformEdit { subject, before, after }]);
+            let action = EditAction::SetTransforms { label: "Move objects", edits: session.clone() };
+            let build_with = |docs: &Documents, merged: &[MergedDocument<'_>]| {
+                let env = EditEnv {
+                    tag: docs.scenario.tag(),
+                    game,
+                    structure_locked: None,
+                    merged: &merged_names,
+                    document_id: docs.scenario.id,
+                    clipboard: None,
+                    copied: None,
+                    markers: &[],
+                    scenario_path: scenario,
+                    merged_docs: merged,
+                };
+                build(&env, &action)
+            };
+
+            // Control: the resource tag not open refuses the commit by name.
+            if docs.resource.is_some() {
+                let refused = build_with(&docs, &[]).err().expect("refused without its tag");
+                assert!(refused.contains("could not be opened"), "{scenario}: {refused}");
+                let open = documents_missing(None, Some(&loaded), game, &action);
+                assert_eq!(open.len(), 1, "{scenario}: the commit asks for its resource tag: {open:?}");
+            } else {
+                assert!(documents_missing(None, Some(&loaded), game, &action).is_empty(), "{scenario}: a scenario placement needs no other tag");
+            }
+
+            // The commit lands in the tag that holds the placement.
+            let batch = build_with(&docs, &docs.merged()).unwrap_or_else(|why| panic!("{scenario}: {why}"));
+            let ops = match &docs.resource {
+                Some(_) => {
+                    assert!(batch.ops.is_empty(), "{scenario}: nothing goes to the scenario");
+                    let [(key, _, ops)] = <[_; 1]>::try_from(batch.elsewhere).unwrap_or_else(|e| panic!("{scenario}: one other document, not {}", e.len()));
+                    assert_eq!(key, RESOURCE_KEY);
+                    ops
+                }
+                None => {
+                    assert!(batch.elsewhere.is_empty(), "{scenario}: no other document");
+                    batch.ops
+                }
+            };
+            let applied = apply_deferred_ops(docs.target(), ops, "Move objects", Some(game));
+            assert!(applied.outcomes.iter().all(|o| o.result.is_ok()), "{scenario}: {:?}", applied.status);
+            let paths = placement_paths(docs.target().tag().root().definition(), game, placement.kind, role).expect("its paths");
+            let written = read_placement_transform(docs.target().tag().root(), &paths, placement.block_index).expect("reads back");
+            assert!((written.position.x - after.position[0]).abs() < 1e-4 && (written.position.y - after.position[1]).abs() < 1e-4, "{scenario}: the position field: {:?}", written.position);
+            let turned = after.rotation.expect("a rotation");
+            assert!((written.rotation.yaw - turned.yaw).abs() < 1e-4 && (written.rotation.pitch - turned.pitch).abs() < 1e-4, "{scenario}: the rotation field: {:?}", written.rotation);
+
+            // The view follows: a transform patch, its instances at the written values.
+            let stamp = docs.stamp();
+            let response = live.sync(&loaded, stamp, &creation, || Some(docs.provider(&tags, game, &definitions, scenario)), None);
+            assert_eq!(response, SyncResponse::Patched { subjects: 1 }, "{scenario}: the move patches the view");
+            let patch = Arc::clone(live.patch(&loaded).expect("a patch"));
+            let moved = &patch.placements[chosen as usize];
+            assert_eq!((moved.position, moved.rotation), (written.position, written.rotation), "{scenario}: the view reads the written fields");
+            let mut roots = 0;
+            for &i in index.instances_of(&subject) {
+                if near(&base.instances[i as usize].transform, &placement_transform_of(game, placement)) {
+                    assert!(near(&patch.scene.instances[i as usize].transform, &placement_transform_of(game, moved)), "{scenario}: instance {i} sits at the written transform");
+                    roots += 1;
+                }
+            }
+            assert!(roots > 0, "{scenario}: its root instances moved");
+            assert_eq!(live.pose_of(&loaded, &subject), Some(PlacementPose::of(moved)), "{scenario}: the next drag starts from the written pose");
+            // The next frame keeps it.
+            assert_eq!(live.sync(&loaded, stamp, &creation, || Some(docs.provider(&tags, game, &definitions, scenario)), None), SyncResponse::Unchanged);
+            assert!(live.frame_scene(&loaded).is_some(), "{scenario}: the patched scene draws");
+
+            // Undo restores the field and the view.
+            let doc = docs.target();
+            doc.journal.end_edit_window();
+            let (state, _) = doc.journal_undo().expect("an undo step");
+            let StepState::Tag(restored) = state else { panic!("held as a tag") };
+            // As the app's undo installs it (`install_restored_tag`): the
+            // revision moves, and with it the view's stamp.
+            doc.replace_shared(restored);
+            doc.dirty.touch();
+            doc.note_layout_change();
+            let back = read_placement_transform(docs.target().tag().root(), &paths, placement.block_index).expect("reads back");
+            assert_eq!((back.position, back.rotation), (placement.position, placement.rotation), "{scenario}: undo restores the fields");
+            let response = live.sync(&loaded, docs.stamp(), &creation, || Some(docs.provider(&tags, game, &definitions, scenario)), None);
+            assert_eq!(response, SyncResponse::Patched { subjects: 0 }, "{scenario}: undo patches back");
+            assert!(live.frame_scene(&loaded).is_none(), "{scenario}: the level's own scene draws again");
+
+            // Control: a cancelled drag (the panel's `GizmoOutput::Cancel`)
+            // drops its preview and leaves the document and the view alone.
+            let revision = docs.target().dirty.revision();
+            let mut previewed = gizmo::pose(&after).expect("a pose");
+            previewed.position[2] += 1.0;
+            live.set_override(subject, previewed);
+            assert!(live.frame_scene(&loaded).is_some(), "the drag previews");
+            live.clear_overrides();
+            assert!(live.frame_scene(&loaded).is_none(), "{scenario}: Esc drops the preview");
+            assert_eq!(docs.target().dirty.revision(), revision, "{scenario}: and writes nothing");
+            assert_eq!(live.sync(&loaded, docs.stamp(), &creation, || Some(docs.provider(&tags, game, &definitions, scenario)), None), SyncResponse::Unchanged);
+
+            // Scale (every family but CE's): the field takes the new value.
+            if let Some(scale) = before.scale {
+                // The scale drag's own rule (`gizmo::scaled`): half again on
+                // what the game draws, so a stored 0 (drawn as 1) becomes 1.5.
+                let bigger = gizmo::scaled(&before, 1.5);
+                let wanted = if scale > 0.0 { scale * 1.5 } else { 1.5 };
+                assert_eq!(bigger.scale, Some(wanted), "{scenario}: stored {scale}");
+                let session = gizmo::session_edits(&[gizmo::TransformEdit { subject, before, after: bigger }]);
+                let env = EditEnv {
+                    tag: docs.scenario.tag(),
+                    game,
+                    structure_locked: None,
+                    merged: &merged_names,
+                    document_id: docs.scenario.id,
+                    clipboard: None,
+                    copied: None,
+                    markers: &[],
+                    scenario_path: scenario,
+                    merged_docs: &docs.merged(),
+                };
+                let batch = build(&env, &EditAction::SetTransforms { label: "Scale objects", edits: session }).unwrap_or_else(|why| panic!("{scenario}: {why}"));
+                let ops = batch.elsewhere.into_iter().next().map_or(batch.ops, |(_, _, ops)| ops);
+                let applied = apply_deferred_ops(docs.target(), ops, "Scale objects", Some(game));
+                assert!(applied.outcomes.iter().all(|o| o.result.is_ok()), "{scenario}: {:?}", applied.status);
+                let scaled = read_placement_transform(docs.target().tag().root(), &paths, placement.block_index).expect("reads back");
+                assert!(scaled.scale.is_some_and(|s| (s - wanted).abs() < 1e-5), "{scenario}: the scale field {:?}, wanted {wanted}", scaled.scale);
+            }
+        }
+
+        #[test]
+        fn a10_drag_commits() {
+            commit(GameId::HaloCe, "BLAM_TEST_HCEEK", "levels\\a10\\a10");
+        }
+
+        #[test]
+        fn high_charity_drag_commits() {
+            commit(GameId::Halo2, "BLAM_TEST_H2EK", "scenarios\\solo\\07a_highcharity\\07a_highcharity");
+        }
+
+        #[test]
+        fn guardian_drag_commits() {
+            commit(GameId::Halo3, "BLAM_TEST_H3EK", "levels\\multi\\guardian\\guardian");
+        }
+
+        #[test]
+        fn sc100_drag_commits() {
+            commit(GameId::Halo3Odst, "BLAM_TEST_ODSTEK", "levels\\atlas\\sc100\\sc100");
+        }
+
+        #[test]
+        fn m60_drag_commits() {
+            commit(GameId::HaloReach, "BLAM_TEST_HREK", "levels\\solo\\m60\\m60");
+        }
+
+        #[test]
+        fn warhouse_drag_commits() {
+            commit(GameId::Halo4, "BLAM_TEST_H4EK", "levels\\multi\\ca_warhouse\\ca_warhouse");
+        }
     }
 }

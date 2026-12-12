@@ -534,6 +534,7 @@ impl SpritePass<'_> {
                 time: frame.time,
                 onset,
                 stops,
+                diffuse: [0.0; 3],
             },
         );
         if drawn.is_empty() {

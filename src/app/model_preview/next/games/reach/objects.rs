@@ -28,7 +28,7 @@ use blam_tags::render_method::RenderMethod;
 use super::materials::{NodeMaps, ReachMaterial, reach_skinned_layout};
 use super::object_frame::{reach_skinned_vertices, split_by_node_maps};
 use super::shaders::ReachShaders;
-use crate::app::model_preview::data::{ModelPreviewLayer, RenderModelPreview, RenderModelPreviewMaterial};
+use crate::app::model_preview::data::{ModelPreviewLayer, RenderModelPreview, RenderModelPreviewMaterial, RenderModelPreviewVertex};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, Halo3ObjectModel, Halo3SingleObject};
@@ -181,6 +181,9 @@ pub struct ReachObjectMeshes<'a> {
     materials: HashMap<String, Option<Built>>,
     /// Each split mesh part's node map, by (scene mesh, part).
     maps: NodeMaps,
+    /// Whether a part of each built shader takes a shield (`draws_shield`
+    /// of its render method's flags), by shader path.
+    takes_shield: HashMap<String, bool>,
     pub notes: Vec<String>,
     resolve_reader: TagReader,
     resolve_caches: crate::app::model_preview::materials::ResolveCaches,
@@ -196,6 +199,7 @@ impl<'a> ReachObjectMeshes<'a> {
             models: HashMap::new(),
             materials: HashMap::new(),
             maps: NodeMaps::new(),
+            takes_shield: HashMap::new(),
             notes: Vec::new(),
             resolve_reader: TagReader::with_game_shaders(source, true),
             resolve_caches: crate::app::model_preview::materials::resolve_caches(source),
@@ -205,7 +209,13 @@ impl<'a> ReachObjectMeshes<'a> {
     /// `model` under `regions` into `scene`: its mesh and any material not
     /// yet built, with its node frame (identity: object space).
     pub fn build(&mut self, scene: &mut Scene, model: &Halo3ObjectModel, regions: &RegionMask) -> Vec<(MeshId, [f32; 12])> {
-        match self.try_build(scene, model, regions) {
+        self.build_posed(scene, model, regions, None)
+    }
+
+    /// [`Self::build`] with the vertices posed by `pose` (skinning rows,
+    /// object space; `halo3::objects::pose_preview_vertices`).
+    pub fn build_posed(&mut self, scene: &mut Scene, model: &Halo3ObjectModel, regions: &RegionMask, pose: Option<&[[f32; 4]]>) -> Vec<(MeshId, [f32; 12])> {
+        match self.try_build(scene, model, regions, pose) {
             Ok(meshes) => meshes,
             Err(why) => {
                 self.notes.push(format!("{}: {why}", model.render_model));
@@ -282,14 +292,20 @@ impl<'a> ReachObjectMeshes<'a> {
         let subset: Vec<RenderModelPreviewMaterial> = fresh.iter().map(|&index| preview.materials[index].clone()).collect();
         let textures = crate::app::model_preview::materials::resolve_model_textures_with(&self.resolve_reader, &mut self.resolve_caches, &subset);
         let reader = TagReader::new(self.source);
-        for (material, resolved) in subset.iter().zip(&textures) {
+        // Each method read once, then the passes `ReachMaterial::new` asks
+        // for translated ahead on several threads (LOAD-PERF F).
+        let methods: Vec<Result<RenderMethod, String>> = subset.iter().map(|material| read_method(&reader, material)).collect();
+        self.prewarm(&methods, &textures);
+        for ((material, resolved), method) in subset.iter().zip(&textures).zip(methods) {
+            let takes = resolved.gen3.as_ref().is_some_and(|gen3| crate::app::model_preview::gen3::shield::draws_shield(resolved.shield_only, resolved.never_shield, gen3.decal));
+            self.takes_shield.insert(material.shader_path.clone(), takes);
             let (shaders, depth) = (&mut *self.shaders, self.depth);
             let made = resolved
                 .gen3
                 .clone()
                 .ok_or_else(|| "no gen3 shader".to_owned())
                 .and_then(|gen3| {
-                    read_method(&reader, material).and_then(|method| {
+                    method.and_then(|method| {
                         let dynamic = super::materials::reach_dynamic_cubemaps(&reader, &method);
                         ReachMaterial::new(shaders, &method, gen3, depth, false).map(|made| made.with_dynamic_cubemaps(dynamic))
                     })
@@ -310,9 +326,45 @@ impl<'a> ReachObjectMeshes<'a> {
         }
     }
 
-    fn try_build(&mut self, scene: &mut Scene, model: &Halo3ObjectModel, regions: &RegionMask) -> Result<Vec<(MeshId, [f32; 12])>, String> {
+    /// The passes [`ReachMaterial::new`] will ask for each of `methods`
+    /// (with its resolve in `textures`), translated ahead into the load's
+    /// memo (LOAD-PERF F): its entries on the skinned vertex, with its
+    /// sampler states. Changes nothing it gets; outside a load's memo,
+    /// nothing runs.
+    fn prewarm(&mut self, methods: &[Result<RenderMethod, String>], textures: &[crate::app::model_preview::materials::MaterialTextures]) {
+        use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
+        if crate::app::model_preview::common::program_memo::current().is_none() {
+            return;
+        }
+        let mut passes = Vec::new();
+        for (method, resolved) in methods.iter().zip(textures) {
+            let (Ok(method), Some(gen3)) = (method, resolved.gen3.as_ref()) else { continue };
+            let Some(definition) = self.shaders.definition(&method.definition_path) else { continue };
+            let wanted = if definition.is_decal() {
+                super::materials::decal_entries(&definition.entry_points, gen3.after_lighting)
+            } else {
+                super::materials::reach_entries(&definition.entry_points, gen3.blend)
+            };
+            let options: Vec<usize> = method.options.iter().map(|option| (*option).max(0) as usize).collect();
+            let groups = crate::app::model_preview::next::games::halo3::materials::sampler_groups(gen3);
+            let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
+            let vertex = super::materials::ReachVertexSpec::skinned().vertex;
+            for (_, entry) in wanted.unwrap_or_default() {
+                passes.extend(Halo3Shaders::prewarm_pass(&definition, &options, entry, vertex, &states));
+            }
+        }
+        crate::app::model_preview::gen3::shaders::prewarm_passes(self.source, &passes);
+    }
+
+    fn try_build(&mut self, scene: &mut Scene, model: &Halo3ObjectModel, regions: &RegionMask, pose: Option<&[[f32; 4]]>) -> Result<Vec<(MeshId, [f32; 12])>, String> {
         let loaded = self.model(&model.render_model)?;
         let preview = &*loaded.preview;
+        let posed = pose.map(|rows| crate::app::model_preview::next::games::halo3::objects::pose_preview_vertices(&preview.vertices, rows));
+        let source_vertices = posed.as_deref().unwrap_or(&preview.vertices);
+        let (bounds_min, bounds_max) = match &posed {
+            Some(posed) => crate::app::model_preview::next::games::halo3::objects::preview_vertex_bounds(posed, (preview.bounds_min, preview.bounds_max)),
+            None => (preview.bounds_min, preview.bounds_max),
+        };
         // A region at its chosen permutation (the first where the mask says
         // nothing of it), none where it says none (B-5's rule).
         let drawn = |region: &str, permutation: &str| {
@@ -346,7 +398,7 @@ impl<'a> ReachObjectMeshes<'a> {
                 index_count: batch.index_count,
                 material: *id,
                 kind: if *blended { PartKind::Transparent } else { PartKind::Opaque },
-                sort: batch.sort_position.map(|place| SortPoint { position: place.point, farther: 0.0 }),
+                sort: batch.sort_position.map(|place| SortPoint { position: place.point, farther: 0.0, plane: None }),
             });
         }
         if parts.is_empty() {
@@ -354,14 +406,14 @@ impl<'a> ReachObjectMeshes<'a> {
         }
         let spare = slots.saturating_sub(1);
         let mesh = MeshId(scene.meshes.len() as u32);
-        let (vertices, indices, parts) = if names_past(preview, spare) {
-            let split = split_by_node_maps(&preview.vertices, &preview.indices, parts, spare)?;
+        let (vertices, indices, parts) = if names_past(source_vertices, spare) {
+            let split = split_by_node_maps(source_vertices, &preview.indices, parts, spare)?;
             for (part, map) in split.maps.into_iter().enumerate() {
                 self.maps.insert((mesh.0, part as u32), map);
             }
             (reach_skinned_vertices(&split.vertices, spare)?, split.indices, split.parts)
         } else {
-            (reach_skinned_vertices(&preview.vertices, spare)?, preview.indices.clone(), parts)
+            (reach_skinned_vertices(source_vertices, spare)?, preview.indices.clone(), parts)
         };
         scene.meshes.push(MeshEntry {
             desc: MeshDesc {
@@ -370,10 +422,67 @@ impl<'a> ReachObjectMeshes<'a> {
                 indices: Arc::from(indices),
                 parts,
                 streams: Vec::new(),
-                bounds: Aabb { min: preview.bounds_min, max: preview.bounds_max },
+                bounds: Aabb { min: bounds_min, max: bounds_max },
             },
         });
         Ok(vec![(mesh, IDENTITY_FRAME)])
+    }
+}
+
+/// What a level object's shield draws over (`s_render_shield_parts`): its
+/// model's vertices (posed as its mesh is) and indices, and the parts its
+/// region mask draws whose material takes the shield.
+pub struct ShieldSource {
+    pub vertices: Vec<RenderModelPreviewVertex>,
+    pub indices: Vec<u32>,
+    /// Index ranges (start, count) of the parts that take the shield.
+    pub parts: Vec<(u32, u32)>,
+    pub bounds: Aabb,
+}
+
+impl ReachObjectMeshes<'_> {
+    /// The shaders and depth convention its materials translate through,
+    /// which a level object's shield pass shares.
+    pub(in crate::app::model_preview) fn shaders(&mut self) -> (&mut ReachShaders, DepthConvention) {
+        (&mut *self.shaders, self.depth)
+    }
+
+    /// The shield's source on `model` under `regions` (posed by `pose`): the
+    /// render parts [`Self::build_posed`] draws, and the shield-only parts
+    /// it leaves out, whose shader takes a shield (`draws_shield`: only
+    /// for shields, or not refusing them and no decal). Builds the
+    /// materials it has not seen.
+    pub(in crate::app::model_preview) fn shield_source(&mut self, scene: &mut Scene, model: &Halo3ObjectModel, regions: &RegionMask, pose: Option<&[[f32; 4]]>) -> Result<ShieldSource, String> {
+        let loaded = self.model(&model.render_model)?;
+        let preview = &*loaded.preview;
+        let drawn = |region: &str, permutation: &str| {
+            let Some(at) = model.regions.iter().position(|(name, _)| name.eq_ignore_ascii_case(region)) else {
+                return false;
+            };
+            let chosen = match regions.permutations.get(at) {
+                Some(Some(index)) => usize::from(*index),
+                Some(None) => return false,
+                None => 0,
+            };
+            model.regions[at].1.get(chosen).is_some_and(|name| name.eq_ignore_ascii_case(permutation))
+        };
+        let batches: Vec<_> = preview.batches.iter().filter(|batch| matches!(batch.layer, ModelPreviewLayer::Render) && drawn(&batch.region_name, &batch.permutation_name)).collect();
+        let wanted: Vec<usize> = batches.iter().map(|batch| usize::from(batch.material_index)).collect();
+        self.build_materials(scene, preview, &wanted);
+        let parts = batches
+            .iter()
+            .filter(|batch| preview.materials.get(usize::from(batch.material_index)).is_some_and(|material| self.takes_shield.get(&material.shader_path).copied().unwrap_or(false)))
+            .map(|batch| (batch.index_start, batch.index_count))
+            .collect();
+        let vertices = match pose {
+            Some(rows) => crate::app::model_preview::next::games::halo3::objects::pose_preview_vertices(&preview.vertices, rows),
+            None => preview.vertices.clone(),
+        };
+        let (min, max) = match pose {
+            Some(_) => crate::app::model_preview::next::games::halo3::objects::preview_vertex_bounds(&vertices, (preview.bounds_min, preview.bounds_max)),
+            None => (preview.bounds_min, preview.bounds_max),
+        };
+        Ok(ShieldSource { vertices, indices: preview.indices.clone(), parts, bounds: Aabb { min, max } })
     }
 }
 
@@ -381,8 +490,8 @@ impl<'a> ReachObjectMeshes<'a> {
 const IDENTITY_FRAME: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
 
 /// Whether any vertex weights a node at or past `spare`.
-fn names_past(preview: &RenderModelPreview, spare: usize) -> bool {
-    preview.vertices.iter().any(|vertex| vertex.node_indices.iter().zip(vertex.node_weights).any(|(index, weight)| weight > 0.0 && index.max(0.0) as usize >= spare))
+fn names_past(vertices: &[RenderModelPreviewVertex], spare: usize) -> bool {
+    vertices.iter().any(|vertex| vertex.node_indices.iter().zip(vertex.node_weights).any(|(index, weight)| weight > 0.0 && index.max(0.0) as usize >= spare))
 }
 
 /// `material`'s render method as the GL preview translates it.

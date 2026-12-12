@@ -135,12 +135,15 @@ pub(in crate::app::model_preview) struct OpenEffect<'a> {
     pub(in crate::app::model_preview) times: Arc<EffectTimes>,
     /// `use parent position but world orientation`.
     pub(in crate::app::model_preview) world_oriented: bool,
+    /// Its game's scrubber deletes `disabled for debugging` events
+    /// (`super::times::effect_events`).
+    pub(in crate::app::model_preview) scrubbed: bool,
 }
 
 impl<'a> OpenEffect<'a> {
-    /// Its events, each with its index.
+    /// Its events as its game keeps them, each with its index.
     pub(in crate::app::model_preview) fn events(&self) -> impl Iterator<Item = (usize, TagStruct<'a>)> {
-        elements(self.root, "events").into_iter().enumerate()
+        super::times::effect_events(self.root, self.scrubbed).into_iter().enumerate()
     }
 
     /// The location an element's `field` names, if it names one.
@@ -163,9 +166,10 @@ pub(in crate::app::model_preview) fn for_each_attached_effect(
         let root = effect.root();
         let rules = reader.rules().particles;
         let baked = rules.bakes_event_durations;
-        let mut times = object_effect.times_of(root, baked);
+        let mut times = object_effect.times_of(root, baked, rules.scrubs_disabled);
         if rules.rolls_event_times {
-            times = times.rolled(root, super::times::effect_seed(root, &object_effect.path), baked);
+            let seed = super::times::effect_seed(root, &object_effect.path);
+            times = times.rolled_by(root, seed, baked, super::times::Scrub::of(&rules));
         }
         visit(&OpenEffect {
             effect: &object_effect,
@@ -173,6 +177,7 @@ pub(in crate::app::model_preview) fn for_each_attached_effect(
             locations: elements(root, "locations"),
             times: Arc::new(times),
             world_oriented: ObjectEffect::world_oriented(root),
+            scrubbed: rules.scrubs_disabled,
         });
     }
 }

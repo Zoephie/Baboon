@@ -93,6 +93,7 @@ impl ParticleField {
                     values,
                     view,
                     time,
+                    self.seen.as_deref().map(|planes| (planes, 0.0)),
                     &mut draws,
                 );
             }
@@ -102,12 +103,14 @@ impl ParticleField {
             return draws;
         };
         let (origin, axes) = location(system, bones);
+        let cull = self.seen.as_deref().map(|planes| (planes, self.bounds.get(index).copied().flatten().map_or(0.0, |(_, radius)| radius)));
         system.live_emitters_at(
             running,
             (origin, axes, onset, None),
             values,
             view,
             time,
+            cull,
             &mut draws,
         );
         draws
@@ -123,6 +126,7 @@ impl ParticleSystem {
         values: Option<&FunctionValues>,
         view: &ViewFrame,
         time: f32,
+        cull: super::sim::DrawCull<'_>,
         draws: &mut Vec<LiveEmitter>,
     ) {
         let system = self;
@@ -130,6 +134,11 @@ impl ParticleSystem {
         let location = system.location_state((origin, run), values, view.eye, time, onset);
         for (emitter, running) in system.emitters.iter().zip(running) {
             let (base, offset, turned) = system.emitter_space(emitter, running, (origin, axes), location);
+            // `submit` draws nothing of an emitter out of view.
+            let at = if system.world { super::sim::emitter_frame(emitter, origin, axes, &base).0 } else { offset };
+            if !super::sim::emitter_drawn(system, emitter, at, cull) {
+                continue;
+            }
             // `random u/v mirror` reads bit 0 of `256·random`.
             let mirror = |flip: bool| if flip { 1.5 / 256.0 } else { 0.5 / 256.0 };
             let mut live = Vec::with_capacity(running.particles.len());

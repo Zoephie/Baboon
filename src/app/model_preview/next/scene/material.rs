@@ -220,6 +220,16 @@ pub trait MaterialPasses: Send + Sync {
     fn sort_offset(&self) -> f32 {
         0.0
     }
+
+    /// Where the element sorts for `view` when the engine queues it each
+    /// view at a place and plane of its own (Halo 3's patchy fog,
+    /// `queue_patchy_fog`): that point, with offset 0, and that plane for the
+    /// plane split, in place of its part's sort point. `None` (the default):
+    /// the part's sort point.
+    fn view_sort(&self, view: &View) -> Option<([f32; 3], super::mesh::SortPlane)> {
+        let _ = view;
+        None
+    }
 }
 
 /// One storage buffer's contents, and the GPU buffer made from them the

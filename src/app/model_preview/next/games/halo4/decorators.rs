@@ -72,7 +72,8 @@
 //! performance throttles` (+1836), else the built-in 1.0; element 0 for one
 //! view; 0 draws no decorator), `f` =
 //! `rasterizer_camera_get_fov_pixel_linear_scale` (M `0x140849A30`) =
-//! `max(0.001, tan(vfov/2)·(1080/h + 1920/w, integer divisions)·0.5)`. A
+//! `max(0.001, tan(vfov/2)·(H/h + W/w, integer divisions)·0.5)`, `H`, `W`
+//! the backbuffer's size (1 and 1 for a whole-screen view). A
 //! block is culled past `(1 − early cull)(radius + S·end point3)` (end 0:
 //! never) from its sphere's centre ([`block_culled`]); its LOD is the first
 //! `n` with `S·end n` > that distance (`end 0` = 0 on LOD 0: LOD 0 whole),
@@ -267,12 +268,23 @@ pub fn decorator_sun(baked: Option<([f32; 3], [f32; 3])>) -> ([f32; 4], [f32; 4]
 
 /// `rasterizer_camera_get_fov_pixel_linear_scale` for `view` (module doc):
 /// the vertical fov from the projection (`1 / [1][1]` = tan(vfov/2)).
+/// The game's `1080` and `1920` are the backbuffer's height and width
+/// (MCC tag_test globals `0x14246EA74`, `n1280`: written at startup, 1080
+/// and 1920 by default), divided by the camera window's: a whole-screen
+/// view has 1 and 1 whatever the resolution, so the preview's view (the
+/// whole screen of its game) takes 1 and 1. Dividing the literals by the
+/// preview viewport's size gave 2 + 2 in a small panel (decorators gone at
+/// half their distance) and 0 + 0 on a large one.
 pub fn fov_pixel_linear_scale(view: &View) -> f32 {
     let tan_half = 1.0 / view.projection[1][1].max(1e-6);
-    let [w, h] = view.size.map(|side| side.max(1) as i32);
-    let sum = 1080 / h + 1920 / w;
+    let sum = WHOLE_SCREEN_WIDTH_RATIO + WHOLE_SCREEN_HEIGHT_RATIO;
     (tan_half * sum as f32 * 0.5).max(0.001)
 }
+
+/// Backbuffer over window width (an integer division) for a whole-screen view.
+pub const WHOLE_SCREEN_WIDTH_RATIO: i32 = 1;
+/// Backbuffer over window height for a whole-screen view.
+pub const WHOLE_SCREEN_HEIGHT_RATIO: i32 = 1;
 
 /// `S` (module doc) for throttle `t` and fov scale `f`.
 pub fn lod_scale(t: f32, f: f32) -> f32 {
@@ -789,16 +801,20 @@ pub(crate) fn translated_pass_by(
     group: &dyn Fn(&str) -> u32,
     label: &'static str,
 ) -> Result<(Vec<ShaderStage>, ShaderId, ShaderId, Arc<WgpuInterface>), String> {
-    let vertex_program = shaders.program(vertex_path)?;
-    let pixel_program = shaders.program(pixel_path)?;
-    let vs = pass_shader(&vertex_program, technique, passes.0, "vs").ok_or_else(|| format!("{vertex_path}: no vs in {technique:?}/{}", passes.0))?;
-    let ps = pass_shader(&pixel_program, technique, passes.1, "ps").ok_or_else(|| format!("{pixel_path}: no ps in {technique:?}/{}", passes.1))?;
-    let stages_with = |states: &[(&str, u32)]| -> Result<(crate::core::hlsl::emit::Translated, crate::core::hlsl::emit::Translated), String> {
+    // Both translations kept on disk between runs (TAG-LOAD step 3): the
+    // first learns the textures (`group` names their samplers), the second
+    // is the pass. Read back, neither shader is parsed.
+    let stages_with = |shaders: &mut H4Shaders, states: &[(&str, u32)]| -> Result<(crate::core::hlsl::emit::Translated, crate::core::hlsl::emit::Translated), String> {
+        let vertex_program = shaders.program(vertex_path)?;
+        let pixel_program = shaders.program(pixel_path)?;
+        let vs = pass_shader(&vertex_program, technique, passes.0, "vs").ok_or_else(|| format!("{vertex_path}: no vs in {technique:?}/{}", passes.0))?;
+        let ps = pass_shader(&pixel_program, technique, passes.1, "ps").ok_or_else(|| format!("{pixel_path}: no ps in {technique:?}/{}", passes.1))?;
         let vertex = translate(&vertex_program, &vs.function, Stage::Vertex, &TranslateOptions { arguments: &vs.arguments, integer_inputs, backend: Backend::Wgpu450, sampler_states: states })?;
         let pixel = translate(&pixel_program, &ps.function, Stage::Pixel, &TranslateOptions { arguments: &ps.arguments, integer_inputs, backend: Backend::Wgpu450, sampler_states: states })?;
         Ok((vertex, pixel))
     };
-    let (first_vertex, first_pixel) = stages_with(&[])?;
+    let what = format!("pass|{technique:?}|{passes:?}|{integer_inputs:?}");
+    let (first_vertex, first_pixel) = shaders.kept(&[vertex_path, pixel_path], &format!("{what}|[]"), |shaders| stages_with(shaders, &[]))?;
     let mut names: Vec<String> = first_vertex.textures.iter().chain(&first_pixel.textures).map(|(name, _)| name.clone()).collect();
     names.dedup();
     let owned: Vec<(String, u32)> = names.into_iter().map(|name| {
@@ -806,8 +822,10 @@ pub(crate) fn translated_pass_by(
         (name, id)
     }).collect();
     let states: Vec<(&str, u32)> = owned.iter().map(|(name, id)| (name.as_str(), *id)).collect();
-    let (vertex, pixel) = stages_with(&states)?;
-    let linked = link(&vertex, &pixel, &states)?;
+    let linked = shaders.kept(&[vertex_path, pixel_path], &format!("{what}|{states:?}|linked"), |shaders| {
+        let (vertex, pixel) = stages_with(shaders, &states)?;
+        link(&vertex, &pixel, &states)
+    })?;
     let make = |text: &str, kind: Stage| -> Result<ShaderStage, String> {
         let patched = patch_stage(text, kind, DepthConvention::Direct)?;
         Ok(ShaderStage { label, source: StageSource::Glsl { source: Arc::from(patched), fragment: kind == Stage::Pixel }, entry: "main".to_owned() })
@@ -1337,16 +1355,21 @@ mod tests {
         assert_eq!(lod_draw(0, None), None);
     }
 
-    /// `f` and `S`: a 1920×1080 view of 78° vertical fov gives tan(39°)
-    /// (both integer quotients 1); 1280×720 the same quotients (1 + 1); 800
-    /// wide and 600 high 1 + 2 (the control: a float division would differ).
+    /// `f` and `S`: a whole-screen view's backbuffer quotients are 1 and 1
+    /// at every size (the game divides the backbuffer's size, not 1080 and
+    /// 1920, by the window's), so 1920×1080, 1280×720 and an 800×600 panel
+    /// all give tan(vfov/2). The control: the old literal division gave the
+    /// 800×600 panel 1.5·tan, drawing its decorators at 2/3 the distance.
     #[test]
     fn the_fov_scale_divides_as_integers() {
         let view = |w, h| crate::app::model_preview::next::camera::FreeCamera { fov_y: 78f32.to_radians(), ..Default::default() }.view([w, h]);
         let t = 39f32.to_radians().tan();
         assert!((fov_pixel_linear_scale(&view(1920, 1080)) - t).abs() < 1e-4);
         assert!((fov_pixel_linear_scale(&view(1280, 720)) - t).abs() < 1e-4);
-        assert!((fov_pixel_linear_scale(&view(800, 600)) - 1.5 * t).abs() < 1e-4);
+        assert!((fov_pixel_linear_scale(&view(800, 600)) - t).abs() < 1e-4, "a small panel is still the whole screen");
+        assert!((fov_pixel_linear_scale(&view(3840, 2160)) - t).abs() < 1e-4, "so is a large one");
+        let literal = |w: i32, h: i32| t * (1080 / h + 1920 / w) as f32 * 0.5;
+        assert!((literal(800, 600) - 1.5 * t).abs() < 1e-4, "control: the old rule");
         assert!((lod_scale(1.0, t) - 1.0 / (1.718_672_9 * t)).abs() < 1e-5);
         assert_eq!(lod_scale(1.0, 0.1), 1.0 / 0.785);
     }
