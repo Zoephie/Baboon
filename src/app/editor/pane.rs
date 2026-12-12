@@ -741,6 +741,9 @@ pub(in crate::app) fn draw_tag_body(
                 crate::app::help::SOUND_PLAYER_HELP_SECTION,
             ));
         }
+        if std::mem::take(&mut model_preview.hud.help_requested) {
+            cx.send(crate::app::help::HelpCommand::ShowDocSection(crate::app::help::HUD_PREVIEW_HELP_SECTION));
+        }
         if std::mem::take(&mut model_preview.help_requested) {
             cx.send(crate::app::help::HelpCommand::ShowDocSection(
                 crate::app::help::MODEL_PREVIEW_HELP_SECTION,

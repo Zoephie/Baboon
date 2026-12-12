@@ -149,6 +149,8 @@ struct Built {
 pub(in crate::app) struct HudPreviewState {
     /// The HUD Preview tab is the one showing, not Tag Fields.
     pub(in crate::app) open: bool,
+    /// The footer's About button was pressed: open Help on the HUD Preview.
+    pub(in crate::app) help_requested: bool,
     mode: ScreenMode,
     states: GameStates,
     values: Values,
@@ -283,6 +285,7 @@ impl Default for HudPreviewState {
     fn default() -> Self {
         Self {
             open: false,
+            help_requested: false,
             mode: ScreenMode::FullscreenWide,
             states: default_states(),
             values: Values::default(),
@@ -2208,6 +2211,21 @@ fn draw_footer(ui: &mut Ui, state: &mut HudPreviewState, hovered: Option<(usize,
     ui.painter().rect_filled(rect, 0.0, foundation_section_bar());
     ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0_f32, foundation_group_edge()));
     let text_right = draw_zoom_control(ui, rect, state);
+    // About, at the left, as the Model Preview's footer has it.
+    let mut about = ui.new_child(
+        egui::UiBuilder::new().max_rect(rect.shrink(6.0)).layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    let about = crate::app::ui_kit::button_icons::icon_button(
+        &mut about,
+        crate::app::ui_kit::button_icons::ButtonIcon::About,
+        "About the HUD Preview",
+        true,
+        crate::app::ui_kit::text_dark(),
+    );
+    if about.clicked() {
+        state.help_requested = true;
+    }
+    let text_left = about.rect.right() + 8.0;
     let Some(built) = &state.built else {
         return;
     };
@@ -2229,9 +2247,9 @@ fn draw_footer(ui: &mut Ui, state: &mut HudPreviewState, hovered: Option<(usize,
             "Drag a widget, or a group picked in Widgets, to move it; drag a picked widget's origin mark to move its origin. Esc puts a drag back.",
         ));
     }
-    let text_area = Rect::from_min_max(rect.min, Pos2::new(text_right - 8.0, rect.max.y));
+    let text_area = Rect::from_min_max(Pos2::new(text_left, rect.min.y), Pos2::new(text_right - 8.0, rect.max.y));
     ui.painter().with_clip_rect(text_area).text(
-        rect.left_center() + Vec2::new(8.0, 0.0),
+        Pos2::new(text_left, rect.center().y),
         Align2::LEFT_CENTER,
         text,
         FontId::proportional(10.0),
