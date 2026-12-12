@@ -7,6 +7,14 @@
 //! first frame's values are the engine's
 //! (`blam_sim::render::render_weather_halo2::plate_still`).
 //!
+//! - **Kept between frames** (`sub_6AC660`, `PlateLive`): each draw brings
+//!   the plate's state to the scene's clock (`constants.view.time`, still
+//!   with Animate off) from that draw's camera: the plates scroll as the
+//!   camera turns or moves (the world sliding past at each plate's
+//!   distance) and as they fall; the first frame is the still.
+//!   `[deviation]`: one state per plate element, so two views drawing the
+//!   same scene share it.
+//!
 //! - **Pixel side** (`0xCBD248`): `t0` the depth digits (target 3, stage 0:
 //!   point, clamped), `t1..t3` the plate's three bitmaps (stages 1–3:
 //!   wrapped, linear, linear mips); `cb0` = `tint_colors[3]`,
@@ -25,17 +33,19 @@
 //!   its particles, system by system; here every plate goes before every
 //!   particle (one weather entry is in view on every kit level read).
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use blam_sim::render::render_weather_halo2::{PlateCamera, PlateFrame, WEATHER_INTENSITY_AT_LOAD, WeatherBackgroundPlate, plate_still};
+use blam_sim::render::render_weather_halo2::{PlateCamera, PlateFrame, PlateLive, WEATHER_INTENSITY_AT_LOAD, WeatherBackgroundPlate};
 
 use super::level::bitmap_texture;
 use super::level_frame::{Z_TARGET, fog_blend};
 use super::screen::{H2_SCREEN, H2ScreenMaterial, ScreenCoord, ScreenVertex, screen_stage, screen_state};
 use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::gpu::SamplerState;
+use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use crate::app::model_preview::next::gpu::{SamplerState, ShaderId};
 use crate::app::model_preview::next::scene::material::MaterialTexture;
-use crate::app::model_preview::next::scene::{EntryName, VisibleSet};
+use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialPasses, PassRef, VertexKind, VisibleSet};
 use crate::app::model_preview::next::stages::{DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, StageView, TargetRef, TargetSet};
 use crate::core::dxbc::{Library, Role};
 use crate::core::source::TagSource;
@@ -52,7 +62,8 @@ pub const PLATE_SAMPLER: SamplerState = SamplerState::wrap();
 /// clip the depth digits are scaled by.
 pub fn plate_camera(view: &View, z_far: f32) -> PlateCamera {
     let p11 = view.projection[1][1];
-    PlateCamera { position: view.position, forward: view.forward, frustum_height: if p11 != 0.0 { 2.0 / p11 } else { 2.0 }, z_far }
+    let m = &view.view;
+    PlateCamera { position: view.position, forward: view.forward, up: [m[0][1], m[1][1], m[2][1]], frustum_height: if p11 != 0.0 { 2.0 / p11 } else { 2.0 }, z_far }
 }
 
 /// The vertex side of `frame`: TEXCOORD0 the screen UV, TEXCOORD1 the depth
@@ -68,18 +79,84 @@ pub fn plate_vertex(frame: &PlateFrame) -> ScreenVertex {
     vertex
 }
 
+/// One plate element's screen material, its values worked out per draw
+/// from the plate's kept state (module doc).
+pub struct H2WeatherPlateMaterial {
+    screen: H2ScreenMaterial,
+    palette: usize,
+    shared: Arc<super::weather::H2WeatherShared>,
+    plate: WeatherBackgroundPlate,
+    live: Mutex<PlateLive>,
+    /// The far clip the depth digits are scaled by (bits; set per frame).
+    z_far: AtomicU32,
+}
+
+impl H2WeatherPlateMaterial {
+    /// The plate's values for `view` at clock `time` (`None`: no time
+    /// passes), the state brought along (module doc).
+    pub fn frame(&self, view: &View, time: Option<f32>) -> PlateFrame {
+        let camera = plate_camera(view, f32::from_bits(self.z_far.load(Ordering::Relaxed)));
+        let blowing = self.shared.wind(self.palette, &self.plate.wind.model, time);
+        self.live.lock().unwrap_or_else(PoisonError::into_inner).frame(&self.plate, &camera, time, WEATHER_INTENSITY_AT_LOAD, blowing)
+    }
+
+    /// Set the screen material's block to `frame`.
+    fn set(&self, frame: &PlateFrame) -> Result<(), String> {
+        let tint = frame.tint_colors.as_flattened().to_vec();
+        let factors = frame.dot_factors.as_flattened().to_vec();
+        self.screen.set(&[("tint_colors", &tint), ("dot_factors", &factors)], &plate_vertex(frame))
+    }
+
+    /// The block as last set (tests).
+    pub fn block_bytes(&self) -> Vec<u8> {
+        self.screen.block_bytes()
+    }
+}
+
+impl MaterialPasses for H2WeatherPlateMaterial {
+    fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+        self.screen.pass(entry, vertex)
+    }
+
+    fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
+        self.screen.textures(entry)
+    }
+
+    /// The plate brought to the draw's clock from its camera, then the
+    /// screen material's block.
+    fn draw_block(&self, entry: EntryName, draw: &DrawContext<'_>) -> Option<Vec<u8>> {
+        if entry == PLATES_ENTRY {
+            let frame = self.frame(draw.view, Some(draw.scene.constants.view.time));
+            // The constants' names were checked when the frame was built
+            // (`H2WeatherPlate::update`); the block keeps its last values
+            // should they fail here.
+            let _ = self.set(&frame);
+        }
+        self.screen.draw_block(entry, draw)
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        self.screen.stage(id)
+    }
+
+    fn blend_constant(&self, entry: EntryName) -> Option<[f64; 4]> {
+        self.screen.blend_constant(entry)
+    }
+}
+
 /// One plate element of one weather palette entry, as a screen material
-/// whose values the frame sets per view.
+/// whose values each draw sets.
 pub struct H2WeatherPlate {
     pub palette: usize,
     pub plate: WeatherBackgroundPlate,
-    pub material: Arc<H2ScreenMaterial>,
+    pub material: Arc<H2WeatherPlateMaterial>,
 }
 
 impl H2WeatherPlate {
     /// `plate` of palette entry `palette` through `library`'s
-    /// `weather.rain_snow`, its bitmaps from `source`.
-    pub fn new(library: &Library, source: &TagSource, palette: usize, plate: WeatherBackgroundPlate) -> Result<Self, String> {
+    /// `weather.rain_snow`, its bitmaps from `source`; its wind the entry's
+    /// in `shared`.
+    pub fn new(library: &Library, source: &TagSource, palette: usize, plate: WeatherBackgroundPlate, shared: Arc<super::weather::H2WeatherShared>) -> Result<Self, String> {
         let stage = screen_stage(library, Role::WeatherRainSnow)?;
         let mut textures = Vec::with_capacity(stage.texture_slots.len());
         for slot in &stage.texture_slots {
@@ -96,21 +173,24 @@ impl H2WeatherPlate {
             textures.push(texture);
         }
         let (blend, constant) = fog_blend();
-        let material = H2ScreenMaterial::new(stage, PLATES_ENTRY, screen_state(blend, wgpu::CompareFunction::Always), textures, Some(constant))?;
+        let screen = H2ScreenMaterial::new(stage, PLATES_ENTRY, screen_state(blend, wgpu::CompareFunction::Always), textures, Some(constant))?;
+        let seed = 0x91A7_E000 ^ palette as u32;
+        let material = H2WeatherPlateMaterial { screen, palette, shared, live: Mutex::new(PlateLive::new(&plate, seed)), plate: plate.clone(), z_far: AtomicU32::new(1024f32.to_bits()) };
         Ok(Self { palette, plate, material: Arc::new(material) })
     }
 
-    /// The plate's values for `view` (the first frame's, intensity at load).
+    /// The plate's values for `view` with no time passing (the state as the
+    /// last draw left it; the first frame's still before any).
     pub fn frame(&self, view: &View, z_far: f32) -> PlateFrame {
-        plate_still(&self.plate, &plate_camera(view, z_far), WEATHER_INTENSITY_AT_LOAD)
+        self.material.z_far.store(z_far.to_bits(), Ordering::Relaxed);
+        self.material.frame(view, None)
     }
 
-    /// Set the material's block for `view`.
+    /// Set the material's block for `view` (each draw sets it again at the
+    /// draw's clock).
     pub fn update(&self, view: &View, z_far: f32) -> Result<(), String> {
         let frame = self.frame(view, z_far);
-        let tint = frame.tint_colors.as_flattened().to_vec();
-        let factors = frame.dot_factors.as_flattened().to_vec();
-        self.material.set(&[("tint_colors", &tint), ("dot_factors", &factors)], &plate_vertex(&frame))
+        self.material.set(&frame)
     }
 }
 
@@ -167,6 +247,8 @@ mod tests {
         let view = FreeCamera::default().view([640, 480]);
         let camera = plate_camera(&view, 1024.0);
         assert!((camera.frustum_height * view.projection[1][1] - 2.0).abs() < 1e-5);
+        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        assert!(dot(camera.up, camera.forward).abs() < 1e-5 && (dot(camera.up, camera.up) - 1.0).abs() < 1e-4);
         assert_eq!((camera.position, camera.forward, camera.z_far), (view.position, view.forward, 1024.0));
     }
 
@@ -201,10 +283,7 @@ mod tests {
     /// missing is refused).
     #[test]
     fn kit_rain_snow_binds() {
-        let Some(root) = crate::core::test_kits::h2ek_tags().parent().map(std::path::Path::to_path_buf).filter(|root| root.join("halo2_tag_test.exe").is_file()) else {
-            eprintln!("kit_rain_snow_binds: kit skipped (no Halo 2 kit executables)");
-            return;
-        };
+        let Some(root) = super::super::weather::tests::kit_exe_root() else { return };
         let library = crate::core::dxbc::scan::cached(&root);
         let stage = screen_stage(&library, Role::WeatherRainSnow).expect("weather.rain_snow");
         eprintln!("NOTE weather.rain_snow slots {:?} rows {}", stage.texture_slots, stage.rows);
@@ -221,14 +300,28 @@ mod tests {
             texture_scale: [0.3, 0.2, 0.03],
             ..WeatherBackgroundPlate::default()
         };
-        let built = H2WeatherPlate::new(&library, &source, 0, plate.clone()).expect("plate material");
+        let built = H2WeatherPlate::new(&library, &source, 0, plate.clone(), Arc::default()).expect("plate material");
         let view = FreeCamera::default().view([640, 480]);
         built.update(&view, 1024.0).expect("constants by name");
         let block = built.material.block_bytes();
         let float = |at: usize| f32::from_le_bytes(block[at..at + 4].try_into().unwrap());
         // dot_factors[0].x at row 3, the tint's red at row 0.
         assert_eq!((float(0), float(48)), (1.0, 1.0));
+        // Kept between frames: the first frame is the still; a turn with
+        // the clock standing scrolls every plate (the world slides past),
+        // then time scrolls it down (the control: the still from the
+        // turned camera scrolls nothing).
+        let still = blam_sim::render::render_weather_halo2::plate_still(&plate, &plate_camera(&view, 1024.0), WEATHER_INTENSITY_AT_LOAD);
+        assert_eq!(built.material.frame(&view, Some(1.0)), still);
+        let mut camera = FreeCamera::default();
+        camera.yaw += 0.2;
+        let turned = camera.view([640, 480]);
+        let after = built.material.frame(&turned, Some(1.0));
+        assert!(after.uv_offset.iter().all(|o| o[0].abs() > 1e-3), "a turn scrolls: {:?}", after.uv_offset);
+        let still_turned = blam_sim::render::render_weather_halo2::plate_still(&plate, &plate_camera(&turned, 1024.0), WEATHER_INTENSITY_AT_LOAD);
+        assert_eq!(still_turned.uv_offset, [[0.0; 2]; 3], "the control: the still is screen-locked");
+        eprintln!("NOTE turned 0.2 rad: offsets {:?}", after.uv_offset);
         let missing = WeatherBackgroundPlate { textures: [None, None, None], ..plate };
-        assert!(H2WeatherPlate::new(&library, &source, 0, missing).is_err());
+        assert!(H2WeatherPlate::new(&library, &source, 0, missing, Arc::default()).is_err());
     }
 }

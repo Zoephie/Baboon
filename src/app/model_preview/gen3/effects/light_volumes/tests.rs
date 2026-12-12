@@ -186,6 +186,7 @@ pub(in crate::app::model_preview) fn definition(reach: bool, alpha: Gen3VolumePr
         lod: None,
         precompiled: None,
         effect_material: None,
+        fog: false,
     }
 }
 
@@ -484,6 +485,33 @@ fn kit_reach_volumes_read_circular_depth_fade_and_lod() {
             false
         ))
     );
+}
+
+/// With `BLAM_TEST_HREK` (RH-FX): a Reach volume reads its `fog` option as
+/// Halo 3's does (`lights\light_volume.hlsl` l.287–296 fogs at the profile
+/// under `IF_CATEGORY_OPTION(fog, on)`): 45_aftship's man cannon (template
+/// `_0_8_1_1`) fogs. Control: the pelican's thrusters (fog `off`, template
+/// `_0_8_0_…`) do not, so the reading follows the option, not the game.
+#[test]
+fn kit_reach_volumes_read_their_fog() {
+    let Some(source) = kit_source(GameId::HaloReach) else {
+        return;
+    };
+    let first = |path: &str| {
+        let tag = load_referenced_tag_from_source(&source, path, "light_volume_system", *b"ltvl")
+            .expect(path);
+        read_definition(
+            &crate::app::model_preview::load::TagReader::new(&source),
+            elements(tag.root(), "light_volumes")[0],
+        )
+        .expect(path)
+    };
+    let cannon = first("levels\\multi\\45_aftship\\fx\\front_blue_cannon");
+    assert!(cannon.own_terms);
+    assert!(cannon.fog, "the man cannon's volume fogs");
+    let thrusters = first("objects\\vehicles\\human\\pelican\\fx\\running\\thrusters");
+    assert!(thrusters.own_terms);
+    assert!(!thrusters.fog, "control: fog off reads off");
 }
 
 /// With `BLAM_TEST_H3EK`: Halo 3's volumes keep their map, and none of

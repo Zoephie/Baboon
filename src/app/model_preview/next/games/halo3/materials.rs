@@ -56,7 +56,7 @@ use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, 
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey, DepthBiasKey};
-use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, TextureKind};
+use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, StencilKey, TextureKind};
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
 use crate::app::model_preview::next::camera::View;
@@ -66,7 +66,7 @@ use crate::app::model_preview::next::scene::{DrawContext, EntryName, InstanceLig
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
 use crate::core::hlsl::emit::Stage;
-use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, UniformBlock, UniformMember, ValueType, WgpuInterface};
+use crate::core::shader_interface::{TextureBinding, TextureKind as InterfaceTextureKind, UniformBlock, UniformMember, ValueType, WgpuInterface};
 
 /// The albedo pass: into the albedo and normal targets, laying depth.
 pub const ALBEDO: EntryName = EntryName("albedo");
@@ -178,12 +178,47 @@ pub struct Halo3MaterialExtras {
     /// material the GL preview gives the shield (`takes_shield_impact`:
     /// Halo 3's every part but a decal's).
     pub shield: bool,
+    /// The parts draw from a mesh flagged `mesh has vertex color`: the lit
+    /// pass is `static_per_vertex_color` (`vert_color · albedo`, no
+    /// probe), every pass reading the vertex colour stream beside the
+    /// vertex ([`vertex_color_layout_id`]). Both object static-lighting
+    /// draws (`render_static_lighting` and
+    /// `render_transparent_object_mesh_part`) ask for
+    /// `_entry_point_static_lighting_prt_quadratic`, which
+    /// `render_mesh_part` turns into `_entry_point_vertex_color_lighting`
+    /// for such a mesh (Ares `render/render_objects.cpp:1045, 1247`,
+    /// `render/render_mesh.cpp:534-538`).
+    pub vertex_color: bool,
 }
 
 impl Halo3MaterialExtras {
     /// Everything the featured object frame draws (the object view's
     /// materials; the scene turns `prt` off where the frame shows none).
-    pub const FEATURED: Self = Self { decals: true, dynamic_light: true, self_shadow: true, prt: true, camo: true, shield: true };
+    pub const FEATURED: Self = Self { decals: true, dynamic_light: true, self_shadow: true, prt: true, camo: true, shield: true, vertex_color: false };
+}
+
+/// The vertex colour stream beside the skinned vertex: `float3 vert_color :
+/// TEXCOORD3` of `static_per_vertex_color_vs` (Halo 3 `entry_points.fx`),
+/// three floats a vertex.
+pub fn vertex_color_stream_layout() -> VertexLayout {
+    let at = |semantic: &str| crate::core::hlsl::wgpu::attribute_location(semantic).expect("a semantic of the fixed table");
+    VertexLayout { stride: VERTEX_COLOR_STRIDE, attributes: vec![VertexAttribute { location: at("TEXCOORD3"), format: VertexFormat::Float32x3, offset: 0 }] }
+}
+
+/// Bytes of one vertex colour stream vertex.
+pub const VERTEX_COLOR_STRIDE: u32 = 12;
+
+/// The vertex colour stream as a mesh binds it (`bytes`:
+/// [`VERTEX_COLOR_STRIDE`] a vertex, parallel to the mesh's vertices).
+pub fn vertex_color_stream(bytes: Option<Arc<[u8]>>) -> StreamDesc {
+    StreamDesc { kind: Some(StreamKind::VertexColor), layout: vertex_color_stream_layout(), bytes, step: Some(StreamStep::Vertex) }
+}
+
+/// The layout id of the skinned vertex with the vertex colour stream
+/// beside it: every pass of a material built with
+/// [`Halo3MaterialExtras::vertex_color`].
+pub fn vertex_color_layout_id() -> VertexLayoutId {
+    layout_id_with(&skinned_layout(), [&vertex_color_stream(None)])
 }
 
 /// The PRT stream beside the skinned vertex, as `Gen3PrtStream` uploads it:
@@ -270,8 +305,42 @@ pub fn patch_stage(stage: &str, kind: Stage, depth: DepthConvention) -> Result<S
     if kind == Stage::Vertex && positions == 0 {
         return Err("a vertex stage that never writes gl_Position".to_owned());
     }
-    Ok(out)
+    Ok(if kind == Stage::Pixel && !crate::core::shader_interface::f17_off("ddy") { screen_y_derivatives_as_dx11(&out) } else { out })
 }
+
+/// `text` (a pixel stage) with its `dFdy` turned to DirectX 11's `ddy`.
+/// [`patch_stage`] turns `gl_Position.y`, so the picture is drawn
+/// upside down (the blit turns it upright) and a pixel's window y runs the
+/// other way from the game's: `dFdy` is `−ddy`. Where the sign matters the
+/// sources take a cross product of the two: `foliage.fx`'s
+/// `calc_normal_from_position` (`−normalize(cross(ddx, ddy))`), whose
+/// geometric normal picks a card's front or back lighting; turned, every
+/// lit foliage face took its back face's light (Reach's pines near black,
+/// F17). Every gen3+ wgpu stage goes through [`patch_stage`], so Halo 3,
+/// ODST, Reach and Halo 4 all take it; the GL preview draws upright and
+/// keeps its own.
+pub fn screen_y_derivatives_as_dx11(text: &str) -> String {
+    if !text.contains("dFdy(") {
+        return text.to_owned();
+    }
+    let turned = text.replace("dFdy(", "hlsl_ddy(");
+    let helpers = "float hlsl_ddy(float v) { return -dFdy(v); }\nvec2 hlsl_ddy(vec2 v) { return -dFdy(v); }\nvec3 hlsl_ddy(vec3 v) { return -dFdy(v); }\nvec4 hlsl_ddy(vec4 v) { return -dFdy(v); }\n";
+    // After the leading directives (`#version`, `#extension`), before any
+    // declaration that could call it.
+    let mut at = 0;
+    for line in turned.split_inclusive('\n') {
+        if !line.trim_start().starts_with('#') {
+            break;
+        }
+        at += line.len();
+    }
+    let mut out = String::with_capacity(turned.len() + helpers.len());
+    out.push_str(&turned[..at]);
+    out.push_str(helpers);
+    out.push_str(&turned[at..]);
+    out
+}
+
 
 /// The skinned vertex every object part is drawn from, at the attribute
 /// locations of `core::hlsl::wgpu` (by semantic): position, texcoord,
@@ -324,9 +393,19 @@ const PRT_SEMANTICS: [(&str, &[ValueType]); 3] = [
 /// Why a pass's attributes cannot be fed from [`skinned_layout`] (with the
 /// PRT stream beside it when `prt`), if they cannot.
 fn attributes_fed(interface: &WgpuInterface, prt: bool) -> Result<(), String> {
+    attributes_fed_with(interface, prt, false)
+}
+
+/// The semantic [`vertex_color_stream_layout`] adds.
+const VERTEX_COLOR_SEMANTICS: [(&str, &[ValueType]); 1] = [("TEXCOORD3", &[ValueType::Vec3])];
+
+/// [`attributes_fed`], with the vertex colour stream beside the vertex when
+/// `vertex_color`.
+fn attributes_fed_with(interface: &WgpuInterface, prt: bool, vertex_color: bool) -> Result<(), String> {
     let prt_semantics: &[(&str, &[ValueType])] = if prt { &PRT_SEMANTICS } else { &[] };
+    let color_semantics: &[(&str, &[ValueType])] = if vertex_color { &VERTEX_COLOR_SEMANTICS } else { &[] };
     for attribute in &interface.attributes {
-        let Some((_, types)) = SKINNED_SEMANTICS.iter().chain(prt_semantics).find(|(semantic, _)| *semantic == attribute.semantic) else {
+        let Some((_, types)) = SKINNED_SEMANTICS.iter().chain(prt_semantics).chain(color_semantics).find(|(semantic, _)| *semantic == attribute.semantic) else {
             return Err(format!("it reads {}, which the skinned vertex has not", attribute.semantic));
         };
         if !types.contains(&attribute.ty) {
@@ -389,6 +468,34 @@ pub fn pass_state(entry: EntryName, blend: Gen3Blend, two_sided: bool) -> PassSt
     }
     let mask = if adds_light(blend) { wgpu::ColorWrites::COLOR.bits() as u8 } else { all };
     PassState { cull, write_mask: [mask; 4], ..PassState::blended(BlendKey::new(blend_state(blend))) }
+}
+
+/// The stencil reference an object's albedo pass writes:
+/// `render_object_context` (MCC halo3.dll `0x1802B4BB8`, `0x1802B4C3D`) calls
+/// `set_stencil_mode_with_value` (`0x1802782FC`) with mode 16
+/// `_stencil_mode_object_rendering` and the value `0x20 + (alpha >> 3)`. The
+/// 0x20 keeps decals off the object (the decals' mode 10 is `NOT_EQUAL 32`
+/// over bit 32), and an unfaded object's alpha is 255, which gives 31.
+/// The game adds 0x80 for a first-person object and 0x40 for one site's
+/// flag. A level object has neither, so neither is modelled.
+pub const OBJECT_ALBEDO_STENCIL_VALUE: u32 = 0x20 + (255 >> 3);
+
+/// Mode 16 (`0x38188B81888FF040`), the stencil the objects' albedo pass draws
+/// under, with [`OBJECT_ALBEDO_STENCIL_VALUE`] as its reference
+/// ([`Halo3Material`]'s `stencil_reference`). The test is `GREATER_EQUAL`
+/// over read mask `0x1F`: the fade against the stipple dither, which
+/// Halo 3 here has none of, so 31 always passes. On pass it replaces over
+/// write mask `0xE0`; on fail and on depth fail it keeps. So where the
+/// object passes depth, bits 5–7 become 001. The structure writes 000
+/// there (`level_frame::structure_albedo_stencil`).
+pub fn object_albedo_stencil() -> StencilKey {
+    let face = wgpu::StencilFaceState {
+        compare: wgpu::CompareFunction::GreaterEqual,
+        fail_op: wgpu::StencilOperation::Keep,
+        depth_fail_op: wgpu::StencilOperation::Keep,
+        pass_op: wgpu::StencilOperation::Replace,
+    };
+    StencilKey::new(&wgpu::StencilState { front: face, back: face, read_mask: 0x1F, write_mask: 0xE0 })
 }
 
 /// `_z_buffer_mode_decals`' pull toward the eye on the renderer's reversed
@@ -528,7 +635,7 @@ pub fn sampler_state(texture: &Gen3Texture) -> SamplerState {
 /// `gen3_apply_sampler`: the border is transparent black; anisotropic
 /// filters are trilinear with a limit; the third axis takes the first's
 /// address.
-fn baked_sampler(sampler: Sampler) -> SamplerState {
+pub(in crate::app::model_preview) fn baked_sampler(sampler: Sampler) -> SamplerState {
     let address = |mode| match mode {
         BitmapAddressMode::Clamp => wgpu::AddressMode::ClampToEdge,
         BitmapAddressMode::Mirror => wgpu::AddressMode::MirrorRepeat,
@@ -778,6 +885,60 @@ pub fn material_texture(gen3: &Gen3Material, name: &str, kind: InterfaceTextureK
     let key = TextureKey::new(&format!("<halo3 solid {kind:?}>"), 0);
     let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Point, anisotropy: 1, border: None };
     (key, Arc::new(SolidSource { kind }), sampler)
+}
+
+/// The level stages whose draws may sample the scene depth: the two
+/// transparent sorts, which hold it read-only (`level_frame::halo3_frame`).
+const DEPTH_READ_ONLY_STAGES: [&str; 2] = [super::level_frame::SKY_TRANSPARENTS_STAGE, "halo3 transparents"];
+
+/// Whether a draw in `stage` from `view` binds the scene depth for the soft
+/// fade: a transparent sort of the level, drawn by the free camera, whose
+/// depth (`near / distance`, no far plane, near [`FREE_CAMERA_NEAR`]) is the
+/// form `common.fx`'s patched `z_to_w` reads ([`INCLUDE_PATCHES`]).
+///
+/// [`FREE_CAMERA_NEAR`]: crate::app::model_preview::next::camera::free::FREE_CAMERA_NEAR
+/// [`INCLUDE_PATCHES`]: crate::app::model_preview::gen3::shaders::INCLUDE_PATCHES
+pub fn soft_fade_reads_depth(stage: &str, view: &View) -> bool {
+    use crate::app::model_preview::next::camera::free::FREE_CAMERA_NEAR;
+    let p = &view.projection;
+    DEPTH_READ_ONLY_STAGES.contains(&stage)
+        && direct_depth_decode(view).is_some()
+        && p[2][2] == 0.0
+        && (p[3][2] - FREE_CAMERA_NEAR).abs() <= FREE_CAMERA_NEAR * 1e-5
+}
+
+/// How the frame's depth `d` turns back into the distance along the view
+/// for `view`, when its matrix writes depth itself ([`DepthConvention::Direct`])
+/// with a perspective w (`w = −z_view`): `(a, b)` with `1 / distance = a +
+/// b·d`. The matrix writes `d = −A + B / distance` (`A` = `[2][2]`, `B` =
+/// `[3][2]`), so `a = A / B`, `b = 1 / B`; the free camera's reversed
+/// projection with no far plane gives `(0, 1 / near)`. `None` for the GL
+/// form or a matrix of another shape. Reach's `depth constants` extern and
+/// Halo 4's `psDepthConstants` are written from it.
+pub fn direct_depth_decode(view: &View) -> Option<(f32, f32)> {
+    let p = &view.projection;
+    let perspective = p[2][3] == -1.0 && p[3][3] == 0.0 && p[0][3] == 0.0 && p[1][3] == 0.0;
+    let b = p[3][2];
+    (view.depth == DepthConvention::Direct && perspective && b.abs() > 1e-12).then(|| (p[2][2] / b, 1.0 / b))
+}
+
+/// `textures` (a pass's, one per `bindings`, in that order) with the soft fade's `depth_map`
+/// on the scene depth, as the game binds it while it draws transparents
+/// (`apply_soft_fade_on` samples it at the pixel: `use_soft_z` fades a
+/// surface by how far in front of the depth it lies). Left unbound it was
+/// the white placeholder, depth 1, the near plane, so every `use_soft_z`
+/// surface faded out whole: s3d_lockout's lightning, storm clouds and
+/// smoke. A material with a bitmap of its own by that name keeps it.
+pub fn bind_soft_fade_depth<'a>(bindings: impl IntoIterator<Item = &'a TextureBinding>, own: &[Gen3Texture], textures: &mut [MaterialTexture]) {
+    use crate::app::model_preview::gen3::shaders::SOFT_FADE_DEPTH;
+    if own.iter().any(|texture| texture.uniform == SOFT_FADE_DEPTH) {
+        return;
+    }
+    for (binding, texture) in bindings.into_iter().zip(textures.iter_mut()) {
+        if binding.name == SOFT_FADE_DEPTH && binding.kind == InterfaceTextureKind::D2 {
+            *texture = MaterialTexture::frame(TargetRef::Depth, SamplerState::point_clamp());
+        }
+    }
 }
 
 /// `texture` as a pass binds it, at image `frame` of its frames (an
@@ -1127,6 +1288,9 @@ pub fn level_view_value(name: &str, globals: &Halo3ViewGlobals, atmosphere: &Atm
     match name {
         "g_exposure" | "v_exposure" => Some(Gen3Value::Floats(globals.camera_fx.g_exposure())),
         "g_alt_exposure" | "v_alt_exposure" => Some(Gen3Value::Floats(globals.camera_fx.g_alt_exposure())),
+        // `simple_lights.fx`: the view's simple lights, over `level_global`'s none.
+        "simple_light_count" => Some(Gen3Value::Integer(globals.simple_lights.count as i32)),
+        "simple_lights" => Some(Gen3Value::FloatArray(globals.simple_lights.rows.to_vec())),
         _ => None,
     }
 }
@@ -1191,6 +1355,11 @@ impl std::fmt::Debug for Halo3Material {
 /// The entry the GL preview lights a method with (`compile_passes`): the
 /// first of `static_sh`, `static_per_vertex` and `default` the definition
 /// has, else `albedo`; `default` for a decal.
+/// The render-method entry a vertex-coloured mesh's lit pass translates
+/// (`_entry_point_vertex_color_lighting`'s name, Ares
+/// `render/render_mesh.cpp:141`).
+pub const VERTEX_COLOR_ENTRY_SOURCE: &str = "static_per_vertex_color";
+
 pub fn lit_entry(definition: &Gen3Definition) -> Option<&'static str> {
     if definition.is_decal() {
         return Some("default");
@@ -1239,12 +1408,21 @@ impl Halo3Material {
         if decal && !extras.decals {
             return Err("a decal draws into the albedo target (`render_albedo_decals`), which this frame does not".to_owned());
         }
-        let lit = lit_entry(&definition).ok_or_else(|| format!("{} has no lit entry", definition.path))?;
+        let lit = if extras.vertex_color {
+            // `_entry_point_vertex_color_lighting` (`render_mesh_part`'s remap).
+            VERTEX_COLOR_ENTRY_SOURCE
+        } else {
+            lit_entry(&definition).ok_or_else(|| format!("{} has no lit entry", definition.path))?
+        };
+        if extras.vertex_color && !definition.entry_points.iter().any(|known| known == lit) {
+            return Err(format!("{} has no {lit} entry, which a vertex-coloured mesh draws", definition.path));
+        }
         let opaque = gen3.blend == Gen3Blend::Opaque;
         let has = |entry: &str| definition.entry_points.iter().any(|known| known == entry);
         let mut wanted: Vec<(EntryName, &str, PassState)> = Vec::new();
         if opaque && has("albedo") {
-            wanted.push((ALBEDO, "albedo", pass_state(ALBEDO, gen3.blend, two_sided)));
+            let state = PassState { stencil: object_albedo_stencil(), ..pass_state(ALBEDO, gen3.blend, two_sided) };
+            wanted.push((ALBEDO, "albedo", state));
         }
         if decal && !definition.after_lighting(&options) {
             // `render_albedo_decals` draws the lit pass over the albedo.
@@ -1278,7 +1456,13 @@ impl Halo3Material {
         }
         let groups = sampler_groups(&gen3);
         let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
-        let layout = if extras.prt { prt_layout_id() } else { skinned_layout().id() };
+        let layout = if extras.vertex_color {
+            vertex_color_layout_id()
+        } else if extras.prt {
+            prt_layout_id()
+        } else {
+            skinned_layout().id()
+        };
         let mut passes = Vec::new();
         let mut stages = Vec::new();
         let mut entries = Vec::new();
@@ -1289,7 +1473,7 @@ impl Halo3Material {
             let build = || -> Result<EntryPass, String> {
                 let translated = shaders.method_pass(&definition, &options, name, Halo3Vertex::Skinned, &states)?;
                 let interface = translated.interface.clone().ok_or_else(|| format!("{name}: a pass without an interface"))?;
-                attributes_fed(&interface, extras.prt).map_err(|why| format!("{} {name}: {why}", definition.path))?;
+                attributes_fed_with(&interface, extras.prt, extras.vertex_color).map_err(|why| format!("{} {name}: {why}", definition.path))?;
                 let mut stage_of = |id, kind: Stage| -> Result<_, String> {
                     let kept = shaders.stage(id).ok_or_else(|| format!("{name}: a stage S-2 did not keep"))?;
                     let mut text = patch_stage(&kept.source, kind, depth).map_err(|why| format!("{} {name}: {why}", definition.path))?;
@@ -1335,7 +1519,7 @@ impl Halo3Material {
                 let mut build = || -> Result<EntryPass, String> {
                     let translated = shaders.object_explicit(file, &[])?;
                     let interface = translated.interface.clone().ok_or_else(|| format!("{file}: a pass without an interface"))?;
-                    attributes_fed(&interface, extras.prt).map_err(|why| format!("{file}: {why}"))?;
+                    attributes_fed_with(&interface, extras.prt, extras.vertex_color).map_err(|why| format!("{file}: {why}"))?;
                     let mut stage_of = |id, kind: Stage| -> Result<_, String> {
                         let kept = shaders.stage(id).ok_or_else(|| format!("{file}: a stage S-2 did not keep"))?;
                         let text = patch_stage(&kept.source, kind, depth).map_err(|why| format!("{file}: {why}"))?;
@@ -1775,7 +1959,15 @@ impl MaterialPasses for Halo3Material {
         };
         let Some(pass) = self.entry_pass(entry) else { return Vec::new() };
         let light = Self::entry_light(entry, &values);
-        self.pass_textures(&pass.interface, &values, light.as_ref(), shield)
+        let mut textures = self.pass_textures(&pass.interface, &values, light.as_ref(), shield);
+        let level = self.object.lock().unwrap_or_else(PoisonError::into_inner).is_none();
+        if level && soft_fade_reads_depth(draw.stage, draw.view) {
+            // In binding order, as `pass_textures` lists them.
+            let mut bindings: Vec<_> = pass.interface.textures.iter().collect();
+            bindings.sort_by_key(|binding| binding.binding);
+            bind_soft_fade_depth(bindings, &self.gen3.textures, &mut textures);
+        }
+        textures
     }
 
     /// The pass's block after the executor's header (which the patched
@@ -1798,6 +1990,12 @@ impl MaterialPasses for Halo3Material {
 
     fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
         self.stages.iter().find(|stage| stage.id() == id).cloned()
+    }
+
+    /// The albedo pass writes [`OBJECT_ALBEDO_STENCIL_VALUE`]
+    /// ([`object_albedo_stencil`]).
+    fn stencil_reference(&self, entry: EntryName) -> Option<u32> {
+        (entry == ALBEDO).then_some(OBJECT_ALBEDO_STENCIL_VALUE)
     }
 
     fn sort_layer(&self) -> SortLayer {
@@ -1994,6 +2192,7 @@ mod tests {
             cubemap: None,
             fade: Default::default(),
             instance: None,
+            pose: None,
         };
         let objects = Halo3LevelObjects {
             objects: vec![object(0.25, None), object(0.5, Some(DeviceRest { position: 0.75, power: 1.0, reversed: false }))],
@@ -2130,6 +2329,26 @@ mod tests {
         assert_eq!(out[1] as i8, 127);
         let (odd, w, h) = next_level(&[10; 12], 3, 1, ImageTexels::Linear);
         assert_eq!((w, h, odd.len()), (1, 1, 4));
+    }
+
+    /// A pixel stage's `dFdy` reads DirectX's `ddy` (negated: the picture is
+    /// drawn turned), declared after the directives and before its first
+    /// use; a stage with no `dFdy` is left alone (the control).
+    #[test]
+    fn screen_y_derivatives_turn_to_dx11() {
+        let stage = "#version 450 core\n#extension GL_EXT_x : enable\nlayout(location = 0) in vec3 p;\nvec3 n() { return cross(dFdx(p), dFdy(p)); }\nvoid main() { float y = dFdy(p.x); }\n";
+        let turned = screen_y_derivatives_as_dx11(stage);
+        assert!(turned.starts_with("#version 450 core\n#extension GL_EXT_x : enable\nfloat hlsl_ddy(float v) { return -dFdy(v); }\n"), "{turned}");
+        assert!(turned.contains("cross(dFdx(p), hlsl_ddy(p))") && turned.contains("float y = hlsl_ddy(p.x);"), "{turned}");
+        assert_eq!(turned.matches("dFdy(").count(), 4, "only the helpers call it");
+        assert!(turned.find("vec4 hlsl_ddy").unwrap() < turned.find("layout(location").unwrap());
+        let plain = "#version 450 core\nvoid main() { float x = dFdx(1.0); }\n";
+        assert_eq!(screen_y_derivatives_as_dx11(plain), plain);
+        // `patch_stage` turns a pixel stage's and leaves a vertex stage's.
+        let pixel = patch_stage(stage, Stage::Pixel, DepthConvention::Direct).unwrap();
+        assert!(pixel.contains("hlsl_ddy(p)"), "{pixel}");
+        let vertex_stage = "#version 450 core\nvoid main() {\n    gl_Position = vec4(dFdy(1.0));\n}\n";
+        assert!(patch_stage(vertex_stage, Stage::Vertex, DepthConvention::Direct).unwrap().contains("vec4(dFdy(1.0))"));
     }
 
     /// The bake's sampler, as `gen3_apply_sampler` sets GL.
@@ -2409,5 +2628,65 @@ mod tests {
         assert_eq!(Halo3PrtPart::answers(LIT, 1), PRT_ENTRIES[1]);
         assert_eq!(Halo3PrtPart::answers(ALBEDO, 1), ALBEDO);
         assert_eq!(Halo3PrtPart::answers(ACTIVE_CAMO, 2), ACTIVE_CAMO);
+    }
+
+    /// The soft fade reads the scene depth only where the level holds it
+    /// read-only and the free camera drew it: both transparent sorts of the
+    /// level frame, which `halo3_frame` makes depth read-only. Controls: the
+    /// lit opaque stage (it writes depth) and an orbit view (GL form) bind
+    /// nothing.
+    #[test]
+    fn the_soft_fade_reads_depth_in_the_level_transparents_only() {
+        use super::super::level_frame::halo3_frame;
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::games::halo3::camera_fx::CameraFxValues;
+        let frame = halo3_frame(&CameraFxValues::default().post_chain(), &[], &[]);
+        for name in DEPTH_READ_ONLY_STAGES {
+            let stage = frame.stages.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("{name}"));
+            assert!(stage.depth_read_only, "{name} must hold the depth read-only to sample it");
+        }
+        let free = FreeCamera::default().view([64, 32]);
+        assert!(soft_fade_reads_depth(DEPTH_READ_ONLY_STAGES[0], &free));
+        assert!(soft_fade_reads_depth(DEPTH_READ_ONLY_STAGES[1], &free));
+        assert!(!soft_fade_reads_depth("halo3 static lighting", &free), "control: a depth-writing stage");
+        let orbit = View { depth: DepthConvention::GlFixup, ..free };
+        assert!(!soft_fade_reads_depth(DEPTH_READ_ONLY_STAGES[0], &orbit), "control: another depth form");
+    }
+
+    /// Only `depth_map` moves onto the depth target; the pass's other
+    /// textures (the control) stay as they were.
+    #[test]
+    fn only_the_soft_fade_map_binds_the_depth() {
+        use crate::app::model_preview::gen3::shaders::SOFT_FADE_DEPTH;
+        let binding = |name: &str, binding: u32| TextureBinding { name: name.to_owned(), kind: InterfaceTextureKind::D2, binding, sampler_slot: binding };
+        // Listed out of binding order: textures follow the binding order.
+        let interface = WgpuInterface { textures: vec![binding(SOFT_FADE_DEPTH, 1), binding("UserParameterTexture_base_map", 0)], ..Default::default() };
+        let placeholder = |name: &str| material_texture_placeholder(name);
+        let mut textures = vec![placeholder("base"), placeholder("depth")];
+        let mut bindings: Vec<_> = interface.textures.iter().collect();
+        bindings.sort_by_key(|binding| binding.binding);
+        bind_soft_fade_depth(bindings, &[], &mut textures);
+        assert_eq!(textures[0].frame_target(), None, "control: base_map keeps its texture");
+        assert_eq!(textures[1].frame_target(), Some(TargetRef::Depth));
+    }
+
+    /// A level method lists its textures in its interface's order, not by
+    /// binding: the depth lands on `depth_map`'s place in the list given.
+    /// Control: the same list read in binding order would put it on
+    /// `base_map`.
+    #[test]
+    fn the_depth_follows_the_order_the_textures_are_listed_in() {
+        use crate::app::model_preview::gen3::shaders::SOFT_FADE_DEPTH;
+        let binding = |name: &str, binding: u32| TextureBinding { name: name.to_owned(), kind: InterfaceTextureKind::D2, binding, sampler_slot: binding };
+        let listed = [binding(SOFT_FADE_DEPTH, 1), binding("UserParameterTexture_base_map", 0)];
+        let mut textures = vec![material_texture_placeholder("depth"), material_texture_placeholder("base")];
+        bind_soft_fade_depth(&listed, &[], &mut textures);
+        assert_eq!(textures[0].frame_target(), Some(TargetRef::Depth));
+        assert_eq!(textures[1].frame_target(), None, "control: base_map keeps its texture");
+    }
+
+    fn material_texture_placeholder(name: &str) -> MaterialTexture {
+        let (key, source, sampler) = (TextureKey::new(name, 0), Arc::new(SolidSource { kind: InterfaceTextureKind::D2 }) as Arc<dyn TextureSource>, SamplerState::point_clamp());
+        MaterialTexture { key, source, sampler }
     }
 }

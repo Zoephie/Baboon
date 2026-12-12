@@ -61,7 +61,11 @@ pub fn install(ctx: &egui::Context, render_state: Option<&egui_wgpu::RenderState
 /// `CallbackResources` (the app's from its render state, a test's from its
 /// own `egui_wgpu::Renderer`).
 pub fn install_on(ctx: &egui::Context, gpu: Gpu, target_format: wgpu::TextureFormat) -> ViewportResources {
-    let resources = ViewportResources::new(&gpu, target_format);
+    let mut resources = ViewportResources::new(&gpu, target_format);
+    // Pipelines build on workers; each one landing repaints, so a level
+    // shown while they build fills in as they finish (LOAD-PERF A).
+    let repaint_ctx = ctx.clone();
+    resources.repaint_on_pipelines(Arc::new(move || repaint_ctx.request_repaint()));
     let failure = resources.failure().map(str::to_owned);
     let host = Arc::new(Host { gpu, target_format, failure });
     ctx.data_mut(|data| data.insert_temp(host_id(), host));

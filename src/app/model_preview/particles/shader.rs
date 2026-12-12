@@ -13,19 +13,33 @@ use blam_tags::render_method::{
 };
 use blam_tags::{TagFieldData, TagStruct};
 
-/// Unnormalized, as the game's is, and with no special case but what keeps it
-/// from dividing by nothing.
+/// `map_to_vector3d_range` (`function_fx.hlsl`), as the kit's PC source
+/// computes it in single precision: the cosine of the ends' `safe_normalize`
+/// (`v · rsqrt(v·v)`, zero for a zero vector), held under `1 − 1e-5`
+/// (`_1_minus_epsilon`), then `(sin((1−t)a)·from + sin(t·a)·to) / sin(a)`,
+/// unnormalized. Ends that normalize to exactly opposite ways
+/// ((0, 0, 0.1) and its negative: the cosine is −1) leave no sine and give
+/// NaN, as the shader's 0/0 does; ends whose rounding stops just short of −1
+/// (s3d_turf's steam self-acceleration, (0.05, 0.05, 0.05) to its negative:
+/// −0.99999994) are finite, the turn's limit `from · cos(tπ)` within single
+/// precision's cancellation. `rsqrt` is taken as `1 / sqrt` `[inferred: a
+/// GPU's own reciprocal root may round otherwise]`.
 pub(in crate::app::model_preview) fn slerped([from, to]: [[f32; 3]; 2], t: f32) -> [f32; 3] {
-    let lengths = dot(from, from).sqrt() * dot(to, to).sqrt();
-    let lengths = if lengths == 0.0 { 1.0 } else { lengths };
-    let mut cos = dot(from, to) / lengths;
-    if cos >= 0.9999 {
-        cos *= 0.9999;
-    }
+    let unit = |v: [f32; 3]| {
+        let length = dot(v, v);
+        if length > 0.0 {
+            let inverse = 1.0 / length.sqrt();
+            v.map(|axis| axis * inverse)
+        } else {
+            [0.0; 3]
+        }
+    };
+    const ONE_MINUS_EPSILON: f32 = 1.0 - 0.00001;
+    let cos = dot(unit(from), unit(to)).min(ONE_MINUS_EPSILON);
     let sin = (1.0 - cos * cos).sqrt();
     let angle = cos.acos();
-    let (near, far) = (((1.0 - t) * angle).sin() / sin, (angle * t).sin() / sin);
-    std::array::from_fn(|axis| from[axis] * near + to[axis] * far)
+    let (near, far) = (((1.0 - t) * angle).sin(), (t * angle).sin());
+    std::array::from_fn(|axis| (near * from[axis] + far * to[axis]) / sin)
 }
 
 /// A point, a vector, or a radius and angles, whichever a property has.
@@ -94,18 +108,40 @@ pub(crate) struct SpriteShader {
     /// Reach's plasmas read `base_map2` at the second sprite
     /// (`particle_render.hlsl`'s `texcoord_sprite1`), not the first.
     pub(crate) plasma_second_sprite: bool,
+    /// Halo 3's and ODST's `fog` option `on`: each vertex's colour is dimmed
+    /// by the atmosphere's extinction from the eye and gains its in-scatter
+    /// (`particle_render.hlsl`'s `compute_scattering(Camera_Position,
+    /// position)`).
+    pub(crate) fog: bool,
+    /// Reach's `fog` option `on`: the same in the vertex shader, from the
+    /// level's fog table (`get_atmosphere_fog_optimized_LUT`), under
+    /// `SCOPE_TRANSPARENTS`, which a particle draws in.
+    pub(crate) reach_fog: bool,
 }
 
 impl SpriteShader {
-    /// The constant self-illumination added, at the area screen effects'
-    /// exposure `stops` where it is Reach's.
+    /// The constant self-illumination added: `self_illum_color *
+    /// V_ILLUM_EXPOSURE` (`particle_render.hlsl`; Halo 3's kit defines
+    /// `V_ILLUM_EXPOSURE` as `v_alt_exposure.g` too,
+    /// `hlsl_constant_persist.fx`), at the area screen effects' exposure
+    /// `stops` where it is Reach's, and at the object preview's fixed
+    /// `v_alt_exposure.y` where it is Halo 3's.
     pub(crate) fn add(&self, stops: f32) -> [f32; 3] {
         let exposure = if self.add_at_illum {
             stops_alt_exposure(stops)[1]
         } else {
-            1.0
+            FIXED_EXPOSURE
         };
         self.add.map(|channel| channel * exposure)
+    }
+
+    /// [`Self::add`] at a view's `V_ILLUM_EXPOSURE` (a level's camera fx),
+    /// for Halo 3's; Reach's keeps its area screen effects' `stops`.
+    pub(crate) fn add_at(&self, stops: f32, illum: Option<f32>) -> [f32; 3] {
+        match illum {
+            Some(illum) if !self.add_at_illum => self.add.map(|channel| channel * illum),
+            _ => self.add(stops),
+        }
     }
 
     /// Reach's `per_pixel_smooth` contrast, when its pixels are lit so.
@@ -140,6 +176,8 @@ impl SpriteShader {
             sphere_warp: None,
             palette_shift: None,
             plasma_second_sprite: false,
+            fog: false,
+            reach_fog: false,
         }
     }
 
@@ -289,6 +327,9 @@ pub(in crate::app::model_preview) fn read_sprite_shader(
                 albedo,
                 ParticleAlbedo::PalettePlasma | ParticleAlbedo::Palette2dPlasma
             ),
+        // Reach's particle `fog` was not read: only Halo 3's and ODST's.
+        fog: !reach_method && chosen("fog") == "on",
+        reach_fog: reach_method && chosen("fog") == "on",
     })
 }
 
@@ -428,6 +469,11 @@ pub(crate) struct ParticleCorner {
     pub(crate) lean: [[f32; 3]; 2],
     /// `per_pixel_ravi_order_3`'s normal, bent as `surface_basis` bends it.
     pub(crate) normal: [f32; 3],
+    /// `m_color_add` past the shader's constant self-illumination: the
+    /// `fog` option's in-scatter at the frame's exposure
+    /// (`particle_render.hlsl`: `m_color_add += inscatter * v_exposure.x`),
+    /// added to the lit colour except under a multiply.
+    pub(crate) add: [f32; 3],
 }
 
 /// What a particle system's or a strip's vertices are drawn from this frame:

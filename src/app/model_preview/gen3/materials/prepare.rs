@@ -348,9 +348,6 @@ fn bind_pass_textures(
     material: &mut Gen3Material,
 ) {
     for (uniform, kind) in &pass.textures {
-        let Some(name) = uniform.strip_prefix("UserParameterTexture_") else {
-            continue;
-        };
         if material
             .textures
             .iter()
@@ -358,58 +355,179 @@ fn bind_pass_textures(
         {
             continue;
         }
-        let found = values.resolved.and_then(|resolved| resolved.find(name));
-        let (path, index, sampler) = match found.map(|found| &found.source) {
-            // With no render target live behind an extern mode, as here,
-            // the bitmap binds: `render_method_submit_volatile_per_shader`.
-            Some(ParameterSource::Inline(ResolvedValue::Bitmap(binding))) => (
-                binding.bitmap_path.clone(),
-                binding.bitmap_index,
-                Some(Sampler {
-                    address: [binding.address_mode_x, binding.address_mode_y],
-                    filter: binding.filter_mode,
-                }),
-            ),
-            Some(ParameterSource::Extern(extern_source)) => {
-                match gen3_extern_bitmap(extern_source.into()) {
-                    Some(path) => (path.to_owned(), 0, None),
-                    None => continue,
-                }
-            }
-            _ => continue,
-        };
-        let kind = match kind {
-            TextureKind::Cube => SamplerKind::Cube,
-            TextureKind::Volume => SamplerKind::Volume,
-            _ => SamplerKind::Texture2D,
-        };
-        let Some((image, texels, mips)) = read_gen3_bitmap(reader, &path, index, kind) else {
-            continue;
-        };
         let animated = material.animations.iter().any(|animation| {
             animation.writes == Gen3Animated::Frame && animation.uniform == *uniform
         });
-        let frames = if animated {
-            let tag = reader.load(&path, "bitmap", *b"bitm").ok();
-            let count = tag
-                .as_ref()
-                .map_or(0, |tag| elements(tag.root(), "bitmaps*").len());
-            (0..count)
-                .filter_map(|at| read_gen3_bitmap(reader, &path, at as i16, kind))
-                .map(|(image, _, _)| image)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        material.textures.push(Gen3Texture {
-            uniform: uniform.clone(),
-            image,
-            texels,
-            mips,
-            sampler,
-            frames,
-        });
+        if let Some(texture) = parameter_texture(reader, values, uniform, *kind, animated) {
+            material.textures.push(texture);
+        }
     }
+}
+
+/// The bitmap a user texture `uniform` (`UserParameterTexture_<name>`, the
+/// DX11 compile's name for `PARAM_SAMPLER_*(<name>)`) binds: the resolved
+/// method's parameter (its own value, else its option's or
+/// `global_shader_options`' default bitmap), or an extern's bitmap. `None`
+/// for any other name, or a parameter that binds no bitmap.
+fn parameter_texture(
+    reader: &TagReader,
+    values: &Values<'_>,
+    uniform: &str,
+    kind: TextureKind,
+    animated: bool,
+) -> Option<Gen3Texture> {
+    let (path, index, sampler) = parameter_bitmap(values, uniform)?;
+    let kind = match kind {
+        TextureKind::Cube => SamplerKind::Cube,
+        TextureKind::Volume => SamplerKind::Volume,
+        _ => SamplerKind::Texture2D,
+    };
+    let (image, texels, mips) = read_gen3_bitmap(reader, &path, index, kind)?;
+    let frames = if animated {
+        let tag = reader.load(&path, "bitmap", *b"bitm").ok();
+        let count = tag
+            .as_ref()
+            .map_or(0, |tag| elements(tag.root(), "bitmaps*").len());
+        (0..count)
+            .filter_map(|at| read_gen3_bitmap(reader, &path, at as i16, kind))
+            .map(|(image, _, _)| image)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Some(Gen3Texture {
+        uniform: uniform.to_owned(),
+        image,
+        texels,
+        mips,
+        sampler,
+        frames,
+    })
+}
+
+/// The bitmap (path, image, the sampler its parameter bakes) a user texture
+/// `uniform` names, as [`parameter_texture`] reads it.
+fn parameter_bitmap(values: &Values<'_>, uniform: &str) -> Option<(String, i16, Option<Sampler>)> {
+    let name = uniform.strip_prefix("UserParameterTexture_")?;
+    let found = values.resolved.and_then(|resolved| resolved.find(name));
+    match found.map(|found| &found.source) {
+        // With no render target live behind an extern mode, as here,
+        // the bitmap binds: `render_method_submit_volatile_per_shader`.
+        Some(ParameterSource::Inline(ResolvedValue::Bitmap(binding))) => Some((
+            binding.bitmap_path.clone(),
+            binding.bitmap_index,
+            Some(Sampler {
+                address: [binding.address_mode_x, binding.address_mode_y],
+                filter: binding.filter_mode,
+            }),
+        )),
+        Some(ParameterSource::Extern(extern_source)) => {
+            Some((gen3_extern_bitmap(extern_source.into())?.to_owned(), 0, None))
+        }
+        _ => None,
+    }
+}
+
+/// `method`'s resolved parameter values, as [`prepare_gen3_material`]'s
+/// resolve gives them (its definition's options and
+/// `global_shader_options` defaults over the method's own).
+fn resolved_method(reader: &TagReader, method: &RenderMethod) -> Option<blam_tags::render_method::ResolvedRenderMethod> {
+    let definition = reader.render_method_definition(&method.definition_path)?;
+    Some(blam_tags::render_method::ResolvedRenderMethod::resolve(method, &definition, |path| {
+        reader.render_method_option(path).map(|option| (*option).clone())
+    }))
+}
+
+/// The bitmap each user texture in `uniforms` names for `method`
+/// (`(uniform, path, image, sampler)`), unread: for a binding the GL
+/// preview's images cannot hold (a 2D array), which the caller binds by
+/// path.
+pub(in crate::app::model_preview) fn parameter_bitmaps(
+    reader: &TagReader,
+    method: &RenderMethod,
+    uniforms: &[String],
+) -> Vec<(String, String, i16, Option<Sampler>)> {
+    let Some(resolved) = resolved_method(reader, method) else { return Vec::new() };
+    let values = Values {
+        resolved: Some(&resolved),
+        method,
+        sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer::Normal,
+    };
+    uniforms
+        .iter()
+        .filter_map(|uniform| parameter_bitmap(&values, uniform).map(|(path, index, sampler)| (uniform.clone(), path, index, sampler)))
+        .collect()
+}
+
+/// What `method` gives a user texture `uniform` to bind, as
+/// `render_method_submit` reads its postprocess textures (Ares
+/// `render_method_submit.cpp`, the pass's bitmap loop): a bitmap by
+/// reference, an extern the engine fills at draw time, or nothing (no value
+/// and no default: a `NONE` reference with no extern, which binds nothing).
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::app::model_preview) enum ParameterBinding {
+    Bitmap { path: String, index: i16 },
+    Extern(String),
+    Nothing,
+}
+
+/// [`ParameterBinding`] of `uniform` (`UserParameterTexture_<name>`) for
+/// `method`; `None` when the name is not a user texture or the method's
+/// definition does not read.
+#[cfg(test)]
+pub(in crate::app::model_preview) fn parameter_binding(
+    reader: &TagReader,
+    method: &RenderMethod,
+    uniform: &str,
+) -> Option<ParameterBinding> {
+    let name = uniform.strip_prefix("UserParameterTexture_")?;
+    let resolved = resolved_method(reader, method)?;
+    Some(match resolved.find(name).map(|found| &found.source) {
+        Some(ParameterSource::Inline(ResolvedValue::Bitmap(binding))) if !binding.bitmap_path.is_empty() => {
+            ParameterBinding::Bitmap { path: binding.bitmap_path.clone(), index: binding.bitmap_index }
+        }
+        Some(ParameterSource::Extern(extern_source)) => {
+            let source: &'static str = extern_source.into();
+            match gen3_extern_bitmap(source) {
+                // An extern the engine fills from a fixed bitmap.
+                Some(path) => ParameterBinding::Bitmap { path: path.to_owned(), index: 0 },
+                None => ParameterBinding::Extern(source.to_owned()),
+            }
+        }
+        _ => ParameterBinding::Nothing,
+    })
+}
+
+/// The user textures in `uniforms` that a pass translated apart from the
+/// material's own passes reads (a level part's `static_per_vertex` reads
+/// `g_direction_lut`, which no object entry does), bound as
+/// [`prepare_gen3_material`] binds its passes': from `method` resolved
+/// over its definition, `global_shader_options` included. Names that are
+/// not user textures, or that bind no bitmap, are left out.
+pub(in crate::app::model_preview) fn parameter_textures(
+    reader: &TagReader,
+    method: &RenderMethod,
+    uniforms: &[(String, TextureKind)],
+    animations: &[Gen3Animation],
+) -> Vec<Gen3Texture> {
+    let Some(resolved) = resolved_method(reader, method) else {
+        return Vec::new();
+    };
+    let values = Values {
+        resolved: Some(&resolved),
+        method,
+        sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer::Normal,
+    };
+    uniforms
+        .iter()
+        .filter_map(|(uniform, kind)| {
+            let animated = animations.iter().any(|animation| {
+                animation.writes == Gen3Animated::Frame && animation.uniform == *uniform
+            });
+            parameter_texture(reader, &values, uniform, *kind, animated)
+        })
+        .collect()
 }
 
 #[cfg(test)]

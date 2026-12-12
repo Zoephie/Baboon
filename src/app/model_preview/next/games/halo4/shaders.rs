@@ -26,7 +26,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::app::model_preview::h4::materials::shaders::{ExplicitStage, H4_DEFINES, H4ShaderSource, h4_explicit_path};
+use crate::app::model_preview::h4::materials::shaders::{ExplicitStage, h4_explicit_path};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Stage;
 use crate::app::model_preview::next::gpu::{PassState, ShaderId, VertexLayoutId};
@@ -147,9 +147,7 @@ impl H4Shaders {
         if let Some(known) = self.programs.get(path) {
             return known.clone().map_err(|error| error.to_string());
         }
-        let program = H4ShaderSource::read(&self.reader, path)
-            .and_then(|source| source.program(&H4_DEFINES))
-            .map(Arc::new)
+        let program = crate::app::model_preview::h4::materials::shaders::h4_parsed(&self.reader, path)
             .map_err(|error| Arc::<str>::from(format!("{path}: {error}")));
         self.programs.insert(path.to_owned(), program.clone());
         program.map_err(|error| error.to_string())

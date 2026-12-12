@@ -740,19 +740,23 @@ fn normalised(v: [f32; 3]) -> Option<[f32; 3]> {
 /// for and the output.
 #[derive(Clone, Default)]
 struct KindCache {
-    built: HashMap<&'static str, (u64, Arc<OverlayOut>)>,
+    /// Each kind's stamp, the allocations whose addresses the stamp hashes
+    /// (held so no other can take them: `lights::Pinned`), and its output.
+    built: HashMap<&'static str, (u64, Vec<super::lights::Pinned>, Arc<OverlayOut>)>,
 }
 
-/// `key`'s output for `stamp`, built by `make` when the stamp changed.
-fn cached(cx: &OverlayCx<'_>, key: OverlayKey, stamp: u64, make: impl FnOnce() -> OverlayOut) -> Arc<OverlayOut> {
-    let held = with_tab_state::<KindCache, _>(cx.ctx, cx.tab_key, |c| c.built.get(key.0).filter(|(s, _)| *s == stamp).map(|(_, out)| Arc::clone(out)));
+/// `key`'s output for `stamp`, built by `make` when the stamp changed;
+/// `pins`, the allocations whose addresses the stamp hashes, are held with
+/// it.
+fn cached(cx: &OverlayCx<'_>, key: OverlayKey, stamp: u64, pins: Vec<super::lights::Pinned>, make: impl FnOnce() -> OverlayOut) -> Arc<OverlayOut> {
+    let held = with_tab_state::<KindCache, _>(cx.ctx, cx.tab_key, |c| c.built.get(key.0).filter(|(s, _, _)| *s == stamp).map(|(_, _, out)| Arc::clone(out)));
     if let Some(out) = held {
         return out;
     }
     let out = Arc::new(make());
     let stored = Arc::clone(&out);
     with_tab_state::<KindCache, _>(cx.ctx, cx.tab_key, move |c| {
-        c.built.insert(key.0, (stamp, stored));
+        c.built.insert(key.0, (stamp, pins, stored));
     });
     out
 }
@@ -766,7 +770,7 @@ fn stamp_of(level: u64, f: impl FnOnce(&mut DefaultHasher)) -> u64 {
 
 fn build_portals(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
     let transparency = settings(cx.ctx, cx.tab_key).portal_transparency;
-    let built = cached(cx, PORTALS, stamp_of(cx.loaded.id, |h| transparency.hash(h)), || portals_out(&cx.loaded.level, transparency));
+    let built = cached(cx, PORTALS, stamp_of(cx.loaded.id, |h| transparency.hash(h)), Vec::new(), || portals_out(&cx.loaded.level, transparency));
     out.extend((*built).clone());
 }
 
@@ -777,7 +781,7 @@ fn build_unpainted(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
         kind.hash(h);
         (Arc::as_ptr(&table) as usize).hash(h);
     });
-    let built = cached(cx, UNPAINTED_CLUSTERS, stamp, || unpainted_out(&cx.loaded.level, &cx.loaded.scene.scene, &table, kind));
+    let built = cached(cx, UNPAINTED_CLUSTERS, stamp, vec![super::lights::Pinned::of(&table)], || unpainted_out(&cx.loaded.level, &cx.loaded.scene.scene, &table, kind));
     out.extend((*built).clone());
 }
 
@@ -785,17 +789,17 @@ fn build_pvs(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
     let source = settings(cx.ctx, cx.tab_key).pvs_source;
     let camera = cluster_at(&cx.loaded.level, cx.view.position);
     let Some(from) = source.resolve(camera, cx.selection) else { return };
-    let built = cached(cx, PVS, stamp_of(cx.loaded.id, |h| from.hash(h)), || pvs_out(&cx.loaded.level, &cx.loaded.scene.scene, from));
+    let built = cached(cx, PVS, stamp_of(cx.loaded.id, |h| from.hash(h)), Vec::new(), || pvs_out(&cx.loaded.level, &cx.loaded.scene.scene, from));
     out.extend((*built).clone());
 }
 
 fn build_markers(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    let built = cached(cx, STRUCTURE_MARKERS, stamp_of(cx.loaded.id, |_| {}), || markers_out(&cx.loaded.level));
+    let built = cached(cx, STRUCTURE_MARKERS, stamp_of(cx.loaded.id, |_| {}), Vec::new(), || markers_out(&cx.loaded.level));
     out.extend((*built).clone());
 }
 
 fn build_collision(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    let built = cached(cx, STRUCTURE_COLLISION, stamp_of(cx.loaded.id, |_| {}), || collision_out(&cx.loaded.level));
+    let built = cached(cx, STRUCTURE_COLLISION, stamp_of(cx.loaded.id, |_| {}), Vec::new(), || collision_out(&cx.loaded.level));
     out.extend((*built).clone());
 }
 
@@ -805,7 +809,7 @@ fn build_planes(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
 
 fn build_pathfinding(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
     let Some(draw) = pathfinding(cx.ctx, cx.tab_key, cx.loaded.id) else { return };
-    let built = cached(cx, PATHFINDING, stamp_of(cx.loaded.id, |h| (Arc::as_ptr(&draw) as usize).hash(h)), || pathfinding_out(&draw));
+    let built = cached(cx, PATHFINDING, stamp_of(cx.loaded.id, |h| (Arc::as_ptr(&draw) as usize).hash(h)), vec![super::lights::Pinned::of(&draw)], || pathfinding_out(&draw));
     out.extend((*built).clone());
 }
 
@@ -985,7 +989,8 @@ struct ColouringKey {
     level: u64,
     colour: DebugColour,
     pvs_from: Option<ClusterReference>,
-    table: usize,
+    /// The palette table, held (`lights::Pinned`).
+    table: super::lights::Pinned,
 }
 
 #[derive(Clone, Default)]
@@ -1008,7 +1013,7 @@ pub fn colouring_scene_for(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLe
         DebugColour::Pvs => Some(settings(ctx, tab_key).pvs_source.resolve(cluster_at(&loaded.level, camera), selection)?),
         _ => None,
     };
-    let key = ColouringKey { level: loaded.id, colour, pvs_from, table: Arc::as_ptr(&table) as usize };
+    let key = ColouringKey { level: loaded.id, colour, pvs_from, table: super::lights::Pinned::of(&table) };
     if let Some(scene) = with_tab_state::<ColouringCache, _>(ctx, tab_key, |c| c.scene.clone().filter(|_| c.key.as_ref() == Some(&key))) {
         return Some(scene);
     }
@@ -1355,6 +1360,7 @@ mod tests {
                     state,
                     view: &view,
                     pointer: None,
+                    subjects: None,
                 };
                 build(&cx)
             };

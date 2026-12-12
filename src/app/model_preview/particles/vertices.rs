@@ -4,7 +4,7 @@ use super::emitter::Emitter;
 use super::look::{Billboard, ParticleLighting, ravi};
 use super::property::ParticleState;
 use super::shader::{ParticleCorner, ParticleDraw, frame_variant, particle_exposure};
-use super::sim::{RunTerms, RunningEmitter, emitter_frame, resting_state};
+use super::sim::{FieldWorld, RunTerms, RunningEmitter, emitter_frame, resting_state};
 use super::system::ParticleSystem;
 use super::{
     FunctionValues, ViewFrame, clamped_unit, cross, dot, minus, probe_lightmap_tint,
@@ -51,23 +51,27 @@ impl ParticleSystem {
     }
 }
 
-/// `billboard_basis`.
+/// `billboard_basis`. Its fixed axes (`float3(0, 0, 1)` and the like) are
+/// the world's, which `world` gives in the space the quads are built in.
 fn billboard(
     style: Billboard,
     place: [f32; 3],
     velocity: [f32; 3],
     local: [[f32; 3]; 3],
     view: &ViewFrame,
+    world: FieldWorld,
 ) -> [[f32; 3]; 2] {
     let eye: [f32; 3] = std::array::from_fn(|axis| place[axis] - view.eye[axis]);
+    let [world_x, world_y, world_z] =
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|axis| clamped_unit(world.turn(axis)));
     match style {
         Billboard::ScreenFacing => [view.right, view.up],
         Billboard::CameraFacing => {
             let eye = clamped_unit(eye);
-            let other = if eye[2].abs() < 0.99 {
-                [0.0, 0.0, 1.0]
+            let other = if dot(eye, world_z).abs() < 0.99 {
+                world_z
             } else {
-                [1.0, 0.0, 0.0]
+                world_x
             };
             let across = clamped_unit(cross(eye, other));
             [across, clamped_unit(cross(across, eye))]
@@ -78,27 +82,24 @@ fn billboard(
         }
         Billboard::ScreenPerpendicular => {
             let motion = clamped_unit(velocity);
-            let other = if motion[2].abs() < 0.99 {
-                [0.0, 0.0, 1.0]
+            let other = if dot(motion, world_z).abs() < 0.99 {
+                world_z
             } else {
-                [1.0, 0.0, 0.0]
+                world_x
             };
             let across = clamped_unit(cross(motion, other));
             [across, cross(motion, across)]
         }
-        Billboard::ScreenVertical => {
-            let up = [0.0, 0.0, 1.0];
-            [up, clamped_unit(cross(up, eye))]
-        }
+        Billboard::ScreenVertical => [world_z, clamped_unit(cross(world_z, eye))],
         Billboard::LocalVertical => [local[2], clamped_unit(cross(local[2], eye))],
         Billboard::LocalHorizontal => [local[0], local[1]],
-        Billboard::ScreenHorizontal | Billboard::World => [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        Billboard::ScreenHorizontal | Billboard::World => [world_x, world_y],
         Billboard::VelocityHorizontal => {
             let along = clamped_unit(velocity);
-            let other = if along[0].abs() < 0.99 {
-                [1.0, 0.0, 0.0]
+            let other = if dot(along, world_x).abs() < 0.99 {
+                world_x
             } else {
-                [0.0, 0.0, 1.0]
+                world_z
             };
             [along, clamped_unit(cross(other, along))]
         }
@@ -197,7 +198,7 @@ impl ParticleSystem {
         &self,
         running: &[RunningEmitter],
         (origin, axes, run): ([f32; 3], [[f32; 3]; 3], Option<RunTerms>),
-        draw: ParticleDraw<'_>,
+        (draw, world): (ParticleDraw<'_>, FieldWorld),
         vertices: &mut Vec<ParticleCorner>,
     ) {
         let ParticleDraw {
@@ -232,6 +233,10 @@ impl ParticleSystem {
         for (emitter, running) in system.emitters.iter().zip(running) {
             let (base, offset, turned) = system.emitter_space(emitter, running, (origin, axes), location);
             for particle in &running.particles {
+                // Hidden under the weather occlusion: `m_color.w` 0, dead to `default_vs`.
+                if particle.sheltered {
+                    continue;
+                }
                 let state = particle.state(base);
                 let to_world = |vector: [f32; 3]| -> [f32; 3] {
                     std::array::from_fn(|axis| (0..3).map(|at| turned[at][axis] * vector[at]).sum())
@@ -251,7 +256,7 @@ impl ParticleSystem {
                     // A baseline of 30, not the frame rate. The preview's observer is still.
                     aspect += dot(velocity, velocity).sqrt() * stretch / (30.0 * size);
                 }
-                let basis = billboard(style, place, velocity, turned, view);
+                let basis = billboard(style, place, velocity, turned, view, world);
                 let manual = emitter.rotation.scalar(&state).rem_euclid(1.0);
                 let turned_up = if look.vertical && !look.cheap {
                     0.25
@@ -275,16 +280,6 @@ impl ParticleSystem {
                 }
                 if look.intensity_fades {
                     alpha *= intensity;
-                }
-                let eye: [f32; 3] = std::array::from_fn(|axis| place[axis] - view.eye[axis]);
-                let near = system.near_range * (dot(view.forward, eye) - system.near_cutoff);
-                alpha *= if near.is_nan() {
-                    0.0
-                } else {
-                    near.clamp(0.0, 1.0)
-                };
-                if alpha == 0.0 && look.model.is_none() {
-                    continue;
                 }
                 let rgb: [f32; 3] = std::array::from_fn(|axis| {
                     (tint[axis] * color[axis]).clamp(0.0, 1.0) * initial[axis] * intensity * light
@@ -362,7 +357,18 @@ impl ParticleSystem {
                                normal: [f32; 3],
                                lit: [f32; 3],
                                lean: [[f32; 3]; 2]| {
-                    let mut faded = alpha;
+                    // The near fade, per vertex: `particle_render_hlsl`'s
+                    // vertex shader takes `depth= dot(Camera_Forward,
+                    // position - Camera_Position)` of the corner (the
+                    // billboard offset already added) and multiplies alpha by
+                    // `saturate(m_near_range * (depth - m_near_cutoff))`
+                    // (`set_shader_render_state`: `1 / near fade range`, the
+                    // cutoff or its override). A tall beam whose middle is
+                    // inside the cutoff keeps its far corners. Halo 3's and
+                    // ODST's shader; Reach's `[inferred]` the same.
+                    let depth = dot(view.forward, minus(spot, view.eye));
+                    let near = system.near_range * (depth - system.near_cutoff);
+                    let mut faded = alpha * if near.is_nan() { 0.0 } else { near.clamp(0.0, 1.0) };
                     if let Some([range, cutoff]) = look.edge_fade {
                         let toward = clamped_unit(minus(spot, view.eye));
                         let angle =
@@ -393,6 +399,7 @@ impl ParticleSystem {
                         extra: [blend, palette, black],
                         lean,
                         normal,
+                        add: [0.0; 3],
                     }
                 };
                 if let Some(meshes) = &look.model {

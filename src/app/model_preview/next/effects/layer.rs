@@ -35,13 +35,14 @@ use super::shader::{PARTICLE_ENTRY, pack_corners, particle_layout};
 use super::systems::{ParticleSet, SystemQuads, view_frame_of};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::common::view::ViewFrame;
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM, cross, normalize, translation};
+use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM, cross, normalize};
 use crate::app::model_preview::next::scene::instance::{DrawableTags, FadeRange, Instance, InstanceLighting, PickId};
 use crate::app::model_preview::next::scene::material::{MaterialEntry, StorageData};
 use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshEntry, MeshPart, PartKind, SortPoint};
 use crate::app::model_preview::next::scene::{MaterialId, Scene};
 use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageDesc, StageKind, TargetRef, TargetSet};
 use crate::app::model_preview::particles::ParticleCorner;
+use crate::app::model_preview::next::games::halo3::atmosphere::AtmosphereConstants;
 
 /// The particles' drawable tag ([`DrawableTags::PARTICLES`]).
 pub const PARTICLES: DrawableTags = DrawableTags::PARTICLES;
@@ -79,7 +80,7 @@ pub fn corner_capacity(corners: usize) -> u32 {
 /// by `bounds` (none when it draws nothing).
 pub(in crate::app::model_preview) fn placeholder_mesh(capacity: u32, material: MaterialId, sort: [f32; 3], bounds: Aabb) -> MeshDesc {
     let parts = if capacity >= 3 {
-        vec![MeshPart { index_start: 0, index_count: capacity, material, kind: PartKind::Transparent, sort: Some(SortPoint { position: sort }) }]
+        vec![MeshPart { index_start: 0, index_count: capacity, material, kind: PartKind::Transparent, sort: Some(SortPoint { position: sort, farther: 0.0 }) }]
     } else {
         Vec::new()
     };
@@ -175,7 +176,7 @@ impl SetFeed {
         }
         let frame = view_frame_of(view);
         if state.set.follows_camera {
-            state.set.transform = translation(frame.eye);
+            state.set.follow_camera(view);
         }
         let quads = state.set.quads(&frame);
         state.counts = (quads.len(), quads.iter().map(|q| q.corners.len() / 3).sum());
@@ -202,6 +203,30 @@ impl SetFeed {
         state.view = None;
     }
 
+    /// Draw the set through the view's atmosphere constants (its fogging
+    /// systems') and at the view's exposure (`v_exposure.x`,
+    /// `V_ILLUM_EXPOSURE`), dropping the quads kept when either changes.
+    pub(in crate::app::model_preview) fn set_view_terms(&self, atmosphere: Option<AtmosphereConstants>, exposure: Option<[f32; 2]>) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.set.atmosphere != atmosphere || state.set.exposure != exposure {
+            state.set.atmosphere = atmosphere;
+            state.set.exposure = exposure;
+            state.view = None;
+        }
+    }
+
+    /// Reach's particle fog for the view to come
+    /// ([`ParticleSet::reach_fog`]).
+    pub(in crate::app::model_preview) fn set_reach_fog(&self, fog: Option<super::shader::ReachParticleFog>) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).set.reach_fog = fog;
+    }
+
+    /// Halo 2's particle fog for the view to come
+    /// ([`ParticleSet::h2_fog`](super::systems::ParticleSet)).
+    pub(in crate::app::model_preview) fn set_h2_fog(&self, fog: Option<super::shader::H2ParticleFog>) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).set.h2_fog = fog;
+    }
+
     /// Triangles drawn at the last view.
     pub fn triangles(&self) -> usize {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).counts.1
@@ -213,6 +238,18 @@ impl CornerFeed for SetFeed {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         Self::refresh(&mut state, view);
         state.parts.get(part).cloned().unwrap_or_else(|| StorageData::new(Arc::from(Vec::new())))
+    }
+
+    fn illum_exposure(&self) -> Option<f32> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).set.exposure.map(|[_, illum]| illum)
+    }
+
+    fn reach_fog(&self) -> Option<super::shader::ReachParticleFog> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).set.reach_fog
+    }
+
+    fn h2_fog(&self) -> Option<super::shader::H2ParticleFog> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).set.h2_fog
     }
 }
 
@@ -254,6 +291,12 @@ impl EffectsLayer {
     /// (a copy of the frame the frame makes before its particle stage:
     /// `GLOBAL particle distortion`); without one they are left out.
     pub fn attach_reading(sets: Vec<ParticleSet>, scene: &mut Scene, view: &View, depth: Option<TargetRef>, frame_copy: Option<TargetRef>) -> Self {
+        Self::attach_with(sets, scene, view, (depth, frame_copy, None))
+    }
+
+    /// [`Self::attach_reading`], Reach's fogging looks reading `fog_table`
+    /// (the level's fog table target) for their particle fog.
+    pub fn attach_with(sets: Vec<ParticleSet>, scene: &mut Scene, view: &View, (depth, frame_copy, fog_table): (Option<TargetRef>, Option<TargetRef>, Option<TargetRef>)) -> Self {
         let frame = view_frame_of(view);
         let mut layer = Self { feeds: Vec::with_capacity(sets.len()), instances: Vec::new(), set_instances: Vec::new(), notes: Vec::new(), counts: LayerCounts::default() };
         let mut left: HashMap<&'static str, usize> = HashMap::new();
@@ -261,7 +304,7 @@ impl EffectsLayer {
         for mut set in sets {
             layer.counts.sets += 1;
             if set.follows_camera {
-                set.transform = translation(frame.eye);
+                set.follow_camera(view);
             }
             let quads: Vec<SystemQuads> = set.quads(&frame);
             // What each system can draw: the most corners it shows from the
@@ -274,6 +317,22 @@ impl EffectsLayer {
                     if let Some(count) = most.get_mut(q.system) {
                         *count = (*count).max(q.corners.len());
                     }
+                }
+            }
+            // A burst between passes when the layer is built (the still)
+            // shows nothing from any probe: room for what its emitters can
+            // make at once (`ParticleField::corner_bound`). A child run's
+            // instances are not counted there and keep what was seen.
+            for (index, count) in most.iter_mut().enumerate() {
+                if let Some(system) = set.systems().get(index) {
+                    *count = (*count).max(crate::app::model_preview::particles::ParticleField::corner_bound(system));
+                }
+            }
+            // A camera-attached set's particles come round in front of any
+            // view (its tile): room for every one it holds.
+            if set.follows_camera {
+                for (index, count) in most.iter_mut().enumerate() {
+                    *count = (*count).max(set.particle_count(index) * 6);
                 }
             }
             let looks = set.looks();
@@ -304,6 +363,9 @@ impl EffectsLayer {
                 let mut material = ParticleMaterial::new(look, lighting, stops, depth, fed);
                 if let Some(copy) = frame_copy {
                     material = material.reading_frame(copy);
+                }
+                if let Some(table) = fog_table {
+                    material = material.reading_fog_table(table);
                 }
                 scene.materials.push(MaterialEntry { passes: Arc::new(material) });
                 let material = MaterialId(scene.materials.len() as u32 - 1);

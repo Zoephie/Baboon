@@ -6,10 +6,14 @@
 //! P1-D). Owned by P1-C (`catalog` by P1-D).
 
 pub mod catalog;
+pub mod clipboard;
+pub mod edit;
 pub mod history;
 pub mod placement_index;
+pub mod pvs;
 pub mod selection;
 pub mod subjects;
+pub mod sync;
 
 use crate::app::model_preview::next::level::picking::AnalyticSubject;
 use crate::app::model_preview::next::scene::{Aabb, Scene};

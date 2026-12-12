@@ -322,6 +322,9 @@ struct Emitter<'a> {
     after: Vec<String>,
     temporaries: usize,
     returns: Type,
+    /// The function being written's dead locals ([`dead_locals`]), which
+    /// a wgpu stage leaves out.
+    dead: HashSet<Arc<str>>,
     backend: Backend,
     wgpu: WgpuState<'a>,
 }
@@ -409,6 +412,7 @@ pub(crate) fn translate(
         after: Vec::new(),
         temporaries: 0,
         returns: Type::Void,
+        dead: HashSet::new(),
         backend,
         wgpu: WgpuState { states: sampler_states, ..WgpuState::default() },
     };
@@ -535,6 +539,16 @@ fn canonical_semantic(upper: &str) -> String {
     } else {
         format!("{upper}0")
     }
+}
+
+/// `semantic` with `offset` added to its index (none reads as 0), keeping
+/// a `_centroid` suffix: `TEXCOORD6` + 2 is `TEXCOORD8`.
+fn semantic_at(semantic: &str, offset: usize) -> String {
+    let split = semantic.len() - if semantic.to_ascii_lowercase().ends_with("_centroid") { "_centroid".len() } else { 0 };
+    let (body, centroid) = semantic.split_at(split);
+    let base = body.trim_end_matches(|c: char| c.is_ascii_digit());
+    let index: usize = body[base.len()..].parse().unwrap_or(0);
+    format!("{base}{}{centroid}", index + offset)
 }
 
 /// Semantics upper-cased: the kit spells them both ways.
@@ -1466,7 +1480,10 @@ impl<'a> Emitter<'a> {
         let saved_before = std::mem::take(&mut self.before);
         let saved_after = std::mem::take(&mut self.after);
         let saved_returns = std::mem::replace(&mut self.returns, function.returns.clone());
+        let dead = if self.backend == Backend::Wgpu450 && !shader_interface::f17_off("dead") { dead_locals(program, function) } else { HashSet::new() };
+        let saved_dead = std::mem::replace(&mut self.dead, dead);
         let written = self.function_text_of(function, &name, index);
+        self.dead = saved_dead;
         self.scopes = saved_scopes;
         self.before = saved_before;
         self.after = saved_after;
@@ -1597,6 +1614,12 @@ impl<'a> Emitter<'a> {
         match statement {
             Statement::Declare(variables) => {
                 for variable in variables {
+                    // fxc drops a local nothing reads, and with it what only
+                    // its value sampled (blend.fx's `opacity_texture`, read
+                    // when no `alpha_blend_source` branch uses it).
+                    if self.dead.contains(&variable.name) {
+                        continue;
+                    }
                     let mut ty = self.resolved(variable)?;
                     self.use_type(&ty)?;
                     let glsl = format!("l_{}", variable.name);
@@ -2835,6 +2858,52 @@ impl<'a> Emitter<'a> {
         Ok(location)
     }
 
+    /// The semantic a member of a struct value takes from the value's own
+    /// (`s_vmf_sample_data vmf : TEXCOORD6`, Halo 4's per-vertex lighting
+    /// interpolator): HLSL numbers the members that declare none from it,
+    /// each taking as many indices as it has values (`float4
+    /// coefficients[4]` is `TEXCOORD6`..`TEXCOORD9`). `offset` counts the
+    /// indices taken so far. Without it the members wire to nothing and the
+    /// pixel stage reads zeros (F18: every per-vertex lit surface black).
+    /// The wgpu back end only; the OpenGL dump keeps its output.
+    fn inherited_semantic(&mut self, slot: Slot<'_>, field: &Variable, ty: &Type, offset: &mut usize) -> Result<Option<String>, String> {
+        let Some(semantic) = slot.semantic.filter(|_| self.backend == Backend::Wgpu450 && field.semantic.is_none()) else {
+            return Ok(None);
+        };
+        let numbered = semantic_at(semantic, *offset);
+        *offset += self.semantic_slots(ty)?;
+        Ok(Some(numbered))
+    }
+
+    /// An array with a semantic, wgpu only: each element takes the next
+    /// semantic index (`float4 t[2] : TEXCOORD0` is `TEXCOORD0`,
+    /// `TEXCOORD1`), as HLSL numbers it. Its element type and length.
+    fn numbered_array<'t>(&self, ty: &'t Type, semantic: &str) -> Option<(&'t Type, usize)> {
+        let upper = semantic.to_ascii_uppercase();
+        match ty {
+            Type::Array(element, Some(length)) if self.backend == Backend::Wgpu450 && !upper.starts_with("SV_") => Some((&**element, *length)),
+            _ => None,
+        }
+    }
+
+    /// How many semantic indices a value of `ty` takes: one a scalar or
+    /// vector, its elements' an array, its members' a struct.
+    fn semantic_slots(&mut self, ty: &Type) -> Result<usize, String> {
+        Ok(match ty {
+            Type::Named(name) => {
+                let mut total = 0;
+                for field in self.struct_fields(name)? {
+                    let ty = self.resolved(field)?;
+                    total += self.semantic_slots(&ty)?;
+                }
+                total
+            }
+            Type::Array(element, Some(length)) => length * self.semantic_slots(element)?,
+            Type::Array(_, None) => return Err("an unsized array has no semantic indices".to_owned()),
+            _ => 1,
+        })
+    }
+
     fn main_function(
         &mut self,
         function: &Function,
@@ -2923,16 +2992,27 @@ impl<'a> Emitter<'a> {
     ) -> Result<(), String> {
         if let Type::Named(name) = ty {
             let fields = self.struct_fields(name)?;
+            let mut offset = 0;
             for field in fields {
                 let ty = self.resolved(field)?;
                 let place = format!("{target}.{}", field_name(&field.name));
-                self.wire_input(&ty, Slot::of(field), &place, header, body, attributes)?;
+                let inherited = self.inherited_semantic(slot, field, &ty, &mut offset)?;
+                let field_slot = inherited.as_deref().map_or_else(|| Slot::of(field), |semantic| Slot { semantic: Some(semantic), interpolation: field.interpolation.or(slot.interpolation) });
+                self.wire_input(&ty, field_slot, &place, header, body, attributes)?;
             }
             return Ok(());
         }
         let Some(semantic) = slot.semantic else {
             return Ok(());
         };
+        if let Some((element, length)) = self.numbered_array(ty, semantic) {
+            let step = self.semantic_slots(element)?;
+            for k in 0..length {
+                let numbered = semantic_at(semantic, k * step);
+                self.wire_input(element, Slot { semantic: Some(&numbered), interpolation: slot.interpolation }, &format!("{target}[{k}]"), header, body, attributes)?;
+            }
+            return Ok(());
+        }
         refuse_array_interface(ty, semantic)?;
         let wgpu = self.backend == Backend::Wgpu450;
         let (upper, centroid) = self.semantic_of(semantic);
@@ -3018,16 +3098,27 @@ impl<'a> Emitter<'a> {
     ) -> Result<(), String> {
         if let Type::Named(name) = ty {
             let fields = self.struct_fields(name)?;
+            let mut offset = 0;
             for field in fields {
                 let ty = self.resolved(field)?;
                 let place = format!("{source}.{}", field_name(&field.name));
-                self.wire_output(&ty, Slot::of(field), &place, header, after)?;
+                let inherited = self.inherited_semantic(slot, field, &ty, &mut offset)?;
+                let field_slot = inherited.as_deref().map_or_else(|| Slot::of(field), |semantic| Slot { semantic: Some(semantic), interpolation: field.interpolation.or(slot.interpolation) });
+                self.wire_output(&ty, field_slot, &place, header, after)?;
             }
             return Ok(());
         }
         let Some(semantic) = slot.semantic else {
             return Ok(());
         };
+        if let Some((element, length)) = self.numbered_array(ty, semantic) {
+            let step = self.semantic_slots(element)?;
+            for k in 0..length {
+                let numbered = semantic_at(semantic, k * step);
+                self.wire_output(element, Slot { semantic: Some(&numbered), interpolation: slot.interpolation }, &format!("{source}[{k}]"), header, after)?;
+            }
+            return Ok(());
+        }
         refuse_array_interface(ty, semantic)?;
         let wgpu = self.backend == Backend::Wgpu450;
         let (upper, centroid) = self.semantic_of(semantic);
@@ -3240,6 +3331,227 @@ fn intrinsic_arity(name: &str) -> Option<usize> {
     })
 }
 
+/// The locals of `function` that nothing reads and whose initializers have
+/// no effect, as fxc's dead code removal leaves them out: a texture sampled
+/// only into such a local is then no binding of the stage (the game's
+/// templates list only what the compiled code samples). A local is dead
+/// when it is declared once in the function, no expression outside the
+/// dead locals' own initializers names it, and its initializer assigns
+/// nothing and calls no function with an `out` or `inout` parameter (nor a
+/// method or intrinsic that writes: `GetDimensions`, `Interlocked*`).
+fn dead_locals(program: &Program, function: &Function) -> HashSet<Arc<str>> {
+    struct Local {
+        name: Arc<str>,
+        pure: bool,
+    }
+    fn pure(program: &Program, expression: &Expression) -> bool {
+        let mut ok = true;
+        visit_expression(expression, &mut |e| match e {
+            Expression::Assign(..) => ok = false,
+            Expression::Unary(op, _) | Expression::Postfix(op, _) if &**op == "++" || &**op == "--" => ok = false,
+            Expression::Call(name, _) => {
+                let writes = program.functions.iter().filter(|f| f.name == *name).any(|f| !function_is_pure(program, f, 8));
+                if writes || name.starts_with("Interlocked") || &**name == "clip" || &**name == "abort" || &**name == "printf" || &**name == "errorf" {
+                    ok = false;
+                }
+            }
+            Expression::Method(_, name, _) if &**name == "GetDimensions" || name.starts_with("Interlocked") => ok = false,
+            _ => {}
+        });
+        ok
+    }
+    fn locals(statements: &[Statement], out: &mut Vec<Local>, program: &Program) {
+        for statement in statements {
+            match statement {
+                Statement::Declare(variables) => {
+                    for variable in variables {
+                        let init = variable.init.as_ref();
+                        let pure = init.is_none_or(|init| pure(program, init)) && variable.dimensions.iter().flatten().all(|d| pure(program, d));
+                        out.push(Local { name: variable.name.clone(), pure });
+                    }
+                }
+                Statement::Block(inner) => locals(inner, out, program),
+                Statement::If(_, then, otherwise) => {
+                    locals(std::slice::from_ref(then), out, program);
+                    if let Some(otherwise) = otherwise {
+                        locals(std::slice::from_ref(otherwise), out, program);
+                    }
+                }
+                Statement::For(init, _, _, body) => {
+                    if let Some(init) = init {
+                        locals(std::slice::from_ref(init), out, program);
+                    }
+                    locals(std::slice::from_ref(body), out, program);
+                }
+                Statement::While(_, body) | Statement::DoWhile(body, _) => locals(std::slice::from_ref(body), out, program),
+                Statement::Switch(_, cases) => {
+                    for (_, body) in cases {
+                        locals(body, out, program);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut all = Vec::new();
+    locals(&function.body, &mut all, program);
+    let mut declared: HashMap<Arc<str>, usize> = HashMap::new();
+    for local in &all {
+        *declared.entry(local.name.clone()).or_default() += 1;
+    }
+    let candidates: Vec<&Local> = all.iter().filter(|l| l.pure && declared[&l.name] == 1 && !function.parameters.iter().any(|p| p.variable.name == l.name)).collect();
+    let mut dead: HashSet<Arc<str>> = HashSet::new();
+    loop {
+        // Every name read, outside the dead locals' initializers.
+        let mut read: HashSet<Arc<str>> = HashSet::new();
+        let mut note = |e: &Expression| {
+            if let Expression::Name(name) = e {
+                read.insert(name.clone());
+            }
+        };
+        visit_statements(&function.body, &mut |variable: &Variable| !dead.contains(&variable.name), &mut note);
+        let before = dead.len();
+        for local in &candidates {
+            if !read.contains(&local.name) {
+                dead.insert(local.name.clone());
+            }
+        }
+        if dead.len() == before {
+            return dead;
+        }
+    }
+}
+
+/// Whether calling `function` has no effect beyond its value: every
+/// parameter `in`, no `discard`, no write to a global (a `static` one a
+/// function may set), and the same of what it calls, `depth` calls deep
+/// (deeper counts as having one).
+fn function_is_pure(program: &Program, function: &Function, depth: usize) -> bool {
+    if depth == 0 || function.parameters.iter().any(|p| p.direction != Direction::In) {
+        return false;
+    }
+    fn root(expression: &Expression) -> Option<&Arc<str>> {
+        match expression {
+            Expression::Name(name) => Some(name),
+            Expression::Member(inner, _) | Expression::Index(inner, _) => root(inner),
+            _ => None,
+        }
+    }
+    let global = |name: &Arc<str>| program.globals.iter().any(|g| g.name == *name);
+    let mut ok = true;
+    let mut note = |e: &Expression| match e {
+        Expression::Assign(_, target, _) if root(target).is_none_or(global) => ok = false,
+        Expression::Unary(op, target) | Expression::Postfix(op, target) if (&**op == "++" || &**op == "--") && root(target).is_none_or(global) => ok = false,
+        Expression::Call(name, _) => {
+            if name.starts_with("Interlocked") || &**name == "clip" || &**name == "abort" || &**name == "printf" || &**name == "errorf" {
+                ok = false;
+            } else if program.functions.iter().filter(|f| f.name == *name).any(|f| !function_is_pure(program, f, depth - 1)) {
+                ok = false;
+            }
+        }
+        Expression::Method(_, name, _) if &**name == "GetDimensions" || name.starts_with("Interlocked") => ok = false,
+        _ => {}
+    };
+    visit_statements(&function.body, &mut |_: &Variable| true, &mut note);
+    ok && !contains_discard(&function.body)
+}
+
+/// Whether a `discard` is anywhere in `statements`.
+fn contains_discard(statements: &[Statement]) -> bool {
+    statements.iter().any(|statement| match statement {
+        Statement::Discard => true,
+        Statement::Block(inner) => contains_discard(inner),
+        Statement::If(_, then, otherwise) => contains_discard(std::slice::from_ref(then)) || otherwise.as_deref().is_some_and(|o| contains_discard(std::slice::from_ref(o))),
+        Statement::For(_, _, _, body) | Statement::While(_, body) | Statement::DoWhile(body, _) => contains_discard(std::slice::from_ref(body)),
+        Statement::Switch(_, cases) => cases.iter().any(|(_, body)| contains_discard(body)),
+        _ => false,
+    })
+}
+
+/// Each expression of `statements`, a declaration's initializer and array
+/// lengths only where `keep` says.
+fn visit_statements(statements: &[Statement], keep: &mut dyn FnMut(&Variable) -> bool, visit: &mut dyn FnMut(&Expression)) {
+    for statement in statements {
+        visit_statement(statement, keep, visit);
+    }
+}
+
+fn visit_statement(statement: &Statement, keep: &mut dyn FnMut(&Variable) -> bool, visit: &mut dyn FnMut(&Expression)) {
+    match statement {
+        Statement::Declare(variables) => {
+            for variable in variables {
+                if keep(variable) {
+                    for e in variable.init.iter().chain(variable.dimensions.iter().flatten()) {
+                        visit_expression(e, visit);
+                    }
+                }
+            }
+        }
+        Statement::Expression(e) => visit_expression(e, visit),
+        Statement::Block(inner) => visit_statements(inner, keep, visit),
+        Statement::If(condition, then, otherwise) => {
+            visit_expression(condition, visit);
+            visit_statement(then, keep, visit);
+            if let Some(otherwise) = otherwise {
+                visit_statement(otherwise, keep, visit);
+            }
+        }
+        Statement::For(init, condition, step, body) => {
+            if let Some(init) = init {
+                visit_statement(init, keep, visit);
+            }
+            for e in condition.iter().chain(step.iter()) {
+                visit_expression(e, visit);
+            }
+            visit_statement(body, keep, visit);
+        }
+        Statement::While(condition, body) | Statement::DoWhile(body, condition) => {
+            visit_expression(condition, visit);
+            visit_statement(body, keep, visit);
+        }
+        Statement::Switch(value, cases) => {
+            visit_expression(value, visit);
+            for (label, body) in cases {
+                if let Some(label) = label {
+                    visit_expression(label, visit);
+                }
+                visit_statements(body, keep, visit);
+            }
+        }
+        Statement::Return(Some(e)) => visit_expression(e, visit),
+        Statement::Return(None) | Statement::Discard | Statement::Break | Statement::Continue => {}
+    }
+}
+
+/// `expression` and every expression inside it.
+fn visit_expression(expression: &Expression, visit: &mut dyn FnMut(&Expression)) {
+    visit(expression);
+    match expression {
+        Expression::Number(_) | Expression::Name(_) => {}
+        Expression::Unary(_, a) | Expression::Postfix(_, a) | Expression::Cast(_, a) | Expression::Member(a, _) => visit_expression(a, visit),
+        Expression::Binary(_, a, b) | Expression::Assign(_, a, b) | Expression::Comma(a, b) | Expression::Index(a, b) => {
+            visit_expression(a, visit);
+            visit_expression(b, visit);
+        }
+        Expression::Ternary(a, b, c) => {
+            visit_expression(a, visit);
+            visit_expression(b, visit);
+            visit_expression(c, visit);
+        }
+        Expression::Call(_, items) | Expression::Construct(_, items) | Expression::List(items) => {
+            for item in items {
+                visit_expression(item, visit);
+            }
+        }
+        Expression::Method(object, _, items) => {
+            visit_expression(object, visit);
+            for item in items {
+                visit_expression(item, visit);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::parse::parse;
@@ -3261,6 +3573,18 @@ mod tests {
     /// written twice: a compound assignment, and an `inout` argument of
     /// another shape (read into a temporary and written back). Plain
     /// assignment and side-effect-free indices still translate.
+    /// A semantic's index moves by the offset (none reads as 0), keeping a
+    /// `_centroid` suffix; offset 0 is the semantic as written, an index of
+    /// two digits carries.
+    #[test]
+    fn semantic_at_moves_the_index() {
+        assert_eq!(semantic_at("TEXCOORD6", 3), "TEXCOORD9");
+        assert_eq!(semantic_at("TEXCOORD", 2), "TEXCOORD2");
+        assert_eq!(semantic_at("texcoord4_centroid", 1), "texcoord5_centroid");
+        assert_eq!(semantic_at("TEXCOORD9", 1), "TEXCOORD10");
+        assert_eq!(semantic_at("COLOR1", 0), "COLOR1");
+    }
+
     #[test]
     fn a_side_effect_in_a_twice_written_value_is_refused() {
         let attempt = |body: &str| {

@@ -204,6 +204,12 @@ impl ReachShaders {
         Self { methods: Halo3Shaders::new(source), sources: Gen3Sources::new(source), stages: HashMap::new(), explicit: HashMap::new() }
     }
 
+    /// The reader its explicit sources came through, for what a pass binds
+    /// from tags (a method's parameter bitmaps: `ReachMaterial`).
+    pub(in crate::app::model_preview) fn reader(&self) -> &crate::app::model_preview::load::TagReader {
+        self.sources.reader()
+    }
+
     /// The render method definition at `path`, read once.
     pub fn definition(&mut self, path: &str) -> Option<Arc<Gen3Definition>> {
         self.methods.definition(path)

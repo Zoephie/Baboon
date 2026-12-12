@@ -4,7 +4,7 @@ use super::contrail::RunningContrail;
 use crate::app::model_preview::particles::ParticleDraw;
 use super::load::{
     BEAM_SCROLL_PERIOD, BeamDefinition, CONTRAIL_SCROLL_PERIOD, ContrailDefinition,
-    FEWEST_PROFILES, Gen3StripAt, MOST_PROFILES, StripLook, StripShape, StripState, saturate,
+    FEWEST_PROFILES, Gen3StripAt, MOST_PROFILES, StripKind, StripLook, StripShape, StripState, saturate,
 };
 use super::{
     FunctionValues, ParticleCorner, SpriteShader, ViewFrame, clamped_unit, cross, dot,
@@ -106,6 +106,7 @@ fn strip_vertices(
             extra: [0.0, profile.palette, profile.black_point],
             lean: [[0.0; 3]; 2],
             normal: [0.0, 0.0, 1.0],
+            add: [0.0; 3],
         }
     };
     let mut vertices = Vec::with_capacity(profiles.len() * shape.strips() * 6);
@@ -186,6 +187,11 @@ impl Gen3StripAt {
 
     pub(crate) fn scale_name(&self) -> &str {
         &self.scale_by
+    }
+
+    /// Whether it is a beam (worked out whole each frame), not a contrail.
+    pub(crate) fn is_beam(&self) -> bool {
+        matches!(*self.kind, StripKind::Beam(_))
     }
 
     pub(crate) fn shader(&self) -> &SpriteShader {

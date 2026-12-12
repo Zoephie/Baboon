@@ -41,6 +41,7 @@
 //! chocolate-mountain scale, a weapon's `initially at rest` lift.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use blam_sim::cubemaps::cubemap::ClusterCubemaps;
 use blam_sim::geometry::geometry_sampling::{Sh9Light, object_struct};
@@ -53,11 +54,11 @@ use blam_sim::tag_files::{TagProvider, TagRef};
 use blam_tags::math::RealPoint3d;
 use blam_tags::{RenderModel, TagStruct};
 
-use crate::app::model_preview::data::ModelVariantPreview;
+use crate::app::model_preview::data::{ModelVariantPreview, RenderModelPreviewNode};
 use crate::app::model_preview::functions::{DeviceRestValues, FunctionValues, ObjectFunctions, halo3_rest_inputs};
-use crate::app::model_preview::load::{preview_node_world_transforms, read_model_variants};
+use crate::app::model_preview::load::{preview_node_world_transforms, preview_skeleton_nodes, read_model_variants};
 use crate::app::model_preview::next::scene::bounds::{BoundingSphere, IDENTITY_TRANSFORM, transform_point};
-use crate::app::model_preview::next::scene::instance::{DrawableTags, FadeRange, Instance, InstanceLighting, PickId};
+use crate::app::model_preview::next::scene::instance::{DistanceFade, DrawableTags, FadeRange, Instance, InstanceLighting, PickId};
 use crate::app::model_preview::next::scene::mesh::MeshId;
 use crate::app::model_preview::next::scene::object::{
     FunctionSlot, ModelId, ObjectId, ObjectInstance, ObjectLighting, RegionMask,
@@ -229,8 +230,15 @@ pub struct Halo3ObjectDefinition {
     pub bounding_offset: [f32; 3],
     pub default_variant: String,
     pub variants: Vec<ModelVariantPreview>,
-    /// The model's `begin fade distance` and `disappear distance`.
+    /// The model's `begin fade distance` and `disappear distance` (Reach's
+    /// after `model_postprocess_lod`: [`reach_model_lod_postprocess`]).
     pub fade: (f32, f32),
+    /// `fade` follows Reach's object fade ([`reach_object_fade`]), not Halo
+    /// 3's.
+    pub reach_fade: bool,
+    /// A name the model lacks retries with the `default model variant`
+    /// (Reach and Halo 4); Halo 3 leaves it none.
+    pub unknown_variant_takes_default: bool,
     /// The model's `reduce to L1`: the shadow fade distance.
     pub reduce_to_l1: f32,
     pub lightmap_shadow_mode: LightmapShadowMode,
@@ -251,13 +259,41 @@ impl Halo3ObjectDefinition {
     /// Ares `objects.cpp:3804` → `model_find_variant_by_name`,
     /// `models.cpp:141`): an empty name takes the `default model variant`;
     /// still empty, the first variant if there is one; else the variant of
-    /// that name, none when the model lacks it.
+    /// that name. When the model lacks it: none in Halo 3; Reach and Halo 4
+    /// try the `default model variant` again
+    /// ([`Self::unknown_variant_takes_default`]: H4 X
+    /// `object_definition_lookup_variant_index_from_name`, Reach M
+    /// `reach_tag_test` 0x140D44CD0 / `object_choose_variant` 0x140D3F070, a
+    /// NONE for a non-empty name repeats `model_find_variant_by_name`
+    /// (0x140460280) with the default).
     pub fn variant_index(&self, name: &str) -> Option<usize> {
+        let find = |name: &str| {
+            if name.is_empty() {
+                return (!self.variant_objects.is_empty() || !self.variants.is_empty()).then_some(0);
+            }
+            match self.variant_objects.iter().position(|(n, _)| n == name) {
+                Some(index) => Some(index),
+                None => self.variants.iter().position(|v| v.name == name),
+            }
+        };
         let name = if name.is_empty() { self.default_variant.as_str() } else { name };
-        if name.is_empty() {
-            return (!self.variant_objects.is_empty()).then_some(0);
-        }
-        self.variant_objects.iter().position(|(n, _)| n == name)
+        find(name).or_else(|| (self.unknown_variant_takes_default && !name.is_empty()).then(|| find(&self.default_variant)).flatten())
+    }
+
+    /// The variant `name` picks ([`Self::variant_index`]): the one whose
+    /// regions `model_select_initial_permutation` reads. An empty name with
+    /// an empty `default model variant` is the model's first variant, not
+    /// none (Halo 4 X `object_definition_lookup_variant_index_from_name` →
+    /// `model_find_variant_by_name` 0x8325BB30: `variants.count > 0` → 0).
+    pub fn variant(&self, name: &str) -> Option<&ModelVariantPreview> {
+        self.variant_index(name).and_then(|index| self.variants.get(index))
+    }
+
+    /// The name of the variant `name` picks, empty for none: what a change
+    /// colour's initial permutations match (Ares `objects.cpp:6042`, the
+    /// object's `variant_index` → its model variant's name).
+    pub fn variant_name(&self, name: &str) -> String {
+        self.variant(name).map(|v| v.name.clone()).unwrap_or_default()
     }
 
     /// The child objects variant `name` creates.
@@ -303,6 +339,9 @@ pub struct Halo3ObjectModel {
     /// 0x82B45B00) returns no marker for a missing name; Halo 3's returns the
     /// root node.
     pub missing_marker_gives_none: bool,
+    /// The render model's skeleton (parent-local defaults and inverse
+    /// binds), for a stored pose ([`stored_pose_rows`]).
+    pub(crate) nodes: Vec<RenderModelPreviewNode>,
 }
 
 /// A marker in the default pose.
@@ -417,6 +456,21 @@ struct Tables {
 }
 
 impl Tables {
+    /// The tables of a level already built: its definitions and models
+    /// keep their indices (the first of a tag listed twice answers, as the
+    /// first read did), and only a tag it lacks is read.
+    fn seeded(seed: &Halo3LevelObjects) -> Self {
+        let mut by_definition = HashMap::new();
+        for (index, definition) in seed.definitions.iter().enumerate() {
+            by_definition.entry(definition.tag.clone()).or_insert(Some(index as u32));
+        }
+        let mut by_render_model = HashMap::new();
+        for (index, model) in seed.models.iter().enumerate() {
+            by_render_model.entry(model.render_model.clone()).or_insert(Some(index as u32));
+        }
+        Self { definitions: seed.definitions.clone(), by_definition, models: seed.models.clone(), by_render_model, warnings: Vec::new() }
+    }
+
     fn read(&mut self, p: &mut dyn TagProvider, r: &TagRef) -> Option<blam_tags::TagFile> {
         match p.read_tag(&r.group, &r.path) {
             Ok(tag) => Some(tag),
@@ -461,6 +515,7 @@ impl Tables {
             bounding_radius,
             bounding_offset: offset.to_array(),
             default_variant: object.read_string_id("default model variant").unwrap_or_default(),
+            unknown_variant_takes_default: matches!(p.game(), blam_tags::game::GameId::HaloReach | blam_tags::game::GameId::Halo4),
             lightmap_shadow_mode: LightmapShadowMode::read(&object),
             does_not_cast_shadow: has_flag(&object, "flags", "does not cast shadow"),
             ..Halo3ObjectDefinition::default()
@@ -507,6 +562,11 @@ impl Tables {
         if let Some(model_tag) = model_tag {
             let m = model_tag.root();
             out.fade = (m.read_real("begin fade distance").unwrap_or(0.0), m.read_real("disappear distance").unwrap_or(0.0));
+            if p.game() == blam_tags::game::GameId::HaloReach {
+                let radius = model.as_ref().map_or(0.0, |model| blam_sim::objects::object_definitions_reach::model_runtime_bounding_sphere(p, &model.path).1);
+                out.fade = reach_model_lod_postprocess(out.fade.0, out.fade.1, radius);
+                out.reach_fade = true;
+            }
             out.reduce_to_l1 = m.read_real("reduce to L1").unwrap_or(0.0);
             out.variants = read_model_variants(&model_tag);
             out.variant_objects = elements(&m, "variants")
@@ -600,6 +660,7 @@ fn object_model(model: &RenderModel, path: &str, lod: Option<String>) -> Halo3Ob
             .collect(),
         markers,
         missing_marker_gives_none: false,
+        nodes: preview_skeleton_nodes(&model.nodes),
     }
 }
 
@@ -686,6 +747,11 @@ pub struct Halo3LevelObject {
     pub fade: FadeRange,
     /// Its index in [`Halo3LevelObjects::instances`] (objects with a model).
     pub instance: Option<u32>,
+    /// The pose stored with its placement, where the game keeps it
+    /// ([`stored_pose_block`]): its
+    /// skinning rows in object space (three a node); `None` draws the
+    /// default pose.
+    pub pose: Option<Arc<[[f32; 4]]>>,
 }
 
 /// What the level's objects need from other packages.
@@ -893,16 +959,108 @@ fn world_sphere(transform: &[f32; 12], definition: Option<&Halo3ObjectDefinition
     BoundingSphere { center: transform_point(transform, offset), radius: radius * scale }
 }
 
+/// MCC's `object fade modifier`: the throttle's (1 in
+/// `globals\default.performance_throttles`) times 0.5, 1 or 3 for video
+/// setting 0, 1 or 2, clamped to [0.1, 8]
+/// (`performance_throttles_apply_video_settings_mcc`, MCC halo3.dll
+/// `0x1800D862C`, field +20), then to [0.001, 3] where
+/// `visibility_render_objects_compute_lod_transparency` (`0x18020B868`)
+/// reads it.
+pub fn mcc_object_fade_modifier(tag: f32, setting: u8) -> f32 {
+    let scale = match setting {
+        0 => 0.5,
+        2 => 3.0,
+        _ => 1.0,
+    };
+    (scale * tag).clamp(0.1, 8.0).clamp(0.001, 3.0)
+}
+
+/// The modifier the preview draws objects at: the tag's 1 at MCC's default
+/// video setting 2 (`sub_180006BB0` writes `0x02020202`), the highest.
+pub const OBJECT_FADE_MODIFIER: f32 = 3.0;
+
+/// A Reach model's `(begin fade distance, disappear distance)` as
+/// `model_postprocess_lod` (X `0x831EA968`) leaves them, `radius` the
+/// model's runtime bounding radius (`model_postprocess_bounding_sphere`: half
+/// the diagonal of the render model's compression bounds): with only one
+/// set, disappear = 1.2·begin or begin = 0.8·disappear; with neither,
+/// disappear = max(100·radius, 25) and begin = 0.8 of it (2 and 2.5 without
+/// a radius); then disappear = max(disappear, begin, 1e-4).
+pub fn reach_model_lod_postprocess(begin: f32, disappear: f32, radius: f32) -> (f32, f32) {
+    const SET: f32 = 0.000_1;
+    let (mut b, mut d) = (begin, disappear);
+    match (b > SET, d > SET) {
+        (true, true) => {}
+        (true, false) => d = 1.2 * b,
+        (false, true) => b = 0.8 * d,
+        (false, false) => {
+            if radius >= SET {
+                d = (100.0 * radius).max(25.0);
+                b = 0.8 * d;
+            } else {
+                (b, d) = (2.0, 2.5);
+            }
+        }
+    }
+    (b, d.max(b).max(SET))
+}
+
+/// MCC Reach's `object fade modifier`: the throttle's (1 in
+/// `globals\defaults\default.performance_throttles`) times 0.5, 1 or 3 for
+/// video setting 0, 1 or 2, clamped to [0.1, 8] (`sub_18003AEF8`, M
+/// haloreach.dll, field +20); `sub_18024B84C` reads it unclamped.
+pub fn reach_object_fade_modifier(tag: f32, setting: u8) -> f32 {
+    let scale = match setting {
+        0 => 0.5,
+        2 => 3.0,
+        _ => 1.0,
+    };
+    (scale * tag).clamp(0.1, 8.0)
+}
+
+/// The modifier Reach objects draw at: the tag's 1 at MCC's default video
+/// setting 2 (`sub_1800062C4` writes `0x02020202`).
+pub const REACH_OBJECT_FADE_MODIFIER: f32 = 3.0;
+
+/// A Reach object's fade (`sub_18024B84C`, M haloreach.dll, from the object
+/// visibility `sub_18024A588`): with `D = (bias + disappear)·m` and `B =
+/// (bias + begin)·m` (bias the throttle's `object imposter cutoff offset`,
+/// 0 in the tags), alpha = `clamp((d − D) / w, 0, 1)` with `w = B − D` when
+/// below −1e-4, else −1e-4 (a cut at `D`); `d` the distance to the object.
+pub fn reach_object_fade(begin: f32, disappear: f32, m: f32) -> FadeRange {
+    let (b, d) = (begin * m, disappear * m);
+    FadeRange { distance: Some(DistanceFade::Linear { begin: b.min(d - 0.000_1), disappear: d }), ..FadeRange::default() }
+}
+
+/// A Halo 3 object's fade with MCC's object fade modifier `m`:
+/// `compute_lod_transparency` multiplies the model's `begin fade distance`
+/// and `disappear distance` by `m` before choosing the distance rule
+/// ([`FadeRange::halo3_object`]); the size rule is unchanged.
+pub fn mcc_object_fade(begin: f32, disappear: f32, m: f32) -> FadeRange {
+    FadeRange::halo3_object(begin * m, disappear * m)
+}
+
 /// Every object Sapien creates in `level`, as the renderer draws it.
 pub fn halo3_level_objects(level: &Level, inputs: &Halo3ObjectInputs<'_>, p: &mut dyn TagProvider) -> Halo3LevelObjects {
+    build_objects(level, inputs, p, Tables::default(), None)
+}
+
+/// The placement pass of [`halo3_level_objects`], with `tables` as the
+/// definitions and models already read, over the created objects `keep`
+/// marks (by `Level::objects` index; `None`: every one). The single-object
+/// build ([`halo3_single_object`]) runs this same pass over its subset, so
+/// the two cannot drift.
+fn build_objects(level: &Level, inputs: &Halo3ObjectInputs<'_>, p: &mut dyn TagProvider, mut tables: Tables, keep: Option<&[bool]>) -> Halo3LevelObjects {
     let m = &level.scenario;
-    let mut tables = Tables::default();
     let mut objects: Vec<Halo3LevelObject> = Vec::new();
     // Placement name → object index, for parents.
     let mut named: HashMap<u16, u32> = HashMap::new();
     let mut parents: Vec<Option<(u16, String, String)>> = Vec::new();
 
     for (created_index, created) in level.objects.iter().enumerate() {
+        if keep.is_some_and(|keep| !keep.get(created_index).copied().unwrap_or(false)) {
+            continue;
+        }
         let Some(placement) = m.placements.get(created.placement as usize) else { continue };
         if placement.kind == ObjectType::SoundScenery {
             continue;
@@ -911,9 +1069,9 @@ pub fn halo3_level_objects(level: &Level, inputs: &Halo3ObjectInputs<'_>, p: &mu
         let def = definition.and_then(|d| tables.definitions.get(d as usize));
         let model = def.and_then(|d| d.model);
         let variant_name = placement.variant.clone().filter(|v| !v.is_empty()).or_else(|| def.map(|d| d.default_variant.clone())).unwrap_or_default();
-        let variant = def.and_then(|d| d.variants.iter().find(|v| v.name == variant_name));
+        let variant = def.and_then(|d| d.variant(&variant_name));
         let regions = model.and_then(|i| tables.models.get(i as usize)).map(|mo| mo.region_mask(variant)).unwrap_or_default();
-        let change_colors = object_change_colors(placement, def, &variant_name);
+        let change_colors = object_change_colors(placement, def, &def.map(|d| d.variant_name(&variant_name)).unwrap_or_default());
         let index = objects.len() as u32;
         if let Some(name) = placement.name {
             named.insert(name, index);
@@ -942,6 +1100,7 @@ pub fn halo3_level_objects(level: &Level, inputs: &Halo3ObjectInputs<'_>, p: &mu
             cubemap: None,
             fade: FadeRange::default(),
             instance: None,
+            pose: None,
         });
     }
 
@@ -969,7 +1128,7 @@ pub fn halo3_level_objects(level: &Level, inputs: &Halo3ObjectInputs<'_>, p: &mu
                     // A marker the parent lacks: the parent's origin.
                     marker_world(&objects, &tables.models, parent as usize, parent_marker).or(Some(objects[parent as usize].transform))
                 }
-                (Some((name, _, _)), None) => sky_parents.get(name).copied(),
+                (Some((name, marker, _)), None) => sky_parents.get(&(*name, marker.clone())).copied(),
                 _ => None,
             };
             if let Some(at) = attach {
@@ -1001,6 +1160,10 @@ pub fn halo3_level_objects(level: &Level, inputs: &Halo3ObjectInputs<'_>, p: &mu
         }
     }
 
+    if matches!(p.game(), blam_tags::game::GameId::Halo3 | blam_tags::game::GameId::Halo3Odst) {
+        stored_poses(m, &mut objects, &tables.definitions, &tables.models, p, &mut tables.warnings);
+    }
+
     let variant_children = create_variant_children(&mut objects, &mut tables, p);
 
     // Roots, lighting, shadows, fade, cluster, cubemap.
@@ -1017,7 +1180,9 @@ pub fn halo3_level_objects(level: &Level, inputs: &Halo3ObjectInputs<'_>, p: &mu
         object.casts_shadow =
             object.parent.is_none() && def.is_some_and(|d| casts_lightmap_shadow(object.kind, d.lightmap_shadow_mode, d.does_not_cast_shadow));
         let root_def = root_definition.and_then(|d| tables.definitions.get(d as usize));
-        object.fade = root_def.map_or(FadeRange::halo3_object(0.0, 0.0), |d| FadeRange::halo3_object(d.fade.0, d.fade.1));
+        object.fade = root_def.map_or(FadeRange::halo3_object(0.0, 0.0), |d| {
+            if d.reach_fade { reach_object_fade(d.fade.0, d.fade.1, REACH_OBJECT_FADE_MODIFIER) } else { mcc_object_fade(d.fade.0, d.fade.1, OBJECT_FADE_MODIFIER) }
+        });
         let center = object.sphere.center;
         if let Some((bsp, cluster)) = cluster_at(level, center) {
             object.cluster = Some((bsp, cluster));
@@ -1066,6 +1231,217 @@ pub fn halo3_level_objects(level: &Level, inputs: &Halo3ObjectInputs<'_>, p: &mu
     }
 }
 
+/// A placement's `object data/node orientations` element: the pose Sapien
+/// stored for it (`store orientations`), as `object_load_scenario_placement_
+/// matrices` decodes it (Ares `objects.cpp:8130`, G `0x1807E6E10`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StoredNodeOrientations {
+    pub node_count: usize,
+    /// Per node: its stored parent-local rotation (`i, j, k, w`, each
+    /// `number / 32767`), when its bit is set.
+    pub rotations: Vec<Option<blam_tags::math::RealQuaternion>>,
+    /// Per node: its stored parent-local translation (each `number · 15 /
+    /// 32767`), when its bit (`node_count` on) is set.
+    pub translations: Vec<Option<blam_tags::math::RealVector3d>>,
+}
+
+impl StoredNodeOrientations {
+    /// The game's walk: node by node, a set rotation bit takes the next
+    /// four numbers, then a set translation bit the next three (bits
+    /// low-first in each byte, the rotation bits first). `None` when the
+    /// count is 0 or the bits or numbers run short.
+    pub fn decode(node_count: usize, bits: &[u8], numbers: &[i16]) -> Option<Self> {
+        use blam_tags::math::{RealQuaternion, RealVector3d};
+        if node_count == 0 {
+            return None;
+        }
+        let bit = |index: usize| bits.get(index >> 3).map(|byte| byte & (1 << (index & 7)) != 0);
+        let (mut rotations, mut translations) = (Vec::with_capacity(node_count), Vec::with_capacity(node_count));
+        let mut next = 0;
+        let mut take = |count: usize| -> Option<Vec<f32>> {
+            let slice = numbers.get(next..next + count)?;
+            next += count;
+            Some(slice.iter().map(|&n| f32::from(n) / f32::from(i16::MAX)).collect())
+        };
+        for node in 0..node_count {
+            rotations.push(if bit(node)? {
+                let q = take(4)?;
+                Some(RealQuaternion { i: q[0], j: q[1], k: q[2], w: q[3] })
+            } else {
+                None
+            });
+            translations.push(if bit(node + node_count)? {
+                let t = take(3)?;
+                Some(RealVector3d { i: t[0] * 15.0, j: t[1] * 15.0, k: t[2] * 15.0 })
+            } else {
+                None
+            });
+        }
+        Some(Self { node_count, rotations, translations })
+    }
+
+    /// The element's first `node orientations` entry (the game reads
+    /// element 0 only).
+    pub fn read(object_data: &TagStruct<'_>) -> Option<Self> {
+        let entry = object_data.field("node orientations")?.as_block()?.element(0)?;
+        let node_count = usize::try_from(entry.read_int_any("node count")?).ok()?;
+        let bits: Vec<u8> = elements(&entry, "bit vector").iter().map(|e| e.read_int_any("data").unwrap_or(0) as u8).collect();
+        let numbers: Vec<i16> = elements(&entry, "orientations").iter().map(|e| e.read_int_any("number").unwrap_or(0) as i16).collect();
+        Self::decode(node_count, &bits, &numbers)
+    }
+}
+
+/// The skinning rows (object space, three a node) of `nodes` posed by
+/// `stored`: each node's stored rotation and translation, else its default
+/// (`node->default_rotation`, `default_translation`), at scale 1, chained
+/// to its parent (`matrix4x3_apply_orientation`; the root's onto the
+/// object's world matrix, which the draw's transform applies). `None` when
+/// the counts differ (the game loads nothing then).
+pub(crate) fn stored_pose_rows(nodes: &[RenderModelPreviewNode], stored: &StoredNodeOrientations) -> Option<Vec<[f32; 4]>> {
+    use blam_tags::math::{RealQuaternion, RealVector3d};
+    if stored.node_count != nodes.len() {
+        return None;
+    }
+    Some(crate::app::model_preview::next::games::halo_ce::sky_animation::skin_rows(nodes, |index, node| {
+        let [i, j, k, w] = node.bind_rotation;
+        let [x, y, z] = node.bind_translation;
+        let rotation = stored.rotations[index].unwrap_or(RealQuaternion { i, j, k, w });
+        let translation = stored.translations[index].unwrap_or(RealVector3d { i: x, j: y, k: z });
+        (rotation, translation, 1.0)
+    }))
+}
+
+/// Which placements keep the pose stored with them (`object_new` loads it
+/// for every unparented scenario object whose block holds one,
+/// `object_load_scenario_placement_matrices`, Ares `objects.cpp:8130`; what
+/// keeps it is whether anything recomputes the node matrices before the
+/// object is seen):
+///
+/// - a biped placed `dead` (`unit_place`, Ares `units.cpp:402`: it dies on
+///   creation, `created_dead`; `unit_die_submit` finishes its relaxation at
+///   once and `biped_relaxation_finish` freezes its node orientations). Its
+///   placement's full rotation stands: `biped_fix_transform` (Ares
+///   `bipeds.cpp:1740`) keeps a dead biped's up. A live unit's motor system
+///   animates it (`motor_system.cpp:559` sets it moving), so it keeps none;
+/// - a crate or weapon: nothing of theirs recomputes the matrices; only a
+///   move does (`object_move`, for an object `requires motion`), and
+///   physics then slams them from the rigid bodies made of this pose;
+/// - scenery, unless its idle animation plays: `scenery_animation_start_idle`
+///   starts the graph's `idle`, and `scenery_update` (Ares `scenery.cpp:238`)
+///   moves it every tick when that animation has more than one frame;
+/// - equipment without an animation graph (`equipment_update` moves an
+///   animating one, `equipment.cpp:270`).
+///
+/// No other type keeps one (none of the H3 and ODST levels stores one for
+/// another type but a live vehicle). `None`: keeps none; else the
+/// placements' scenario block and its resource block.
+fn stored_pose_block(kind: ObjectType, dead: bool) -> Option<(&'static str, &'static str)> {
+    Some(match kind {
+        ObjectType::Biped if dead => ("bipeds", "bipeds"),
+        ObjectType::Crate => ("crates", "crates"),
+        ObjectType::Weapon => ("weapons", "weapons"),
+        ObjectType::Scenery => ("scenery", "scenerys"),
+        ObjectType::Equipment => ("equipment", "equipments"),
+        _ => return None,
+    })
+}
+
+/// The animation graph of `definition`'s model, if it has one.
+fn definition_animation_graph(p: &mut dyn TagProvider, definition: &TagRef) -> Option<blam_tags::TagFile> {
+    let tag = p.read_tag(&definition.group, &definition.path).ok()?;
+    let model = object_struct(tag.root(), 0).and_then(|object| tag_ref(&object, "model"))?;
+    let model = p.read_tag(&model.group, &model.path).ok()?;
+    let graph = tag_ref(&model.root(), "animation")?;
+    p.read_tag(&graph.group, &graph.path).ok()
+}
+
+/// Whether `graph`'s `idle` plays (more than one frame): what
+/// `scenery_update` moves the scenery for. The graph's own animations are
+/// searched by name `[not followed: an inherited graph's]`.
+pub fn idle_animation_plays(graph: &TagStruct<'_>) -> bool {
+    let Some(resources) = graph.field("resources").and_then(|f| f.as_struct()) else { return false };
+    elements(&resources, "animations")
+        .iter()
+        .any(|a| a.read_string_id("name").as_deref() == Some("idle") && a.read_int_any("frame count").unwrap_or(0) > 1)
+}
+
+/// Each placement's stored pose, where the game keeps it
+/// ([`stored_pose_block`]), read from the tag the placement came from and
+/// matched by `object id/unique id`.
+fn stored_poses(m: &ScenarioModel, objects: &mut [Halo3LevelObject], definitions: &[Halo3ObjectDefinition], models: &[Halo3ObjectModel], p: &mut dyn TagProvider, warnings: &mut Vec<String>) {
+    use blam_sim::scenario::scenario::PlacementSource;
+    let mut animated: HashMap<TagRef, bool> = HashMap::new();
+    let mut by_source: Vec<(PlacementSource, Vec<usize>)> = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        let Some(placement) = m.placements.get(object.placement as usize) else { continue };
+        if stored_pose_block(object.kind, placement.flags.dead).is_none() || object.parent.is_some() || placement.parent.is_some() || object.model.is_none() {
+            continue;
+        }
+        if matches!(object.kind, ObjectType::Scenery | ObjectType::Equipment) {
+            let Some(definition) = object.definition.and_then(|d| definitions.get(d as usize)) else { continue };
+            let kind = object.kind;
+            let keeps = !*animated.entry(definition.tag.clone()).or_insert_with(|| match definition_animation_graph(p, &definition.tag) {
+                Some(graph) => kind == ObjectType::Equipment || idle_animation_plays(&graph.root()),
+                None => false,
+            });
+            if !keeps {
+                continue;
+            }
+        }
+        match by_source.iter_mut().find(|(source, _)| *source == placement.source) {
+            Some((_, list)) => list.push(index),
+            None => by_source.push((placement.source, vec![index])),
+        }
+    }
+    for (source, indices) in by_source {
+        let (group, path, resource) = match source {
+            PlacementSource::Scenario => ("scenario".to_owned(), m.path.clone(), false),
+            PlacementSource::Merged(k) => match m.merges.sources.get(k as usize) {
+                Some(s) => (s.group.clone(), s.path.clone(), s.group != "scenario"),
+                None => continue,
+            },
+        };
+        let tag = match p.read_tag(&group, &path) {
+            Ok(tag) => tag,
+            Err(error) => {
+                warnings.push(format!("stored poses: {group} {path}: {error}"));
+                continue;
+            }
+        };
+        let root = tag.root();
+        for index in indices {
+            let placement = &m.placements[objects[index].placement as usize];
+            let Some((scenario_block, resource_block)) = stored_pose_block(objects[index].kind, placement.flags.dead) else { continue };
+            let block_name = if resource { resource_block } else { scenario_block };
+            let Some(object_data) = root
+                .field(block_name)
+                .and_then(|f| f.as_block())
+                .and_then(|b| b.element(placement.block_index as usize))
+                .and_then(|e| e.field("object data"))
+                .and_then(|f| f.as_struct())
+            else {
+                continue;
+            };
+            let unique_id = object_data.field("object id").and_then(|f| f.as_struct()).and_then(|id| id.read_int_any("unique id"));
+            if unique_id.map(|v| v as u32) != Some(placement.unique_id) {
+                warnings.push(format!("stored poses: {block_name} {} of {path} is not the placement read (unique id)", placement.block_index));
+                continue;
+            }
+            let Some(stored) = StoredNodeOrientations::read(&object_data) else { continue };
+            let Some(model) = objects[index].model.and_then(|model| models.get(model as usize)) else { continue };
+            match stored_pose_rows(&model.nodes, &stored) {
+                Some(rows) => objects[index].pose = Some(Arc::from(rows)),
+                None => warnings.push(format!(
+                    "stored poses: {block_name} {} of {path} stores {} nodes, its model has {}",
+                    placement.block_index,
+                    stored.node_count,
+                    model.nodes.len()
+                )),
+            }
+        }
+    }
+}
+
 /// How deep model variant children nest before creation stops (a variant
 /// naming its own object would otherwise never end).
 const MAX_VARIANT_CHILD_DEPTH: u8 = 4;
@@ -1105,7 +1481,7 @@ fn create_variant_children(objects: &mut Vec<Halo3LevelObject>, tables: &mut Tab
             let def = definition.and_then(|d| tables.definitions.get(d as usize));
             let model = def.and_then(|d| d.model);
             let variant_name = if child.child_variant.is_empty() { def.map(|d| d.default_variant.clone()).unwrap_or_default() } else { child.child_variant.clone() };
-            let variant = def.and_then(|d| d.variants.iter().find(|v| v.name == variant_name));
+            let variant = def.and_then(|d| d.variant(&variant_name));
             let model_data = model.and_then(|i| tables.models.get(i as usize));
             let regions = model_data.map(|mo| mo.region_mask(variant)).unwrap_or_default();
             let at = marker_world(objects.as_slice(), &tables.models, index, &child.parent_marker).unwrap_or(objects[index].transform);
@@ -1120,7 +1496,7 @@ fn create_variant_children(objects: &mut Vec<Halo3LevelObject>, tables: &mut Tab
                 definition,
                 model,
                 name: None,
-                change_colors: definition_change_colors(def, &variant_name),
+                change_colors: definition_change_colors(def, &def.map(|d| d.variant_name(&variant_name)).unwrap_or_default()),
                 variant: variant_name,
                 regions,
                 transform,
@@ -1135,6 +1511,7 @@ fn create_variant_children(objects: &mut Vec<Halo3LevelObject>, tables: &mut Tab
                 cubemap: None,
                 fade: FadeRange::default(),
                 instance: None,
+                pose: None,
             });
             depth.push(depth[index] + 1);
             out.push(VariantChild { object, parent: index as u32, variant_object: element as u16 });
@@ -1153,22 +1530,26 @@ fn sky_parent_frames(
     named: &HashMap<u16, u32>,
     tables: &mut Tables,
     p: &mut dyn TagProvider,
-) -> HashMap<u16, [f32; 12]> {
+) -> HashMap<(u16, String), [f32; 12]> {
+    // Keyed by sky name and marker: one sky parents several children at
+    // different markers (Standoff's dishes at `dish_00`, `dish_01`,
+    // `dish_03`).
     let mut out = HashMap::new();
     for (name, marker, _) in parents.iter().flatten() {
-        if named.contains_key(name) || out.contains_key(name) {
+        let key = (*name, marker.clone());
+        if named.contains_key(name) || out.contains_key(&key) {
             continue;
         }
         let Some(sky) = level.scenario.skies.iter().find(|s| s.name == Some(*name)) else { continue };
         let Some(definition) = sky.sky.as_ref().and_then(|r| tables.definition(p, r)) else { continue };
         let def = &tables.definitions[definition as usize];
-        let variant = def.variants.iter().find(|v| v.name == def.default_variant);
+        let variant = def.variant("");
         let at = def
             .model
             .and_then(|mo| tables.models.get(mo as usize))
             .and_then(|mo| mo.marker(marker, &mo.region_mask(variant)))
             .unwrap_or(IDENTITY_TRANSFORM);
-        out.insert(*name, at);
+        out.insert(key, at);
     }
     out
 }
@@ -1189,6 +1570,93 @@ pub struct PlacedObjects {
 /// Meshes built, by model and region mask.
 type BuiltMeshes = HashMap<(u32, Vec<Option<u16>>), Vec<(MeshId, [f32; 12])>>;
 
+/// `Nodes`' spare slot (Halo 3's `Nodes[70]`): an unweighted vertex's.
+const SPARE_NODE: usize = 69;
+
+/// `vertices` in Halo 3's skinned layout (`materials::skinned_layout`)
+/// skinned on the CPU by `rows` (three a node, object space), as the
+/// skinned vertex shader blends them: position by `Σ wᵢ Mᵢ`, the normal,
+/// tangent and binormal by its rotation part, renormalised. Each vertex is
+/// then left on the spare node (identity) with weight 1. An unweighted
+/// vertex, or a node past `rows`, takes the identity.
+pub fn pose_skinned_vertices(vertices: &[u8], rows: &[[f32; 4]]) -> Vec<u8> {
+    use crate::app::model_preview::next::games::halo3::materials::SKINNED_STRIDE;
+    let stride = SKINNED_STRIDE as usize;
+    let mut out = vertices.to_vec();
+    let read = |v: &[u8], at: usize| f32::from_le_bytes([v[at], v[at + 1], v[at + 2], v[at + 3]]);
+    for vertex in out.chunks_exact_mut(stride) {
+        let indices: [f32; 4] = std::array::from_fn(|k| read(vertex, 56 + k * 4));
+        let weights: [f32; 4] = std::array::from_fn(|k| read(vertex, 72 + k * 4));
+        let mut m = [[0.0f32; 4]; 3];
+        let mut total = 0.0;
+        for (index, weight) in indices.iter().zip(weights) {
+            if weight <= 0.0 {
+                continue;
+            }
+            let node = index.max(0.0) as usize;
+            let block: [[f32; 4]; 3] = if node < SPARE_NODE && node * 3 + 2 < rows.len() {
+                [rows[node * 3], rows[node * 3 + 1], rows[node * 3 + 2]]
+            } else {
+                [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]
+            };
+            for r in 0..3 {
+                for c in 0..4 {
+                    m[r][c] += weight * block[r][c];
+                }
+            }
+            total += weight;
+        }
+        if total <= 0.0 {
+            continue;
+        }
+        let point = |at: usize| -> [f32; 3] { std::array::from_fn(|k| read(vertex, at + k * 4)) };
+        let (p, n, t, b) = (point(0), point(12), point(32), point(44));
+        let placed: [f32; 3] = std::array::from_fn(|r| m[r][0] * p[0] + m[r][1] * p[1] + m[r][2] * p[2] + m[r][3]);
+        let turn = |v: [f32; 3]| normalize3(std::array::from_fn(|r| m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2]));
+        let write = |vertex: &mut [u8], at: usize, v: [f32; 3]| {
+            for (k, value) in v.iter().enumerate() {
+                vertex[at + k * 4..at + k * 4 + 4].copy_from_slice(&value.to_le_bytes());
+            }
+        };
+        write(vertex, 0, placed);
+        write(vertex, 12, turn(n));
+        write(vertex, 32, turn(t));
+        write(vertex, 44, turn(b));
+        for (k, value) in [SPARE_NODE as f32; 4].into_iter().chain([1.0, 0.0, 0.0, 0.0]).enumerate() {
+            vertex[56 + k * 4..60 + k * 4].copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    out
+}
+
+/// A copy of `mesh` posed by `rows` ([`pose_skinned_vertices`]), its bounds
+/// the posed vertices'; `mesh` itself when it is not in the skinned layout.
+fn posed_mesh(scene: &mut Scene, mesh: MeshId, rows: &[[f32; 4]]) -> MeshId {
+    use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
+    use crate::app::model_preview::next::scene::bounds::Aabb;
+    use crate::app::model_preview::next::scene::mesh::MeshEntry;
+    let Some(entry) = scene.meshes.get(mesh.0 as usize) else { return mesh };
+    if entry.desc.layout.id() != skinned_layout().id() {
+        return mesh;
+    }
+    let mut desc = entry.desc.clone();
+    let vertices = pose_skinned_vertices(&desc.vertices, rows);
+    let mut bounds = Aabb { min: [f32::MAX; 3], max: [f32::MIN; 3] };
+    for vertex in vertices.chunks_exact(crate::app::model_preview::next::games::halo3::materials::SKINNED_STRIDE as usize) {
+        for k in 0..3 {
+            let v = f32::from_le_bytes([vertex[k * 4], vertex[k * 4 + 1], vertex[k * 4 + 2], vertex[k * 4 + 3]]);
+            bounds.min[k] = bounds.min[k].min(v);
+            bounds.max[k] = bounds.max[k].max(v);
+        }
+    }
+    if bounds.min[0] <= bounds.max[0] {
+        desc.bounds = bounds;
+    }
+    desc.vertices = Arc::from(vertices);
+    scene.meshes.push(MeshEntry { desc });
+    MeshId(scene.meshes.len() as u32 - 1)
+}
+
 /// B-5's builder: push the meshes (and their materials) of a render model
 /// under a region mask into the scene, returning each mesh with its
 /// default-pose node frame (object space).
@@ -1200,11 +1668,22 @@ pub type ObjectMeshes<'a> = dyn FnMut(&mut Scene, &Halo3ObjectModel, &RegionMask
 /// `object ∘ node`, lit by the object's light (`InstanceLighting::Probe`),
 /// with its cubemap, cluster and fade.
 pub fn halo3_place_object_meshes(scene: &mut Scene, objects: &Halo3LevelObjects, meshes: &mut ObjectMeshes<'_>) -> PlacedObjects {
+    halo3_place_object_meshes_except(scene, objects, &[], meshes)
+}
+
+/// [`halo3_place_object_meshes`] without meshing the objects `left_out`
+/// names (indices into [`Halo3LevelObjects::objects`]): Halo 3's sky
+/// children, which `sky::place_sky_objects` meshes with their sky. Every
+/// [`ObjectInstance`] is still listed, so `Scene::objects` keeps its order.
+pub fn halo3_place_object_meshes_except(scene: &mut Scene, objects: &Halo3LevelObjects, left_out: &[u32], meshes: &mut ObjectMeshes<'_>) -> PlacedObjects {
     let first_object = scene.objects.len() as u32;
     let first_instance = scene.instances.len() as u32;
     let mut built: BuiltMeshes = HashMap::new();
     let mut empty = 0;
-    for object in &objects.objects {
+    for (index, object) in objects.objects.iter().enumerate() {
+        if left_out.contains(&(index as u32)) {
+            continue;
+        }
         let (Some(instance), Some(model)) = (object.instance, object.model) else { continue };
         let Some(model_data) = objects.models.get(model as usize) else { continue };
         let key = (model, object.regions.permutations.clone());
@@ -1213,6 +1692,13 @@ pub fn halo3_place_object_meshes(scene: &mut Scene, objects: &Halo3LevelObjects,
             empty += 1;
         }
         for (mesh, node) in pieces {
+            // A stored pose is baked into a mesh of the object's own, so
+            // every reader of its vertices (the draw, the shadow mirror,
+            // picking) meets the posed shape.
+            let mesh = match &object.pose {
+                Some(rows) => posed_mesh(scene, mesh, rows),
+                None => mesh,
+            };
             scene.instances.push(Instance {
                 mesh,
                 transform: compose(&object.transform, &node),
@@ -1232,6 +1718,383 @@ pub fn halo3_place_object_meshes(scene: &mut Scene, objects: &Halo3LevelObjects,
         o
     }));
     PlacedObjects { first_object, instances: first_instance..scene.instances.len() as u32, builds: built.len(), empty }
+}
+
+// ---------------------------------------------------------------------------
+// One placement's objects alone (P3-F2: the edit's live patch)
+
+/// Why [`halo3_single_object`] cannot patch the loaded table: indices past
+/// the family would move, so the objects layer is rebuilt instead
+/// ([`halo3_level_objects_cached`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::enum_variant_names)] // each names what changed
+pub enum SingleObjectRefusal {
+    /// The created objects differ from the loaded table's (one created or
+    /// no longer created: off every active BSP, palette NONE, an element
+    /// added or removed).
+    CreatedSetChanged,
+    /// Family object `object` makes other model variant children than it
+    /// made (a palette or variant change).
+    VariantChildrenChanged { object: u32 },
+    /// Family object `object` gained or lost its model.
+    DrawnSetChanged { object: u32 },
+}
+
+impl std::fmt::Display for SingleObjectRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CreatedSetChanged => write!(f, "the created objects changed"),
+            Self::VariantChildrenChanged { object } => write!(f, "object {object} makes other model variant children"),
+            Self::DrawnSetChanged { object } => write!(f, "object {object} gained or lost its model"),
+        }
+    }
+}
+
+/// One placement's objects, built alone ([`halo3_single_object`]).
+#[derive(Clone)]
+pub struct Halo3SingleObject {
+    /// Shaped as the loaded table: the same object count and indices, so
+    /// pick ids, light indices, `root` / `parent` and the functions' object
+    /// hash agree with the full build. Objects outside [`Self::family`] are
+    /// inert (the loaded record without definition, model or instance), so
+    /// any per-table builder run on this gives the family's part alone.
+    /// `instances` holds the family's drawn objects only (local indices;
+    /// [`Self::instance_slots`] maps them); `definitions` / `models` are the
+    /// loaded table's, then any read for the first time; `lights` the loaded
+    /// table's with the family's rebuilt; `variant_children` the family's.
+    pub objects: Halo3LevelObjects,
+    /// The placement's own object, `None` when it is not created (then the
+    /// family is empty).
+    pub object: Option<u32>,
+    /// The rebuilt objects, ascending: the placement's object, every placed
+    /// object whose parent chain reaches it (in the edited level or the
+    /// loaded table), and their model variant children at any depth.
+    pub family: Vec<u32>,
+}
+
+impl Halo3SingleObject {
+    /// For each of `self.objects.instances`: the slot of `full.instances`
+    /// its object already holds (`u32::MAX` where it holds none).
+    pub fn instance_slots(&self, full: &Halo3LevelObjects) -> Vec<u32> {
+        let mut slots = vec![u32::MAX; self.objects.instances.len()];
+        for &index in &self.family {
+            if let Some(local) = self.objects.objects.get(index as usize).and_then(|o| o.instance)
+                && let Some(slot) = full.objects.get(index as usize).and_then(|o| o.instance)
+                && let Some(to) = slots.get_mut(local as usize)
+            {
+                *to = slot;
+            }
+        }
+        slots
+    }
+
+    /// Write the family into `full`, the table this was built against:
+    /// records and lights by index, each drawn object's [`ObjectInstance`]
+    /// into its slot (attachments in `full`'s slots), a parent outside the
+    /// family attaching its family children as the edit left them (in
+    /// object order, as the full build attaches), the family's variant
+    /// children, and any definition or model read for the first time.
+    /// `full` then holds what [`halo3_level_objects`] gives for the edited
+    /// level (warnings aside).
+    pub fn splice_into(&self, full: &mut Halo3LevelObjects) {
+        let slots = self.instance_slots(full);
+        let family_slots: std::collections::HashSet<u32> = slots.iter().copied().filter(|&s| s != u32::MAX).collect();
+        if self.objects.definitions.len() > full.definitions.len() {
+            let from = full.definitions.len();
+            full.definitions.extend(self.objects.definitions[from..].iter().cloned());
+        }
+        if self.objects.models.len() > full.models.len() {
+            let from = full.models.len();
+            full.models.extend(self.objects.models[from..].iter().cloned());
+        }
+        for &index in &self.family {
+            let (Some(new), Some(old)) = (self.objects.objects.get(index as usize), full.objects.get_mut(index as usize)) else { continue };
+            let slot = old.instance;
+            *old = Halo3LevelObject { instance: slot, ..new.clone() };
+            if let (Some(light), Some(to)) = (self.objects.lights.get(new.light as usize), full.lights.get_mut(new.light as usize)) {
+                *to = *light;
+            }
+        }
+        for (local, instance) in self.objects.instances.iter().enumerate() {
+            let Some(to) = slots.get(local).and_then(|&slot| full.instances.get_mut(slot as usize)) else { continue };
+            let mut instance = instance.clone();
+            for attachment in &mut instance.attachments {
+                attachment.0 = slots.get(attachment.0 as usize).copied().unwrap_or(attachment.0);
+            }
+            *to = instance;
+        }
+        for (slot, instance) in full.instances.iter_mut().enumerate() {
+            if !family_slots.contains(&(slot as u32)) {
+                instance.attachments.retain(|a| !family_slots.contains(&a.0));
+            }
+        }
+        for &index in &self.family {
+            let Some(object) = full.objects.get(index as usize) else { continue };
+            let (Some(parent), Some(child)) = (object.parent, object.instance) else { continue };
+            if self.family.binary_search(&parent).is_ok() {
+                continue;
+            }
+            let Some(parent_instance) = full.objects.get(parent as usize).and_then(|p| p.instance) else { continue };
+            if let Some(instance) = full.instances.get_mut(parent_instance as usize) {
+                let at = instance.attachments.partition_point(|a| a.0 < child);
+                instance.attachments.insert(at, ObjectId(child));
+            }
+        }
+        for child in &self.objects.variant_children {
+            if let Some(entry) = full.variant_children.iter_mut().find(|e| e.object == child.object) {
+                *entry = *child;
+            }
+        }
+    }
+}
+
+/// Whether `index`'s chain of parents reaches `target` (itself counts),
+/// over at most [`ultimate_parent`]'s 16 links.
+fn chain_reaches(parent: impl Fn(usize) -> Option<usize>, index: usize, target: usize) -> bool {
+    let mut at = index;
+    for _ in 0..=16 {
+        if at == target {
+            return true;
+        }
+        match parent(at) {
+            Some(next) if next != at => at = next,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// An object outside the family: its indices kept, nothing drawn or
+/// attached.
+fn inert(object: &Halo3LevelObject) -> Halo3LevelObject {
+    Halo3LevelObject { definition: None, model: None, instance: None, ..object.clone() }
+}
+
+/// Object `index` and every object whose `parent` chain reaches it (placed
+/// children and model variant children), ascending: what moves with it.
+pub fn halo3_object_family(objects: &Halo3LevelObjects, index: u32) -> Vec<u32> {
+    let parent = |i: usize| objects.objects.get(i).and_then(|o| o.parent).map(|p| p as usize);
+    (0..objects.objects.len()).filter(|&i| chain_reaches(parent, i, index as usize)).map(|i| i as u32).collect()
+}
+
+/// [`halo3_level_objects`] reading definitions and models from `cache`
+/// first (the loaded table): the objects-layer rebuild. The same records;
+/// a tag `cache` holds keeps its index.
+pub fn halo3_level_objects_cached(level: &Level, inputs: &Halo3ObjectInputs<'_>, cache: &Halo3LevelObjects, p: &mut dyn TagProvider) -> Halo3LevelObjects {
+    build_objects(level, inputs, p, Tables::seeded(cache), None)
+}
+
+/// Placement `placement`'s objects built alone against `seed`, the level's
+/// loaded table (from [`halo3_level_objects`] or a splice since), for the
+/// edited `level` (its `Level::objects` re-created over the document's
+/// placements) with `inputs` as the full build takes them.
+///
+/// The same pass as the full build (`build_objects`) runs over the
+/// family's placed objects and their ancestors (the ancestors only so each
+/// parent marker's frame is the full build's); definitions and models come
+/// from `seed` (only a new tag is read); each object then takes its index
+/// in `seed`: a placed one by its created index, a variant child by its
+/// parent and `objects` element. Refused when those indices would move
+/// ([`SingleObjectRefusal`]).
+pub fn halo3_single_object(
+    level: &Level,
+    inputs: &Halo3ObjectInputs<'_>,
+    placement: u32,
+    seed: &Halo3LevelObjects,
+    p: &mut dyn TagProvider,
+) -> Result<Halo3SingleObject, SingleObjectRefusal> {
+    let m = &level.scenario;
+    // The placed objects as the full pass meets them: position = object index.
+    let placed: Vec<(u32, u32)> = level
+        .objects
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| m.placements.get(c.placement as usize).is_some_and(|pl| pl.kind != ObjectType::SoundScenery))
+        .map(|(i, c)| (i as u32, c.placement))
+        .collect();
+    let seed_placed = seed.objects.iter().take_while(|o| o.created != u32::MAX).map(|o| (o.created, o.placement));
+    if !placed.iter().copied().eq(seed_placed) {
+        return Err(SingleObjectRefusal::CreatedSetChanged);
+    }
+    let Some(target) = placed.iter().position(|&(_, pl)| pl == placement) else {
+        let objects = Halo3LevelObjects {
+            objects: seed.objects.iter().map(inert).collect(),
+            definitions: seed.definitions.clone(),
+            models: seed.models.clone(),
+            lights: seed.lights.clone(),
+            ..Halo3LevelObjects::default()
+        };
+        return Ok(Halo3SingleObject { objects, object: None, family: Vec::new() });
+    };
+
+    // Parents by the full pass's rule: the last object of a name answers,
+    // never the object itself.
+    let mut named: HashMap<u16, usize> = HashMap::new();
+    for (k, &(_, pl)) in placed.iter().enumerate() {
+        if let Some(name) = m.placements[pl as usize].name {
+            named.insert(name, k);
+        }
+    }
+    let parent_of: Vec<Option<usize>> = placed
+        .iter()
+        .enumerate()
+        .map(|(k, &(_, pl))| m.placements[pl as usize].parent.as_ref().and_then(|r| named.get(&r.name).copied()).filter(|&q| q != k))
+        .collect();
+    let seed_parent = |k: usize| seed.objects.get(k).and_then(|o| o.parent).map(|q| q as usize);
+    let members: Vec<bool> =
+        (0..placed.len()).map(|k| chain_reaches(|i| parent_of[i], k, target) || chain_reaches(seed_parent, k, target)).collect();
+    // The members and their ancestors, by created index.
+    let mut keep = vec![false; level.objects.len()];
+    for k in (0..placed.len()).filter(|&k| members[k]) {
+        let mut at = k;
+        loop {
+            let created = placed[at].0 as usize;
+            if keep[created] {
+                break;
+            }
+            keep[created] = true;
+            match parent_of[at] {
+                Some(next) => at = next,
+                None => break,
+            }
+        }
+    }
+    let built = build_objects(level, inputs, p, Tables::seeded(seed), Some(&keep));
+
+    // Each built object's index in `seed`, and whether it is the family's.
+    let mut full_of: Vec<Option<u32>> = vec![None; built.objects.len()];
+    let mut live = vec![false; built.objects.len()];
+    for (local, object) in built.objects.iter().enumerate() {
+        if object.created == u32::MAX {
+            continue;
+        }
+        if let Ok(k) = placed.binary_search_by_key(&object.created, |&(c, _)| c) {
+            full_of[local] = Some(k as u32);
+            live[local] = members[k];
+        }
+    }
+    for child in &built.variant_children {
+        let (object, parent) = (child.object as usize, child.parent as usize);
+        if !live[parent] {
+            continue;
+        }
+        let Some(full_parent) = full_of[parent] else { continue };
+        let Some(theirs) = seed.variant_children.iter().find(|c| c.parent == full_parent && c.variant_object == child.variant_object) else {
+            return Err(SingleObjectRefusal::VariantChildrenChanged { object: full_parent });
+        };
+        full_of[object] = Some(theirs.object);
+        live[object] = true;
+    }
+    let mut order: Vec<(u32, usize)> = (0..built.objects.len()).filter(|&l| live[l]).filter_map(|l| Some((full_of[l]?, l))).collect();
+    order.sort_unstable();
+    for &(full, local) in &order {
+        let ours = built.variant_children.iter().filter(|c| c.parent as usize == local).count();
+        let theirs = seed.variant_children.iter().filter(|c| c.parent == full).count();
+        if ours != theirs {
+            return Err(SingleObjectRefusal::VariantChildrenChanged { object: full });
+        }
+        if seed.objects.get(full as usize).map(|o| o.instance.is_some()) != Some(built.objects[local].instance.is_some()) {
+            return Err(SingleObjectRefusal::DrawnSetChanged { object: full });
+        }
+    }
+
+    // The table, shaped as `seed`.
+    let map = |local: u32| full_of.get(local as usize).copied().flatten();
+    let mut objects: Vec<Halo3LevelObject> = seed.objects.iter().map(inert).collect();
+    let mut lights = seed.lights.clone();
+    let mut instances: Vec<ObjectInstance> = Vec::new();
+    let mut instance_of: HashMap<u32, u32> = HashMap::new();
+    for &(full, local) in &order {
+        let source = &built.objects[local];
+        let mut object = source.clone();
+        object.parent = source.parent.and_then(map);
+        object.root = map(source.root).unwrap_or(full);
+        object.light = seed.objects[full as usize].light;
+        object.instance = None;
+        if let (Some(light), Some(to)) = (built.lights.get(source.light as usize), lights.get_mut(object.light as usize)) {
+            *to = *light;
+        }
+        if let Some(instance) = source.instance.and_then(|k| built.instances.get(k as usize)) {
+            let mut instance = instance.clone();
+            instance.pick = PickId::object(full);
+            instance.lighting = ObjectLighting::Probe(object.light);
+            instance.attachments = Vec::new();
+            instance_of.insert(full, instances.len() as u32);
+            object.instance = Some(instances.len() as u32);
+            instances.push(instance);
+        }
+        objects[full as usize] = object;
+    }
+    // A drawn child under its drawn parent, in object order, as the full
+    // build attaches them.
+    for &(full, _) in &order {
+        let object = &objects[full as usize];
+        if let (Some(parent), Some(child)) = (object.parent, object.instance)
+            && let Some(&parent_instance) = instance_of.get(&parent)
+        {
+            instances[parent_instance as usize].attachments.push(ObjectId(child));
+        }
+    }
+    let variant_children = built
+        .variant_children
+        .iter()
+        .filter(|c| live[c.object as usize])
+        .filter_map(|c| Some(VariantChild { object: map(c.object)?, parent: map(c.parent)?, variant_object: c.variant_object }))
+        .collect();
+    let family = order.iter().map(|&(full, _)| full).collect();
+    let Halo3LevelObjects { definitions, models, warnings, .. } = built;
+    Ok(Halo3SingleObject {
+        objects: Halo3LevelObjects { objects, instances, definitions, models, lights, variant_children, warnings },
+        object: Some(target as u32),
+        family,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// One object's lighting (P3-F2)
+
+/// What Halo 3's and ODST's object lighting reads, loaded once, so one
+/// moved object can be sampled again: the assembly's sampler and inputs
+/// (`halo3_level_assembly_with` / `odst_level_assembly_with` load and drop
+/// them), and the same per-object rule it maps over `Level::objects`
+/// (`object_lighting_traced`, Ares `object_lights.cpp:178`; ODST's
+/// `odst_object_lighting_traced`).
+pub struct Halo3ObjectLightingContext {
+    sampling: blam_sim::geometry::geometry_sampling::LevelSampling,
+    inputs: blam_sim::render::render_objects_static_lighting::ObjectLightingInputs,
+    odst: bool,
+    /// What did not load.
+    pub warnings: Vec<String>,
+}
+
+impl Halo3ObjectLightingContext {
+    /// The sampler (the assembly's default options) and the inputs of `level`.
+    pub fn load(level: &Level, p: &mut dyn TagProvider) -> Self {
+        use blam_sim::geometry::geometry_sampling::{SamplingOptions, level_sampling_load};
+        let sampling = level_sampling_load(p, level, SamplingOptions::default());
+        let inputs = blam_sim::render::render_objects_static_lighting::object_lighting_inputs_load(p, level);
+        let mut warnings = sampling.warnings.clone();
+        warnings.extend_from_slice(&inputs.warnings);
+        Self { sampling, inputs, odst: level.scenario.game == blam_tags::game::GameId::Halo3Odst, warnings }
+    }
+
+    /// Read the inputs again (they are per placement: after a palette
+    /// change or an element added, removed or reordered).
+    pub fn reload_inputs(&mut self, level: &Level, p: &mut dyn TagProvider) {
+        self.inputs = blam_sim::render::render_objects_static_lighting::object_lighting_inputs_load(p, level);
+        self.warnings.extend_from_slice(&self.inputs.warnings);
+    }
+
+    /// Created object `created`'s sample, as the assembly gives it.
+    pub fn sample(&self, level: &Level, created: u32) -> Option<Sh9Light> {
+        let object = level.objects.get(created as usize)?;
+        let (light, _) = if self.odst {
+            blam_sim::render::render_objects_static_lighting_odst::odst_object_lighting_traced(level, &self.sampling, &self.inputs, object)
+        } else {
+            blam_sim::render::render_objects_static_lighting::object_lighting_traced(level, &self.sampling, &self.inputs, object)
+        };
+        Some(light)
+    }
 }
 
 #[cfg(test)]
@@ -1304,6 +2167,7 @@ mod tests {
                 ModelMarker { group: "tip".into(), region: None, permutation: None, frame: frame([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [9.0, 0.0, 0.0], 1.0) },
             ],
             missing_marker_gives_none: false,
+            nodes: Vec::new(),
         }
     }
 
@@ -1329,6 +2193,68 @@ mod tests {
         // as the game falls back (the control: a found marker is not the root).
         assert_eq!(m.marker("nothing", &mask), Some(IDENTITY_TRANSFORM));
         assert_ne!(m.marker("tip", &mask), Some(IDENTITY_TRANSFORM));
+    }
+
+    /// z11_valhalla's Mongoose: no placement variant, no `default model
+    /// variant`, one model variant `default`, and render-model permutations
+    /// out of name order (`hull_front`: major, default, medium, destroyed).
+    /// The game takes the model's first variant for an empty name
+    /// (`model_find_variant_by_name`), so each region draws the variant's
+    /// permutation, not the region's first.
+    #[test]
+    fn an_empty_variant_name_takes_the_models_first_variant() {
+        let m = Halo3ObjectModel {
+            render_model: "mongoose".into(),
+            lod_render_model: None,
+            regions: vec![
+                ("default".into(), vec!["default".into(), "destroyed".into()]),
+                ("hull_front".into(), vec!["major".into(), "default".into(), "medium".into(), "destroyed".into()]),
+            ],
+            markers: Vec::new(),
+            missing_marker_gives_none: false,
+            nodes: Vec::new(),
+        };
+        let default = ModelVariantPreview {
+            name: "default".into(),
+            regions: Map::from([("default".to_owned(), "default".to_owned()), ("hull_front".to_owned(), "default".to_owned())]),
+            hidden_regions: HashSet::new(),
+            muted_nodes: Vec::new(),
+        };
+        let def = Halo3ObjectDefinition {
+            variants: vec![default],
+            variant_objects: vec![("default".into(), Vec::new())],
+            change_colors: vec![vec![InitialPermutation { weight: 1.0, lower: [0.5, 0.25, 0.125], upper: [1.0; 3], variant: "default".into() }]],
+            ..Default::default()
+        };
+        let variant = def.variant("");
+        assert_eq!(variant.map(|v| v.name.as_str()), Some("default"));
+        // The control: region `default` lists `default` first, so it draws
+        // that either way; `hull_front` only with the variant.
+        assert_eq!(m.region_mask(None).permutations, vec![Some(0), Some(0)], "without a variant: each region's first (hull_front major)");
+        assert_eq!(m.region_mask(variant).permutations, vec![Some(0), Some(1)], "the variant's: hull_front default");
+        // The change colour fits the chosen variant's name, not the empty one.
+        assert_eq!(definition_change_colors(Some(&def), &def.variant_name("")), [[0.5, 0.25, 0.125], [1.0; 3], [1.0; 3], [1.0; 3]]);
+        assert_eq!(definition_change_colors(Some(&def), ""), [[1.0; 3]; 4]);
+        // A name the model lacks is none (Halo 3), and a model with no
+        // variants has none to take.
+        assert!(def.variant("missing").is_none());
+        assert!(Halo3ObjectDefinition::default().variant("").is_none());
+        // Reach and Halo 4 retry a name the model lacks with the default variant
+        // (here empty: the first). The control: a name it has is still that
+        // one, and a default it lacks too stays none.
+        let h4 = Halo3ObjectDefinition { unknown_variant_takes_default: true, ..def.clone() };
+        assert_eq!(h4.variant("missing").map(|v| v.name.as_str()), Some("default"));
+        assert_eq!(h4.variant("default").map(|v| v.name.as_str()), Some("default"));
+        let h4_bad_default = Halo3ObjectDefinition { default_variant: "gone".into(), ..h4.clone() };
+        assert!(h4_bad_default.variant("missing").is_none());
+        assert!(h4_bad_default.variant("").is_none());
+        // A `default model variant` the object names wins over the first.
+        let named = Halo3ObjectDefinition {
+            default_variant: "second".into(),
+            variants: ["first", "second"].map(|name| ModelVariantPreview { name: name.into(), regions: Map::new(), hidden_regions: HashSet::new(), muted_nodes: Vec::new() }).into(),
+            ..Default::default()
+        };
+        assert_eq!(named.variant("").map(|v| v.name.as_str()), Some("second"));
     }
 
     #[test]
@@ -1484,7 +2410,7 @@ mod tests {
     }
 
     /// A placed vehicle of definition (and model) `definition`.
-    fn placed_object(definition: u32, variant: &str, transform: [f32; 12]) -> Halo3LevelObject {
+    pub(super) fn placed_object(definition: u32, variant: &str, transform: [f32; 12]) -> Halo3LevelObject {
         Halo3LevelObject {
             created: 0,
             placement: 0,
@@ -1507,6 +2433,7 @@ mod tests {
             cubemap: None,
             fade: FadeRange::default(),
             instance: None,
+            pose: None,
         }
     }
 
@@ -1525,7 +2452,7 @@ mod tests {
         let turret_ref = TagRef { group: "vehicle".into(), path: "turret".into() };
         let loop_ref = TagRef { group: "scenery".into(), path: "loop".into() };
         let marker = |group: &str, at: [f32; 3]| ModelMarker { group: group.into(), region: None, permutation: None, frame: frame(identity, at, 1.0) };
-        let model = |name: &str, markers: Vec<ModelMarker>| Halo3ObjectModel { render_model: name.into(), lod_render_model: None, regions: Vec::new(), markers, missing_marker_gives_none: false };
+        let model = |name: &str, markers: Vec<ModelMarker>| Halo3ObjectModel { render_model: name.into(), lod_render_model: None, regions: Vec::new(), markers, missing_marker_gives_none: false, nodes: Vec::new() };
         let child = |r: &TagRef, marker: &str| VariantObject { parent_marker: "turret".into(), child_marker: marker.into(), child_variant: String::new(), child: r.clone() };
         let hog = Halo3ObjectDefinition {
             model: Some(0),
@@ -1698,5 +2625,683 @@ mod tests {
         assert_eq!(scaled, 0, "a light whose primary scale reads 0 at rest gives no light");
         let banshee_lights = lights.lights.iter().filter(|l| matches!(l.source, LightSource::Object { object, .. } if banshees.contains(&(object as usize)))).count();
         assert_eq!(banshee_lights, 0, "no parked banshee lights its antigrav");
+    }
+}
+
+/// P3-F2: one placement's objects built alone agree with the full build.
+#[cfg(test)]
+mod single_object_tests {
+    use super::*;
+    use crate::app::model_preview::next::level::provider::SourceProvider;
+    use blam_tags::game::GameId;
+
+    /// A kit level and its provider; `None` (skipped) without the kit.
+    fn kit_level(game: GameId, scenario: &str) -> Option<(Level, SourceProvider)> {
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        let tags = crate::core::test_kits::kit_tags(game);
+        let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+        if !file.exists() {
+            crate::core::test_kits::skip_missing(crate::core::test_kits::kit_var(game).unwrap_or("a kit"), &file);
+            return None;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = SourceProvider::loose(&tags, game, &definitions);
+        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
+        Some((level, provider))
+    }
+
+    /// Standoff (`bunkerworld`) parents its three satellite dishes to the
+    /// sky by name, each at its own marker (`dish_00`, `dish_01`,
+    /// `dish_03`; the game attaches each object at its own `parent
+    /// marker`, Ares `object_placement.cpp:798`): three places in the
+    /// distance. The disagreeing case: the sky's marker frames differ, so
+    /// one frame per sky would have stacked them.
+    #[test]
+    fn standoffs_dishes_stand_at_their_own_sky_markers() {
+        let Some((level, mut provider)) = kit_level(GameId::Halo3, "levels\\dlc\\bunkerworld\\bunkerworld") else { return };
+        let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
+        let dishes: Vec<&Halo3LevelObject> = objects
+            .objects
+            .iter()
+            .filter(|o| {
+                level.scenario.placements.get(o.placement as usize).and_then(|p| p.definition.as_ref()).is_some_and(|d| d.path.contains("bunkerworld\\sky\\dish\\"))
+            })
+            .collect();
+        assert_eq!(dishes.len(), 3, "three dishes");
+        let at: Vec<[f32; 3]> = dishes.iter().map(|o| [o.transform[9], o.transform[10], o.transform[11]]).collect();
+        for i in 0..3 {
+            for j in i + 1..3 {
+                let d = ((at[i][0] - at[j][0]).powi(2) + (at[i][1] - at[j][1]).powi(2)).sqrt();
+                assert!(d > 100.0, "dishes {i} and {j} stand apart: {at:?}");
+            }
+        }
+    }
+
+    /// A record without its instance slot (local in a single build).
+    fn record(o: &Halo3LevelObject) -> String {
+        format!("{:?}", Halo3LevelObject { instance: None, ..o.clone() })
+    }
+
+    /// Every family object of `single` equals `full`'s (record, light, and
+    /// drawn instance with its attachments in `full`'s slots); every other
+    /// object is inert; the instances are the family's drawn ones. The
+    /// family's size.
+    fn check_family(single: &Halo3SingleObject, full: &Halo3LevelObjects) -> usize {
+        assert_eq!(single.objects.objects.len(), full.objects.len(), "shaped as the loaded table");
+        let slots = single.instance_slots(full);
+        for &f in &single.family {
+            let (ours, theirs) = (&single.objects.objects[f as usize], &full.objects[f as usize]);
+            assert_eq!(record(ours), record(theirs), "object {f}");
+            assert_eq!(single.objects.lights[ours.light as usize], full.lights[theirs.light as usize], "object {f}'s light");
+            assert_eq!(ours.instance.is_some(), theirs.instance.is_some(), "object {f} draws in both or neither");
+            if let (Some(k), Some(slot)) = (ours.instance, theirs.instance) {
+                assert_eq!(slots[k as usize], slot);
+                let mut instance = single.objects.instances[k as usize].clone();
+                for a in &mut instance.attachments {
+                    a.0 = slots[a.0 as usize];
+                }
+                assert_eq!(format!("{instance:?}"), format!("{:?}", full.instances[slot as usize]), "object {f}'s instance");
+            }
+        }
+        for (i, o) in single.objects.objects.iter().enumerate() {
+            if single.family.binary_search(&(i as u32)).is_err() {
+                assert!(o.definition.is_none() && o.model.is_none() && o.instance.is_none(), "object {i} is inert");
+            }
+        }
+        let drawn = single.family.iter().filter(|&&f| single.objects.objects[f as usize].instance.is_some()).count();
+        assert_eq!(single.objects.instances.len(), drawn, "only the family's drawn objects");
+        single.family.len()
+    }
+
+    /// Up to 96 placements of `scenario` (those with children first), each
+    /// built alone, agree with the full build; another placement's build
+    /// leaves this one inert and draws elsewhere (must disagree).
+    fn single_builds_agree(game: GameId, scenario: &str) {
+        let Some((level, mut provider)) = kit_level(game, scenario) else { return };
+        let inputs = Halo3ObjectInputs::default();
+        let full = halo3_level_objects(&level, &inputs, &mut provider);
+        let placed: Vec<usize> = (0..full.objects.len()).filter(|&i| full.objects[i].created != u32::MAX).collect();
+        let mut chosen: Vec<usize> = placed.iter().copied().filter(|&i| halo3_object_family(&full, i as u32).len() > 1).take(32).collect();
+        chosen.extend(placed.iter().copied().step_by((placed.len() / 64).max(1)).take(64));
+        chosen.sort_unstable();
+        chosen.dedup();
+        let (mut families, mut members) = (0, 0);
+        for &i in &chosen {
+            let single = halo3_single_object(&level, &inputs, full.objects[i].placement, &full, &mut provider).unwrap_or_else(|e| panic!("{scenario} object {i}: {e}"));
+            assert_eq!(single.object, Some(i as u32));
+            assert_eq!(single.family, halo3_object_family(&full, i as u32), "object {i}: the family is what moves with it");
+            members += check_family(&single, &full);
+            families += usize::from(single.family.len() > 1);
+        }
+        println!("{scenario}: {} objects, {} placed, {} built alone ({members} family objects, {families} with children)", full.objects.len(), placed.len(), chosen.len());
+        assert!(!chosen.is_empty(), "{scenario} places objects");
+
+        let drawn: Vec<usize> = placed.iter().copied().filter(|&i| full.objects[i].instance.is_some()).collect();
+        let a = drawn[0];
+        let a_transform = full.instances[full.objects[a].instance.expect("draws") as usize].transform;
+        let b = drawn
+            .iter()
+            .copied()
+            .find(|&b| !halo3_object_family(&full, b as u32).contains(&(a as u32)) && full.objects[b].transform != full.objects[a].transform)
+            .expect("two drawn objects apart");
+        let theirs = halo3_single_object(&level, &inputs, full.objects[b].placement, &full, &mut provider).expect("builds");
+        assert!(theirs.objects.objects[a].instance.is_none() && theirs.objects.objects[a].definition.is_none(), "another placement's build leaves this one inert");
+        let k = theirs.objects.objects[b].instance.expect("b draws");
+        assert_ne!(theirs.objects.instances[k as usize].transform, a_transform, "another placement's build draws elsewhere");
+    }
+
+    #[test]
+    fn halo3_single_builds_agree_with_the_level_build() {
+        single_builds_agree(GameId::Halo3, "levels\\multi\\riverworld\\riverworld");
+    }
+
+    #[test]
+    fn odst_single_builds_agree_with_the_level_build() {
+        single_builds_agree(GameId::Halo3Odst, "levels\\atlas\\sc100\\sc100");
+    }
+
+    #[test]
+    fn reach_single_builds_agree_with_the_level_build() {
+        single_builds_agree(GameId::HaloReach, "levels\\multi\\35_island\\35_island");
+    }
+
+    #[test]
+    fn halo4_single_builds_agree_with_the_level_build() {
+        single_builds_agree(GameId::Halo4, "levels\\multi\\ca_warhouse\\ca_warhouse");
+    }
+
+    /// Riverworld's first warthog with a turret.
+    fn warthog(full: &Halo3LevelObjects) -> usize {
+        (0..full.objects.len())
+            .find(|&i| {
+                full.objects[i].created != u32::MAX
+                    && full.definition_of(i).is_some_and(|d| d.tag.path.eq_ignore_ascii_case("objects\\vehicles\\warthog\\warthog"))
+                    && full.variant_children.iter().any(|c| c.parent as usize == i)
+            })
+            .expect("riverworld places a warthog with its turret")
+    }
+
+    /// A warthog moved 2 wu built alone is the edited level's full build
+    /// (its turret moved with it); the loaded table, spliced, is the edited
+    /// level's whole table; the build is not the loaded record (must
+    /// disagree).
+    #[test]
+    fn a_moved_warthog_builds_alone_with_its_turret_and_splices() {
+        let Some((mut level, mut provider)) = kit_level(GameId::Halo3, "levels\\multi\\riverworld\\riverworld") else { return };
+        let inputs = Halo3ObjectInputs::default();
+        let seed = halo3_level_objects(&level, &inputs, &mut provider);
+        let hog = warthog(&seed);
+        let placement = seed.objects[hog].placement;
+        level.scenario.placements[placement as usize].position.x += 2.0;
+        let edited = halo3_level_objects(&level, &inputs, &mut provider);
+        let single = halo3_single_object(&level, &inputs, placement, &seed, &mut provider).expect("builds");
+        let turret = seed.variant_children.iter().find(|c| c.parent as usize == hog).expect("a turret").object;
+        assert!(single.family.contains(&turret), "the turret is in the warthog's family");
+        check_family(&single, &edited);
+        let moved = single.objects.objects[turret as usize].transform[9] - seed.objects[turret as usize].transform[9];
+        assert!((moved - 2.0).abs() < 1e-3, "the turret moved with its warthog: {moved}");
+        assert_ne!(record(&single.objects.objects[hog]), record(&seed.objects[hog]), "the build is not the loaded record");
+
+        let mut spliced = seed.clone();
+        single.splice_into(&mut spliced);
+        assert_eq!(spliced.objects.len(), edited.objects.len());
+        for (i, (ours, theirs)) in spliced.objects.iter().zip(&edited.objects).enumerate() {
+            assert_eq!(format!("{ours:?}"), format!("{theirs:?}"), "object {i} after the splice");
+        }
+        assert_eq!(spliced.lights, edited.lights, "the lights after the splice");
+        for (k, instance) in edited.instances.iter().enumerate() {
+            assert_eq!(format!("{:?}", spliced.instances[k]), format!("{instance:?}"), "instance {k} after the splice");
+        }
+        assert_eq!(spliced.variant_children, edited.variant_children);
+    }
+
+    /// A child given a parent joins the parent's family and sits at its
+    /// origin; built alone, the child takes the parent as an ancestor; the
+    /// link undone, the parent's build (against the linked table) takes the
+    /// former child back to its own placement, and the splice drops it from
+    /// the parent's attachments.
+    #[test]
+    fn a_new_parent_link_brings_the_child_into_the_family() {
+        let Some((mut level, mut provider)) = kit_level(GameId::Halo3, "levels\\multi\\riverworld\\riverworld") else { return };
+        let inputs = Halo3ObjectInputs::default();
+        let original = halo3_level_objects(&level, &inputs, &mut provider);
+        // Two drawn roots without children and apart.
+        let roots: Vec<usize> = (0..original.objects.len())
+            .filter(|&i| {
+                let o = &original.objects[i];
+                o.created != u32::MAX && o.parent.is_none() && o.instance.is_some() && halo3_object_family(&original, i as u32).len() == 1
+            })
+            .collect();
+        let (a, b) = (roots[0], *roots.iter().find(|&&b| original.objects[b].transform[9..] != original.objects[roots[0]].transform[9..]).expect("two roots apart"));
+        let (pa, pb) = (original.objects[a].placement as usize, original.objects[b].placement as usize);
+        let name = u16::MAX - 7;
+        let (old_name, old_parent) = (level.scenario.placements[pa].name, level.scenario.placements[pb].parent.clone());
+        level.scenario.placements[pa].name = Some(name);
+        level.scenario.placements[pb].parent = Some(blam_sim::scenario::scenario::ParentRef { name, parent_marker: String::new(), connection_marker: String::new() });
+        let linked = halo3_level_objects(&level, &inputs, &mut provider);
+        assert_eq!(linked.objects[b].parent, Some(a as u32), "the full build links them");
+
+        let single = halo3_single_object(&level, &inputs, pa as u32, &original, &mut provider).expect("builds");
+        assert_eq!(single.family, vec![a.min(b) as u32, a.max(b) as u32], "the new child joins the family");
+        check_family(&single, &linked);
+        assert_ne!(single.objects.objects[b].transform, original.objects[b].transform, "the child moved onto its parent");
+        let child = halo3_single_object(&level, &inputs, pb as u32, &original, &mut provider).expect("builds");
+        assert_eq!(child.family, vec![b as u32], "the parent is an ancestor, not family");
+        check_family(&child, &linked);
+
+        level.scenario.placements[pa].name = old_name;
+        level.scenario.placements[pb].parent = old_parent;
+        let back = halo3_single_object(&level, &inputs, pa as u32, &linked, &mut provider).expect("builds");
+        assert!(back.family.contains(&(b as u32)), "the former child rebuilds with its former parent");
+        check_family(&back, &original);
+        let mut spliced = linked.clone();
+        back.splice_into(&mut spliced);
+        for (i, (ours, theirs)) in spliced.objects.iter().zip(&original.objects).enumerate() {
+            assert_eq!(format!("{ours:?}"), format!("{theirs:?}"), "object {i} after the splice");
+        }
+        for (k, instance) in original.instances.iter().enumerate() {
+            assert_eq!(format!("{:?}", spliced.instances[k]), format!("{instance:?}"), "instance {k} after the splice");
+        }
+    }
+
+    /// A created object removed, or a warthog's variant that makes no
+    /// turret, is refused by name; the objects-layer rebuild with the
+    /// loaded table as its cache is the full build.
+    #[test]
+    fn index_moving_edits_are_refused_and_rebuild_through_the_cache() {
+        let Some((mut level, mut provider)) = kit_level(GameId::Halo3, "levels\\multi\\riverworld\\riverworld") else { return };
+        let inputs = Halo3ObjectInputs::default();
+        let seed = halo3_level_objects(&level, &inputs, &mut provider);
+        let hog = warthog(&seed);
+        let placement = seed.objects[hog].placement;
+        assert!(halo3_single_object(&level, &inputs, placement, &seed, &mut provider).is_ok(), "control: unedited, it builds");
+
+        let seed_variant = level.scenario.placements[placement as usize].variant.clone();
+        level.scenario.placements[placement as usize].variant = Some("no such variant".into());
+        assert_eq!(
+            halo3_single_object(&level, &inputs, placement, &seed, &mut provider).err(),
+            Some(SingleObjectRefusal::VariantChildrenChanged { object: hog as u32 })
+        );
+        let fresh = halo3_level_objects(&level, &inputs, &mut provider);
+        let cached = halo3_level_objects_cached(&level, &inputs, &seed, &mut provider);
+        assert_eq!(cached.objects.len(), fresh.objects.len());
+        assert!(cached.objects.len() < seed.objects.len(), "the turret is gone");
+        // By tag, not by table index: the cache keeps the turret's definition
+        // the fresh build may never read.
+        let by_tag = |t: &Halo3LevelObjects, i: usize| {
+            let o = &t.objects[i];
+            let definition = t.definition_of(i).map(|d| d.tag.path.clone());
+            let model = o.model.and_then(|m| t.models.get(m as usize)).map(|m| m.render_model.clone());
+            format!("{:?} {definition:?} {model:?}", Halo3LevelObject { definition: None, model: None, ..o.clone() })
+        };
+        for i in 0..fresh.objects.len() {
+            assert_eq!(by_tag(&cached, i), by_tag(&fresh, i), "object {i}");
+        }
+
+        let at = level
+            .objects
+            .iter()
+            .rposition(|o| level.scenario.placements[o.placement as usize].kind != ObjectType::SoundScenery)
+            .expect("riverworld creates objects");
+        let removed = level.objects.remove(at);
+        let other = seed.objects.iter().find(|o| o.created != u32::MAX && o.created as usize != at).expect("another object").placement;
+        assert_eq!(halo3_single_object(&level, &inputs, other, &seed, &mut provider).err(), Some(SingleObjectRefusal::CreatedSetChanged));
+        level.objects.insert(at, removed);
+        level.scenario.placements[placement as usize].variant = seed_variant;
+        assert!(halo3_single_object(&level, &inputs, placement, &seed, &mut provider).is_ok(), "control: restored, it builds");
+    }
+
+    /// zanzibar's territory marker on the grating platform (crate,
+    /// `territory_static` at (0.002, −8.03, 6.85), on instance 303 of
+    /// `platform_a_10x10`, definition 88): the game's light ray tests the
+    /// instance's `render bsp` (95 surfaces, parallel to the definition's
+    /// `surfaces` and triangle mapping), so the hit lands inside its mapped
+    /// triangle and takes that triangle's lighting. Control: the old rule
+    /// (the 6-surface `collision info` shell) indexes the mapping with a shell
+    /// surface, misses every triangle and reads a darker sample.
+    #[test]
+    fn a_light_ray_tests_an_instance_through_its_render_bsp() {
+        use blam_sim::geometry::geometry_sampling::{SampleOutcome, SamplingOptions, level_sampling_load, sample};
+        use blam_sim::render::render_objects_static_lighting::{object_light_rays, object_lighting_inputs_load};
+        let Some((level, mut provider)) = kit_level(GameId::Halo3, "levels\\multi\\zanzibar\\zanzibar") else { return };
+        let mut sampling = level_sampling_load(&mut provider, &level, SamplingOptions::default());
+        let inputs = object_lighting_inputs_load(&mut provider, &level);
+        assert!(sampling.render_only_bsps, "zanzibar does not set `use eldo-like objects lighting sampling`");
+        let object = level
+            .objects
+            .iter()
+            .find(|o| {
+                let p = &level.scenario.placements[o.placement as usize];
+                p.definition.as_ref().is_some_and(|d| d.path.ends_with("territory_static"))
+                    && (p.position.x - 0.002).abs() < 0.05
+                    && (p.position.y + 8.026).abs() < 0.05
+                    && (p.position.z - 6.85).abs() < 0.05
+            })
+            .expect("the territory marker on the grating");
+        let rays = object_light_rays(&level, &inputs, object);
+        assert_eq!(rays.len(), 1, "a crate casts one ray down");
+        let (start, v) = rays[0];
+        let (outcome, game) = sample(&level, &sampling, start, v, true, true);
+        let test = game.test.expect("a hit");
+        println!("render bsp: {outcome:?} instance {:?} surface {} epsilon {} luminance {}", test.instance, test.surface, test.epsilon, game.light.luminance0());
+        assert_eq!(outcome, SampleOutcome::Success);
+        assert_eq!(test.instance, Some(303), "the grating platform");
+        assert!(test.epsilon > -1e-4, "the hit lies in its mapped triangle");
+        assert!(test.per_vertex.is_some(), "the per-vertex platform's probes");
+
+        sampling.render_only_bsps = false;
+        let (_, old) = sample(&level, &sampling, start, v, true, true);
+        let old_test = old.test.expect("a hit");
+        println!("collision info: instance {:?} surface {} epsilon {} luminance {}", old_test.instance, old_test.surface, old_test.epsilon, old.light.luminance0());
+        assert_eq!(old_test.instance, Some(303), "control: the same instance");
+        assert!(old_test.surface < 6, "control: a surface of the 6-surface shell");
+        assert!(old_test.epsilon <= -1e-4, "control: the shell's surface index misses every mapped triangle");
+        assert!(old.light.luminance0() < game.light.luminance0(), "control: the old rule is darker");
+    }
+
+    /// The lighting context samples a created object as the assembly does
+    /// (the same rule over the same sampler); some sample is not the
+    /// default (must disagree: the sampler read the level).
+    #[test]
+    fn the_lighting_context_samples_as_the_assembly_does() {
+        use blam_sim::scenario::scenario_level_assembly::{AssemblyOptions, halo3_level_assembly_with};
+        let Some((level, mut provider)) = kit_level(GameId::Halo3, "levels\\multi\\riverworld\\riverworld") else { return };
+        let options = AssemblyOptions { decals: false, decorators: false, light_decorators: false, ..AssemblyOptions::default() };
+        let assembly = halo3_level_assembly_with(&level, &mut provider, &options);
+        let context = Halo3ObjectLightingContext::load(&level, &mut provider);
+        let count = level.objects.len().min(40);
+        let mut lit = 0;
+        for (created, expected) in assembly.object_lights.iter().enumerate().take(count) {
+            let sample = context.sample(&level, created as u32).expect("a created object");
+            assert_eq!(sample, expected.light, "object {created}");
+            lit += usize::from(sample != Sh9Light::default_sample());
+        }
+        println!("riverworld: {count} objects sampled, {lit} not the default");
+        assert!(lit > 0, "some object takes a sample of the level");
+        assert!(context.sample(&level, level.objects.len() as u32).is_none(), "no such object");
+    }
+}
+
+/// MCC's object fade modifier on Halo 3 objects.
+#[cfg(test)]
+mod mcc_fade_tests {
+    use super::*;
+    use crate::app::model_preview::next::camera::FreeCamera;
+    use blam_tags::math::RealPoint3d;
+
+    /// The default video setting makes the tag's 1 a 3, and a warthog's
+    /// 120/130 fade 360/390: whole at 200, half at 375, gone at 390. The
+    /// control: the tag's fade alone (modifier 1) has it gone at 200. A
+    /// model with no fade distances keeps the size rule whatever the
+    /// modifier.
+    #[test]
+    fn mcc_triples_the_object_fade_distances() {
+        assert_eq!(mcc_object_fade_modifier(1.0, 2), OBJECT_FADE_MODIFIER);
+        assert_eq!((mcc_object_fade_modifier(1.0, 0), mcc_object_fade_modifier(1.0, 1), mcc_object_fade_modifier(4.0, 2)), (0.5, 1.0, 3.0));
+        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: std::f32::consts::FRAC_PI_2, speed: 1.0 };
+        let view = camera.view([1280, 720]);
+        let at = |d: f32| BoundingSphere { center: [d, 0.0, 0.0], radius: 1.0 };
+        let warthog = mcc_object_fade(120.0, 130.0, OBJECT_FADE_MODIFIER);
+        assert_eq!(warthog.alpha(&view, &at(200.0)), 1.0);
+        assert!((warthog.alpha(&view, &at(375.0)) - 0.5).abs() < 1e-3);
+        assert_eq!(warthog.alpha(&view, &at(390.0)), 0.0);
+        assert_eq!(mcc_object_fade(120.0, 130.0, 1.0).alpha(&view, &at(200.0)), 0.0, "control: the tag's fade alone");
+        assert_eq!(mcc_object_fade(0.0, 0.0, OBJECT_FADE_MODIFIER).distance, None);
+    }
+
+    /// Reach: a model with neither distance set takes 100 × its radius (at
+    /// least 25) and 0.8 of that, so a radius-1 crate disappears at 100 and
+    /// with MCC's ×3 at 300, fading from 240. The controls: the Halo 3 rule
+    /// on the same tag values (0/0) fades by size, not by distance; and the
+    /// tag's 1 alone gone at 100.
+    #[test]
+    fn reach_objects_fade_by_their_postprocessed_model_distances() {
+        // f32 products, as the game's (`1.2f · 50` is 60.000004).
+        let near = |got: (f32, f32), want: (f32, f32)| assert!((got.0 - want.0).abs() < 1e-4 && (got.1 - want.1).abs() < 1e-4, "{got:?} against {want:?}");
+        near(reach_model_lod_postprocess(0.0, 0.0, 1.0), (80.0, 100.0));
+        near(reach_model_lod_postprocess(0.0, 0.0, 0.1), (20.0, 25.0));
+        near(reach_model_lod_postprocess(0.0, 0.0, 0.0), (2.0, 2.5));
+        near(reach_model_lod_postprocess(50.0, 0.0, 1.0), (50.0, 60.0));
+        near(reach_model_lod_postprocess(0.0, 50.0, 1.0), (40.0, 50.0));
+        near(reach_model_lod_postprocess(60.0, 50.0, 1.0), (60.0, 60.0));
+        assert_eq!(reach_object_fade_modifier(1.0, 2), REACH_OBJECT_FADE_MODIFIER);
+        assert_eq!(reach_object_fade_modifier(4.0, 2), 8.0, "Reach clamps to 8, not 3");
+        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: std::f32::consts::FRAC_PI_2, speed: 1.0 };
+        let view = camera.view([1280, 720]);
+        let at = |d: f32| BoundingSphere { center: [d, 0.0, 0.0], radius: 1.0 };
+        let (b, d) = reach_model_lod_postprocess(0.0, 0.0, 1.0);
+        let crate_fade = reach_object_fade(b, d, REACH_OBJECT_FADE_MODIFIER);
+        assert_eq!(crate_fade.alpha(&view, &at(200.0)), 1.0);
+        assert!((crate_fade.alpha(&view, &at(270.0)) - 0.5).abs() < 1e-3);
+        assert_eq!(crate_fade.alpha(&view, &at(300.0)), 0.0);
+        // A cut where begin meets disappear.
+        let cut = reach_object_fade(60.0, 60.0, 1.0);
+        assert_eq!((cut.alpha(&view, &at(59.9)), cut.alpha(&view, &at(60.0))), (1.0, 0.0));
+        // Controls.
+        assert_eq!(mcc_object_fade(0.0, 0.0, OBJECT_FADE_MODIFIER).distance, None, "Halo 3's rule fades a 0/0 model by size");
+        assert_eq!(reach_object_fade(b, d, 1.0).alpha(&view, &at(200.0)), 0.0, "the tag's modifier alone");
+    }
+}
+
+/// Stored placement poses (`stored_poses`).
+#[cfg(test)]
+mod stored_pose_tests {
+    use super::*;
+    use blam_tags::game::GameId;
+    use blam_tags::math::{RealQuaternion, RealVector3d};
+
+    /// A node of a two-node skeleton: the root at the origin, the head a
+    /// unit above it (a standing figure), bind rotations identity.
+    fn skeleton() -> Vec<RenderModelPreviewNode> {
+        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        vec![
+            RenderModelPreviewNode { name: "root".into(), parent: -1, bind_rotation: [0.0, 0.0, 0.0, 1.0], bind_translation: [0.0; 3], inverse_bind: identity },
+            RenderModelPreviewNode {
+                name: "head".into(),
+                parent: 0,
+                bind_rotation: [0.0, 0.0, 0.0, 1.0],
+                bind_translation: [0.0, 0.0, 1.0],
+                inverse_bind: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, -1.0]],
+            },
+        ]
+    }
+
+    /// A bind-space point skinned by node `node`'s rows.
+    fn skin(rows: &[[f32; 4]], node: usize, p: [f32; 3]) -> [f32; 3] {
+        std::array::from_fn(|r| {
+            let row = rows[node * 3 + r];
+            row[0] * p[0] + row[1] * p[1] + row[2] * p[2] + row[3]
+        })
+    }
+
+    fn near(a: [f32; 3], b: [f32; 3]) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3)
+    }
+
+    /// The game's walk: node by node, a set rotation bit takes four numbers
+    /// and a set translation bit three, rotations over 32767, translations
+    /// times 15 over it. The control: a clear bit takes nothing (node 0's
+    /// rotation, node 1's translation), and numbers that run short decode
+    /// nothing.
+    #[test]
+    fn stored_orientations_decode_as_the_game_walks_them() {
+        // Bits: node 1's rotation (bit 1), node 0's translation (bit 2).
+        let numbers = [32767, 0, -32767, 0, 0, 23170, 23170];
+        let stored = StoredNodeOrientations::decode(2, &[0b0110], &numbers).expect("decodes");
+        assert_eq!(stored.rotations[0], None, "node 0 keeps its default rotation");
+        assert_eq!(stored.translations[1], None, "node 1 keeps its default translation");
+        let t = stored.translations[0].expect("node 0's translation");
+        assert!(near([t.i, t.j, t.k], [15.0, 0.0, -15.0]), "{t:?}");
+        let q = stored.rotations[1].expect("node 1's rotation");
+        assert!(near([q.i, q.j, q.k], [0.0, 0.0, 0.7071]) && (q.w - 0.7071).abs() < 1e-3, "{q:?}");
+        assert_eq!(StoredNodeOrientations::decode(2, &[0b0110], &numbers[..6]), None, "the numbers run short");
+        assert_eq!(StoredNodeOrientations::decode(0, &[], &[]), None, "no nodes");
+    }
+
+    /// A stored root rotated a quarter turn about x lays the figure down
+    /// (its head, a unit up, goes a unit along −y); a stored head
+    /// translation moves only the head. The control: nothing stored keeps
+    /// the default pose, so a standing figure stays upright (identity
+    /// rows); a skeleton of another node count takes no pose.
+    #[test]
+    fn a_stored_pose_skins_from_the_defaults_and_a_bare_one_stays_upright() {
+        let nodes = skeleton();
+        let head = [0.0, 0.0, 1.0];
+        let bare = StoredNodeOrientations { node_count: 2, rotations: vec![None; 2], translations: vec![None; 2] };
+        let still = stored_pose_rows(&nodes, &bare).expect("same node count");
+        assert!(near(skin(&still, 1, head), head), "upright: {still:?}");
+        assert!(near(skin(&still, 0, [0.0, 0.0, 0.5]), [0.0, 0.0, 0.5]));
+
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        let laid = StoredNodeOrientations { rotations: vec![Some(RealQuaternion { i: s, j: 0.0, k: 0.0, w: s }), None], ..bare.clone() };
+        let rows = stored_pose_rows(&nodes, &laid).expect("same node count");
+        assert!(near(skin(&rows, 1, head), [0.0, -1.0, 0.0]), "the head lies along -y: {:?}", skin(&rows, 1, head));
+        assert!(near(skin(&rows, 0, [0.0; 3]), [0.0; 3]), "the root stays at the origin");
+
+        let stretched = StoredNodeOrientations { translations: vec![None, Some(RealVector3d { i: 0.0, j: 0.0, k: 2.0 })], ..bare.clone() };
+        let rows = stored_pose_rows(&nodes, &stretched).expect("same node count");
+        assert!(near(skin(&rows, 1, head), [0.0, 0.0, 2.0]) && near(skin(&rows, 0, head), head));
+
+        assert_eq!(stored_pose_rows(&nodes[..1], &bare), None, "another node count: no pose");
+    }
+
+    /// With `BLAM_TEST_H3EK`: Halo 3's Citadel (`100_citadel`, the user's
+    /// corpse on the beach, biped 33) poses each placed-dead biped that
+    /// stores its orientations, its state carrying the pose to the draw;
+    /// the controls: a live biped and a dead one that stores nothing keep
+    /// the default pose. Prints the counts.
+    #[test]
+    fn citadels_placed_dead_bipeds_take_their_stored_poses() {
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::scenario::scenario_zone_sets::BspSelection;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("levels/solo/100_citadel/100_citadel.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &crate::core::bundled::locate_definitions_root());
+        // The beach (`bsp_010`, BSP 0), where the user's corpse lies.
+        let level = level_load(&mut provider, "levels\\solo\\100_citadel\\100_citadel", Some(BspSelection::SingleBsp(0)), &CreationOptions::default()).expect("citadel loads");
+        let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
+        let m = &level.scenario;
+        let (mut posed, mut alive, mut bare_dead, mut users) = (0, 0, 0, false);
+        for object in &objects.objects {
+            let Some(placement) = m.placements.get(object.placement as usize).filter(|p| p.kind == ObjectType::Biped) else { continue };
+            if object.model.is_none() {
+                continue;
+            }
+            let expect = placement.flags.dead && placement.flags.store_orientations;
+            assert_eq!(object.pose.is_some(), expect, "biped {} (dead {}, stored {})", placement.block_index, placement.flags.dead, placement.flags.store_orientations);
+            if placement.block_index == 33 {
+                users = object.pose.is_some();
+            }
+            if let Some(rows) = &object.pose {
+                posed += 1;
+                let moved = rows.iter().enumerate().any(|(i, row)| (0..4).any(|c| (row[c] - if c == i % 3 { 1.0 } else { 0.0 }).abs() > 0.05));
+                assert!(moved, "biped {}'s stored pose is not the default", placement.block_index);
+            } else if placement.flags.dead {
+                bare_dead += 1;
+            } else {
+                alive += 1;
+            }
+        }
+        println!("citadel bipeds: {posed} posed, {alive} alive, {bare_dead} dead without a stored pose");
+        assert!(posed > 0, "the loaded zone set creates some placed corpses");
+        assert!(users, "the user's corpse (biped 33) is created and posed");
+    }
+
+    /// With `BLAM_TEST_H3EK`: The Ark (`040_voi`, its first selection)
+    /// stores poses on hundreds of crates; each created one keeps it, and
+    /// only the kept kinds are posed. The control: a live biped or a vehicle
+    /// is never posed. Prints the counts by type.
+    #[test]
+    fn the_arks_crates_keep_their_stored_poses() {
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("levels/solo/040_voi/040_voi.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &crate::core::bundled::locate_definitions_root());
+        let level = level_load(&mut provider, "levels\\solo\\040_voi\\040_voi", None, &CreationOptions::default()).expect("the ark loads");
+        let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for object in &objects.objects {
+            let Some(placement) = level.scenario.placements.get(object.placement as usize) else { continue };
+            if object.pose.is_some() {
+                assert!(stored_pose_block(object.kind, placement.flags.dead).is_some(), "a {:?} is posed", object.kind);
+                *counts.entry(format!("{:?}", object.kind)).or_default() += 1;
+            }
+            if matches!(object.kind, ObjectType::Vehicle) || (object.kind == ObjectType::Biped && !placement.flags.dead) {
+                assert!(object.pose.is_none(), "a live unit keeps no stored pose");
+            }
+        }
+        println!("the ark's posed objects: {counts:?}");
+        assert!(counts.get("Crate").copied().unwrap_or(0) > 0, "its crates keep their stored poses");
+    }
+
+    /// One vertex in Halo 3's skinned layout at `p`, on `node` with weight 1
+    /// (the normal +z, the tangent +x, the binormal +y).
+    fn skinned_vertex(p: [f32; 3], node: f32) -> Vec<u8> {
+        let values = p.iter().chain(&[0.0, 0.0, 1.0, 0.5, 0.5, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]).chain(&[node, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]).copied().collect::<Vec<f32>>();
+        values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    /// The skinning rows of node 0 still and node 1 turned a quarter about
+    /// x around the origin (its +z goes to −y).
+    fn turned_rows() -> Vec<[f32; 4]> {
+        vec![
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+        ]
+    }
+
+    /// The CPU skin moves a vertex as the shader would (`Σ wᵢ Mᵢ`), turns
+    /// its normal with it and leaves it on the spare node at weight 1. The
+    /// control: a vertex on the still node and an unweighted one stay.
+    #[test]
+    fn a_pose_skins_the_vertices_on_the_cpu() {
+        use crate::app::model_preview::next::games::halo3::materials::SKINNED_STRIDE;
+        let vertices: Vec<u8> = [skinned_vertex([0.0, 0.0, 1.0], 1.0), skinned_vertex([0.0, 0.0, 1.0], 0.0), {
+            let mut v = skinned_vertex([0.0, 0.0, 1.0], 1.0);
+            v[72..76].copy_from_slice(&0.0f32.to_le_bytes());
+            v
+        }]
+        .concat();
+        let posed = pose_skinned_vertices(&vertices, &turned_rows());
+        let stride = SKINNED_STRIDE as usize;
+        let read = |v: usize, at: usize| -> [f32; 3] { std::array::from_fn(|k| f32::from_le_bytes(posed[v * stride + at + k * 4..v * stride + at + k * 4 + 4].try_into().unwrap())) };
+        assert!(near(read(0, 0), [0.0, -1.0, 0.0]), "{:?}", read(0, 0));
+        assert!(near(read(0, 12), [0.0, -1.0, 0.0]), "the normal turns: {:?}", read(0, 12));
+        assert_eq!(read(0, 56)[0], SPARE_NODE as f32, "left on the spare node");
+        assert_eq!(read(0, 72), [1.0, 0.0, 0.0]);
+        assert!(near(read(1, 0), [0.0, 0.0, 1.0]), "a vertex on the still node stays");
+        assert!(near(read(2, 0), [0.0, 0.0, 1.0]), "an unweighted vertex stays");
+    }
+
+    /// A posed object draws a mesh of its own whose vertices are posed, the
+    /// mesh every vertex reader takes (the shadow mirror copies
+    /// `scene.meshes[instance.mesh]`, picking reads its positions). The
+    /// control: an unposed object of the same model shares the built mesh,
+    /// unposed.
+    #[test]
+    fn a_posed_object_places_a_posed_mesh_and_an_unposed_one_shares_the_built_mesh() {
+        use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
+        use crate::app::model_preview::next::level::scene_build::mesh_vertex_position;
+        use crate::app::model_preview::next::scene::bounds::Aabb;
+        use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshEntry};
+        let identity = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+        let mut objects = Halo3LevelObjects { models: vec![Halo3ObjectModel::default()], ..Default::default() };
+        for (index, pose) in [None, Some(Arc::from(turned_rows()))].into_iter().enumerate() {
+            let mut object = super::tests::placed_object(0, "", identity);
+            object.instance = Some(index as u32);
+            object.pose = pose;
+            objects.objects.push(object);
+            objects.instances.push(ObjectInstance {
+                model: ModelId(0),
+                transform: identity,
+                pose: None,
+                regions: RegionMask::default(),
+                change_colors: [[1.0; 3]; 4],
+                functions: FunctionSlot::default(),
+                lighting: ObjectLighting::Probe(0),
+                attachments: Vec::new(),
+                pick: PickId::object(index as u32),
+                sphere: BoundingSphere::default(),
+                fade: FadeRange::default(),
+            });
+        }
+        let mut scene = Scene::default();
+        let mut build = |scene: &mut Scene, _: &Halo3ObjectModel, _: &RegionMask| -> Vec<(MeshId, [f32; 12])> {
+            scene.meshes.push(MeshEntry {
+                desc: MeshDesc {
+                    layout: skinned_layout(),
+                    vertices: Arc::from(skinned_vertex([0.0, 0.0, 1.0], 1.0)),
+                    indices: Arc::from(vec![0u32, 0, 0]),
+                    parts: Vec::new(),
+                    streams: Vec::new(),
+                    bounds: Aabb { min: [0.0, 0.0, 1.0], max: [0.0, 0.0, 1.0] },
+                },
+            });
+            vec![(MeshId(scene.meshes.len() as u32 - 1), identity)]
+        };
+        halo3_place_object_meshes(&mut scene, &objects, &mut build);
+        let (plain, posed) = (scene.instances[0].mesh, scene.instances[1].mesh);
+        assert_ne!(plain, posed, "the posed object draws its own mesh");
+        let at = |mesh: MeshId| mesh_vertex_position(&scene.meshes[mesh.0 as usize].desc, 0);
+        assert!(near(at(plain), [0.0, 0.0, 1.0]), "the built mesh stays unposed");
+        assert!(near(at(posed), [0.0, -1.0, 0.0]), "the posed mesh: {:?}", at(posed));
+        assert!(near(scene.meshes[posed.0 as usize].desc.bounds.min, [0.0, -1.0, 0.0]), "its bounds follow the pose");
     }
 }

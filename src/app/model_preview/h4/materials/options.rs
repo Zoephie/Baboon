@@ -2,7 +2,7 @@
 
 use crate::app::model_preview::{materials::ResolveCaches, load::TagReader};
 use super::{
-    Gen3Blend, Gen3Pass, H4_DEFINES, H4ShaderSource, Program, Sampler, Stage, elements,
+    Gen3Blend, Gen3Pass, Program, Sampler, Stage, elements,
     translate_pass,
 };
 use blam_tags::material::{MaterialAlphaBlendMode, MaterialShader};
@@ -22,7 +22,7 @@ pub(super) const ENTRY_SINGLE_PASS_SINGLE_PROBE: usize = 23;
 /// A material shader read once: its parameters and its parsed effect.
 pub(in crate::app::model_preview) struct H4Shader {
     pub(super) shader: MaterialShader,
-    pub(super) program: Program,
+    pub(super) program: Arc<Program>,
     /// Translated passes by technique, kept for every material of the shader.
     passes: HashMap<&'static str, Option<Arc<Gen3Pass>>>,
 }
@@ -113,7 +113,7 @@ pub(super) fn read_shader(reader: &TagReader, path: &str) -> Result<H4Shader, St
     let tag = reader
         .load(path, "material_shader", *b"mats")
         .map_err(|error| error.to_string())?;
-    let program = H4ShaderSource::read(reader, path)?.program(&H4_DEFINES)?;
+    let program = super::shaders::h4_parsed(reader, path)?;
     Ok(H4Shader {
         shader: MaterialShader::from_tag(&tag),
         program,

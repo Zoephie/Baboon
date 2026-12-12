@@ -131,7 +131,8 @@ pub fn effect_scenery(level: &Level, p: &mut dyn TagProvider) -> EffectScenery {
         let key = definition.path.to_ascii_lowercase();
         if !definitions.contains_key(&key) {
             let attachments = match p.read_tag(&definition.group, &definition.path) {
-                Ok(tag) => object_attachments(&tag.root()),
+                // The block is the object struct's (`scenery → object`), not the root's.
+                Ok(tag) => blam_sim::geometry::geometry_sampling::object_struct(tag.root(), 0).map(|object| object_attachments(&object)).unwrap_or_default(),
                 Err(error) => {
                     out.warnings.push(format!("effect scenery {}: {error:?}", definition.path));
                     Vec::new()

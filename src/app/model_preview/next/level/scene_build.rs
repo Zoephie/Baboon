@@ -285,7 +285,7 @@ fn mesh_desc(mesh: &LevelMesh, material_base: u32) -> MeshDesc {
             index_count: part.index_count,
             material: MaterialId(material_base + u32::from(part.material)),
             kind: if part.part_flags.transparent { PartKind::Transparent } else { PartKind::Opaque },
-            sort: part.sort.map(|s| SortPoint { position: [s.position.x, s.position.y, s.position.z] }),
+            sort: part.sort.map(|s| SortPoint { position: [s.position.x, s.position.y, s.position.z], farther: 0.0 }),
         })
         .collect();
     MeshDesc {
@@ -539,9 +539,29 @@ fn halo3_parts(mesh: &LevelMesh, mut material: impl FnMut(&blam_sim::geometry::g
             index_count: part.index_count,
             material: MaterialId(material(part)),
             kind: if part.part_flags.transparent { PartKind::Transparent } else { PartKind::Opaque },
-            sort: part.sort.map(|s| SortPoint { position: [s.position.x, s.position.y, s.position.z] }),
+            sort: part.sort.map(|s| SortPoint { position: [s.position.x, s.position.y, s.position.z], farther: 0.0 }),
         })
         .collect()
+}
+
+/// Each Halo 3 structure part's kind by its render method, as
+/// `c_structure_renderer::submit_visibility` (MCC `0x18068E860`, Ares
+/// `render/render_structure.cpp`) routes cluster and instance parts:
+/// `c_render_method::get_is_transparent` (`0x1806917C0`: the method's blend
+/// mode is not opaque) sends a part to the transparents' sort and keeps it
+/// out of the opaque passes. Halo 3 parts carry no `transparent` flag (only
+/// Reach and Halo 4 parts do), so [`halo3_parts`] cannot tell; a method
+/// that did not read stays opaque (no pass answers it). `meshes`' part
+/// materials index `built` (the builder's request order). Returns how many
+/// parts are transparent.
+fn halo3_part_kinds(meshes: &mut [MeshEntry], built: &[Option<BuiltMethod>]) -> usize {
+    let mut transparent = 0;
+    for part in meshes.iter_mut().flat_map(|m| m.desc.parts.iter_mut()) {
+        let blended = built.get(part.material.0 as usize).and_then(Option::as_ref).is_some_and(|m| m.transparent);
+        part.kind = if blended { PartKind::Transparent } else { PartKind::Opaque };
+        transparent += usize::from(blended);
+    }
+    transparent
 }
 
 /// Replace `out`'s meshes and materials with Halo 3's, instance for
@@ -726,6 +746,7 @@ fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assemb
     let material_origin = builder.origins();
     timings.step("structure meshes and material requests");
     let (mut materials, mut shaders, stats, built) = builder.finish_with_methods();
+    halo3_part_kinds(&mut meshes, &built);
     timings.step("structure materials (methods read, passes translated)");
     let odst = odst.map(|odst| {
         let mut notes = Vec::new();
@@ -750,8 +771,10 @@ fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assemb
     // Name every layer instance and mesh, so the origins cover the scene
     // (picking names layer drawables by them).
     name_layers(out, &composed_scene.spans);
+    // Each stage hashed once (LOAD-PERF D), in the same order as before.
+    let mut kept: std::collections::HashSet<_> = shaders.iter().map(ShaderStage::id).collect();
     for stage in composed_scene.shaders.into_iter().chain(composed.shaders) {
-        if !shaders.iter().any(|s| s.id() == stage.id()) {
+        if kept.insert(stage.id()) {
             shaders.push(stage);
         }
     }
@@ -874,6 +897,62 @@ pub fn world_point(instance: &Instance, p: [f32; 3]) -> [f32; 3] {
     transform_point(&instance.transform, p)
 }
 
+// ---------------------------------------------------------------------------
+// Instance-range replacement (P3-C)
+
+/// Drawables built apart from a scene (one object by a single-object
+/// builder): instance mesh ids index [`Self::meshes`], and each mesh's part
+/// material ids index [`Self::materials`].
+#[derive(Default)]
+pub struct SceneParts {
+    pub meshes: Vec<MeshEntry>,
+    pub materials: Vec<MaterialEntry>,
+    pub instances: Vec<Instance>,
+}
+
+/// What [`replace_instances`] did: the instances it retired (kept in
+/// place, drawn by nothing) and where the new ones went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplacedInstances {
+    pub retired: Vec<u32>,
+    pub added: std::ops::Range<u32>,
+}
+
+/// Replace instances `retired` of `scene` with `parts`, without moving any
+/// other instance: every index the level's walk, picking and placement
+/// index hold stays valid. The retired instances stay where they are with
+/// no tags (no stage selects them; the object partition and the placement
+/// index's boxes skip them) and the caller drops them from the visible
+/// set; `parts`' meshes and materials are appended with their ids rebased,
+/// then its instances.
+pub fn replace_instances(scene: &mut Scene, retired: &[u32], parts: SceneParts) -> ReplacedInstances {
+    let mut kept = Vec::with_capacity(retired.len());
+    for &i in retired {
+        if let Some(instance) = scene.instances.get_mut(i as usize) {
+            instance.tags = DrawableTags(0);
+            kept.push(i);
+        }
+    }
+    let mesh_base = scene.meshes.len() as u32;
+    let material_base = scene.materials.len() as u32;
+    scene.materials.extend(parts.materials);
+    for mut mesh in parts.meshes {
+        for part in &mut mesh.desc.parts {
+            part.material = MaterialId(material_base + part.material.0);
+        }
+        scene.meshes.push(mesh);
+    }
+    let start = scene.instances.len() as u32;
+    for instance in parts.instances {
+        let instance = Instance { mesh: MeshId(mesh_base + instance.mesh.0), ..instance };
+        if let Some(mesh) = scene.meshes.get(instance.mesh.0 as usize) {
+            scene.bounds = scene.bounds.union(mesh.desc.bounds.transformed(&instance.transform));
+        }
+        scene.instances.push(instance);
+    }
+    ReplacedInstances { retired: kept, added: start..scene.instances.len() as u32 }
+}
+
 /// A one-triangle mesh owned by `owner`, with one part of `material` and
 /// `part_type`, moved `offset` along x: for tests here and in picking.
 #[cfg(test)]
@@ -989,11 +1068,105 @@ mod tests {
         assert!(length < 50.0, "framed on the structure's bounds, not the sky's");
     }
 
+    /// Replacing an object's instances keeps every other index: the retired
+    /// ones stay with no tags, the new ones come after, their mesh and
+    /// material ids rebased; a replacement of nothing adds without retiring
+    /// (the control).
+    #[test]
+    fn replacing_instances_appends_and_retires_in_place() {
+        let mesh = triangle(MeshOwner::Cluster(0), 0, 0.0);
+        let instance = |mesh: u32, pick: PickId| Instance {
+            mesh: MeshId(mesh),
+            transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+            lighting: InstanceLighting::None,
+            cubemap: None,
+            fade: FadeRange::default(),
+            cluster: None,
+            tags: DrawableTags::OBJECT,
+            pick,
+        };
+        let mut scene = Scene {
+            meshes: vec![MeshEntry { desc: mesh_desc(&mesh, 0) }, MeshEntry { desc: mesh_desc(&mesh, 1) }],
+            materials: vec![
+                MaterialEntry { passes: Arc::new(PlainMaterial::new([1.0, 0.0, 0.0, 1.0])) },
+                MaterialEntry { passes: Arc::new(PlainMaterial::new([0.0, 1.0, 0.0, 1.0])) },
+            ],
+            instances: vec![instance(0, PickId::object(0)), instance(1, PickId::object(1)), instance(0, PickId::object(0))],
+            ..Default::default()
+        };
+        let parts = SceneParts {
+            meshes: vec![MeshEntry { desc: mesh_desc(&mesh, 0) }],
+            materials: vec![MaterialEntry { passes: Arc::new(PlainMaterial::new([0.0, 0.0, 1.0, 1.0])) }],
+            instances: vec![instance(0, PickId::object(0))],
+        };
+        let replaced = replace_instances(&mut scene, &[0, 2, 99], parts);
+        assert_eq!(replaced, ReplacedInstances { retired: vec![0, 2], added: 3..4 });
+        assert_eq!(scene.instances.len(), 4);
+        assert_eq!(scene.instances[0].tags, DrawableTags(0));
+        assert_eq!(scene.instances[2].tags, DrawableTags(0));
+        assert_eq!(scene.instances[1].tags, DrawableTags::OBJECT, "the other object's instance is untouched");
+        assert_eq!(scene.instances[1].mesh, MeshId(1));
+        assert_eq!(scene.instances[3].mesh, MeshId(2), "the new mesh follows the scene's two");
+        assert_eq!(scene.meshes[2].desc.parts[0].material, MaterialId(2), "its material follows the scene's two");
+        assert_eq!(scene.materials.len(), 3);
+        let again = replace_instances(&mut scene, &[], SceneParts::default());
+        assert_eq!(again, ReplacedInstances { retired: vec![], added: 4..4 });
+    }
+
     #[test]
     fn mesh_parts_name_their_bsp_material() {
         let mesh = triangle(MeshOwner::Cluster(0), 3, 0.0);
         let desc = mesh_desc(&mesh, 10);
         assert_eq!(desc.parts[0].material, MaterialId(13));
         assert_eq!(desc.bounds.max, [1.0, 1.0, 0.0]);
+    }
+
+    /// Halo 2 instanced geometry draws through the clusters that list it
+    /// (`instanced geometry indices`, Sapien `0x671BE0`): 03a_oldmombasa's
+    /// alley door (`door_inseta08`, listed by the corridor cluster behind
+    /// the doorway) is drawn looking east down the alley, through the
+    /// doorway's portals. Before the clusters' lists were read no H2
+    /// instance had a cluster and the doorway showed black. The control:
+    /// looking west from the same spot it is not drawn.
+    #[test]
+    fn halo2_instances_draw_through_the_clusters_that_list_them() {
+        use crate::app::model_preview::next::level::debug_frame::{engine_point, visible_level};
+        use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
+        use blam_sim::visibility::visibility_collection::CameraClusterState;
+        use crate::core::game::GameId;
+        let scenario = "scenarios\\solo\\03a_oldmombasa\\03a_oldmombasa";
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo2);
+        let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2EK", &file);
+            return;
+        }
+        let request = LevelRequest {
+            tags_root: tags,
+            game: GameId::Halo2,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: scenario.into(),
+            document: None,
+            selection: None,
+        };
+        let loaded = load_level(request).expect("03a loads");
+        let bsp = &loaded.level.bsps[0];
+        let door = bsp.structure.instances.iter().position(|i| i.name == "door_inseta08").expect("the alley door") as u16;
+        let scene = &loaded.scene.scene;
+        let original = loaded
+            .scene
+            .origins
+            .iter()
+            .position(|o| *o == InstanceOrigin::Instance { bsp: bsp.index, index: door })
+            .expect("the door is in the scene");
+        let pick = scene.instances[original].pick;
+        let drawn = |yaw: f32| {
+            let camera = FreeCamera { position: engine_point([-592.0, -626.3, 2.6]), yaw, pitch: 0.0, ..loaded.start_camera() };
+            let mut walk = CameraClusterState::default();
+            let visible = visible_level(&loaded.level, &loaded.scene, &camera, [1280, 720], false, &mut walk);
+            visible.visible.instances.iter().any(|&(i, _)| scene.instances[i as usize].pick == pick)
+        };
+        assert!(drawn(0.0), "looking east the door is drawn");
+        assert!(!drawn(std::f32::consts::PI), "control: looking west it is not");
     }
 }

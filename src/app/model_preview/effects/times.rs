@@ -1,7 +1,9 @@
 //! When an effect's events and parts run: their times and the onsets the preview keeps.
 
+use super::rolls::{EventDraws, RolledPass, Rolls};
 use super::{FunctionValues, elements, has_flag};
 use blam_tags::TagStruct;
+use std::sync::Arc;
 
 /// `effect_build_locations`: a location of this name takes the attachment's marker.
 pub(super) const REPLACE: &str = "replace";
@@ -23,7 +25,7 @@ pub(super) const DISABLED: &str = "disabled for debugging";
 pub(in crate::app::model_preview) const MOST_MARKERS: usize = 16;
 
 /// `effect_compute_event_runtime_data`'s shortest duration, a tick.
-pub(super) const ONE_TICK: f32 = 1.0 / 60.0;
+pub(in crate::app::model_preview) const ONE_TICK: f32 = 1.0 / 60.0;
 
 const PARALLEL: &str = "run events in parallel";
 
@@ -103,6 +105,10 @@ pub(in crate::app::model_preview) struct EffectTimes {
     /// (`effect_start_event`, Ares `effects.cpp` 5489-5541), and nothing of
     /// it runs before.
     pub(super) offset: f32,
+    /// Its passes as the game rolls them from the effect's seed
+    /// ([`super::rolls`]), where the game's rules roll them; none keeps
+    /// each bound's middle.
+    pub(super) rolls: Option<Arc<Rolls>>,
 }
 
 impl EffectTimes {
@@ -118,7 +124,39 @@ impl EffectTimes {
             parallel: has_flag(effect, "flags", PARALLEL),
             once: false,
             offset: 0.0,
+            rolls: None,
         }
+    }
+
+    /// The same, its passes rolled as the game rolls them (FX-AUDIT,
+    /// [`super::rolls`]): from `seed` ([`effect_seed`]), the effect made at
+    /// its onset, or for a run that loops a pre-roll before it
+    /// (`PRE_ROLL`: the field steps from there), as `effect_new_looping`
+    /// made it with its object.
+    pub(in crate::app::model_preview) fn rolled(mut self, effect: TagStruct<'_>, seed: u32, baked: bool) -> Self {
+        let events: Vec<EventDraws> = elements(effect, "events").iter().map(|event| event_draws(*event, effect, baked)).collect();
+        let loop_start = usize::try_from(effect.read_block_index("loop start event")).unwrap_or(0);
+        let reuse_parts = !crate::app::model_preview::common::fields::has_flag_labelled(effect, "flags", &["do not re-use parts when looping"]);
+        let origin = if self.once || self.offset > 0.0 { 0.0 } else { -crate::app::model_preview::particles::PRE_ROLL };
+        self.rolls = Some(Arc::new(Rolls::new(seed, events, self.parallel, loop_start, !self.once, reuse_parts, origin)));
+        self
+    }
+
+    /// The seed the game's `event_create_particle_systems` drew for system
+    /// `system` (its index in event `event`'s block) on the event's first
+    /// pass, where the passes are rolled.
+    pub(in crate::app::model_preview) fn system_seed(&self, event: usize, system: usize) -> Option<u32> {
+        self.rolls.as_ref()?.system_seed(event, system)
+    }
+
+    /// The rolls, where they time the passes ([`Rolls::varies`]).
+    fn timed(&self) -> Option<&Rolls> {
+        self.rolls.as_deref().filter(|rolls| rolls.varies())
+    }
+
+    /// The rolled pass of `index` holding `time` (into the run), if any.
+    fn rolled_pass(rolls: &Rolls, index: usize, time: f32) -> Option<RolledPass> {
+        rolls.with_passes_to(time, |passes| passes.iter().rev().find(|pass| pass.event == index && pass.start <= time && time < pass.ends()).copied())
     }
 
     /// `time` after the onset as a time into this run, none before
@@ -147,6 +185,13 @@ impl EffectTimes {
     /// Otherwise one follows another, returning to the loop start.
     pub(in crate::app::model_preview) fn age(&self, index: usize, time: f32) -> Option<f32> {
         let time = self.since_offset(time)?;
+        if let Some(rolls) = self.timed() {
+            let pass = Self::rolled_pass(rolls, index, time)?;
+            if time < pass.begins() {
+                return None;
+            }
+            return Some(if pass.duration <= ONE_TICK { 0.0 } else { ((time - pass.begins()) / pass.duration).min(1.0) });
+        }
         let event = *self.events.get(index)?;
         if self.once && !(0.0..self.once()).contains(&time) {
             return None;
@@ -195,13 +240,19 @@ impl EffectTimes {
 
     /// Seconds since `index` began, ended or not, for what outlives its event.
     /// Measured within the pass `age` is in: the first pass of every event,
-    /// then the loop from `loop_start`, so the two agree on every cycle.
+    /// then the loop from `loop_start`, so the two agree on every cycle;
+    /// where the passes are rolled, within the rolled pass.
     pub(in crate::app::model_preview) fn since_begun(
         &self,
         index: usize,
         time: f32,
     ) -> Option<f32> {
         let time = self.since_offset(time)?;
+        if let Some(rolls) = self.timed() {
+            // The rolled pass of `index` under way (its delay begun), as `age` reads it.
+            let begins = rolls.with_passes_to(time, |passes| passes.iter().rev().find(|pass| pass.event == index && pass.start <= time).map(RolledPass::begins))?;
+            return (time >= begins).then_some(time - begins);
+        }
         let event = *self.events.get(index)?;
         let age = self.pass_time(time) - self.before(index) - event.delay;
         (age >= 0.0).then_some(age)
@@ -273,6 +324,7 @@ impl EffectTimes {
             parallel: false,
             once: false,
             offset: 0.0,
+            rolls: None,
         }
     }
 
@@ -296,7 +348,19 @@ impl EffectTimes {
             parallel: false,
             once: false,
             offset: 0.0,
+            rolls: None,
         }
+    }
+
+    /// The same events rolled from `seed` as [`Self::rolled`] rolls a tag's
+    /// (parallel where `parallel`, parts reused, no skips or systems).
+    #[cfg(test)]
+    pub(in crate::app::model_preview) fn rolled_events(mut self, events: &[([f32; 2], [f32; 2])], seed: u32, parallel: bool) -> Self {
+        let draws = events.iter().map(|&(delay, duration)| EventDraws { delay, duration, skip: 0.0, systems: Vec::new(), part_draws: 0 }).collect();
+        self.parallel = parallel;
+        let origin = if self.once || self.offset > 0.0 { 0.0 } else { -crate::app::model_preview::particles::PRE_ROLL };
+        self.rolls = Some(Arc::new(Rolls::new(seed, draws, parallel, self.loop_start, !self.once, true, origin)));
+        self
     }
 
     #[cfg(test)]
@@ -307,6 +371,7 @@ impl EffectTimes {
             parallel: false,
             once: false,
             offset: 0.0,
+            rolls: None,
         }
     }
 
@@ -317,6 +382,9 @@ impl EffectTimes {
 
     /// How long a run that does not loop takes.
     pub(in crate::app::model_preview) fn once(&self) -> f32 {
+        if let Some(end) = self.timed().filter(|_| self.once).and_then(Rolls::finished) {
+            return end;
+        }
         let lengths = self.events.iter().map(|event| event.length());
         if self.parallel {
             lengths.fold(0.0, f32::max)
@@ -337,6 +405,17 @@ impl EffectTimes {
         to: f32,
     ) -> Option<f32> {
         let (from, to) = (from - self.offset, to - self.offset);
+        if let Some(rolls) = self.timed() {
+            return rolls
+                .with_passes_to(to, |passes| {
+                    passes
+                        .iter()
+                        .filter(|pass| pass.event == index)
+                        .map(RolledPass::begins)
+                        .find(|&begin| from < begin && begin <= to)
+                })
+                .map(|begin| begin + ONE_TICK * 0.5 + self.offset);
+        }
         let begin = self.begins_at(index)?;
         let inside = |begin: f32| {
             (from < begin && begin <= to).then_some(begin + ONE_TICK * 0.5 + self.offset)
@@ -363,11 +442,25 @@ impl EffectTimes {
         inside(again + cycles * cycle)
     }
 
+    /// When `index` first begins, half a tick in as [`Self::begins_within`]
+    /// gives it, rolling no further than that pass: a looping rolled run
+    /// asked for every onset to the end of time never finishes rolling.
+    pub(in crate::app::model_preview) fn first_begins(&self, index: usize) -> Option<f32> {
+        let begin = match self.timed() {
+            Some(rolls) => rolls.first_begin(index)?,
+            None => self.begins_at(index)?,
+        };
+        Some(begin + ONE_TICK * 0.5 + self.offset)
+    }
+
     /// Seconds since `index` began, for what outlasts its normalized age. An
     /// effect that only ticks over has been running all along.
     pub(in crate::app::model_preview) fn elapsed(&self, index: usize, time: f32) -> Option<f32> {
         self.age(index, time)?;
         let time = self.since_offset(time)?;
+        if let Some(rolls) = self.timed() {
+            return Self::rolled_pass(rolls, index, time).map(|pass| (time - pass.begins()).max(0.0));
+        }
         if !self.moves() {
             return Some(time);
         }
@@ -377,7 +470,8 @@ impl EffectTimes {
 
     /// Whether the event's age or its being on changes as time passes.
     pub(in crate::app::model_preview) fn moves(&self) -> bool {
-        self.once
+        self.timed().is_some()
+            || self.once
             || self.offset > 0.0
             || self.events.len() > 1
             || self
@@ -429,5 +523,63 @@ impl EffectOnsets {
             seen.1 = 0.0;
         }
         seen.1
+    }
+}
+
+/// An effect's random seed as the game makes it: its `fixed random seed`
+/// (`user_random`), else `local_random` at its making, which the preview
+/// takes from its path (FNV-1a, letter case folded) so a preview repeats.
+pub(in crate::app::model_preview) fn effect_seed(effect: TagStruct<'_>, path: &str) -> u32 {
+    effect
+        .read_int_any("fixed random seed")
+        .and_then(|seed| u32::try_from(seed).ok())
+        .filter(|seed| *seed != 0)
+        .unwrap_or_else(|| play_seed(path))
+}
+
+/// A seed of the preview's own for an effect that fixes none: the game takes
+/// a fresh one each play; this one is the path's (FNV-1a, letter case
+/// folded), so a preview repeats.
+pub(in crate::app::model_preview) fn play_seed(path: &str) -> u32 {
+    path.bytes().fold(0x811C_9DC5_u32, |hash, byte| {
+        (hash ^ u32::from(byte.to_ascii_lowercase())).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// What `event` of `effect` draws from the effect's seed ([`super::rolls`]).
+fn event_draws(event: TagStruct<'_>, effect: TagStruct<'_>, baked: bool) -> EventDraws {
+    let bounds = |field: &str| {
+        let read = event.read_real_bounds(field);
+        [read.lower, read.upper]
+    };
+    let mut duration = bounds("duration bounds");
+    // The postprocess makes a duration that can be 0 a tick: no draw.
+    if baked && duration[0] <= 0.0 && duration[1] >= 0.0 {
+        duration = [ONE_TICK; 2];
+    }
+    let systems = elements(event, "particle systems")
+        .iter()
+        .enumerate()
+        .filter(|(_, system)| super::parts::allowed_by(**system, "environment", "disposition"))
+        .map(|(at, _)| at)
+        .collect();
+    let locations = elements(effect, "locations").len();
+    // `event_generate_parts`' draws a pass: a beam's, contrail's or light
+    // volume's location seed and an offset sphere's radius, at each location
+    // (one instance each).
+    let drawing = [u32::from_be_bytes(*b"beam"), u32::from_be_bytes(*b"cntl"), u32::from_be_bytes(*b"ltvl")];
+    let part_draws = elements(event, "parts")
+        .iter()
+        .filter(|part| usize::try_from(part.read_block_index("location")).is_ok_and(|at| at < locations))
+        .filter(|part| super::parts::allowed_by(**part, "create in", super::parts::part_violence(**part)))
+        .filter_map(|part| part.read_tag_ref_with_group("type").filter(|(_, path)| !path.is_empty()).map(|(group, _)| (*part, group)))
+        .map(|(part, group)| usize::from(drawing.contains(&group)) + usize::from(has_flag(part, "flags", "offset origin away from geometry (lights)")))
+        .sum();
+    EventDraws {
+        delay: bounds("delay bounds"),
+        duration,
+        skip: event.read_real("skip fraction").unwrap_or(0.0),
+        systems,
+        part_draws,
     }
 }

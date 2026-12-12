@@ -94,15 +94,22 @@ fn divided([w, h]: [u32; 2], divisor: u32) -> [f32; 2] {
     [w, h].map(|side| ((side as f32 / divisor as f32 + 0.5).floor()).max(1.0))
 }
 
-/// The view's screen position of `eye + direction` (origin top left, v
-/// down); `None` behind the camera.
+/// The screen position of `eye + direction` in the march's texcoords; `None`
+/// behind the camera. The source's `ps_screen_sun_pos` is the window's (v
+/// down) and the march walks from the quad's texcoord toward it. Here every
+/// stage's y is turned over (the top of the view on the last row) and
+/// [`fog_quad`](super::fog::fog_quad)'s texcoord v is the stored row's,
+/// `(1 + y) / 2` of the unturned corner: 1 at the top of the view. So the
+/// sun's v is `(1 + y) / 2` too; the window's `(1 − y) / 2` walked every
+/// shaft toward the sun mirrored top to bottom (z11_valhalla: the near
+/// mountains below the sun's mirror masked a wedge out of the sky).
 pub fn sun_uv(view: &View, direction: [f32; 3]) -> Option<[f32; 2]> {
     let p = view.position;
     let clip = view.clip([p[0] + direction[0], p[1] + direction[1], p[2] + direction[2]]);
     if clip[3] <= 1e-6 {
         return None;
     }
-    Some([clip[0] / clip[3] * 0.5 + 0.5, 0.5 - clip[1] / clip[3] * 0.5])
+    Some([clip[0] / clip[3] * 0.5 + 0.5, 0.5 + clip[1] / clip[3] * 0.5])
 }
 
 /// The stored depth `distance` ahead (the near mask's threshold).
@@ -468,6 +475,33 @@ mod tests {
         assert!((uv[0] - 0.5).abs() < 1e-5 && (uv[1] - 0.5).abs() < 1e-5);
         assert!(sun_uv(&view, view.forward.map(|c| -c)).is_none());
         assert!(depth_ahead(&view, 100.0) < depth_ahead(&view, 10.0), "farther is smaller (reversed)");
+    }
+
+    /// A sun at the top edge of the view lands on the texcoord v the fog
+    /// quad's top corners carry (the corner the camera's clip y +1 meets
+    /// before the turn), so the march walks up the picture toward it. The
+    /// control: a sun at the bottom edge lands on the bottom corners' v.
+    #[test]
+    fn the_sun_lands_on_the_quads_texcoords() {
+        use super::super::fog::fog_quad;
+        use crate::app::model_preview::next::scene::MaterialId;
+        let view = level_view();
+        let quad = fog_quad(&[MaterialId(0)]);
+        // (clip y, texcoord v) of each corner: floats 1 and 3 of 8.
+        let corners: Vec<(f32, f32)> = quad.vertices.chunks(32).map(|v| (f32::from_le_bytes(v[4..8].try_into().unwrap()), f32::from_le_bytes(v[12..16].try_into().unwrap()))).collect();
+        let v_at = |y: f32| corners.iter().find(|(cy, _)| *cy == y).map(|(_, v)| *v).unwrap();
+        let half = 0.5f32;
+        // The default camera looks down +x with +z up; `fov_y` 1 puts the
+        // view's top and bottom edges 0.5 rad above and below.
+        assert!((view.forward[0] - 1.0).abs() < 1e-6);
+        let up = |angle: f32| {
+            let (s, c) = angle.sin_cos();
+            [c, 0.0, s]
+        };
+        let top = sun_uv(&view, up(half)).expect("ahead");
+        let bottom = sun_uv(&view, up(-half)).expect("ahead");
+        assert!((top[1] - v_at(1.0)).abs() < 1e-3, "top {top:?} vs the top corners' v {}", v_at(1.0));
+        assert!((bottom[1] - v_at(-1.0)).abs() < 1e-3, "the control: bottom {bottom:?} vs {}", v_at(-1.0));
     }
 
     /// The shafted add reads the shafts before the scene and validates in

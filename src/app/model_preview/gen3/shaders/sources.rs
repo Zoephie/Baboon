@@ -42,6 +42,39 @@ const HEADER_SHIMS: [(RenderMethodDialect, &str, &str); 1] = [(
     "#define k_decorator_alpha_test_threshold 0.5f\n",
 )];
 
+/// Text a kit's include holds that names the game's own projection, and what
+/// the preview's projection puts in its place: `(dialect, include, game's
+/// text, preview's text)`.
+///
+/// Halo 3 MCC's `common.fx` turns the scene depth back into view distance
+/// for the soft fade (`apply_soft_fade_on`, `use_soft_z`) with the game's
+/// planes written in (`z_to_w_coeffs`: near 1/128, far 10240, reversed).
+/// The level's free camera draws reversed depth with no far plane, `near /
+/// distance` ([`reversed_infinite_projection`] at [`FREE_CAMERA_NEAR`]):
+/// its own near and a far past any distance make `z_to_w` exact for the
+/// depth the level binds as `depth_map` (`next::games::halo3::materials`,
+/// [`SOFT_FADE_DEPTH`]). Cleared depth (0) reads as past everything, as the
+/// game's cleared 0 reads as its far plane.
+///
+/// [`reversed_infinite_projection`]: crate::app::model_preview::next::camera::projection::reversed_infinite_projection
+/// [`FREE_CAMERA_NEAR`]: crate::app::model_preview::next::camera::free::FREE_CAMERA_NEAR
+pub(crate) const INCLUDE_PATCHES: [(RenderMethodDialect, &str, &str, &str); 2] = [
+    (RenderMethodDialect::Halo3, "common.fx", "zf = 0.007812500f", "zf = 0.0100000f"),
+    (RenderMethodDialect::Halo3, "common.fx", "zn = 10240.00000f", "zn = 1.0e30f"),
+];
+
+/// The texture the soft fade reads the scene depth from (`common.fx`'s
+/// `PARAM_SAMPLER_2D(depth_map)`, as the translation names it).
+pub(crate) const SOFT_FADE_DEPTH: &str = "UserParameterTexture_depth_map";
+
+/// `text` with every [`INCLUDE_PATCHES`] entry for `name` applied.
+fn patch_include(dialect: RenderMethodDialect, name: &str, text: &str) -> String {
+    INCLUDE_PATCHES
+        .iter()
+        .filter(|(patched, include, _, _)| *patched == dialect && include.eq_ignore_ascii_case(name))
+        .fold(text.to_owned(), |text, (_, _, from, to)| text.replace(from, to))
+}
+
 /// What a pass is compiled from: its template, its options in both stages,
 /// its entry point, and whether it takes its own albedo.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -108,9 +141,12 @@ impl Gen3Sources {
                     .load(&include_tag(dialect, name), "hlsl_include", *b"hlsl")
                     .ok()?;
                 let data = tag.root().field("include file")?.as_data()?.to_vec();
-                Some(Arc::new(Lines::of(
-                    String::from_utf8_lossy(&data).trim_end_matches('\0'),
-                )))
+                let text = String::from_utf8_lossy(&data);
+                Some(Arc::new(Lines::of(&patch_include(
+                    dialect,
+                    name,
+                    text.trim_end_matches('\0'),
+                ))))
             })
             .clone()
     }
@@ -190,15 +226,24 @@ impl Gen3Sources {
         translate(&self.program(defines, main)?, entry, stage, &TranslateOptions { integer_inputs, ..TranslateOptions::default() })
     }
 
-    /// `main` preprocessed with `defines` and its includes, and parsed.
-    fn program(&mut self, defines: &[(String, String)], main: &str) -> Result<Program, String> {
-        let borrowed: Vec<_> = defines
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str()))
-            .collect();
-        let mut include = |name: &str, _: &str| self.file(name).map(|lines| (Arc::from(name), lines));
-        let tokens = Preprocessor::new(&borrowed, &mut include).run(main)?;
-        parse(&tokens)
+    /// `main` preprocessed with `defines` and its includes, and parsed:
+    /// once a load for every reader of the kit on the load's thread
+    /// (LOAD-PERF C, [`memo_program`]), as the program is a pure function
+    /// of the kit's includes, the dialect, `main` and `defines`.
+    ///
+    /// [`memo_program`]: crate::app::model_preview::common::program_memo::memo_program
+    fn program(&mut self, defines: &[(String, String)], main: &str) -> Result<Arc<Program>, String> {
+        use crate::app::model_preview::common::program_memo::memo_program;
+        let key = self.reader.source.loose_root().map(|root| format!("gen3|{}|{:?}|{main}|{defines:?}", root.display(), self.dialect));
+        memo_program(key, || {
+            let borrowed: Vec<_> = defines
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect();
+            let mut include = |name: &str, _: &str| self.file(name).map(|lines| (Arc::from(name), lines));
+            let tokens = Preprocessor::new(&borrowed, &mut include).run(main)?;
+            parse(&tokens)
+        })
     }
 
     /// A decorator set's explicit shader, `file`: Halo 3's `shaders\<file>`,
@@ -326,6 +371,12 @@ impl Gen3Sources {
 }
 
 impl Gen3Sources {
+    /// The reader its definitions and files came through (its render method
+    /// definitions, options and bitmaps are kept there too).
+    pub(crate) fn reader(&self) -> &TagReader {
+        &self.reader
+    }
+
     /// An entry point's pass, kept for the next material of its template.
     pub(crate) fn pass(
         &mut self,
@@ -356,5 +407,69 @@ impl Gen3Sources {
             .map_err(Arc::<str>::from);
         self.passes.insert(key, pass.clone());
         pass.map_err(|error| error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod include_patch_tests {
+    use super::*;
+    use crate::app::model_preview::harness::kit::kit_source;
+    use crate::app::model_preview::next::camera::free::FREE_CAMERA_NEAR;
+    use crate::core::game::GameId;
+
+    /// `common.fx`'s `z_to_w` with the planes `zf` and `zn`, as it reads `z`.
+    fn z_to_w(zf: f32, zn: f32, z: f32) -> f32 {
+        let (kx, ky) = (zf / (zf - zn), -zn * zf / (zf - zn));
+        ky / (z - kx)
+    }
+
+    /// A plane's value as a patch's text writes it (`zf = 0.01f`).
+    fn plane(text: &str) -> f32 {
+        text.split('=').nth(1).unwrap().trim().trim_end_matches('f').parse().unwrap()
+    }
+
+    /// The patched planes turn the level's depth (`near / distance`) back
+    /// into the distance, and cleared depth (0) into one past any surface;
+    /// control: the game's own planes misread the same depth by the ratio
+    /// of the two near planes.
+    #[test]
+    fn the_patched_planes_recover_distance_from_the_levels_depth() {
+        let [(_, _, game_zf, zf), (_, _, game_zn, zn)] = INCLUDE_PATCHES;
+        let (zf, zn, game_zf, game_zn) = (plane(zf), plane(zn), plane(game_zf), plane(game_zn));
+        assert_eq!(zf, FREE_CAMERA_NEAR);
+        for distance in [1.0f32, 50.0, 1262.0, 3654.0, 9000.0] {
+            let depth = FREE_CAMERA_NEAR / distance;
+            let w = z_to_w(zf, zn, depth);
+            assert!((w - distance).abs() <= distance * 1e-4, "{distance}: {w}");
+            let game = z_to_w(game_zf, game_zn, depth);
+            assert!((game - distance).abs() > distance * 0.1, "control {distance}: {game}");
+        }
+        assert!(z_to_w(zf, zn, 0.0) > 1.0e20, "cleared depth lies past everything");
+    }
+
+    /// Each patch's anchor is in the kit's `common_fx` exactly once and the
+    /// patched text holds the preview's planes, none of the game's; control:
+    /// another include passes through untouched.
+    #[test]
+    fn the_kits_common_fx_takes_the_patches() {
+        let Some(source) = kit_source(GameId::Halo3) else {
+            eprintln!("skipping: no Halo 3 kit");
+            return;
+        };
+        let reader = TagReader::new(&source);
+        let read = |name: &str| {
+            let tag = reader.load(&include_tag(RenderMethodDialect::Halo3, name), "hlsl_include", *b"hlsl").expect(name);
+            String::from_utf8_lossy(tag.root().field("include file").unwrap().as_data().unwrap()).into_owned()
+        };
+        let common = read("common.fx");
+        let patched = patch_include(RenderMethodDialect::Halo3, "common.fx", &common);
+        for (_, _, from, to) in INCLUDE_PATCHES {
+            assert_eq!(common.matches(from).count(), 1, "{from}");
+            assert!(!patched.contains(from) && patched.contains(to), "{to}");
+        }
+        assert!(patched.contains("PARAM_SAMPLER_2D(depth_map)"), "the soft fade's map keeps its name");
+        let global = read("global.fx");
+        assert_eq!(patch_include(RenderMethodDialect::Halo3, "global.fx", &global), global);
+        assert_eq!(patch_include(RenderMethodDialect::Reach, "common.fx", &common), common, "Halo 3's planes only");
     }
 }

@@ -712,11 +712,19 @@ fn append_render_mesh_to_preview(
         node_indices: vertex.node_indices.map(|index| index as f32),
         node_weights: vertex.node_weights,
     });
+    let first_vertex = preview.vertices.len();
     let Some(vertex_base) =
         common::geometry::push_vertices(preview, vertices, common::geometry::Overflow::DropsTriangle)
     else {
         return;
     };
+    // A vertex-coloured mesh's colours, beside its vertices (`mesh has vertex
+    // color`; Halo 3's sky meshes bake them, black included).
+    if mesh.has_vertex_color {
+        let colors = &mut preview.h3.vertex_colors;
+        colors.resize(first_vertex, [0.0; 3]);
+        colors.extend(mesh.vertices.iter().map(|vertex| [vertex.vert_color.i, vertex.vert_color.j, vertex.vert_color.k]));
+    }
 
     for part in &mesh.parts {
         if !rule.draws(part, &preview.materials) {
@@ -741,6 +749,9 @@ fn append_render_mesh_to_preview(
         let index_count = index_end - index_start;
         if index_count > 0 {
             let sort_position = sort.part(mesh, part);
+            if mesh.has_vertex_color {
+                preview.h3.vertex_color_batches.push(preview.batches.len());
+            }
             preview.batches.push(RenderModelPreviewBatch {
                 region_name: region_name.to_owned(),
                 permutation_name: permutation_name.to_owned(),
@@ -909,6 +920,7 @@ mod tests {
             subparts: Vec::new(),
             rigid_node_index: None,
             use_region_index_for_sorting: false,
+            has_vertex_color: false,
         };
         let mut preview = empty_preview();
 

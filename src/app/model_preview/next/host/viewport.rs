@@ -151,6 +151,9 @@ pub fn draw_viewport(ui: &mut egui::Ui, rect: egui::Rect, tag_key: &str) {
     let response = ui.interact(rect, id, egui::Sense::click_and_drag());
     let drag = if response.dragged() { response.drag_delta() } else { egui::Vec2::ZERO };
     let scroll = if response.hovered() { ui.input(|input| input.smooth_scroll_delta.y) } else { 0.0 };
+    if response.hovered() {
+        ui.input_mut(FrameInput::consume_scroll);
+    }
     let reset = response.double_clicked();
     let camera = with_tab_state::<OrbitCamera, _>(ui.ctx(), tag_key, |camera| {
         if reset {
@@ -363,6 +366,11 @@ pub fn level_input(
     let over = response.contains_pointer() || response.hovered();
     let keyboard_free = !ctx.egui_wants_keyboard_input();
     let frame = ui.input(|input| FrameInput::read(input, over, keyboard_free));
+    // The view takes every scroll and pinch over it (dolly, strafe, speed):
+    // the page around it must not scroll with them.
+    if over {
+        ui.input_mut(FrameInput::consume_scroll);
+    }
     // A pass egui discards and runs again (a new Grid) sees the frame once.
     let frame_nr = ctx.cumulative_frame_nr();
     let fresh = state.last_frame != Some(frame_nr);
@@ -436,15 +444,15 @@ pub fn level_input(
                 state.speed.cycle(steps);
                 log.push(speed_line(&state));
             }
-            Gesture::FrameTap => match go_to_focus(camera, input.focus) {
-                Ok(()) => out.moved = true,
-                Err(why) => log.push(why.to_owned()),
-            },
             Gesture::Key(action) => match action {
                 Action::Mode(mode) => {
                     // A mode the phases built so far do not offer is refused.
                     toolbar::set_tool_mode(&ctx, key, mode);
                 }
+                Action::FrameSelection => match go_to_focus(camera, input.focus) {
+                    Ok(()) => out.moved = true,
+                    Err(why) => log.push(why.to_owned()),
+                },
                 Action::SpeedDown => {
                     state.speed.step_down(steps);
                     log.push(speed_line(&state));
@@ -469,6 +477,7 @@ pub fn level_input(
                     sidebar::reveal(&ctx, key, CardId::LEVEL);
                     sidebar::level::open_picker(&ctx, key);
                 }
+                Action::EditTypes => sidebar::reveal(&ctx, key, sidebar::palettes::PALETTES),
                 Action::EncounterLabels => {
                     if input.game == Some(GameId::HaloCe) {
                         crate::app::model_preview::next::overlay::ai::toggle_encounter_labels(&ctx, key);
@@ -500,16 +509,6 @@ pub fn level_input(
         state.pointer_world = (input.probe)(origin, direction).map(|hit| hit.point);
         state.probed_at = Some(pos);
     }
-    draw_rubber_band(ui, rect, &state, frame.pointer);
-    if let Some(claim) = input.space_claim {
-        ui.painter_at(rect).text(
-            rect.left_top() + egui::vec2(8.0, 6.0),
-            egui::Align2::LEFT_TOP,
-            claim.hint(),
-            egui::FontId::proportional(12.0),
-            ui.visuals().weak_text_color(),
-        );
-    }
     // The context menu (§1.3): Sapien has none, a laptop needs one.
     if let Some(target) = open_menu {
         state.menu = Some(target);
@@ -539,6 +538,25 @@ pub fn level_input(
         sidebar::log::push(&ctx, key, LogLevel::Info, line);
     }
     out
+}
+
+/// What the level view paints over its picture: the rubber band of a box
+/// select in flight and the tool's Space hint. Call it after the level's
+/// paint callback is added, or the picture covers them (it is painted in
+/// the order shapes were added).
+pub fn draw_view_marks(ui: &egui::Ui, rect: egui::Rect, tab_key: &str, space_claim: Option<SpaceClaim>) {
+    let state = with_viewport_state(ui.ctx(), tab_key, |state| state.clone());
+    let pointer = ui.input(|input| input.pointer.latest_pos());
+    draw_rubber_band(ui, rect, &state, pointer);
+    if let Some(claim) = space_claim {
+        ui.painter_at(rect).text(
+            rect.left_top() + egui::vec2(8.0, 6.0),
+            egui::Align2::LEFT_TOP,
+            claim.hint(),
+            egui::FontId::proportional(12.0),
+            ui.visuals().weak_text_color(),
+        );
+    }
 }
 
 /// The rubber band of a box select in flight.
@@ -899,8 +917,10 @@ mod tests {
             rig.button(egui::PointerButton::Primary, false);
             assert!(rig.camera.yaw != before.yaw && rig.camera.pitch != before.pitch, "it looked");
             assert!(!rig.selects(), "no click, no box: {:?}", rig.intents);
-            // Control: the same drag without Option boxes (Select mode).
+            // Control: the same drag without Option boxes (Select mode; the
+            // view opens in Look mode, so the control picks Select).
             let mut rig = Rig::new(Platform::MacOs);
+            assert!(toolbar::set_tool_mode(&rig.ctx, KEY, toolbar::ToolMode::Select));
             let before = rig.camera;
             rig.button(egui::PointerButton::Primary, true);
             rig.slide(CENTRE + egui::vec2(30.0, 12.0));
@@ -970,6 +990,26 @@ mod tests {
             assert!((rig.speed() - 1.3).abs() < 1e-5);
         }
 
+        #[test]
+        fn the_view_takes_the_scroll_over_it_and_leaves_the_rest_for_the_page() {
+            // What a scroll area drawn after the view would still see.
+            let left = |rig: &Rig| {
+                rig.ctx.input(|input| {
+                    (input.smooth_scroll_delta, input.events.iter().any(|event| matches!(event, egui::Event::MouseWheel { .. })))
+                })
+            };
+            let mut rig = Rig::new(Platform::Other);
+            rig.wheel(egui::MouseWheelUnit::Point, egui::vec2(0.0, -40.0));
+            assert_eq!(left(&rig), (egui::Vec2::ZERO, false), "the view took the scroll it dollied with");
+            rig.frame(vec![egui::Event::Zoom(1.2)]);
+            assert!(!rig.ctx.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Zoom(_)))), "and the pinch");
+            // Control: with the pointer off the view the scroll is left alone.
+            rig.frame(vec![egui::Event::PointerGone]);
+            rig.frame(Vec::new());
+            rig.wheel(egui::MouseWheelUnit::Point, egui::vec2(0.0, -40.0));
+            assert!(left(&rig).1, "the wheel event is still there for the page");
+        }
+
         fn shift_taps(game: GameId, taps: usize) -> f32 {
             let mut rig = Rig::new(Platform::Other);
             rig.game = Some(game);
@@ -1025,19 +1065,26 @@ mod tests {
         }
 
         #[test]
-        fn an_f_tap_frames_the_selection_and_says_why_not() {
+        fn g_frames_the_selection_and_an_f_tap_does_not() {
             let mut rig = Rig::new(Platform::Other);
             rig.focus = Some(Focus { center: [5.0, 5.0, 1.0], radius: 0.5 });
-            rig.key(egui::Key::F, true);
-            rig.key(egui::Key::F, false);
+            rig.key(egui::Key::G, true);
+            rig.key(egui::Key::G, false);
             assert!((rig.camera.depth_of([5.0, 5.0, 1.0]) - 2.5).abs() < 1e-4, "2.5 wu back from a small selection");
-            // Control: with nothing selected the camera stays (bar F's own
-            // two frames of descent) and the log says why.
+            // Control: with a selection, a quick F only sinks (x, y kept).
             let mut rig = Rig::new(Platform::Other);
+            rig.focus = Some(Focus { center: [5.0, 5.0, 1.0], radius: 0.5 });
             let before = rig.camera;
             rig.key(egui::Key::F, true);
             rig.key(egui::Key::F, false);
             assert_eq!([rig.camera.position.x, rig.camera.position.y], [before.position.x, before.position.y]);
+            assert!(rig.camera.position.z <= before.position.z);
+            // With nothing selected, G stays and the log says why.
+            let mut rig = Rig::new(Platform::Other);
+            let before = rig.camera;
+            rig.key(egui::Key::G, true);
+            rig.key(egui::Key::G, false);
+            assert_eq!(rig.camera, before);
             let logged = with_tab_state::<ScenarioLog, _>(&rig.ctx, KEY, |log| log.text());
             assert!(logged.contains(NOTHING_SELECTED), "{logged}");
         }

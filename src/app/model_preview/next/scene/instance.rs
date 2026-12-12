@@ -199,6 +199,12 @@ pub enum DistanceFade {
     /// (`visibility_render_objects_compute_lod_transparency`, Ares
     /// `visibility/visibility_render_objects.cpp:299`, 2-h3-placed §11).
     Linear { begin: f32, disappear: f32 },
+    /// Halo 3 decorator blocks: whole up to
+    /// `(1 − early_cull)(S·end + radius)` from the eye, nothing past it,
+    /// `S` the view's decorator distance scale (throttle, fov and
+    /// resolution; `games::halo3::decorators::decorator_cull_distance`,
+    /// `c_structure_renderer::render_decorators`, MCC `0x18027F8B4`).
+    Halo3Decorator { end: f32, radius: f32, early_cull: f32 },
 }
 
 /// Where an instance fades. The pixel rule is on when `start_px > 0` and
@@ -281,6 +287,10 @@ impl FadeRange {
             alpha *= match fade {
                 DistanceFade::Transition { complete } => {
                     ((complete - d) / ((0.15 * complete).min(3.0) + 1e-4)).clamp(0.0, 1.0)
+                }
+                DistanceFade::Halo3Decorator { end, radius, early_cull } => {
+                    let cull = crate::app::model_preview::next::games::halo3::decorators::decorator_cull_distance(view, end, radius, early_cull);
+                    if d > cull { 0.0 } else { 1.0 }
                 }
                 DistanceFade::Linear { begin, disappear } => {
                     if d >= disappear {

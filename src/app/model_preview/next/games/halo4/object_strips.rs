@@ -75,7 +75,7 @@ use crate::app::model_preview::common::sprites::GlobalSortLayer;
 use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::pipeline::{camera_to_world, view_projection};
-use crate::app::model_preview::gen3::shaders::Gen3Values;
+use crate::app::model_preview::gen3::shaders::{Gen3Value, Gen3Values};
 use crate::app::model_preview::h4::lighting::h4_frame_values;
 use crate::app::model_preview::h4::materials::H4EffectMaterial;
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw};
@@ -181,14 +181,24 @@ fn bones_of(frame: &ModelGpuFrame) -> Option<&[[f32; 4]]> {
 /// none while it is hidden, has no Halo 4 material or draws nothing.
 pub(in crate::app::model_preview) fn volume_draw(frame: &ModelGpuFrame, index: usize) -> Option<StripDraw> {
     let at = frame.preview.gen3.light_volumes.get(index)?;
-    at.h4_material()?;
     if !frame.shown.is(paths::GEN3_LIGHT_VOLUMES, index) {
         return None;
     }
     let values = frame.function_values_of_object(at.object);
-    let bones = bones_of(frame);
-    let view = camera_view_frame(&frame.camera);
-    let draw = at.h4_draw(values, bones, &view, frame.time, 0.0)?;
+    volume_strip_draw(at, values, bones_of(frame), &camera_view_frame(&frame.camera), frame.time)
+}
+
+/// `at`'s draw seen from `view` at `time` (module doc), or none when it has
+/// no Halo 4 material or draws nothing; the object view's and a level's.
+pub(in crate::app::model_preview) fn volume_strip_draw(
+    at: &crate::app::model_preview::gen3::effects::light_volumes::Gen3LightVolumeAt,
+    values: Option<&crate::app::model_preview::functions::FunctionValues>,
+    bones: Option<&[[f32; 4]]>,
+    view: &crate::app::model_preview::common::view::ViewFrame,
+    time: f32,
+) -> Option<StripDraw> {
+    at.h4_material()?;
+    let draw = at.h4_draw(values, bones, view, time, 0.0)?;
     if draw.states.is_empty() {
         return None;
     }
@@ -220,13 +230,26 @@ pub(in crate::app::model_preview) fn volume_draw(frame: &ModelGpuFrame, index: u
 /// it is hidden, trails, or draws one profile or fewer (`Render` skips it).
 pub(in crate::app::model_preview) fn tracer_draw(frame: &ModelGpuFrame, index: usize) -> Option<StripDraw> {
     let at = frame.preview.h4.tracers.get(index)?;
-    if at.trails() || !frame.shown.is(paths::H4_TRACERS, index) {
+    if !frame.shown.is(paths::H4_TRACERS, index) {
         return None;
     }
     let values = frame.function_values_of_object(at.object);
-    let bones = bones_of(frame);
-    let eye = camera_view_frame(&frame.camera).eye;
-    let draw = at.draw(values, bones, eye, frame.time, 0.0)?;
+    tracer_strip_draw(at, values, bones_of(frame), camera_view_frame(&frame.camera).eye, frame.time)
+}
+
+/// `at`'s draw seen from `eye` at `time` (module doc), or none while it
+/// trails or draws one profile or fewer; the object view's and a level's.
+pub(in crate::app::model_preview) fn tracer_strip_draw(
+    at: &crate::app::model_preview::h4::tracers::H4TracerAt,
+    values: Option<&crate::app::model_preview::functions::FunctionValues>,
+    bones: Option<&[[f32; 4]]>,
+    eye: [f32; 3],
+    time: f32,
+) -> Option<StripDraw> {
+    if at.trails() {
+        return None;
+    }
+    let draw = at.draw(values, bones, eye, time, 0.0)?;
     let count = draw.states.len();
     if count <= 1 || draw.strips == 0 {
         return None;
@@ -343,11 +366,97 @@ struct StripFrame {
 
 /// What every strip of one effect material shares: its pass, state and maps,
 /// and the width of one state in its storage buffer.
-struct StripPass {
-    pass: ParticlePass,
-    state: PassState,
-    textures: Vec<MaterialTexture>,
-    words: usize,
+pub(super) struct StripPass {
+    pub(super) pass: ParticlePass,
+    pub(super) state: PassState,
+    pub(super) textures: Vec<MaterialTexture>,
+    pub(super) words: usize,
+}
+
+/// `material`'s pass for `kind` translated through `shaders` for `depth`,
+/// its maps bound, the scene's depth for its soft fade.
+pub(super) fn strip_pass(shaders: &mut H4Shaders, material: &H4EffectMaterial, kind: StripKind, depth: DepthConvention) -> Result<Arc<StripPass>, String> {
+    let groups = sampler_groups(&material.textures);
+    let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
+    translate_effect_pass(shaders, &material.shader, kind.pass(), &states, depth).map(|pass| {
+        let StageSource::Glsl { source, .. } = &pass.vertex.source else { unreachable!("the effect's stages are GLSL") };
+        let words = element_words(source, kind.buffer()).unwrap_or_else(|| kind.words());
+        let textures = pass_textures(&pass.interface, &material.textures, Some(TargetRef::Depth));
+        Arc::new(StripPass { state: particle_state(material.blend_mode), pass, textures, words })
+    })
+}
+
+/// `draw` carried from its object's space into the world by `transform`:
+/// each state's place (its first three words, in both layouts), the
+/// overall state's origin and direction, the sort origin. A volume's
+/// profiles and a point-to-point tracer's hold no other vector (a
+/// point-to-point tracer is stateless: no velocity).
+pub(in crate::app::model_preview) fn placed_strip(mut draw: StripDraw, transform: &[f32; 12]) -> StripDraw {
+    use crate::app::model_preview::next::scene::bounds::{normalize, transform_point, transform_vector};
+    for state in &mut draw.states {
+        if state.len() >= 3 {
+            let place = transform_point(transform, [0, 1, 2].map(|at| f32::from_bits(state[at])));
+            for (at, value) in place.into_iter().enumerate() {
+                state[at] = value.to_bits();
+            }
+        }
+    }
+    for (name, value) in &mut draw.members {
+        if value.len() >= 3 && name.ends_with(".origin") {
+            let place = transform_point(transform, [value[0], value[1], value[2]]);
+            value[..3].copy_from_slice(&place);
+        } else if value.len() >= 3 && name.ends_with(".direction") {
+            let turned = normalize(transform_vector(transform, [value[0], value[1], value[2]]));
+            value[..3].copy_from_slice(&turned);
+        }
+    }
+    draw.origin = transform_point(transform, draw.origin);
+    draw
+}
+
+/// One strip draw's block: `draw`'s own members, the strip's rows, the index
+/// range, the view's matrices (`values`), then `value` for the rest.
+pub(super) fn strip_block_bytes(block: &UniformBlock, kind: StripKind, draw: &StripDraw, values: &H4ObjectValues, value: impl Fn(&str) -> Option<Gen3Value>) -> Vec<u8> {
+    let mut bytes = vec![0u8; block.size as usize];
+    let own: HashMap<&str, &[f32]> = draw.members.iter().map(|(name, value)| (name.as_str(), value.as_slice())).collect();
+    let strip = kind.strip();
+    for member in &block.members {
+        let name = member.name.as_str();
+        if let Some(value) = own.get(name) {
+            write_floats(&mut bytes, member, value);
+            continue;
+        }
+        if let Some(rest) = name.strip_prefix(strip).and_then(|rest| rest.strip_prefix(".row")) {
+            write_rows(&mut bytes, member, rest);
+            continue;
+        }
+        match name {
+            "light_volume_index_range" => {
+                if let Some([low, high]) = draw.index_range {
+                    put(&mut bytes, member.offset as usize, low.to_le_bytes());
+                    put(&mut bytes, member.offset as usize + 4, high.to_le_bytes());
+                }
+                continue;
+            }
+            "vs_view_view_projection_matrix" => {
+                write_member(&mut bytes, member, &MemberValue::Matrix(values.view_projection));
+                continue;
+            }
+            "vs_view_camera_to_world_matrix" | "ps_camera_to_world_matrix" => {
+                write_member(&mut bytes, member, &MemberValue::Matrix(values.camera_to_world));
+                continue;
+            }
+            "ps_worldspace_normal_axis" => {
+                write_mat3(&mut bytes, member, &normal_axis(&values.camera_to_world));
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(value) = value(name) {
+            write_member(&mut bytes, member, &MemberValue::Value(value));
+        }
+    }
+    bytes
 }
 
 /// One light volume or tracer (module doc).
@@ -395,46 +504,7 @@ impl H4StripMaterial {
     }
 
     fn block_bytes(&self, block: &UniformBlock, frame: &StripFrame) -> Vec<u8> {
-        let mut bytes = vec![0u8; block.size as usize];
-        let own: HashMap<&str, &[f32]> = frame.draw.members.iter().map(|(name, value)| (name.as_str(), value.as_slice())).collect();
-        let strip = self.kind.strip();
-        for member in &block.members {
-            let name = member.name.as_str();
-            if let Some(value) = own.get(name) {
-                write_floats(&mut bytes, member, value);
-                continue;
-            }
-            if let Some(rest) = name.strip_prefix(strip).and_then(|rest| rest.strip_prefix(".row")) {
-                write_rows(&mut bytes, member, rest);
-                continue;
-            }
-            match name {
-                "light_volume_index_range" => {
-                    if let Some([low, high]) = frame.draw.index_range {
-                        put(&mut bytes, member.offset as usize, low.to_le_bytes());
-                        put(&mut bytes, member.offset as usize + 4, high.to_le_bytes());
-                    }
-                    continue;
-                }
-                "vs_view_view_projection_matrix" => {
-                    write_member(&mut bytes, member, &MemberValue::Matrix(frame.values.view_projection));
-                    continue;
-                }
-                "vs_view_camera_to_world_matrix" | "ps_camera_to_world_matrix" => {
-                    write_member(&mut bytes, member, &MemberValue::Matrix(frame.values.camera_to_world));
-                    continue;
-                }
-                "ps_worldspace_normal_axis" => {
-                    write_mat3(&mut bytes, member, &normal_axis(&frame.values.camera_to_world));
-                    continue;
-                }
-                _ => {}
-            }
-            if let Some(value) = object_effect_value(name, &frame.values, &frame.functions, &frame.baked, frame.mode) {
-                write_member(&mut bytes, member, &MemberValue::Value(value));
-            }
-        }
-        bytes
+        strip_block_bytes(block, self.kind, &frame.draw, &frame.values, |name| object_effect_value(name, &frame.values, &frame.functions, &frame.baked, frame.mode))
     }
 }
 
@@ -502,7 +572,7 @@ impl MaterialPasses for H4StripMaterial {
 }
 
 /// `gen3_sort_layer`'s layer as the renderer's.
-fn sort_layer_of(layer: GlobalSortLayer) -> SortLayer {
+pub(super) fn sort_layer_of(layer: GlobalSortLayer) -> SortLayer {
     match layer {
         GlobalSortLayer::PrePass => SortLayer::PRE,
         GlobalSortLayer::PostPass => SortLayer::POST,
@@ -512,11 +582,11 @@ fn sort_layer_of(layer: GlobalSortLayer) -> SortLayer {
 
 /// The placeholder mesh of `instances` strips of `vertices` each, as one
 /// transparent part sorting from `origin` (`list` the strips' triangles).
-fn strip_mesh(list: Vec<u32>, vertices: usize, material: MaterialId, origin: [f32; 3], bounds: Aabb) -> MeshDesc {
+pub(super) fn strip_mesh(list: Vec<u32>, vertices: usize, material: MaterialId, origin: [f32; 3], bounds: Aabb) -> MeshDesc {
     MeshDesc {
         layout: particle_layout(),
         vertices: Arc::from(vec![0u8; vertices * 4]),
-        parts: vec![MeshPart { index_start: 0, index_count: list.len() as u32, material, kind: PartKind::Transparent, sort: Some(SortPoint { position: origin }) }],
+        parts: vec![MeshPart { index_start: 0, index_count: list.len() as u32, material, kind: PartKind::Transparent, sort: Some(SortPoint { position: origin, farther: 0.0 }) }],
         indices: Arc::from(list),
         streams: Vec::new(),
         bounds,
@@ -526,7 +596,7 @@ fn strip_mesh(list: Vec<u32>, vertices: usize, material: MaterialId, origin: [f3
 /// Where a draw's profiles lie (each state's first three words, a place in
 /// both layouts), grown by a unit `[inferred bound: a profile's size is no
 /// more than its length or thickness, read on the GPU]`, or its origin.
-fn reach_of(draw: &StripDraw) -> Aabb {
+pub(super) fn reach_of(draw: &StripDraw) -> Aabb {
     let mut points: Vec<[f32; 3]> = draw.states.iter().filter(|state| state.len() >= 3).map(|state| [0, 1, 2].map(|at| f32::from_bits(state[at]))).filter(|point| point.iter().all(|v| v.is_finite())).collect();
     points.push(draw.origin);
     let boxed = Aabb::from_points(points);
@@ -562,16 +632,7 @@ impl H4ObjectStrips {
             let key = std::ptr::from_ref(material) as usize;
             let shared = passes
                 .entry(key)
-                .or_insert_with(|| {
-                    let groups = sampler_groups(&material.textures);
-                    let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
-                    translate_effect_pass(shaders, &material.shader, kind.pass(), &states, depth).map(|pass| {
-                        let StageSource::Glsl { source, .. } = &pass.vertex.source else { unreachable!("the effect's stages are GLSL") };
-                        let words = element_words(source, kind.buffer()).unwrap_or_else(|| kind.words());
-                        let textures = pass_textures(&pass.interface, &material.textures, Some(TargetRef::Depth));
-                        Arc::new(StripPass { state: particle_state(material.blend_mode), pass, textures, words })
-                    })
-                })
+                .or_insert_with(|| strip_pass(shaders, material, kind, depth))
                 .clone();
             let shared = match shared {
                 Ok(shared) => shared,

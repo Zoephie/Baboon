@@ -15,7 +15,7 @@
 //! | 13 | screen-space lights | [`H4Slot::Lights`] |
 //! | 14 | post-lighting decals, water | [`H4Slot::PostLighting`] |
 //! | 15 | screen fog (explicit 128) | [`H4Slot::Fog`] |
-//! | 16 | transparents: sky's, then the sorted list | [`H4Slot::Transparents`], then `transparents` ([`TRANSPARENT`]) far to near |
+//! | 16 | transparents: sky's, then the sorted list (with the effects and patchy fog) | [`H4Slot::Transparents`], then `transparents` ([`TRANSPARENT`], [`TRANSPARENTS_SELECT`]) far to near |
 //! | 17 | distortion, lens flares | [`H4Slot::Flares`] |
 //! | 18 | post: bloom, composite | Halo 4's composite on the screen quad ([`super::object_frame::H4Composite`]) |
 //!
@@ -102,6 +102,16 @@ pub enum H4Slot {
 /// What the frame's own draw stages select.
 pub const LEVEL_TAGS: DrawableTags = DrawableTags::STRUCTURE.union(DrawableTags::INSTANCE).union(DrawableTags::OBJECT).union(DrawableTags::SKY);
 
+/// What the sorted transparents draw: the level's transparent parts, the
+/// effects and patchy fog's apply. The engine queues them all on one
+/// `c_transparency_renderer` (`add_element`'s callers in
+/// `midnight_tag_debug.xex` include `c_particle_emitter::submit`,
+/// `c_light_volume::submit` and `c_player_view::queue_patchy_fog`, at the
+/// render camera's position + forward × the atmosphere globals'
+/// `Transparent sort distance`). Their materials answer [`TRANSPARENT`]
+/// through `effects::sorted`.
+pub const TRANSPARENTS_SELECT: DrawableTags = LEVEL_TAGS.union(DrawableTags::PARTICLES).union(DrawableTags::PATCHY_FOG);
+
 fn draw(name: &'static str, targets: TargetSet, pass: PassFilter, entry: EntryName) -> StageDesc {
     StageDesc { name, kind: StageKind::Draw, targets, select: Select { tags: LEVEL_TAGS, pass }, entry, ..StageDesc::default() }
 }
@@ -147,7 +157,9 @@ pub fn h4_level_frame(screen: u32, lit_clear: [f64; 4], mut layers: Vec<(H4Slot,
     stages.extend(take(H4Slot::PostLighting));
     stages.extend(take(H4Slot::Fog));
     stages.extend(take(H4Slot::Transparents));
-    stages.push(StageDesc { depth_read_only: true, order: DrawOrder::BackToFront, ..draw("transparents", set(vec![TargetRef::Hdr]), PassFilter::Transparent, TRANSPARENT) });
+    let mut transparents = draw("transparents", set(vec![TargetRef::Hdr]), PassFilter::Transparent, TRANSPARENT);
+    transparents.select.tags = TRANSPARENTS_SELECT;
+    stages.push(StageDesc { depth_read_only: true, order: DrawOrder::BackToFront, ..transparents });
     stages.extend(take(H4Slot::Flares));
     // The composite's block holds no view (`H4Composite::draw_block`), so the
     // stage's own view is only there to carry the quad's visible set.

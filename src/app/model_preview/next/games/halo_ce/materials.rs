@@ -539,7 +539,7 @@ pub struct CePassMaterial {
     /// Per level object (`PickId::object(i)` → entry `i`): one material
     /// serves every object that shares the pass; an instance with no entry
     /// draws with [`Self::set_object`]'s values.
-    objects: OnceLock<Arc<Vec<Arc<CeObjectValues>>>>,
+    objects: Mutex<Option<Arc<Vec<Arc<CeObjectValues>>>>>,
     layer: SortLayer,
     /// The registers of `c_fog_color_correction_0`, `_E`, `_1` and
     /// `c_fog_color` in the pixel stage (a `shader_model` pass), read from
@@ -660,7 +660,7 @@ impl CePassMaterial {
             textures,
             draw,
             values: Mutex::new(Arc::new(CeObjectValues::default())),
-            objects: OnceLock::new(),
+            objects: Mutex::new(None),
             layer: SortLayer::NORMAL,
             fog_registers,
             vertex_fog,
@@ -701,9 +701,9 @@ impl CePassMaterial {
         self
     }
 
-    /// The level objects' values, by object index; set once.
+    /// The level objects' values, by object index; replaced by a patch.
     pub(in crate::app::model_preview) fn set_objects(&self, objects: Arc<Vec<Arc<CeObjectValues>>>) {
-        let _ = self.objects.set(objects);
+        *self.objects.lock().unwrap_or_else(PoisonError::into_inner) = Some(objects);
     }
 
     pub fn state(&self) -> &PassState {
@@ -740,7 +740,8 @@ impl CePassMaterial {
 
     /// The values `draw` reads: its level object's, else the material's own.
     fn values_for(&self, draw: &DrawContext<'_>) -> Arc<CeObjectValues> {
-        if let Some(table) = self.objects.get()
+        let table = self.objects.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(table) = table.as_ref()
             && let Some(instance) = draw.scene.instances.get(draw.instance as usize)
             && let Picked::Object(index) = instance.pick.decode()
             && let Some(values) = table.get(index as usize)

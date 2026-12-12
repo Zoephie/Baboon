@@ -313,12 +313,15 @@ pub struct ExplicitMaterial {
     pub globals: Option<Arc<Halo3LevelState>>,
     /// A decorator set's `start fade`, `end fade`.
     pub lod: Option<(f32, f32)>,
+    /// A decorator's wind (`wind_data`, `wind_data2` and the gust texture,
+    /// by the camera's BSP; `decorators::halo3_decorators`).
+    pub wind: Option<Arc<crate::app::model_preview::next::games::halo4::decorators::H4DecoratorWind>>,
     values: Mutex<Vec<(String, Vec<f32>)>>,
 }
 
 impl ExplicitMaterial {
     pub fn new(pass: PassRef, entry: EntryName, textures: Vec<MaterialTexture>, layer: SortLayer) -> Self {
-        Self { pass, entry, textures, layer, stages: Vec::new(), globals: None, lod: None, values: Mutex::new(Vec::new()) }
+        Self { pass, entry, textures, layer, stages: Vec::new(), globals: None, lod: None, wind: None, values: Mutex::new(Vec::new()) }
     }
 
     /// `shader`'s pass (S-2's [`Halo3Shaders::explicit`]) for meshes of
@@ -357,6 +360,7 @@ impl ExplicitMaterial {
         Self {
             stages: template.stages.clone(),
             globals: template.globals.clone(),
+            wind: template.wind.clone(),
             ..Self::new(template.pass.clone(), template.entry, template.textures.clone(), template.layer)
         }
     }
@@ -398,7 +402,13 @@ impl ExplicitMaterial {
         if name == "LOD_constants"
             && let Some((start, end)) = self.lod
         {
-            return Some(BlockValue::vec4(super::decorators::lod_constants(start, end, view.size)));
+            return Some(BlockValue::vec4(super::decorators::lod_constants(start, end, super::decorators::decorator_distance_scale(view))));
+        }
+        if let Some(wind) = &self.wind
+            && (name == "wind_data" || name == "wind_data2")
+        {
+            let [data, data2] = wind.constants_at(globals.cluster.map(|c| c.bsp), time);
+            return Some(BlockValue::vec4(if name == "wind_data" { data } else { data2 }));
         }
         if let Some(value) = self.value(name) {
             let rows = value.chunks(4).map(|c| std::array::from_fn(|k| c.get(k).copied().unwrap_or(0.0))).collect();
@@ -421,6 +431,21 @@ impl MaterialPasses for ExplicitMaterial {
 
     fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
         if entry == self.entry { self.textures.clone() } else { Vec::new() }
+    }
+
+    /// A decorator's gust noise follows the camera's BSP's wind.
+    fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
+        let _ = draw;
+        let mut textures = self.textures(entry);
+        if let Some(wind) = &self.wind {
+            let bsp = self.globals.as_ref().and_then(|state| state.view().cluster).map(|c| c.bsp);
+            if let (Some(at), Some(gust)) = (self.texture_names().iter().position(|name| name.contains("wind_texture")), wind.texture_at(bsp))
+                && let Some(slot) = textures.get_mut(at)
+            {
+                *slot = gust;
+            }
+        }
+        textures
     }
 
     fn draw_block(&self, entry: EntryName, draw: &DrawContext<'_>) -> Option<Vec<u8>> {
@@ -716,6 +741,20 @@ pub fn inverse_z_transform(view: &View) -> [f32; 4] {
     [d, -c, -b, a]
 }
 
+/// `window_pixel_bounds`: the quad's corner (`texcoord`, +y at the top of
+/// the view) to the scene depth's texture coordinate. The window is the
+/// whole screen, so the centre is 0.5 and the half extents 0.5
+/// (`render_patchy_fog.cpp` builds them from the window's pixel rectangle;
+/// its +0.5-pixel term is D3D9's texel centre, which wgpu does not have).
+/// The engine's `w` is −0.5: D3D's texture row 0 is the top of the
+/// screen. Here the passes turn clip y over (`halo3_view_projection`), so
+/// the targets hold the picture in GL row order, the top of the view at
+/// the last row, and `w` is +0.5. With the engine's sign the fog read the
+/// depth of the row mirrored about the centre: sky seen above a wall laid
+/// hard-edged sheets on the floor below it, and near geometry was fogged
+/// as if it were far (guardian).
+pub const PATCHY_FOG_WINDOW_BOUNDS: [f32; 4] = [0.5, 0.5, 0.5, 0.5];
+
 /// The patchy fog pixel constants for `view` (D.5.4), but the seven
 /// atmosphere vectors, which the material answers per draw from the level's
 /// view globals ([`ExplicitMaterial`]).
@@ -742,10 +781,7 @@ pub fn patchy_fog_constants(
         ],
     );
     put("eye_position".into(), vec![view.position[0], view.position[1], view.position[2], 1.0]);
-    // The window is the whole screen, so NDC maps to the depth texture's
-    // coordinates: centre 0.5, half extents 0.5, y down `[inferred: the
-    // engine's pixel-rectangle form reduces to this for a full window]`.
-    put("window_pixel_bounds".into(), vec![0.5, 0.5, 0.5, -0.5]);
+    put("window_pixel_bounds".into(), PATCHY_FOG_WINDOW_BOUNDS.to_vec());
     let nearest = ((state.distance_to_first_sheet - PATCHY_FOG_NEAR) / s).min(1.0);
     let furthest = 1.0 - nearest;
     let density = weighted.density;
@@ -811,11 +847,90 @@ pub fn patchy_fog_quad(view: &View, sort_distance: f32) -> MeshDesc {
             index_count: 6,
             material: MaterialId(0),
             kind: PartKind::Transparent,
-            sort: Some(SortPoint { position: sort }),
+            sort: Some(SortPoint { position: sort, farther: 0.0 }),
         }],
         streams: Vec::new(),
         bounds: Aabb::from_points(points),
     }
+}
+
+/// The frame a view's patchy fog quad lies in: local `(x, y, 1, 1)` to the
+/// quad's point at texcoord `(x, y)` (view depth 1, [`patchy_fog_quad`]'s
+/// construction): `eye + forward + right · x · tan_x + up · y · tan_y`.
+pub fn patchy_fog_frame(view: &View) -> crate::app::model_preview::next::camera::projection::Mat4 {
+    let forward = view.forward;
+    let right = normalize(cross(forward, [0.0, 0.0, 1.0]));
+    let up = cross(right, forward);
+    let p = &view.projection;
+    let (tx, ty) = (1.0 / p[0][0], 1.0 / p[1][1]);
+    let e = view.position;
+    [
+        [right[0] * tx, right[1] * tx, right[2] * tx, 0.0],
+        [up[0] * ty, up[1] * ty, up[2] * ty, 0.0],
+        [forward[0], forward[1], forward[2], 0.0],
+        [e[0], e[1], e[2], 1.0],
+    ]
+}
+
+/// The world transform taking the quad built for `built` to `view`'s own
+/// quad, point for point by texcoord: what the engine draws each frame
+/// (`render_patchy_fog.cpp` un-projects the screen's corners at view depth
+/// 1 through each view's inverse view-projection). The level's quad is
+/// fixed at load (the scene is immutable), so the pass's vertex stage
+/// takes its `world_space` through this ([`PATCHY_FOG_WORLD`]) and its
+/// `View_Projection` is the view's times this: each pixel's view ray
+/// (height fade, sun) and its place on the screen are `view`'s own.
+pub fn patchy_fog_world_transform(built: &View, view: &View) -> crate::app::model_preview::next::camera::projection::Mat4 {
+    use crate::app::model_preview::next::camera::projection::{MAT4_IDENTITY, mat_mul};
+    let inverse = super::shadows::invert4(&patchy_fog_frame(built)).unwrap_or(MAT4_IDENTITY);
+    mat_mul(&patchy_fog_frame(view), &inverse)
+}
+
+/// The uniform the patched vertex stage takes `world_space` through
+/// ([`patchy_fog_world_transform`]).
+pub const PATCHY_FOG_WORLD: &str = "baboon_patchy_world";
+
+/// The translated `patchy_fog` vertex line passing the vertex's position
+/// through as `world_space`, and its replacement through
+/// [`PATCHY_FOG_WORLD`].
+const PATCHY_FOG_WORLD_LINE: (&str, &str) =
+    ("(l_vertex_out.world_space = l_vertex_in.position);", "(l_vertex_out.world_space = (baboon_patchy_world * l_vertex_in.position));");
+
+/// `material`'s stages and interface with [`PATCHY_FOG_WORLD`]: a `mat4`
+/// appended to the uniform block (both stages declare the block whole), and
+/// the vertex stage's `world_space` taken through it. An error (nothing
+/// changed) when the translation does not hold the lines patched.
+pub fn patch_patchy_fog_world(material: &mut ExplicitMaterial) -> Result<(), String> {
+    use crate::core::shader_interface::{UniformMember, ValueType};
+    let mut interface = material.pass.interface.as_deref().cloned().ok_or("patchy fog: no interface")?;
+    let block = interface.block.as_mut().ok_or("patchy fog: no uniform block")?;
+    let offset = block.size.div_ceil(16) * 16;
+    block.members.push(UniformMember { name: PATCHY_FOG_WORLD.to_owned(), ty: ValueType::Mat4, offset, stride: 0, count: 1 });
+    block.size = offset + 64;
+    let mut stages = Vec::new();
+    let mut ids = Vec::new();
+    for stage in &material.stages {
+        let StageSource::Glsl { source, fragment } = &stage.source else { return Err("patchy fog: a stage not in GLSL".to_owned()) };
+        let start = source.find("uniform hlsl_Params {").ok_or("patchy fog: no uniform block in a stage")?;
+        let end = start + source[start..].find("\n};").ok_or("patchy fog: an unclosed uniform block")?;
+        let mut text = format!("{}\n    mat4x4 {PATCHY_FOG_WORLD};{}", &source[..end], &source[end..]);
+        if !*fragment {
+            let (line, patched) = PATCHY_FOG_WORLD_LINE;
+            if !text.contains(line) {
+                return Err("patchy fog: the vertex stage has no world_space line".to_owned());
+            }
+            text = text.replace(line, patched);
+        }
+        let patched = ShaderStage { source: StageSource::Glsl { source: Arc::from(text), fragment: *fragment }, ..stage.clone() };
+        ids.push((stage.id(), patched.id()));
+        stages.push(patched);
+    }
+    let renamed = |id: ShaderId| ids.iter().find(|(old, _)| *old == id).map_or(id, |(_, new)| *new);
+    material.pass.vertex = renamed(material.pass.vertex);
+    material.pass.fragment = material.pass.fragment.map(renamed);
+    material.pass.interface = Some(Arc::new(interface));
+    material.stages = stages;
+    Ok(())
 }
 
 /// The patchy fog drawable: its mesh (layer-local), material and state.
@@ -875,6 +990,9 @@ pub fn patchy_fog_layer(
             }
         };
     let mut layer = Layer { name: "halo3 patchy fog", ..Layer::default() };
+    if let Err(error) = patch_patchy_fog_world(&mut material) {
+        layer.notes.push(format!("{error}: the view ray is the built camera's"));
+    }
     // Sampler 0: the fog bitmap, wrap, bilinear; sampler 1: depth, clamp, point.
     let mut textures = Vec::new();
     let bilinear_wrap = SamplerState { filter: crate::app::model_preview::next::gpu::Filter::Bilinear, ..SamplerState::wrap() };
@@ -994,7 +1112,7 @@ mod tests {
                 layout: VertexLayout::plain(),
                 vertices: Arc::from(bytes),
                 indices: Arc::from(vec![0u32, 1, 2]),
-                parts: vec![MeshPart { index_start: 0, index_count: 3, material: MaterialId(material), kind, sort: sort.map(|position| SortPoint { position }) }],
+                parts: vec![MeshPart { index_start: 0, index_count: 3, material: MaterialId(material), kind, sort: sort.map(|position| SortPoint { position, farther: 0.0 }) }],
                 streams: Vec::new(),
                 bounds: Aabb { min: [x, 0.0, 0.0], max: [x, 1.0, 1.0] },
             },
@@ -1175,6 +1293,123 @@ mod tests {
         assert_eq!(explicit_sampler_name("LocalTexture_tex_noise"), "tex_noise");
         assert_eq!(explicit_sampler_name("GlobalTexture_depth_buffer"), "depth_buffer");
         assert_eq!(explicit_sampler_name("tex_noise_LocalTexture_"), "tex_noise_LocalTexture_");
+    }
+
+    /// The kit's `patchy_fog` (translated) over a green box 5 units ahead
+    /// in the top of the view and a blue wall 200 off: with the sheets 10
+    /// units apart every sheet is behind the box and in front of the wall,
+    /// so the depth fade leaves the box clear and the wall fogged red (the
+    /// noise is bound white). The must-fail control, the engine's D3D
+    /// `window_pixel_bounds` (`w` −0.5): the fog reads the depth of the
+    /// mirrored row, so the box, whose mirror is wall, is fogged, and the
+    /// wall rows mirroring the box are left clear: the hard-edged sheets
+    /// seen on guardian.
+    #[test]
+    fn patchy_fog_fades_into_the_depth_of_its_own_pixel() {
+        use super::gpu_test::{ahead, boxed, clear_stage, draw, encode_stage, gpu, placed, setup};
+        use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
+        use crate::app::model_preview::next::stages::plain::{self, PlainMaterial};
+        use crate::core::game::GameId;
+        let Some(root) = kit_root(GameId::Halo3) else { return };
+        let Some(gpu) = gpu() else { return };
+        let source = kit_source_at(&root, GameId::Halo3);
+        let (out, mut caches) = setup(&gpu);
+        let targets = LayerTargets { albedo: vec![TargetRef::Frame(0)], lit: vec![TargetRef::Hdr], depth: TargetRef::Depth, scene_copy: TargetRef::Frame(0) };
+        let view = ahead();
+        let mut run = |fog: Option<[f32; 4]>| {
+            let mut shaders = Halo3Shaders::new(&source);
+            let mut scene = Scene {
+                materials: vec![
+                    MaterialEntry { passes: Arc::new(PlainMaterial::new([0.0, 1.0, 0.0, 1.0])) },
+                    MaterialEntry { passes: Arc::new(PlainMaterial::new([0.0, 0.0, 1.0, 1.0])) },
+                ],
+                meshes: vec![boxed(MaterialId(0), 1.0), boxed(MaterialId(1), 100.0)],
+                ..Scene::default()
+            };
+            scene.instances.push(placed(0, [6.0, 0.0, 2.0], DrawableTags::STRUCTURE));
+            scene.instances.push(placed(1, [300.0, 0.0, 0.0], DrawableTags::STRUCTURE));
+            if let Some(bounds) = fog {
+                let state = PassState { cull: CullKey::NONE, ..PassState::blended(multiply_add_blend()) };
+                let mut material = ExplicitMaterial::explicit(&mut shaders, Halo3Explicit::PatchyFog, patchy_fog_layout().id(), state, TRANSPARENT_ENTRY, SortLayer::NORMAL)
+                    .expect("patchy_fog translates");
+                material.textures = material
+                    .texture_names()
+                    .iter()
+                    .map(|name| match explicit_sampler_name(name) {
+                        "tex_scene_depth" => MaterialTexture::frame(TargetRef::Depth, SamplerState::point_clamp()),
+                        other => missing_texture(other),
+                    })
+                    .collect();
+                let globals = PatchyFogGlobals {
+                    fog_bitmap: Some("white".into()),
+                    texture_repeat_rate: 1.0,
+                    distance_between_sheets: 10.0,
+                    depth_fade_factor: 0.25,
+                    transparent_sort_distance: 30.0,
+                    sort_layer: SortLayer::NORMAL,
+                };
+                let weighted = PatchyFogWeighted { density: 1.0, full_intensity_height: 1000.0, half_intensity_height: 1000.0, ..PatchyFogWeighted::default() };
+                let mut fog_state = PatchyFogState::default();
+                fog_state.advance(&view, [0.0; 3], globals.distance_between_sheets, 0.0);
+                assert!(fog_state.distance_to_first_sheet > 9.0, "every sheet behind the box's face at 5");
+                let mut constants = patchy_fog_constants(&view, &globals, &weighted, &fog_state);
+                constants.retain(|(name, _)| name != "window_pixel_bounds");
+                constants.push(("window_pixel_bounds".into(), bounds.to_vec()));
+                // Red in-scatter, extinction saturating where the sheets count.
+                for (name, value) in [
+                    ("atmosphere_constant_0", [0.0, 0.0, 1.0, 0.0]),
+                    ("atmosphere_constant_1", [1.0, 0.0, 0.0, 0.0]),
+                    ("atmosphere_constant_2", [0.0, 0.0, 0.0, 1.0]),
+                    ("atmosphere_constant_3", [10.0, 10.0, 10.0, 0.0]),
+                    ("atmosphere_constant_5", [1.0, 1.0, 1.0, 0.0]),
+                    ("atmosphere_constant_extra", [0.0; 4]),
+                    ("g_exposure", [1.0; 4]),
+                ] {
+                    constants.push((name.into(), value.to_vec()));
+                }
+                let borrowed: Vec<(&str, &[f32])> = constants.iter().map(|(n, v)| (n.as_str(), v.as_slice())).collect();
+                material.set_values(&borrowed);
+                scene.materials.push(MaterialEntry { passes: Arc::new(material) });
+                let mut quad = patchy_fog_quad(&view, 30.0);
+                quad.parts[0].material = MaterialId(2);
+                scene.meshes.push(MeshEntry { desc: quad });
+                scene.instances.push(placed(2, [0.0; 3], PATCHY_FOG.union(DrawableTags::SKY)));
+            }
+            let lit = StageDesc {
+                name: "opaque world",
+                kind: StageKind::Draw,
+                targets: targets.set(&targets.lit),
+                select: Select { tags: DrawableTags::STRUCTURE, pass: PassFilter::All },
+                entry: plain::MATERIAL,
+                ..StageDesc::default()
+            };
+            let stages = vec![clear_stage(vec![TargetRef::Hdr]), lit, transparents_stage(&targets, TRANSPARENT_ENTRY).stage, encode_stage()];
+            let desc = FrameDesc { stages, ..FrameDesc::default() };
+            let (picture, stats) = draw(&gpu, &mut caches, &scene, &desc, &out);
+            assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+            picture
+        };
+        let clear = run(None);
+        let [w, h] = super::gpu_test::SIZE.map(|n| n as usize);
+        let at = |p: &[u8], i: usize| [p[i * 4], p[i * 4 + 1], p[i * 4 + 2]];
+        let green = |c: [u8; 3]| c[1] > 150 && c[0] < 100 && c[2] < 100;
+        let box_pixels: Vec<usize> = (0..w * h).filter(|&i| green(at(&clear, i))).collect();
+        let mirrored: Vec<usize> =
+            box_pixels.iter().map(|&i| (h - 1 - i / w) * w + i % w).filter(|&m| !green(at(&clear, m))).collect();
+        assert!(box_pixels.len() > 500 && mirrored.len() * 10 >= box_pixels.len() * 9, "the box sits in one half: {} {}", box_pixels.len(), mirrored.len());
+        let red = |p: &[u8], set: &[usize]| set.iter().filter(|&&i| at(p, i)[0] > 150).count();
+        let ours = run(Some(PATCHY_FOG_WINDOW_BOUNDS));
+        let engine = run(Some([0.5, 0.5, 0.5, -0.5]));
+        let (ours_box, ours_wall) = (red(&ours, &box_pixels), red(&ours, &mirrored));
+        let (engine_box, engine_wall) = (red(&engine, &box_pixels), red(&engine, &mirrored));
+        println!(
+            "box {} px, its mirror {} px; red over the box / mirror: ours {ours_box} / {ours_wall}, D3D bounds {engine_box} / {engine_wall}",
+            box_pixels.len(),
+            mirrored.len()
+        );
+        assert!(ours_box * 100 <= box_pixels.len(), "the box in front of every sheet stays clear");
+        assert!(ours_wall * 10 >= mirrored.len() * 9, "the wall behind the sheets is fogged");
+        assert!(engine_box * 10 >= box_pixels.len() * 9 && engine_wall * 100 <= mirrored.len(), "the control reads the mirrored row's depth");
     }
 
     #[test]

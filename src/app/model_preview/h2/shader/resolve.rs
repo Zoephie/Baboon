@@ -28,6 +28,9 @@ struct H2TemplateParameter {
     /// The tiling a shader inherits; 16 for `detail_map`, as in Halo 3's
     /// option defaults. 0 is how many templates spell "untiled".
     bitmap_scale: f32,
+    /// Whether the compiler applies a shader's `bitmap scale uniform` /
+    /// `bitmap scale x` and `y` here (`passes::template_takes_animation`).
+    takes_scale: [bool; 2],
 }
 
 /// What a resolve keeps of Halo 2's across a model's materials.
@@ -93,7 +96,7 @@ pub(in crate::app::model_preview) fn resolve_h2_shader(
         let Some(path) = path else {
             continue;
         };
-        let scale = h2_bitmap_scale(authored, defaults);
+        let scale = h2_bitmap_scale(authored, defaults, template.is_some());
         let binding = SlotBitmap {
             path,
             image_index: 0,
@@ -247,17 +250,25 @@ fn prepare_h2_camo_passes(
     prepare_h2_passes(reader, source, caches, request)
 }
 
-/// A parameter's tiling: what the shader authors over the template's default.
+/// A parameter's tiling: what the shader authors over the template's
+/// default, of what the template's parameter lets the compiler apply
+/// (`takes_scale`; nothing when `templated` and the template has no such
+/// parameter, everything without a template).
 fn h2_bitmap_scale(
     authored: Option<&TagStruct<'_>>,
     defaults: Option<&H2TemplateParameter>,
+    templated: bool,
 ) -> [f32; 2] {
     let positive = |scale: f32| (scale.is_finite() && scale > 0.0).then_some(scale);
     let inherited = defaults
         .and_then(|defaults| positive(defaults.bitmap_scale))
         .unwrap_or(1.0);
+    let [uniform, axes] = match defaults {
+        Some(defaults) => defaults.takes_scale,
+        None => [!templated; 2],
+    };
     authored
-        .and_then(|parameter| h2_scale_animation(parameter))
+        .and_then(|parameter| h2_scale_animation(parameter, uniform, axes))
         .map(|[x, y]| {
             [
                 x.and_then(positive).unwrap_or(inherited),
@@ -386,6 +397,7 @@ fn prepare_h2_passes(
                 h2_bitmap_scale(
                     parameters.get(name),
                     template.and_then(|template| template.parameters.get(name)),
+                    template.is_some(),
                 )
             },
             vertex,
@@ -399,9 +411,16 @@ fn prepare_h2_passes(
 /// each function's value at rest. `bitmap scale uniform` sets both axes; the
 /// `x`/`y` pair (all `brute_head`'s detail map carries) sets one each. An axis
 /// nothing authors is `None`, left to the template's default.
-fn h2_scale_animation(parameter: &TagStruct<'_>) -> Option<[Option<f32>; 2]> {
+///
+/// `uniform` / `axes`: whether the template lets the compiler apply
+/// `bitmap scale uniform` / `bitmap scale x` and `y` at all.
+fn h2_scale_animation(parameter: &TagStruct<'_>, uniform: bool, axes: bool) -> Option<[Option<f32>; 2]> {
     let block = parameter.field("animation properties")?.as_block()?;
     let value_of = |kind: &str| {
+        let taken = if kind == "bitmap scale uniform" { uniform } else { axes };
+        if !taken {
+            return None;
+        }
         (0..block.len())
             .filter_map(|index| block.element(index))
             .find(|property| property.read_enum_option("type").as_deref() == Some(kind))
@@ -448,6 +467,7 @@ fn cached_h2_template(
                                 .read_tag_ref_path("default bitmap")
                                 .unwrap_or_default(),
                             bitmap_scale: parameter.read_real("bitmap scale").unwrap_or(0.0),
+                            takes_scale: ["bitmap scale uniform", "bitmap scale x"].map(|property| super::passes::template_takes_animation(Some(parameter), property)),
                         });
                     }
                 }

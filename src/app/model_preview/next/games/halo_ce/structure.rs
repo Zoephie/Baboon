@@ -1324,6 +1324,11 @@ pub struct CeLevelPart {
     pub mirror_glass: Vec<Arc<CeStructureMaterial>>,
     /// Scene material (`MaterialId.0`) → its index in [`Self::structure`].
     pub structure_ids: HashMap<u32, usize>,
+    /// Structure instances holding surfaces several clusters name
+    /// ([`SharedParts`](blam_sim::structures::structures::SharedParts)):
+    /// each listed under every cluster but its own, so it draws, once, when
+    /// any of them is visible.
+    pub also_listed: Vec<(u32, Vec<(u8, u16)>)>,
     pub notes: Vec<String>,
 }
 
@@ -1339,6 +1344,7 @@ impl CeLevelPart {
             transparent: Vec::new(),
             mirror_glass: Vec::new(),
             structure_ids: HashMap::new(),
+            also_listed: Vec::new(),
             notes: Vec::new(),
         }
     }
@@ -1615,81 +1621,146 @@ pub(in crate::app::model_preview) fn ce_bsp_structure(
     }
     for (mesh_index, mesh) in geometry.meshes.iter().enumerate() {
         let MeshOwner::Cluster(cluster) = mesh.owner else { continue };
-        let mut opaque = Vec::new();
-        let mut transparent = Vec::new();
-        for level_part in &mesh.parts {
-            let range = level_part.index_start..level_part.index_start + level_part.index_count;
-            match built.get(usize::from(level_part.material)) {
-                Some(Built::Opaque(material)) => opaque.push(MeshPart {
+        // The mesh's own parts, then each run of surfaces other clusters
+        // name too: an instance apiece, the runs listed under those
+        // clusters as well (the game draws a visible surface once).
+        let runs = structure.clusters.get(usize::from(cluster)).map_or(&[][..], |c| c.shared_parts.as_slice());
+        let own = 0..runs.iter().map(|run| run.parts.start).min().unwrap_or(mesh.parts.len() as u16);
+        let groups = std::iter::once((own, None)).chain(runs.iter().map(|run| (run.parts.clone(), Some(run.clusters.as_slice()))));
+        for (range, shared) in groups {
+            let first = part.scene.instances.len() as u32;
+            let level_parts = mesh.parts.get(usize::from(range.start)..usize::from(range.end)).unwrap_or(&[]);
+            // A shared run gets vertex bytes of its own (only the vertices
+            // it uses), so its light and shadow receivers, which share
+            // their source's bytes, name it alone.
+            let compacted = shared.map(|_| compact_parts(mesh, level_parts));
+            let (group_mesh, group_parts) = compacted.as_ref().map_or((mesh, level_parts), |m| (m, m.parts.as_slice()));
+            ce_cluster_group(builder, bsp, mesh_index, group_mesh, cluster, group_parts, &built, materials, part);
+            if let Some(clusters) = shared {
+                let others: Vec<(u8, u16)> = clusters.iter().filter(|&&c| c != cluster).map(|&c| (bsp, c)).collect();
+                for instance in first..part.scene.instances.len() as u32 {
+                    part.also_listed.push((instance, others.clone()));
+                }
+            }
+        }
+    }
+}
+
+/// `parts` of `mesh` alone: the vertices they use, their indices renumbered,
+/// the parts' ranges rebased.
+fn compact_parts(
+    mesh: &blam_sim::geometry::geometry_definitions::LevelMesh,
+    parts: &[blam_sim::geometry::geometry_definitions::LevelPart],
+) -> blam_sim::geometry::geometry_definitions::LevelMesh {
+    let mut remap: HashMap<u32, u32> = HashMap::new();
+    let mut out = blam_sim::geometry::geometry_definitions::LevelMesh { owner: mesh.owner, vertex_type: mesh.vertex_type, ..Default::default() };
+    for level_part in parts {
+        let start = out.indices.len() as u32;
+        let range = level_part.index_start as usize..(level_part.index_start + level_part.index_count) as usize;
+        for &index in mesh.indices.get(range).unwrap_or(&[]) {
+            let slot = *remap.entry(index).or_insert_with(|| {
+                out.vertices.push(mesh.vertices[index as usize]);
+                out.vertices.len() as u32 - 1
+            });
+            out.indices.push(slot);
+        }
+        out.parts.push(blam_sim::geometry::geometry_definitions::LevelPart { index_start: start, index_count: out.indices.len() as u32 - start, ..*level_part });
+    }
+    out
+}
+
+/// `level_parts` of cluster `cluster`'s mesh as its opaque instance
+/// (structure records) and its transparent one (object records, a part per
+/// pass in pass order).
+#[allow(clippy::too_many_arguments)]
+fn ce_cluster_group(
+    builder: &mut CeStructureBuilder,
+    bsp: u8,
+    mesh_index: usize,
+    mesh: &blam_sim::geometry::geometry_definitions::LevelMesh,
+    cluster: u16,
+    level_parts: &[blam_sim::geometry::geometry_definitions::LevelPart],
+    built: &[Built],
+    materials: Option<&[Halo1Material]>,
+    part: &mut CeLevelPart,
+) {
+    if level_parts.is_empty() {
+        return;
+    }
+    let mut opaque = Vec::new();
+    let mut transparent = Vec::new();
+    for level_part in level_parts {
+        let range = level_part.index_start..level_part.index_start + level_part.index_count;
+        match built.get(usize::from(level_part.material)) {
+            Some(Built::Opaque(material)) => opaque.push(MeshPart {
+                index_start: range.start,
+                index_count: level_part.index_count,
+                material: *material,
+                kind: PartKind::Opaque,
+                sort: None,
+            }),
+            Some(Built::Transparent(materials_built)) => {
+                let stored = materials.and_then(|materials| materials.get(usize::from(level_part.material))).map(|m| m.centroid);
+                let position = stored.unwrap_or_else(|| {
+                    let indices = mesh.indices.get(range.start as usize..range.end as usize).unwrap_or(&[]);
+                    part_centroid(&mesh.vertices, indices)
+                });
+                let sort = Some(SortPoint { position, farther: 0.0 });
+                transparent.extend(materials_built.iter().map(|&material| MeshPart {
                     index_start: range.start,
                     index_count: level_part.index_count,
-                    material: *material,
-                    kind: PartKind::Opaque,
-                    sort: None,
-                }),
-                Some(Built::Transparent(materials_built)) => {
-                    let stored = materials.and_then(|materials| materials.get(usize::from(level_part.material))).map(|m| m.centroid);
-                    let position = stored.unwrap_or_else(|| {
-                        let indices = mesh.indices.get(range.start as usize..range.end as usize).unwrap_or(&[]);
-                        part_centroid(&mesh.vertices, indices)
-                    });
-                    let sort = Some(SortPoint { position });
-                    transparent.extend(materials_built.iter().map(|&material| MeshPart {
-                        index_start: range.start,
-                        index_count: level_part.index_count,
-                        material,
-                        kind: PartKind::Transparent,
-                        sort,
-                    }));
-                }
-                _ => {}
+                    material,
+                    kind: PartKind::Transparent,
+                    sort,
+                }));
             }
+            _ => {}
         }
-        let bounds = Aabb::from_points(mesh.vertices.iter().map(|v| [v.position.x, v.position.y, v.position.z]));
-        let place = |part: &mut CeLevelPart, desc: MeshDesc| {
-            let mesh_id = MeshId(part.scene.meshes.len() as u32);
-            part.scene.meshes.push(MeshEntry { desc });
-            part.meshes.push((bsp, mesh_index as u16));
-            let pick = PickId::instance(part.scene.instances.len() as u32);
-            part.scene.instances.push(Instance {
-                mesh: mesh_id,
-                transform: IDENTITY_TRANSFORM,
-                lighting: InstanceLighting::None,
-                cubemap: None,
-                fade: FadeRange::default(),
-                cluster: Some((bsp, cluster)),
-                tags: DrawableTags::STRUCTURE,
-                pick,
-            });
-            part.clusters.push((bsp, cluster));
-            part.scene.bounds = part.scene.bounds.union(bounds);
+    }
+    let bounds = Aabb::from_points(mesh.vertices.iter().map(|v| [v.position.x, v.position.y, v.position.z]));
+    let place = |part: &mut CeLevelPart, desc: MeshDesc| {
+        let mesh_id = MeshId(part.scene.meshes.len() as u32);
+        part.scene.meshes.push(MeshEntry { desc });
+        part.meshes.push((bsp, mesh_index as u16));
+        let pick = PickId::instance(part.scene.instances.len() as u32);
+        part.scene.instances.push(Instance {
+            mesh: mesh_id,
+            transform: IDENTITY_TRANSFORM,
+            lighting: InstanceLighting::None,
+            cubemap: None,
+            fade: FadeRange::default(),
+            cluster: Some((bsp, cluster)),
+            tags: DrawableTags::STRUCTURE,
+            pick,
+        });
+        part.clusters.push((bsp, cluster));
+        part.scene.bounds = part.scene.bounds.union(bounds);
+    };
+    if !opaque.is_empty() {
+        let desc = MeshDesc {
+            layout: structure_layout(),
+            vertices: Arc::from(structure_vertices(&mesh.vertices)),
+            indices: Arc::from(mesh.indices.as_slice()),
+            parts: opaque,
+            streams: Vec::new(),
+            bounds,
         };
-        if !opaque.is_empty() {
-            let desc = MeshDesc {
-                layout: structure_layout(),
-                vertices: Arc::from(structure_vertices(&mesh.vertices)),
-                indices: Arc::from(mesh.indices.as_slice()),
-                parts: opaque,
-                streams: Vec::new(),
-                bounds,
-            };
-            place(part, desc);
-        }
-        if !transparent.is_empty() {
-            match transparent_vertices(&mesh.vertices) {
-                Ok(vertices) => {
-                    let desc = MeshDesc {
-                        layout: skinned_layout(),
-                        vertices: Arc::from(vertices),
-                        indices: Arc::from(mesh.indices.as_slice()),
-                        parts: transparent,
-                        streams: Vec::new(),
-                        bounds,
-                    };
-                    place(part, desc);
-                }
-                Err(why) => builder.notes.push(format!("cluster {cluster}'s transparents: {why}")),
+        place(part, desc);
+    }
+    if !transparent.is_empty() {
+        match transparent_vertices(&mesh.vertices) {
+            Ok(vertices) => {
+                let desc = MeshDesc {
+                    layout: skinned_layout(),
+                    vertices: Arc::from(vertices),
+                    indices: Arc::from(mesh.indices.as_slice()),
+                    parts: transparent,
+                    streams: Vec::new(),
+                    bounds,
+                };
+                place(part, desc);
             }
+            Err(why) => builder.notes.push(format!("cluster {cluster}'s transparents: {why}")),
         }
     }
 }

@@ -48,10 +48,16 @@
 //!   outside the view, which clipping drops too.
 //! - Cull: none. MCC culls with mode 2 above water and 3 below (the face
 //!   toward the camera either way); a still surface shows the same.
-//! - A `D2Array` binding the material has no array image for
-//!   (`displacement_array`, `wave_slope_array` read from 3D bitmaps) binds
-//!   the black array, as the GL preview's binding rule does: no displacement
-//!   and flat slopes, so the surface is still and its normal the mesh's.
+//! - The `D2Array` bindings (`DECLARE_SAMPLER_2D_ARRAY`: `displacement_array`
+//!   in the vertex stage, `wave_slope_array` in the pixel stage) read the
+//!   material's bitmaps of type `array` as stored ([`water_array_bitmap`],
+//!   [`BitmapSource`]: `rasterizer\water\wave_test7\*`, 16 layers). A
+//!   binding the material names no bitmap for binds the black array, as the
+//!   GL preview's binding rule does. Black is not flat: `restore_slope` is
+//!   `slope − 0.5`, so a black slope array tilts every normal by (−0.5, −0.5)
+//!   per layer (z11_valhalla's river: `slope_scalar` 2 made the shading
+//!   normal's z 0, the reflection and fresnel off the horizon, and shifted the
+//!   refraction a constant 6% of the screen, streaking the bottom edge).
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -68,7 +74,7 @@ use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::games::halo3::level_frame::constant_texture;
+use crate::app::model_preview::next::games::halo3::level_frame::{BitmapSource, constant_texture};
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, material_texture, sampler_groups, write_member};
 use crate::app::model_preview::next::gpu::pipeline::CullKey;
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
@@ -216,6 +222,37 @@ pub struct H4WaterMaterial {
     vertices: StorageData,
     level: Option<Arc<dyn H4LevelGlobals>>,
     copy: Arc<AtomicU32>,
+    /// The `D2Array` bindings' bitmaps by binding name ([`water_arrays`]).
+    arrays: Arc<[(String, MaterialTexture)]>,
+}
+
+/// The bitmap the material binds at the texture-array sampler `binding`:
+/// the baked texture whose parameter the binding names (`texture_uniform`'s
+/// rule: `<parameter>Texture`, case aside).
+pub fn water_array_bitmap<'a>(textures: &'a [blam_tags::material::BakedTexture], binding: &str) -> Option<&'a str> {
+    textures
+        .iter()
+        .find(|texture| binding.eq_ignore_ascii_case(&format!("{}Texture", texture.parameter)))
+        .map(|texture| texture.bitmap.as_str())
+        .filter(|path| !path.is_empty())
+}
+
+/// Each `D2Array` binding of `interface` the material has a bitmap for, as
+/// that bitmap's stored array ([`BitmapSource`]) with the material's sampler
+/// for the binding.
+fn water_arrays(gen3: &Gen3Material, interface: &WgpuInterface, source: &TagSource) -> Vec<(String, MaterialTexture)> {
+    let Some(submit) = gen3.h4() else { return Vec::new() };
+    interface
+        .textures
+        .iter()
+        .filter(|binding| binding.kind == InterfaceTextureKind::D2Array)
+        .filter_map(|binding| {
+            let path = water_array_bitmap(submit.textures(), &binding.name)?;
+            let sampler = gen3.textures.iter().any(|texture| texture.uniform == binding.name).then(|| material_texture(gen3, &binding.name, binding.kind, None).2);
+            let bitmap = BitmapSource { source: source.clone(), path: path.to_owned(), image: 0, kind: InterfaceTextureKind::D2Array };
+            Some((binding.name.clone(), bitmap.texture(sampler.unwrap_or_else(SamplerState::wrap))))
+        })
+        .collect()
 }
 
 impl H4WaterMaterial {
@@ -294,6 +331,9 @@ impl MaterialPasses for H4WaterMaterial {
                 }
                 if name.contains("tex_ldr_buffer") {
                     return (MaterialTexture::frame(copy, BILINEAR_CLAMP), true);
+                }
+                if let Some((_, array)) = self.arrays.iter().find(|(known, _)| known == name) {
+                    return (array.clone(), true);
                 }
                 if name.contains("tex_depth_buffer") {
                     // The depth pass writes the depth target and has no pixel
@@ -396,7 +436,7 @@ impl H4Water {
 }
 
 /// A water material resolved and its passes built.
-type ResolvedWater = (Arc<Gen3Material>, PassRef, PassRef, Arc<WgpuInterface>, Arc<[ShaderStage]>);
+type ResolvedWater = (Arc<Gen3Material>, PassRef, PassRef, Arc<WgpuInterface>, Arc<[ShaderStage]>, Arc<[(String, MaterialTexture)]>);
 
 /// The sampler names `interface` binds, each with the shape the material
 /// bake reads its bitmap in (`baked_texture`'s `wanted`).
@@ -422,13 +462,14 @@ pub(crate) fn water_wanted(interface: &WgpuInterface) -> Vec<(String, ParseTextu
 /// water pass is translated first for the samplers it names, the material
 /// baked for those (`resolve_h4_water_material`, entry 2's phases), then
 /// the pass again in the material's sampler groups.
-fn resolve_water(reader: &TagReader, caches: &mut crate::app::model_preview::materials::ResolveCaches, shaders: &mut H4Shaders, path: &str) -> Result<ResolvedWater, String> {
+fn resolve_water(reader: &TagReader, source: &TagSource, caches: &mut crate::app::model_preview::materials::ResolveCaches, shaders: &mut H4Shaders, path: &str) -> Result<ResolvedWater, String> {
     let tag = reader.load(path, "material", *b"mat ").map_err(|e| format!("{path}: {e}"))?;
     let shader = blam_tags::material::Material::from_tag(&tag).shader;
     let (_, _, named, _) = h4_water_passes(shaders, &shader, Vec::new()).map_err(|e| format!("{path}: {e}"))?;
     let gen3 = Arc::new(resolve_h4_water_material(reader, &tag, caches, water_wanted(&named)).map_err(|e| format!("{path}: Halo 4 water material not baked: {e}"))?);
     let (colour, depth, interface, stages) = h4_water_passes(shaders, &shader, sampler_groups(&gen3)).map_err(|e| format!("{path}: {e}"))?;
-    Ok((gen3, colour, depth, interface, Arc::from(stages)))
+    let arrays = Arc::from(water_arrays(&gen3, &interface, source));
+    Ok((gen3, colour, depth, interface, Arc::from(stages), arrays))
 }
 
 /// What [`h4_water_layer`] made.
@@ -471,7 +512,7 @@ pub fn h4_water_layer(
             let entry = match known {
                 Some(entry) => entry,
                 None => {
-                    let entry = match material_path(bsp.bsp, part.material).ok_or_else(|| "no such BSP material".to_owned()).and_then(|path| resolve_water(&reader, &mut caches, shaders, &path)) {
+                    let entry = match material_path(bsp.bsp, part.material).ok_or_else(|| "no such BSP material".to_owned()).and_then(|path| resolve_water(&reader, source, &mut caches, shaders, &path)) {
                         Ok(found) => Some(found),
                         Err(why) => {
                             built.notes.push(format!("water: {why}"));
@@ -482,7 +523,7 @@ pub fn h4_water_layer(
                     entry
                 }
             };
-            let Some((gen3, colour, depth, interface, stages)) = entry else {
+            let Some((gen3, colour, depth, interface, stages, arrays)) = entry else {
                 built.left_out += 1;
                 continue;
             };
@@ -497,6 +538,7 @@ pub fn h4_water_layer(
                     vertices: StorageData::new(Arc::from(water_vertex_bytes(part))),
                     level: level.cloned(),
                     copy: Arc::clone(&made.copy),
+                    arrays,
                 }),
             });
             let desc = water_mesh(part, material);
@@ -637,6 +679,72 @@ mod tests {
             let compute = super::super::decorators::translated_pass_by(&mut shaders, path, path, super::super::decorators::TechniqueRef::Place(1), (WATER_PASS, WATER_PASS), &[], &|_: &str| 0u32, "control");
             assert!(compute.is_err(), "entry 1 is the compute pass, no vertex stage");
         }
+    }
+
+    fn baked(parameter: &str, bitmap: &str) -> blam_tags::material::BakedTexture {
+        blam_tags::material::BakedTexture {
+            parameter: parameter.to_owned(),
+            bitmap: bitmap.to_owned(),
+            sampler: 0,
+            vertex: false,
+            extern_mode: 0,
+            address_u: 0,
+            address_v: 0,
+            filter: 0,
+            mip_bias_mode: 0,
+            frame_index_function: None,
+            min_mip: -1,
+            max_mip: -1,
+            phase_mask: 0,
+        }
+    }
+
+    /// A texture-array binding finds the bitmap of the parameter it names
+    /// (`<parameter>Texture`, case aside); the controls: the material's
+    /// stale `slope_array` does not answer `wave_slope_arrayTexture`, and a
+    /// binding no parameter names finds nothing (the black array).
+    #[test]
+    fn an_array_binding_finds_its_parameters_bitmap() {
+        let textures = [baked("slope_array", "stale"), baked("wave_slope_array", "rasterizer\\water\\wave_test7\\wave_test7_slope_water"), baked("displacement_array", "rasterizer\\water\\wave_test7\\wave_test7_displ_water")];
+        assert_eq!(water_array_bitmap(&textures, "wave_slope_arrayTexture"), Some("rasterizer\\water\\wave_test7\\wave_test7_slope_water"));
+        assert_eq!(water_array_bitmap(&textures, "Displacement_ArrayTexture"), Some("rasterizer\\water\\wave_test7\\wave_test7_displ_water"));
+        assert_eq!(water_array_bitmap(&textures, "foam_arrayTexture"), None);
+        assert_eq!(water_array_bitmap(&[baked("wave_slope_array", "")], "wave_slope_arrayTexture"), None, "no bitmap set");
+    }
+
+    /// With `BLAM_TEST_H4EK`: z11_valhalla's river (`valhalla_water_river`,
+    /// `materials\water\water`) binds its slope and displacement arrays as
+    /// the bitmaps' stored 16-layer arrays, and every array binding of the
+    /// pass is filled. The control: the black array the binding fell back to
+    /// before is one layer of 0, which `restore_slope` (`slope − 0.5`) reads
+    /// as a (−0.5, −0.5) tilt, not flat.
+    #[test]
+    fn valhallas_river_binds_its_wave_arrays() {
+        use crate::app::model_preview::harness::kit::kit_source;
+        use crate::app::model_preview::next::cache::textures::OwnedTexture;
+        use crate::app::model_preview::next::gpu::TextureKind;
+        let Some(source) = kit_source(crate::core::game::GameId::Halo4) else {
+            eprintln!("valhallas_river_binds_its_wave_arrays: kit skipped (no Halo 4 kit)");
+            return;
+        };
+        let reader = TagReader::new(&source);
+        let mut caches = crate::app::model_preview::materials::resolve_caches(&source);
+        let mut shaders = H4Shaders::new(&source);
+        let (_, _, _, interface, _, arrays) = resolve_water(&reader, &source, &mut caches, &mut shaders, "levels\\multi\\z11_valhalla\\materials\\valhalla_water_river").expect("the river resolves");
+        let wanted: Vec<&str> = interface.textures.iter().filter(|b| b.kind == InterfaceTextureKind::D2Array).map(|b| b.name.as_str()).collect();
+        println!("array bindings {wanted:?}, bound {:?}", arrays.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>());
+        assert!(wanted.iter().any(|n| n.starts_with("wave_slope_array")) && wanted.iter().any(|n| n.starts_with("displacement_array")));
+        assert_eq!(arrays.len(), wanted.len(), "every array binding has its bitmap");
+        for (name, texture) in arrays.iter() {
+            let loaded = texture.source.load().unwrap_or_else(|e| panic!("{name}: {e}"));
+            let OwnedTexture::Bitmap { kind, .. } = loaded else { panic!("{name}: not the stored bitmap") };
+            assert_eq!(kind, TextureKind::D2Array(16), "{name}");
+        }
+        let black = constant_texture(InterfaceTextureKind::D2Array, [0, 0, 0, 255]).source.load().expect("the black array");
+        let OwnedTexture::Raw { kind, bytes, .. } = black else { panic!("a raw constant") };
+        assert_eq!(kind, TextureKind::D2Array(1));
+        let restored = [bytes[0] as f32 / 255.0 - 0.5, bytes[1] as f32 / 255.0 - 0.5];
+        assert_eq!(restored, [-0.5, -0.5], "the control: black restores to a tilt");
     }
 
     /// With `BLAM_TEST_H4EK`: `z11_valhalla` and `ca_gore_valley` place their

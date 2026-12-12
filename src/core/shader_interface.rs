@@ -60,6 +60,57 @@ pub enum TextureKind {
     D3,
 }
 
+/// Where a texture binding's name comes from in the gen-3 DX11 sources, by
+/// the prefix their declaration macros paste on:
+/// - `GlobalTexture_<name>`: an engine texture declared with its own or a
+///   shared sampler (`_TEXTURE_AND_SAMPLER`, `_TEXTURE_USING_SAMPLER`:
+///   `scene_ldr_texture`, `dynamic_environment_map_0`, the lightprobe maps,
+///   `k_vs_sampler_atm_fog_table`, …);
+/// - `LocalTexture_<name>`: an explicit shader's own sampler
+///   (`LOCAL_SAMPLER_*`, `global_localsampler.fx`);
+/// - `UserParameterTexture_<name>`: a render method parameter
+///   (`PARAM_SAMPLER_*` under `PARAM_ALLOC_FIRST_PASS`,
+///   `global_parameters.fx`), bound from the method's resolved parameters;
+/// - no prefix: an engine texture declared bare (`PIXEL_TEXTURE`,
+///   `VERTEX_TEXTURE`: `albedo_texture`, `normal_texture`, `depth_buffer`,
+///   `shadow_mask_texture`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextureOrigin {
+    Global,
+    Local,
+    UserParameter,
+    Bare,
+}
+
+/// F17 attribution (tests only): `BABOON_F17_OFF=<list>` turns off one of
+/// round 17's translation changes so a gate can be run without it: `ddy`
+/// (the DX11 `ddy` sign in `patch_stage`), `params` (parameter textures the
+/// GL preview's material lacked), `arrays` (2D-array parameters bound by
+/// path), `dead` (dead-local removal in the wgpu emitter).
+pub fn f17_off(change: &str) -> bool {
+    #[cfg(test)]
+    {
+        std::env::var("BABOON_F17_OFF").is_ok_and(|list| list.split(',').any(|c| c.trim() == change))
+    }
+    #[cfg(not(test))]
+    {
+        let _ = change;
+        false
+    }
+}
+
+/// A texture binding's origin and its name without the prefix: every
+/// resolver matching a binding by the name the sources give it goes
+/// through this, so a name is never compared with its prefix on.
+pub fn texture_binding_name(binding: &str) -> (TextureOrigin, &str) {
+    const PREFIXES: [(&str, TextureOrigin); 3] =
+        [("GlobalTexture_", TextureOrigin::Global), ("LocalTexture_", TextureOrigin::Local), ("UserParameterTexture_", TextureOrigin::UserParameter)];
+    PREFIXES
+        .iter()
+        .find_map(|(prefix, origin)| binding.strip_prefix(prefix).map(|name| (*origin, name)))
+        .unwrap_or((TextureOrigin::Bare, binding))
+}
+
 /// How a varying is interpolated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Interpolation {
@@ -143,4 +194,21 @@ pub struct WgpuInterface {
     pub buffers: Vec<StorageBinding>,
     pub attributes: Vec<Attribute>,
     pub varyings: Vec<Varying>,
+}
+
+#[cfg(test)]
+mod texture_name_tests {
+    use super::*;
+
+    /// Each declaration macro's prefix comes off with its origin; a bare
+    /// engine name keeps its whole name. The control: a prefix inside a
+    /// name (not leading) is not one.
+    #[test]
+    fn binding_names_lose_their_macro_prefix() {
+        assert_eq!(texture_binding_name("GlobalTexture_scene_ldr_texture"), (TextureOrigin::Global, "scene_ldr_texture"));
+        assert_eq!(texture_binding_name("LocalTexture_noise"), (TextureOrigin::Local, "noise"));
+        assert_eq!(texture_binding_name("UserParameterTexture_g_direction_lut"), (TextureOrigin::UserParameter, "g_direction_lut"));
+        assert_eq!(texture_binding_name("albedo_texture"), (TextureOrigin::Bare, "albedo_texture"));
+        assert_eq!(texture_binding_name("my_GlobalTexture_x"), (TextureOrigin::Bare, "my_GlobalTexture_x"));
+    }
 }

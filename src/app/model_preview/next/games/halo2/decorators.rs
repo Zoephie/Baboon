@@ -288,7 +288,16 @@ pub enum TranslatedUse {
     Decorator { rigid: bool, fade: [f32; 4], rows: H2DecoratorRows },
     /// The water grid (`super::water`): its definition, the far clip its fog
     /// ramp is scaled to, and the reflection's stages.
-    Water { water: Box<Halo2Water>, z_far: f32, cull: Option<crate::app::model_preview::next::gpu::pipeline::CullKey> },
+    /// `named`: the pixel shader's constants declared by name, with their
+    /// registers (`water::named_registers`).
+    /// `flipbook`: the bump's `bitmap index` animation (`water::WaterFlipbook`).
+    Water {
+        water: Box<Halo2Water>,
+        z_far: f32,
+        cull: Option<crate::app::model_preview::next::gpu::pipeline::CullKey>,
+        named: Vec<(String, u32)>,
+        flipbook: Option<Arc<super::water::WaterFlipbook>>,
+    },
 }
 
 /// One pass drawn through a translated vertex stage (a decorator class's,
@@ -310,7 +319,12 @@ impl H2TranslatedMaterial {
     /// reflection).
     pub(in crate::app::model_preview) fn new(pass: &Dx9DrawPass, entry: EntryName, sort_layer: u8, usage: TranslatedUse, replace: &[(u32, MaterialTexture)]) -> Result<Self, String> {
         let source = pass.vertex_source.as_deref().ok_or("the pass has no translated vertex stage")?;
-        let stages = link_translated(source, pass.fragment.glsl())?;
+        // The water projects its reflection and refraction reads from its
+        // clip position: the turn goes in its bank (`block_for`).
+        let stages = match &usage {
+            TranslatedUse::Water { .. } => super::shaders::link_translated_turned_in_bank(source, pass.fragment.glsl())?,
+            TranslatedUse::Decorator { .. } => link_translated(source, pass.fragment.glsl())?,
+        };
         let (mut state, blend_constant) = h2_pass_state(pass, false);
         // The pass's own `cull state` where read (the water's is `none`).
         if let TranslatedUse::Water { cull: Some(cull), .. } = &usage {
@@ -331,6 +345,16 @@ impl H2TranslatedMaterial {
         self.entry
     }
 
+    /// `textures` with the flipbook's stage bound to its image at `time`.
+    pub(in crate::app::model_preview) fn bind_flipbook_frame(&self, textures: &mut [MaterialTexture], flipbook: &super::water::WaterFlipbook, time: f32) {
+        let name = format!("s{}", flipbook.slot);
+        if let (Some(at), Some(frame)) = (self.stages.interface.textures.iter().position(|b| b.name == name), flipbook.frames.get(flipbook.frame_at(time))) {
+            if let Some(texture) = textures.get_mut(at) {
+                *texture = frame.clone();
+            }
+        }
+    }
+
     /// The block past the header for one draw at `transform` (a decorator's
     /// instance transform; the water's is its own, from the view).
     pub fn block_for(&self, view: &View, transform: &[f32; 12], time: f32, instance: u32) -> Vec<u8> {
@@ -348,6 +372,8 @@ impl H2TranslatedMaterial {
                 let mut bank = decorator_bank(view, &placed, true, &rows, None, fade_row(None));
                 // The node matrix is the grid's; no model rows.
                 bank[203..208].fill([0.0; 4]);
+                // The stage is linked turned in its bank (`new`).
+                super::shaders::turn_bank_clip(&mut bank);
                 for (k, row) in super::water::water_vertex_rows(water, *z_far).into_iter().enumerate() {
                     bank[super::water::WATER_FIRST_ROW + k] = row;
                 }
@@ -370,7 +396,16 @@ impl H2TranslatedMaterial {
                 _ if name == DEPTH_BIAS_MEMBER => vec![self.pass.depth_bias],
                 _ if name == PIN_FAR_MEMBER => vec![0.0],
                 _ => {
-                    let register = name.strip_prefix('c')?.parse::<u32>().ok()?;
+                    // A constant the pixel shader names (`bumpenv1 :
+                    // register(C0)`) reads its register.
+                    let named = match &self.usage {
+                        TranslatedUse::Water { named, .. } => named.iter().find(|(known, _)| known == name).map(|(_, register)| *register),
+                        TranslatedUse::Decorator { .. } => None,
+                    };
+                    let register = match named {
+                        Some(register) => register,
+                        None => name.strip_prefix('c')?.parse::<u32>().ok()?,
+                    };
                     constants.get(&register)?.to_vec()
                 }
             })
@@ -393,6 +428,16 @@ impl MaterialPasses for H2TranslatedMaterial {
 
     fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
         if entry == self.entry { self.textures.clone() } else { Vec::new() }
+    }
+
+    /// The water's bump flipbook binds the image of the scene's time
+    /// (`water::WaterFlipbook`); every other binding is the material's own.
+    fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
+        let mut textures = self.textures(entry);
+        if let TranslatedUse::Water { flipbook: Some(flipbook), .. } = &self.usage {
+            self.bind_flipbook_frame(&mut textures, flipbook, draw.scene.constants.view.time);
+        }
+        textures
     }
 
     /// Every draw carries its own placement.
@@ -559,7 +604,7 @@ impl DecoratorMaterials<'_> {
                 index_count: range.end - range.start,
                 material,
                 kind: if transparent { PartKind::Transparent } else { PartKind::Opaque },
-                sort: transparent.then_some(SortPoint { position: sort }),
+                sort: transparent.then_some(SortPoint { position: sort, farther: 0.0 }),
             });
         }
         out
@@ -750,6 +795,51 @@ pub(in crate::app::model_preview) fn decorator_drawables(decorators: &Halo2Decor
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With `BLAM_TEST_H2EK`: 03a's water (`water_beach_overlay`) writes
+    /// `render_water`'s pixel c0–c3 into the constants its pixel shader
+    /// names (`bumpenv1..3`, `fog_color`): the bump turns and the horizon
+    /// colour reach the draw. The control: without the names they stay 0,
+    /// the flat, crisp mirror fogged to black at the horizon.
+    #[test]
+    fn kit_water_named_constants_reach_the_block() {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::games::halo2::water::{water_pass, water_pixel_constants};
+        use blam_tags::math::RealPoint3d;
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(crate::core::game::GameId::Halo2) else {
+            eprintln!("kit_water_named_constants_reach_the_block: kit skipped (no Halo 2 kit)");
+            return;
+        };
+        let reader = crate::app::model_preview::load::TagReader::new(&source);
+        let Ok(bsp) = reader.load("scenarios\\solo\\03a_oldmombasa\\earthcity_2", "scenario_structure_bsp", *b"sbsp") else {
+            eprintln!("kit_water_named_constants_reach_the_block: no earthcity_2");
+            return;
+        };
+        let water = Halo2Water::read(&bsp.root()).expect("a water definition");
+        let built = water_pass(&reader, &water.shader.as_ref().expect("a shader").path).unwrap_or_else(|why| panic!("{why}"));
+        assert!(built.named.iter().any(|(name, register)| name == "bumpenv1" && *register == 0), "{:?}", built.named);
+        assert_eq!(built.signed, vec![0], "the bump map is v8u8");
+        let view = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 2.0 }, yaw: 0.6, pitch: -0.1, ..FreeCamera::default() }.view([64, 64]);
+        let read = |named: Vec<(String, u32)>| {
+            let usage = TranslatedUse::Water { water: Box::new(water.clone()), z_far: 1000.0, cull: built.cull, named, flipbook: None };
+            let material = H2TranslatedMaterial::new(&built.pass, EntryName("h2 water"), 1, usage, &built.replaced_textures()).unwrap_or_else(|why| panic!("{why}"));
+            let bytes = material.block_for(&view, &[0.0; 12], 0.0, 0);
+            let block = material.stages.interface.block.as_ref().expect("a block");
+            let member = |name: &str, width: usize| -> Vec<f32> {
+                let m = block.members.iter().find(|m| m.name == name).unwrap_or_else(|| panic!("{name}"));
+                let at = m.offset as usize - HEADER_BYTES;
+                (0..width).map(|k| f32::from_le_bytes(bytes[at + 4 * k..at + 4 * k + 4].try_into().unwrap())).collect()
+            };
+            (member("bumpenv1", 4), member("fog_color", 3))
+        };
+        let expected = water_pixel_constants(&water, view.forward);
+        let (bump, fog) = read(built.named.clone());
+        assert!(bump.iter().zip(expected[0]).all(|(a, b)| (a - b).abs() < 1e-5), "{bump:?} {:?}", expected[0]);
+        assert!(bump.iter().any(|v| v.abs() > 0.05));
+        assert!(fog.iter().zip(water.horizon_color).all(|(a, b)| (a - b).abs() < 1e-5), "{fog:?}");
+        let (bump, fog) = read(Vec::new());
+        assert!(bump.iter().chain(&fog).all(|v| *v == 0.0), "the control: unnamed, nothing is written");
+    }
 
     /// The layout's offsets follow the record and the stride is what it
     /// takes; every location is its semantic's and below 16.

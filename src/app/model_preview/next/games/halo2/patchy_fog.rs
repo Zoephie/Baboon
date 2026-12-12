@@ -112,13 +112,28 @@ pub struct H2PatchyShared {
     inner: Mutex<PatchyInner>,
 }
 
-/// The engine's camera frame for `view`: forward, left (minus the view
-/// matrix's right row), up, the eye.
+/// The camera the game's update takes for `view`: the view's
+/// `world_to_view` (`render_projection` +0, Sapien `0x1CFB8C0`), whose
+/// view space is x right, y up, z back, the same as the view matrix here
+/// (`look_along`'s rows right, up, −forward): its columns as the frame's
+/// three axes, its translation the position. The update's `R` is then the
+/// frame's turn in view space (its angle the camera's roll). This was the
+/// camera-to-world frame (forward, left, up, the eye), which made `R` the
+/// turn in world space: a yaw turned the noise (colossus' window haze
+/// turning as the camera turned) and the zoom and strafe read world axes.
 pub fn camera_frame(view: &View) -> Frame {
     let m = &view.view;
-    let right = [m[0][0], m[1][0], m[2][0]];
-    Frame { forward: view.forward, left: right.map(|x| -x), up: [m[0][1], m[1][1], m[2][1]], position: view.position }
+    Frame { forward: [m[0][0], m[0][1], m[0][2]], left: [m[1][0], m[1][1], m[1][2]], up: [m[2][0], m[2][1], m[2][2]], position: [m[3][0], m[3][1], m[3][2]] }
 }
+
+/// The render camera's `z_near` the update reads (`render_camera` +0x40,
+/// Sapien `0x1CFB818`): the player view's is `rasterizer_near_clip_distance`
+/// (Sapien `0xF8DB3C`, 0.06; the camera build at `0x802E84` takes it). The
+/// strafe scales by it over the frustum's tangent (`projection_bounds`,
+/// unit distance), so a near of 1 made every turn and move drag the noise
+/// 1/0.06 ≈ 17 times the game's (06b_floodzone's haze racing as the view
+/// pitched).
+pub const H2_PLAYER_Z_NEAR: f32 = 0.06;
 
 /// The update's inputs for `view` at `time` with `render_fog`'s distance
 /// bounds: the frustum's right edge over the near distance is `1/P₀₀`, its
@@ -127,8 +142,9 @@ pub fn patchy_view(view: &View, time: f32, fog: &PatchyFog) -> PatchyFogView {
     let (p00, p11) = (view.projection[0][0], view.projection[1][1]);
     PatchyFogView {
         camera: camera_frame(view),
+        forward_z: view.forward[2],
         time,
-        z_near: 1.0,
+        z_near: H2_PLAYER_Z_NEAR,
         frustum_right: if p00 != 0.0 { 1.0 / p00 } else { 1.0 },
         aspect: if p11 != 0.0 { p00 / p11 } else { 1.0 },
         near: fog.distance.0,
@@ -342,24 +358,91 @@ mod tests {
         assert_eq!(empty.coords[1].k[0], 1024.0 / 1e-4);
     }
 
-    /// The camera frame is the view's: forward, left = −right, up; a turn of
-    /// the camera turns the frame (the control: the frame is not constant).
+    /// The camera is the view's `world_to_view`: the eye goes to the
+    /// origin, the view's forward to −z, its right to +x; the update's
+    /// noise angle stays put through a yaw (the colossus haze) and the
+    /// world forward's z feeds `k`. The must-fail control: the old
+    /// camera-to-world frame (forward, left, up, the eye) turned the noise
+    /// by the yaw.
     #[test]
-    fn the_camera_frame_follows_the_view() {
-        let camera = FreeCamera::default();
+    fn the_camera_is_the_views_world_to_view() {
+        use blam_sim::render::render_patchy_fog_halo2::PatchyFogDefinition;
+        // Level: a yaw about world up is then a turn about the view's y.
+        // (Pitched, a yaw does tilt the right axis, by `atan(sin θ · sin p
+        // / cos θ)`, in the game as here.)
+        let camera = FreeCamera { pitch: 0.0, ..FreeCamera::default() };
         let view = camera.view([640, 480]);
         let frame = camera_frame(&view);
-        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-        assert!(dot(frame.forward, frame.left).abs() < 1e-5 && dot(frame.forward, frame.up).abs() < 1e-5 && dot(frame.left, frame.up).abs() < 1e-5);
-        // forward × left = up in Halo's right-handed frame.
-        let f = frame.forward;
-        let l = frame.left;
-        let cross = [f[1] * l[2] - f[2] * l[1], f[2] * l[0] - f[0] * l[2], f[0] * l[1] - f[1] * l[0]];
-        assert!(dot(cross, frame.up) > 0.99, "{frame:?}");
-        let turned = FreeCamera { yaw: camera.yaw + 1.0, ..camera };
-        assert_ne!(camera_frame(&turned.view([640, 480])).forward, frame.forward);
+        let eye = frame.point(view.position);
+        assert!(eye.iter().all(|v| v.abs() < 1e-3), "the eye goes to the origin: {eye:?}");
+        let ahead = frame.vector(view.forward);
+        assert!((ahead[2] + 1.0).abs() < 1e-5, "forward is −z in view space: {ahead:?}");
         let input = patchy_view(&view, 2.0, &PatchyFog { distance: (1.0, 9.0), ..PatchyFog::default() });
         assert!((input.aspect - 480.0 / 640.0).abs() < 1e-4, "{}", input.aspect);
+        assert_eq!(input.forward_z, view.forward[2]);
+        let definition = PatchyFogDefinition { rotation_multiplier: 1.0, noise_images: 1, ..PatchyFogDefinition::default() };
+        let fog = PatchyFog { distance: (2.0, 40.0), ..PatchyFog::default() };
+        let turned = FreeCamera { yaw: camera.yaw + 0.4, ..camera }.view([640, 480]);
+        let angle_after = |old: bool| {
+            let mut state = PatchyFogState::default();
+            let at = |v: &View| {
+                let mut input = patchy_view(v, 0.0, &fog);
+                if old {
+                    let m = &v.view;
+                    let right = [m[0][0], m[1][0], m[2][0]];
+                    input.camera = Frame { forward: v.forward, left: right.map(|x| -x), up: [m[0][1], m[1][1], m[2][1]], position: v.position };
+                }
+                input
+            };
+            state.update(&definition, &at(&view));
+            state.update(&definition, &at(&turned));
+            state.angle
+        };
+        let ours = angle_after(false);
+        assert!(ours.abs() < 1e-4, "a yaw leaves the noise's angle: {ours}");
+        let old = angle_after(true);
+        assert!(old.abs() > 0.1, "control: the old frame turned it with the yaw: {old}");
+    }
+
+    /// A pitch sweep drags the noise as the game's strafe does: the layer
+    /// offsets move by `R·(0, 0, −d)` × `0.5 · z_near / (far · tan) · (noise
+    /// map scale / 2) · 35`, with the game's z_near 0.06. Split into 60 or
+    /// 30 steps (a 60 fps view or the game's 30 Hz ticks) the sweep moves
+    /// the offsets the same, so the repaint rate is not what races. The
+    /// must-fail control is the old z_near 1, 1/0.06 times the drag.
+    #[test]
+    fn a_pitch_sweep_drags_the_noise_as_the_game() {
+        use blam_sim::render::render_patchy_fog_halo2::PatchyFogDefinition;
+        let definition = PatchyFogDefinition { noise_map_scale: 2.0, strafing_multiplier: 1.0, noise_images: 1, noise_vertical_scale_forward: 1.0, noise_vertical_scale_up: 1.0, ..PatchyFogDefinition::default() };
+        let fog = PatchyFog { distance: (2.0, 42.0), ..PatchyFog::default() };
+        let sweep = |steps: usize, z_near: Option<f32>| {
+            let mut state = PatchyFogState::default();
+            let mut first = None;
+            for i in 0..=steps {
+                let view = FreeCamera { pitch: 0.3 * i as f32 / steps as f32, ..FreeCamera::default() }.view([640, 480]);
+                let mut input = patchy_view(&view, 0.0, &fog);
+                if let Some(near) = z_near {
+                    input.z_near = near;
+                }
+                state.update(&definition, &input);
+                first.get_or_insert(state.offsets);
+            }
+            let first = first.unwrap();
+            (0..4).map(|l| (state.offsets[l][1] - first[l][1]).abs()).fold(0.0f32, f32::max)
+        };
+        let at_60 = sweep(60, None);
+        let at_30 = sweep(30, None);
+        // The game's drag bound (a layer no deeper than far, 42): the
+        // turn's steps move (0, 0, −d) by d·Σ sin(step) ≤ d·0.3 along y.
+        let view = FreeCamera::default().view([640, 480]);
+        let tan = 1.0 / view.projection[0][0];
+        let per_unit = 0.5 * H2_PLAYER_Z_NEAR / (42.0 * tan) * (2.0 * 0.5) * 35.0;
+        let most = 42.0 * 0.3 * per_unit;
+        println!("pitch 0.3: 60 steps {at_60}, 30 steps {at_30}, the game's bound {most}");
+        assert!(at_60 > 0.0 && at_60 <= most * 1.01, "{at_60} against {most}");
+        assert!((at_60 - at_30).abs() < 0.02 * at_60, "the step rate does not change the drag: {at_60} {at_30}");
+        let old = sweep(60, Some(1.0));
+        assert!((old / at_60 - 1.0 / H2_PLAYER_Z_NEAR).abs() < 0.5, "control: a near of 1 drags {} times as far", old / at_60);
     }
 
     /// The shared state updates once per (time, camera): asking twice gives

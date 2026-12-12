@@ -268,6 +268,7 @@ impl VolumeProperties {
             lod: None,
             precompiled: None,
             effect_material: None,
+            fog: false,
         })
     }
 }

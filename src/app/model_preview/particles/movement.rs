@@ -10,6 +10,38 @@ use super::{
 };
 use blam_tags::TagStruct;
 
+/// What a collider's particles meet besides the preview's ground: a level's
+/// structure and instanced geometry, cast as the game casts
+/// (`update_particles_collider`'s `collision_test_vector`), all in the
+/// particles' field.
+pub(in crate::app::model_preview) trait ParticleSurface: Send + Sync + std::fmt::Debug {
+    /// The first surface the step from `from` along `step` (the whole
+    /// segment) meets: the point, the surface's unit normal, both in the
+    /// field, and the normal's world `z` (`at rest` above 0.8).
+    fn first_hit(&self, from: [f32; 3], step: [f32; 3]) -> Option<SurfaceHit>;
+}
+
+/// Where a step met a [`ParticleSurface`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::app::model_preview) struct SurfaceHit {
+    pub(in crate::app::model_preview) point: [f32; 3],
+    pub(in crate::app::model_preview) normal: [f32; 3],
+    pub(in crate::app::model_preview) world_up: f32,
+}
+
+/// What a collider collides with: the preview's ground plane (along `up`,
+/// `height` below its frame's origin), or a surface.
+#[derive(Clone, Copy)]
+pub(super) enum Contact<'a> {
+    Plane([f32; 3], f32),
+    Surface(&'a dyn ParticleSurface),
+}
+
+/// `update_particles_collider`'s at-rest test: a surface whose normal's world
+/// `z` passes this holds a particle up (halo3.dll 0x180270AF8, the
+/// `dword_180846E00` compare).
+pub(super) const AT_REST_NORMAL_Z: f32 = 0.8;
+
 /// A swarm's `update_particles_flocking` parameters: separation, cohesion and
 /// alignment (0 to 4), then the speed and acceleration limits (6 to 8).
 #[derive(Debug)]
@@ -120,6 +152,23 @@ pub(super) fn bounce(
     ))
 }
 
+/// `update_particles_collider` on a hit (halo3.dll 0x180270AF8): the
+/// velocity split about the surface's normal (`sub_1800A0798`), the part
+/// along it kept by `1 - friction` and the part into it turned back by
+/// `elasticity`; the particle set at the hit point, pushed out along the
+/// normal by [`PUSH_OUT`].
+pub(super) fn reflect(hit: SurfaceHit, velocity: [f32; 3], elasticity: f32, friction: f32) -> ([f32; 3], [f32; 3]) {
+    let normal = hit.normal;
+    let into = dot(velocity, normal);
+    let keep = 1.0 - friction;
+    let place = std::array::from_fn(|axis| hit.point[axis] + normal[axis] * PUSH_OUT);
+    let velocity = std::array::from_fn(|axis| {
+        let across = velocity[axis] - normal[axis] * into;
+        keep * across - elasticity * normal[axis] * into
+    });
+    (place, velocity)
+}
+
 /// `update_particles_collider`'s `push_out_distance`.
 pub(super) const PUSH_OUT: f32 = 0.005;
 
@@ -147,12 +196,22 @@ pub(super) fn read_flock(
 }
 
 impl ParticleCollider {
-    /// `c_particle_controller::update_particles_collider`, on the preview's ground.
+    /// A collider of constant `elasticity` and `friction`, for a test.
+    #[cfg(test)]
+    pub(super) fn fixed(elasticity: f32, friction: f32) -> Self {
+        Self {
+            elasticity: ParticleProperty::fixed(elasticity).expect("a constant"),
+            friction: ParticleProperty::fixed(friction).expect("a constant"),
+        }
+    }
+
+    /// `c_particle_controller::update_particles_collider` (halo3.dll
+    /// 0x180270AF8), on the preview's ground or a level's surface.
     pub(super) fn update(
         &self,
         particles: &mut [Particle],
         state: ParticleState,
-        plane: ([f32; 3], f32),
+        contact: Contact<'_>,
         dies: bool,
         hits: &mut Vec<(u64, [f32; 3], [f32; 3])>,
         dt: f32,
@@ -161,24 +220,36 @@ impl ParticleCollider {
             let state = particle.state(state);
             let (elasticity, friction) =
                 (self.elasticity.scalar(&state), self.friction.scalar(&state));
-            match bounce(
-                particle.position,
-                particle.velocity,
-                plane,
-                dt,
-                elasticity,
-                friction,
-            ) {
-                Some((place, velocity)) => {
+            let met = match contact {
+                // The preview's one surface is level ground, so every hit is
+                // one it can stand on. The plane is in the particles' own
+                // frame, and for a local system turned off upright its z
+                // says nothing about the ground's slope.
+                Contact::Plane(up, height) => bounce(
+                    particle.position,
+                    particle.velocity,
+                    (up, height),
+                    dt,
+                    elasticity,
+                    friction,
+                )
+                .map(|(place, velocity)| (place, velocity, true)),
+                Contact::Surface(surface) => {
+                    let step = particle.velocity.map(|axis| axis * dt);
+                    surface.first_hit(particle.position, step).map(|hit| {
+                        let (place, velocity) = reflect(hit, particle.velocity, elasticity, friction);
+                        (place, velocity, hit.world_up > AT_REST_NORMAL_Z)
+                    })
+                }
+            };
+            match met {
+                Some((place, velocity, standing)) => {
                     particle.position = place;
                     particle.velocity = velocity;
                     particle.rotation_rate *= 1.0 - friction;
-                    // Whether it came down on something it can stand on.
-                    // The preview's one surface is level ground, so every
-                    // hit is one. `plane` is in the particles' own frame,
-                    // and for a local system turned off upright its z says
-                    // nothing about the ground's slope.
-                    particle.landed = true;
+                    // Whether it came down on something it can stand on
+                    // (the game's at-rest bit, 0x10).
+                    particle.landed = standing;
                     if !particle.colliding {
                         hits.push((particle.id, place, velocity));
                         particle.colliding = true;
@@ -208,14 +279,23 @@ impl ParticlePhysics {
         ]
     }
 
-    /// `c_particle_controller::update_particles_physics`.
-    pub(super) fn update(&self, particles: &mut [Particle], state: ParticleState, dt: f32) {
+    /// `c_particle_controller::update_particles_physics`: gravity takes
+    /// `global_gravity_get() · dt · scale` off `m_velocity.k`, the world's z
+    /// for a world system, which `down` is in the particles' space.
+    pub(super) fn update(
+        &self,
+        particles: &mut [Particle],
+        state: ParticleState,
+        dt: f32,
+        down: [f32; 3],
+    ) {
         for particle in particles.iter_mut().filter(|particle| !particle.resting) {
             let state = particle.state(state);
             let read = |property: &Option<ParticleProperty>| {
                 property.as_ref().map(|property| property.scalar(&state))
             };
-            particle.velocity[2] -= read(&self.gravity).unwrap_or(1.0) * GRAVITY * dt;
+            let pull = read(&self.gravity).unwrap_or(1.0) * GRAVITY * dt;
+            particle.velocity = std::array::from_fn(|axis| particle.velocity[axis] + down[axis] * pull);
             let air = (read(&self.air_friction).unwrap_or(1.0) * dt).clamp(0.0, 1.0);
             particle.velocity = particle.velocity.map(|axis| axis - air * axis);
             let spin = (read(&self.rotational_friction).unwrap_or(0.0) * dt).clamp(0.0, 1.0);

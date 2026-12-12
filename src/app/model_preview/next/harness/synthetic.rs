@@ -247,6 +247,93 @@ fn the_pipeline_cache_builds_on_workers_and_reports_failures() {
     assert!(refused.is_err(), "a zero-width texture passed validation");
 }
 
+/// LOAD-PERF A: a cache with a done hook calls it once per finished request
+/// (a built pipeline and a failed one alike), on the worker; control: a
+/// cache without one builds the same and calls nothing.
+#[test]
+fn the_pipeline_cache_calls_its_done_hook_per_request() {
+    use std::sync::mpsc;
+    let Some(gpu) = gpu_for("the_pipeline_cache_calls_its_done_hook_per_request") else { return };
+    let desc = || PipelineDesc {
+        label: "hook good".into(),
+        vertex: ShaderStageDesc::wgsl(FULLSCREEN_WGSL.to_owned() + "@fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }", "vs"),
+        fragment: Some(ShaderStageDesc::wgsl(FULLSCREEN_WGSL.to_owned() + "@fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }", "fs")),
+        color_formats: vec![Some(wgpu::TextureFormat::Rgba8Unorm)],
+        ..PipelineDesc::default()
+    };
+    let cache = PipelineCache::new(gpu, 2);
+    let (tx, rx) = mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+    cache.on_done(Arc::new(move || {
+        let _ = tx.lock().unwrap().send(());
+    }));
+    let _ = cache.get_or_request(&key(11, PassState::opaque()), desc);
+    let _ = cache.get_or_request(&key(12, PassState::opaque()), || panic!("the build closure fails"));
+    // Asked again while known: no new request, no new call.
+    let _ = cache.get_or_request(&key(11, PassState::opaque()), desc);
+    for _ in 0..2 {
+        rx.recv_timeout(std::time::Duration::from_secs(60)).expect("the hook is called per finished request");
+    }
+    assert!(rx.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "one call per request, not more");
+    assert!(matches!(cache.peek(&key(11, PassState::opaque())), Some(PipelineState::Ready(_))));
+
+    // Control: without a hook the same request builds the same way.
+    let plain = PipelineCache::new(gpu, 2);
+    assert!(matches!(plain.get_blocking(&key(11, PassState::opaque()), desc), PipelineState::Ready(_)));
+}
+
+/// LOAD-PERF B: on one busy worker, a request asked `get_or_request_first`
+/// is built before the plain requests queued ahead of it, and each builds
+/// what it would have; control: asked plainly, requests build in the order
+/// asked.
+#[test]
+fn first_requests_build_before_the_rest() {
+    use std::sync::mpsc;
+    let Some(gpu) = gpu_for("first_requests_build_before_the_rest") else { return };
+    let order = |first: bool| -> Vec<&'static str> {
+        let cache = PipelineCache::new(gpu, 1);
+        let built = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let desc = |name: &'static str, built: &Arc<std::sync::Mutex<Vec<&'static str>>>| {
+            let built = Arc::clone(built);
+            move || {
+                built.lock().unwrap().push(name);
+                PipelineDesc {
+                    label: name.into(),
+                    vertex: ShaderStageDesc::wgsl(FULLSCREEN_WGSL.to_owned() + "@fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }", "vs"),
+                    fragment: Some(ShaderStageDesc::wgsl(FULLSCREEN_WGSL.to_owned() + "@fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }", "fs")),
+                    color_formats: vec![Some(wgpu::TextureFormat::Rgba8Unorm)],
+                    ..PipelineDesc::default()
+                }
+            }
+        };
+        // The worker holds the first job until the rest are queued.
+        let (release, gate) = mpsc::channel::<()>();
+        let gate = std::sync::Mutex::new(gate);
+        let gated = desc("busy", &built);
+        let _ = cache.get_or_request(&key(21, PassState::opaque()), move || {
+            let _ = gate.lock().unwrap().recv();
+            gated()
+        });
+        let _ = cache.get_or_request(&key(22, PassState::opaque()), desc("draw a", &built));
+        let _ = cache.get_or_request(&key(23, PassState::opaque()), desc("draw b", &built));
+        let post = desc("post", &built);
+        let _ = if first {
+            cache.get_or_request_first(&key(24, PassState::opaque()), post)
+        } else {
+            cache.get_or_request(&key(24, PassState::opaque()), post)
+        };
+        release.send(()).unwrap();
+        cache.wait_idle();
+        for id in 21..=24 {
+            assert!(matches!(cache.peek(&key(id, PassState::opaque())), Some(PipelineState::Ready(_))), "request {id}");
+        }
+        let order = built.lock().unwrap().clone();
+        order
+    };
+    assert_eq!(order(true), ["busy", "post", "draw a", "draw b"]);
+    assert_eq!(order(false), ["busy", "draw a", "draw b", "post"], "control: the order asked");
+}
+
 /// The pool keeps three sizes, dropping the least recently used.
 #[test]
 fn the_target_pool_keeps_three_sizes() {

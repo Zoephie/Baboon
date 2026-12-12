@@ -33,7 +33,7 @@
 //!   `rasterizer\default_2d` where it has none.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use blam_sim::geometry::geometry_definitions::LevelMesh;
 use blam_sim::objects::object_lights_halo2::Halo2RenderLighting;
@@ -161,18 +161,33 @@ pub fn structure_vertex_bytes(mesh: &LevelMesh, bucket: Option<(&PerVertexBlock,
 
 /// A level model's vertices (a sky's): the preview's vertex in its default
 /// pose, bound to node 0 (the draw's placement), no lightmap data.
-pub(crate) fn model_vertex_bytes(vertices: &[RenderModelPreviewVertex]) -> Vec<u8> {
+///
+/// `prt` (F16 H2-MAT): the model's PRT cluster and four weights per vertex
+/// (`H2Prt::vertices`, parallel to `vertices`), packed into the world-lightmap
+/// slots an object's stages never read, as `level_resolve::level_prt_stage`
+/// reads them back: `lightmap` = (cluster, weight 0), `incident` = weights
+/// 1..3. A vertex past the PRT's own reads zero.
+///
+/// `lit` (F16 H2-MAT): a per-vertex scenery's bucket colour and incident
+/// direction per vertex, in the slots the per-vertex lightmap stage reads
+/// (`incident`, `color`); it takes the place of the PRT packing.
+pub(crate) fn model_vertex_bytes(vertices: &[RenderModelPreviewVertex], prt: Option<&[[f32; 5]]>, lit: Option<&[([f32; 3], [f32; 3])]>) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(vertices.len() * H2_LEVEL_STRIDE as usize);
-    for v in vertices {
+    for (at, v) in vertices.iter().enumerate() {
+        let [cluster, w0, w1, w2, w3] = prt.and_then(|p| p.get(at)).copied().unwrap_or([0.0; 5]);
+        let (lightmap, incident, color) = match lit.and_then(|l| l.get(at)) {
+            Some((color, incident)) => ([0.0; 2], *incident, *color),
+            None => ([cluster, w0], [w1, w2, w3], [0.0; 3]),
+        };
         LevelVertexRecord {
             position: v.position,
             normal: v.normal,
             texcoord: v.texcoord,
             tangent: v.tangent,
             binormal: v.binormal,
-            lightmap: [0.0; 2],
-            incident: [0.0; 3],
-            color: [0.0; 3],
+            lightmap,
+            incident,
+            color,
         }
         .write(&mut bytes);
     }
@@ -257,6 +272,9 @@ pub fn object_extern_value(name: &str, record: Option<&Halo2RenderLighting>, spe
 #[derive(Debug, Clone, Default)]
 pub struct H2FogView {
     pub rows: [[f32; 4]; 4],
+    /// The vertex fog's c12, c13, c14, c15 ([`particle_fog`]'s rows), which
+    /// the `transparent_generic*` stages read as `u_h2_fog`.
+    pub vertex: [[f32; 4]; 4],
     pub fog: Halo2RenderFog,
 }
 
@@ -285,6 +303,43 @@ pub fn fog_rows(fog: &Halo2RenderFog, camera: [f32; 3], forward: [f32; 3]) -> [[
         [forward[0] / dmax, forward[1] / dmax, forward[2] / dmax, -(planar.min_distance + ef) / dmax],
         [-n.i / hmax, -n.j / hmax, -n.k / hmax, n.d / hmax],
     ]
+}
+
+/// The particle fog's vertex constants for `fog` seen from `camera` along
+/// `forward` (`rasterizer_fog_set_vertex_constants` M `0x934BA0`, F16
+/// H2-FOG): c12 and c14 and c13 as [`fog_rows`] gives them, and c15 =
+/// (clamp01(−eye distance / opaque depth), 0, atmospheric max density,
+/// planar max density), the opaque depth floored at 1e-4 as the game does.
+pub fn particle_fog(fog: &Halo2RenderFog, camera: [f32; 3], forward: [f32; 3]) -> crate::app::model_preview::next::effects::shader::H2ParticleFog {
+    let [c12, _, c14, c13] = fog_rows(fog, camera, forward);
+    let eye = (-fog.planar.eye_distance / fog.planar.max_depth.max(1e-4)).clamp(0.0, 1.0);
+    let c15 = [eye, 0.0, fog.atmospheric.max_density, fog.planar.max_density];
+    crate::app::model_preview::next::effects::shader::H2ParticleFog { rows: [c12, c13, c14, c15] }
+}
+
+/// The vertex fog's rows every pass reads (`u_h2_fog`, the
+/// `transparent_generic*` stages' c12..c15 → `oD1`), skies included: the
+/// constants are set once per window (`rasterizer_window_begin_set` M
+/// `0x910670` → `rasterizer_fog_set_vertex_constants`), `render_sky` (M
+/// `0x6BC5E0`) and `rasterizer_sky_draw` set none of c12..c15, and the
+/// sky's vertices are in the world (`render_sky_build_matrices` M
+/// `0x6BC990`: scale, rotation and the camera × movement, our
+/// [`sky_transform`]).
+pub fn vertex_fog(fog: &H2FogView) -> Vec<f32> {
+    fog.vertex.as_flattened().to_vec()
+}
+
+/// A particle system's c15 (`sub_936850` M `0x936850`, around each `part
+/// system` draw in `sub_5DFC30` / `sub_5E0280`): a system whose cluster is
+/// not in the view's planar fog (`structure_cluster_in_planar_fog`) draws
+/// with c15.w, the planar max density, 0 (no planar fog; the atmospheric
+/// term stays).
+pub fn particle_fog_in_cluster(fog: crate::app::model_preview::next::effects::shader::H2ParticleFog, in_planar_fog: bool) -> crate::app::model_preview::next::effects::shader::H2ParticleFog {
+    let mut rows = fog.rows;
+    if !in_planar_fog {
+        rows[3][3] = 0.0;
+    }
+    crate::app::model_preview::next::effects::shader::H2ParticleFog { rows }
 }
 
 /// A `FOG …` extern's value for `fog` (3-h2-carryover §2.3's table: the
@@ -337,10 +392,14 @@ pub fn engine_bank(view: &View, bones: &[[f32; 4]; 3], rows: &[[f32; 4]; crate::
     for (r, slot) in bank.iter_mut().take(4).enumerate() {
         *slot = [vp[0][r], vp[1][r], vp[2][r], vp[3][r]];
     }
-    bank[4] = [0.0, 0.0, 0.0, 1.0];
-    bank[5] = [0.0, 0.0, 0.0, 0.5];
+    // `sub_9108A0` (M 0x9108A0), the window's constants: c4..c6 the
+    // view-to-world axes (`render_cameras.cpp` M 0x6A63B0: right, up and
+    // −forward) with w 1, ½ and 2; c7 the eye with w 768 (F16 H2-MAT).
+    let (right, up, _) = view_axes(view);
+    bank[4] = [right[0], right[1], right[2], 1.0];
+    bank[5] = [up[0], up[1], up[2], 0.5];
     bank[6] = [back[0], back[1], back[2], DX9_REFLECTION_SCALE];
-    bank[7] = [view.position[0], view.position[1], view.position[2], 1.0];
+    bank[7] = [view.position[0], view.position[1], view.position[2], 768.0];
     for (n, row) in rows.iter().enumerate() {
         bank[18 + n] = *row;
     }
@@ -417,6 +476,18 @@ pub struct H2InstanceData {
     pub object: Option<Arc<H2ObjectState>>,
     /// A dynamic light's receiver (W9d): the light its light passes draw.
     pub light: Option<H2DrawLight>,
+    /// A PRT model's lighting (F16 H2-MAT): `None` for anything else.
+    pub prt: Option<Arc<H2PrtLighting>>,
+}
+
+/// What a PRT object's `sh prt` passes read (F16 H2-MAT,
+/// `prt_build_cluster_constants` M `0x6CB6E0`, `prt_setup_draw` M
+/// `0x6CC030`): its clusters projected from the level probe at its origin
+/// (rotated into the model's frame), and that probe's `bump direction`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct H2PrtLighting {
+    pub clusters: Vec<[f32; 4]>,
+    pub light: [f32; 3],
 }
 
 /// What a dynamic light hands its passes (W9d, `rasterizer_light_begin` M
@@ -496,7 +567,7 @@ impl H2ObjectState {
 }
 
 /// Every instance's data, set once the scene is built.
-pub type H2Instances = Arc<OnceLock<HashMap<u32, H2InstanceData>>>;
+pub type H2Instances = Arc<std::sync::RwLock<Arc<HashMap<u32, H2InstanceData>>>>;
 
 /// One resolved level pass as a material (module doc).
 pub struct H2LevelPassMaterial {
@@ -509,6 +580,9 @@ pub struct H2LevelPassMaterial {
     lightmap_place: Option<usize>,
     blend_constant: Option<[f64; 4]>,
     object_externs: Vec<(u32, usize, String)>,
+    /// Constants the pixel stage names by their own name (F16 H2-MAT,
+    /// `H2LevelPass::named`), filled from their register.
+    named: Vec<(String, u32)>,
     specular_brightness: f32,
     placement: H2Placement,
     /// The shader's transparent sort layer (`H2LevelShader::sort_layer`).
@@ -524,6 +598,9 @@ pub struct H2LevelPassMaterial {
     /// A light layer's pass reads the light's specular colour (layer 13)
     /// rather than its diffuse one (W9d).
     specular_light: bool,
+    /// The pass's `bitmap index` flipbooks (`H2LevelFlipbook`): where in
+    /// [`Self::textures`] each binds, its images, and its animation.
+    flipbooks: Vec<(usize, Vec<MaterialTexture>, crate::app::model_preview::h2::shader::level_resolve::IndexAnimation)>,
 }
 
 impl H2LevelPassMaterial {
@@ -578,6 +655,17 @@ impl H2LevelPassMaterial {
                 textures[at] = texture.clone();
             }
         }
+        let flipbooks = level_pass
+            .flipbooks
+            .iter()
+            .filter_map(|flipbook| {
+                let name = format!("s{}", flipbook.slot);
+                let at = stages.interface.textures.iter().position(|binding| binding.name == name)?;
+                let kind = stages.interface.textures[at].kind;
+                let frames = flipbook.frames.iter().map(|(image, mips)| super::materials::flipbook_texture(image, mips.as_ref(), kind)).collect();
+                Some((at, frames, flipbook.animation.clone()))
+            })
+            .collect();
         let lightmap_place = level_pass.lightmap_slot.and_then(|slot| {
             let name = format!("s{slot}");
             stages.interface.textures.iter().position(|binding| binding.name == name)
@@ -591,6 +679,7 @@ impl H2LevelPassMaterial {
             lightmap_place,
             blend_constant,
             object_externs: level_pass.object_externs.clone(),
+            named: level_pass.named.clone(),
             specular_brightness,
             placement,
             sort_layer,
@@ -599,7 +688,18 @@ impl H2LevelPassMaterial {
             default_lightmap,
             fog,
             specular_light: level_pass.layer == crate::app::model_preview::dx9::passes::Dx9Layer::LightSpecular,
+            flipbooks,
         })
+    }
+
+    /// `textures` with each flipbook's binding set to its image at `time`
+    /// (the scene clock: held when the view does not animate).
+    pub(in crate::app::model_preview) fn bind_flipbooks(&self, textures: &mut [MaterialTexture], time: f32) {
+        for (at, frames, animation) in &self.flipbooks {
+            if let (Some(slot), Some(frame)) = (textures.get_mut(*at), frames.get(animation.frame_at(time, frames.len()))) {
+                *slot = frame.clone();
+            }
+        }
     }
 
     pub fn entry(&self) -> EntryName {
@@ -611,8 +711,9 @@ impl H2LevelPassMaterial {
         self.lightmap_place.is_some()
     }
 
-    fn data(&self, instance: u32) -> Option<&H2InstanceData> {
-        self.instances.get().and_then(|all| all.get(&instance))
+    /// The level's instance table as it stands (a patch replaces it, P3-C).
+    fn table(&self) -> Arc<HashMap<u32, H2InstanceData>> {
+        Arc::clone(&self.instances.read().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// The draw's placement (module doc).
@@ -699,13 +800,22 @@ impl H2LevelPassMaterial {
                 "u_light_indirect" => indirect.to_vec(),
                 "zwriteout" => vec![1.0; 4],
                 "u_fog_rows" => fog.as_ref()?.rows.as_flattened().to_vec(),
+                "u_h2_fog" => vertex_fog(fog.as_ref()?),
                 "u_light_position" => data?.light?.position.to_vec(),
                 "u_light_falloff" => vec![0.5 / data?.light?.radius],
+                // F16 H2-MAT: a PRT object's clusters lit at its probe and
+                // the probe's bump direction (`prt_setup_draw` M `0x6CC030`:
+                // c70.. and c68).
+                "u_prt" => data?.prt.as_ref()?.clusters.as_flattened().to_vec(),
+                "u_prt_light" => data?.prt.as_ref()?.light.to_vec(),
                 "c" => engine_bank(view, &bones, &rows, back).as_flattened().to_vec(),
                 _ if name == DEPTH_BIAS_MEMBER => vec![self.pass.depth_bias],
                 _ if name == PIN_FAR_MEMBER => vec![pin],
                 _ => {
-                    let register = name.strip_prefix('c')?.parse::<u32>().ok()?;
+                    let register = match name.strip_prefix('c').and_then(|r| r.parse::<u32>().ok()) {
+                        Some(register) => register,
+                        None => self.named.iter().find(|(known, _)| known == name)?.1,
+                    };
                     constants.get(&register)?.to_vec()
                 }
             })
@@ -741,8 +851,9 @@ impl MaterialPasses for H2LevelPassMaterial {
             return Vec::new();
         }
         let mut textures = self.textures.clone();
+        self.bind_flipbooks(&mut textures, draw.scene.constants.view.time);
         if let Some(slot) = self.lightmap_place.and_then(|at| textures.get_mut(at)) {
-            *slot = self.data(draw.instance).and_then(|d| d.lightmap.clone()).unwrap_or_else(|| self.default_lightmap.clone());
+            *slot = self.table().get(&draw.instance).and_then(|d| d.lightmap.clone()).unwrap_or_else(|| self.default_lightmap.clone());
         }
         textures
     }
@@ -752,7 +863,8 @@ impl MaterialPasses for H2LevelPassMaterial {
             return Vec::new();
         }
         let transform = self.placement_of(draw);
-        self.block_for(draw.view, &transform, draw.scene.constants.view.time, self.data(draw.instance))
+        let table = self.table();
+        self.block_for(draw.view, &transform, draw.scene.constants.view.time, table.get(&draw.instance))
     }
 
     fn uniforms(&self, entry: EntryName) -> Vec<u8> {
@@ -783,6 +895,59 @@ mod tests {
 
     fn float(bytes: &[u8], at: usize) -> f32 {
         f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+    }
+
+    /// F16 H2-FOG: the vertex fog constants are the game's c12..c15
+    /// (`rasterizer_fog_set_vertex_constants` M `0x934BA0`): c12 the
+    /// atmospheric row, c13 the depth below the plane, c14 the planar
+    /// distance, c15 (clamp01(−eye distance / opaque depth), 0, the two
+    /// densities). Every level pass reads them, skies too; a particle
+    /// system out of the planar fog's clusters takes c15.w 0.
+    #[test]
+    fn the_vertex_fog_takes_the_windows_constants() {
+        use blam_sim::scenario::scenario_fog_halo2::{FogLayer, PlanarView};
+        use blam_tags::math::RealPlane3d;
+        let fog = Halo2RenderFog {
+            atmospheric: FogLayer { color: [1.0; 3], max_density: 0.5, start: 2.0, opaque: 12.0 },
+            planar: PlanarView { plane: RealPlane3d { i: 0.0, j: 0.0, k: 1.0, d: -2.0 }, max_density: 1.0, max_depth: 18.0, max_distance: 0.0, eye_distance: -0.9, ..PlanarView::default() },
+            ..Halo2RenderFog::default()
+        };
+        let (camera, forward) = ([0.0, 0.0, -2.9], [0.0, 0.0, -1.0]);
+        let rows = particle_fog(&fog, camera, forward).rows;
+        let at = |row: [f32; 4], p: [f32; 3]| row[0] * p[0] + row[1] * p[1] + row[2] * p[2] + row[3];
+        // c12: 12 ahead is the atmospheric's opaque distance (start 2).
+        assert!((at(rows[0], [0.0, 0.0, -14.9]) - 1.0).abs() < 1e-4);
+        // c13: 9 below the plane (z = −11) is half the opaque depth.
+        assert!((at(rows[1], [0.0, 0.0, -11.0]) - 0.5).abs() < 1e-4);
+        // c14: opaque distance 0 is floored at 1e-4, past 1 a unit ahead.
+        assert!(at(rows[2], [0.0, 0.0, -3.9]) > 1.0);
+        assert!((rows[3][0] - 0.05).abs() < 1e-6 && rows[3][1..] == [0.0, 0.5, 1.0], "c15 {:?}", rows[3]);
+        let view = H2FogView { vertex: rows, ..H2FogView::default() };
+        assert_eq!(vertex_fog(&view), rows.as_flattened().to_vec());
+        // A particle system out of the planar fog's clusters: c15.w 0, the
+        // rest kept; in it (control), unchanged.
+        let fog = crate::app::model_preview::next::effects::shader::H2ParticleFog { rows };
+        assert_eq!(particle_fog_in_cluster(fog, true), fog);
+        let out = particle_fog_in_cluster(fog, false);
+        assert_eq!(out.rows[3], [rows[3][0], 0.0, 0.5, 0.0]);
+        assert_eq!(out.rows[..3], rows[..3]);
+        // Below the plane, out of the fog's clusters: no planar term.
+        assert!(out.transmission([0.0, 0.0, -11.0]) > fog.transmission([0.0, 0.0, -11.0]));
+    }
+
+    /// `transparent_generic_default`, `_reflection` and `_offset` (and the
+    /// skies' copies) write the vertex fog to `oD1`; the stages' text does
+    /// too, and a lightmap stage (control) does not.
+    #[test]
+    fn transparent_generic_stages_write_the_vertex_fog() {
+        use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+        for stage in [Dx9VertexStage::Default, Dx9VertexStage::Reflection, Dx9VertexStage::Offset] {
+            assert!(stage.source("#version 330 core").contains("v_color1 = vec4(h2_vertex_fog(position));"), "{stage:?}");
+        }
+        assert!(!Dx9VertexStage::Lightmap.source("#version 330 core").contains("v_color1 = vec4(h2_vertex_fog"), "control");
+        for path in ["transparent_generic_default_sky", "transparent_generic_reflection", "transparent_generic_offset"] {
+            assert!(Dx9VertexStage::from_path(path).is_some_and(|s| matches!(s, Dx9VertexStage::Default | Dx9VertexStage::Reflection | Dx9VertexStage::Offset)));
+        }
     }
 
     /// The layout's offsets are the records' and the stride is what the
@@ -903,6 +1068,12 @@ mod tests {
         assert_eq!((bank[50][3], bank[52][3], bank[20]), (5.0, 7.0, [9.0; 4]));
         assert_eq!(bank.len(), 208);
         assert_ne!(engine_bank(&View::default(), &bones, &rows, [0.0; 3])[0], bank[0]);
+        // F16 H2-MAT: c4/c5 the view's right and up (w 1 and ½), c6.w 2,
+        // c7.w 768, as M 0x9108A0 uploads them.
+        let (right, up, _) = view_axes(&view);
+        assert_eq!(bank[4], [right[0], right[1], right[2], 1.0]);
+        assert_eq!(bank[5], [up[0], up[1], up[2], 0.5]);
+        assert_eq!((bank[6][3], bank[7][3]), (2.0, 768.0));
     }
 
     /// The back axis faces the viewer; right is forward × up.

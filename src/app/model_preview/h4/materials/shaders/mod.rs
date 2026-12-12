@@ -17,7 +17,7 @@ use crate::app::model_preview::gen3::shaders::Gen3Pass;
 use crate::app::model_preview::gen3::shield::{DepthDecode, rewire_depth_decode};
 use crate::core::hlsl::emit::{Stage, TranslateOptions, Translated, translate};
 use crate::core::hlsl::parse::{Program, parse};
-use crate::core::hlsl::pre::{Lines, Preprocessor, Token};
+use crate::core::hlsl::pre::{Preprocessor, Token};
 
 /// Where an `#include` falls back to when the including file's own folder
 /// doesn't hold it.
@@ -101,7 +101,9 @@ impl H4ShaderSource {
         let mut include = |name: &str, includer: &str| {
             let includer = if includer.is_empty() { &main } else { includer };
             let (path, text) = self.resolve(name, includer)?;
-            Some((path, Arc::new(Lines::of(&text))))
+            // Every `material_shader` embeds its own copy of the shared
+            // includes: split once a load by their text (LOAD-PERF C).
+            Some((path, crate::app::model_preview::common::program_memo::memo_lines(&text)))
         };
         Preprocessor::new(defines, &mut include).run(&text)
     }
@@ -211,6 +213,16 @@ pub(crate) fn h4_explicit_path(
         .ok_or_else(|| format!("no {}", stage.field()))
 }
 
+/// The `material_shader` at `path` read and parsed with Halo 4's defines,
+/// once a level load for every reader on the load's thread (LOAD-PERF C:
+/// the object resolve and the wgpu passes parsed each shader apart). The
+/// error is [`H4ShaderSource::read`]'s or the parse's, as before.
+pub(crate) fn h4_parsed(reader: &TagReader, path: &str) -> Result<std::sync::Arc<Program>, String> {
+    use crate::app::model_preview::common::program_memo::memo_program;
+    let key = reader.source.loose_root().map(|root| format!("h4|{}|{path}", root.display()));
+    memo_program(key, || H4ShaderSource::read(reader, path)?.program(&H4_DEFINES))
+}
+
 /// The `material_shader` at `path`, parsed with Halo 4's defines: once a
 /// load, a failure too, in the load's caches
 /// ([`TagReader::with_resolve_caches`]), so explicit shaders the light,
@@ -220,10 +232,7 @@ pub(crate) fn h4_program(reader: &TagReader, path: &str) -> Result<std::sync::Ar
     if let Some(known) = reader.with_resolve_caches(|caches| caches.h4.programs.get(path).cloned()) {
         return known.map_err(|error| error.to_string());
     }
-    let program = H4ShaderSource::read(reader, path)
-        .and_then(|source| source.program(&H4_DEFINES))
-        .map(std::sync::Arc::new)
-        .map_err(std::sync::Arc::<str>::from);
+    let program = h4_parsed(reader, path).map_err(std::sync::Arc::<str>::from);
     reader.with_resolve_caches(|caches| caches.h4.programs.insert(path.to_owned(), program.clone()));
     program.map_err(|error| error.to_string())
 }

@@ -307,7 +307,7 @@ pub fn cone_quad(material: MaterialId, centre: [f32; 3], radius: f32) -> MeshDes
         vertices: Arc::from(bytes),
         // The strip (0 1 2) (1 2 3) as a list.
         indices: Arc::from([0u32, 1, 2, 2, 1, 3].as_slice()),
-        parts: vec![MeshPart { index_start: 0, index_count: 6, material, kind: PartKind::Transparent, sort: Some(SortPoint { position: centre }) }],
+        parts: vec![MeshPart { index_start: 0, index_count: 6, material, kind: PartKind::Transparent, sort: Some(SortPoint { position: centre, farther: 0.0 }) }],
         streams: Vec::new(),
         bounds: Aabb { min: [centre[0] - r, centre[1] - r, centre[2] - r], max: [centre[0] + r, centre[1] + r, centre[2] + r] },
     }

@@ -9,7 +9,8 @@
 //!   its games, and a `build` fn that appends lines, labels and pickable
 //!   markers to an [`OverlayOut`] from what an [`OverlayCx`] holds.
 //! - **Drawing.** The lines go through P1-C's overlay pass
-//!   (`stages::overlay`, depth tested with the see-through pass), so the
+//!   (`stages::overlay`, depth tested as Sapien's are; the see-through pass
+//!   only when the Layers card's toggle asks), so the
 //!   app and `level_shot` draw the same; the labels are egui text projected
 //!   from world space ([`labels`]); the markers join the click and band
 //!   candidates (`level::picking::pick_subject`, `editor::band_candidates`).
@@ -21,6 +22,7 @@
 //!   the hierarchy's hidden nodes; `dynamic` kinds every frame.
 
 pub mod labels; // P2-A
+pub mod occlusion;
 pub mod markers; // P2-A
 pub mod ai; // P2-B
 pub mod structure; // P2-C
@@ -158,7 +160,13 @@ pub struct OverlayState {
     pub on: BTreeMap<OverlayKey, bool>,
     /// Draw the labels.
     pub labels: bool,
-    /// Draw the overlays' hidden parts faint.
+    /// Draw the overlays' hidden parts faint. Off by default: Sapien's debug
+    /// geometry is depth tested with no see-through pass (Halo 2 Sapien's
+    /// `rasterizer_debug_begin` `0xA95B30`, reached from `render_debug_begin`
+    /// `0x7FB7F0` and per cached entry in `0x7FC3B0`, sets `ZENABLE` 1 and
+    /// `ZFUNC` `LESSEQUAL` for its opaque and its blended states alike). Its
+    /// strings at points (`0x7FC3B0` case 10) are 2D text, not depth tested,
+    /// as the labels here are.
     pub see_through: bool,
     /// The engine's creation options the level loads with: the game-mode
     /// filter (C8, P2-A), not-automatically-created objects (C2, P2-E).
@@ -169,7 +177,7 @@ pub struct OverlayState {
 
 impl Default for OverlayState {
     fn default() -> Self {
-        OverlayState { on: BTreeMap::new(), labels: true, see_through: true, creation: CreationOptions::default(), mission: None }
+        OverlayState { on: BTreeMap::new(), labels: true, see_through: false, creation: CreationOptions::default(), mission: None }
     }
 }
 
@@ -250,12 +258,15 @@ pub struct OverlayCx<'a> {
     pub view: &'a View,
     /// The world point under the pointer (dynamic kinds only).
     pub pointer: Option<[f32; 3]>,
+    /// The subject table re-read after an edit (P3-C's `LiveSync::subjects`);
+    /// `None`: the loaded level's.
+    pub subjects: Option<Arc<SubjectTable>>,
 }
 
 impl OverlayCx<'_> {
     /// The level's merged subject table (the loader reads it).
     pub fn subjects(&self) -> Option<&SubjectTable> {
-        self.loaded.subjects.as_deref()
+        self.subjects.as_deref().or(self.loaded.subjects.as_deref())
     }
 
     /// The table's elements of `id`, or none.
@@ -362,6 +373,9 @@ pub struct FrameOverlay {
 #[derive(Clone, Debug, PartialEq)]
 struct CacheKey {
     level: u64,
+    /// The subject table, held by address (`lights::Pinned`): a re-read
+    /// after an edit is a new one.
+    subjects: Option<lights::Pinned>,
     state: OverlayState,
     selection: Selection,
     hover: Option<SubjectRef>,
@@ -377,6 +391,7 @@ struct OverlayCache {
 
 /// The tab's overlay for this frame: the static kinds from the cache when
 /// nothing they read changed, the dynamic kinds built now.
+#[allow(clippy::too_many_arguments)]
 pub fn frame_overlay(
     ctx: &egui::Context,
     tab_key: &str,
@@ -385,12 +400,14 @@ pub fn frame_overlay(
     index: &PlacementIndex,
     editor: &EditorTabState,
     view: &View,
+    subjects: Option<Arc<SubjectTable>>,
 ) -> Arc<FrameOverlay> {
     let game = loaded.level.scenario.game;
     let state = with_overlay_state(ctx, tab_key, |state| state.clone());
     let hidden = with_tab_state::<HierarchyState, _>(ctx, tab_key, |state| state.hidden.clone());
     let pointer = with_viewport_state(ctx, tab_key, |state| state.pointer_world);
-    let key = CacheKey { level: loaded.id, state: state.clone(), selection: editor.selection.clone(), hover: editor.hover, hidden: hidden.clone() };
+    let subjects_at = subjects.as_ref().or(loaded.subjects.as_ref()).map(lights::Pinned::of);
+    let key = CacheKey { level: loaded.id, subjects: subjects_at, state: state.clone(), selection: editor.selection.clone(), hover: editor.hover, hidden: hidden.clone() };
     let cx = OverlayCx {
         ctx,
         tab_key,
@@ -404,6 +421,7 @@ pub fn frame_overlay(
         state: &state,
         view,
         pointer,
+        subjects,
     };
     let cached = with_tab_state::<OverlayCache, _>(ctx, tab_key, |cache| (cache.key.as_ref() == Some(&key)).then(|| Arc::clone(&cache.statics)));
     let statics = match cached {
@@ -707,6 +725,20 @@ mod tests {
         let only = OverlayState::only(&[starts.key]);
         assert!(only.is_on(starts));
         assert!(!only.is_on(flags), "control: a kind not named is off");
+    }
+
+    /// Sapien depth tests its debug geometry with no see-through pass, so
+    /// the default is depth tested; the toggle still turns the pass on
+    /// (the control: a frame built from a state with it on carries it).
+    #[test]
+    fn overlays_are_depth_tested_by_default_as_in_sapien() {
+        let state = OverlayState::default();
+        assert!(!state.see_through, "Sapien's default: depth tested only");
+        assert!(state.labels);
+        let frame = FrameOverlay { out: OverlayOut::default(), see_through: state.see_through, labels: true };
+        assert!(!compose(&frame, &OverlayInput::default()).see_through);
+        let on = FrameOverlay { see_through: true, ..frame };
+        assert!(compose(&on, &OverlayInput::default()).see_through, "control: the toggle's pass");
     }
 
     #[test]

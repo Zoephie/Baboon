@@ -722,3 +722,19 @@ fn reach_and_halo_4_objects_read_their_own_object_parts() {
     assert!(!gen3_object(RestGame::Reach, Plain, false).answers("jetpack_exhaust"));
     assert!(gen3_object(RestGame::Reach, Biped, false).answers("jetpack_exhaust"));
 }
+
+/// Reach's `weapon_compute_function_value` (reach_tag_test 0x140DEC1B0,
+/// string id 474, RH-FX): a weapon lying where it was placed is not
+/// `turned_on`, since only a weapon in a unit's inventory is, so a loose
+/// energy sword starts none of its `blade_effects` attachments (its light
+/// volumes, effect and light). Control: Halo 3's loose weapon is turned on
+/// (`weapon_compute_function_value`, Ares `items/weapons.cpp:1827`).
+#[test]
+fn a_loose_reach_weapon_is_not_turned_on() {
+    use halo3::Halo3Kind::*;
+    use halo3::RestGame;
+    let none = FunctionValues::new();
+    let (value, _) = gen3_object(RestGame::Reach, Weapon, false).at_rest("turned_on", &none, 2.0, 0);
+    assert_eq!(value, 0.0, "Reach: a loose weapon is off");
+    assert_eq!(gen3_object(RestGame::Halo3, Weapon, false).at_rest("turned_on", &none, 2.0, 0).0, 1.0, "control: Halo 3's is on");
+}

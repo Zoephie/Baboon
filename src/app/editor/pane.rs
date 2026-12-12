@@ -785,6 +785,7 @@ pub(in crate::app) fn draw_tag_body(
         // Read off the context above, while the document was at hand.
         string_list_help_requested: _,
         string_row_request: _,
+        labelled_steps,
     } = outputs;
     if model_setup_width != cx.model.prefs.model_setup_width {
         cx.edit_prefs(move |prefs| prefs.model_setup_width = model_setup_width);
@@ -884,6 +885,18 @@ pub(in crate::app) fn draw_tag_body(
         && ops.string_list_ops.iter().any(|op| matches!(op.edit, blam_tags::string_list::StringListEdit::Insert { .. })) {
         cx.send(SearchCommand::FindFilter(false));
     }
+    // The scenario tab's whole actions (P3-B), each its own labelled undo
+    // step, after the pane's own ops; refused if those changed the blocks.
+    let labelled: Vec<EditorCommand> = labelled_steps
+        .into_iter()
+        .map(|(label, ops)| EditorCommand::ApplyPopupOps {
+            opened_from: Some(kit_id),
+            opened_at: Some(layout_stamp),
+            tag_key: key.clone(),
+            label,
+            ops,
+        })
+        .collect();
     cx.send(EditorCommand::PaneDrawn(Box::new(PaneDrawn {
         kit: kit_id,
         key,
@@ -893,6 +906,9 @@ pub(in crate::app) fn draw_tag_body(
         bitmap_hover_requests,
         row_command,
     })));
+    for command in labelled {
+        cx.send(command);
+    }
     // Last, with the view free again: a model's Material Editor, in the room
     // its sidebar left, which draws its shader with this same function.
     draw_material_editor_section(cx, ui, pane, &window_inputs, view, editor);

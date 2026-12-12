@@ -19,5 +19,6 @@ mod events;
 pub(in crate::app::model_preview) use events::*;
 mod placement;
 pub(in crate::app::model_preview) use placement::*;
+mod rolls;
 #[cfg(test)]
 mod tests;

@@ -18,23 +18,60 @@ use crate::app::model_preview::common::view::ViewFrame;
 use crate::app::model_preview::effects::EffectOnsets;
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::scene::bounds::{IDENTITY_TRANSFORM, cross, length, max_axis_scale, normalize, transform_point, transform_vector};
-use crate::app::model_preview::particles::{ParticleCorner, ParticleDraw, ParticleField, ParticleSystem, SimFrame, SpriteShader};
+use crate::app::model_preview::next::scene::bounds::{IDENTITY_TRANSFORM, cross, length, max_axis_scale, normalize, transform_point, transform_vector, translation};
+use crate::app::model_preview::next::games::halo3::atmosphere::{AtmosphereConstants, compute_scattering};
+use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use crate::app::model_preview::particles::{FieldWorld, ParticleCorner, ParticleDraw, ParticleField, ParticleLook, ParticleSystem, particle_exposure, SimFrame, SpriteShader, lod_amount};
 
 /// The moment a still view holds, in seconds from the effects' start: past
 /// the GL preview's pre-roll, so looping systems are in flight, and the same
 /// for every load.
 pub const STILL_TIME: f32 = 2.0;
 
-/// Where a still sees each set from, off its place: a system's level of
-/// detail is nothing at its own place (`lod_amount`: at or inside `LOD in
-/// distance`, 0 when unset) and past `LOD out distance` (20 wu unset), and
-/// whole between `in + feather in` (1 wu unset) and `out − feather out`
-/// (15 wu unset). Five units up sits inside that band for unset LODs: a
-/// still shows each set whole, wherever the camera is. (A set that follows
+/// Where a still sees each set from, off its place, unless its systems'
+/// LOD bands want nearer ([`still_eye_for`]): a system's level of detail is
+/// nothing at its own place (`lod_amount`: at or inside `LOD in distance`, 0
+/// when unset) and past `LOD out distance` (20 wu unset), and whole between
+/// `in + feather in` (1 wu unset) and `out − feather out` (15 wu unset).
+/// Five units up sits inside that band for unset LODs. (A set that follows
 /// the camera, the weather, sits at the eye, where the engine's own reading
 /// is not traced: `[inferred]` whole.)
 pub const STILL_EYE_OFFSET: [f32; 3] = [0.0, 0.0, 5.0];
+
+/// How far up from its place a still sees `systems` from
+/// ([`STILL_EYE_OFFSET`]), so the still shows each whole: five units where
+/// every system is whole there, else the middle of where all their whole
+/// bands meet, else the middle of the one band that leaves the most detail
+/// in all (summed `lod_amount`). A system's emission stops at a level of
+/// detail of nothing (`with_lod`), so a system whose band ends short of
+/// five units (Halo 3 cyberdyne's lift sparks,
+/// `fx\particles\energy\spark_ember`: out 5, feather 3) would never start
+/// in a still seen from five units; the game, from the lift's floor, draws
+/// them.
+pub(in crate::app::model_preview) fn still_eye_for(systems: &[Arc<ParticleSystem>]) -> [f32; 3] {
+    let bands: Vec<[f32; 4]> = systems.iter().filter_map(|system| system.lod_band()).collect();
+    let whole = |[near, far, feather_in, feather_out]: [f32; 4]| (near + feather_in, far - feather_out);
+    let mut candidates = vec![STILL_EYE_OFFSET[2]];
+    if !bands.is_empty() {
+        let (low, high) = bands.iter().map(|&band| whole(band)).fold((f32::MIN, f32::MAX), |(a, b), (low, high)| (a.max(low), b.min(high)));
+        if low <= high {
+            candidates.push((low + high) * 0.5);
+        }
+        candidates.extend(bands.iter().map(|&band| {
+            let (low, high) = whole(band);
+            (low + high) * 0.5
+        }));
+    }
+    let detail = |distance: f32| bands.iter().map(|&band| lod_amount(Some(band), distance)).sum::<f32>();
+    let mut best = (STILL_EYE_OFFSET[2], detail(STILL_EYE_OFFSET[2]));
+    for distance in candidates.into_iter().skip(1).filter(|d| d.is_finite() && *d > 0.0) {
+        let amount = detail(distance);
+        if amount > best.1 + 1e-6 {
+            best = (distance, amount);
+        }
+    }
+    [0.0, 0.0, best.0]
+}
 
 /// The ten lighting constants of the default light probe
 /// (`c_geometry_sampler::m_default_lightprobe_sample` through
@@ -76,6 +113,44 @@ pub fn affine_inverse(m: &[f32; 12]) -> [f32; 12] {
     std::array::from_fn(|i| if i < 9 { rows[i % 3][i / 3] } else { -dot(rows[i - 9], t) })
 }
 
+/// The world's axes in the space `transform` places in the world
+/// ([`FieldWorld`]): its inverse's turn of each.
+pub(in crate::app::model_preview) fn field_world_of(transform: &[f32; 12]) -> FieldWorld {
+    if *transform == IDENTITY_TRANSFORM {
+        return FieldWorld::default();
+    }
+    let inverse = affine_inverse(transform);
+    FieldWorld::of_axes([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|axis| transform_vector(&inverse, axis)))
+}
+
+/// `particle_render.hlsl`'s `fog` `on`, for a corner in the world seen from
+/// `eye`: `compute_scattering(Camera_Position, position)`, then
+/// `m_color.xyz *= extinction` and `m_color_add += inscatter * v_exposure.x`
+/// (`exposure`). The vertex's lighting multiplies `m_color` afterwards, which
+/// the corner's colour already holds; a product is the same either way.
+pub(in crate::app::model_preview) fn fog_corner(atmosphere: &AtmosphereConstants, eye: [f32; 3], exposure: f32, corner: &mut ParticleCorner) {
+    let (extinction, inscatter) = compute_scattering(atmosphere, eye, corner.place);
+    for k in 0..3 {
+        corner.color[k] *= extinction[k];
+        corner.add[k] += inscatter[k] * exposure;
+    }
+}
+
+/// What a Halo 3 look's corners, built at the object preview's fixed
+/// exposure (`particle_exposure`), are scaled by to stand at the view's:
+/// `default_vs` multiplies by `V_ILLUM_EXPOSURE` under `additive` and
+/// `add_src_times_srcalpha` (`BLEND_MODE_SELF_ILLUM`), by `v_exposure.x`
+/// otherwise, and by nothing under `multiply`. Reach's, Halo 2's and
+/// unexposed looks keep theirs.
+pub(in crate::app::model_preview) fn view_exposure_scale(look: &ParticleLook, [exposure, illum]: [f32; 2]) -> f32 {
+    if !look.exposed || look.later_look || look.shader.blend == Gen3Blend::Multiply {
+        return 1.0;
+    }
+    let fixed = particle_exposure(look.shader.blend, look.exposed, look.later_look, 0.0);
+    let wanted = if matches!(look.shader.blend, Gen3Blend::Additive | Gen3Blend::AddSrcTimesSrcAlpha) { illum } else { exposure };
+    wanted / fixed
+}
+
 /// One system's quads this view: its index in the set, how far it sorts
 /// (`ParticleField::distance`, `add_element`'s sort bias included), and its
 /// triangle list in the world.
@@ -111,6 +186,9 @@ pub struct ParticleSet {
     pub stops: f32,
     /// Where particles land, in the systems' space (`particle_ground`).
     pub ground: f32,
+    /// A level's structure in the systems' space, which world systems'
+    /// colliders meet in place of `ground` (FX-AUDIT); none in the preview.
+    pub(in crate::app::model_preview) surface: Option<Arc<dyn crate::app::model_preview::particles::ParticleSurface>>,
     /// Each owner's function values (`function_values_of_object`); none at rest.
     pub values: HashMap<u8, FunctionValues>,
     /// The pose the systems' markers ride on, where there is one.
@@ -120,15 +198,35 @@ pub struct ParticleSet {
     /// Attached to the camera, as `effect_new_weather` attaches weather:
     /// placed at the eye each refresh.
     pub follows_camera: bool,
+    /// What a camera-attached set's `gpu occlusion` weather hides under
+    /// ([`super::weather::OcclusionMap`]); `None` shelters nothing.
+    pub shelter: Option<Arc<super::weather::WeatherShelter>>,
     /// Where [`Self::advance_still`] sees it from, off its place
-    /// ([`STILL_EYE_OFFSET`] unless its systems' LOD band says otherwise).
+    /// ([`still_eye_for`] its systems).
     pub still_eye: [f32; 3],
+    /// The view's atmosphere constants (`v_atmosphere_constant_*`), which a
+    /// system whose shader fogs (`SpriteShader::fog`) is drawn through;
+    /// none draws it unfogged.
+    pub atmosphere: Option<AtmosphereConstants>,
+    /// The view's `v_exposure.x` and `V_ILLUM_EXPOSURE` (`v_alt_exposure.y`)
+    /// from its camera fx, which Halo 3's particle vertices are exposed at
+    /// (`particle_render.hlsl`); none keeps the object preview's fixed
+    /// exposure the corners are built at.
+    pub exposure: Option<[f32; 2]>,
+    /// Reach's particle fog for the view (the fog table's LUT constants, fog
+    /// light and exposure), which its fogging looks' vertices take on the
+    /// card; none draws them unfogged.
+    pub reach_fog: Option<super::shader::ReachParticleFog>,
+    /// Halo 2's particle fog for the view (c12..c15), which every look's
+    /// alpha takes on the card; none draws them unfogged.
+    pub h2_fog: Option<super::shader::H2ParticleFog>,
     time: f32,
 }
 
 impl ParticleSet {
     /// `systems` placed by `transform`, not yet run.
     pub(in crate::app::model_preview) fn new(name: String, systems: Vec<Arc<ParticleSystem>>, transform: [f32; 12]) -> Self {
+        let still_eye = still_eye_for(&systems);
         Self {
             name,
             systems,
@@ -139,11 +237,17 @@ impl ParticleSet {
             lighting: [[0.0; 4]; 10],
             stops: 0.0,
             ground: 0.0,
+            surface: None,
             values: HashMap::new(),
             bones: None,
             load: 0,
             follows_camera: false,
-            still_eye: STILL_EYE_OFFSET,
+            shelter: None,
+            still_eye,
+            atmosphere: None,
+            exposure: None,
+            reach_fog: None,
+            h2_fog: None,
             time: 0.0,
         }
     }
@@ -165,6 +269,11 @@ impl ParticleSet {
 
     /// Whether system `index` draws through a material of its own (Halo 4's
     /// particle materials), which this renderer's quads do not.
+    /// The `index`-th system.
+    pub(in crate::app::model_preview) fn system(&self, index: usize) -> &ParticleSystem {
+        &self.systems[index]
+    }
+
     pub fn own_material(&self, index: usize) -> bool {
         self.systems.get(index).is_some_and(|system| system.look.material.is_some())
     }
@@ -180,6 +289,58 @@ impl ParticleSet {
     /// The time it was last run to.
     pub fn time(&self) -> f32 {
         self.time
+    }
+
+    /// How many particles system `index` holds.
+    pub fn particle_count(&self, index: usize) -> usize {
+        self.field.particle_count(index)
+    }
+
+    /// A camera-attached set (`follows_camera`, the weather) brought to
+    /// `view`: its space moved to the eye with every world system's
+    /// particles left where they were in the world, then each weather
+    /// system's wrapped into its tile around the view
+    /// ([`super::weather::WeatherTile`]). The game wraps on every update
+    /// from the camera of that frame; here on every new view, which is the
+    /// same picture for a view that holds still, and turning or moving
+    /// carries only the flakes the box leaves.
+    pub fn follow_camera(&mut self, view: &View) {
+        use super::weather::{OcclusionMap, TileLens, WeatherTile};
+        let frame = view_frame_of(view);
+        let from = self.origin();
+        let shift: [f32; 3] = std::array::from_fn(|k| from[k] - frame.eye[k]);
+        self.transform = translation(frame.eye);
+        let lens = TileLens::of(view);
+        let systems = &self.systems;
+        for (index, system) in systems.iter().enumerate() {
+            let tile = system.weather_tile().map(|band| WeatherTile::new([0.0; 3], frame.forward, frame.up, band, lens));
+            if tile.is_none() && shift == [0.0; 3] {
+                continue;
+            }
+            // Only a world system's particles stand in the world.
+            if !system.is_world() {
+                continue;
+            }
+            self.field.move_particles(index, |p| {
+                let moved = std::array::from_fn(|k| p[k] + shift[k]);
+                tile.map_or(moved, |tile| tile.wrap(moved))
+            });
+        }
+        // `update_particle_state_collision`, after the tiling: each
+        // occluding weather system's particles hidden under the map around
+        // the camera, whose box is as wide as the widest of them wants.
+        let Some(shelter) = self.shelter.as_deref() else { return };
+        let occluding: Vec<(usize, f32)> = systems
+            .iter()
+            .enumerate()
+            .filter(|(_, system)| system.weather_occluded() && system.is_world())
+            .filter_map(|(index, system)| system.weather_tile().map(|[_, far]| (index, far)))
+            .collect();
+        let Some(widest) = occluding.iter().map(|&(_, far)| far * 1.5).reduce(f32::max) else { return };
+        let mut map = OcclusionMap::new(shelter, frame.eye, widest);
+        for &(index, _) in &occluding {
+            self.field.shelter_particles(index, |p| map.sheltered(std::array::from_fn(|k| p[k] + frame.eye[k])));
+        }
     }
 
     /// Where its systems' space starts, in the world.
@@ -203,6 +364,10 @@ impl ParticleSet {
     /// a time before the last starts afresh.
     pub fn advance_to(&mut self, time: f32, eye: [f32; 3]) {
         let local = if self.transform == IDENTITY_TRANSFORM { eye } else { transform_point(&affine_inverse(&self.transform), eye) };
+        // The systems run in the placement's space; a world system's gravity
+        // and self-acceleration are the world's (`FieldWorld`).
+        self.field.world = field_world_of(&self.transform);
+        self.field.surface = self.surface.clone();
         let values = &self.values;
         let bones = self.bones.as_deref().map(Vec::as_slice);
         self.field.advance(&self.systems, |object| values.get(&object), &mut self.onsets, SimFrame { bones, eye: local, time, load: self.load }, self.ground);
@@ -271,6 +436,25 @@ impl ParticleSet {
                     place_corner(&self.transform, corner);
                 }
             }
+            let look = &system.look;
+            if let Some(exposure) = self.exposure {
+                let scale = view_exposure_scale(look, exposure);
+                if scale != 1.0 {
+                    for corner in &mut corners {
+                        corner.color[..3].iter_mut().for_each(|channel| *channel *= scale);
+                    }
+                }
+            }
+            if let Some(atmosphere) = self.atmosphere.as_ref().filter(|_| look.shader.fog) {
+                // `inscatter * v_exposure.x`, whatever the blend.
+                let exposure = match self.exposure {
+                    Some([exposure, _]) if look.exposed && !look.later_look => exposure,
+                    _ => particle_exposure(Gen3Blend::AlphaBlend, look.exposed, look.later_look, self.stops),
+                };
+                for corner in &mut corners {
+                    fog_corner(atmosphere, view.eye, exposure, corner);
+                }
+            }
             out.push(SystemQuads { system: index, distance, corners });
         }
         out
@@ -307,6 +491,72 @@ fn place_corner(transform: &[f32; 12], corner: &mut ParticleCorner) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Halo 3 look's corners, built at the object preview's fixed exposure,
+    /// stand at the view's in a level: an `add_src_times_srcalpha` spark at
+    /// `V_ILLUM_EXPOSURE`, an alpha-blended steam puff at `v_exposure.x`, a
+    /// multiply at neither. s3d_turf's metered view (about 3 stops, render
+    /// exposure 5.4) drew its particles eight times too dark against the
+    /// level, as grey streaks. Controls: an unexposed (Halo 2) look and a
+    /// Reach look keep theirs.
+    #[test]
+    fn halo3_particles_stand_at_the_views_exposure() {
+        use crate::app::model_preview::gen3::pipeline::H3_RENDER_EXPOSURE;
+        let look = |blend: Gen3Blend, exposed: bool, later: bool| ParticleLook {
+            exposed,
+            later_look: later,
+            shader: Arc::new(SpriteShader::plain(blend)),
+            ..ParticleLook::for_test()
+        };
+        let terms = [5.4, 2.7];
+        let spark = view_exposure_scale(&look(Gen3Blend::AddSrcTimesSrcAlpha, true, false), terms);
+        let steam = view_exposure_scale(&look(Gen3Blend::AlphaBlend, true, false), terms);
+        assert!((spark * H3_RENDER_EXPOSURE - 2.7).abs() < 1e-5, "the spark at V_ILLUM_EXPOSURE: {spark}");
+        assert!((steam * H3_RENDER_EXPOSURE - 5.4).abs() < 1e-5, "the steam at v_exposure.x: {steam}");
+        assert_eq!(view_exposure_scale(&look(Gen3Blend::Multiply, true, false), terms), 1.0, "a multiply is not exposed");
+        assert_eq!(view_exposure_scale(&look(Gen3Blend::AlphaBlend, false, false), terms), 1.0, "control: unexposed");
+        assert_eq!(view_exposure_scale(&look(Gen3Blend::AlphaBlend, true, true), terms), 1.0, "control: Reach's");
+    }
+
+    /// `fog` `on` (s3d_turf's steam and smoke): a corner twenty units off
+    /// in a haze is dimmed by the extinction and gains the in-scatter at the
+    /// exposure, the CPU `compute_scattering` the level's lit passes use;
+    /// with the atmosphere disabled (`disable_atmosphere`, constant 1's w
+    /// below 0) it is left as it was. Control for the sums: extinction and
+    /// in-scatter recomputed here directly.
+    #[test]
+    fn a_fogged_corner_dims_and_gains_the_inscatter() {
+        use crate::app::model_preview::next::games::halo3::atmosphere::{DISABLED, WeightedAtmosphere, atmosphere_constants};
+        let haze = atmosphere_constants(&WeightedAtmosphere {
+            enabled: true,
+            sun_intensity: [2.0, 1.8, 1.5],
+            sun_direction: [0.3, 0.2, -0.9],
+            max_fog_thickness: 500.0,
+            beta_m: [0.004, 0.004, 0.004],
+            beta_p: [0.002, 0.003, 0.005],
+            beta_m_angular: [0.001; 3],
+            beta_p_angular: [0.0005; 3],
+            heyey_greenstein: 0.2,
+            mie_height: 30.0,
+            rayleigh_height: 80.0,
+            ..WeightedAtmosphere::default()
+        });
+        let eye = [0.0, 0.0, 2.0];
+        let start = ParticleCorner { place: [20.0, 0.0, 3.0], color: [0.5, 0.6, 0.7, 0.4], ..ParticleCorner::default() };
+        let mut fogged = start;
+        fog_corner(&haze, eye, 0.75, &mut fogged);
+        let (extinction, inscatter) = compute_scattering(&haze, eye, start.place);
+        println!("extinction {extinction:?}, inscatter {inscatter:?}");
+        for k in 0..3 {
+            assert!(extinction[k] < 1.0 && inscatter[k] > 0.0, "the haze fogs channel {k}");
+            assert_eq!(fogged.color[k], start.color[k] * extinction[k]);
+            assert_eq!(fogged.add[k], inscatter[k] * 0.75);
+        }
+        assert_eq!(fogged.color[3], start.color[3], "alpha is not fogged");
+        let mut clear = start;
+        fog_corner(&DISABLED, eye, 0.75, &mut clear);
+        assert_eq!((clear.color, clear.add), (start.color, [0.0; 3]), "control: no atmosphere, no fog");
+    }
     use crate::app::model_preview::next::camera::FreeCamera;
     use crate::app::model_preview::next::scene::bounds::scale_translation;
     use blam_tags::math::RealPoint3d;
@@ -392,5 +642,374 @@ mod tests {
         assert!(close(corner.place, [4.0, 2.0, 3.0]));
         assert!(close(corner.lean[0], [3.0, 0.0, 0.0]));
         assert!(close(corner.normal, [0.0, 0.0, 1.0]));
+    }
+
+    /// A still sees a set from five units up while every system is whole
+    /// there; a system whose band ends short of five units brings the eye
+    /// into the bands' meeting (control: the same systems without that band
+    /// stay at five units).
+    #[test]
+    fn a_still_comes_in_for_a_short_lod_band() {
+        let system = |lod: Option<[f32; 4]>| Arc::new(ParticleSystem::for_test(0, "", Vec::new()).with_lod(lod));
+        let wide = system(Some([0.0, 20.0, 1.0, 10.0]));
+        let short = system(Some([0.0, 5.0, 1.0, 3.0]));
+        assert_eq!(still_eye_for(&[Arc::clone(&wide), system(None)]), STILL_EYE_OFFSET, "control: whole at five units");
+        let eye = still_eye_for(&[Arc::clone(&wide), Arc::clone(&short)]);
+        assert_eq!(eye, [0.0, 0.0, 1.5], "the middle of [1, 2]");
+        for band in [&wide, &short] {
+            assert_eq!(lod_amount(band.lod_band(), eye[2]), 1.0);
+        }
+        assert_eq!(lod_amount(short.lod_band(), STILL_EYE_OFFSET[2]), 0.0, "five units is past the short band");
+        // Bands that never meet: the eye goes where most detail is left.
+        let far = system(Some([10.0, 30.0, 1.0, 1.0]));
+        let eye = still_eye_for(&[Arc::clone(&short), Arc::clone(&far), system(Some([10.0, 40.0, 1.0, 1.0]))]);
+        assert!(eye[2] > 11.0, "two of three whole: {eye:?}");
+    }
+
+    /// F15-LIFT: Halo 3 cyberdyne's air lifts
+    /// (`levels\multi\cyberdyne\fx\airlift\airlift`) draw their rising sparks (system 1, `spark_ember`, LOD out 5
+    /// feather 3) in a still; control: the same set seen from five units up
+    /// starts none.
+    #[test]
+    fn cyberdyne_lift_sparks_start_in_a_still() {
+        use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use crate::core::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("levels/multi/cyberdyne/cyberdyne.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let level = level_load(&mut provider, "levels\\multi\\cyberdyne\\cyberdyne", None, &CreationOptions::default()).expect("cyberdyne loads");
+        let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
+        let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3);
+        let lifts: Vec<ParticleSet> = loader.sets(&level, STILL_TIME, None).into_iter().filter(|set| set.name.to_ascii_lowercase().contains("airlift")).collect();
+        assert_eq!(lifts.len(), 2, "two lifts; notes {:?}", loader.notes);
+        let sparks = |set: &mut ParticleSet| {
+            let origin = set.origin();
+            let eye = [origin[0] + 1.5, origin[1] + 0.8, origin[2] + 1.2];
+            let forward = normalize([origin[0] - eye[0], origin[1] - eye[1], origin[2] + 1.0 - eye[2]]);
+            let right = normalize(cross(forward, [0.0, 0.0, 1.0]));
+            let view = ViewFrame { eye, forward, right, up: cross(right, forward) };
+            set.quads(&view).into_iter().find(|quads| quads.system == 1).map_or(0, |quads| quads.corner_count())
+        };
+        for mut set in lifts {
+            println!("{}: still eye {:?}", set.name, set.still_eye);
+            assert!(set.still_eye[2] < 5.0, "{}: comes in for the sparks", set.name);
+            let ours = sparks(&mut set);
+            let mut control = ParticleSet::new(set.name.clone(), set.systems.clone(), set.transform);
+            control.load = set.load;
+            control.still_eye = STILL_EYE_OFFSET;
+            control.advance_still(STILL_TIME);
+            let theirs = sparks(&mut control);
+            println!("{}: spark corners {ours}, from five units {theirs}", set.name);
+            assert!(ours > 0, "{}: sparks drawn", set.name);
+            assert_eq!(theirs, 0, "{}: control, five units up starts none", set.name);
+        }
+    }
+
+    /// F15-LIFT, live: a cyberdyne lift set run frame by frame (the level
+    /// view's `advance_level`, Animate on) with the eye far (the spawn's
+    /// distance) for three seconds and then two units off for three starts
+    /// its sparks once the eye is near; control: near the whole time.
+    #[test]
+    fn cyberdyne_lift_sparks_start_when_the_live_eye_comes_near() {
+        use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use crate::core::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("levels/multi/cyberdyne/cyberdyne.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let level = level_load(&mut provider, "levels\\multi\\cyberdyne\\cyberdyne", None, &CreationOptions::default()).expect("cyberdyne loads");
+        let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
+        let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3);
+        let lift = loader.sets(&level, STILL_TIME, None).into_iter().find(|set| set.name.to_ascii_lowercase().contains("airlift")).expect("a lift");
+        let origin = lift.origin();
+        let near = [-15.63, 11.66, 0.04];
+        let far = [origin[0] + 40.0, origin[1], origin[2] + 5.0];
+        let sparks = |set: &mut ParticleSet| {
+            let forward = normalize([origin[0] - near[0], origin[1] - near[1], origin[2] + 1.0 - near[2]]);
+            let right = normalize(cross(forward, [0.0, 0.0, 1.0]));
+            let view = ViewFrame { eye: near, forward, right, up: cross(right, forward) };
+            set.quads(&view).into_iter().find(|quads| quads.system == 1).map_or(0, |quads| quads.corner_count())
+        };
+        let run = |first: [f32; 3]| {
+            let mut set = ParticleSet::new(lift.name.clone(), lift.systems.clone(), lift.transform);
+            set.load = lift.load;
+            set.advance_still(STILL_TIME);
+            let mut counts = Vec::new();
+            for frame in 1..=360 {
+                let eye = if frame <= 180 { first } else { near };
+                set.advance_to(STILL_TIME + frame as f32 / 60.0, eye);
+                if frame == 180 || frame == 360 {
+                    counts.push(sparks(&mut set));
+                }
+            }
+            counts
+        };
+        let ours = run(far);
+        let control = run(near);
+        println!("far then near: {ours:?}; near throughout: {control:?}");
+        assert!(control[0] > 0 && control[1] > 0, "control: near, sparks throughout");
+        assert!(ours[1] > 0, "sparks once the eye comes near");
+    }
+
+    /// A still is the same every time: riverworld's sets, made twice by the
+    /// loader and each asked for its quads twice from the spawn looking up
+    /// (`riverworld_sky_and_objects_toggle_off`'s camera), give the same
+    /// corners. Prints the sets [`still_eye_for`] brings in from five units.
+    #[test]
+    fn riverworld_stills_are_the_same_every_time() {
+        use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
+        use crate::app::model_preview::next::level::halo3_compose::HALO3_EFFECT_OBJECTS;
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use crate::core::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("levels/multi/riverworld/riverworld.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let level = level_load(&mut provider, "levels\\multi\\riverworld\\riverworld", None, &CreationOptions::default()).expect("riverworld loads");
+        let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
+        let make = || EffectSceneryLoader::new(&source, GameId::Halo3).with_objects(HALO3_EFFECT_OBJECTS).sets(&level, STILL_TIME, None);
+        let (mut first, mut second) = (make(), make());
+        assert_eq!(first.len(), second.len());
+        let corners = |set: &mut ParticleSet, eye: [f32; 3]| {
+            let forward = normalize([0.0, 1.0, 0.5]);
+            let right = normalize(cross(forward, [0.0, 0.0, 1.0]));
+            let view = ViewFrame { eye, forward, right, up: cross(right, forward) };
+            set.quads(&view).into_iter().map(|quads| quads.corners.iter().map(|c| format!("{:?}", c.place)).collect::<Vec<_>>()).collect::<Vec<_>>()
+        };
+        let mut nearer = Vec::new();
+        for (a, b) in first.iter_mut().zip(second.iter_mut()) {
+            if a.still_eye != STILL_EYE_OFFSET {
+                nearer.push((a.name.clone(), a.still_eye[2]));
+            }
+            let eye = a.origin();
+            let eye = [eye[0] + 3.0, eye[1] - 6.0, eye[2] + 1.0];
+            let once = corners(a, eye);
+            a.advance_to(STILL_TIME, eye);
+            let twice = corners(a, eye);
+            let other = corners(b, eye);
+            assert_eq!(once, twice, "{}: the same set asked twice", a.name);
+            assert_eq!(once, other, "{}: the same set made twice", a.name);
+        }
+        println!("riverworld: {} sets; brought in from five units: {nearer:?}", first.len());
+    }
+
+    /// s3d_turf's `sparks_large` (placement 628) just after a burst, seen
+    /// from the user's camera above it (11.12, -4.60, 6.02): each system's
+    /// quads measured as drawn, their long side over their short. The orange
+    /// sparks (`environment_spark_orange`, `parallel to direction` on a
+    /// 128×64 `spark_long`, aspect 0.25 to 5 over the age) are long streaks
+    /// along their velocity, as `particle_render.hlsl`'s `billboard_basis`
+    /// and `planar_pos.x *= aspect` make them. Control: the ember
+    /// (`spark_ember`, screen facing) is about square. Prints every system.
+    #[test]
+    fn s3d_turf_sparks_draw_as_streaks() {
+        use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
+        use crate::app::model_preview::next::level::halo3_compose::HALO3_EFFECT_OBJECTS;
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use crate::core::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("levels/multi/s3d_turf/s3d_turf.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let level = level_load(&mut provider, "levels\\multi\\s3d_turf\\s3d_turf", None, &CreationOptions::default()).expect("the map loads");
+        let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
+        let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3).with_objects(HALO3_EFFECT_OBJECTS);
+        let mut sets = loader.sets(&level, STILL_TIME, None);
+        let set = sets.iter_mut().find(|s| s.name.contains("sparks_large")).expect("the sparks' set");
+        let eye = [11.12, -4.60, 6.02];
+        let origin = set.origin();
+        let forward = normalize(std::array::from_fn(|k| origin[k] - eye[k]));
+        let right = normalize(cross(forward, [0.0, 0.0, 1.0]));
+        let view = ViewFrame { eye, forward, right, up: cross(right, forward) };
+        let mut streaks = Vec::new();
+        // Just after the first burst past the still (the passes are rolled
+        // from the effect's seed, FX-AUDIT `effects::rolls`).
+        let burst = set.systems()[0].next_pass(STILL_TIME, STILL_TIME + 10.0).expect("a burst after the still");
+        for frame in 1..=12 {
+            set.advance_to(burst + frame as f32 / 60.0, eye);
+            let names: Vec<String> = set.systems().iter().map(|s| format!("{:?}", s.look.billboard)).collect();
+            for quads in set.quads(&view) {
+                let stretch: Vec<f32> = quads.corners.chunks(6).map(|q| {
+                    // Two triangles: the quad's sides from its first corner.
+                    let side = |a: usize, b: usize| length(std::array::from_fn(|k| q[b].place[k] - q[a].place[k]));
+                    let (one, two) = (side(0, 1), side(1, 2));
+                    one.max(two) / one.min(two).max(1e-6)
+                }).collect();
+                let mean = stretch.iter().sum::<f32>() / stretch.len().max(1) as f32;
+                let bright = quads.corners.iter().map(|c| c.color[3]).fold(0.0, f32::max);
+                println!("t+{frame}/60 system {} ({}): {} quads, mean long/short {mean:.2}, max alpha {bright:.3}", quads.system, names[quads.system], stretch.len());
+                if quads.system == 0 && !stretch.is_empty() {
+                    streaks.push(mean);
+                }
+            }
+        }
+        assert!(streaks.iter().any(|m| *m > 2.0), "the orange sparks draw as streaks: {streaks:?}");
+    }
+
+    /// The layer gives each system room from its definition: s3d_turf's
+    /// `sparks_large` orange sparks burst 30 to 45 at each pass (no rate, no
+    /// max count), so 46 quads. Control: a layer built between bursts sees
+    /// no corner of them, which is all the old sizing went by, so the
+    /// system got no part and never drew. And the burst due at the still's
+    /// own moment is made (control: the same time reached in one run).
+    #[test]
+    fn a_burst_between_passes_still_gets_room_to_draw() {
+        use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
+        use crate::app::model_preview::next::level::halo3_compose::HALO3_EFFECT_OBJECTS;
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use crate::app::model_preview::particles::ParticleField;
+        use crate::core::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("levels/multi/s3d_turf/s3d_turf.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let level = level_load(&mut provider, "levels\\multi\\s3d_turf\\s3d_turf", None, &CreationOptions::default()).expect("the map loads");
+        let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
+        let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3).with_objects(HALO3_EFFECT_OBJECTS);
+        let mut sets = loader.sets(&level, STILL_TIME, None);
+        let set = sets.iter_mut().find(|s| s.name.contains("sparks_large")).expect("the sparks' set");
+        let origin = set.origin();
+        let eye = [origin[0] + 3.0, origin[1], origin[2] + 1.0];
+        let forward = normalize([-3.0, 0.0, -1.0]);
+        let right = normalize(cross(forward, [0.0, 0.0, 1.0]));
+        let view = ViewFrame { eye, forward, right, up: cross(right, forward) };
+        // A layer built between bursts (1.4 s or more into a pass, every
+        // orange spark of 0.8 to 1.3 s gone; the passes are rolled from the
+        // effect's seed) sees nothing of them: the old rule, sizing from
+        // what was seen, gave the system no part, so it never drew a later
+        // burst. The room from its definition does not depend on the moment.
+        let mut between = loader.sets(&level, STILL_TIME, None).into_iter().find(|s| s.name.contains("sparks_large")).expect("the set");
+        let quiet = (0..400).map(|k| STILL_TIME + k as f32 * 0.05).find(|&t| between.systems()[0].into_pass(t).is_some_and(|into| into >= 1.4)).expect("a quiet moment");
+        between.advance_to(quiet, eye);
+        let seen = between.quads(&view)[0].corner_count();
+        let bound = ParticleField::corner_bound(&between.systems()[0]);
+        println!("orange sparks: {seen} corners between bursts, room for {bound}");
+        assert_eq!(seen, 0, "control: nothing to see between bursts");
+        assert_eq!(bound, 46 * 6, "45 at most a burst, and one more");
+        // The first burst after the still is made: run on from the still,
+        // the sparks are there. Control: run straight to the same time, they
+        // are too.
+        let burst = set.systems()[0].next_pass(STILL_TIME, STILL_TIME + 10.0).expect("a burst after the still");
+        set.advance_to(burst + 0.05, eye);
+        let after_still = set.particle_count(0);
+        let mut straight = sets.into_iter().find(|s| s.name.contains("sparks_large")).expect("the set");
+        straight.advance_to(0.5, eye);
+        straight.advance_to(burst + 0.05, eye);
+        let control = straight.particle_count(0);
+        println!("sparks 0.05 s past the still: {after_still}; run there in one go: {control}");
+        assert!(control > 0, "control: the burst at the pass");
+        assert!(after_still > 0, "the still's own burst is not lost between two runs ({control} in one)");
+    }
+
+    /// F15-TURF diagnostic: every effect scenery placement of s3d_turf,
+    /// whether it is created and has a set, and per system its corners in
+    /// the still and after three live seconds from three units off.
+    #[test]
+    fn s3d_turf_effect_census() {
+        use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
+        use crate::app::model_preview::next::level::halo3_compose::HALO3_EFFECT_OBJECTS;
+        use blam_sim::objects::object_placement::{CreationOptions, ObjectType};
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use crate::core::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        // `BABOON_CENSUS_MAP` names another multiplayer map (s3d_edge).
+        let map = std::env::var("BABOON_CENSUS_MAP").unwrap_or_else(|_| "s3d_turf".to_owned());
+        let file = tags.join(format!("levels/multi/{map}/{map}.scenario"));
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let level = level_load(&mut provider, &format!("levels\\multi\\{map}\\{map}"), None, &CreationOptions::default()).expect("the map loads");
+        let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
+        let placed: Vec<usize> = level.scenario.placements.iter().enumerate().filter(|(_, p)| p.kind == ObjectType::EffectScenery).map(|(i, _)| i).collect();
+        let created: Vec<(usize, u32)> = level.objects.iter().enumerate().filter(|(_, o)| level.scenario.placements[o.placement as usize].kind == ObjectType::EffectScenery).map(|(i, o)| (i, o.placement)).collect();
+        println!("{map}: {} effect scenery placements, {} created", placed.len(), created.len());
+        let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3).with_objects(HALO3_EFFECT_OBJECTS);
+        let mut sets = loader.sets(&level, STILL_TIME, None);
+        println!("notes {:?}", loader.notes);
+        for &placement in &placed {
+            let p = &level.scenario.placements[placement];
+            let object = created.iter().find(|(_, at)| *at as usize == placement).map(|(i, _)| *i);
+            let name = p.definition.as_ref().map_or(String::new(), |d| d.path.clone());
+            let set = object.and_then(|o| sets.iter_mut().find(|s| s.object == Some(o as u32)));
+            let Some(set) = set else {
+                println!("placement {placement} {name} at {:?}: object {object:?}, NO SET", [p.position.x, p.position.y, p.position.z]);
+                continue;
+            };
+            let origin = set.origin();
+            let eye = [origin[0] + 3.0, origin[1], origin[2] + 1.0];
+            let forward = normalize([-3.0, 0.0, 0.0]);
+            let right = normalize(cross(forward, [0.0, 0.0, 1.0]));
+            let view = ViewFrame { eye, forward, right, up: cross(right, forward) };
+            let still: Vec<usize> = set.quads(&view).iter().map(|q| q.corner_count()).collect();
+            // `BABOON_CENSUS_TIME`: seconds past the still the live count is
+            // taken at (three by default).
+            let live_for: f32 = std::env::var("BABOON_CENSUS_TIME").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(3.0);
+            for frame in 1..=(live_for * 60.0).round() as u32 {
+                set.advance_to(STILL_TIME + frame as f32 / 60.0, eye);
+            }
+            let live: Vec<usize> = set.quads(&view).iter().map(|q| q.corner_count()).collect();
+            // `BABOON_CENSUS_DUMP=<placement>`: that set's lighting and a
+            // sample of its corners (place, colour) from `BABOON_CENSUS_EYE`
+            // (`x,y,z`, else three units off) looking at its place.
+            if std::env::var("BABOON_CENSUS_DUMP").is_ok_and(|v| v.trim() == placement.to_string()) {
+                let eye = std::env::var("BABOON_CENSUS_EYE").ok().map_or(eye, |v| {
+                    let n: Vec<f32> = v.split(',').map(|n| n.trim().parse().expect("a number")).collect();
+                    [n[0], n[1], n[2]]
+                });
+                let forward = normalize([origin[0] - eye[0], origin[1] - eye[1], origin[2] - eye[2]]);
+                let right = normalize(cross(forward, [0.0, 0.0, 1.0]));
+                let view = ViewFrame { eye, forward, right, up: cross(right, forward) };
+                println!("  transform {:?}", set.transform);
+                println!("  lighting {:?}", &set.lighting[..3]);
+                for quads in set.quads(&view) {
+                    let corners = &quads.corners;
+                    let mean = |k: usize| corners.iter().map(|c| c.place[k]).sum::<f32>() / corners.len().max(1) as f32;
+                    println!("  system {}: {} corners, mean place {:?}", quads.system, corners.len(), [mean(0), mean(1), mean(2)]);
+                    // Every sixth corner, up to `BABOON_CENSUS_CORNERS` (6).
+                    let shown: usize = std::env::var("BABOON_CENSUS_CORNERS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(6);
+                    for c in corners.iter().step_by(6).take(shown) {
+                        println!("    place {:?} colour {:?} add {:?}", c.place, c.color, c.add);
+                    }
+                }
+            }
+            println!("placement {placement} {name} at {:?}: object {object:?}, still eye {:?}, corners still {still:?} live {live:?}", [p.position.x, p.position.y, p.position.z], set.still_eye[2]);
+        }
     }
 }

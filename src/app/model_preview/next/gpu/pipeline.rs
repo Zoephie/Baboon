@@ -11,10 +11,9 @@
 //! that keeps OpenGL clip space (finding 7), and Direct3D's default front
 //! face (clockwise) for stages that write Direct3D clip space.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
@@ -579,7 +578,14 @@ struct Shared {
     /// Signalled whenever a request finishes.
     done: Condvar,
     pending: AtomicUsize,
+    /// Called on the worker whenever a request finishes ([`PipelineCache::on_done`]).
+    on_done: Mutex<Option<DoneHook>>,
 }
+
+/// What a worker calls when a pipeline is built (or failed): the app's asks
+/// egui for a repaint, so a view drawn while pipelines build is drawn again
+/// as each lands, however long the compiles take.
+pub type DoneHook = Arc<dyn Fn() + Send + Sync>;
 
 impl Shared {
     fn states(&self) -> MutexGuard<'_, HashMap<PipelineKey, PipelineState>> {
@@ -587,11 +593,49 @@ impl Shared {
     }
 }
 
-/// Pipelines by key, built by worker threads (8 by default) from a channel
+/// The requests waiting for a worker: those asked [`PipelineCache::get_or_request_first`]
+/// go before the rest, each queue in the order asked.
+#[derive(Default)]
+struct Jobs {
+    first: VecDeque<(PipelineKey, Build)>,
+    rest: VecDeque<(PipelineKey, Build)>,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct Queue {
+    jobs: Mutex<Jobs>,
+    /// Signalled when a job is queued or the queue closes.
+    work: Condvar,
+}
+
+impl Queue {
+    fn jobs(&self) -> MutexGuard<'_, Jobs> {
+        self.jobs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The next job, waiting for one; `None` once closed: the cache is
+    /// dropped, so each worker ends after its current job and what is still
+    /// queued is never built.
+    fn next(&self) -> Option<(PipelineKey, Build)> {
+        let mut jobs = self.jobs();
+        loop {
+            if jobs.closed {
+                return None;
+            }
+            if let Some(job) = jobs.first.pop_front().or_else(|| jobs.rest.pop_front()) {
+                return Some(job);
+            }
+            jobs = self.work.wait(jobs).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+/// Pipelines by key, built by worker threads (8 by default) from a queue
 /// of requests.
 pub struct PipelineCache {
     shared: Arc<Shared>,
-    sender: Option<Mutex<mpsc::Sender<(PipelineKey, Build)>>>,
+    queue: Arc<Queue>,
     workers: Vec<JoinHandle<()>>,
 }
 
@@ -600,41 +644,57 @@ impl PipelineCache {
     pub const DEFAULT_THREADS: usize = 8;
 
     pub fn new(gpu: &Gpu, threads: usize) -> Self {
-        let shared = Arc::new(Shared { states: Mutex::new(HashMap::new()), done: Condvar::new(), pending: AtomicUsize::new(0) });
-        let (sender, receiver) = mpsc::channel::<(PipelineKey, Build)>();
-        let receiver = Arc::new(Mutex::new(receiver));
+        let shared = Arc::new(Shared { states: Mutex::new(HashMap::new()), done: Condvar::new(), pending: AtomicUsize::new(0), on_done: Mutex::new(None) });
+        let queue = Arc::new(Queue::default());
         let workers = (0..threads.max(1))
             .map(|n| {
-                let (gpu, shared, receiver) = (gpu.clone(), shared.clone(), receiver.clone());
+                let (gpu, shared, queue) = (gpu.clone(), shared.clone(), queue.clone());
                 std::thread::Builder::new()
                     .name(format!("pipeline worker {n}"))
-                    .spawn(move || worker(&gpu, &shared, &receiver))
+                    .spawn(move || worker(&gpu, &shared, &queue))
                     .expect("a pipeline worker thread")
             })
             .collect();
-        Self { shared, sender: Some(Mutex::new(sender)), workers }
+        Self { shared, queue, workers }
     }
 
     /// The pipeline for `key`, or `Pending` while a worker builds it from
     /// `build`. `build` runs on the worker, never here.
     pub fn get_or_request(&self, key: &PipelineKey, build: impl FnOnce() -> PipelineDesc + Send + 'static) -> PipelineState {
+        self.request(key, Box::new(build), false)
+    }
+
+    /// [`Self::get_or_request`], built before every request not asked this
+    /// way (LOAD-PERF B): a frame's full-screen stages (its post chain and
+    /// composite), so a view whose materials are still building shows what
+    /// is built rather than the clear colour.
+    pub fn get_or_request_first(&self, key: &PipelineKey, build: impl FnOnce() -> PipelineDesc + Send + 'static) -> PipelineState {
+        self.request(key, Box::new(build), true)
+    }
+
+    fn request(&self, key: &PipelineKey, build: Build, first: bool) -> PipelineState {
         let mut states = self.shared.states();
         if let Some(state) = states.get(key) {
             return state.clone();
         }
-        let sent = self
-            .sender
-            .as_ref()
-            .map(|sender| sender.lock().unwrap_or_else(PoisonError::into_inner).send((key.clone(), Box::new(build))));
-        let state = match sent {
-            Some(Ok(())) => {
+        let state = {
+            let mut jobs = self.queue.jobs();
+            if jobs.closed {
+                PipelineState::Failed("the pipeline workers have stopped".to_owned())
+            } else {
+                if first { &mut jobs.first } else { &mut jobs.rest }.push_back((key.clone(), build));
                 self.shared.pending.fetch_add(1, Ordering::SeqCst);
                 PipelineState::Pending
             }
-            _ => PipelineState::Failed("the pipeline workers have stopped".to_owned()),
         };
+        self.queue.work.notify_one();
         states.insert(key.clone(), state.clone());
         state
+    }
+
+    /// Call `hook` (on a worker) each time a request finishes.
+    pub fn on_done(&self, hook: DoneHook) {
+        *self.shared.on_done.lock().unwrap_or_else(PoisonError::into_inner) = Some(hook);
     }
 
     /// Requests not yet built.
@@ -672,10 +732,9 @@ impl PipelineCache {
     }
 }
 
-fn worker(gpu: &Gpu, shared: &Shared, receiver: &Mutex<mpsc::Receiver<(PipelineKey, Build)>>) {
+fn worker(gpu: &Gpu, shared: &Shared, queue: &Queue) {
     loop {
-        let job = receiver.lock().unwrap_or_else(PoisonError::into_inner).recv();
-        let Ok((key, build)) = job else { return };
+        let Some((key, build)) = queue.next() else { return };
         let state = match std::panic::catch_unwind(AssertUnwindSafe(build)) {
             Ok(mut desc) => {
                 desc.state = key.state.clone();
@@ -691,13 +750,18 @@ fn worker(gpu: &Gpu, shared: &Shared, receiver: &Mutex<mpsc::Receiver<(PipelineK
         shared.pending.fetch_sub(1, Ordering::SeqCst);
         drop(states);
         shared.done.notify_all();
+        let hook = shared.on_done.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 }
 
 impl Drop for PipelineCache {
     fn drop(&mut self) {
-        // Closing the channel ends each worker after its current job.
-        self.sender = None;
+        // Closing the queue ends each worker after its current job.
+        self.queue.jobs().closed = true;
+        self.queue.work.notify_all();
         for worker in self.workers.drain(..) {
             let _ = worker.join();
         }

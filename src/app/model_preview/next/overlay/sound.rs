@@ -680,7 +680,7 @@ fn build(part: Part, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
     if block.is_some_and(|id| hides_block(cx, id)) {
         return;
     }
-    let built = cached(cx, key, Arc::as_ptr(&data) as usize, || part_out(&data, part, &|_| false));
+    let built = cached(cx, key, &data, || part_out(&data, part, &|_| false));
     out.extend((*built).clone());
 }
 

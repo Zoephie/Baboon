@@ -254,10 +254,25 @@ impl AttachmentScales {
 }
 
 /// The attachments' scale names of object definition `tag`.
+///
+/// F14-GLOW: the block sits in the definition's `object` struct, under its
+/// type's (`vehicle` → `unit` → `object`), as B-7's
+/// `Halo3ObjectDefinition::attachments` reads it, not at the tag's root.
+/// Read at the root it was never found, so every attachment took
+/// [`AttachmentScales::default`] (no names): each `lens_flare` attachment
+/// drew at scale 1 and each effect attachment started, which lit every
+/// parked vehicle (warthog `headlights` effect flares on `fx_headlight`,
+/// mongoose `headlights`, banshee `running_lights` and `pod_flare`).
 fn attachment_scales(p: &mut dyn TagProvider, tag: &TagRef) -> Vec<AttachmentScales> {
     let Ok(file) = p.read_tag(&tag.group, &tag.path) else { return Vec::new() };
-    let root = file.root();
-    elements(&root, "attachments")
+    let Some(object) = blam_sim::geometry::geometry_sampling::object_struct(file.root(), 0) else { return Vec::new() };
+    read_attachment_scales(&object)
+}
+
+/// Each attachment's scale names (elements with a `type`) of an object
+/// definition's `object` struct.
+pub fn read_attachment_scales(object: &TagStruct<'_>) -> Vec<AttachmentScales> {
+    elements(object, "attachments")
         .iter()
         .filter(|e| tag_ref(e, "type").is_some())
         .map(|e| AttachmentScales { primary: e.read_string_id("primary scale").unwrap_or_default(), secondary: e.read_string_id("secondary scale").unwrap_or_default() })
@@ -344,6 +359,26 @@ pub fn effect_part_scale(part: &EffectFlarePart, effect: [f32; 2]) -> f32 {
 /// ([`Halo3LevelObjects::function_at_rest`] at `OBJECT_FUNCTION_TIME`;
 /// module doc).
 pub fn halo3_flare_sources(level: &Level, objects: &Halo3LevelObjects, lights: &Halo3Lights, time: f32, p: &mut dyn TagProvider) -> Halo3Flares {
+    // Only Halo 3 and ODST objects' functions are followed here; Reach's
+    // and Halo 4's (which share this walk) keep the old rule: a named scale
+    // is off, and an effect's flares take no scale.
+    let rest = matches!(p.game(), blam_tags::game::GameId::Halo3 | blam_tags::game::GameId::Halo3Odst);
+    let at_rest = |object: usize, name: &str| if rest { objects.function_at_rest(object, name, OBJECT_FUNCTION_TIME) } else { (0.0, false) };
+    flare_sources_with(level, objects, lights, time, p, rest, &at_rest)
+}
+
+/// [`halo3_flare_sources`] with `value(object, name)` as
+/// `object_get_function_value` (the value and whether it is active), and
+/// `scaled` whether a started effect's flares take its scales.
+fn flare_sources_with(
+    level: &Level,
+    objects: &Halo3LevelObjects,
+    lights: &Halo3Lights,
+    time: f32,
+    p: &mut dyn TagProvider,
+    scaled: bool,
+    value: &dyn Fn(usize, &str) -> (f32, bool),
+) -> Halo3Flares {
     let mut table = FlareTable::default();
     let mut out = Halo3Flares::default();
     for (index, light) in lights.lights.iter().enumerate() {
@@ -359,23 +394,32 @@ pub fn halo3_flare_sources(level: &Level, objects: &Halo3LevelObjects, lights: &
         });
     }
     let mut scales: HashMap<u32, Vec<AttachmentScales>> = HashMap::new();
-    // Only Halo 3 and ODST objects carry their functions
-    // (`Halo3ObjectDefinition::functions`); Reach's and Halo 4's (which
-    // share this walk) keep the old rule: a named scale is off, and an
-    // effect's flares take no scale.
-    let rest = matches!(p.game(), blam_tags::game::GameId::Halo3 | blam_tags::game::GameId::Halo3Odst);
     let mut effects: HashMap<String, Vec<EffectFlarePart>> = HashMap::new();
     for (object_index, object) in objects.objects.iter().enumerate() {
         let Some(definition) = objects.definition_of(object_index) else { continue };
         let Some(definition_index) = object.definition else { continue };
-        let named = scales.entry(definition_index).or_insert_with(|| attachment_scales(p, &definition.tag)).clone();
-        let at_rest = |name: &str| if rest { objects.function_at_rest(object_index, name, OBJECT_FUNCTION_TIME) } else { (0.0, false) };
+        let named = scales
+            .entry(definition_index)
+            .or_insert_with(|| {
+                let named = attachment_scales(p, &definition.tag);
+                if named.len() != definition.attachments.len() {
+                    out.warnings.push(format!("{}: {} attachment scales read for {} attachments", definition.tag.path, named.len(), definition.attachments.len()));
+                }
+                named
+            })
+            .clone();
+        let at_rest = |name: &str| value(object_index, name);
         for (attachment_index, attachment) in definition.attachments.iter().enumerate() {
             // `render_object` (Ares `render_objects.cpp:1805-1835`): the
             // flare's scale is its primary × secondary scale function at
             // rest (an inactive one 0), created only above 0; an effect starts
             // when its primary scale is empty or active (`attachments_update`).
-            let scales_of = named.get(attachment_index).cloned().unwrap_or_default();
+            // An attachment whose names did not read keeps the primary scale
+            // B-7 read, so it is never taken for unscaled.
+            let scales_of = named
+                .get(attachment_index)
+                .cloned()
+                .unwrap_or_else(|| AttachmentScales { primary: attachment.primary_scale.clone(), secondary: String::new() });
             if is_flare(&attachment.kind) {
                 let scale = scales_of.flare_scale(at_rest);
                 if scale <= 0.0 {
@@ -392,7 +436,7 @@ pub fn halo3_flare_sources(level: &Level, objects: &Halo3LevelObjects, lights: &
                     scale,
                 });
             } else if attachment.kind.group == "effect" && scales_of.effect_starts(at_rest) {
-                let effect_scales = if rest { scales_of.effect_scales(at_rest) } else { [1.0; 2] };
+                let effect_scales = if scaled { scales_of.effect_scales(at_rest) } else { [1.0; 2] };
                 let parts = effects.entry(attachment.kind.path.to_ascii_lowercase()).or_insert_with(|| effect_flare_parts(p, &attachment.kind, &mut out.warnings)).clone();
                 for (part_index, part) in parts.iter().enumerate() {
                     let at = if part.marker.is_empty() { objects.marker_frame(object_index, &attachment.marker) } else { objects.marker_frame(object_index, &part.marker) };
@@ -1341,5 +1385,99 @@ mod tests {
         // sky_settlement's render model has no `sun_flare` marker: the game
         // falls back to the object's root node (`internal_object_get_markers_by_string_id`).
         assert!(dot3(out.sources[0].position, out.sources[0].position) < 1e-6, "at the sky object's root: its model has no sun_flare marker");
+    }
+
+    /// F14-GLOW: no parked vehicle in riverworld makes a lens flare at rest.
+    /// In the game an idle, empty warthog, mongoose or banshee shows no
+    /// glow: their flares and flare-carrying effects all hang on functions
+    /// that read 0 with nobody in the driver's seat (warthog `headlights`
+    /// effect on `headlights` = `driver_seat_power` × `flashlights_allowed`
+    /// and `tail_lights` flare; mongoose `headlights` effect on
+    /// `driver_seat_power`; banshee `running_lights` and `pod_flare` flares
+    /// on `driver_seat_power`). The scale names were read at the tag's root,
+    /// where the block is not, so every attachment read as unscaled and the
+    /// effects' flares (warthog `fx_headlight`, mongoose `fx_headlights`) and
+    /// the banshee's flares drew at 1.
+    ///
+    /// Prints, per vehicle definition, every attachment with its kind,
+    /// marker, scale names and their values at rest, and the flares made.
+    /// Controls: the root holds no `attachments` block (the old read); with
+    /// every function forced on, each of the three vehicles makes flares.
+    #[test]
+    fn riverworld_parked_vehicles_make_no_flares_at_rest() {
+        use super::super::objects::{Halo3ObjectInputs, halo3_level_objects};
+        use blam_sim::geometry::geometry_sampling::object_struct;
+        use blam_sim::objects::object_placement::ObjectType;
+        let Some((level, mut provider)) = kit_level("levels\\multi\\riverworld\\riverworld") else { return };
+        let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
+        let path_of = |i: usize| objects.definition_of(i).map(|d| d.tag.path.to_ascii_lowercase()).unwrap_or_default();
+
+        // The read: the warthog's names come from its `object` struct.
+        {
+            let warthog = provider.read_tag("vehicle", "objects\\vehicles\\warthog\\warthog").expect("the warthog reads");
+            assert!(elements(&warthog.root(), "attachments").is_empty(), "control: the tag's root holds no attachments block");
+            let object = object_struct(warthog.root(), 0).expect("the warthog's object struct");
+            let names = read_attachment_scales(&object);
+            let primaries: Vec<&str> = names.iter().map(|n| n.primary.as_str()).collect();
+            assert_eq!(primaries, ["headlights", "headlights", "tail_lights", "sound_engine_power", "sound_engine_power", "sound_engine_power"]);
+        }
+
+        let vehicles: Vec<usize> = (0..objects.objects.len()).filter(|&i| objects.objects[i].kind == ObjectType::Vehicle).collect();
+        let mut listed = std::collections::HashSet::new();
+        for &v in &vehicles {
+            let Some(definition) = objects.definition_of(v) else { continue };
+            if !listed.insert(path_of(v)) {
+                continue;
+            }
+            let names = attachment_scales(&mut provider, &definition.tag);
+            println!("{} (object {v}):", definition.tag.path);
+            for (k, a) in definition.attachments.iter().enumerate() {
+                let n = names.get(k).cloned().unwrap_or_default();
+                let at = |name: &str| objects.function_at_rest(v, name, OBJECT_FUNCTION_TIME);
+                println!(
+                    "  [{k}] {}:{} at {:?}: primary {:?} = {:?}, secondary {:?} = {:?}",
+                    a.kind.group,
+                    a.kind.path,
+                    a.marker,
+                    n.primary,
+                    at(&n.primary),
+                    n.secondary,
+                    at(&n.secondary)
+                );
+            }
+        }
+
+        let object_of = |owner: FlareOwner| match owner {
+            FlareOwner::Object { object, .. } | FlareOwner::Effect { object, .. } => Some(object as usize),
+            _ => None,
+        };
+        let on_vehicles = |flares: &Halo3Flares| -> Vec<(String, FlareOwner, String)> {
+            flares
+                .sources
+                .iter()
+                .filter_map(|s| object_of(s.owner).filter(|o| vehicles.contains(o)).map(|o| (path_of(o), s.owner, flares.tags[s.tag as usize].path.clone())))
+                .collect()
+        };
+        let at_rest = halo3_flare_sources(&level, &objects, &Halo3Lights::default(), 0.0, &mut provider);
+        let lit = on_vehicles(&at_rest);
+        println!("riverworld: {} vehicles, {} flares at rest on them: {lit:?} ({:?})", vehicles.len(), lit.len(), at_rest.warnings);
+        assert!(at_rest.warnings.iter().all(|w| !w.contains("attachment scales")), "every definition's names read: {:?}", at_rest.warnings);
+        assert!(lit.is_empty(), "no parked vehicle makes a flare at rest: {lit:?}");
+
+        // Control: the same attachments with every function on draw.
+        let forced = flare_sources_with(&level, &objects, &Halo3Lights::default(), 0.0, &mut provider, true, &|_: usize, _: &str| (1.0, true));
+        let lit = on_vehicles(&forced);
+        println!("with every function on: {} flares on vehicles: {lit:?}", lit.len());
+        for vehicle in ["objects\\vehicles\\warthog\\warthog", "objects\\vehicles\\mongoose\\mongoose", "objects\\vehicles\\banshee\\banshee"] {
+            assert!(lit.iter().any(|(path, ..)| path == vehicle), "control: {vehicle} makes flares when its functions are on");
+        }
+        assert!(
+            lit.iter().any(|(path, owner, _)| path.ends_with("warthog") && matches!(owner, FlareOwner::Effect { .. })),
+            "control: the warthog's headlights effect makes its flares"
+        );
+        assert!(
+            lit.iter().any(|(path, owner, flare)| path.ends_with("banshee") && matches!(owner, FlareOwner::Object { .. }) && flare.ends_with("running_lights")),
+            "control: the banshee's running lights"
+        );
     }
 }

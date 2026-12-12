@@ -536,6 +536,13 @@ impl Halo3TypeExports {
             "age" if self.game == RestGame::Halo4 => REST_SECONDS / 5.0,
             // `variant_index` 0: `(0 + 1) / count`.
             "variant" if self.variants > 0 => 1.0 / self.variants as f32,
+            // Reach's `weapon_compute_function_value` (reach_tag_test
+            // 0x140DEC1B0, string id 474): `turned_on` is 1 only while the
+            // weapon is in a unit's inventory (`sub_140E26470`: item state
+            // 1, `inventory_unit_index` set), not holstered and done turning
+            // on; a weapon lying where it was placed reads 0 (Halo 3's
+            // `weapon_compute_function_value` gives it 1).
+            "turned_on" if self.kind == Halo3Kind::Weapon && self.game == RestGame::Reach => 0.0,
             "primary_ammunition" if self.kind == Halo3Kind::Weapon => ammunition(self.magazines[0]),
             "secondary_ammunition" if self.kind == Halo3Kind::Weapon => ammunition(self.magazines[1]),
             "primary_ammunition_ones" if self.kind == Halo3Kind::Weapon => primary_rounds.map_or(0.0, |r| r.rem_euclid(10) as f32 * 0.1),

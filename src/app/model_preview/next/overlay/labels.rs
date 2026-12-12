@@ -4,12 +4,14 @@
 //!
 //! A label behind the eye, off the view, or farther than
 //! [`MAX_LABEL_DISTANCE`] is not drawn; of the rest the nearest
-//! [`MAX_LABELS`] are, nearest on top. Each sits on a dark plate so it
+//! [`MAX_LABELS`] are, nearest on top; with see-through overlays off, not
+//! those the level hides (`occlusion`). Each sits on a dark plate so it
 //! reads over the level in the dark and the light themes alike (the level
 //! view's colours are the game's, not the theme's).
 
 use eframe::egui;
 
+use super::occlusion::LabelOcclusion;
 use super::{FrameOverlay, LabelRole, WorldLabel};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::editor::selection::project_to_screen;
@@ -51,16 +53,29 @@ pub fn place_labels<'a>(view: &View, labels: &'a [WorldLabel]) -> Vec<PlacedLabe
     placed
 }
 
+/// The labels `view` draws of `frame`'s, nearest first: those it places
+/// ([`place_labels`]), less, with see-through overlays off, those whose
+/// anchor the level covers or that has no answer yet (`occlusion`; Sapien, see-through,
+/// draws its label text with no depth test).
+pub fn shown_labels<'a>(view: &View, frame: &'a FrameOverlay, occlusion: &LabelOcclusion) -> Vec<PlacedLabel<'a>> {
+    let mut placed = place_labels(view, &frame.out.labels);
+    if !frame.see_through {
+        placed.retain(|placed| !occlusion.hidden(placed.label.at));
+    }
+    placed
+}
+
 /// Paint `frame`'s labels over the view drawn in `rect` from `view` (its
 /// pixels are `rect` × the pixels per point). Nothing when the tab turned
-/// labels off.
-pub fn draw_labels(ui: &egui::Ui, rect: egui::Rect, view: &View, frame: &FrameOverlay) {
+/// labels off. `occlusion`: the view's answers to its labels' depth test
+/// ([`super::occlusion::request`]).
+pub fn draw_labels(ui: &egui::Ui, rect: egui::Rect, view: &View, frame: &FrameOverlay, occlusion: &LabelOcclusion) {
     if !frame.labels || frame.out.labels.is_empty() {
         return;
     }
     let ppp = ui.ctx().pixels_per_point();
     let painter = ui.painter_at(rect);
-    let placed = place_labels(view, &frame.out.labels);
+    let placed = shown_labels(view, frame, occlusion);
     // Farthest first, so the nearest sit on top. A body label goes under
     // the name label at the same point.
     for placed in placed.iter().rev() {

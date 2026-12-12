@@ -73,13 +73,13 @@ use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo3::decorators::{decorator_models_load, halo3_decorators_layer};
 use crate::app::model_preview::next::games::halo3::decals::halo3_decals_layer;
 use crate::app::model_preview::next::games::halo3::level_frame::{
-    Halo3LayerMaterials, Halo3LevelState, Halo3Scene, Halo3Slot, LevelSource, STATIC_LIGHTING, TRANSPARENT, halo3_view_projection,
+    Halo3LayerMaterials, Halo3LevelState, Halo3Scene, Halo3Slot, LevelSource, SKY_TRANSPARENT, STATIC_LIGHTING, TRANSPARENT, halo3_view_projection,
     layer_targets,
 };
 use crate::app::model_preview::next::games::halo3::materials::{Halo3LevelObjectState, LIT};
 use crate::app::model_preview::next::games::halo3::object_frame::Halo3ObjectMeshes;
 use crate::app::model_preview::next::games::halo3::objects::{
-    Halo3ObjectInputs, Halo3ObjectModel, PlacedObjects, halo3_level_objects, halo3_place_object_meshes,
+    Halo3ObjectInputs, Halo3ObjectModel, PlacedObjects, halo3_level_objects, halo3_place_object_meshes_except,
 };
 use crate::app::model_preview::next::games::halo3::flares::{Halo3Flares, halo3_flare_sources};
 use crate::app::model_preview::next::games::halo3::lights::{Halo3Lights, LightCaps, halo3_level_lights, structure_marker_light_palettes_load};
@@ -88,16 +88,20 @@ use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
 use crate::app::model_preview::next::games::halo3::shadows::{Halo3LightingRig, RigFrame, RigTargets, ShadowSettings};
 use crate::app::model_preview::next::games::halo3::sky;
 use crate::app::model_preview::next::games::halo3::transparents::{
-    Layer, PatchyFog, PatchyFogGlobals, PatchyFogSetting, PatchyFogWeighted, patchy_fog_constants, patchy_fog_layer,
+    Layer, PATCHY_FOG_WORLD, PatchyFog, PatchyFogGlobals, PatchyFogSetting, PatchyFogWeighted, patchy_fog_constants, patchy_fog_layer,
+    patchy_fog_world_transform,
 };
 use crate::app::model_preview::next::games::halo3::water::{WaterSetup, halo3_water_layer_with, water_inputs_load, water_volumes_load};
+use crate::app::model_preview::next::games::halo3::ripples::Halo3Ripples;
 use crate::app::model_preview::next::gpu::ShaderId;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::{DrawableTags, EntryName, MaterialPasses, PassRef, RegionMask, Scene, VertexKind};
 use crate::app::model_preview::next::scene::mesh::MeshId;
-use crate::app::model_preview::next::stages::{StageDesc, StageView, TargetDesc};
+use crate::app::model_preview::next::stages::{StageDesc, TargetDesc};
 use crate::app::model_preview::next::scene::VisibleSet;
-use crate::app::model_preview::next::effects::layer::{EffectsLayer, LayerCounts as EffectCounts, SetFeed, particle_stage};
+use crate::app::model_preview::next::effects::layer::{EffectsLayer, LayerCounts as EffectCounts, SetFeed};
+use crate::app::model_preview::next::effects::PARTICLE_ENTRY;
+use crate::app::model_preview::next::effects::sorted::{SortedEntry, ViewSorted, sort_effects};
 use crate::app::model_preview::next::effects::scenery::{EffectSceneryLoader, SceneryObjects};
 use crate::app::model_preview::next::effects::systems::{ParticleSet, STILL_TIME};
 use crate::app::model_preview::next::effects::weather::{halo3_weather, weather_set};
@@ -153,33 +157,50 @@ pub struct ObjectEntries {
     /// Added to the inner material's sort offset: the sky's
     /// [`sky::SKY_SORT_OFFSET`], else 0.
     pub sort_bias: f32,
+    /// A sky object's material: its blended parts answer [`SKY_TRANSPARENT`]
+    /// (the sky's own sort, first in the transparents), not [`TRANSPARENT`].
+    pub sky: bool,
 }
 
+/// An entry no material answers.
+const NO_ENTRY: EntryName = EntryName("");
+
 impl ObjectEntries {
-    fn map(entry: EntryName) -> EntryName {
-        if entry == STATIC_LIGHTING || entry == TRANSPARENT { LIT } else { entry }
+    fn map_for(sky: bool, entry: EntryName) -> EntryName {
+        let transparent = if sky { SKY_TRANSPARENT } else { TRANSPARENT };
+        if entry == STATIC_LIGHTING || entry == transparent {
+            LIT
+        } else if entry == TRANSPARENT || entry == SKY_TRANSPARENT {
+            NO_ENTRY
+        } else {
+            entry
+        }
+    }
+
+    fn map(&self, entry: EntryName) -> EntryName {
+        Self::map_for(self.sky, entry)
     }
 }
 
 impl MaterialPasses for ObjectEntries {
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
-        self.inner.pass(Self::map(entry), vertex)
+        self.inner.pass(self.map(entry), vertex)
     }
 
     fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
-        self.inner.textures(Self::map(entry))
+        self.inner.textures(self.map(entry))
     }
 
     fn uniforms(&self, entry: EntryName) -> Vec<u8> {
-        self.inner.uniforms(Self::map(entry))
+        self.inner.uniforms(self.map(entry))
     }
 
     fn merges_instances(&self, entry: EntryName) -> bool {
-        self.inner.merges_instances(Self::map(entry))
+        self.inner.merges_instances(self.map(entry))
     }
 
     fn draw_block(&self, entry: EntryName, draw: &DrawContext<'_>) -> Option<Vec<u8>> {
-        self.inner.draw_block(Self::map(entry), draw)
+        self.inner.draw_block(self.map(entry), draw)
     }
 
     fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
@@ -187,11 +208,11 @@ impl MaterialPasses for ObjectEntries {
     }
 
     fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
-        self.inner.draw_textures(Self::map(entry), draw)
+        self.inner.draw_textures(self.map(entry), draw)
     }
 
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
-        self.inner.draw_uniforms(Self::map(entry), draw)
+        self.inner.draw_uniforms(self.map(entry), draw)
     }
 
     fn sort_layer(&self) -> SortLayer {
@@ -203,23 +224,57 @@ impl MaterialPasses for ObjectEntries {
     }
 
     fn blend_constant(&self, entry: EntryName) -> Option<[f64; 4]> {
-        self.inner.blend_constant(Self::map(entry))
+        self.inner.blend_constant(self.map(entry))
+    }
+
+    /// The object's albedo stencil value (`materials::object_albedo_stencil`).
+    fn stencil_reference(&self, entry: EntryName) -> Option<u32> {
+        self.inner.stencil_reference(self.map(entry))
     }
 }
 
 /// Patchy fog's per-frame state. Its quad was built for `built` (the scene
-/// is immutable once built): each frame draws it with `View_Projection` =
-/// this view's projection × `built`'s view, which puts the quad at this
-/// view's screen corners at view depth 1 (the quad is fixed in the built
-/// camera's frame). Its `world_space` varying stays the built quad's, so
-/// the eye terms are written against `built` ([`built_eye_constants`]): the
-/// view ray the height fade and the sun term read is `built`'s ray through
-/// the pixel, a known difference while the camera has turned since the load
-/// (a move alone is exact).
+/// is immutable once built): each frame draws it with
+/// [`patchy_fog_view_projection`] and its vertex stage takes `world_space`
+/// through [`patchy_fog_world_transform`], so it is this view's own quad.
+/// Where the translation could not be patched, `world_space` stays the
+/// built quad's and the eye terms are written against `built`
+/// ([`built_eye_constants`]): the view ray is then `built`'s ray through
+/// the pixel, a known difference while the camera has turned since the
+/// load (a move alone is exact).
 pub struct PatchyFogDraw {
     pub fog: PatchyFog,
     pub settings: Vec<PatchyFogSetting>,
     pub built: View,
+    /// The quad's material in the scene, which moves its sort point to each
+    /// view's own ([`ViewSorted::follow`], each [`Halo3Frame::update_at`]).
+    pub sort: Arc<ViewSorted>,
+}
+
+/// Put patchy fog's quad material (`layer`'s one) under a
+/// [`ViewSorted`] sorting `distance` ahead of each view, following
+/// `built` until the first update. The engine queues the quad every frame
+/// at the render camera's `position + forward × Transparent sort distance`
+/// (`c_player_view::queue_patchy_fog`, MCC `0x18068BFB0`, Ares
+/// `render_player_view.cpp:936`); the scene's quad is built once, for the
+/// starting camera, whose sort point from another view could put the fog
+/// after nearer transparents.
+fn view_sorted_fog(layer: &mut Layer, distance: f32, built: &View) -> Arc<ViewSorted> {
+    let point = layer.scene.meshes.first().and_then(|mesh| mesh.desc.parts.first()).and_then(|part| part.sort).map_or(built.position, |sort| sort.position);
+    let entry = &mut layer.scene.materials[0];
+    let sort = Arc::new(ViewSorted::new(Arc::clone(&entry.passes), point, distance));
+    sort.follow(built);
+    entry.passes = sort.clone();
+    sort
+}
+
+/// Put the materials of `scene`'s particle instances from `first` on
+/// (the effects just composed) into the shared transparent sort
+/// ([`crate::app::model_preview::next::effects::sorted`]): they answer
+/// [`TRANSPARENT`] with their particle pass, writing the lit pass's first
+/// target alone (`fs_particle` has one output), as their own stage did.
+fn sort_effects_with_the_scene(scene: &mut Scene, first: u32) {
+    sort_effects(scene, first, SortedEntry { sorted: TRANSPARENT, own: PARTICLE_ENTRY }, 1, |_, tags| tags.intersects(DrawableTags::PARTICLES));
 }
 
 /// What a Halo 3 level updates each frame (the decorators and every
@@ -243,6 +298,8 @@ pub struct Halo3Frame {
     /// The sky objects' instances, by sky index (F8-SKY): the view keeps
     /// only its `skies[0]`'s ([`Self::keep_visible_sky`]).
     pub skies: sky::SkyInstances,
+    /// The effects' water ripples (H3-RIPPLE), run with the level's clock.
+    pub ripples: Option<Arc<Halo3Ripples>>,
 }
 
 /// The level's particles (module doc, step 4).
@@ -253,6 +310,12 @@ pub struct Halo3Effects {
     pub weather: Vec<(u16, Vec<u32>)>,
     pub feeds: Vec<Arc<SetFeed>>,
     pub counts: EffectCounts,
+    /// The started attachments' light volumes and beams (FX-AUDIT:
+    /// `event_generate_part`'s `ltvl` and `beam` parts), drawn in every view.
+    pub volumes: Option<crate::app::model_preview::next::games::halo3::level_volumes::Halo3LevelVolumes>,
+    /// The started attachments' area screen effects (H3-SCREENFX: `sefc`
+    /// parts), sampled each view into its camera fx.
+    pub screen: Option<crate::app::model_preview::next::games::halo3::level_screen::Halo3LevelScreen>,
 }
 
 impl Halo3Effects {
@@ -261,7 +324,8 @@ impl Halo3Effects {
     pub fn drawn(&self, setting: Option<u16>) -> Vec<(u32, f32)> {
         let scenery = self.scenery.iter().flat_map(|(_, list)| list.iter());
         let weather = self.weather.iter().filter(|(at, _)| Some(*at) == setting).flat_map(|(_, list)| list.iter());
-        scenery.chain(weather).map(|&instance| (instance, 1.0)).collect()
+        let volumes = self.volumes.iter().flat_map(|volumes| volumes.instances.iter());
+        scenery.chain(weather).chain(volumes).map(|&instance| (instance, 1.0)).collect()
     }
 }
 
@@ -280,17 +344,49 @@ pub struct LevelRig {
     pub flares: Halo3Flares,
     /// The scene index of the rig layer's first instance.
     pub base: u32,
+    /// The level clock the lights' fades last ticked at (`None`: a still).
+    pub ticked: std::sync::Mutex<Option<f32>>,
 }
 
 impl LevelRig {
+    /// The lights' fades for the view's moment: a still (time 0) draws
+    /// every pick at full fade; a moving clock ticks
+    /// `fade_and_process_highest_priority_visible_lights` once per frame
+    /// (each new time), so lights entering and leaving the pick fade as the
+    /// game's do.
+    fn tick_light_fades(&self, view: &View, caps: &LightCaps, time: f32) {
+        let mut ticked = self.ticked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if time <= 0.0 {
+            if ticked.take().is_some() {
+                self.lights.reset_fades();
+            }
+            return;
+        }
+        if *ticked != Some(time) {
+            self.lights.tick_fades(view, caps);
+            *ticked = Some(time);
+        }
+    }
+
     /// This view's rig stages: shadows (default throttles), expensive
     /// lights at the view's light scale, flares.
     pub fn stages(&self, view: &View, state: &Halo3LevelState) -> Vec<(Halo3Slot, StageDesc)> {
         let caps = LightCaps { intensity_scale: state.view().camera_fx.illum_scale(), time: state.frame_time(), ..LightCaps::default() };
+        self.tick_light_fades(view, &caps, caps.time);
+        // The simple lights every lit pass of this view reads
+        // (`simple_lights.fx`), the expensive ones drawn by the rig below.
+        state.set_simple_lights(view_simple_lights(&self.lights, view, &caps));
         let shadows = ShadowSettings::default();
         let frame = RigFrame { objects: &self.objects, lights: &self.lights, view, shadows: &shadows, caps: &caps, flares: true };
         self.rig.frame_stages(self.base, &frame)
     }
+}
+
+/// The simple lights `view` draws of `lights` (`Halo3Lights::for_view`'s
+/// pick, ordered and capped as `fade_and_process_highest_priority_visible_lights`),
+/// as the lit passes read them.
+pub fn view_simple_lights(lights: &Halo3Lights, view: &View, caps: &LightCaps) -> crate::app::model_preview::next::games::halo3::lights::SimpleLightRows {
+    lights.for_view(view, caps).simple_rows()
 }
 
 /// A source of per-view stages (see [`Halo3Frame::per_view`]).
@@ -306,6 +402,18 @@ impl Halo3Frame {
     /// draws that one sky; with no visible cluster seeing a sky, none.
     pub fn keep_visible_sky(&self, visible: &mut VisibleSet, state: &Halo3LevelState) {
         sky::keep_visible_sky(visible, &self.skies, state.view().sky);
+    }
+
+    /// Add to `visible` the effects the view draws (`state.view()`'s camera
+    /// cluster's skya setting, after `state.update_view`): every effect
+    /// scenery set and that setting's weather. They draw in the shared
+    /// transparent sort from the frame's visible set
+    /// (`sort_effects_with_the_scene`); the layer filter hides them as it hides the rest.
+    pub fn add_effects(&self, visible: &mut VisibleSet, state: &Halo3LevelState) {
+        let Some(effects) = &self.effects else { return };
+        let drawn = effects.drawn(camera_setting(state));
+        let known: std::collections::HashSet<u32> = visible.instances.iter().map(|&(i, _)| i).collect();
+        visible.instances.extend(drawn.into_iter().filter(|(i, _)| !known.contains(i)));
     }
 
     /// This frame's values for `view` (the level view's camera at its
@@ -324,6 +432,7 @@ impl Halo3Frame {
     pub fn update_at(&self, state: &Halo3LevelState, view: &View, dt: f32) {
         let Some(fog) = &self.patchy_fog else { return };
         let Ok(mut fog) = fog.lock() else { return };
+        fog.sort.follow(view);
         let weights = setting_weights(state, fog.settings.len());
         let weighted = PatchyFogWeighted::accumulate(&fog.settings, &weights);
         let draws = weighted.draws(&fog.fog.globals);
@@ -331,14 +440,36 @@ impl Halo3Frame {
         fog.fog.state.advance(view, weighted.wind_direction, spacing, dt);
         let shown = if draws { weighted } else { PatchyFogWeighted { density: 0.0, ..weighted } };
         let mut constants = patchy_fog_constants(view, &fog.fog.globals, &shown, &fog.fog.state);
-        built_eye_constants(&mut constants, &fog.built, view);
-        // The quad is fixed in the built camera's frame: this projection of
-        // that camera's view puts it at this view's screen corners.
-        let fixed = View { view: fog.built.view, ..*view };
-        constants.push(("View_Projection".into(), flat(&halo3_view_projection(&fixed))));
+        let world = patchy_fog_world_transform(&fog.built, view);
+        if fog.fog.material.pass.interface.as_ref().and_then(|i| i.block.as_ref()).is_some_and(|b| b.members.iter().any(|m| m.name == PATCHY_FOG_WORLD)) {
+            // The vertex stage takes `world_space` through the transform:
+            // every pixel's view ray is this view's own.
+            constants.push((PATCHY_FOG_WORLD.into(), flat(&world)));
+        } else {
+            built_eye_constants(&mut constants, &fog.built, view);
+        }
+        constants.push(("View_Projection".into(), flat(&patchy_fog_view_projection(&fog.built, view))));
         let borrowed: Vec<(&str, &[f32])> = constants.iter().map(|(n, v)| (n.as_str(), v.as_slice())).collect();
         fog.fog.material.set_values(&borrowed);
     }
+}
+
+/// The `View_Projection` patchy fog's quad, built for `built`, draws with
+/// from `view`: `view`'s own times [`patchy_fog_world_transform`], which
+/// takes the built quad to `view`'s own (the engine un-projects each view's
+/// screen corners, `render_patchy_fog.cpp`). The quad's corners land on
+/// this view's screen corners at view depth 1 and each pixel's texcoord is
+/// its own place on the screen (the depth read's `0.5 + 0.5 · texcoord`,
+/// [`PATCHY_FOG_WINDOW_BOUNDS`]). The quad was once drawn with `built`'s
+/// view under `view`'s projection: at another aspect or field of view than
+/// the built 1280 × 720 camera's (a Retina viewport) it ran past or short
+/// of the screen's edges and the depth was read from a point scaled about
+/// the centre: fog cut-outs displaced from every silhouette (guardian at
+/// 2460 × 1568).
+///
+/// [`PATCHY_FOG_WINDOW_BOUNDS`]: crate::app::model_preview::next::games::halo3::transparents::PATCHY_FOG_WINDOW_BOUNDS
+pub fn patchy_fog_view_projection(built: &View, view: &View) -> crate::app::model_preview::next::camera::projection::Mat4 {
+    crate::app::model_preview::next::camera::projection::mat_mul(&halo3_view_projection(view), &patchy_fog_world_transform(built, view))
 }
 
 /// Patchy fog's eye terms for a quad built at `built` and drawn from `view`.
@@ -439,6 +570,8 @@ pub fn compose_halo3_layers(
         }
         Err(error) => out.notes.push(format!("flocks: {}: {error:?}", level.scenario.path)),
     }
+    // The objects hanging from a sky draw with it (`sky::sky_children`).
+    let sky_children = sky::sky_children(level, &objects);
     let first_material = scene.scene.materials.len();
     let (first_instance, first_mesh) = (scene.scene.instances.len() as u32, scene.scene.meshes.len() as u32);
     let mut shaders = Halo3Shaders::new(&tag_source);
@@ -451,11 +584,11 @@ pub fn compose_halo3_layers(
             // sky does (every render method's fog, `render_method_submit`).
             .with_level(Arc::clone(state));
         let mut build = |s: &mut Scene, m: &Halo3ObjectModel, r: &RegionMask| -> Vec<(MeshId, [f32; 12])> { meshes.build(s, m, r) };
-        out.placed = halo3_place_object_meshes(&mut scene.scene, &objects, &mut build);
+        out.placed = halo3_place_object_meshes_except(&mut scene.scene, &objects, &sky_children.iter().map(|&(o, _)| o).collect::<Vec<_>>(), &mut build);
         out.notes.extend(meshes.notes.iter().cloned());
     }
     for entry in &mut scene.scene.materials[first_material..] {
-        entry.passes = Arc::new(ObjectEntries { inner: Arc::clone(&entry.passes), sort_bias: 0.0 });
+        entry.passes = Arc::new(ObjectEntries { inner: Arc::clone(&entry.passes), sort_bias: 0.0, sky: false });
     }
     scene.record_span("halo3 objects", first_instance, first_mesh);
     timings.step("objects (placed, meshed, shaded)");
@@ -478,11 +611,11 @@ pub fn compose_halo3_layers(
             .with_objects(Halo3LevelObjectState::of(&objects))
             .with_level(Arc::clone(state));
         let mut build = |s: &mut Scene, m: &Halo3ObjectModel, r: &RegionMask| -> Vec<(MeshId, [f32; 12])> { meshes.build(s, m, r) };
-        out.frame.skies = sky::place_sky_objects(&mut scene.scene, &objects, &skies, &mut build);
+        out.frame.skies = sky::place_sky_objects(&mut scene.scene, &objects, &skies, &sky_children, &mut build);
         out.notes.extend(meshes.notes.iter().map(|n| format!("sky: {n}")));
     }
     for entry in &mut scene.scene.materials[first_material..] {
-        entry.passes = Arc::new(ObjectEntries { inner: Arc::clone(&entry.passes), sort_bias: sky::SKY_SORT_OFFSET });
+        entry.passes = Arc::new(ObjectEntries { inner: Arc::clone(&entry.passes), sort_bias: sky::SKY_SORT_OFFSET, sky: true });
     }
     scene.record_span("halo3 sky", first_instance, first_mesh);
     timings.step("sky objects");
@@ -493,7 +626,16 @@ pub fn compose_halo3_layers(
     let mut explicit = Halo3Shaders::new(&tag_source);
     let water = water_inputs_load(&mut provider, level);
     // W5: the tessellated patch, under-water fog and the cull flip.
-    let water_setup = WaterSetup { volumes: water_volumes_load(&mut provider, level), state: Some(Arc::clone(state)), ..WaterSetup::default() };
+    let mut water_setup = WaterSetup { volumes: water_volumes_load(&mut provider, level), state: Some(Arc::clone(state)), ..WaterSetup::default() };
+    // H3-RIPPLE: the started attachments' `rwrd` parts over the water feed
+    // the ripple ring; its two surfaces follow W3's distortion target.
+    let mut effect_loader = EffectSceneryLoader::new(&tag_source, source.game).with_objects(HALO3_EFFECT_OBJECTS);
+    let ripples = Halo3Ripples::load(&mut effect_loader, level, &mut provider, &water_setup.volumes, &mut out.notes);
+    if let Some(ripples) = &ripples {
+        let first = RigTargets::halo3().base + RigTargets::descs().len() as u32 + 1;
+        ripples.wire(&mut water_setup, &mut provider, &tag_source, TargetRef::Frame(first), TargetRef::Frame(first + 1));
+    }
+    out.frame.ripples = ripples.map(Arc::new);
     add(scene, halo3_water_layer_with(level, &water, &mut materials, &targets, water_setup, Some(&mut explicit)), &mut out.notes);
     timings.step("water");
     let systems = runtime_decal_inputs_load(&mut provider, level);
@@ -503,6 +645,15 @@ pub fn compose_halo3_layers(
     let models = decorator_models_load(&mut provider, &decorator_inputs);
     out.notes.extend(models.warnings.iter().cloned());
     let sun = |bsp: u8, _cluster: u16| sky::camera_bsp_sun(level, &state.skies, Some(bsp));
+    // The level's winds by Halo 3's rule (`games::halo3::decorators`, "Wind").
+    let decorator_wind = {
+        use crate::app::model_preview::next::games::halo4::decorators::{H4DecoratorWind, WindRule};
+        use crate::app::model_preview::next::gpu::{Filter, SamplerState};
+        use crate::app::model_preview::next::games::halo3::transparents::LayerMaterials as _;
+        let bilinear = SamplerState { filter: Filter::Bilinear, ..SamplerState::wrap() };
+        let mut texture = |path: &str| materials.bitmap(path, bilinear);
+        Arc::new(H4DecoratorWind::read_gen3(&mut provider, &level.scenario.path, WindRule::Halo3, &mut texture))
+    };
     let layer = halo3_decorators_layer(
         &assembly.decorators,
         &decorator_inputs,
@@ -512,6 +663,8 @@ pub fn compose_halo3_layers(
         &targets,
         &Some(Arc::clone(state)),
         &sun,
+        source.game == crate::core::game::GameId::Halo3Odst,
+        Some(decorator_wind),
     );
     add(scene, layer, &mut out.notes);
     timings.step("decorators");
@@ -523,10 +676,12 @@ pub fn compose_halo3_layers(
                 let settings = PatchyFogSetting::read_all(&root);
                 let built = super::scene_build::starting_camera(&scene.scene).view([1280, 720]);
                 let first_mesh = scene.scene.meshes.len() as u32;
-                if let Some((layer, mut fog)) = patchy_fog_layer(&mut explicit, &mut materials, &targets, Some(Arc::clone(state)), globals, &built, &mut out.notes) {
+                let distance = globals.transparent_sort_distance;
+                if let Some((mut layer, mut fog)) = patchy_fog_layer(&mut explicit, &mut materials, &targets, Some(Arc::clone(state)), globals, &built, &mut out.notes) {
                     fog.mesh = MeshId(fog.mesh.0 + first_mesh);
+                    let sort = view_sorted_fog(&mut layer, distance, &built);
                     add(scene, layer, &mut out.notes);
-                    out.frame.patchy_fog = Some(Mutex::new(PatchyFogDraw { fog, settings, built }));
+                    out.frame.patchy_fog = Some(Mutex::new(PatchyFogDraw { fog, settings, built, sort }));
                 }
             }
             Err(error) => out.notes.push(format!("patchy fog: {}: {error:?}", skya.tag.path)),
@@ -538,8 +693,9 @@ pub fn compose_halo3_layers(
 
     // 4. FX's particles (before the rig, which takes no particle as a caster).
     let first_fx = (scene.scene.instances.len() as u32, scene.scene.meshes.len() as u32);
-    let effects = compose_effects(level, assembly, source, &mut provider, &mut scene.scene, &mut out.notes);
+    let effects = compose_effects(level, assembly, source, &mut provider, &mut scene.scene, &mut out.notes, &mut effect_loader);
     scene.record_span("effects", first_fx.0, first_fx.1);
+    sort_effects_with_the_scene(&mut scene.scene, first_fx.0);
     // W3's distortion target sits after the rig's targets.
     let distortion = TargetRef::Frame(RigTargets::halo3().base + RigTargets::descs().len() as u32);
     if let Some(effects) = effects {
@@ -548,21 +704,33 @@ pub fn compose_halo3_layers(
         if bends {
             scene.shaders.extend(distortion_shaders());
         }
-        let (lit, depth, fx_state, made) = (targets.lit[0], targets.depth, Arc::clone(state), Arc::clone(&effects));
+        let (lit, fx_state, made) = (targets.lit[0], Arc::clone(state), Arc::clone(&effects));
         out.frame.per_view.push(Box::new(move |view: &View| {
             let instances = made.drawn(camera_setting(&fx_state));
             if instances.is_empty() {
                 return Vec::new();
             }
+            // The fogging particles' `v_atmosphere_constant_*`: the view's
+            // (`restore_default_atmosphere_constants`), as its lit passes have.
+            // and the view's exposure (`v_exposure`, `v_alt_exposure`), as
+            // the level's own materials are exposed at.
+            let globals = fx_state.view();
+            let fog = fx_state.fog_constants(crate::app::model_preview::next::games::halo3::level_frame::Fog::View, &globals);
+            let exposure = [globals.camera_fx.g_exposure()[0], globals.camera_fx.g_alt_exposure()[1]];
+            for feed in &made.feeds {
+                feed.set_view_terms(Some(fog), Some(exposure));
+            }
+            if let Some(volumes) = &made.volumes {
+                volumes.feed.set_view_terms(Some(fog), Some(exposure));
+            }
+            // The particles draw in the shared transparent sort, from the
+            // frame's visible set ([`Halo3Frame::add_effects`]).
             let visible = VisibleSet { instances, objects: Vec::new() };
             let mut stages = Vec::new();
             if bends {
-                // W3: `submit_distortions` at the game's half size, before the particles.
-                stages.push((Halo3Slot::Transparents, half_distortion_stage(distortion, view, Some(visible.clone()))));
+                // W3: `submit_distortions` at the game's half size, before the transparents.
+                stages.push((Halo3Slot::Transparents, half_distortion_stage(distortion, view, Some(visible))));
             }
-            let mut stage = particle_stage(lit, depth);
-            stage.view = Some(Arc::new(StageView { view: *view, visible: Some(visible), viewport: None }));
-            stages.push((Halo3Slot::Transparents, stage));
             if bends {
                 // `apply_distortions`: after the transparents and patchy fog,
                 // before the rig's flares (this closure is pushed before the rig's).
@@ -587,9 +755,13 @@ pub fn compose_halo3_layers(
     let mut rig = Halo3LightingRig::new(&scene.scene, &objects, &lights, &flares, &tag_source, targets);
     let base = scene.scene.instances.len() as u32;
     scene.add_layer(rig.take_layer());
-    let rig = Arc::new(LevelRig { rig, objects, lights, flares, base });
+    let rig = Arc::new(LevelRig { rig, objects, lights, flares, base, ticked: std::sync::Mutex::new(None) });
     let mut descs = RigTargets::descs();
     descs.push(distortion_target());
+    if out.frame.ripples.is_some() {
+        // H3-RIPPLE: the ripple passes' height and slope, named in the water's setup.
+        descs.extend(crate::app::model_preview::next::games::halo3::water::ripple_target_descs());
+    }
     out.frame.targets = Some((base_targets, descs));
     let (made, state) = (Arc::clone(&rig), Arc::clone(state));
     out.frame.per_view.push(Box::new(move |view: &View| made.stages(view, &state)));
@@ -620,12 +792,13 @@ fn compose_effects(
     provider: &mut SourceProvider,
     scene: &mut Scene,
     notes: &mut Vec<String>,
+    loader: &mut EffectSceneryLoader<'_>,
 ) -> Option<Halo3Effects> {
     let tag_source = source.tag_source();
     // A still: each set at full detail, whatever the camera. Every created
     // object's attached effects, not effect scenery's alone (F11-OBJECTS:
-    // [`HALO3_EFFECT_OBJECTS`]).
-    let mut loader = EffectSceneryLoader::new(&tag_source, source.game).with_objects(HALO3_EFFECT_OBJECTS);
+    // [`HALO3_EFFECT_OBJECTS`]); `loader` is the compose's, which read the
+    // ripple parts first (H3-RIPPLE).
     let mut sets: Vec<ParticleSet> = loader.sets(level, STILL_TIME, None);
     notes.extend(loader.notes.iter().cloned());
     for set in &mut sets {
@@ -648,9 +821,16 @@ fn compose_effects(
                     .flat_map(|(slot, bsp)| (0..bsp.atmosphere_settings.len() as u16).map(move |cluster| (slot, cluster)))
                     .collect();
                 let reader = TagReader::new(&tag_source);
+                // The structure the `gpu occlusion` weather hides under, read
+                // once from the scene's structure (H3-WEATHER).
+                let mut shelter: Option<Arc<crate::app::model_preview::next::effects::weather::WeatherShelter>> = None;
                 for weather in halo3_weather(assembly, &effects, &clusters) {
                     match weather_set(&reader, &source.definitions_root, source.game, &weather.effect.path, built.position) {
                         Ok(mut set) => {
+                            if set.systems().iter().any(|system| system.weather_occluded()) {
+                                let shared = shelter.get_or_insert_with(|| Arc::new(crate::app::model_preview::next::effects::weather::WeatherShelter::from_scene(scene)));
+                                set.shelter = Some(Arc::clone(shared));
+                            }
                             set.advance_still(STILL_TIME);
                             weather_settings.push(weather.setting);
                             sets.push(set);
@@ -662,7 +842,25 @@ fn compose_effects(
             Err(error) => notes.push(format!("weather: {}: {error:?}", skya.tag.path)),
         }
     }
-    if sets.is_empty() {
+    // FX-AUDIT: the same started attachments' light volumes and beams
+    // (`event_generate_part`, halo3.dll 0x180154288), lit beams by the
+    // object's probe as its sets are.
+    use crate::app::model_preview::next::games::halo3::level_volumes::{Halo3LevelVolumes, LevelPart};
+    let notes_read = loader.notes.len();
+    let parts: Vec<LevelPart> = loader
+        .effect_parts(level, STILL_TIME)
+        .into_iter()
+        .map(|(object, mut part)| {
+            if let (LevelPart::Beam(beam), Some(light)) = (&mut part, assembly.object_lights.get(object)) {
+                beam.lighting = ravi_constants(&light.light, 1.0);
+            }
+            part
+        })
+        .collect();
+    // H3-SCREENFX: and their area screen effects.
+    let screen = crate::app::model_preview::next::games::halo3::level_screen::Halo3LevelScreen::read(loader.screen_effects(level, STILL_TIME), &tag_source, &level.scenario.path);
+    notes.extend(loader.notes.iter().skip(notes_read).cloned());
+    if sets.is_empty() && parts.is_empty() && screen.is_none() {
         return None;
     }
     let origins: Vec<[f32; 3]> = sets.iter().map(ParticleSet::origin).collect();
@@ -670,7 +868,11 @@ fn compose_effects(
     notes.extend(layer.notes.iter().cloned());
     let scenery = (0..scenery_sets).map(|set| (origins[set], layer.instances_of(set).to_vec())).collect();
     let weather = weather_settings.iter().enumerate().map(|(k, &setting)| (setting, layer.instances_of(scenery_sets + k).to_vec())).collect();
-    Some(Halo3Effects { scenery, weather, feeds: layer.feeds.clone(), counts: layer.counts })
+    let volumes = Halo3LevelVolumes::attach(parts, scene, Some(layer_targets().depth));
+    if let Some(volumes) = &volumes {
+        notes.extend(volumes.notes.iter().cloned());
+    }
+    Some(Halo3Effects { scenery, weather, feeds: layer.feeds.clone(), counts: layer.counts, volumes, screen })
 }
 
 /// The slots a composed scene's stages sit in, for reports.
@@ -739,11 +941,17 @@ mod tests {
     /// and nothing else: albedo stays albedo, an unknown entry is unknown.
     #[test]
     fn object_entries_map_the_frame_entries_to_the_lit_one() {
-        assert_eq!(ObjectEntries::map(STATIC_LIGHTING), LIT);
-        assert_eq!(ObjectEntries::map(TRANSPARENT), LIT);
+        assert_eq!(ObjectEntries::map_for(false, STATIC_LIGHTING), LIT);
+        assert_eq!(ObjectEntries::map_for(false, TRANSPARENT), LIT);
         let albedo = crate::app::model_preview::next::games::halo3::level_frame::ALBEDO;
-        assert_eq!(ObjectEntries::map(albedo), albedo);
-        assert_ne!(ObjectEntries::map(EntryName("water")), LIT);
+        assert_eq!(ObjectEntries::map_for(false, albedo), albedo);
+        assert_ne!(ObjectEntries::map_for(false, EntryName("water")), LIT);
+        // A placed object's blended parts are in the scene's sort, not the
+        // sky's; the sky's are in its own sort, not the scene's.
+        assert_ne!(ObjectEntries::map_for(false, SKY_TRANSPARENT), LIT);
+        assert_eq!(ObjectEntries::map_for(true, SKY_TRANSPARENT), LIT);
+        assert_ne!(ObjectEntries::map_for(true, TRANSPARENT), LIT);
+        assert_eq!((ObjectEntries::map_for(true, STATIC_LIGHTING), ObjectEntries::map_for(true, albedo)), (LIT, albedo));
     }
 
     /// Counts follow the tags, and a list counts only what it names.
@@ -761,6 +969,210 @@ mod tests {
         assert_eq!(all, LayerCounts { objects: 1, decals: 2, decorators: 1, water: 0, patchy_fog: 0 });
         let some = LayerCounts::of(&scene, Some(&[0, 4]));
         assert_eq!(some, LayerCounts { objects: 1, ..Default::default() });
+    }
+
+    /// A material answering `entry` alone, with the plain pass.
+    struct Answers(EntryName);
+
+    impl MaterialPasses for Answers {
+        fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+            use crate::app::model_preview::next::stages::plain::{MATERIAL, PlainMaterial};
+            (entry == self.0).then(|| PlainMaterial::new([1.0; 4]).pass(MATERIAL, vertex)).flatten()
+        }
+    }
+
+    /// The level's effects sort with patchy fog and the scene's
+    /// transparents, as the engine's one `c_transparency_renderer` holds
+    /// them: from the user's guardian camera, a particle 150 units ahead
+    /// draws before the fog (sorted 100 ahead) and the man cannon's beam,
+    /// 45 ahead, after it, all in the shared sort, and a particle writes
+    /// the lit pass's first target alone. The control, the old frame (a
+    /// particle stage of its own before the sort), draws both particles
+    /// first and the fog over the beam.
+    #[test]
+    fn effects_sort_with_patchy_fog_in_the_shared_transparent_sort() {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::effects::layer::particle_stage;
+        use crate::app::model_preview::next::games::halo3::camera_fx::CameraFxValues;
+        use crate::app::model_preview::next::games::halo3::level_frame::{SCENE_DRAWABLES, TRANSPARENTS_STAGE, halo3_frame};
+        use crate::app::model_preview::next::scene::bounds::translation;
+        use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId};
+        use crate::app::model_preview::next::stages::desc::TargetFormats;
+        use crate::app::model_preview::next::stages::executor::plan_frame;
+        use crate::app::model_preview::next::stages::{FrameDesc, TargetRef};
+        use blam_tags::math::RealPoint3d;
+        let view = FreeCamera { position: RealPoint3d { x: -0.14, y: 0.19, z: 17.29 }, yaw: 3.15, pitch: -0.32, fov_y: 1.2, speed: 1.0 }.view([2460, 1568]);
+        let ahead = |d: f32| -> [f32; 3] { std::array::from_fn(|k| view.position[k] + view.forward[k] * d) };
+        let mut scene = Scene::default();
+        scene.materials.push(MaterialEntry { passes: Arc::new(Answers(TRANSPARENT)) });
+        let particle: Arc<dyn MaterialPasses> = Arc::new(Answers(PARTICLE_ENTRY));
+        scene.materials.push(MaterialEntry { passes: Arc::clone(&particle) });
+        scene.meshes.push(cube(MaterialId(0), PartKind::Transparent, 1.0));
+        scene.meshes.push(cube(MaterialId(1), PartKind::Transparent, 1.0));
+        // 0: the fog, 1: the beam, 2: a far particle.
+        for (mesh, tags, d) in [(0, DrawableTags::PATCHY_FOG.union(DrawableTags::SKY), 100.0), (1, DrawableTags::PARTICLES, 45.0), (1, DrawableTags::PARTICLES, 150.0)] {
+            let mut instance = place(mesh, translation(ahead(d)), 0);
+            instance.tags = tags;
+            instance.cluster = None;
+            scene.instances.push(instance);
+        }
+        let visible = VisibleSet { instances: vec![(0, 1.0), (1, 1.0), (2, 1.0)], objects: Vec::new() };
+        let post = CameraFxValues::default().post_chain();
+        // The draws' instances, stage by stage, in order.
+        let drawn = |frame: &FrameDesc, scene: &Scene| -> Vec<u32> {
+            let plan = plan_frame(frame, scene, &visible, &view, &TargetFormats::scene(frame));
+            // Per record (a batch draws `count` records, merged instances).
+            plan.stages.iter().flat_map(|stage| stage.batches.iter()).flat_map(|b| plan.record_instances[b.first as usize..(b.first + b.count) as usize].to_vec()).collect()
+        };
+        // Control: the old frame, the particles in their own stage.
+        let mut old = halo3_frame(&post, &[(Halo3Slot::Transparents, particle_stage(TargetRef::Hdr, TargetRef::Depth))], &[]);
+        old.stages.iter_mut().filter(|s| s.name == TRANSPARENTS_STAGE).for_each(|s| s.select.tags = SCENE_DRAWABLES);
+        assert_eq!(drawn(&old, &scene), vec![2, 1, 0], "the control draws the fog last, over the beam");
+        // The shared sort.
+        sort_effects_with_the_scene(&mut scene, 0);
+        let frame = halo3_frame(&post, &[], &[]);
+        assert_eq!(drawn(&frame, &scene), vec![2, 0, 1], "far particle, fog, beam");
+        let pass = scene.materials[1].passes.pass(TRANSPARENT, VertexKind::World).expect("the particle answers the sort");
+        let own = particle.pass(PARTICLE_ENTRY, VertexKind::World).expect("its own pass");
+        assert_eq!(pass.state.write_mask[0], own.state.write_mask[0]);
+        assert!(pass.state.write_mask[1..].iter().all(|&m| m == 0), "{:?}", pass.state.write_mask);
+        assert!(scene.materials[0].passes.pass(PARTICLE_ENTRY, VertexKind::World).is_none(), "the fog is not wrapped");
+    }
+
+    /// Patchy fog sorts `Transparent sort distance` ahead of the view that
+    /// draws it (`queue_patchy_fog`), not of the camera its quad was built
+    /// for. A guardian case: the quad built for a starting camera that looks
+    /// away, drawn from the user's camera over the man cannon with the beam
+    /// 45 units ahead and a sort distance of 100. The fog must draw first
+    /// (farther), its key exactly −100. The control, the built material
+    /// with no correction (the old sort), puts the fog after the beam,
+    /// which it then covered wherever the scene behind was far.
+    #[test]
+    fn patchy_fog_sorts_its_distance_ahead_of_each_view() {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::games::halo3::transparents::patchy_fog_quad;
+        use crate::app::model_preview::next::stages::sort::{SortKey, back_to_front};
+        use blam_tags::math::RealPoint3d;
+        let built = FreeCamera { position: RealPoint3d { x: -40.0, y: -6.0, z: 2.0 }, yaw: 0.2, pitch: 0.1, fov_y: 1.2, speed: 1.0 }.view([1280, 720]);
+        let view = FreeCamera { position: RealPoint3d { x: -0.18, y: 0.45, z: 17.29 }, yaw: 3.30, pitch: -0.25, fov_y: 1.2, speed: 1.0 }.view([2460, 1568]);
+        let distance = 100.0;
+        let quad = patchy_fog_quad(&built, distance);
+        let point = quad.parts[0].sort.expect("the quad has a sort point").position;
+        let beam: [f32; 3] = std::array::from_fn(|k| view.position[k] + view.forward[k] * 45.0);
+        let plain = material([1.0; 4]).passes;
+        let key = |passes: &dyn MaterialPasses, at: [f32; 3]| SortKey::new(&view, passes.sort_layer(), at, passes.sort_offset());
+        // Control: the built point, no correction. 0 is the beam, 1 the fog.
+        let old = [key(plain.as_ref(), beam), key(plain.as_ref(), point)];
+        println!("old fog key {} beam key {}", old[1].z_sort, old[0].z_sort);
+        assert_eq!(back_to_front(&old), vec![0, 1], "the control draws the fog after the beam");
+        let sorted = ViewSorted::new(Arc::clone(&plain), point, distance);
+        sorted.follow(&view);
+        let new = [key(plain.as_ref(), beam), key(&sorted, point)];
+        assert_eq!(back_to_front(&new), vec![1, 0], "the fog draws before the beam");
+        assert!((new[1].z_sort + distance).abs() < 1e-3, "the fog sorts its distance ahead: {}", new[1].z_sort);
+        // From the built camera itself, no correction is needed.
+        sorted.follow(&built);
+        assert!(sorted.sort_offset().abs() < 1e-3, "{}", sorted.sort_offset());
+    }
+
+    /// Patchy fog reads the depth at `0.5 + 0.5 · texcoord`, so each
+    /// pixel's texcoord must be its own place on the screen. The quad built
+    /// for the 1280 × 720 starting camera (fov 1.2), drawn from a camera of
+    /// another place, turn, field of view (0.9) and size (2460 × 1568, a
+    /// Retina viewport), lands every texcoord on its own pixel, at the
+    /// corners and at off-centre points, within 0.1 px (f32). The control, the
+    /// built view under this view's projection (the old draw), misses by
+    /// tens of pixels at the edges.
+    #[test]
+    fn patchy_fog_texcoords_land_on_their_own_pixels_at_any_view_size() {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::camera::projection::mat_vec;
+        use crate::app::model_preview::next::games::halo3::transparents::patchy_fog_quad;
+        use blam_tags::math::RealPoint3d;
+        let built = FreeCamera { position: RealPoint3d { x: -61.0, y: -74.0, z: 40.0 }, yaw: 0.8, pitch: -0.35, fov_y: 1.2, speed: 1.0 }.view([1280, 720]);
+        let size = [2460u32, 1568];
+        let view = FreeCamera { position: RealPoint3d { x: 7.62, y: -3.20, z: 19.14 }, yaw: 2.1, pitch: 0.2, fov_y: 0.9, speed: 1.0 }.view(size);
+        let quad = patchy_fog_quad(&built, 100.0);
+        let corner = |i: usize| -> [f32; 3] { std::array::from_fn(|k| f32::from_le_bytes(quad.vertices[i * 24 + k * 4..i * 24 + k * 4 + 4].try_into().expect("four bytes"))) };
+        let texcoord = |i: usize| -> [f32; 2] { std::array::from_fn(|k| f32::from_le_bytes(quad.vertices[i * 24 + 16 + k * 4..i * 24 + 20 + k * 4].try_into().expect("four bytes"))) };
+        // Corners 0..4 are (−1, 1), (−1, −1), (1, −1), (1, 1): a point of the
+        // planar quad at texcoord t is the bilinear blend.
+        let at = |t: [f32; 2]| -> ([f32; 3], [f32; 2]) {
+            let (u, v) = ((t[0] + 1.0) / 2.0, (t[1] + 1.0) / 2.0);
+            let lerp = |a: [f32; 3], b: [f32; 3], s: f32| -> [f32; 3] { std::array::from_fn(|k| a[k] + (b[k] - a[k]) * s) };
+            let bottom = lerp(corner(1), corner(2), u);
+            let top = lerp(corner(0), corner(3), u);
+            (lerp(bottom, top, v), t)
+        };
+        let [w, h] = size.map(|n| n as f32);
+        // The pixel a point draws at (stored clip, y turned: row 0 at clip
+        // y +1) against the pixel whose depth it reads.
+        let miss = |m: &crate::app::model_preview::next::camera::projection::Mat4, (p, t): ([f32; 3], [f32; 2])| -> f32 {
+            let clip = mat_vec(m, [p[0], p[1], p[2], 1.0]);
+            let drawn = [(clip[0] / clip[3] + 1.0) / 2.0 * w, (1.0 - clip[1] / clip[3]) / 2.0 * h];
+            let read = [(0.5 + 0.5 * t[0]) * w, (0.5 + 0.5 * t[1]) * h];
+            ((drawn[0] - read[0]).powi(2) + (drawn[1] - read[1]).powi(2)).sqrt()
+        };
+        let mut points: Vec<([f32; 3], [f32; 2])> = (0..4).map(|i| (corner(i), texcoord(i))).collect();
+        points.extend([[0.6, -0.3], [-0.9, 0.85], [0.95, 0.95], [-0.2, -0.97]].map(at));
+        let ours = patchy_fog_view_projection(&built, &view);
+        let old = halo3_view_projection(&View { view: built.view, ..view });
+        let worst = |m| points.iter().map(|&p| miss(m, p)).fold(0.0f32, f32::max);
+        let (ours_worst, old_worst) = (worst(&ours), worst(&old));
+        println!("the farthest a texcoord lands from its own pixel: ours {ours_worst} px, the view's own projection {old_worst} px");
+        // f32 through an inverted frame 60 units off: 0.02 px measured.
+        assert!(ours_worst < 0.1, "every texcoord on its own pixel: {ours_worst} px");
+        assert!(old_worst > 40.0, "the control misses at the edges: {old_worst} px");
+        // Drawn from the built camera itself, the transform is the identity.
+        let unmoved = patchy_fog_world_transform(&built, &built);
+        let identity = crate::app::model_preview::next::camera::projection::MAT4_IDENTITY;
+        assert!((0..4).all(|c| (0..4).all(|r| (unmoved[c][r] - identity[c][r]).abs() < 1e-4)), "{unmoved:?}");
+    }
+
+    /// The pass's view ray, `normalize(world_space − eye_position)` with
+    /// `world_space` the patched vertex stage's (the built quad's corner
+    /// through [`patchy_fog_world_transform`]) and `eye_position` this view's,
+    /// is the engine's: the ray through the same texcoord of this view's own
+    /// quad (`render_patchy_fog.cpp` un-projects each view's corners), for a
+    /// view of another place, turn, field of view and size than the built
+    /// one, at the corners and off-centre. The control, the built quad's
+    /// point from the built eye (the old terms), turns away by degrees.
+    #[test]
+    fn patchy_fog_view_rays_are_the_views_own() {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::camera::projection::mat_vec;
+        use crate::app::model_preview::next::games::halo3::transparents::patchy_fog_quad;
+        use blam_tags::math::RealPoint3d;
+        let built = FreeCamera { position: RealPoint3d { x: -61.0, y: -74.0, z: 40.0 }, yaw: 0.8, pitch: -0.35, fov_y: 1.2, speed: 1.0 }.view([1280, 720]);
+        let view = FreeCamera { position: RealPoint3d { x: 7.62, y: -3.20, z: 19.14 }, yaw: 2.1, pitch: 0.2, fov_y: 0.9, speed: 1.0 }.view([2460, 1568]);
+        let point = |quad: &crate::app::model_preview::next::scene::MeshDesc, t: [f32; 2]| -> [f32; 3] {
+            let corner = |i: usize| -> [f32; 3] { std::array::from_fn(|k| f32::from_le_bytes(quad.vertices[i * 24 + k * 4..i * 24 + k * 4 + 4].try_into().expect("four bytes"))) };
+            let (u, v) = ((t[0] + 1.0) / 2.0, (t[1] + 1.0) / 2.0);
+            let lerp = |a: [f32; 3], b: [f32; 3], s: f32| -> [f32; 3] { std::array::from_fn(|k| a[k] + (b[k] - a[k]) * s) };
+            lerp(lerp(corner(1), corner(2), u), lerp(corner(0), corner(3), u), v)
+        };
+        let ray = |p: [f32; 3], eye: [f32; 3]| -> [f32; 3] {
+            let d: [f32; 3] = std::array::from_fn(|k| p[k] - eye[k]);
+            let l = d.iter().map(|x| x * x).sum::<f32>().sqrt();
+            d.map(|x| x / l)
+        };
+        let angle = |a: [f32; 3], b: [f32; 3]| (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).clamp(-1.0, 1.0).acos().to_degrees();
+        let (built_quad, own_quad) = (patchy_fog_quad(&built, 100.0), patchy_fog_quad(&view, 100.0));
+        let world = patchy_fog_world_transform(&built, &view);
+        let (mut ours_worst, mut old_worst) = (0.0f32, f32::INFINITY);
+        for t in [[-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [0.6, -0.3], [-0.9, 0.85]] {
+            let engine = ray(point(&own_quad, t), view.position);
+            let b = point(&built_quad, t);
+            let moved = mat_vec(&world, [b[0], b[1], b[2], 1.0]);
+            let ours = ray([moved[0] / moved[3], moved[1] / moved[3], moved[2] / moved[3]], view.position);
+            let old = ray(b, built.position);
+            ours_worst = ours_worst.max(angle(ours, engine));
+            old_worst = old_worst.min(angle(old, engine));
+        }
+        println!("the view ray against the engine's: ours at most {ours_worst}°, the built terms at least {old_worst}°");
+        // f32 through an inverted frame 60 units off: 0.02° measured.
+        assert!(ours_worst < 0.1, "every ray the engine's: {ours_worst}°");
+        assert!(old_worst > 1.0, "the control turns away: {old_worst}°");
     }
 
     /// Patchy fog's eye terms: the pixel stage's height for sheet distance
@@ -817,9 +1229,9 @@ mod tests {
     }
 
     /// FX's level gate: spacecamp's effect scenery (guardian places none) drawn through the Halo 3
-    /// frame changes the picture, and the control (the same frame with the
-    /// particle stage's visible set emptied) draws exactly the frame without
-    /// the particle stage. Cameras sit a few units back from each of the
+    /// frame's shared transparent sort changes the picture, and the control
+    /// (the particles visible but not selected by the sort) draws exactly
+    /// the frame without them in the visible set. Cameras sit a few units back from each of the
     /// first effect scenery sets, looking at it; the gate needs one that
     /// shows its particles. Prints the counts.
     #[test]
@@ -857,20 +1269,20 @@ mod tests {
         println!("spacecamp effects: {:?}, {} scenery sets, {} weather", effects.counts, effects.scenery.len(), effects.weather.len());
         assert!(effects.counts.drawn > 0, "spacecamp's effect scenery draws particles");
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
-        // The frame drawn from `camera`, the particle stage as `keep` says:
-        // 0 dropped, 1 kept, 2 kept with nothing visible.
+        // The frame drawn from `camera`, the particles as `keep` says: 0 out
+        // of the visible set, 1 drawn, 2 visible but not selected by the
+        // shared transparent sort that draws them.
         let mut draw = |camera: FreeCamera, keep: u8| -> Vec<u8> {
+            use crate::app::model_preview::next::games::halo3::level_frame::{SCENE_DRAWABLES, TRANSPARENTS_SELECT, TRANSPARENTS_STAGE};
             let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
-            let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, true, &mut walk);
+            let mut visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, true, &mut walk);
             let mut frame: FrameDesc = loaded.scene.frame(DebugColour::Game);
-            assert!(frame.stages.iter().any(|stage| stage.name == "particles"), "the per-view particle stage is in the frame");
+            assert!(!frame.stages.iter().any(|stage| stage.name == "particles"), "no particle stage of their own");
+            let sort = frame.stages.iter_mut().find(|stage| stage.name == TRANSPARENTS_STAGE).expect("the shared transparent sort");
+            assert_eq!(sort.select.tags, TRANSPARENTS_SELECT, "the shared sort selects the particles");
             match keep {
-                0 => frame.stages.retain(|stage| stage.name != "particles"),
-                2 => {
-                    for stage in frame.stages.iter_mut().filter(|stage| stage.name == "particles") {
-                        stage.view = Some(Arc::new(StageView { view: camera.view(SIZE), visible: Some(VisibleSet::default()), viewport: None }));
-                    }
-                }
+                0 => visible.visible.instances.retain(|&(i, _)| !loaded.scene.scene.instances[i as usize].tags.intersects(DrawableTags::PARTICLES)),
+                2 => sort.select.tags = SCENE_DRAWABLES,
                 _ => {}
             }
             let targets = SceneTargets::new(gpu, SIZE);
@@ -900,7 +1312,7 @@ mod tests {
             let changed = differing(&with, &without);
             let control = differing(&empty, &without);
             println!("  at {place:?}: particles change {changed} px; the empty control {control} px");
-            assert!(control <= 4, "the stage with nothing visible must draw nothing ({control} px differ)");
+            assert!(control <= 4, "the sort without the particles must draw nothing of them ({control} px differ)");
             best = best.max(changed);
         }
         assert!(best >= 200, "no camera saw the particles change the picture (best {best} px)");

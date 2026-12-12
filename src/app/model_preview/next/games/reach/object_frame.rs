@@ -551,7 +551,7 @@ pub(in crate::app::model_preview) fn reach_object_scene(source: &TagSource, fram
             index_count: batch.index_count,
             material: drawn,
             kind: if blended { PartKind::Transparent } else { PartKind::Opaque },
-            sort: batch.sort_position.map(|place| SortPoint { position: place.point }),
+            sort: batch.sort_position.map(|place| SortPoint { position: place.point, farther: 0.0 }),
         });
     }
     if left_out > 0 {

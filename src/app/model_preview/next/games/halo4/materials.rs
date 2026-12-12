@@ -696,10 +696,20 @@ impl H4Material {
         let view_projection: [f32; 16] = std::array::from_fn(|i| vp[i / 4][i % 4]);
         let row = |r: usize| [view.view[0][r], view.view[1][r], view.view[2][r]];
         let (_, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
-        let globals = match &level {
+        let mut globals: HashMap<String, Gen3Value> = match &level {
             Some(level) => self.uniform_names().into_iter().filter_map(|name| level.global(name, view, instance).map(|value| (name.to_owned(), value))).collect(),
             None => HashMap::new(),
         };
+        // `ComputeDepthFade` (`depth_fade.fxh`) decodes the frame's depth
+        // through `psDepthConstants` (`k_ps_depth_fade_depth_constants`),
+        // which the engine sets per view and no level global answers.
+        if level.is_some()
+            && !globals.contains_key(H4_DEPTH_CONSTANTS)
+            && self.uniform_names().contains(&H4_DEPTH_CONSTANTS)
+            && let Some(constants) = h4_depth_constants(view)
+        {
+            globals.insert(H4_DEPTH_CONSTANTS.to_owned(), Gen3Value::Floats(constants));
+        }
         Arc::new(H4ObjectValues {
             view_projection,
             camera_to_world,
@@ -859,6 +869,41 @@ pub fn write_mat3(bytes: &mut [u8], member: &UniformMember, columns: &[f32; 9]) 
     }
 }
 
+/// `depth_fade.fxh`'s constants (`k_ps_depth_fade_depth_constants`).
+pub const H4_DEPTH_CONSTANTS: &str = "psDepthConstants";
+
+/// The level stage whose draws may sample the scene depth for
+/// `ComputeDepthFade`: the transparents, which hold it read-only
+/// (`level_frame`'s frame); the depth-fading surfaces (`srf_*_depth_fade`,
+/// `srf_plasma`, `srf_env_distancefade*`) are blended.
+pub const H4_DEPTH_READ_STAGE: &str = "transparents";
+
+/// `psDepthConstants` for `view`: `ComputeDepthFade` reads the scene's
+/// distance as `1 / ((x + y) − y·d)` from the depth `d` at pixel `vPos ·
+/// z`, so `y = −b`, `x = a + b` of [`direct_depth_decode`] and `z` 1 (whole
+/// pixels); `w` is read by nothing. The light cones' `depth_constants` in
+/// the same form. `None` where the view's depth is not decodable.
+///
+/// [`direct_depth_decode`]: crate::app::model_preview::next::games::halo3::materials::direct_depth_decode
+pub fn h4_depth_constants(view: &View) -> Option<[f32; 4]> {
+    crate::app::model_preview::next::games::halo3::materials::direct_depth_decode(view).map(|(a, b)| [a + b, -b, 1.0, 0.0])
+}
+
+/// `textures` (a pass's, in binding order) with `psDepthSampler`
+/// (`PIXEL_TEXTURE_AND_SAMPLER(_2D, psDepthSampler, …, 14)`) on the frame's
+/// depth. Left on the placeholder with the constants unset, the fade read
+/// an infinite scene distance: never fading, and a `Depth Fade Invert`
+/// surface gone whole.
+pub fn bind_depth_sampler(interface: &WgpuInterface, textures: &mut [MaterialTexture]) {
+    let mut bindings: Vec<_> = interface.textures.iter().collect();
+    bindings.sort_by_key(|binding| binding.binding);
+    for (binding, texture) in bindings.iter().zip(textures.iter_mut()) {
+        if binding.name.starts_with("psDepthSampler") && binding.kind == InterfaceTextureKind::D2 {
+            *texture = MaterialTexture::frame(crate::app::model_preview::next::stages::desc::TargetRef::Depth, SamplerState::point_clamp());
+        }
+    }
+}
+
 /// The texture binding `name` of `kind` reads, the GL preview's way
 /// (`draw_pass`'s texture loop): a 2D-array binding the material has no map
 /// for reads the black array (`TextureKind::FlatArray => black_array`), a map
@@ -889,7 +934,12 @@ impl MaterialPasses for H4Material {
         let Some(pass) = self.drawn_pass(entry, draw) else { return Vec::new() };
         let level = self.level.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let instance = draw.scene.instances.get(draw.instance as usize);
-        self.pass_textures(&pass.interface, &self.draw_values(draw), level.as_deref(), instance)
+        let mut textures = self.pass_textures(&pass.interface, &self.draw_values(draw), level.as_deref(), instance);
+        let level_draw = level.is_some() && self.object.lock().unwrap_or_else(PoisonError::into_inner).is_none();
+        if level_draw && draw.stage == H4_DEPTH_READ_STAGE && h4_depth_constants(draw.view).is_some() {
+            bind_depth_sampler(&pass.interface, &mut textures);
+        }
+        textures
     }
 
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
@@ -1099,5 +1149,45 @@ mod tests {
         let stored: f32 = 0.6;
         let undone = 2.0 * (stored.asin() / 3.0).sin();
         assert!((1.5 * undone - 0.5 * undone.powi(3) - stored).abs() < 1e-5);
+    }
+
+    /// `ComputeDepthFade`'s decode reads the free camera's depth back as the
+    /// distance along the view, and matches the light cones' constants;
+    /// controls: unset constants read an infinite distance (so `Depth Fade
+    /// Invert` gives 0, the surface gone), and an orbit view gets none.
+    #[test]
+    fn the_depth_fade_constants_decode_the_levels_depth() {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::camera::projection::DepthConvention;
+        let view = FreeCamera { yaw: 1.1, pitch: -0.3, ..FreeCamera::default() }.view([64, 32]);
+        let k = h4_depth_constants(&view).expect("the free camera's depth decodes");
+        assert_eq!(k, super::super::light_cones::depth_constants(&view));
+        for distance in [0.5f32, 30.0, 900.0] {
+            let p = std::array::from_fn(|i| view.position[i] + view.forward[i] * distance);
+            let clip = view.clip(p);
+            let d = clip[2] / clip[3];
+            let decoded = 1.0 / ((k[0] + k[1]) - k[1] * d);
+            assert!((decoded - distance).abs() <= distance * 1e-3, "{distance}: {decoded}");
+            let unset = 1.0f32 / ((0.0 + 0.0) - 0.0 * d);
+            assert_eq!((1.0 - (unset - distance) / 0.5).clamp(0.0, 1.0), 0.0, "control: the inverted fade with no constants");
+        }
+        let orbit = View { depth: DepthConvention::GlFixup, ..view };
+        assert!(h4_depth_constants(&orbit).is_none());
+    }
+
+    /// Only `psDepthSampler` moves onto the frame's depth, in the stage that
+    /// holds it read-only; control: another map keeps its own.
+    #[test]
+    fn only_the_depth_sampler_binds_the_depth() {
+        use crate::app::model_preview::next::stages::desc::TargetRef;
+        use crate::core::shader_interface::TextureBinding;
+        let frame = super::super::level_frame::h4_level_frame(7, super::super::level_frame::DEFAULT_LIT_CLEAR, Vec::new());
+        assert!(frame.stages.iter().any(|s| s.name == H4_DEPTH_READ_STAGE && s.depth_read_only));
+        let binding = |name: &str, binding: u32| TextureBinding { name: name.to_owned(), kind: InterfaceTextureKind::D2, binding, sampler_slot: binding };
+        let interface = WgpuInterface { textures: vec![binding("psDepthSampler_texture", 1), binding("color_map_texture", 0)], ..Default::default() };
+        let solid = || crate::app::model_preview::next::games::halo3::level_frame::constant_texture(InterfaceTextureKind::D2, [255; 4]);
+        let mut textures = vec![solid(), solid()];
+        bind_depth_sampler(&interface, &mut textures);
+        assert_eq!(textures.iter().map(|t| t.frame_target()).collect::<Vec<_>>(), [None, Some(TargetRef::Depth)]);
     }
 }

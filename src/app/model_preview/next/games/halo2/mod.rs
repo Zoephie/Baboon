@@ -27,6 +27,8 @@
 //!   they reach, `render_lights`' diffuse layer (W9d);
 //! - [`shadows`]: objects' lightmap shadows, each caster's silhouette into
 //!   target 10, the blur, and the apply on what lies under it (G-H2b);
+//! - [`sun_glow`]: the sun's disk and halo after the bloom (`suns_draw`,
+//!   H2-SUN);
 //! - [`rest_pose`]: placed objects posed as they rest in a still level, the
 //!   engine's rule sampled through the object preview's animation (G-H2c);
 //! - [`objects`]: placed objects' markers in their rest pose and the lens
@@ -51,6 +53,7 @@ pub mod rest_pose;
 pub mod screen;
 pub mod shaders;
 pub mod shadows;
+pub mod sun_glow;
 pub mod water;
 pub mod weather;
 pub mod weather_plates;

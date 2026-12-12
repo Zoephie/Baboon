@@ -1023,6 +1023,7 @@ mod tests {
             cubemap: None,
             fade: FadeRange::default(),
             instance: None,
+            pose: None,
         };
         objects.objects = vec![object(ObjectType::Crate, 0, 0.0, 0), object(ObjectType::Crate, 1, 10.0, 1)];
         let mut scene = Scene::default();

@@ -52,8 +52,14 @@
 //! (a no-colour quad, always, pass → zero on bit 6: the same state after);
 //! a first such stage clears bit 6 and the surface. A part's visibility is
 //! its sphere against the frustum (the game's is the transparent queue's).
-//! The apply draws at the head of the sorted transparents, after the patchy
-//! fog, rather than sorted at its distance `[deviation, named]`. A still
+//! The apply sorts among the transparents: `c_player_view::QueueVolumeFog`
+//! (`midnight_tag_debug.xex`, called from `c_player_view::render`) adds it
+//! to `c_transparency_renderer` at the render camera's position + forward ×
+//! the nearest part's distance, in the atmosphere globals' `Transparent
+//! sort layer` (invalid taken as normal), as `queue_patchy_fog` does with
+//! its fixed distance. Here on a quad of its own per depth mode
+//! ([`VolumeFogSorted`]), drawn by the sorted transparents from the frame's
+//! visible set. A still
 //! view holds one moment: nothing here reads time.
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -78,6 +84,7 @@ use crate::app::model_preview::next::games::halo3::materials::{MemberValue, writ
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey, StencilKey};
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
 use crate::app::model_preview::next::scene::bounds::{Aabb, BoundingSphere, SphereTest, sphere_test};
+use crate::app::model_preview::next::effects::sorted::ViewSorted;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{DrawContext, DrawableTags, EntryName, Instance, MaterialPasses, PassRef, VertexKind, VisibleSet};
 use crate::app::model_preview::next::stages::desc::TargetRef;
@@ -515,6 +522,36 @@ pub struct H4VolumeFog {
     pub suns: super::patchy_fog::BspSuns,
     /// Surface 57's frame target index ([`Self::set_base`]).
     base: AtomicU32,
+    /// The apply in the sorted transparents; `None` draws it as its own
+    /// stage ([`VolumeFogStages::apply`]).
+    pub sorted: Option<VolumeFogSorted>,
+}
+
+/// The apply's quads in the sorted transparents, z tested and not: each
+/// a transparent part tagged patchy fog (fog to the layers menu, skipped by
+/// the picker) whose material is the apply under a [`ViewSorted`] answering
+/// the sorted list's entry with [`VOLUME_FOG_APPLY`] or
+/// [`VOLUME_FOG_APPLY_UNTESTED`]; the view's shows one or neither.
+pub struct VolumeFogSorted {
+    pub tested_quad: u32,
+    pub untested_quad: u32,
+    pub tested: Arc<ViewSorted>,
+    pub untested: Arc<ViewSorted>,
+}
+
+impl VolumeFogSorted {
+    /// Show the apply for `view` at `nearest` (z tested when above 0), or
+    /// neither quad.
+    fn show(&self, view: &View, nearest: Option<f32>) {
+        let tested = nearest.is_some_and(|d| d > 0.0);
+        self.tested.set_shown(nearest.is_some() && tested);
+        self.untested.set_shown(nearest.is_some() && !tested);
+        if let Some(distance) = nearest {
+            self.tested.follow_at(view, distance.max(0.0));
+            self.untested.follow_at(view, distance.max(0.0));
+        }
+    }
+
 }
 
 impl H4VolumeFog {
@@ -527,7 +564,7 @@ impl H4VolumeFog {
         atmosphere_index: Vec<(u8, Vec<Option<u16>>)>,
         suns: super::patchy_fog::BspSuns,
     ) -> Self {
-        Self { parts, apply, apply_quad, level, atmosphere, atmosphere_index, suns, base: AtomicU32::new(0) }
+        Self { parts, apply, apply_quad, level, atmosphere, atmosphere_index, suns, base: AtomicU32::new(0), sorted: None }
     }
 
     /// Surfaces 57–59 are frame targets `base..base + 3`.
@@ -551,6 +588,9 @@ impl H4VolumeFog {
     /// `view`'s stages (module doc): none when the blended intensity is 0 or
     /// no part is in view.
     pub fn stages(&self, view: &View, cluster: Option<(u8, u16)>) -> VolumeFogStages {
+        if let Some(sorted) = &self.sorted {
+            sorted.show(view, None);
+        }
         let fog = self.blended(view, cluster);
         if fog.intensity == 0.0 {
             return VolumeFogStages::default();
@@ -619,6 +659,10 @@ impl H4VolumeFog {
             out.volumes.push(clear_bit("volume fog stencil zero", None));
         }
         out.volumes.extend(post_stages(self.base()));
+        if let Some(sorted) = &self.sorted {
+            sorted.show(view, Some(nearest));
+            return out;
+        }
         out.apply = Some(StageDesc {
             name: "volume fog apply",
             kind: StageKind::Draw,

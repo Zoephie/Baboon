@@ -29,6 +29,8 @@ pub mod log;
 pub mod camera;
 pub mod hierarchy;
 pub mod properties;
+// P3-E's card: C7.
+pub mod palettes;
 // P2-A's cards: C8, C9, C10, C17.
 pub mod cinematics;
 pub mod comments;
@@ -44,6 +46,8 @@ pub mod lighting;
 pub mod sound;
 // P2-E's card: C18.
 pub mod measure;
+// P3-D's card: C6.
+pub mod tool_options;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -188,6 +192,8 @@ pub const REGISTRY: &[CardDef] = &[
     hierarchy::CARD,
     properties::CARD,
     camera::CARD,
+    tool_options::CARD, // C6
+    palettes::CARD,     // C7
     netgame::CARD,       // C8
     volumes::CARD,       // C9
     cinematics::CARD,    // C10

@@ -820,7 +820,7 @@ pub(in crate::app::model_preview) fn add_sprite_slots(scene: &mut Scene, entry: 
         materials.push(material);
         let start = indices.len() as u32;
         indices.extend(0..SLOT_INDICES);
-        parts.push(MeshPart { index_start: start, index_count: SLOT_INDICES, material: id, kind: PartKind::Transparent, sort: Some(SortPoint { position: [0.0; 3] }) });
+        parts.push(MeshPart { index_start: start, index_count: SLOT_INDICES, material: id, kind: PartKind::Transparent, sort: Some(SortPoint { position: [0.0; 3], farther: 0.0 }) });
     }
     // Sprites go wherever the effects take them: no bounds to cull by.
     let reach = 1.0e5;

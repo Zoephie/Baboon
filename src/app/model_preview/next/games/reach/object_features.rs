@@ -577,6 +577,7 @@ pub fn object_screen_light(light: &ReachLitLight, exposure: f32) -> ReachScreenL
         attenuation: light.attenuation,
         power: light.falloff_power,
         frustum,
+        near_fading: 0.0,
     }
 }
 

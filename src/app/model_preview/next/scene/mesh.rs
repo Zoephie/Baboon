@@ -23,6 +23,7 @@ pub enum VertexFormat {
     Float32x3,
     Float32x4,
     Unorm8x4,
+    Snorm8x4,
     Snorm16x2,
     Snorm16x4,
     Unorm16x2,
@@ -40,6 +41,7 @@ impl VertexFormat {
             Self::Float32x3 => wgpu::VertexFormat::Float32x3,
             Self::Float32x4 => wgpu::VertexFormat::Float32x4,
             Self::Unorm8x4 => wgpu::VertexFormat::Unorm8x4,
+            Self::Snorm8x4 => wgpu::VertexFormat::Snorm8x4,
             Self::Snorm16x2 => wgpu::VertexFormat::Snorm16x2,
             Self::Snorm16x4 => wgpu::VertexFormat::Snorm16x4,
             Self::Unorm16x2 => wgpu::VertexFormat::Unorm16x2,
@@ -124,6 +126,8 @@ pub enum StreamKind {
     LightmapUv,
     PerVertexProbe,
     Prt,
+    /// A baked colour a vertex (Halo 3's `mesh has vertex color`).
+    VertexColor,
 }
 
 /// How often a bound stream advances: once a vertex, or once an instance
@@ -202,6 +206,10 @@ pub enum PartKind {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SortPoint {
     pub position: [f32; 3],
+    /// How much farther than `position` the part sorts: Halo 3's and
+    /// ODST's object parts a tenth per region (`add_transparent_mesh_part`'s
+    /// `region_index × 0.1`, Ares `render_objects.cpp:687`), else 0.
+    pub farther: f32,
 }
 
 /// One draw range.

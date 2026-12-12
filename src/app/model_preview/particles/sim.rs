@@ -3,7 +3,7 @@
 use crate::app::model_preview::common::clock::{SimClock, frame_steps, resume_point};
 use super::emitter::{EmissionShape, Emitter, ParticleAxis, ParticleTrigger, emit_from_points};
 use super::look::ParticleLook;
-use super::movement::turbulence_push;
+use super::movement::{Contact, ParticleSurface, turbulence_push};
 use super::property::{ParticleState, lod_amount};
 use super::rules::{
     MOST_PARTICLES, PRE_ROLL, ParticleController, ParticleUpdate, SEEDS, SYSTEM_SEEDS,
@@ -207,9 +207,9 @@ pub(super) fn later_axis_scale(raw: [f32; 3]) -> [f32; 3] {
 /// Particles that ended: each one's id, position and velocity.
 pub(super) type ParticleEnds = Vec<(u64, [f32; 3], [f32; 3])>;
 
-/// The ground a step collides with: its plane (normal and offset), whether a particle
-/// dies on it, and where the hits go.
-pub(super) type Ground<'a> = (([f32; 3], f32), bool, &'a mut ParticleEnds);
+/// The ground a step collides with: its plane (normal and offset) or a level's
+/// surface ([`Contact`]), whether a particle dies on it, and where the hits go.
+pub(super) type Ground<'a> = (Contact<'a>, bool, &'a mut ParticleEnds);
 
 /// Where a step's deaths go, and whether a particle that comes to rest dies
 /// (`dies at rest`) as well as one that outlives its lifespan.
@@ -254,6 +254,9 @@ pub(super) struct Particle {
     /// Which of the look's `sequences` it draws.
     pub(super) sequence: usize,
     pub(super) system_seeds: [f32; SYSTEM_SEEDS],
+    /// Under the weather occlusion at its last update (`HIDE_OCCLUDED_PARTICLES`:
+    /// `m_color.w = 0`, so `default_vs` drops it; it runs on).
+    pub(super) sheltered: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -270,9 +273,57 @@ pub(super) struct RunningEmitter {
     pub(super) system_seeds: [f32; SYSTEM_SEEDS],
 }
 
+/// The world's directions in a field's own space: what a `world` coordinate
+/// system's particles feel. The game keeps such particles in the world
+/// (`spawn_particle` turns each into it by the emitter's matrix) and pulls
+/// them down the world's z: `update_particles_physics` takes gravity off
+/// `m_velocity.k`, `particle_update.hlsl` off `STATE.m_velocity.z`, and the
+/// self-acceleration adds in the same space. A field run in an object's own
+/// space (a level's placement, which turns it into the world afterwards)
+/// must take those through the placement's inverse, or an upturned object's
+/// sparks fall up. A `local` system's particles live in the location's frame
+/// and take them there, as the game's do.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FieldWorld {
+    /// The world's x, y and z axes in the field's space (scaled by the
+    /// inverse of the placement's scale, so a step in the field is the
+    /// world's step once placed).
+    axes: [[f32; 3]; 3],
+}
+
+impl Default for FieldWorld {
+    fn default() -> Self {
+        Self { axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] }
+    }
+}
+
+impl FieldWorld {
+    /// The world's axes as the field's space has them: `axes[k]` is the
+    /// world's axis `k` there.
+    pub(crate) fn of_axes(axes: [[f32; 3]; 3]) -> Self {
+        Self { axes }
+    }
+
+    /// A world vector in the field's space.
+    pub(super) fn turn(self, vector: [f32; 3]) -> [f32; 3] {
+        std::array::from_fn(|axis| (0..3).map(|k| self.axes[k][axis] * vector[k]).sum())
+    }
+
+    /// `global_down3d` in the field's space, at the world's length.
+    pub(super) fn down(self) -> [f32; 3] {
+        self.turn([0.0, 0.0, -1.0])
+    }
+}
+
 /// Everything in flight on a preview.
 #[derive(Debug, Default)]
 pub(crate) struct ParticleField {
+    /// The world's directions in its space ([`FieldWorld`]).
+    pub(crate) world: FieldWorld,
+    /// A level's structure, which its world systems' colliders meet in place
+    /// of the ground plane (`update_particles_collider`'s
+    /// `collision_test_vector`); none in the object preview.
+    pub(crate) surface: Option<Arc<dyn ParticleSurface>>,
     clock: SimClock,
     /// The systems it last ran, held so a list swapped for another of the
     /// same length still starts afresh rather than running the old emitters.
@@ -506,12 +557,16 @@ pub(super) fn axes_along(forward: [f32; 3]) -> [[f32; 3]; 3] {
 /// A particle's birth, death or hit: its id, place and velocity.
 type ParticleEvent = (u64, [f32; 3], [f32; 3]);
 
-/// One step of a location: how long it is (`dt`), and the height of the
-/// ground its particles land on.
+/// One step of a location: how long it is (`dt`), the height of the
+/// ground its particles land on, the world's directions in the field, and
+/// the level's surface a world system's colliders meet instead of the
+/// ground, where there is one.
 #[derive(Clone, Copy)]
-struct LocationStep {
+struct LocationStep<'a> {
     dt: f32,
     ground: f32,
+    world: FieldWorld,
+    surface: Option<&'a dyn ParticleSurface>,
 }
 
 /// One step of one location, `step.dt` long, returning what its particles
@@ -529,7 +584,10 @@ fn step_location(
     ),
     tracks: &mut Vec<ParticleTrack>,
 ) {
-    let LocationStep { dt, ground } = step;
+    let LocationStep { dt, ground, world, surface } = step;
+    // A local system's particles are in the location's frame, where the
+    // game pulls them down its own z (`update_particles_physics`).
+    let world = if system.world { world } else { FieldWorld::default() };
     tracks.clear();
     for (at, (emitter, running)) in system.emitters.iter().zip(emitters).enumerate() {
         // The system's seeds are known before its frame is placed, so a
@@ -553,12 +611,21 @@ fn step_location(
         let (deaths_from, hits_from) = (deaths.len(), hits.len());
         // The ground, in whichever frame the particles live.
         let plane = if system.world {
-            ([0.0, 0.0, 1.0], -ground)
+            // Level with the world, through the ground's height in the field.
+            let up = clamped_unit(world.turn([0.0, 0.0, 1.0]));
+            (up, -up[2] * ground)
         } else {
             (
                 std::array::from_fn(|row| frame.1[row][2]),
                 frame.0[2] - ground,
             )
+        };
+        // A world system's particles live in the field, which a level's
+        // surface answers in; a local system's (none of the kit's colliders)
+        // keep the ground.
+        let contact = match surface.filter(|_| system.world) {
+            Some(surface) => Contact::Surface(surface),
+            None => Contact::Plane(plane.0, plane.1),
         };
         if let Some(state) = state {
             emitter.pulse(
@@ -572,11 +639,11 @@ fn step_location(
                     at,
                 },
             );
-            let ground = Some((plane, system.look.dies_on_ground, &mut *hits));
-            emitter.step(
+            let ground = Some((contact, system.look.dies_on_ground, &mut *hits));
+            emitter.step_in(
                 state,
                 &mut running.particles,
-                dt,
+                (dt, world),
                 home,
                 ParticleDeaths {
                     ended: deaths,
@@ -588,11 +655,11 @@ fn step_location(
             // The next run of its event is a new location's, with its burst.
             running.started = false;
             running.previous = None;
-            let ground = Some((plane, system.look.dies_on_ground, &mut *hits));
-            emitter.step(
+            let ground = Some((contact, system.look.dies_on_ground, &mut *hits));
+            emitter.step_in(
                 rest,
                 &mut running.particles,
-                dt,
+                (dt, world),
                 home,
                 ParticleDeaths {
                     ended: deaths,
@@ -810,8 +877,17 @@ impl Emitter {
         // Each one spent comes off what is owed, which can leave it a hair
         // under nothing for the next pulse.
         running.accumulator -= count;
+        // `MOST_PARTICLES` is `c_particle::k_max_particles`, the processor's
+        // pool. A weather system's emitters on the card (`spawn_particle`'s
+        // `is_gpu` arm takes no pool slot) are held by their `max count`
+        // alone: snow_turf's flakes keep 1750.
+        let most_alive = if system.weather && self.update == ParticleUpdate::Gpu {
+            usize::MAX
+        } else {
+            MOST_PARTICLES
+        };
         for birth in 0..count as usize {
-            if running.particles.len() >= MOST_PARTICLES {
+            if running.particles.len() >= most_alive {
                 break;
             }
             let along = if self.bunched {
@@ -880,6 +956,16 @@ impl Emitter {
                 random.next() >= 0.5,
                 random.next() >= 0.5,
             ];
+            // Halo 3's and ODST's `particle_render.hlsl` mirrors u and v, and
+            // runs a frame animation backwards, by bit 0 of `256 *
+            // STATE.m_random.xyz`: the particle's first three random seeds
+            // (`m_random_seed[0..3]`, which `spawn_particle` draws, halo3.dll
+            // 0x1802696C0, and the card's `rnd_sample` unpacks), not draws of
+            // their own. The draws above stay, so what follows them is
+            // drawn as before.
+            if look.exposed && !look.later_look {
+                flip = seed_flips(&seeds);
+            }
             // One random word gives both: `& 1` mirrors v, `% count` the
             // sequence. The raw word (`_random`), never 65536.
             let sequence = if look.sequences.is_empty() {
@@ -934,11 +1020,14 @@ impl Emitter {
                 flip,
                 sequence,
                 system_seeds: state.system_seeds,
+                sheltered: false,
             });
         }
     }
 
-    /// `update_particle_state`, a step at a time.
+    /// `update_particle_state`, a step at a time, in a field whose space is
+    /// the world's ([`Self::step_in`]).
+    #[cfg(test)]
     pub(super) fn step(
         &self,
         state: ParticleState,
@@ -948,12 +1037,26 @@ impl Emitter {
         deaths: ParticleDeaths<'_>,
         ground: Option<Ground<'_>>,
     ) {
+        self.step_in(state, particles, (dt, FieldWorld::default()), home, deaths, ground);
+    }
+
+    /// `update_particle_state`, a step at a time, with the world's
+    /// directions in the particles' space ([`FieldWorld`]).
+    pub(super) fn step_in(
+        &self,
+        state: ParticleState,
+        particles: &mut Vec<Particle>,
+        (dt, world): (f32, FieldWorld),
+        home: [f32; 3],
+        deaths: ParticleDeaths<'_>,
+        ground: Option<Ground<'_>>,
+    ) {
         let ParticleDeaths {
             ended,
             dies_at_rest,
         } = deaths;
         if self.update == ParticleUpdate::Gpu {
-            return self.step_on_card(state, particles, dt, ended);
+            return self.step_on_card(state, particles, (dt, world), ended);
         }
         let mut ground = ground;
         for controller in &self.controllers {
@@ -964,15 +1067,15 @@ impl Emitter {
                     }
                 }
                 ParticleController::Collider => {
-                    if let (Some(collider), Some((plane, dies, hits))) =
+                    if let (Some(collider), Some((contact, dies, hits))) =
                         (&self.collider, ground.as_mut())
                     {
-                        collider.update(particles, state, *plane, *dies, hits, dt);
+                        collider.update(particles, state, *contact, *dies, hits, dt);
                     }
                 }
                 ParticleController::Physics => {
                     if let Some(physics) = &self.physics {
-                        physics.update(particles, state, dt);
+                        physics.update(particles, state, dt, world.down());
                     }
                 }
             }
@@ -987,7 +1090,7 @@ impl Emitter {
         particles.retain_mut(|particle| {
             if particle.on_card {
                 // `set_shader_update_state` gives a processor emitter's no physics.
-                return self.card_frame(particle, state, dt, [0.0; 3], turbulence, ended);
+                return self.card_frame(particle, state, (dt, world), [0.0; 3], turbulence, ended);
             }
             // A persistent emitter's ages wrap, so one at 1 or past before
             // this step was killed (the collider's `dies on structure
@@ -1011,14 +1114,15 @@ impl Emitter {
                 return true;
             }
             let state = particle.state(state);
-            let acceleration = self.acceleration.around(&state);
+            // `m_self_acceleration`, added to the velocity where it lives.
+            let acceleration = world.turn(self.acceleration.around(&state));
             for axis in 0..3 {
                 particle.velocity[axis] += acceleration[axis] * dt;
             }
             if comes_to_rest(particle.landed, particle.velocity) {
                 particle.resting = true;
                 if self.card_at_rest {
-                    particle.move_to_card();
+                    particle.move_to_card(world.down());
                 }
                 return true;
             }
@@ -1046,7 +1150,7 @@ impl Emitter {
         &self,
         state: ParticleState,
         particles: &mut Vec<Particle>,
-        dt: f32,
+        (dt, world): (f32, FieldWorld),
         ended: &mut Vec<ParticleEvent>,
     ) {
         let physical = self.controllers.contains(&ParticleController::Physics);
@@ -1057,18 +1161,20 @@ impl Emitter {
             .as_ref()
             .map(|turbulence| turbulence.xform(&state));
         particles.retain_mut(|particle| {
-            self.card_frame(particle, state, dt, constants, turbulence, ended)
+            self.card_frame(particle, state, (dt, world), constants, turbulence, ended)
         });
     }
 
     /// One frame of `update_particle_state` for one particle, with the
     /// emitter's gravity, air friction and rotational friction, and Reach's
-    /// turbulence at this frame's `xform`; false once it dies.
+    /// turbulence at this frame's `xform`; false once it dies. Gravity pulls
+    /// down the world's z and the self-acceleration adds in the world, each
+    /// turned into the particles' space by `world`.
     fn card_frame(
         &self,
         particle: &mut Particle,
         state: ParticleState,
-        dt: f32,
+        (dt, world): (f32, FieldWorld),
         [gravity, air_friction, rotational_friction]: [f32; 3],
         turbulence: Option<[f32; 4]>,
         ended: &mut Vec<ParticleEvent>,
@@ -1103,13 +1209,15 @@ impl Emitter {
             );
             particle.position = std::array::from_fn(|axis| particle.position[axis] + push[axis]);
         }
-        let acceleration = if self.card_lerps {
+        let acceleration = world.turn(if self.card_lerps {
             self.acceleration.vector(&state)
         } else {
             self.acceleration.around(&state)
-        };
-        particle.velocity = std::array::from_fn(|axis| velocity[axis] + acceleration[axis] * dt);
-        particle.velocity[2] -= gravity * dt;
+        });
+        let down = world.down();
+        particle.velocity = std::array::from_fn(|axis| {
+            velocity[axis] + acceleration[axis] * dt + down[axis] * gravity * dt
+        });
         let air = (air_friction * dt).clamp(0.0, 1.0);
         particle.velocity = particle.velocity.map(|axis| axis - air * axis);
         let spin = (rotational_friction * dt).clamp(0.0, 1.0);
@@ -1138,18 +1246,28 @@ impl Particle {
     /// `frame_advance`'s move to the card for a particle at rest: it keeps a
     /// thousandth of a unit a second along its way (or straight down), stops
     /// turning, and is queued afresh, so the card's next update moves nothing.
-    fn move_to_card(&mut self) {
+    fn move_to_card(&mut self, down: [f32; 3]) {
         let speed = dot(self.velocity, self.velocity).sqrt();
         let way = if speed > 0.0 {
             self.velocity.map(|axis| axis / speed)
         } else {
-            [0.0, 0.0, -1.0]
+            clamped_unit(down)
         };
         self.velocity = way.map(|axis| axis * 0.001);
         self.rotation_rate = 0.0;
         self.on_card = true;
         self.spawned_this_frame = true;
     }
+}
+
+/// `TEST_BIT(256 * STATE.m_random.{x,y,z}, 0)`: u mirrored, v mirrored and
+/// a frame animation run backwards, from a particle's first three seeds as
+/// the card holds them (16-bit unsigned norms).
+pub(super) fn seed_flips(seeds: &[f32; SEEDS]) -> [bool; 3] {
+    std::array::from_fn(|k| {
+        let stored = (seeds[k].clamp(0.0, 1.0) * 65535.0).round() / 65535.0;
+        (256.0 * stored) as i32 & 1 != 0
+    })
 }
 
 /// The frame a particle field, a strip field or a Halo 4 tracer's trail
@@ -1178,6 +1296,8 @@ impl ParticleField {
         ground: f32,
     ) {
         let SimFrame { bones, eye, time, load } = to;
+        let world = self.world;
+        let surface = self.surface.clone();
         let reset = self.clock.needs_reset(time, load);
         let same_systems = self.systems.len() == systems.len()
             && self
@@ -1218,8 +1338,13 @@ impl ParticleField {
         // a reset replays some 240 steps of every system.
         let (mut spawned, mut no_tracks) = (Vec::new(), Vec::new());
         let (mut births, mut deaths, mut hits) = (Vec::new(), Vec::new(), Vec::new());
-        for dt in frame_steps(now, time) {
-            now += dt;
+        let steps = frame_steps(now, time).count();
+        for (step, dt) in frame_steps(now, time).enumerate() {
+            // The last step lands on `time` itself, which the clock records:
+            // summed steps fall a hair short of it, and an onset exactly at
+            // `time` (a looping pass at the still's moment) would then fall
+            // between this run and the next, which starts from `time`.
+            now = if step + 1 == steps { time } else { now + dt };
             spawned.clear();
             for (index, system) in systems.iter().enumerate() {
                 births.clear();
@@ -1283,7 +1408,7 @@ impl ParticleField {
                             (&mut run.running, &mut run.stream),
                             (state, rest),
                             place,
-                            LocationStep { dt, ground },
+                            LocationStep { dt, ground, world, surface: surface.as_deref() },
                             events,
                             &mut no_tracks,
                         );
@@ -1303,6 +1428,22 @@ impl ParticleField {
                 let state = with_lod(system, state, origin, eye);
                 let rest = resting_state(system, scope, None, (origin, eye), now, now - onset);
                 let (running, tracks) = (&mut self.running[index], &mut self.tracks[index]);
+                // An event that starts again (a looping effect's next pass,
+                // `effect_start_event` with `_event_running_already`) sends
+                // the restart message: `process_restart_event` marks it
+                // reanimated and `c_particle_system::restart` clears every
+                // location's `ever_pulsed`, so the emitters take their
+                // starting count again (`c_particle_emitter::pulse`, Ares
+                // `particle_emitter.cpp:561`). A single looping event never
+                // goes quiet between its passes, so nothing else would.
+                if state.is_some()
+                    && system
+                        .times
+                        .begins_within(system.event, now - onset - dt, now - onset)
+                        .is_some()
+                {
+                    running.iter_mut().for_each(|emitter| emitter.started = false);
+                }
                 let owner = self.stream_of[index];
                 // The first location sets the stream for the step, before any
                 // location pulses against it.
@@ -1318,7 +1459,7 @@ impl ParticleField {
                     (running, stream),
                     (state, rest),
                     (origin, axes),
-                    LocationStep { dt, ground },
+                    LocationStep { dt, ground, world, surface: surface.as_deref() },
                     events,
                     tracks,
                 );
@@ -1410,6 +1551,67 @@ impl ParticleField {
             .next()
     }
 
+    /// Every live particle of system `index` (not a child's runs) put
+    /// where `to` says, from where it is in the field's space: a weather
+    /// set's world particles kept in the world as the set's space follows
+    /// the camera, and wrapped into its tile.
+    pub(crate) fn move_particles(&mut self, index: usize, to: impl Fn([f32; 3]) -> [f32; 3]) {
+        for running in self.running.get_mut(index).into_iter().flatten() {
+            for particle in &mut running.particles {
+                particle.position = to(particle.position);
+            }
+        }
+    }
+
+    /// Every live particle of system `index` hidden where `sheltered` says
+    /// of its place in the field's space, shown elsewhere.
+    pub(crate) fn shelter_particles(&mut self, index: usize, mut sheltered: impl FnMut([f32; 3]) -> bool) {
+        for running in self.running.get_mut(index).into_iter().flatten() {
+            for particle in &mut running.particles {
+                particle.sheltered = sheltered(particle.position);
+            }
+        }
+    }
+
+    /// The most corners one run of `system` can draw at once, from its
+    /// emitters' definitions rather than any moment's particles: per
+    /// emitter its `max count` where set, else its starting count and what
+    /// its rate makes over a lifespan, at their largest, under
+    /// [`MOST_PARTICLES`]; six corners a quad, or a particle model's mesh.
+    /// A burst that is between passes at the moment a layer is built (the
+    /// still, where s3d_turf's sparks have just been made, alpha 0) still
+    /// gets room to draw.
+    /// None for a child system, whose runs are counted by what is seen.
+    pub(crate) fn corner_bound(system: &ParticleSystem) -> usize {
+        if system.child {
+            return 0;
+        }
+        let each = system
+            .look
+            .model
+            .as_ref()
+            .map_or(6, |meshes| meshes.iter().map(Vec::len).max().unwrap_or(0));
+        let particles: usize = system
+            .emitters
+            .iter()
+            .map(|emitter| {
+                let most = emitter.most.most();
+                let made = if most > 0.0 {
+                    most
+                } else {
+                    emitter.starting.most().max(0.0) + emitter.rate.most().max(0.0) * emitter.lifespan.most().max(0.0)
+                };
+                (made.ceil().max(0.0) as usize + 1).min(MOST_PARTICLES)
+            })
+            .sum();
+        particles * each
+    }
+
+    /// How many particles system `index`'s emitters hold.
+    pub(crate) fn particle_count(&self, index: usize) -> usize {
+        self.running.get(index).map_or(0, |running| running.iter().map(|r| r.particles.len()).sum())
+    }
+
     /// The quads of a system, in a world-space triangle list, at the area
     /// screen effects' exposure `stops`.
     pub(crate) fn vertices(
@@ -1428,7 +1630,7 @@ impl ParticleField {
                 system.vertices_at(
                     &run.running,
                     (run.origin, run.axes, Some(run.terms())),
-                    draw,
+                    (draw, self.world),
                     &mut vertices,
                 );
             }
@@ -1438,7 +1640,7 @@ impl ParticleField {
             return vertices;
         };
         let (origin, axes) = location(system, draw.bones);
-        system.vertices_at(running, (origin, axes, None), draw, &mut vertices);
+        system.vertices_at(running, (origin, axes, None), (draw, self.world), &mut vertices);
         vertices
     }
 

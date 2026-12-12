@@ -31,7 +31,10 @@ pub(in crate::app::model_preview) enum ParticleInput {
     /// `length(m_velocity) * 0.1`, the speed in the particle's own frame. It
     /// is an evolving state only, so what is read at a spawn reads 0.
     Velocity,
-    /// What reads 0: an unknown name, the invalid state, or one no game writes
+    /// What reads 0: an unknown name, the invalid state (21: Reach MCC
+    /// tag_test's state lists, built on the stack at 0x1402A1B10 and
+    /// 0x1402A4630, zero its slot, +0x54, and `update_states_internal`
+    /// 0x1405CD4D0 never writes it), or one no game writes
     /// (`distance from emitter`, 17: neither state list sets it, and the card's
     /// upload mask 0xFE117B02 leaves it out).
     Other,

@@ -14,17 +14,20 @@ impl Dx9VertexStage {
                 "v_tc0.xy = vec2(row(0, uv), row(1, uv));
     v_tc1.xy = vec2(row(2, uv), row(3, uv));
     v_tc2.xy = vec2(row(4, uv), row(5, uv));
-    v_tc3.xy = vec2(row(6, uv), row(7, uv));"
+    v_tc3.xy = vec2(row(6, uv), row(7, uv));
+    v_color1 = vec4(h2_vertex_fog(position));"
             }
             Self::Reflection => {
                 "v_tc0.xyz = normal * dot(to_eye, normal) * u_reflection_scale - to_eye;
     v_tc1.xy = vec2(row(2, uv), row(3, uv));
     v_tc2.xy = vec2(row(4, uv), row(5, uv));
-    v_tc3.xy = vec2(row(6, uv), row(7, uv));"
+    v_tc3.xy = vec2(row(6, uv), row(7, uv));
+    v_color1 = vec4(h2_vertex_fog(position));"
             }
             Self::Offset => {
                 "v_tc0.xyz = vec3(row(0, position), row(1, position), row(2, position));
-    v_tc1.xyz = vec3(row(3, position), row(4, position), row(5, position));"
+    v_tc1.xyz = vec3(row(3, position), row(4, position), row(5, position));
+    v_color1 = vec4(h2_vertex_fog(position));"
             }
             Self::Lightmap
             | Self::LightmapEnv
@@ -67,8 +70,13 @@ impl Dx9VertexStage {
     v_fog = dot(-to_eye, u_view_back) * u_texture_rows[5].x + u_texture_rows[5].y;"
             }
             Self::Water => {
+                // `water_pool.vertex_shader` (and `_static`): `oT3.xy =
+                // normalize(c7 - position).xy * c5.w + c5.w`, c5.w ½: the
+                // fresnel map is read by the eye vector's horizontal part,
+                // its edge (glancing) the reflection's, its middle (looking
+                // down) the refraction's.
                 "v_tc0.xy = position.xy * u_texture_rows[2].xy + u_texture_rows[2].zw;
-    v_tc3.xy = vec2(0.5, normalize(to_eye).z * 0.5 + 0.5);"
+    v_tc3.xy = normalize(to_eye).xy * 0.5 + 0.5;"
             }
             Self::ShadowCaster => "gl_Position = u_shadow_matrix * vec4(position, 1.0);",
             Self::ShadowMask => "v_tc0 = u_shadow_matrix * vec4(position, 1.0);",

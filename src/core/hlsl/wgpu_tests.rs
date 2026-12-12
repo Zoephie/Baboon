@@ -335,3 +335,71 @@ fn wgpu_code_after_a_return_is_not_written() {
     let error = naga_check(&dead, Stage::Pixel).expect_err("naga refuses a call after a return");
     assert!(error.contains("not visited"), "{error}\n{dead}");
 }
+
+/// fxc leaves out a local nothing reads, and with it a texture sampled only
+/// into it (blend.fx's `opacity_texture` in a halogram, whose definition has
+/// no `alpha_blend_source`: no branch reads the sample, and the game's
+/// templates bind no such texture). Chains go too (`b` reads only `a`, and
+/// nothing reads `b`). The controls: the same sample read keeps its
+/// texture; a local passed to an `out` parameter is kept; the OpenGL back
+/// end is left as it was.
+#[test]
+fn wgpu_a_texture_only_a_dead_local_samples_is_no_binding() {
+    let dead = "Texture2D o; Texture2D a; SamplerState s;\n\
+        float4 main_ps(float2 uv : TEXCOORD0) : SV_Target { float4 opacity = o.Sample(s, uv); float4 x = a.Sample(s, uv); float4 y = x * 2; return 1; }\n";
+    let done = checked(dead, "main_ps", Stage::Pixel);
+    let interface = done.interface.unwrap();
+    assert!(interface.textures.is_empty(), "{:?}\n{}", interface.textures, done.source);
+    assert!(!done.source.contains("l_opacity"), "{}", done.source);
+
+    let read = "Texture2D o; SamplerState s;\n\
+        float4 main_ps(float2 uv : TEXCOORD0) : SV_Target { float4 opacity = o.Sample(s, uv); return opacity; }\n";
+    assert_eq!(checked(read, "main_ps", Stage::Pixel).interface.unwrap().textures.len(), 1);
+
+    let out = "void set(out float v) { v = 2; }\n\
+        float4 main_ps(float2 uv : TEXCOORD0) : SV_Target { float v; set(v); float w = v; return 1; }\n";
+    let kept = checked(out, "main_ps", Stage::Pixel).source;
+    assert!(kept.contains("l_v"), "{kept}");
+
+    let gl = translated(dead, "main_ps", Stage::Pixel, &TranslateOptions::default()).unwrap();
+    assert!(gl.source.contains("l_opacity"), "{}", gl.source);
+}
+
+/// A struct value with a semantic of its own and none on its members
+/// (Halo 4's `out s_vmf_sample_data vmf_sample_vertex : TEXCOORD6`, `float4
+/// coefficients[4]`, read by `static_per_vertex_default_ps`) numbers them
+/// from it as HLSL does: `TEXCOORD6`..`TEXCOORD9` on both stages, each
+/// element wired. Before (F18) the members wired to nothing, the pixel
+/// stage read its zero start and every per-vertex lit surface drew black.
+/// An array with a semantic numbers its elements alike. The controls: a
+/// member with its own semantic keeps it, and the OpenGL text is unchanged
+/// (it wires none of them, as before).
+#[test]
+fn wgpu_a_struct_semantic_numbers_its_members() {
+    let source = "struct vmf { float4 coefficients[4]; };\n\
+        struct ao { float4 c; };\n\
+        struct v2p { float4 t : TEXCOORD0; };\n\
+        float4x4 view;\n\
+        void main_vs(float3 p : POSITION, out float4 position : SV_Position, out v2p o, out vmf v : TEXCOORD6, out float2 pair[2] : TEXCOORD2) {\n\
+            position = mul(float4(p, 1), view); o.t = 1;\n\
+            v.coefficients[0] = 1; v.coefficients[1] = 2; v.coefficients[2] = 3; v.coefficients[3] = 4; pair[0] = 5; pair[1] = 6;\n\
+        }\n\
+        float4 main_ps(v2p i, in vmf v : TEXCOORD6, in float2 pair[2] : TEXCOORD2) : SV_Target { return i.t * v.coefficients[3] + v.coefficients[0] + pair[1].x; }\n";
+    let vertex = checked(source, "main_vs", Stage::Vertex);
+    let pixel = checked(source, "main_ps", Stage::Pixel);
+    for k in 6..10 {
+        assert!(vertex.source.contains(&format!("v_TEXCOORD{k} = hlsl_p3.coefficients[{}];", k - 6)), "{}", vertex.source);
+        assert!(pixel.source.contains(&format!("hlsl_p1.coefficients[{}] = v_TEXCOORD{k};", k - 6)), "{}", pixel.source);
+    }
+    assert!(vertex.source.contains("v_TEXCOORD3 = hlsl_p4[1];"), "{}", vertex.source);
+    assert!(pixel.source.contains("hlsl_p2[0] = v_TEXCOORD2;"), "{}", pixel.source);
+    let (vertex, pixel) = (vertex.interface.unwrap(), pixel.interface.unwrap());
+    let semantics: Vec<&str> = pixel.varyings.iter().map(|varying| varying.semantic.as_str()).collect();
+    assert_eq!(semantics, ["TEXCOORD0", "TEXCOORD6", "TEXCOORD7", "TEXCOORD8", "TEXCOORD9", "TEXCOORD2", "TEXCOORD3"]);
+    assert_eq!(interface_mismatch(&vertex, &pixel), None);
+    // Control: `v2p`'s member keeps its own TEXCOORD0 (and is not renumbered).
+    assert_eq!(pixel.varyings.iter().find(|varying| varying.semantic == "TEXCOORD0").map(|varying| varying.location), Some(0));
+    // Control: the OpenGL back end is as it was, wiring no member.
+    let gl = translated(source, "main_ps", Stage::Pixel, &TranslateOptions::default());
+    assert!(gl.as_ref().map_or(true, |gl| !gl.source.contains("v_TEXCOORD6")), "{:?}", gl.map(|gl| gl.source));
+}

@@ -1,0 +1,1050 @@
+//! A loaded level's scene moved to what the scenario document now says,
+//! without a reload (PLAN §3.4). Owned by P3-C.
+//!
+//! The editor's sync (`editor::sync`) diffs the document against the loaded
+//! level and hands this module the placements that changed, each as a
+//! transform change or a rebuild; this module builds the patched scene:
+//!
+//! - **Transform.** Every instance of the subject (all that carry its pick:
+//!   the object, its attachments, variant children, lights, flares, shadow
+//!   mirrors) and of the placements parented to it (Halo 3 on, by object
+//!   name, through the chain) is moved by `T(new) ∘ T(loaded)⁻¹`, where `T`
+//!   is the game's placement matrix (`placement_transform_of`: Halo 2's
+//!   `rotate_euler`, everyone else's `euler_basis`). The instance's own
+//!   transform need not be `T` (a vehicle at rest, a child at a marker): the
+//!   move is relative.
+//! - **Rebuild.** The subject's instances are retired in place and the
+//!   single-object builder's appended ([`ObjectBuilder`], P3-F;
+//!   `scene_build::replace_instances`).
+//! - Patches start from the loaded scene every time and are never
+//!   compounded, so a document back at the loaded values gives the loaded
+//!   transforms bit for bit.
+//! - **Clusters.** The walk's object partition was built once from the
+//!   loaded scene, so the moved and appended instances get their own:
+//!   grouped by object pick, the group's sphere located and its reached
+//!   clusters taken (the partition's rule: `partition_objects`, i.e. the
+//!   engine's `cluster_partition_reconnect` → `structure_clusters_in_sphere`).
+//!   [`fix_visible`] then corrects a walked set: retired and moved instances
+//!   out, moved and appended ones back in when a cluster they reach was
+//!   reached, they meet the frustum and they have not faded. The portal
+//!   volumes are not re-tested for them (they may draw where the walk would
+//!   cull them, never the reverse).
+//! - **Drag overrides.** While a gizmo drag is in flight the view draws
+//!   [`override_scene`]: the same move from a [`PlacementPose`] per subject,
+//!   on a copy of the (patched) scene, frustum-tested only.
+
+use std::collections::{HashMap, HashSet};
+
+use blam_sim::objects::object_placement::CreatedObject;
+use blam_sim::physics::collisions::LeafLocator as _;
+use blam_sim::scenario::scenario::Placement;
+use blam_sim::scenario::scenario_zone_state::Level;
+use blam_sim::structures::cluster_partitions::structure_clusters_in_sphere;
+use blam_sim::structures::structure_bsp_constants::ClusterReference;
+use blam_tags::math::{RealEulerAngles3d, RealPoint3d};
+
+use super::debug_frame::{MAXIMUM_CLUSTERS_PER_OBJECT, ObjectLocationRetry, VisibleLevel, engine_point, scene_at};
+use super::load::LoadedLevel;
+use super::scene_build::{LevelScene, ReplacedInstances, SceneParts, replace_instances};
+use crate::app::model_preview::next::camera::View;
+use crate::app::model_preview::next::editor::placement_index::{PlacementIndex, halo3_list_placements, object_pick_placements};
+use crate::app::model_preview::next::editor::subjects::SubjectRef;
+use crate::app::model_preview::next::effects::scenery::placement_transform_of;
+use crate::app::model_preview::next::games::halo3::objects::{compose, inverse};
+use crate::app::model_preview::next::scene::bounds::{BoundingSphere, SphereTest, max_axis_scale, sphere_test, transform_point};
+use crate::app::model_preview::next::scene::cull::instance_sphere;
+use crate::app::model_preview::next::scene::instance::Picked;
+use crate::app::model_preview::next::scene::{DrawableTags, PickId, Scene};
+use crate::core::game::GameId;
+
+/// A placement's stored pose: what a gizmo drag changes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlacementPose {
+    pub position: [f32; 3],
+    /// Radians, as stored.
+    pub rotation: RealEulerAngles3d,
+    /// As stored (0 and below draw as 1, `Placement::scale_or_one`).
+    pub scale: f32,
+}
+
+impl PlacementPose {
+    pub fn of(p: &Placement) -> Self {
+        PlacementPose { position: p.position.to_array(), rotation: p.rotation, scale: p.scale }
+    }
+
+    /// `p` with this pose.
+    pub fn applied(&self, p: &Placement) -> Placement {
+        let mut out = p.clone();
+        out.position = RealPoint3d { x: self.position[0], y: self.position[1], z: self.position[2] };
+        out.rotation = self.rotation;
+        out.scale = self.scale;
+        out
+    }
+}
+
+/// What moves an object's instances from `from` to `to`, in `game`'s
+/// placement matrices: `T(to) ∘ T(from)⁻¹`.
+pub fn placement_delta(game: GameId, from: &Placement, to: &Placement) -> [f32; 12] {
+    compose(&placement_transform_of(game, to), &inverse(&placement_transform_of(game, from)))
+}
+
+/// By `PickId::object` index, the placement that made the object: the rule
+/// `PlacementIndex::build` uses (the Halo 3 rig's own list where the level
+/// keeps one).
+pub fn object_placements(level: &Level, scene: &LevelScene) -> Vec<Option<u32>> {
+    match scene.halo3.as_ref().and_then(|h| h.rig.as_ref()) {
+        Some(rig) => halo3_list_placements(&rig.objects, &level.objects),
+        None => object_pick_placements(level.scenario.family, &level.objects, &level.scenario.placements),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The single-object builder (P3-F)
+
+/// One object to build alone.
+pub struct ObjectBuildRequest<'a> {
+    /// The document's value (palette resolved in `definition`).
+    pub placement: &'a Placement,
+    /// Its `ScenarioModel::placements` index (the loaded one's too).
+    pub placement_index: u32,
+    /// Its `Level::objects` index (creation order).
+    pub created: u32,
+    /// The pick its instances must carry, as the level build numbered it.
+    pub pick: PickId,
+    /// Its creation over the document (BSP mask, device position at rest).
+    pub object: &'a CreatedObject,
+    /// Every placement with the document's values (the loaded list's order).
+    pub placements: &'a [Placement],
+    /// `objects_create_from_scenario` over the document (the same set and
+    /// order as `Level::objects`, or there would be no patch).
+    pub objects: &'a [CreatedObject],
+}
+
+/// A game's single-object build: the call a rebuild patch makes (P3-F1:
+/// Halo CE and Halo 2; P3-F2: Halo 3, ODST, Reach, Halo 4). Methods take
+/// `&mut self`: the adapters keep tag caches and the lighting context.
+/// What a game keeps per object beyond the scene's instances (CE's value
+/// table, Halo 2's instance data keyed by scene index, Halo 3's spliced
+/// object table) is the adapter's to update in [`Self::commit`], once the
+/// instances' final indices are known.
+pub trait ObjectBuilder {
+    /// The object's instances alone. Mesh ids in the instances index the
+    /// parts' meshes; material ids in each mesh's parts index the parts'
+    /// materials (both are rebased when appended).
+    fn build(&mut self, request: &ObjectBuildRequest<'_>) -> Result<SceneParts, String>;
+
+    /// Resample the object lighting of an object that moved (its instances
+    /// in `scene` already moved). The default keeps the lighting as built.
+    fn relight(&mut self, _request: &ObjectBuildRequest<'_>, _scene: &mut Scene, _instances: &[u32]) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// The built object's instances are in `scene` where `replaced` says
+    /// (its old ones retired): update the game's per-object tables. The
+    /// default has none.
+    fn commit(&mut self, _request: &ObjectBuildRequest<'_>, _replaced: &ReplacedInstances, _scene: &mut Scene) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// The level's single-object builder; `None` where its game has none yet
+/// (a rebuild then falls back to a reload, saying so).
+///
+/// - Halo CE and Halo 2 (P3-F1): the game's own one-object build
+///   (`ce_build_level_object`, `h2_build_level_object`, the very function
+///   the level build loops over) with a fresh object-lighting sample of the
+///   document's placement.
+/// - Halo 3, ODST, Reach and Halo 4 (P3-F2): `halo3_single_object` builds
+///   against an edited `Level` (its `objects` created over the document),
+///   which a loaded level cannot lend (`Level` is not `Clone`), so these
+///   rebuild through the fallback reload; their moves patch.
+pub fn object_builder(loaded: &LoadedLevel) -> Option<Box<dyn ObjectBuilder + '_>> {
+    if loaded.scene.ce.is_some() {
+        return Some(Box::new(CeAdapter::new(loaded)));
+    }
+    if loaded.scene.halo2.is_some() {
+        return Some(Box::new(H2Adapter::new(loaded)));
+    }
+    None
+}
+
+/// Halo CE's single-object builder over a loaded level.
+struct CeAdapter<'l> {
+    loaded: &'l LoadedLevel,
+    tag_source: crate::core::source::TagSource,
+    provider: super::provider::SourceProvider,
+    /// The object-lighting context, made on the first rebuild.
+    lighting: Option<crate::app::model_preview::next::games::halo_ce::level_objects::CeObjectLighting>,
+    /// The last build, for [`ObjectBuilder::commit`]: the object and the
+    /// materials its build made.
+    pending: Option<(
+        crate::app::model_preview::next::games::halo_ce::level_objects::CeObjectBuild,
+        Vec<std::sync::Arc<crate::app::model_preview::next::games::halo_ce::materials::CePassMaterial>>,
+    )>,
+}
+
+impl<'l> CeAdapter<'l> {
+    fn new(loaded: &'l LoadedLevel) -> Self {
+        let source = &loaded.source;
+        CeAdapter {
+            loaded,
+            tag_source: source.tag_source(),
+            provider: super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root),
+            lighting: None,
+            pending: None,
+        }
+    }
+}
+
+impl ObjectBuilder for CeAdapter<'_> {
+    fn build(&mut self, request: &ObjectBuildRequest<'_>) -> Result<SceneParts, String> {
+        use crate::app::model_preview::next::games::halo_ce::level_objects::{CeObjectBuilder, CeObjectCaches, CeObjectLighting, ce_build_level_object};
+        let level = &self.loaded.level;
+        let ce = self.loaded.scene.ce.as_ref().ok_or("not a Halo CE level")?;
+        let assembly = &ce.view.assembly;
+        let lighting = self.lighting.get_or_insert_with(|| CeObjectLighting::new(level, &mut self.provider));
+        let light = lighting.sample(level, assembly, &mut self.provider, request.placement, request.object);
+        // A fresh builder: the object built alone, as the level build builds it.
+        let mut builder = CeObjectBuilder::new(&self.tag_source);
+        builder.fog = Some(std::sync::Arc::clone(&ce.view));
+        let mut caches = CeObjectCaches::default();
+        let mut scratch = Scene::default();
+        let mut notes = Vec::new();
+        let build = ce_build_level_object(
+            level,
+            assembly,
+            request.created as usize,
+            Some(request.placement),
+            request.object,
+            Some(&light),
+            &mut builder,
+            &mut self.provider,
+            &mut caches,
+            &mut scratch,
+            &mut notes,
+        );
+        let instances: Vec<_> = build.instance.iter().map(|instance| crate::app::model_preview::next::scene::Instance { pick: request.pick, ..instance.clone() }).collect();
+        if instances.is_empty() {
+            notes.extend(builder.notes.iter().cloned());
+            return Err(if notes.is_empty() { "nothing of it draws".to_owned() } else { notes.join("; ") });
+        }
+        self.pending = Some((build, builder.materials.clone()));
+        Ok(SceneParts { meshes: scratch.meshes, materials: scratch.materials, instances })
+    }
+
+    /// The rebuilt object's values (lighting, change colours, functions,
+    /// the dynamic lights reaching it) go to its new materials only: the
+    /// loaded level's materials keep the loaded table, so an undo shows the
+    /// level as loaded. Its shadow, light flares and dynamic lights' effect
+    /// on other objects keep the loaded values until a reload.
+    fn commit(&mut self, _request: &ObjectBuildRequest<'_>, _replaced: &ReplacedInstances, _scene: &mut Scene) -> Result<(), String> {
+        use crate::app::model_preview::next::games::halo_ce::level_objects::{CeLevelObjects, ce_apply_object_build};
+        let Some((build, materials)) = self.pending.take() else { return Ok(()) };
+        let ce = self.loaded.scene.ce.as_ref().ok_or("not a Halo CE level")?;
+        let mut objects = CeLevelObjects {
+            values: std::sync::Arc::clone(&ce.objects.values),
+            lights: ce.objects.lights.clone(),
+            spheres: ce.objects.spheres.clone(),
+            ..CeLevelObjects::default()
+        };
+        ce_apply_object_build(&mut objects, build, &materials);
+        Ok(())
+    }
+}
+
+/// Halo 2's single-object builder over a loaded level.
+struct H2Adapter<'l> {
+    loaded: &'l LoadedLevel,
+    tag_source: crate::core::source::TagSource,
+    provider: super::provider::SourceProvider,
+    /// The object-lighting context, made on the first rebuild (the load
+    /// drops the assembly's).
+    lighting: Option<crate::app::model_preview::next::games::halo2::objects::H2ObjectLighting>,
+    /// The last build's instance data, for [`ObjectBuilder::commit`].
+    pending: Option<crate::app::model_preview::next::games::halo2::level::H2InstanceData>,
+}
+
+impl<'l> H2Adapter<'l> {
+    fn new(loaded: &'l LoadedLevel) -> Self {
+        let source = &loaded.source;
+        H2Adapter {
+            loaded,
+            tag_source: source.tag_source(),
+            provider: super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root),
+            lighting: None,
+            pending: None,
+        }
+    }
+}
+
+impl ObjectBuilder for H2Adapter<'_> {
+    fn build(&mut self, request: &ObjectBuildRequest<'_>) -> Result<SceneParts, String> {
+        use crate::app::model_preview::next::games::halo2::objects::H2ObjectLighting;
+        use super::halo2_compose::{H2ObjectBuilder, h2_build_level_object};
+        let level = &self.loaded.level;
+        let part = self.loaded.scene.halo2.as_ref().ok_or("not a Halo 2 level")?;
+        let lighting = self.lighting.get_or_insert_with(|| H2ObjectLighting::new(level, &mut self.provider));
+        let light = lighting.sample(level, &mut self.provider, request.placement, request.object);
+        // As the app composes Halo 2 levels: objects in their rest poses.
+        let mut builder = H2ObjectBuilder::for_patch(&self.tag_source, &self.loaded.source, std::sync::Arc::clone(&part.instances), &self.loaded.scene, true);
+        let mut scratch = LevelScene {
+            scene: Scene::default(),
+            meshes: Vec::new(),
+            origins: Vec::new(),
+            material_base: Vec::new(),
+            cluster_counts: Vec::new(),
+            bucket_instances: HashMap::new(),
+            halo3: None,
+            reach: None,
+            halo4: None,
+            halo2: None,
+            ce: None,
+            walk: Default::default(),
+        };
+        let build = h2_build_level_object(&mut builder, level, request.created as usize, request.placement, request.object, Some(&light), &mut scratch);
+        let Some(instance) = build.instance.clone() else {
+            let notes = builder.notes();
+            return Err(if notes.is_empty() { "nothing of it draws".to_owned() } else { notes.join("; ") });
+        };
+        self.pending = Some(build.data);
+        Ok(SceneParts {
+            meshes: scratch.scene.meshes,
+            materials: scratch.scene.materials,
+            instances: vec![crate::app::model_preview::next::scene::Instance { pick: request.pick, ..instance }],
+        })
+    }
+
+    /// The rebuilt object's instance data (lighting record, change colours,
+    /// functions) under its new instance's index in the level's table, which
+    /// its new materials read; the loaded instances' entries are untouched.
+    /// Its dynamic lights, shadows and flares keep the loaded values until a
+    /// reload.
+    fn commit(&mut self, _request: &ObjectBuildRequest<'_>, replaced: &ReplacedInstances, _scene: &mut Scene) -> Result<(), String> {
+        let Some(data) = self.pending.take() else { return Ok(()) };
+        let part = self.loaded.scene.halo2.as_ref().ok_or("not a Halo 2 level")?;
+        let mut table = part.instances.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut next = (**table).clone();
+        for instance in replaced.added.clone() {
+            next.insert(instance, data.clone());
+        }
+        *table = std::sync::Arc::new(next);
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Patching
+
+/// How a changed placement is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatchKind {
+    /// Position or rotation: its instances move.
+    Transform,
+    /// Anything that changes what is drawn: the builder builds it again.
+    Rebuild,
+}
+
+/// One placement the document changed.
+#[derive(Debug, Clone)]
+pub struct PlacedChange {
+    /// Its `ScenarioModel::placements` index (the loaded and the document's
+    /// lists hold the same subjects in the same order).
+    pub placement: u32,
+    /// The document's value.
+    pub document: Placement,
+    pub kind: PatchKind,
+}
+
+/// What a patch reads.
+pub struct PatchInput<'a> {
+    pub game: GameId,
+    /// The loaded scene.
+    pub base: &'a Scene,
+    /// `Level::objects`.
+    pub created: &'a [CreatedObject],
+    /// `objects_create_from_scenario` over the document.
+    pub edited_created: &'a [CreatedObject],
+    /// The loaded placements.
+    pub placements: &'a [Placement],
+    /// [`object_placements`].
+    pub by_placement: &'a [Option<u32>],
+    /// The loaded level's placement index.
+    pub index: &'a PlacementIndex,
+    /// The cluster holding a point.
+    pub locate: &'a dyn Fn([f32; 3]) -> Option<ClusterReference>,
+    /// The clusters a sphere (centre, radius) reaches from a start, at most
+    /// `max`.
+    pub reach: &'a dyn Fn(ClusterReference, [f32; 3], f32, usize) -> Vec<ClusterReference>,
+}
+
+/// A patched scene and what it changed.
+pub struct PatchedScene {
+    pub scene: Scene,
+    /// The loaded placements with the document's values where they changed.
+    pub placements: Vec<Placement>,
+    /// The placement index over the patched scene.
+    pub index: PlacementIndex,
+    /// Instances moved or appended (sorted, once each).
+    pub touched: Vec<u32>,
+    /// Instances retired by a rebuild.
+    pub retired: Vec<u32>,
+    /// The clusters each touched instance is listed in.
+    pub clusters: HashMap<u32, Vec<(u8, u16)>>,
+    /// What did not apply (a relight that failed).
+    pub notes: Vec<String>,
+}
+
+/// The patch of `loaded` for `changes`.
+pub fn patch_level(
+    loaded: &LoadedLevel,
+    index: &PlacementIndex,
+    by_placement: &[Option<u32>],
+    changes: &[PlacedChange],
+    edited_created: &[CreatedObject],
+    builder: Option<&mut (dyn ObjectBuilder + '_)>,
+) -> Result<PatchedScene, String> {
+    let level = &loaded.level;
+    let locate = |p: [f32; 3]| level.collision.cluster_at(level.active, engine_point(p));
+    let reach = |start: ClusterReference, centre: [f32; 3], radius: f32, max: usize| {
+        structure_clusters_in_sphere(&level.portals, start, engine_point(centre), radius, max)
+    };
+    let input = PatchInput {
+        game: level.scenario.game,
+        base: &loaded.scene.scene,
+        created: &level.objects,
+        edited_created,
+        placements: &level.scenario.placements,
+        by_placement,
+        index,
+        locate: &locate,
+        reach: &reach,
+    };
+    patch_scene(&input, changes, builder)
+}
+
+/// For each placement, the placements parented to it (Halo 3 on: a
+/// child's `parent` names its parent's object name).
+fn children_of(placements: &[Placement]) -> HashMap<u32, Vec<u32>> {
+    let mut by_name: HashMap<u16, u32> = HashMap::new();
+    for (i, p) in placements.iter().enumerate() {
+        if let Some(name) = p.name {
+            by_name.entry(name).or_insert(i as u32);
+        }
+    }
+    let mut out: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (i, p) in placements.iter().enumerate() {
+        if let Some(parent) = &p.parent
+            && let Some(&owner) = by_name.get(&parent.name)
+            && owner != i as u32
+        {
+            out.entry(owner).or_default().push(i as u32);
+        }
+    }
+    out
+}
+
+/// A placement's name for a reason.
+fn placement_label(placements: &[Placement], i: u32) -> String {
+    placements.get(i as usize).map_or_else(|| format!("placement {i}"), |p| SubjectRef::of_placement(p).label())
+}
+
+/// `deltas` spread from each moved placement to the placements parented to
+/// it, through the chain; a child that changed itself refuses the patch.
+fn spread_to_children(deltas: &mut HashMap<u32, [f32; 12]>, children: &HashMap<u32, Vec<u32>>, changed: &HashSet<u32>, placements: &[Placement]) -> Result<(), String> {
+    let moved: Vec<(u32, [f32; 12])> = deltas.iter().map(|(&p, &d)| (p, d)).collect();
+    for (parent, delta) in moved {
+        let mut seen = HashSet::from([parent]);
+        let mut stack = children.get(&parent).cloned().unwrap_or_default();
+        while let Some(child) = stack.pop() {
+            if !seen.insert(child) {
+                continue;
+            }
+            if changed.contains(&child) {
+                return Err(format!("{} changed together with the object it is attached to", placement_label(placements, child)));
+            }
+            deltas.entry(child).or_insert(delta);
+            if let Some(more) = children.get(&child) {
+                stack.extend(more.iter().copied());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Move the instances of each placement in `deltas` (and their objects)
+/// from `base`'s transforms into `scene`; the instances moved. Retired
+/// instances (no tags) are left alone.
+fn apply_deltas(scene: &mut Scene, base: &Scene, index: &PlacementIndex, placements: &[Placement], deltas: &HashMap<u32, [f32; 12]>) -> Vec<u32> {
+    let mut touched = Vec::new();
+    let mut by_pick: HashMap<PickId, [f32; 12]> = HashMap::new();
+    for (&placement, delta) in deltas {
+        let Some(p) = placements.get(placement as usize) else { continue };
+        for &i in index.instances_of(&SubjectRef::of_placement(p)) {
+            let (Some(instance), Some(from)) = (scene.instances.get_mut(i as usize), base.instances.get(i as usize)) else { continue };
+            if from.tags == DrawableTags(0) {
+                continue;
+            }
+            instance.transform = compose(delta, &from.transform);
+            by_pick.insert(instance.pick, *delta);
+            touched.push(i);
+        }
+    }
+    for (object, from) in scene.objects.iter_mut().zip(&base.objects) {
+        if let Some(delta) = by_pick.get(&object.pick) {
+            object.transform = compose(delta, &from.transform);
+            object.sphere = BoundingSphere { center: transform_point(delta, from.sphere.center), radius: from.sphere.radius * max_axis_scale(delta) };
+        }
+    }
+    touched.sort_unstable();
+    touched.dedup();
+    touched
+}
+
+/// What a builder is asked for `placement` (its document value in
+/// `placements`).
+fn build_request<'a>(input: &PatchInput<'a>, placements: &'a [Placement], placement: u32) -> Result<ObjectBuildRequest<'a>, String> {
+    let label = || placement_label(placements, placement);
+    let p = placements.get(placement as usize).ok_or_else(|| format!("{}: not in the placements", label()))?;
+    let created = input.created.iter().position(|o| o.placement == placement).ok_or_else(|| format!("{}: not created", label()))?;
+    let objects = if input.edited_created.is_empty() { input.created } else { input.edited_created };
+    let object = objects.get(created).ok_or_else(|| format!("{}: not created", label()))?;
+    // The object it made (a Halo 3 variant child, listed after the placed
+    // objects, names the same placement: the first is its root), else the
+    // object pick its drawn instances carry.
+    let pick = input
+        .by_placement
+        .iter()
+        .position(|&made| made == Some(placement))
+        .map(|object| PickId::object(object as u32))
+        .or_else(|| {
+            input
+                .index
+                .instances_of(&SubjectRef::of_placement(&input.placements[placement as usize]))
+                .iter()
+                .filter_map(|&i| input.base.instances.get(i as usize))
+                .map(|instance| instance.pick)
+                .find(|pick| matches!(pick.decode(), Picked::Object(_)))
+        })
+        .ok_or_else(|| format!("{}: no object pick", label()))?;
+    Ok(ObjectBuildRequest { placement: p, placement_index: placement, created: created as u32, pick, object, placements, objects })
+}
+
+/// A sphere holding both (the partition's merge).
+fn merge_spheres(a: BoundingSphere, b: BoundingSphere) -> BoundingSphere {
+    let d: [f32; 3] = std::array::from_fn(|k| b.center[k] - a.center[k]);
+    let distance = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if distance + b.radius <= a.radius {
+        return a;
+    }
+    if distance + a.radius <= b.radius {
+        return b;
+    }
+    let radius = (distance + a.radius + b.radius) * 0.5;
+    let t = (radius - a.radius) / distance.max(f32::MIN_POSITIVE);
+    BoundingSphere { center: std::array::from_fn(|k| a.center[k] + d[k] * t), radius }
+}
+
+/// The clusters each of `touched` is listed in, by the object partition's
+/// rule (`partition_objects`): instances with no cluster of their own are
+/// grouped by object pick, the group's sphere located (retried
+/// as [`ObjectLocationRetry`] says) and the clusters it reaches taken,
+/// at most [`MAXIMUM_CLUSTERS_PER_OBJECT`] (an object's own location cluster
+/// is relocated and it is grouped too); any other instance with a cluster of
+/// its own gets the cluster now holding its centre. An object in no
+/// cluster is listed nowhere.
+fn touched_clusters(
+    scene: &mut Scene,
+    touched: &[u32],
+    retry: ObjectLocationRetry,
+    locate: &dyn Fn([f32; 3]) -> Option<ClusterReference>,
+    reach: &dyn Fn(ClusterReference, [f32; 3], f32, usize) -> Vec<ClusterReference>,
+) -> HashMap<u32, Vec<(u8, u16)>> {
+    let mut out: HashMap<u32, Vec<(u8, u16)>> = HashMap::new();
+    let mut groups: Vec<(BoundingSphere, [f32; 3], Vec<u32>)> = Vec::new();
+    let mut by_object: HashMap<u32, usize> = HashMap::new();
+    for &i in touched {
+        let Some(sphere) = instance_sphere(scene, i) else { continue };
+        let Some(instance) = scene.instances.get_mut(i as usize) else { continue };
+        if instance.tags.intersects(DrawableTags::RIG.union(DrawableTags::SKY)) {
+            continue;
+        }
+        if instance.cluster.is_some() {
+            instance.cluster = locate(sphere.center).map(|c| (c.bsp, c.cluster));
+            // An object keeps its location cluster and is partitioned
+            // with its group, as `partition_objects` does.
+            if !instance.tags.intersects(DrawableTags::OBJECT) {
+                out.insert(i, instance.cluster.into_iter().collect());
+                continue;
+            }
+        }
+        let group = match instance.pick.decode() {
+            Picked::Object(object) => by_object.get(&object).copied(),
+            _ => None,
+        };
+        match group {
+            Some(g) => {
+                groups[g].0 = merge_spheres(groups[g].0, sphere);
+                groups[g].2.push(i);
+            }
+            None => {
+                if let Picked::Object(object) = instance.pick.decode() {
+                    by_object.insert(object, groups.len());
+                }
+                let t = &instance.transform;
+                groups.push((sphere, [t[9], t[10], t[11]], vec![i]));
+            }
+        }
+    }
+    for (sphere, position, instances) in groups {
+        let Some(start) = retry.locate(locate, sphere.center, position) else { continue };
+        let mut clusters = reach(start, sphere.center, sphere.radius, MAXIMUM_CLUSTERS_PER_OBJECT + 1);
+        clusters.truncate(MAXIMUM_CLUSTERS_PER_OBJECT);
+        let clusters: Vec<(u8, u16)> = clusters.into_iter().map(|c| (c.bsp, c.cluster)).collect();
+        for i in instances {
+            out.insert(i, clusters.clone());
+        }
+    }
+    out
+}
+
+/// The scene `changes` make of the loaded one. Refused (the reason, for a
+/// fallback reload) when a rebuild has no builder or fails, when a placement
+/// changed together with the object it is attached to, or when a rebuilt
+/// object has objects attached to it.
+pub fn patch_scene(input: &PatchInput<'_>, changes: &[PlacedChange], mut builder: Option<&mut (dyn ObjectBuilder + '_)>) -> Result<PatchedScene, String> {
+    let mut scene = scene_at(input.base, input.base.constants.view.time);
+    let mut placements = input.placements.to_vec();
+    let changed: HashSet<u32> = changes.iter().map(|c| c.placement).collect();
+    let children = children_of(input.placements);
+    let mut deltas: HashMap<u32, [f32; 12]> = HashMap::new();
+    let mut rebuilds = Vec::new();
+    for change in changes {
+        let i = change.placement as usize;
+        let loaded = input.placements.get(i).ok_or_else(|| format!("placement {i} is past the loaded level's"))?;
+        let mut document = change.document.clone();
+        // What the load computed and a document read does not: the attach
+        // pass's flags and the definition's bounding sphere.
+        document.stored_can_attach = loaded.stored_can_attach;
+        if document.definition == loaded.definition {
+            document.bounds = loaded.bounds;
+        }
+        match change.kind {
+            PatchKind::Transform => {
+                deltas.insert(change.placement, placement_delta(input.game, loaded, &document));
+            }
+            PatchKind::Rebuild => {
+                if children.contains_key(&change.placement) {
+                    return Err(format!("{} changed with objects attached to it", placement_label(input.placements, change.placement)));
+                }
+                rebuilds.push(change.placement);
+            }
+        }
+        placements[i] = document;
+    }
+    spread_to_children(&mut deltas, &children, &changed, input.placements)?;
+    let mut touched = apply_deltas(&mut scene, input.base, input.index, input.placements, &deltas);
+    let mut retired = Vec::new();
+    if !rebuilds.is_empty() {
+        let Some(builder) = builder.as_mut() else {
+            return Err(format!("no single-object builder for {} yet", input.game.as_str()));
+        };
+        for &placement in &rebuilds {
+            let old = input.index.instances_of(&SubjectRef::of_placement(&input.placements[placement as usize])).to_vec();
+            let request = build_request(input, &placements, placement)?;
+            let label = || placement_label(&placements, placement);
+            let parts = builder.build(&request).map_err(|why| format!("{}: {why}", label()))?;
+            let replaced = replace_instances(&mut scene, &old, parts);
+            builder.commit(&request, &replaced, &mut scene).map_err(|why| format!("{}: {why}", label()))?;
+            touched.extend(replaced.added.clone());
+            retired.extend(replaced.retired);
+        }
+    }
+    let mut notes = Vec::new();
+    if let Some(builder) = builder.as_mut() {
+        let mut moved: Vec<u32> = deltas.keys().copied().collect();
+        moved.sort_unstable();
+        for placement in moved {
+            let instances = input.index.instances_of(&SubjectRef::of_placement(&input.placements[placement as usize])).to_vec();
+            let relit = build_request(input, &placements, placement).and_then(|request| builder.relight(&request, &mut scene, &instances));
+            if let Err(why) = relit {
+                notes.push(format!("{}: lighting kept: {why}", placement_label(&placements, placement)));
+            }
+        }
+    }
+    touched.retain(|i| !retired.contains(i));
+    touched.sort_unstable();
+    touched.dedup();
+    retired.sort_unstable();
+    let clusters = touched_clusters(&mut scene, &touched, ObjectLocationRetry::for_game(input.game), input.locate, input.reach);
+    let index = PlacementIndex::from_parts(input.created, &placements, input.by_placement, &scene);
+    Ok(PatchedScene { scene, placements, index, touched, retired, clusters, notes })
+}
+
+/// `base` with each subject in `overrides` (and the placements attached to
+/// it) moved to its pose; the instances moved. `placements` and `index` are
+/// `base`'s (the patched ones while a patch shows).
+pub fn override_scene(
+    game: GameId,
+    base: &Scene,
+    index: &PlacementIndex,
+    placements: &[Placement],
+    overrides: &HashMap<SubjectRef, PlacementPose>,
+) -> (Scene, Vec<u32>) {
+    let mut scene = scene_at(base, base.constants.view.time);
+    let mut deltas: HashMap<u32, [f32; 12]> = HashMap::new();
+    for (subject, pose) in overrides {
+        let Some(placement) = index.placement_of(subject) else { continue };
+        let Some(p) = placements.get(placement as usize) else { continue };
+        deltas.insert(placement, placement_delta(game, p, &pose.applied(p)));
+    }
+    let changed: HashSet<u32> = deltas.keys().copied().collect();
+    // A dragged child of a dragged parent keeps its own drag.
+    let children = children_of(placements);
+    let mut spread = deltas.clone();
+    if spread_to_children(&mut spread, &children, &HashSet::new(), placements).is_ok() {
+        for (placement, delta) in spread {
+            if !changed.contains(&placement) {
+                deltas.insert(placement, delta);
+            }
+        }
+    }
+    let touched = apply_deltas(&mut scene, base, index, placements, &deltas);
+    (scene, touched)
+}
+
+/// Correct `visible` (walked over the loaded scene) for a patched `scene`:
+/// `retired` and `touched` instances out, then each touched instance back
+/// in when it meets the frustum, has not faded, and (unless every cluster
+/// draws, or it is a sky) one of its `clusters` was reached. With no
+/// `clusters` (a drag's preview) the frustum alone decides. A walk that
+/// started nowhere (Halo CE and Halo 2 outside the level) adds nothing.
+pub fn fix_visible(
+    scene: &Scene,
+    visible: &mut VisibleLevel,
+    view: &View,
+    touched: &[u32],
+    retired: &[u32],
+    clusters: Option<&HashMap<u32, Vec<(u8, u16)>>>,
+    all_clusters: bool,
+) {
+    let out: HashSet<u32> = touched.iter().chain(retired).copied().collect();
+    if out.is_empty() {
+        return;
+    }
+    visible.visible.instances.retain(|(i, _)| !out.contains(i));
+    if !all_clusters && visible.start.is_none() {
+        return;
+    }
+    let reached: HashSet<(u8, u16)> = visible.clusters.iter().map(|c| (c.bsp, c.cluster)).collect();
+    let retired: HashSet<u32> = retired.iter().copied().collect();
+    let frustum = view.frustum();
+    for &i in touched {
+        if retired.contains(&i) {
+            continue;
+        }
+        let Some(instance) = scene.instances.get(i as usize) else { continue };
+        if instance.tags == DrawableTags(0) || instance.tags.intersects(DrawableTags::RIG) {
+            continue;
+        }
+        let Some(sphere) = instance_sphere(scene, i) else { continue };
+        let sky = instance.tags.intersects(DrawableTags::SKY);
+        if !sky && sphere_test(&frustum, &sphere) == SphereTest::Outside {
+            continue;
+        }
+        if !all_clusters
+            && !sky
+            && let Some(clusters) = clusters
+            && !clusters.get(&i).is_some_and(|listed| listed.iter().any(|c| reached.contains(c)))
+        {
+            continue;
+        }
+        let alpha = instance.fade.alpha(view, &sphere);
+        if alpha > 0.0 {
+            visible.visible.instances.push((i, alpha));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    use blam_sim::objects::object_placement::ObjectType;
+    use blam_sim::scenario::scenario::{ParentRef, PlacementSource};
+    use blam_sim::geometry::geometry_definitions::MeshOwner;
+    use blam_sim::tag_files::TagRef;
+    use blam_tags::render_model::GeometryPartType;
+
+    use crate::app::model_preview::next::level::scene_build::{aim_at_bounds, test_triangle, vertex_bytes};
+    use crate::app::model_preview::next::scene::{Aabb, FadeRange, Instance, InstanceLighting, MeshDesc, MeshEntry, MeshId, VertexLayout, VisibleSet};
+
+    fn placement(kind: ObjectType, block_index: u32, at: [f32; 3]) -> Placement {
+        Placement {
+            kind,
+            definition: Some(TagRef { group: "scenery".to_owned(), path: "a".to_owned() }),
+            name: None,
+            position: RealPoint3d { x: at[0], y: at[1], z: at[2] },
+            rotation: Default::default(),
+            scale: 1.0,
+            flags: Default::default(),
+            stored_can_attach: Default::default(),
+            manual_bsps: Default::default(),
+            origin_bsp: None,
+            unique_id: 0,
+            source: PlacementSource::Scenario,
+            editor_folder: None,
+            parent: None,
+            variant: None,
+            change_colors: None,
+            device: None,
+            multiplayer: None,
+            id_source: None,
+            bsp_policy: Default::default(),
+            block_index,
+            bounds: None,
+        }
+    }
+
+    fn mesh() -> MeshEntry {
+        let mesh = test_triangle(MeshOwner::Cluster(0), 0, 0.0, GeometryPartType::OpaqueNonShadowing);
+        let bounds = Aabb::from_points(mesh.vertices.iter().map(|v| [v.position.x, v.position.y, v.position.z]));
+        MeshEntry {
+            desc: MeshDesc {
+                layout: VertexLayout::plain(),
+                vertices: Arc::from(vertex_bytes(&mesh)),
+                indices: Arc::from(mesh.indices.as_slice()),
+                parts: Vec::new(),
+                streams: Vec::new(),
+                bounds,
+            },
+        }
+    }
+
+    fn instance(transform: [f32; 12], pick: PickId) -> Instance {
+        Instance {
+            mesh: MeshId(0),
+            transform,
+            lighting: InstanceLighting::None,
+            cubemap: None,
+            fade: FadeRange::default(),
+            cluster: None,
+            tags: DrawableTags::OBJECT,
+            pick,
+        }
+    }
+
+    /// Three placements: A (two instances: its root at its placement and an
+    /// attachment one unit up), B, and C parented to A by name; each its
+    /// own object pick.
+    struct Fixture {
+        scene: Scene,
+        placements: Vec<Placement>,
+        created: Vec<CreatedObject>,
+        by_placement: Vec<Option<u32>>,
+        index: PlacementIndex,
+    }
+
+    fn fixture() -> Fixture {
+        let game = GameId::Halo3;
+        let mut a = placement(ObjectType::Scenery, 0, [10.0, 0.0, 0.0]);
+        a.name = Some(0);
+        let b = placement(ObjectType::Scenery, 1, [-10.0, 5.0, 0.0]);
+        let mut c = placement(ObjectType::Scenery, 2, [0.0, 0.0, 0.0]);
+        c.parent = Some(ParentRef { name: 0, ..Default::default() });
+        let placements = vec![a, b, c];
+        let t = |p: &Placement| placement_transform_of(game, p);
+        let up = compose(&t(&placements[0]), &crate::app::model_preview::next::scene::bounds::translation([0.0, 0.0, 1.0]));
+        let child = compose(&t(&placements[0]), &crate::app::model_preview::next::scene::bounds::translation([2.0, 0.0, 0.0]));
+        let scene = Scene {
+            meshes: vec![mesh()],
+            instances: vec![
+                instance(t(&placements[0]), PickId::object(0)),
+                instance(t(&placements[1]), PickId::object(1)),
+                instance(up, PickId::object(0)),
+                instance(child, PickId::object(2)),
+            ],
+            ..Default::default()
+        };
+        let created: Vec<CreatedObject> = (0..3).map(|p| CreatedObject { placement: p, bsps: Default::default(), device_position: None }).collect();
+        let by_placement = vec![Some(0), Some(1), Some(2)];
+        let index = PlacementIndex::from_parts(&created, &placements, &by_placement, &scene);
+        Fixture { scene, placements, created, by_placement, index }
+    }
+
+    fn input<'a>(f: &'a Fixture, locate: &'a dyn Fn([f32; 3]) -> Option<ClusterReference>, reach: &'a dyn Fn(ClusterReference, [f32; 3], f32, usize) -> Vec<ClusterReference>) -> PatchInput<'a> {
+        PatchInput {
+            game: GameId::Halo3,
+            base: &f.scene,
+            created: &f.created,
+            edited_created: &f.created,
+            placements: &f.placements,
+            by_placement: &f.by_placement,
+            index: &f.index,
+            locate,
+            reach,
+        }
+    }
+
+    fn nowhere(_: [f32; 3]) -> Option<ClusterReference> {
+        None
+    }
+
+    fn no_reach(_: ClusterReference, _: [f32; 3], _: f32, _: usize) -> Vec<ClusterReference> {
+        Vec::new()
+    }
+
+    fn near(a: &[f32; 12], b: &[f32; 12]) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4)
+    }
+
+    fn moved_a(f: &Fixture) -> Placement {
+        let mut a = f.placements[0].clone();
+        a.position.x += 2.0;
+        a.rotation.yaw = 0.5;
+        a
+    }
+
+    /// Moving A moves both its instances (its root to A's new placement
+    /// matrix) and C, attached to it, by the same move; B is untouched, bit
+    /// for bit (the control). With no change the scene is the loaded one.
+    #[test]
+    fn a_move_patches_its_instances_and_its_children_only() {
+        let f = fixture();
+        let moved = moved_a(&f);
+        let change = PlacedChange { placement: 0, document: moved.clone(), kind: PatchKind::Transform };
+        let patched = patch_scene(&input(&f, &nowhere, &no_reach), &[change], None).expect("a transform needs no builder");
+        let delta = placement_delta(GameId::Halo3, &f.placements[0], &moved);
+        assert!(near(&patched.scene.instances[0].transform, &placement_transform_of(GameId::Halo3, &moved)), "the root sits at the new placement");
+        assert!(near(&patched.scene.instances[2].transform, &compose(&delta, &f.scene.instances[2].transform)));
+        assert!(near(&patched.scene.instances[3].transform, &compose(&delta, &f.scene.instances[3].transform)), "the child follows");
+        assert_eq!(patched.scene.instances[1].transform, f.scene.instances[1].transform, "B unchanged");
+        assert_eq!(patched.touched, vec![0, 2, 3]);
+        assert!(patched.retired.is_empty());
+        assert_eq!(patched.index.position_of(&SubjectRef::of_placement(&moved)), Some(moved.position.to_array()));
+        let unchanged = patch_scene(&input(&f, &nowhere, &no_reach), &[], None).expect("nothing to do");
+        for (a, b) in unchanged.scene.instances.iter().zip(&f.scene.instances) {
+            assert_eq!(a.transform, b.transform);
+        }
+        assert!(unchanged.touched.is_empty());
+    }
+
+    /// A child that changed together with its parent is refused (a reload
+    /// places it), as is a rebuild of a parent; a lone child's move is a
+    /// patch.
+    #[test]
+    fn a_child_that_changed_with_its_parent_is_refused() {
+        let f = fixture();
+        let mut c = f.placements[2].clone();
+        c.position.z = 3.0;
+        let both = [
+            PlacedChange { placement: 0, document: moved_a(&f), kind: PatchKind::Transform },
+            PlacedChange { placement: 2, document: c, kind: PatchKind::Transform },
+        ];
+        let refused = patch_scene(&input(&f, &nowhere, &no_reach), &both, None).err().expect("refused");
+        assert!(refused.contains("attached"), "{refused}");
+        let alone = patch_scene(&input(&f, &nowhere, &no_reach), &both[1..], None).expect("a child alone moves");
+        assert_eq!(alone.touched, vec![3]);
+        let mut retyped = f.placements[0].clone();
+        retyped.definition = Some(TagRef { group: "scenery".to_owned(), path: "b".to_owned() });
+        let rebuild = [PlacedChange { placement: 0, document: retyped, kind: PatchKind::Rebuild }];
+        assert!(patch_scene(&input(&f, &nowhere, &no_reach), &rebuild, None).is_err());
+    }
+
+    /// A builder that builds one instance of a new mesh.
+    struct OneMesh;
+
+    impl ObjectBuilder for OneMesh {
+        fn build(&mut self, request: &ObjectBuildRequest<'_>) -> Result<SceneParts, String> {
+            Ok(SceneParts {
+                meshes: vec![mesh()],
+                materials: Vec::new(),
+                instances: vec![instance(placement_transform_of(GameId::Halo3, request.placement), request.pick)],
+            })
+        }
+    }
+
+    /// A rebuild without a builder is refused; with one, B's instance is
+    /// retired in place and the new one appended with B's pick, the placement
+    /// index naming it; A is untouched (the control).
+    #[test]
+    fn a_rebuild_replaces_the_objects_instances_through_the_builder() {
+        let f = fixture();
+        let mut retyped = f.placements[1].clone();
+        retyped.definition = Some(TagRef { group: "scenery".to_owned(), path: "b".to_owned() });
+        let change = [PlacedChange { placement: 1, document: retyped.clone(), kind: PatchKind::Rebuild }];
+        let refused = patch_scene(&input(&f, &nowhere, &no_reach), &change, None).err().expect("no builder");
+        assert!(refused.contains("builder"), "{refused}");
+        let patched = patch_scene(&input(&f, &nowhere, &no_reach), &change, Some(&mut OneMesh)).expect("built");
+        assert_eq!(patched.retired, vec![1]);
+        assert_eq!(patched.scene.instances[1].tags, DrawableTags(0));
+        assert_eq!(patched.touched, vec![4]);
+        assert_eq!(patched.scene.instances[4].pick, PickId::object(1));
+        assert_eq!(patched.scene.instances[4].mesh, MeshId(1), "a new mesh");
+        let subject = SubjectRef::of_placement(&retyped);
+        assert!(patched.index.instances_of(&subject).contains(&4));
+        assert_eq!(patched.scene.instances[0].transform, f.scene.instances[0].transform);
+        assert_eq!(patched.placements[1].definition, retyped.definition);
+    }
+
+    /// The fix-up drops retired and moved instances, then takes a moved one
+    /// back when a cluster it is listed in was reached, and not when none
+    /// was (the control); a walk that started nowhere adds nothing.
+    #[test]
+    fn the_visible_set_takes_moved_instances_by_their_clusters() {
+        let f = fixture();
+        let view = aim_at_bounds(&Aabb { min: [-20.0; 3], max: [20.0; 3] }).view([320, 200]);
+        let walked = || VisibleLevel {
+            visible: VisibleSet { instances: vec![(0, 1.0), (1, 1.0), (2, 1.0)], objects: Vec::new() },
+            clusters: vec![ClusterReference { bsp: 0, cluster: 5 }],
+            start: Some(ClusterReference { bsp: 0, cluster: 5 }),
+            overflowed: false,
+        };
+        let listed = |cluster: u16| HashMap::from([(0u32, vec![(0u8, cluster)]), (2, vec![(0, cluster)])]);
+        let mut seen = walked();
+        fix_visible(&f.scene, &mut seen, &view, &[0, 2], &[1], Some(&listed(5)), false);
+        let mut drawn: Vec<u32> = seen.visible.instances.iter().map(|&(i, _)| i).collect();
+        drawn.sort_unstable();
+        assert_eq!(drawn, vec![0, 2], "moved back in, retired out");
+        let mut elsewhere = walked();
+        fix_visible(&f.scene, &mut elsewhere, &view, &[0, 2], &[], Some(&listed(9)), false);
+        assert_eq!(elsewhere.visible.instances, vec![(1, 1.0)], "listed only in a cluster the walk did not reach");
+        let mut every = walked();
+        fix_visible(&f.scene, &mut every, &view, &[0, 2], &[], Some(&listed(9)), true);
+        assert_eq!(every.visible.instances.len(), 3, "every cluster drawn: the frustum decides");
+        let mut outside = VisibleLevel { start: None, ..walked() };
+        fix_visible(&f.scene, &mut outside, &view, &[0, 2], &[], Some(&listed(5)), false);
+        assert_eq!(outside.visible.instances, vec![(1, 1.0)]);
+    }
+
+    /// The partition rule: one object's instances share the clusters their
+    /// merged sphere reaches; an object in no cluster is listed nowhere.
+    #[test]
+    fn moved_instances_are_listed_in_the_clusters_they_reach() {
+        let mut f = fixture();
+        let start = ClusterReference { bsp: 0, cluster: 3 };
+        let locate = |p: [f32; 3]| (p[0] > 0.0).then_some(start);
+        let reach = |s: ClusterReference, _: [f32; 3], _: f32, _: usize| vec![s, ClusterReference { bsp: 0, cluster: 4 }];
+        let listed = touched_clusters(&mut f.scene, &[0, 1, 2], ObjectLocationRetry::SoftSurfaceSink, &locate, &reach);
+        assert_eq!(listed.get(&0), Some(&vec![(0, 3), (0, 4)]));
+        assert_eq!(listed.get(&2), listed.get(&0), "A's two instances are one object");
+        assert_eq!(listed.get(&1), None, "B (x < 0) is in no cluster");
+    }
+
+    /// A drag's override moves its subject and the child attached to it on
+    /// a copy; no override moves nothing.
+    #[test]
+    fn a_drag_override_moves_a_copy() {
+        let f = fixture();
+        let subject = SubjectRef::of_placement(&f.placements[0]);
+        let mut pose = PlacementPose::of(&f.placements[0]);
+        pose.position[2] += 4.0;
+        let (scene, touched) = override_scene(GameId::Halo3, &f.scene, &f.index, &f.placements, &HashMap::from([(subject, pose)]));
+        assert_eq!(touched, vec![0, 2, 3]);
+        assert!((scene.instances[0].transform[11] - 4.0).abs() < 1e-5);
+        assert!((scene.instances[3].transform[11] - f.scene.instances[3].transform[11] - 4.0).abs() < 1e-5);
+        assert_eq!(scene.instances[1].transform, f.scene.instances[1].transform);
+        let (_, none) = override_scene(GameId::Halo3, &f.scene, &f.index, &f.placements, &HashMap::new());
+        assert!(none.is_empty());
+    }
+}

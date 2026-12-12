@@ -19,8 +19,8 @@
 //! (`restore_render_target_globals_with_exposure` X `0x82666F08`); dry, wet
 //! is 1 ([`imposter_wetness`]). The shader takes no `g_exposure` and no fog
 //! of its own. Z test and write, colour writes on the accumulation and the
-//! normal (`set_color_write_enable(0 | 1, 15)`), stencil mode 9 (stamps
-//! 0xA0), no cull (the function sets none; strips keep their windings).
+//! normal (`set_color_write_enable(0 | 1, 15)`), stencil mode 9 set
+//! (stamps 0xA0) then mode 20 per imposter (the cross-fade, below), no cull (the function sets none; strips keep their windings).
 //!
 //! # The vertex
 //!
@@ -41,10 +41,19 @@
 //! ([`imposter_alpha`]: 1 − its instance's fade, 1 past its group's
 //! distance) is above 0 and whose sphere meets the view's frustum.
 //!
-//! Deviations named: the game stipples the cross-fade (`set_fade_byte(fade,
-//! 160, inverted)`, mode 20); Reach's frame has no stipple pattern, so an
-//! imposter inside its instance's band (at most 3 wu) draws whole beside the
-//! instance. The game reaches imposters through the visible clusters' MOPP
+//! # The cross-fade
+//!
+//! Every imposter draws through `rasterizer_stipple_set_fade_byte(byte, 160,
+//! inverted)` (mode 20), `byte` its instance's own visibility byte
+//! (`add_instance_impostor` X `0x82EEAB40`, from
+//! `add_single_structure_instance`'s alpha when below 1), while the
+//! instance draws mode 16 at that byte ([`super::stipple`]): inside the
+//! band the two take complementary pixels of the stipple pattern, never
+//! both. Here an imposter takes its instance's fade from the instance's own
+//! scene rule ([`ImposterSelection::link_instances`]), so both sides read
+//! one alpha; the stage splits by level ([`ReachImposters::stages`]).
+//!
+//! Deviations named: the game reaches imposters through the visible clusters' MOPP
 //! queries; here every imposter is tested against the frustum (the depth
 //! the z prepass lays still hides those behind structure). The LOD scale
 //! is 1.
@@ -94,8 +103,10 @@ pub const IMPOSTER_SELECT: DrawableTags = DrawableTags::IMPOSTER;
 /// visible set. The shadow boxes' stages draw only their own visible sets.
 pub const IMPOSTER_TAGS: DrawableTags = IMPOSTER_SELECT.union(DrawableTags::SHADOW_VOLUME);
 
-/// Stencil mode 9's reference: imposters stamp bits 7 and 5, as decorators.
-pub const IMPOSTER_STENCIL_REFERENCE: u32 = 0xA0;
+/// The bits imposters pass `set_fade_byte` (160): bits 7 and 5, as
+/// decorators; with level 0 (an instance faded out) also the reference of
+/// an imposter drawn everywhere.
+pub const IMPOSTER_STENCIL_REFERENCE: u32 = super::stipple::SINGLE_PASS_BITS;
 
 /// Bytes of one vertex: four floats of position, four colour bytes.
 pub const IMPOSTER_STRIDE: u32 = 20;
@@ -164,22 +175,28 @@ pub fn imposter_state() -> PassState {
     PassState {
         depth_write: true,
         cull: CullKey::NONE,
-        stencil: reach_stencil_mode(9),
+        stencil: reach_stencil_mode(super::stipple::MODE_FADE_INVERTED),
         write_mask: [wgpu::ColorWrites::ALL.bits() as u8, wgpu::ColorWrites::ALL.bits() as u8, 0, 0],
         ..PassState::default()
     }
 }
 
 /// The imposter stage from `view` over `visible` (scene instance, fade):
-/// onto the accumulation and the normal with the depth, mode 9's reference.
+/// onto the accumulation and the normal with the depth, at the reference
+/// of an instance faded out (level 0: drawn everywhere).
 pub fn imposter_stage(view: &View, visible: Vec<(u32, f32)>) -> StageDesc {
+    imposter_stage_at(view, visible, IMPOSTER_STENCIL_REFERENCE)
+}
+
+/// [`imposter_stage`] at `reference` (`fade_value(instance byte, 160)`).
+pub fn imposter_stage_at(view: &View, visible: Vec<(u32, f32)>, reference: u32) -> StageDesc {
     StageDesc {
         name: "instance imposters",
         kind: StageKind::Draw,
         targets: TargetSet { color: vec![TargetRef::Hdr, NORMAL_TARGET], depth: Some(TargetRef::Depth), inputs: Vec::new() },
         select: Select { tags: IMPOSTER_SELECT, pass: PassFilter::All },
         entry: IMPOSTER,
-        stencil_reference: IMPOSTER_STENCIL_REFERENCE,
+        stencil_reference: reference,
         view: Some(Arc::new(StageView { view: *view, visible: Some(VisibleSet { instances: visible, objects: Vec::new() }), viewport: None })),
         ..StageDesc::default()
     }
@@ -195,6 +212,15 @@ pub struct ImposterEntry {
     pub imposter: InstanceImposter,
     /// Its mesh's sphere.
     pub sphere: BoundingSphere,
+    /// Its instance's scene fade and sphere, as the frame's cull reads
+    /// them ([`ImposterSelection::link_instances`]); `None` takes the
+    /// build's (`imposter_alpha`).
+    pub instance: Option<(FadeRange, BoundingSphere)>,
+    /// Its instance's cluster (BSP, cluster), from the same link: the game
+    /// reaches an imposter through its visible clusters' queries, so a view
+    /// whose walk does not reach that cluster draws neither the instance
+    /// nor its imposter ([`ImposterSelection::drawn_in`]).
+    pub cluster: Option<(u8, u16)>,
 }
 
 /// Every placed imposter and its BSP's groups: which a view draws.
@@ -209,15 +235,66 @@ impl ImposterSelection {
     /// The imposters `view` draws, with their fades: fade above 0, sphere
     /// not outside the frustum.
     pub fn visible(&self, view: &View) -> Vec<(u32, f32)> {
+        self.drawn(view).into_iter().map(|(scene, alpha, _)| (scene, alpha)).collect()
+    }
+
+    /// [`Self::visible`] with each imposter's instance byte (the fade
+    /// byte `set_fade_byte` takes): the linked instance's own alpha from
+    /// `view` (0 where the group draws whole), else `1 − ` the imposter's.
+    pub fn drawn(&self, view: &View) -> Vec<(u32, f32, u8)> {
+        self.drawn_in(view, None)
+    }
+
+    /// [`Self::drawn`] for a view whose portal walk reached `clusters`
+    /// (`None`: every cluster): an imposter whose instance sits in a cluster
+    /// the walk did not reach is left out, as its instance is (the game finds
+    /// imposters through the visible clusters' queries).
+    pub fn drawn_in(&self, view: &View, clusters: Option<&[(u8, u16)]>) -> Vec<(u32, f32, u8)> {
         let frustum = view.frustum();
         self.entries
             .iter()
+            .filter(|e| match (clusters, e.cluster) {
+                (Some(reached), Some(cluster)) => reached.contains(&cluster),
+                _ => true,
+            })
             .filter_map(|e| {
                 let group = self.groups.iter().find(|(b, _)| *b == e.bsp).and_then(|(_, g)| g.get(usize::from(e.imposter.group)));
-                let alpha = imposter_alpha(&e.imposter, group, view.position, 1.0);
-                (alpha > 0.0 && sphere_test(&frustum, &e.sphere) != SphereTest::Outside).then_some((e.scene, alpha))
+                let whole = group.is_some_and(|g| blam_sim::structures::structure_instance_imposters_reach::group_draws_as_imposter(g, view.position, 1.0));
+                let alpha = match &e.instance {
+                    _ if whole => 1.0,
+                    Some((fade, sphere)) => 1.0 - fade.alpha(view, sphere),
+                    None => imposter_alpha(&e.imposter, group, view.position, 1.0),
+                };
+                let byte = super::stipple::fade_byte(1.0 - alpha);
+                (alpha > 0.0 && byte < 255 && sphere_test(&frustum, &e.sphere) != SphereTest::Outside).then_some((e.scene, alpha, byte))
             })
             .collect()
+    }
+
+    /// Each imposter given its sbsp instance's scene fade and sphere:
+    /// `origins` the scene's instance origins (the imposters' own
+    /// instances, placed after them, have none).
+    pub fn link_instances(&mut self, scene: &Scene, origins: &[InstanceOrigin]) -> usize {
+        let at: HashMap<(u8, u16), u32> = origins
+            .iter()
+            .enumerate()
+            .filter_map(|(i, origin)| match *origin {
+                InstanceOrigin::Instance { bsp, index } => Some(((bsp, index), i as u32)),
+                _ => None,
+            })
+            .collect();
+        let mut linked = 0;
+        for entry in &mut self.entries {
+            let index = at.get(&(entry.bsp, entry.imposter.instance)).copied();
+            let found = index.and_then(|i| {
+                let sphere = crate::app::model_preview::next::scene::cull::instance_sphere(scene, i)?;
+                Some((scene.instances.get(i as usize)?.fade, sphere))
+            });
+            linked += usize::from(found.is_some());
+            entry.instance = found;
+            entry.cluster = index.and_then(|i| scene.instances.get(i as usize)?.cluster);
+        }
+        linked
     }
 }
 
@@ -294,6 +371,8 @@ pub fn place_imposters(
                 bsp: bsp.bsp,
                 imposter: InstanceImposter { vertices: Vec::new(), triangles: Vec::new(), ..imposter.clone() },
                 sphere: bounds.sphere(),
+                instance: None,
+                cluster: None,
             });
         }
     }
@@ -463,14 +542,30 @@ impl ReachImposters {
         self.stops.store(stops.to_bits(), Ordering::Relaxed);
     }
 
-    /// `view`'s imposter stage at the single-pass slot (after the
-    /// decorators), none when no imposter shows.
+    /// `view`'s imposter stages at the single-pass slot (after the
+    /// decorators), one per stipple level of the instances' bytes (mode 20
+    /// at `fade_value(byte, 160)`), levels ascending; none when no imposter
+    /// shows.
     pub fn stages(&self, view: &View) -> Vec<(ReachSlot, StageDesc)> {
-        let visible = self.selection.visible(view);
-        if visible.is_empty() {
-            return Vec::new();
+        self.stages_in(view, None)
+    }
+
+    /// [`Self::stages`] for a view whose walk reached `clusters`
+    /// ([`ImposterSelection::drawn_in`]).
+    pub fn stages_in(&self, view: &View, clusters: Option<&[(u8, u16)]>) -> Vec<(ReachSlot, StageDesc)> {
+        let mut levels: Vec<(u32, Vec<(u32, f32)>)> = Vec::new();
+        for (scene, alpha, byte) in self.selection.drawn_in(view, clusters) {
+            let level = super::stipple::fade_level(byte);
+            match levels.iter_mut().find(|(l, _)| *l == level) {
+                Some((_, set)) => set.push((scene, alpha)),
+                None => levels.push((level, vec![(scene, alpha)])),
+            }
         }
-        vec![(ReachSlot::SinglePass, imposter_stage(view, visible))]
+        levels.sort_by_key(|(level, _)| *level);
+        levels
+            .into_iter()
+            .map(|(level, visible)| (ReachSlot::SinglePass, imposter_stage_at(view, visible, (IMPOSTER_STENCIL_REFERENCE & super::stipple::FADE_WRITE_BITS) | level)))
+            .collect()
     }
 }
 
@@ -577,14 +672,16 @@ mod tests {
         assert_eq!(&bytes[16..20], &[1, 2, 3, 0x7F]);
     }
 
-    /// The state: mode 9 stamping 0xA0, both targets written, no cull; the
+    /// The state: mode 20 (the inverted stipple) at 0xA0 | level, both
+    /// targets written, no cull; the
     /// stage selects only the imposter bit, which is a rig bit's partner so
     /// the frame's cull leaves imposters out (the control: the level's own
     /// tags do not reach them).
     #[test]
-    fn imposters_draw_in_mode_nine_on_their_own_bit() {
+    fn imposters_draw_in_mode_twenty_on_their_own_bit() {
         let state = imposter_state();
-        assert_eq!(state.stencil, reach_stencil_mode(9));
+        assert_eq!(state.stencil, reach_stencil_mode(20));
+        assert_ne!(state.stencil, reach_stencil_mode(9), "control: the old stamp");
         assert_eq!(state.cull, CullKey::NONE);
         assert_eq!((state.write_mask[1], state.write_mask[2]), (wgpu::ColorWrites::ALL.bits() as u8, 0));
         assert!(IMPOSTER_TAGS.intersects(DrawableTags::RIG));
@@ -597,6 +694,25 @@ mod tests {
         assert_eq!(stage.view.as_ref().and_then(|v| v.visible.as_ref()).map(|v| v.instances.clone()), Some(vec![(4, 0.5)]));
     }
 
+    /// m10's far rocks: a view whose walk does not reach the imposter's
+    /// instance cluster draws neither (the game finds imposters through the
+    /// visible clusters), so an out-of-cluster camera no longer shows the
+    /// imposters of instances it culls, fading out as those fade in. The
+    /// controls: the same view with the cluster reached draws it, and with
+    /// every cluster (`None`) too.
+    #[test]
+    fn imposters_follow_their_instances_clusters() {
+        let imposter = InstanceImposter { transition_distance: 100.0, world_center: [0.0; 3], world_radius: 1.0, ..InstanceImposter::default() };
+        let selection = ImposterSelection {
+            entries: vec![ImposterEntry { scene: 7, bsp: 2, imposter, sphere: BoundingSphere { center: [0.0; 3], radius: 1.0 }, instance: None, cluster: Some((2, 5)) }],
+            groups: Vec::new(),
+        };
+        let view = FreeCamera { position: RealPoint3d { x: 200.0, y: 0.0, z: 0.0 }, yaw: std::f32::consts::PI, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([640, 360]);
+        assert!(selection.drawn_in(&view, Some(&[(0, 1)])).is_empty(), "the walk misses the instance's cluster");
+        assert_eq!(selection.drawn_in(&view, Some(&[(0, 1), (2, 5)])).len(), 1, "control: the cluster reached");
+        assert_eq!(selection.drawn_in(&view, None).len(), 1, "control: every cluster");
+    }
+
     /// A view 200 wu from an imposter whose instance completes at 100 draws
     /// it whole; 50 wu away it draws none; a view looking away draws none
     /// (the frustum control).
@@ -604,7 +720,7 @@ mod tests {
     fn a_view_draws_the_imposters_past_their_distance() {
         let imposter = InstanceImposter { transition_distance: 100.0, world_center: [0.0; 3], world_radius: 1.0, ..InstanceImposter::default() };
         let selection = ImposterSelection {
-            entries: vec![ImposterEntry { scene: 7, bsp: 0, imposter, sphere: BoundingSphere { center: [0.0; 3], radius: 1.0 } }],
+            entries: vec![ImposterEntry { scene: 7, bsp: 0, imposter, sphere: BoundingSphere { center: [0.0; 3], radius: 1.0 }, instance: None, cluster: None }],
             groups: Vec::new(),
         };
         let at = |x: f32, yaw: f32| {
@@ -615,6 +731,36 @@ mod tests {
         assert!(selection.visible(&at(50.0, std::f32::consts::PI)).is_empty());
         assert!(selection.visible(&at(200.0, 0.0)).is_empty(), "looking away");
         assert!(ReachImposters { selection, ..ReachImposters::default() }.stages(&at(50.0, std::f32::consts::PI)).is_empty());
+    }
+
+    /// Inside the band an imposter draws mode 20 at its instance's own
+    /// level: linked, the instance's scene rule sets the byte both halves
+    /// read, so the imposter's reference is `0xA0 | L` of the instance's
+    /// alpha; whole (the instance at 1) no imposter draws. Control: the
+    /// build's centre 1 wu off gives another level at the same camera.
+    #[test]
+    fn imposters_take_their_instances_level() {
+        use super::super::stipple::{fade_byte, fade_level};
+        let sphere = BoundingSphere { center: [0.0; 3], radius: 1.0 };
+        let imposter = InstanceImposter { transition_distance: 100.0, world_center: [-1.0, 0.0, 0.0], world_radius: 1.0, ..InstanceImposter::default() };
+        let fade = FadeRange::transition(100.0);
+        let entry = |instance| ImposterEntry { scene: 7, bsp: 0, imposter: imposter.clone(), sphere, instance, cluster: None };
+        let linked = ReachImposters { selection: ImposterSelection { entries: vec![entry(Some((fade, sphere)))], groups: Vec::new() }, ..ReachImposters::default() };
+        let unlinked = ReachImposters { selection: ImposterSelection { entries: vec![entry(None)], groups: Vec::new() }, ..ReachImposters::default() };
+        let at = |x: f32| FreeCamera { position: RealPoint3d { x, y: 0.0, z: 0.0 }, yaw: std::f32::consts::PI, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([640, 360]);
+        // 98.6 wu: the instance's alpha (100 − 98.6) / 3 ≈ 0.47, level 2.
+        let view = at(98.6);
+        let instance_alpha = fade.alpha(&view, &sphere);
+        let level = fade_level(fade_byte(instance_alpha));
+        assert_eq!(level, 2);
+        let stages = linked.stages(&view);
+        assert_eq!(stages.len(), 1);
+        assert_eq!(stages[0].1.stencil_reference, 0xA0 | level);
+        let other = unlinked.stages(&view);
+        assert_ne!(other[0].1.stencil_reference, 0xA0 | level, "control: the build's own centre");
+        assert!(linked.stages(&at(50.0)).is_empty(), "the instance whole");
+        let gone = linked.stages(&at(150.0));
+        assert_eq!(gone[0].1.stencil_reference, 0xA0, "the instance gone: level 0, drawn everywhere");
     }
 
     /// With `BLAM_TEST_HREK` and a GPU, `20_sword_slayer` from outside, past

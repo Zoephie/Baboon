@@ -29,7 +29,14 @@
 //!   live in Sapien's preferences, not the tag, so CE has none.
 //! - "Instances Selected: N" closes the card, as Sapien's palette status.
 //!
-//! New Instance, Delete and the folder actions are edits (P3-E).
+//! - **Editing (P3-E).** New Instance creates the node's object type with the
+//!   palette's current entry (C7) in front of the camera; Delete deletes the
+//!   selection; both through the edit session (`edit::run`, P3-B), one undo
+//!   step each. With Folders on (Halo 2 on), the folder tools add, rename
+//!   and delete `editor folders` (a delete asks whether the folder's contents
+//!   move up to its parent or go with it) and move the selection, or a row
+//!   (its context menu), into a folder. Every folder edit is one labelled
+//!   step (`edit::submit_ops`).
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -39,18 +46,21 @@ use blam_sim::objects::object_placement::ObjectType;
 use blam_sim::scenario::scenario::{EditorFolder, PlacementSource};
 use blam_sim::scenario::scenario_zone_state::Level;
 use blam_tags::game::GameId;
-use blam_tags::{TagBlock, TagField, TagFieldData, TagStruct};
+use blam_tags::{TagBlock, TagField, TagFieldData, TagStruct, TagStructDefinition};
 use eframe::egui;
 
-use super::{CardCx, CardDef, CardId, GameSet, LogLevel, REGISTRY, ToolbarMenu};
+use super::{CardCx, CardDef, CardId, GameSet, LogLevel, REGISTRY, ToolbarMenu, palettes};
 use crate::app::model_preview::next::camera::free::STAND_OFF_DISTANCE;
 use crate::app::model_preview::next::editor::catalog::{self, CatalogRow, ElementPath, NodeKind};
+use crate::app::model_preview::next::editor::edit;
 use crate::app::model_preview::next::editor::selection::{ClickModifier, EditorTabState, Selection};
 use crate::app::model_preview::next::editor::subjects::{SubjectRef, SubjectSource};
 use crate::app::model_preview::next::scene::VisibleSet;
 use crate::app::ui_kit::{CheckboxUi as _, ThemedCheckbox};
 use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu, icon_button, shortcut_menu_button};
 use crate::app::ui_kit::style::text_dark;
+use crate::core::document::apply::DeferredOps;
+use crate::core::document::ops::{BlockOp, BlockOpKind, PendingFieldEdit};
 
 /// The card, as the sidebar's registry lists it.
 pub const CARD: CardDef = CardDef {
@@ -501,6 +511,11 @@ fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
     }
 
     ui.separator();
+    if state.folders {
+        draw_folder_tools(ui, cx, game, &selection);
+        ui.separator();
+    }
+    draw_instance_actions(ui, cx, game, listing.node.and_then(|key| catalog::row(game, key)), &selection);
     draw_instances(ui, cx, game, &listing, &mut state, &selection);
     ui.label(egui::RichText::new(format!("Instances Selected: {}", selection.len())).weak());
     cx.tab_state::<HierarchyState, _>(|held| *held = state);
@@ -616,7 +631,8 @@ fn draw_instances(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, game: GameId, list
     // pass, used for the rows in view only.
     let definitions_root = cx.edit.as_ref().and_then(|edit| edit.definitions_root);
     let rules = crate::app::editor::element_labels(definitions_root, Some(game));
-    let root = cx.tag.root();
+    let tag = cx.tag;
+    let root = tag.root();
     let row_height = ui.spacing().interact_size.y;
     let mut area = egui::ScrollArea::vertical().id_salt(("scenario-hierarchy-list", row.key)).max_height(LIST_HEIGHT).auto_shrink([false, true]);
     if let Some(target) = state.scroll_to.take()
@@ -627,6 +643,10 @@ fn draw_instances(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, game: GameId, list
         area = area.vertical_scroll_offset((top - LIST_HEIGHT * 0.5).max(0.0));
     }
     let mut clicked: Option<(SubjectRef, egui::Modifiers, bool)> = None;
+    // A row's context menu moves it (or the selection it is in) into a
+    // folder (P3-E).
+    let folder_menu: Vec<FolderInfo> = if root.field(FOLDERS_BLOCK).is_some() { document_folders(root) } else { Vec::new() };
+    let mut move_to: Option<(SubjectRef, Option<usize>)> = None;
     area.show_rows(ui, row_height, lines.len(), |ui, range| {
         // Justified: every row spans the list, its text at the left.
         ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
@@ -653,12 +673,45 @@ fn draw_instances(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, game: GameId, list
                         } else if response.clicked() {
                             clicked = Some((subject, ui.input(|input| input.modifiers), false));
                         }
+                        if entry.position.is_some() {
+                            response.context_menu(|ui| {
+                                ui.menu_button("Move to folder", |ui| {
+                                    if ui.button("(root)").clicked() {
+                                        move_to = Some((subject, None));
+                                        close_menu(ui);
+                                    }
+                                    for folder in &folder_menu {
+                                        if ui.button(&folder.path).clicked() {
+                                            move_to = Some((subject, Some(folder.index)));
+                                            close_menu(ui);
+                                        }
+                                    }
+                                    if folder_menu.is_empty() {
+                                        ui.label(egui::RichText::new("No folders: add one with Folders on.").weak());
+                                    }
+                                });
+                            });
+                        }
                     }
                 }
             }
         }
         });
     });
+    if let Some((subject, folder)) = move_to {
+        // The row's own element, or the whole selection when it is in it.
+        let subjects: Vec<SubjectRef> = if selection.contains(&subject) { selection.subjects().to_vec() } else { vec![subject] };
+        let elements: Vec<(String, usize)> = subjects.iter().filter_map(|subject| catalog::locate(root, game, subject)).collect();
+        let (ops, skipped) = move_to_folder_ops(root, &elements, folder);
+        for why in &skipped {
+            cx.log(LogLevel::Warning, format!("Move to folder: {why}"));
+        }
+        if !ops.pending.is_empty() {
+            let count = ops.pending.len();
+            let into = folder.and_then(|i| folder_menu.get(i)).map_or("(root)".to_owned(), |folder| folder.path.clone());
+            submit(cx, "Move to folder", ops, &format!("{count} element(s) into {into}"));
+        }
+    }
     if let Some((subject, modifiers, double)) = clicked {
         // A double-click's first click already selected the row: go to it.
         let modifier = if double { ClickModifier::Replace } else { row_modifier(modifiers) };
@@ -701,6 +754,509 @@ fn strip_index(label: &str) -> &str {
         Some((index, rest)) if !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()) => rest,
         _ => label,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Editing (P3-E): editor folders, New Instance and Delete.
+// ---------------------------------------------------------------------------
+
+/// The scenario's editor folder block (Halo 2 on; Halo CE keeps its filter
+/// folders in Sapien's preferences, not the tag).
+pub const FOLDERS_BLOCK: &str = "editor folders";
+
+/// One editor folder of the document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderInfo {
+    pub index: usize,
+    pub name: String,
+    pub parent: Option<usize>,
+    /// Its path, outermost first (`props/crates`).
+    pub path: String,
+}
+
+/// The document's editor folders, in block order; empty when it has none
+/// (or no such block).
+pub fn document_folders(root: TagStruct<'_>) -> Vec<FolderInfo> {
+    let Some(block) = root.field(FOLDERS_BLOCK).and_then(|field| field.as_block()) else { return Vec::new() };
+    let raw: Vec<(String, Option<usize>)> = block
+        .iter()
+        .map(|folder| {
+            let name = folder.field("name").and_then(field_text).unwrap_or_default();
+            let parent = folder.field("parent folder").and_then(|field| field.value()).and_then(|value| value.block_index()).and_then(|i| usize::try_from(i).ok());
+            (name, parent)
+        })
+        .collect();
+    let path_of = |index: usize| {
+        let mut names = Vec::new();
+        let mut at = Some(index);
+        // The bound stops a folder that is its own ancestor.
+        for _ in 0..raw.len() {
+            let Some((name, parent)) = at.and_then(|i| raw.get(i)) else { break };
+            names.push(name.as_str());
+            at = *parent;
+        }
+        names.reverse();
+        names.join("/")
+    };
+    raw.iter().enumerate().map(|(index, (name, parent))| FolderInfo { index, name: name.clone(), parent: *parent, path: path_of(index) }).collect()
+}
+
+/// The batch adding a folder `name` under `parent` (the root when `None`).
+/// Refused when the name is empty or a sibling already has it.
+pub fn folder_add_ops(root: TagStruct<'_>, name: &str, parent: Option<usize>) -> Result<DeferredOps, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("type the folder's name first".to_owned());
+    }
+    let block = root.field(FOLDERS_BLOCK).and_then(|field| field.as_block()).ok_or("this scenario has no editor folders")?;
+    let folders = document_folders(root);
+    if folders.iter().any(|folder| folder.parent == parent && folder.name.eq_ignore_ascii_case(name)) {
+        return Err(format!("a folder \"{name}\" is already there"));
+    }
+    let len = block.len();
+    let parent_input = parent.map_or("-1".to_owned(), |p| p.to_string());
+    // Two sets on the one new slot: the first appends it, the second finds
+    // it there (`GrowAndSet` appends only up to `len`).
+    let grow = |field: &str, input: String| BlockOp {
+        path: FOLDERS_BLOCK.to_owned(),
+        kind: BlockOpKind::GrowAndSet { len: len + 1, index: len, field: field.to_owned(), input },
+    };
+    Ok(DeferredOps { block_ops: vec![grow("name", name.to_owned()), grow("parent folder", parent_input)], ..DeferredOps::default() })
+}
+
+/// The batch renaming folder `index` to `name`.
+pub fn folder_rename_ops(root: TagStruct<'_>, index: usize, name: &str) -> Result<DeferredOps, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("type the folder's new name first".to_owned());
+    }
+    let folders = document_folders(root);
+    let folder = folders.get(index).ok_or("that folder is no longer in the scenario")?;
+    if folders.iter().any(|other| other.index != index && other.parent == folder.parent && other.name.eq_ignore_ascii_case(name)) {
+        return Err(format!("a folder \"{name}\" is already there"));
+    }
+    Ok(crate::app::editor::field_edit_ops(&format!("{FOLDERS_BLOCK}[{index}]/name"), name))
+}
+
+/// What happens to a deleted folder's contents (Sapien asks).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderDelete {
+    /// Its elements and folders move up to its parent (the root at the top).
+    MoveContents,
+    /// Its elements and folders, and theirs, are deleted with it.
+    DeleteContents,
+}
+
+/// An element's reference to an editor folder: the element (its block path
+/// and index) and the field's positional path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderMember {
+    pub block_path: String,
+    pub index: usize,
+    /// The folder field's path (`scenery[3]/object data#0/editor folder#1`).
+    pub field_path: String,
+    pub folder: usize,
+}
+
+/// Whether a struct of this definition can hold a reference to the block
+/// named `target`, in itself or anything under it (arrays aside).
+fn holds_folder_ref(def: TagStructDefinition<'_>, target: &str, memo: &mut HashMap<usize, bool>) -> bool {
+    if let Some(&known) = memo.get(&def.index()) {
+        return known;
+    }
+    // A struct reached again while it is being asked holds nothing new.
+    memo.insert(def.index(), false);
+    let found = def.fields().any(|field| {
+        field.block_index_target().is_some_and(|block| block.name() == target)
+            || field.as_struct().is_some_and(|inner| holds_folder_ref(inner, target, memo))
+            || field.as_block().is_some_and(|block| block.name() != target && holds_folder_ref(block.struct_definition(), target, memo))
+    });
+    memo.insert(def.index(), found);
+    found
+}
+
+/// Every element of the document whose editor folder is set, with the
+/// field that says so: placements (`object data/editor folder`), volumes,
+/// squads, cues, zones (`editor folder index`) and the rest, found by the
+/// field's target block rather than by name.
+pub fn folder_members(root: TagStruct<'_>) -> Vec<FolderMember> {
+    let Some(target) = root.field(FOLDERS_BLOCK).and_then(|field| field.as_block()).map(|block| block.definition().name()) else { return Vec::new() };
+    let mut memo = HashMap::new();
+    let mut out = Vec::new();
+    for field in root.fields() {
+        let Some(block) = field.as_block() else { continue };
+        if block.definition().name() == target || !holds_folder_ref(block.definition().struct_definition(), target, &mut memo) {
+            continue;
+        }
+        let block_path = crate::core::document::value::append_field_path_for("", &field);
+        walk_block(block, &block_path, target, &mut memo, &mut out);
+    }
+    out
+}
+
+fn walk_block(block: TagBlock<'_>, block_path: &str, target: &str, memo: &mut HashMap<usize, bool>, out: &mut Vec<FolderMember>) {
+    for (index, element) in block.iter().enumerate() {
+        let element_path = format!("{block_path}[{index}]");
+        walk_struct(element, &element_path, (block_path, index), target, memo, out);
+    }
+}
+
+fn walk_struct(s: TagStruct<'_>, prefix: &str, element: (&str, usize), target: &str, memo: &mut HashMap<usize, bool>, out: &mut Vec<FolderMember>) {
+    for field in s.fields() {
+        let definition = field.definition();
+        if definition.block_index_target().is_some_and(|block| block.name() == target) {
+            if let Some(folder) = field.value().and_then(|value| value.block_index()).and_then(|i| usize::try_from(i).ok()) {
+                out.push(FolderMember {
+                    block_path: element.0.to_owned(),
+                    index: element.1,
+                    field_path: crate::core::document::value::append_field_path_for(prefix, &field),
+                    folder,
+                });
+            }
+        } else if let Some(inner) = field.as_struct() {
+            if holds_folder_ref(inner.definition(), target, memo) {
+                let path = crate::core::document::value::append_field_path_for(prefix, &field);
+                walk_struct(inner, &path, element, target, memo, out);
+            }
+        } else if let Some(block) = field.as_block()
+            && block.definition().name() != target
+            && holds_folder_ref(block.definition().struct_definition(), target, memo)
+        {
+            let path = crate::core::document::value::append_field_path_for(prefix, &field);
+            walk_block(block, &path, target, memo, out);
+        }
+    }
+}
+
+/// What a folder's delete would take: its elements and the folders under
+/// it, all the way down (the question's numbers).
+pub fn folder_contents(root: TagStruct<'_>, index: usize) -> (usize, usize) {
+    let folders = document_folders(root);
+    let tree = folder_and_below(&folders, index);
+    let elements = folder_members(root).iter().filter(|member| tree.contains(&member.folder)).count();
+    (elements, tree.len().saturating_sub(1))
+}
+
+/// `index` and every folder under it.
+fn folder_and_below(folders: &[FolderInfo], index: usize) -> BTreeSet<usize> {
+    let mut tree = BTreeSet::from([index]);
+    // Each pass takes one more level; the bound stops a cycle.
+    for _ in 0..folders.len() {
+        let before = tree.len();
+        for folder in folders {
+            if folder.parent.is_some_and(|parent| tree.contains(&parent)) {
+                tree.insert(folder.index);
+            }
+        }
+        if tree.len() == before {
+            break;
+        }
+    }
+    tree
+}
+
+/// The batch deleting folder `index`, its contents moved to its parent or
+/// deleted with it. One step: field edits apply first (the moves), then
+/// the deletes, nested elements before the elements they sit in and each
+/// block's highest index first; the block ops' remap keeps every other
+/// reference (folders after the deleted ones, placements' types) pointing
+/// where it did.
+pub fn folder_delete_ops(root: TagStruct<'_>, index: usize, mode: FolderDelete) -> Result<DeferredOps, String> {
+    let folders = document_folders(root);
+    let folder = folders.get(index).ok_or("that folder is no longer in the scenario")?;
+    let mut ops = DeferredOps::default();
+    match mode {
+        FolderDelete::MoveContents => {
+            let parent = folder.parent.map_or("-1".to_owned(), |p| p.to_string());
+            for member in folder_members(root).into_iter().filter(|member| member.folder == index) {
+                ops.pending.push(PendingFieldEdit { path: member.field_path, input: parent.clone() });
+            }
+            for child in folders.iter().filter(|child| child.parent == Some(index)) {
+                ops.pending.push(PendingFieldEdit { path: format!("{FOLDERS_BLOCK}[{}]/parent folder", child.index), input: parent.clone() });
+            }
+            ops.block_ops.push(BlockOp { path: FOLDERS_BLOCK.to_owned(), kind: BlockOpKind::Delete(index) });
+        }
+        FolderDelete::DeleteContents => {
+            let tree = folder_and_below(&folders, index);
+            let mut doomed: Vec<(String, usize)> =
+                folder_members(root).into_iter().filter(|member| tree.contains(&member.folder)).map(|member| (member.block_path, member.index)).collect();
+            doomed.sort();
+            doomed.dedup();
+            // Deepest blocks first (an element's nested ones before it),
+            // then each block from its highest index down.
+            doomed.sort_by(|a, b| b.0.matches('[').count().cmp(&a.0.matches('[').count()).then_with(|| b.0.cmp(&a.0)).then_with(|| b.1.cmp(&a.1)));
+            for (block_path, i) in doomed {
+                ops.block_ops.push(BlockOp { path: block_path, kind: BlockOpKind::Delete(i) });
+            }
+            for folder in tree.into_iter().rev() {
+                ops.block_ops.push(BlockOp { path: FOLDERS_BLOCK.to_owned(), kind: BlockOpKind::Delete(folder) });
+            }
+        }
+    }
+    Ok(ops)
+}
+
+/// The folder field of one element: the field whose target is the editor
+/// folder block, in the element or in a struct of it (`object data`).
+fn element_folder_field(element: TagStruct<'_>, prefix: &str, target: &str) -> Option<String> {
+    for field in element.fields() {
+        if field.definition().block_index_target().is_some_and(|block| block.name() == target) {
+            return Some(crate::core::document::value::append_field_path_for(prefix, &field));
+        }
+    }
+    element.fields().filter_map(|field| {
+        let inner = field.as_struct()?;
+        let path = crate::core::document::value::append_field_path_for(prefix, &field);
+        element_folder_field(inner, &path, target)
+    }).next()
+}
+
+/// The batch moving `elements` (block path and index) into `folder` (the
+/// root when `None`), and the ones that cannot go, each with why (an element
+/// with no field pointing into the folders, or a scenario without folders).
+pub fn move_to_folder_ops(root: TagStruct<'_>, elements: &[(String, usize)], folder: Option<usize>) -> (DeferredOps, Vec<String>) {
+    let mut ops = DeferredOps::default();
+    let mut skipped = Vec::new();
+    let Some(target) = root.field(FOLDERS_BLOCK).and_then(|field| field.as_block()).map(|block| block.definition().name()) else {
+        skipped.push("this scenario has no editor folders".to_owned());
+        return (ops, skipped);
+    };
+    let input = folder.map_or("-1".to_owned(), |f| f.to_string());
+    for (block_path, index) in elements {
+        let element_path = format!("{block_path}[{index}]");
+        let Some(element) = root.field_path(block_path).and_then(|field| field.as_block()).and_then(|block| block.element(*index)) else {
+            skipped.push(format!("{element_path} is no longer in the scenario"));
+            continue;
+        };
+        match element_folder_field(element, &element_path, target) {
+            Some(path) => ops.pending.push(PendingFieldEdit { path, input: input.clone() }),
+            None => skipped.push(format!("{element_path} has no editor folder in this game")),
+        }
+    }
+    (ops, skipped)
+}
+
+/// The folder tools' per-tab state.
+#[derive(Clone, Default)]
+struct FolderTools {
+    /// The folder picked (`None`: the root).
+    picked: Option<usize>,
+    /// The name field, and what it is for.
+    text: String,
+    naming: Option<Naming>,
+    /// A delete waiting for its answer: the folder, its elements and its
+    /// folders.
+    confirm: Option<(usize, usize, usize)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Naming {
+    New,
+    Rename,
+}
+
+/// The tab's selection as document elements (merged ones and clusters left
+/// out).
+fn selected_elements(root: TagStruct<'_>, game: GameId, selection: &Selection) -> Vec<(String, usize)> {
+    selection.iter().filter_map(|subject| catalog::locate(root, game, subject)).collect()
+}
+
+/// Submit `ops` as one labelled step, logging `what` on success (the
+/// session logs a refusal).
+fn submit(cx: &mut CardCx<'_, '_>, label: &'static str, ops: DeferredOps, what: &str) -> bool {
+    let queued = edit::submit_ops(cx, label, ops).is_ok();
+    if queued {
+        cx.log(LogLevel::Info, format!("{label}: {what}"));
+    }
+    queued
+}
+
+/// The folder tools over the Folders view (Halo 2 on): pick a folder, New
+/// (under it), Rename, Delete (asks: move its contents up, or delete them
+/// too), and Move the selection into it. Buttons only: nothing needs a
+/// wheel or a middle button.
+fn draw_folder_tools(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, game: GameId, selection: &Selection) {
+    let tag = cx.tag;
+    let root = tag.root();
+    if root.field(FOLDERS_BLOCK).is_none() {
+        ui.label(egui::RichText::new("Halo CE keeps its folders in Sapien's preferences, not the scenario: none to edit.").weak());
+        return;
+    }
+    let folders = document_folders(root);
+    let mut tools = cx.tab_state::<FolderTools, _>(|tools| tools.clone());
+    if tools.picked.is_some_and(|i| i >= folders.len()) {
+        tools.picked = None;
+    }
+    let structural = edit::why_refused(cx, &[], true);
+    let values = edit::why_refused(cx, &[], false);
+    let picked_path = tools.picked.and_then(|i| folders.get(i)).map_or("(root)".to_owned(), |folder| folder.path.clone());
+    ui.horizontal(|ui| {
+        ui.label("Folder");
+        egui::ComboBox::from_id_salt(("scenario-hierarchy-folder", cx.tab_key)).selected_text(picked_path.clone()).width(ui.available_width() - 4.0).show_ui(ui, |ui| {
+            if ui.selectable_label(tools.picked.is_none(), "(root)").clicked() {
+                tools.picked = None;
+            }
+            let mut sorted: Vec<&FolderInfo> = folders.iter().collect();
+            sorted.sort_by(|a, b| a.path.cmp(&b.path));
+            for folder in sorted {
+                if ui.selectable_label(tools.picked == Some(folder.index), &folder.path).clicked() {
+                    tools.picked = Some(folder.index);
+                }
+            }
+        });
+    });
+    let tip = |what: &str, why: &Option<String>| why.as_ref().map_or_else(|| what.to_owned(), |why| format!("{what}: refused, {why}"));
+    ui.horizontal(|ui| {
+        if icon_button(ui, ButtonIcon::Add, &tip("New folder under the picked one", &structural), structural.is_none(), text_dark()).clicked() {
+            tools.naming = Some(Naming::New);
+            tools.text.clear();
+        }
+        if icon_button(ui, ButtonIcon::Rename, &tip("Rename the picked folder", &values), values.is_none() && tools.picked.is_some(), text_dark()).clicked() {
+            tools.naming = Some(Naming::Rename);
+            tools.text = tools.picked.and_then(|i| folders.get(i)).map(|folder| folder.name.clone()).unwrap_or_default();
+        }
+        if icon_button(ui, ButtonIcon::Remove, &tip("Delete the picked folder (asks what happens to its contents)", &structural), structural.is_none() && tools.picked.is_some(), text_dark()).clicked()
+            && let Some(index) = tools.picked
+        {
+            let (elements, below) = folder_contents(root, index);
+            tools.confirm = Some((index, elements, below));
+        }
+        let selected = selected_elements(root, game, selection);
+        let move_tip = tip(&format!("Move the {} selected into {picked_path}", selected.len()), &values);
+        if ui.add_enabled(values.is_none() && !selected.is_empty(), egui::Button::new("Move selection here")).on_hover_text(move_tip).clicked() {
+            let (ops, skipped) = move_to_folder_ops(root, &selected, tools.picked);
+            for why in &skipped {
+                cx.log(LogLevel::Warning, format!("Move to folder: {why}"));
+            }
+            if !ops.pending.is_empty() {
+                let count = ops.pending.len();
+                submit(cx, "Move to folder", ops, &format!("{count} element(s) into {picked_path}"));
+            }
+        }
+    });
+    if let Some(naming) = tools.naming {
+        ui.horizontal(|ui| {
+            let hint = if naming == Naming::New { "New folder's name" } else { "Folder's new name" };
+            let field = ui.add(egui::TextEdit::singleline(&mut tools.text).hint_text(hint).desired_width(ui.available_width() - 120.0));
+            let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            if ui.button("OK").clicked() || enter {
+                let result = match (naming, tools.picked) {
+                    (Naming::New, parent) => folder_add_ops(root, &tools.text, parent).map(|ops| ("New folder", ops)),
+                    (Naming::Rename, Some(index)) => folder_rename_ops(root, index, &tools.text).map(|ops| ("Rename folder", ops)),
+                    (Naming::Rename, None) => Err("pick a folder to rename".to_owned()),
+                };
+                match result {
+                    Ok((label, ops)) => {
+                        if submit(cx, label, ops, &format!("\"{}\"", tools.text.trim())) {
+                            tools.naming = None;
+                        }
+                    }
+                    Err(why) => cx.log(LogLevel::Warning, format!("Folders: {why}")),
+                }
+            }
+            if ui.button("Cancel").clicked() {
+                tools.naming = None;
+            }
+        });
+    }
+    if let Some((index, elements, below)) = tools.confirm {
+        let name = folders.get(index).map_or_else(|| format!("folder {index}"), |folder| folder.path.clone());
+        let parent = folders.get(index).and_then(|folder| folder.parent).and_then(|p| folders.get(p)).map_or("(root)".to_owned(), |folder| folder.path.clone());
+        ui.label(egui::RichText::new(format!("Delete {name}? It holds {elements} element(s) and {below} folder(s).")).color(ui.visuals().warn_fg_color));
+        ui.horizontal(|ui| {
+            let mut answer = None;
+            if ui.button(format!("Move them to {parent}")).clicked() {
+                answer = Some(FolderDelete::MoveContents);
+            }
+            if ui.button("Delete them too").clicked() {
+                answer = Some(FolderDelete::DeleteContents);
+            }
+            if ui.button("Cancel").clicked() {
+                tools.confirm = None;
+            }
+            if let Some(mode) = answer {
+                tools.confirm = None;
+                match folder_delete_ops(root, index, mode) {
+                    Ok(ops) => {
+                        if submit(cx, "Delete folder", ops, &format!("{name} ({mode:?})")) {
+                            tools.picked = None;
+                            if mode == FolderDelete::DeleteContents && elements > 0 {
+                                // Its elements went: the selection would
+                                // name the elements that moved into their
+                                // places.
+                                cx.tab_state::<EditorTabState, _>(|editor| editor.select(Selection::new()));
+                            }
+                        }
+                    }
+                    Err(why) => cx.log(LogLevel::Warning, format!("Delete folder: {why}")),
+                }
+            }
+        });
+    }
+    cx.tab_state::<FolderTools, _>(|held| *held = tools);
+}
+
+/// New Instance and Delete over the instance list (Sapien's hierarchy
+/// buttons): New Instance creates the node's type with the palette's current
+/// entry 2.5 units in front of the camera; Delete deletes the selection.
+fn draw_instance_actions(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, game: GameId, row: Option<&'static CatalogRow>, selection: &Selection) {
+    let kind = match row.map(|row| row.kind) {
+        Some(NodeKind::Objects(kind)) => Some(kind),
+        _ => None,
+    };
+    let selected: Vec<SubjectRef> = selection.subjects().to_vec();
+    let create_refused = edit::why_refused(cx, &[], true);
+    let delete_refused = if selected.is_empty() { Some("nothing is selected".to_owned()) } else { edit::why_refused(cx, &selected, true) };
+    ui.horizontal(|ui| {
+        let palette = kind.and_then(|kind| palettes::palette_of(game, kind));
+        let entries = palette.as_ref().and_then(|palette| palettes::palette_entries(cx.tag.root(), palette)).map_or(0, |entries| entries.len());
+        let new_why = match (kind, &create_refused) {
+            (None, _) => Some("pick an object type's node".to_owned()),
+            (_, Some(why)) => Some(why.clone()),
+            (Some(_), None) if entries == 0 => Some("its palette is empty: add a tag in Edit Types".to_owned()),
+            _ if cx.loaded.is_none() => Some("the level is not loaded".to_owned()),
+            _ => None,
+        };
+        let tooltip = new_why.as_ref().map_or_else(|| "New Instance: the current palette entry, in front of the camera".to_owned(), |why| format!("New Instance: {why}"));
+        if ui.add_enabled(new_why.is_none(), egui::Button::new("New Instance")).on_hover_text(tooltip).clicked()
+            && let Some(kind) = kind
+            && let Some(loaded) = cx.loaded.clone()
+        {
+            let entry = match palettes::current_entry(&cx.ctx, cx.tab_key) {
+                Some((current, index)) if current == kind && index < entries => index,
+                _ => 0,
+            };
+            let camera = match cx.view.camera {
+                Some((id, camera)) if id == loaded.id => camera,
+                _ => loaded.start_camera(),
+            };
+            let forward = camera.forward();
+            let position = blam_tags::math::RealPoint3d {
+                x: camera.position.x + forward[0] * STAND_OFF_DISTANCE,
+                y: camera.position.y + forward[1] * STAND_OFF_DISTANCE,
+                z: camera.position.z + forward[2] * STAND_OFF_DISTANCE,
+            };
+            let action = edit::EditAction::Create {
+                kind,
+                palette_index: u16::try_from(entry).unwrap_or(0),
+                position,
+                rotation: blam_tags::math::RealEulerAngles3d::default(),
+                origin_bsp: None,
+            };
+            // A refusal is logged by the session.
+            let _ = edit::run(cx, &action);
+        }
+        if entries == 0 && kind.is_some() && ui.small_button("Edit Types…").clicked() {
+            if let Some(kind) = kind {
+                palettes::set_current_entry(&cx.ctx, cx.tab_key, kind, None);
+            }
+            cx.reveal(palettes::PALETTES);
+        }
+        let tooltip = delete_refused.as_ref().map_or_else(|| format!("Delete the {} selected", selected.len()), |why| format!("Delete: {why}"));
+        if icon_button(ui, ButtonIcon::Remove, &tooltip, delete_refused.is_none(), text_dark()).clicked() {
+            let _ = edit::run(cx, &edit::EditAction::Delete(selected.clone()));
+        }
+    });
 }
 
 #[cfg(test)]
@@ -997,5 +1553,146 @@ mod tests {
         );
         assert_eq!(strip_index("12. warthog"), "warthog");
         assert_eq!(strip_index("v1. 2"), "v1. 2");
+    }
+
+    /// Apply `ops` as the pane would, with the definitions' index targets.
+    fn apply(tag: TagFile, game: GameId, mut ops: DeferredOps) -> TagFile {
+        let mut doc = crate::core::document::TagDocument::clean(tag);
+        ops.index_targets = Some(crate::core::index_targets::load(None, Some(game), false));
+        let applied = crate::core::document::apply::apply_deferred_ops(&mut doc, ops, "test", Some(game));
+        assert!(applied.outcomes.iter().all(|outcome| outcome.result.is_ok()), "{:?}", applied.status);
+        assert!(applied.status.as_deref().is_none_or(|status| !status.contains("failed")), "{:?}", applied.status);
+        doc.tag().clone()
+    }
+
+    fn set_all(tag: TagFile, game: GameId, edits: &[(&str, &str)]) -> TagFile {
+        let mut ops = DeferredOps::default();
+        for (path, input) in edits {
+            ops.pending.extend(crate::app::editor::field_edit_ops(path, input).pending);
+        }
+        apply(tag, game, ops)
+    }
+
+    fn int_at(tag: &TagFile, path: &str) -> i128 {
+        tag.root().field_path(path).unwrap_or_else(|| panic!("{path}")).value().unwrap().block_index().map(i128::from).unwrap()
+    }
+
+    fn paths(tag: &TagFile) -> Vec<String> {
+        document_folders(tag.root()).into_iter().map(|folder| folder.path).collect()
+    }
+
+    #[test]
+    fn folders_are_added_under_their_parent_and_renamed() {
+        let game = GameId::Halo3;
+        let tag = fresh(game);
+        let tag = apply(tag, game, folder_add_ops(fresh(game).root(), "props", None).unwrap());
+        let tag = apply(tag.clone(), game, folder_add_ops(tag.root(), "crates", Some(0)).unwrap());
+        assert_eq!(paths(&tag), ["props", "props/crates"]);
+        assert_eq!(document_folders(tag.root())[0].parent, None, "a root folder's parent is NONE");
+        // A sibling of the same name is refused; the same name elsewhere is not.
+        assert!(folder_add_ops(tag.root(), "PROPS", None).is_err());
+        assert!(folder_add_ops(tag.root(), "props", Some(0)).is_ok());
+        assert!(folder_add_ops(tag.root(), "  ", None).is_err());
+        let tag = apply(tag.clone(), game, folder_rename_ops(tag.root(), 0, "scenery").unwrap());
+        assert_eq!(paths(&tag), ["scenery", "scenery/crates"]);
+        // The control: renaming a folder that is not there is refused.
+        assert!(folder_rename_ops(tag.root(), 5, "x").is_err());
+    }
+
+    /// Folders A (root), B (in A), C (root); scenery 0 in A, 1 in B, 2 in
+    /// C, 3 in none; trigger volume 0 in B.
+    fn foldered() -> TagFile {
+        let game = GameId::Halo3;
+        let mut tag = fresh(game);
+        add(&mut tag, "editor folders", 3);
+        add(&mut tag, "scenery", 4);
+        add(&mut tag, "trigger volumes", 1);
+        set_all(tag, game, &[
+            ("editor folders[0]/name", "A"),
+            ("editor folders[0]/parent folder", "-1"),
+            ("editor folders[1]/name", "B"),
+            ("editor folders[1]/parent folder", "0"),
+            ("editor folders[2]/name", "C"),
+            ("editor folders[2]/parent folder", "-1"),
+            ("scenery[0]/object data/editor folder", "0"),
+            ("scenery[1]/object data/editor folder", "1"),
+            ("scenery[2]/object data/editor folder", "2"),
+            ("scenery[3]/object data/editor folder", "-1"),
+            ("trigger volumes[0]/editor folder", "1"),
+        ])
+    }
+
+    fn scenery_folders(tag: &TagFile) -> Vec<i128> {
+        let count = tag.root().field("scenery").unwrap().as_block().unwrap().len();
+        (0..count).map(|i| int_at(tag, &format!("scenery[{i}]/object data/editor folder"))).collect()
+    }
+
+    #[test]
+    fn folder_members_are_found_by_the_fields_target_block() {
+        let tag = foldered();
+        let members = folder_members(tag.root());
+        println!("{members:?}");
+        assert_eq!(members.len(), 4, "three scenery and the trigger volume (scenery 3 has none)");
+        assert!(members.iter().any(|m| m.block_path.starts_with("trigger volumes") && m.folder == 1));
+        assert_eq!(folder_contents(tag.root(), 0), (3, 1), "A holds scenery 0, and through B scenery 1 and the volume");
+        // The control: C holds only scenery 2.
+        assert_eq!(folder_contents(tag.root(), 2), (1, 0));
+    }
+
+    /// The delete's answer decides: Move sends A's contents to the root
+    /// (B becomes a root folder); Delete takes A, B and all they hold.
+    #[test]
+    fn a_folder_delete_moves_or_deletes_its_contents_per_answer() {
+        let game = GameId::Halo3;
+        let tag = foldered();
+        let moved = apply(tag.clone(), game, folder_delete_ops(tag.root(), 0, FolderDelete::MoveContents).unwrap());
+        assert_eq!(paths(&moved), ["B", "C"]);
+        assert_eq!(scenery_folders(&moved), [-1, 0, 1, -1], "scenery 0 to the root, the others follow their folders");
+        assert_eq!(int_at(&moved, "trigger volumes[0]/editor folder"), 0);
+        assert_eq!(moved.root().field("scenery").unwrap().as_block().unwrap().len(), 4, "nothing deleted");
+
+        let deleted = apply(tag.clone(), game, folder_delete_ops(tag.root(), 0, FolderDelete::DeleteContents).unwrap());
+        assert_eq!(paths(&deleted), ["C"]);
+        assert_eq!(scenery_folders(&deleted), [0, -1], "scenery 2 (in C) and 3 (in none) are what is left");
+        assert_eq!(deleted.root().field("trigger volumes").unwrap().as_block().unwrap().len(), 0);
+        // The control: deleting C, which holds only scenery 2, leaves A's.
+        let only_c = apply(tag.clone(), game, folder_delete_ops(tag.root(), 2, FolderDelete::DeleteContents).unwrap());
+        assert_eq!(paths(&only_c), ["A", "A/B"]);
+        assert_eq!(scenery_folders(&only_c), [0, 1, -1]);
+        assert!(folder_delete_ops(tag.root(), 9, FolderDelete::MoveContents).is_err());
+    }
+
+    /// Moving into a folder sets each element's own folder field, found by
+    /// the block it points into: Halo 2's placements carry one (unnamed in
+    /// its layout, after `bsp policy`); Halo CE has no folders, and says so.
+    #[test]
+    fn moving_into_a_folder_sets_each_elements_field() {
+        let game = GameId::Halo3;
+        let tag = foldered();
+        let elements = [("scenery".to_owned(), 3), ("trigger volumes".to_owned(), 0)];
+        let (ops, skipped) = move_to_folder_ops(tag.root(), &elements, Some(2));
+        assert!(skipped.is_empty(), "{skipped:?}");
+        let tag = apply(tag, game, ops);
+        assert_eq!(scenery_folders(&tag), [0, 1, 2, 2]);
+        assert_eq!(int_at(&tag, "trigger volumes[0]/editor folder"), 2);
+        let (_, skipped) = move_to_folder_ops(tag.root(), &[("scenery".to_owned(), 9)], None);
+        assert_eq!(skipped.len(), 1, "an element past the end is skipped");
+
+        let mut halo2 = fresh(GameId::Halo2);
+        add(&mut halo2, "scenery", 1);
+        add(&mut halo2, FOLDERS_BLOCK, 1);
+        let (ops, skipped) = move_to_folder_ops(halo2.root(), &[("scenery".to_owned(), 0)], Some(0));
+        assert!(skipped.is_empty(), "{skipped:?}");
+        let path = ops.pending.first().map(|edit| edit.path.clone()).expect("Halo 2's scenery has a folder field");
+        println!("Halo 2: {path}");
+        let halo2 = apply(halo2, GameId::Halo2, ops);
+        assert_eq!(int_at(&halo2, &path), 0);
+
+        let mut halo1 = fresh(GameId::HaloCe);
+        add(&mut halo1, "scenery", 1);
+        let (ops, skipped) = move_to_folder_ops(halo1.root(), &[("scenery".to_owned(), 0)], Some(0));
+        assert!(ops.pending.is_empty());
+        println!("Halo CE: {skipped:?}");
+        assert_eq!(skipped.len(), 1);
     }
 }

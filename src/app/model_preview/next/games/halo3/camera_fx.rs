@@ -119,6 +119,12 @@ pub struct Exposure {
     /// `auto-exposure screen brightness`, as stops (the postprocess stores
     /// `log2` of the authored value, C.2.5).
     pub brightness: f32,
+    /// `blend speed (0-1)`: the share of the way to the target an
+    /// adapting exposure moves a frame ([`ExposureMeter::update`]).
+    pub blend_speed: f32,
+    /// `auto-exposure delay`, seconds: how far back the target history the
+    /// adaptation looks ([`ExposureMeter::update`]).
+    pub delay: f32,
 }
 
 /// `s_ssao_parameter` (Ares `camera_fx_settings.h:58`).
@@ -229,6 +235,9 @@ pub enum SsaoConsole {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CameraFxLayer {
     pub exposure: Param<Exposure>,
+    /// `auto_exposure_sensitivity`: the exposure surface's mix of the log of
+    /// the mean intensity (1) and the mean of the log (0).
+    pub exposure_sensitivity: Param<f32>,
     pub anti_bloom: Param<f32>,
     pub bloom_point: Param<f32>,
     pub bloom_inherent: Param<f32>,
@@ -313,7 +322,13 @@ impl CameraFxLayer {
                     min: e.minimum,
                     max: e.maximum,
                     brightness: e.auto_exposure_screen_brightness,
+                    blend_speed: e.blend_speed_0_1,
+                    delay: e.auto_exposure_delay,
                 },
+            ),
+            exposure_sensitivity: Param::new(
+                parameter_flag(&cfxs.auto_exposure_sensitivity.flags, USE_DEFAULT),
+                cfxs.auto_exposure_sensitivity.sensitivity_0_1,
             ),
             anti_bloom: cfxs
                 .auto_exposure_anti_bloom
@@ -375,7 +390,10 @@ impl CameraFxLayer {
             Param::new(true, value)
         }
         Self {
-            exposure: p(Exposure { auto: true, stops: 0.0, min: -6.0, max: 6.0, brightness: 0.0 }),
+            // `m_exposure.set(0, 0.05, 0.05, …)`, delay 0.5 (Ares
+            // `camera_fx_settings.cpp:295-298`).
+            exposure: p(Exposure { auto: true, stops: 0.0, min: -6.0, max: 6.0, brightness: 0.0, blend_speed: 0.05, delay: 0.5 }),
+            exposure_sensitivity: p(0.0),
             anti_bloom: p(1.0),
             bloom_point: p(1.5),
             bloom_inherent: p(0.06),
@@ -445,6 +463,13 @@ impl PaletteOverride {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CameraFxValues {
     pub exposure: Exposure,
+    /// The chosen `auto_exposure_sensitivity` (the exposure surface's
+    /// `ps_postprocess_scale.x`).
+    pub exposure_sensitivity: f32,
+    /// An auto level's metered exposure, stops ([`ExposureMeter`]): what
+    /// [`Self::stops`] holds in place of the starting target once the view
+    /// has metered its frames. `None`: not metered (the starting target).
+    pub metered: Option<f32>,
     pub anti_bloom: f32,
     pub bloom_point: f32,
     pub bloom_inherent: f32,
@@ -461,6 +486,60 @@ pub struct CameraFxValues {
     /// What the SSAO and lightshaft passes read of the view
     /// ([`Self::with_view`]); without it neither pass is made.
     pub view: Option<PostView>,
+    /// What the view's area screen effects give the frame
+    /// ([`ScreenFx`]); none by default.
+    pub screen: ScreenFx,
+}
+
+/// What `screen_effect_sample`'s settings give a level's frame (H3-SCREENFX,
+/// fx-audit G.1; Ares `render_player_view.cpp:1427-1428`,
+/// `screen_postprocess.cpp:1786-1801`, `camera_fx_settings.inl:162-174`;
+/// kit `final_composite_base.hlsl` `default_ps`):
+///
+/// - `exposure_boost` (stops): `setup_camera_fx_parameters(boost)` stores it
+///   as `m_exposure_boost`, which `get_render_exposure` adds to the stops
+///   (`2^(S + boost)` × the white point scale) and `postprocess_player_view`
+///   adds to the bloom point's exposure. `get_illum_render_scale` does not
+///   read it.
+/// - `hue_saturation`: `set_hue_saturaton_and_color_filters`'
+///   `ps_postprocess_hue_saturation_matrix` (rows as
+///   `Gen3ScreenSettings::color_matrix` gives them, a colour on the left).
+/// - `contrast`: `ps_postprocess_contrast`, `clamp(1 + gamma enhance −
+///   gamma reduce, 0.01, 10)`.
+///
+/// The composite applies the last two between the bloom's add and the tone
+/// curve. Read from Ares and the kit's HLSL; halo3.dll not read for this.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenFx {
+    pub exposure_boost: f32,
+    pub hue_saturation: [[f32; 4]; 4],
+    pub contrast: f32,
+}
+
+impl Default for ScreenFx {
+    /// No screen effect (`set_defaults`): no boost, the identity, contrast 1.
+    fn default() -> Self {
+        Self {
+            exposure_boost: 0.0,
+            hue_saturation: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
+            contrast: 1.0,
+        }
+    }
+}
+
+impl ScreenFx {
+    /// What `settings` give the frame (Halo 3's and ODST's definitions have
+    /// no `exposure deboost`, so their stops are the boost).
+    pub(in crate::app::model_preview) fn from_settings(settings: &crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings) -> Self {
+        Self { exposure_boost: settings.stops(), hue_saturation: settings.color_matrix(), contrast: settings.gamma() }
+    }
+
+    /// Whether the composite changes the picture by it (the default writes
+    /// the composite as it was, bit for bit).
+    pub fn colours(&self) -> bool {
+        let none = Self::default();
+        self.hue_saturation != none.hue_saturation || self.contrast != none.contrast
+    }
 }
 
 impl Default for CameraFxValues {
@@ -469,7 +548,9 @@ impl Default for CameraFxValues {
     /// white tints, self-illum 0 / 0.3.
     fn default() -> Self {
         Self {
-            exposure: Exposure { auto: false, stops: 0.0, min: -6.0, max: 6.0, brightness: 0.035f32.log2() },
+            exposure: Exposure { auto: false, stops: 0.0, min: -6.0, max: 6.0, brightness: 0.035f32.log2(), blend_speed: 0.05, delay: 0.5 },
+            exposure_sensitivity: 0.0,
+            metered: None,
             anti_bloom: 0.0,
             bloom_point: 1.2,
             bloom_inherent: 0.2,
@@ -485,6 +566,7 @@ impl Default for CameraFxValues {
             lightshafts: Lightshafts::defaults(false),
             ssao_console: SsaoConsole::Off,
             view: None,
+            screen: ScreenFx::default(),
         }
     }
 }
@@ -525,6 +607,8 @@ pub fn camera_fx_values(
     let color = |i: usize| choose(&levels, |l| l.bloom_colors[i]).map_or([1.0; 3], |p| p.value);
     CameraFxValues {
         exposure,
+        exposure_sensitivity: pick(|l| l.exposure_sensitivity),
+        metered: None,
         anti_bloom: pick(|l| l.anti_bloom),
         bloom_point: pick(|l| l.bloom_point),
         bloom_inherent,
@@ -538,6 +622,7 @@ pub fn camera_fx_values(
         lightshafts: choose(&levels, |l| l.lightshafts).map_or(engine.lightshafts.value, |p| p.value),
         ssao_console: SsaoConsole::Off,
         view: None,
+        screen: ScreenFx::default(),
     }
 }
 
@@ -547,12 +632,16 @@ impl CameraFxValues {
     /// (`s_real_exposure_parameter::calculate_new_value`, MCC `sub_180287288`).
     pub fn stops(&self) -> f32 {
         let (lo, hi) = (self.exposure.min.min(self.exposure.max), self.exposure.max.max(self.exposure.min));
-        self.exposure.stops.clamp(lo, hi)
+        match self.metered {
+            Some(metered) if self.exposure.auto => metered.clamp(lo, hi),
+            _ => self.exposure.stops.clamp(lo, hi),
+        }
     }
 
-    /// `m_render_exposure`: `2^S / 1.4938016`.
+    /// `m_render_exposure`: `2^(S + boost) / 1.4938016`, the boost the
+    /// view's screen effects' ([`ScreenFx`]).
     pub fn render_exposure(&self) -> f32 {
-        2f32.powf(self.stops()) * WHITE_POINT_SCALE
+        2f32.powf(self.stops() + self.screen.exposure_boost) * WHITE_POINT_SCALE
     }
 
     /// `m_illum_render_scale`: `2^((S − p)·s + p − S)`.
@@ -575,7 +664,8 @@ impl CameraFxValues {
 
     /// The bloom threshold `T` (C.4 steps 3–4).
     pub fn bloom_threshold(&self) -> f32 {
-        let a = 2f32.powf(self.stops() * self.anti_bloom).max(1.0);
+        // `bloom_point_exposure`: the stops with the screen effects' boost.
+        let a = 2f32.powf((self.stops() + self.screen.exposure_boost) * self.anti_bloom).max(1.0);
         a * WHITE_POINT_SCALE * self.bloom_point
     }
 
@@ -641,6 +731,21 @@ pub fn composite(ldr: [f32; 3], bloom: [f32; 3]) -> [f32; 3] {
     })
 }
 
+/// The composite's screen colouring on the CPU, the shader's twin
+/// (`default_ps`): the added colour `blend` (LDR plus bloom) through the
+/// hue and saturation matrix and the contrast, before the tone curve.
+pub fn screen_colour(screen: &ScreenFx, blend: [f32; 3]) -> [f32; 3] {
+    let m = screen.hue_saturation;
+    let row = [blend[0], blend[1], blend[2], 1.0];
+    let mut out: [f32; 3] = std::array::from_fn(|j| (0..4).map(|i| row[i] * m[i][j]).sum());
+    let luminance = (out[0] + out[1] + out[2]) * 0.333;
+    if luminance > 0.0 {
+        let scale = luminance.powf(screen.contrast) / luminance;
+        out = out.map(|c| c * scale);
+    }
+    out
+}
+
 /// The 11-tap binomial both blurs apply per axis (`gaussian_blur_fixed`,
 /// MCC `sub_180299CB4`): (1, 10, 45, 120, 210, 252, 210, 120, 45, 10, 1)/1024.
 /// The bloom now reads it as five bilinear taps ([`BloomChain`]); the tests
@@ -673,6 +778,8 @@ impl PostShader {
 pub struct PostChain {
     pub threshold: PostShader,
     pub bloom: BloomChain,
+    /// The exposure surface, from the mini level ([`exposure_stage`]).
+    pub exposure: PostShader,
     pub composite: PostShader,
     pub ssao: Option<SsaoChain>,
     pub lightshafts: Option<LightshaftChain>,
@@ -813,25 +920,27 @@ impl BloomChain {
 
 /// `downsample_4x4_gaussian` from the level `from` pixels a texel to the one
 /// four times coarser: nine bilinear reads two of the finer level's texels
-/// apart about the coarse texel's centre, weights ¼, ½, ¼ each way.
+/// apart about the coarse texel's centre, weights ¼, ½, ¼ each way, of all
+/// four channels (the kit's shader filters the `float4`): the threshold's
+/// alpha, the source intensity, reaches the mini level, which the exposure
+/// surface meters ([`exposure_stage`]).
 fn reduce_stage(name: &'static str, from: i32) -> PostShader {
     let to = from * 4;
     post_stage(
         name,
         &format!(
             r#"{LEVEL0}
-fn at(q: vec2<f32>, x: f32, y: f32) -> vec3<f32> {{
-    return level0(q + vec2<f32>(x, y), {from}).rgb;
+fn at(q: vec2<f32>, x: f32, y: f32) -> vec4<f32> {{
+    return level0(q + vec2<f32>(x, y), {from});
 }}
 
 @fragment
 fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     let c = vec2<i32>(frag.xy) / {to};
     let q = (vec2<f32>(c) + vec2<f32>(0.5)) * 4.0;
-    let r = 0.0625 * (at(q, -2.0, -2.0) + at(q, 2.0, -2.0) + at(q, -2.0, 2.0) + at(q, 2.0, 2.0))
+    return 0.0625 * (at(q, -2.0, -2.0) + at(q, 2.0, -2.0) + at(q, -2.0, 2.0) + at(q, 2.0, 2.0))
         + 0.125 * (at(q, 0.0, -2.0) + at(q, -2.0, 0.0) + at(q, 2.0, 0.0) + at(q, 0.0, 2.0))
         + 0.25 * at(q, 0.0, 0.0);
-    return vec4<f32>(r, 1.0);
 }}
 "#
         ),
@@ -906,12 +1015,227 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     )
 }
 
+/// `shaders\default_bitmaps\bitmaps\auto_exposure_weight`'s green channel
+/// (18 × 10, `a8r8g8b8`, linear curve, rows top first): the exposure
+/// surface's centre weighting (`rasterizer_globals` default 2D texture
+/// `_default_2d_texture_auto_exposure_weight`, sampler 1, bilinear, clamp;
+/// Ares `screen_postprocess.cpp:1100-1118`). The kit test
+/// `the_exposure_weights_are_the_kits_bitmap` reads the tag.
+pub const EXPOSURE_WEIGHTS: [u8; 180] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 3, 6, 13, 25, 40, 58, 73, 82, 82, 73, 58, 40, 25, 13, 6, 2, 1,
+    2, 4, 10, 20, 37, 60, 86, 108, 122, 122, 108, 86, 60, 37, 20, 9, 4, 1,
+    3, 6, 14, 29, 52, 84, 121, 153, 172, 172, 153, 121, 84, 52, 29, 13, 6, 2,
+    4, 8, 17, 37, 67, 108, 155, 196, 221, 221, 196, 155, 108, 67, 37, 17, 7, 3,
+    5, 9, 21, 43, 79, 127, 181, 229, 255, 255, 229, 181, 127, 79, 43, 21, 8, 3,
+    5, 10, 21, 45, 81, 131, 188, 238, 255, 255, 238, 188, 131, 81, 45, 21, 9, 4,
+    5, 8, 19, 38, 70, 113, 161, 204, 229, 229, 204, 161, 113, 70, 38, 19, 8, 3,
+    3, 6, 13, 28, 51, 82, 117, 148, 166, 166, 148, 117, 82, 51, 28, 13, 6, 3,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+
+/// The exposure surface (`exposure_downsample`, the kit's
+/// `exposure_downsample_hlsl`; `downsample_generate`, Ares
+/// `screen_postprocess.cpp:1095-1134`): drawn into a 1 × 1 `R16G16B16A16F`
+/// surface from the mini level (`aux_mini`, a sixty-fourth of the screen,
+/// input 0, still unblurred), its texture coordinate the centre (0.5, 0.5),
+/// `PIXEL_SIZE` one mini texel. 4 × 8 bilinear taps at odd texel offsets
+/// x −3…3, y −7…7, each weighted by [`EXPOSURE_WEIGHTS`] read bilinearly at
+/// the same coordinate; of each tap's alpha (the threshold's intensity)
+/// it keeps the weighted mean of `log2(0.00001 + i)` and `log2(0.00001 +`
+/// the weighted mean of `i)`, mixed by `sensitivity`
+/// (`ps_postprocess_scale.x` = `m_auto_exposure_sensitivity`): the value
+/// written to red, which the meter reads back ([`ExposureMeter`]).
+pub fn exposure_stage(sensitivity: f32) -> PostShader {
+    let mut weights = String::with_capacity(EXPOSURE_WEIGHTS.len() * 4);
+    for (i, w) in EXPOSURE_WEIGHTS.iter().enumerate() {
+        if i > 0 {
+            weights.push(',');
+        }
+        let _ = write!(weights, "{w}.0");
+    }
+    post_stage(
+        "halo3 exposure",
+        &format!(
+            r#"{LEVEL0}
+var<private> weights: array<f32, 180> = array<f32, 180>({weights});
+fn weight_texel(i: vec2<i32>) -> f32 {{
+    let c = clamp(i, vec2<i32>(0), vec2<i32>(17, 9));
+    return weights[c.x + c.y * 18] / 255.0;
+}}
+// The 18 x 10 weight texture read bilinearly at `uv`, clamped.
+fn weight_at(uv: vec2<f32>) -> f32 {{
+    let b = uv * vec2<f32>(18.0, 10.0) - vec2<f32>(0.5);
+    let i = vec2<i32>(floor(b));
+    let f = b - floor(b);
+    let top = mix(weight_texel(i), weight_texel(i + vec2<i32>(1, 0)), f.x);
+    let bottom = mix(weight_texel(i + vec2<i32>(0, 1)), weight_texel(i + vec2<i32>(1, 1)), f.x);
+    return mix(top, bottom, f.y);
+}}
+
+@fragment
+fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
+    // The mini level's texels (`level0`'s count).
+    let n = vec2<f32>((vec2<i32>(textureDimensions(input0)) + vec2<i32>(63)) / 64);
+    var average = vec3<f32>(0.0);
+    for (var x = -3; x <= 3; x += 2) {{
+        for (var y = -7; y <= 7; y += 2) {{
+            let uv = vec2<f32>(0.5) + vec2<f32>(f32(x), f32(y)) / n;
+            let weight = weight_at(uv);
+            let intensity = level0(uv * n, 64).a;
+            average += weight * vec3<f32>(log2(0.00001 + intensity), intensity, 1.0);
+        }}
+    }}
+    let mean = average.xy / average.z;
+    let log_of_mean = log2(0.00001 + mean.y);
+    let s = {sensitivity};
+    return vec4<f32>(log_of_mean * s + mean.x * (1.0 - s), 0.0, 0.0, 1.0);
+}}
+"#,
+            sensitivity = lit(sensitivity),
+        ),
+    )
+}
+
+/// `MAX_EXPOSURE_BUFFER`: the targets the adaptation remembers.
+const EXPOSURE_HISTORY: usize = 60;
+
+/// `c_exposure::m_render_target_queue`'s length: the exposure surface the
+/// meter reads is the one drawn three frames before (a measurement a frame
+/// late or more, never a stall).
+pub const EXPOSURE_QUEUE: usize = 3;
+
+/// The game tick rate the adaptation's history counts in
+/// (`game_seconds_to_ticks_real`): Halo 3's 30 [inferred: MCC's game tick
+/// rate for Halo 3; a `auto-exposure delay` under two ticks searches one
+/// either way].
+const EXPOSURE_TICK_RATE: f32 = 30.0;
+
+/// An auto level's exposure (`c_exposure`, its update
+/// `s_real_exposure_parameter::calculate_new_value`, Ares
+/// `camera_fx_settings.cpp:428-480`, MCC `0x180686F50`). Each frame:
+/// 1. the target is `prev + brightness − measured`, `measured` the
+///    exposure surface three frames back (none yet: no offset), then
+///    clamped into `[min, max]` (`MAX(t, min) < max ? MAX(t, min) : max`);
+/// 2. the target joins the history;
+/// 3. the exposure moves toward it, `blend = min(blend speed, |e − t| ×
+///    0.05)`, only when it is below the target and below the history's
+///    least over the `auto-exposure delay`, or above it and above its
+///    greatest; otherwise it holds.
+///
+/// The exposure feeds `g_exposure` (`2^S / 1.4938`), the self-illum scale
+/// and the bloom threshold's anti-bloom term through
+/// [`CameraFxValues::stops`] ([`CameraFxValues::metered`]).
+///
+/// A still view has no frames to adapt over: [`Self::settle`] draws until
+/// the target stops moving, the exposure an unchanging view converges to.
+#[derive(Debug, Clone)]
+pub struct ExposureMeter {
+    /// `m_prev_exposure`.
+    pub prev: f32,
+    /// `m_exposure`, stops.
+    pub exposure: f32,
+    history: [f32; EXPOSURE_HISTORY],
+    index: usize,
+    /// Measurements drawn and not yet read, oldest first.
+    queue: std::collections::VecDeque<f32>,
+}
+
+impl Default for ExposureMeter {
+    /// `initialize_for_new_map`'s 0 stops, an empty history and queue.
+    fn default() -> Self {
+        Self { prev: 0.0, exposure: 0.0, history: [0.0; EXPOSURE_HISTORY], index: 0, queue: std::collections::VecDeque::new() }
+    }
+}
+
+/// The clamp `calculate_new_value` takes (`min` first, then `max`).
+fn exposure_clamp(target: f32, min: f32, max: f32) -> f32 {
+    let t = target.max(min);
+    if t < max { t } else { max }
+}
+
+/// The auto target from the exposure `prev` a frame was drawn at and its
+/// exposure surface `measured`: `prev + brightness − measured`, clamped.
+pub fn exposure_target(exposure: &Exposure, prev: f32, measured: Option<f32>) -> f32 {
+    exposure_clamp(prev + exposure.brightness - measured.unwrap_or(0.0), exposure.min, exposure.max)
+}
+
+impl ExposureMeter {
+    /// The exposure surface just drawn (`update_sampled_exposure`): queued
+    /// until [`EXPOSURE_QUEUE`] are in flight.
+    pub fn sampled(&mut self, measured: f32) {
+        self.queue.push_back(measured);
+        if self.queue.len() > EXPOSURE_QUEUE {
+            self.queue.pop_front();
+        }
+    }
+
+    /// One frame's update for `exposure` (an auto level's; the caller keeps
+    /// a fixed level at its target): the measurement read is the oldest of
+    /// a full queue (`get_next_exposure_surface`), none before.
+    pub fn update(&mut self, exposure: &Exposure) {
+        let measured = if self.queue.len() == EXPOSURE_QUEUE { self.queue.front().copied() } else { None };
+        let target = exposure_target(exposure, self.prev, measured);
+        self.prev = self.exposure;
+        self.history[self.index] = target;
+        self.index = (self.index + 1) % EXPOSURE_HISTORY;
+        let search = ((exposure.delay * EXPOSURE_TICK_RATE) as usize).clamp(1, EXPOSURE_HISTORY);
+        let recent = (0..search).map(|k| self.history[(self.index + EXPOSURE_HISTORY - 1 - k) % EXPOSURE_HISTORY]);
+        let (least, most) = recent.fold((f32::MAX, f32::MIN), |(lo, hi), t| (lo.min(t), hi.max(t)));
+        let e = self.exposure;
+        if (e < target && e < least) || (e > target && e > most) {
+            let blend = exposure.blend_speed.min((e - target).abs() * 0.05);
+            self.exposure = (1.0 - blend) * e + blend * target;
+        }
+    }
+
+    /// The exposure a still view settles at: from the meter's exposure,
+    /// `measure(e)` the exposure surface of the view drawn at `e`; the
+    /// target recomputed from each measurement until it moves less than a
+    /// hundredth of a stop (at most eight draws). The meter is left there,
+    /// its history and queue filled with it, so a live view continues from
+    /// the settled exposure.
+    pub fn settle(&mut self, exposure: &Exposure, mut measure: impl FnMut(f32) -> Option<f32>) -> f32 {
+        let mut e = self.exposure;
+        for _ in 0..8 {
+            let Some(measured) = measure(e) else { break };
+            let target = exposure_target(exposure, e, Some(measured));
+            let moved = (target - e).abs();
+            e = target;
+            if moved < 0.01 {
+                break;
+            }
+        }
+        self.prev = e;
+        self.exposure = e;
+        self.history = [e; EXPOSURE_HISTORY];
+        self.queue.clear();
+        e
+    }
+}
+
 impl PostChain {
     fn new(values: &CameraFxValues) -> Self {
         let threshold = post_stage(
             "halo3 bloom threshold",
             &format!(
                 r#"
+// One pixel as the game's threshold reads it: `accum_HDR` ("dark", MCC
+// R8G8B8A8_UNORM_SRGB) holds E·L/128, so × DARK_COLOR_MULTIPLIER (2^7) each
+// channel is 0..128, and the UNORM write turns a NaN into 0 and an
+// infinity into 1 (128). Unclamped, one non-finite pixel poisons its
+// block, and the blurs spread it over a mini-level rectangle (H3-RECT).
+fn dark_channel(x: f32) -> f32 {{
+    if ((bitcast<u32>(x) & 0x7fffffffu) > 0x7f800000u) {{
+        return 0.0;
+    }}
+    return clamp(x, 0.0, {dark_max});
+}}
+fn dark(p: vec2<i32>) -> vec3<f32> {{
+    let v = load0(p).rgb;
+    return vec3<f32>(dark_channel(v.x), dark_channel(v.y), dark_channel(v.z));
+}}
+
 @fragment
 fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     // The 4x4 block the pixel's quarter-resolution texel covers.
@@ -919,13 +1243,16 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     var c = vec3<f32>(0.0);
     for (var y = 0; y < 4; y++) {{
         for (var x = 0; x < 4; x++) {{
-            c += max(load0(base + vec2<i32>(x, y)).rgb, vec3<f32>(0.0));
+            c += dark(base + vec2<i32>(x, y));
         }}
     }}
     c = c / 16.0;
     let i = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+    // Black: no bloom, and the alpha is still the intensity (the kit's
+    // shader returns `float4(bloom_color, intensity)` always, its 1e-8
+    // start keeping the divide finite), which the exposure surface meters.
     if (i <= 0.0) {{
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        return vec4<f32>(0.0, 0.0, 0.0, max(i, 0.0));
     }}
     let luma = max(i * {inherent}, i - {threshold});
     return vec4<f32>(c * luma / i, i);
@@ -933,20 +1260,23 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
 "#,
                 inherent = lit(values.bloom_inherent),
                 threshold = lit(values.bloom_threshold()),
+                dark_max = lit(2f32.powf(HDR_TARGET_STOPS)),
             ),
         );
         let bloom = BloomChain::new(values);
+        let exposure = exposure_stage(values.exposure_sensitivity);
         let shafts = values.view.as_ref().filter(|_| values.runs_lightshafts()).map(|v| LightshaftChain::new(&v.lightshafts));
         let ssao = values.view.as_ref().filter(|_| values.runs_ssao()).map(|v| SsaoChain::new(&v.ssao));
         let graded = values.grading.enabled.then(|| grading_lut(&values.grading));
-        let composite = composite_stage(graded.as_deref(), shafts.is_none());
-        Self { threshold, bloom, composite, ssao, lightshafts: shafts }
+        let composite = composite_stage(graded.as_deref(), shafts.is_none(), &values.screen);
+        Self { threshold, bloom, exposure, composite, ssao, lightshafts: shafts }
     }
 
     /// Every stage, for the frame's shader list.
     pub fn stages(&self) -> Vec<ShaderStage> {
         let mut out = vec![self.threshold.stage.clone()];
         out.extend(self.bloom.shaders().into_iter().map(|b| b.stage.clone()));
+        out.push(self.exposure.stage.clone());
         out.push(self.composite.stage.clone());
         if let Some(ssao) = &self.ssao {
             out.extend([ssao.ssao.stage.clone(), ssao.blur.stage.clone()]);
@@ -970,8 +1300,10 @@ fn encode(toned: vec3<f32>) -> vec3<f32> {
 /// The composite (`final_composite_base`): `c = min(LDR + bloom, 1)`, the
 /// tone curve, then the grading LUT (`lut`, else the identity's 15/16), then
 /// the sRGB encode when `encode` (the screen), else linear (the albedo
-/// target the lightshafts read).
-fn composite_stage(lut: Option<&[[u8; 3]]>, encode: bool) -> PostShader {
+/// target the lightshafts read). With `screen` colouring
+/// ([`ScreenFx::colours`]), `default_ps`' hue and saturation matrix and
+/// contrast between the add and the tone curve ([`screen_colour`]).
+fn composite_stage(lut: Option<&[[u8; 3]]>, encode: bool, screen: &ScreenFx) -> PostShader {
     let (lut_source, grade_call) = match lut {
         Some(lut) => {
             let mut words = String::with_capacity(lut.len() * 9);
@@ -1010,6 +1342,31 @@ fn grade(c: vec3<f32>) -> vec3<f32> {{
         None => (String::new(), "curve * (15.0 / 16.0)"),
     };
     let out = if encode { "encode(toned)" } else { "toned" };
+    let added = if screen.colours() {
+        let m = screen.hue_saturation;
+        let column = |c: usize| format!("vec4<f32>({}, {}, {}, {})", lit(m[0][c]), lit(m[1][c]), lit(m[2][c]), lit(m[3][c]));
+        format!(
+            r#"
+    // `default_ps`: `mul(float4(blend, 1), ps_postprocess_hue_saturation_matrix)`,
+    // then the contrast about the mean (DX11's `luminance > 0` guard).
+    let hue_saturation = mat4x4<f32>({c0}, {c1}, {c2}, {c3});
+    var blend = (vec4<f32>(ldr + max(bloom, vec3<f32>(0.0)), 1.0) * hue_saturation).xyz;
+    let luminance = dot(blend, vec3<f32>(0.333));
+    if (luminance > 0.0) {{
+        blend = blend * (pow(luminance, {contrast}) / luminance);
+    }}
+    // `min(blend, 1)`; below 0 the tone curve is below 0 too, which the LUT's
+    // clamped read (and the UNORM write) takes as 0.
+    let c = clamp(blend, vec3<f32>(0.0), vec3<f32>(1.0));"#,
+            c0 = column(0),
+            c1 = column(1),
+            c2 = column(2),
+            c3 = column(3),
+            contrast = lit(screen.contrast),
+        )
+    } else {
+        "\n    let c = min(ldr + max(bloom, vec3<f32>(0.0)), vec3<f32>(1.0));".to_owned()
+    };
     post_stage(
         if encode { "halo3 composite" } else { "halo3 composite (linear)" },
         &format!(
@@ -1019,8 +1376,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     let p = vec2<i32>(frag.xy);
     let ldr = clamp(load0(p).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     // `aux_small` read bilinearly at the pixel (`bloom_xform` = (1, 1, 0, 0)).
-    let bloom = level1((vec2<f32>(p) + vec2<f32>(0.5)) / 4.0, 4).rgb;
-    let c = min(ldr + max(bloom, vec3<f32>(0.0)), vec3<f32>(1.0));
+    let bloom = level1((vec2<f32>(p) + vec2<f32>(0.5)) / 4.0, 4).rgb;{added}
     let curve = 1.5 * c - 0.5 * c * c * c;
     let toned = {grade_call};
     return vec4<f32>({out}, 1.0);
@@ -1717,7 +2073,7 @@ mod tests {
 
     fn layer(stops: f32, auto: bool, min: f32, max: f32) -> CameraFxLayer {
         let mut l = CameraFxLayer::engine_defaults();
-        l.exposure = Param::new(false, Exposure { auto, stops, min, max, brightness: 0.045f32.log2() });
+        l.exposure = Param::new(false, Exposure { auto, stops, min, max, brightness: 0.045f32.log2(), blend_speed: 0.02, delay: 1.0 / 30.0 });
         l
     }
 
@@ -1803,6 +2159,114 @@ mod tests {
         assert!((BLUR_WEIGHTS.iter().sum::<f32>() - 1024.0).abs() < 1e-3);
     }
 
+    /// H3-RECT (010_jungle): the threshold reads each pixel as the game's
+    /// dark target holds it, 0..128 with a NaN written as 0 and an infinity
+    /// as 128, so one non-finite HDR pixel no longer turns its block NaN
+    /// (which the blurs spread into a dim, block-edged rectangle the
+    /// composite drops). Four 4×4 blocks of 1.0, each with one odd pixel:
+    /// +inf, NaN, 200 (over the range: 128), and the control, 100 (in the
+    /// range: kept, the CPU twin's value as before).
+    #[test]
+    fn the_threshold_reads_pixels_in_the_dark_targets_range() {
+        use crate::app::model_preview::next::gpu::readback::read_back;
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("the_threshold_reads_pixels_in_the_dark_targets_range") else { return };
+        let values = CameraFxValues::default();
+        let chain = values.post_chain();
+        let StageSource::Wgsl(fs) = &chain.threshold.stage.source else { panic!("wgsl") };
+        let source = format!(
+            "{fs}\n@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {{\n    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));\n    return vec4<f32>(p * 2.0 - 1.0, 0.5, 1.0);\n}}\n"
+        );
+        let (w, h) = (16u32, 4u32);
+        // Half floats: 1.0, +inf, NaN, 200, 100.
+        let (one, inf, nan, over, under) = (0x3c00u16, 0x7c00u16, 0x7e00u16, 0x5a40u16, 0x5640u16);
+        let odd = [inf, nan, over, under];
+        let mut texels = vec![one; (w * h * 4) as usize];
+        for (block, &v) in odd.iter().enumerate() {
+            let at = (w as usize + block * 4 + 1) * 4;
+            texels[at..at + 3].fill(v);
+        }
+        let texture = |format, usage| {
+            gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("threshold test"),
+                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let input = texture(wgpu::TextureFormat::Rgba16Float, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        let bytes: Vec<u8> = texels.iter().flat_map(|t| t.to_le_bytes()).collect();
+        gpu.queue.write_texture(
+            input.as_image_copy(),
+            &bytes,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: None },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        let output = texture(wgpu::TextureFormat::Rgba32Float, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("threshold"), source: wgpu::ShaderSource::Wgsl(source.into()) });
+        let pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("threshold"),
+            layout: None,
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba32Float, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let input_view = input.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("threshold"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&input_view) }],
+        });
+        let output_view = output.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("threshold") });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("threshold"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &output_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        gpu.queue.submit([encoder.finish()]);
+        let out = read_back(gpu, &output, wgpu::TextureAspect::All, 0, 0);
+        let texel = |x: usize| -> [f32; 4] { std::array::from_fn(|k| f32::from_le_bytes(out[(x * 4 + k) * 4..(x * 4 + k) * 4 + 4].try_into().unwrap())) };
+        // The block's mean as the game reads it: fifteen 1.0s and the odd one.
+        let expect = |odd: f32| {
+            let c = (15.0 + odd) / 16.0;
+            (bloom_threshold([c; 3], values.bloom_threshold(), values.bloom_inherent)[0], c)
+        };
+        for (block, (name, read_as)) in [("inf", 128.0), ("NaN", 0.0), ("200", 128.0), ("100 (control)", 100.0)].into_iter().enumerate() {
+            let got = texel(block * 4);
+            let (bloom, intensity) = expect(read_as);
+            println!("{name}: {got:?}, expected bloom {bloom} intensity {intensity}");
+            assert!(got.iter().all(|v| v.is_finite()), "{name}: the block stays finite: {got:?}");
+            assert!((got[0] - bloom).abs() < 1e-3 * bloom.max(1.0), "{name}: bloom {} vs {bloom}", got[0]);
+            assert!((got[3] - intensity).abs() < 1e-3 * intensity.max(1.0), "{name}: intensity {} vs {intensity}", got[3]);
+        }
+    }
+
     /// Each set of values makes its own shaders, and they parse as WGSL.
     #[test]
     fn the_post_chain_is_valid_wgsl_and_bakes_its_values() {
@@ -1818,7 +2282,8 @@ mod tests {
                 .validate(&module)
                 .unwrap_or_else(|e| panic!("{}: {e:?}", stage.label));
         }
-        assert_eq!(a.stages().len(), 12);
+        // Threshold, ten bloom passes, the exposure surface, the composite.
+        assert_eq!(a.stages().len(), 13);
     }
 
     /// F11-SUN: the coarse bloom levels are blurred in their own texels. A
@@ -1884,6 +2349,53 @@ mod tests {
         assert!(game[712] > 0.1, "and the mini level still spreads it 200 px");
         assert!(!falls_away(&old), "the control: the old taps rise again 64 px out");
         assert!(old[576] > old[552]);
+    }
+
+    /// H3-SCREENFX: a screen effect's boost raises the render exposure and
+    /// the bloom point's exposure by its stops, never the illum scale
+    /// (`get_illum_render_scale`); the control: no screen effect leaves the
+    /// values as they were.
+    #[test]
+    fn a_screen_boost_raises_the_render_exposure_not_the_illum_scale() {
+        let base = CameraFxValues { anti_bloom: 0.5, exposure: Exposure { stops: 2.0, ..CameraFxValues::default().exposure }, ..CameraFxValues::default() };
+        let boosted = CameraFxValues { screen: ScreenFx { exposure_boost: 3.0, ..ScreenFx::default() }, ..base };
+        assert!((boosted.render_exposure() / base.render_exposure() - 8.0).abs() < 1e-4);
+        assert_eq!(boosted.illum_scale(), base.illum_scale());
+        assert_eq!(boosted.stops(), base.stops(), "the held stops are the level's");
+        let expected = 2f32.powf((2.0 + 3.0) * 0.5) * WHITE_POINT_SCALE * base.bloom_point;
+        assert!((boosted.bloom_threshold() - expected).abs() < 1e-4);
+        assert!((boosted.g_alt_exposure()[1] / base.g_alt_exposure()[1] - 8.0).abs() < 1e-4);
+        assert_eq!(CameraFxValues { screen: ScreenFx::default(), ..base }, base);
+    }
+
+    /// The composite's colouring (`default_ps`): the identity and contrast 1
+    /// write the composite's source as before, bit for bit (the control);
+    /// a contrast of 2 makes the colouring stage, which validates, and its
+    /// CPU twin keeps a colour through the identity and scales grey by
+    /// `pow(l, γ)/l` about its mean.
+    #[test]
+    fn the_composite_colours_by_the_screen_only_when_it_has_one() {
+        use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+        let plain = CameraFxValues::default().post_chain();
+        let StageSource::Wgsl(source) = &plain.composite.stage.source else { panic!("wgsl") };
+        assert!(!source.contains("hue_saturation"), "no screen effect: the composite unchanged");
+        assert!(source.contains("let c = min(ldr + max(bloom, vec3<f32>(0.0)), vec3<f32>(1.0));"));
+        assert!(!ScreenFx::from_settings(&Gen3ScreenSettings::default()).colours());
+        assert_eq!(ScreenFx::from_settings(&Gen3ScreenSettings::default()), ScreenFx::default());
+
+        // The identity matrix with contrast 2.
+        let identity = Gen3ScreenSettings::default().color_matrix();
+        let screen = ScreenFx { exposure_boost: 0.0, hue_saturation: identity, contrast: 2.0 };
+        let values = CameraFxValues { screen, ..CameraFxValues::default() };
+        let chain = values.post_chain();
+        validate(&chain.composite.stage);
+        let StageSource::Wgsl(source) = &chain.composite.stage.source else { panic!("wgsl") };
+        assert!(source.contains("hue_saturation"));
+        let out = screen_colour(&ScreenFx { contrast: 1.0, ..screen }, [0.2, 0.4, 0.6]);
+        assert!((out[0] - 0.2).abs() < 1e-5 && (out[2] - 0.6).abs() < 1e-5, "the identity matrix keeps the colour: {out:?}");
+        let mean = screen_colour(&screen, [0.5; 3]);
+        let l = 0.5f32 * 3.0 * 0.333;
+        assert!((mean[0] - 0.5 * l.powf(2.0) / l).abs() < 1e-5, "contrast 2 about the mean: {mean:?}");
     }
 
     fn validate(stage: &ShaderStage) {
@@ -2033,8 +2545,10 @@ mod tests {
         let ssao = tag.post_chain().ssao.expect("on");
         validate(&ssao.ssao.stage);
         validate(&ssao.blur.stage);
-        assert_eq!(with.stages().len(), 17);
-        assert_eq!(tag.post_chain().stages().len(), 14);
+        assert_eq!(with.stages().len(), 18);
+        assert_eq!(tag.post_chain().stages().len(), 15);
+        validate(&chain.exposure.stage);
+        validate(&chain.bloom.mini.stage);
     }
 
     /// `render_ssao`'s constants, with MCC's single normal row (the camera's
@@ -2052,5 +2566,93 @@ mod tests {
         // Entry 0: rndTab 0 → angle −π: cos −1, sin 0 → (0.5, 0.5, 0, 0) bytes 127, 127, 0, 0.
         assert_eq!(noise[0].map(|v| (v * 255.0).round() as u8), [127, 127, 0, 0]);
         assert_ne!(noise[0], noise[1]);
+    }
+
+    /// The auto target (`calculate_new_value`): `prev + brightness −
+    /// measured`, clamped min first then max. Construct's numbers: 0.045
+    /// brightness (−4.474 stops), bounds −0.5…1.
+    #[test]
+    fn the_auto_target_is_the_games_formula() {
+        let construct = Exposure { auto: true, stops: 0.0, min: -0.5, max: 1.0, brightness: 0.045f32.log2(), blend_speed: 0.02, delay: 1.0 / 30.0 };
+        // A surface of −4.0 at 0 stops: −0.474.
+        assert!((exposure_target(&construct, 0.0, Some(-4.0)) - (0.045f32.log2() + 4.0)).abs() < 1e-6);
+        // Brighter surfaces clamp at the minimum, dimmer at the maximum.
+        assert_eq!(exposure_target(&construct, 0.0, Some(0.0)), -0.5);
+        assert_eq!(exposure_target(&construct, 0.0, Some(-9.0)), 1.0);
+        // No surface yet: no offset, `prev + brightness`.
+        assert_eq!(exposure_target(&construct, 0.0, None), -0.5);
+        // min above max: the max wins (`MAX(t, min) < max ? … : max`).
+        let inverted = Exposure { min: 2.0, max: 1.0, ..construct };
+        assert_eq!(exposure_target(&inverted, 0.0, Some(-6.0)), 1.0);
+    }
+
+    /// Settling a still: with a surface that follows the exposure (the
+    /// scene's intensity scales by `2^e`, so its log2 by `e`), a bright
+    /// scene settles darker than a dim one, each at `brightness − (surface
+    /// at 0 stops)` clamped, and the view's stops follow the metered value.
+    /// The control: a fixed level ignores a metered value.
+    #[test]
+    fn a_bright_scene_settles_darker_than_a_dim_one() {
+        let auto = Exposure { auto: true, stops: 0.0, min: -3.0, max: 3.0, brightness: 0.045f32.log2(), blend_speed: 0.02, delay: 1.0 / 30.0 };
+        let settle = |at_zero: f32| ExposureMeter::default().settle(&auto, |e| Some(at_zero + e));
+        let (bright, dim) = (settle(-3.0), settle(-6.0));
+        assert!((bright - (0.045f32.log2() + 3.0)).abs() < 1e-4, "{bright}");
+        assert!((dim - (0.045f32.log2() + 6.0)).abs() < 1e-4, "{dim}");
+        assert!(bright < dim);
+        let values = CameraFxValues { exposure: auto, metered: Some(bright), ..CameraFxValues::default() };
+        assert_eq!(values.stops(), bright);
+        assert_eq!(CameraFxValues { metered: None, ..values }.stops(), 0.0, "unmetered: the starting target");
+        let fixed = CameraFxValues { exposure: Exposure { auto: false, ..auto }, metered: Some(bright), ..CameraFxValues::default() };
+        assert_eq!(fixed.stops(), 0.0, "the control: a fixed level holds its target");
+    }
+
+    /// A live view's adaptation: the target from the surface three frames
+    /// back; each frame the exposure moves `min(blend speed, |e − t| ×
+    /// 0.05)` of the way, never past it, and reaches it in the limit.
+    #[test]
+    fn the_live_meter_reads_three_frames_back_and_blends() {
+        let auto = Exposure { auto: true, stops: 0.0, min: -3.0, max: 3.0, brightness: -4.0, blend_speed: 0.02, delay: 1.0 / 30.0 };
+        let mut meter = ExposureMeter::default();
+        // No surface for the first frames: `prev + brightness` clamped (−3).
+        meter.update(&auto);
+        let first = meter.exposure;
+        assert!(first < 0.0 && first > -0.1, "one blended step toward −3 ({first})");
+        let blend = (0.0f32 - -3.0).abs() * 0.05;
+        assert!((first - (-3.0 * blend.min(0.02))).abs() < 1e-6);
+        // Surfaces arrive; the one read is three frames back.
+        let mut meter = ExposureMeter::default();
+        for m in [-6.0, -5.0, -4.0] {
+            meter.sampled(m);
+        }
+        meter.update(&auto);
+        // Target from −6: 0 + (−4) − (−6) = 2.
+        assert!(meter.exposure > 0.0, "toward +2 ({})", meter.exposure);
+        let mut meter = ExposureMeter::default();
+        for _ in 0..4000 {
+            meter.sampled(meter.exposure - 5.0);
+            meter.update(&auto);
+        }
+        assert!((meter.exposure - 1.0).abs() < 0.05, "converges to brightness − (surface − e) = 1 ({})", meter.exposure);
+    }
+
+    /// The exposure surface's weights are the kit's
+    /// `auto_exposure_weight` bitmap (green).
+    #[test]
+    fn the_exposure_weights_are_the_kits_bitmap() {
+        use blam_tags::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("shaders/default_bitmaps/bitmaps/auto_exposure_weight.bitmap");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let tag = blam_tags::TagFile::read(&file).expect("the bitmap reads");
+        let bitmap = blam_tags::bitmap::Bitmap::new(&tag).expect("a bitmap");
+        let image = bitmap.image(0).expect("one image");
+        assert_eq!((image.width(), image.height()), (18, 10));
+        let rgba = blam_tags::bitmap::decode::decode_to_rgba8(image.format().expect("a format"), 18, 10, image.pixel_bytes().expect("pixels"), bitmap.p8_palette())
+            .expect("decodes");
+        let green: Vec<u8> = rgba.chunks_exact(4).map(|p| p[1]).collect();
+        assert_eq!(green, EXPOSURE_WEIGHTS.to_vec());
     }
 }

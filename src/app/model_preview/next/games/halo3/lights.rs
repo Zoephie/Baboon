@@ -137,6 +137,8 @@ pub enum LightSource {
     /// An object's attachment: the object's index in
     /// [`Halo3LevelObjects::objects`] and the attachment's.
     Object { object: u32, attachment: u32 },
+    /// A `light` part of the effect an object's attachment starts.
+    Effect { object: u32, attachment: u32 },
 }
 
 /// A light's shape as placed.
@@ -167,6 +169,51 @@ pub struct Halo3Light {
     pub cinematic_only: bool,
     /// The attachment's change colour, multiplied in.
     pub tint: Option<[f32; 3]>,
+    /// For a light an effect's part makes, when it is on
+    /// ([`EffectLightClock`]); none for one that lasts.
+    pub effect: Option<EffectLightClock>,
+}
+
+/// When an effect's `light` part is on: `effect_start_event` makes it as its
+/// event begins (`event_generate_parts`), and `destroy light after` (when
+/// set) puts it out that long after; its functions run on its age, over
+/// `destroy light after` where set (`light_update_state`). Each pass of the
+/// effect's loop makes it again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EffectLightClock {
+    pub(in crate::app::model_preview) times: std::sync::Arc<crate::app::model_preview::effects::EffectTimes>,
+    /// The event whose part it is.
+    pub event: usize,
+    /// Whether only the event's first pass makes the light:
+    /// `event_generate_part` makes a light only while the event is not
+    /// `_event_running_already` (Ares `effects.cpp:6499`), which
+    /// `effect_start_event` sets after its first start unless the effect
+    /// has `do not re-use parts when looping` (`effects.cpp:5544`), and
+    /// `effect_set_event` clears only when the event datum moves to another
+    /// event index (`effects.cpp:4084`). So a parallel effect, or an event
+    /// that loops back to itself, lights once.
+    pub first_only: bool,
+}
+
+impl EffectLightClock {
+    /// Its age `time` seconds after its effect began, or none while no
+    /// light of the part is alive. `light_new_unattached` makes it as a pass
+    /// that makes parts starts ([`Self::first_only`]); one with a duration
+    /// (`destroy light after`) is deleted that long after
+    /// (`lights_update`, Ares `lights.cpp:762`), whether or not the event
+    /// still runs; one without stays (nothing else of the effect deletes it).
+    pub fn age(&self, time: f32, destroy_after: f32) -> Option<f32> {
+        let first = self.times.first_begins(self.event)? - ONE_TICK_HALF;
+        if time < first {
+            return None;
+        }
+        let since = if self.first_only || destroy_after <= 0.0 {
+            time - first
+        } else {
+            self.times.since_begun(self.event, time)?
+        };
+        (destroy_after <= 0.0 || since < destroy_after).then_some(since)
+    }
 }
 
 impl Halo3Light {
@@ -192,6 +239,102 @@ pub struct Halo3Lights {
     /// Scenario lights not created (`lightmaps only` without a flare).
     pub lightmap_only: usize,
     pub warnings: Vec<String>,
+    /// The view's per-light fades once it animates ([`Self::tick_fades`]);
+    /// a still draws every pick at full fade.
+    pub fades: std::sync::Arc<std::sync::Mutex<LightFades>>,
+}
+
+/// `s_nondeterministic_light_data::window[]`'s `fade` and
+/// `fade_out_pause_frames` per light, and what the last frame drew:
+/// `fade_and_process_highest_priority_visible_lights` (Ares
+/// `render_lights.cpp:632`, halo3.dll `0x1802A4EEC`), run once a frame.
+#[derive(Debug, Clone, Default)]
+pub struct LightFades {
+    /// Per light: `fade` (0 to 255; a new light starts at 255,
+    /// `setup_nondeterministic_light_data`) and its pause frames.
+    states: Vec<(u8, u8)>,
+    /// What the last tick drew, in the game's callback order: each light
+    /// and its `min(fade, 100) / 100` (1 for an `ignores priority` light).
+    drawn: Vec<(u32, f32)>,
+    /// Whether a frame has ticked: until then the view is a still.
+    started: bool,
+}
+
+/// The half tick `EffectTimes::begins_within` adds to an onset.
+const ONE_TICK_HALF: f32 = 0.5 / 60.0;
+
+/// `g_fade_out_frames`.
+pub const FADE_OUT_FRAMES: u8 = 60;
+/// `g_fade_in_rate`.
+pub const FADE_IN_RATE: u8 = 1;
+/// The most lights `insert_light_priority` keeps (`light_priorities[16]`).
+pub const PRIORITY_SLOTS: usize = 16;
+
+impl LightFades {
+    fn state(&mut self, index: u32) -> &mut (u8, u8) {
+        let index = index as usize;
+        if self.states.len() <= index {
+            self.states.resize(index + 1, (u8::MAX, 0));
+        }
+        &mut self.states[index]
+    }
+
+    /// A light's fade and pause frames (a light never ticked: full, none).
+    pub fn of(&self, index: u32) -> (u8, u8) {
+        self.states.get(index as usize).copied().unwrap_or((u8::MAX, 0))
+    }
+
+    /// One kind's frame (`cpu_lights` or `gpu_lights`): `ignores priority`
+    /// lights draw at once and take one of the `desired` places; the rest
+    /// are kept highest priority first, 16 at most (a light past them goes
+    /// out: fade 0, paused); those at or above the cutoff (the priority
+    /// past the `desired` count, plus 0.01) fade in by 1 a frame after any
+    /// pause, the rest fade out by `max(36 − 2·priority, 1)` and pause 60
+    /// frames once under 100. Every one left with a fade draws.
+    fn frame(&mut self, candidates: &[(u32, f32, bool)], desired: usize) {
+        let mut desired = desired as i64;
+        let mut kept: Vec<(u32, f32)> = Vec::new();
+        for &(index, priority, ignores) in candidates {
+            if ignores {
+                self.drawn.push((index, 1.0));
+                desired -= 1;
+                continue;
+            }
+            // `insert_light_priority`: in order, an equal priority after.
+            let at = kept.iter().position(|&(_, p)| priority > p).unwrap_or(kept.len());
+            if at >= PRIORITY_SLOTS {
+                *self.state(index) = (0, FADE_OUT_FRAMES);
+                continue;
+            }
+            kept.insert(at, (index, priority));
+            kept.truncate(PRIORITY_SLOTS);
+        }
+        let cutoff = if kept.len() as i64 > desired {
+            kept[desired.clamp(0, kept.len() as i64 - 1) as usize].1 + 0.01
+        } else {
+            0.0
+        };
+        for (index, priority) in kept {
+            let mut state = *self.state(index);
+            if priority >= cutoff && desired > 0 {
+                if state.1 > 0 {
+                    state.1 -= 1;
+                } else {
+                    state.0 = state.0.saturating_add(FADE_IN_RATE);
+                }
+            } else {
+                let rate = ((36.0 - priority * 2.0) as i32).max(1);
+                state.0 = (i32::from(state.0) - rate).max(0) as u8;
+                if state.0 < 100 {
+                    state.1 = FADE_OUT_FRAMES;
+                }
+            }
+            *self.state(index) = state;
+            if state.0 != 0 {
+                self.drawn.push((index, f32::from(state.0.min(100)) * 0.01));
+            }
+        }
+    }
 }
 
 /// One BSP's marker lights: its `marker light palette` and, parallel to
@@ -347,6 +490,7 @@ pub fn halo3_level_lights(level: &Level, markers: &[MarkerLightPalette], objects
             geometry,
             cinematic_only,
             tint: None,
+            effect: None,
         });
     }
 
@@ -375,6 +519,7 @@ pub fn halo3_level_lights(level: &Level, markers: &[MarkerLightPalette], objects
                 geometry,
                 cinematic_only: false,
                 tint: None,
+                effect: None,
             });
         }
     }
@@ -384,6 +529,10 @@ pub fn halo3_level_lights(level: &Level, markers: &[MarkerLightPalette], objects
         for (object_index, object) in objects.objects.iter().enumerate() {
             let Some(definition) = objects.definition_of(object_index) else { continue };
             for (attachment_index, attachment) in definition.attachments.iter().enumerate() {
+                if attachment.kind.group == "effect" {
+                    effect_part_lights(objects, (object_index, attachment_index), attachment, (&mut table, p), &mut out);
+                    continue;
+                }
                 if attachment.kind.group != "light" {
                     continue;
                 }
@@ -420,6 +569,7 @@ pub fn halo3_level_lights(level: &Level, markers: &[MarkerLightPalette], objects
                     geometry,
                     cinematic_only: false,
                     tint: Some(attachment.change_color.and_then(|c| object.change_colors.get(c).copied()).unwrap_or([1.0; 3]).map(|c| c * scale)),
+                    effect: None,
                 });
             }
         }
@@ -427,6 +577,83 @@ pub fn halo3_level_lights(level: &Level, markers: &[MarkerLightPalette], objects
 
     out.tags = table.tags;
     out
+}
+
+/// The `light` parts of the effect an object's attachment starts at rest
+/// (`attachments_update`: its primary scale unset or active, Ares
+/// `objects.cpp:10586`), each at its location's marker on the object
+/// (`effect_build_locations`, the attachment's own marker standing in where
+/// the object has none of that name), with an [`EffectLightClock`] on the
+/// effect's events (the effect looping from the object's creation,
+/// `effect_new_looping`). s3d_turf's `sparks_large` flashes its
+/// `hangar_light` for half a second at each burst.
+fn effect_part_lights(
+    objects: &Halo3LevelObjects,
+    (object_index, attachment_index): (usize, usize),
+    attachment: &super::objects::ObjectAttachment,
+    (table, p): (&mut TagTable, &mut dyn TagProvider),
+    out: &mut Halo3Lights,
+) {
+    let (_, active) = objects.function_at_rest(object_index, &attachment.primary_scale, OBJECT_FUNCTION_TIME);
+    if !active {
+        return;
+    }
+    let effect = match p.read_tag("effect", &attachment.kind.path) {
+        Ok(effect) => effect,
+        Err(error) => {
+            out.warnings.push(format!("effect {}: {error}", attachment.kind.path));
+            return;
+        }
+    };
+    let root = effect.root();
+    // The passes roll their delays and durations from the effect's seed, as
+    // the particle systems of the same attachment do (`EffectTimes::rolled`).
+    let seed = crate::app::model_preview::effects::effect_seed(root, &attachment.kind.path);
+    let times = std::sync::Arc::new(crate::app::model_preview::effects::EffectTimes::read(root, true).rolled(root, seed, true));
+    let events = elements(&root, "events").len();
+    let loop_start = usize::try_from(root.read_block_index("loop start event")).unwrap_or(0).min(events.saturating_sub(1));
+    let parallel = has_flag(&root, "flags", "run events in parallel");
+    let reuse = !has_flag(&root, "flags", "do not re-use parts when looping");
+    let locations: Vec<String> = elements(&root, "locations")
+        .iter()
+        .map(|location| location.read_string_id("marker name").unwrap_or_default())
+        .collect();
+    for (event_index, event) in elements(&root, "events").iter().enumerate() {
+        for part in elements(event, "parts") {
+            let Some(light) = tag_ref(&part, "type").filter(|r| r.group == "light") else { continue };
+            let marker = usize::try_from(part.read_block_index("location")).ok().and_then(|i| locations.get(i)).cloned().unwrap_or_default();
+            let at = objects.marker_frame(object_index, &marker).or_else(|| objects.marker_frame(object_index, &attachment.marker));
+            let Some(at) = at else { continue };
+            let Some(tag_index) = table.get(p, &light, &mut out.warnings) else { continue };
+            let tag = &table.tags[tag_index as usize];
+            if tag.first_person_only {
+                continue;
+            }
+            let forward = normalize3([at[0], at[1], at[2]]);
+            let up = normalize3([at[6], at[7], at[8]]);
+            let position = [at[9], at[10], at[11]];
+            let geometry = tag_geometry(tag);
+            out.lights.push(Halo3Light {
+                source: LightSource::Effect { object: object_index as u32, attachment: attachment_index as u32 },
+                tag: tag_index,
+                position,
+                forward,
+                up,
+                target: std::array::from_fn(|i| position[i] + forward[i] * geometry.cutoff),
+                geometry,
+                cinematic_only: false,
+                tint: None,
+                effect: Some(EffectLightClock {
+                    times: std::sync::Arc::clone(&times),
+                    event: event_index,
+                    // A pass makes its light again only where the event
+                    // datum came from another event: a sequential loop of
+                    // two or more events.
+                    first_only: reuse && (parallel || events - loop_start <= 1 || event_index < loop_start),
+                }),
+            });
+        }
+    }
 }
 
 /// The game time object lights read their attachments' functions at: the
@@ -553,7 +780,31 @@ pub struct ViewLights {
     pub visible: usize,
 }
 
+/// A view's simple lights as the lit passes read them: `simple_light_count`
+/// and `simple_lights`' 8 rows of 5 `float4` (`simple_lights.fx`;
+/// `k_maximum_simple_light_count` is 8 on PC), unused rows zero.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SimpleLightRows {
+    pub count: u32,
+    pub rows: [[f32; 4]; SIMPLE_LIGHT_SLOTS * 5],
+}
+
+impl Default for SimpleLightRows {
+    fn default() -> Self {
+        Self { count: 0, rows: [[0.0; 4]; SIMPLE_LIGHT_SLOTS * 5] }
+    }
+}
+
 impl ViewLights {
+    /// [`Self::simple`] as [`SimpleLightRows`].
+    pub fn simple_rows(&self) -> SimpleLightRows {
+        let mut out = SimpleLightRows { count: self.simple_count(), ..SimpleLightRows::default() };
+        for (slot, light) in self.simple.iter().take(SIMPLE_LIGHT_SLOTS).enumerate() {
+            out.rows[slot * 5..slot * 5 + 5].copy_from_slice(&light.rows);
+        }
+        out
+    }
+
     /// `simple_lights` as the lit passes read it: 8 rows of 5 `float4` (640
     /// bytes), unused rows zero; the count goes in `simple_light_count`.
     pub fn simple_block(&self) -> Vec<u8> {
@@ -588,20 +839,26 @@ impl Halo3Lights {
     /// The light's colour this frame, its tint applied.
     pub fn color(&self, light: &Halo3Light, time: f32) -> [f32; 3] {
         let tag = &self.tags[light.tag as usize];
-        let c = tag.color_at(time);
+        // An effect's light runs on its effect's clock, which the level's
+        // particle sets share: the still's moment plus the level's time
+        // (`debug_frame::advance_level` runs them to `STILL_TIME + time`).
+        let age = match &light.effect {
+            Some(clock) => match clock.age(OBJECT_FUNCTION_TIME + time, tag.destroy_after) {
+                Some(age) => age,
+                None => return [0.0; 3],
+            },
+            None => time,
+        };
+        let c = tag.color_at(age);
         let tint = light.tint.unwrap_or([1.0; 3]);
         std::array::from_fn(|i| c[i] * tint[i])
     }
 
-    /// The lights `view` draws: those whose sphere meets the view, that are
-    /// active (a colour channel > 0.08), not cinematic-only and not faded by
-    /// distance, at most 50 (Ares `visibility_collection.h:122`); then
-    /// `never priority cull` lights, then the rest by priority, simple and
-    /// expensive each under its cap. Scale = intensity scale × distance
-    /// fade² (fade 100).
-    pub fn for_view(&self, view: &View, caps: &LightCaps) -> ViewLights {
+    /// The view's lights that could draw this frame: `(index, priority,
+    /// distance fade, colour)`, at most 50 (Ares `visibility_collection.h:122`).
+    fn candidates(&self, view: &View, caps: &LightCaps) -> Vec<(u32, f32, f32, [f32; 3])> {
         let planes = view.frustum();
-        let mut visible: Vec<(u32, f32, f32, [f32; 3])> = Vec::new();
+        let mut visible = Vec::new();
         for (index, light) in self.lights.iter().enumerate() {
             let tag = &self.tags[light.tag as usize];
             if light.cinematic_only || tag.first_person_only {
@@ -621,7 +878,68 @@ impl Halo3Lights {
                 break;
             }
         }
+        visible
+    }
+
+    /// One frame of the per-light fades from `view`: the expensive kind
+    /// (`cpu_dynamic_light_max_count`) then the simple
+    /// (`gpu_dynamic_light_max_count`), each
+    /// `fade_and_process_highest_priority_visible_lights`. From the first
+    /// tick, [`Self::for_view`] draws what the last tick picked at its fades.
+    pub fn tick_fades(&self, view: &View, caps: &LightCaps) {
+        let candidates = self.candidates(view, caps);
+        let mut fades = self.fades.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        fades.started = true;
+        fades.drawn.clear();
+        let of_kind = |expensive: bool| -> Vec<(u32, f32, bool)> {
+            candidates
+                .iter()
+                .filter(|(index, ..)| {
+                    let tag = &self.tags[self.lights[*index as usize].tag as usize];
+                    if expensive { tag.allow_shadows_and_gels && tag.expensive() } else { !tag.allow_shadows_and_gels }
+                })
+                .map(|&(index, priority, ..)| (index, priority, self.tags[self.lights[index as usize].tag as usize].never_priority_cull))
+                .collect()
+        };
+        fades.frame(&of_kind(true), caps.max_expensive);
+        fades.frame(&of_kind(false), caps.max_simple);
+    }
+
+    /// Back to a still: every pick at full fade, the counters forgotten.
+    pub fn reset_fades(&self) {
+        *self.fades.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = LightFades::default();
+    }
+
+    /// The lights `view` draws: those whose sphere meets the view, that are
+    /// active (a colour channel > 0.08), not cinematic-only and not faded by
+    /// distance, at most 50 (Ares `visibility_collection.h:122`); then
+    /// `never priority cull` lights, then the rest by priority, simple and
+    /// expensive each under its cap. Scale = intensity scale × distance
+    /// fade² (fade 100).
+    pub fn for_view(&self, view: &View, caps: &LightCaps) -> ViewLights {
+        let mut visible = self.candidates(view, caps);
         let count = visible.len();
+        // Animating: what the last tick drew, at its fades
+        // (`light_intensity_scale = min(fade, 100) · distance fade · 0.01`,
+        // squared, times the global scale).
+        let fades = self.fades.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if fades.started {
+            let mut out = ViewLights { visible: count, ..ViewLights::default() };
+            for &(index, factor) in &fades.drawn {
+                let Some(&(_, _, fade, color)) = visible.iter().find(|v| v.0 == index) else { continue };
+                let light = &self.lights[index as usize];
+                let tag = &self.tags[light.tag as usize];
+                let scale = caps.intensity_scale * (factor * fade).powi(2);
+                let color = color.map(|c| c * scale);
+                if tag.allow_shadows_and_gels {
+                    out.expensive.push(self.expensive(index, light, tag, color, scale));
+                } else if out.simple.len() < SIMPLE_LIGHT_SLOTS {
+                    out.simple.push(SimpleLight { light: index, rows: simple_light_rows(light.position, light.forward, color, self.falloff(tag)) });
+                }
+            }
+            return out;
+        }
+        drop(fades);
         // `never priority cull` first, then by priority (stable).
         visible.sort_by(|a, b| {
             let never = |i: u32| self.tags[self.lights[i as usize].tag as usize].never_priority_cull;
@@ -646,19 +964,22 @@ impl Halo3Lights {
                 if out.simple.len() >= SIMPLE_LIGHT_SLOTS {
                     continue;
                 }
-                // Position, forward, distance and field of view from the
-                // tag, never custom geometry (G `0x1802A5438`).
-                let falloff = LightFalloff {
-                    size: tag.diffusion,
-                    max_distance: tag.maximum_distance,
-                    cone: if tag.frustum { tag.field_of_view } else { std::f32::consts::TAU },
-                    smoothness: tag.smoothness,
-                    spherical: if tag.frustum { tag.spherical } else { 1.0 },
-                };
-                out.simple.push(SimpleLight { light: index, rows: simple_light_rows(light.position, light.forward, color, falloff) });
+                out.simple.push(SimpleLight { light: index, rows: simple_light_rows(light.position, light.forward, color, self.falloff(tag)) });
             }
         }
         out
+    }
+
+    /// A simple light's falloff: position, forward, distance and field of
+    /// view from the tag, never custom geometry (G `0x1802A5438`).
+    fn falloff(&self, tag: &Halo3LightTag) -> LightFalloff {
+        LightFalloff {
+            size: tag.diffusion,
+            max_distance: tag.maximum_distance,
+            cone: if tag.frustum { tag.field_of_view } else { std::f32::consts::TAU },
+            smoothness: tag.smoothness,
+            spherical: if tag.frustum { tag.spherical } else { 1.0 },
+        }
     }
 
     /// Light `index`'s expensive pass at rest: its colour at `time`, scale
@@ -954,6 +1275,167 @@ pub(super) fn light_stages(rig: &Halo3LightingRig, instance_base: u32, frame: &R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An effect's light part (s3d_turf's `sparks_large`: one event of 0.5
+    /// to 3.5 s, 2 s here; `hangar_light` out after 0.5 s). The event's
+    /// first pass makes the light; with part reuse (the default: no `do not
+    /// re-use parts when looping`) a looping event that comes back to itself
+    /// is `_event_running_already` and makes no more, so it flashes once.
+    /// Control: an effect that does not reuse parts makes it at every pass,
+    /// its age starting over. And a light without `destroy light after`
+    /// stays once made.
+    #[test]
+    fn an_effect_light_flashes_once_unless_parts_are_not_reused() {
+        let times = std::sync::Arc::new(crate::app::model_preview::effects::EffectTimes::of_events(&[([0.0, 0.0], [0.5, 3.5])], false));
+        let once = EffectLightClock { times: std::sync::Arc::clone(&times), event: 0, first_only: true };
+        assert!(once.age(0.25, 0.5).is_some_and(|age| (age - 0.25).abs() < 1e-3), "on as the first burst begins");
+        assert_eq!(once.age(1.0, 0.5), None, "out after half a second");
+        assert_eq!(once.age(2.1, 0.5), None, "the next pass makes no light: running already");
+        let each = EffectLightClock { times, event: 0, first_only: false };
+        let again = each.age(2.1, 0.5).expect("control: without part reuse, on again at the next pass");
+        assert!((again - 0.1).abs() < 1e-3, "its age starts over: {again}");
+        assert_eq!(each.age(1.0, 0.5), None, "control: out between");
+        assert!(once.age(7.0, 0.0).is_some(), "no destroy time: it stays");
+    }
+
+    /// A looping rolled effect's light (s3d_turf's `sparks_large`: one
+    /// parallel event of 0.5 to 3.5 s) answers its age at once at any time:
+    /// its first onset rolls only to the first pass. Asking the passes up to
+    /// the end of time rolled a looping run forever (LOAD-PERF, build 19:16:
+    /// the level hung in `Halo3Lights::for_view`). Control: the same clock
+    /// still finds the flash at the first pass, and an effect that does not
+    /// reuse parts, its light outlasting any pass (10 s), has one alive at
+    /// a level-sized time.
+    #[test]
+    fn a_looping_rolled_lights_age_answers_promptly() {
+        let events = [([0.0, 0.0], [0.5, 3.5])];
+        let times = std::sync::Arc::new(crate::app::model_preview::effects::EffectTimes::of_events(&events, false).rolled_events(&events, 0x5eed, true));
+        let (done, answer) = std::sync::mpsc::channel();
+        let asked = std::sync::Arc::clone(&times);
+        std::thread::spawn(move || {
+            let once = EffectLightClock { times: std::sync::Arc::clone(&asked), event: 0, first_only: true };
+            let each = EffectLightClock { times: asked, event: 0, first_only: false };
+            let first = once.times.first_begins(0).expect("a first onset");
+            let _ = done.send((first, once.age(first, 0.5), once.age(1.0e6, 0.5), once.age(1.0e6, 0.0), each.age(600.0, 10.0).is_some()));
+        });
+        let (first, at_first, late, stays, every) = answer.recv_timeout(std::time::Duration::from_secs(10)).expect("the light's age must come back promptly, not roll the loop forever");
+        assert!(first < 4.0, "the first pass begins within one cycle: {first}");
+        assert!(at_first.is_some(), "control: on at its first onset");
+        assert_eq!(late, None, "long out by a late time");
+        assert!(stays.is_some(), "no destroy time: still there late");
+        assert!(every, "control: without reuse, a light at a level-sized time");
+    }
+
+    /// s3d_turf's `sparks_large` effect scenery makes its `hangar_light`
+    /// (part 0 of its event) at its marker; the level's lights list it as an
+    /// effect light there. Its effect runs in parallel and reuses its parts,
+    /// so only its first pass makes the flash, before the still. The view's
+    /// simple lights take it where a pass does make one (a copy that does
+    /// not reuse parts). Control: the steam effect scenery's effect has no
+    /// light part and adds none.
+    #[test]
+    fn s3d_turf_sparks_make_their_light() {
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::render::render_objects_static_lighting::stored_object_probe;
+        use blam_sim::geometry::geometry_sampling::Sh9Light;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        use blam_tags::game::GameId;
+        use super::super::objects::{Halo3ObjectInputs, halo3_level_objects};
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("levels/multi/s3d_turf/s3d_turf.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let level = level_load(&mut provider, "levels\\multi\\s3d_turf\\s3d_turf", None, &CreationOptions::default()).expect("s3d_turf loads");
+        let lighting: Vec<Sh9Light> = level.objects.iter().map(|o| stored_object_probe(&level, o).unwrap_or_else(Sh9Light::default_sample)).collect();
+        let inputs = Halo3ObjectInputs { lighting: &lighting, cubemaps: &[] };
+        let objects = halo3_level_objects(&level, &inputs, &mut provider);
+        let lights = halo3_level_lights(&level, &[], Some(&objects), &mut provider);
+        let effect_lights: Vec<&Halo3Light> = lights.lights.iter().filter(|l| matches!(l.source, LightSource::Effect { .. })).collect();
+        for light in &effect_lights {
+            println!("effect light {} at {:?}, colour at the still {:?}", lights.tags[light.tag as usize].path, light.position, lights.color(light, 0.0));
+        }
+        let sparks = [10.702675_f32, -4.1337395, 5.98931];
+        let hangar = effect_lights.iter().find(|l| lights.tags[l.tag as usize].path.ends_with("hangar_light")).expect("the sparks make their hangar light");
+        assert!(length3(std::array::from_fn(|k| hangar.position[k] - sparks[k])) < 0.5, "at the sparks: {:?}", hangar.position);
+        // The level's time 0 is the still's moment. The sparks' passes are
+        // rolled from their effect's seed (0.5 to 3.5 s each, FX-AUDIT
+        // `effects::rolls`): the light is on for `destroy light after`
+        // (0.5 s) from each pass's start, out for the rest of it.
+        let clock = hangar.effect.as_ref().expect("an effect light runs on its effect's clock");
+        let destroy = lights.tags[hangar.tag as usize].destroy_after;
+        // `sparks_large` runs its events in parallel and reuses its parts:
+        // the flash is made at the effect's first pass only (as the object
+        // is made, 2 s before the still), so the level never shows it.
+        assert!(clock.first_only, "a parallel effect reusing its parts lights once");
+        let next = clock.times.begins_within(clock.event, OBJECT_FUNCTION_TIME, OBJECT_FUNCTION_TIME + 10.0).expect("a later pass") - OBJECT_FUNCTION_TIME;
+        println!("hangar light: the next pass after the still at {next}");
+        assert_eq!(lights.color(hangar, 0.0), [0.0; 3], "out at the still");
+        assert_eq!(lights.color(hangar, next + 0.1), [0.0; 3], "no new light at a later pass");
+        assert!(effect_lights.iter().all(|l| lights.tags[l.tag as usize].path.ends_with("hangar_light")), "control: no other effect here makes a light");
+
+        // The view the lit passes read: from just off the sparks the flash
+        // is among `simple_lights` while it is on (a simple light: not
+        // `allow shadows and gels`), lighting the ground under it; once
+        // `destroy light after` is past it is not. Control: the rows with it gone light the ground
+        // only as much as the rest of the pick does.
+        let camera = FreeCamera { position: RealPoint3d { x: 12.5, y: -2.0, z: 3.0 }, yaw: -2.24, pitch: -0.75, fov_y: 1.2, speed: 1.0 };
+        let view = camera.view([1280, 720]);
+        let has_hangar = |rows: &SimpleLightRows| (0..rows.count as usize).any(|slot| {
+            let p = rows.rows[slot * 5];
+            length3([p[0] - hangar.position[0], p[1] - hangar.position[1], p[2] - hangar.position[2]]) < 1e-3
+        });
+        let ground = [10.7_f32, -4.1, 0.0];
+        let lit = |rows: &SimpleLightRows| -> f32 {
+            (0..rows.count as usize)
+                .map(|slot| {
+                    let mut five = [[0.0; 4]; 5];
+                    five.copy_from_slice(&rows.rows[slot * 5..slot * 5 + 5]);
+                    simple_light_radiance(&five, ground, [0.0, 0.0, 1.0]).iter().sum::<f32>()
+                })
+                .sum()
+        };
+        // On just after the next pass starts; out once `destroy light after`
+        // is past (still within that pass).
+        // The view path, through a copy whose effect did not reuse its
+        // parts (a light at every pass): on just after the next pass, out
+        // once `destroy light after` is past. The real one is never among
+        // them (control).
+        let mut every_pass = lights.clone();
+        let index = every_pass.lights.iter().position(|l| l.position == hangar.position && l.effect.is_some()).expect("the flash");
+        if let Some(effect) = every_pass.lights[index].effect.as_mut() {
+            effect.first_only = false;
+        }
+        // A rolled pass may be shorter than the flash (0.5 to 3.5 s): take
+        // the first from `next` that outlasts it, so "out" is still inside it.
+        let mut pass = next;
+        let mut passes = Vec::new();
+        let long = loop {
+            let following = clock.times.begins_within(clock.event, OBJECT_FUNCTION_TIME + pass + 0.01, OBJECT_FUNCTION_TIME + pass + 10.0).expect("a pass after") - OBJECT_FUNCTION_TIME;
+            passes.push((pass, following));
+            if following > pass + destroy + 0.1 {
+                break Some(pass);
+            }
+            if passes.len() >= 32 {
+                break None;
+            }
+            pass = following;
+        };
+        let pass = long.unwrap_or_else(|| panic!("precondition: a rolled pass outlasts the flash among {passes:?}"));
+        println!("hangar light: the pass tested starts at {pass}");
+        let (on_at, off_at) = (pass + 0.1, pass + destroy + 0.05);
+        let on = every_pass.for_view(&view, &LightCaps { time: on_at, ..LightCaps::default() }).simple_rows();
+        let off = every_pass.for_view(&view, &LightCaps { time: off_at, ..LightCaps::default() }).simple_rows();
+        let real = lights.for_view(&view, &LightCaps { time: on_at, ..LightCaps::default() }).simple_rows();
+        assert!(!has_hangar(&real), "control: the game's light is not made again");
+        println!("simple lights on {} (ground {:.3}), off {} (ground {:.3})", on.count, lit(&on), off.count, lit(&off));
+        assert!(has_hangar(&on), "the flash is among the view's simple lights");
+        assert!(!has_hangar(&off), "control: out after half a second");
+        assert!(lit(&on) > lit(&off) + 0.1, "it lights the ground under the sparks");
+    }
     use crate::app::model_preview::next::camera::FreeCamera;
     use blam_tags::math::RealPoint3d;
 
@@ -1040,6 +1522,72 @@ mod tests {
         assert_eq!(up, [0.0, 0.0, 1.0]);
     }
 
+    /// `fade_and_process_highest_priority_visible_lights`' fades, a frame
+    /// at a time: seven simple lights under a cap of six. Control: the
+    /// still (no tick) draws six at full fade. Ticking, the seventh (the
+    /// lowest priority, under the cutoff) is still drawn while it fades out
+    /// by `36 − 2·priority` a frame from the 255 a new light starts at, at
+    /// full strength until it drops under 100, when it is paused 60 frames.
+    /// With the first light gone it is back above the cutoff: it holds its
+    /// fade through the 60 paused frames, and only the 61st fades it in by 1.
+    #[test]
+    fn light_fades_tick_as_the_game_does() {
+        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.2, speed: 1.0 };
+        let view = camera.view([640, 360]);
+        let mut small = tag(false);
+        small.maximum_distance = 1.0;
+        let mut lights = Halo3Lights { tags: vec![small], ..Default::default() };
+        lights.lights = (0..7)
+            .map(|i| {
+                let x = 3.0 + i as f32 * 0.5;
+                Halo3Light {
+                    source: LightSource::Scenario(i),
+                    tag: 0,
+                    position: [x, 0.0, 0.0],
+                    forward: [1.0, 0.0, 0.0],
+                    up: [0.0, 0.0, 1.0],
+                    target: [x + 1.0, 0.0, 0.0],
+                    geometry: tag_geometry(&lights.tags[0]),
+                    cinematic_only: false,
+                    tint: None,
+                    effect: None,
+                }
+            })
+            .collect();
+        let caps = LightCaps::default();
+        let still = lights.for_view(&view, &caps);
+        assert_eq!(still.simple.len(), 6, "control: the still draws the six");
+        assert!(still.simple.iter().all(|s| s.light != 6), "control: not the seventh");
+        lights.tick_fades(&view, &caps);
+        let (fade, pause) = lights.fades.lock().unwrap().of(6);
+        assert!(fade < u8::MAX && fade >= 100 && pause == 0, "fading out from 255: {fade}, {pause}");
+        let drawn = lights.for_view(&view, &caps);
+        assert_eq!(drawn.simple.len(), 7, "a light fading out still draws");
+        assert_eq!(lights.fades.lock().unwrap().of(0), (u8::MAX, 0), "the top six stay full");
+        let mut ticks = 1;
+        while lights.fades.lock().unwrap().of(6).0 >= 100 {
+            lights.tick_fades(&view, &caps);
+            ticks += 1;
+            assert!(ticks < 20);
+        }
+        let (low, pause) = lights.fades.lock().unwrap().of(6);
+        println!("under 100 after {ticks} ticks: fade {low}, pause {pause}");
+        assert_eq!(pause, FADE_OUT_FRAMES, "paused once under 100");
+        let dim = lights.for_view(&view, &caps).simple.iter().find(|s| s.light == 6).map(|s| s.rows[2][0]);
+        let bright = lights.for_view(&view, &caps).simple.iter().find(|s| s.light == 5).map(|s| s.rows[2][0]);
+        assert!(dim.unwrap_or(0.0) < bright.unwrap_or(0.0), "under 100 it draws dimmer: {dim:?} vs {bright:?}");
+        // The first light goes; the seventh is back within the six.
+        lights.lights[0].cinematic_only = true;
+        for frame in 1..=u32::from(FADE_OUT_FRAMES) {
+            lights.tick_fades(&view, &caps);
+            assert_eq!(lights.fades.lock().unwrap().of(6).0, low, "held through paused frame {frame}");
+        }
+        lights.tick_fades(&view, &caps);
+        assert_eq!(lights.fades.lock().unwrap().of(6), (low + FADE_IN_RATE, 0), "then fades in by one a frame");
+        lights.reset_fades();
+        assert_eq!(lights.for_view(&view, &caps).simple.len(), 6, "back to a still: full fades, the cap");
+    }
+
     #[test]
     fn a_view_splits_simple_and_expensive_lights_under_the_caps() {
         let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.2, speed: 1.0 };
@@ -1061,6 +1609,7 @@ mod tests {
             geometry: tag_geometry(&lights_tag(t)),
             cinematic_only: false,
             tint: None,
+            effect: None,
         };
         fn lights_tag(t: u32) -> Halo3LightTag {
             let mut x = tag(t == 1);

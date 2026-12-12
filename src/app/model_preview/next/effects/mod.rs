@@ -36,6 +36,7 @@ pub mod rain_reach;
 pub mod material;
 pub mod scenery;
 pub mod shader;
+pub mod sorted;
 pub mod systems;
 pub mod weather;
 

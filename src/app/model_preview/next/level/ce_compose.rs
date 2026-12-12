@@ -82,7 +82,7 @@ use crate::app::model_preview::next::games::halo_ce::structure::{DIFFUSE, IMMEDI
 use crate::app::model_preview::next::gpu::{ShaderId, VertexLayoutId};
 use crate::app::model_preview::next::level::debug_frame::material_colour;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture, SortLayer, StorageData};
-use crate::app::model_preview::next::scene::{EntryName, MaterialPasses, PassRef, PickId, VertexKind};
+use crate::app::model_preview::next::scene::{EntryName, MaterialPasses, PassRef, PickId, Scene, VertexKind};
 use crate::app::model_preview::next::stages::FrameDesc;
 use crate::app::model_preview::next::stages::plain::PlainMaterial;
 use crate::app::model_preview::next::stages::desc::{StageKind, StageView, TargetRef};
@@ -130,6 +130,8 @@ pub struct CePart {
     pub weather: Vec<CeWeatherLayer>,
     /// Effect scenery's particle parts (W11), drawn by their own stage.
     pub effect_scenery: Vec<(u32, f32)>,
+    /// Their sets, run on the level clock (`debug_frame::advance_level`).
+    pub effect_scenery_feed: Option<Arc<crate::app::model_preview::next::effects::scenery::CeSceneryFeed>>,
     /// The fog screen's material and quad (pass 22); `None` without a kit.
     pub fog_screen: Option<PlacedFogScreen>,
     /// The sky lights' and structure markers' lens flares (pass 23).
@@ -532,6 +534,7 @@ pub fn build_halo1_level_scene_with(level: &Level, source: &LevelSource, assembl
     let mut weather_instances = 0u32..0;
     let mut fog_screen = None;
     let mut effect_scenery: Vec<(u32, f32)> = Vec::new();
+    let mut effect_scenery_feed = None;
     let mut effect_instances = 0u32..0;
     let mut fog_screen_instances = 0u32..0;
     let mut flares = CeFlares::default();
@@ -582,7 +585,8 @@ pub fn build_halo1_level_scene_with(level: &Level, source: &LevelSource, assembl
             timings.step("ce weather");
             // Effect scenery (W11): every created object's attached effects
             // and particle systems that start at rest, run to the still by
-            // the GL preview's CE simulations.
+            // the GL preview's CE simulations, then on the level clock
+            // (`effect_scenery_feed`, `debug_frame::advance_level`).
             let first_effects = part.scene.instances.len() as u32;
             let mut loader = crate::app::model_preview::next::effects::scenery::EffectSceneryLoader::new(&tag_source, source.game);
             let sets = loader.ce_sets(level, crate::app::model_preview::next::effects::systems::STILL_TIME);
@@ -592,6 +596,7 @@ pub fn build_halo1_level_scene_with(level: &Level, source: &LevelSource, assembl
             notes.extend(layer.notes.iter().map(|n| format!("effect scenery: {n}")));
             notes.push(format!("effect scenery: {:?}", layer.counts));
             effect_scenery = layer.instances();
+            effect_scenery_feed = layer.feed.clone();
             effect_instances = first_effects..part.scene.instances.len() as u32;
             timings.step("ce effect scenery");
             let placed = ce_place_fog_screen(&reader, Arc::clone(&view), &mut part.scene, &mut notes);
@@ -720,6 +725,7 @@ pub fn build_halo1_level_scene_with(level: &Level, source: &LevelSource, assembl
         details,
         weather,
         effect_scenery,
+        effect_scenery_feed,
         fog_screen,
         flares,
         sun_glow,
@@ -731,15 +737,43 @@ pub fn build_halo1_level_scene_with(level: &Level, source: &LevelSource, assembl
         notes,
         timings: timings.done(),
     };
+    let buckets = shared_surface_buckets(&part.scene, structure_instances, &part.also_listed);
     // `build_level_scene`'s cluster counts stay; its plain scene is
-    // replaced (Halo CE has no instanced geometry, so no buckets).
+    // replaced (Halo CE has no instanced geometry: its buckets list the
+    // structure's shared surfaces).
     let mut out = build_level_scene(level);
     out.scene = part.scene;
     out.meshes = meshes;
     out.origins = origins;
     out.material_base = level.bsps.iter().map(|bsp| (bsp.index, 0)).collect();
-    out.bucket_instances = HashMap::new();
+    out.bucket_instances = buckets;
     out.ce = Some(ce);
+    out
+}
+
+/// The walk's per-cluster lists for the structure's shared surfaces: each
+/// instance of `also_listed` (a structure instance holding surfaces several
+/// clusters name) under each of its other clusters, and with it every later
+/// instance drawn from its vertex bytes (its light and shadow receivers,
+/// `receivers::place`), so a visible cluster that names the surfaces draws
+/// them, and the cull's mark draws them once.
+fn shared_surface_buckets(scene: &Scene, structure_instances: u32, also_listed: &[(u32, Vec<(u8, u16)>)]) -> HashMap<(u8, u16), Vec<u32>> {
+    let bytes = |instance: u32| scene.instances.get(instance as usize).map(|i| Arc::as_ptr(&scene.meshes[i.mesh.0 as usize].desc.vertices) as *const u8);
+    let by_bytes: HashMap<*const u8, &[(u8, u16)]> = also_listed.iter().filter_map(|(i, others)| Some((bytes(*i)?, others.as_slice()))).collect();
+    let mut out: HashMap<(u8, u16), Vec<u32>> = HashMap::new();
+    let mut list = |instance: u32, others: &[(u8, u16)]| {
+        for &cluster in others {
+            out.entry(cluster).or_default().push(instance);
+        }
+    };
+    for (instance, others) in also_listed {
+        list(*instance, others);
+    }
+    for instance in structure_instances..scene.instances.len() as u32 {
+        if let Some(others) = bytes(instance).and_then(|b| by_bytes.get(&b)) {
+            list(instance, others);
+        }
+    }
     out
 }
 
@@ -808,6 +842,45 @@ mod tests {
         let assembly = halo1_level_assembly(&level, &mut provider);
         let scene = build_halo1_level_scene_with(&level, &source, assembly, options);
         Some((level, scene))
+    }
+
+    /// Halo CE's effect scenery runs on the level clock as the other games'
+    /// sets do (`advance_level`): from a camera at one of a10's steam jets
+    /// placed at load, the sprites at the clock's start differ from those a
+    /// running step later. Control: a paused tick (Animate off) holds the
+    /// time and the sprites.
+    #[test]
+    fn ce_effect_scenery_runs_on_the_level_clock() {
+        use crate::app::model_preview::next::effects::material::CornerFeed as _;
+        use crate::app::model_preview::next::level::debug_frame::{LevelClock, advance_level};
+        let Some((level, scene)) = compose(LEVELS[0].0) else { return };
+        let feed = scene.ce.as_ref().and_then(|ce| ce.effect_scenery_feed.clone()).expect("a10 has effect scenery");
+        let steam = level
+            .objects
+            .iter()
+            .filter_map(|o| level.scenario.placements.get(o.placement as usize))
+            .find(|p| !p.flags.not_automatically && p.definition.as_ref().is_some_and(|d| d.path.eq_ignore_ascii_case("scenery\\emitters\\steam jets\\steam jets")))
+            .expect("a10 places steam jets at load");
+        let target = [steam.position.x, steam.position.y, steam.position.z];
+        let camera = crate::app::model_preview::next::camera::FreeCamera { fov_y: 1.2, ..camera_at(target, [0.0, 0.0, 1.0], 4.0) };
+        let view = camera.view(SIZE);
+        let corners = || -> Vec<Vec<u8>> { (0..feed.part_count()).map(|part| feed.corners(part, &view).bytes.to_vec()).collect() };
+        let mut clock = LevelClock::default();
+        let start = clock.tick(0.0, true);
+        advance_level(&scene, &camera, SIZE, start);
+        let first = corners();
+        assert!(first.iter().any(|part| !part.is_empty()), "the steam draws at the clock's start");
+        // Control: Animate off steps nothing.
+        let held = clock.tick(0.5, false);
+        assert_eq!(held.time, start.time, "paused: the time holds");
+        advance_level(&scene, &camera, SIZE, held);
+        assert_eq!(corners(), first, "paused: the same sprites");
+        let running = clock.tick(0.7, true);
+        assert!(running.time > start.time, "{running:?}");
+        advance_level(&scene, &camera, SIZE, running);
+        let later = corners();
+        assert!(later.iter().any(|part| !part.is_empty()), "the steam still draws");
+        assert_ne!(later, first, "running: the steam moves on");
     }
 
     /// A camera `back` units from `target` along `from` (a unit direction
@@ -884,6 +957,70 @@ mod tests {
                 assert!(matches!(scene.origins[i], InstanceOrigin::Layer { layer: 8 | 9, .. }), "dynamic lights and their specular pass");
             }
         }
+    }
+
+    /// a30's zigzag streak: a surface two clusters' subclusters name drew
+    /// once per cluster, its multiplying passes darkening it. The game sets
+    /// one bit per visible surface and draws each once
+    /// (`structure_render_preprocess`, 5-ce §A.3). Every opaque structure
+    /// triangle (by its corners) is in one structure instance only, the
+    /// user's streak triangle included; a shared run is reached from its
+    /// other cluster alone (the walk's bucket list), drawn once with both,
+    /// and not from a cluster that does not name it (the control).
+    #[test]
+    fn ce_shared_surfaces_draw_once_from_either_cluster() {
+        use crate::app::model_preview::next::scene::cull::RegionCluster;
+        use crate::app::model_preview::next::scene::{VisibilityRegionView, cull};
+        let Some((_, scene)) = compose(LEVELS[1].0) else { return };
+        let ce = scene.ce.as_ref().expect("a CE part");
+        let mut seen: HashMap<[u32; 9], u32> = HashMap::new();
+        for (index, instance) in scene.scene.instances.iter().enumerate().take(ce.structure_instances as usize) {
+            let desc = &scene.scene.meshes[instance.mesh.0 as usize].desc;
+            if desc.layout.stride != crate::app::model_preview::next::games::halo_ce::structure::STRUCTURE_STRIDE {
+                continue;
+            }
+            for part in &desc.parts {
+                let range = part.index_start as usize..(part.index_start + part.index_count) as usize;
+                for tri in desc.indices[range].as_chunks::<3>().0 {
+                    let mut key = [0u32; 9];
+                    for (k, &v) in tri.iter().enumerate() {
+                        let at = v as usize * desc.layout.stride as usize;
+                        for axis in 0..3 {
+                            let b = &desc.vertices[at + 4 * axis..at + 4 * axis + 4];
+                            key[3 * k + axis] = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                        }
+                    }
+                    if let Some(first) = seen.insert(key, index as u32) {
+                        panic!("a triangle in structure instances {first} and {index}: {:?}", key.map(f32::from_bits));
+                    }
+                }
+            }
+        }
+        let streak = [[26.319784f32, -76.92497, 57.915302], [27.857294, -80.79911, 57.863632], [24.536728, -78.51611, 57.873028]];
+        let near = |key: &[u32; 9], corner: [f32; 3]| (0..3).any(|k| (0..3).all(|a| (f32::from_bits(key[3 * k + a]) - corner[a]).abs() < 1e-3));
+        let streak_instance = seen.iter().find(|(key, _)| streak.iter().all(|&c| near(key, c))).map(|(_, &i)| i).expect("the streak triangle is drawn");
+        let shared: Vec<(&(u8, u16), &Vec<u32>)> = scene.bucket_instances.iter().collect();
+        assert!(shared.iter().any(|(_, list)| list.contains(&streak_instance)), "the streak triangle is in a shared run");
+        // The streak's run: its own cluster and one that lists it.
+        let owner = scene.scene.instances[streak_instance as usize].cluster.expect("a structure instance has a cluster");
+        let other = *shared.iter().find(|(_, list)| list.contains(&streak_instance)).expect("listed").0;
+        let unrelated = (0..scene.cluster_counts.iter().map(|&(_, n)| n).max().unwrap_or(0) as u16)
+            .map(|c| (owner.0, c))
+            .find(|&c| c != owner && scene.bucket_instances.get(&c).is_none_or(|l| !l.contains(&streak_instance)))
+            .expect("a cluster that does not name the streak");
+        // As `debug_frame::region_view` builds the walk's clusters.
+        let region = |clusters: &[(u8, u16)]| VisibilityRegionView {
+            clusters: clusters
+                .iter()
+                .map(|&key| RegionCluster { cluster: key, instances: scene.bucket_instances.get(&key).cloned().unwrap_or_default(), ..RegionCluster::default() })
+                .collect(),
+        };
+        let view = camera_at(streak[0], [0.0, 0.0, 1.0], 10.0).view(SIZE);
+        let draws = |clusters: &[(u8, u16)]| cull(&scene.scene, &view, Some(&region(clusters))).instances.iter().filter(|(i, _)| *i == streak_instance).count();
+        assert_eq!(draws(&[other]), 1, "its other cluster alone draws it");
+        assert_eq!(draws(&[owner]), 1, "its own cluster draws it");
+        assert_eq!(draws(&[owner, other]), 1, "both draw it once");
+        assert_eq!(draws(&[unrelated]), 0, "the control: cluster {unrelated:?} does not name it");
     }
 
     /// The mirror gate (CE kit and a GPU) on `digsite\levels\spasm\spasm`,

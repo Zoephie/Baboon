@@ -106,6 +106,9 @@ pub struct LevelFrame {
     /// A structure colouring's remapped scene (`overlay::structure::colouring_scene_for`), drawn in
     /// place of the level's own; `None`: the level's scene at its moment.
     pub scene_override: Option<Arc<Scene>>,
+    /// The labels' anchors to test against the frame's depth
+    /// (`overlay::occlusion`); `None` while see-through overlays are on.
+    pub label_probe: Option<Arc<crate::app::model_preview::next::overlay::occlusion::ProbeRequest>>,
 }
 
 /// The scene `level` draws at its moment: the level's own while its time is
@@ -122,6 +125,20 @@ fn timed_scene<'a>(held: &'a mut Option<(Arc<LevelScene>, Scene)>, level: &'a Le
     }
     let held: &'a Option<(Arc<LevelScene>, Scene)> = held;
     held.as_ref().map_or(own, |(_, copy)| copy)
+}
+
+/// `scene` (a level's override) at `time`: itself while its time is the moment's, else `held`, a copy
+/// made once per override (meshes and materials shared) with its view time set.
+fn timed_override<'a>(held: &'a mut Option<(Arc<Scene>, Scene)>, scene: &'a Arc<Scene>, time: f32) -> &'a Scene {
+    if scene.constants.view.time == time {
+        return scene;
+    }
+    match held {
+        Some((own, copy)) if Arc::ptr_eq(own, scene) => copy.constants.view.time = time,
+        _ => *held = Some((Arc::clone(scene), scene_at(scene, time))),
+    }
+    let held: &'a Option<(Arc<Scene>, Scene)> = held;
+    held.as_ref().map_or(scene.as_ref(), |(_, copy)| copy)
 }
 
 impl CallbackTrait for ViewCallback {
@@ -161,6 +178,8 @@ struct ViewTargets {
     last_frame: u64,
     /// The level it last drew and its copy at a moment ([`timed_scene`]).
     timed: Option<(Arc<LevelScene>, Scene)>,
+    /// The override scene it last drew and its copy at a moment ([`timed_override`]).
+    timed_override: Option<(Arc<Scene>, Scene)>,
 }
 
 /// The viewport's shaders, layouts and pipelines.
@@ -193,6 +212,9 @@ pub struct ViewportResources {
     last_stats: Option<FrameStats>,
     /// The view time the last level frame drew its scene at.
     last_level_time: Option<f32>,
+    /// Halo 3's exposure surface read back for its meter, a few frames late
+    /// (`games::halo3::exposure`).
+    exposure: crate::app::model_preview::next::games::halo3::exposure::ExposureReadback,
     /// The object views' draws whose stages are registered (SW-1).
     registered_draws: HashSet<u64>,
     /// Object draws that met a validation error, and the error: they draw
@@ -202,6 +224,10 @@ pub struct ViewportResources {
     object_stats: HashMap<u64, FrameStats>,
     /// The editor overlay's renderer, made the first time a level draws one.
     overlay: Option<crate::app::model_preview::next::stages::overlay::OverlayRenderer>,
+    /// The labels' depth test, made the first time a level asks for one.
+    label_probe: Option<crate::app::model_preview::next::overlay::occlusion::LabelProbe>,
+    /// Asks for a repaint when a pipeline lands ([`Self::repaint_on_pipelines`]).
+    repaint: Option<crate::app::model_preview::next::gpu::pipeline::DoneHook>,
 }
 
 const SHADER: &str = r"
@@ -392,12 +418,36 @@ impl ViewportResources {
             level_failure: None,
             last_stats: None,
             last_level_time: None,
+            exposure: Default::default(),
+            label_probe: None,
             registered_draws: HashSet::new(),
             failed_draws: HashMap::new(),
             object_stats: HashMap::new(),
             overlay: None,
+            repaint: None,
         }
     }
+
+    /// Call `hook` whenever one of the caches' pipelines finishes building
+    /// (the app's asks egui to repaint): a view drawn while its pipelines
+    /// build is drawn again as each lands, rather than staying as the clear
+    /// colour until the camera moves.
+    pub fn repaint_on_pipelines(&mut self, hook: crate::app::model_preview::next::gpu::pipeline::DoneHook) {
+        if let Some(caches) = &self.caches {
+            caches.pipelines.on_done(Arc::clone(&hook));
+        }
+        self.repaint = Some(hook);
+    }
+}
+
+/// New caches on `gpu`, their pipeline workers calling `repaint` as each
+/// pipeline lands.
+fn new_caches(gpu: &Gpu, repaint: Option<&crate::app::model_preview::next::gpu::pipeline::DoneHook>) -> ResourceCaches {
+    let caches = ResourceCaches::new(gpu, Budget::default());
+    if let Some(hook) = repaint {
+        caches.pipelines.on_done(Arc::clone(hook));
+    }
+    caches
 }
 
 impl Pipelines {
@@ -630,6 +680,7 @@ impl ViewportResources {
             blit_group,
             last_frame: 0,
             timed: None,
+            timed_override: None,
         }
     }
 
@@ -653,20 +704,44 @@ impl ViewportResources {
             };
             let overlay = &mut self.overlay;
             let gpu = &self.gpu;
-            let caches = self.caches.get_or_insert_with(|| ResourceCaches::new(gpu, Budget::default()));
+            let caches = self.caches.get_or_insert_with(|| new_caches(gpu, self.repaint.as_ref()));
             let camera_view = level.camera.view(view.targets.size);
             let scene = match &level.scene_override {
-                Some(scene) => scene.as_ref(),
+                Some(scene) => timed_override(&mut view.timed_override, scene, level.time),
                 None => timed_scene(&mut view.timed, level),
             };
             let drawn_at = scene.constants.view.time;
             let targets = &view.targets;
+            let exposure = &mut self.exposure;
+            let label_probe = &mut self.label_probe;
             let drawn = with_error_scope(gpu, || {
+                // Halo 3's auto exposure: what has come back of earlier
+                // frames' exposure surfaces steps the meter, then this
+                // frame's surface is copied for a later frame.
+                let halo3 = level.scene.halo3.as_ref().filter(|_| level.scene_override.is_none());
+                if let Some(halo3) = halo3 {
+                    halo3.state.meter_exposure(&exposure.collect(gpu));
+                }
                 let stats = run_frame(gpu, &level.frame, scene, &level.visible, caches, &camera_view, encoder, targets);
+                if halo3.is_some()
+                    && let Some(texture) = crate::app::model_preview::next::games::halo3::exposure::exposure_texture(gpu, caches, &level.frame, targets.size)
+                {
+                    exposure.copy(gpu, encoder, &texture);
+                }
                 if !level.overlay.lines.is_empty() {
                     overlay
                         .get_or_insert_with(|| crate::app::model_preview::next::stages::overlay::OverlayRenderer::new(gpu, targets.depth.format))
                         .draw(gpu, encoder, targets, &camera_view, &level.overlay);
+                }
+                // The labels' depth test: earlier frames' answers go to their
+                // views, then this frame's is recorded.
+                if let Some(probe) = label_probe.as_mut() {
+                    probe.collect(gpu);
+                }
+                if let Some(request) = &level.label_probe {
+                    label_probe
+                        .get_or_insert_with(|| crate::app::model_preview::next::overlay::occlusion::LabelProbe::new(gpu))
+                        .probe(gpu, encoder, targets, &camera_view, request);
                 }
                 stats
             });
@@ -781,7 +856,7 @@ impl ViewportResources {
             return;
         }
         let gpu = &self.gpu;
-        let caches = self.caches.get_or_insert_with(|| ResourceCaches::new(gpu, Budget::default()));
+        let caches = self.caches.get_or_insert_with(|| new_caches(gpu, self.repaint.as_ref()));
         if self.registered_draws.insert(object.draws_id) {
             for draw in object.draws.iter() {
                 draw.register(&mut caches.shaders);
@@ -878,6 +953,7 @@ mod tests {
             time,
             overlay: Default::default(),
             scene_override: None,
+            label_probe: None,
         }
     }
 

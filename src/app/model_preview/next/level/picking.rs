@@ -15,7 +15,7 @@ use super::scene_build::{InstanceOrigin, LevelScene, MeshOrigin, mesh_vertex_pos
 use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
 use crate::app::model_preview::next::editor::subjects::SubjectRef;
 use crate::app::model_preview::next::scene::Aabb;
-use crate::app::model_preview::next::scene::{DrawableTags, MaterialId};
+use crate::app::model_preview::next::scene::{DrawableTags, MaterialId, Scene};
 use crate::app::model_preview::next::scene::bounds::{max_axis_scale, transform_point};
 
 /// What is under the cursor.
@@ -82,9 +82,17 @@ fn ray_meets_sphere(o: [f32; 3], d: [f32; 3], c: [f32; 3], r: f32) -> bool {
 /// The nearest drawn triangle of `visible` (scene instance indices) along
 /// the unit ray from `origin` in `direction`.
 pub fn pick(scene: &LevelScene, visible: &[u32], origin: [f32; 3], direction: [f32; 3]) -> Option<Picked> {
+    pick_in(scene, &scene.scene, visible, origin, direction)
+}
+
+/// [`pick`] over `instances`, the scene the view draws (a live patch of
+/// `scene`'s, P3-C: moved instances, appended ones); an instance past
+/// `scene`'s origins (appended by a patch) is a layer drawable named by its
+/// pick id.
+pub fn pick_in(scene: &LevelScene, instances: &Scene, visible: &[u32], origin: [f32; 3], direction: [f32; 3]) -> Option<Picked> {
     let mut best: Option<Picked> = None;
     for &i in visible {
-        let Some(instance) = scene.scene.instances.get(i as usize) else { continue };
+        let Some(instance) = instances.instances.get(i as usize) else { continue };
         // The rig's mirrors, boxes, volumes and quads are drawn only by its
         // own stages (a mirror keeps its original's pick id); patchy fog is
         // a quad over the screen.
@@ -93,8 +101,9 @@ pub fn pick(scene: &LevelScene, visible: &[u32], origin: [f32; 3], direction: [f
         }
         // Layer drawables (objects, decals, water, decorators) are named by
         // their layer and pick id (`InstanceOrigin::Layer`).
-        let Some(&instance_origin) = scene.origins.get(i as usize) else { continue };
-        let desc = &scene.scene.meshes[instance.mesh.0 as usize].desc;
+        let instance_origin = scene.origins.get(i as usize).copied().unwrap_or(InstanceOrigin::Layer { layer: u16::MAX, pick: instance.pick });
+        let Some(mesh) = instances.meshes.get(instance.mesh.0 as usize) else { continue };
+        let desc = &mesh.desc;
         // A mesh drawn through a per-instance stream (water's shared patch)
         // holds `bc` in its vertices, not positions: not picked here.
         if desc.stream_instances().is_some() {
@@ -380,13 +389,26 @@ pub fn pick_subject(
     origin: [f32; 3],
     direction: [f32; 3],
 ) -> SubjectPick {
-    let mesh = pick(scene, visible, origin, direction);
+    pick_subject_in(scene, &scene.scene, visible, index, markers, origin, direction)
+}
+
+/// [`pick_subject`] over `instances`, the scene the view draws ([`pick_in`]).
+pub fn pick_subject_in(
+    scene: &LevelScene,
+    instances: &Scene,
+    visible: &[u32],
+    index: &PlacementIndex,
+    markers: &[AnalyticSubject],
+    origin: [f32; 3],
+    direction: [f32; 3],
+) -> SubjectPick {
+    let mesh = pick_in(scene, instances, visible, origin, direction);
     let marker = pick_analytic(markers, origin, direction);
     let at = |t: f32| std::array::from_fn(|k| origin[k] + direction[k] * t);
     match (mesh, marker) {
         (Some(hit), Some((subject, t))) if t <= hit.distance => SubjectPick::Subject { subject, point: at(t), distance: t },
         (None, Some((subject, t))) => SubjectPick::Subject { subject, point: at(t), distance: t },
-        (Some(hit), _) => match index.subject_of_hit(scene, &hit) {
+        (Some(hit), _) => match instances.instances.get(hit.instance as usize).and_then(|i| index.subject_of_pick(i.pick)) {
             Some(subject) => SubjectPick::Subject { subject, point: hit.point, distance: hit.distance },
             None => SubjectPick::Structure(hit),
         },

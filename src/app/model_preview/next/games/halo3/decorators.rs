@@ -9,10 +9,10 @@
 //! |---|---|
 //! | Shader | `render shader` 0..5 → explicit 47 `decorator_default`, 70 `no_wind`, 71 `static`, 72 `sun`, 73 `wavy`, 82 `shaded` (G table `0x180802F68`) |
 //! | State | depth written; stencil mode `decorators`: always, replace, reference 32, write mask 32; no culling if two sided, else back faces; opaque; the PS clips `alpha·fade − 0.3` |
-//! | Streams | the render model's decorator vertices with compression × 2 (the quaternion carries `√(scale/2)`); the group's instances |
+//! | Streams | the render model's decorator vertices with compression × 2 (the quaternion carries `√(scale/2)`; bound as `Position_Compression_Scale`, the macro's target: [`group_constants`]); the group's instances |
 //! | Group constants | `instance_compression_offset/scale` = the group's bounds min and scale; `instance_data.x` = subpart 0's index count |
-//! | Set constants | `LOD_constants = (0.7/(start − end), 1 − start·x)` with `start, end = f·fade`, `f = res = max(w/1280, h/720)` (MCC's `decorator_res_scaled`); `wave_flow`; PS `contrast` |
-//! | Cull | a group past `(1 − early cull)(end + radius)` from the eye, or outside the visible region |
+//! | Set constants | `LOD_constants = (0.7/(start − end), 1 − start·x)` with `start, end = S·fade`, `S = T / fov · res` ([`decorator_distance_scale`]): `T` the throttle's `decorator fade dist scale` after MCC's video setting (tags 1, × 3 twice clamped to 8 at the default and highest setting: 8), `fov` the camera's `rasterizer_camera_get_fov_scale` (0.785 · observer hfov / 70°), `res = max(w/1280, h/720)` (MCC's `decorator_res_scaled`); `wave_flow`; PS `contrast` |
+//! | Cull | a group whose sphere centre is past `(1 − early cull)(S·end + radius)` from the eye, or outside the visible region |
 //! | Sun | per cluster, its sky's sun (`sun_direction`, `sun_color`) |
 //!
 //! # Drawn here as
@@ -39,6 +39,23 @@
 //! with; the decal stages keep reference 0 and test "bit 32 clear"
 //! (`decals.rs`). Each group's block is written per draw from the draw's
 //! view (`transparents::ExplicitMaterial`).
+//!
+//! # Wind
+//!
+//! `render_decorators` (Ares `0x1806901A0`) takes the wind of the camera's
+//! BSP (`get_wind_definition`: the scenario's `structure bsps[i].wind`, the
+//! globals' `default wind settings` only outside every BSP; a BSP without
+//! one updates nothing, so the constants hold, zero from the start), steps
+//! it by the frame time (`s_wind_definition::update`, MCC `0x1806008F8`,
+//! [`WindRule::Halo3`](crate::app::model_preview::next::games::halo4::decorators::WindRule):
+//! the scroll moves along the wind, `dt` unclamped) and binds `wind_data`,
+//! `wind_data2` and the gust noise (else `rasterizer_globals` default
+//! bitmap 10) for every set (`setup_wind_constants`). Here the step follows
+//! the scene clock, which Animate off holds; `wind_data2.w` (the wind's
+//! time) is also what `decorator_wavy` waves by, so without a wind those
+//! stand still too, as in the game. The decorator shaders read no other
+//! wind: game-simulated disturbances (vehicles, explosions) do not reach
+//! decorators and are not modelled.
 
 use std::sync::Arc;
 
@@ -46,6 +63,7 @@ use blam_sim::decorators::decorator_bake::{BspDecorators, DecoratorBakeInputs, D
 use blam_sim::tag_files::{TagProvider, TagRef};
 use blam_tags::render_model::{DecoratorSubpartGeometry, extract_decorator_subparts};
 
+use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::gpu::pipeline::{CullKey, StencilKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState};
 use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
@@ -59,6 +77,7 @@ use crate::app::model_preview::next::scene::{
 use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageDesc, StageKind};
 
 use super::level_frame::Halo3LevelState;
+use crate::app::model_preview::next::games::halo4::decorators::H4DecoratorWind;
 use super::shaders::{Halo3Decorator, Halo3Explicit, Halo3Shaders};
 use super::transparents::{ExplicitMaterial, FrameSlot, Layer, LayerMaterials, LayerOutput, LayerStage, LayerTargets, attribute, pick_kind, push_f32s};
 
@@ -77,6 +96,18 @@ pub const DECORATOR_VERTEX_BYTES: u32 = 56;
 /// words' values; module docs), quaternion `TEXCOORD2` and colour
 /// `TEXCOORD3`.
 pub fn decorator_layout() -> VertexLayout {
+    decorator_layout_for(false)
+}
+
+/// [`decorator_layout`] for Halo 3 or, `odst`, ODST: ODST packs the
+/// quaternion as signed bytes (`decorator_runtime_placement_pack`
+/// `0x140502CA0`, `c·√s·127/√2`) and declares `TEXCOORD2` as
+/// `DXGI_FORMAT_R8G8B8A8_SNORM` (31; `atlas_tag_test`'s decorator instance
+/// elements at `0x14196B4E0`: `TEXCOORD1` R16G16B16A16_UINT, `TEXCOORD2`
+/// R8G8B8A8_SNORM, `TEXCOORD3` R8G8B8A8_UNORM), so the shader's quaternion
+/// carries `√(s/2)`. Read as unsigned bytes, every negative component
+/// became a large positive one: decorators spun and grew.
+pub fn decorator_layout_for(odst: bool) -> VertexLayout {
     VertexLayout {
         stride: DECORATOR_VERTEX_BYTES,
         attributes: vec![
@@ -84,7 +115,7 @@ pub fn decorator_layout() -> VertexLayout {
             attribute("TEXCOORD0", VertexFormat::Float32x2, 12),
             attribute("NORMAL0", VertexFormat::Float32x3, 20),
             attribute("TEXCOORD1", VertexFormat::Float32x4, 32),
-            attribute("TEXCOORD2", VertexFormat::Unorm8x4, 48),
+            attribute("TEXCOORD2", if odst { VertexFormat::Snorm8x4 } else { VertexFormat::Unorm8x4 }, 48),
             attribute("TEXCOORD3", VertexFormat::Unorm8x4, 52),
         ],
     }
@@ -152,13 +183,106 @@ fn set_model(p: &mut dyn TagProvider, set: &DecoratorSetInput, warnings: &mut Ve
     Some(DecoratorSetModel { geometry, texture, wave, contrast, translucency })
 }
 
-/// `LOD_constants` for fades `start`/`end` at `size` pixels (MCC scales
-/// both by `max(w/1280, h/720)`).
-pub fn lod_constants(start_fade: f32, end_fade: f32, size: [u32; 2]) -> [f32; 4] {
-    let res = (size[0] as f32 / 1280.0).max(size[1] as f32 / 720.0);
-    let (start, end) = (res * start_fade, res * end_fade);
+/// The throttle's `decorator fade dist scale` as the tags give it: element
+/// 0 (one player) of the scenario's `performance throttles`, else of
+/// `globals\default.performance_throttles` (`update_current_performance_throttles`).
+/// It is 1 in every Halo 3 MCC throttle tag (the kit's 22, checked).
+pub const DECORATOR_TAG_THROTTLE: f32 = 1.0;
+
+/// MCC's video quality setting that scales the decorator throttle (the
+/// second byte of the settings word at `0x182D3A24C`; it also scales the
+/// instance and object fades and the object LOD). 2, MCC's default
+/// (`sub_180006BB0` writes `0x02020202`) and its highest.
+pub const MCC_DECORATOR_QUALITY: u8 = 2;
+
+/// The current throttle's `decorator_fade_distance_scale` after MCC's
+/// `performance_throttles_apply_video_settings_mcc` (`0x1800D864A`):
+/// `f` = 0.5, 1 or 3 for setting 0, 1 or 2, applied twice, each time
+/// clamped to [0, 8]. The tags' 1 at setting 2 is 8.
+pub fn mcc_decorator_throttle(tag: f32, setting: u8) -> f32 {
+    let f = match setting {
+        0 => 0.5,
+        2 => 3.0,
+        _ => 1.0,
+    };
+    let once = (tag * f).max(0.0).min(8.0);
+    (once * f).max(0.0).min(8.0)
+}
+
+/// The camera's `k_single_wide_fov_scale`: the rendered vertical field of
+/// view and the camera's `field_of_view_scale` are the observer's times
+/// this (MCC `0x1802A628C`, Ares `render_cameras.cpp:152`).
+pub const SINGLE_WIDE_FOV_SCALE: f32 = 0.785;
+
+/// `rasterizer_camera_get_fov_scale` (MCC `0x180279E8C`) for a whole-screen
+/// view: `field_of_view_scale = 0.785 · observer hfov / 70°`
+/// (`observer_result_compute_parameters`, MCC `0x1801815F4`), the
+/// observer's vertical field of view being the view's over 0.785 and its
+/// horizontal one that at the view's aspect; at least 0.001.
+pub fn camera_fov_scale(view: &View) -> f32 {
+    let (px, py) = (view.projection[0][0].abs(), view.projection[1][1].abs());
+    if !(px > 0.0 && py > 0.0) {
+        return 1.0;
+    }
+    let observer_vfov = (2.0 * (1.0 / py).atan() / SINGLE_WIDE_FOV_SCALE).min(std::f32::consts::PI - 1e-3);
+    let observer_hfov = 2.0 * ((observer_vfov * 0.5).tan() * (py / px)).atan();
+    (SINGLE_WIDE_FOV_SCALE * observer_hfov / (70f32).to_radians()).max(0.001)
+}
+
+/// What `render_decorators` (MCC `0x18027F8B4`) multiplies a set's start
+/// and end fade by for `view`: the throttle over the camera's fov scale,
+/// times MCC's resolution scale `max(w/1280, h/720)` (`decorator_res_scaled`).
+pub fn decorator_distance_scale(view: &View) -> f32 {
+    let res = (view.size[0] as f32 / 1280.0).max(view.size[1] as f32 / 720.0);
+    mcc_decorator_throttle(DECORATOR_TAG_THROTTLE, MCC_DECORATOR_QUALITY) / camera_fov_scale(view) * res
+}
+
+/// The distance from the eye past which `render_decorators` skips a group
+/// whose sphere has `radius`: `(1 − early cull)(scaled end + radius)`.
+pub fn decorator_cull_distance(view: &View, end_fade: f32, radius: f32, early_cull: f32) -> f32 {
+    (1.0 - early_cull) * (decorator_distance_scale(view) * end_fade + radius)
+}
+
+/// `LOD_constants` for fades `start`/`end` scaled by `scale`
+/// ([`decorator_distance_scale`]): `(0.7/(start − end), 1 − start·x)`.
+pub fn lod_constants(start_fade: f32, end_fade: f32, scale: f32) -> [f32; 4] {
+    let (start, end) = (scale * start_fade, scale * end_fade);
     let x = 0.7 / (start - end).min(-1e-4);
     [x, 1.0 - start * x, 0.0, 0.0]
+}
+
+/// A group's constants by the names of the translated decorator block's
+/// members. `decorators.hlsl` names three through macros
+/// (`#define vertex_compression_scale Position_Compression_Scale`,
+/// `vertex_compression_offset` → `Position_Compression_Offset`,
+/// `texture_compression` → `UV_Compression_Scale_Offset`), so the block
+/// carries the macros' targets: a value held under the macro name binds
+/// nothing, and the level's default `Position_Compression_Scale` (1) drew
+/// every decorator at half its size (the quaternion carries `√(scale/2)`,
+/// "max scale of 2.0 is built into vertex compression"), a rope coil a
+/// thin trace sunk into the floor it lies on.
+pub fn group_constants(group: &DecoratorGroup, index_count: f32, model: &DecoratorSetModel, sun: ([f32; 3], [f32; 3])) -> Vec<(&'static str, Vec<f32>)> {
+    let [ox, oy, oz] = group.bounds_min;
+    let [sx, sy, sz] = group.bounds_scale;
+    let (sun_direction, sun_color) = sun;
+    vec![
+        ("instance_compression_offset", vec![ox, oy, oz, 0.0]),
+        ("instance_compression_scale", vec![sx, sy, sz, 0.0]),
+        ("instance_data", vec![index_count, 0.0, 0.0, 0.0]),
+        ("translucency", model.translucency.to_vec()),
+        ("wave_flow", model.wave.to_vec()),
+        ("contrast", vec![model.contrast[0], model.contrast[1], 0.0]),
+        ("sun_direction", sun_direction.to_vec()),
+        ("sun_color", sun_color.to_vec()),
+        ("Position_Compression_Scale", vec![2.0, 2.0, 2.0, 0.0]),
+        ("Position_Compression_Offset", vec![0.0; 4]),
+        ("UV_Compression_Scale_Offset", vec![1.0, 1.0, 0.0, 0.0]),
+        // `v_simple_light_count` and `v_simple_lights`: the view's simple
+        // lights, per draw (`halo3_global`; `render_albedo` submits the
+        // view's draw list before `render_decorators`).
+        // `wind_data`, `wind_data2`: the level's wind, per draw
+        // (`ExplicitMaterial::wind`, module doc "Wind").
+    ]
 }
 
 /// A group's vertices: every instance's mesh triangles, each vertex with the
@@ -250,9 +374,11 @@ pub fn halo3_decorators_layer(
     targets: &LayerTargets,
     level: &Option<Arc<Halo3LevelState>>,
     sun: &dyn Fn(u8, u16) -> Option<([f32; 3], [f32; 3])>,
+    odst: bool,
+    wind: Option<Arc<H4DecoratorWind>>,
 ) -> Layer {
     let mut scene = Scene::default();
-    let decorators = halo3_decorators(&mut scene, groups, inputs, models, shaders, materials, targets, level, sun);
+    let decorators = halo3_decorators(&mut scene, groups, inputs, models, shaders, materials, targets, level, sun, odst, wind);
     let stages = decorators.templates.iter().flat_map(|t| t.stages.iter().cloned()).collect();
     Layer::from_output("halo3 decorators", scene, decorators.output, stages)
 }
@@ -270,9 +396,11 @@ pub fn halo3_decorators(
     targets: &LayerTargets,
     level: &Option<Arc<Halo3LevelState>>,
     sun: &dyn Fn(u8, u16) -> Option<([f32; 3], [f32; 3])>,
+    odst: bool,
+    wind: Option<Arc<H4DecoratorWind>>,
 ) -> DecoratorLayer {
     let mut layer = DecoratorLayer { output: LayerOutput::default(), templates: Vec::new() };
-    let layout = decorator_layout();
+    let layout = decorator_layout_for(odst);
     let layout_id = layout.id();
     // Per scenario set: its template material (or why there is none).
     let mut templates: Vec<Option<Option<Arc<ExplicitMaterial>>>> = vec![None; inputs.sets.len()];
@@ -304,6 +432,7 @@ pub fn halo3_decorators(
                                 })
                                 .collect();
                             material.globals.clone_from(level);
+                            material.wind.clone_from(&wind);
                             let material = Arc::new(material);
                             layer.templates.push(material.clone());
                             Some(material)
@@ -327,26 +456,10 @@ pub fn halo3_decorators(
                 material.lod = Some((definition.start_fade, definition.end_fade));
                 let material = Arc::new(material);
                 let n = model.geometry.subpart_indices.first().map_or(0, Vec::len) as f32;
-                let [ox, oy, oz] = group.bounds_min;
-                let [sx, sy, sz] = group.bounds_scale;
-                let (sun_direction, sun_color) = sun(*bsp_index, cluster as u16).unwrap_or(([0.0, 0.0, 1.0], [0.0; 3]));
-                material.set_values(&[
-                    ("instance_compression_offset", &[ox, oy, oz, 0.0]),
-                    ("instance_compression_scale", &[sx, sy, sz, 0.0]),
-                    ("instance_data", &[n, 0.0, 0.0, 0.0]),
-                    ("translucency", &model.translucency),
-                    ("wave_flow", &model.wave),
-                    ("contrast", &[model.contrast[0], model.contrast[1], 0.0]),
-                    ("sun_direction", &sun_direction),
-                    ("sun_color", &sun_color),
-                    ("vertex_compression_scale", &[2.0, 2.0, 2.0, 0.0]),
-                    ("vertex_compression_offset", &[0.0; 4]),
-                    ("texture_compression", &[1.0, 1.0, 0.0, 0.0]),
-                    ("v_simple_light_count", &[0.0, 0.0, 5.0, 0.0]),
-                    // No wind tag is read: no bend (`wind_data2.w`, the
-                    // time, is the draw's).
-                    ("wind_data", &[0.0, 0.0, 1.0, 0.0]),
-                ]);
+                let sun = sun(*bsp_index, cluster as u16).unwrap_or(([0.0, 0.0, 1.0], [0.0; 3]));
+                let values = group_constants(group, n, model, sun);
+                let values: Vec<(&str, &[f32])> = values.iter().map(|(name, value)| (*name, value.as_slice())).collect();
+                material.set_values(&values);
                 let material_id = MaterialId(scene.materials.len() as u32);
                 scene.materials.push(MaterialEntry { passes: material });
                 let count = (bytes.len() / DECORATOR_VERTEX_BYTES as usize) as u32;
@@ -364,14 +477,14 @@ pub fn halo3_decorators(
                         bounds: Aabb { min: [c[0] - r, c[1] - r, c[2] - r], max: [c[0] + r, c[1] + r, c[2] + r] },
                     },
                 });
-                // Culled past `(1 − early cull)(end + radius)` (at 1280×720).
-                let cull = ((1.0 - definition.early_cull) * (definition.end_fade + r)).max(1e-3);
+                // Culled past `(1 − early cull)(scaled end + radius)`, per view.
+                let cull = DistanceFade::Halo3Decorator { end: definition.end_fade, radius: r, early_cull: definition.early_cull };
                 scene.instances.push(Instance {
                     mesh,
                     transform: IDENTITY_TRANSFORM,
                     lighting: InstanceLighting::None,
                     cubemap: None,
-                    fade: FadeRange { distance: Some(DistanceFade::Linear { begin: cull - 1e-3, disappear: cull }), ..FadeRange::default() },
+                    fade: FadeRange { distance: Some(cull), ..FadeRange::default() },
                     cluster: Some((*bsp_index, cluster as u16)),
                     tags: DrawableTags::DECORATOR,
                     pick: PickId::new(pick_kind::DECORATOR, layer.output.instances as u32),
@@ -468,6 +581,43 @@ mod tests {
         assert!(expand_group(&short, &buffer, &geometry()).is_none(), "an instance past the buffer");
     }
 
+    /// ODST's quaternion bytes are signed (`odst_encode_instance`, the
+    /// game's `0x140502CA0`) and its declaration reads them `SNORM`: read
+    /// so, an instance at scale 1.5 turned by a quaternion with negative
+    /// components gives back `|q|² = s/2` and its rotation's signs. The
+    /// control: the same bytes through Halo 3's `UNORM` reading (what ODST
+    /// drew with before) turn the negative component positive.
+    #[test]
+    fn odst_reads_its_signed_quaternion_bytes() {
+        use blam_sim::decorators::decorator_build_odst::odst_encode_instance;
+        use blam_tags::math::RealQuaternion;
+        let odst = decorator_layout_for(true);
+        let halo3 = decorator_layout_for(false);
+        let format = |l: &VertexLayout| l.attributes.iter().find(|a| a.offset == 48).unwrap().format;
+        assert_eq!(format(&odst), VertexFormat::Snorm8x4);
+        assert_eq!(format(&halo3), VertexFormat::Unorm8x4, "Halo 3 keeps its reading");
+        assert_eq!(odst.stride, halo3.stride);
+        // A turn of −100° about (−0.6, 0.0, 0.8), w > 0.
+        let (h, axis) = ((-100.0f32).to_radians() / 2.0, [-0.6f32, 0.0, 0.8]);
+        let q = RealQuaternion { i: axis[0] * h.sin(), j: axis[1] * h.sin(), k: axis[2] * h.sin(), w: h.cos() };
+        let scale = 1.5;
+        let bytes = odst_encode_instance([0.0; 3], [0.0; 3], [1.0; 3], 0, 0, q, scale, [1.0; 3], 0);
+        // wgpu's Snorm8: max(b / 127, −1); Unorm8: b / 255.
+        let snorm: Vec<f32> = bytes[8..12].iter().map(|&b| (f32::from(b as i8) / 127.0).max(-1.0)).collect();
+        let unorm: Vec<f32> = bytes[8..12].iter().map(|&b| f32::from(b) / 255.0).collect();
+        let norm2 = |v: &[f32]| v.iter().map(|c| c * c).sum::<f32>();
+        let want = [q.i, q.j, q.k, q.w].map(|c| c * (scale / 2.0f32).sqrt());
+        assert!((norm2(&snorm) - scale / 2.0).abs() < 0.03, "|q|² = s/2: {snorm:?}");
+        for (got, want) in snorm.iter().zip(want) {
+            assert!((got - want).abs() < 0.03, "{snorm:?} vs {want:?}");
+        }
+        // The control: the unsigned reading loses the negative component
+        // (k ≈ −0.61 reads ≈ +0.74), so the rotation is another one.
+        assert!(want.iter().any(|&c| c < -0.3), "the case has a negative component: {want:?}");
+        let worst = unorm.iter().zip(want).map(|(u, w)| (u - w).abs()).fold(0.0f32, f32::max);
+        assert!(worst > 0.5, "the control: the unsigned reading is not the rotation: {unorm:?} vs {want:?}");
+    }
+
     #[test]
     fn the_layout_reads_the_instance_as_the_pc_shader_does() {
         let layout = decorator_layout();
@@ -540,14 +690,113 @@ mod tests {
         assert!(all_lit * 10 >= all * 9, "decorators decode black: {all_lit} of {all} lit");
     }
 
+    /// Every decorator shader's block names the vertex decompression by
+    /// the macros' targets (`Position_Compression_Scale`, ...), and the
+    /// group's constants hold them there: the × 2 the quaternion's
+    /// `√(scale/2)` needs reaches the shader, so a decorator draws at its
+    /// placement's scale (cyberdyne's rope coils had drawn at half size,
+    /// sunk into the floor). The control: the macro names the constants
+    /// were held under before are members of no decorator block, so values
+    /// held there bind nothing.
+    #[test]
+    fn decorator_constants_bind_the_blocks_members() {
+        use super::super::shaders::Halo3Explicit;
+        use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
+        use crate::core::game::GameId;
+        let Some(root) = kit_root(GameId::Halo3) else {
+            return;
+        };
+        let source = kit_source_at(&root, GameId::Halo3);
+        let mut shaders = Halo3Shaders::new(&source);
+        let model = DecoratorSetModel {
+            geometry: DecoratorSubpartGeometry { vertices: Vec::new(), subpart_indices: Vec::new() },
+            texture: None,
+            wave: [0.0; 4],
+            contrast: [0.0; 2],
+            translucency: [0.0; 4],
+        };
+        let values = group_constants(&DecoratorGroup::default(), 3.0, &model, ([0.0, 0.0, 1.0], [1.0; 3]));
+        let value = |name: &str| values.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone());
+        let variants = [Halo3Decorator::Default, Halo3Decorator::NoWind, Halo3Decorator::Static, Halo3Decorator::Sun, Halo3Decorator::Wavy, Halo3Decorator::Shaded];
+        let mut bound: Vec<&str> = Vec::new();
+        for variant in variants {
+            let pass = shaders.explicit(Halo3Explicit::Decorator(variant), &[]).unwrap_or_else(|error| panic!("{variant:?}: {error}"));
+            let interface = pass.interface.as_deref().expect("an interface");
+            let members: Vec<&str> = interface.block.iter().flat_map(|b| b.members.iter().map(|m| m.name.as_str())).collect();
+            eprintln!("NOTE {variant:?}: members {members:?}");
+            for name in ["Position_Compression_Scale", "Position_Compression_Offset"] {
+                assert!(members.contains(&name), "{variant:?}: {name} not in {members:?}");
+            }
+            for macro_name in ["vertex_compression_scale", "vertex_compression_offset", "texture_compression"] {
+                assert!(!members.contains(&macro_name), "the control: {variant:?}'s block has the macro name {macro_name}");
+            }
+            bound.extend(values.iter().map(|(n, _)| *n).filter(|n| members.contains(n)));
+        }
+        let unbound: Vec<&str> = values.iter().map(|(n, _)| *n).filter(|n| !bound.contains(n)).collect();
+        // `instance_data` feeds only the Xenon vertex fetch (`#ifndef pc`).
+        eprintln!("NOTE group constants in no decorator block: {unbound:?}");
+        for name in ["Position_Compression_Scale", "Position_Compression_Offset", "instance_compression_offset", "instance_compression_scale"] {
+            assert!(bound.contains(&name), "{name} binds in no decorator block");
+        }
+        assert_eq!(value("Position_Compression_Scale"), Some(vec![2.0, 2.0, 2.0, 0.0]), "the × 2 of the quaternion's √(scale/2)");
+        assert!(value("vertex_compression_scale").is_none(), "held under the macro's name, it binds nothing");
+    }
+
+    /// A view whose observer (the game's camera before the 0.785) has a
+    /// 70° horizontal field of view, at `size`.
+    fn observer_70(size: [u32; 2]) -> View {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        let aspect = size[0] as f32 / size[1] as f32;
+        let observer_vfov = 2.0 * ((35f32).to_radians().tan() / aspect).atan();
+        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: observer_vfov * SINGLE_WIDE_FOV_SCALE, speed: 1.0 };
+        camera.view(size)
+    }
+
+    /// MCC draws a set's fades scaled by its video setting's throttle (8 at
+    /// the default), over the camera's fov scale and times the resolution
+    /// scale, and culls a block by the same scaled end. Valhalla's wild
+    /// grass (start 7, end 12, no early cull) in a block of radius 5 at
+    /// 100 wu draws; it had been culled at 17 wu, the tag's end plus the
+    /// radius, unscaled (the control).
+    #[test]
+    fn decorator_distances_follow_mccs_scale() {
+        use crate::app::model_preview::next::scene::bounds::BoundingSphere;
+        assert_eq!(mcc_decorator_throttle(1.0, 2), 8.0, "3 · 3 clamped to 8");
+        assert_eq!(mcc_decorator_throttle(1.0, 1), 1.0, "the control: setting 1 keeps the tag's");
+        assert_eq!(mcc_decorator_throttle(1.0, 0), 0.25);
+        assert_eq!(mcc_decorator_throttle(0.5, 2), 4.5);
+        let view = observer_70([1280, 720]);
+        assert!((camera_fov_scale(&view) - 0.785).abs() < 1e-4, "{}", camera_fov_scale(&view));
+        let wide = observer_70([1920, 1080]);
+        assert!((camera_fov_scale(&wide) - 0.785).abs() < 1e-4, "the fov scale is the observer's, not the size's");
+        let s = decorator_distance_scale(&view);
+        assert!((s - 8.0 / 0.785).abs() < 1e-3, "{s}");
+        assert!((decorator_distance_scale(&wide) - 1.5 * s).abs() < 1e-3, "× 1.5 at 1080p");
+        // The alpha reaches the clip's 0.3 at the scaled end.
+        let lod = lod_constants(7.0, 12.0, s);
+        let alpha = |d: f32| (d * lod[0] + lod[1]).clamp(0.0, 1.0);
+        assert!((alpha(7.0 * s) - 1.0).abs() < 1e-5);
+        assert!((alpha(12.0 * s) - 0.3).abs() < 1e-5);
+        // The block's cull.
+        let block = |d: f32| BoundingSphere { center: [d, 0.0, 0.0], radius: 5.0 };
+        let fade = FadeRange { distance: Some(DistanceFade::Halo3Decorator { end: 12.0, radius: 5.0, early_cull: 0.0 }), ..FadeRange::default() };
+        let cull = 12.0 * s + 5.0;
+        assert_eq!(fade.alpha(&view, &block(100.0)), 1.0, "drawn at 100 wu");
+        assert_eq!(fade.alpha(&view, &block(cull - 0.1)), 1.0);
+        assert_eq!(fade.alpha(&view, &block(cull + 0.1)), 0.0, "culled past (S·end + r)");
+        let early = FadeRange { distance: Some(DistanceFade::Halo3Decorator { end: 12.0, radius: 5.0, early_cull: 0.5 }), ..FadeRange::default() };
+        assert_eq!(early.alpha(&view, &block(0.5 * cull + 0.1)), 0.0, "early cull halves it");
+        let unscaled = FadeRange { distance: Some(DistanceFade::Linear { begin: 17.0 - 1e-3, disappear: 17.0 }), ..FadeRange::default() };
+        assert_eq!(unscaled.alpha(&view, &block(100.0)), 0.0, "the control: the old cull dropped it");
+    }
+
     #[test]
     fn lod_constants_fade_from_start_to_end() {
-        let lod = lod_constants(12.0, 14.0, [1280, 720]);
+        let lod = lod_constants(12.0, 14.0, 1.0);
         let alpha = |d: f32| (d * lod[0] + lod[1]).clamp(0.0, 1.0);
         assert!((alpha(12.0) - 1.0).abs() < 1e-5);
         assert!((alpha(14.0) - 0.3).abs() < 1e-5, "the alpha test threshold at the end fade");
-        // At 1080p MCC scales the fades by 1.5.
-        let hd = lod_constants(12.0, 14.0, [1920, 1080]);
+        let hd = lod_constants(12.0, 14.0, 1.5);
         assert!(((18.0 * hd[0] + hd[1]) - 1.0).abs() < 1e-5);
         assert!(((21.0 * hd[0] + hd[1]) - 0.3).abs() < 1e-5);
         assert_eq!(decorator_shader(3), Halo3Decorator::Sun);
@@ -556,5 +805,41 @@ mod tests {
         assert!(state.depth_write && state.cull == CullKey::NONE);
         assert_eq!(state.stencil.state().write_mask, 32);
         assert_eq!(decorator_state(false).cull, CullKey::BACK);
+    }
+
+    /// Riverworld's decorators sway in its wind on the scene clock (Halo 3's
+    /// rule, module doc "Wind"); controls in
+    /// [`wind_moves_decorators`](crate::app::model_preview::next::games::halo4::decorators::wind_moves_decorators).
+    /// Every decorator shader's block carries `wind_data` and `wind_data2`
+    /// and the wind shaders sample `wind_texture`, so what the material
+    /// writes reaches them.
+    #[test]
+    fn halo3_decorators_sway_in_the_levels_wind() {
+        use crate::app::model_preview::next::games::halo4::decorators::{WindRule, wind_moves_decorators};
+        use crate::core::game::GameId;
+        if wind_moves_decorators(GameId::Halo3, "levels\\multi\\riverworld\\riverworld", WindRule::Halo3).is_none() {
+            return;
+        }
+        use super::super::shaders::Halo3Explicit;
+        use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
+        let Some(root) = kit_root(GameId::Halo3) else { return };
+        let mut shaders = Halo3Shaders::new(&kit_source_at(&root, GameId::Halo3));
+        for variant in [Halo3Decorator::Default, Halo3Decorator::Wavy] {
+            let pass = shaders.explicit(Halo3Explicit::Decorator(variant), &[]).unwrap_or_else(|error| panic!("{variant:?}: {error}"));
+            let interface = pass.interface.as_deref().expect("an interface");
+            let members: Vec<&str> = interface.block.iter().flat_map(|b| b.members.iter().map(|m| m.name.as_str())).collect();
+            assert!(members.contains(&"wind_data2"), "{variant:?}: {members:?}");
+            if variant == Halo3Decorator::Default {
+                assert!(members.contains(&"wind_data"), "{variant:?}: {members:?}");
+                assert!(interface.textures.iter().any(|t| t.name.contains("wind_texture")), "{variant:?} samples the gust noise");
+            }
+        }
+    }
+
+    /// ODST's hub decorators sway in its wind, by Halo 3's rule.
+    #[test]
+    fn odst_decorators_sway_in_the_levels_wind() {
+        use crate::app::model_preview::next::games::halo4::decorators::{WindRule, wind_moves_decorators};
+        let _ = wind_moves_decorators(crate::core::game::GameId::Halo3Odst, "levels\\atlas\\h100\\h100", WindRule::Halo3);
     }
 }

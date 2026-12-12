@@ -17,7 +17,11 @@
 //!   Each is read as the GL preview reads an attached effect, on the game's
 //!   stand-in object (`effects::weather::stand_in_object`) whose one
 //!   attachment is the effect, every location at the flag along the flag's
-//!   axes ([`flag_markers`]), placed by [`flag_transform`].
+//!   axes ([`flag_markers`]), placed by [`flag_transform`]. The spawn hands
+//!   `effect_new_unattached_from_markers` one effect vector (named 355) at
+//!   the flag, and `effect_build_locations` (X 0x82F0F9D0) puts every
+//!   location whose name no vector carries (`gravity` and `up` included) on
+//!   that vector (`find_string_id_from_effect_vector_list` X 0x82F0BD90).
 //! - **Object attachments.** Every created object's effect attachments
 //!   that start at rest (`attachments_new` X 0x84A4DC88 runs for every
 //!   object, and `attachments_update` X 0x84A4E458 starts an effect while
@@ -40,8 +44,7 @@
 //! structure (a flag's effect has no ground, scenery the GL preview's); the
 //! particle stage draws before the sorted transparents, not among them (one
 //! stage draws one entry); flags whose BSP activates later (a zone switch)
-//! are not started; a `gravity` or `up` location keeps the world's direction
-//! whatever the flag's facing `[inferred from the names]`.
+//! are not started.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -49,10 +52,9 @@ use std::sync::Arc;
 
 use blam_sim::geometry::geometry_sampling::Sh9Light;
 use blam_sim::geometry::lightprobe_definitions::Sh9Rgb;
-use blam_sim::render::render_objects_static_lighting::{euler_basis, ravi_constants};
+use blam_sim::render::render_objects_static_lighting::ravi_constants;
 use blam_sim::scenario::scenario_level_assembly_halo4::{Halo4AttachedAtFlag, Halo4LevelAssembly};
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_tags::math::RealEulerAngles3d;
 
 use crate::app::model_preview::common::fields::elements;
 use crate::app::model_preview::common::marker::MarkerFrame;
@@ -70,7 +72,7 @@ use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 use crate::app::model_preview::next::games::halo3::objects::frame;
 use crate::app::model_preview::next::games::halo4::materials::H4LevelGlobals;
 use crate::app::model_preview::next::games::halo4::shaders::H4Shaders;
-use crate::app::model_preview::next::scene::bounds::normalize;
+use crate::app::model_preview::next::scene::bounds::cross;
 use crate::app::model_preview::next::scene::{Scene, VisibleSet};
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{StageDesc, StageView};
@@ -88,17 +90,29 @@ pub const FLAG_LOAD_BASE: u64 = 1 << 32;
 
 const IDENTITY_AXES: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+/// The forward and up `EffectsSpawnScenarioEffects` hands its effect
+/// vector from a flag's facing (yaw, pitch, roll):
+/// `Vectors3dFromEulerAngles3dYPR` (X 0x829F8A40, M 0x1400A8660). The
+/// facing comes from the marker's quaternion (`quaternion_to_euler`), whose
+/// roll sits a quarter turn off the quaternion's own up: this "up" is the
+/// quaternion's left, and the game keeps it.
+pub fn flag_vectors(facing: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let [yaw, pitch, roll] = facing;
+    let (sy, cy) = yaw.sin_cos();
+    let (sp, cp) = pitch.sin_cos();
+    let (sr, cr) = roll.sin_cos();
+    let forward = [cp * cy, cp * sy, sp];
+    let up = [-sr * cy * sp - cr * sy, -sr * sy * sp + cr * cy, sr * cp];
+    (forward, up)
 }
 
-/// A flag's frame: forward, left and up from its facing (yaw, pitch, roll;
-/// the placements' `euler_basis`, H3 G `0x1800A1540`) at its position,
-/// scale 1 [the flag-to-matrix call inside `effect_new_unattached_from_
-/// markers` is not read: the placements' convention].
+/// A flag's frame at its position, scale 1: the effect vector's forward and
+/// up ([`flag_vectors`]) through `matrix4x3_from_point_and_vectors`, as
+/// `effect_marker_list_get_marker` (X 0x82F10CD0) builds each location's
+/// matrix (left = up × forward).
 pub fn flag_transform(position: [f32; 3], facing: [f32; 3]) -> [f32; 12] {
-    let [yaw, pitch, roll] = facing;
-    frame(euler_basis(RealEulerAngles3d { yaw, pitch, roll }), position, 1.0)
+    let (forward, up) = flag_vectors(facing);
+    frame([forward, cross(up, forward), up], position, 1.0)
 }
 
 /// The flagged effects `EffectsSpawnScenarioEffects` creates, in list
@@ -119,35 +133,18 @@ pub fn spawned_flag_effects(effects: &[Halo4AttachedAtFlag]) -> Vec<&Halo4Attach
     spawned
 }
 
-/// `build_common_effect_vectors`' named directions in the world (forward,
-/// left, up), as the GL preview's `effect_vector` lays them: `gravity` looks
-/// down, `up` up; `None` for any other name.
-pub fn named_direction(name: &str) -> Option<[[f32; 3]; 3]> {
-    if name.eq_ignore_ascii_case("gravity") {
-        Some([[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]])
-    } else if name.eq_ignore_ascii_case("up") {
-        Some([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]])
-    } else {
-        None
-    }
-}
-
-/// The markers an effect started at a flag locates at, in the flag's space
-/// (`transform` its frame): every location name in `names` at the flag's
-/// origin along the flag's own axes; a named direction keeps its world
-/// direction, carried into the flag's space (so the set's turn gives it
-/// back).
-pub fn flag_markers(names: &[String], transform: &[f32; 12]) -> Vec<RenderModelPreviewMarker> {
-    let axis = |c: usize| normalize([transform[c * 3], transform[c * 3 + 1], transform[c * 3 + 2]]);
-    let (x, y, z) = (axis(0), axis(1), axis(2));
-    let to_local = |v: [f32; 3]| [dot(x, v), dot(y, v), dot(z, v)];
+/// The markers an effect started at a flag locates at, in the flag's space:
+/// every location name in `names` at the flag's origin along the flag's own
+/// axes. The spawn's one effect vector is the flag, so no name (`gravity`
+/// and `up` included) finds another (module doc).
+pub fn flag_markers(names: &[String]) -> Vec<RenderModelPreviewMarker> {
     names
         .iter()
         .map(|name| RenderModelPreviewMarker {
             name: name.clone(),
             node_index: 0,
             position: [0.0; 3],
-            axes: named_direction(name).map_or(IDENTITY_AXES, |world| world.map(to_local)),
+            axes: IDENTITY_AXES,
             scale: 1.0,
             only_under: None,
         })
@@ -160,12 +157,12 @@ pub fn scenery_lighting(sh: &[[f32; 9]; 3]) -> [[f32; 4]; 10] {
     ravi_constants(&Sh9Light { sh: Sh9Rgb(*sh), ..Sh9Light::default() }, 1.0)
 }
 
-/// Particle systems read once per (effect path, facing): the systems, or
-/// why the effect has none.
-type SystemsByEffect = HashMap<(String, Option<[u32; 3]>), Result<Vec<Arc<ParticleSystem>>, String>>;
+/// Particle systems read once per effect path: the systems, or why the
+/// effect has none.
+type SystemsByEffect = HashMap<String, Result<Vec<Arc<ParticleSystem>>, String>>;
 
 /// Reads flagged effects' systems, each effect's locations and systems
-/// once (an effect with a named direction once per facing).
+/// once.
 pub struct FlagEffectReader<'a> {
     reader: TagReader,
     definitions: &'a Path,
@@ -205,12 +202,11 @@ impl<'a> FlagEffectReader<'a> {
         let path = flag.tag.path.as_str();
         let transform = flag_transform(flag.position, flag.facing);
         let names = self.location_names(path)?;
-        let turned = names.iter().any(|name| named_direction(name).is_some());
-        let key = (path.to_ascii_lowercase(), turned.then(|| flag.facing.map(f32::to_bits)));
+        let key = path.to_ascii_lowercase();
         let systems = match self.systems.get(&key) {
             Some(known) => known.clone(),
             None => {
-                let read = self.read_systems(path, &flag_markers(&names, &transform));
+                let read = self.read_systems(path, &flag_markers(&names));
                 self.systems.insert(key, read.clone());
                 read
             }
@@ -220,6 +216,27 @@ impl<'a> FlagEffectReader<'a> {
         set.load = FLAG_LOAD_BASE + index as u64;
         set.advance_still(STILL_TIME);
         Ok(set)
+    }
+
+    /// The light volumes and point-to-point tracers of the effect at `flag`
+    /// (RH-FX), read on the stand-in object as its systems are, placed by
+    /// the flag's frame at the still's moment.
+    pub fn strips(&mut self, flag: &Halo4AttachedAtFlag) -> Result<Vec<super::level_strips::H4PlacedStrip>, String> {
+        use super::level_strips::{H4LevelStrip, H4PlacedStrip};
+        let path = flag.tag.path.as_str();
+        let to_world = flag_transform(flag.position, flag.facing);
+        let markers = flag_markers(&self.location_names(path)?);
+        let object = stand_in_object(self.definitions, self.game, path)?;
+        let frame = |marker: &RenderModelPreviewMarker| (MarkerFrame { axes: marker.axes, position: marker.position, node: marker.node_index, bind: None }, 0);
+        let volumes = crate::app::model_preview::gen3::effects::light_volumes::read_h3_light_volumes(&self.reader, &object, 0, &markers, frame);
+        let tracers = crate::app::model_preview::h4::tracers::read_h4_tracers(&self.reader, &object, 0, &markers, frame);
+        let place = |strip| H4PlacedStrip { strip, to_world, values: None, time: STILL_TIME };
+        Ok(volumes
+            .into_iter()
+            .filter(|at| at.h4_material().is_some())
+            .map(|at| place(H4LevelStrip::Volume(at)))
+            .chain(tracers.into_iter().filter(|at| !at.trails()).map(|at| place(H4LevelStrip::Tracer(at))))
+            .collect())
     }
 
     fn read_systems(&self, effect: &str, markers: &[RenderModelPreviewMarker]) -> Result<Vec<Arc<ParticleSystem>>, String> {
@@ -273,6 +290,9 @@ pub struct H4Effects {
     pub sets: Vec<H4EffectSet>,
     pub layer: EffectsLayer,
     pub parts: H4ParticleParts,
+    /// The light volumes and point-to-point tracers of the same effects
+    /// (RH-FX, `super::level_strips`).
+    pub strips: Option<super::level_strips::H4LevelStrips>,
     pub counts: H4EffectCounts,
     pub notes: Vec<String>,
 }
@@ -280,7 +300,8 @@ pub struct H4Effects {
 impl H4Effects {
     /// Every set's instances, whole (fade 1).
     pub fn instances(&self) -> Vec<(u32, f32)> {
-        self.sets.iter().flat_map(|set| set.instances.iter()).map(|&instance| (instance, 1.0)).collect()
+        let strips = self.strips.iter().flat_map(|strips| strips.instances.iter());
+        self.sets.iter().flat_map(|set| set.instances.iter()).chain(strips).map(|&instance| (instance, 1.0)).collect()
     }
 
     /// The particle stage for `view`: FX's stage into the light, depth read
@@ -326,6 +347,25 @@ pub fn h4_effects_layer(
         sources.push(H4EffectSource::Scenery(object));
         sets.push(set);
     }
+    // RH-FX: the same started attachments' light volumes and
+    // point-to-point tracers (`event_generate_part`'s `ltvl` and `trac`).
+    let mut strips: Vec<super::level_strips::H4PlacedStrip> = Vec::new();
+    {
+        use super::level_strips::{H4LevelStrip, H4PlacedStrip};
+        use crate::app::model_preview::next::games::halo3::level_volumes::LevelPart;
+        for (_, part) in loader.effect_parts(level, STILL_TIME) {
+            match part {
+                LevelPart::Volume(volume) if volume.at.h4_material().is_some() => {
+                    strips.push(H4PlacedStrip { strip: H4LevelStrip::Volume(volume.at), to_world: volume.to_world, values: volume.values, time: volume.time });
+                }
+                LevelPart::Volume(_) => notes.push("light volume without a Halo 4 material: not drawn".to_owned()),
+                LevelPart::Beam(_) => notes.push("beam (Halo 4 draws tracers): not drawn".to_owned()),
+            }
+        }
+        for (_, at, to_world, values) in loader.effect_tracers(level, STILL_TIME) {
+            strips.push(H4PlacedStrip { strip: H4LevelStrip::Tracer(at), to_world, values, time: STILL_TIME });
+        }
+    }
     notes.extend(loader.notes.iter().take(20).cloned());
     counts.scenery_sets = sets.len();
 
@@ -335,6 +375,14 @@ pub fn h4_effects_layer(
     let mut reader = FlagEffectReader::new(&tag_source, &source.definitions_root, source.game);
     let mut failed: Vec<String> = Vec::new();
     for (index, flag) in spawned.iter().enumerate() {
+        match reader.strips(flag) {
+            Ok(found) => strips.extend(found),
+            Err(why) => {
+                if !failed.contains(&why) {
+                    failed.push(why);
+                }
+            }
+        }
         match reader.set(flag, index) {
             Ok(set) => {
                 sources.push(H4EffectSource::Flag(index));
@@ -349,7 +397,7 @@ pub fn h4_effects_layer(
         }
     }
     notes.extend(failed.into_iter().take(20).map(|why| format!("flagged effect: {why}")));
-    if sets.is_empty() {
+    if sets.is_empty() && strips.is_empty() {
         return None;
     }
 
@@ -364,13 +412,20 @@ pub fn h4_effects_layer(
     notes.extend(parts.notes.iter().cloned());
     counts.layer = layer.counts;
     counts.own = parts.counts;
+    let strips = super::level_strips::H4LevelStrips::attach(strips, scene, shaders, view, DepthConvention::Direct);
+    if let Some(strips) = &strips {
+        if let Some(globals) = globals {
+            strips.set_level(globals);
+        }
+        notes.extend(strips.notes.iter().cloned());
+    }
     let sets = described
         .into_iter()
         .zip(sources)
         .enumerate()
         .map(|(k, ((name, place), source))| H4EffectSet { name, source, place, instances: layer.instances_of(k).iter().chain(parts.instances_of(k)).copied().collect() })
         .collect();
-    Some(H4Effects { sets, layer, parts, counts, notes })
+    Some(H4Effects { sets, layer, parts, strips, counts, notes })
 }
 
 #[cfg(test)]
@@ -382,18 +437,60 @@ mod tests {
         Halo4AttachedAtFlag { bsp: 0, position, facing: [0.0; 3], tag: TagRef { group: "effect".to_owned(), path: path.to_owned() } }
     }
 
-    /// A flag's frame stands at the flag and turns by its facing: no facing
-    /// keeps the world's axes; a quarter yaw turns forward onto +y (the
-    /// control: the unturned forward stays on +x).
+    /// A flag's frame stands at the flag and turns by its facing as the
+    /// game's spawn does (`Vectors3dFromEulerAngles3dYPR`, then left = up ×
+    /// forward): no facing looks down +x with up on +y; a quarter yaw turns
+    /// forward onto +y (the control: the unturned forward stays on +x).
     #[test]
     fn a_flag_places_and_turns_its_effect() {
         let still = flag_transform([1.0, 2.0, 3.0], [0.0; 3]);
         assert_eq!(&still[9..], &[1.0, 2.0, 3.0]);
         assert_eq!(&still[..3], &[1.0, 0.0, 0.0]);
+        assert_eq!(&still[6..9], &[0.0, 1.0, 0.0], "up of no facing is +y");
+        assert_eq!(&still[3..6], &[0.0, 0.0, -1.0], "left = up × forward");
         let turned = flag_transform([0.0; 3], [std::f32::consts::FRAC_PI_2, 0.0, 0.0]);
         assert!(turned[0].abs() < 1e-6 && (turned[1] - 1.0).abs() < 1e-6, "forward {:?}", &turned[..3]);
-        assert!((turned[3] + 1.0).abs() < 1e-6, "left onto −x: {:?}", &turned[3..6]);
+        assert!((turned[6] + 1.0).abs() < 1e-6, "up onto −x: {:?}", &turned[6..9]);
         assert_ne!(still[..3], turned[..3]);
+    }
+
+    /// z11_valhalla's `structure_meta` markers (quaternions copied from the
+    /// kit tag) through the cutscene flag's facing (`quaternion_to_euler`)
+    /// and the spawn's vectors: forward is the quaternion's forward, the
+    /// effect's up the quaternion's left, its left the quaternion's down.
+    /// The east launch pad (`fx_launchpad_rt_04`) points up and west, away
+    /// from its base at x 162; the waterfall ridge's sheet stands upright.
+    /// The control: the placements' `euler_basis` of the same facing points
+    /// the launch pad down into its base (the reported backwards man cannon)
+    /// and lays the waterfall's up sideways.
+    #[test]
+    fn valhalla_markers_face_as_the_game_turns_them() {
+        use blam_sim::geometry::geometry_sampling::quaternion_basis;
+        use blam_sim::render::render_objects_static_lighting::euler_basis;
+        use blam_sim::scenario::structure_meta_halo4::quaternion_to_euler;
+        use blam_tags::math::{RealEulerAngles3d, RealQuaternion};
+        let near = |a: &[f32], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4);
+        let launch_pad = RealQuaternion { i: -0.365283, j: -0.000000000000000022367137, k: -0.9308965, w: 0.00000000000000005700098 };
+        let ridge = RealQuaternion { i: 0.30031478, j: -0.6461943, k: -0.63600403, w: 0.29621428 };
+        let marker_2 = RealQuaternion { i: -0.13882121, j: -0.3378763, k: -0.35377556, w: 0.86105233 };
+        for q in [launch_pad, ridge, marker_2] {
+            let a = quaternion_to_euler(q);
+            let t = flag_transform([0.0; 3], [a.yaw, a.pitch, a.roll]);
+            let [forward, left, up] = quaternion_basis(q);
+            assert!(near(&t[..3], forward), "forward {:?} vs the quaternion's {forward:?}", &t[..3]);
+            assert!(near(&t[6..9], left), "up {:?} vs the quaternion's left {left:?}", &t[6..9]);
+            assert!(near(&t[3..6], up.map(|v| -v)), "left {:?} vs the quaternion's down", &t[3..6]);
+        }
+        let pad = quaternion_to_euler(launch_pad);
+        let t = flag_transform([162.615, 93.3352, 6.0714], [pad.yaw, pad.pitch, pad.roll]);
+        assert!(t[0] < -0.7 && t[2] > 0.6, "the launch pad points up and west: {:?}", &t[..3]);
+        let control = euler_basis(RealEulerAngles3d { yaw: pad.yaw, pitch: pad.pitch, roll: pad.roll });
+        assert!(control[0][2] < -0.6, "the control: the placements' basis points the pad down ({:?})", control[0]);
+        let a = quaternion_to_euler(ridge);
+        let t = flag_transform([0.0; 3], [a.yaw, a.pitch, a.roll]);
+        assert!(t[8] > 0.99, "the ridge sheet's up is the world's: {:?}", &t[6..9]);
+        let control = euler_basis(RealEulerAngles3d { yaw: a.yaw, pitch: a.pitch, roll: a.roll });
+        assert!(control[2][2].abs() < 0.1, "the control: the placements' basis lays it sideways ({:?})", control[2]);
     }
 
     /// One effect a tag a point: a second of the same tag at the same point
@@ -415,26 +512,59 @@ mod tests {
         assert_eq!(spawned_flag_effects(&apart).len(), 4);
     }
 
-    /// Every location sits at the flag's origin on the flag's axes; a
-    /// `gravity` location, carried out by a pitched flag's turn, still
-    /// looks down the world (the control: the world's gravity axes taken as
-    /// the flag's would look along the pitched flag's own down).
+    /// With the Halo 4 kit: z11_valhalla's launch pad beams
+    /// (`valhalla_launchpad_energy_rt`'s `light_streams` event, four systems
+    /// of `launchpad_tech_streams_01/02`) carry their tag's far fade, 25 over
+    /// a cutoff of 40 (gone past 40 units), one particle a system (`max count`
+    /// 1), each `size`·`scale`·`scale y` = 3·1·2.6 or 4·1·2.6 long. The
+    /// control: `main_impact`'s first system, with no far cutoff, fades never
+    /// (10000).
     #[test]
-    fn named_directions_keep_the_worlds_way() {
-        let names = vec![String::new(), "Gravity".to_owned(), "smoke_marker".to_owned()];
-        let pitched = flag_transform([5.0, 0.0, 0.0], [0.4, 0.7, 0.2]);
-        let markers = flag_markers(&names, &pitched);
-        assert_eq!(markers.len(), 3);
-        assert!(markers.iter().all(|m| m.position == [0.0; 3] && m.scale == 1.0));
-        assert_eq!(markers[0].axes, IDENTITY_AXES);
-        assert_eq!(markers[2].axes, IDENTITY_AXES);
-        let out = |v: [f32; 3]| -> [f32; 3] { std::array::from_fn(|r| pitched[r] * v[0] + pitched[3 + r] * v[1] + pitched[6 + r] * v[2]) };
-        let down = out(markers[1].axes[0]);
-        assert!((down[2] + 1.0).abs() < 1e-5 && down[0].abs() < 1e-5 && down[1].abs() < 1e-5, "gravity's forward in the world: {down:?}");
-        let world = named_direction("gravity").expect("gravity is named");
-        let naive = out(world[0]);
-        assert!((naive[2] + 1.0).abs() > 0.05, "the control: the unconverted axes miss the world's down ({naive:?})");
-        assert!(named_direction("smoke_marker").is_none());
+    fn valhalla_launch_pad_beams_fade_with_distance() {
+        use blam_sim::scenario::structure_meta_halo4::quaternion_to_euler;
+        use blam_tags::math::RealQuaternion;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo4);
+        let file = tags.join("levels/firefight/ff92_valhalla/fx/energy/valhalla_launchpad_energy_rt.effect");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H4EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let source = crate::core::source::TagSource::LooseFolder { root: tags, game: Some(GameId::Halo4), definitions_root: definitions.clone() };
+        let mut reader = FlagEffectReader::new(&source, &definitions, GameId::Halo4);
+        let pad = quaternion_to_euler(RealQuaternion { i: 0.0, j: -0.365283, k: 0.0, w: 0.9308965 });
+        let at = |path: &str| Halo4AttachedAtFlag { bsp: 0, position: [83.016685, 93.36719, 5.0813503], facing: [pad.yaw, pad.pitch, pad.roll], tag: TagRef { group: "effect".to_owned(), path: path.to_owned() } };
+        let mut beams = reader.set(&at("levels\\firefight\\ff92_valhalla\\fx\\energy\\valhalla_launchpad_energy_rt"), 0).expect("the beams read");
+        // The beams' event's four systems, the fill glow's (12 over 18) and
+        // the glow disc's (none).
+        let mut fades: Vec<[f32; 2]> = (0..beams.len()).map(|k| beams.system(k).far_fade).collect();
+        fades.sort_by(|a, b| a[1].total_cmp(&b[1]));
+        assert_eq!(fades, [[12.0, 18.0], [25.0, 40.0], [25.0, 40.0], [25.0, 40.0], [25.0, 40.0], [0.000_099_999_997, 10_000.0]]);
+        let origin = beams.origin();
+        let probe = crate::app::model_preview::common::view::ViewFrame { eye: [origin[0] + 12.0, origin[1], origin[2] + 2.0], forward: [-1.0, 0.0, 0.0], right: [0.0, 1.0, 0.0], up: [0.0, 0.0, 1.0] };
+        let streams: Vec<usize> = (0..beams.len()).filter(|&k| beams.system(k).far_fade == [25.0, 40.0]).collect();
+        for k in streams {
+            let live: Vec<_> = beams.live_emitters(k, &probe).into_iter().flat_map(|emitter| emitter.particles).collect();
+            assert!(live.len() <= 1, "system {k}: max count 1, {} live", live.len());
+            for particle in &live {
+                assert!((particle.size - 7.8).abs() < 1e-3 || (particle.size - 10.4).abs() < 1e-3, "system {k}: size {}", particle.size);
+            }
+        }
+        let impact = reader.set(&at("levels\\firefight\\ff92_valhalla\\fx\\waterfall\\main_impact"), 1).expect("the impact reads");
+        assert_eq!(impact.system(0).far_fade, [0.000_099_999_997, 10_000.0], "the control: no cutoff, no fade");
+    }
+
+    /// Every location, `gravity` included, sits at the flag's origin on the
+    /// flag's own axes: the spawn's one effect vector is the flag, and a
+    /// name no vector carries falls back to it (`effect_build_locations`).
+    #[test]
+    fn every_location_takes_the_flag() {
+        let names = vec![String::new(), "Gravity".to_owned(), "up".to_owned(), "smoke_marker".to_owned()];
+        let markers = flag_markers(&names);
+        assert_eq!(markers.len(), 4);
+        assert!(markers.iter().all(|m| m.position == [0.0; 3] && m.scale == 1.0 && m.axes == IDENTITY_AXES));
+        assert_eq!(markers.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["", "Gravity", "up", "smoke_marker"]);
+        assert!(flag_markers(&[]).is_empty(), "the control: no names, no markers");
     }
 
     /// A probe's SH lands in the quads' constants (the DC terms in row 0);
@@ -464,6 +594,7 @@ mod tests {
                 None,
                 DepthConvention::Direct,
             ),
+            strips: None,
             counts: H4EffectCounts::default(),
             notes: Vec::new(),
         };
@@ -574,19 +705,18 @@ mod tests {
         for note in halo4.notes.iter().filter(|n| n.contains("effect") || n.contains("particle")).take(12) {
             println!("NOTE {note}");
         }
-        // The particle instances, from the frame's own per-view stage.
+        // The particle instances, from the frame's visible set (the sorted
+        // transparents draw them: `TRANSPARENTS_SELECT`).
+        use crate::app::model_preview::next::games::halo4::level_frame::{LEVEL_TAGS, TRANSPARENTS_SELECT};
+        use crate::app::model_preview::next::scene::DrawableTags;
         let start = crate::app::model_preview::next::level::scene_build::starting_camera(&loaded.scene.scene);
         let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
-        visible_level(&loaded.level, &loaded.scene, &start, SIZE, true, &mut walk);
+        let seen = visible_level(&loaded.level, &loaded.scene, &start, SIZE, true, &mut walk);
         let frame = loaded.scene.frame(DebugColour::Game);
-        let particles: Vec<u32> = frame
-            .stages
-            .iter()
-            .filter(|stage| stage.name == "particles")
-            .flat_map(|stage| stage.view.as_ref().and_then(|v| v.visible.as_ref()).map(|v| v.instances.iter().map(|(i, _)| *i).collect::<Vec<_>>()).unwrap_or_default())
-            .collect();
-        println!("ca_warhouse: {} particle instances in the frame's stage", particles.len());
-        assert!(!particles.is_empty(), "the Halo 4 frame has no particle stage (W1's wiring of `H4Effects::stage` at H4Slot::Transparents)");
+        assert!(!frame.stages.iter().any(|stage| stage.name == "particles"), "no particle stage of their own");
+        let particles: Vec<u32> = seen.visible.instances.iter().map(|&(i, _)| i).filter(|&i| loaded.scene.scene.instances[i as usize].tags.intersects(DrawableTags::PARTICLES)).collect();
+        println!("ca_warhouse: {} particle instances in the frame's visible set", particles.len());
+        assert!(!particles.is_empty(), "the Halo 4 frame's visible set holds no particles (`add_frame_drawables`)");
         let scene = &loaded.scene.scene;
         let mut places: Vec<[f32; 3]> = Vec::new();
         for &instance in &particles {
@@ -597,19 +727,18 @@ mod tests {
             }
         }
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
-        // 0: the particle stage dropped; 1: kept; 2: kept with nothing visible.
+        // 0: the particles out of the visible set; 1: drawn; 2: visible
+        // but not selected by the sorted transparents.
         let mut draw = |camera: FreeCamera, keep: u8| -> Vec<u8> {
             let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
-            let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, true, &mut walk);
+            let mut visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, true, &mut walk);
             let view = camera.view(SIZE);
             let mut frame: FrameDesc = loaded.scene.frame(DebugColour::Game);
+            let sort = frame.stages.iter_mut().find(|stage| stage.name == "transparents").expect("the sorted transparents");
+            assert_eq!(sort.select.tags, TRANSPARENTS_SELECT);
             match keep {
-                0 => frame.stages.retain(|stage| stage.name != "particles"),
-                2 => {
-                    for stage in frame.stages.iter_mut().filter(|stage| stage.name == "particles") {
-                        stage.view = Some(Arc::new(StageView { view, visible: Some(VisibleSet::default()), viewport: None }));
-                    }
-                }
+                0 => visible.visible.instances.retain(|&(i, _)| !loaded.scene.scene.instances[i as usize].tags.intersects(DrawableTags::PARTICLES)),
+                2 => sort.select.tags = LEVEL_TAGS.union(DrawableTags::PATCHY_FOG),
                 _ => {}
             }
             let targets = SceneTargets::new(gpu, SIZE);

@@ -541,6 +541,12 @@ fn solid(kind: InterfaceTextureKind, rgba: [u8; 4]) -> MaterialTexture {
 /// What a dx9 unit is bound to in the GL preview, as a material texture:
 /// an image with the levels its bitmap stores (`mips`), or a generated
 /// chain breaking ties by `ties`.
+/// One image (with its stored levels) bound as a pass unit binds a map: a
+/// flipbook's image (`level::H2LevelPassMaterial`).
+pub(super) fn flipbook_texture(image: &Arc<Image>, mips: Option<&Arc<[Image]>>, kind: InterfaceTextureKind) -> MaterialTexture {
+    unit_texture(Some(&Dx9TextureSource::Image(Some(Arc::clone(image)))), mips, kind, MipTies::Up)
+}
+
 fn unit_texture(source: Option<&Dx9TextureSource>, mips: Option<&Arc<[Image]>>, kind: InterfaceTextureKind, ties: MipTies) -> MaterialTexture {
     unit_texture_with(source, mips, kind, ties, None)
 }

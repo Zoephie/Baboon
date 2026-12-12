@@ -418,8 +418,9 @@ enum ModelsLoad {
 #[derive(Clone, Debug, PartialEq)]
 struct PlacedKey {
     level: u64,
-    /// The models' address: a new read is a new key.
-    models: usize,
+    /// The models, held by address (`lights::Pinned`): a new read is a new
+    /// key.
+    models: super::lights::Pinned,
     part: ModelPart,
     only_selected: bool,
     selection: Selection,
@@ -451,7 +452,7 @@ fn build_models(cx: &OverlayCx<'_>, out: &mut OverlayOut, part: ModelPart) {
     let Some(models) = read_models(cx.ctx, cx.tab_key, cx.loaded.id) else { return };
     let key = PlacedKey {
         level: cx.loaded.id,
-        models: Arc::as_ptr(&models) as usize,
+        models: super::lights::Pinned::of(&models),
         part,
         only_selected: cx.is_on(ONLY_SELECTED),
         selection: if cx.is_on(ONLY_SELECTED) { cx.selection.clone() } else { Selection::new() },

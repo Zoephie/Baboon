@@ -70,6 +70,9 @@ pub struct LoadedLevel {
     pub subjects: Option<Arc<blam_sim::scenario::scenario_subjects::SubjectTable>>,
     /// The AI layout's shapes (P2-F) as the engine merges the level: zones, areas, hints, patrols.
     pub ai_shapes: Option<Arc<blam_sim::scenario::scenario_ai_shapes::AiShapes>>,
+    /// The kit it was read from: a single-object rebuild (P3-C/P3-F) reads
+    /// the edited object's tags from it.
+    pub source: LevelSource,
 }
 
 /// What an ODST load keeps beyond Halo 3's assembly.
@@ -222,6 +225,7 @@ pub fn load_level_with(request: LevelRequest, creation: &CreationOptions) -> Lev
         spawn,
         subjects,
         ai_shapes,
+        source,
     }))
 }
 
@@ -429,6 +433,7 @@ mod tests {
                 time: 0.0,
                 overlay: Default::default(),
                 scene_override: None,
+                label_probe: None,
             }),
         };
         // Pipelines build on workers, and a frame drawn while one builds
@@ -580,6 +585,31 @@ mod tests {
             selection: None,
         };
         Some(load_level(request).expect("guardian loads"))
+    }
+
+    /// LOAD-PERF D: guardian's level shaders are each kept once, and the
+    /// set-based dedupe keeps exactly what the pairwise compare it replaced
+    /// kept, in the same order. Control: the list doubled, deduped either
+    /// way, is the list again.
+    #[test]
+    fn the_level_keeps_each_shader_once() {
+        use crate::app::model_preview::next::cache::shaders::ShaderStage;
+        let Some(loaded) = guardian() else { return };
+        let shaders = &loaded.scene.halo3.as_ref().expect("a Halo 3 level has its game frame").shaders;
+        assert!(shaders.len() > 10, "{} shaders", shaders.len());
+        let ids: std::collections::HashSet<_> = shaders.iter().map(ShaderStage::id).collect();
+        assert_eq!(ids.len(), shaders.len(), "a shader kept twice");
+        let doubled: Vec<ShaderStage> = shaders.iter().chain(shaders.iter()).cloned().collect();
+        let mut pairwise: Vec<ShaderStage> = Vec::new();
+        for stage in &doubled {
+            if !pairwise.iter().any(|known| known.id() == stage.id()) {
+                pairwise.push(stage.clone());
+            }
+        }
+        let mut kept = std::collections::HashSet::new();
+        let by_set: Vec<ShaderStage> = doubled.into_iter().filter(|stage| kept.insert(stage.id())).collect();
+        assert_eq!(pairwise, by_set);
+        assert_eq!(&by_set, shaders);
     }
 
     /// B-6: guardian's scene carries the Halo 3 frame: its structure

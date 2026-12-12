@@ -38,7 +38,7 @@ use crate::app::model_preview::h4::lighting::{H4_DEFAULT_VMF, h4_frame_value};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
-use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, Halo3ObjectModel};
+use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, Halo3ObjectModel, Halo3SingleObject};
 use crate::app::model_preview::next::games::reach::materials::NodeMaps;
 use crate::app::model_preview::next::games::reach::object_frame::split_by_node_maps;
 use crate::app::model_preview::next::gpu::SamplerState;
@@ -100,6 +100,25 @@ pub fn level_object_lights(objects: &Halo3LevelObjects, object_lights: &[Halo4Ob
         .collect()
 }
 
+/// [`level_object_lights`] for a single-object build: per family object (its
+/// index), the light of its ultimate parent's creation, an entry of
+/// `resampled` (by `Level::objects` index) before `object_lights`'. Halo 4's
+/// sample of one moved object is the engine's `halo4_object_lighting` over a
+/// retained context (notes-p3-f2.md, engine lines).
+pub fn single_object_lights(single: &Halo3SingleObject, object_lights: &[Halo4ObjectLight], resampled: &[(u32, Halo4ObjectLight)]) -> Vec<(u32, H4PassLight)> {
+    let objects = &single.objects.objects;
+    single
+        .family
+        .iter()
+        .filter_map(|&index| {
+            let object = objects.get(index as usize)?;
+            let root = objects.get(object.root as usize).map_or(object.created, |root| root.created);
+            let light = resampled.iter().find(|(created, _)| *created == root).map(|(_, light)| light).or_else(|| object_lights.get(root as usize));
+            Some((index, light.map_or(H4PassLight::DEFAULT, H4PassLight::of)))
+        })
+        .collect()
+}
+
 /// The [`H4LevelGlobals`] of a level's objects and sky: each draw's light
 /// by its instance's `InstanceLighting::Probe` index.
 pub struct H4ObjectLighting {
@@ -134,9 +153,14 @@ impl H4LevelGlobals for H4ObjectLighting {
         }
     }
 
+    /// By the engine's names: the translated interface names the
+    /// `texture_sampler_2d` pair's texture `<name>_texture`, as
+    /// `H4LevelLighting` reads it. Matched whole, the sharpen falloff (the
+    /// pass's `ps_lightmap_sharpen_falloff_texture`) bound the solid stand-in
+    /// on every object (F18).
     fn texture(&self, name: &str, instance: Option<&Instance>) -> Option<MaterialTexture> {
         let _ = instance;
-        match name {
+        match name.strip_suffix("_texture").unwrap_or(name) {
             "ps_view_shadow_mask" => Some(MaterialTexture::frame(SHADOW_MASK_TARGET, SamplerState::point_clamp())),
             "ps_lightmap_sharpen_falloff" => self.sharpen_falloff.clone(),
             _ => None,
@@ -334,7 +358,7 @@ impl<'a> H4ObjectMeshes<'a> {
                 index_count: batch.index_count,
                 material: *id,
                 kind: if *blended { PartKind::Transparent } else { PartKind::Opaque },
-                sort: batch.sort_position.map(|place| SortPoint { position: place.point }),
+                sort: batch.sort_position.map(|place| SortPoint { position: place.point, farther: 0.0 }),
             });
         }
         if parts.is_empty() {
@@ -415,6 +439,20 @@ mod tests {
         }
         assert_ne!(lighting.global("ps_lighting_constants", &view, Some(&a)), lighting.global("ps_lighting_constants", &view, Some(&none)));
         assert!(lighting.texture("ps_view_shadow_mask", Some(&a)).is_some_and(|t| t.frame_target() == Some(SHADOW_MASK_TARGET)));
+    }
+
+    /// The pass's `ps_lightmap_sharpen_falloff_texture` binds the
+    /// rasterizer's falloff bitmap (F18: matched whole it fell to the solid
+    /// stand-in); the mask answers by either spelling. The control: a name
+    /// the objects bind nothing for stays unanswered.
+    #[test]
+    fn object_textures_answer_the_translated_names() {
+        let falloff = MaterialTexture::frame(SHADOW_MASK_TARGET, SamplerState::point_clamp());
+        let lighting = H4ObjectLighting { lights: Vec::new(), sharpen_falloff: Some(falloff.clone()) };
+        let a = instance(InstanceLighting::Probe(0));
+        assert_eq!(lighting.texture("ps_lightmap_sharpen_falloff_texture", Some(&a)).map(|t| t.key), Some(falloff.key));
+        assert!(lighting.texture("ps_view_shadow_mask_texture", Some(&a)).is_some_and(|t| t.frame_target() == Some(SHADOW_MASK_TARGET)));
+        assert!(lighting.texture("ps_bsp_lightprobe_hdr_color_texture", Some(&a)).is_none());
     }
 
     /// Opaque materials draw albedo + `static_probe` in the level, blended

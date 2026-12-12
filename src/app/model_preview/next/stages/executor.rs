@@ -40,6 +40,7 @@ use super::desc::{DrawOrder, FrameDesc, StageDesc, StageKind, TargetFormats, Tar
 use super::plain;
 use super::sort::{SortKey, back_to_front};
 use crate::app::model_preview::next::cache::ResourceCaches;
+use crate::app::model_preview::next::cache::textures::Refusal;
 use crate::app::model_preview::next::cache::meshes::GpuMesh;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource, StandardLayout};
 use crate::app::model_preview::next::camera::View;
@@ -47,7 +48,7 @@ use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::gpu::pipeline::{CompareKey, PolygonKey, StencilKey};
 use crate::app::model_preview::next::gpu::{
     Filter, Gpu, GpuTexture, PassState, PipelineDesc, PipelineKey, PipelineState, SamplerState, SceneTargets, TargetSetId,
-    VertexLayoutId,
+    VertexLayoutId, with_error_scope,
 };
 use crate::app::model_preview::next::scene::bounds::transform_point;
 use crate::app::model_preview::next::scene::cull::instance_sphere;
@@ -93,6 +94,8 @@ pub struct FrameStats {
     pub missing_textures: u32,
     /// Frame targets bound as material textures.
     pub frame_textures: u32,
+    /// Draws dropped because wgpu refused their bind groups.
+    pub bind_groups_refused: u32,
     pub texture_uploads: u64,
     pub texture_evictions: u64,
     pub mesh_uploads: u64,
@@ -307,13 +310,46 @@ fn order(stage: &StageDesc, items: Vec<Item>, scene: &Scene, view: &View) -> Vec
                 .iter()
                 .map(|item| {
                     let material = &scene.materials[item.material.0 as usize].passes;
-                    SortKey::new(view, material.sort_layer(), sort_centroid(scene, item), material.sort_offset())
+                    let farther = scene.meshes[item.mesh.0 as usize].desc.parts[item.part as usize].sort.map_or(0.0, |sort| sort.farther);
+                    SortKey::new(view, material.sort_layer(), sort_centroid(scene, item), material.sort_offset() + farther)
                 })
                 .collect();
             order = back_to_front(&keys);
         }
+        DrawOrder::ClusterTwoPass => {
+            let keys = cluster_two_pass_keys(scene, &items);
+            order.sort_by_key(|&i| (keys[i], state[i]));
+        }
     }
     take_in_order(items, &order)
+}
+
+/// [`DrawOrder::ClusterTwoPass`]'s group of each item: (0 objects, 1
+/// structure and instanced geometry, 2 the rest), the cluster's rank in
+/// the order the items first reach it, then 0 for instanced geometry and
+/// 1 for structure. An instance or structure part without a cluster ranks
+/// after every cluster.
+fn cluster_two_pass_keys(scene: &Scene, items: &[Item]) -> Vec<(u8, u32, u8)> {
+    let mut ranks: HashMap<(u8, u16), u32> = HashMap::new();
+    items
+        .iter()
+        .map(|item| {
+            let instance = &scene.instances[item.instance as usize];
+            let tags = instance.tags;
+            if tags.intersects(DrawableTags::OBJECT) {
+                return (0, 0, 0);
+            }
+            let instanced = tags.intersects(DrawableTags::INSTANCE);
+            if !instanced && !tags.intersects(DrawableTags::STRUCTURE) {
+                return (2, 0, 0);
+            }
+            let rank = instance.cluster.map_or(u32::MAX, |cluster| {
+                let next = ranks.len() as u32;
+                *ranks.entry(cluster).or_insert(next)
+            });
+            (1, rank, u8::from(!instanced))
+        })
+        .collect()
 }
 
 fn take_in_order(items: Vec<Item>, order: &[usize]) -> Vec<Item> {
@@ -506,6 +542,23 @@ fn pipeline(
     build: impl FnOnce() -> PipelineDesc + Send + 'static,
 ) -> Option<Arc<wgpu::RenderPipeline>> {
     let state = caches.pipelines.peek(key).unwrap_or_else(|| caches.pipelines.get_or_request(key, build));
+    pipeline_state(state, stats)
+}
+
+/// [`pipeline`], built before every draw's (LOAD-PERF B): a full-screen
+/// stage (the post chain, the composite) that waits behind a level's
+/// hundreds of material pipelines leaves the whole picture the clear colour.
+fn pipeline_first(
+    caches: &ResourceCaches,
+    key: &PipelineKey,
+    stats: &mut FrameStats,
+    build: impl FnOnce() -> PipelineDesc + Send + 'static,
+) -> Option<Arc<wgpu::RenderPipeline>> {
+    let state = caches.pipelines.peek(key).unwrap_or_else(|| caches.pipelines.get_or_request_first(key, build));
+    pipeline_state(state, stats)
+}
+
+fn pipeline_state(state: PipelineState, stats: &mut FrameStats) -> Option<Arc<wgpu::RenderPipeline>> {
     match state {
         PipelineState::Ready(pipeline) => Some(pipeline),
         PipelineState::Pending => {
@@ -601,7 +654,26 @@ fn prepare_batch(
                         None
                     }
                 },
-                None => caches.textures.get_or_upload(gpu, texture).map(|t| (Slot::Cached(t), texture.sampler)),
+                // A texture of the binding's shape and a float sample type,
+                // else the stand-in: anything else makes the bind group
+                // invalid, and recording it fails the frame's command buffer.
+                None => match caches.textures.get_or_upload_as(gpu, texture, *kind) {
+                    Ok((cached, true)) => Some((Slot::Cached(cached), texture.sampler)),
+                    Ok((cached, false)) if i < 64 => {
+                        unfilterable |= 1 << i;
+                        let point = SamplerState { filter: Filter::Point, anisotropy: 1, ..texture.sampler };
+                        Some((Slot::Cached(cached), point))
+                    }
+                    Ok(_) => {
+                        stats.error(format!("stage {} samples an unfilterable texture past texture 64", stage.name));
+                        None
+                    }
+                    Err(Refusal::Mismatch(why)) => {
+                        stats.error(format!("stage {}: {why}", stage.name));
+                        None
+                    }
+                    Err(Refusal::Failed) => None,
+                },
             },
             None => None,
         };
@@ -700,19 +772,35 @@ fn prepare_batch(
             resource: wgpu::BindingResource::Sampler(sampler),
         });
     }
-    let texture_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("pass textures"),
-        layout: &layout.groups[1],
-        entries: &entries,
+    // The draw's bind groups in their own error scope: one wgpu refuses
+    // drops this draw (an invalid group recorded fails the whole command
+    // buffer, which panics the app when egui submits it).
+    let made = with_error_scope(gpu, || {
+        let texture_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("pass textures"),
+            layout: &layout.groups[1],
+            entries: &entries,
+        });
+        let storage = (wanted > 0).then(|| {
+            let entries: Vec<wgpu::BindGroupEntry<'_>> = storage[..wanted]
+                .iter()
+                .enumerate()
+                .map(|(i, data)| wgpu::BindGroupEntry { binding: i as u32, resource: data.buffer(&gpu.device).as_entire_binding() })
+                .collect();
+            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("pass storage"), layout: &layout.groups[2], entries: &entries })
+        });
+        (texture_group, storage)
     });
-    let storage = (wanted > 0).then(|| {
-        let entries: Vec<wgpu::BindGroupEntry<'_>> = storage[..wanted]
-            .iter()
-            .enumerate()
-            .map(|(i, data)| wgpu::BindGroupEntry { binding: i as u32, resource: data.buffer(&gpu.device).as_entire_binding() })
-            .collect();
-        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("pass storage"), layout: &layout.groups[2], entries: &entries })
-    });
+    let (texture_group, storage) = match made {
+        Ok(groups) => groups,
+        Err(error) => {
+            let why = format!("stage {}: material {} mesh {} part {}: wgpu refused its bind groups, the draw is dropped: {error}", stage.name, batch.material.0, batch.mesh.0, batch.part);
+            eprintln!("{why}");
+            stats.bind_groups_refused += 1;
+            stats.error(why);
+            return None;
+        }
+    };
     let block = material.draw_block(stage.entry, &draw).unwrap_or_else(|| {
         let mut block = inputs.header.to_vec();
         block.extend_from_slice(&material.draw_uniforms(stage.entry, &draw));
@@ -756,7 +844,7 @@ fn prepare_full_screen(cx: &Context<'_>, stage: &StageDesc, fragment: crate::app
     let (color_formats, depth_format) = stage.targets.formats(cx.formats);
     let group = layout.clone();
     let label = stage.name.to_owned();
-    let pipeline = pipeline(caches, &key, stats, move || PipelineDesc {
+    let pipeline = pipeline_first(caches, &key, stats, move || PipelineDesc {
         label,
         vertex: vertex.desc(),
         fragment: Some(fragment_stage.desc()),
@@ -1558,7 +1646,7 @@ pub(crate) mod tests {
         };
         let mut sorted = cube(MaterialId(0), PartKind::Transparent, 1.0);
         // A sorting record 100 units ahead of the mesh origin.
-        sorted.desc.parts[0].sort = Some(SortPoint { position: [100.0, 0.0, 0.0] });
+        sorted.desc.parts[0].sort = Some(SortPoint { position: [100.0, 0.0, 0.0], farther: 0.0 });
         scene.meshes = vec![cube(MaterialId(0), PartKind::Transparent, 1.0), sorted, cube(MaterialId(1), PartKind::Transparent, 1.0)];
         scene.instances = vec![
             place(0, scale_translation(1.0, [10.0, 0.0, 0.0]), 0),
@@ -2017,6 +2105,49 @@ mod gpu_gates {
         }
         assert!(differing(&pictures[0], &pictures[1], 8) > 100, "the two views differ");
     }
+    /// A 64 × 64 red texture of shape `kind`.
+    struct Shaped(TextureKind);
+
+    impl TextureSource for Shaped {
+        fn load(&self) -> Result<OwnedTexture, String> {
+            let bytes = [255u8, 0, 0, 255].repeat(64 * 64 * self.0.layers() as usize);
+            Ok(OwnedTexture::Raw { format: wgpu::TextureFormat::Rgba8Unorm, kind: self.0, width: 64, height: 64, mips: 1, order: SubresourceOrder::ChainMajor, bytes })
+        }
+    }
+
+    /// A cube texture on the plain pass's 2D binding (as a Halo 2 BSP
+    /// switch handed one): the box draws the white stand-in, the refusal
+    /// named, and wgpu sees no invalid bind group (the frame runs in an
+    /// error scope). The control, a 2D texture, draws red.
+    #[test]
+    fn a_texture_of_another_shape_than_its_binding_draws_the_stand_in() {
+        let Some(gpu) = gpu() else { return };
+        let out = targets(&gpu);
+        let frame = plain_frame(PlainColour::Material, false);
+        let view = ahead();
+        let run = |kind: TextureKind, key: u32| {
+            let mut caches = ResourceCaches::new(&gpu, Budget::default());
+            let texture = MaterialTexture { key: TextureKey::new("test\\shaped", key), sampler: crate::app::model_preview::next::gpu::SamplerState::wrap(), source: Arc::new(Shaped(kind)) };
+            let scene = Scene {
+                materials: vec![MaterialEntry { passes: Arc::new(PlainMaterial { color: [1.0; 4], texture: Some(texture) }) }],
+                meshes: vec![cube(MaterialId(0), PartKind::Opaque, 2.0)],
+                instances: vec![place(0, scale_translation(1.0, [5.0, 0.0, 0.0]), 0)],
+                ..Scene::default()
+            };
+            let stats = frame_once(&gpu, &mut caches, &scene, &frame, &view, &cull(&scene, &view, None), &out);
+            (pixel(&read_back_rgba8(&gpu, &out.ldr), SIZE[0] / 2, SIZE[1] / 2), stats)
+        };
+        let (red, control) = run(TextureKind::D2, 0);
+        println!("2D texture: {red:?}, errors {:?}", control.errors);
+        assert_eq!((control.missing_textures, control.bind_groups_refused), (0, 0), "{:?}", control.errors);
+        assert!(red[0] > 150 && red[1] < 60 && red[2] < 60, "control: the box samples its red texture: {red:?}");
+        let (white, stats) = run(TextureKind::Cube, 1);
+        println!("cube texture: {white:?}, errors {:?}", stats.errors);
+        assert_eq!((stats.missing_textures, stats.bind_groups_refused), (1, 0), "{:?}", stats.errors);
+        assert!(stats.errors.iter().any(|e| e.contains("test\\shaped #1") && e.contains("Cube")), "{:?}", stats.errors);
+        assert!(white.iter().take(3).all(|&c| c > 150), "the white stand-in: {white:?}");
+    }
+
     /// One frame of `vis` from `view`, run until every pipeline is built,
     /// in a validation error scope (a refused binding or attachment fails
     /// the test rather than aborting).

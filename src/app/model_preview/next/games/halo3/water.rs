@@ -57,8 +57,8 @@
 //! `k_is_water_tessellated` (the switch, on by default, and only for a pass
 //! that can displace), `k_is_water_interaction`
 //! (`render_water_interaction_on && is_active_ripple_exist()`: a ripple
-//! added within 300 ticks; nothing in a static level adds one, so it is
-//! false, as the engine's is for calm water), `k_is_camera_underwater`
+//! added within 300 ticks; only an effect's ripple part adds one in a level
+//! at rest, `super::ripples`), `k_is_camera_underwater`
 //! (`scenario_position_underwater`, [`WaterVolumes`]), `k_is_lightmap_exist`
 //! (the BSP has a per-pixel lightmap, whose `lightprobe_texture_array` it
 //! then binds), `k_water_view_xform_inverse`, `k_water_player_view_constant`
@@ -83,9 +83,11 @@
 //! ring, into the 800² height surface; `ripple_slope` into the slope surface
 //! the water samples) are [`ripple_passes`] and [`ripple_stages`], drawn
 //! where the frame names both surfaces ([`WaterSetup::ripple_height`],
-//! [`WaterSetup::ripple_slope`], [`ripple_target_descs`]). Nothing in a static
-//! level adds a ripple, so the water never reads them (interaction stays
-//! off, as the engine's is for calm water).
+//! [`WaterSetup::ripple_slope`], [`ripple_target_descs`]). A level's ripples
+//! come from its effects' `rwrd` parts (`super::ripples`: 010's and 020's
+//! `cascading_stream_splash`); a level without any never adds one, so its
+//! water never reads them (interaction stays off, as the engine's is for
+//! calm water).
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -95,7 +97,7 @@ use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::tag_files::TagProvider;
 use blam_tags::TagStruct;
 
-use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::gpu::pipeline::{CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, VertexLayoutId};
@@ -620,6 +622,34 @@ pub struct WaterVolume {
     /// `water planes block[]/plane`: `(i, j, k, d)`, outward.
     pub planes: Vec<[f32; 4]>,
     pub debug_points: Vec<[f32; 3]>,
+    /// `water_velocity_from_instance` (Ares `water_physics.cpp:1223`):
+    /// `direction · (angle · 2/π · 3 + 0.5)`
+    /// (`water_physics_velocity_maximum`, `_minimum`).
+    pub velocity: [f32; 3],
+}
+
+/// `water_physics_velocity_minimum`, `water_physics_velocity_maximum`.
+const WATER_VELOCITY_MINIMUM: f32 = 0.5;
+const WATER_VELOCITY_MAXIMUM: f32 = 3.0;
+/// `k_maximum_surface_distance`.
+const MAXIMUM_SURFACE_DISTANCE: f32 = 2.0;
+
+/// `water_velocity_from_instance` for an instance's `angle` and `direction`.
+pub fn water_velocity(angle: f32, direction: [f32; 3]) -> [f32; 3] {
+    let magnitude = angle * (2.0 / std::f32::consts::PI) * WATER_VELOCITY_MAXIMUM + WATER_VELOCITY_MINIMUM;
+    direction.map(|d| magnitude * d)
+}
+
+/// What `water_physics_test_sphere` found: how far up the surface is, and
+/// the instance's flow.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WaterSphereHit {
+    /// The [`WaterVolumes::instances`] index.
+    pub volume: usize,
+    /// `surface_distance`: from the sphere's centre straight up to the
+    /// surface, less the radius.
+    pub surface_distance: f32,
+    pub water_velocity: [f32; 3],
 }
 
 /// One skya `underwater settings` element.
@@ -677,6 +707,55 @@ impl WaterVolumes {
         })
     }
 
+    /// `water_physics_test_sphere(true, origin, radius)` (Ares
+    /// `physics/water_physics.cpp:973-1114`, halo3.dll 0x18016B038) with a
+    /// radius, the test `event_generate_part`'s ripples make: an instance
+    /// holds the sphere when no plane has its centre further in front than
+    /// `radius` and one faces up; each upward plane's `t` (`0.5 · (1 +
+    /// up-distance / radius)`, clamped, 1 under a radius of 0.001) and the
+    /// nearest surface straight up within 2 units (`k_maximum_surface_distance`;
+    /// none found: 0) decide, and the instance with the deepest `t` wins
+    /// (the first on a tie). Candidates are every instance, BSP by BSP, in
+    /// block order, where the engine walks the water MOPP's.
+    pub fn test_sphere(&self, origin: [f32; 3], radius: f32) -> Option<WaterSphereHit> {
+        let mut best: Option<(f32, WaterSphereHit)> = None;
+        for (index, volume) in self.instances.iter().enumerate() {
+            let mut hit = false;
+            let mut best_t = 1.0f32;
+            let mut found_plane = false;
+            let mut surface = MAXIMUM_SURFACE_DISTANCE;
+            let mut found_surface = false;
+            for plane in &volume.planes {
+                let distance = plane[0] * origin[0] + plane[1] * origin[1] + plane[2] * origin[2] - plane[3];
+                if distance > radius {
+                    hit = false;
+                    break;
+                }
+                if plane[2] > 0.001 {
+                    // `vector_intersect_plane3d(origin, up, plane)`.
+                    let surface_t = -distance / plane[2];
+                    let t = if radius <= 0.001 { 1.0 } else { (0.5 * (1.0 + surface_t / radius)).clamp(0.0, 1.0) };
+                    if t <= best_t {
+                        best_t = t;
+                        found_plane = true;
+                    }
+                    hit = true;
+                    if surface_t >= 0.0 && surface_t < surface {
+                        surface = surface_t;
+                        found_surface = true;
+                    }
+                }
+            }
+            if !found_surface {
+                surface = 0.0;
+            }
+            if hit && found_plane && best.as_ref().is_none_or(|(t, _)| best_t > *t) {
+                best = Some((best_t, WaterSphereHit { volume: index, surface_distance: surface - radius, water_velocity: volume.velocity }));
+            }
+        }
+        best.map(|(_, hit)| hit)
+    }
+
     /// `scenario_position_underwater(p)` and the settings
     /// `update_water_part_list` takes for it (Ares `render_water.cpp:615-639`):
     /// the skya element whose `Name` is the instance's group name, else the
@@ -720,7 +799,9 @@ fn read_design(root: &TagStruct<'_>, bsp: BspIndex, out: &mut Vec<WaterVolume>) 
             .and_then(|f| f.as_block())
             .map(|b| b.iter().flat_map(|t| ["point0", "point1", "point2"].map(|n| point(&t, n))).collect())
             .unwrap_or_default();
-        out.push(WaterVolume { bsp, group, planes, debug_points });
+        let direction = instance.read_vec3("direction");
+        let velocity = water_velocity(instance.read_real("angle").unwrap_or(0.0), [direction.i, direction.j, direction.k]);
+        out.push(WaterVolume { bsp, group, planes, debug_points, velocity });
     }
 }
 
@@ -816,7 +897,7 @@ pub fn ripple_buffer_center(view: &View) -> [f32; 2] {
 }
 
 /// Game ticks (30 a second) at scene time `seconds`.
-fn game_ticks(seconds: f32) -> i64 {
+pub(super) fn game_ticks(seconds: f32) -> i64 {
     (seconds * 30.0).floor() as i64
 }
 
@@ -970,6 +1051,41 @@ pub struct WaterMaterial {
     /// The BSP's per-pixel lightmap's `lightprobe_texture_array`.
     lightprobe: Option<(TagSource, String)>,
     frame: Arc<WaterFrame>,
+    /// The water pixel stage with its depth test's early return made
+    /// uniform ([`uniform_depth_test`]): the method's stage id and the
+    /// patched stage drawn in its place.
+    uniform_ps: Option<(ShaderId, ShaderStage)>,
+}
+
+/// `water_shading` tests the depth itself first (`if (depth_water >
+/// position.z) return scene colour`) and only then samples the wave slope,
+/// colour, foam and environment textures with implicit derivatives. The
+/// game's compiled pixel shader keeps every pixel of a 2×2 quad running
+/// through those samples (the HLSL `if` has no `[branch]`, and a gradient
+/// after divergent flow is what FXC refuses to leave in flow control), so
+/// the result is a select. Translated as written, a lane that returns
+/// leaves its quad neighbours' derivatives undefined (GLSL/Metal), and
+/// along every shore, where the water passes under the bank inside one
+/// quad, the visible lanes sample at a wrong mip: a 1 px seam of wrong
+/// slope and reflection (zanzibar's beach). The patch computes both and
+/// selects at the end; a pixel's value is unchanged. `None` when the
+/// source does not have the shape it rewrites.
+pub fn uniform_depth_test(glsl: &str) -> Option<String> {
+    const TEST: &str = "if ((l_depth_water > l_INTERPOLATORS.position.z))\n{";
+    const EARLY: &str = "return f80_convert_to_render_target(l_scene_ldr_texture_color, true, true);";
+    const LAST: &str = "return f80_convert_to_render_target(vec4(l_output_color, 1.0), true, true);";
+    if [TEST, EARLY, LAST].iter().any(|s| glsl.matches(s).count() != 1) {
+        return None;
+    }
+    let at = |s: &str| glsl.find(s).unwrap_or(0);
+    if !(at(TEST) < at(EARLY) && at(EARLY) < at(LAST)) {
+        return None;
+    }
+    Some(
+        glsl.replace(TEST, "bool l_water_behind = (l_depth_water > l_INTERPOLATORS.position.z);\nvec4 l_water_behind_colour = vec4(0.0);\n{")
+            .replace(EARLY, "l_water_behind_colour = l_scene_ldr_texture_color;")
+            .replace(LAST, "return f80_convert_to_render_target(l_water_behind ? l_water_behind_colour : vec4(l_output_color, 1.0), true, true);"),
+    )
 }
 
 impl WaterMaterial {
@@ -980,7 +1096,14 @@ impl WaterMaterial {
             let (_, lightmap) = state.lightmaps.iter().find(|(b, _)| *b == bsp)?;
             Some((source, lightmap.lightprobe.clone()))
         });
-        Self { inner, tessellated, lightprobe, frame }
+        let uniform_ps = inner.pass(WATER_ENTRY, VertexKind::World).and_then(|pass| {
+            let id = pass.fragment?;
+            let stage = inner.stage(id)?;
+            let StageSource::Glsl { source, fragment } = &stage.source else { return None };
+            let patched = uniform_depth_test(source)?;
+            Some((id, ShaderStage { source: StageSource::Glsl { source: patched.into(), fragment: *fragment }, ..stage }))
+        });
+        Self { inner, tessellated, lightprobe, frame, uniform_ps }
     }
 
     /// Whether its meshes are the engine's patches and it displaces them.
@@ -990,6 +1113,14 @@ impl WaterMaterial {
 
     /// Every constant it writes for a draw seen from `view`.
     pub fn values(&self, view: &View, seconds: f32) -> Vec<(&'static str, BlockValue)> {
+        // A test's overrides come first (the first value named wins).
+        #[cfg(test)]
+        let mut values = {
+            let mut first = level_tests::OVERRIDES.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            first.extend(self.frame.constants(view, seconds));
+            first
+        };
+        #[cfg(not(test))]
         let mut values = self.frame.constants(view, seconds);
         values.push(("k_is_water_tessellated", BlockValue::Int(i32::from(self.tessellated))));
         values.push(("k_is_lightmap_exist", BlockValue::Int(i32::from(self.lightprobe.is_some()))));
@@ -1000,6 +1131,16 @@ impl WaterMaterial {
 impl MaterialPasses for WaterMaterial {
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         let mut pass = self.inner.pass(entry, vertex)?;
+        #[cfg(test)]
+        let raw = level_tests::RAW_PIXEL_STAGE.load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(test))]
+        let raw = false;
+        if let Some((original, patched)) = &self.uniform_ps
+            && pass.fragment == Some(*original)
+            && !raw
+        {
+            pass.fragment = Some(patched.id());
+        }
         if entry == WATER_ENTRY && self.frame.camera_underwater().is_some() {
             // `render_shading`: `_cull_mode_ccw` under water.
             pass.state.cull = CullKey::FRONT;
@@ -1030,7 +1171,10 @@ impl MaterialPasses for WaterMaterial {
     }
 
     fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
-        self.inner.stage(id)
+        match &self.uniform_ps {
+            Some((_, patched)) if patched.id() == id => Some(patched.clone()),
+            _ => self.inner.stage(id),
+        }
     }
 
     fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
@@ -2392,6 +2536,7 @@ mod tests {
                 [0.0, 0.0, -1.0, -(z - half)],
             ],
             debug_points: Vec::new(),
+            velocity: [0.0; 3],
         }
     }
 
@@ -3102,5 +3247,249 @@ mod tests {
             "(h + 1) / 2, flat slope, foam: {high:?}; the slope's translated pixel stage:\n{slope_pixel}"
         );
         assert!(near(flat[0], 128), "control: another height, another red: {flat:?}");
+    }
+}
+
+/// Whole-level water checks (kit H3, GPU).
+#[cfg(test)]
+pub(crate) mod level_tests {
+    use super::*;
+    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use crate::app::model_preview::next::camera::FreeCamera;
+    use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
+    use crate::app::model_preview::next::harness::shot::shoot_into;
+    use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, engine_point, scene_at, visible_level};
+    use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
+    use crate::app::model_preview::next::scene::{MaterialId, PartKind};
+    use crate::app::model_preview::next::stages::{FrameDesc, run_frame};
+    use crate::core::game::GameId;
+    use blam_sim::visibility::visibility_collection::CameraClusterState;
+
+    /// Values a test writes over every water draw's block, before the
+    /// renderer's own (the first named wins).
+    pub(crate) static OVERRIDES: Mutex<Vec<(&'static str, BlockValue)>> = Mutex::new(Vec::new());
+
+    /// Draw the method's pixel stage as translated (the control for
+    /// [`uniform_depth_test`]).
+    pub(crate) static RAW_PIXEL_STAGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    const SIZE: [u32; 2] = [1280, 720];
+
+    fn load(scenario: &str, file: &str) -> Option<std::sync::Arc<LoadedLevel>> {
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let path = tags.join(file);
+        if !path.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &path);
+            return None;
+        }
+        let request = LevelRequest {
+            tags_root: tags,
+            game: GameId::Halo3,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: scenario.to_owned(),
+            document: None,
+            selection: None,
+        };
+        Some(load_level(request).expect("the level loads"))
+    }
+
+    fn camera(loaded: &LoadedLevel, p: [f32; 3], yaw: f32, pitch: f32) -> FreeCamera {
+        FreeCamera { position: engine_point(p), yaw, pitch, ..loaded.start_camera() }
+    }
+
+    /// `scene` drawn by `frame` from `camera` as the level view culls (the
+    /// camera's PVS), upright RGBA rows.
+    fn shoot(loaded: &LoadedLevel, frame: &FrameDesc, scene: &Scene, gpu: &Gpu, caches: &mut ResourceCaches, camera: &FreeCamera, time: f32) -> Vec<[u8; 4]> {
+        let mut walk = CameraClusterState::default();
+        let visible = visible_level(&loaded.level, &loaded.scene, camera, SIZE, false, &mut walk);
+        advance_level(&loaded.scene, camera, SIZE, LevelMoment::still(time));
+        let view = camera.view(SIZE);
+        let targets = SceneTargets::new(gpu, SIZE);
+        let mut last = Vec::new();
+        for _ in 0..12 {
+            let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, frame, scene, &visible.visible, caches, &view, encoder, &targets));
+            last = shot.ldr;
+            if shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0 {
+                break;
+            }
+            caches.pipelines.wait_idle();
+        }
+        let row = SIZE[0] as usize * 4;
+        let upright: Vec<u8> = last.chunks_exact(row).rev().flatten().copied().collect();
+        upright.as_chunks::<4>().0.to_vec()
+    }
+
+    fn save(pixels: &[[u8; 4]], name: &str) {
+        if let Ok(dir) = std::env::var("BABOON_WATER_SHOTS") {
+            let bytes: Vec<u8> = pixels.iter().flatten().copied().collect();
+            let path = std::path::Path::new(&dir).join(name);
+            image::RgbaImage::from_raw(SIZE[0], SIZE[1], bytes).expect("a whole picture").save(&path).expect("the PNG saves");
+            println!("  wrote {}", path.display());
+        }
+    }
+
+    fn differing(a: &[[u8; 4]], b: &[[u8; 4]], threshold: u8) -> usize {
+        a.iter().zip(b).filter(|(x, y)| (0..3).any(|c| x[c].abs_diff(y[c]) > threshold)).count()
+    }
+
+    /// s3d_edge's stream is no water part: it is instanced geometry
+    /// (`edge_canyon_lake`, mesh 14 part 2) drawn with an alpha-blended
+    /// `shader` (`edge_water`, blend mode 3). The game sends it to the
+    /// transparents by its method (`get_is_transparent`), so the level has
+    /// no water layer, and the surface shows from the user's camera.
+    #[test]
+    fn s3d_edge_stream_draws_as_a_transparent() {
+        let Some(loaded) = load("levels\\multi\\s3d_edge\\s3d_edge", "levels/multi/s3d_edge/s3d_edge.scenario") else { return };
+        let scene = &loaded.scene.scene;
+        let halo3 = loaded.scene.halo3.as_ref().expect("a Halo 3 level dresses");
+        let stream: Vec<MaterialId> = halo3
+            .material_origin
+            .iter()
+            .enumerate()
+            .filter(|(_, (bsp, local))| {
+                let b = loaded.level.bsps.iter().find(|b| b.index == *bsp);
+                b.and_then(|b| b.structure.materials.get(usize::from(*local))).is_some_and(|m| m.path.eq_ignore_ascii_case("levels\\multi\\s3d_edge\\shaders\\edge_water"))
+            })
+            .map(|(m, _)| MaterialId(m as u32))
+            .collect();
+        assert!(!stream.is_empty(), "s3d_edge's structure names edge_water");
+        assert!(loaded.level.bsps.iter().all(|b| b.structure.water.is_empty()), "s3d_edge has no water parts (no water layer)");
+        assert_eq!(scene.instances.iter().filter(|i| i.tags.intersects(DrawableTags::WATER)).count(), 0);
+        let mut parts = 0;
+        for instance in scene.instances.iter().filter(|i| i.tags.intersects(DrawableTags::INSTANCE)) {
+            for part in scene.meshes[instance.mesh.0 as usize].desc.parts.iter().filter(|p| stream.contains(&p.material)) {
+                assert_eq!(part.kind, PartKind::Transparent, "edge_water is alpha-blended: a transparent part");
+                parts += 1;
+            }
+        }
+        println!("s3d_edge: {parts} edge_water parts, materials {stream:?}");
+        assert!(parts > 0, "an instance draws edge_water");
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("s3d_edge_stream_draws_as_a_transparent") else { return };
+        let with = scene_at(scene, 0.0);
+        let mut without = scene_at(scene, 0.0);
+        for mesh in &mut without.meshes {
+            mesh.desc.parts.retain(|p| !stream.contains(&p.material));
+        }
+        let frame = loaded.scene.frame(DebugColour::Game);
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        // The user's camera, over the bridge looking down at the stream.
+        let eye = camera(&loaded, [-4.25, -24.90, 4.34], -1.57, -1.0);
+        let a = shoot(&loaded, &frame, &with, gpu, &mut caches, &eye, 0.0);
+        let again = shoot(&loaded, &frame, &with, gpu, &mut caches, &eye, 0.0);
+        let bare = shoot(&loaded, &frame, &without, gpu, &mut caches, &eye, 0.0);
+        save(&a, "s3d_edge-stream.png");
+        save(&bare, "s3d_edge-no-stream.png");
+        let control = differing(&a, &again, 0);
+        let water = differing(&a, &bare, 4);
+        println!("  the stream changes {water} px of {}; the same picture twice {control} px", a.len());
+        assert!(control <= 4, "one picture drawn twice must agree ({control} px)");
+        assert!(water >= 20_000, "the stream's surface must show from the user's camera ({water} px)");
+    }
+
+    /// zanzibar's beach, from the user's camera at the foot of the sea wall:
+    /// along the shoreline edge (sand triangles meeting at the water level,
+    /// z = -3) the water's quads straddle the bank. Drawn with the depth
+    /// test's early return as translated, the visible lanes sample with
+    /// undefined derivatives and a dashed 1 px seam shows (the control);
+    /// with the return made uniform ([`uniform_depth_test`]) the shore
+    /// matches the dry sand there, as the rest of the shallows do.
+    #[test]
+    fn zanzibar_shore_has_no_seam() {
+        let Some(loaded) = load("levels\\multi\\zanzibar\\zanzibar", "levels/multi/zanzibar/zanzibar.scenario") else { return };
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("zanzibar_shore_has_no_seam") else { return };
+        let scene = scene_at(&loaded.scene.scene, 0.0);
+        let frame = loaded.scene.frame(DebugColour::Game);
+        let mut dry = frame.clone();
+        dry.stages.retain(|s| s.name != "halo3 water");
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        let eye = camera(&loaded, [-2.13, 27.49, -2.00], std::f32::consts::PI, -0.15);
+        // The shore under the wall: the sand both sides of the edge.
+        let seam = |p: &[[u8; 4]], bare: &[[u8; 4]]| -> usize {
+            (390..520).map(|y| (600..680).filter(|&x| (0..3).any(|c| p[y * 1280 + x][c].abs_diff(bare[y * 1280 + x][c]) > 8)).count()).sum()
+        };
+        let mut counts = Vec::new();
+        for time in [0.0, 1.3, 2.7] {
+            let bare = shoot(&loaded, &dry, &scene, gpu, &mut caches, &eye, time);
+            RAW_PIXEL_STAGE.store(true, std::sync::atomic::Ordering::Relaxed);
+            let raw = shoot(&loaded, &frame, &scene, gpu, &mut caches, &eye, time);
+            RAW_PIXEL_STAGE.store(false, std::sync::atomic::Ordering::Relaxed);
+            let fixed = shoot(&loaded, &frame, &scene, gpu, &mut caches, &eye, time);
+            let water = differing(&fixed, &bare, 8);
+            println!("  {time} s: seam px {} as translated, {} uniform; the water changes {water} px of the picture", seam(&raw, &bare), seam(&fixed, &bare));
+            if time == 0.0 {
+                save(&fixed, "zanzibar-shore-fixed.png");
+                save(&raw, "zanzibar-shore-raw.png");
+            }
+            assert!(water >= 50_000, "the sea still draws ({water} px)");
+            counts.push((seam(&raw, &bare), seam(&fixed, &bare)));
+        }
+        assert!(counts.iter().any(|&(raw, _)| raw >= 30), "control: the translated stage shows the seam: {counts:?}");
+        assert!(counts.iter().all(|&(_, fixed)| fixed <= 4), "the shore shows a seam: {counts:?}");
+    }
+
+    /// F15 diagnostic: zanzibar's shore line, by variant.
+    #[test]
+    #[ignore = "diagnostic"]
+    fn zanzibar_shore_variants() {
+        let Some(loaded) = load("levels\\multi\\zanzibar\\zanzibar", "levels/multi/zanzibar/zanzibar.scenario") else { return };
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("zanzibar_shore_variants") else { return };
+        let scene = scene_at(&loaded.scene.scene, 0.0);
+        let frame = loaded.scene.frame(DebugColour::Game);
+        let mut dry = frame.clone();
+        dry.stages.retain(|s| s.name != "halo3 water");
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        let eye = camera(&loaded, [-2.13, 27.49, -2.00], std::f32::consts::PI, -0.15);
+        let bare = shoot(&loaded, &dry, &scene, gpu, &mut caches, &eye, 0.0);
+        if let Ok(dir) = std::env::var("BABOON_WATER_SHOTS") {
+            let water = scene.instances.iter().find(|i| i.tags.intersects(DrawableTags::WATER) && !i.tags.intersects(DrawableTags::SKY)).expect("a water instance");
+            let material = scene.meshes[water.mesh.0 as usize].desc.parts[0].material;
+            let passes = &scene.materials[material.0 as usize].passes;
+            let pass = passes.pass(WATER_ENTRY, VertexKind::World).expect("a water pass");
+            for (name, id) in [("vs", Some(pass.vertex)), ("ps", pass.fragment)] {
+                let Some(stage) = id.and_then(|id| passes.stage(id)) else { continue };
+                let text = match &stage.source {
+                    crate::app::model_preview::next::cache::shaders::StageSource::Wgsl(s) => s.to_string(),
+                    crate::app::model_preview::next::cache::shaders::StageSource::Glsl { source, .. } => source.to_string(),
+                };
+                std::fs::write(std::path::Path::new(&dir).join(format!("water-{name}.txt")), text).expect("writes");
+            }
+        }
+        let window = |p: &[[u8; 4]]| -> usize {
+            (390..520).map(|y| (600..680).filter(|&x| (0..3).any(|c| p[y * 1280 + x][c].abs_diff(bare[y * 1280 + x][c]) > 8)).count()).sum()
+        };
+        // `BABOON_WATER_VARIANTS=name:member=i1,member=f0.5;name2:...`
+        let spec = std::env::var("BABOON_WATER_VARIANTS").unwrap_or_default();
+        let mut variants: Vec<(String, Vec<(&'static str, BlockValue)>)> = vec![("as-is".to_owned(), vec![])];
+        for variant in spec.split(';').filter(|v| !v.is_empty()) {
+            let (name, list) = variant.split_once(':').expect("name:values");
+            let values = list
+                .split(',')
+                .filter(|v| !v.is_empty())
+                .map(|kv| {
+                    let (k, v) = kv.split_once('=').expect("member=value");
+                    let k: &'static str = Box::leak(k.to_owned().into_boxed_str());
+                    let value = match v.split_at(1) {
+                        ("i", n) => BlockValue::Int(n.parse().expect("an int")),
+                        (_, n) => {
+                            let f: f32 = n.parse().expect("a float");
+                            BlockValue::vec4([f; 4])
+                        }
+                    };
+                    (k, value)
+                })
+                .collect();
+            variants.push((name.to_owned(), values));
+        }
+        for (name, values) in variants {
+            *OVERRIDES.lock().unwrap() = values;
+            let p = shoot(&loaded, &frame, &scene, gpu, &mut caches, &eye, 0.0);
+            println!("  {name}: {} line px in the window, {} px differ from the dry picture", window(&p), differing(&p, &bare, 8));
+            for (x, y) in [(631, 418), (637, 406), (631, 430), (629, 442), (633, 418), (629, 418)] {
+                print!(" ({x},{y}) {:?}/{:?}", p[y * 1280 + x], bare[y * 1280 + x]);
+            }
+            println!();
+            save(&p, &format!("zan-{name}.png"));
+        }
+        OVERRIDES.lock().unwrap().clear();
     }
 }

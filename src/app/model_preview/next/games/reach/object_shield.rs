@@ -146,7 +146,7 @@ pub fn shield_depth_constants(fade: [f32; 4], procedural_fade: f32) -> [f32; 4] 
 /// the vertex stage's renamed oscillation samplers ([`SHIELD_OSCILLATION`])
 /// read `OSCILLATION`, the pixel stage's noise `PLASMA`.
 pub fn shield_map_uniform(binding: &str) -> Option<&'static str> {
-    let name = binding.strip_prefix("GlobalTexture_").or_else(|| binding.strip_prefix("LocalTexture_")).unwrap_or(binding);
+    let name = crate::core::shader_interface::texture_binding_name(binding).1;
     for (index, (noise, oscillation)) in SHIELD_OSCILLATION.iter().enumerate() {
         if name == *oscillation {
             return Some(OSCILLATION[index]);
@@ -162,8 +162,8 @@ pub fn shield_map_uniform(binding: &str) -> Option<&'static str> {
 /// depth fade, else the shield's own map ([`shield_map_uniform`]), else the
 /// fallback.
 pub fn reach_shield_texture(textures: &[Gen3Texture], name: &str, kind: InterfaceTextureKind) -> MaterialTexture {
-    let bare = name.strip_prefix("GlobalTexture_").or_else(|| name.strip_prefix("LocalTexture_")).unwrap_or(name);
-    if bare == "depth_buffer" {
+    let (origin, bare) = crate::core::shader_interface::texture_binding_name(name);
+    if origin != crate::core::shader_interface::TextureOrigin::UserParameter && bare == "depth_buffer" {
         return MaterialTexture::frame(TargetRef::Depth, SamplerState::point_clamp());
     }
     bound_texture(textures, shield_map_uniform(name).unwrap_or(name), kind, None)

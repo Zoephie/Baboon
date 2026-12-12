@@ -51,6 +51,12 @@ pub(crate) struct Gen3VolumeDefinition {
     /// Halo 4's: the `actual material` it draws through, and its
     /// `appearance flags`.
     pub(in crate::app::model_preview) effect_material: Option<(Box<dyn Extension>, u32)>,
+    /// The `fog` option `on` (Halo 3's `light_volume_fx.hlsl` l.152–158,
+    /// Reach's `lights\light_volume.hlsl`): each
+    /// profile's colour is dimmed by the atmosphere's extinction from the eye
+    /// to the profile and gains its in-scatter at `v_exposure.x`. Only a
+    /// level has an atmosphere to read.
+    pub(in crate::app::model_preview) fog: bool,
 }
 
 impl Gen3VolumeDefinition {
@@ -235,6 +241,9 @@ pub(in crate::app::model_preview) fn read_definition(
         lod,
         precompiled: None,
         effect_material: None,
+        // Halo 3's `light_volume_fx.hlsl` l.152–158 and Reach's
+        // `lights\light_volume.hlsl` l.287–296 (RH-FX) alike.
+        fog: chosen("fog") == "on",
         ..properties
     });
     if precompiled {

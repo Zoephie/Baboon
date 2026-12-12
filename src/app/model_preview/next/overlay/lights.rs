@@ -805,12 +805,46 @@ pub(crate) fn small_box(lines: &mut OverlayLines, c: [f32; 3], half: f32, colour
 /// nothing).
 #[derive(Clone, Default)]
 struct KindCache {
-    entries: Vec<(&'static str, usize, Arc<OverlayOut>)>,
+    entries: Vec<(&'static str, Pinned, Arc<OverlayOut>)>,
 }
 
-/// `build`'s output for kind `key` over the data at `data` (a pointer: a
-/// new read is a new allocation), from the tab's cache.
-pub(crate) fn cached(cx: &OverlayCx<'_>, key: OverlayKey, data: usize, build: impl FnOnce() -> OverlayOut) -> Arc<OverlayOut> {
+/// An allocation's address as a cache key, with the allocation held: while
+/// the key lives no other allocation can take the address, so a new read
+/// is always a new key (an address alone is reused once its allocation is
+/// freed: F16's frozen water ripples, whose textures were keyed by the
+/// address of images already dropped).
+#[derive(Clone)]
+pub(crate) struct Pinned {
+    address: usize,
+    _held: Arc<dyn std::any::Any + Send + Sync>,
+}
+
+impl Pinned {
+    pub(crate) fn of<T: Send + Sync + 'static>(data: &Arc<T>) -> Self {
+        Self { address: Arc::as_ptr(data) as *const () as usize, _held: Arc::clone(data) as Arc<dyn std::any::Any + Send + Sync> }
+    }
+
+    pub(crate) fn address(&self) -> usize {
+        self.address
+    }
+}
+
+impl PartialEq for Pinned {
+    fn eq(&self, other: &Self) -> bool {
+        self.address == other.address
+    }
+}
+
+impl std::fmt::Debug for Pinned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Pinned({:#x})", self.address)
+    }
+}
+
+/// `build`'s output for kind `key` over `data` (a new read is a new
+/// allocation, held by the key: [`Pinned`]), from the tab's cache.
+pub(crate) fn cached<T: Send + Sync + 'static>(cx: &OverlayCx<'_>, key: OverlayKey, data: &Arc<T>, build: impl FnOnce() -> OverlayOut) -> Arc<OverlayOut> {
+    let data = Pinned::of(data);
     let found = with_tab_state::<KindCache, _>(cx.ctx, cx.tab_key, |cache| {
         cache.entries.iter().find(|(k, d, _)| *k == key.0 && *d == data).map(|(_, _, out)| Arc::clone(out))
     });
@@ -956,7 +990,7 @@ fn build(part: Part, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
     if block.is_some_and(|id| hides_block(cx, id)) {
         return;
     }
-    let built = cached(cx, key, Arc::as_ptr(&data) as usize, || part_out(&data, part, &|_| false));
+    let built = cached(cx, key, &data, || part_out(&data, part, &|_| false));
     out.extend((*built).clone());
 }
 
@@ -966,6 +1000,27 @@ fn build(part: Part, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pinned address keeps its allocation: after the data's own handle is
+    /// dropped, no new allocation can take the address while the key lives,
+    /// so a new read is a new key. The control: two live allocations with
+    /// equal contents are two keys; one allocation pinned twice is one.
+    #[test]
+    fn pinned_keys_hold_their_allocation() {
+        let data = Arc::new(vec![1u32; 64]);
+        let key = Pinned::of(&data);
+        let weak = Arc::downgrade(&data);
+        drop(data);
+        assert!(weak.upgrade().is_some(), "the key holds the data");
+        let fresh: Vec<Arc<Vec<u32>>> = (0..64).map(|_| Arc::new(vec![1u32; 64])).collect();
+        assert!(fresh.iter().all(|other| Pinned::of(other) != key), "no new allocation takes a pinned address");
+        let again = weak.upgrade().expect("held");
+        assert_eq!(Pinned::of(&again), key);
+        assert_ne!(Pinned::of(&fresh[0]), Pinned::of(&fresh[1]));
+        drop(key);
+        drop(again);
+        assert!(weak.upgrade().is_none(), "dropping the key frees the data");
+    }
 
     fn light(shape: Option<LightShape>) -> LightMarker {
         LightMarker {

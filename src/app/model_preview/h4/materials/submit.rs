@@ -185,6 +185,12 @@ impl H4Submit {
         }
     }
 
+    /// The material's bitmaps as the postprocess binds them (parameter,
+    /// bitmap path, sampler state).
+    pub(crate) fn textures(&self) -> &[blam_tags::material::BakedTexture] {
+        &self.baked.textures
+    }
+
     /// The sampler `uniform` shows the image a queued function picks, of
     /// `image_count`.
     pub(crate) fn add_frames(&mut self, uniform: String, function: usize, image_count: usize) {

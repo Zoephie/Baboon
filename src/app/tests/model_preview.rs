@@ -353,8 +353,10 @@ fn dragging_the_model_setup_edge_sets_and_saves_its_width() {
 }
 
 /// The Model Preview tab fills the pane: its Animation Player sits on
-/// screen and a wheel over the page header moves nothing. Where the pane
-/// is shorter than the panel's least height, the page does scroll.
+/// screen and a wheel over the page header moves nothing. A short pane
+/// takes exactly its height too (no least height that overflowed into a
+/// scrolling page, as the scenario panel): the player still sits on screen
+/// and the page still does not move.
 #[test]
 fn the_model_preview_tab_fills_the_pane_without_scrolling() {
     let header_after_wheel = |height: f32| {
@@ -381,10 +383,11 @@ fn the_model_preview_tab_fills_the_pane_without_scrolling() {
     let player = player.unwrap_or_else(|| panic!("no Animation Player drawn"));
     assert!(player.bottom() <= screen.y, "player {player:?} on a {screen:?} screen");
     assert_eq!(after, Some(before), "the page scrolled");
-    // A pane too short for the panel scrolls, so the wheel above did reach
-    // the page.
-    let (_, _, before, after) = header_after_wheel(420.0);
-    assert!(after.is_none_or(|after| after < before), "a short pane did not scroll");
+    // A short pane: squeezed to the pane, not scrolled past it.
+    let (player, screen, before, after) = header_after_wheel(420.0);
+    let player = player.unwrap_or_else(|| panic!("no Animation Player drawn in a short pane"));
+    assert!(player.bottom() <= screen.y, "player {player:?} on a {screen:?} screen");
+    assert_eq!(after, Some(before), "a short pane scrolled");
 }
 
 /// A real model's preview notes every tag file its jobs read, its

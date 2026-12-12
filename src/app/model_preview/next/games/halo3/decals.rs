@@ -164,14 +164,32 @@ fn decal_stencil() -> StencilKey {
 
 /// The `decals` z-mode, stencil mode and cull, with `blend` and `write_mask`.
 fn decal_base(blend: [BlendKey; 4], write_mask: [u8; 4]) -> PassState {
-    PassState {
+    // H3-FERNS diagnostic (tests only): `BABOON_DECAL_BIAS=<constant>,<slope>`
+    // replaces the decals' depth bias; `BABOON_DECAL_DEPTH=always` turns
+    // their depth test off.
+    #[cfg(test)]
+    let (bias, depth_compare) = {
+        let bias = std::env::var("BABOON_DECAL_BIAS").ok().map_or(DepthBiasKey::new(DECAL_FLOAT_BIAS, 0.5), |v| {
+            let (c, s) = v.split_once(',').expect("BABOON_DECAL_BIAS: constant,slope");
+            DepthBiasKey::new(c.trim().parse().expect("a constant"), s.trim().parse().expect("a slope"))
+        });
+        let always = std::env::var("BABOON_DECAL_DEPTH").is_ok_and(|v| v == "always");
+        (bias, if always { Some(wgpu::CompareFunction::Always) } else { None })
+    };
+    #[cfg(not(test))]
+    let (bias, depth_compare): (DepthBiasKey, Option<wgpu::CompareFunction>) = (DepthBiasKey::new(DECAL_FLOAT_BIAS, 0.5), None);
+    let state = PassState {
         blend,
         depth_write: false,
         stencil: decal_stencil(),
         cull: CullKey::NONE,
-        bias: DepthBiasKey::new(DECAL_FLOAT_BIAS, 0.5),
+        bias,
         write_mask,
         ..PassState::default()
+    };
+    match depth_compare {
+        Some(compare) => PassState { depth_compare: crate::app::model_preview::next::gpu::pipeline::CompareKey::new(compare), ..state },
+        None => state,
     }
 }
 
@@ -206,6 +224,10 @@ pub fn decal_state(blend: Gen3Blend, pass: DecalPass, specular_modulate: bool) -
 pub fn decal_bump_state() -> PassState {
     // `_alpha_blend_alpha_blend`, as an object's blended pass takes it.
     let alpha = pass_state(LIT, Gen3Blend::AlphaBlend, true).blend[0];
+    // H3-FERNS diagnostic (tests only): `BABOON_DECAL_BUMP_BLEND=none`
+    // writes the bump pass's normal unblended.
+    #[cfg(test)]
+    let alpha = if std::env::var("BABOON_DECAL_BUMP_BLEND").is_ok_and(|v| v == "none") { BlendKey::NONE } else { alpha };
     decal_base([BlendKey::NONE, alpha, BlendKey::NONE, BlendKey::NONE], [0, wgpu::ColorWrites::ALL.bits() as u8, 0, 0])
 }
 
@@ -643,6 +665,176 @@ mod tests {
         assert!(blue > 200, "the decorator shows through the decal ({blue})");
         assert!(red > blue, "the decal covers the rest ({red})");
         assert_eq!(blue_control, 0, "without the reference the decal covers the decorator");
+        assert!(red_control > red, "and so more red ({red_control} <= {red})");
+    }
+
+    /// Guardian's ferns under the walkway: a decorator (blue) hidden behind
+    /// a floor (green), with a decal (red) in front of the floor. The
+    /// floor draws in the structure's albedo state, whose stencil clears
+    /// the decorator's bit 32 where the floor covers it
+    /// (`structure_albedo_state`, MCC mode 16 with the value `0x1F`). So the
+    /// decal covers the floor whole: no green. The control is the floor
+    /// in the state from before the fix (opaque, no stencil). It keeps
+    /// bit 32, and the decal leaves a green hole in the decorator's shape.
+    #[test]
+    fn a_floor_over_a_hidden_decorator_keeps_the_decal_whole() {
+        use super::super::decorators::{DECORATOR_ENTRY, decorator_stage, decorator_state};
+        use super::super::level_frame::structure_albedo_state;
+        use super::super::transparents::gpu_test::{boxed, clear_stage, dominant, draw, encode_stage, gpu, placed, setup};
+        use crate::app::model_preview::next::stages::plain::{self, PlainMaterial};
+        let Some(gpu) = gpu() else { return };
+        let (out, mut caches) = setup(&gpu);
+        if !out.depth.format.has_stencil_aspect() {
+            println!("SKIPPED: the depth target has no stencil ({:?})", out.depth.format);
+            return;
+        }
+        let targets = LayerTargets { albedo: vec![TargetRef::Hdr, TargetRef::Frame(0)], lit: vec![TargetRef::Hdr], depth: TargetRef::Depth, scene_copy: TargetRef::Frame(1) };
+        let all = wgpu::ColorWrites::ALL.bits() as u8;
+        let decorator_stage = decorator_stage(&targets).stage;
+        // The floor's stage: the albedo stage's reference (0) and the
+        // structure's tag, after the decorators as in `render_albedo`.
+        let floor_stage = StageDesc {
+            name: "floor",
+            select: crate::app::model_preview::next::stages::Select { tags: DrawableTags::INSTANCE, pass: crate::app::model_preview::next::stages::PassFilter::All },
+            stencil_reference: 0,
+            ..decorator_stage.clone()
+        };
+        let (mesh, systems) = facing(2.9, 3.0, false);
+        let run = |caches: &mut crate::app::model_preview::next::cache::ResourceCaches, floor_state: PassState| {
+            let decorator = LayerMaterial::new(
+                Arc::new(PlainMaterial::new([0.0, 0.0, 1.0, 1.0])),
+                VertexLayout::plain().id(),
+                DECORATOR_ENTRY,
+                PassState { write_mask: [all, 0, 0, 0], ..decorator_state(true) },
+                plain::MATERIAL,
+            );
+            let floor = LayerMaterial::new(
+                Arc::new(PlainMaterial::new([0.0, 1.0, 0.0, 1.0])),
+                VertexLayout::plain().id(),
+                DECORATOR_ENTRY,
+                PassState { write_mask: [all, 0, 0, 0], ..floor_state },
+                plain::MATERIAL,
+            );
+            let mut scene = Scene {
+                materials: vec![MaterialEntry { passes: Arc::new(decorator) }, MaterialEntry { passes: Arc::new(floor) }],
+                meshes: vec![boxed(MaterialId(0), 1.0), boxed(MaterialId(1), 2.0)],
+                ..Scene::default()
+            };
+            // The decorator spans x 7..9, wholly behind the floor's front
+            // face at x 3 (half side 2).
+            scene.instances.push(placed(0, [8.0, 0.0, 0.0], DrawableTags::DECORATOR));
+            scene.instances.push(placed(1, [5.0, 0.0, 0.0], DrawableTags::INSTANCE));
+            let added = halo3_decals(&mut scene, std::slice::from_ref(&mesh), &systems, &mut GateMaterials { color: [1.0, 0.0, 0.0, 1.0] }, &targets);
+            assert_eq!(added.instances, 1);
+            let albedo_decals = added.stages.iter().find(|s| s.slot == FrameSlot::AlbedoDecals).expect("the albedo decals").stage.clone();
+            let frame = gate_frame(vec![clear_stage(vec![TargetRef::Hdr, TargetRef::Frame(0)]), decorator_stage.clone(), floor_stage.clone(), albedo_decals, encode_stage()]);
+            let (picture, _) = draw(&gpu, caches, &scene, &frame, &out);
+            (dominant(&picture, 1), dominant(&picture, 2), dominant(&picture, 0))
+        };
+        let (green, blue, red) = run(&mut caches, structure_albedo_state());
+        let (green_control, blue_control, red_control) = run(&mut caches, PassState { cull: crate::app::model_preview::next::gpu::pipeline::CullKey::BACK, ..PassState::opaque() });
+        println!("structure state: green {green}, blue {blue}, red {red}; control: green {green_control}, blue {blue_control}, red {red_control}");
+        assert_eq!(blue + blue_control, 0, "the floor hides the decorator");
+        assert!(green_control > 200, "the control leaves the decorator's hole in the decal ({green_control})");
+        assert_eq!(green, 0, "the structure's stencil clears bit 32: the decal covers the floor whole");
+        assert!(red > red_control, "and so more red ({red} <= {red_control})");
+    }
+
+    /// A material answering `reference` as its stencil reference, as
+    /// `Halo3Material` answers its albedo's; every other answer `inner`'s.
+    struct WithReference {
+        inner: LayerMaterial,
+        reference: u32,
+    }
+
+    impl MaterialPasses for WithReference {
+        fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<crate::app::model_preview::next::scene::PassRef> {
+            self.inner.pass(entry, vertex)
+        }
+        fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
+            self.inner.textures(entry)
+        }
+        fn uniforms(&self, entry: EntryName) -> Vec<u8> {
+            self.inner.uniforms(entry)
+        }
+        fn merges_instances(&self, entry: EntryName) -> bool {
+            self.inner.merges_instances(entry)
+        }
+        fn draw_block(&self, entry: EntryName, draw: &crate::app::model_preview::next::scene::material::DrawContext<'_>) -> Option<Vec<u8>> {
+            self.inner.draw_block(entry, draw)
+        }
+        fn stage(&self, id: crate::app::model_preview::next::gpu::ShaderId) -> Option<crate::app::model_preview::next::cache::shaders::ShaderStage> {
+            self.inner.stage(id)
+        }
+        fn draw_textures(&self, entry: EntryName, draw: &crate::app::model_preview::next::scene::material::DrawContext<'_>) -> Vec<MaterialTexture> {
+            self.inner.draw_textures(entry, draw)
+        }
+        fn draw_uniforms(&self, entry: EntryName, draw: &crate::app::model_preview::next::scene::material::DrawContext<'_>) -> Vec<u8> {
+            self.inner.draw_uniforms(entry, draw)
+        }
+        fn stencil_reference(&self, _entry: EntryName) -> Option<u32> {
+            Some(self.reference)
+        }
+    }
+
+    /// An object (green) behind a decal (red) that covers it. The object
+    /// draws in the objects' albedo stencil with their value
+    /// (`materials::object_albedo_stencil`, `OBJECT_ALBEDO_STENCIL_VALUE`:
+    /// MCC mode 16 with `0x20 + 31`), answered through the level's
+    /// `ObjectEntries`. It sets bit 32, so the decal's `NOT_EQUAL 32` leaves
+    /// the object green, as the game keeps decals off objects. The control
+    /// is the same object answering the structure's value 0x1F: bit 32 is
+    /// clear, and the decal covers it.
+    #[test]
+    fn decals_skip_objects() {
+        use super::super::decorators::{DECORATOR_ENTRY, decorator_stage};
+        use super::super::materials::{OBJECT_ALBEDO_STENCIL_VALUE, object_albedo_stencil};
+        use super::super::transparents::gpu_test::{boxed, clear_stage, dominant, draw, encode_stage, gpu, placed, setup};
+        use crate::app::model_preview::next::level::halo3_compose::ObjectEntries;
+        use crate::app::model_preview::next::stages::plain::{self, PlainMaterial};
+        let Some(gpu) = gpu() else { return };
+        let (out, mut caches) = setup(&gpu);
+        if !out.depth.format.has_stencil_aspect() {
+            println!("SKIPPED: the depth target has no stencil ({:?})", out.depth.format);
+            return;
+        }
+        let targets = LayerTargets { albedo: vec![TargetRef::Hdr, TargetRef::Frame(0)], lit: vec![TargetRef::Hdr], depth: TargetRef::Depth, scene_copy: TargetRef::Frame(1) };
+        let all = wgpu::ColorWrites::ALL.bits() as u8;
+        // The objects' stage: the albedo stage's reference (0), so only the
+        // material's own reference sets the bit.
+        let object_stage = StageDesc {
+            name: "objects",
+            select: crate::app::model_preview::next::stages::Select { tags: DrawableTags::OBJECT, pass: crate::app::model_preview::next::stages::PassFilter::All },
+            stencil_reference: 0,
+            ..decorator_stage(&targets).stage
+        };
+        let (mesh, systems) = facing(2.9, 3.0, false);
+        let run = |caches: &mut crate::app::model_preview::next::cache::ResourceCaches, reference: u32| {
+            let object = LayerMaterial::new(
+                Arc::new(PlainMaterial::new([0.0, 1.0, 0.0, 1.0])),
+                VertexLayout::plain().id(),
+                DECORATOR_ENTRY,
+                PassState { write_mask: [all, 0, 0, 0], stencil: object_albedo_stencil(), ..PassState::opaque() },
+                plain::MATERIAL,
+            );
+            let object = ObjectEntries { inner: Arc::new(WithReference { inner: object, reference }), sort_bias: 0.0, sky: false };
+            let mut scene = Scene { materials: vec![MaterialEntry { passes: Arc::new(object) }], meshes: vec![boxed(MaterialId(0), 1.0)], ..Scene::default() };
+            // Its front face at x 4, behind the decal at 2.9.
+            scene.instances.push(placed(0, [5.0, 0.0, 0.0], DrawableTags::OBJECT));
+            let added = halo3_decals(&mut scene, std::slice::from_ref(&mesh), &systems, &mut GateMaterials { color: [1.0, 0.0, 0.0, 1.0] }, &targets);
+            assert_eq!(added.instances, 1);
+            let albedo_decals = added.stages.iter().find(|s| s.slot == FrameSlot::AlbedoDecals).expect("the albedo decals").stage.clone();
+            let frame = gate_frame(vec![clear_stage(vec![TargetRef::Hdr, TargetRef::Frame(0)]), object_stage.clone(), albedo_decals, encode_stage()]);
+            let (picture, _) = draw(&gpu, caches, &scene, &frame, &out);
+            (dominant(&picture, 1), dominant(&picture, 0))
+        };
+        assert_eq!(OBJECT_ALBEDO_STENCIL_VALUE, 0x3F);
+        let (green, red) = run(&mut caches, OBJECT_ALBEDO_STENCIL_VALUE);
+        let (green_control, red_control) = run(&mut caches, 0x1F);
+        println!("object value: green {green}, red {red}; structure value: green {green_control}, red {red_control}");
+        assert!(green > 200, "the decal skips the object ({green})");
+        assert!(red > 200, "and covers the rest ({red})");
+        assert_eq!(green_control, 0, "with bit 32 clear the decal covers the object");
         assert!(red_control > red, "and so more red ({red_control} <= {red})");
     }
 

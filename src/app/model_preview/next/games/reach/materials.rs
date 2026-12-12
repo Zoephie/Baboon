@@ -54,7 +54,7 @@ use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, 
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo3::materials::{
-    ALBEDO, BoundTexture, MemberValue, camera_matrices, clamp_prt_ravi, level_global, material_texture, node_rows, pass_state, patch_stage, prt_stream, sampler_groups, write_member,
+    ALBEDO, BoundTexture, MemberValue, camera_matrices, clamp_prt_ravi, direct_depth_decode, level_global, material_texture, node_rows, pass_state, patch_stage, prt_stream, sampler_groups, write_member,
 };
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Vertex;
 use crate::app::model_preview::next::gpu::{BlendKey, CullKey, DepthBiasKey, PassState, ShaderId};
@@ -64,7 +64,7 @@ use crate::app::model_preview::next::scene::{DrawContext, EntryName, InstanceLig
 use crate::app::model_preview::reach::lighting::{ReachObjectLighting, reach_object_lighting};
 use crate::core::hlsl::emit::Stage;
 use crate::app::model_preview::common::image::Image;
-use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, UniformBlock, ValueType, WgpuInterface};
+use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, TextureOrigin, UniformBlock, ValueType, WgpuInterface, texture_binding_name};
 
 /// The material's lit pass (see the module doc): opaque parts into the
 /// accumulation after the albedo pass, blended parts among the transparents.
@@ -448,6 +448,41 @@ impl ReachCubemapTable {
     }
 }
 
+/// The halogram's `global_depth_constants` (`self_illumination_halogram.fx`),
+/// whose option (`illum_palettized_plasma`, `_change_color`,
+/// `illum_palettized_depth_fade`) binds it to the `depth constants` extern.
+pub const REACH_DEPTH_CONSTANTS: &str = "UserParameter_global_depth_constants";
+/// Its `global_camera_forward`, bound to the `camera forward` extern.
+pub const REACH_CAMERA_FORWARD: &str = "UserParameter_global_camera_forward";
+
+/// The level stage whose draws may sample the scene depth for
+/// `compute_depth_fade`: the transparents, which hold it read-only
+/// (`level_frame::reach_frame`); the fade is 1 for an opaque blend.
+pub const REACH_DEPTH_READ_STAGE: &str = "transparents";
+
+/// `global_depth_constants` for `view`: `compute_depth_fade` reads the
+/// scene's distance as `1 / (z − d·y)` from the depth `d`, so `z = a` and
+/// `y = −b` of [`direct_depth_decode`]. `x` and `w` are read by nothing
+/// (`x` only in a commented-out decode), and stay 0.
+pub fn reach_depth_constants(view: &View) -> Option<[f32; 4]> {
+    direct_depth_decode(view).map(|(a, b)| [0.0, -b, a, 0.0])
+}
+
+/// `textures` (a pass's, in binding order) with the engine's `depth_buffer`
+/// (`hlsl_constant_global_list`: sampler 11, point) on the frame's depth,
+/// which [`reach_depth_constants`] decodes. Left on the placeholder, the
+/// palettized halograms' depth fade read nothing and never faded (the
+/// `depthglow`, shield dome and forcefield shaders).
+pub fn bind_depth_buffer(interface: &WgpuInterface, textures: &mut [MaterialTexture]) {
+    let mut bindings: Vec<_> = interface.textures.iter().collect();
+    bindings.sort_by_key(|binding| binding.binding);
+    for (binding, texture) in bindings.iter().zip(textures.iter_mut()) {
+        if engine_name(&binding.name) == "depth_buffer" && binding.kind == InterfaceTextureKind::D2 {
+            *texture = MaterialTexture::frame(crate::app::model_preview::next::stages::desc::TargetRef::Depth, crate::app::model_preview::next::gpu::SamplerState::point_clamp());
+        }
+    }
+}
+
 /// What a Reach level's globals hold for an object drawn from `view`, lit by
 /// `light` (its probe; the default sample's where it has none), by uniform
 /// name: `reach_frame_value`'s rules with a level's light in place of the
@@ -480,6 +515,16 @@ pub(in crate::app::model_preview) fn reach_level_global(name: &str, view: &View,
         "g_exposure" => floats(stops_exposure(0.0)),
         "g_alt_exposure" => floats(stops_alt_exposure(0.0)),
         "object_velocity" | "antialias_scalars" => floats([0.0; 4]),
+        // The `depth constants` and `camera forward` externs (the halogram's
+        // palettized self-illumination, `compute_depth_fade`:
+        // `1 / (z − d·y)` the scene's distance, the fragment's along the
+        // forward axis): the decode of this frame's depth. Only where the
+        // view's depth can be decoded; elsewhere unset, as before.
+        REACH_DEPTH_CONSTANTS => reach_depth_constants(view).map(Gen3Value::Floats),
+        REACH_CAMERA_FORWARD => direct_depth_decode(view).map(|_| {
+            let [x, y, z] = view.forward;
+            Gen3Value::Floats([x, y, z, 0.0])
+        }),
         _ => level_global(name, view, None),
     }
 }
@@ -501,6 +546,38 @@ fn bound_texture(gen3: &Gen3Material, name: &str, kind: InterfaceTextureKind, fr
     material_texture(gen3, if fallback { "" } else { name }, kind, frame)
 }
 
+/// Tests: whether a bound key is [`bound_texture`]'s stand-in (B-5's
+/// `material_texture` solid), what a binding nothing resolves takes.
+#[cfg(test)]
+pub(crate) fn is_stand_in(key: &crate::app::model_preview::next::cache::textures::TextureKey) -> bool {
+    key.tag.starts_with("<halo3 solid")
+}
+
+/// The parse kind a pass interface's texture kind declares (what
+/// [`crate::app::model_preview::gen3::materials::parameter_textures`] reads a
+/// bitmap as).
+fn parse_texture_kind(kind: InterfaceTextureKind) -> crate::core::hlsl::parse::TextureKind {
+    use crate::core::hlsl::parse::TextureKind as Parse;
+    match kind {
+        InterfaceTextureKind::D2 => Parse::Flat,
+        InterfaceTextureKind::D2Array => Parse::FlatArray,
+        InterfaceTextureKind::Cube => Parse::Cube,
+        InterfaceTextureKind::D3 => Parse::Volume,
+    }
+}
+
+/// Whether a parameter texture's image is of the shape its binding declares
+/// (else [`bound_texture`]'s fallback of that kind binds, as for the
+/// material's own).
+fn parameter_kind_fits(texture: &crate::app::model_preview::gen3::shaders::Gen3Texture, kind: InterfaceTextureKind) -> bool {
+    let image = match &*texture.image {
+        Image::Flat(_) => InterfaceTextureKind::D2,
+        Image::Cube { .. } => InterfaceTextureKind::Cube,
+        Image::Volume { .. } => InterfaceTextureKind::D3,
+    };
+    image == kind
+}
+
 /// Each part's node map, by (mesh index, part index): slot `k` of the part's
 /// `Nodes` holds the model's node `map[k]`. The game skins a mesh through its
 /// own node map (`Nodes[70]` holds one map at a time), so no draw needs more
@@ -518,16 +595,22 @@ pub fn mapped_pose(pose: &[[f32; 4]], map: &[usize]) -> Vec<[f32; 4]> {
 /// `name` with `GlobalTexture_` (the translator's prefix for an engine
 /// texture) taken off.
 fn engine_name(name: &str) -> &str {
-    name.strip_prefix("GlobalTexture_").or_else(|| name.strip_prefix("LocalTexture_")).unwrap_or(name)
+    match texture_binding_name(name) {
+        // A method parameter is never an engine texture, whatever its name.
+        (TextureOrigin::UserParameter, _) => name,
+        (_, bare) => bare,
+    }
 }
 
 /// The lightmap texture a structure pass's binding `name` reads, if it is
-/// one of the lightmap's (`lightmap_sampling.fx`).
+/// one of the lightmap's engine textures (`lightmap_sampling.fx`). The
+/// per-vertex path's direction LUT is not one: it is a method parameter
+/// (`PARAM_SAMPLER_2D(g_direction_lut)`), bound with every other parameter
+/// texture ([`ReachMaterial`]'s parameter textures).
 pub fn level_texture(name: &str, level: &ReachLevelBindings) -> Option<MaterialTexture> {
     match engine_name(name) {
         "lightprobe_dir_and_bandwidth_ps" => level.direction.clone(),
         "lightprobe_hdr_color_ps" => level.intensity.clone(),
-        "g_direction_lut" => level.direction_lut.clone(),
         _ => None,
     }
 }
@@ -550,6 +633,35 @@ pub fn level_uniform(name: &str, level: &ReachLevelBindings, lighting: InstanceL
             Some(Gen3Value::Floats(super::lightmaps::per_vertex_lighting_offset_signed(first, hdr)))
         }
         _ => None,
+    }
+}
+
+/// Level instances' analytical lights ([`ReachMaterial::set_instance_lights`]):
+/// scene instance → light table index, and which table entries are omni
+/// uber lights (`is_uber_light_directional` 0, the light's byte +24 in
+/// `set_lightmap_analytical_light_constants`).
+#[derive(Debug, Default)]
+pub struct InstanceLights {
+    pub by_instance: HashMap<u32, u32>,
+    pub omni: std::collections::HashSet<u32>,
+}
+
+/// F17 R-MAT diagnostic (tests only): `BABOON_REACH_DIAG=<modes>` zeroes
+/// one input of a per-vertex lit level draw so a shot shows which term
+/// makes it: `sun0` the analytical light, `pv0` the per-vertex probes'
+/// hdr scale (no vMF), `mask0` the shadow mask off.
+#[cfg(test)]
+fn diagnostic_value(name: &str, lighting: InstanceLighting, value: Option<Gen3Value>) -> Option<Gen3Value> {
+    let Ok(modes) = std::env::var("BABOON_REACH_DIAG") else { return value };
+    if !matches!(lighting, InstanceLighting::PerVertex { .. }) {
+        return value;
+    }
+    let has = |mode: &str| modes.split(',').any(|m| m == mode);
+    match (name, value) {
+        ("k_ps_analytical_light_intensity" | "v_analytical_light_intensity", Some(_)) if has("sun0") => Some(Gen3Value::Floats([0.0; 4])),
+        ("per_vertex_lighting_offset", Some(Gen3Value::Floats([x, _, z, w]))) if has("pv0") => Some(Gen3Value::Floats([x, 0.0, z, w])),
+        ("shadow_mask_enabled", Some(_)) if has("mask0") => Some(Gen3Value::Integer(0)),
+        (_, value) => value,
     }
 }
 
@@ -593,7 +705,7 @@ struct EntryPass {
 /// (4-reach-digest.md section 1a; kit `templated\lightmap_sampling.fx`):
 /// its BSP's per-pixel dual-vMF maps and compression scalar, the per-vertex
 /// probe buffer (bound as a storage buffer, `per_vertex_lightprobe_buffer`)
-/// with its hdr scale, the direction LUT, and the light a draw lit by no
+/// with its hdr scale, and the light a draw lit by no
 /// probe reads (the sky's: its `default dual vmf` and sun,
 /// `set_lightmap_analytical_light_constants`).
 #[derive(Debug, Clone, Default)]
@@ -604,8 +716,6 @@ pub struct ReachLevelBindings {
     /// `lightprobe_hdr_color_ps`: its `light intensity texture reference`
     /// (a 3-layer array).
     pub intensity: Option<MaterialTexture>,
-    /// `g_direction_lut`: `rasterizer\direction_lut_1002`.
-    pub direction_lut: Option<MaterialTexture>,
     /// `p_lightmap_compress_constant_0` (`lightmaps::per_pixel_compress_constant`).
     pub compress: [f32; 4],
     /// The per-vertex block's probes (`PerVertexBuffer::bytes`) and its hdr
@@ -636,6 +746,13 @@ impl ReachVertexSpec {
 /// structure, with its [`ReachLevelBindings`].
 pub struct ReachMaterial {
     gen3: Arc<Gen3Material>,
+    /// The method's parameter textures its passes read that `gen3`'s own
+    /// passes do not (`bind_parameter_textures`).
+    parameter_textures: Vec<crate::app::model_preview::gen3::shaders::Gen3Texture>,
+    /// The 2D-array parameter textures its passes read, by uniform: bound
+    /// by path (the GL preview's images hold no arrays, and its rule gives
+    /// every array binding the black array).
+    array_parameters: Vec<(String, MaterialTexture)>,
     passes: Vec<EntryPass>,
     stages: Vec<ShaderStage>,
     object: Mutex<Option<Arc<ReachObjectValues>>>,
@@ -643,6 +760,10 @@ pub struct ReachMaterial {
     /// map's slots, and its draw uploads those nodes' rows ([`NodeMaps`]).
     node_maps: Mutex<Option<Arc<NodeMaps>>>,
     lights: Mutex<Option<Arc<[ReachObjectLighting]>>>,
+    /// A level instance's analytical light: scene instance → light table
+    /// index ([`Self::set_instance_lights`]); instances not named read the
+    /// sky's.
+    instance_lights: Mutex<Option<Arc<InstanceLights>>>,
     entries: Vec<(EntryName, String)>,
     /// A structure material's lightmap bindings; `None` for an object's.
     level: Option<Arc<ReachLevelBindings>>,
@@ -852,6 +973,7 @@ impl ReachMaterial {
         self.stages.extend(stages);
         self.passes.push(EntryPass { entry: DYNAMIC_LIGHT, pass, interface });
         self.entries.push((DYNAMIC_LIGHT, name.to_owned()));
+        self.bind_parameter_textures(shaders, method);
         Ok(())
     }
 
@@ -918,7 +1040,62 @@ impl ReachMaterial {
             entries.push((entry, name.to_owned()));
         }
         let albedo_decal = decal && !gen3.after_lighting;
-        Ok(Self { gen3, passes, stages, object: Mutex::new(None), node_maps: Mutex::new(None), lights: Mutex::new(None), entries, level, albedo_decal, stops: AtomicU32::new(0), dynamic: Vec::new(), cubemaps: Mutex::new(None), shadow_mask: Mutex::new(None), simple_lights: Mutex::new(SimpleLightBindings::default()), scene_behind: Mutex::new(None) })
+        let mut made = Self { gen3, parameter_textures: Vec::new(), array_parameters: Vec::new(), passes, stages, object: Mutex::new(None), node_maps: Mutex::new(None), lights: Mutex::new(None), instance_lights: Mutex::new(None), entries, level, albedo_decal, stops: AtomicU32::new(0), dynamic: Vec::new(), cubemaps: Mutex::new(None), shadow_mask: Mutex::new(None), simple_lights: Mutex::new(SimpleLightBindings::default()), scene_behind: Mutex::new(None) };
+        made.bind_parameter_textures(shaders, method);
+        Ok(made)
+    }
+
+    /// Bind the method parameter textures (`UserParameterTexture_<name>`)
+    /// its passes read that the GL preview's material did not bind: that
+    /// material prepares only its own entries' (albedo, `static_sh`, …),
+    /// so a level part's `static_per_vertex` would read `g_direction_lut`,
+    /// and a pass any other entry alone reads, through the white stand-in.
+    /// Each binds as the game does, from the method's resolved parameters
+    /// (its own value, else the option's or `global_shader_options`'
+    /// default bitmap: `rasterizer\direction_lut_1002` for the LUT).
+    fn bind_parameter_textures(&mut self, shaders: &ReachShaders, method: &RenderMethod) {
+        let mut wanted: Vec<(String, crate::core::hlsl::parse::TextureKind)> = Vec::new();
+        let mut arrays: Vec<String> = Vec::new();
+        for binding in self.passes.iter().flat_map(|pass| pass.interface.textures.iter()) {
+            if texture_binding_name(&binding.name).0 != TextureOrigin::UserParameter {
+                continue;
+            }
+            if binding.kind == InterfaceTextureKind::D2Array {
+                if !arrays.contains(&binding.name) && !self.array_parameters.iter().any(|(name, _)| *name == binding.name) {
+                    arrays.push(binding.name.clone());
+                }
+                continue;
+            }
+            let known = |name: &str| self.gen3.textures.iter().chain(&self.parameter_textures).any(|texture| texture.uniform == name);
+            if known(&binding.name) || wanted.iter().any(|(name, _)| *name == binding.name) {
+                continue;
+            }
+            wanted.push((binding.name.clone(), parse_texture_kind(binding.kind)));
+        }
+        let reader = shaders.reader();
+        if crate::core::shader_interface::f17_off("params") {
+            wanted.clear();
+        }
+        if crate::core::shader_interface::f17_off("arrays") {
+            arrays.clear();
+        }
+        if !wanted.is_empty() {
+            let found = crate::app::model_preview::gen3::materials::parameter_textures(reader, method, &wanted, &self.gen3.animations);
+            self.parameter_textures.extend(found);
+        }
+        // An array binds its bitmap where that is an array (an authored 2D
+        // map on an array binding keeps the GL rule's black array).
+        for (uniform, path, index, sampler) in crate::app::model_preview::gen3::materials::parameter_bitmaps(reader, method, &arrays) {
+            let Ok(tag) = reader.load(&path, "bitmap", *b"bitm") else { continue };
+            let is_array = blam_sim::bitmaps::bitmap_stored::stored_bitmap(&*tag, index.max(0) as usize)
+                .is_ok_and(|stored| stored.kind == blam_tags::bitmap::BitmapType::Array);
+            if !is_array {
+                continue;
+            }
+            let state = sampler.map_or_else(crate::app::model_preview::next::gpu::SamplerState::wrap, crate::app::model_preview::next::games::halo3::materials::baked_sampler);
+            let texture = crate::app::model_preview::next::games::halo3::level_frame::BitmapSource { source: reader.source.clone(), path, image: index, kind: InterfaceTextureKind::D2Array }.texture(state);
+            self.array_parameters.push((uniform, texture));
+        }
     }
 
     pub fn register(&self, cache: &mut ShaderCache) {
@@ -1081,6 +1258,13 @@ impl ReachMaterial {
         *self.lights.lock().unwrap_or_else(PoisonError::into_inner) = Some(lights);
     }
 
+    /// Each level instance's analytical light (`set_lightmap_analytical_light_constants`'s
+    /// light: [`level_analytical_light`]), by scene instance; a draw of an
+    /// instance not in the map reads the sky's light as before.
+    pub(in crate::app::model_preview) fn set_instance_lights(&self, lights: Arc<InstanceLights>) {
+        *self.instance_lights.lock().unwrap_or_else(PoisonError::into_inner) = Some(lights);
+    }
+
     fn draw_values(&self, draw: &DrawContext<'_>, entry: EntryName) -> Arc<ReachObjectValues> {
         if let Some(object) = self.object.lock().unwrap_or_else(PoisonError::into_inner).clone() {
             return object;
@@ -1088,9 +1272,13 @@ impl ReachMaterial {
         let lights = self.lights.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let instance = draw.scene.instances.get(draw.instance as usize);
         let lighting = instance.map_or(InstanceLighting::None, |instance| instance.lighting);
+        let instance_lights = self.instance_lights.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let own = instance_lights.as_ref().and_then(|map| map.by_instance.get(&draw.instance).copied());
+        let omni = matches!(lighting, InstanceLighting::PerVertex { .. } | InstanceLighting::PerPixel { .. })
+            && own.is_some_and(|index| instance_lights.as_ref().is_some_and(|map| map.omni.contains(&index)));
         let index = match lighting {
             InstanceLighting::Probe(index) => Some(index),
-            _ => self.level.as_ref().and_then(|level| level.sky_light),
+            _ => own.or_else(|| self.level.as_ref().and_then(|level| level.sky_light)),
         };
         let light = index.and_then(|index| lights.as_deref().and_then(|lights| lights.get(index as usize)));
         let view = draw.view;
@@ -1115,6 +1303,9 @@ impl ReachMaterial {
                     // mask would read the one the last frame left in the
                     // target (the executor keeps targets between frames) and
                     // then take stage 8's on top: off for it.
+                    // An omni uber light (`set_lightmap_analytical_light_constants`
+                    // binds its position; the shader's omni branch).
+                    "k_ps_bool_is_uber_light_directional" if omni => Some(Gen3Value::Integer(0)),
                     "shadow_mask_enabled" if shadow_mask.is_some() && canonical(entry) != super::level_frame::SINGLE_PASS => Some(Gen3Value::Integer(1)),
                     // Ahead of `reach_level_global`, which answers
                     // `simple_light_count` 0.
@@ -1122,6 +1313,8 @@ impl ReachMaterial {
                         .or_else(|| level.and_then(|level| level_uniform(name, level, lighting)))
                         .or_else(|| reach_level_global(name, view, light)),
                 };
+                #[cfg(test)]
+                let value = diagnostic_value(name, lighting, value);
                 value.map(|value| (name.to_owned(), value))
             })
             .collect();
@@ -1179,7 +1372,13 @@ impl ReachMaterial {
                 let lightmap = dynamic.or(mask).or(light).or_else(|| self.level.as_deref().and_then(|level| level_texture(&binding.name, level)));
                 let bound = match lightmap {
                     Some(texture) => (texture.key, texture.source, texture.sampler),
-                    None => bound_texture(&self.gen3, &binding.name, binding.kind, self.animated_frame(&binding.name, values)),
+                    None => match (self.array_parameters.iter().find(|(name, _)| *name == binding.name), self.parameter_textures.iter().find(|texture| texture.uniform == binding.name)) {
+                        (Some((_, array)), _) => (array.key.clone(), array.source.clone(), array.sampler),
+                        (None, Some(texture)) if parameter_kind_fits(texture, binding.kind) => {
+                            crate::app::model_preview::next::games::halo3::materials::gen3_texture(texture, self.animated_frame(&binding.name, values))
+                        }
+                        _ => bound_texture(&self.gen3, &binding.name, binding.kind, self.animated_frame(&binding.name, values)),
+                    },
                 };
                 (bound, binding.sampler_slot)
             })
@@ -1210,6 +1409,46 @@ impl ReachMaterial {
     fn entry_pass(&self, entry: EntryName) -> Option<&EntryPass> {
         self.passes.iter().find(|pass| pass.entry == entry)
     }
+
+    /// Tests: `entry`'s texture bindings by name with the key each binds
+    /// (no cubemap, the default values).
+    #[cfg(test)]
+    pub(crate) fn bound_texture_keys(&self, entry: EntryName) -> Vec<(String, crate::app::model_preview::next::cache::textures::TextureKey)> {
+        let Some(pass) = self.entry_pass(entry) else { return Vec::new() };
+        let mut names: Vec<_> = pass.interface.textures.iter().map(|b| (b.binding, b.name.clone())).collect();
+        names.sort_by_key(|(binding, _)| *binding);
+        let textures = self.pass_textures(&pass.interface, &ReachObjectValues::default(), None, false);
+        names.into_iter().map(|(_, name)| name).zip(textures.into_iter().map(|t| t.key)).collect()
+    }
+
+    /// Tests: the parameter texture bound for `uniform` beyond the GL
+    /// preview's material's own.
+    #[cfg(test)]
+    pub(crate) fn parameter_texture(&self, uniform: &str) -> Option<&crate::app::model_preview::gen3::shaders::Gen3Texture> {
+        self.parameter_textures.iter().find(|texture| texture.uniform == uniform)
+    }
+
+    /// Tests: the key a binding `name` of `kind` takes outside any pass's
+    /// interface (as [`Self::pass_textures`] resolves it, default values).
+    #[cfg(test)]
+    pub(crate) fn key_for_binding(&self, name: &str, kind: InterfaceTextureKind) -> crate::app::model_preview::next::cache::textures::TextureKey {
+        let binding = crate::core::shader_interface::TextureBinding { name: name.to_owned(), kind, binding: 0, sampler_slot: 0 };
+        let interface = WgpuInterface { textures: vec![binding], ..Default::default() };
+        self.pass_textures(&interface, &ReachObjectValues::default(), None, false).remove(0).key
+    }
+
+    /// Tests: whether a binding is filled at draw time rather than from the
+    /// method (a dynamic environment map takes the instance's cubemap).
+    #[cfg(test)]
+    pub(crate) fn binds_at_draw(&self, name: &str) -> bool {
+        self.is_dynamic(name)
+    }
+
+    /// Tests: every pass's entry with its bound texture keys.
+    #[cfg(test)]
+    pub(crate) fn all_bound_texture_keys(&self) -> Vec<(EntryName, Vec<(String, crate::app::model_preview::next::cache::textures::TextureKey)>)> {
+        self.passes.iter().map(|pass| (pass.entry, self.bound_texture_keys(pass.entry))).collect()
+    }
 }
 
 impl MaterialPasses for ReachMaterial {
@@ -1228,7 +1467,12 @@ impl MaterialPasses for ReachMaterial {
 
     fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
         let Some(pass) = self.entry_pass(canonical(entry)) else { return Vec::new() };
-        self.pass_textures(&pass.interface, &self.draw_values(draw, entry), self.draw_cubemap(draw).as_ref(), canonical(entry) == DYNAMIC_LIGHT)
+        let mut textures = self.pass_textures(&pass.interface, &self.draw_values(draw, entry), self.draw_cubemap(draw).as_ref(), canonical(entry) == DYNAMIC_LIGHT);
+        let level = self.object.lock().unwrap_or_else(PoisonError::into_inner).is_none();
+        if level && draw.stage == REACH_DEPTH_READ_STAGE && reach_depth_constants(draw.view).is_some() {
+            bind_depth_buffer(&pass.interface, &mut textures);
+        }
+        textures
     }
 
     /// A structure pass reading `per_vertex_lightprobe_buffer` binds its
@@ -1452,6 +1696,22 @@ mod tests {
         assert!(level_texture("base_map", &level).is_none());
     }
 
+    /// The lightmap's engine maps bind under their `GlobalTexture_` names;
+    /// a method parameter of the same bare name is not one of them (the
+    /// shared normalizer keeps the origin), nor is the direction LUT, a
+    /// parameter bound with the material's others.
+    #[test]
+    fn level_textures_are_engine_textures_only() {
+        let map = crate::app::model_preview::next::games::halo3::level_frame::constant_texture(InterfaceTextureKind::D2, [1, 2, 3, 4]);
+        let level = ReachLevelBindings { direction: Some(map.clone()), ..Default::default() };
+        assert_eq!(level_texture("GlobalTexture_lightprobe_dir_and_bandwidth_ps", &level).map(|t| t.key), Some(map.key.clone()));
+        assert!(level_texture("UserParameterTexture_lightprobe_dir_and_bandwidth_ps", &level).is_none(), "a parameter, not the engine's");
+        assert!(level_texture("UserParameterTexture_g_direction_lut", &level).is_none());
+        assert_eq!(engine_name("GlobalTexture_scene_ldr_texture"), "scene_ldr_texture");
+        assert_eq!(engine_name("shadow_mask_texture"), "shadow_mask_texture");
+        assert_eq!(engine_name("UserParameterTexture_scene_ldr_texture"), "UserParameterTexture_scene_ldr_texture");
+    }
+
     fn simple_light(position: [f32; 3]) -> super::super::lights::ReachSimpleLight {
         super::super::lights::ReachSimpleLight {
             bsp: 0,
@@ -1524,5 +1784,74 @@ mod tests {
         assert_eq!(table.choice(Some((1, 0)), Some(1)), None, "no bitmap");
         assert_eq!(table.choice(Some((5, 0)), Some(1)), None, "unknown BSP");
         assert_eq!(table.choice(None, Some(1)), None, "no cluster");
+    }
+
+    /// The halogram's depth fade reads this frame's depth back as the
+    /// distance along the view (`1 / (z − d·y)`), from the free camera's
+    /// view; controls: the constants as they were (all zero) read an
+    /// infinite distance, and an orbit view (GL form) gets none.
+    #[test]
+    fn the_depth_constants_decode_the_levels_depth() {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        let view = FreeCamera { yaw: 0.4, pitch: 0.2, ..FreeCamera::default() }.view([64, 32]);
+        let k = reach_depth_constants(&view).expect("the free camera's depth decodes");
+        let forward = match reach_level_global(REACH_CAMERA_FORWARD, &view, None) {
+            Some(Gen3Value::Floats(f)) => [f[0], f[1], f[2]],
+            other => panic!("{other:?}"),
+        };
+        for distance in [0.5f32, 30.0, 900.0] {
+            let p = std::array::from_fn(|i| view.position[i] + forward[i] * distance);
+            let clip = view.clip(p);
+            let d = clip[2] / clip[3];
+            let decoded = 1.0 / (k[2] - d * k[1]);
+            assert!((decoded - distance).abs() <= distance * 1e-3, "{distance}: {decoded}");
+            assert!((1.0 / (0.0 - d * 0.0)).is_infinite(), "control: unset constants");
+        }
+        assert!(matches!(reach_level_global(REACH_DEPTH_CONSTANTS, &view, None), Some(Gen3Value::Floats(v)) if v == k));
+        let orbit = View { depth: DepthConvention::GlFixup, ..view };
+        assert!(reach_depth_constants(&orbit).is_none() && reach_level_global(REACH_DEPTH_CONSTANTS, &orbit, None).is_none());
+    }
+
+    /// Only the engine's `depth_buffer` moves onto the frame's depth, in the
+    /// stage that holds it read-only; controls: a method parameter of that
+    /// name and another engine map keep theirs.
+    #[test]
+    fn only_the_engine_depth_buffer_binds_the_depth() {
+        use crate::app::model_preview::next::stages::desc::TargetRef;
+        use crate::core::shader_interface::TextureBinding;
+        let frame = super::super::level_frame::reach_level_frame(ShaderId(3), Vec::new());
+        assert!(frame.stages.iter().any(|s| s.name == REACH_DEPTH_READ_STAGE && s.depth_read_only));
+        let binding = |name: &str, binding: u32| TextureBinding { name: name.to_owned(), kind: InterfaceTextureKind::D2, binding, sampler_slot: binding };
+        let interface = WgpuInterface {
+            textures: vec![binding("GlobalTexture_depth_buffer", 2), binding("UserParameterTexture_depth_buffer", 0), binding("GlobalTexture_scene_ldr_texture", 1)],
+            ..Default::default()
+        };
+        let solid = || crate::app::model_preview::next::games::halo3::level_frame::constant_texture(InterfaceTextureKind::D2, [255; 4]);
+        let mut textures = vec![solid(), solid(), solid()];
+        bind_depth_buffer(&interface, &mut textures);
+        assert_eq!(textures.iter().map(|t| t.frame_target()).collect::<Vec<_>>(), [None, None, Some(TargetRef::Depth)]);
+    }
+
+    /// The kit binds the two names to the externs they are answered as
+    /// (`illum_palettized_depth_fade`); control: its `depth_buffer` is the
+    /// `z target` extern, not a value.
+    #[test]
+    fn the_kit_binds_the_depth_fade_externs() {
+        use crate::app::model_preview::harness::kit::kit_source;
+        use crate::core::game::GameId;
+        let Some(source) = kit_source(GameId::HaloReach) else {
+            eprintln!("skipping: no Reach kit");
+            return;
+        };
+        let reader = crate::app::model_preview::load::TagReader::new(&source);
+        let option = reader.render_method_option("shaders\\screen_options\\illum_palettized_depth_fade").expect("the option");
+        let extern_of = |name: &str| {
+            let parameter = option.parameters.iter().find(|p| p.parameter_name == name).unwrap_or_else(|| panic!("{name}"));
+            let source: &'static str = parameter.source_extern.expect("an extern").get().into();
+            source
+        };
+        assert_eq!(extern_of(REACH_DEPTH_CONSTANTS.trim_start_matches("UserParameter_")), "depth constants");
+        assert_eq!(extern_of(REACH_CAMERA_FORWARD.trim_start_matches("UserParameter_")), "camera forward");
+        assert_eq!(extern_of("depth_buffer"), "z target");
     }
 }

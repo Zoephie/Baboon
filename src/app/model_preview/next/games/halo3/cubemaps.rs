@@ -139,6 +139,17 @@ pub fn instance_cubemap(instance: &InstanceInfo) -> u16 {
     instance.cubemap_index.and_then(|i| u16::try_from(i).ok()).unwrap_or(0)
 }
 
+/// Whether a cube image's colour reads sRGB: the rule every bitmap image
+/// takes ([`super::level_frame::curve_reads_srgb`]). Tests may force the old
+/// linear read with `BABOON_H3_CUBE_LINEAR=1`, for a control picture.
+fn cube_reads_srgb(curve: blam_tags::bitmap::BitmapCurve, format: blam_tags::bitmap::BitmapFormat) -> bool {
+    #[cfg(test)]
+    if std::env::var("BABOON_H3_CUBE_LINEAR").is_ok_and(|v| v == "1") {
+        return false;
+    }
+    super::level_frame::curve_reads_srgb(curve, format)
+}
+
 /// Image `image` of a cubemap bitmap as the texture cache uploads it: a
 /// cube, its faces level by level as the kits store them.
 pub fn cubemap_texture(tag: &TagFile, image: u32) -> Result<OwnedTexture, String> {
@@ -147,15 +158,19 @@ pub fn cubemap_texture(tag: &TagFile, image: u32) -> Result<OwnedTexture, String
     if !image.is_cube() {
         return Err("not a cube map".to_owned());
     }
+    let format = image.format().map_err(|e| e.to_string())?;
     Ok(OwnedTexture::Bitmap {
-        format: image.format().map_err(|e| e.to_string())?,
+        format,
         kind: TextureKind::Cube,
         width: image.width(),
         height: image.height(),
         mips: image.mipmap_levels().max(1),
-        // The cubes are linear (BC3; alpha is an intensity × 256)
-        // `[inferred]`: their curve is not read.
-        srgb: false,
+        // A cube is allocated as every bitmap image is
+        // (`c_rasterizer_texture_ref::allocate_placement`): its colour by
+        // its curve, so the level cubes (BC3, curve xRGB) read sRGB and the
+        // shader's `rgb * a * 256` takes linear colour; the alpha (the
+        // intensity) stays linear.
+        srgb: cube_reads_srgb(image.curve(), format),
         order: image.subresource_order(),
         bytes: image.pixel_bytes().map_err(|e| e.to_string())?.to_vec(),
     })
@@ -222,6 +237,54 @@ mod tests {
         let instance = InstanceInfo { cubemap_index: Some(5), ..Default::default() };
         assert_eq!(instance_cubemap(&instance), 5);
         assert_eq!(instance_cubemap(&InstanceInfo::default()), 0);
+    }
+
+    /// `allocate_placement`'s rule: xRGB and sRGB curves read sRGB, an
+    /// unknown curve the format's default, the rest linear.
+    #[test]
+    fn a_cube_reads_srgb_by_its_curve() {
+        use blam_tags::bitmap::{BitmapCurve, BitmapFormat};
+        assert!(cube_reads_srgb(BitmapCurve::XrgbGamma2, BitmapFormat::Dxt5));
+        assert!(cube_reads_srgb(BitmapCurve::Srgb, BitmapFormat::Dxt5));
+        assert!(cube_reads_srgb(BitmapCurve::Unknown, BitmapFormat::Dxt5), "BC3's default");
+        assert!(!cube_reads_srgb(BitmapCurve::Unknown, BitmapFormat::Abgrfp16), "a float format's default");
+        for linear in [BitmapCurve::Gamma2, BitmapCurve::Linear, BitmapCurve::OffsetLog] {
+            assert!(!cube_reads_srgb(linear, BitmapFormat::Dxt5), "{linear:?}");
+        }
+    }
+
+    /// Riverworld's dynamic cubemaps (BC3, curve xRGB) upload as sRGB, as
+    /// the game allocates them, so the forerunner metal's reflection
+    /// (`rgb * a * 256`) takes linear colour, not the stored bytes: the dam
+    /// wall reflected near-white with the stored bytes read as linear.
+    /// Control: the image's curve is xRGB, which the old binding
+    /// (`srgb: false` whatever the curve) read linear.
+    #[test]
+    fn riverworld_cubemaps_upload_as_srgb() {
+        use blam_tags::bitmap::BitmapCurve;
+        const PATH: &str = "levels\\multi\\riverworld\\riverworld_riverworld_cubemaps";
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("levels/multi/riverworld/riverworld_riverworld_cubemaps.bitmap");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+        let tag = provider.read_tag("bitmap", PATH).expect("the cubemap bitmap reads");
+        let bitmap = Bitmap::new(&tag).expect("a bitmap");
+        assert!(bitmap.len() > 0);
+        for index in 0..bitmap.len() {
+            let image = bitmap.image(index).expect("an image");
+            assert_eq!(image.curve(), BitmapCurve::XrgbGamma2, "image {index}: the curve the old binding ignored");
+            match cubemap_texture(&tag, index as u32).expect("a cube") {
+                OwnedTexture::Bitmap { srgb, kind, .. } => {
+                    assert_eq!(kind, TextureKind::Cube);
+                    assert!(srgb, "image {index}: an xRGB cube reads sRGB, as the game allocates it");
+                }
+                OwnedTexture::Raw { .. } => panic!("a bitmap image"),
+            }
+        }
     }
 
     /// Guardian's cubemap bitmap (26 images: 1×128, 25×32, 1-h3-level E.2.1)

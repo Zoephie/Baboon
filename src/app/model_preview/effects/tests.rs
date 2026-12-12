@@ -23,6 +23,7 @@ fn times(events: &[([f32; 2], [f32; 2])], loop_start: usize, parallel: bool) -> 
         parallel,
         once: false,
         offset: 0.0,
+        rolls: None,
     }
 }
 
@@ -641,4 +642,67 @@ fn a_looping_run_without_an_offset_runs_before_its_onset() {
     let parallel = times(&[([0.0, 0.0], [1.0, 1.0]), ([0.0, 0.0], [1.0, 1.0])], 0, true);
     assert!(parallel.age(1, -5.5).is_some());
     assert!(parallel.since_begun(1, -5.5).is_some());
+}
+
+/// With `BLAM_TEST_H3EK`: Halo 3's `event_generate_part` (halo3.dll
+/// 0x180154288) has no case for an `effect` part, so the 020 duct sections'
+/// destruction effect plays its own parts and not the two effects they name.
+/// Control: the same tag read under Reach's rules (untraced, the preview's
+/// old reading) nests both.
+#[test]
+fn kit_halo3_effect_parts_naming_effects_play_nothing() {
+    use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
+    use crate::app::model_preview::load::TagReader;
+    use crate::core::game::GameId;
+    let Some(root) = kit_root(GameId::Halo3) else { return };
+    let outer = ObjectEffect {
+        path: "objects\\levels\\solo\\020_base\\duct_sections\\fx\\duct_sections_destruction".to_owned(),
+        marker: String::new(),
+        scale_by: String::new(),
+        secondary_by: String::new(),
+        change_color: None,
+        once: true,
+        vectors: false,
+        vectors_at_origin: false,
+        offset: 0.0,
+    };
+    let nested = |game: GameId| {
+        let source = kit_source_at(&root, game);
+        let reader = TagReader::new(&source);
+        with_nested_effects(&reader, vec![outer.clone()]).len()
+    };
+    assert_eq!(nested(GameId::Halo3), 1, "Halo 3 makes no effect part");
+    assert_eq!(nested(GameId::HaloReach), 3, "control: the preview's nesting finds both");
+}
+
+/// With `BLAM_TEST_H3EK` (FX-AUDIT): s3d_turf's `sparks_medium` (one
+/// looping event, no delay, a duration of 0.2 to 2.5 s) rolls each pass's
+/// duration from the effect's seed (`effect_start_event`'s
+/// `effect_real_random_range_forced`), the first the seed's first draw;
+/// its three systems draw their seeds after it, once, on the first pass.
+/// Control: the unrolled reading keeps every pass at the middle, 1.35 s.
+#[test]
+fn kit_halo3_event_durations_roll_from_the_effect_seed() {
+    use crate::app::model_preview::common::random::Random;
+    use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
+    use crate::core::game::GameId;
+    let Some(root) = kit_root(GameId::Halo3) else { return };
+    let source = kit_source_at(&root, GameId::Halo3);
+    let path = "levels\\multi\\s3d_turf\\fx\\sparks_medium\\sparks_medium";
+    let tag = crate::app::export::load_referenced_tag_from_source(&source, path, "effect", *b"effe").expect(path);
+    let seed = effect_seed(tag.root(), path);
+    let rolled = EffectTimes::read(tag.root(), true).rolled(tag.root(), seed, true);
+    let plain = EffectTimes::read(tag.root(), true);
+    let origin = -crate::app::model_preview::particles::PRE_ROLL;
+    let mut random = Random(seed);
+    let first = random.range(0.2, 2.5);
+    // The first pass, from the effect's making.
+    assert!(rolled.age(0, origin + first * 0.5).is_some_and(|age| (age - 0.5).abs() < 1e-3), "half through the rolled first pass");
+    assert_eq!(rolled.begins_within(0, origin + first - 0.001, origin + first + 0.001).map(|t| (t - origin - first - ONE_TICK * 0.5).abs() < 1e-4), Some(true), "the second pass begins where the first ends");
+    let seeds: Vec<u32> = (0..3).map(|_| (random.range(0.0, 1.0) * 4_294_967_295.0) as u32).collect();
+    assert_eq!((0..3).map(|system| rolled.system_seed(0, system)).collect::<Vec<_>>(), seeds.iter().map(|&seed| Some(seed)).collect::<Vec<_>>(), "then the systems' seeds");
+    assert!(rolled.moves());
+    // Control: the middle.
+    assert_eq!(plain.begins_within(0, 1.35 - 0.001, 1.35 + 0.001).is_some(), true, "unrolled: every 1.35 s");
+    assert_ne!((first - 1.35).abs() < 1e-3, true, "the roll is not the middle");
 }

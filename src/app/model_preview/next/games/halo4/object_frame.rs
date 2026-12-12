@@ -646,7 +646,7 @@ pub(in crate::app::model_preview) fn h4_object_scene_with(
             kind: if blended { PartKind::Transparent } else { PartKind::Opaque },
             // A hologram part draws in the holograms' passes in its order
             // (`object_holograms::hologram_stages`).
-            sort: if hologram { None } else { batch.sort_position.map(|place| SortPoint { position: place.point }) },
+            sort: if hologram { None } else { batch.sort_position.map(|place| SortPoint { position: place.point, farther: 0.0 }) },
         });
     }
     if left_out > 0 {

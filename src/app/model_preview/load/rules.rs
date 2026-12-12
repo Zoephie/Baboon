@@ -37,6 +37,12 @@ pub(crate) struct GameRules {
     /// `effects.cpp:1602`) builds them from `object_get_origin`, and looks
     /// a location's name up among them even when it is the marker's.
     pub(crate) effect_vectors_at_origin: bool,
+    /// Whether an effect part naming another `effect` plays it. Halo 3's and
+    /// ODST's `event_generate_part` has no case for one (MCC halo3.dll
+    /// 0x180154288: `ltvl obje rwrd sefc snd! ligh beam char cntl decs jpt!`;
+    /// Ares `effects.cpp:6528` warns "unsupported tag type"), so they leave
+    /// it out; the others keep the preview's reading, untraced.
+    pub(crate) effect_parts_play_effects: bool,
     /// The Halo 3 family's choices.
     pub(crate) gen3: Gen3Rules,
     /// Whether the preview resolves its materials to textures. The kits it
@@ -131,6 +137,7 @@ impl GameRules {
         particles: ParticleRules::DEFAULT,
         effect_vectors: false,
         effect_vectors_at_origin: false,
+        effect_parts_play_effects: true,
         gen3: Gen3Rules::DEFAULT,
         textures: false,
         lit_options: true,

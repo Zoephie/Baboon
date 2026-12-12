@@ -301,7 +301,11 @@ pub fn pass_stages_turned(pass: &Dx9DrawPass, turn: ClipTurn) -> Result<H2Stages
 /// stage through [`link_translated`]. Every one turned after its `main`
 /// ([`ClipTurn::AfterMain`], F3-H2CE), as the object path's.
 pub fn level_pass_stages(pass: &Dx9DrawPass) -> Result<H2Stages, String> {
-    if matches!(pass.stage, Dx9VertexStage::Prt | Dx9VertexStage::PrtDetail) {
+    // A PRT pass draws through its level stage (`level_resolve::
+    // level_prt_stage`: the cluster and weights in the level vertex's
+    // world-lightmap slots, F16 H2-MAT); without it the level vertex carries
+    // no PRT data.
+    if matches!(pass.stage, Dx9VertexStage::Prt | Dx9VertexStage::PrtDetail) && !pass.vertex_source.as_deref().is_some_and(|s| s.contains("vec4(a_lightmap_texcoord.y, a_incident_radiosity)")) {
         return Err(format!("{:?}: a PRT stage (the level vertex carries no PRT stream)", pass.stage));
     }
     match pass.vertex_source.as_deref() {
@@ -540,10 +544,45 @@ fn unfed_default(ty: &str) -> &'static str {
 /// outputs at [`H2_VARYINGS`]' locations; its clip position through
 /// [`BABOON_TRANSLATED_CLIP`].
 pub fn link_translated(translated_vertex: &str, gl_pixel: &str) -> Result<H2Stages, String> {
-    link_parts(translated_parts(translated_vertex)?, gl_pixel)
+    link_parts(translated_parts(translated_vertex, BABOON_TRANSLATED_CLIP)?, gl_pixel)
 }
 
-fn translated_parts(text: &str) -> Result<VertexParts, String> {
+/// [`BABOON_TRANSLATED_CLIP`] without the y turn: for a stage whose bank
+/// rows `c[0..3]` already hold the turned view-projection
+/// ([`turn_bank_clip`]).
+pub const BABOON_TRANSLATED_CLIP_TURNED_IN_BANK: &str = "\
+vec4 baboon_translated_clip(vec4 clip) {
+    clip.z -= baboon_depth_bias * clip.w;
+    if (baboon_pin_far > 0.5) {
+        clip.z = 0.0;
+    }
+    return clip;
+}
+";
+
+/// [`link_translated`] for a stage that projects screen texcoords from its
+/// clip position (the water's `oT1`/`oT2`: `((x + w), (w − y)) / 2w` through
+/// c21, or `−r10.y·½ + ½w` written out): D3D's texture row 0 is the top of
+/// the screen, but the renderer's targets keep GL's rows (the top of the
+/// view at the last row), so read from the unturned clip that formula lands
+/// on the mirror row `1 − v` and the reflection and refraction show the
+/// scene upside down. Here the turn moves into the bank (the caller turns
+/// `c[1]` with [`turn_bank_clip`]): the clip the HLSL computes is the turned
+/// one, the formulas give the target's own row, and the position the
+/// rasterizer gets is the same as [`link_translated`]'s.
+pub fn link_translated_turned_in_bank(translated_vertex: &str, gl_pixel: &str) -> Result<H2Stages, String> {
+    link_parts(translated_parts(translated_vertex, BABOON_TRANSLATED_CLIP_TURNED_IN_BANK)?, gl_pixel)
+}
+
+/// The y turn in the engine bank: `c[1]`, the view-projection's y row,
+/// negated (for [`link_translated_turned_in_bank`]).
+pub fn turn_bank_clip(bank: &mut [[f32; 4]]) {
+    if let Some(row) = bank.get_mut(1) {
+        *row = row.map(|v| -v);
+    }
+}
+
+fn translated_parts(text: &str, clip: &str) -> Result<VertexParts, String> {
     let mut parts = VertexParts::default();
     let mut lines = text.lines();
     lines.next().filter(|line| line.starts_with("#version")).ok_or("the translated stage has no #version line")?;
@@ -585,7 +624,7 @@ fn translated_parts(text: &str) -> Result<VertexParts, String> {
             continue;
         }
         if code.starts_with("void main()") {
-            parts.body.push_str(BABOON_TRANSLATED_CLIP);
+            parts.body.push_str(clip);
             mains += 1;
         }
         if let Some(expression) = code.strip_prefix("gl_Position = ").and_then(|rest| rest.strip_suffix(';')) {

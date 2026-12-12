@@ -21,6 +21,13 @@
 //! frustum's half-angle tangent and height scale read back from its
 //! rotation rows.
 //!
+//! Cheap lights (RH-FX): those an object attaches, shining while their
+//! scale is on, and those its started effects' `gldf` parts place
+//! ([`effect_cheap_lights`], reach_tag_test 0x140372B60), each a sphere
+//! whose colour is exposed whole ([`cheap_exposure_ratio`]), an effect's
+//! fading out near the eye by its `closeup fading distance`. A still holds
+//! their functions and events at the still's moment.
+//!
 //! Markers (`internal_object_get_markers_by_string_id`, 0x82B45B00): every
 //! marker of the name the object's regions draw (at most
 //! [`MOST_MARKERS`]); none of the name gives the root node only for an
@@ -30,7 +37,7 @@
 //!
 //! Not drawn: `Inline` lights (the static pass's `simple_lights`, which
 //! the level fills from `stli` alone), `Re-render` lights (no kit object at
-//! rest has one), `cheap_light`s (their exposure is not a tag light's), the
+//! rest has one), the
 //! per-view priority throttle's fade (each draws at full while among the
 //! nearest `max screenspace dynamic lights`), and lights on a model
 //! variant's child whose definition attaches none of its own.
@@ -66,18 +73,24 @@ pub struct AttachedLightCounts {
     /// dark, in order (what the tests read).
     pub lit_scales: Vec<String>,
     pub dark_scales: Vec<String>,
+    /// Cheap lights the objects attach that shine at rest, and those their
+    /// started effects' `gldf` parts place (RH-FX).
+    pub cheap: usize,
+    pub effect_cheap: usize,
 }
 
 impl AttachedLightCounts {
     /// One line for the compose's notes.
     pub fn summary(&self) -> String {
         format!(
-            "{} objects, {} placed, {} shine, {} dark, {} drawn otherwise",
+            "{} objects, {} placed, {} shine, {} dark, {} drawn otherwise; cheap lights: {} attached, {} of effects",
             self.objects,
             self.placed,
             self.lit_scales.len(),
             self.dark,
-            self.other_methods
+            self.other_methods,
+            self.cheap,
+            self.effect_cheap
         )
     }
 
@@ -154,6 +167,29 @@ pub(in crate::app::model_preview) fn attachment_markers(objects: &Halo3LevelObje
     names.iter().flat_map(|name| world_markers(objects, index, name)).collect()
 }
 
+/// [`attachment_markers`] and every marker the locations of the effects
+/// object `index` attaches name, in the world: what its effects' parts
+/// resolve their locations among (`effect_build_locations`). An effect
+/// scenery's fire names its location `marker`, which no attachment does.
+pub(in crate::app::model_preview) fn effect_markers(objects: &Halo3LevelObjects, index: usize, tag: &blam_tags::TagFile, reader: &TagReader) -> Vec<RenderModelPreviewMarker> {
+    let mut markers = attachment_markers(objects, index, tag);
+    let mut names: Vec<String> = Vec::new();
+    crate::app::model_preview::effects::for_each_attached_effect(reader, tag, |open| {
+        for location in &open.locations {
+            let name = crate::app::model_preview::effects::marker_name(*location, "marker name");
+            if !name.is_empty() && !names.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
+                names.push(name);
+            }
+        }
+    });
+    for name in names {
+        if !markers.iter().any(|known| known.name.eq_ignore_ascii_case(&name)) {
+            markers.extend(world_markers(objects, index, &name));
+        }
+    }
+    markers
+}
+
 /// A lit light as the level's screen-space light (module doc); `None` for
 /// one that draws otherwise. `up` is the marker's up, which the light's
 /// rows were squared against.
@@ -189,6 +225,7 @@ pub(in crate::app::model_preview) fn screen_light_of(lit: &ReachLitLight, up: [f
         attenuation: lit.attenuation,
         power: lit.falloff_power,
         frustum,
+        near_fading: 0.0,
     })
 }
 
@@ -203,7 +240,22 @@ pub(in crate::app::model_preview) fn reach_attached_lights(objects: &Halo3LevelO
         let Ok(tag) = reader.load(&definition.tag.path, &definition.tag.group, group) else { continue };
         counts.objects += 1;
         let markers = attachment_markers(objects, index, &tag);
-        let (lights, _cheap) = read_reach_lights(&reader, &tag, 0, &markers, world_frame);
+        let (lights, cheap) = read_reach_lights(&reader, &tag, 0, &markers, world_frame);
+        // RH-FX: the cheap lights it attaches (`render_object_attachments`'
+        // `gldf`, shining while their scale is on), and those its started
+        // effects' `gldf` parts place.
+        for light in &cheap {
+            let wanted: Vec<String> = light.inputs().filter(|n| !n.is_empty()).map(str::to_owned).collect();
+            let values = objects.function_values_at_rest(index, &wanted, OBJECT_FUNCTION_TIME);
+            if let Some(lit) = light.lit(Some(&values), &object.change_colors, None, OBJECT_FUNCTION_TIME) {
+                counts.cheap += 1;
+                out.push(cheap_screen_light(&lit, 0.0));
+            }
+        }
+        for made in effect_cheap_lights(objects, index, &tag, &reader) {
+            counts.effect_cheap += 1;
+            out.push(made);
+        }
         // `light_update_active_status`: a weapon lying loose.
         let loose_weapon = object.kind == ObjectType::Weapon && object.parent.is_none();
         for light in lights {
@@ -234,6 +286,87 @@ pub(in crate::app::model_preview) fn reach_attached_lights(objects: &Halo3LevelO
         }
     }
     (out, counts)
+}
+
+/// How much brighter a cheap light's colour is exposed than a tag light's:
+/// `render_cheap_screenspace_lights` takes the exposure whole, a tag light
+/// `g_exposure.r` (the exposure over the HDR target's dark multiple; the
+/// GL preview's `screen_light_exposure`). The screen lights' material
+/// exposes every colour by `g_exposure.r`, so a cheap light's carries the
+/// ratio.
+pub fn cheap_exposure_ratio() -> f32 {
+    let [scaled, _, whole, _] = crate::app::model_preview::gen3::pipeline::stops_exposure(0.0);
+    whole / scaled
+}
+
+/// A lit cheap light as the level's screen-space light: a sphere at its
+/// place with the GL preview's attenuation, its colour carrying
+/// [`cheap_exposure_ratio`], fading by `near_fading` (an effect's).
+pub(in crate::app::model_preview) fn cheap_screen_light(lit: &ReachLitLight, near_fading: f32) -> ReachScreenLight {
+    let ratio = cheap_exposure_ratio();
+    ReachScreenLight {
+        bsp: 0,
+        instance: u32::MAX,
+        position: lit.origin,
+        forward: [1.0, 0.0, 0.0],
+        left: [0.0, 1.0, 0.0],
+        up: [0.0, 0.0, 1.0],
+        color: lit.color.map(|channel| channel * ratio),
+        specular: false,
+        fade_out: f32::MAX,
+        fade_start: f32::MAX,
+        attenuation: lit.attenuation,
+        power: lit.falloff_power,
+        frustum: None,
+        near_fading,
+    }
+}
+
+/// The cheap lights object `index`'s started effects place at rest
+/// (reach_tag_test 0x140372B60, run every frame over each live effect: for
+/// each running event's `gldf` part, at each of its location's markers, a
+/// cheap screen-space light of the part's colour × intensity, radius and
+/// falloff, each function at the event's age over its duration, faded by
+/// its `closeup fading distance`). An effect starts while
+/// its attachment's primary scale is unset or on (`attachments_update`);
+/// an event effect (`once`) waits on its event, which a level at rest
+/// never sends. Markers follow Reach's rule ([`world_markers`]).
+fn effect_cheap_lights(objects: &Halo3LevelObjects, index: usize, tag: &blam_tags::TagFile, reader: &TagReader) -> Vec<ReachScreenLight> {
+    use crate::app::model_preview::functions::object_value;
+    let Some(object) = objects.objects.get(index) else { return Vec::new() };
+    let cheap_group = u32::from_be_bytes(*b"gldf");
+    let markers = effect_markers(objects, index, tag, reader);
+    let mut out = Vec::new();
+    crate::app::model_preview::effects::for_each_attached_part(reader, tag, |part| {
+        if part.group != cheap_group || part.effect.once {
+            return;
+        }
+        let scale = part.effect.scale_by.as_str();
+        if !scale.is_empty() {
+            let values = objects.function_values_at_rest(index, &[scale.to_owned()], OBJECT_FUNCTION_TIME);
+            if object_value(Some(&values), scale) <= 0.0 {
+                return;
+            }
+        }
+        // The part's event is running and lasts (`*(event + 0x10) > 0`, its
+        // duration); its functions read the event's age over its duration
+        // (`*(event + 0xC) / *(event + 0x10)`), the range input 1
+        // (0x140372E0C–0x140372E1D), not the clock.
+        if part.times.duration(part.event).is_none_or(|duration| duration <= 0.0) {
+            return;
+        }
+        let Some(age) = part.times.age(part.event, OBJECT_FUNCTION_TIME) else { return };
+        let Some(light) = crate::app::model_preview::reach::lights::read_cheap_light(reader, &part.path) else { return };
+        for marker in part.effect.locations(&markers, &part.marker, &world_frame) {
+            let placed = light.placed_at(marker.position);
+            // No object scale reaches it (`lit` takes its input as the
+            // functions' input: here the event's age).
+            if let Some(lit) = placed.lit(None, &object.change_colors, None, age) {
+                out.push(cheap_screen_light(&lit, light.near_fading));
+            }
+        }
+    });
+    out
 }
 
 fn distance2(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -283,6 +416,7 @@ pub(in crate::app::model_preview) mod tests {
                 cubemap: None,
                 fade: Default::default(),
                 instance: None,
+                pose: None,
             }],
             instances: Vec::new(),
             definitions: Vec::new(),
@@ -421,5 +555,86 @@ pub(in crate::app::model_preview) mod tests {
         assert!(counts.lit_scales.iter().any(String::is_empty), "the control: the banshee's unscaled engine light shines");
         assert_eq!(lights.len(), counts.lit_scales.len());
         assert!(lights.iter().all(|l| l.color.iter().any(|c| *c > 0.0) && l.attenuation[0] > 0.0));
+    }
+
+    /// A cheap light's colour stands at the exposure whole, eight times a tag
+    /// light's `g_exposure.r` (the GL preview's `screen_light_exposure`);
+    /// an effect's fades out within its `closeup fading distance` of the
+    /// eye and is full past twice it. Control: with no closeup distance the
+    /// fade is the instance fade alone, at any distance.
+    #[test]
+    fn cheap_lights_expose_whole_and_fade_near_the_eye() {
+        use crate::app::model_preview::reach::lights::{ReachLightMethod, ReachLitLight};
+        use crate::app::model_preview::next::games::reach::lights::light_fade;
+        assert_eq!(cheap_exposure_ratio(), 8.0);
+        let lit = ReachLitLight {
+            method: ReachLightMethod::Screenspace,
+            specular: false,
+            frustum: false,
+            origin: [10.0, 0.0, 0.0],
+            position: [10.0, 0.0, 0.0],
+            forward: [1.0, 0.0, 0.0],
+            color: [0.5, 0.25, 0.0],
+            falloff_power: 5.0,
+            attenuation: [2.0, 1.0, -2.0, 1.0],
+            rotation: [[0.0; 3]; 3],
+            range: [2.0, 0.0],
+            cheap: true,
+            near_fading: 0.0,
+        };
+        let light = cheap_screen_light(&lit, 4.0);
+        assert_eq!(light.color, [4.0, 2.0, 0.0]);
+        assert_eq!(light.position, [10.0, 0.0, 0.0]);
+        assert_eq!(light_fade(&light, [8.0, 0.0, 0.0]), None, "within the closeup distance: not added");
+        assert!((light_fade(&light, [4.0, 0.0, 0.0]).unwrap() - 0.5).abs() < 1e-6, "halfway: six from it");
+        assert_eq!(light_fade(&light, [-10.0, 0.0, 0.0]), Some(1.0), "full past twice it");
+        let plain = cheap_screen_light(&lit, 0.0);
+        assert_eq!(light_fade(&plain, [9.0, 0.0, 0.0]), Some(1.0), "control: no closeup distance, no near fade");
+    }
+
+    /// With `BLAM_TEST_HREK` (RH-FX): ff20_courtyard's fires (the
+    /// `m20_fire_*`, `m40_large_fire_*`; its sparks are not created at
+    /// load) place cheap lights through their effects' `gldf` parts, each with a
+    /// colour and a radius. Control: the tag lights the level's objects
+    /// attach are counted apart and unchanged in kind (screen space only).
+    #[test]
+    fn kit_courtyard_fires_place_effect_cheap_lights() {
+        let Some((objects, source)) = kit_objects(blam_tags::game::GameId::HaloReach, "levels\\firefight\\ff20_courtyard\\ff20_courtyard") else { return };
+        let (lights, counts) = reach_attached_lights(&objects, &source);
+        println!("ff20_courtyard: {}", counts.summary());
+        // What each fire's path to its cheap lights finds (the sparks and the
+        // area screen effect are `not automatically` created: placement
+        // flag 0, so the game makes none of them at load).
+        let reader = TagReader::new(&source);
+        for (index, object) in objects.objects.iter().enumerate() {
+            let Some(definition) = objects.definition_of(index) else { continue };
+            if !definition.tag.path.contains("fire") {
+                continue;
+            }
+            let Some(group) = object_group_tag(&definition.tag.group) else { continue };
+            let Ok(tag) = reader.load(&definition.tag.path, &definition.tag.group, group) else { continue };
+            let markers = effect_markers(&objects, index, &tag, &reader);
+            let mut parts = Vec::new();
+            crate::app::model_preview::effects::for_each_attached_part(&reader, &tag, |part| {
+                let light = crate::app::model_preview::reach::lights::read_cheap_light(&reader, &part.path);
+                let age = part.times.age(part.event, OBJECT_FUNCTION_TIME).unwrap_or(0.0);
+                let lit = light.as_ref().and_then(|light| light.placed_at([0.0; 3]).lit(None, &object.change_colors, None, age));
+                let located = part.effect.locations(&markers, &part.marker, &world_frame).len();
+                parts.push(format!(
+                    "{} at '{}': running {}, read {}, lit {}, located {located}",
+                    String::from_utf8_lossy(&part.group.to_be_bytes()),
+                    part.marker,
+                    part.times.age(part.event, OBJECT_FUNCTION_TIME).is_some(),
+                    light.is_some(),
+                    lit.is_some()
+                ));
+            });
+            println!("  {} (model {:?}): markers {:?}; parts {parts:?}", definition.tag.path, object.model, markers.iter().map(|m| m.name.as_str()).collect::<Vec<_>>());
+        }
+        assert!(counts.effect_cheap >= 5, "the fires place cheap lights: {}", counts.effect_cheap);
+        let cheap: Vec<_> = lights.iter().filter(|l| l.color.iter().any(|c| *c > 0.0) && l.frustum.is_none() && l.instance == u32::MAX && l.near_fading >= 0.0).collect();
+        assert!(cheap.len() >= counts.effect_cheap);
+        assert_eq!(lights.len(), counts.lit_scales.len() + counts.cheap + counts.effect_cheap, "control: tag lights counted apart");
+        assert!(lights.iter().all(|l| l.attenuation[0] > 0.0));
     }
 }

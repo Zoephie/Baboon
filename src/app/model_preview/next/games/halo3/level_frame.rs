@@ -71,7 +71,7 @@ use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey,
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::{DepthConvention, Mat4};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
-use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, Filter, PassState, SamplerState, ShaderId, TextureKind};
+use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, Filter, PassState, SamplerState, ShaderId, StencilKey, TextureKind};
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
 use crate::app::model_preview::next::scene::{
@@ -99,10 +99,38 @@ pub const STATIC_LIGHTING: EntryName = EntryName("halo3_static_lighting");
 /// Stage 10's entry for transparent parts: the same rewritten
 /// `static_per_pixel` (`render_cluster_parts` callbacks, MCC `0x1802800D8`).
 pub const TRANSPARENT: EntryName = EntryName("halo3_transparent");
+/// The sky object's transparent parts' entry: their own sort, drawn first
+/// in the transparents (`submit_and_render_sky(_render_sky_transparents)`
+/// at the start of `c_player_view::render_transparents`, Ares
+/// `render_player_view.cpp:746`, before the misc transparents, the effects
+/// and the scene's sort). Only the sky's materials answer it, and they do
+/// not answer [`TRANSPARENT`].
+pub const SKY_TRANSPARENT: EntryName = EntryName("halo3_sky_transparent");
+
+/// The stage drawing the sky's transparents ([`SKY_TRANSPARENT`]).
+pub const SKY_TRANSPARENTS_STAGE: &str = "halo3 sky transparents";
 
 /// What the default stages draw.
 pub const SCENE_DRAWABLES: DrawableTags =
     DrawableTags::STRUCTURE.union(DrawableTags::INSTANCE).union(DrawableTags::OBJECT).union(DrawableTags::SKY);
+
+/// The stage of the shared transparent sort ([`TRANSPARENT`]).
+pub const TRANSPARENTS_STAGE: &str = "halo3 transparents";
+
+/// What the shared transparent sort draws: the scene's transparent parts,
+/// patchy fog (tagged sky) and the level's effects. The engine adds every
+/// particle emitter, beam, light volume and contrail to the same
+/// `c_transparency_renderer` as the structure, object and patchy fog
+/// elements, at its own sort point and its shader's sort layer (Ares
+/// `particle_emitter.cpp:486`, `beams.cpp:877`, `light_volumes.cpp:873`,
+/// `contrails.cpp:1065`); `render_effects(_effect_pass_transparent)` only
+/// queues them before `sort` and `render` (`render_transparents`, MCC
+/// `0x18068B3B0`, Ares `render_player_view.cpp:748`). Drawn in a stage
+/// of their own before the sort, every effect lay under patchy fog
+/// (guardian's man cannon beam, cut where the scene behind was far).
+/// Their materials answer [`TRANSPARENT`] through
+/// `halo3_compose::SortedEffect`.
+pub const TRANSPARENTS_SELECT: DrawableTags = SCENE_DRAWABLES.union(DrawableTags::PARTICLES);
 
 /// The frame's own targets.
 pub const ALBEDO_TARGET: TargetRef = TargetRef::Frame(0);
@@ -115,6 +143,11 @@ pub const BLOOM_B: TargetRef = TargetRef::Frame(5);
 /// The copy of the lit colour water samples (`post_LDR`, 1-h3 B.2), in
 /// the HDR target's format.
 pub const SCENE_COPY: TargetRef = TargetRef::Frame(6);
+/// The exposure surface (`aux_exposure_*`: 1 × 1, `R16G16B16A16F`), which
+/// the meter reads back (`camera_fx::exposure_stage`, `super::exposure`).
+pub const EXPOSURE_TARGET: TargetRef = TargetRef::Frame(7);
+/// [`EXPOSURE_TARGET`]'s name, by which a frame's readers find it.
+pub const EXPOSURE_TARGET_NAME: &str = "halo3 exposure";
 
 /// Where a layer's stages go in the frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -269,6 +302,7 @@ fn frame_targets() -> Vec<TargetDesc> {
         target("halo3 bloom a", F::Rgba16Float),
         target("halo3 bloom b", F::Rgba16Float),
         target("halo3 scene copy", F::Rgba16Float),
+        TargetDesc { name: EXPOSURE_TARGET_NAME, format: F::Rgba16Float, size: Some([1, 1]) },
     ]
 }
 
@@ -389,13 +423,20 @@ pub fn halo3_frame(post: &PostChain, layers: &[(Halo3Slot, StageDesc)], layer_sh
     stages.extend(at(Halo3Slot::Shadows));
     stages.extend(at(Halo3Slot::Lights));
     stages.extend(at(Halo3Slot::Water));
-    stages.extend(at(Halo3Slot::Transparents));
-    // Depth read-only: patchy fog, drawn in this sort, samples the depth it
-    // is tested against (1-h3 D.5); no transparent writes depth.
+    // The sky's transparents, their own sort, before the slot's effects and
+    // the scene's sort (`render_transparents`: [`SKY_TRANSPARENT`]).
     stages.push(StageDesc {
         depth_read_only: true,
-        ..draw_stage("halo3 transparents", lit, PassFilter::Transparent, TRANSPARENT, DrawOrder::BackToFront)
+        ..draw_stage(SKY_TRANSPARENTS_STAGE, lit.clone(), PassFilter::Transparent, SKY_TRANSPARENT, DrawOrder::BackToFront)
     });
+    stages.extend(at(Halo3Slot::Transparents));
+    // Depth read-only: patchy fog, drawn in this sort, samples the depth it
+    // is tested against (1-h3 D.5); no transparent writes depth. The level's
+    // effects (particles, beams, light volumes, contrails) sort here too
+    // ([`TRANSPARENTS_SELECT`]).
+    let mut transparents = draw_stage(TRANSPARENTS_STAGE, lit, PassFilter::Transparent, TRANSPARENT, DrawOrder::BackToFront);
+    transparents.select.tags = TRANSPARENTS_SELECT;
+    stages.push(StageDesc { depth_read_only: true, ..transparents });
     stages.extend(at(Halo3Slot::AfterTransparents));
     // The bloom (`camera_fx::BloomChain`), each level block-constant in a
     // full-size target: the scene copy is free after the transparents.
@@ -404,6 +445,9 @@ pub fn halo3_frame(post: &PostChain, layers: &[(Halo3Slot, StageDesc)], layer_sh
         full_screen("halo3 bloom threshold", post.threshold.id(), BLOOM_SOURCE, vec![TargetRef::Hdr]),
         full_screen("halo3 bloom tiny", b.tiny.id(), SCENE_COPY, vec![BLOOM_SOURCE]),
         full_screen("halo3 bloom mini", b.mini.id(), BLOOM_A, vec![SCENE_COPY]),
+        // The exposure surface from the unblurred mini level
+        // (`downsample_generate`), before the blur reuses it.
+        full_screen("halo3 exposure", post.exposure.id(), EXPOSURE_TARGET, vec![BLOOM_A]),
         full_screen("halo3 bloom mini across", b.mini_across.id(), BLOOM_B, vec![BLOOM_A]),
         full_screen("halo3 bloom mini down", b.mini_down.id(), BLOOM_A, vec![BLOOM_B]),
         full_screen("halo3 bloom tiny add", b.tiny_add.id(), BLOOM_B, vec![SCENE_COPY, BLOOM_A]),
@@ -548,6 +592,14 @@ pub struct Halo3ViewGlobals {
     pub sky: Option<u16>,
     /// The camera's cluster.
     pub cluster: Option<ClusterReference>,
+    /// `g_exposure` / `g_alt_exposure` by Reach's rule (`2^S / 8`,
+    /// `stops_exposure`) rather than Halo 3's: Reach's layers (runtime
+    /// decals, water, underwater fog) borrow this state for their globals.
+    pub reach_exposure: bool,
+    /// The view's simple lights (`simple_light_count`, `simple_lights`):
+    /// the rig's pick of this view's lights
+    /// ([`Halo3LevelState::set_simple_lights`]), which every lit pass reads.
+    pub simple_lights: super::lights::SimpleLightRows,
 }
 
 impl Default for Halo3ViewGlobals {
@@ -559,6 +611,8 @@ impl Default for Halo3ViewGlobals {
             sun: ([1.0; 3], [0.0, 0.0, -1.0]),
             sky: None,
             cluster: None,
+            reach_exposure: false,
+            simple_lights: super::lights::SimpleLightRows::default(),
         }
     }
 }
@@ -593,12 +647,25 @@ pub fn halo3_global(name: &str, view: &View, globals: &Halo3ViewGlobals) -> Opti
         "Position_Compression_Scale" => v4([1.0; 4]),
         "Position_Compression_Offset" => v4([0.0; 4]),
         "UV_Compression_Scale_Offset" | "screenspace_xform" => v4([1.0, 1.0, 0.0, 0.0]),
+        "g_exposure" | "v_exposure" if globals.reach_exposure => v4(crate::app::model_preview::gen3::pipeline::stops_exposure(globals.camera_fx.stops())),
+        "g_alt_exposure" | "v_alt_exposure" if globals.reach_exposure => {
+            v4(crate::app::model_preview::gen3::pipeline::stops_alt_exposure(globals.camera_fx.stops()))
+        }
         "g_exposure" | "v_exposure" => v4(globals.camera_fx.g_exposure()),
         "g_alt_exposure" | "v_alt_exposure" => v4(globals.camera_fx.g_alt_exposure()),
         "v_always_true" | "actually_calc_albedo" | "p_shader_pc_specular_enabled" | "pixel_kill_enabled" => {
             Some(BlockValue::Int(1))
         }
-        "simple_light_count" | "dynamic_light_shadowing" | "LDR_gamma2" | "HDR_gamma2" => Some(BlockValue::Int(0)),
+        // `simple_lights.fx`: the view's simple lights (the rig's pick).
+        "simple_light_count" => Some(BlockValue::Int(globals.simple_lights.count as i32)),
+        "simple_lights" => Some(BlockValue::Floats(globals.simple_lights.rows.to_vec())),
+        // The decorators' vertex lights: `render_albedo` submits the view's
+        // simple light draw list to them before `render_decorators`
+        // (`submit_simple_light_draw_list_to_vertex_shader`, Ares
+        // `render_lights.cpp:776`: the count as `(n, 0, 5, 0)`, then 40 rows).
+        "v_simple_light_count" => v4([globals.simple_lights.count as f32, 0.0, 5.0, 0.0]),
+        "v_simple_lights" => Some(BlockValue::Floats(globals.simple_lights.rows.to_vec())),
+        "dynamic_light_shadowing" | "LDR_gamma2" | "HDR_gamma2" => Some(BlockValue::Int(0)),
         "dynamic_environment_blend" => v4([1.0, 0.0, 0.0, 0.0]),
         "fade" => v4([1.0; 4]),
         "sprite" => v4([0.0, 0.0, 1.0, 1.0]),
@@ -671,6 +738,10 @@ pub struct Halo3LevelState {
     /// stand-in, a white cube).
     pub source: Option<LevelSource>,
     view: RwLock<Halo3ViewGlobals>,
+    /// The view's simple lights, kept apart from [`Self::view`]'s other
+    /// values, which `update_view` replaces: the rig sets them for each view
+    /// it draws ([`Self::set_simple_lights`]).
+    simple_lights: RwLock<super::lights::SimpleLightRows>,
     /// The level view's last camera view.
     frame_view: RwLock<Option<View>>,
     /// The level view's moment, seconds (`f32` bits): what per-view stages
@@ -685,12 +756,29 @@ pub struct Halo3LevelState {
     /// A debug switch: every render method drawn unfogged, as `don't fog
     /// me` draws ([`Self::fog_constants`]); the atmosphere gates' control.
     fog_disabled: std::sync::atomic::AtomicBool,
+    /// An auto level's exposure meter (`camera_fx::ExposureMeter`), made by
+    /// the first measurement or [`Self::settle_exposure`]; `None`: the view
+    /// holds the starting target.
+    exposure: std::sync::Mutex<Option<super::camera_fx::ExposureMeter>>,
 }
 
 impl Halo3LevelState {
     /// The frame's per-view values.
     pub fn view(&self) -> Halo3ViewGlobals {
-        self.view.read().map(|v| *v).unwrap_or_default()
+        let mut view = self.view.read().map(|v| *v).unwrap_or_default();
+        if let Ok(simple) = self.simple_lights.read() {
+            view.simple_lights = *simple;
+        }
+        view
+    }
+
+    /// The simple lights the view's lit passes read (`simple_light_count`,
+    /// `simple_lights`): the rig's pick of the lights the view draws
+    /// (`Halo3Lights::for_view`'s simple ones), set for each view.
+    pub fn set_simple_lights(&self, rows: super::lights::SimpleLightRows) {
+        if let Ok(mut simple) = self.simple_lights.write() {
+            *simple = rows;
+        }
     }
 
     /// The atmosphere constants a render method fogging as `fog` draws
@@ -705,6 +793,62 @@ impl Halo3LevelState {
             Fog::Off => atmosphere::DISABLED,
             Fog::Custom(index) => usize::try_from(index).ok().and_then(|i| self.custom_fog.get(i).copied()).unwrap_or(atmosphere::DISABLED),
         }
+    }
+
+    /// The metered exposure the view holds, stops, once metered.
+    pub fn metered_exposure(&self) -> Option<f32> {
+        self.exposure.lock().ok().and_then(|m| m.as_ref().map(|m| m.exposure))
+    }
+
+    /// Hold `stops` in the view's camera fx as the metered exposure (an
+    /// auto level's only: a fixed one keeps its target).
+    fn hold_metered(&self, stops: f32) {
+        if let Ok(mut view) = self.view.write()
+            && view.camera_fx.exposure.auto
+        {
+            view.camera_fx.metered = Some(stops);
+        }
+    }
+
+    /// One frame's exposure update (a live view, once a frame): the
+    /// exposure surfaces read back since the last frame (`measured`, oldest
+    /// first) queue, then the meter steps toward the target the surface
+    /// three frames back gives (`ExposureMeter::update`). Nothing for a
+    /// fixed level.
+    pub fn meter_exposure(&self, measured: &[f32]) {
+        let exposure = self.view().camera_fx.exposure;
+        if !exposure.auto {
+            return;
+        }
+        let Ok(mut meter) = self.exposure.lock() else { return };
+        let meter = meter.get_or_insert_with(Default::default);
+        for &m in measured {
+            meter.sampled(m);
+        }
+        meter.update(&exposure);
+        let stops = meter.exposure;
+        self.hold_metered(stops);
+    }
+
+    /// Settle an auto level's exposure for a still view
+    /// (`ExposureMeter::settle`): `measure(e)` draws the view at `e` stops
+    /// and reads its exposure surface. Returns the settled stops; `None`
+    /// for a fixed level (nothing metered).
+    pub fn settle_exposure(&self, mut measure: impl FnMut(f32) -> Option<f32>) -> Option<f32> {
+        let exposure = self.view().camera_fx.exposure;
+        if !exposure.auto {
+            return None;
+        }
+        let mut meter = self.exposure.lock().ok()?.take().unwrap_or_default();
+        let settled = meter.settle(&exposure, |e| {
+            self.hold_metered(e);
+            measure(e)
+        });
+        self.hold_metered(settled);
+        if let Ok(mut held) = self.exposure.lock() {
+            *held = Some(meter);
+        }
+        Some(settled)
     }
 
     /// Draw every render method unfogged (`true`) or as its flags say
@@ -802,6 +946,9 @@ impl Halo3LevelState {
             palette.map(|(o, _)| o),
         );
         camera_fx.ssao_console = self.ssao_console;
+        if camera_fx.exposure.auto {
+            camera_fx.metered = self.metered_exposure();
+        }
         if let Some(view) = self.frame_view() {
             camera_fx = camera_fx.with_view(&view);
         }
@@ -815,6 +962,8 @@ impl Halo3LevelState {
             sun: sun.unwrap_or(([1.0; 3], [0.0, 0.0, -1.0])),
             sky,
             cluster: camera,
+            reach_exposure: false,
+            simple_lights: super::lights::SimpleLightRows::default(),
         }
     }
 
@@ -844,6 +993,13 @@ impl Halo3LevelState {
 
     /// Replace the view's camera fx (an ODST level's, which reads the vision
     /// overlay and drops the palette's bloom override: `odst_view_camera_fx`).
+    /// Answer `g_exposure` by Reach's rule ([`Halo3ViewGlobals::reach_exposure`]).
+    pub fn set_reach_exposure(&self) {
+        if let Ok(mut view) = self.view.write() {
+            view.reach_exposure = true;
+        }
+    }
+
     pub fn set_camera_fx(&self, values: CameraFxValues) {
         if let Ok(mut view) = self.view.write() {
             view.camera_fx = values;
@@ -854,7 +1010,7 @@ impl Halo3LevelState {
     pub fn update_view_at(&self, level: &Level, camera: Option<ClusterReference>, visible: &[ClusterReference], eye: Option<[f32; 3]>) {
         let values = self.view_at(level, camera, visible, eye);
         if let Ok(mut view) = self.view.write() {
-            *view = values;
+            *view = Halo3ViewGlobals { reach_exposure: view.reach_exposure, ..values };
         }
     }
 
@@ -911,6 +1067,19 @@ pub fn constant_texture(kind: InterfaceTextureKind, rgba: [u8; 4]) -> MaterialTe
     }
 }
 
+/// Whether the hardware decodes a bitmap image's colour as sRGB
+/// (`c_rasterizer_texture_ref::allocate_placement`, Ares
+/// `rasterizer_textures_cache.cpp`): the xRGB and sRGB curves do, an unknown
+/// curve takes the format's default, and every other curve reads linear.
+/// The alpha is never sRGB. Every bitmap image takes it, a cube map (the
+/// dynamic cubemaps) as much as a 2D map.
+pub fn curve_reads_srgb(curve: BitmapCurve, format: blam_tags::bitmap::BitmapFormat) -> bool {
+    match curve {
+        BitmapCurve::Unknown => format.is_default_srgb(),
+        curve => matches!(curve, BitmapCurve::XrgbGamma2 | BitmapCurve::Srgb),
+    }
+}
+
 /// An image of a bitmap tag as stored, read from `source` whenever the
 /// texture cache needs it: BC formats upload as they are, sRGB by the
 /// bitmap's curve (`c_rasterizer_texture_ref::allocate`: xRGB and sRGB
@@ -958,10 +1127,7 @@ impl TextureSource for BitmapSource {
         if !wanted {
             return ConstantTexture { kind: texture_kind(self.kind), rgba: [255; 4] }.load();
         }
-        let srgb = match curve {
-            BitmapCurve::Unknown => stored.format.is_default_srgb(),
-            curve => matches!(curve, BitmapCurve::XrgbGamma2 | BitmapCurve::Srgb),
-        };
+        let srgb = curve_reads_srgb(curve, stored.format);
         Ok(OwnedTexture::Bitmap {
             format: stored.format,
             kind,
@@ -1260,6 +1426,10 @@ struct MethodValues<'a> {
 
 impl MethodValues<'_> {
     fn value(&self, name: &str, instance: Option<&Instance>, view: &View, globals: &Halo3ViewGlobals) -> Option<BlockValue> {
+        #[cfg(test)]
+        if let Some(found) = param_override(name) {
+            return Some(found);
+        }
         if let Some(found) = animated(self.params.get(name), self.animations, name, self.time) {
             return Some(found);
         }
@@ -1292,6 +1462,23 @@ impl MethodValues<'_> {
         }
         halo3_global(name, view, globals)
     }
+}
+
+/// A test-only probe: `BABOON_H3_PARAMS=<uniform>=<float>,...` sets those
+/// uniforms on every structure draw (all four lanes), to weigh one term of
+/// a material against a shot.
+#[cfg(test)]
+fn param_override(name: &str) -> Option<BlockValue> {
+    static PARAMS: std::sync::OnceLock<Vec<(String, f32)>> = std::sync::OnceLock::new();
+    let params = PARAMS.get_or_init(|| {
+        std::env::var("BABOON_H3_PARAMS")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|kv| kv.split_once('='))
+            .map(|(k, v)| (k.trim().to_owned(), v.trim().parse().expect("BABOON_H3_PARAMS: a float")))
+            .collect()
+    });
+    params.iter().find(|(k, _)| k == name).map(|(_, v)| BlockValue::vec4([*v; 4]))
 }
 
 /// `name`'s value at `time` when one of `animations` writes it: its baked
@@ -1344,6 +1531,18 @@ impl MaterialPasses for Halo3LevelMaterial {
         }
         let interface = draw.pass.interface.as_deref()?;
         let globals = self.state.view();
+        // `BABOON_H3_LIGHTS_DEBUG=1`: once per process, a lit pass's block
+        // members that name lights, and the view's simple light count.
+        #[cfg(test)]
+        if std::env::var_os("BABOON_H3_LIGHTS_DEBUG").is_some() {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            if entry == STATIC_LIGHTING {
+                ONCE.call_once(|| {
+                    let names: Vec<&str> = interface.block.iter().flat_map(|b| b.members.iter()).map(|m| m.name.as_str()).filter(|n| n.contains("light")).collect();
+                    eprintln!("H3 lit pass light members {names:?}; view simple lights {}", globals.simple_lights.count);
+                });
+            }
+        }
         Some(write_block(interface, |name| self.value(name, draw, &globals)))
     }
 
@@ -1356,6 +1555,7 @@ impl MaterialPasses for Halo3LevelMaterial {
             .map(|p| {
                 let mut textures = draw_cubemaps(&p.textures, &p.dynamic, &self.state, draw);
                 draw_frames(&mut textures, &p.framed, &self.frames, draw.scene.constants.view.time);
+                soft_fade_depth(p.pass.interface.as_deref(), draw, &mut textures);
                 textures
             })
             .unwrap_or_default()
@@ -1385,6 +1585,77 @@ struct MaterialKey {
     /// World and rigid passes are kept apart: a material's textures are its
     /// entry's, whichever vertex stage the pass links.
     vertex: VertexKind,
+}
+
+/// The state a structure or instanced-geometry pass draws under, as
+/// `c_structure_renderer` sets it: `render_albedo` (depth written) and
+/// `render_static_lighting` (depth read) cull clockwise faces
+/// (`_cull_mode_cw`, the back faces: [`CullKey::BACK`], as the objects'
+/// `gen3_set_cull`); a blended part (`blend` given) draws among the
+/// transparents, which cull the same faces: `c_transparency_renderer::render`
+/// (MCC `0x1802A92EC`) sets the cull bits to `D3D11_CULL_FRONT`, the
+/// `_cull_mode_cw` of `render_debug_transparent_cull`, true and compiled in
+/// (Ares `render_transparents.cpp:686`). Two-sided glass carries both faces
+/// in its mesh (riverworld's `glass_wall*` parts: every triangle twice, one
+/// per side), so drawing both would put the back copy's saturated fresnel
+/// (alpha 1) over the front one. Without the
+/// cull, a back face lying on another instance's front face (cyberdyne's
+/// `modpiece_nobraces_01` against `modpiece_cables_corner01`) fights it.
+fn structure_pass_state(entry: &str, blend: Option<BlendKey>) -> PassState {
+    // Tests' before/after shots: `BABOON_STRUCTURE_CULL_OFF=1` draws both
+    // faces as before the fix.
+    #[cfg(test)]
+    if std::env::var_os("BABOON_STRUCTURE_CULL_OFF").is_some_and(|v| v == "1") {
+        let mut state = structure_pass_state_game(entry, blend);
+        state.cull = CullKey::NONE;
+        return state;
+    }
+    structure_pass_state_game(entry, blend)
+}
+
+/// The structure's albedo state: opaque, back faces culled, and the stencil
+/// the game draws every cluster and instance part under.
+/// `c_structure_renderer::render_cluster_parts` (MCC halo3.dll
+/// `0x1802801F8`) and `render_instance_mesh_part` (`0x180280A4A`) call
+/// `set_stencil_mode_with_value` (`0x1802782FC`) with mode 16
+/// `_stencil_mode_object_rendering` and the value `0x1F` (a cluster) or
+/// `alpha_byte >> 3` (an instance, 31 unfaded). Mode 16 is
+/// `0x38188B81888FF040`: a `GREATER_EQUAL` test over read mask `0x1F`
+/// (the fade against `rasterizer_stipple_initialize`'s dither), and a
+/// `REPLACE` on pass, with `KEEP` on fail and depth fail, over write mask
+/// `0xE0`. So where the structure passes depth, it rewrites bits 5–7 with
+/// its value's, which are 0. That clears the decorators' bit 32
+/// (`_stencil_mode_decorators`, drawn first in `render_albedo`) wherever
+/// the floor covers a decorator, and the decals' `NOT_EQUAL 32` test
+/// passes there again. Objects write `0x20 + (alpha >> 3)` to keep decals
+/// off themselves; their albedo states do not model that.
+pub fn structure_albedo_state() -> PassState {
+    PassState { cull: CullKey::BACK, stencil: structure_albedo_stencil(), ..PassState::opaque() }
+}
+
+/// Mode 16 with the structure's value ([`structure_albedo_state`]), as a
+/// stencil state that does not depend on the reference. Halo 3 has no
+/// stipple dither in the stencil here, so bits 0–4 are 0 when the albedo
+/// stage draws. An unfaded part's 31 passes `GREATER_EQUAL` over them, so
+/// the test is `Always`. The replace writes the value's bits 5–7, which
+/// are 0, so it is `Zero` over the write mask `0xE0`. Neither reads the
+/// reference.
+pub fn structure_albedo_stencil() -> StencilKey {
+    let face = wgpu::StencilFaceState {
+        compare: wgpu::CompareFunction::Always,
+        fail_op: wgpu::StencilOperation::Keep,
+        depth_fail_op: wgpu::StencilOperation::Keep,
+        pass_op: wgpu::StencilOperation::Zero,
+    };
+    StencilKey::new(&wgpu::StencilState { front: face, back: face, read_mask: 0x1F, write_mask: 0xE0 })
+}
+
+fn structure_pass_state_game(entry: &str, blend: Option<BlendKey>) -> PassState {
+    match blend {
+        _ if entry == "albedo" => structure_albedo_state(),
+        Some(blend) => PassState { cull: CullKey::BACK, ..PassState::blended(blend) },
+        None => PassState { cull: CullKey::BACK, depth_write: false, ..PassState::opaque() },
+    }
 }
 
 /// What a material is built from.
@@ -1594,9 +1865,29 @@ impl Halo3MaterialBuilder {
         let mut stages = Vec::new();
         let mut register = |id: ShaderId| -> Result<ShaderId, String> {
             let stage = self.shaders.stage(id).ok_or("a pass naming a stage not kept")?;
+            #[allow(unused_mut)]
+            let mut source = stage.source.clone();
+            // H3-RECT diagnostics: `BABOON_H3_GLSL_DUMP=<dir>` writes each
+            // level pass stage; `BABOON_H3_GLSL_SUB=<from>=><to>` (with
+            // `BABOON_H3_GLSL_SUB_IN=<definition path part>`) edits the
+            // text of the matching definitions' stages.
+            #[cfg(test)]
+            {
+                let fragment = stage.stage == Stage::Pixel;
+                if let Ok(dir) = std::env::var("BABOON_H3_GLSL_DUMP") {
+                    let name = format!("{}-{entry}-{:?}-{}.glsl", method.definition.path.replace(['\\', '/'], "_"), vertex, if fragment { "ps" } else { "vs" });
+                    let _ = std::fs::write(std::path::Path::new(&dir).join(name), source.as_bytes());
+                }
+                if let (Ok(sub), Ok(within)) = (std::env::var("BABOON_H3_GLSL_SUB"), std::env::var("BABOON_H3_GLSL_SUB_IN"))
+                    && method.definition.path.contains(within.as_str())
+                    && let Some((from, to)) = sub.split_once("=>")
+                {
+                    source = Arc::from(source.replace(from, to));
+                }
+            }
             let cached = ShaderStage {
                 label: "halo3 pass",
-                source: StageSource::Glsl { source: stage.source.clone(), fragment: stage.stage == Stage::Pixel },
+                source: StageSource::Glsl { source, fragment: stage.stage == Stage::Pixel },
                 entry: "main".to_owned(),
             };
             let id = cached.id();
@@ -1609,13 +1900,7 @@ impl Halo3MaterialBuilder {
         let dynamic = dynamic_positions(&interface, &method.dynamic);
         let framed = framed_bindings(&interface, method, &self.source);
         let transparent = method.definition.blend(&method.options) != Gen3Blend::Opaque;
-        let state = if entry == "albedo" {
-            PassState { cull: CullKey::NONE, ..PassState::opaque() }
-        } else if transparent {
-            PassState { cull: CullKey::NONE, ..PassState::blended(blend_key(method.definition.blend(&method.options))) }
-        } else {
-            PassState { cull: CullKey::NONE, depth_write: false, ..PassState::opaque() }
-        };
+        let state = structure_pass_state(entry, transparent.then(|| blend_key(method.definition.blend(&method.options))));
         Ok(MaterialPass {
             pass: PassRef { vertex: vertex_id, fragment: fragment_id, layout: layout.id(), interface: Some(interface), state },
             textures,
@@ -1666,6 +1951,9 @@ impl Halo3MaterialBuilder {
         let mut materials = Vec::with_capacity(requests.len());
         let mut built = Vec::with_capacity(requests.len());
         let mut stages: Vec<ShaderStage> = Vec::new();
+        // The ids already in `stages`: each stage hashed once, not against
+        // every stage kept (LOAD-PERF D: 7.8 % of s3d_turf's load).
+        let mut kept: std::collections::HashSet<ShaderId> = std::collections::HashSet::new();
         for request in &requests {
             let layout = if request.key.per_vertex_layout { per_vertex_layout() } else { base_layout() };
             let method = request.method.as_ref().and_then(|m| self.method(m));
@@ -1692,7 +1980,7 @@ impl Halo3MaterialBuilder {
                             Ok(pass) => {
                                 self.stats.passes += 1;
                                 for stage in &pass.stages {
-                                    if !stages.iter().any(|s| s.id() == stage.id()) {
+                                    if kept.insert(stage.id()) {
                                         stages.push(stage.clone());
                                     }
                                 }
@@ -1811,6 +2099,21 @@ fn resolve_method(reader: &TagReader, shaders: &mut Halo3Shaders, what: &str, me
 /// its inner material for it).
 pub const LAYER_METHOD: EntryName = EntryName("halo3_layer_method");
 
+/// A structure or layer method's `textures` (one per its interface's
+/// textures, in that order) with the soft fade's `depth_map` on the scene
+/// depth where `draw`'s stage may sample it, as the objects' draws bind it
+/// ([`materials::bind_soft_fade_depth`]): `shader` and `halogram` both
+/// carry the `soft_fade` category (s3d_lockout's lava streams).
+///
+/// [`materials::bind_soft_fade_depth`]: super::materials::bind_soft_fade_depth
+fn soft_fade_depth(interface: Option<&WgpuInterface>, draw: &DrawContext<'_>, textures: &mut [MaterialTexture]) {
+    if let Some(interface) = interface
+        && super::materials::soft_fade_reads_depth(draw.stage, draw.view)
+    {
+        super::materials::bind_soft_fade_depth(&interface.textures, &[], textures);
+    }
+}
+
 /// A frame target a pass samples by name: the scene copy water refracts
 /// (`scene_ldr_texture`), the depth (`depth_buffer`, `tex_scene_depth`),
 /// the albedo stage's targets.
@@ -1894,6 +2197,7 @@ impl MaterialPasses for Halo3LayerMethodMaterial {
         }
         let mut textures = draw_cubemaps(&self.textures, &self.dynamic, &self.state, draw);
         draw_frames(&mut textures, &self.framed, &self.frames, draw.scene.constants.view.time);
+        soft_fade_depth(self.pass.interface.as_deref(), draw, &mut textures);
         textures
     }
 
@@ -2255,7 +2559,139 @@ pub fn halo3_level_state(level: &Level, assembly: &Halo3LevelAssembly, source: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lit passes read the view's simple lights through the per-view
+    /// globals (`simple_lights.fx`'s `simple_light_count` and
+    /// `simple_lights`), kept across `update_view`, which replaces the rest.
+    /// Control: with none set they read none.
+    #[test]
+    fn the_view_globals_carry_the_simple_lights() {
+        use super::super::lights::SimpleLightRows;
+        let view = crate::app::model_preview::next::camera::FreeCamera::default().view([64, 64]);
+        let state = Halo3LevelState::default();
+        assert_eq!(halo3_global("simple_light_count", &view, &state.view()), Some(BlockValue::Int(0)), "control: none set");
+        let mut rows = SimpleLightRows { count: 1, ..SimpleLightRows::default() };
+        rows.rows[0] = [1.0, 2.0, 3.0, 0.5];
+        state.set_simple_lights(rows);
+        let globals = state.view();
+        assert_eq!(halo3_global("simple_light_count", &view, &globals), Some(BlockValue::Int(1)));
+        let Some(BlockValue::Floats(read)) = halo3_global("simple_lights", &view, &globals) else { panic!("the rows") };
+        assert_eq!((read.len(), read[0]), (40, [1.0, 2.0, 3.0, 0.5]));
+        // The decorators' vertex lights take the same list, the count as
+        // `submit_simple_light_draw_list_to_vertex_shader` writes it.
+        assert_eq!(halo3_global("v_simple_light_count", &view, &globals), Some(BlockValue::vec4([1.0, 0.0, 5.0, 0.0])));
+        let Some(BlockValue::Floats(decorator)) = halo3_global("v_simple_lights", &view, &globals) else { panic!("the decorators' rows") };
+        assert_eq!(decorator[0], [1.0, 2.0, 3.0, 0.5]);
+        state.set_simple_lights(SimpleLightRows::default());
+        assert_eq!(halo3_global("v_simple_light_count", &view, &state.view()), Some(BlockValue::vec4([0.0, 0.0, 5.0, 0.0])), "control: none");
+    }
     use crate::core::shader_interface::UniformBlock;
+
+    /// Structure and instanced geometry cull their back faces in the albedo
+    /// and static-lighting passes (`c_structure_renderer`'s `_cull_mode_cw`;
+    /// they drew both, and cyberdyne's back-to-back modular pieces fought
+    /// black), with depth written then read as before; a blended part culls
+    /// them too (`c_transparency_renderer::render`, MCC `0x1802A92EC`).
+    #[test]
+    fn structure_passes_and_transparents_cull_back_faces() {
+        let albedo = structure_pass_state("albedo", None);
+        assert_eq!((albedo.cull, albedo.depth_write), (CullKey::BACK, true));
+        let lit = structure_pass_state("static_per_pixel", None);
+        assert_eq!((lit.cull, lit.depth_write), (CullKey::BACK, false));
+        let blend = blend_key(Gen3Blend::AlphaBlend);
+        let blended = structure_pass_state("static_per_pixel", Some(blend));
+        assert_eq!((blended.cull, blended.depth_write, blended.blend[0]), (CullKey::BACK, false, blend));
+    }
+
+    /// Halo 3's foliage draws from behind with back faces culled: the game
+    /// culls every opaque structure and instance part (`render_mesh_part`
+    /// sets no cull of its own, halo3.dll), so its leaf cards carry their
+    /// back faces as triangles of their own. Riverworld's tree leaf cards
+    /// (`riverworld_tree_leafa/b/c`, `rmfl`) are wound both ways: every
+    /// triangle has a twin on the same corners wound the other way (the bark,
+    /// a closed trunk, has none). Control: cyberdyne's
+    /// `modpiece_nobraces_01` brace (instance 19) is one-sided, and its
+    /// back face lay on instance 4's front face and fought it.
+    #[test]
+    fn foliage_is_wound_both_ways_and_the_brace_is_not() {
+        use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
+        use crate::app::model_preview::next::level::scene_build::{InstanceOrigin, LevelScene, mesh_vertex_position};
+        use crate::app::model_preview::next::scene::{DrawableTags, PartKind};
+        use crate::core::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("levels/multi/riverworld/riverworld.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let load = |name: &str| {
+            load_level(LevelRequest {
+                tags_root: tags.clone(),
+                game: GameId::Halo3,
+                definitions_root: crate::core::bundled::locate_definitions_root(),
+                scenario: format!("levels\\multi\\{name}\\{name}"),
+                document: None,
+                selection: None,
+            })
+            .expect("the level loads")
+        };
+        // Per material path: (triangles, triangles with a reversed twin).
+        fn survey(loaded: &LevelScene, level: &blam_sim::scenario::scenario_zone_state::Level, only: Option<u16>) -> HashMap<String, (usize, usize)> {
+            let scene = &loaded.scene;
+            let halo3 = loaded.halo3.as_ref().expect("a Halo 3 level");
+            let mut out: HashMap<String, (usize, usize)> = HashMap::new();
+            for (i, instance) in scene.instances.iter().enumerate() {
+                if !instance.tags.intersects(DrawableTags::STRUCTURE.union(DrawableTags::INSTANCE)) {
+                    continue;
+                }
+                if let Some(index) = only {
+                    if !matches!(loaded.origins.get(i), Some(InstanceOrigin::Instance { index: at, .. }) if *at == index) {
+                        continue;
+                    }
+                }
+                let desc = &scene.meshes[instance.mesh.0 as usize].desc;
+                let key = |v: usize| mesh_vertex_position(desc, v).map(|c| (c * 1000.0).round() as i32);
+                let mut wound: std::collections::HashSet<[[i32; 3]; 3]> = std::collections::HashSet::new();
+                for tri in desc.indices.as_chunks::<3>().0 {
+                    wound.insert([key(tri[0] as usize), key(tri[1] as usize), key(tri[2] as usize)]);
+                }
+                for part in desc.parts.iter().filter(|p| p.kind == PartKind::Opaque) {
+                    let Some(path) = halo3.material_origin.get(part.material.0 as usize).and_then(|&(bsp, local)| {
+                        level.bsps.iter().find(|b| b.index == bsp).and_then(|b| b.structure.materials.get(usize::from(local))).map(|m| m.path.to_ascii_lowercase())
+                    }) else {
+                        continue;
+                    };
+                    let start = part.index_start as usize;
+                    let end = (start + part.index_count as usize).min(desc.indices.len());
+                    let entry = out.entry(path).or_default();
+                    for tri in desc.indices[start..end].as_chunks::<3>().0 {
+                        let [a, b, c] = [key(tri[0] as usize), key(tri[1] as usize), key(tri[2] as usize)];
+                        entry.0 += 1;
+                        if [[a, c, b], [c, b, a], [b, a, c]].iter().any(|t| wound.contains(t)) {
+                            entry.1 += 1;
+                        }
+                    }
+                }
+            }
+            out
+        }
+        let riverworld = load("riverworld");
+        let foliage = survey(&riverworld.scene, &riverworld.level, None);
+        let leafy: Vec<_> = foliage.iter().filter(|(path, _)| path.contains("leaf")).collect();
+        for (path, (all, twinned)) in &leafy {
+            println!("riverworld {path}: {twinned} of {all} triangles have a reversed twin");
+        }
+        assert!(!leafy.is_empty(), "riverworld's structure names its tree leaf materials");
+        for (path, (all, twinned)) in &leafy {
+            assert!(*twinned * 10 >= *all * 9, "{path}: {twinned} of {all} triangles wound both ways");
+        }
+        let cyberdyne = load("cyberdyne");
+        let brace = survey(&cyberdyne.scene, &cyberdyne.level, Some(19));
+        let (all, twinned) = brace.get("levels\\multi\\cyberdyne\\shaders\\cyberdyne_modular_piece_brace").copied().expect("instance 19's brace");
+        assert_eq!(cyberdyne.level.bsps.len(), 1, "cyberdyne is one BSP: instance 19 is BSP 0's");
+        println!("cyberdyne instance 19 brace: {twinned} of {all} triangles have a reversed twin");
+        assert!(all > 0 && twinned == 0, "the brace is one-sided: {twinned} of {all}");
+    }
 
     /// A level method's parameter that runs on the clock takes the draw's
     /// time over its baked value (the live view's water and scrolling maps:
@@ -2432,6 +2868,25 @@ mod tests {
         assert_eq!(halo3_global("no_such_uniform", &view, &g), None);
     }
 
+    /// F17 R-MAT: a state Reach's layers borrow (runtime decals, water,
+    /// underwater fog) answers `g_exposure` by Reach's rule (`2^S / 8`), and
+    /// keeps it through a view update; Halo 3's own state does not (control).
+    #[test]
+    fn reachs_layer_state_answers_reachs_exposure() {
+        use crate::app::model_preview::gen3::pipeline::{stops_alt_exposure, stops_exposure};
+        use crate::app::model_preview::next::camera::FreeCamera;
+        let view = FreeCamera { position: blam_tags::math::RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view([640, 480]);
+        let state = Halo3LevelState::default();
+        let halo3 = halo3_global("g_exposure", &view, &state.view());
+        state.set_reach_exposure();
+        let stops = state.view().camera_fx.stops();
+        assert_eq!(halo3_global("g_exposure", &view, &state.view()), Some(BlockValue::vec4(stops_exposure(stops))));
+        assert_eq!(halo3_global("g_alt_exposure", &view, &state.view()), Some(BlockValue::vec4(stops_alt_exposure(stops))));
+        assert_ne!(halo3, Some(BlockValue::vec4(stops_exposure(stops))), "Halo 3's rule differs");
+        state.set_camera_fx(CameraFxValues::default());
+        assert!(state.view().reach_exposure, "the rule outlives a camera-fx update");
+    }
+
     /// F10-SKYATM: a render method's fog (`render_method_submit_volatile_per_shader`):
     /// the view's constants, none for `don't fog me`, its custom setting
     /// alone for `use custom setting` (none past the block); the debug
@@ -2592,13 +3047,19 @@ mod tests {
         assert!(albedo_stage_texture("albedo_texture", InterfaceTextureKind::Cube).is_none());
     }
 
-    /// Only the sorted transparents stage is read-only depth (patchy fog
-    /// samples it there); the opaque stages write it.
+    /// Only the transparents stages (the sky's sort and the scene's) are
+    /// read-only depth (patchy fog samples it there); the opaque stages
+    /// write it. The sky's sort draws first, before the slot's effects and
+    /// the scene's sort, with the sky's own entry.
     #[test]
     fn only_the_transparents_stage_reads_depth_only() {
         let frame = halo3_frame(&CameraFxValues::default().post_chain(), &[], &[]);
         let stage = |name: &str| frame.stages.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("{name}"));
         assert!(stage("halo3 transparents").depth_read_only);
+        assert!(stage(SKY_TRANSPARENTS_STAGE).depth_read_only);
+        assert_eq!(stage(SKY_TRANSPARENTS_STAGE).entry, SKY_TRANSPARENT);
+        let at = |name: &str| frame.stages.iter().position(|s| s.name == name).unwrap();
+        assert!(at(SKY_TRANSPARENTS_STAGE) < at("halo3 transparents"), "the sky's sort draws before the scene's");
         assert!(!stage("halo3 albedo").depth_read_only, "the albedo stage lays depth");
         assert!(!stage("halo3 static lighting").depth_read_only);
     }

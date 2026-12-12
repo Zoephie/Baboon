@@ -484,6 +484,25 @@ pub fn wind_speed_input(speed: f32) -> f32 {
 /// The preview's wind step (the game's is its frame time).
 pub const WIND_STEP: f32 = 1.0 / 30.0;
 
+/// How a game's `s_wind_definition::update` steps the gust scroll. The rest
+/// of the update is the same in Halo 3, ODST, Reach and Halo 4: the time
+/// (`whole + frac16/65536`) feeds the direction (degrees) and speed, the
+/// speed ÷ 6.818182 ÷ 200 feeds bend, oscillation and frequency, every
+/// function at range 0.5; `wind_data = (scroll/2²⁰, 1/gust size, 0)`,
+/// `wind_data2 = (sin·bend, cos·bend, oscillation, time)`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WindRule {
+    /// Halo 3 / ODST (`halo3.dll` M `0x1806008F8`, read by H3-DECO; Ares'
+    /// `s_wind_definition::update`): `scroll += (sin, cos)·frequency·dt·2²⁰`,
+    /// `dt` unclamped.
+    Halo3,
+    /// Reach (`haloreach.dll` M `0x18077EC2C`) and Halo 4 (M `0x1403C2830`):
+    /// `scroll = 2²⁰ − (sin, cos)·frequency·dt·2²⁰ + scroll`, `dt` cut at
+    /// 1024 s.
+    #[default]
+    Reach,
+}
+
 /// `s_wind_values` (module doc): the clock and the two 20-bit scrolls.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct H4WindClock {
@@ -496,18 +515,28 @@ pub struct H4WindClock {
 impl H4WindClock {
     /// Step on to `time` (a clock that ran back starts over).
     pub fn advance(&mut self, wind: &H4Wind, time: f32) {
+        self.advance_by(wind, time, WindRule::Reach);
+    }
+
+    /// [`Self::advance`] by `rule`.
+    pub fn advance_by(&mut self, wind: &H4Wind, time: f32, rule: WindRule) {
         if time < self.time {
             *self = Self::default();
         }
         self.time = crate::app::model_preview::common::clock::resume_point(self.time, time, 0.0);
         while self.time + WIND_STEP <= time {
-            self.step(wind, WIND_STEP);
+            self.step_by(wind, WIND_STEP, rule);
         }
     }
 
     /// One update of `dt` (M `0x1403C2830`).
     pub fn step(&mut self, wind: &H4Wind, dt: f32) {
-        let dt = dt.min(1024.0);
+        self.step_by(wind, dt, WindRule::Reach);
+    }
+
+    /// One update of `dt` by `rule`.
+    pub fn step_by(&mut self, wind: &H4Wind, dt: f32, rule: WindRule) {
+        let dt = if rule == WindRule::Reach { dt.min(1024.0) } else { dt };
         self.time += dt;
         let (sin, cos) = H4Wind::eval(&wind.direction, self.time).to_radians().sin_cos();
         let speed = wind_speed_input(H4Wind::eval(&wind.speed, self.time));
@@ -516,7 +545,11 @@ impl H4WindClock {
         let frequency = H4Wind::eval(&wind.frequency, speed);
         const STEPS: f32 = 1_048_576.0;
         for (scroll, along) in self.scroll.iter_mut().zip([sin, cos]) {
-            *scroll = ((STEPS - along * frequency * dt * STEPS) + *scroll as f32) as i32 & 0xF_FFFF;
+            let moved = along * frequency * dt * STEPS;
+            *scroll = match rule {
+                WindRule::Reach => ((STEPS - moved) + *scroll as f32) as i32 & 0xF_FFFF,
+                WindRule::Halo3 => (moved + *scroll as f32) as i32 & 0xF_FFFF,
+            };
         }
         self.last = [sin, cos, bend, oscillation];
     }
@@ -542,6 +575,16 @@ pub struct H4DecoratorWind {
     /// The frame's view (`Halo4Part::set_frame_view`): each decorator draw's
     /// LOD, pass and stencil reference follow it.
     pub view: std::sync::Mutex<Option<View>>,
+    /// The game's scroll rule.
+    pub rule: WindRule,
+    /// Halo 3 / ODST / Reach `get_wind_definition`: the globals' default
+    /// only where the camera is in no BSP; a BSP naming no wind updates
+    /// nothing (the constants hold, zero from the start). Halo 4 as it was
+    /// read: any BSP without a wind takes the default.
+    pub default_outside_bsps_only: bool,
+    /// `rasterizer_globals` default bitmap 10, which `setup_wind_constants`
+    /// binds without a wind (or a wind without gust noise).
+    pub fallback: Option<MaterialTexture>,
     clock: std::sync::Mutex<H4WindClock>,
 }
 
@@ -549,17 +592,29 @@ impl H4DecoratorWind {
     /// The camera BSP's wind, else the default; and its texture key.
     fn current(&self) -> (Option<&Arc<H4Wind>>, Option<u8>) {
         let bsp = *self.camera_bsp.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.current_at(bsp)
+    }
+
+    /// [`Self::current`] with the camera in `bsp`.
+    fn current_at(&self, bsp: Option<u8>) -> (Option<&Arc<H4Wind>>, Option<u8>) {
         match bsp.and_then(|b| self.by_bsp.iter().find(|(known, _)| *known == b)) {
             Some((b, wind)) => (Some(wind), Some(*b)),
+            None if self.default_outside_bsps_only && bsp.is_some() => (None, bsp),
             None => (self.default.as_ref(), None),
         }
     }
 
     /// `wind_data`, `wind_data2` at `time` (zero without a wind).
     pub fn constants(&self, time: f32) -> [[f32; 4]; 2] {
-        let (Some(wind), _) = self.current() else { return [[0.0; 4]; 2] };
+        let bsp = *self.camera_bsp.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.constants_at(bsp, time)
+    }
+
+    /// [`Self::constants`] with the camera in `bsp`.
+    pub fn constants_at(&self, bsp: Option<u8>, time: f32) -> [[f32; 4]; 2] {
+        let (Some(wind), _) = self.current_at(bsp) else { return [[0.0; 4]; 2] };
         let mut clock = self.clock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        clock.advance(wind, time);
+        clock.advance_by(wind, time, self.rule);
         clock.constants(wind)
     }
 
@@ -567,6 +622,120 @@ impl H4DecoratorWind {
         let (_, bsp) = self.current();
         self.textures.iter().find(|(b, _)| *b == bsp).map(|(_, t)| t.clone())
     }
+
+    /// The gust texture with the camera in `bsp` (the fallback where its
+    /// wind has none, or there is no wind).
+    pub fn texture_at(&self, bsp: Option<u8>) -> Option<MaterialTexture> {
+        let (wind, key) = self.current_at(bsp);
+        wind.and_then(|_| self.textures.iter().find(|(b, _)| *b == key).map(|(_, t)| t.clone())).or_else(|| self.fallback.clone())
+    }
+
+    /// The level's winds read for Halo 3 / ODST / Reach (`get_wind_definition`
+    /// H3 M `0x1809081E0`, Reach in `render_decorators` M `0x1802A0B40`):
+    /// each scenario `structure bsps[i].wind`, the globals' `default wind
+    /// settings`, `rasterizer_globals` default bitmap 10; `texture` makes
+    /// each gust bitmap.
+    pub fn read_gen3(p: &mut dyn TagProvider, scenario: &str, rule: WindRule, texture: &mut dyn FnMut(&str) -> Option<MaterialTexture>) -> Self {
+        let read = |p: &mut dyn TagProvider, path: &str| p.read_tag("wind", path).ok().map(|t| Arc::new(H4Wind::read(&t)));
+        let mut out = H4DecoratorWind { rule, default_outside_bsps_only: true, ..H4DecoratorWind::default() };
+        if let Ok(tag) = p.read_tag("scenario", scenario) {
+            let paths: Vec<Option<String>> = crate::app::model_preview::common::fields::elements(tag.root(), "structure bsps")
+                .iter()
+                .map(|entry| entry.read_tag_ref_path("wind").map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()))
+                .collect();
+            for (k, path) in paths.into_iter().enumerate() {
+                if let Some(wind) = path.and_then(|path| read(p, &path)) {
+                    out.by_bsp.push((k as u8, wind));
+                }
+            }
+        }
+        let globals = p.read_tag("globals", "globals\\globals").ok();
+        let default = globals.as_ref().and_then(|g| g.root().read_tag_ref_path("default wind settings")).map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
+        out.default = default.and_then(|path| read(p, &path));
+        let fallback = p
+            .read_tag("rasterizer_globals", "globals\\rasterizer_globals")
+            .ok()
+            .and_then(|g| crate::app::model_preview::common::fields::elements(g.root(), "default bitmaps").get(10).and_then(|e| e.read_tag_ref_path("default bitmaps")))
+            .map(|p| p.trim().to_owned())
+            .filter(|p| !p.is_empty());
+        out.fallback = fallback.as_deref().and_then(&mut *texture);
+        let mut textures = Vec::new();
+        for (bsp, wind) in &out.by_bsp {
+            if let Some(t) = wind.gust_bitmap.as_deref().and_then(&mut *texture) {
+                textures.push((Some(*bsp), t));
+            }
+        }
+        if let Some(t) = out.default.as_ref().and_then(|w| w.gust_bitmap.as_deref()).and_then(&mut *texture) {
+            textures.push((None, t));
+        }
+        out.textures = textures;
+        out
+    }
+}
+
+/// The world-space xy a decorator vertex moves by in the wind, as
+/// `decorators.hlsl`'s `DECORATOR_WIND` block computes it (shared by Halo 3,
+/// ODST, Reach and Halo 4): `w = (sample(xy·wind_data.z + wind_data.xy).xy
+/// · wind_data2.z + wind_data2.xy) · motion · saturate(z)`, then `w ·
+/// height_scale`, `height_scale = √(h / (h + |w|²))`, `h = scale·z + 0.01`.
+/// `sample` stands for the gust texture. For tests: the shader itself is
+/// what draws.
+pub fn decorator_wind_offset(constants: [[f32; 4]; 2], sample: &dyn Fn([f32; 2]) -> [f32; 2], instance_xy: [f32; 2], vertex_z: f32, motion: f32, instance_scale: f32) -> [f32; 2] {
+    let [data, data2] = constants;
+    let gust = sample([instance_xy[0] * data[2] + data[0], instance_xy[1] * data[2] + data[1]]);
+    let motion = motion * vertex_z.clamp(0.0, 1.0);
+    let wind = [(gust[0] * data2[2] + data2[0]) * motion, (gust[1] * data2[2] + data2[1]) * motion];
+    let h = instance_scale * vertex_z + 0.01;
+    let height_scale = (h / (h + wind[0] * wind[0] + wind[1] * wind[1])).sqrt();
+    [wind[0] * height_scale, wind[1] * height_scale]
+}
+
+/// The wind test every game's decorators share (Halo 3, ODST, Reach): the
+/// kit's `scenario` (BSP 0's wind) read as the level reads it, its
+/// constants at two moments fed through the shader's wind
+/// ([`decorator_wind_offset`]) with a gust texture that varies: a vertex
+/// moves between them. Controls: a standing clock (the same moment again,
+/// Animate off) gives the same offset; a level without a wind gives none;
+/// and `rule`'s scroll is the game's (Halo 3 along the wind, Reach
+/// against it: one step from zero of each sums to 2²⁰). `None` where the
+/// kit is missing.
+#[cfg(test)]
+pub(crate) fn wind_moves_decorators(game: crate::core::game::GameId, scenario: &str, rule: WindRule) -> Option<()> {
+    use crate::app::model_preview::next::level::provider::SourceProvider;
+    let tags = crate::core::test_kits::kit_tags(game);
+    let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+    if !file.is_file() {
+        crate::core::test_kits::skip_missing_kit_file(game.as_str(), &file);
+        return None;
+    }
+    let mut p = SourceProvider::loose(&tags, game, &crate::core::bundled::locate_definitions_root());
+    let wind = H4DecoratorWind::read_gen3(&mut p, scenario, rule, &mut |_| None);
+    let (_, bsp_wind) = wind.by_bsp.iter().find(|(b, _)| *b == 0).unwrap_or_else(|| panic!("{scenario}: BSP 0 names a wind"));
+    assert!(wind.default.is_some(), "the globals' default wind reads");
+    let gust = |uv: [f32; 2]| [(uv[0] * std::f32::consts::TAU).sin() * 0.5 + 0.5, (uv[1] * std::f32::consts::TAU).cos() * 0.5 + 0.5];
+    let offset = |c: [[f32; 4]; 2]| decorator_wind_offset(c, &gust, [12.3, -4.5], 1.0, 0.8, 1.0);
+    let early = wind.constants_at(Some(0), 1.0);
+    let late = wind.constants_at(Some(0), 3.0);
+    let held = wind.constants_at(Some(0), 3.0);
+    let (a, b) = (offset(early), offset(late));
+    eprintln!("{scenario}: wind_data {early:?} -> {late:?}; offset {a:?} -> {b:?}");
+    assert!(early.iter().flatten().chain(late.iter().flatten()).all(|v| v.is_finite()), "finite constants");
+    assert!((late[1][3] - 3.0).abs() < 0.04, "wind_data2.w is the wind's time");
+    assert!(a[0].hypot(a[1]) > 1e-4 || b[0].hypot(b[1]) > 1e-4, "the wind bends the decorator");
+    assert!((a[0] - b[0]).hypot(a[1] - b[1]) > 1e-4, "the decorator vertex moves between 1 s and 3 s");
+    assert_eq!(late, held, "control: a standing clock holds the wind");
+    // Control: a camera in a BSP naming no wind (none here) takes nothing.
+    let still = H4DecoratorWind { rule, default_outside_bsps_only: true, ..H4DecoratorWind::default() };
+    assert_eq!(offset(still.constants_at(Some(0), 3.0)), [0.0, 0.0], "control: no wind, no motion");
+    // The scroll's sign: one step of each rule from zero.
+    let (mut along, mut against) = (H4WindClock::default(), H4WindClock::default());
+    along.step_by(bsp_wind, 0.25, WindRule::Halo3);
+    against.step_by(bsp_wind, 0.25, WindRule::Reach);
+    for k in 0..2 {
+        let sum = (along.scroll[k] + against.scroll[k]) & 0xF_FFFF;
+        assert!(sum <= 1 || sum == 0xF_FFFF, "the rules scroll opposite ways: {along:?} {against:?}");
+    }
+    Some(())
 }
 
 /// One explicit pass, both stages translated with the wgpu back end
@@ -1252,5 +1421,12 @@ mod tests {
         assert!(composite.is_ok(), "{:?}", composite.err());
         let position1 = decorator_layout().attributes.iter().find(|a| a.offset == 36).map(|a| a.format);
         assert_eq!(position1, Some(crate::app::model_preview::next::scene::mesh::VertexFormat::Uint32));
+    }
+
+    /// Halo 4's decorators sway in the level's wind on the scene clock (its
+    /// update is Reach's rule); controls in [`wind_moves_decorators`].
+    #[test]
+    fn halo4_decorators_sway_in_the_levels_wind() {
+        let _ = wind_moves_decorators(crate::core::game::GameId::Halo4, "levels\\multi\\ca_canyon\\ca_canyon", WindRule::Reach);
     }
 }

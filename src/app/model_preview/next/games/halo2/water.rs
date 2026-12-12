@@ -56,10 +56,11 @@
 //!   [`water_pixel_constants`].
 //! - Textures: extern 19 `GLOBAL water reflection` is target 21 (here
 //!   [`WATER_REFLECTION_TARGET`], scene-sized `[inferred]`): `render_water`
-//!   clears it to the horizon colour and draws `render_sky` into it from the
-//!   camera whose up is negated and whose z is mirrored about `height`
-//!   (`src[7..9]` negated, `src[12] = 2h − src[12]`, then the inverse
-//!   rebuilt, `sub_4B9DA0`): [`mirrored_view`]. `halo2_compose` adds that
+//!   clears it to the horizon colour and draws `render_sky` into it through
+//!   the frame's `world_to_view` with its world-z column negated (the
+//!   world's mirror, not a turn over the camera's up) and its back
+//!   translation `2h − t` (`src[7..9]` negated, `src[12] = 2h − src[12]`,
+//!   then `view_to_world` rebuilt, `sub_6C7900`): [`mirrored_view`]. `halo2_compose` adds that
 //!   clear and sky stage before the water. Extern 20 `GLOBAL water
 //!   refraction` is the frame copy.
 //!
@@ -297,27 +298,54 @@ pub const WATER_REFLECTION_INDEX: usize = 8;
 /// Target 21, the reflection (module doc).
 pub const WATER_REFLECTION_TARGET: TargetRef = TargetRef::Frame(WATER_REFLECTION_INDEX as u32);
 
-/// The reflection target as the water samples it: bilinear, clamped
-/// `[inferred: the pass's address and filter states were not read]`.
+/// Target 21's size: `render_water` draws the reflection's sky through a
+/// window of `(top, left, bottom, right)` = `(0, 0, 256, 512)` (halo2_mcc_tool
+/// `sub_8E2C70`: `src_3[12] = 0`, `src_3[13] = 0x02000100`), so the
+/// reflection is 512 × 256 whatever the screen, and the water's
+/// screen-position read (`oT1`) stretches it over the view: the game's
+/// softness.
+pub const WATER_REFLECTION_SIZE: [u32; 2] = [512, 256];
+
+/// The reflection target (module doc, [`WATER_REFLECTION_SIZE`]).
+pub fn reflection_target() -> crate::app::model_preview::next::stages::desc::TargetDesc {
+    crate::app::model_preview::next::stages::desc::TargetDesc { name: "water reflection", format: super::materials::H2_TARGET_FORMAT, size: Some(WATER_REFLECTION_SIZE) }
+}
+
+/// The reflection target as the water samples it: bilinear, clamped. The
+/// pass's stage reading it (`water_static` texture 1, `GLOBAL water
+/// reflection`) sets U/V/W `clamp`, mag/min/mip `linear`; the target has one
+/// level, so the mip filter reads it as bilinear.
 pub fn reflection_texture() -> MaterialTexture {
     let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
     MaterialTexture::frame(WATER_REFLECTION_TARGET, sampler)
 }
 
-/// `render_water`'s reflection camera: up negated, z mirrored about
-/// `height`, forward kept. As a view: `diag(1, −1, 1)` (the view space's up
-/// row, `[inferred: the renderer's view y is the camera's up]`) times the
-/// view times the move from the mirrored eye to the real one.
+/// `render_water`'s reflection view (halo2_mcc_tool `sub_8E2C70`): a copy
+/// of the frame's render projection whose `world_to_view` 4×3 (the first 13
+/// floats, written by `sub_8DA640` as the inverse of `view_to_world`, whose
+/// axes are right `f × u`, up `right × f` and back `−f`, the eye last) has
+/// floats 7..9 negated and float 12 set to `2h − float 12`; `view_to_world`
+/// is then rebuilt from it (`sub_6C7900`). In a `real_matrix4x3`
+/// (`scale, i, j, k, translation`, a point `x·i + y·j + z·k + t`) floats
+/// 7..9 are `k`, the column world z goes through: every view axis's z
+/// component, so the rotation is the view's times the world's mirror
+/// `diag(1, 1, −1)` (sky directions land where the true mirror camera
+/// sees them, `d → (dx, dy, −dz)`), not a turn over the camera's own up.
+/// Float 12 is the translation's back component. Here: the view
+/// matrix's column 2 negated and its `[3][2]` replaced, as the game does
+/// (the sky stage's draws read `world_to_view`, `sub_B0E8D0`).
+///
+/// The sky the stage draws keeps the frame's node matrices (`render_sky`
+/// offsets them by the global origin, `sub_8EB100(&global_origin, …)`,
+/// matrices built once from the real camera), so `position` stays the
+/// real eye; `forward` is the mirrored view's.
 pub fn mirrored_view(view: &View, height: f32) -> View {
     let mut out = *view;
-    let dz = 2.0 * (view.position[2] - height);
-    for r in 0..4 {
-        out.view[3][r] += view.view[2][r] * dz;
+    for r in 0..3 {
+        out.view[2][r] = -view.view[2][r];
     }
-    for column in out.view.iter_mut() {
-        column[1] = -column[1];
-    }
-    out.position[2] = 2.0 * height - view.position[2];
+    out.view[3][2] = 2.0 * height - view.view[3][2];
+    out.forward = [view.forward[0], view.forward[1], -view.forward[2]];
     out
 }
 
@@ -394,15 +422,88 @@ pub(in crate::app::model_preview) fn template_has_water_edge_blend(reader: &TagR
 
 /// The water's pass (`render_water`: layer 3, its first pass,
 /// implementation 0) with its vertex shader's classification 1 translated,
-/// the texture stages bound to `GLOBAL water reflection`, and the pass's
-/// own `cull state` ([`pass_cull`]).
-pub(in crate::app::model_preview) fn water_pass(reader: &TagReader, shader_path: &str) -> Result<(Dx9DrawPass, Vec<u32>, Option<CullKey>), String> {
+/// and what binding it needs besides the pass's own reading.
+pub(in crate::app::model_preview) struct WaterPass {
+    pub pass: Dx9DrawPass,
+    /// The texture stages bound to `GLOBAL water reflection`.
+    pub reflection: Vec<u32>,
+    /// The pass's own `cull state` ([`pass_cull`]).
+    pub cull: Option<CullKey>,
+    /// The pixel shader's constants declared by name (`bumpenv1 :
+    /// register(C0)`, [`named_registers`]): the translation keeps the name,
+    /// so a value written by register must be written by that name too.
+    pub named: Vec<(String, u32)>,
+    /// The stages whose bitmap is a signed format ([`SIGNED_FORMATS`]): MCC
+    /// creates `v8u8` as `R8G8_SNORM` ([`signed_texture`]).
+    pub signed: Vec<u32>,
+    /// A signed stage's `bitmap index` animation ([`WaterFlipbook`]).
+    pub flipbook: Option<Arc<WaterFlipbook>>,
+}
+
+/// A stage's `bitmap index` flipbook: which image of its bitmap the draw
+/// binds at a time (the bump's ripples: `scenarios\\bitmaps\\water\\water`,
+/// 17 images, `water_beach_overlay`'s function 0 → 17 over ½ s), by the
+/// game's rule (`h2::shader::level_resolve::IndexAnimation`, shared with the
+/// level path).
+pub struct WaterFlipbook {
+    pub slot: u32,
+    pub frames: Vec<MaterialTexture>,
+    animation: crate::app::model_preview::h2::shader::level_resolve::IndexAnimation,
+}
+
+impl WaterFlipbook {
+    /// The image bound at `time`.
+    pub fn frame_at(&self, time: f32) -> usize {
+        self.animation.frame_at(time, self.frames.len())
+    }
+}
+
+/// The `bitmap index` flipbook of `slot`'s bitmap parameter `name` in
+/// `shader_path` (its images each a signed texture), when the shader animates
+/// it and the template lets it.
+fn water_flipbook(reader: &TagReader, shader_path: &str, name: &str, bitmap: &str, slot: u32) -> Option<WaterFlipbook> {
+    use crate::app::model_preview::h2::shader::level_resolve::IndexAnimation;
+    let shader = reader.load(shader_path, "shader", *b"shad").ok()?;
+    let template = shader.root().read_tag_ref_path("template").filter(|p| !p.is_empty()).and_then(|t| reader.load(&t, "shader_template", *b"stem").ok());
+    let animation = IndexAnimation::read(shader.root(), template.as_ref().map(|t| t.root()), name)?;
+    let count = reader.load(bitmap, "bitmap", *b"bitm").ok()?.root().field("bitmaps").and_then(|f| f.as_block()).map_or(0, |b| b.len());
+    let frames: Vec<MaterialTexture> = (0..count)
+        .filter_map(|i| crate::app::model_preview::materials::decode_game_image(reader, bitmap, crate::core::shader_translate::SamplerKind::Texture2D, i))
+        .filter_map(|image| signed_texture(&image))
+        .collect();
+    (frames.len() == count && count > 1).then_some(WaterFlipbook { slot, frames, animation })
+}
+
+impl WaterPass {
+    /// The bindings that replace the pass's own: the reflection target and
+    /// each signed stage's image as a signed texture.
+    pub fn replaced_textures(&self) -> Vec<(u32, MaterialTexture)> {
+        use crate::app::model_preview::dx9::passes::Dx9TextureSource;
+        let mut out: Vec<(u32, MaterialTexture)> = self.reflection.iter().map(|&slot| (slot, reflection_texture())).collect();
+        for &slot in &self.signed {
+            let image = self.pass.textures.iter().find(|unit| unit.slot == slot).and_then(|unit| match &unit.source {
+                Dx9TextureSource::Image(Some(image)) => Some(image.clone()),
+                _ => None,
+            });
+            if let Some(texture) = image.and_then(|image| signed_texture(&image)) {
+                out.push((slot, texture));
+            }
+        }
+        out
+    }
+}
+
+/// The pass of [`WaterPass`].
+pub(in crate::app::model_preview) fn water_pass(reader: &TagReader, shader_path: &str) -> Result<WaterPass, String> {
     use crate::app::model_preview::h2::shader::decorator_stage::DecoratorSlot;
     let mut passes = translated_layer_passes(reader, shader_path, Dx9Layer::Lightmap.tag_name(), DecoratorSlot::Rigid, Some(1))?;
-    let (drawn, path, implementation) = passes.pop().ok_or_else(|| format!("{shader_path}: no render layer 3 pass"))?;
+    let (drawn, path, implementation, named) = passes.pop().ok_or_else(|| format!("{shader_path}: no render layer 3 pass"))?;
     // The reflection's stages, by the pass tag's own extern names.
     let mut reflection = Vec::new();
+    let mut signed = Vec::new();
+    let mut flipbook = None;
     let mut cull = None;
+    let bitmaps = shader_bitmaps(reader, shader_path);
     if let Ok(tag) = reader.load(&path, "shader_pass", *b"spas") {
         let element = tag.root().field("implementations").and_then(|f| f.as_block()).and_then(|b| b.element(implementation));
         cull = element.as_ref().and_then(|i| i.field("cull state")).and_then(|f| f.as_block()).and_then(|b| b.element(0)).and_then(|state| pass_cull(state.read_enum_option("mode").as_deref()));
@@ -411,10 +512,148 @@ pub(in crate::app::model_preview) fn water_pass(reader: &TagReader, shader_path:
                 if texture.read_enum_option("source extern").as_deref() == Some("GLOBAL water reflection") {
                     reflection.push(slot as u32);
                 }
+                let parameter = texture.read_string_id("source parameter").unwrap_or_default();
+                if let Some(bitmap) = bitmaps.get(&parameter)
+                    && bitmap_format(reader, bitmap).is_some_and(|format| SIGNED_FORMATS.contains(&format.as_str()))
+                {
+                    signed.push(slot as u32);
+                    if flipbook.is_none() {
+                        flipbook = water_flipbook(reader, shader_path, &parameter, bitmap, slot as u32).map(Arc::new);
+                    }
+                }
             }
         }
     }
-    Ok((drawn, reflection, cull))
+    Ok(WaterPass { pass: drawn, reflection, cull, named, signed, flipbook })
+}
+
+/// The bitmap formats MCC creates as `_SNORM` textures
+/// (`common::image::ImageTexels::of`).
+pub const SIGNED_FORMATS: [&str; 3] = ["v8u8", "q8w8v8u8", "v16u16"];
+
+/// The shader's bitmap parameters: name to bitmap path.
+fn shader_bitmaps(reader: &TagReader, shader_path: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let Ok(shader) = reader.load(shader_path, "shader", *b"shad") else { return out };
+    if let Some(block) = shader.root().field("parameters").and_then(|f| f.as_block()) {
+        for parameter in block.iter() {
+            let (Some(name), Some(bitmap)) = (parameter.read_string_id("name"), parameter.read_tag_ref_path("bitmap").filter(|p| !p.is_empty())) else { continue };
+            out.entry(name).or_insert(bitmap);
+        }
+    }
+    out
+}
+
+/// The format of a bitmap tag's first image.
+fn bitmap_format(reader: &TagReader, path: &str) -> Option<String> {
+    let tag = reader.load(path, "bitmap", *b"bitm").ok()?;
+    tag.root().field("bitmaps").and_then(|f| f.as_block()).and_then(|b| b.element(0)).and_then(|image| image.read_enum_option("format"))
+}
+
+/// A pixel shader's constants declared by name with a register: `float4
+/// bumpenv1 : register(C0);` → `("bumpenv1", 0)`. Names that are their
+/// register's own (`c1`) are left out.
+pub fn named_registers(psh: &str) -> Vec<(String, u32)> {
+    let mut out = Vec::new();
+    for line in psh.lines() {
+        let code = line.split("//").next().unwrap_or("").trim();
+        let Some((declaration, binding)) = code.split_once(':') else { continue };
+        let mut words = declaration.split_whitespace();
+        let (Some(kind), Some(name), None) = (words.next(), words.next(), words.next()) else { continue };
+        if !matches!(kind, "float" | "float2" | "float3" | "float4") {
+            continue;
+        }
+        let Some(register) = binding.trim().strip_prefix("register(").and_then(|rest| rest.split(')').next()) else { continue };
+        let Some(index) = register.strip_prefix(['c', 'C']).and_then(|n| n.parse::<u32>().ok()) else { continue };
+        if name == format!("c{index}") {
+            continue;
+        }
+        out.push((name.to_owned(), index));
+    }
+    out
+}
+
+/// A signed image as MCC creates it (`R8G8_SNORM` for `v8u8`): the decode
+/// biases each signed byte by 128 (`blam_tags::bitmap` `v8u8`), so the
+/// bytes come back by subtracting it; blue 0 and alpha 1, as an `R8G8`
+/// texture samples. Its chain is the box filter of the signed values.
+pub fn signed_texture(image: &Arc<crate::app::model_preview::common::image::Image>) -> Option<MaterialTexture> {
+    use crate::app::model_preview::common::image::Image;
+    let Image::Flat(flat) = &**image else { return None };
+    if !flat.whole() {
+        return None;
+    }
+    let address = Arc::as_ptr(image) as usize;
+    let key = crate::app::model_preview::next::cache::textures::TextureKey::new(&format!("<halo2 signed image {address:x}>"), 0);
+    let sampler = SamplerState::wrap();
+    let top: Vec<[i8; 2]> = flat.rgba[..flat.width * flat.height * 4].chunks(4).map(|px| [px[0].wrapping_sub(128) as i8, px[1].wrapping_sub(128) as i8]).collect();
+    Some(MaterialTexture { key, sampler, source: Arc::new(SignedSource { top, width: flat.width, height: flat.height, _image: Arc::clone(image) }) })
+}
+
+/// [`signed_texture`]'s pixels.
+struct SignedSource {
+    top: Vec<[i8; 2]>,
+    width: usize,
+    height: usize,
+    /// The image the key names by address, held so the address stays its
+    /// own: a flipbook decodes its images one after another, and with each
+    /// dropped once converted the next took its address, so every image
+    /// shared one key and the cache bound the first for all (F16: the
+    /// ripples stood still in the app).
+    _image: Arc<crate::app::model_preview::common::image::Image>,
+}
+
+/// Every level of a signed two-channel image from `top`, box filtered, as
+/// `Rgba8Snorm` bytes (blue 0, alpha 127): the bytes and the level count.
+pub fn signed_chain(top: &[[i8; 2]], width: usize, height: usize) -> (Vec<u8>, u32) {
+    let mut bytes = Vec::new();
+    let mut level: Vec<[i8; 2]> = top.to_vec();
+    let (mut w, mut h) = (width, height);
+    let mut levels = 0;
+    loop {
+        for [r, g] in &level {
+            bytes.extend_from_slice(&[*r as u8, *g as u8, 0, 127]);
+        }
+        levels += 1;
+        if w == 1 && h == 1 {
+            break;
+        }
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        let mut next = Vec::with_capacity(nw * nh);
+        for y in 0..nh {
+            for x in 0..nw {
+                let mut sum = [0i32; 2];
+                let mut n = 0;
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let (sx, sy) = ((2 * x + dx).min(w - 1), (2 * y + dy).min(h - 1));
+                    let p = level[sy * w + sx];
+                    sum[0] += i32::from(p[0]);
+                    sum[1] += i32::from(p[1]);
+                    n += 1;
+                }
+                next.push(sum.map(|s| (s as f32 / n as f32).round() as i8));
+            }
+        }
+        level = next;
+        (w, h) = (nw, nh);
+    }
+    (bytes, levels)
+}
+
+impl crate::app::model_preview::next::cache::textures::TextureSource for SignedSource {
+    fn load(&self) -> Result<crate::app::model_preview::next::cache::textures::OwnedTexture, String> {
+        use crate::app::model_preview::next::cache::textures::OwnedTexture;
+        let (bytes, mips) = signed_chain(&self.top, self.width, self.height);
+        Ok(OwnedTexture::Raw {
+            format: wgpu::TextureFormat::Rgba8Snorm,
+            kind: crate::app::model_preview::next::gpu::TextureKind::D2,
+            width: self.width as u32,
+            height: self.height as u32,
+            mips,
+            order: blam_tags::bitmap::SubresourceOrder::ChainMajor,
+            bytes,
+        })
+    }
 }
 
 /// A pass's `cull state` `mode` as the renderer's cull: `none` draws both
@@ -445,20 +684,20 @@ pub const WATER_EDGE_BLEND_LAYER: &str = "water edge blend";
 /// water's `dstalpha` blend reads.
 pub(in crate::app::model_preview) fn water_edge_blend_passes(reader: &TagReader, shader_path: &str) -> Result<Vec<Dx9DrawPass>, String> {
     use crate::app::model_preview::h2::shader::decorator_stage::DecoratorSlot;
-    Ok(translated_layer_passes(reader, shader_path, WATER_EDGE_BLEND_LAYER, DecoratorSlot::World, None)?.into_iter().map(|(pass, _, _)| pass).collect())
+    Ok(translated_layer_passes(reader, shader_path, WATER_EDGE_BLEND_LAYER, DecoratorSlot::World, None)?.into_iter().map(|(pass, _, _, _)| pass).collect())
 }
 
 /// `shader_path`'s passes on the template layer `layer` (implementation 0),
 /// at most `limit` of them, each prepared with classification `slot`
 /// (0 for World/Decal, 1 for Rigid) of its vertex shader translated:
-/// `(pass, shader_pass path, implementation)`.
+/// `(pass, shader_pass path, implementation, named registers)`.
 fn translated_layer_passes(
     reader: &TagReader,
     shader_path: &str,
     layer: &str,
     slot: crate::app::model_preview::h2::shader::decorator_stage::DecoratorSlot,
     limit: Option<usize>,
-) -> Result<Vec<(Dx9DrawPass, String, usize)>, String> {
+) -> Result<Vec<(Dx9DrawPass, String, usize, Vec<(String, u32)>)>, String> {
     use crate::app::model_preview::h2::shader::decorator_stage::decorator_vertex_source;
     use crate::app::model_preview::h2::shader::{prepare_draw_pass, resolve_h2_layer_passes};
     let shader = reader.load(shader_path, "shader", *b"shad").map_err(|e| format!("{shader_path}: {e}"))?;
@@ -488,7 +727,7 @@ fn translated_layer_passes(
             Some((stage, source)),
         )
         .map_err(|e| format!("{}: {e}", pass.path))?;
-        out.push((drawn, pass.path.clone(), pass.implementation));
+        out.push((drawn, pass.path.clone(), pass.implementation, named_registers(&psh)));
     }
     Ok(out)
 }
@@ -511,7 +750,16 @@ impl BitmapScales {
                     continue;
                 }
                 let Some(properties) = parameter.field("animation properties").and_then(|f| f.as_block()) else { continue };
+                // Only what the template's parameter lets the compiler apply
+                // (`h2::shader::template_takes_animation`); without a
+                // template, everything the shader authors.
+                let takes = |kind: &str| {
+                    template.is_none_or(|t| crate::app::model_preview::h2::shader::template_takes_animation(crate::app::model_preview::h2::shader::template_parameter(t, &name), kind))
+                };
                 let value_of = |kind: &str| {
+                    if !takes(kind) {
+                        return None;
+                    }
                     (0..properties.len())
                         .filter_map(|index| properties.element(index))
                         .find(|property| property.read_enum_option("type").as_deref() == Some(kind))
@@ -636,22 +884,122 @@ mod tests {
         assert_eq!(along_y[3], [0.5, 0.25, 0.0, 1.0]);
     }
 
-    /// The reflection camera of a level view sees a point where the real
-    /// camera sees its mirror image (the control: the real view does not);
-    /// the target follows the frame's own eight.
+    /// `mirrored_view` is `sub_8E2C70`'s edit of the game's `world_to_view`
+    /// 4×3: built as `sub_8DA640` builds it (view_to_world axes right
+    /// `f × u`, up `right × f`, back `−f`, eye; inverted as `sub_6C7900`
+    /// does, transposing the axes), floats 7..9 negated and float 12 set to
+    /// `2h − float 12`, then read back as our view matrix, at a level and a
+    /// pitched, yawed camera. The control: the old reading (the camera's up
+    /// row negated, eye mirrored) agrees with the game only at pitch 0. The
+    /// target follows the frame's own eight.
     #[test]
-    fn the_reflection_camera_mirrors_the_plane() {
+    fn the_reflection_view_is_render_waters_edit_of_world_to_view() {
         use crate::app::model_preview::next::camera::FreeCamera;
         use blam_tags::math::RealPoint3d;
-        let view = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 5.0 }, yaw: 0.0, pitch: 0.0, ..FreeCamera::default() }.view([64, 64]);
-        let mirrored = mirrored_view(&view, 0.0);
-        assert_eq!(mirrored.position[2], -5.0);
-        let q = [10.0 * view.forward[0], 10.0 * view.forward[1] + 1.0, 7.0];
-        let image = [q[0], q[1], -7.0];
-        let (a, b) = (mirrored.clip(q), view.clip(image));
-        assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3), "{a:?} {b:?}");
-        assert!((view.clip(q)[1] - b[1]).abs() > 1e-2);
+        let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let normalize = |v: [f32; 3]| {
+            let l = dot(v, v).sqrt();
+            v.map(|c| c / l)
+        };
+        let old = |view: &View, height: f32| {
+            let mut out = *view;
+            let dz = 2.0 * (view.position[2] - height);
+            for r in 0..4 {
+                out.view[3][r] += view.view[2][r] * dz;
+            }
+            for column in out.view.iter_mut() {
+                column[1] = -column[1];
+            }
+            out
+        };
+        let h = -4.25;
+        for (pitch, old_agrees) in [(0.0f32, true), (-0.3, false), (0.25, false)] {
+            let view = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 5.0 + h }, yaw: 0.7, pitch, ..FreeCamera::default() }.view([64, 64]);
+            let (e, f) = (view.position, view.forward);
+            // `sub_8DA640`: the camera's forward and up (world up for a
+            // camera without roll, its own up the cross of right and f).
+            let right = normalize(cross(f, [0.0, 0.0, 1.0]));
+            let up = normalize(cross(right, f));
+            let back = f.map(|c| -c);
+            let mut w = [0.0f32; 13];
+            w[0] = 1.0;
+            for k in 0..3 {
+                // world_to_view = the transpose: float 1 + 3k + r is axis
+                // r's component k.
+                for (r, axis) in [right, up, back].iter().enumerate() {
+                    w[1 + 3 * k + r] = axis[k];
+                }
+            }
+            for (r, axis) in [right, up, back].iter().enumerate() {
+                w[10 + r] = -dot(*axis, e);
+            }
+            // `sub_8E2C70`.
+            for k in 7..10 {
+                w[k] = -w[k];
+            }
+            w[12] = 2.0 * h - w[12];
+            let ours = mirrored_view(&view, h);
+            for c in 0..4 {
+                for r in 0..3 {
+                    assert!((ours.view[c][r] - w[1 + 3 * c + r]).abs() < 1e-5, "pitch {pitch} [{c}][{r}]: {} game {}", ours.view[c][r], w[1 + 3 * c + r]);
+                }
+            }
+            let turned = old(&view, h);
+            let agrees = (0..3).all(|c| (0..3).all(|r| (turned.view[c][r] - ours.view[c][r]).abs() < 1e-5));
+            assert_eq!(agrees, old_agrees, "pitch {pitch}");
+        }
         assert_eq!(super::super::level_frame::h2_level_targets([64, 64]).len(), WATER_REFLECTION_INDEX);
+    }
+
+    /// The water's screen reads (`oT1`/`oT2` = `((x + w), (w − y)) / 2w`
+    /// through c21, D3D's rows) land on the row the renderer stores its own
+    /// pixel at, and on the row the reflection's sky stage stored the
+    /// mirror image of what the pixel reflects: the stage is linked turned
+    /// in its bank, so the clip the HLSL reads is the rasterized one. The
+    /// control: the bank unturned (the turn after `main`, as the decorators
+    /// link) puts the same pixel at the same place but reads row `1 − v`,
+    /// the mirrored double image of 03a's bay.
+    #[test]
+    fn the_water_screen_reads_land_on_their_own_row() {
+        use super::super::decorators::{decorator_bank, fade_row};
+        use super::super::shaders::{BABOON_TRANSLATED_CLIP_TURNED_IN_BANK, turn_bank_clip};
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_tags::math::RealPoint3d;
+        assert!(!BABOON_TRANSLATED_CLIP_TURNED_IN_BANK.contains("clip.y = -clip.y"));
+        let water = kit_like();
+        let view = FreeCamera { position: RealPoint3d { x: 3.0, y: -2.0, z: 9.0 }, yaw: 0.4, pitch: 0.0, ..FreeCamera::default() }.view([96, 64]);
+        let placed = water_transform(&water, &WaterCamera::of(&view));
+        let rows = [[0.0; 4]; crate::app::model_preview::dx9::stage::DX9_TEXTURE_ROWS];
+        let plain = decorator_bank(&view, &placed, true, &rows, None, fade_row(None));
+        let mut turned = plain.clone();
+        turn_bank_clip(&mut turned);
+        // A sky point above the water (far: the reflection draws the sky,
+        // whose translation the game's view does not mirror exactly), its
+        // image below the plane, and the water point on the ray from the
+        // eye to the image.
+        let (e, h) = (view.position, water.height);
+        let q = [e[0] + 4.0e5 * view.forward[0] - 6.0e4, e[1] + 4.0e5 * view.forward[1] + 4.0e4, h + 1.5e5];
+        let image = [q[0], q[1], 2.0 * h - q[2]];
+        let t = (e[2] - h) / (e[2] - image[2]);
+        let p = [e[0] + t * (image[0] - e[0]), e[1] + t * (image[1] - e[1]), h];
+        let clip = |bank: &[[f32; 4]]| -> [f32; 4] { std::array::from_fn(|r| bank[r][0] * p[0] + bank[r][1] * p[1] + bank[r][2] * p[2] + bank[r][3]) };
+        let (ours, unturned) = (clip(&turned), clip(&plain));
+        // The rasterized position is the one the plain link turns after `main`.
+        assert!((ours[1] + unturned[1]).abs() < 1e-4 && (ours[3] - unturned[3]).abs() < 1e-4);
+        let real = view.clip(p);
+        assert!((unturned[1] / unturned[3] - real[1] / real[3]).abs() < 1e-4, "c0..c3 are the view's rows");
+        // wgpu stores NDC +1 at row 0: the pixel's own texture row.
+        let row = (1.0 - ours[1] / ours[3]) * 0.5;
+        let c21 = WATER_SCREEN_ROW;
+        let read = |r: [f32; 4]| (r[3] * c21[2] + r[1]) * c21[1] / (r[3] * c21[0] + r[3]);
+        assert!((read(ours) - row).abs() < 1e-5, "{} {row}", read(ours));
+        // The sky stage stores q from the mirrored camera, turned: its row.
+        let mirrored = mirrored_view(&view, h).clip(q);
+        let stored = (1.0 + mirrored[1] / mirrored[3]) * 0.5;
+        assert!((read(ours) - stored).abs() < 1e-4, "{} {stored}", read(ours));
+        assert!((row - 0.5).abs() > 0.05, "off the centre row");
+        assert!((read(unturned) - (1.0 - row)).abs() < 1e-5, "the control reads the mirror row");
     }
 
     /// The alpha clear links and validates, and writes alpha alone,
@@ -702,6 +1050,200 @@ mod tests {
         assert_eq!(x, vertices[0][0]);
     }
 
+    /// With `BLAM_TEST_H2EK`: a flipbook's images are distinct textures to
+    /// the cache (each its own key, each key its own pixels), so stepping
+    /// the frame binds another picture. The control: the same image
+    /// converted twice keeps one key.
+    #[test]
+    fn kit_flipbook_images_have_their_own_keys() {
+        use crate::core::game::GameId;
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo2) else {
+            eprintln!("kit_flipbook_images_have_their_own_keys: kit skipped (no Halo 2 kit)");
+            return;
+        };
+        let reader = TagReader::new(&source);
+        let Ok(bsp) = reader.load("scenarios\\multi\\zanzibar\\zanzibar", "scenario_structure_bsp", *b"sbsp") else {
+            eprintln!("kit_flipbook_images_have_their_own_keys: no zanzibar bsp");
+            return;
+        };
+        let water = Halo2Water::read(&bsp.root()).expect("zanzibar draws water definition 0");
+        let built = water_pass(&reader, &water.shader.as_ref().expect("a shader").path).unwrap_or_else(|why| panic!("{why}"));
+        let flipbook = built.flipbook.as_ref().expect("zanzibar's bump animates its bitmap index");
+        let keys: std::collections::HashSet<_> = flipbook.frames.iter().map(|t| t.key.clone()).collect();
+        assert_eq!(keys.len(), flipbook.frames.len(), "one key an image");
+        let image = crate::app::model_preview::materials::decode_game_image(&reader, "scenarios\\bitmaps\\water\\water_mip", crate::core::shader_translate::SamplerKind::Texture2D, 0).expect("image 0");
+        assert_eq!(signed_texture(&image).unwrap().key, signed_texture(&image).unwrap().key);
+    }
+
+    /// The user's report (F16, 03a): the reflection moved with the camera
+    /// ("shifts up instead of down when I look up, rotates left instead of
+    /// right when I look left"). Through the game's reflection view a far
+    /// sky direction `d` lands where the real view sees the world's mirror
+    /// of it, `(dx, dy, −dz)`, at every pitch and yaw: the reflection of
+    /// the skyline stays put in the world as the camera turns. The
+    /// control: turning `d` over the camera's own up (the old reading)
+    /// agrees only for a level camera.
+    #[test]
+    fn the_reflection_shows_the_world_mirror_at_any_pitch() {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_tags::math::RealPoint3d;
+        let ndc = |c: [f32; 4]| [c[0] / c[3], c[1] / c[3]];
+        let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3;
+        for (yaw, pitch, turn_agrees) in [(0.2f32, 0.0f32, true), (0.2, -0.3, false), (-2.0, 0.35, false), (1.1, -0.1, false)] {
+            let view = FreeCamera { position: RealPoint3d { x: 3.0, y: -2.0, z: 1.0 }, yaw, pitch, ..FreeCamera::default() }.view([64, 64]);
+            let mirrored = mirrored_view(&view, -4.0);
+            let up = [view.view[0][1], view.view[1][1], view.view[2][1]];
+            let f = view.forward;
+            // A sky direction whose mirror lies just off the view's centre.
+            let m = [f[0] - 0.1 * up[0] + 0.05, f[1] - 0.1 * up[1], f[2] - 0.1 * up[2]];
+            let d = [m[0], m[1], -m[2]];
+            let far = |e: [f32; 3], d: [f32; 3]| [e[0] + 1.0e6 * d[0], e[1] + 1.0e6 * d[1], e[2] + 1.0e6 * d[2]];
+            let seen = ndc(mirrored.clip(far(view.position, d)));
+            let world = ndc(view.clip(far(view.position, [d[0], d[1], -d[2]])));
+            assert!(world[0].abs() < 1.0 && world[1].abs() < 1.0, "yaw {yaw} pitch {pitch}: the mirror {world:?} is on screen");
+            assert!(near(seen, world), "yaw {yaw} pitch {pitch}: {seen:?} {world:?}");
+            let k = 2.0 * (d[0] * up[0] + d[1] * up[1] + d[2] * up[2]);
+            let turned = ndc(view.clip(far(view.position, [d[0] - k * up[0], d[1] - k * up[1], d[2] - k * up[2]])));
+            assert_eq!(near(turned, world), turn_agrees, "yaw {yaw} pitch {pitch}: turned {turned:?} world {world:?}");
+        }
+    }
+
+    /// The reflection is 512 × 256 at any view size (the control: a scene
+    /// target, `size: None`, would follow the view).
+    #[test]
+    fn the_reflection_target_is_the_games_size() {
+        let target = reflection_target();
+        for view in [[1230, 784], [2460, 1568], [64, 64]] {
+            assert_eq!(target.size_at(view), [512, 256]);
+        }
+        let scene = crate::app::model_preview::next::stages::desc::TargetDesc { size: None, ..reflection_target() };
+        assert_eq!(scene.size_at([1230, 784]), [1230, 784]);
+        assert_eq!(reflection_texture().sampler.address[0], wgpu::AddressMode::ClampToEdge);
+    }
+
+    /// `sub_A7F050`'s image: 0 below 1, else the floor of the value modulo
+    /// the count: steps, no blend (the control: rounding would bind image 17
+    /// mod 17 = 0 at 16.6, and 1.0 is image 1, not a blend of 0 and 1).
+    #[test]
+    fn the_flipbook_steps_as_the_game_does() {
+        assert_eq!(crate::app::model_preview::h2::shader::level_resolve::index_frame(0.0, 17), 0);
+        assert_eq!(crate::app::model_preview::h2::shader::level_resolve::index_frame(0.99, 17), 0);
+        assert_eq!(crate::app::model_preview::h2::shader::level_resolve::index_frame(1.0, 17), 1);
+        assert_eq!(crate::app::model_preview::h2::shader::level_resolve::index_frame(16.6, 17), 16);
+        assert_eq!(crate::app::model_preview::h2::shader::level_resolve::index_frame(17.0, 17), 0);
+        assert_eq!(crate::app::model_preview::h2::shader::level_resolve::index_frame(18.5, 17), 1);
+        assert_eq!(crate::app::model_preview::h2::shader::level_resolve::index_frame(f32::NAN, 17), 0);
+        assert_eq!(crate::app::model_preview::h2::shader::level_resolve::index_frame(5.0, 0), 0);
+    }
+
+    /// With `BLAM_TEST_H2EK`: 03a's water bump is a 17-image flipbook over
+    /// ½ s: its image moves with the time and holds at one time (the
+    /// control: two reads at one time agree; a time ¼ s on binds another).
+    #[test]
+    fn kit_water_bump_flipbook_runs_on_the_clock() {
+        use crate::core::game::GameId;
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo2) else {
+            eprintln!("kit_water_bump_flipbook_runs_on_the_clock: kit skipped (no Halo 2 kit)");
+            return;
+        };
+        let reader = TagReader::new(&source);
+        let Ok(bsp) = reader.load("scenarios\\solo\\03a_oldmombasa\\earthcity_2", "scenario_structure_bsp", *b"sbsp") else {
+            eprintln!("kit_water_bump_flipbook_runs_on_the_clock: no earthcity_2");
+            return;
+        };
+        let water = Halo2Water::read(&bsp.root()).expect("a water definition");
+        let built = water_pass(&reader, &water.shader.as_ref().expect("a shader").path).unwrap_or_else(|why| panic!("{why}"));
+        let flipbook = built.flipbook.as_ref().expect("the bump animates its bitmap index");
+        assert_eq!(flipbook.slot, 0);
+        assert_eq!(flipbook.frames.len(), 17);
+        let frames: Vec<usize> = (0..8).map(|k| flipbook.frame_at(k as f32 * 0.06)).collect();
+        eprintln!("NOTE flipbook frames {frames:?}");
+        assert_eq!(flipbook.frame_at(0.1), flipbook.frame_at(0.1));
+        assert_ne!(flipbook.frame_at(0.1), flipbook.frame_at(0.35));
+        assert!(frames.windows(2).any(|w| w[0] != w[1]));
+    }
+
+    /// The water shaders' constants declared by name read their register
+    /// (`water_static`'s `bumpenv1..3` and `fog_color`); a sampler, a
+    /// texture and a constant already named for its register are left out
+    /// (the control: `c1` stays the translation's own name).
+    #[test]
+    fn named_registers_read_the_declarations() {
+        let psh = "DX11_sampler2D(0);\nSamplerState s0 : register(s0);\nTexture2D s0tex : register(t0);\nfloat4 bumpenv1 : register(C0);\nfloat4 bumpenv2 : register(C1); // .r=m00\nfloat3 fog_color : register(C3);\nfloat4 c1 : register(C1);\nfloat4 zwriteout : register(c16);\nfloat4 main(float4 tc0 : TEXCOORD0) : COLOR\n";
+        assert_eq!(
+            named_registers(psh),
+            vec![("bumpenv1".to_owned(), 0), ("bumpenv2".to_owned(), 1), ("fog_color".to_owned(), 3), ("zwriteout".to_owned(), 16)]
+        );
+    }
+
+    /// The signed bump comes back from the decode's bias: 128 + u reads u
+    /// (`R8G8_SNORM`, blue 0, alpha 1), and its levels average the signed
+    /// values (the control: an unsigned read of the flat texel 128 would be
+    /// ½, not 0, and a level of ±127 would average to 128 there, not 0).
+    #[test]
+    fn signed_bumps_read_as_mcc_creates_them() {
+        let decoded = |u: i8, v: i8| [(i16::from(u) + 128) as u8, (i16::from(v) + 128) as u8];
+        let top: Vec<[i8; 2]> = [decoded(0, 0), decoded(127, -128), decoded(-127, 64), decoded(5, -5)].iter().map(|p| [p[0].wrapping_sub(128) as i8, p[1].wrapping_sub(128) as i8]).collect();
+        assert_eq!(top, vec![[0, 0], [127, -128], [-127, 64], [5, -5]]);
+        let (bytes, levels) = signed_chain(&top, 2, 2);
+        assert_eq!(levels, 2);
+        assert_eq!(&bytes[..4], &[0, 0, 0, 127]);
+        assert_eq!(&bytes[4..8], &[127, 128, 0, 127], "−128 as its byte");
+        // Level 1: (0 + 127 − 127 + 5) / 4 = 1, (0 − 128 + 64 − 5) / 4 = −17.
+        assert_eq!(&bytes[16..20], &[1, (-17i8) as u8, 0, 127]);
+    }
+
+    /// Diagnostic (F16 ripples), with `BLAM_TEST_H2EK`: 03a's water pass
+    /// (`water_beach_overlay`): its texture rows at two times, its rows'
+    /// animations, and each unit's image (size, the red and green range).
+    #[test]
+    fn kit_water_bump_diagnostic() {
+        use crate::app::model_preview::common::image::Image;
+        use crate::app::model_preview::dx9::passes::Dx9TextureSource;
+        use crate::core::game::GameId;
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo2) else {
+            eprintln!("kit_water_bump_diagnostic: kit skipped (no Halo 2 kit)");
+            return;
+        };
+        let reader = TagReader::new(&source);
+        let Ok(bsp) = reader.load("scenarios\\solo\\03a_oldmombasa\\earthcity_2", "scenario_structure_bsp", *b"sbsp") else {
+            eprintln!("kit_water_bump_diagnostic: no earthcity_2");
+            return;
+        };
+        let water = Halo2Water::read(&bsp.root()).expect("a water definition");
+        let shader = water.shader.as_ref().expect("a shader").path.clone();
+        let built = water_pass(&reader, &shader).unwrap_or_else(|why| panic!("{why}"));
+        let pass = &built.pass;
+        eprintln!("DIAG {shader}: stage {:?}, reflection stages {:?}, named {:?}, signed {:?}", pass.stage, built.reflection, built.named, built.signed);
+        eprintln!("DIAG rows {:?}", pass.texture_rows);
+        for time in [0.0f32, 0.37] {
+            let rows = pass.texture_rows_at(crate::app::model_preview::dx9::passes::Dx9Clock { time, values: None }, &[0.0; 4]);
+            eprintln!("DIAG rows at {time}: {:?}", &rows[..4]);
+        }
+        eprintln!("DIAG animated rows {}, row values {}", pass.animated_rows.len(), pass.animated_row_values.len());
+        eprintln!("DIAG constants {:?}", pass.constants);
+        for unit in &pass.textures {
+            let what = match &unit.source {
+                Dx9TextureSource::Image(Some(image)) => match &**image {
+                    Image::Flat(flat) => {
+                        let (mut lo, mut hi) = ([255u8; 2], [0u8; 2]);
+                        for px in flat.rgba.chunks(4) {
+                            for c in 0..2 {
+                                lo[c] = lo[c].min(px[c]);
+                                hi[c] = hi[c].max(px[c]);
+                            }
+                        }
+                        format!("flat {}x{} r {}..{} g {}..{}", flat.width, flat.height, lo[0], hi[0], lo[1], hi[1])
+                    }
+                    Image::Cube { size, .. } => format!("cube {size}"),
+                    Image::Volume { .. } => "volume".to_owned(),
+                },
+                other => format!("{:?}", std::mem::discriminant(other)),
+            };
+            eprintln!("DIAG unit s{} {what}", unit.slot);
+        }
+    }
+
     /// With `BLAM_TEST_H2EK`: Zanzibar's water shader resolves its layer-3
     /// pass with the translated classification, binds the reflection at a
     /// stage, and links through `link_translated` (the control: a shader
@@ -720,7 +1262,7 @@ mod tests {
         };
         let water = Halo2Water::read(&bsp.root()).expect("zanzibar draws water definition 0");
         let shader = water.shader.as_ref().expect("a water shader").path.clone();
-        let (pass, reflection, cull) = water_pass(&reader, &shader).unwrap_or_else(|why| panic!("{why}"));
+        let WaterPass { pass, reflection, cull, .. } = water_pass(&reader, &shader).unwrap_or_else(|why| panic!("{why}"));
         eprintln!("NOTE water {shader}: reflection stages {reflection:?}, {} textures, cull {cull:?}", pass.textures.len());
         assert_eq!(cull, Some(CullKey::NONE), "water_static's cull state is none");
         assert!(!reflection.is_empty(), "the reflection extern is bound at a stage");

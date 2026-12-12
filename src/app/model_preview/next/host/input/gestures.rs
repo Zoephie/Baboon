@@ -24,7 +24,7 @@
 use eframe::egui::{self, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Vec2};
 
 use super::bindings::{
-    Action, DOUBLE_CLICK_DISTANCE, DOUBLE_CLICK_SECONDS, DRAG_THRESHOLD, FRAME_TAP, HistoryStep, LOOK_HOLD, MOVE_BACK, MOVE_DOWN,
+    Action, DOUBLE_CLICK_DISTANCE, DOUBLE_CLICK_SECONDS, DRAG_THRESHOLD, HistoryStep, LOOK_HOLD, MOVE_BACK, MOVE_DOWN,
     MOVE_FORWARD, MOVE_KEYS, MOVE_LEFT, MOVE_RIGHT, MOVE_UP, POINTS_PER_LINE, Platform, TAP_SECONDS, action_for,
 };
 use crate::app::model_preview::next::camera::free::FlyInput;
@@ -156,6 +156,16 @@ impl FrameInput {
         frame
     }
 
+    /// Take this frame's scroll and pinch from egui's input once the view
+    /// has read them: the smoothed scroll (its tail too, over the frames
+    /// after the wheel stops), the wheel events and the zoom events, so no
+    /// scroll area around the view (the tag page's) scrolls, or rubber-bands
+    /// on a trackpad, with what the view used.
+    pub fn consume_scroll(input: &mut egui::InputState) {
+        input.smooth_scroll_delta = Vec2::ZERO;
+        input.events.retain(|event| !matches!(event, egui::Event::MouseWheel { .. } | egui::Event::Zoom(_)));
+    }
+
     fn holds(&self, keys: &[Key]) -> bool {
         keys.iter().any(|key| self.held.contains(key))
     }
@@ -265,8 +275,6 @@ pub enum Gesture {
     Pinch(f32),
     /// A Shift tap: the next speed step.
     SpeedTap,
-    /// An F tap: frame the selection.
-    FrameTap,
     /// A bound key press.
     Key(Action),
     /// Grab (`true`) or release the cursor for Space look.
@@ -281,8 +289,6 @@ pub struct Gestures {
     pub space_look: bool,
     shift_down_since: Option<f64>,
     shift_spoiled: bool,
-    tap_f_since: Option<f64>,
-    tap_f_spoiled: bool,
     /// The last click, for double-clicks.
     last_click: Option<(f64, Pos2)>,
 }
@@ -379,7 +385,6 @@ impl Gestures {
             return;
         }
         self.shift_spoiled = true;
-        self.tap_f_spoiled = true;
         // On macOS, Ctrl+click is the secondary click (the platform's rule).
         let mac_secondary = situation.platform == Platform::MacOs && event.modifiers.ctrl;
         let kind = match event.button {
@@ -457,9 +462,6 @@ impl Gestures {
             if !event.pressed {
                 continue;
             }
-            if event.key != Key::F {
-                self.tap_f_spoiled = true;
-            }
             self.shift_spoiled = true;
             if event.key == LOOK_HOLD {
                 if !event.repeat && !situation.space_claimed && !self.space_look && self.press.is_none() {
@@ -489,12 +491,9 @@ impl Gestures {
     }
 
     fn taps(&mut self, input: &FrameInput, keyboard: bool, out: &mut Vec<Gesture>) {
-        let moving_other = MOVE_KEYS.iter().any(|&key| key != FRAME_TAP && input.held.contains(&key));
-        if !input.wheel.is_empty() || moving_other {
+        let moving = MOVE_KEYS.iter().any(|&key| input.held.contains(&key));
+        if !input.wheel.is_empty() || moving {
             self.shift_spoiled = true;
-        }
-        if moving_other {
-            self.tap_f_spoiled = true;
         }
         // Shift: a modifier, so it is seen through the frame's modifiers.
         let shift = input.modifiers.shift && keyboard;
@@ -503,7 +502,7 @@ impl Gestures {
                 self.shift_down_since = Some(input.time);
                 // The frame Shift went down in may also hold its spoiler.
                 self.shift_spoiled = !input.buttons.is_empty()
-                    || moving_other
+                    || moving
                     || !input.wheel.is_empty()
                     || input.keys.iter().any(|event| event.pressed);
             }
@@ -514,26 +513,6 @@ impl Gestures {
                 }
             }
             _ => {}
-        }
-        if !keyboard {
-            self.tap_f_since = None;
-            return;
-        }
-        for event in &input.keys {
-            if event.key != FRAME_TAP || event.repeat {
-                continue;
-            }
-            let plain = event.modifiers.is_none();
-            if event.pressed {
-                self.tap_f_since = plain.then_some(input.time);
-                self.tap_f_spoiled = moving_other;
-            } else if let Some(since) = self.tap_f_since.take()
-                && plain
-                && !self.tap_f_spoiled
-                && input.time - since <= TAP_SECONDS
-            {
-                out.push(Gesture::FrameTap);
-            }
         }
     }
 }
@@ -602,7 +581,9 @@ mod tests {
     }
 
     #[test]
-    fn f_taps_frame_and_f_held_flies_down() {
+    fn an_f_tap_only_flies_down() {
+        // A quick F is a short descent, never a jump to the selection (the
+        // user sank through a floor in short taps and was thrown about).
         let mut gestures = Gestures::default();
         let key = |pressed| KeyEvent { key: Key::F, pressed, repeat: false, modifiers: Modifiers::NONE };
         let mut press = frame(0.0);
@@ -612,15 +593,12 @@ mod tests {
         assert!(out.iter().any(|g| matches!(g, Gesture::Fly(f) if f.up < 0.0)), "F is down while held");
         let mut release = frame(0.1);
         release.keys = vec![key(false)];
-        assert!(gestures.step(&release, situation()).contains(&Gesture::FrameTap));
-        // Control: held past the tap time, F only flew.
+        let out = gestures.step(&release, situation());
+        assert!(!out.iter().any(|g| matches!(g, Gesture::Key(_))), "{out:?}");
+        // Control: G is the frame key.
         let mut press = frame(1.0);
-        press.keys = vec![key(true)];
-        press.held = vec![Key::F];
-        gestures.step(&press, situation());
-        let mut release = frame(1.5);
-        release.keys = vec![key(false)];
-        assert!(!gestures.step(&release, situation()).contains(&Gesture::FrameTap));
+        press.keys = vec![KeyEvent { key: Key::G, pressed: true, repeat: false, modifiers: Modifiers::NONE }];
+        assert!(gestures.step(&press, situation()).contains(&Gesture::Key(Action::FrameSelection)));
     }
 
     #[test]

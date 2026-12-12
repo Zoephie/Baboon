@@ -70,6 +70,19 @@ pub(in crate::app::model_preview) struct ParticleRules {
     /// Halo 3, ODST and Reach: a system's seeds come from one stream of its
     /// own, seeded from its effect's (`SystemSeeding::Stream`).
     pub(in crate::app::model_preview) system_streams: bool,
+    /// Halo 3 (and ODST, which shares its rules): what else makes a system's
+    /// particles die when it is orphaned, besides its own `particles die when
+    /// effect ends`. `particles freeze when offscreen`:
+    /// `c_particle_system::create` (MCC halo3.dll 0x180222434; Ares
+    /// `particle_system.cpp:381`; ODST atlas_tag_test 0x1406D6120 alike) sets
+    /// the die-when-orphaned bit for either definition flag (`& 0x1001`). Its event's `particles die when effect
+    /// ends`: `event_create_particle_systems` (Ares `effects.cpp:4619`,
+    /// 4720). Not traced in Reach or Halo 4.
+    pub(in crate::app::model_preview) orphan_flags: bool,
+    /// Halo 3 (and ODST): an attached effect's events roll their delays and
+    /// durations, and its systems their seeds, from the effect's seed in the
+    /// game's order (`effects::rolls`); otherwise each bound's middle.
+    pub(in crate::app::model_preview) rolls_event_times: bool,
 }
 
 impl ParticleRules {
@@ -91,6 +104,8 @@ impl ParticleRules {
         cheap_type_offset: 0,
         bakes_event_durations: true,
         system_streams: false,
+        orphan_flags: false,
+        rolls_event_times: false,
     };
 
     /// The kit's game's, by its rules.

@@ -56,18 +56,63 @@ pub const PARTICLE_ENTRY: EntryName = EntryName("fx_particles");
 
 /// Floats in one corner as the storage buffer holds it: place 3, sprite 2,
 /// next sprite 2, billboard 2, colour 4, extra 3, the two lean sides 3 + 3,
-/// normal 3.
-pub const CORNER_FLOATS: usize = 25;
+/// normal 3, the fog's colour added 3.
+pub const CORNER_FLOATS: usize = 28;
 /// Bytes in one corner.
 pub const CORNER_BYTES: usize = CORNER_FLOATS * 4;
 /// Where each of a corner's fields starts, in floats, in [`pack_corner`]'s
 /// order (the vertex stage reads these offsets).
-pub const CORNER_OFFSETS: [usize; 9] = [0, 3, 5, 7, 9, 13, 16, 19, 22];
+pub const CORNER_OFFSETS: [usize; 10] = [0, 3, 5, 7, 9, 13, 16, 19, 22, 25];
 /// Bytes of the material's part of the block, after the 96-byte header:
 /// nine vectors, the probe light's three rows, the distortion's four (the
 /// camera's right, up and forward axes with `screen_constants`, and the
 /// distortion flag and range) and the ten lighting constants.
-pub const BLOCK_BYTES: usize = (9 + 3 + 4 + 10) * 16;
+pub const BLOCK_BYTES: usize = (9 + 3 + 4 + 8 + 10) * 16;
+
+/// Reach's particle fog as one draw reads it (`compute_scattering` in
+/// `shared\atmosphere.fx`, the vertex shader's): the fog table's
+/// `s_atmosphere_precomputed_LUT_constants` (`lut_data[0..4]`), the fog light
+/// (`s_fog_light_constants`, `fog_data0..2`), and `v_exposure.x`, which the
+/// in-scatter is added at. The table is the level's fog table target, which
+/// the particle material binds where it is given one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReachParticleFog {
+    pub lut: [[f32; 4]; 4],
+    pub light: [[f32; 4]; 3],
+    pub exposure: f32,
+}
+
+/// Halo 2's particle fog for one view (F16 H2-FOG): the vertex constants
+/// `rasterizer_fog_set_vertex_constants` (M `0x934BA0`) sets once per
+/// window, which `rasterizer\vertex_shaders_dx9\particle.vertex_shader`
+/// (and `particle_plasma`, `particle_distortion`) reads: c12 the atmospheric
+/// coordinate, c13 the depth below the planar fog's plane over its opaque
+/// depth, c14 the planar distance coordinate, and c15 (clamp01(−eye
+/// distance / opaque depth), 0, atmospheric max density, planar max
+/// density). The shader multiplies the particle's alpha (`oD1.w`) by what
+/// the fogs let through.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct H2ParticleFog {
+    pub rows: [[f32; 4]; 4],
+}
+
+impl H2ParticleFog {
+    /// What the fogs let through at `point` (`particle.vertex_shader`'s
+    /// `r8` block, with c4.w = 1 and c15.y = 0): the planar term blends the
+    /// above-the-plane shape (depth and distance) toward the in-fog one
+    /// (distance alone) by c15.x. The WGSL `h2_particle_fog` is the same.
+    pub fn transmission(&self, point: [f32; 3]) -> f32 {
+        let [c12, c13, c14, c15] = self.rows;
+        let dot = |c: [f32; 4]| c[0] * point[0] + c[1] * point[1] + c[2] * point[2] + c[3];
+        let ramp = |t: f32| (1.0 - t).max(0.0).powi(2).min(1.0);
+        let (depth, distance, atmospheric) = (ramp(dot(c13)), ramp(dot(c14)), ramp(dot(c12)));
+        let above = (1.0 - (depth + distance).min(1.0)).powi(2);
+        let inside = (1.0 - distance).powi(2);
+        let planar = (c15[0] * (inside - above) + above) * c15[3];
+        let atmospheric = (1.0 - atmospheric).powi(2) * c15[2];
+        (1.0 - atmospheric) * (1.0 - planar)
+    }
+}
 
 /// MCC's PC distortion range (`compute_normalized_distortion`: "on PC use
 /// [0, 1] range instead", `distortion × 1024 / 32767`).
@@ -140,7 +185,8 @@ pub(in crate::app::model_preview) fn pack_corner(corner: &ParticleCorner, out: &
         .chain(&corner.extra)
         .chain(&lean_u)
         .chain(&lean_v)
-        .chain(&corner.normal);
+        .chain(&corner.normal)
+        .chain(&corner.add);
     for value in floats {
         out.extend_from_slice(&value.to_le_bytes());
     }
@@ -186,12 +232,40 @@ pub fn view_depth(terms: [f32; 4], depth: DepthConvention, window: f32) -> f32 {
 /// depth is bound (`depth_fade`), the view's depth terms, Reach's probe light
 /// and the ten lighting constants.
 pub(in crate::app::model_preview) fn particle_block(look: &SpriteShader, lighting: &[[f32; 4]; 10], stops: f32, depth_fade: bool, view: &View) -> Vec<u8> {
+    particle_block_at(look, lighting, (stops, None), depth_fade, view)
+}
+
+/// [`particle_block`] with the view's `V_ILLUM_EXPOSURE` (`illum`) where a
+/// level's camera fx gives one, which Halo 3's constant self-illumination is
+/// added at ([`SpriteShader::add_at`]).
+pub(in crate::app::model_preview) fn particle_block_at(look: &SpriteShader, lighting: &[[f32; 4]; 10], (stops, illum): (f32, Option<f32>), depth_fade: bool, view: &View) -> Vec<u8> {
+    particle_block_fogged(look, lighting, (stops, illum), depth_fade, view, None)
+}
+
+/// [`particle_block_at`] with Reach's particle fog where the look fogs
+/// (`SpriteShader::reach_fog`) and the draw has the level's fog table.
+pub(in crate::app::model_preview) fn particle_block_fogged(look: &SpriteShader, lighting: &[[f32; 4]; 10], (stops, illum): (f32, Option<f32>), depth_fade: bool, view: &View, fog: Option<ReachParticleFog>) -> Vec<u8> {
+    particle_block_with_fog(look, lighting, (stops, illum), depth_fade, view, fog, None)
+}
+
+/// [`particle_block_fogged`] with Halo 2's particle fog (`h2`), which every
+/// look of a Halo 2 set takes: its rows sit where Reach's LUT constants do
+/// (a Halo 2 draw has none), flagged by `fog[7].z`.
+pub(in crate::app::model_preview) fn particle_block_with_fog(
+    look: &SpriteShader,
+    lighting: &[[f32; 4]; 10],
+    (stops, illum): (f32, Option<f32>),
+    depth_fade: bool,
+    view: &View,
+    fog: Option<ReachParticleFog>,
+    h2: Option<H2ParticleFog>,
+) -> Vec<u8> {
     let flag = f32::from;
     let constants = look.constants;
     let fade = if depth_fade { look.depth_fade.unwrap_or(0.0) } else { 0.0 };
     let unsigned = look.base_map.as_ref().is_some_and(|(_, texels, _)| *texels != ImageTexels::Signed);
     let contrast = look.smooth_contrast();
-    let [add_r, add_g, add_b] = look.add(stops);
+    let [add_r, add_g, add_b] = look.add_at(stops, illum);
     let [tint_r, tint_g, tint_b] = constants.tint;
     let [scale, offset] = contrast.unwrap_or([0.0; 2]);
     let light = probe_particle_light();
@@ -217,8 +291,13 @@ pub(in crate::app::model_preview) fn particle_block(look: &SpriteShader, lightin
         with(frame.forward, inverse_height),
         [flag(look.distortion.is_some() && look.albedo != ParticleAlbedo::FrameDistortion), DISTORTION_PC_RANGE, 0.0, 0.0],
     ];
+    let fog = fog.filter(|_| look.reach_fog);
+    let h2 = h2.filter(|_| fog.is_none());
+    let [lut0, lut1, lut2, lut3] = fog.map_or_else(|| h2.map_or([[0.0; 4]; 4], |h2| h2.rows), |fog| fog.lut);
+    let [light0, light1, light2] = fog.map_or([[0.0; 4]; 3], |fog| fog.light);
+    let fogged = [lut0, lut1, lut2, lut3, light0, light1, light2, [flag(fog.is_some()), fog.map_or(0.0, |fog| fog.exposure), flag(h2.is_some()), 0.0]];
     let mut bytes = Vec::with_capacity(BLOCK_BYTES);
-    for value in vectors.iter().chain(lighting.iter()).flatten() {
+    for value in vectors.iter().chain(fogged.iter()).chain(lighting.iter()).flatten() {
         bytes.extend_from_slice(&value.to_le_bytes());
     }
     bytes
@@ -252,6 +331,10 @@ struct Draw {
     // unit ahead), up (w: 1 / width) and forward (w: 1 / height) axes;
     // then x: a distortion particle, y: MCC's PC range.
     distortion: array<vec4<f32>, 4>,
+    // Reach's particle fog: the LUT constants (lut_data[0..4]), the fog
+    // light (fog_data0..2), then x: on, y: v_exposure.x. z: Halo 2's
+    // particle fog on, its c12..c15 in the first four.
+    fog: array<vec4<f32>, 8>,
     lighting: array<vec4<f32>, 10>,
 };
 @group(0) @binding(0) var<uniform> draw: Draw;
@@ -264,6 +347,57 @@ struct Draw {
 @group(1) @binding(6) var second_map: texture_2d<f32>;
 @group(1) @binding(7) var second_sampler: sampler;
 @group(1) @binding(8) var scene_depth: texture_2d<f32>;
+@group(1) @binding(10) var fog_table: texture_2d<f32>;
+@group(1) @binding(11) var fog_sampler: sampler;
+
+// Halo 2's particle fog (`particle.vertex_shader`'s `r8` block, c12..c15
+// in `fog[0..4]`): what the atmospheric and planar fogs let through at
+// `world`, which the particle's alpha is multiplied by.
+fn h2_particle_fog(world: vec3<f32>) -> f32 {
+    let p = vec4<f32>(world, 1.0);
+    let depth = h2_fog_ramp(dot(p, draw.fog[1]));
+    let distance = h2_fog_ramp(dot(p, draw.fog[2]));
+    let atmospheric = h2_fog_ramp(dot(p, draw.fog[0]));
+    let above = 1.0 - min(depth + distance, 1.0);
+    let inside = 1.0 - distance;
+    let c15 = draw.fog[3];
+    let planar = (c15.x * (inside * inside - above * above) + above * above) * c15.w;
+    return (1.0 - (1.0 - atmospheric) * (1.0 - atmospheric) * c15.z) * (1.0 - planar);
+}
+
+// `min(max(1 - t, 0)², 1)`.
+fn h2_fog_ramp(t: f32) -> f32 {
+    let r = max(1.0 - t, 0.0);
+    return min(r * r, 1.0);
+}
+
+// Reach's `get_atmosphere_fog_optimized_LUT` with its fog light
+// (`shared\atmosphere_core.fx`, `atmosphere_lut.fx`): (inscatter, extinction).
+fn reach_particle_fog(world: vec3<f32>) -> vec4<f32> {
+    let eye = draw.eye.xyz;
+    var direction = world - eye;
+    let distance = length(direction);
+    direction = direction / max(distance, 1e-6);
+    let lut0 = draw.fog[0];
+    let lut1 = draw.fog[1];
+    let lut2 = draw.fog[2];
+    let z_geom = abs(world.z - eye.z) + 0.0001;
+    let z_table = abs(clamp(world.z, lut0.z, lut0.w) - lut1.z) + 0.0001;
+    let x = clamp(sqrt(distance * lut0.y * z_table / z_geom), 0.0, 1.0);
+    let relative = max(world.z - lut0.z, 0.0001);
+    let y = clamp(exp2(log2(relative) * lut2.x - lut2.y), 0.0, 1.0);
+    var fog = textureSampleLevel(fog_table, fog_sampler, vec2<f32>(x, y), 0.0);
+    fog = vec4<f32>(fog.rgb * fog.rgb, fog.a);
+    let light0 = draw.fog[4];
+    let light1 = draw.fog[5];
+    let light2 = draw.fog[6];
+    var scale = 1.0 - fog.a;
+    scale = clamp((scale - light2.z) / (1.0 - light2.z), 0.0, 1.0);
+    scale = pow(max(scale, 0.0000001), light2.y);
+    let ratio = clamp(dot(direction, light0.xyz) * light0.w + light1.w, 0.0, 1.0);
+    let light = light1.xyz * pow(ratio, light2.x);
+    return vec4<f32>(fog.rgb + scale * light, fog.a);
+}
 
 const ALBEDO_DIFFUSE_BILLBOARD_ALPHA: i32 = $DIFFUSE_BILLBOARD_ALPHA;
 const ALBEDO_DIFFUSE_SPRITE_ALPHA: i32 = $DIFFUSE_SPRITE_ALPHA;
@@ -304,6 +438,8 @@ struct VsOut {
     @location(6) normal: vec3<f32>,
     // `m_depth`: the corner's distance along the view.
     @location(7) depth: f32,
+    // `m_color_add` past the constant self-illumination: the fog's in-scatter.
+    @location(8) add: vec3<f32>,
 };
 
 @vertex
@@ -336,6 +472,18 @@ fn vs_particle(@builtin(vertex_index) index: u32) -> VsOut {
     out.color = corner4(at + $AT_COLORu);
     out.extra = corner3(at + $AT_EXTRAu);
     out.normal = corner3(at + $AT_NORMALu);
+    out.add = corner3(at + $AT_ADDu);
+    // Reach's `fog` `on` (`particle_render.hlsl`): `m_color.xyz *=
+    // extinction`, `m_color_add += inscatter * v_exposure.x`, per vertex.
+    if (draw.fog[7].x > 0.5) {
+        let fog = reach_particle_fog(place);
+        out.color = vec4<f32>(out.color.rgb * fog.a, out.color.a);
+        out.add = out.add + fog.rgb * draw.fog[7].y;
+    }
+    // Halo 2's: `oD1.w = alpha × r8.w`, per vertex.
+    if (draw.fog[7].z > 0.5) {
+        out.color = vec4<f32>(out.color.rgb, out.color.a * h2_particle_fog(place));
+    }
     return out;
 }
 
@@ -511,7 +659,7 @@ fn fs_particle(i: VsOut) -> @location(0) vec4<f32> {
     if (draw.mode0.z > 0.5) {
         color = vec4<f32>(mix(vec3<f32>(1.0), color.rgb, vec3<f32>(color.a)), color.a);
     } else {
-        color = vec4<f32>(color.rgb + draw.add.xyz, color.a);
+        color = vec4<f32>(color.rgb + draw.add.xyz + i.add, color.a);
     }
     // `convert_to_render_target_premultiplied_alpha`.
     if (draw.mode1.x > 0.5 && albedo != ALBEDO_H2_MULTIPLY_ADD) {
@@ -540,7 +688,7 @@ pub fn particle_wgsl() -> String {
         ("$H2_DISTORTION", ParticleAlbedo::FrameDistortion),
     ];
     let text = numbers.iter().fold(PARTICLE_WGSL.to_owned(), |text, (name, albedo)| text.replace(name, &(*albedo as i32).to_string()));
-    let [place, sprite, next_sprite, billboard, color, extra, lean_u, lean_v, normal] = CORNER_OFFSETS;
+    let [place, sprite, next_sprite, billboard, color, extra, lean_u, lean_v, normal, add] = CORNER_OFFSETS;
     let offsets = [
         ("$CORNER_FLOATS", CORNER_FLOATS),
         ("$AT_PLACE", place),
@@ -552,6 +700,7 @@ pub fn particle_wgsl() -> String {
         ("$AT_LEAN_U", lean_u),
         ("$AT_LEAN_V", lean_v),
         ("$AT_NORMAL", normal),
+        ("$AT_ADD", add),
     ];
     offsets.iter().fold(text, |text, (name, offset)| text.replace(name, &offset.to_string()))
 }
@@ -612,12 +761,13 @@ mod tests {
             extra: [14.0, 15.0, 16.0],
             lean: [[17.0, 18.0, 19.0], [20.0, 21.0, 22.0]],
             normal: [23.0, 24.0, 25.0],
+            add: [26.0, 27.0, 28.0],
         };
         let bytes = pack_corners(&[corner, corner]);
         assert_eq!(bytes.len(), 2 * CORNER_BYTES);
         let float_at = |index: usize| f32::from_le_bytes(bytes[index * 4..index * 4 + 4].try_into().expect("four bytes"));
         let firsts: Vec<f32> = CORNER_OFFSETS.iter().map(|&offset| float_at(CORNER_FLOATS + offset)).collect();
-        assert_eq!(firsts, vec![1.0, 4.0, 6.0, 8.0, 10.0, 14.0, 17.0, 20.0, 23.0], "the second corner's fields");
+        assert_eq!(firsts, vec![1.0, 4.0, 6.0, 8.0, 10.0, 14.0, 17.0, 20.0, 23.0, 26.0], "the second corner's fields");
         // The placeholder mesh carries one float an index.
         assert_eq!(particle_layout().stride, 4);
     }
@@ -661,6 +811,79 @@ mod tests {
         bends.albedo = ParticleAlbedo::FrameDistortion;
         let h2 = particle_block(&bends, &lighting, 0.0, true, &view);
         assert_eq!(f32::from_le_bytes(h2[at + 48..at + 52].try_into().expect("four bytes")), 0.0);
+    }
+
+    /// Reach's particle fog rides the block between the distortion's
+    /// vectors and the lighting: the LUT constants, the fog light, then the
+    /// flag and `v_exposure.x`, as the program's `fog` array reads them.
+    /// Control: a look that does not fog (`reach_fog` off) gets the flag off
+    /// and nothing else, whatever fog the draw has.
+    #[test]
+    fn reach_particle_fog_rides_the_block() {
+        let view = FreeCamera { position: RealPoint3d { x: 1.0, y: 2.0, z: 3.0 }, yaw: 0.3, pitch: -0.2, fov_y: 1.1, speed: 1.0 }.view([640, 360]);
+        let fog = ReachParticleFog { lut: [[1.0, 2.0, 3.0, 4.0], [5.0; 4], [6.0; 4], [7.0; 4]], light: [[8.0; 4], [9.0; 4], [10.0, 11.0, 12.0, 0.0]], exposure: 0.5 };
+        let mut look = SpriteShader::plain(Gen3Blend::AlphaBlend);
+        look.reach_fog = true;
+        let block = particle_block_fogged(&look, &[[0.0; 4]; 10], (0.0, None), true, &view, Some(fog));
+        assert_eq!(block.len(), BLOCK_BYTES);
+        let float_at = |bytes: &[u8], offset: usize| f32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("four bytes"));
+        let at = 16 * 16;
+        assert_eq!([float_at(&block, at), float_at(&block, at + 12)], [1.0, 4.0], "lut_data[0]");
+        assert_eq!(float_at(&block, at + 6 * 16 + 8), 12.0, "fog_data2.z, the nearby cutoff");
+        assert_eq!([float_at(&block, at + 7 * 16), float_at(&block, at + 7 * 16 + 4)], [1.0, 0.5], "on, at v_exposure.x");
+        assert_eq!(float_at(&block, at + 8 * 16), 0.0, "the lighting follows");
+        let plain = particle_block_fogged(&SpriteShader::plain(Gen3Blend::AlphaBlend), &[[0.0; 4]; 10], (0.0, None), true, &view, Some(fog));
+        assert!((at..at + 8 * 16).step_by(4).all(|offset| float_at(&plain, offset) == 0.0), "control: no fog option, no fog");
+    }
+
+    /// Halo 2's particle fog rides where Reach's LUT constants do, flagged
+    /// by `fog[7].z`, for every look. Controls: no fog leaves the rows and
+    /// flag 0; a Reach-fogged look with both takes Reach's alone.
+    #[test]
+    fn h2_particle_fog_rides_the_block() {
+        let view = FreeCamera { position: RealPoint3d { x: 1.0, y: 2.0, z: 3.0 }, yaw: 0.3, pitch: -0.2, fov_y: 1.1, speed: 1.0 }.view([640, 360]);
+        let h2 = H2ParticleFog { rows: [[1.0, 2.0, 3.0, 4.0], [5.0; 4], [6.0; 4], [0.25, 0.0, 0.5, 1.0]] };
+        let look = SpriteShader::plain(Gen3Blend::AlphaBlend);
+        let float_at = |bytes: &[u8], offset: usize| f32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("four bytes"));
+        let at = 16 * 16;
+        let block = particle_block_with_fog(&look, &[[0.0; 4]; 10], (0.0, None), false, &view, None, Some(h2));
+        assert_eq!(block.len(), BLOCK_BYTES);
+        assert_eq!([float_at(&block, at), float_at(&block, at + 12)], [1.0, 4.0], "c12");
+        assert_eq!(float_at(&block, at + 3 * 16 + 12), 1.0, "c15.w, the planar max density");
+        assert_eq!([float_at(&block, at + 7 * 16), float_at(&block, at + 7 * 16 + 8)], [0.0, 1.0], "Reach's off, Halo 2's on");
+        let plain = particle_block_with_fog(&look, &[[0.0; 4]; 10], (0.0, None), false, &view, None, None);
+        assert!((at..at + 8 * 16).step_by(4).all(|offset| float_at(&plain, offset) == 0.0), "control: no fog, nothing");
+        let reach = ReachParticleFog { lut: [[9.0; 4]; 4], light: [[0.0; 4]; 3], exposure: 1.0 };
+        let mut fogging = SpriteShader::plain(Gen3Blend::AlphaBlend);
+        fogging.reach_fog = true;
+        let both = particle_block_with_fog(&fogging, &[[0.0; 4]; 10], (0.0, None), false, &view, Some(reach), Some(h2));
+        assert_eq!([float_at(&both, at), float_at(&both, at + 7 * 16), float_at(&both, at + 7 * 16 + 8)], [9.0, 1.0, 0.0], "control: Reach's wins");
+    }
+
+    /// `particle.vertex_shader`'s fog on ascension's shape (plane z = 0,
+    /// opaque depth 10, opaque distance 0 so the distance coordinate is
+    /// past 1 everywhere ahead): above the plane, a point 5 below lets
+    /// through 1 − (1 − ¼)² and a point above all of it (control); an eye in
+    /// the fog (c15.x = 1) lets nothing through at any depth.
+    #[test]
+    fn h2_particle_fog_follows_the_vertex_shader() {
+        let forward = [0.0, 0.0, -1.0];
+        let rows = |eye: f32| H2ParticleFog {
+            rows: [
+                [0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, -0.1, 0.0],
+                [forward[0] * 1e4, forward[1] * 1e4, forward[2] * 1e4, -20.0 * forward[2] * 1e4],
+                [eye, 0.0, 0.0, 1.0],
+            ],
+        };
+        let above = rows(0.0);
+        assert!((above.transmission([0.0, 0.0, -5.0]) - (1.0 - 0.5625)).abs() < 1e-5, "{}", above.transmission([0.0, 0.0, -5.0]));
+        assert_eq!(above.transmission([0.0, 0.0, 1.0]), 1.0, "control: above the plane");
+        assert_eq!(above.transmission([0.0, 0.0, -10.0]), 0.0, "at the opaque depth");
+        assert_eq!(rows(1.0).transmission([0.0, 0.0, -0.5]), 0.0, "an eye in the fog");
+        // No density: everything through.
+        let clear = H2ParticleFog { rows: [above.rows[0], above.rows[1], above.rows[2], [0.0; 4]] };
+        assert_eq!(clear.transmission([0.0, 0.0, -5.0]), 1.0);
     }
 
     /// `screen_constants` is the extern's: one over each side, and the

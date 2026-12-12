@@ -1736,6 +1736,19 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             },
             &["AI Objectives", "The scenario has no AI objectives."],
         ),
+        gpu_case(
+            "level_view_edit_dialog",
+            &[],
+            &["model_preview/next/host/toolbar.rs"],
+            scenario_panel_kit,
+            |h| {
+                // Edit > Reset object Z… (Cmd/Ctrl+Alt+Z) opens it so; the
+                // Scenario menu's dialogs share its window.
+                let key = open_level_view(h);
+                crate::app::model_preview::next::editor::edit::open_dialog(&h.ctx, &key, crate::app::model_preview::next::editor::edit::DialogKind::ResetZ);
+            },
+            &["Reset object z", "Max distance", "OK"],
+        ),
     ];
     cases.sort_by_key(|case| case.name);
     cases

@@ -210,6 +210,78 @@ fn template_parameters(template: TagStruct<'_>) -> Parameters {
     parameters
 }
 
+/// The template's parameter `name` (any category's), the first so named.
+pub(in crate::app::model_preview) fn template_parameter<'a>(template: TagStruct<'a>, name: &str) -> Option<TagStruct<'a>> {
+    path_elements(template, "categories")
+        .flat_map(|category| path_elements(category, "parameters"))
+        .find(|parameter| parameter.read_string_id("name").as_deref() == Some(name))
+}
+
+/// The `bitmap animation flags` option a template's bitmap parameter must
+/// set for the shader compiler to apply a shader's animation property of
+/// type `property` (its `type` option): the compiler's table at
+/// `0x102E4E0` (`halo2_mcc_tool.exe`), scale uniform 1, scale x/y/z 2,
+/// translation 4, rotation angle 8, bitmap index 16, the rotation axes,
+/// `value` and `color` 0 (never on a bitmap).
+fn bitmap_animation_flag(property: &str) -> Option<&'static str> {
+    Some(match property {
+        "bitmap scale uniform" => "scale uniform",
+        "bitmap scale x" | "bitmap scale y" | "bitmap scale z" => "scale",
+        "bitmap translation x" | "bitmap translation y" | "bitmap translation z" => "translation",
+        "bitmap rotation angle" => "rotation",
+        "bitmap index" => "index",
+        _ => return None,
+    })
+}
+
+/// [`Dx9AnimationKind`]'s `type` option.
+fn animation_kind_option(kind: Dx9AnimationKind) -> &'static str {
+    match kind {
+        Dx9AnimationKind::ScaleUniform => "bitmap scale uniform",
+        Dx9AnimationKind::ScaleX => "bitmap scale x",
+        Dx9AnimationKind::ScaleY => "bitmap scale y",
+        Dx9AnimationKind::ScaleZ => "bitmap scale z",
+        Dx9AnimationKind::TranslationX => "bitmap translation x",
+        Dx9AnimationKind::TranslationY => "bitmap translation y",
+        Dx9AnimationKind::TranslationZ => "bitmap translation z",
+        Dx9AnimationKind::Rotation => "bitmap rotation angle",
+        Dx9AnimationKind::Value => "value",
+        Dx9AnimationKind::Color => "color",
+    }
+}
+
+/// Whether the shader compiler applies a shader parameter's animation
+/// property of type `property` (its `type` option) under the template's
+/// parameter of the same name (`halo2_mcc_tool.exe` `sub_8C3220`,
+/// `shader_compiler.cpp` 3331, called per property by `sub_8C4D40`): a
+/// `bitmap` parameter takes it only where its `bitmap animation flags` set
+/// the property's option, a `value` or `color` parameter always; with no
+/// template parameter of that name `sub_8C4D40` applies none. A property
+/// it refuses leaves the template's `bitmap scale` (0 read as 1) in its
+/// place: `zanzibar_ground_beach`'s `base_map` carries `bitmap scale x/y`
+/// 0.04 that `tex_bump_detail_blend` (no flags on `base_map`) never
+/// applies, so the beach's macro map spans its UVs once (F16 H2-ZANZ).
+pub(in crate::app::model_preview) fn template_takes_animation(template_parameter: Option<TagStruct<'_>>, property: &str) -> bool {
+    let Some(parameter) = template_parameter else { return false };
+    match parameter.read_enum_option("type").as_deref() {
+        Some("bitmap") => bitmap_animation_flag(property).is_some_and(|option| {
+            parameter.field("bitmap animation flags").and_then(|field| field.flag(option)).is_some_and(|flag| flag.is_set())
+        }),
+        Some("value" | "color") => true,
+        _ => false,
+    }
+}
+
+/// `levels` (a shader's) keeping only the animations `template` lets the
+/// compiler apply ([`template_takes_animation`]).
+fn template_applied(mut levels: Parameters, template: TagStruct<'_>) -> Parameters {
+    for (name, level) in &mut levels {
+        let parameter = template_parameter(template, name);
+        level.animations.retain(|animation| template_takes_animation(parameter, animation_kind_option(animation.kind)));
+    }
+    levels
+}
+
 fn read_alpha_test(implementation: TagStruct<'_>) -> Option<AlphaTest> {
     let state = implementation.descend("alpha-test state[0]")?;
     let enabled = has_flag(state, "flags", "alpha-test enabled");
@@ -528,7 +600,7 @@ pub(in crate::app) fn resolve_h2_layer_passes<T: std::borrow::Borrow<TagFile>>(
     let template = load(&template_path, "shader_template", b"stem")
         .ok_or_else(|| format!("Cannot read {template_path}"))?;
     let template_root = template.borrow().root();
-    let shader_levels = shader_parameters(root);
+    let shader_levels = template_applied(shader_parameters(root), template_root);
     let template_levels = template_parameters(template_root);
 
     let mut passes = Vec::new();
@@ -602,5 +674,31 @@ mod tests {
             eprintln!("NOTE {path} [{implementation}]: {got:?}");
             assert_eq!(got, expected, "{path} implementation {implementation}");
         }
+    }
+
+    /// F16 H2-ZANZ, with `BLAM_TEST_H2EK`: the compiler's rule
+    /// (`halo2_mcc_tool.exe` `sub_8C3220`) on `tex_bump_detail_blend`.
+    /// `base_map` (no `bitmap animation flags`) refuses every bitmap
+    /// property; the controls: `detail_map` (flag `scale`) takes `bitmap
+    /// scale x`/`y` but not `uniform` or a translation, a colour parameter
+    /// takes its `color`, and a name the template lacks takes nothing.
+    #[test]
+    fn kit_template_flags_pick_the_animations_the_compiler_applies() {
+        use super::{template_parameter, template_takes_animation};
+        let Some(read) = kit_read(GameId::Halo2) else {
+            eprintln!("kit_template_flags_pick_the_animations_the_compiler_applies: kit skipped");
+            return;
+        };
+        let path = "shaders\\shader_templates\\opaque\\tex_bump_detail_blend";
+        let template = read(path, "shader_template", b"stem").unwrap_or_else(|| panic!("cannot read {path}"));
+        let root = template.root();
+        let takes = |name: &str, property: &str| template_takes_animation(template_parameter(root, name), property);
+        for property in ["bitmap scale uniform", "bitmap scale x", "bitmap scale y", "bitmap translation x", "bitmap rotation angle"] {
+            assert!(!takes("base_map", property), "base_map takes no {property}");
+        }
+        assert!(takes("detail_map", "bitmap scale x") && takes("detail_map", "bitmap scale y"));
+        assert!(!takes("detail_map", "bitmap scale uniform") && !takes("detail_map", "bitmap translation x"));
+        assert!(takes("diffuse_color", "color"));
+        assert!(template_parameter(root, "no_such_parameter").is_none() && !takes("no_such_parameter", "bitmap scale x"));
     }
 }

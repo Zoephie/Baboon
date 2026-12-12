@@ -33,7 +33,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::materials::{ALBEDO, Halo3CamoSortedPart, Halo3Material, Halo3MaterialExtras, Halo3NodeMaps, Halo3ObjectValues, Halo3PassLight, Halo3PrtPart, Halo3ShieldDraw, LIT, SKINNED_STRIDE, prt_slot, prt_stream, skinned_layout};
+use super::materials::{ALBEDO, Halo3CamoSortedPart, Halo3Material, Halo3MaterialExtras, Halo3NodeMaps, Halo3ObjectValues, Halo3PassLight, Halo3PrtPart, Halo3ShieldDraw, LIT, SKINNED_STRIDE, prt_slot, prt_stream, skinned_layout, vertex_color_stream};
 use super::objects::{Halo3ObjectLight, Halo3ObjectModel};
 use super::self_shadow::Halo3SelfShadow;
 use super::shaders::Halo3Shaders;
@@ -499,7 +499,7 @@ pub(in crate::app::model_preview) fn halo3_object_scene_with(
             index_count: batch.index_count,
             material: drawn,
             kind: if blended { PartKind::Transparent } else { PartKind::Opaque },
-            sort: batch.sort_position.map(|place| SortPoint { position: place.point }),
+            sort: batch.sort_position.map(|place| SortPoint { position: place.point, farther: place.farther }),
         });
     }
     if left_out > 0 {
@@ -773,9 +773,11 @@ pub struct Halo3ObjectMeshes<'a> {
     /// Each render model loaded, by path (once, whatever masks its
     /// placements draw), or `None` where it did not load.
     models: HashMap<String, Option<std::rc::Rc<LoadedModel>>>,
-    /// Each render method built, by path: its scene material and whether it
-    /// blends, or `None` where it did not build.
-    materials: HashMap<String, Option<(MaterialId, bool)>>,
+    /// Each render method built, by path and whether it is built for a
+    /// vertex-coloured mesh ([`Halo3MaterialExtras::vertex_color`]): its
+    /// scene material and whether it blends, or `None` where it did not
+    /// build.
+    materials: HashMap<(String, bool), Option<(MaterialId, bool)>>,
     /// What was left out, and why.
     pub notes: Vec<String>,
     /// Where the builds' time went.
@@ -785,6 +787,9 @@ pub struct Halo3ObjectMeshes<'a> {
     /// names read once (`resolve_model_textures_with`).
     resolve_reader: TagReader,
     resolve_caches: crate::app::model_preview::materials::ResolveCaches,
+    /// Each material built, for the tests to read its entries.
+    #[cfg(test)]
+    built: Vec<(MaterialId, Arc<Halo3Material>)>,
 }
 
 /// A render model as the object preview loads it, and its vertices and
@@ -794,6 +799,20 @@ struct LoadedModel {
     preview: Arc<crate::app::model_preview::data::RenderModelPreview>,
     vertices: Arc<[u8]>,
     indices: Arc<[u32]>,
+    /// The vertex colour stream ([`vertex_color_bytes`]) when a mesh is
+    /// flagged `mesh has vertex color`.
+    vertex_colors: Option<Arc<[u8]>>,
+}
+
+/// The preview's vertex colours as the stream's bytes: three little-endian
+/// floats a vertex, black past the colours' end; `None` when no batch is a
+/// vertex-coloured mesh's.
+fn vertex_color_bytes(preview: &crate::app::model_preview::data::RenderModelPreview) -> Option<Arc<[u8]>> {
+    if preview.h3.vertex_color_batches.is_empty() {
+        return None;
+    }
+    let colors = &preview.h3.vertex_colors;
+    Some((0..preview.vertices.len()).flat_map(|at| colors.get(at).copied().unwrap_or([0.0; 3])).flat_map(f32::to_le_bytes).collect())
 }
 
 /// Where [`Halo3ObjectMeshes`]' time went, summed over its builds.
@@ -847,6 +866,8 @@ impl<'a> Halo3ObjectMeshes<'a> {
             stats: Halo3ObjectMeshStats::default(),
             resolve_reader: TagReader::with_game_shaders(source, true),
             resolve_caches: crate::app::model_preview::materials::resolve_caches(source),
+            #[cfg(test)]
+            built: Vec::new(),
         }
     }
 
@@ -915,6 +936,7 @@ impl<'a> Halo3ObjectMeshes<'a> {
         Ok(std::rc::Rc::new(LoadedModel {
             vertices: Arc::from(vertices),
             indices: Arc::from(data.preview.indices.as_slice()),
+            vertex_colors: vertex_color_bytes(&data.preview),
             preview: data.preview,
         }))
     }
@@ -922,32 +944,33 @@ impl<'a> Halo3ObjectMeshes<'a> {
     /// The scene materials of `wanted` (preview material indices of `preview`)
     /// not built yet: each render method resolved and built once, whatever
     /// model or mask first asks for it.
-    fn build_materials(&mut self, scene: &mut Scene, preview: &crate::app::model_preview::data::RenderModelPreview, wanted: &[usize]) {
-        let mut fresh: Vec<usize> = Vec::new();
-        for &index in wanted {
+    fn build_materials(&mut self, scene: &mut Scene, preview: &crate::app::model_preview::data::RenderModelPreview, wanted: &[(usize, bool)]) {
+        let mut fresh: Vec<(usize, bool)> = Vec::new();
+        for &(index, colored) in wanted {
             let Some(material) = preview.materials.get(index) else { continue };
             let path = &material.shader_path;
-            if !self.materials.contains_key(path) && !fresh.iter().any(|&known| preview.materials[known].shader_path == *path) {
-                fresh.push(index);
+            if !self.materials.contains_key(&(path.clone(), colored)) && !fresh.iter().any(|&(known, known_colored)| known_colored == colored && preview.materials[known].shader_path == *path) {
+                fresh.push((index, colored));
             }
         }
         if fresh.is_empty() {
             return;
         }
-        let subset: Vec<_> = fresh.iter().map(|&index| preview.materials[index].clone()).collect();
+        let subset: Vec<_> = fresh.iter().map(|&(index, _)| preview.materials[index].clone()).collect();
         let started = std::time::Instant::now();
         let textures = crate::app::model_preview::materials::resolve_model_textures_with(&self.resolve_reader, &mut self.resolve_caches, &subset);
         self.stats.resolve += started.elapsed();
         self.stats.materials_resolved += subset.len() as u32;
         let started = std::time::Instant::now();
         let reader = TagReader::new(self.source);
-        for (material, resolved) in subset.iter().zip(&textures) {
+        for ((material, resolved), &(_, colored)) in subset.iter().zip(&textures).zip(&fresh) {
             let (shaders, depth) = (&mut *self.shaders, self.depth);
+            let extras = Halo3MaterialExtras { vertex_color: colored, ..Halo3MaterialExtras::default() };
             let made = resolved
                 .gen3
                 .clone()
                 .ok_or_else(|| "no Halo 3 shader".to_owned())
-                .and_then(|gen3| read_method(&reader, material).and_then(|method| Halo3Material::new(shaders, &method, gen3, depth, false)));
+                .and_then(|gen3| read_method(&reader, material).and_then(|method| Halo3Material::new_with(shaders, &method, gen3, depth, false, extras)));
             let built = match made {
                 Ok(made) => {
                     if let Some(lights) = &self.lights {
@@ -960,7 +983,10 @@ impl<'a> Halo3ObjectMeshes<'a> {
                         made.set_level(Arc::clone(level));
                     }
                     let blended = made.blended();
-                    scene.materials.push(MaterialEntry { passes: Arc::new(made) });
+                    let made = Arc::new(made);
+                    #[cfg(test)]
+                    self.built.push((MaterialId(scene.materials.len() as u32), Arc::clone(&made)));
+                    scene.materials.push(MaterialEntry { passes: made });
                     self.stats.materials_built += 1;
                     Some((MaterialId(scene.materials.len() as u32 - 1), blended))
                 }
@@ -969,7 +995,7 @@ impl<'a> Halo3ObjectMeshes<'a> {
                     None
                 }
             };
-            self.materials.insert(material.shader_path.clone(), built);
+            self.materials.insert((material.shader_path.clone(), colored), built);
         }
         self.stats.materials += started.elapsed();
     }
@@ -991,42 +1017,53 @@ impl<'a> Halo3ObjectMeshes<'a> {
             };
             model.regions[at].1.get(chosen).is_some_and(|name| name.eq_ignore_ascii_case(permutation))
         };
+        // Each drawn batch, and whether its mesh is vertex coloured (its
+        // parts draw `static_per_vertex_color` from the colour stream).
         let batches: Vec<_> = preview
             .batches
             .iter()
-            .filter(|batch| matches!(batch.layer, crate::app::model_preview::data::ModelPreviewLayer::Render) && drawn(&batch.region_name, &batch.permutation_name))
+            .enumerate()
+            .filter(|(_, batch)| matches!(batch.layer, crate::app::model_preview::data::ModelPreviewLayer::Render) && drawn(&batch.region_name, &batch.permutation_name))
+            .map(|(at, batch)| (batch, loaded.vertex_colors.is_some() && preview.h3.vertex_color_batches.contains(&at)))
             .collect();
-        let wanted: Vec<usize> = batches.iter().map(|batch| usize::from(batch.material_index)).collect();
+        let wanted: Vec<(usize, bool)> = batches.iter().map(|(batch, colored)| (usize::from(batch.material_index), *colored)).collect();
         self.build_materials(scene, preview, &wanted);
         let started = std::time::Instant::now();
-        let mut parts = Vec::new();
-        for batch in batches {
+        // The plain parts, and the vertex-coloured parts in a mesh of their
+        // own with the colour stream bound (a pass draws only a mesh of its
+        // layout).
+        let (mut parts, mut colored_parts) = (Vec::new(), Vec::new());
+        for (batch, colored) in batches {
             let Some(material) = preview.materials.get(usize::from(batch.material_index)) else { continue };
-            let Some(Some((id, blended))) = self.materials.get(&material.shader_path).copied() else { continue };
-            parts.push(MeshPart {
+            let Some(Some((id, blended))) = self.materials.get(&(material.shader_path.clone(), colored)).copied() else { continue };
+            let part = MeshPart {
                 index_start: batch.index_start,
                 index_count: batch.index_count,
                 material: id,
                 kind: if blended { PartKind::Transparent } else { PartKind::Opaque },
-                sort: batch.sort_position.map(|place| SortPoint { position: place.point }),
+                sort: batch.sort_position.map(|place| SortPoint { position: place.point, farther: place.farther }),
+            };
+            if colored { colored_parts.push(part) } else { parts.push(part) }
+        }
+        let mut meshes = Vec::new();
+        for (parts, streams) in [(parts, Vec::new()), (colored_parts, loaded.vertex_colors.iter().map(|bytes| vertex_color_stream(Some(Arc::clone(bytes)))).collect())] {
+            if parts.is_empty() {
+                continue;
+            }
+            scene.meshes.push(MeshEntry {
+                desc: MeshDesc {
+                    layout: skinned_layout(),
+                    vertices: Arc::clone(&loaded.vertices),
+                    indices: Arc::clone(&loaded.indices),
+                    parts,
+                    streams,
+                    bounds: Aabb { min: preview.bounds_min, max: preview.bounds_max },
+                },
             });
+            meshes.push((MeshId(scene.meshes.len() as u32 - 1), IDENTITY_FRAME));
         }
-        if parts.is_empty() {
-            self.stats.meshes += started.elapsed();
-            return Ok(Vec::new());
-        }
-        scene.meshes.push(MeshEntry {
-            desc: MeshDesc {
-                layout: skinned_layout(),
-                vertices: Arc::clone(&loaded.vertices),
-                indices: Arc::clone(&loaded.indices),
-                parts,
-                streams: Vec::new(),
-                bounds: Aabb { min: preview.bounds_min, max: preview.bounds_max },
-            },
-        });
         self.stats.meshes += started.elapsed();
-        Ok(vec![(MeshId(scene.meshes.len() as u32 - 1), IDENTITY_FRAME)])
+        Ok(meshes)
     }
 }
 
@@ -1118,6 +1155,7 @@ mod tests {
             regions: Vec::new(),
             markers: Vec::new(),
             missing_marker_gives_none: false,
+            nodes: Vec::new(),
         };
         let mut scene = Scene::default();
         // No region list: no region is known, so nothing draws.
@@ -1167,6 +1205,77 @@ mod tests {
         let none = RegionMask { permutations: vec![None; model.regions.len()] };
         assert!(meshes.build(&mut scene, &model, &none).is_empty(), "a mask drawing no region draws nothing");
         assert_eq!(meshes.stats.models_loaded, 1);
+    }
+
+    /// salvation's sky (`levels\multi\salvation\sky\sky`): its mesh 1,
+    /// `tower_shadow` (alpha blend, a pure blue albedo with the shadow in its
+    /// alpha), is flagged `mesh has vertex color` and bakes every vertex
+    /// black. The game draws it with `static_per_vertex_color` (`vert_color
+    /// · albedo`: black, so the blend only darkens the sand), so its parts
+    /// build in a mesh of their own with the colour stream bound and their
+    /// material's lit pass is that entry, on the colour stream's layout.
+    /// Control: a plain mesh's material (the tower, `salvation_tower`, mesh
+    /// 3) keeps its probe-lit `static_sh` on the plain layout, which lit
+    /// the shadow's blue albedo by the bright sky probe.
+    #[test]
+    fn a_vertex_coloured_sky_mesh_draws_static_per_vertex_color() {
+        use super::super::materials::{VERTEX_COLOR_ENTRY_SOURCE, vertex_color_layout_id};
+        use crate::app::model_preview::harness::kit::kit_source;
+        use crate::app::model_preview::next::scene::mesh::StreamKind;
+        use crate::app::model_preview::next::scene::material::{MaterialPasses as _, VertexKind};
+        let Some(source) = kit_source(crate::core::game::GameId::Halo3) else {
+            eprintln!("a_vertex_coloured_sky_mesh_draws_static_per_vertex_color: kit skipped");
+            return;
+        };
+        let render_model = "levels\\multi\\salvation\\sky\\sky".to_owned();
+        let tag = crate::app::export::load_referenced_tag_from_source(&source, &render_model, "render_model", *b"mode").expect("the sky reads");
+        let regions: Vec<(String, Vec<String>)> = crate::app::model_preview::common::fields::elements(tag.root(), "regions")
+            .into_iter()
+            .map(|region| {
+                let permutations = crate::app::model_preview::common::fields::elements(region, "permutations").into_iter().map(|p| p.read_string_id("name").unwrap_or_default()).collect();
+                (region.read_string_id("name").unwrap_or_default(), permutations)
+            })
+            .collect();
+        let model = Halo3ObjectModel { render_model, lod_render_model: None, regions, markers: Vec::new(), missing_marker_gives_none: false, nodes: Vec::new() };
+        let mut shaders = Halo3Shaders::new(&source);
+        let mut meshes = Halo3ObjectMeshes::new(&source, &mut shaders, DepthConvention::Direct, None);
+        let mut scene = Scene::default();
+        let built = meshes.build(&mut scene, &model, &RegionMask::default());
+        for note in &meshes.notes {
+            eprintln!("NOTE {note}");
+        }
+        assert_eq!(built.len(), 2, "a plain mesh and a vertex-coloured one");
+        let built_of = |material: MaterialId| meshes.built.iter().find(|(id, _)| *id == material).map(|(_, m)| Arc::clone(m));
+        let source_of = |material: MaterialId, entry: EntryName| -> Option<String> {
+            built_of(material)?.entries().iter().find(|(known, _)| *known == entry).map(|(_, name)| name.clone())
+        };
+        let plain = &scene.meshes[built[0].0.0 as usize].desc;
+        let colored = &scene.meshes[built[1].0.0 as usize].desc;
+        assert!(plain.streams.is_empty(), "control: the plain mesh binds no stream");
+        assert_eq!(colored.streams.len(), 1);
+        assert_eq!(colored.streams[0].kind, Some(StreamKind::VertexColor));
+        let colors = colored.streams[0].bytes.as_ref().expect("bound");
+        assert_eq!(colors.len(), colored.vertices.len() / SKINNED_STRIDE as usize * 12, "a colour a vertex");
+        let loaded = meshes.models.get(&model.render_model).cloned().flatten().expect("loaded");
+        let preview = &loaded.preview;
+        // The tower shadow's parts: every vertex they name is black.
+        let shadow = preview.materials.iter().position(|m| m.shader_path.ends_with("tower_shadow")).expect("the tower shadow's material");
+        let shadow_batches: Vec<_> = preview.h3.vertex_color_batches.iter().filter(|&&at| usize::from(preview.batches[at].material_index) == shadow).collect();
+        assert!(!shadow_batches.is_empty(), "the tower shadow is a vertex-coloured mesh's");
+        for &&at in &shadow_batches {
+            let batch = &preview.batches[at];
+            for &vertex in &preview.indices[batch.index_start as usize..(batch.index_start + batch.index_count) as usize] {
+                assert_eq!(preview.h3.vertex_colors[vertex as usize], [0.0; 3], "the shadow bakes black");
+            }
+        }
+        let shadow_part = colored.parts.iter().find(|part| built_of(part.material).is_some_and(|m| m.blended())).expect("a blended vertex-coloured part");
+        assert_eq!(source_of(shadow_part.material, LIT).as_deref(), Some(VERTEX_COLOR_ENTRY_SOURCE));
+        let lit_layout = |material: MaterialId| scene.materials[material.0 as usize].passes.pass(LIT, VertexKind::Skinned).map(|pass| pass.layout);
+        assert_eq!(lit_layout(shadow_part.material), Some(vertex_color_layout_id()));
+        // Control: the plain mesh's parts keep the probe-lit entry.
+        let plain_part = plain.parts.first().expect("plain parts");
+        assert_eq!(source_of(plain_part.material, LIT).as_deref(), Some("static_sh"));
+        assert_eq!(lit_layout(plain_part.material), Some(skinned_layout().id()));
     }
 
     fn vertex(indices: [f32; 4], weights: [f32; 4]) -> RenderModelPreviewVertex {

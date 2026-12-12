@@ -33,4 +33,7 @@ pub(crate) struct Gen3Features {
     pub light_volumes: Vec<super::gen3::effects::light_volumes::Gen3LightVolumeAt>,
     pub strips: Vec<std::sync::Arc<super::gen3::effects::strips::Gen3StripAt>>,
     pub screen_effects: Vec<super::gen3::effects::screen::Gen3ScreenEffectAt>,
+    /// Halo 3's and ODST's water ripple parts (`rwrd`) on its attached
+    /// effects, which a level turns into ripples on its water.
+    pub ripples: Vec<super::gen3::effects::ripples::Gen3RippleAt>,
 }

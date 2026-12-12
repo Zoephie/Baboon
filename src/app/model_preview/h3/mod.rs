@@ -40,4 +40,14 @@ pub(crate) struct H3Features {
     /// read by the class of the object being looked through, not the
     /// attachment's.
     pub vision_class: Option<usize>,
+    /// Each vertex's baked colour (`raw_vertex.vertex color`), parallel to
+    /// the preview's vertices up to the last vertex of a mesh flagged `mesh
+    /// has vertex color` (empty when none is; a vertex past the end is
+    /// black).
+    pub vertex_colors: Vec<[f32; 3]>,
+    /// The batches (`RenderModelPreview::batches` indices) of meshes flagged
+    /// `mesh has vertex color`: an object draws them with the
+    /// `static_per_vertex_color` entry, reading [`Self::vertex_colors`]
+    /// (Ares `render/render_mesh.cpp:536`).
+    pub vertex_color_batches: Vec<usize>,
 }

@@ -207,6 +207,21 @@ pub enum DrawOrder {
     BackToFront,
     /// Near to far, for a depth prepass.
     FrontToBack,
+    /// Reach's static lighting order (`c_player_view::render_static_lighting`,
+    /// M `0x140837360`): objects first (`sub_1408845A0`); then
+    /// `c_structure_renderer::render_static_lighting` (M `0x14080BE40`)
+    /// cluster by cluster, in the order the visible set first reaches each,
+    /// the cluster's instanced geometry and then its own structure parts
+    /// (`s_visible_structure_part_iterator_two_pass::iterate_all_parts`,
+    /// M `0x140809250`); everything else (the sky, `submit_and_render_sky(2)`)
+    /// last. Within a group, state sorted.
+    ///
+    /// The order is what keeps an alpha-tested card's quad off what lies
+    /// behind it: the lit pass clips on the albedo target's alpha, and
+    /// where the card's albedo pass clipped that holds the surface behind
+    /// it, so the card's lit pass shades its whole quad; the surface behind,
+    /// drawn later at its own (equal) depth, writes over it again.
+    ClusterTwoPass,
 }
 
 /// Another camera a stage draws from (a shadow map from the light's

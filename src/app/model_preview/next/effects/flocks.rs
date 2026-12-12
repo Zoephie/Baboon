@@ -332,14 +332,14 @@ pub fn append_flock_creatures(
         });
         let Some((definition, model)) = entry else { continue };
         let def = &objects.definitions[definition as usize];
-        let variant = def.variants.iter().find(|v| v.name == def.default_variant);
+        let variant = def.variant("");
         let regions = model.and_then(|m| objects.models.get(m as usize)).map(|m| m.region_mask(variant)).unwrap_or_default();
         // `object_change_colors` without a placement: each change colour's
         // first initial permutation fitting the default variant, its lower
         // bound.
         let mut change_colors = [[1.0; 3]; 4];
         for (slot, permutations) in change_colors.iter_mut().zip(&def.change_colors) {
-            if let Some(fit) = permutations.iter().find(|e| e.variant.is_empty() || e.variant == def.default_variant) {
+            if let Some(fit) = permutations.iter().find(|e| e.variant.is_empty() || e.variant == def.variant_name("")) {
                 *slot = fit.lower;
             }
         }
@@ -368,6 +368,7 @@ pub fn append_flock_creatures(
             cubemap: None,
             fade: FadeRange::halo3_object(def.fade.0, def.fade.1),
             instance: None,
+            pose: None,
         };
         if let Some((bsp, cluster)) = cluster_at(level, sphere.center) {
             object.cluster = Some((bsp, cluster));

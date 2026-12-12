@@ -20,9 +20,10 @@
 //!
 //! Where it draws: `queue_patchy_fog` (X `0x82B98498`) adds it to the sorted
 //! transparents at `atgf.Transparent sort distance` ahead (1,500 wu in the
-//! kit), so it sorts behind every transparent nearer than that: here at the
-//! head of `H4Slot::Transparents`, after the screen fog `[inferred: no kit
-//! transparent sorts farther]`. `dt` is 0: a still preview does not scroll
+//! kit), so it sorts behind every transparent nearer than that: here its
+//! sheets pass draws at `H4Slot::Transparents` and its apply in the sorted
+//! transparents, on a quad of its own ([`H4PatchyFogLayer::sorted`]) whose
+//! material sorts that far ahead of each view (`effects::sorted::ViewSorted`). `dt` is 0: a still preview does not scroll
 //! the wind (named in the engine module).
 
 use std::sync::{Arc, Mutex, PoisonError};
@@ -44,6 +45,7 @@ use crate::app::model_preview::next::games::halo3::level_frame::constant_texture
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, write_member};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
+use crate::app::model_preview::next::effects::sorted::ViewSorted;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{DrawContext, DrawableTags, EntryName, MaterialPasses, PassRef, VertexKind, VisibleSet};
 use crate::app::model_preview::next::stages::desc::TargetRef;
@@ -203,7 +205,7 @@ impl H4PatchyPass {
                 "k_ps_sheet_depths" => rows(&c.sheet_depths),
                 "k_ps_texcoord_offsets" => rows(&c.texcoord_offsets),
                 "k_ps_texcoord_x_scale" => rows(&c.texcoord_x_scale),
-                "k_ps_texcoord_y_scale" => rows(&c.texcoord_y_scale),
+                "k_ps_texcoord_y_scale" => rows(&renderer_y_scale(&c.texcoord_y_scale)),
                 "k_ps_height_fade_scales" => rows(&c.height_fade_scales),
                 "k_ps_height_fade_offset" => rows(&c.height_fade_offset),
                 "k_ps_depth_fade_scales" => rows(&c.depth_fade_scales),
@@ -266,6 +268,19 @@ impl MaterialPasses for H4PatchyPass {
     }
 }
 
+/// `k_ps_texcoord_y_scale` for the renderer's rows. The shader's window
+/// coordinate is `texcoord.zw = texcoord · (2, −2) + (−1, 1)`: y +1 where
+/// the quad's v is 0. [`fog_quad`]'s v 0 lies on row 0, the pixel's own
+/// row for the depth read (`the_apply_fades_into_the_depth_of_its_own_pixel`),
+/// and the renderer keeps the top of the view at the last row (y turned
+/// over, `view_transform_inverse`), so there y is −1 where the engine's is
+/// +1. `calc_warp_offset` is odd in y, so negating the engine's y scale
+/// samples each pixel's noise where the engine does
+/// (`the_prepass_noise_is_upright`).
+pub fn renderer_y_scale(engine: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    engine.map(|row| row.map(|v| -v))
+}
+
 /// Per BSP, its baked sun (direction, intensity).
 pub type BspSuns = Vec<(u8, ([f32; 3], [f32; 3]))>;
 
@@ -283,6 +298,13 @@ pub struct H4PatchyFogLayer {
     pub apply: Arc<H4PatchyPass>,
     pub buffers: [TargetRef; 2],
     pub state: Mutex<Halo4PatchyFogState>,
+    /// The apply's own quad (a scene instance tagged patchy fog, its part
+    /// transparent), drawn by the sorted transparents from the frame's
+    /// visible set ([`Self::add_visible`]).
+    pub sorted: u32,
+    /// The apply's material on that quad: `Transparent sort distance` ahead
+    /// of each view, answering the sorted list's entry.
+    pub sort: Arc<ViewSorted>,
 }
 
 impl H4PatchyFogLayer {
@@ -303,15 +325,26 @@ impl H4PatchyFogLayer {
         state.evaluate(&parameters, &patchy_view(view), 0.0)
     }
 
-    /// The two stages for `view`: pass 1 into the buffers, pass 2 onto the
-    /// accumulation; none when the fog does not draw.
+    /// The stage for `view`: pass 1 into the buffers (pass 2 onto the
+    /// accumulation is the sorted transparents', [`Self::sorted`]); none
+    /// when the fog does not draw.
     pub fn stages(&self, view: View, cluster: Option<(u8, u16)>) -> Vec<StageDesc> {
-        let Some(patchy) = self.constants(&view, cluster) else { return Vec::new() };
-        let Some(proj_to_world) = proj_to_world_relative(&view) else { return Vec::new() };
-        let constants = ViewConstants { patchy, z_epsilon: z_epsilon(&view), proj_to_world };
+        let constants = self.constants(&view, cluster).and_then(|patchy| Some(ViewConstants { patchy, z_epsilon: z_epsilon(&view), proj_to_world: proj_to_world_relative(&view)? }));
+        self.sort.set_shown(constants.is_some());
+        let Some(constants) = constants else { return Vec::new() };
         self.prepass.set(constants);
         self.apply.set(constants);
-        patchy_stages(view, self.quad, self.buffers)
+        self.sort.follow(&view);
+        let mut stages = patchy_stages(view, self.quad, self.buffers);
+        stages.truncate(1);
+        stages
+    }
+
+    /// Add the apply's quad to the frame's visible set.
+    pub fn add_visible(&self, visible: &mut VisibleSet) {
+        if !visible.instances.iter().any(|&(i, _)| i == self.sorted) {
+            visible.instances.push((self.sorted, 1.0));
+        }
     }
 }
 
@@ -395,6 +428,269 @@ mod tests {
         let targets = patchy_targets();
         assert_eq!(targets[0].size_at([1280, 720]), [320, 180]);
         assert_eq!((patchy_sampler_group("k_ps_sampler_tex_noise"), patchy_sampler_group("k_ps_sampler_tex_scene_depth"), patchy_sampler_group("k_ps_sampler_patchy_buffer1")), (0, 1, 2));
+    }
+
+    /// With `BLAM_TEST_H4EK`: the translated apply (explicit 56,
+    /// `_default`) over a box 5 units ahead in the top of the view and a
+    /// wall 200 off, the sheets 10 to 80 units out and the buffers white:
+    /// the depth fade leaves the box (in front of every sheet) as it was
+    /// and fogs the wall rows that mirror it. The must-fail control, the
+    /// quad's texcoord v turned over: the depth is read from the mirrored
+    /// row, so the box is fogged and the mirrored wall is not.
+    #[test]
+    fn the_apply_fades_into_the_depth_of_its_own_pixel() {
+        use super::super::fog::fog_quad;
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::gpu::{Gpu, SceneTargets, read_back_rgba8};
+        use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
+        use crate::app::model_preview::next::scene::{
+            FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, Scene, VertexLayout,
+        };
+        use crate::app::model_preview::next::stages::desc::ClearValues;
+        use crate::app::model_preview::next::stages::plain::{self, PlainColour, PlainMaterial, plain_frame};
+        use crate::app::model_preview::next::stages::{FrameDesc, run_frame};
+
+        let Some(source) = kit_source(GameId::Halo4) else {
+            eprintln!("the_apply_fades_into_the_depth_of_its_own_pixel: kit skipped (no Halo 4 kit)");
+            return;
+        };
+        let Ok(gpu) = Gpu::windowless() else {
+            println!("SKIPPED: no windowless adapter");
+            return;
+        };
+        const SIZE: [u32; 2] = [64, 36];
+        let view = crate::app::model_preview::next::camera::FreeCamera { fov_y: 1.0, ..Default::default() }.view(SIZE);
+        // A rectangle across x = `x`, y in ±`half_y`, z in `z`, both windings.
+        let rect = |material: u32, x: f32, half_y: f32, z: [f32; 2]| -> MeshEntry {
+            let corners = [[x, -half_y, z[0]], [x, half_y, z[0]], [x, half_y, z[1]], [x, -half_y, z[1]]];
+            let mut bytes = Vec::new();
+            for p in corners {
+                for v in [p[0], p[1], p[2], 0.0, 0.0, 0.0, 0.0, 0.0] {
+                    bytes.extend_from_slice(&f32::to_le_bytes(v));
+                }
+            }
+            MeshEntry {
+                desc: MeshDesc {
+                    layout: VertexLayout::plain(),
+                    vertices: Arc::from(bytes),
+                    indices: Arc::from(vec![0u32, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0]),
+                    parts: vec![MeshPart { index_start: 0, index_count: 12, material: MaterialId(material), kind: PartKind::Opaque, sort: None }],
+                    streams: Vec::new(),
+                    bounds: Aabb::from_points(corners),
+                },
+            }
+        };
+        let placed = |mesh: u32, tags: DrawableTags| Instance {
+            mesh: MeshId(mesh),
+            transform: IDENTITY_TRANSFORM,
+            lighting: InstanceLighting::None,
+            cubemap: None,
+            fade: FadeRange::default(),
+            cluster: None,
+            tags,
+            pick: PickId(mesh + 1),
+        };
+        let buffers = [TargetRef::Frame(0), TargetRef::Frame(1)];
+        let mut shaders = H4Shaders::new(&source);
+        let mut shoot = |fog: Option<bool>| -> Vec<u8> {
+            let mut scene = Scene::default();
+            scene.materials.push(MaterialEntry { passes: Arc::new(PlainMaterial::new([0.0, 1.0, 0.0, 1.0])) });
+            scene.materials.push(MaterialEntry { passes: Arc::new(PlainMaterial::new([0.0, 0.0, 1.0, 1.0])) });
+            scene.meshes.push(rect(0, 5.0, 2.0, [1.0, 3.0]));
+            scene.meshes.push(rect(1, 200.0, 300.0, [-300.0, 300.0]));
+            scene.instances.push(placed(0, DrawableTags::STRUCTURE));
+            scene.instances.push(placed(1, DrawableTags::STRUCTURE));
+            let clear = StageDesc {
+                name: "clear",
+                targets: TargetSet { color: vec![TargetRef::Hdr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+                clear: Some(ClearValues { color: Some([0.0, 0.0, 0.0, 1.0]), depth: Some(0.0), stencil: Some(0) }),
+                ..StageDesc::default()
+            };
+            let white = StageDesc {
+                name: "white buffers",
+                targets: TargetSet { color: buffers.to_vec(), depth: None, inputs: Vec::new() },
+                clear: Some(ClearValues { color: Some([1.0; 4]), depth: None, stencil: None }),
+                ..StageDesc::default()
+            };
+            let opaque = StageDesc {
+                name: "opaque",
+                kind: StageKind::Draw,
+                targets: TargetSet { color: vec![TargetRef::Hdr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+                select: Select { tags: DrawableTags::STRUCTURE, pass: PassFilter::All },
+                entry: plain::MATERIAL,
+                ..StageDesc::default()
+            };
+            let mut stages = vec![clear, white, opaque];
+            if let Some(turned) = fog {
+                let noise = constant_texture(crate::core::shader_interface::TextureKind::D2, [255; 4]);
+                let pass = H4PatchyPass::new(&mut shaders, &source, PATCHY_APPLY, "_default", noise, buffers).expect("the apply translates");
+                let mut patchy = Halo4PatchyFogConstants { inverse_z_transform: patchy_view(&view).inverse_z, ..Default::default() };
+                patchy.tint_color = [1.0, 0.0, 0.0, 0.0];
+                patchy.tint_color2 = [1.0, 0.0, 0.0, 1.0];
+                patchy.optical_depth_scale = [-10.0, 1.0, 1.0, 1.0];
+                for m in 0..8 {
+                    patchy.depth_fade_scales[m / 4][m % 4] = 1.0;
+                    patchy.depth_fade_offset[m / 4][m % 4] = -(10.0 + 10.0 * m as f32);
+                }
+                pass.set(ViewConstants { patchy, z_epsilon: z_epsilon(&view), proj_to_world: proj_to_world_relative(&view).expect("invertible") });
+                scene.materials.push(MaterialEntry { passes: Arc::new(pass) });
+                let mut quad = fog_quad(&[MaterialId(2)]);
+                if turned {
+                    // v at byte 12 of each 32-byte vertex.
+                    let mut bytes = quad.vertices.to_vec();
+                    for vertex in bytes.chunks_mut(32) {
+                        let v = f32::from_le_bytes(vertex[12..16].try_into().unwrap());
+                        vertex[12..16].copy_from_slice(&(1.0 - v).to_le_bytes());
+                    }
+                    quad.vertices = Arc::from(bytes);
+                }
+                scene.meshes.push(MeshEntry { desc: quad });
+                scene.instances.push(placed(2, DrawableTags::SCREEN));
+                stages.push(patchy_stages(view, 2, buffers).remove(1));
+            }
+            stages.push(plain_frame(PlainColour::Material, false).stages.pop().expect("the encode"));
+            let target = |name| TargetDesc { name, format: wgpu::TextureFormat::Rgba8Unorm, size: None };
+            let frame = FrameDesc { targets: vec![target("buffer0"), target("buffer1")], stages, ..FrameDesc::default() };
+            let targets = SceneTargets::new(&gpu, SIZE);
+            let mut caches = ResourceCaches::new(&gpu, Budget::UNLIMITED);
+            let visible = VisibleSet { instances: vec![(0, 1.0), (1, 1.0)], objects: Vec::new() };
+            for _ in 0..100 {
+                let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                let stats = run_frame(&gpu, &frame, &scene, &visible, &mut caches, &view, &mut encoder, &targets);
+                gpu.queue.submit([encoder.finish()]);
+                assert!(stats.errors.is_empty() && stats.pipelines_failed == 0, "{:?}", stats.errors);
+                if stats.draws_waiting == 0 {
+                    gpu.wait_idle();
+                    return read_back_rgba8(&gpu, &targets.ldr);
+                }
+                caches.pipelines.wait_idle();
+            }
+            panic!("the frame never drew");
+        };
+        let clear = shoot(None);
+        let [w, h] = SIZE.map(|n| n as usize);
+        let at = |p: &[u8], i: usize| [p[i * 4], p[i * 4 + 1], p[i * 4 + 2]];
+        let green = |c: [u8; 3]| c[1] > 150 && c[0] < 100 && c[2] < 100;
+        let box_pixels: Vec<usize> = (0..w * h).filter(|&i| green(at(&clear, i))).collect();
+        let mirrored: Vec<usize> = box_pixels.iter().map(|&i| (h - 1 - i / w) * w + i % w).filter(|&m| !green(at(&clear, m))).collect();
+        assert!(box_pixels.len() > 100 && mirrored.len() * 10 >= box_pixels.len() * 9, "the box sits in one half: {} {}", box_pixels.len(), mirrored.len());
+        let changed = |p: &[u8], set: &[usize]| set.iter().filter(|&&i| (0..3).any(|k| at(p, i)[k].abs_diff(at(&clear, i)[k]) > 30)).count();
+        let ours = shoot(Some(false));
+        let turned = shoot(Some(true));
+        let (ours_box, ours_wall, turned_box, turned_wall) = (changed(&ours, &box_pixels), changed(&ours, &mirrored), changed(&turned, &box_pixels), changed(&turned, &mirrored));
+        println!(
+            "box {} px, its mirror {} px; fogged over the box / mirror: fog_quad {ours_box} / {ours_wall}, v turned {turned_box} / {turned_wall}",
+            box_pixels.len(),
+            mirrored.len()
+        );
+        assert!(ours_box * 100 <= box_pixels.len(), "the box in front of every sheet stays clear");
+        assert!(ours_wall * 10 >= mirrored.len() * 9, "the wall behind the sheets is fogged");
+        assert!(turned_box * 10 >= box_pixels.len() * 9 && turned_wall * 100 <= mirrored.len(), "the control reads the mirrored row's depth");
+    }
+
+    /// With `BLAM_TEST_H4EK`: the translated prepass (explicit 56,
+    /// `albedo`) samples a two-row noise at `v = 0.5 + 0.25 · y` from its
+    /// window y. With the block's y scale ([`renderer_y_scale`]) the top row
+    /// of the view (the last row: the renderer turns y over) reads what the
+    /// engine's +1 there reads: the lower row, the picture of a uniform 200
+    /// noise. The must-fail control, the engine's y scale written as is:
+    /// the top row reads the upper row (the uniform 50 picture).
+    #[test]
+    fn the_prepass_noise_is_upright() {
+        use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::gpu::{Gpu, SceneTargets, TextureKind, read_back_rgba8};
+        use crate::app::model_preview::next::scene::{FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshEntry, MeshId, PickId, Scene};
+        use crate::app::model_preview::next::stages::{FrameDesc, run_frame};
+        use super::super::fog::fog_quad;
+        use blam_tags::bitmap::SubresourceOrder;
+
+        struct Rows([u8; 2]);
+        impl TextureSource for Rows {
+            fn load(&self) -> Result<OwnedTexture, String> {
+                let [a, b] = self.0;
+                Ok(OwnedTexture::Raw {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    kind: TextureKind::D2,
+                    width: 1,
+                    height: 2,
+                    mips: 1,
+                    order: SubresourceOrder::ChainMajor,
+                    bytes: vec![a, a, a, 255, b, b, b, 255],
+                })
+            }
+        }
+        let Some(source) = kit_source(GameId::Halo4) else {
+            eprintln!("the_prepass_noise_is_upright: kit skipped (no Halo 4 kit)");
+            return;
+        };
+        let Ok(gpu) = Gpu::windowless() else {
+            println!("SKIPPED: no windowless adapter");
+            return;
+        };
+        const SIZE: [u32; 2] = [32, 16];
+        let view = crate::app::model_preview::next::camera::FreeCamera { fov_y: 1.0, ..Default::default() }.view(SIZE);
+        let mut shaders = H4Shaders::new(&source);
+        let top_row = |rows: [u8; 2], y_scale: [[f32; 4]; 4], shaders: &mut H4Shaders| -> Vec<u8> {
+            let noise = MaterialTexture { key: TextureKey::new(&format!("test\\rows {rows:?}"), 0), sampler: SamplerState::point_clamp(), source: Arc::new(Rows(rows)) };
+            let pass = H4PatchyPass::new(shaders, &source, PATCHY_PREPASS, "albedo", noise, [TargetRef::Ldr, TargetRef::Frame(0)]).expect("the prepass translates");
+            let mut patchy = Halo4PatchyFogConstants::default();
+            patchy.texcoord_offsets = [[0.5; 4]; 4];
+            patchy.texcoord_y_scale = y_scale;
+            // The warp's tangents (`zw`): 0 would divide 0 by 0.
+            patchy.optical_depth_scale = [0.0, 1.0, 0.5, 0.5];
+            patchy.height_fade_offset = [[1.0; 4]; 2];
+            patchy.sheet_fade_factors = [[1.0; 4]; 2];
+            patchy.sheet_fade = [[1.0; 4]; 2];
+            patchy.depth_fade_offset = [[1.0; 4]; 2];
+            pass.set(ViewConstants { patchy, z_epsilon: z_epsilon(&view), proj_to_world: proj_to_world_relative(&view).expect("invertible") });
+            let mut scene = Scene::default();
+            scene.materials.push(MaterialEntry { passes: Arc::new(pass) });
+            scene.meshes.push(MeshEntry { desc: fog_quad(&[MaterialId(0)]) });
+            scene.instances.push(Instance {
+                mesh: MeshId(0),
+                transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                lighting: InstanceLighting::None,
+                cubemap: None,
+                fade: FadeRange::default(),
+                cluster: None,
+                tags: DrawableTags::SCREEN,
+                pick: PickId(1),
+            });
+            let mut stages = patchy_stages(view, 0, [TargetRef::Ldr, TargetRef::Frame(0)]);
+            stages.truncate(1);
+            let frame = FrameDesc { targets: vec![TargetDesc { name: "probe second", format: wgpu::TextureFormat::Rgba8Unorm, size: None }], stages, ..FrameDesc::default() };
+            let targets = SceneTargets::new(&gpu, SIZE);
+            let mut caches = ResourceCaches::new(&gpu, Budget::UNLIMITED);
+            let visible = VisibleSet { instances: vec![(0, 1.0)], objects: Vec::new() };
+            for _ in 0..100 {
+                let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                let stats = run_frame(&gpu, &frame, &scene, &visible, &mut caches, &view, &mut encoder, &targets);
+                gpu.queue.submit([encoder.finish()]);
+                assert!(stats.errors.is_empty() && stats.pipelines_failed == 0, "{:?}", stats.errors);
+                if stats.draws_waiting == 0 {
+                    assert_eq!(stats.draws, 1, "the prepass drew");
+                    gpu.wait_idle();
+                    let picture = read_back_rgba8(&gpu, &targets.ldr);
+                    let row = (SIZE[1] - 1) as usize * SIZE[0] as usize * 4;
+                    return picture[row..row + SIZE[0] as usize * 4].chunks(4).map(|p| p[0]).collect();
+                }
+                caches.pipelines.wait_idle();
+            }
+            panic!("the prepass never drew");
+        };
+        let engine = [[0.0, 0.25, 0.0, 0.25]; 4];
+        // `top_row` writes its y scale through the block, which turns it:
+        // the engine's constants give ours; pre-turned, the shader sees the
+        // engine's sign unchanged (the control).
+        let ours = top_row([50, 200], engine, &mut shaders);
+        let control = top_row([50, 200], renderer_y_scale(&engine), &mut shaders);
+        let low = top_row([200, 200], engine, &mut shaders);
+        let high = top_row([50, 50], engine, &mut shaders);
+        println!("top of the view: ours {:?}, the engine's sign {:?}, uniform 200 {:?}, uniform 50 {:?}", &ours[..4], &control[..4], &low[..4], &high[..4]);
+        assert_ne!(low, high, "the noise reaches the picture");
+        assert_eq!(ours, low, "the top of the view reads the engine's lower row");
+        assert_eq!(control, high, "the control reads the upper row");
     }
 
     /// With `BLAM_TEST_H4EK`: explicit 56 is the kit's `patchy_fog`; both

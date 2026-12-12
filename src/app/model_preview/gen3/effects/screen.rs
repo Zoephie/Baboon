@@ -35,6 +35,8 @@ const MOST_SCREEN_SHADERS: usize = 8;
 
 /// What `evaluate_falloff` gives a function for its range.
 const FALLOFF_RANGE: f32 = 0.5;
+/// `k_real_epsilon` (halo3.dll's `0.000099999997` in `screen_effect_sample`).
+const REAL_EPSILON: f32 = 1.0e-4;
 
 type Matrix = Rows<4>;
 
@@ -142,6 +144,17 @@ impl Gen3ScreenSettings {
         };
         for axis in 0..3 {
             self.suck_toward[axis] += unit[axis] * other.suck * falloff;
+        }
+    }
+
+    /// `other`, sampled apart (another placement's effects), folded in as
+    /// `screen_effect_sample` folds each effect: the strongest of each, the
+    /// filter's lowest, the motion suck's sum. Order does not matter.
+    pub(crate) fn merge(&mut self, other: &Self) {
+        // A sampled settings' own `suck` is 0, so this adds no suck.
+        self.accumulate(other, 1.0, [0.0; 3]);
+        for axis in 0..3 {
+            self.suck_toward[axis] += other.suck_toward[axis];
         }
     }
 
@@ -418,10 +431,21 @@ impl Gen3ScreenDefinition {
                 function.evaluate(input.clamp(0.0, 1.0), FALLOFF_RANGE)
             })
         };
-        let time_input = if self.lifetime > f32::EPSILON {
+        // `evaluate_falloff` (inlined in halo3.dll's `screen_effect_sample`,
+        // 0x1801C64E8; Ares `screen_effect.cpp:329-335`): with a lifetime
+        // over `k_real_epsilon` the time input is its share of it, clamped;
+        // without one it is the raw age in seconds, which the time falloff
+        // reads unclamped (a periodic one, 040's lightning, keeps cycling).
+        let timed = self.lifetime > REAL_EPSILON;
+        let time_input = if timed {
             (time - self.delay) / self.lifetime
         } else {
             time
+        };
+        let time_falloff = if timed {
+            at(&self.time_falloff, time_input)
+        } else {
+            self.time_falloff.as_ref().map_or(1.0, |function| function.evaluate(time_input, FALLOFF_RANGE))
         };
         let camera = if self.no_camera_falloffs {
             1.0
@@ -451,7 +475,7 @@ impl Gen3ScreenDefinition {
             };
             falloff.mapping.evaluate(input.clamp(0.0, 1.0), range)
         });
-        camera * at(&self.time_falloff, time_input) * object
+        camera * time_falloff * object
     }
 }
 
@@ -504,6 +528,7 @@ fn read_definition(
     reader: &TagReader,
     element: TagStruct<'_>,
     delay: f32,
+    global: bool,
 ) -> Option<Gen3ScreenDefinition> {
     let flagged = |labels: &[&str]| has_flag_labelled(element, "flags", labels);
     let reach = reader.rules().gen3.screen_effect_terms;
@@ -513,7 +538,9 @@ fn read_definition(
     } else {
         shows_in_third_person(flagged)
     };
-    if has_flag(element, "flags", "debug disable") || !shows {
+    // The scenario's global screen effect takes its first definition whatever
+    // its flags say ([`read_global_screen_effect`]).
+    if !global && (has_flag(element, "flags", "debug disable") || !shows) {
         return None;
     }
     let real = |name: &str| element.read_real(name).unwrap_or(0.0);
@@ -572,6 +599,21 @@ fn read_definition(
 
 /// `s_area_screen_effect_definition::postprocess`: played in turn, each starts
 /// as the last ends, whatever its own `delay` says.
+/// The scenario's `global screen effect` as `screen_effect_sample` starts
+/// from it (halo3.dll 0x1801C64E8, Ares `screen_effect.cpp:351-361`): the
+/// referenced tag's first definition accumulated at full strength, before
+/// any placed effect, every view, wherever the camera is (no falloff, no
+/// lifetime, no flag test). None when the scenario names none.
+pub(crate) fn read_global_screen_effect(reader: &TagReader, scenario: TagStruct<'_>) -> Option<Gen3ScreenSettings> {
+    let path = scenario.read_tag_ref_path("global screen effect").filter(|path| !path.is_empty())?;
+    let tag = reader.load(&path, "area_screen_effect", *b"sefc").ok()?;
+    let first = elements(tag.root(), "screen effects").into_iter().next()?;
+    let definition = read_definition(reader, first, 0.0, true)?;
+    let mut settings = Gen3ScreenSettings::default();
+    settings.accumulate(&definition.settings, 1.0, [0.0; 3]);
+    Some(settings)
+}
+
 fn read_definitions(reader: &TagReader, root: TagStruct<'_>) -> Vec<Gen3ScreenDefinition> {
     let in_turn = has_flag(
         root,
@@ -588,7 +630,7 @@ fn read_definitions(reader: &TagReader, root: TagStruct<'_>) -> Vec<Gen3ScreenDe
             element.read_real("delay").unwrap_or(0.0)
         };
         start += lifetime;
-        definitions.extend(read_definition(reader, element, delay));
+        definitions.extend(read_definition(reader, element, delay, false));
     }
     definitions
 }
@@ -664,6 +706,32 @@ impl Gen3ScreenEffectAt {
             event: 0,
             definitions: Arc::new(definitions),
         })
+    }
+
+    /// The same effect in the world of a still object `to_world` places
+    /// (a level's placement, unposed): its place carried to the world, so
+    /// a world view's distances are the game's (`screen_effect_sample`
+    /// measures from the effect's world place, whatever the object's scale).
+    pub(crate) fn placed_in_world(&self, to_world: &[f32; 12]) -> Self {
+        let place = self.follow.place(self.node, self.position, None);
+        Self {
+            node: 0,
+            position: crate::app::model_preview::next::scene::bounds::transform_point(to_world, place),
+            follow: PartFollow::Turned,
+            ..self.clone()
+        }
+    }
+
+    /// Its place unposed, in the space it is placed in.
+    #[cfg(test)]
+    pub(crate) fn place(&self) -> [f32; 3] {
+        self.follow.place(self.node, self.position, None)
+    }
+
+    /// The most any of its definitions reaches (`maximum distance`).
+    #[cfg(test)]
+    pub(crate) fn reach(&self) -> f32 {
+        self.definitions.iter().map(|definition| definition.radius).fold(0.0, f32::max)
     }
 
     /// The object functions its object falloffs read.
@@ -1151,6 +1219,46 @@ mod tests {
         )
         .expect("monochrome_random");
         assert!(image.whole());
+    }
+
+    /// 040's lightning (`voi_lightning`: no lifetime; its time falloff a
+    /// ranged periodic of the noise rows 9 and 10, amplitudes −15..3 and
+    /// −10..4.5, clamped and mapped to 0..0.75) reads its raw age, as
+    /// `evaluate_falloff` passes it without a lifetime (halo3.dll
+    /// 0x1801C64E8, Ares `screen_effect.cpp:329`). The game's periodic takes
+    /// that input unclamped (`sub_18024FA50` type 3: `input × frequency +
+    /// phase`), as `TagFunction`'s does: mostly 0, with flashes as the noise
+    /// peaks. Sampled every 10 ms over a minute, the falloff is the periodic
+    /// at the raw age and both flashes and goes dark. The control: the input
+    /// clamped to 1, as before, holds one value at every age.
+    #[test]
+    fn kit_halo3_lightning_without_a_lifetime_reads_its_raw_age() {
+        let Some(source) = kit_source(GameId::Halo3) else {
+            return;
+        };
+        let path = "levels\\solo\\040_voi\\voi_lightning";
+        let tag = load_referenced_tag_from_source(&source, path, "area_screen_effect", *b"sefc").expect(path);
+        let definitions = read_definitions(&crate::app::model_preview::load::TagReader::new(&source), tag.root());
+        let definition = definitions.first().expect("one definition");
+        assert!(definition.lifetime <= REAL_EPSILON, "no lifetime");
+        let time = definition.time_falloff.as_ref().expect("a time falloff");
+        // The camera's share at the effect's centre, looking at it.
+        let at_zero = |function: &Option<TagFunction>| function.as_ref().map_or(1.0, |f| f.evaluate(0.0, FALLOFF_RANGE));
+        let base = at_zero(&definition.distance_falloff) * at_zero(&definition.angle_falloff);
+        assert!(base > 0.0, "the centre sees it: {base}");
+        let ages: Vec<f32> = (0..6000).map(|k| 0.01 * k as f32).collect();
+        let falloffs: Vec<f32> = ages.iter().map(|&age| definition.falloff(0.0, 0.0, age, None)).collect();
+        for (&age, &falloff) in ages.iter().zip(&falloffs) {
+            let raw = time.evaluate(age, FALLOFF_RANGE);
+            assert!((falloff - raw * base).abs() < 1e-5, "the raw age at {age}: {falloff} vs {}", raw * base);
+        }
+        let lit = falloffs.iter().filter(|&&f| f > 1e-3).count();
+        let most = falloffs.iter().copied().fold(0.0, f32::max);
+        println!("lightning: lit {lit} of {} samples, at most {most}, camera share {base}", falloffs.len());
+        assert!(lit > 0, "the lightning flashes within a minute");
+        assert!(lit < falloffs.len(), "and goes dark between flashes");
+        let clamped = time.evaluate(1.0, FALLOFF_RANGE) * base;
+        assert!(falloffs.iter().any(|&f| (f - clamped).abs() > 1e-3), "the control: a clamped input holds {clamped} at every age");
     }
 
     #[test]

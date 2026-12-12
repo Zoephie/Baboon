@@ -1325,7 +1325,8 @@ fn app_on_wgpu_draws_a_scenario_through_route_a() {
     // same way, to look at with `BABOON_APP_SHOTS`.
     let wanted = std::env::var("BABOON_APP_SCENARIO").unwrap_or_else(|_| "levels/multi/guardian/guardian.scenario".to_owned());
     let scenario = root.join(&wanted);
-    let subtree = std::path::Path::new(&wanted).parent().and_then(|p| p.to_str()).unwrap_or("levels").replace('\\', "/");
+    let subtree = std::env::var("BABOON_APP_SUBTREE")
+        .unwrap_or_else(|_| std::path::Path::new(&wanted).parent().and_then(|p| p.to_str()).unwrap_or("levels").replace('\\', "/"));
     let scenario_leaf = std::path::Path::new(&wanted).file_name().and_then(|n| n.to_str()).unwrap_or("guardian.scenario").to_owned();
     if !scenario.exists() {
         crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &scenario);
@@ -1366,12 +1367,43 @@ fn app_on_wgpu_draws_a_scenario_through_route_a() {
             std::thread::sleep(Duration::from_millis(10));
         }
     };
+    // `BABOON_APP_FIRST` (a scenario leaf in the subtree, which
+    // `BABOON_APP_SUBTREE` can widen) opens another level first, in the same session.
+    if let Ok(first) = std::env::var("BABOON_APP_FIRST") {
+        open_preview(&mut h, &first, &|h: &Harness| h.painted.iter().any(|text| text.contains("loaded in")));
+        for _ in 0..60 {
+            let _ = h.shoot_wgpu(&render_state);
+            h.frame(Vec::new());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
     // The level has loaded or failed once the status or the error shows.
     open_preview(&mut h, &scenario_leaf, &|h: &Harness| {
-        h.painted.iter().any(|text| text.contains("loaded in") || text.starts_with("The level did not load"))
+        let ready = std::env::var("BABOON_APP_READY").unwrap_or_else(|_| "loaded in".to_owned());
+        h.painted.iter().any(|text| (text.contains("loaded in") && text.contains(ready.as_str())) || text.starts_with("The level did not load"))
     });
     let failed = h.painted.iter().find(|text| text.starts_with("The level did not load")).cloned();
     println!("level: {}", failed.as_deref().unwrap_or("loaded"));
+    // `BABOON_APP_CAMERA=x,y,z,yaw,pitch` places the view's camera there.
+    if let Ok(spec) = std::env::var("BABOON_APP_CAMERA") {
+        let v: Vec<f32> = spec.split(',').map(|n| n.trim().parse().expect("a number")).collect();
+        let key = entry_ending_with(&entries, &scenario_leaf).key.clone();
+        crate::app::model_preview::next::host::state::with_tab_state::<panel::LevelView, _>(&h.ctx.clone(), &key, |view| {
+            let mut inner = view.0.lock().unwrap();
+            let loaded = inner.loaded.clone().expect("the level loaded");
+            let mut camera = inner.camera.filter(|(id, _)| *id == loaded.id).map_or_else(|| loaded.start_camera(), |(_, c)| c);
+            camera.position.x = v[0];
+            camera.position.y = v[1];
+            camera.position.z = v[2];
+            camera.yaw = v[3];
+            camera.pitch = v[4];
+            inner.camera = Some((loaded.id, camera));
+        });
+        for _ in 0..30 {
+            h.frame(Vec::new());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
     let rects = h.paint_callback_rects();
     assert_eq!(rects.len(), 1, "one route A callback for the scenario's view");
     // Pipelines build on workers and a frame drawn while one builds leaves

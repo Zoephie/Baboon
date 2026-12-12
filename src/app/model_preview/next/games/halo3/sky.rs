@@ -58,6 +58,8 @@
 //!   dominant light derived from it (`object_refresh_lighting`'s sky branch,
 //!   Ares `render_objects_static_lighting.cpp:1335-1360`).
 
+use std::collections::HashMap;
+
 use blam_sim::geometry::geometry_sampling::{DEFAULT_LIGHTPROBE, Sh9Light, render_model_default_lightprobe, render_model_of};
 use blam_sim::geometry::lightprobe_definitions::Sh9Rgb;
 use blam_sim::scenario::scenario_zone_state::Level;
@@ -71,6 +73,7 @@ use super::objects::{Halo3LevelObject, Halo3LevelObjects, Halo3ObjectLight, Obje
 use crate::app::model_preview::next::scene::Scene;
 use crate::app::model_preview::next::scene::bounds::{BoundingSphere, IDENTITY_TRANSFORM, transform_point};
 use crate::app::model_preview::next::scene::instance::{DrawableTags, FadeRange, Instance, InstanceLighting, PickId};
+use crate::app::model_preview::next::scene::mesh::MeshId;
 use crate::app::model_preview::next::scene::object::{FunctionSlot, ModelId, ObjectInstance, ObjectLighting};
 
 /// The frame's `skies[0]`, as a `ScenarioModel::skies` index: the attached
@@ -193,13 +196,14 @@ pub fn append_sky_objects(
         });
         definition.model = model;
         let variant_name = definition.default_variant.clone();
-        let variant = definition.variants.iter().find(|v| v.name == variant_name);
+        let variant = definition.variant(&variant_name);
         let regions = model.and_then(|m| objects.models.get(m as usize)).map(|m| m.region_mask(variant)).unwrap_or_default();
         // No placement: each change colour's first initial permutation that
         // fits the default variant, its lower bound (`object_change_colors`).
+        let chosen = definition.variant_name(&variant_name);
         let mut change_colors = [[1.0; 3]; 4];
         for (slot, permutations) in change_colors.iter_mut().zip(&definition.change_colors) {
-            if let Some(fit) = permutations.iter().find(|e| e.variant.is_empty() || e.variant == variant_name) {
+            if let Some(fit) = permutations.iter().find(|e| e.variant.is_empty() || e.variant == chosen) {
                 *slot = fit.lower;
             }
         }
@@ -250,42 +254,98 @@ pub fn append_sky_objects(
             cubemap: None,
             fade: FadeRange::default(),
             instance,
+            pose: None,
         });
         out.push(SkyObject { sky: sky_index, object: index });
     }
     out
 }
 
+/// The placed objects that hang from a sky object, each with that sky's
+/// index: every object whose ultimate parent's placement names a scenario
+/// sky as its `parent object` (`build_objects` attached it at the sky's
+/// marker; no created object holds the name). Construct's waterfalls
+/// (`070_waste\sky\waterfall`) hang from its sky's `waterfall` marker.
+///
+/// The game draws them with the sky, not as objects of the level's
+/// clusters: `scenario_objects_synchronize_parent_placement` attaches them
+/// to the sky object; the cluster walk never lists them (a child is no
+/// root of the cluster partition); `expand_sky_object` adds the sky as a
+/// root, never faded (`lod_transparency` 255, radius 999999), and
+/// `object_add_to_items` walks its `first_child_object_index` chain with
+/// the sky's per-child frustum test (Ares
+/// `visibility_collection_objects.cpp:240-560`); `submit_object_hierarchy`
+/// takes `is_sky` from the root, so every part of the hierarchy draws in
+/// the sky's passes with the `+100000` transparent offset, under the
+/// root's lighting (`render_context->lighting = root_object_lighting`,
+/// `render_objects.cpp:719-750`).
+pub fn sky_children(level: &Level, objects: &Halo3LevelObjects) -> Vec<(u32, u16)> {
+    let skies = &level.scenario.skies;
+    let mut out = Vec::new();
+    for (index, object) in objects.objects.iter().enumerate() {
+        let Some(root) = objects.objects.get(object.root as usize) else { continue };
+        // A sky parent resolves to no object: the root keeps `parent` None.
+        if root.parent.is_some() {
+            continue;
+        }
+        let Some(parent) = level.scenario.placements.get(root.placement as usize).and_then(|p| p.parent.as_ref()) else { continue };
+        let Some(sky) = skies.iter().position(|s| s.name == Some(parent.name)).and_then(|k| u16::try_from(k).ok()) else { continue };
+        out.push((index as u32, sky));
+    }
+    out
+}
+
 /// Each sky object's scene instances: its sky index and the range of
-/// `Scene::instances` its meshes went to.
+/// `Scene::instances` its meshes went to (its hierarchy's: the sky's own
+/// meshes, then its [`sky_children`]'s).
 pub type SkyInstances = Vec<(u16, std::ops::Range<u32>)>;
 
 /// Put the sky objects into `scene` (module doc, "When it draws"): per
 /// mesh `meshes` builds, an instance tagged [`SKY_TAGS`] at `object ∘
 /// node`, lit by the object's light, never faded, in no cluster, picked as
 /// its object; and its [`ObjectInstance`] after the scene's objects (as
-/// [`super::objects::halo3_place_object_meshes`] lists them).
-pub fn place_sky_objects(scene: &mut Scene, objects: &Halo3LevelObjects, skies: &[SkyObject], meshes: &mut ObjectMeshes<'_>) -> SkyInstances {
+/// [`super::objects::halo3_place_object_meshes`] lists them). Then the
+/// sky's [`sky_children`] (`children`, which the placed objects' meshes
+/// left out; their [`ObjectInstance`]s are already listed), the same way:
+/// tagged [`SKY_TAGS`], never faded, in no cluster, lit by the sky's light,
+/// each picked as its own object, in the sky's range.
+pub fn place_sky_objects(scene: &mut Scene, objects: &Halo3LevelObjects, skies: &[SkyObject], children: &[(u32, u16)], meshes: &mut ObjectMeshes<'_>) -> SkyInstances {
     let mut out = Vec::new();
+    let mut built: HashMap<(u32, Vec<Option<u16>>), Vec<(MeshId, [f32; 12])>> = HashMap::new();
     for sky in skies {
         let Some(object) = objects.objects.get(sky.object as usize) else { continue };
         let (Some(instance), Some(model)) = (object.instance, object.model) else { continue };
         let Some(model_data) = objects.models.get(model as usize) else { continue };
         let first = scene.instances.len() as u32;
-        for (mesh, node) in meshes(scene, model_data, &object.regions) {
+        let sky_light = object.light;
+        let push = |scene: &mut Scene, mesh: MeshId, transform: [f32; 12], cubemap: Option<u16>, pick: PickId| {
             scene.instances.push(Instance {
                 mesh,
-                transform: compose(&object.transform, &node),
-                lighting: InstanceLighting::Probe(object.light),
-                cubemap: None,
+                transform,
+                lighting: InstanceLighting::Probe(sky_light),
+                cubemap,
                 fade: FadeRange::default(),
                 cluster: None,
                 tags: SKY_TAGS,
-                pick: PickId::object(sky.object),
+                pick,
             });
+        };
+        for (mesh, node) in meshes(scene, model_data, &object.regions) {
+            push(scene, mesh, compose(&object.transform, &node), None, PickId::object(sky.object));
         }
         if let Some(listed) = objects.instances.get(instance as usize) {
             scene.objects.push(listed.clone());
+        }
+        for &(child, _) in children.iter().filter(|(_, s)| *s == sky.sky) {
+            let Some(object) = objects.objects.get(child as usize) else { continue };
+            let (Some(instance), Some(model)) = (object.instance, object.model) else { continue };
+            let Some(model_data) = objects.models.get(model as usize) else { continue };
+            let pick = objects.instances.get(instance as usize).map_or(PickId::object(child), |i| i.pick);
+            let key = (model, object.regions.permutations.clone());
+            let pieces = built.entry(key).or_insert_with(|| meshes(scene, model_data, &object.regions)).clone();
+            for (mesh, node) in pieces {
+                push(scene, mesh, compose(&object.transform, &node), object.cubemap.map(|c| c.bitmap_index), pick);
+            }
         }
         out.push((sky.sky, first..scene.instances.len() as u32));
     }
@@ -402,7 +462,7 @@ mod tests {
         let placed = halo3_place_object_meshes(&mut scene, &objects, &mut fake);
         let sky_before = scene.instances.iter().filter(|i| i.tags.intersects(DrawableTags::SKY)).count();
         let made = append_sky_objects(&mut objects, &level, &lights, &mut provider, &mut warnings);
-        let skies = place_sky_objects(&mut scene, &objects, &made, &mut fake);
+        let skies = place_sky_objects(&mut scene, &objects, &made, &[], &mut fake);
         let sky_instances: Vec<&Instance> = scene.instances.iter().filter(|i| i.tags.intersects(DrawableTags::SKY)).collect();
         println!(
             "riverworld: {} scenario skies, {} sky objects, {} placed object instances, {sky_before} SKY before, {} SKY after, warnings {warnings:?}",
@@ -432,6 +492,65 @@ mod tests {
             assert!(made.iter().any(|m| m.object == index));
         }
         assert_eq!(skies.iter().map(|(_, r)| r.len()).sum::<usize>(), sky_instances.len());
+    }
+
+    /// Construct's waterfalls (`070_waste\sky\waterfall`, the scenery
+    /// resource's `scenerys[94]`) hang from its sky's `waterfall` marker
+    /// (`parent object` names `skyzor`, the sky's object name). They draw
+    /// with the sky (`expand_sky_object`'s hierarchy): placed with the sky,
+    /// they are in its instance range, tagged `SKY` with no cluster, never
+    /// faded, lit by the sky's light, picked as the waterfall object, and the
+    /// placed objects' meshes leave them out. The control: every other
+    /// created object is no sky child, and placed with no children named
+    /// the sky's range holds only the sky's own instances.
+    #[test]
+    fn construct_waterfalls_draw_with_their_sky() {
+        use super::super::objects::{Halo3ObjectInputs, halo3_level_objects, halo3_place_object_meshes_except};
+        use crate::app::model_preview::next::scene::instance::Picked;
+        use crate::app::model_preview::next::scene::mesh::MeshId;
+        let Some(level) = kit_level("levels\\multi\\construct\\construct") else { return };
+        let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::Halo3);
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, blam_tags::game::GameId::Halo3, &definitions);
+        let mut warnings = Vec::new();
+        let lights = sky_lights(&level, &mut provider, &mut warnings);
+        let mut objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
+        let children = sky_children(&level, &objects);
+        let path = |o: u32| {
+            let object = &objects.objects[o as usize];
+            level.scenario.placements.get(object.placement as usize).and_then(|p| p.definition.as_ref()).map(|d| d.path.clone()).unwrap_or_default()
+        };
+        println!("construct: sky children {:?}", children.iter().map(|&(o, s)| (o, s, path(o))).collect::<Vec<_>>());
+        assert!(!children.is_empty(), "construct's waterfall hangs from its sky");
+        assert!(children.iter().all(|&(o, s)| s == 0 && path(o).ends_with("sky\\waterfall\\waterfall")), "only the waterfall, from sky 0");
+        let waterfall = children[0].0;
+        assert!(objects.objects[waterfall as usize].transform[9..12] != [0.0; 3], "placed at the sky's marker, not the origin");
+        let others = objects.objects.iter().enumerate().filter(|(i, o)| o.created != u32::MAX && !children.iter().any(|&(c, _)| c as usize == *i)).count();
+        assert!(others > 100, "the control: construct's other objects ({others}) are no sky children");
+
+        let mut scene = Scene::default();
+        let mut fake = |_: &mut Scene, _: &super::super::objects::Halo3ObjectModel, _: &crate::app::model_preview::next::scene::RegionMask| vec![(MeshId(0), IDENTITY_TRANSFORM)];
+        let left_out: Vec<u32> = children.iter().map(|&(o, _)| o).collect();
+        let placed = halo3_place_object_meshes_except(&mut scene, &objects, &left_out, &mut fake);
+        let picked = |i: &Instance| matches!(i.pick.decode(), Picked::Object(o) if o == waterfall);
+        assert!(!scene.instances.iter().any(picked), "the placed objects leave the waterfall to the sky");
+        let made = append_sky_objects(&mut objects, &level, &lights, &mut provider, &mut warnings);
+        let mut control = Scene::default();
+        let alone = place_sky_objects(&mut control, &objects, &made, &[], &mut fake);
+        let skies = place_sky_objects(&mut scene, &objects, &made, &children, &mut fake);
+        let range = skies[0].1.clone();
+        let sky_light = objects.objects[made[0].object as usize].light;
+        let ours: Vec<&Instance> = scene.instances[range.start as usize..range.end as usize].iter().filter(|i| picked(i)).collect();
+        println!("construct: {} placed object instances, sky range {range:?} ({} waterfall), alone {:?}", placed.instances.len(), ours.len(), alone[0].1);
+        assert!(!ours.is_empty(), "the waterfall draws in its sky's range");
+        for instance in &ours {
+            assert_eq!(instance.tags, SKY_TAGS);
+            assert!(instance.cluster.is_none());
+            assert_eq!(instance.fade, FadeRange::default(), "the sky hierarchy never fades");
+            assert_eq!(instance.lighting, InstanceLighting::Probe(sky_light), "lit by the root, the sky");
+        }
+        assert_eq!(range.len(), alone[0].1.len() + ours.len(), "the control: without children the range is the sky's own");
+        assert!(!control.instances.iter().any(picked), "the control draws no waterfall");
     }
 
     /// A kit level loaded as the app loads it, or `None` (skip printed).
@@ -544,8 +663,10 @@ mod tests {
         let definitions = crate::core::bundled::locate_definitions_root();
         let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, blam_tags::game::GameId::Halo3, &definitions);
         let scenery = provider.read_tag("scenery", "levels\\multi\\riverworld\\sky\\riverworld").expect("riverworld's sky scenery");
-        let functions = super::super::objects::elements(&scenery.root(), "functions").len();
-        let attachments = super::super::objects::elements(&scenery.root(), "attachments").len();
+        // Both blocks are the object struct's (`scenery → object`): the root has neither.
+        let object = blam_sim::geometry::geometry_sampling::object_struct(scenery.root(), 0).expect("the sky scenery's object struct");
+        let functions = super::super::objects::elements(&object, "functions").len();
+        let attachments = super::super::objects::elements(&object, "attachments").len();
         println!("riverworld sky scenery: {functions} functions, {attachments} attachments");
         assert_eq!((functions, attachments), (0, 0), "nothing on the sky object drives it");
         // (shader, albedo option's maps that scroll)

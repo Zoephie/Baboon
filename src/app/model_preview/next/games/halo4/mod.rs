@@ -17,6 +17,7 @@ pub mod fog;
 pub mod forward_lights;
 pub mod imposters;
 pub mod level_frame;
+pub mod level_strips;
 pub mod light_cones;
 pub mod light_shadows;
 pub mod light_shafts;

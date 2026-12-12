@@ -391,7 +391,7 @@ fn add_placeholder(scene: &mut Scene, material: Arc<dyn MaterialPasses>, indices
         layout: particle_layout(),
         vertices: Arc::from(vec![0u8; indices as usize * 4]),
         indices: Arc::from((0..indices).collect::<Vec<u32>>()),
-        parts: vec![MeshPart { index_start: 0, index_count: indices, material: id, kind: PartKind::Transparent, sort: Some(SortPoint { position: sort }) }],
+        parts: vec![MeshPart { index_start: 0, index_count: indices, material: id, kind: PartKind::Transparent, sort: Some(SortPoint { position: sort, farther: 0.0 }) }],
         streams: Vec::new(),
         bounds: Aabb { min: [-REACH; 3], max: [REACH; 3] },
     };

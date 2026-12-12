@@ -149,8 +149,9 @@ pub fn object_group_tag(group: &str) -> Option<[u8; 4]> {
 }
 
 /// A placement's matrix in its game's rule: Halo 2's `rotate_euler` frame
-/// (H2-E's reading of M `0x423280`), else Halo 3's (`euler_basis`, which
-/// Reach and Halo CE's composes place by too).
+/// (Sapien `0x5C3F60`, the same rotation as `euler_basis`, with Halo 2's
+/// scale-or-one), else Halo 3's (`euler_basis`, which Reach and Halo CE's
+/// composes place by too).
 pub fn placement_transform_of(game: GameId, placement: &Placement) -> [f32; 12] {
     if game == GameId::Halo2 {
         let p = placement.position;
@@ -158,6 +159,20 @@ pub fn placement_transform_of(game: GameId, placement: &Placement) -> [f32; 12] 
     } else {
         placement_transform(placement)
     }
+}
+
+/// Whether a created object's attachments run in the level at rest. Halo
+/// CE: not for a placement flagged `not placed / automatically`. The game
+/// does not create it at load (`object_new_from_scenario` MCC `0x804AE0`
+/// returns none for an initial placement with that bit, 2-ce §1.4, §1.6).
+/// A script creates it later (`object_create`, `object_new_by_name` MCC
+/// `0x804A60`), and its attachments start then: a10's cryotube steam
+/// (`cryotube_1_steam_1`.., `help_a10.hsc`) plays only while a pod opens.
+/// Sapien's sync still creates it (S `0x4DC800`), so its model draws; its
+/// effects are the game's at rest, as every other effect here is. The other games' `Level::objects` already leave such placements out
+/// unless Sapien's option asks for them, which is not read here.
+fn runs_at_rest(game: GameId, placement: &Placement) -> bool {
+    game != GameId::HaloCe || !placement.flags.not_automatically
 }
 
 /// Whether `object` attaches something it starts at rest: an `effect`
@@ -178,11 +193,26 @@ fn starts_effects_at_rest(object: &blam_tags::TagFile, game: GameId) -> bool {
 #[derive(Default)]
 struct LoadedScenery {
     systems: Vec<Arc<ParticleSystem>>,
+    /// Its started attachments' light volumes (`event_generate_part`'s
+    /// `ltvl` parts), the same attachments as `systems`.
+    volumes: Vec<crate::app::model_preview::gen3::effects::light_volumes::Gen3LightVolumeAt>,
+    /// Its started attachments' beams (`beam` parts); a contrail on a still
+    /// object draws nothing.
+    beams: Vec<Arc<crate::app::model_preview::gen3::effects::strips::Gen3StripAt>>,
+    /// Halo 4: its started attachments' point-to-point tracers (`trac`
+    /// parts, RH-FX); a trailing one on a still object draws nothing.
+    tracers: Vec<crate::app::model_preview::h4::tracers::H4TracerAt>,
     ce: Option<Arc<RenderModelPreview>>,
     ground: f32,
     /// The gen3 games: what decides, per placement, which of its effect
     /// attachments start ([`SceneryFunctions`]).
     functions: Option<SceneryFunctions>,
+    /// Halo 3, ODST: its started attachments' water ripple parts (`rwrd`,
+    /// H3-RIPPLE), the same attachments as `systems`.
+    ripples: Vec<crate::app::model_preview::gen3::effects::ripples::Gen3RippleAt>,
+    /// Halo 3, ODST: its started attachments' area screen effects (`sefc`
+    /// parts, H3-SCREENFX), the same attachments as `systems`.
+    screens: Vec<crate::app::model_preview::gen3::effects::screen::Gen3ScreenEffectAt>,
 }
 
 /// A gen3 definition's object functions and what of it one placement's
@@ -295,6 +325,8 @@ pub struct EffectSceneryLoader<'a> {
     objects: SceneryObjects,
     names: Option<Rc<crate::core::format::TagNameIndex>>,
     loaded: HashMap<(String, String), Option<Rc<LoadedScenery>>>,
+    /// The level's collision, once read ([`Self::level_collision`]).
+    collision: Option<Arc<blam_sim::physics::collisions::LevelCollision>>,
     /// What did not load, and why.
     pub notes: Vec<String>,
 }
@@ -303,7 +335,7 @@ impl<'a> EffectSceneryLoader<'a> {
     /// A loader reading `source` (a loose kit) of `game`, its objects
     /// [`SceneryObjects::of_game`].
     pub(in crate::app::model_preview) fn new(source: &'a TagSource, game: GameId) -> Self {
-        Self { source, game, objects: SceneryObjects::of_game(game), names: None, loaded: HashMap::new(), notes: Vec::new() }
+        Self { source, game, objects: SceneryObjects::of_game(game), names: None, loaded: HashMap::new(), collision: None, notes: Vec::new() }
     }
 
     /// The same loader reading `objects` instead.
@@ -373,7 +405,14 @@ impl<'a> EffectSceneryLoader<'a> {
         let features = &data.preview.ce;
         let ce = (!features.effects.is_empty() || !features.particle_systems.is_empty()).then(|| Arc::clone(&data.preview));
         let mut systems = data.preview.particles.clone();
+        let mut volumes = data.preview.gen3.light_volumes.clone();
+        let mut beams: Vec<_> = data.preview.gen3.strips.iter().filter(|strip| strip.is_beam()).cloned().collect();
+        let mut tracers: Vec<_> = data.preview.h4.tracers.iter().filter(|tracer| !tracer.trails()).cloned().collect();
         if let Some(functions) = &functions {
+            tracers.retain(|tracer| functions.scales.iter().any(|scale| scale == tracer.scale_name()));
+            // A volume or beam of an attachment that starts, as a system's.
+            volumes.retain(|volume| functions.scales.iter().any(|scale| scale == volume.scale_name()));
+            beams.retain(|beam| functions.scales.iter().any(|scale| scale == beam.scale_name()));
             // Only the attachments start with the object (`attachments_new`,
             // Ares `objects.cpp:10430`): the object's and model's event effects
             // (a turret's `transition effect`, damage effects) wait on their
@@ -387,16 +426,30 @@ impl<'a> EffectSceneryLoader<'a> {
                 kept
             });
         }
-        Ok(LoadedScenery { systems, ce, ground: particle_ground(&data.preview), functions })
+        // H3-RIPPLE: a ripple part of an attachment that starts, as a system's.
+        let mut ripples = data.preview.gen3.ripples.clone();
+        if let Some(functions) = &functions {
+            ripples.retain(|ripple| functions.scales.iter().any(|scale| scale == ripple.scale_name()));
+        }
+        // H3-SCREENFX: a screen effect of an attachment that starts, as a system's.
+        let mut screens = data.preview.gen3.screen_effects.clone();
+        if let Some(functions) = &functions {
+            screens.retain(|screen| functions.scales.iter().any(|scale| scale == screen.scale_name()));
+        }
+        Ok(LoadedScenery { systems, volumes, beams, tracers, ce, ground: particle_ground(&data.preview), functions, ripples, screens })
     }
 
     /// Every created object of `level` this loader reads, with its
     /// placement, definition path and loaded definition.
-    fn placed<'l>(&mut self, level: &'l Level, time: f32) -> Vec<Placed<'l>> {
+    /// With `only`, just the created objects it names (`Level::objects` indices).
+    fn placed<'l>(&mut self, level: &'l Level, time: f32, only: Option<&[u32]>) -> Vec<Placed<'l>> {
         let mut out = Vec::new();
         for (index, object) in level.objects.iter().enumerate() {
+            if only.is_some_and(|only| !only.contains(&(index as u32))) {
+                continue;
+            }
             let Some(placement) = level.scenario.placements.get(object.placement as usize) else { continue };
-            if !self.objects.takes(placement.kind) {
+            if !self.objects.takes(placement.kind) || !runs_at_rest(self.game, placement) {
                 continue;
             }
             let Some(definition) = placement.definition.as_ref().filter(|d| !d.path.is_empty()) else { continue };
@@ -413,21 +466,44 @@ impl<'a> EffectSceneryLoader<'a> {
         out
     }
 
+    /// The level's structure for Halo 3's and ODST's colliders (FX-AUDIT:
+    /// `update_particles_collider` casts against it), shared by every set
+    /// and read once a load.
+    fn level_collision(&mut self, level: &Level) -> Option<Arc<blam_sim::physics::collisions::LevelCollision>> {
+        if !matches!(self.game, GameId::Halo3 | GameId::Halo3Odst) {
+            return None;
+        }
+        Some(Arc::clone(self.collision.get_or_insert_with(|| Arc::new(level.collision.clone()))))
+    }
+
     /// A set for every read object of `level` whose definition has gen3 or
     /// Halo 2 particle systems, each run to `time` as seen from `eye` (the
     /// eye picks each system's level of detail; `None` sees each from
     /// [`STILL_EYE_OFFSET`](super::systems::STILL_EYE_OFFSET) off its place,
     /// whole for unset LODs). None for Halo CE ([`Self::ce_sets`]).
     pub fn sets(&mut self, level: &Level, time: f32, eye: Option<[f32; 3]>) -> Vec<ParticleSet> {
+        self.sets_where(level, time, eye, None)
+    }
+
+    /// [`Self::sets`] for the created objects `only` names (`Level::objects` indices): each set as
+    /// `sets` makes it (same index, values, LOD), for a single object's rebuild (P3-F2).
+    pub fn sets_of(&mut self, level: &Level, time: f32, eye: Option<[f32; 3]>, only: &[u32]) -> Vec<ParticleSet> {
+        self.sets_where(level, time, eye, Some(only))
+    }
+
+    fn sets_where(&mut self, level: &Level, time: f32, eye: Option<[f32; 3]>, only: Option<&[u32]>) -> Vec<ParticleSet> {
         let game = self.game;
         let mut sets = Vec::new();
-        for Placed { index, placement, path, loaded, values } in self.placed(level, time) {
+        for Placed { index, placement, path, loaded, values } in self.placed(level, time, only) {
             if loaded.systems.is_empty() {
                 continue;
             }
             let mut set = ParticleSet::new(format!("{path} (object {index})"), loaded.systems.clone(), placement_transform_of(game, placement));
             set.object = Some(index as u32);
             set.ground = loaded.ground;
+            if let Some(collision) = self.level_collision(level) {
+                set.surface = Some(Arc::new(LevelSurface::new(collision, level.active, set.transform)));
+            }
             set.load = index as u64;
             if let Some(values) = values {
                 // The object's own systems are owner 0.
@@ -442,12 +518,83 @@ impl<'a> EffectSceneryLoader<'a> {
         sets
     }
 
+    /// The light volumes and beams of every read object of `level` that
+    /// starts any (Halo 3, ODST: `next::games::halo3::level_volumes`), at
+    /// `time`, each with its `Level::objects` index: function values for the
+    /// object's own (owner 0).
+    pub fn effect_parts(&mut self, level: &Level, time: f32) -> Vec<(usize, crate::app::model_preview::next::games::halo3::level_volumes::LevelPart)> {
+        use crate::app::model_preview::next::games::halo3::level_volumes::{LevelBeam, LevelPart, LevelVolume};
+        let game = self.game;
+        let mut out = Vec::new();
+        for Placed { index, placement, loaded, values, .. } in self.placed(level, time, None) {
+            let to_world = placement_transform_of(game, placement);
+            let values = values.map(Arc::new);
+            let own = |object: u8| values.clone().filter(|_| object == 0);
+            for at in &loaded.volumes {
+                out.push((index, LevelPart::Volume(LevelVolume { at: at.clone(), to_world, values: own(at.object), time })));
+            }
+            for strip in &loaded.beams {
+                out.push((index, LevelPart::Beam(LevelBeam { strip: Arc::clone(strip), to_world, values: own(strip.object), time, lighting: [[0.0; 4]; 10] })));
+            }
+        }
+        out
+    }
+
+    /// Halo 4: the point-to-point tracers of every read object of `level`
+    /// that starts any (RH-FX, `next::games::halo4::level_strips`), at
+    /// `time`, each with its `Level::objects` index, its placement and the
+    /// object's own function values.
+    pub fn effect_tracers(&mut self, level: &Level, time: f32) -> Vec<(usize, crate::app::model_preview::h4::tracers::H4TracerAt, [f32; 12], Option<Arc<crate::app::model_preview::functions::FunctionValues>>)> {
+        let game = self.game;
+        let mut out = Vec::new();
+        for Placed { index, placement, loaded, values, .. } in self.placed(level, time, None) {
+            let to_world = placement_transform_of(game, placement);
+            let values = values.map(Arc::new);
+            for tracer in &loaded.tracers {
+                out.push((index, tracer.clone(), to_world, values.clone().filter(|_| tracer.object == 0)));
+            }
+        }
+        out
+    }
+
+    /// The water ripple parts (`rwrd`) of every read object of `level` that
+    /// starts any (Halo 3, ODST: `next::games::halo3::ripples`), at `time`,
+    /// each with its `Level::objects` index and its origin in the world.
+    pub fn ripple_parts(&mut self, level: &Level, time: f32) -> Vec<(usize, crate::app::model_preview::gen3::effects::ripples::Gen3RippleAt, [f32; 3])> {
+        let game = self.game;
+        let mut out = Vec::new();
+        for Placed { index, placement, loaded, .. } in self.placed(level, time, None) {
+            let to_world = placement_transform_of(game, placement);
+            for ripple in &loaded.ripples {
+                out.push((index, ripple.clone(), transform_point(&to_world, ripple.origin())));
+            }
+        }
+        out
+    }
+
+    /// The area screen effects of every read object of `level` that starts
+    /// any (Halo 3, ODST: `next::games::halo3::level_screen`, H3-SCREENFX),
+    /// at `time`, each placement's in the world with its function values
+    /// (owner 0).
+    pub fn screen_effects(&mut self, level: &Level, time: f32) -> Vec<crate::app::model_preview::next::games::halo3::level_screen::LevelScreenPlacement> {
+        use crate::app::model_preview::next::games::halo3::level_screen::LevelScreenPlacement;
+        let game = self.game;
+        let mut out = Vec::new();
+        for Placed { placement, loaded, values, .. } in self.placed(level, time, None) {
+            if loaded.screens.is_empty() {
+                continue;
+            }
+            out.push(LevelScreenPlacement::new(&loaded.screens, &placement_transform_of(game, placement), values.map(Arc::new)));
+        }
+        out
+    }
+
     /// Halo CE: a set for every read object of `level` whose definition
     /// brings effects or particle systems, each run to `time`.
     pub fn ce_sets(&mut self, level: &Level, time: f32) -> Vec<CeScenerySet> {
         let game = self.game;
         let mut sets = Vec::new();
-        for Placed { index, placement, path, loaded, .. } in self.placed(level, time) {
+        for Placed { index, placement, path, loaded, .. } in self.placed(level, time, None) {
             let Some(preview) = &loaded.ce else { continue };
             let mut set = CeScenerySet::new(format!("{path} (object {index})"), Arc::clone(preview), placement_transform_of(game, placement), loaded.ground, index as u64);
             set.object = Some(index as u32);
@@ -540,7 +687,7 @@ fn screen_diameter(view: &View, center: [f32; 3], right: [f32; 3], radius: f32, 
 }
 
 /// `world` in the space `to_world` takes to the world.
-fn local_frame(to_world: &[f32; 12], world: &ViewFrame) -> ViewFrame {
+pub(in crate::app::model_preview) fn local_frame(to_world: &[f32; 12], world: &ViewFrame) -> ViewFrame {
     if *to_world == IDENTITY_TRANSFORM {
         return *world;
     }
@@ -558,6 +705,55 @@ pub(in crate::app::model_preview) fn ce_world_corners(corners: [[f32; 5]; 4], co
         let [x, y, z, u, v] = corners[k];
         ParticleCorner { place: transform_point(to_world, [x, y, z]), sprite: [u, v], next_sprite: [u, v], billboard: STRIP_UNITS[k], color, normal, ..ParticleCorner::default() }
     })
+}
+
+/// A level's structure and instanced geometry as a set's colliders meet it
+/// (FX-AUDIT): `update_particles_collider` (halo3.dll 0x180270AF8) casts
+/// each particle's step with `collision_test_vector` under the flags it
+/// builds from `collide with structure` (`0x4809`: structure, instanced
+/// geometry, front-facing surfaces, ignoring invisible ones), in the world;
+/// the set's systems run in its placement's space, so the step is carried
+/// out and the hit back.
+#[derive(Debug)]
+pub(in crate::app::model_preview) struct LevelSurface {
+    collision: Arc<blam_sim::physics::collisions::LevelCollision>,
+    active: blam_sim::scenario::scenario_constants::BspMask,
+    to_world: [f32; 12],
+    from_world: [f32; 12],
+}
+
+impl LevelSurface {
+    pub(in crate::app::model_preview) fn new(collision: Arc<blam_sim::physics::collisions::LevelCollision>, active: blam_sim::scenario::scenario_constants::BspMask, to_world: [f32; 12]) -> Self {
+        Self { collision, active, to_world, from_world: super::systems::affine_inverse(&to_world) }
+    }
+
+    /// `0x4809` (`collision_test_flags_build`'s first word) in the BSP
+    /// walk's terms: front faces, invisible surfaces skipped. Structure and
+    /// instanced geometry are what `LevelCollision::test_vector` tests.
+    pub(in crate::app::model_preview) fn flags() -> blam_sim::physics::collision_bsp::CollisionTestFlags {
+        use blam_sim::physics::collision_bsp::CollisionTestFlags;
+        CollisionTestFlags::new(CollisionTestFlags::FRONT_FACING | CollisionTestFlags::IGNORE_INVISIBLE)
+    }
+}
+
+impl crate::app::model_preview::particles::ParticleSurface for LevelSurface {
+    fn first_hit(&self, from: [f32; 3], step: [f32; 3]) -> Option<crate::app::model_preview::particles::SurfaceHit> {
+        use blam_tags::math::RealVector3d;
+        let start = transform_point(&self.to_world, from);
+        let along = transform_vector(&self.to_world, step);
+        let hit = self.collision.test_vector(
+            self.active,
+            RealPoint3d { x: start[0], y: start[1], z: start[2] },
+            RealVector3d { i: along[0], j: along[1], k: along[2] },
+            Self::flags(),
+        )?;
+        let normal = [hit.normal.i, hit.normal.j, hit.normal.k];
+        Some(crate::app::model_preview::particles::SurfaceHit {
+            point: transform_point(&self.from_world, [hit.point.x, hit.point.y, hit.point.z]),
+            normal: normalize(transform_vector(&self.from_world, normal)),
+            world_up: normal[2],
+        })
+    }
 }
 
 /// What a Halo CE part draws: its sprite image, blend and sort bias.
@@ -697,6 +893,33 @@ struct CeFeedState {
 }
 
 impl CeSceneryFeed {
+    /// Run every set to `time` and drop the corners kept for the last view,
+    /// so the next view builds them again (the live level clock,
+    /// `debug_frame::advance_level`, as `SetFeed::advance_to` does for the
+    /// other games). Each set steps as the GL preview's CE simulations do a
+    /// frame (`effects_update` per tick, then `particle_systems_update`);
+    /// a time before its last starts it afresh. A time every set is already
+    /// at changes nothing, so a paused clock holds the picture.
+    pub(in crate::app::model_preview) fn advance_to(&self, time: f32) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut moved = false;
+        for set in &mut state.sets {
+            if set.time() != time {
+                set.advance_to(time);
+                moved = true;
+            }
+        }
+        if moved {
+            state.view = None;
+        }
+    }
+
+    /// How many parts it feeds (`CornerFeed::corners`' `part` runs below it).
+    #[cfg(test)]
+    pub fn part_count(&self) -> usize {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).parts.len()
+    }
+
     /// Every part's corners for `view`, kept for the next ask from the same view.
     fn refresh(state: &mut CeFeedState, view: &View) {
         if state.view.as_ref() == Some(view) {
@@ -1155,6 +1378,40 @@ mod tests {
         assert_ne!(first, later, "another moment is other sprites");
     }
 
+    /// Halo CE: a10's cryotube steam (`cryotube_1_steam_1`..`_2_steam_2`,
+    /// `steam jets` scenery flagged `not placed / automatically`, created by
+    /// `help_a10.hsc` while a pod opens) is in the level's objects (Sapien
+    /// creates it) but starts no effect at rest: the game does not create
+    /// it at load. Control: a `steam jets` placement the game places at
+    /// load still runs its particle system.
+    #[test]
+    fn ce_script_created_objects_start_no_effects_at_rest() {
+        let Some((level, source)) = kit_level(GameId::HaloCe, "levels\\a10\\a10") else { return };
+        let sets = EffectSceneryLoader::new(&source, GameId::HaloCe).ce_sets(&level, STILL_TIME);
+        let started: Vec<u32> = sets.iter().filter_map(|set| set.object).collect();
+        let object_of = |placement: usize| level.objects.iter().position(|o| o.placement as usize == placement).map(|i| i as u32);
+        let named = |name: &str| {
+            let placement = level.scenario.object_names.iter().find(|n| n.name == name).and_then(|n| n.placement).expect("a10 names it") as usize;
+            (placement, object_of(placement).expect("Sapien creates every placement"))
+        };
+        for name in ["cryotube_1_steam_1", "cryotube_1_steam_2", "cryotube_2_steam_1", "cryotube_2_steam_2"] {
+            let (placement, object) = named(name);
+            assert!(level.scenario.placements[placement].flags.not_automatically, "{name} waits for its script");
+            assert!(!started.contains(&object), "{name} starts no steam at rest");
+        }
+        // Control: the same steam jets definition, placed at load.
+        let steam = |p: &Placement| p.definition.as_ref().is_some_and(|d| d.path.eq_ignore_ascii_case("scenery\\emitters\\steam jets\\steam jets"));
+        let placed: Vec<u32> = level.scenario.placements.iter().enumerate().filter(|(_, p)| steam(p) && !p.flags.not_automatically).filter_map(|(i, _)| object_of(i)).collect();
+        println!("a10: {} sets; steam jets placed at load: {placed:?}", sets.len());
+        assert!(!placed.is_empty(), "a10 places steam jets at load");
+        assert!(placed.iter().all(|object| started.contains(object)), "steam jets placed at load still steam");
+        // The rule alone: Halo CE only.
+        let mut waiting = level.scenario.placements[named("cryotube_1_steam_1").0].clone();
+        assert!(!runs_at_rest(GameId::HaloCe, &waiting));
+        waiting.flags.not_automatically = false;
+        assert!(runs_at_rest(GameId::HaloCe, &waiting), "control: placed at load");
+    }
+
     /// Halo CE's layer drawn by FX's particle stage over a grey clear
     /// changes the picture from a camera behind one of its sets; control:
     /// the same frame with the stage selecting objects draws the bare
@@ -1206,4 +1463,220 @@ mod tests {
         }
         assert!(best >= 50, "no camera saw the Halo CE particles change the picture (best {best} px)");
     }
+
+    /// With `BLAM_TEST_H3EK` (FX-AUDIT): guardian's started attachments carry
+    /// light volumes (the man cannons', holy light's and minilift's `ltvl`
+    /// parts, which `event_generate_part` makes and the compose once left
+    /// out), and some draw from a camera behind them at the view's
+    /// `V_ILLUM_EXPOSURE`. Control: at twice the exposure their colour
+    /// doubles and their alpha holds, so the colour is the exposed one.
+    #[test]
+    fn halo3_guardian_attachments_carry_their_light_volumes() {
+        use crate::app::model_preview::gen3::pipeline::H3_RENDER_EXPOSURE;
+        use crate::app::model_preview::next::games::halo3::level_volumes::LevelPart;
+        use crate::app::model_preview::next::level::halo3_compose::HALO3_EFFECT_OBJECTS;
+        let Some((level, source)) = kit_level(GameId::Halo3, "levels\\multi\\guardian\\guardian") else { return };
+        let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3).with_objects(HALO3_EFFECT_OBJECTS);
+        let parts = loader.effect_parts(&level, STILL_TIME);
+        let volumes: Vec<_> = parts.iter().filter_map(|(_, part)| match part { LevelPart::Volume(volume) => Some(volume), LevelPart::Beam(_) => None }).collect();
+        println!("guardian: {} effect parts, {} light volumes", parts.len(), volumes.len());
+        assert!(!volumes.is_empty(), "guardian's lifts and man cannons start light volumes");
+        let mut drawn = 0;
+        for volume in &volumes {
+            let view = behind(volume.origin()).view([640, 360]);
+            let once = volume.corners(&view, None, [H3_RENDER_EXPOSURE; 2], STILL_TIME);
+            if once.is_empty() {
+                continue;
+            }
+            drawn += 1;
+            let twice = volume.corners(&view, None, [H3_RENDER_EXPOSURE, 2.0 * H3_RENDER_EXPOSURE], STILL_TIME);
+            assert_eq!(once.len(), twice.len());
+            for (a, b) in once.iter().zip(&twice) {
+                assert_eq!(a.place, b.place);
+                assert!((b.color[0] - 2.0 * a.color[0]).abs() <= 1e-4 * a.color[0].abs().max(1.0), "the colour doubles");
+                assert_eq!(a.color[3], b.color[3], "the alpha holds");
+            }
+        }
+        assert!(drawn > 0, "some volume draws from behind it");
+    }
+
+
+    /// With `BLAM_TEST_HREK` (RH-FX): 45_aftship's man cannons start light
+    /// volumes, every one fogging (`fog` `on`), which Reach's level parts
+    /// draw from behind at the view's `V_ILLUM_EXPOSURE`; Beaver Creek's
+    /// skyward lasers start beams, which draw too. Control: one stop up a
+    /// volume's colour grows by `V_ILLUM_EXPOSURE`'s ratio and its alpha
+    /// holds, so the colour is the view's exposed one.
+    #[test]
+    fn reach_level_cannons_and_lasers_draw_their_volumes_and_beams() {
+        use crate::app::model_preview::gen3::pipeline::stops_alt_exposure;
+        use crate::app::model_preview::next::games::halo3::level_volumes::LevelPart;
+        use crate::app::model_preview::next::games::reach::level_effects::{ReachLevelParts, VOLUME_RECORD_FLOATS};
+        use crate::app::model_preview::next::stages::desc::TargetRef;
+        let floats = |data: StorageData| data.bytes.chunks(4).map(|word| f32::from_le_bytes(word.try_into().unwrap())).collect::<Vec<f32>>();
+        let Some((level, source)) = kit_level(GameId::HaloReach, "levels\\multi\\45_aftship\\45_aftship") else { return };
+        let mut loader = EffectSceneryLoader::new(&source, GameId::HaloReach);
+        let parts = loader.effect_parts(&level, STILL_TIME);
+        let volumes = parts.iter().filter(|(_, part)| matches!(part, LevelPart::Volume(_))).count();
+        println!("45_aftship: {} effect parts, {volumes} light volumes", parts.len());
+        assert!(volumes >= 5, "the five man cannons start light volumes");
+        // The five cannons (effect scenery, census: seven volumes, every
+        // `light_volumes` entry `_0_8_1_1`) fog.
+        let mut cannon_volumes = 0;
+        for (object, part) in &parts {
+            let LevelPart::Volume(volume) = part else { continue };
+            let placement = &level.scenario.placements[level.objects[*object].placement as usize];
+            let path = placement.definition.as_ref().map_or("", |d| d.path.as_str());
+            println!("  volume of {:?} {path}: fog {}", placement.kind, volume.at.definition.fog);
+            // A loose weapon is not `turned_on` in Reach (functions'
+            // `a_loose_reach_weapon_is_not_turned_on`): the energy sword's
+            // `blade_effects` volumes do not start.
+            assert_ne!(placement.kind, ObjectType::Weapon, "{path}: a loose weapon's blade is off");
+            if placement.kind == ObjectType::EffectScenery && path.contains("cannon") {
+                cannon_volumes += 1;
+                assert!(volume.at.definition.fog, "{path}: the cannon's volume fogs");
+            }
+        }
+        assert_eq!(cannon_volumes, 7, "the census's seven cannon volumes");
+        let origins: Vec<[f32; 3]> = parts.iter().map(|(_, part)| match part { LevelPart::Volume(volume) => volume.origin(), LevelPart::Beam(beam) => beam.origin() }).collect();
+        let attached = ReachLevelParts::attach(parts, &mut Scene::default(), 0.0, TargetRef::Frame(0)).expect("the volumes draw");
+        assert_eq!(attached.volumes, volumes);
+        let ratio = stops_alt_exposure(1.0)[1] / stops_alt_exposure(0.0)[1];
+        let mut drawn = 0;
+        for (part, origin) in origins.iter().enumerate() {
+            let view = behind(*origin).view([640, 360]);
+            attached.feed.set_view_terms(0.0, None);
+            let once = floats(attached.feed.corners(part, &view));
+            attached.feed.set_view_terms(1.0, None);
+            let twice = floats(attached.feed.corners(part, &view));
+            assert_eq!(once.len(), twice.len());
+            for (a, b) in once.chunks(VOLUME_RECORD_FLOATS).zip(twice.chunks(VOLUME_RECORD_FLOATS)) {
+                if a[8] <= 0.0 {
+                    continue;
+                }
+                drawn += 1;
+                assert_eq!(&a[..3], &b[..3], "the same place");
+                assert!((b[8] - ratio * a[8]).abs() <= 1e-4 * a[8].max(1.0), "the colour takes the view's illumination exposure: {} {}", a[8], b[8]);
+                assert_eq!(a[11], b[11], "the alpha holds");
+            }
+        }
+        assert!(drawn > 0, "some volume draws from behind it");
+
+        let Some((level, source)) = kit_level(GameId::HaloReach, "levels\\dlc\\cex_beaver_creek\\cex_beaver_creek") else { return };
+        let mut loader = EffectSceneryLoader::new(&source, GameId::HaloReach);
+        let parts = loader.effect_parts(&level, STILL_TIME);
+        let beams: Vec<[f32; 3]> = parts.iter().filter_map(|(_, part)| match part { LevelPart::Beam(beam) => Some(beam.origin()), LevelPart::Volume(_) => None }).collect();
+        println!("cex_beaver_creek: {} effect parts, {} beams", parts.len(), beams.len());
+        assert!(!beams.is_empty(), "the skyward lasers start beams");
+        let first_beam = parts.iter().position(|(_, part)| matches!(part, LevelPart::Beam(_))).unwrap();
+        let attached = ReachLevelParts::attach(parts, &mut Scene::default(), 0.0, TargetRef::Frame(0)).expect("the beams draw");
+        assert_eq!(attached.beams, beams.len());
+        let view = behind(beams[0]).view([640, 360]);
+        assert!(!attached.feed.corners(first_beam, &view).bytes.is_empty(), "a beam draws from behind it");
+        assert!(attached.feed.drawn()[first_beam] > 0);
+    }
+
+    /// With `BLAM_TEST_HREK` (RH-FX): dlc_invasion's `dlc_invasion_cavefog`
+    /// scenery (created at load: placement flags 0; ff20_courtyard's
+    /// interpolator is `not automatically` created, and the game makes no
+    /// screen effect of it) starts an area screen effect, which Reach's
+    /// level samples by the view's distance:
+    /// at the effect it moves the composite or the stops from what a view
+    /// far outside it gets. Control: two far views agree.
+    #[test]
+    fn reach_invasion_area_screen_effect_changes_the_view() {
+        use crate::app::model_preview::next::games::halo3::level_screen::Halo3LevelScreen;
+        use crate::app::model_preview::next::games::reach::level_screen::ReachLevelScreen;
+        use crate::app::model_preview::next::games::reach::object_frame::ReachCompositeSettings;
+        let Some((level, source)) = kit_level(GameId::HaloReach, "levels\\multi\\dlc\\dlc_invasion\\dlc_invasion") else { return };
+        let mut loader = EffectSceneryLoader::new(&source, GameId::HaloReach);
+        let placements = loader.screen_effects(&level, STILL_TIME);
+        let places: Vec<[f32; 3]> = placements.iter().flat_map(|placement| placement.effects.iter().map(|effect| effect.place())).collect();
+        println!("dlc_invasion: {} area screen effects at {places:?}", places.len());
+        assert!(!places.is_empty(), "the cave fog starts an area screen effect");
+        let screen = ReachLevelScreen::new(Halo3LevelScreen::read(placements, &source, &level.scenario.path).expect("screen effects"), STILL_TIME);
+        let seen = |at: [f32; 3]| {
+            let settings = screen.settings(&behind(at).view([640, 360]));
+            (ReachCompositeSettings::from_screen(&settings), settings.stops())
+        };
+        let far = seen([1.0e4, 1.0e4, 1.0e4]);
+        assert_eq!(far, seen([-1.0e4, 1.0e4, 1.0e4]), "control: far views agree");
+        assert!(places.iter().any(|&at| seen(at) != far), "at the effect the view changes");
+    }
+
+    /// With `BLAM_TEST_H4EK` (RH-FX): ff87_chopperbowl's Covenant watchtowers
+    /// start their grav lifts' light volumes, drawn through the volume's
+    /// Halo 4 material (every one has one), each worked out in the world:
+    /// a profile stands within its lift's reach of the watchtower. Control:
+    /// the same draw in the object's own space stands by that space's
+    /// origin, elsewhere.
+    #[test]
+    fn halo4_watchtower_lifts_start_material_light_volumes() {
+        use crate::app::model_preview::next::games::halo3::level_volumes::LevelPart;
+        use crate::app::model_preview::next::games::halo4::level_strips::{H4LevelStrip, H4PlacedStrip};
+        let Some((level, source)) = kit_level(GameId::Halo4, "levels\\firefight\\ff87_chopperbowl\\ff87_chopperbowl") else { return };
+        let mut loader = EffectSceneryLoader::new(&source, GameId::Halo4);
+        let parts = loader.effect_parts(&level, STILL_TIME);
+        let volumes: Vec<_> = parts
+            .into_iter()
+            .filter_map(|(_, part)| match part {
+                LevelPart::Volume(volume) => Some(volume),
+                LevelPart::Beam(_) => None,
+            })
+            .collect();
+        println!("ff87_chopperbowl: {} light volumes", volumes.len());
+        assert!(volumes.len() >= 4, "the watchtowers' lifts start light volumes");
+        assert!(volumes.iter().all(|volume| volume.at.h4_material().is_some()), "each draws through its Halo 4 material");
+        let mut drawn = 0;
+        for volume in volumes {
+            let origin = volume.origin();
+            let frame = view_frame_of(&behind(origin).view([640, 360]));
+            let placed = H4PlacedStrip { strip: H4LevelStrip::Volume(volume.at.clone()), to_world: volume.to_world, values: volume.values.clone(), time: STILL_TIME };
+            let Some(draw) = placed.draw(&frame, STILL_TIME) else { continue };
+            drawn += 1;
+            let first = [0, 1, 2].map(|at| f32::from_bits(draw.states[0][at]));
+            let near = |p: [f32; 3]| (0..3).map(|k| (p[k] - origin[k]).powi(2)).sum::<f32>().sqrt();
+            assert!(near(first) < 30.0, "a profile stands by its lift: {first:?} from {origin:?}");
+            let local = H4PlacedStrip { to_world: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM, ..placed };
+            let at_origin = local.draw(&local_frame(&volume.to_world, &frame), STILL_TIME).expect("the same draw in its own space");
+            let own = [0, 1, 2].map(|at| f32::from_bits(at_origin.states[0][at]));
+            let from_origin = own.iter().map(|v| v * v).sum::<f32>().sqrt();
+            assert!(from_origin < 30.0, "in its own space it stands by the object's origin: {own:?}");
+            assert!((0..3).any(|k| (own[k] - first[k]).abs() > 1.0), "control: the world place is not the object's own: {own:?} {first:?}");
+        }
+        assert!(drawn > 0, "some lift's volume draws");
+    }
+
+    /// With `BLAM_TEST_H3EK` (FX-AUDIT): a Halo 3 collider's step meets the
+    /// level as `update_particles_collider`'s `collision_test_vector` does.
+    /// From a metre above each of s3d_turf's respawn points, a step three
+    /// units down meets a floor it can stand on, in the set's own space
+    /// (placed off the identity); control: the same step pointed up meets
+    /// nothing within half a unit.
+    #[test]
+    fn halo3_colliders_meet_the_level() {
+        use crate::app::model_preview::particles::ParticleSurface;
+        let Some((level, _source)) = kit_level(GameId::Halo3, "levels\\multi\\s3d_turf\\s3d_turf") else { return };
+        let collision = Arc::new(level.collision.clone());
+        // A set two units east of the world: its space is the world's moved.
+        let to_world = { let mut m = IDENTITY_TRANSFORM; m[9] = 2.0; m };
+        let surface = LevelSurface::new(Arc::clone(&collision), level.active, to_world);
+        let points: Vec<[f32; 3]> = level.scenario.placements.iter()
+            .filter(|p| p.definition.as_ref().is_some_and(|d| d.path.ends_with("respawn_point")))
+            .map(|p| [p.position.x - 2.0, p.position.y, p.position.z + 1.0])
+            .take(8)
+            .collect();
+        assert!(!points.is_empty(), "s3d_turf has respawn points");
+        let mut floors = 0;
+        for from in &points {
+            if let Some(hit) = surface.first_hit(*from, [0.0, 0.0, -3.0]) {
+                assert!((hit.point[0] - from[0]).abs() < 1e-3, "the hit is in the set's space: {hit:?} from {from:?}");
+                assert!(hit.point[2] < from[2] && hit.point[2] > from[2] - 3.0);
+                if hit.world_up > 0.8 { floors += 1; }
+            }
+            assert!(surface.first_hit(*from, [0.0, 0.0, 0.5]).is_none(), "control: nothing above {from:?}");
+        }
+        assert!(floors * 2 >= points.len(), "most respawn points stand on a floor ({floors} of {})", points.len());
+    }
+
 }

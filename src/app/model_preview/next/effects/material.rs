@@ -63,6 +63,24 @@ pub(in crate::app::model_preview) fn distorts(look: &SpriteShader) -> bool {
 /// Kept per view by the feed, so a still camera uploads nothing new.
 pub trait CornerFeed: Send + Sync {
     fn corners(&self, part: usize, view: &View) -> StorageData;
+
+    /// The view's `V_ILLUM_EXPOSURE` the feed's looks stand at, where a
+    /// level's camera fx gives one ([`ParticleSet::exposure`](super::systems::ParticleSet)).
+    fn illum_exposure(&self) -> Option<f32> {
+        None
+    }
+
+    /// Reach's particle fog for the view the feed was last asked for, where
+    /// a level gives one ([`ReachParticleFog`](super::shader::ReachParticleFog)).
+    fn reach_fog(&self) -> Option<super::shader::ReachParticleFog> {
+        None
+    }
+
+    /// Halo 2's particle fog for the view, where a level gives one
+    /// ([`H2ParticleFog`](super::shader::H2ParticleFog)).
+    fn h2_fog(&self) -> Option<super::shader::H2ParticleFog> {
+        None
+    }
 }
 
 /// A particle look's material (module doc).
@@ -79,6 +97,8 @@ pub struct ParticleMaterial {
     /// The copy of the frame Halo 2's frame distortion reads (`GLOBAL
     /// particle distortion`), when the frame gives one.
     frame_copy: Option<TargetRef>,
+    /// Whether slot 5 holds the level's fog table ([`Self::reading_fog_table`]).
+    fog_table: bool,
     textures: Vec<MaterialTexture>,
     state: PassState,
     stages: (ShaderId, ShaderId),
@@ -109,9 +129,11 @@ impl ParticleMaterial {
             Some(target) => MaterialTexture::frame(target, SamplerState::point_clamp()),
             None => black(),
         });
+        // Reach's fog table ([`Self::reading_fog_table`]), black until given.
+        textures.push(black());
         let state = particle_state(&look);
         let MaterialFeed { feed, part, sort_offset } = feed;
-        Self { look, lighting, stops, depth, frame_copy: None, textures, state, stages: stage_ids(), feed, part, sort_offset }
+        Self { look, lighting, stops, depth, frame_copy: None, fog_table: false, textures, state, stages: stage_ids(), feed, part, sort_offset }
     }
 
     /// The material reading `copy` as the copy of the frame a Halo 2 frame
@@ -121,6 +143,18 @@ impl ParticleMaterial {
         if self.look.albedo == ParticleAlbedo::FrameDistortion {
             self.textures[2] = MaterialTexture::frame(copy, frame_copy_sampler());
             self.frame_copy = Some(copy);
+        }
+        self
+    }
+
+    /// The material reading `table` as the level's fog table, which a
+    /// Reach look that fogs samples (`SpriteShader::reach_fog`), linear and
+    /// clamped as the screen fog reads it.
+    pub(in crate::app::model_preview) fn reading_fog_table(mut self, table: TargetRef) -> Self {
+        if self.look.reach_fog {
+            let linear = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
+            self.textures[5] = MaterialTexture::frame(table, linear);
+            self.fog_table = true;
         }
         self
     }
@@ -170,7 +204,8 @@ impl MaterialPasses for ParticleMaterial {
 
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
         let _ = entry;
-        particle_block(&self.look, &self.lighting, self.stops, self.depth.is_some(), draw.view)
+        let fog = if self.fog_table { self.feed.reach_fog() } else { None };
+        super::shader::particle_block_with_fog(&self.look, &self.lighting, (self.stops, self.feed.illum_exposure()), self.depth.is_some(), draw.view, fog, self.feed.h2_fog())
     }
 
     fn draw_storage(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<StorageData> {
@@ -407,7 +442,7 @@ mod tests {
         let look = Arc::new(SpriteShader::plain(Gen3Blend::Additive));
         let material = ParticleMaterial::new(Arc::clone(&look), [[0.0; 4]; 10], 0.0, Some(TargetRef::Depth), fed());
         let textures = material.textures(PARTICLE_ENTRY);
-        assert_eq!(textures.len(), 5);
+        assert_eq!(textures.len(), 6);
         assert!(textures[..4].iter().all(|t| &*t.key.tag == "<fx black>"));
         assert_eq!(textures[4].frame_target(), Some(TargetRef::Depth));
         assert!(material.pass(PARTICLE_ENTRY, VertexKind::World).is_some());
@@ -438,7 +473,7 @@ mod tests {
         assert_eq!(pass.state.depth_compare.function(), wgpu::CompareFunction::Always);
         assert_eq!(pass.state.cull, CullKey::NONE);
         let textures = material.textures(DISTORTION_ENTRY);
-        assert_eq!(textures.len(), 5);
+        assert_eq!(textures.len(), 6);
         assert_eq!(textures[4].frame_target(), Some(TargetRef::Depth));
         assert!(material.textures(EntryName("albedo")).is_empty());
         assert!(left_out(&SpriteShader::plain(Gen3Blend::AlphaBlend), false).is_none());

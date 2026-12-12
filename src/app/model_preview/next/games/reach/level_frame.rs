@@ -16,8 +16,8 @@
 //! | 10 | dynamic lights | [`ReachSlot::Lights`] |
 //! | 11 | water | [`ReachSlot::Water`] |
 //! | 12 | fog table, screen fog, planar fog | [`ReachSlot::Fog`] (explicit 128, 142) |
-//! | 13 | transparents | [`TRANSPARENT`], far to near |
-//! | 14 | particles, rain | [`ReachSlot::Particles`] |
+//! | 13 | transparents, effects, patchy fog | [`TRANSPARENT`] ([`TRANSPARENTS_SELECT`]), far to near |
+//! | 14 | rain | [`ReachSlot::Particles`] |
 //! | 16 | lens flares | [`ReachSlot::Flares`] |
 //! | 17 | bloom, exposure, composite | [`reach_bloom_chain`] into the bloom levels, then Reach's composite ([`super::object_frame::reach_bloomed_composite_stage`]) |
 //!
@@ -155,6 +155,10 @@ pub enum ReachSlot {
 /// - 16 (an object's render model, `sub_14089C690` from
 ///   `c_object_renderer::setup_per_object_render_state` M `0x140885320`):
 ///   greater on the fade bits (read 0x07), pass replace, write 0xF8.
+/// - 20 (the inverted stipple, `rasterizer_stipple_set_fade_byte` X
+///   `0x827634C8` with `inverted`: instance imposters, a decorator LOD's
+///   next level): less-or-equal on the fade bits (read 0x07), pass
+///   replace, write 0xF8 (X `g_stencil_mode_settings` `0x851B6220` row 20).
 /// - 31 (object albedo decals, `sub_140881EA0`): not equal, read 0x80.
 pub fn reach_stencil_mode(mode: u8) -> StencilKey {
     let face = |compare, pass_op| wgpu::StencilFaceState { compare, fail_op: wgpu::StencilOperation::Keep, depth_fail_op: wgpu::StencilOperation::Keep, pass_op };
@@ -167,6 +171,7 @@ pub fn reach_stencil_mode(mode: u8) -> StencilKey {
         9 => state(C::Always, O::Replace, 0x00, 0xA0),
         10 => state(C::NotEqual, O::Keep, 0x20, 0x00),
         16 => state(C::Greater, O::Replace, 0x07, 0xF8),
+        20 => state(C::LessEqual, O::Replace, 0x07, 0xF8),
         31 => state(C::NotEqual, O::Keep, 0x80, 0x00),
         _ => StencilKey::NONE,
     }
@@ -183,6 +188,20 @@ pub const OBJECT_DECAL_STENCIL_REFERENCE: u32 = 0x80;
 
 /// What the frame's own draw stages select.
 pub const LEVEL_TAGS: DrawableTags = DrawableTags::STRUCTURE.union(DrawableTags::INSTANCE).union(DrawableTags::OBJECT).union(DrawableTags::SKY);
+
+/// What the sorted transparents (stage 13) draw: the level's transparent
+/// parts, the effects (particle emitters, beams, contrails, light volumes)
+/// and patchy fog's apply. `render_transparents` (X `0x8272E838`) queues
+/// them all on one `c_transparency_renderer` before `sort` and `render`:
+/// `c_transparency_renderer::add_element`'s callers in
+/// `haloreach_tag_debug.xex` include `c_particle_emitter::submit`,
+/// `c_beam::submit`, `c_contrail::submit`, `c_light_volume::submit` and
+/// `c_player_view::queue_patchy_fog` (the render camera's position +
+/// forward × the atmosphere globals' `Transparent sort distance`, layer
+/// `Transparent sort layer`, invalid taken as normal). Stage 14 is the
+/// cheap particles and rain alone. Their materials answer [`TRANSPARENT`]
+/// through `effects::sorted`.
+pub const TRANSPARENTS_SELECT: DrawableTags = LEVEL_TAGS.union(DrawableTags::PARTICLES).union(DrawableTags::PATCHY_FOG);
 
 fn draw(name: &'static str, targets: TargetSet, pass: PassFilter, entry: EntryName) -> StageDesc {
     StageDesc { name, kind: StageKind::Draw, targets, select: Select { tags: LEVEL_TAGS, pass }, entry, ..StageDesc::default() }
@@ -245,17 +264,22 @@ fn level_frame(composite: ShaderId, mut layers: Vec<(ReachSlot, StageDesc)>, blo
     });
     stages.extend(take(ReachSlot::ShadowMask));
     stages.extend(take(ReachSlot::MaskApply));
-    stages.push(StageDesc { depth_read_only: true, ..draw("static lighting", set(vec![TargetRef::Hdr], Vec::new()), PassFilter::Opaque, STATIC_LIGHTING) });
+    // The game's order (`DrawOrder::ClusterTwoPass`): an alpha-tested card's
+    // lit pass shades its whole quad, and the surface behind, drawn after it,
+    // takes those pixels back.
+    stages.push(StageDesc {
+        depth_read_only: true,
+        order: DrawOrder::ClusterTwoPass,
+        ..draw("static lighting", set(vec![TargetRef::Hdr], Vec::new()), PassFilter::Opaque, STATIC_LIGHTING)
+    });
     stages.extend(take(ReachSlot::StaticLighting));
     stages.extend(take(ReachSlot::Lights));
     stages.extend(take(ReachSlot::Water));
     stages.extend(take(ReachSlot::Fog));
     stages.extend(take(ReachSlot::Transparents));
-    stages.push(StageDesc {
-        depth_read_only: true,
-        order: DrawOrder::BackToFront,
-        ..draw("transparents", set(vec![TargetRef::Hdr], Vec::new()), PassFilter::Transparent, TRANSPARENT)
-    });
+    let mut transparents = draw("transparents", set(vec![TargetRef::Hdr], Vec::new()), PassFilter::Transparent, TRANSPARENT);
+    transparents.select.tags = TRANSPARENTS_SELECT;
+    stages.push(StageDesc { depth_read_only: true, order: DrawOrder::BackToFront, ..transparents });
     stages.extend(take(ReachSlot::Particles));
     stages.extend(take(ReachSlot::Flares));
     let mut inputs = vec![TargetRef::Hdr, TargetRef::Depth];
@@ -949,5 +973,101 @@ mod tests {
         assert!(pixel(&bloomed, 320, 180) > 200 && pixel(&control, 320, 180) > 200, "the square is drawn");
         assert_eq!(pixel(&control, 344, 180), 0, "control: no bloom, the black stays");
         assert!(pixel(&bloomed, 344, 180) > 0, "the bloom reaches past the square");
+    }
+
+    /// One pixel of an alpha-tested card in front of the ground, through the
+    /// game's two passes (kit `foliage.hlsl` `albedo_ps` and
+    /// `static_common_ps`, whose compiled static entries read only
+    /// `albedo_texture` and discard on its alpha): the albedo pass writes
+    /// depth and albedo where the card's own alpha passes 0.5 and leaves the
+    /// ground's (alpha 1) where it clips; the lit pass tests greater-equal
+    /// (reversed z) without writing depth and clips on the albedo target's
+    /// alpha. `order` lists the lit draws: `true` the card, `false` the
+    /// ground. Returns what the pixel's light is: `Some(true)` the card's.
+    fn lit_pixel(card_alpha: f32, order: &[bool]) -> Option<bool> {
+        let (ground_depth, card_depth) = (0.2_f32, 0.5_f32);
+        // Albedo pass: the ground, then the card.
+        let (mut depth, mut albedo_alpha) = (ground_depth, 1.0_f32);
+        if card_alpha >= 0.5 && card_depth >= depth {
+            depth = card_depth;
+            albedo_alpha = card_alpha;
+        }
+        let mut lit = None;
+        for &card in order {
+            let z = if card { card_depth } else { ground_depth };
+            if z >= depth && albedo_alpha >= 0.5 {
+                lit = Some(card);
+            }
+        }
+        lit
+    }
+
+    /// Static lighting draws in the game's order (`DrawOrder::ClusterTwoPass`):
+    /// objects, then per cluster in the order first reached its instanced
+    /// geometry before its structure, the sky last; so where a card's albedo
+    /// pass clipped, the ground behind it lights the pixel again, and the
+    /// ground is unchanged. Control: the state-sorted order the stage had
+    /// (the ground's pipeline first reached) leaves the card's light on the
+    /// ground across its whole quad; where the card's own alpha passes, the
+    /// card lights the pixel either way.
+    #[test]
+    fn a_card_over_the_ground_leaves_the_ground_where_its_alpha_clips() {
+        use crate::app::model_preview::next::gpu::PassState;
+        use crate::app::model_preview::next::scene::bounds::scale_translation;
+        use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId, MaterialPasses, PartKind, PassRef, Scene, VertexKind, VertexLayout, VisibleSet};
+        use crate::app::model_preview::next::stages::executor::plan_frame;
+        use crate::app::model_preview::next::stages::executor::tests::{cube, place};
+
+        struct Lit(u64);
+        impl MaterialPasses for Lit {
+            fn pass(&self, entry: EntryName, _: VertexKind) -> Option<PassRef> {
+                (entry == STATIC_LIGHTING).then(|| PassRef {
+                    vertex: ShaderId(1),
+                    fragment: Some(ShaderId(self.0)),
+                    layout: VertexLayout::plain().id(),
+                    interface: None,
+                    state: PassState::opaque(),
+                })
+            }
+        }
+        let mut scene = Scene { materials: (0..6u64).map(|m| MaterialEntry { passes: Arc::new(Lit(10 + m)) }).collect(), ..Scene::default() };
+        scene.meshes = (0..6).map(|m| cube(MaterialId(m), PartKind::Opaque, 1.0)).collect();
+        let with = |mesh: u32, tags: DrawableTags, cluster: Option<(u8, u16)>| {
+            let mut instance = place(mesh, scale_translation(1.0, [10.0 + mesh as f32, 0.0, 0.0]), mesh);
+            instance.tags = tags;
+            instance.cluster = cluster;
+            instance
+        };
+        // The visible set's order: cluster 3's ground, a sky, cluster 3's
+        // card, cluster 1's ground and instance, an object.
+        let (ground, card) = (0u32, 2u32);
+        scene.instances = vec![
+            with(0, DrawableTags::STRUCTURE, Some((0, 3))),
+            with(1, DrawableTags::SKY, None),
+            with(2, DrawableTags::INSTANCE, Some((0, 3))),
+            with(3, DrawableTags::STRUCTURE, Some((0, 1))),
+            with(4, DrawableTags::INSTANCE, Some((0, 1))),
+            with(5, DrawableTags::OBJECT, None),
+        ];
+        let vis = VisibleSet { instances: (0..6).map(|i| (i, 1.0)).collect(), objects: Vec::new() };
+        let frame = reach_level_frame(ShaderId(3), Vec::new());
+        let formats = TargetFormats::scene(&frame);
+        let view = crate::app::model_preview::next::camera::FreeCamera::default().view([64, 64]);
+        let lit = frame.stages.iter().find(|stage| stage.name == "static lighting").unwrap().clone();
+        let drawn = |stage: StageDesc| -> Vec<u32> {
+            let plan = plan_frame(&FrameDesc { stages: vec![stage], ..FrameDesc::default() }, &scene, &vis, &view, &formats);
+            plan.stages[0].batches.iter().map(|batch| batch.instance).collect()
+        };
+        let game = drawn(lit.clone());
+        assert_eq!(game, [5, 2, 0, 4, 3, 1], "objects; cluster 3's card, then its ground; cluster 1's; the sky");
+        let control = drawn(StageDesc { order: DrawOrder::StateSorted, ..lit });
+        assert_eq!(control, [0, 1, 2, 3, 4, 5], "control: pipelines in the order first reached");
+        let lit_order = |order: &[u32]| -> Vec<bool> { order.iter().filter(|&&i| i == ground || i == card).map(|&i| i == card).collect() };
+        // Where the card's alpha clips, the ground keeps its own light.
+        assert_eq!(lit_pixel(0.2, &lit_order(&game)), Some(false));
+        assert_eq!(lit_pixel(0.2, &lit_order(&control)), Some(true), "control: the card's quad over the ground");
+        // Where it passes, the card's needles draw in both orders.
+        assert_eq!(lit_pixel(0.9, &lit_order(&game)), Some(true));
+        assert_eq!(lit_pixel(0.9, &lit_order(&control)), Some(true));
     }
 }

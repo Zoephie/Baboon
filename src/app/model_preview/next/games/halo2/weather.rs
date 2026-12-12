@@ -13,8 +13,16 @@
 //!   `sub_9108A0` was not reduced): each corner's world position through the
 //!   view, its texture coordinate in every `TEXCOORDn`, its colour in
 //!   `COLOR0`. The corners are worked out on the CPU per draw from the view
-//!   (`weather_corners`) and read from a storage buffer by `vertex_index`,
-//!   as the particles' are; the mesh is a placeholder of as many indices.
+//!   (`WeatherLive::corners`) and read from a storage buffer by
+//!   `vertex_index`, as the particles' are; the mesh is a placeholder of as
+//!   many indices.
+//! - **Particles kept between frames** (`M 0x6ACD90`): the still field is
+//!   placed in the world from the first view that draws it, then each draw
+//!   advances it to the scene's clock (`constants.view.time`; standing still
+//!   with Animate off) and wraps it into the view box around that draw's
+//!   camera (`WeatherLive`). Turning the camera leaves the flakes in the
+//!   world; with time they fall. `[deviation]`: one field per material, so
+//!   two views drawing the same scene share (and re-wrap) it.
 //! - **State**: SRCALPHA / INVSRCALPHA, depth LESSEQUAL (reversed:
 //!   `GreaterEqual`), no depth write, nothing culled. The alpha test (> 0)
 //!   changes nothing under that blend with no depth write.
@@ -26,7 +34,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use blam_sim::render::render_weather_halo2::{WeatherCamera, WeatherParticle, WeatherParticleSystem, weather_corners, weather_fade};
+use blam_sim::render::render_weather_halo2::{TagWind, WeatherCamera, WeatherLive, WeatherParticle, WeatherParticleSystem, WindModel, weather_fade};
 
 use super::level::bitmap_texture;
 use super::screen::{H2ScreenStage, screen_stage};
@@ -53,10 +61,13 @@ pub const CORNER_FLOATS: usize = 9;
 pub const SPRITE_SAMPLER: SamplerState = SamplerState { address: [wgpu::AddressMode::Repeat; 3], filter: Filter::Trilinear, anisotropy: 1, border: None };
 
 /// Each drawn palette entry's weight this view (`render_weather`'s `v53`),
-/// set by the level each frame and read by the systems' draws.
+/// set by the level each frame and read by the systems' draws; and each
+/// entry's one wind (`TagWind`: the game steps the tag's wind model once a
+/// frame, then its plates and particle systems read it).
 #[derive(Default)]
 pub struct H2WeatherShared {
     weights: Mutex<HashMap<usize, f32>>,
+    winds: Mutex<HashMap<usize, TagWind>>,
 }
 
 impl H2WeatherShared {
@@ -68,6 +79,15 @@ impl H2WeatherShared {
 
     pub fn weight(&self, palette: usize) -> Option<f32> {
         self.weights.lock().unwrap_or_else(PoisonError::into_inner).get(&palette).copied()
+    }
+
+    /// Palette entry `palette`'s wind at clock `time` (`None`: no time
+    /// passes), its tag's `model` set up on the first read: stepped once
+    /// per clock value, whichever of the tag's plates and systems reads it
+    /// first.
+    pub fn wind(&self, palette: usize, model: &WindModel, time: Option<f32>) -> [f32; 3] {
+        let mut winds = self.winds.lock().unwrap_or_else(PoisonError::into_inner);
+        winds.entry(palette).or_insert_with(|| TagWind::new(model, 0x5717_0000 ^ palette as u32)).at(time)
     }
 }
 
@@ -162,6 +182,8 @@ pub struct H2WeatherMaterial {
     palette: usize,
     system: WeatherParticleSystem,
     field: Arc<[WeatherParticle]>,
+    /// The particles as the game keeps them, placed on the first draw.
+    live: Mutex<Option<WeatherLive>>,
     fade_radius: f32,
     stage: H2ScreenStage,
     vertex: ShaderStage,
@@ -203,7 +225,7 @@ impl H2WeatherMaterial {
         if textures.len() != stage.texture_slots.len() {
             return Err(format!("{}: a sprite system with no sprites bitmap", role.name()));
         }
-        Ok(Self { palette, system, field, fade_radius, stage, vertex, pass_ref, textures, shared })
+        Ok(Self { palette, system, field, live: Mutex::new(None), fade_radius, stage, vertex, pass_ref, textures, shared })
     }
 
     /// Corners its placeholder holds: six a particle.
@@ -215,11 +237,23 @@ impl H2WeatherMaterial {
         self.stage.role
     }
 
-    /// The corners one draw from `view` reads, at the entry's weight.
-    pub fn corners(&self, view: &View) -> Vec<u8> {
+    /// The live field's seed (`[deviation]`: the mass and turbulence the
+    /// still field does not keep are drawn again from it).
+    fn live_seed(&self) -> u32 {
+        0x11FE_0000 ^ ((self.palette as u32) << 8) ^ self.system.max_particles
+    }
+
+    /// The corners one draw from `view` at clock `time` reads, at the
+    /// entry's weight: the live field advanced to `time` and wrapped around
+    /// the view's camera (module doc).
+    pub fn corners(&self, view: &View, time: f32) -> Vec<u8> {
         let fade = self.shared.weight(self.palette).map_or(1.0, |weight| weather_fade(weight, self.fade_radius));
-        let corners = weather_corners(&self.system, &self.field, &weather_camera(view), fade);
-        corner_bytes(&corners, self.capacity() as usize)
+        let camera = weather_camera(view);
+        let blowing = self.shared.wind(self.palette, &self.system.wind.model, Some(time));
+        let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        let live = live.get_or_insert_with(|| WeatherLive::place(&self.system, &self.field, &camera, self.live_seed()));
+        live.advance(&self.system, time, &camera, blowing);
+        corner_bytes(&live.corners(&self.system, &camera, fade), self.capacity() as usize)
     }
 
     /// The block for one draw: `cb0` (no constants: zero) then the
@@ -251,7 +285,7 @@ impl MaterialPasses for H2WeatherMaterial {
         if entry != WEATHER_ENTRY {
             return Vec::new();
         }
-        vec![StorageData::new(Arc::from(self.corners(draw.view)))]
+        vec![StorageData::new(Arc::from(self.corners(draw.view, draw.scene.constants.view.time)))]
     }
 
     fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
@@ -282,9 +316,23 @@ pub fn weather_stage_at(frame: &mut FrameDesc, view: View, instances: Vec<u32>) 
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::app::model_preview::next::games::halo2) mod tests {
     use super::*;
     use blam_sim::render::render_weather_halo2::{WeatherCorner, WeatherKind};
+
+    /// The Halo 2 kit's folder holding its executables (`halo2_tag_test.exe`,
+    /// the DXBC scan's root): skipped without `BLAM_TEST_H2EK`, a failure
+    /// when it is set and the executable is missing (no vacuous pass).
+    pub(in crate::app::model_preview::next::games::halo2) fn kit_exe_root() -> Option<std::path::PathBuf> {
+        let root = crate::core::test_kits::h2ek_tags().parent().map(std::path::Path::to_path_buf)?;
+        let exe = root.join("halo2_tag_test.exe");
+        if exe.is_file() {
+            Some(root)
+        } else {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2EK", &exe);
+            None
+        }
+    }
 
     /// The storage holds exactly `capacity` corners, the drawn ones first;
     /// the padding is transparent (the control: a corner past the capacity
@@ -334,15 +382,97 @@ mod tests {
     /// binds one texture, the vertex colour blob none).
     #[test]
     fn kit_weather_roles_bind() {
-        let Some(root) = crate::core::test_kits::h2ek_tags().parent().map(std::path::Path::to_path_buf).filter(|root| root.join("halo2_tag_test.exe").is_file()) else {
-            eprintln!("kit_weather_roles_bind: kit skipped (no Halo 2 kit executables)");
-            return;
-        };
+        let Some(root) = kit_exe_root() else { return };
         let library = crate::core::dxbc::scan::cached(&root);
         let tinted = screen_stage(&library, Role::WeatherTinted).expect("weather.tinted");
         let plain = screen_stage(&library, Role::VertexColor).expect("shared.vertex_color");
         eprintln!("NOTE weather.tinted slots {:?} rows {}; vertex colour slots {:?}", tinted.texture_slots, tinted.rows, plain.texture_slots);
         assert_eq!(tinted.texture_slots.len(), 1);
         assert!(plain.texture_slots.is_empty());
+    }
+
+    /// One palette entry, one wind: two of its systems (or plates) reading
+    /// it in a frame get the same wind, stepped once (the control: the old
+    /// per-copy stepping, each its own state and generator, diverges); a
+    /// clock standing still reads it again unchanged.
+    #[test]
+    fn a_tags_systems_share_its_wind() {
+        use blam_sim::render::render_weather_halo2::{WeatherRandom, WindState};
+        let model = WindModel { primary: [0.0, 180.0, 10.0], primary_rate: 1.0, primary_min_strength: 1.0, gust: [10.0; 3], gust_direction_rate: 1.0, gust_strength_rate: 1.0, gust_cone_angle: 0.5 };
+        let shared = H2WeatherShared::default();
+        let mut seen = Vec::new();
+        for k in 0..10 {
+            let t = Some(k as f32 / 30.0);
+            let system = shared.wind(2, &model, t);
+            let plate = shared.wind(2, &model, t);
+            assert_eq!(system, plate, "frame {k}");
+            seen.push(system);
+        }
+        assert!(seen.windows(2).any(|w| w[0] != w[1]));
+        assert_eq!(shared.wind(2, &model, None), seen[9]);
+        let (mut ra, mut rb) = (WeatherRandom(1), WeatherRandom(2));
+        let (mut a, mut b) = (WindState::new(&model, &mut ra), WindState::new(&model, &mut rb));
+        assert!((0..10).any(|_| a.step(1.0 / 30.0, &mut ra) != b.step(1.0 / 30.0, &mut rb)), "the control: per-copy winds diverge");
+    }
+
+    /// The material keeps its field between draws (`M 0x6ACD90`): turned
+    /// with the clock standing, the flakes stay in the world, so their
+    /// corners move on the screen; the control, the still corners rebuilt
+    /// from the turned camera, sit where they did on the screen. With time
+    /// they fall.
+    #[test]
+    fn kit_weather_flakes_stay_in_the_world() {
+        use blam_sim::render::render_weather_halo2::{WeatherKind, WeatherWind, weather_corners, weather_field, weather_world_to_camera};
+        let Some(root) = kit_exe_root() else { return };
+        let library = crate::core::dxbc::scan::cached(&root);
+        let source = TagSource::LooseFolder { root: crate::core::test_kits::h2ek_tags(), game: Some(blam_tags::game::GameId::Halo2), definitions_root: crate::core::bundled::locate_definitions_root() };
+        // 06a's snow_light, as the tag reads (its kit test in blam-sim).
+        let wind = WeatherWind { turbulence_scale: [1.0, 1.0, 0.0], turbulence_rate: 1.0, gravity: 9.8, ..WeatherWind::default() };
+        let system = WeatherParticleSystem {
+            sprites: Some(blam_sim::tag_files::TagRef { group: "bitmap".to_owned(), path: "scenarios\\bitmaps\\solo\\sentinelhq\\snow_flake_dark".to_owned() }),
+            view_box: [5.0; 3],
+            max_velocity: 0.9,
+            mass: (0.5, 1.0),
+            size: (0.01, 0.02),
+            max_particles: 256,
+            kind: WeatherKind::Snow,
+            wind,
+            ..WeatherParticleSystem::default()
+        };
+        let weather = blam_sim::render::render_weather_halo2::WeatherSystem { turbulence_scale: wind.turbulence_scale, turbulence_rate: 1.0, gravity: 9.8, ..Default::default() };
+        let field: Arc<[WeatherParticle]> = Arc::from(weather_field(&weather, &system, 5));
+        let material = H2WeatherMaterial::new(&library, &source, 0, system.clone(), Arc::clone(&field), 3.0, Arc::default()).expect("snow material");
+        let positions = |bytes: &[u8]| -> Vec<[f32; 3]> {
+            let float = |i: usize| f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
+            // Each sprite's centre: the mean of its six corners (they face
+            // the camera, so the corners themselves turn with it).
+            (0..bytes.len() / (CORNER_FLOATS * 4))
+                .step_by(6)
+                .map(|c| std::array::from_fn(|k| (0..6).map(|n| float((c + n) * CORNER_FLOATS + k)).sum::<f32>() / 6.0))
+                .collect()
+        };
+        let mut free = crate::app::model_preview::next::camera::FreeCamera::default();
+        let first = free.view([640, 480]);
+        let before = positions(&material.corners(&first, 2.0));
+        free.yaw += 0.3;
+        let turned = free.view([640, 480]);
+        let after = positions(&material.corners(&turned, 2.0));
+        let same = |a: &[f32; 3], b: &[f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-4);
+        let kept = before.iter().zip(&after).filter(|(a, b)| same(a, b)).count();
+        eprintln!("NOTE turned 0.3 rad: {kept} of {} sprites kept their world place", before.len());
+        assert!(kept > before.len() / 2, "the flakes stay in the world: {kept}");
+        // On the screen they moved: a kept corner's camera-space x changed.
+        let (a, _) = before.iter().zip(&after).find(|(a, b)| same(a, b)).expect("one kept");
+        let (c0, c1) = (weather_world_to_camera(&weather_camera(&first), *a), weather_world_to_camera(&weather_camera(&turned), *a));
+        assert!((c0[0] - c1[0]).abs() > 0.05, "{c0:?} → {c1:?}");
+        // The control: the old still corners are screen-locked.
+        let still = |view: &View| weather_corners(&system, &field, &weather_camera(view), 1.0);
+        let (s0, s1) = (still(&first)[0].position, still(&turned)[0].position);
+        let (k0, k1) = (weather_world_to_camera(&weather_camera(&first), s0), weather_world_to_camera(&weather_camera(&turned), s1));
+        assert!((0..3).all(|i| (k0[i] - k1[i]).abs() < 1e-3), "screen-locked: {k0:?} {k1:?}");
+        // Time: a quarter second on, most flakes are lower (or wrapped).
+        let later = positions(&material.corners(&turned, 2.25));
+        let lower = after.iter().zip(&later).filter(|(a, b)| b[2] < a[2]).count();
+        assert!(lower > after.len() / 2, "they fall: {lower} of {}", after.len());
     }
 }

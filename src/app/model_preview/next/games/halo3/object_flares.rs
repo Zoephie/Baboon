@@ -455,7 +455,7 @@ impl Halo3ObjectFlares {
             scene.materials.push(MaterialEntry { passes: material });
             let start = indices.len() as u32;
             indices.extend(0..6u32);
-            parts.push(MeshPart { index_start: start, index_count: 6, material: id, kind: PartKind::Transparent, sort: Some(SortPoint { position: [0.0; 3] }) });
+            parts.push(MeshPart { index_start: start, index_count: 6, material: id, kind: PartKind::Transparent, sort: Some(SortPoint { position: [0.0; 3], farther: 0.0 }) });
         }
         let reach = 1.0e5;
         scene.meshes.push(MeshEntry {

@@ -46,6 +46,9 @@ pub(super) fn with_nested_effects(
     mut effects: Vec<ObjectEffect>,
 ) -> Vec<ObjectEffect> {
     let effect_group = u32::from_be_bytes(*b"effe");
+    if !reader.rules().effect_parts_play_effects {
+        return effects;
+    }
     let mut level = 0..effects.len();
     for _ in 0..MOST_NESTING {
         let mut nested = Vec::new();

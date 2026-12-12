@@ -779,12 +779,12 @@ pub struct RigTargets {
 }
 
 impl RigTargets {
-    /// The Halo 3 level frame's (`level_frame::halo3_frame`: its seven own
-    /// targets, `SCENE_COPY` the last).
+    /// The Halo 3 level frame's (`level_frame::halo3_frame`: its eight own
+    /// targets, `EXPOSURE_TARGET` the last).
     pub fn halo3() -> Self {
-        use super::level_frame::{ALBEDO_TARGET, DARK_TARGET, NORMAL_TARGET, SCENE_COPY};
+        use super::level_frame::{ALBEDO_TARGET, DARK_TARGET, EXPOSURE_TARGET, NORMAL_TARGET};
         Self {
-            base: SCENE_COPY.index() - TargetRef::Frame(0).index() + 1,
+            base: EXPOSURE_TARGET.index() - TargetRef::Frame(0).index() + 1,
             depth: TargetRef::Depth,
             albedo: Some(ALBEDO_TARGET),
             normal: Some(NORMAL_TARGET),
@@ -1337,6 +1337,7 @@ mod tests {
                 cubemap: None,
                 fade: FadeRange::default(),
                 instance: Some(0),
+                pose: None,
             }],
             definitions: vec![Halo3ObjectDefinition { reduce_to_l1, ..Default::default() }],
             lights: vec![light],
@@ -1524,6 +1525,7 @@ mod tests {
                     geometry,
                     cinematic_only: false,
                     tint: None,
+                    effect: None,
                 }],
                 ..Default::default()
             }

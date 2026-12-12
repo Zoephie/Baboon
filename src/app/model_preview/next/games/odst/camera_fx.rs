@@ -109,7 +109,7 @@ mod tests {
 
     fn layer(stops: f32, bloom_point: f32) -> CameraFxLayer {
         let mut l = CameraFxLayer::engine_defaults();
-        l.exposure = Param::new(false, Exposure { auto: false, stops, min: -6.0, max: 6.0, brightness: 0.0 });
+        l.exposure = Param::new(false, Exposure { auto: false, stops, min: -6.0, max: 6.0, brightness: 0.0, blend_speed: 0.05, delay: 0.5 });
         l.bloom_point = Param::new(false, bloom_point);
         l
     }

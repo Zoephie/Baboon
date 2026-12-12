@@ -105,6 +105,9 @@ pub struct ReachScreenLight {
     pub power: f32,
     /// A spot's frustum: `tan` of the half angle and the aspect on `up`.
     pub frustum: Option<[f32; 2]>,
+    /// A cheap light's `closeup fading distance` (RH-FX; 0: none): out
+    /// within it of the eye, full past twice it.
+    pub near_fading: f32,
 }
 
 /// What the level's `stli` lights were, by what they do.
@@ -148,7 +151,16 @@ pub fn light_frustum(shape: GenericLightShape, bungie: BungieLightType, aspect: 
 
 /// The light's fade for an eye at `eye`, `None` past its fade out distance.
 pub fn light_fade(light: &ReachScreenLight, eye: [f32; 3]) -> Option<f32> {
-    instance_fade(light.position, eye, light.fade_out, light.fade_start)
+    let fade = instance_fade(light.position, eye, light.fade_out, light.fade_start)?;
+    if light.near_fading <= 0.0 {
+        return Some(fade);
+    }
+    // The effects' cheap lights (reach_tag_test 0x140372B60, its `gldf`
+    // branch): `max(distance / closeup − 1, 0)` held to 1, and a light at
+    // 1e-4 or less is not added.
+    let d = (0..3).map(|i| (light.position[i] - eye[i]).powi(2)).sum::<f32>().sqrt();
+    let near = (d / light.near_fading - 1.0).clamp(0.0, 1.0);
+    (near > 0.000_1).then_some(fade * near)
 }
 
 /// An `stli` instance's fade by its `fade start` / `fade out` distances
@@ -216,6 +228,7 @@ fn screen_light(light: &MaxLight, info: &blam_sim::structures::structure_lightin
         attenuation: [far.upper, if span > 0.0 { 1.0 / span } else { 1.0e4 }, cutoff, ratio],
         power,
         frustum: (definition.light_type == GenericLightType::Spot).then(|| light_frustum(definition.shape, instance.bungie_light_type, definition.aspect, definition.hotspot_cutoff_size)),
+        near_fading: 0.0,
     })
 }
 
@@ -898,6 +911,7 @@ mod tests {
             attenuation: [10.0, 0.1, -2.0, 1.0],
             power: 1.0,
             frustum: None,
+            near_fading: 0.0,
         }
     }
 

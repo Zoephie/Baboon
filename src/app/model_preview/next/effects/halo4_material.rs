@@ -117,7 +117,8 @@ pub const STATE_WORDS: usize = 20;
 const DEFAULT_LIGHTING: [[f32; 3]; 4] = [[0.0, 0.0, 1.0], [0.413_803, 0.381_972, 0.381_972], [1.177_747, 1.145_916, 1.145_916], [0.5, 0.48, 0.48]];
 
 /// The system postprocess's far fade when the tag has none (the GL
-/// preview's `NO_FAR_FADE`).
+/// preview's `NO_FAR_FADE`, which it draws every system with).
+#[cfg(test)]
 const NO_FAR_FADE: [f32; 2] = [1e-4, 10_000.0];
 
 // ---------------------------------------------------------------- the mesh
@@ -414,6 +415,9 @@ struct EffectMap {
     texels: ImageTexels,
     mips: Option<Arc<[Image]>>,
     array: bool,
+    /// The image the key names by address, held so the address stays its
+    /// own (an array's layers are its frames, not this image).
+    _keyed: Arc<Image>,
 }
 
 impl EffectMap {
@@ -532,7 +536,7 @@ pub(in crate::app::model_preview) fn bound_texture(textures: &[Gen3Texture], nam
         return fallback(kind);
     }
     let layers = if array && !texture.frames.is_empty() { texture.frames.clone() } else { vec![Arc::clone(&texture.image)] };
-    let made = EffectMap { layers, texels: texture.texels, mips: texture.mips.clone(), array };
+    let made = EffectMap { layers, texels: texture.texels, mips: texture.mips.clone(), array, _keyed: Arc::clone(&texture.image) };
     if !made.uploads() {
         return fallback(kind);
     }
@@ -627,7 +631,7 @@ impl ParticleConstants {
 /// `vsRenderState`'s members in `SetMaterialRenderState`'s order, by full
 /// name (the GL preview's `each_render_state_member`), and a model's
 /// `vsMeshVariantList`.
-pub(in crate::app::model_preview) fn render_state_members(render: &ParticleConstants, draw: &H4EmitterDraw, time: f32, vertex_count: u32) -> Vec<(String, Vec<f32>)> {
+pub(in crate::app::model_preview) fn render_state_members(render: &ParticleConstants, draw: &H4EmitterDraw, far_fade: [f32; 2], time: f32, vertex_count: u32) -> Vec<(String, Vec<f32>)> {
     let [main, appearance, animation] = render.flags.map(|flags| flags as f32);
     let [near_range, near_cutoff] = draw.near;
     let [edge_range, edge_cutoff] = render.edge_fade;
@@ -643,7 +647,9 @@ pub(in crate::app::model_preview) fn render_state_members(render: &ParticleConst
         ("vsRenderState.billboardType".to_owned(), vec![render.billboard as f32]),
         ("vsRenderState.vertexCount".to_owned(), vec![vertex_count as f32]),
         ("vsRenderState.fade.nearRange_nearCutoff_edgeRange_edgeCutoff".to_owned(), vec![near_range.max(1e-4), near_cutoff, edge_range, edge_cutoff]),
-        ("vsRenderState.fade.farRange_farCutoff".to_owned(), NO_FAR_FADE.to_vec()),
+        // The system's own (`far_fade`), as `SetMaterialRenderState` (X
+        // 0x83AD5618) sets it from the postprocessed system.
+        ("vsRenderState.fade.farRange_farCutoff".to_owned(), far_fade.to_vec()),
     ];
     for (register, value) in custom_vert_registers(&render.custom_verts).iter().enumerate() {
         members.push((format!("vsRenderState.customVerts[{}].customVertex{}", register / 2, register % 2), value.to_vec()));
@@ -760,11 +766,25 @@ pub(in crate::app::model_preview) fn object_effect_value(name: &str, values: &H4
     shared_value(name, &DrawValues { values, functions, baked, mode, depth_fade: true, level: None })
 }
 
+/// [`object_effect_value`] in a level: the level's engine globals (the
+/// exposures first) for `view` before the preview's (RH-FX's level light
+/// volumes and tracers, `games::halo4::level_strips`).
+pub(in crate::app::model_preview) fn level_effect_value(
+    name: &str,
+    values: &H4ObjectValues,
+    functions: &Gen3Values,
+    baked: &Gen3Values,
+    mode: MaterialAlphaBlendMode,
+    level: (&dyn H4LevelGlobals, &View),
+) -> Option<Gen3Value> {
+    shared_value(name, &DrawValues { values, functions, baked, mode, depth_fade: true, level: Some(level) })
+}
+
 /// `block` as `draw_h4_particles` fills it for one emitter's draw.
-fn block_bytes(block: &UniformBlock, render: &ParticleConstants, draw: &H4EmitterDraw, values: &DrawValues<'_>) -> Vec<u8> {
+fn block_bytes(block: &UniformBlock, render: &ParticleConstants, draw: &H4EmitterDraw, far_fade: [f32; 2], values: &DrawValues<'_>) -> Vec<u8> {
     let mut bytes = vec![0u8; block.size as usize];
     let vertex_count = render.vertex_count();
-    let own: HashMap<String, Vec<f32>> = render_state_members(render, draw, values.values.time, vertex_count).into_iter().collect();
+    let own: HashMap<String, Vec<f32>> = render_state_members(render, draw, far_fade, values.values.time, vertex_count).into_iter().collect();
     for member in &block.members {
         let name = member.name.as_str();
         if let Some(value) = own.get(name) {
@@ -853,6 +873,10 @@ fn emitter_draws(set: &mut ParticleSet, frame: &ViewFrame) -> Vec<Vec<Arc<H4Emit
 
 struct FeedState {
     view: Option<View>,
+    /// The set's time the draws were built at: the live level clock runs
+    /// the set (`SetFeed::advance_to`) without a new view, and a draw kept
+    /// across that would move only when the camera does.
+    time: f32,
     /// Per system, per slot: the emitter's draw and its padded states.
     draws: Vec<Vec<(Arc<H4EmitterDraw>, StorageData)>>,
     /// Particles past their slot's capacity at the last view.
@@ -870,7 +894,8 @@ pub struct H4Feed {
 
 impl H4Feed {
     fn refresh(&self, state: &mut FeedState, view: &View) {
-        if state.view.as_ref() == Some(view) {
+        let time = self.set.with_set(|set| set.time());
+        if state.view.as_ref() == Some(view) && state.time == time {
             return;
         }
         let frame = view_frame_of(view);
@@ -894,6 +919,7 @@ impl H4Feed {
             .collect();
         state.dropped = dropped;
         state.view = Some(*view);
+        state.time = time;
     }
 
     /// System `system`'s slot `slot` for `view`: its draw (none where the
@@ -955,6 +981,8 @@ pub struct H4ParticleMaterial {
     object: u8,
     sort_layer: SortLayer,
     sort_offset: f32,
+    /// The system's far fade (`ParticleSystem::far_fade`).
+    far_fade: [f32; 2],
     /// The object view's values; `None` in a level, which reads the draw's
     /// view.
     values: Mutex<Option<Arc<H4ObjectValues>>>,
@@ -1048,7 +1076,7 @@ impl MaterialPasses for H4ParticleMaterial {
             depth_fade: self.shared.depth_fade,
             level: level.as_deref().map(|globals| (globals, draw.view)),
         };
-        block_bytes(block, &self.shared.constants, emitter, &values)
+        block_bytes(block, &self.shared.constants, emitter, self.far_fade, &values)
     }
 
     /// The pass's storage buffers in its interface's order: the states, the
@@ -1121,7 +1149,7 @@ fn slot_mesh(capacity: u32, vertex_count: u32, model: bool, material: MaterialId
     MeshDesc {
         layout: particle_layout(),
         vertices: Arc::from(vec![0u8; (capacity * vertex_count) as usize * 4]),
-        parts: vec![MeshPart { index_start: 0, index_count: indices.len() as u32, material, kind: PartKind::Transparent, sort: Some(SortPoint { position: sort }) }],
+        parts: vec![MeshPart { index_start: 0, index_count: indices.len() as u32, material, kind: PartKind::Transparent, sort: Some(SortPoint { position: sort, farther: 0.0 }) }],
         indices: Arc::from(indices),
         streams: Vec::new(),
         bounds,
@@ -1219,7 +1247,7 @@ impl H4ParticleParts {
                 (set.systems().to_vec(), set.looks(), most, load, places, origin)
             });
             let capacity: Vec<Vec<u32>> = most.iter().map(|slots| slots.iter().map(|&count| if count == 0 { 0 } else { (count * 2) as u32 }).collect()).collect();
-            let feed = Arc::new(H4Feed { set: Arc::clone(set_feed), capacity: capacity.clone(), state: Mutex::new(FeedState { view: None, draws: Vec::new(), dropped: 0 }) });
+            let feed = Arc::new(H4Feed { set: Arc::clone(set_feed), capacity: capacity.clone(), state: Mutex::new(FeedState { view: None, time: f32::NAN, draws: Vec::new(), dropped: 0 }) });
             let mut own_instances = Vec::new();
             for (index, system) in systems.iter().enumerate() {
                 let Some(material) = system.look.material.as_ref() else { continue };
@@ -1270,6 +1298,7 @@ impl H4ParticleParts {
                         object: system.object,
                         sort_layer,
                         sort_offset: offset,
+                        far_fade: system.far_fade,
                         values: Mutex::new(None),
                         level: Mutex::new(None),
                     });
@@ -1324,6 +1353,57 @@ mod tests {
     use super::*;
     use crate::app::model_preview::next::camera::FreeCamera;
     use blam_tags::math::RealPoint3d;
+
+    /// With the Halo 4 kit: z11_valhalla's waterfall (`main_falls` at its
+    /// `structure_meta` marker) drawn from one unmoving view follows the
+    /// level clock. Run the set on (`SetFeed::advance_to`, as
+    /// `debug_frame::advance_level` does each live frame) and the same view
+    /// gets newly built states (the reported waterfall moved only with the
+    /// camera: the draws were kept per view). The control: asked again
+    /// without running, the view keeps the very same draw.
+    #[test]
+    fn a_still_view_follows_the_level_clock() {
+        use crate::app::model_preview::next::effects::systems::STILL_TIME;
+        use crate::app::model_preview::next::games::halo4::effects::FlagEffectReader;
+        use blam_sim::scenario::scenario_level_assembly_halo4::Halo4AttachedAtFlag;
+        use blam_sim::scenario::structure_meta_halo4::quaternion_to_euler;
+        use blam_sim::tag_files::TagRef;
+        use blam_tags::math::RealQuaternion;
+        use crate::core::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo4);
+        let file = tags.join("levels/firefight/ff92_valhalla/fx/waterfall/main_falls.effect");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H4EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let source = crate::core::source::TagSource::LooseFolder { root: tags, game: Some(GameId::Halo4), definitions_root: definitions.clone() };
+        let facing = quaternion_to_euler(RealQuaternion { i: -0.61626303, j: 0.35773712, k: 0.6910157, w: 0.12141341 });
+        let flag = Halo4AttachedAtFlag {
+            bsp: 0,
+            position: [170.44547, 114.713806, 23.97546],
+            facing: [facing.yaw, facing.pitch, facing.roll],
+            tag: TagRef { group: "effect".to_owned(), path: "levels\\firefight\\ff92_valhalla\\fx\\waterfall\\main_falls".to_owned() },
+        };
+        let set = FlagEffectReader::new(&source, &definitions, GameId::Halo4).set(&flag, 0).expect("main_falls reads");
+        let system = (0..set.len()).find(|&k| set.own_material(k)).expect("an own-material system");
+        let systems = set.len();
+        let set_feed = Arc::new(SetFeed::new(set));
+        let feed = H4Feed { set: Arc::clone(&set_feed), capacity: vec![vec![1 << 16; 8]; systems], state: Mutex::new(FeedState { view: None, time: f32::NAN, draws: Vec::new(), dropped: 0 }) };
+        let eye = [165.93, 103.55, 15.37];
+        let camera = FreeCamera { position: RealPoint3d { x: eye[0], y: eye[1], z: eye[2] }, yaw: 1.19, pitch: 0.05, fov_y: 1.2, speed: 1.0 };
+        let view = camera.view([640, 360]);
+        let (first, _) = feed.slot(system, 0, &view);
+        let first = first.expect("a live emitter at the still");
+        assert!(!first.states.is_empty(), "particles in flight");
+        let (again, _) = feed.slot(system, 0, &view);
+        assert!(Arc::ptr_eq(&first, &again.expect("still live")), "the control: an unmoved clock keeps the view's draw");
+        set_feed.advance_to(STILL_TIME + 0.5, eye);
+        let (later, _) = feed.slot(system, 0, &view);
+        let later = later.expect("still live half a second on");
+        assert!(!Arc::ptr_eq(&first, &later), "the same view kept the draw across the clock");
+        assert_ne!(first.states, later.states, "the particles moved with the clock");
+    }
 
     /// Every index of a billboard list finds its own particle, and the
     /// strip's corners in the strip's order (0, 1, 3, 2 after the corner
@@ -1504,7 +1584,7 @@ mod tests {
         let functions = Gen3Values::new();
         let baked = Gen3Values::new();
         let shared = DrawValues { values: &values, functions: &functions, baked: &baked, mode: MaterialAlphaBlendMode::AlphaBlend, depth_fade: true, level: None };
-        let bytes = block_bytes(&block, &test_constants(), &draw, &shared);
+        let bytes = block_bytes(&block, &test_constants(), &draw, NO_FAR_FADE, &shared);
         assert_eq!([float(&bytes, 0), float(&bytes, 4), float(&bytes, 8), float(&bytes, 12)], [1.0, 4.0, 7.0, 10.0], "row 0: each axis's x and the position's");
         assert_eq!(float(&bytes, 32 + 12), 12.0);
         assert_eq!(float(&bytes, 48), 4.0, "a billboard's four vertices");
@@ -1593,15 +1673,37 @@ mod tests {
         variants[1] = [0.0, 77.0, 0.0, 0.0];
         model.model = Some(ModelConstants { vertex_count: 78, variants, position: [[1.0; 4], [0.0; 4]], texcoord: [1.0, 1.0, 0.0, 0.0] });
         assert_eq!(model.vertex_count(), 78);
-        let members: HashMap<String, Vec<f32>> = render_state_members(&model, &draw, 2.0, 78).into_iter().collect();
+        let members: HashMap<String, Vec<f32>> = render_state_members(&model, &draw, NO_FAR_FADE, 2.0, 78).into_iter().collect();
         assert_eq!(members["vsMeshVariantList.m_meshVariantList_count_maxSize"], vec![1.0, 78.0]);
         assert_eq!(members["vsMeshVariantList.m_meshVariants[0].m_data"], vec![0.0, 77.0, 0.0, 0.0]);
         assert!(members.contains_key("vsMeshVariantList.m_meshVariants[14].m_data"));
         assert_eq!(members["vsRenderState.vertexCount"], vec![78.0]);
         assert_eq!(members["vsRenderState.gameTime"], vec![2.0]);
-        let billboard: HashMap<String, Vec<f32>> = render_state_members(&test_constants(), &draw, 2.0, 4).into_iter().collect();
+        let billboard: HashMap<String, Vec<f32>> = render_state_members(&test_constants(), &draw, NO_FAR_FADE, 2.0, 4).into_iter().collect();
         assert!(!billboard.keys().any(|name| name.starts_with("vsMeshVariantList")));
         assert_eq!(billboard.len(), 9 + 10, "nine members and ten custom-vertex registers");
+    }
+
+    /// A system's far fade reaches the block as the postprocess leaves it
+    /// (`postprocess_block_proc`, X 0x83825B20, then `SetMaterialRenderState`):
+    /// the launch pad beams' 25/40 stand; a cutoff of 0 is 10000 (no fade)
+    /// and a range of 0 rises to 1e-4. The control: the GL preview's fixed
+    /// `NO_FAR_FADE` is what an unset system gets, not what a set one gets.
+    #[test]
+    fn a_systems_far_fade_reaches_its_block() {
+        use crate::app::model_preview::particles::far_fade;
+        let draw = H4EmitterDraw { to_world: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0; 3]], states: Vec::new(), near: [1.0, 0.0], black_or_white: false };
+        let beams = far_fade(25.0, 40.0);
+        assert_eq!(beams, [25.0, 40.0]);
+        let members: HashMap<String, Vec<f32>> = render_state_members(&test_constants(), &draw, beams, 0.0, 4).into_iter().collect();
+        assert_eq!(members["vsRenderState.fade.farRange_farCutoff"], vec![25.0, 40.0]);
+        assert_eq!(far_fade(0.0, 0.0), [0.000_099_999_997, 10_000.0]);
+        assert_eq!(far_fade(0.0, 0.0), NO_FAR_FADE, "the control: an unset system is the GL preview's constant");
+        assert_ne!(beams, NO_FAR_FADE, "the control: a set system is not");
+        // `saturate((cutoff − depth) / range)` at 20 and 50 units.
+        let alpha = |[range, cutoff]: [f32; 2], depth: f32| ((cutoff - depth) / range).clamp(0.0, 1.0);
+        assert!((alpha(beams, 20.0) - 0.8).abs() < 1e-6 && alpha(beams, 50.0) == 0.0);
+        assert_eq!(alpha(NO_FAR_FADE, 50.0), 1.0);
     }
 
     /// Two systems at one place sort by their biases as the engine sorts
@@ -1694,7 +1796,7 @@ mod tests {
                 if model {
                     constants.model = Some(ModelConstants { vertex_count: 4, variants: vec![[0.0; 4]; 16], position: [[1.0; 4], [0.0; 4]], texcoord: [1.0, 1.0, 0.0, 0.0] });
                 }
-                for (member, _) in render_state_members(&constants, &draw, 0.0, 4) {
+                for (member, _) in render_state_members(&constants, &draw, NO_FAR_FADE, 0.0, 4) {
                     if find(&member).is_none() {
                         failures.push(format!("{name} model {model}: the GL preview sets {member}, which the block has not"));
                     }
@@ -2093,6 +2195,7 @@ mod gate {
                     object: old.object,
                     sort_layer: old.sort_layer,
                     sort_offset: offsets[offsets.len() - 1 - at],
+                    far_fade: old.far_fade,
                     values: Mutex::new(old.values.lock().unwrap_or_else(PoisonError::into_inner).clone()),
                     level: Mutex::new(None),
                 };

@@ -76,6 +76,27 @@ pub(in crate::app::model_preview) fn part_runs_by(
         && !part_disabled(part)
 }
 
+/// [`part_runs_by`] without the `disabled for debugging` scrub: what the
+/// game's run checks before it draws for a part or system
+/// (`effect_allowed_by_environment`, the disposition and camera mode), which
+/// Halo 3's still do for a disabled one (`event_create_particle_systems`
+/// draws its seed before `c_particle_system::create` refuses it).
+pub(super) fn allowed_by(part: TagStruct<'_>, environment: &str, violence: &str) -> bool {
+    let named = |path: &str| match part.field_path(path).and_then(|field| field.value()) {
+        Some(
+            TagFieldData::CharEnum { name, .. }
+            | TagFieldData::ShortEnum { name, .. }
+            | TagFieldData::LongEnum { name, .. },
+        ) => name.map_or_else(String::new, |name| {
+            blam_tags::option_display_name(&name).into_owned()
+        }),
+        _ => String::new(),
+    };
+    matches!(named(environment).as_str(), "" | ANYWHERE | AIR)
+        && named(violence) != ONLY_NONVIOLENT
+        && named("camera mode") != ONLY_FIRST_PERSON
+}
+
 /// `disabled for debugging`, which the cache build's `s_effect_scrubber::scrub`
 /// drops.
 pub(super) fn part_disabled(part: TagStruct<'_>) -> bool {
@@ -140,12 +161,17 @@ pub(in crate::app::model_preview) fn for_each_attached_effect(
             continue;
         };
         let root = effect.root();
-        let baked = reader.rules().particles.bakes_event_durations;
+        let rules = reader.rules().particles;
+        let baked = rules.bakes_event_durations;
+        let mut times = object_effect.times_of(root, baked);
+        if rules.rolls_event_times {
+            times = times.rolled(root, super::times::effect_seed(root, &object_effect.path), baked);
+        }
         visit(&OpenEffect {
             effect: &object_effect,
             root,
             locations: elements(root, "locations"),
-            times: Arc::new(object_effect.times_of(root, baked)),
+            times: Arc::new(times),
             world_oriented: ObjectEffect::world_oriented(root),
         });
     }

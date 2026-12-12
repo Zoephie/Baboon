@@ -71,6 +71,80 @@ impl H2Prt {
         }
         cluster_constants(&self.basis, &coefficients)
     }
+
+    /// The constants of every cluster under lighting already in SH (F16
+    /// H2-MAT, the level's probes): `prt_project_cluster_basis` of the
+    /// coefficients as given, nothing added.
+    #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
+    pub(crate) fn clusters_from_sh(&self, sh: &[[f32; SH_COEFFICIENTS]; 3]) -> Vec<[f32; 4]> {
+        cluster_constants(&self.basis, sh)
+    }
+}
+
+/// Order-3 SH lighting (red, green, blue) rotated into a model's frame:
+/// the coefficients of `d ↦ L(rotation · d)`, `rotation` taking the model's
+/// axes to the world's (rows of the 3×3). `prt_build_cluster_constants` (M
+/// `0x6CB6E0`) rotates each probe sample by its node's inverse
+/// (`sub_63BC40` on `sub_4B9050`'s inverse) before projecting the basis.
+/// Each band rotates within itself, so its coefficients are solved from the
+/// band's values at fixed directions (least squares over more directions
+/// than the band has coefficients: exact for a rotation).
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
+pub(crate) fn sh_rotate(sh: &[[f32; SH_COEFFICIENTS]; 3], rotation: [[f32; 3]; 3]) -> [[f32; SH_COEFFICIENTS]; 3] {
+    const DIRECTIONS: [[f32; 3]; 12] = [
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.6, 0.8, 0.0],
+        [0.0, 0.6, 0.8],
+        [0.8, 0.0, 0.6],
+        [0.48, 0.6, 0.64],
+        [-0.48, 0.6, 0.64],
+        [0.48, -0.6, 0.64],
+        [0.64, 0.48, -0.6],
+        [-0.6, -0.64, 0.48],
+        [0.36, -0.48, -0.8],
+    ];
+    let turn = |d: [f32; 3]| -> [f32; 3] { std::array::from_fn(|r| rotation[r][0] * d[0] + rotation[r][1] * d[1] + rotation[r][2] * d[2]) };
+    let mut out = *sh;
+    for band in [1..4usize, 4..9] {
+        let n = band.len();
+        // Normal equations: (AᵀA) x = Aᵀ b, per channel, A[k][j] = Y_j(n_k),
+        // b[k] = Σ_j c_j Y_j(R n_k).
+        let a: Vec<Vec<f64>> = DIRECTIONS.iter().map(|d| sh_evaluate(*d)[band.clone()].iter().map(|v| f64::from(*v)).collect()).collect();
+        let turned: Vec<[f32; SH_COEFFICIENTS]> = DIRECTIONS.iter().map(|d| sh_evaluate(turn(*d))).collect();
+        for (channel, coefficients) in sh.iter().enumerate() {
+            let b: Vec<f64> = turned.iter().map(|y| band.clone().map(|j| f64::from(coefficients[j] * y[j])).sum()).collect();
+            let mut m = vec![vec![0.0f64; n + 1]; n];
+            for row in 0..n {
+                for col in 0..n {
+                    m[row][col] = a.iter().map(|r| r[row] * r[col]).sum();
+                }
+                m[row][n] = a.iter().zip(&b).map(|(r, b)| r[row] * b).sum();
+            }
+            // Gaussian elimination with partial pivoting.
+            for col in 0..n {
+                let pivot = (col..n).max_by(|&x, &y| m[x][col].abs().total_cmp(&m[y][col].abs())).unwrap_or(col);
+                m.swap(col, pivot);
+                let p = m[col][col];
+                if p.abs() < 1e-12 {
+                    continue;
+                }
+                for row in 0..n {
+                    if row != col {
+                        let f = m[row][col] / p;
+                        for k in col..=n {
+                            m[row][k] -= f * m[col][k];
+                        }
+                    }
+                }
+            }
+            for (i, j) in band.clone().enumerate() {
+                out[channel][j] = if m[i][i].abs() < 1e-12 { 0.0 } else { (m[i][n] / m[i][i]) as f32 };
+            }
+        }
+    }
+    out
 }
 
 /// One light of what stands in for a level's light probes.
@@ -403,6 +477,40 @@ impl VertexStream for H2PrtStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// F16 H2-MAT: SH lighting rotated into a model's frame is the light
+    /// seen from that frame: a directional light along `d` in the world
+    /// reads as one along `Rᵀ d` in a model turned by `R`; the control, the
+    /// identity, leaves the coefficients as they are.
+    #[test]
+    fn rotating_sh_lighting_turns_its_light_into_the_model_frame() {
+        let light = |direction| H2PrtLight { direction, color: [1.0, 0.5, 0.25] };
+        let world = sh_project(&[light([0.6, 0.0, 0.8])]);
+        let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let same = sh_rotate(&world, identity);
+        for (a, b) in same.as_flattened().iter().zip(world.as_flattened()) {
+            assert!((a - b).abs() < 1e-4, "identity: {a} vs {b}");
+        }
+        // A 90° yaw (model x along world y) and a tilt about x.
+        let (s, c) = (0.3f32.sin(), 0.3f32.cos());
+        let yaw = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        let tilt = [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]];
+        let mul = |a: [[f32; 3]; 3], b: [[f32; 3]; 3]| -> [[f32; 3]; 3] { std::array::from_fn(|r| std::array::from_fn(|k| (0..3).map(|j| a[r][j] * b[j][k]).sum())) };
+        for rotation in [yaw, tilt, mul(yaw, tilt)] {
+            let d = [0.6, 0.0, 0.8];
+            let local_direction: [f32; 3] = std::array::from_fn(|k| (0..3).map(|r| rotation[r][k] * d[r]).sum());
+            let expected = sh_project(&[light(local_direction)]);
+            let got = sh_rotate(&world, rotation);
+            for (a, b) in got.as_flattened().iter().zip(expected.as_flattened()) {
+                assert!((a - b).abs() < 1e-3, "rotated: {a} vs {b}");
+            }
+        }
+        // And the projection of a cluster follows the rotated light.
+        let mut basis = vec![0.0; CLUSTER_VECTOR * (PCA_VECTORS + 1)];
+        basis[3] = 1.0;
+        let prt = H2Prt { basis, ..H2Prt::default() };
+        assert!((prt.clusters_from_sh(&world)[0][0] - world[0][3]).abs() < 1e-6);
+    }
 
     #[test]
     fn evaluation_matches_the_constant_band_and_the_signs_the_game_uses() {

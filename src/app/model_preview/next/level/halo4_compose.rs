@@ -243,6 +243,9 @@ pub struct Halo4ComposeStats {
 
 /// A Halo 4 level's game part of its [`LevelScene`].
 pub struct Halo4Part {
+    /// The placed objects' table (P3-F2: the seed of a single-object build,
+    /// and the editor's object markers); empty without an assembly.
+    pub objects: Arc<crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects>,
     /// The level's frame without the per-view stages (the composite's quad
     /// has its own visible set); [`Self::frame_now`] adds the lights.
     pub frame: FrameDesc,
@@ -590,7 +593,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
                 index_count: part.index_count,
                 material,
                 kind,
-                sort: part.sort.map(|s| crate::app::model_preview::next::scene::SortPoint { position: [s.position.x, s.position.y, s.position.z] }),
+                sort: part.sort.map(|s| crate::app::model_preview::next::scene::SortPoint { position: [s.position.x, s.position.y, s.position.z], farther: 0.0 }),
             });
         }
         let own_uvs = uvs.filter(|_| instance_entry.and_then(entry_technique).is_some_and(reads_lightmap_uvs));
@@ -657,6 +660,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     let mut attached_lights = Vec::new();
     let mut object_shadows = None;
     let mut object_imposters = None;
+    let mut kept_objects = Arc::default();
     if let Some(assembly) = assembly {
         let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
         let objects = halo3_level_objects(level, &Halo3ObjectInputs { lighting: &[], cubemaps: &[] }, &mut provider);
@@ -748,6 +752,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         halo4_effect_flag_flares(&mut sources, &assembly.effects, &mut provider);
         notes.extend(sources.warnings.iter().take(20).map(|w| format!("flares: {w}")));
         stats.flare_sources = sources.sources.len();
+        kept_objects = Arc::new(objects.clone());
         if !sources.sources.is_empty() {
             let riding = vec![None; sources.sources.len()];
             let (base, first_mesh) = (scene.scene.instances.len() as u32, scene.scene.meshes.len() as u32);
@@ -947,10 +952,39 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
                     parts.push(H4VolumeFogPart { instance: index, sphere, bounds, fix_quad });
                 }
                 let apply_quad = add_quad(scene, apply.clone());
+                // The apply in the sorted transparents (`QueueVolumeFog`):
+                // a quad per depth mode, at the view's nearest part
+                // distance, in the atmosphere globals' sort layer.
+                let sorted = {
+                    use crate::app::model_preview::next::effects::sorted::{SortedEntry, ViewSorted};
+                    use crate::app::model_preview::next::games::halo4::level_frame::TRANSPARENT;
+                    use crate::app::model_preview::next::games::halo4::volume_fog::{VOLUME_FOG_APPLY, VOLUME_FOG_APPLY_UNTESTED, VolumeFogSorted};
+                    let layer = crate::app::model_preview::next::scene::material::SortLayer(match fog_level.globals.as_ref().map_or(0, |g| g.transparent_sort_layer) {
+                        layer @ 1..=3 => layer as u8,
+                        _ => 2,
+                    });
+                    let mut quad_for = |own| {
+                        let mut sorted = ViewSorted::new(apply.clone(), [0.0; 3], 0.0);
+                        sorted.layer = Some(layer);
+                        sorted.entry = Some(SortedEntry { sorted: TRANSPARENT, own });
+                        sorted.set_shown(false);
+                        let sorted = Arc::new(sorted);
+                        let quad = add_quad(scene, sorted.clone());
+                        let mesh = scene.scene.instances[quad as usize].mesh.0 as usize;
+                        scene.scene.meshes[mesh].desc.parts[0].kind = PartKind::Transparent;
+                        scene.scene.instances[quad as usize].tags = DrawableTags::PATCHY_FOG;
+                        (quad, sorted)
+                    };
+                    let (tested_quad, tested) = quad_for(VOLUME_FOG_APPLY);
+                    let (untested_quad, untested) = quad_for(VOLUME_FOG_APPLY_UNTESTED);
+                    VolumeFogSorted { tested_quad, untested_quad, tested, untested }
+                };
                 name_layer(scene, VOLUME_FOG_LAYER, first_instance..scene.scene.instances.len() as u32, first_mesh);
                 let atmosphere_index = assembly.bsps.iter().map(|b| (b.index, b.atmosphere.clone())).collect();
                 let suns = assembly.bsps.iter().filter_map(|b| b.lighting.sun.map(|sun| (b.index, sun))).collect();
-                volume_fog = Some(H4VolumeFog::new(parts, apply, apply_quad, fog_level.clone(), assembly.atmosphere.clone(), atmosphere_index, suns));
+                let mut fog = H4VolumeFog::new(parts, apply, apply_quad, fog_level.clone(), assembly.atmosphere.clone(), atmosphere_index, suns);
+                fog.sorted = Some(sorted);
+                volume_fog = Some(fog);
             }
             Ok(_) => {}
             Err(why) => notes.push(format!("volume fog (explicit 25): {why}")),
@@ -1065,8 +1099,8 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         step("halo4 light cones", &mut timings);
     }
 
-    // 10. Particles (W2): effect scenery and the flagged effects, drawn per
-    // view at H4Slot::Transparents.
+    // 10. Particles (W2): effect scenery and the flagged effects, drawn in
+    // the sorted transparents (`TRANSPARENTS_SELECT`).
     let mut effects = None;
     if let Some(assembly) = assembly {
         let (first_mesh, first_instance) = (scene.scene.meshes.len() as u32, scene.scene.instances.len() as u32);
@@ -1074,6 +1108,12 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         let globals: Arc<dyn H4LevelGlobals> = lighting.clone();
         effects = crate::app::model_preview::next::games::halo4::effects::h4_effects_layer(level, assembly, source, &mut scene.scene, &mut shaders, &view, Some(&globals));
         name_layer(scene, EFFECTS_LAYER, first_instance..scene.scene.instances.len() as u32, first_mesh);
+        {
+            use crate::app::model_preview::next::effects::PARTICLE_ENTRY;
+            use crate::app::model_preview::next::effects::sorted::{SortedEntry, sort_effects};
+            use crate::app::model_preview::next::games::halo4::level_frame::TRANSPARENT;
+            sort_effects(&mut scene.scene, first_instance, SortedEntry { sorted: TRANSPARENT, own: PARTICLE_ENTRY }, 1, |_, tags| tags.intersects(DrawableTags::PARTICLES));
+        }
         if let Some(fx) = &effects {
             notes.extend(fx.notes.iter().take(20).cloned());
             notes.push(format!("particles: {:?}", fx.counts));
@@ -1144,7 +1184,27 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
                 Ok((prepass, apply)) => {
                     let prepass = Arc::new(prepass.with_exposure(lighting.exposure.clone()));
                     let apply = Arc::new(apply.with_exposure(lighting.exposure.clone()));
-                    let quad = add_quad(scene, vec![MaterialEntry { passes: prepass.clone() }, MaterialEntry { passes: apply.clone() }], PATCHY_LAYER);
+                    let quad = add_quad(scene, vec![MaterialEntry { passes: prepass.clone() }], PATCHY_LAYER);
+                    // The apply on a quad of its own in the sorted
+                    // transparents, `Transparent sort distance` ahead of
+                    // each view (its sort point: the instance's origin).
+                    let globals = fog_level.globals.as_ref();
+                    let mut sorted_apply = crate::app::model_preview::next::effects::sorted::ViewSorted::new(apply.clone(), [0.0; 3], globals.map_or(0.0, |g| g.transparent_sort_distance));
+                    sorted_apply.layer = Some(crate::app::model_preview::next::scene::material::SortLayer(match globals.map_or(0, |g| g.transparent_sort_layer) {
+                        layer @ 1..=3 => layer as u8,
+                        _ => 2,
+                    }));
+                    sorted_apply.entry = Some(crate::app::model_preview::next::effects::sorted::SortedEntry {
+                        sorted: crate::app::model_preview::next::games::halo4::level_frame::TRANSPARENT,
+                        own: PATCHY_APPLY,
+                    });
+                    let sort = Arc::new(sorted_apply);
+                    let sorted = add_quad(scene, vec![MaterialEntry { passes: sort.clone() }], PATCHY_LAYER);
+                    {
+                        let mesh = scene.scene.instances[sorted as usize].mesh.0 as usize;
+                        scene.scene.meshes[mesh].desc.parts[0].kind = PartKind::Transparent;
+                        scene.scene.instances[sorted as usize].tags = DrawableTags::PATCHY_FOG;
+                    }
                     patchy_fog = Some(H4PatchyFogLayer {
                         level: fog_level.clone(),
                         atmosphere: assembly.atmosphere.clone(),
@@ -1155,6 +1215,8 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
                         apply,
                         buffers,
                         state: std::sync::Mutex::new(Default::default()),
+                        sorted,
+                        sort,
                     });
                     atmosphere_targets.extend(patchy_targets());
                     next_target += 2;
@@ -1257,6 +1319,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     }
     notes.push("not composed yet: forward and directional light shadows (none in the kit), dynamic object shadows, the object model's stipple (drawn whole)".to_owned());
     Halo4Part {
+        objects: kept_objects,
         frame,
         lights_quad,
         gobos,
@@ -1312,6 +1375,29 @@ impl Halo4Part {
             && let Ok(mut bsp) = wind.camera_bsp.lock()
         {
             *bsp = cluster.map(|(bsp, _)| bsp);
+        }
+    }
+
+    /// Add to the frame's visible set what the sorted transparents draw
+    /// beyond the walk's instances: the effects (every set: they carry no
+    /// cluster) and patchy fog's apply quad.
+    pub fn add_frame_drawables(&self, visible: &mut crate::app::model_preview::next::scene::VisibleSet) {
+        let mut add = |instance: u32| {
+            if !visible.instances.iter().any(|&(i, _)| i == instance) {
+                visible.instances.push((instance, 1.0));
+            }
+        };
+        if let Some(fx) = &self.effects {
+            for (instance, _) in fx.instances() {
+                add(instance);
+            }
+        }
+        if let Some(patchy) = &self.patchy_fog {
+            add(patchy.sorted);
+        }
+        if let Some(sorted) = self.volume_fog.as_ref().and_then(|fog| fog.sorted.as_ref()) {
+            add(sorted.tested_quad);
+            add(sorted.untested_quad);
         }
     }
 
@@ -1379,15 +1465,12 @@ impl Halo4Part {
                 frame.stages.insert(at + k, stage);
             }
         }
-        if let Some(stage) = self.effects.as_ref().and_then(|fx| fx.stage(view)) {
-            // The particles (W2) after the screen fog, before the sorted
-            // transparents: H4Slot::Transparents.
-            let at = frame.stages.iter().position(|s| s.name == "transparents").unwrap_or(frame.stages.len());
-            frame.stages.insert(at, stage);
-        }
+        // The particles (W2) and patchy fog's apply draw in the sorted
+        // transparents, from the frame's visible set
+        // ([`Self::add_frame_drawables`]).
         if let Some(patchy) = &self.patchy_fog {
-            // A sorted transparent `atgf.Transparent sort distance` ahead: at
-            // the head of the sorted list, after the screen fog and particles.
+            // The sheets pass, before the sorted list (the apply's sort
+            // point follows the view here).
             let cluster = self.cluster.lock().ok().and_then(|held| *held);
             let at = frame.stages.iter().position(|s| s.name == "transparents").unwrap_or(frame.stages.len());
             for (k, stage) in patchy.stages(view, cluster).into_iter().enumerate() {
@@ -1395,8 +1478,8 @@ impl Halo4Part {
             }
         }
         if let Some(apply) = fog_apply {
-            // Queued at the nearest part's distance: after the patchy fog
-            // (1,500 wu ahead), at the head of the sorted transparents.
+            // Only without the sorted quads (`VolumeFogSorted`), which
+            // draw it in the sorted transparents at its nearest distance.
             let at = frame.stages.iter().position(|s| s.name == "transparents").unwrap_or(frame.stages.len());
             frame.stages.insert(at, apply);
         }
@@ -1863,7 +1946,7 @@ fn add_sky(level: &Level, provider: &mut super::provider::SourceProvider, scene:
         notes.push(format!("sky: {} has no model", reference.path));
         return;
     };
-    let variant = definition.variants.iter().find(|v| v.name == definition.default_variant);
+    let variant = definition.variant("");
     let regions = model.region_mask(variant);
     for (k, (mesh, node)) in meshes.build(scene, &model, &regions).into_iter().enumerate() {
         scene.instances.push(Instance {
@@ -2672,6 +2755,89 @@ mod tests {
         assert!(best >= 200, "no camera saw the bloom change the picture (best {best} px)");
     }
 
+    /// With the Halo 4 kit and a GPU (F18, the user's black rocks and trees
+    /// on `z11_valhalla`): every per-vertex lit instance's lit pass reads its
+    /// vertex's probe, `static_per_vertex_vs`'s `s_vmf_sample_data` out
+    /// `TEXCOORD6` (`float4 coefficients[4]`: `TEXCOORD6`..`9`) and
+    /// `static_per_vertex_ao`'s `s_vmf_ao_sample_data` (`TEXCOORD6`), written
+    /// by its vertex stage; and every lightmap texture a level lit pass reads
+    /// that some BSP's Lbsp names binds its bitmap, never a placeholder. Before,
+    /// the struct's members wired to nothing and the pixel stage read zeros:
+    /// 392 instances black. The control: the per-pixel instances' passes read
+    /// no `TEXCOORD6` (the check can tell them apart).
+    #[test]
+    fn valhalla_per_vertex_passes_read_their_probe() {
+        use crate::app::model_preview::next::games::halo4::level_frame::STATIC_LIGHTING;
+        use crate::app::model_preview::next::scene::DrawContext;
+        use crate::app::model_preview::next::stages::executor::vertex_kind;
+        let Some(loaded) = load_halo4("levels\\multi\\z11_valhalla\\z11_valhalla", "valhalla_per_vertex_passes_read_their_probe") else { return };
+        let scene = &loaded.scene.scene;
+        let view = crate::app::model_preview::next::camera::FreeCamera::default().view([64, 64]);
+        // The lightmap textures some BSP's Lbsp names (`z11_valhalla`'s has
+        // no hybrid overlay or refinement: `Disable Hybrid Refinement`); a
+        // slot no BSP names binds the stand-in, as the game binds its
+        // default for a NONE reference.
+        let named: Vec<&str> = LIGHTMAP_TEXTURE_NAMES
+            .iter()
+            .enumerate()
+            .filter(|(slot, _)| {
+                loaded.level.bsps.iter().any(|bsp| {
+                    let lighting = halo4_bsp_lighting(bsp.index, &bsp.structure, bsp.lightmap.as_ref(), &Halo4BspEntryLighting::default());
+                    lighting.textures.get(*slot).is_some_and(|reference| !reference.path.is_empty())
+                })
+            })
+            .map(|(_, (name, _))| *name)
+            .collect();
+        println!("z11_valhalla names lightmap textures {named:?}");
+        let (mut per_vertex, mut per_pixel, mut per_pixel_reading, mut lightmap_bindings) = (0, 0, 0, 0);
+        let mut failures = Vec::new();
+        for (index, instance) in scene.instances.iter().enumerate() {
+            let vertex_lit = matches!(instance.lighting, InstanceLighting::PerVertex { .. });
+            let pixel_lit = matches!(instance.lighting, InstanceLighting::PerPixel { .. });
+            if !vertex_lit && !pixel_lit {
+                continue;
+            }
+            for (p, part) in scene.meshes[instance.mesh.0 as usize].desc.parts.iter().enumerate() {
+                let passes = &scene.materials[part.material.0 as usize].passes;
+                let Some(pass) = passes.pass(STATIC_LIGHTING, vertex_kind(instance.tags)) else { continue };
+                let Some(interface) = pass.interface.as_ref() else { continue };
+                let reads = interface.varyings.iter().any(|varying| varying.semantic == "TEXCOORD6");
+                if vertex_lit {
+                    per_vertex += 1;
+                    if !reads {
+                        failures.push(format!("instance {index} part {p}: its per-vertex lit pass reads no TEXCOORD6 ({:?})", interface.varyings.iter().map(|v| &v.semantic).collect::<Vec<_>>()));
+                    }
+                } else {
+                    per_pixel += 1;
+                    per_pixel_reading += usize::from(reads);
+                }
+                let instances = [index as u32];
+                let draw = DrawContext { stage: "static lighting", view: &view, scene, instance: index as u32, instances: &instances, mesh: instance.mesh, part: p as u32, pass: &pass };
+                let bound = passes.draw_textures(STATIC_LIGHTING, &draw);
+                let mut bindings: Vec<_> = interface.textures.iter().collect();
+                bindings.sort_by_key(|binding| binding.binding);
+                for (binding, texture) in bindings.iter().zip(&bound) {
+                    let engine = binding.name.strip_suffix("_texture").unwrap_or(&binding.name);
+                    if !named.contains(&engine) {
+                        continue;
+                    }
+                    lightmap_bindings += 1;
+                    if texture.key.tag.starts_with("<halo3 solid") {
+                        failures.push(format!("instance {index} part {p}: {} binds the placeholder {:?}", binding.name, texture.key));
+                    }
+                }
+            }
+        }
+        println!("z11_valhalla: {per_vertex} per-vertex lit parts, {per_pixel} per-pixel ({per_pixel_reading} reading TEXCOORD6), {lightmap_bindings} bindings of named lightmap textures");
+        for failure in failures.iter().take(12) {
+            println!("FAIL {failure}");
+        }
+        assert!(per_vertex > 0 && per_pixel > 0, "z11_valhalla lights instances both ways");
+        assert!(failures.is_empty(), "{} failures", failures.len());
+        assert_eq!(per_pixel_reading, 0, "the control: a per-pixel pass reads no vertex probe");
+        assert!(lightmap_bindings > 0);
+    }
+
     /// With the Halo 4 kit: `z11_valhalla` dresses its river as stage 14
     /// (parts placed, the copy, colour and depth stages before the
     /// transparents, one more frame target); `ca_warhouse`, with no water,
@@ -3284,16 +3450,16 @@ mod tests {
     }
 
     /// With the Halo 4 kit and a GPU: `ca_gore_valley`'s patchy fog
-    /// (explicit 56) changes the picture from some yaw at the player start. The
-    /// control: the sheets drawn but the apply given nothing to draw must
-    /// equal the frame without it (≤ 4 px).
+    /// (explicit 56) changes the picture from some yaw at the player start:
+    /// its sheets stage, and its apply in the sorted transparents from the
+    /// frame's visible set. The control: the sheets drawn but the apply's
+    /// quad out of the visible set must equal the frame without it (≤ 4 px).
     #[test]
     fn gore_valley_patchy_fog_changes_the_picture() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
         use crate::app::model_preview::next::camera::{FreeCamera, View};
         use crate::app::model_preview::next::harness::device;
-        use crate::app::model_preview::next::scene::VisibleSet;
-        use crate::app::model_preview::next::stages::{StageDesc, StageView};
+        use crate::app::model_preview::next::stages::StageDesc;
         let Some(loaded) = load_halo4("levels\\multi\\ca_gore_valley\\ca_gore_valley", "gore_valley_patchy_fog_changes_the_picture") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
@@ -3309,19 +3475,13 @@ mod tests {
         };
         let with = |frame: &mut FrameDesc, view: &View| {
             let stages = patchy.stages(*view, None);
-            assert_eq!(stages.len(), 2, "the start view draws patchy fog: {:?}", patchy.constants(view, None).map(|c| c.sheet_depths));
+            assert_eq!(stages.len(), 1, "the start view draws patchy fog: {:?}", patchy.constants(view, None).map(|c| c.sheet_depths));
             insert(frame, stages);
         };
         let without = |frame: &mut FrameDesc, _: &View| frame.stages.retain(|s| !is_patchy(s.name));
-        let empty = |frame: &mut FrameDesc, view: &View| {
-            let mut stages = patchy.stages(*view, None);
-            for stage in stages.iter_mut().filter(|s| s.name == "patchy fog") {
-                stage.view = Some(Arc::new(StageView { view: *view, visible: Some(VisibleSet::default()), viewport: None }));
-            }
-            insert(frame, stages);
-        };
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let all = |_: u32| true;
+        let unfogged = |i: u32| i != patchy.sorted;
         // At the player start, eye high: the sheets fade by height
         // (`attenuation_data`, full at 0, half at 50 wu here), and the
         // overview's starting camera stands far above the valley, where
@@ -3337,8 +3497,8 @@ mod tests {
             const SIZE: [u32; 2] = [640, 360];
             let camera = FreeCamera { yaw: start.yaw + yaw, ..start };
             let on = level_shot(&loaded, camera, &with, &all, &mut caches, SIZE);
-            let off = level_shot(&loaded, camera, &without, &all, &mut caches, SIZE);
-            let control = level_shot(&loaded, camera, &empty, &all, &mut caches, SIZE);
+            let off = level_shot(&loaded, camera, &without, &unfogged, &mut caches, SIZE);
+            let control = level_shot(&loaded, camera, &with, &unfogged, &mut caches, SIZE);
             let (changed, agreed) = (differing(&on, &off), differing(&control, &off));
             println!("  view {k}: patchy fog changes {changed} px; sheets with no apply {agreed} px");
             assert!(agreed <= 4, "the sheets alone changed the picture ({agreed} px)");
@@ -3875,9 +4035,18 @@ mod tests {
         assert_eq!(names.iter().filter(|n| **n == "volume fog overlap fix").count(), drawn.parts);
         assert_eq!(names.iter().filter(|n| **n == "volume fog stencil").count(), drawn.inside);
         assert_eq!(&names[names.len() - 3..], &["volume fog downsample", "volume fog blur across", "volume fog blur down"]);
-        assert!(drawn.apply.is_some());
+        // The apply sorts among the transparents (`QueueVolumeFog`): one of
+        // its two quads answers the sorted list, at the nearest part's
+        // distance; it is no stage of its own.
+        use crate::app::model_preview::next::games::halo4::level_frame::TRANSPARENT;
+        use crate::app::model_preview::next::scene::{MaterialPasses, VertexKind};
+        let sorted = fog.sorted.as_ref().expect("the apply's sorted quads");
+        let answering = |s: &crate::app::model_preview::next::games::halo4::volume_fog::VolumeFogSorted| [s.tested.pass(TRANSPARENT, VertexKind::World).is_some(), s.untested.pass(TRANSPARENT, VertexKind::World).is_some()];
+        assert!(drawn.apply.is_none(), "the apply is sorted, not a stage");
+        assert_eq!(answering(sorted).iter().filter(|&&a| a).count(), 1, "one depth mode's quad answers the sorted list");
         let none = fog.stages(&away.view([640, 360]), None);
         assert!(none.volumes.is_empty() && none.apply.is_none(), "the turned camera frames {} parts", none.parts);
+        assert_eq!(answering(sorted), [false, false], "the control: the turned camera queues no apply");
         let frame = &halo4.frame;
         assert_eq!(frame.targets.get(fog.base() as usize).map(|t| t.name), Some("volume_fog"));
     }
@@ -3951,6 +4120,10 @@ mod tests {
         };
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let all = |_: u32| true;
+        // The apply draws in the sorted transparents from its quads in the
+        // visible set: without volume fog, they are left out.
+        let sorted = fog.sorted.as_ref().expect("the apply's sorted quads");
+        let unfogged = |i: u32| i != sorted.tested_quad && i != sorted.untested_quad;
         const SIZE: [u32; 2] = [640, 360];
         let mut best = (0, None);
         for (k, part) in fog.parts.iter().enumerate().take(4) {
@@ -3960,7 +4133,7 @@ mod tests {
                 let framed = fog.stages(&view, None);
                 let d = (0..3).map(|i| (eye[i] - part.sphere.center[i]).powi(2)).sum::<f32>().sqrt();
                 let (on, stats) = level_shot_with_stats(&loaded, camera, &with, &all, &mut caches, SIZE);
-                let (off, off_stats) = level_shot_with_stats(&loaded, camera, &without, &all, &mut caches, SIZE);
+                let (off, off_stats) = level_shot_with_stats(&loaded, camera, &without, &unfogged, &mut caches, SIZE);
                 let control = level_shot(&loaded, camera, &no_parts, &all, &mut caches, SIZE);
                 let (changed, agreed) = (differing(&on, &off), differing(&control, &off));
                 println!(

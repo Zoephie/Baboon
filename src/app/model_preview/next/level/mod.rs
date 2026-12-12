@@ -10,6 +10,7 @@ pub mod halo2_compose;
 pub mod halo3_compose;
 pub mod halo4_compose;
 pub mod load;
+pub mod object_patch;
 pub mod picking;
 pub mod provider;
 pub mod reach_compose;

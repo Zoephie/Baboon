@@ -90,6 +90,29 @@ fn a_direction_turns_around_rather_than_across() {
     assert!(same.iter().all(|axis| axis.is_finite()));
 }
 
+/// F15-TURF: s3d_turf's steam self-acceleration runs from (0.05, 0.05,
+/// 0.05) to its negative. The shader's single-precision `safe_normalize`
+/// leaves the cosine at −0.99999994, not −1, so the turn is finite and is
+/// the limit `from · cos(t π)` within the cancellation (1e-4): whole at
+/// either end, nothing halfway. Control: ends that normalize to exactly
+/// opposite ways ((0, 0, 0.1)) give NaN, the shader's 0/0; ends a quarter
+/// turn apart still turn along the arc (the middle unit length).
+#[test]
+fn opposite_ends_turn_through_nothing() {
+    let ends = [[0.05, 0.05, 0.05], [-0.05, -0.05, -0.05]];
+    for step in 0..=20 {
+        let t = step as f32 / 20.0;
+        let at = slerped(ends, t);
+        assert!(at.iter().all(|axis| axis.is_finite()), "t {t}: {at:?}");
+        let expected = 0.05 * (t * std::f32::consts::PI).cos();
+        assert!(at.iter().all(|axis| (axis - expected).abs() < 1e-4), "t {t}: {at:?}, the limit {expected}");
+    }
+    assert!(slerped([[0.0, 0.0, 0.1], [0.0, 0.0, -0.1]], 0.5).iter().any(|axis| !axis.is_finite()), "control: exactly opposite is the shader's NaN");
+    assert!(slerped(ends, 0.5).iter().all(|axis| axis.abs() < 1e-6));
+    let middle = slerped([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], 0.5);
+    assert!((dot(middle, middle).sqrt() - 1.0).abs() < 1e-3, "control: {middle:?}");
+}
+
 #[test]
 fn only_what_landed_slowly_rests() {
     assert!(comes_to_rest(true, [0.2, 0.0, 0.0]));
@@ -1048,6 +1071,7 @@ fn test_particle() -> Particle {
         seeds: [0.0; SEEDS],
         emission_time: 0.0,
         flip: [false; 3],
+        sheltered: false,
         sequence: 0,
         system_seeds: [0.0; SYSTEM_SEEDS],
     }
@@ -1179,8 +1203,10 @@ fn a_turbulent_particle_on_the_card_is_pushed_after_it_moves() {
 
 /// Halo 4's `muzzle_smoke` pushes from (-0.1, 0.1, 0) to the opposite
 /// way. On Reach's and Halo 4's card that is a lerp, through nothing, so
-/// a particle keeps a sound velocity; Halo 3's turn has no way round and
-/// is not asked to find one here.
+/// a particle keeps a sound velocity. Halo 3's turn, whose single-precision
+/// cosine stops just short of −1 for these ends (`slerped`), is the limit
+/// `from · cos(t π)`, which a quarter of the way is not the lerp's, so the
+/// card's lerp is what moves the particle here.
 #[test]
 fn reach_and_halo_4_lerp_opposite_accelerations_on_the_card() {
     let ends = [[-0.1, 0.1, 0.0], [0.1, -0.1, 0.0]];
@@ -1188,12 +1214,11 @@ fn reach_and_halo_4_lerp_opposite_accelerations_on_the_card() {
         ends,
         ..ParticleProperty::fixed(0.25).unwrap()
     };
+    let turned = acceleration.around(&ParticleState::default());
+    let limit = std::f32::consts::FRAC_PI_4.cos();
     assert!(
-        acceleration
-            .around(&ParticleState::default())
-            .iter()
-            .any(|axis| axis.is_nan()),
-        "the turn fails"
+        (turned[0] + 0.1 * limit).abs() < 1e-4 && (turned[1] - 0.1 * limit).abs() < 1e-4,
+        "the turn's limit, not the lerp's (-0.05, 0.05, 0): {turned:?}"
     );
     let emitter = Emitter {
         card_lerps: true,
@@ -1272,7 +1297,8 @@ fn the_stops_move_reachs_particle_exposure_alone() {
     );
     let mut shader = SpriteShader::blank();
     shader.add = [1.0; 3];
-    assert_eq!(shader.add(1.0), [1.0; 3], "Halo 3's add as authored");
+    assert_eq!(shader.add(1.0), [FIXED_EXPOSURE; 3], "Halo 3's at the preview's V_ILLUM_EXPOSURE");
+    assert_eq!(shader.add_at(1.0, Some(2.5)), [2.5; 3], "Halo 3's at a level view's V_ILLUM_EXPOSURE");
     shader.add_at_illum = true;
     assert_eq!(shader.add(0.0), [stops_alt_exposure(0.0)[1]; 3]);
     assert_eq!(shader.add(1.0), [stops_alt_exposure(1.0)[1]; 3]);
@@ -1698,6 +1724,100 @@ fn test_system(object: u8, rate: f32, lifespan: f32) -> ParticleSystem {
     ParticleSystem::for_test(object, "", vec![Arc::new(emitter)])
 }
 
+/// F15-TURF: each pass of a looping event restarts its systems
+/// (`effect_start_event` → `process_restart_event` →
+/// `c_particle_system::restart`), so an emitter of starting count alone
+/// bursts again on every pass: s3d_turf's sparks (`sparks_large`, one
+/// event of 0.5–3.5 s, a starting count of 30–45 and no rate). Ten sparks
+/// living 0.4 s on a 1 s event: in flight 0.2 s into a pass; control:
+/// none 0.7 s into it, the last burst over.
+#[test]
+fn a_looping_event_bursts_its_starting_count_every_pass() {
+    let emitter = Emitter {
+        starting: ParticleProperty::fixed(10.0).unwrap(),
+        lifespan: ParticleProperty::fixed(0.4).unwrap(),
+        ..test_emitter(EmissionShape::Sprayer)
+    };
+    let mut system = ParticleSystem::for_test(0, "", vec![Arc::new(emitter)]);
+    system.times = Arc::new(crate::app::model_preview::effects::EffectTimes::of_events(&[([0.0; 2], [1.0; 2])], false));
+    let system = Arc::new(system);
+    let at = |time: f32| {
+        let mut field = ParticleField::default();
+        let mut onsets = EffectOnsets::default();
+        for frame in 1..=(time * 60.0).round() as usize {
+            field.advance(
+                std::slice::from_ref(&system),
+                |_| None,
+                &mut onsets,
+                SimFrame { bones: None, eye: [0.0, -10.0, 0.0], time: frame as f32 / 60.0, load: 0 },
+                -1.0,
+            );
+        }
+        in_flight(&field, 0)
+    };
+    assert_eq!(at(5.2), 10, "the fifth pass's burst is in flight");
+    assert_eq!(at(5.7), 0, "control: the burst is over before the next pass");
+}
+
+/// F15-TURF: s3d_turf's steam (`steam_slow_heavy_large`, whose
+/// self-acceleration runs between opposite ends) run a frame at a time from
+/// rest stays finite and in flight; at the first NaN it prints the
+/// particle and the emitter's terms at it, and fails. (Before
+/// [`slerped`] took the cosine of the shader's normalized ends, it came out
+/// at exactly −1 and every particle was NaN from frame 1.)
+#[test]
+fn s3d_turf_steam_probe() {
+    use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
+    use blam_sim::objects::object_placement::CreationOptions;
+    use blam_sim::scenario::scenario_zone_state::level_load;
+    use crate::app::model_preview::next::level::provider::SourceProvider;
+    let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+    let file = tags.join("levels/multi/s3d_turf/s3d_turf.scenario");
+    if !file.exists() {
+        crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+        return;
+    }
+    let definitions = crate::core::bundled::locate_definitions_root();
+    let mut provider = SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+    let level = level_load(&mut provider, "levels\\multi\\s3d_turf\\s3d_turf", None, &CreationOptions::default()).expect("s3d_turf loads");
+    let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
+    let mut loader = EffectSceneryLoader::new(&source, GameId::Halo3);
+    let set = loader.sets(&level, 2.0, None).into_iter().find(|set| set.name.contains("steam_slow_heavy_large")).expect("a steam set");
+    let system = Arc::clone(&set.systems()[0]);
+    let mut field = ParticleField::default();
+    let mut onsets = EffectOnsets::default();
+    for frame in 1..=240 {
+        field.advance(std::slice::from_ref(&system), |_| None, &mut onsets, SimFrame { bones: None, eye: [0.0, 0.0, 5.0], time: frame as f32 / 60.0, load: 0 }, -10.0);
+        for run in &field.running[0] {
+            if let Some(particle) = run.particles.iter().find(|p| p.position.iter().chain(&p.velocity).any(|v| !v.is_finite()) || !p.age.is_finite()) {
+                let emitter = &system.emitters[0];
+                let state = particle.state(ParticleState::default());
+                println!("frame {frame}: place {:?} velocity {:?} age {} inverse lifespan {} seeds {:?}", particle.position, particle.velocity, particle.age, particle.inverse_lifespan, particle.seeds);
+                println!("  size {} scale {} aspect {} alpha {}", emitter.size.scalar(&state), emitter.scale.scalar(&state), system.look.aspect.scalar(&state), emitter.alpha.scalar(&state));
+                println!("  radius {} angle {} speed {} offset {:?} direction {:?} acceleration {:?}", emitter.radius.scalar(&state), emitter.angle.scalar(&state), emitter.speed.scalar(&state), emitter.offset.vector(&state), emitter.direction.around(&state), emitter.acceleration.vector(&state));
+                println!("  controllers {:?}", emitter.controllers);
+                if let Some(physics) = &emitter.physics {
+                    let read = |p: &Option<ParticleProperty>| p.as_ref().map(|p| p.scalar(&state));
+                    println!("  physics gravity {:?} air friction {:?} rotational friction {:?}", read(&physics.gravity), read(&physics.air_friction), read(&physics.rotational_friction));
+                }
+                if let Some(collider) = &emitter.collider {
+                    println!("  collider {collider:?}");
+                }
+                panic!("a NaN particle");
+            }
+        }
+    }
+    let live: usize = field.running[0].iter().map(|run| run.particles.len()).sum();
+    let first = field.running[0].iter().flat_map(|run| run.particles.first()).next().map(|p| (p.position, p.velocity, p.age));
+    println!("no NaN in 240 frames: {live} live, first {first:?}");
+    assert!(live > 0, "the steam is in flight");
+    if let Some(particle) = field.running[0].iter().flat_map(|run| run.particles.first()).next() {
+        let emitter = &system.emitters[0];
+        let state = particle.state(ParticleState::default());
+        println!("  size {} scale {} aspect {} alpha {}", emitter.size.scalar(&state), emitter.scale.scalar(&state), system.look.aspect.scalar(&state), emitter.alpha.scalar(&state));
+    }
+}
+
 /// What a field's system `index` has in flight.
 fn in_flight(field: &ParticleField, index: usize) -> usize {
     field.running[index].iter().map(|run| run.particles.len()).sum()
@@ -1866,6 +1986,55 @@ fn each_live_particle_draws_six_corners() {
     assert!(field.vertices(0, &own, draw).is_empty(), "a material's system drew quads");
 }
 
+/// F15-LIFT: the near fade is the vertex shader's, per corner
+/// (`particle_render_hlsl`: `depth= dot(Camera_Forward, position -
+/// Camera_Position)` of the corner, `saturate(m_near_range * (depth -
+/// m_near_cutoff))`). A world-flat quad seen edge-on along its plane spans
+/// depths; with the cutoff at its middle its far corners show and its near
+/// ones are clear (control: the same quads with the cutoff far behind the
+/// eye are whole at every corner). Drawn by the particle's middle, every
+/// corner of a quad would fade alike.
+#[test]
+fn the_near_fade_is_per_corner() {
+    let flat = |cutoff: f32| {
+        let mut system = drawing_system(None);
+        // A unit quad about its particle (`for_test`'s corner and aspect are
+        // nothing: a point).
+        system.look = Arc::new(ParticleLook {
+            frames: vec![[0.0, 0.0, 1.0, 1.0]],
+            corner: [-0.5, -0.5, 1.0, 1.0],
+            aspect: ParticleProperty::fixed(1.0).unwrap(),
+            billboard: Billboard::World,
+            ..ParticleLook::for_test()
+        });
+        system.near_cutoff = cutoff;
+        Arc::new(system)
+    };
+    let system = flat(-100.0);
+    let field = advanced(&system);
+    assert!(in_flight(&field, 0) > 0, "the system emits");
+    let lighting = [[0.0; 4]; 10];
+    let view = side_view();
+    let draw = ParticleDraw { values: None, bones: None, view: &view, lighting: &lighting, time: 0.5, onset: 0.0, stops: 0.0 };
+    let depth = |corner: &ParticleCorner| dot(view.forward, minus(corner.place, view.eye));
+    let whole = field.vertices(0, &system, draw);
+    assert!(!whole.is_empty());
+    let base = whole[0].color[3];
+    assert!(base > 0.0 && whole.iter().all(|corner| corner.color[3] == base), "control: the same alpha at every corner");
+    let quad = &whole[..6];
+    let middle = quad.iter().map(depth).sum::<f32>() / 6.0;
+    let (nearest, farthest) = quad.iter().map(depth).fold((f32::MAX, f32::MIN), |(a, b), d| (a.min(d), b.max(d)));
+    assert!(farthest - nearest > 0.1, "the quad spans depths: {nearest}..{farthest}");
+    let faded = field.vertices(0, &flat(middle), draw);
+    assert_eq!(faded.len(), whole.len());
+    for corner in &faded {
+        let expected = base * (depth(corner) - middle).clamp(0.0, 1.0);
+        assert!((corner.color[3] - expected).abs() < 1e-4, "corner at depth {} has alpha {}, the shader's {expected}", depth(corner), corner.color[3]);
+    }
+    let first = &faded[..6];
+    assert!(first.iter().any(|corner| corner.color[3] == 0.0) && first.iter().any(|corner| corner.color[3] > 0.0), "one quad, clear near and showing far");
+}
+
 /// A material of no game's, for a system that draws through its own.
 #[derive(Debug)]
 struct TestMaterial;
@@ -1916,4 +2085,203 @@ fn a_world_oriented_system_on_its_own_marker_moves_by_the_node_origin() {
     };
     let (place, axes) = super::sim::location(&system, Some(&bones));
     assert_eq!((place, axes[0]), ([5.0, 3.0, 0.0], [1.0, 0.0, 0.0]));
+}
+
+/// s3d_turf's `sparks_large` (placement 628) hangs upside down under its
+/// overhang: the placement's up is (-0.29, 0.56, -0.78). Its sparks are a
+/// `world` system with `impact_sparks` physics (gravity 1.2, air friction
+/// 1.5), run in the placement's space. The game pulls them down the world's
+/// z (`update_particles_physics`: `m_velocity.k -= g·dt·scale`, then the
+/// velocity loses `saturate(friction·dt)`; `particle_update.hlsl` moves
+/// first, then accelerates), so a spark thrown along the placement's
+/// forward at 3.5 units a second falls the whole way. Both paths, the
+/// processor's and the card's, are run here in the placement's space with
+/// the world's directions ([`FieldWorld`]) and turned into the world, and
+/// match the game's sums done in the world. Control: the old field, which
+/// pulled down the placement's own z, has the spark fall a little and then
+/// rise (the user's "fall down a bit then float upwards").
+#[test]
+fn an_upturned_placements_world_sparks_fall_down_the_world() {
+    use crate::app::model_preview::next::effects::systems::field_world_of;
+    use crate::app::model_preview::next::scene::bounds::transform_vector;
+    let transform = [
+        0.9364663, 0.33423495, -0.10638564, 0.20005822, -0.75809395, -0.62070143, -0.2881104,
+        0.55998266, -0.7767959, 10.702675, -4.1337395, 5.98931,
+    ];
+    let (gravity, friction, dt) = (1.2_f32, 1.5_f32, 1.0 / 60.0);
+    let world_velocity = [0.9364663, 0.33423495, -0.10638564].map(|axis| axis * 3.5);
+    let inverse = crate::app::model_preview::next::effects::systems::affine_inverse(&transform);
+    let field_velocity = transform_vector(&inverse, world_velocity);
+    let physics = || ParticlePhysics {
+        gravity: ParticleProperty::fixed(gravity),
+        air_friction: ParticleProperty::fixed(friction),
+        rotational_friction: ParticleProperty::fixed(0.0),
+    };
+    // The game's sums, in the world: each step's height.
+    let game = |card: bool| -> Vec<f32> {
+        let (mut place, mut velocity) = ([0.0_f32; 3], world_velocity);
+        let mut heights = Vec::new();
+        for _ in 0..60 {
+            if card {
+                place = std::array::from_fn(|axis| place[axis] + velocity[axis] * dt);
+            }
+            velocity[2] -= GRAVITY * gravity * dt;
+            let keep = 1.0 - (friction * dt).clamp(0.0, 1.0);
+            velocity = velocity.map(|axis| axis * keep);
+            if !card {
+                place = std::array::from_fn(|axis| place[axis] + velocity[axis] * dt);
+            }
+            heights.push(place[2]);
+        }
+        heights
+    };
+    let ours = |card: bool, world: FieldWorld| -> Vec<f32> {
+        let emitter = Emitter {
+            update: if card { ParticleUpdate::Gpu } else { ParticleUpdate::Cpu },
+            controllers: vec![ParticleController::Physics],
+            physics: Some(physics()),
+            ..test_emitter(EmissionShape::Sprayer)
+        };
+        let mut particles = vec![Particle { velocity: field_velocity, ..test_particle() }];
+        let mut ended = Vec::new();
+        let mut heights = Vec::new();
+        for _ in 0..60 {
+            emitter.step_in(
+                ParticleState::default(),
+                &mut particles,
+                (dt, world),
+                [0.0; 3],
+                ParticleDeaths { ended: &mut ended, dies_at_rest: false },
+                None,
+            );
+            heights.push(transform_vector(&transform, particles[0].position)[2]);
+        }
+        heights
+    };
+    for card in [false, true] {
+        let (game, fixed, old) = (game(card), ours(card, field_world_of(&transform)), ours(card, FieldWorld::default()));
+        println!("card {card}: after 1 s the game's height {:.3}, ours {:.3}, the old field's {:.3}", game[59], fixed[59], old[59]);
+        for (step, (game, fixed)) in game.iter().zip(&fixed).enumerate() {
+            assert!((game - fixed).abs() < 1e-3, "card {card}, step {step}: game {game}, ours {fixed}");
+        }
+        assert!(game.windows(2).all(|pair| pair[1] < pair[0]), "card {card}: the game's spark only falls");
+        // Control: down the placement's z, the spark turns and climbs.
+        let lowest = old.iter().copied().fold(f32::MAX, f32::min);
+        assert!(old[59] > lowest + 0.2, "card {card}: the old field's spark rises from {lowest} to {}", old[59]);
+        assert!(old[59] - game[59] > 1.0, "card {card}: old {} against the game's {}", old[59], game[59]);
+    }
+}
+
+/// s3d_turf's waterpipe drips (placement 640, leaning 6 degrees: its up is
+/// (0.07, -0.07, 0.99)) fall 4.8 units to the `waterfall_end_small` splash
+/// placed straight below (639, within a centimetre across). A drip let go
+/// at rest falls straight down the world under the game's gravity; down the
+/// placement's own z (the old field) it lands a third of a unit off to the
+/// side, as the user saw the streams slant past their splashes.
+#[test]
+fn a_leaning_placements_drips_land_straight_below() {
+    use crate::app::model_preview::next::effects::systems::{affine_inverse, field_world_of};
+    use crate::app::model_preview::next::scene::bounds::transform_point;
+    let transform = [
+        -0.3919189, 0.9151457, 0.09438217, -0.91737473, -0.396483, 0.034998164, 0.06944934,
+        -0.07286737, 0.9949207, 10.333533, -5.2124267, 4.84061,
+    ];
+    let splash = [10.328432_f32, -5.2032256];
+    let emitter = Emitter {
+        update: ParticleUpdate::Gpu,
+        controllers: vec![ParticleController::Physics],
+        physics: Some(ParticlePhysics {
+            gravity: ParticleProperty::fixed(1.0),
+            air_friction: ParticleProperty::fixed(0.0),
+            rotational_friction: ParticleProperty::fixed(0.0),
+        }),
+        ..test_emitter(EmissionShape::Sprayer)
+    };
+    let landing = |world: FieldWorld| -> [f32; 3] {
+        let mut particles = vec![Particle { inverse_lifespan: 0.01, ..test_particle() }];
+        let mut ended = Vec::new();
+        let mut last = transform_point(&transform, [0.0; 3]);
+        while last[2] > 0.0 {
+            emitter.step_in(
+                ParticleState::default(),
+                &mut particles,
+                (1.0 / 60.0, world),
+                [0.0; 3],
+                ParticleDeaths { ended: &mut ended, dies_at_rest: false },
+                None,
+            );
+            last = transform_point(&transform, particles[0].position);
+        }
+        last
+    };
+    let off = |at: [f32; 3]| ((at[0] - splash[0]).powi(2) + (at[1] - splash[1]).powi(2)).sqrt();
+    let (fixed, old) = (landing(field_world_of(&transform)), landing(FieldWorld::default()));
+    println!("lands {:.3} from the splash (old field {:.3}); inverse finite {}", off(fixed), off(old), affine_inverse(&transform)[0].is_finite());
+    assert!(off(fixed) < 0.02, "straight below: {fixed:?}");
+    assert!(off(old) > 0.3, "control: the old field slants: {old:?}");
+}
+
+/// Halo 3's mirrors come from the particle's seeds (`particle_render.hlsl`:
+/// bit 0 of `256 * m_random`): a seed of 1/256 (one 256th up) mirrors, 2/256
+/// does not, and 0.5 + 1/256 does. Control: each flip reads its own seed.
+#[test]
+fn halo3_mirrors_read_the_particles_seeds() {
+    let mut seeds = [0.0; SEEDS];
+    seeds[0] = 1.5 / 256.0;
+    seeds[1] = 2.5 / 256.0;
+    seeds[2] = 0.5 + 1.5 / 256.0;
+    assert_eq!(sim::seed_flips(&seeds), [true, false, true]);
+    seeds[0] = 2.5 / 256.0;
+    assert_eq!(sim::seed_flips(&seeds), [false, false, true], "control: u alone changes");
+}
+
+/// A surface that answers every step with one hit, for the collider's tests.
+#[derive(Debug)]
+struct OneHit(SurfaceHit);
+
+impl ParticleSurface for OneHit {
+    fn first_hit(&self, _from: [f32; 3], _step: [f32; 3]) -> Option<SurfaceHit> {
+        Some(self.0)
+    }
+}
+
+/// FX-AUDIT: a hit on a level's surface reflects as `update_particles_collider`
+/// (halo3.dll 0x180270AF8) does: the part along the surface kept by
+/// `1 - friction`, the part into it turned back by `elasticity`, the particle
+/// at the hit pushed out along the normal. Control: a floor gives what the
+/// ground plane gives for the same step (`bounce`'s test), and a wall turns
+/// the other axis.
+#[test]
+fn a_level_surface_reflects_as_the_collider_does() {
+    let floor = SurfaceHit { point: [0.05, 0.0, 0.0], normal: [0.0, 0.0, 1.0], world_up: 1.0 };
+    let (place, velocity) = reflect(floor, [1.0, 0.0, -2.0], 0.5, 0.25);
+    let (plane_place, plane_velocity) = bounce([0.0, 0.0, 0.1], [1.0, 0.0, -2.0], ([0.0, 0.0, 1.0], 0.0), 0.1, 0.5, 0.25).unwrap();
+    assert_eq!(velocity, plane_velocity, "a floor reflects as the ground does");
+    assert!((0..3).all(|k| (place[k] - plane_place[k]).abs() < 1e-6), "{place:?} {plane_place:?}");
+    let wall = SurfaceHit { point: [1.0, 0.0, 0.0], normal: [-1.0, 0.0, 0.0], world_up: 0.0 };
+    let (place, velocity) = reflect(wall, [2.0, 0.0, -1.0], 0.5, 0.25);
+    assert_eq!(velocity, [-1.0, 0.0, -0.75], "a wall turns x back and drags z");
+    assert!((place[0] - (1.0 - PUSH_OUT)).abs() < 1e-6, "pushed out of the wall: {place:?}");
+}
+
+/// FX-AUDIT: on a level's surface a particle lands (the game's at-rest bit)
+/// only where the normal's world `z` passes 0.8; it collides, and plays its
+/// collision once, either way. Control: the ground plane lands every hit.
+#[test]
+fn a_particle_lands_only_on_a_surface_it_can_stand_on() {
+    let collider = ParticleCollider::fixed(0.5, 0.25);
+    let state = ParticleState { lod: 1.0, ..Default::default() };
+    let run = |contact: Contact<'_>| {
+        let mut particles = vec![Particle { velocity: [1.0, 0.0, -2.0], position: [0.0, 0.0, 0.1], ..test_particle() }];
+        let mut hits = Vec::new();
+        collider.update(&mut particles, state, contact, false, &mut hits, 0.1);
+        (particles[0].landed, particles[0].colliding, hits.len())
+    };
+    let wall = OneHit(SurfaceHit { point: [0.0; 3], normal: [-1.0, 0.0, 0.0], world_up: 0.0 });
+    let slope = OneHit(SurfaceHit { point: [0.0; 3], normal: [0.0, 0.6, 0.8], world_up: 0.8 });
+    let floor = OneHit(SurfaceHit { point: [0.0; 3], normal: [0.0, 0.0, 1.0], world_up: 1.0 });
+    assert_eq!(run(Contact::Surface(&wall)), (false, true, 1), "a wall holds nothing up");
+    assert_eq!(run(Contact::Surface(&slope)), (false, true, 1), "0.8 itself is too steep (the game's `>`)");
+    assert_eq!(run(Contact::Surface(&floor)), (true, true, 1));
+    assert_eq!(run(Contact::Plane([0.0, 0.0, 1.0], 0.0)), (true, true, 1), "control: the ground");
 }

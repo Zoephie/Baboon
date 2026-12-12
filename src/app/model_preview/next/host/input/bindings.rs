@@ -146,6 +146,8 @@ pub enum Action {
     SpeedUp,
     /// Open Snap Camera (H4 dlg 295), prefilled with the selection's place.
     SnapCamera,
+    /// Fly to the selection, framed (the context menu's Go To).
+    FrameSelection,
     History(HistoryStep),
     /// Show or hide the bindings overlay.
     Help,
@@ -155,6 +157,8 @@ pub enum Action {
     SwitchZoneSet,
     /// Halo CE: flip the encounter labels (Sapien's `M`).
     EncounterLabels,
+    /// Reveal the Palettes card, Sapien's Edit Types (Cmd/Ctrl+E, P3-E).
+    EditTypes,
 }
 
 /// One key binding.
@@ -182,12 +186,14 @@ pub const KEY_BINDINGS: &[KeyBinding] = &[
     KeyBinding { action: Action::Mode(ToolMode::Ruler), chord: Chord::plain(Key::Num8), on: On::All, sapien: "–", what: "Ruler mode" },
     KeyBinding { action: Action::SpeedDown, chord: Chord::plain(Key::OpenBracket), on: On::All, sapien: "wheel down (H3+)", what: "Camera speed: one step down" },
     KeyBinding { action: Action::SpeedUp, chord: Chord::plain(Key::CloseBracket), on: On::All, sapien: "wheel up (H3+)", what: "Camera speed: one step up" },
+    KeyBinding { action: Action::FrameSelection, chord: Chord::plain(Key::G), on: On::All, sapien: "– (F is down in Sapien)", what: "Go to the selection" },
     KeyBinding { action: Action::SnapCamera, chord: Chord::command(Key::G), on: On::All, sapien: "Ctrl+G Snap Camera (H4)", what: "Snap camera to a point…" },
     KeyBinding { action: Action::History(HistoryStep::Back), chord: Chord::alt(Key::ArrowLeft), on: On::All, sapien: "Alt+Left (H2+)", what: "Selection history: back" },
     KeyBinding { action: Action::History(HistoryStep::Forward), chord: Chord::alt(Key::ArrowRight), on: On::All, sapien: "Alt+Right (H2+)", what: "Selection history: forward" },
     KeyBinding { action: Action::History(HistoryStep::Back), chord: Chord::command(Key::OpenBracket), on: On::MacOsOnly, sapien: "Alt+Left (H2+)", what: "Selection history: back" },
     KeyBinding { action: Action::History(HistoryStep::Forward), chord: Chord::command(Key::CloseBracket), on: On::MacOsOnly, sapien: "Alt+Right (H2+)", what: "Selection history: forward" },
     KeyBinding { action: Action::SwitchZoneSet, chord: Chord::command(Key::B), on: On::All, sapien: "Ctrl+B (all)", what: "Switch zone set / BSP…" },
+    KeyBinding { action: Action::EditTypes, chord: Chord::command(Key::E), on: On::All, sapien: "Ctrl+E Edit Types (all)", what: "Edit Types (palettes)…" },
     KeyBinding { action: Action::EncounterLabels, chord: Chord::plain(Key::M), on: On::All, sapien: "M encounter labels (CE)", what: "Encounter labels (Halo CE)" },
     KeyBinding { action: Action::Escape, chord: Chord::plain(Key::Escape), on: On::All, sapien: "Shift+Esc exits Sapien (not bound)", what: "Cancel the drag, else clear the selection" },
     KeyBinding {
@@ -219,14 +225,11 @@ pub const MOVE_UP: &[Key] = &[Key::E, Key::R];
 pub const MOVE_DOWN: &[Key] = &[Key::Q, Key::F];
 /// Every movement key.
 pub const MOVE_KEYS: &[Key] = &[Key::W, Key::S, Key::A, Key::D, Key::E, Key::R, Key::Q, Key::F];
-/// A tap of F (pressed and released inside [`TAP_SECONDS`] with no other
-/// movement key) frames the selection; held, F is Sapien's down.
-pub const FRAME_TAP: Key = Key::F;
 /// Held: the cursor is grabbed and motion looks, unless the tool gives
 /// Space a meaning of its own.
 pub const LOOK_HOLD: Key = Key::Space;
 
-/// A tap is a press and release inside this many seconds (Shift, F).
+/// A tap is a press and release inside this many seconds (Shift).
 pub const TAP_SECONDS: f64 = 0.25;
 /// A pointer press that moves this many points becomes a drag (§2.2: RMB
 /// past 4 pt looks, under it is the context menu).
@@ -337,7 +340,7 @@ mod tests {
                 seen += 1;
             }
             println!("{platform:?}: {seen} key bindings dispatched");
-            assert_eq!(seen, if platform == Platform::MacOs { 19 } else { 17 });
+            assert_eq!(seen, if platform == Platform::MacOs { 21 } else { 19 });
         }
     }
 

@@ -16,7 +16,11 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use blam_sim::render::render_objects_static_lighting_reach::ReachObjectLight;
+use blam_sim::geometry::geometry_sampling::{LevelSampling, SamplingOptions, level_sampling_load};
+use blam_sim::geometry::geometry_sampling_reach::{ReachSampling, reach_sampling_load};
+use blam_sim::render::render_objects_static_lighting_reach::{ReachObjectLight, ReachObjectLightingInputs, reach_object_lighting, reach_object_lighting_inputs_load};
+use blam_sim::scenario::scenario_zone_state::Level;
+use blam_sim::tag_files::TagProvider;
 use blam_sim::scenario::scenario_level_assembly_reach::ReachLevelAssembly;
 use blam_sim::scenario::scenario_lightmap_reach::{VmfTerms, construct_analytical_light_from_dualvmf};
 use blam_tags::render_method::RenderMethod;
@@ -27,7 +31,7 @@ use super::shaders::ReachShaders;
 use crate::app::model_preview::data::{ModelPreviewLayer, RenderModelPreview, RenderModelPreviewMaterial};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
-use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, Halo3ObjectModel};
+use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, Halo3ObjectModel, Halo3SingleObject};
 use crate::app::model_preview::next::scene::bounds::Aabb;
 use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, RegionMask, Scene, SortPoint};
 use crate::app::model_preview::reach::lighting::ReachObjectLighting;
@@ -52,6 +56,27 @@ pub(in crate::app::model_preview) fn reach_pass_light(terms: &VmfTerms, analytic
     ReachObjectLighting { dual_vmf, direction, intensity }
 }
 
+/// A level instance's analytical light as the structure path sets it
+/// (`c_lighting_interface::set_lightmap_analytical_light_constants`, MCC
+/// `0x14087DB80`, called from
+/// `update_cluster_instance_stream_and_determine_lighting_attributes` with
+/// scale 1): the record's light as it is, its colour times the scale times
+/// the view's weather sun scale (view `+0x114`, `1 − Σw(1 − s)/Σw` over the
+/// weather settings: 1 with none, the preview's dry view), its direction the
+/// light's own; NOT the object rule's blend toward the vMF lobes
+/// ([`reach_pass_light`]). Index 0 (`light` `None`) binds the zero intensity
+/// the game writes (`(0, 0, 0, 9876)`). The sky light's (0xFFBEEF00) cloud
+/// gel terms only place the gel. `base`'s dual vMF is kept: these draws read
+/// their lightmap's, not these constants. `weather_sun_scale` is the view's
+/// `dim_point_light`; an omni uber light's "direction" is its position
+/// (`convert_uber_light_to_analytical_light`).
+pub(in crate::app::model_preview) fn level_analytical_light(base: &ReachObjectLighting, light: Option<([f32; 3], [f32; 3])>, weather_sun_scale: f32) -> ReachObjectLighting {
+    match light {
+        Some((direction, colour)) => ReachObjectLighting { dual_vmf: base.dual_vmf, direction, intensity: colour.map(|c| c * weather_sun_scale) },
+        None => ReachObjectLighting { dual_vmf: base.dual_vmf, direction: base.direction, intensity: [0.0; 3] },
+    }
+}
+
 /// `light`'s pass light, its analytical light resolved through the
 /// assembly (`analytical_light`: the sky's sun or an `stli` uber light).
 pub(in crate::app::model_preview) fn object_pass_light(assembly: &ReachLevelAssembly, light: &ReachObjectLight) -> ReachObjectLighting {
@@ -71,6 +96,68 @@ pub(in crate::app::model_preview) fn level_object_lights(objects: &Halo3LevelObj
         .map(|object| {
             let root = objects.objects.get(object.root as usize).map_or(object.created, |root| root.created);
             assembly.object_lights.get(root as usize).map_or(fallback, |light| object_pass_light(assembly, light))
+        })
+        .collect()
+}
+
+/// What Reach's object lighting reads, loaded once, so one moved object can
+/// be sampled again: the assembly's samplers and inputs
+/// (`reach_level_assembly_with` loads and drops them) and the rule it maps
+/// over `Level::objects` (`reach_object_lighting`, MCC
+/// `object_update_cached_render_lighting`).
+pub struct ReachObjectLightingContext {
+    mappings: LevelSampling,
+    sampling: ReachSampling,
+    inputs: ReachObjectLightingInputs,
+    /// What did not load.
+    pub warnings: Vec<String>,
+}
+
+impl ReachObjectLightingContext {
+    /// The samplers as the assembly loads them (`reach_sampling_load`, the
+    /// surface mappings without albedo) and the inputs of `level`.
+    pub fn load(level: &Level, p: &mut dyn TagProvider) -> Self {
+        let sampling = reach_sampling_load(p, level);
+        let mappings = level_sampling_load(p, level, SamplingOptions { albedo: false });
+        let inputs = reach_object_lighting_inputs_load(p, level);
+        let mut warnings = sampling.warnings.clone();
+        warnings.extend_from_slice(&mappings.warnings);
+        warnings.extend_from_slice(&inputs.warnings);
+        Self { mappings, sampling, inputs, warnings }
+    }
+
+    /// Read the inputs again (they are per placement: after a palette
+    /// change or an element added, removed or reordered).
+    pub fn reload_inputs(&mut self, level: &Level, p: &mut dyn TagProvider) {
+        self.inputs = reach_object_lighting_inputs_load(p, level);
+        self.warnings.extend_from_slice(&self.inputs.warnings);
+    }
+
+    /// Created object `created`'s sample, as the assembly gives it.
+    pub fn sample(&self, level: &Level, created: u32) -> Option<ReachObjectLight> {
+        let object = level.objects.get(created as usize)?;
+        Some(reach_object_lighting(level, &self.mappings, &self.sampling, &self.inputs, object))
+    }
+}
+
+/// [`level_object_lights`] for a single-object build: per family object
+/// (its index), the pass light of its ultimate parent's creation, an entry
+/// of `resampled` (by `Level::objects` index) before the assembly's.
+pub(in crate::app::model_preview) fn single_object_lights(
+    single: &Halo3SingleObject,
+    assembly: &ReachLevelAssembly,
+    resampled: &[(u32, ReachObjectLight)],
+) -> Vec<(u32, ReachObjectLighting)> {
+    let fallback = crate::app::model_preview::reach::lighting::reach_object_lighting(0.0);
+    let objects = &single.objects.objects;
+    single
+        .family
+        .iter()
+        .filter_map(|&index| {
+            let object = objects.get(index as usize)?;
+            let root = objects.get(object.root as usize).map_or(object.created, |root| root.created);
+            let light = resampled.iter().find(|(created, _)| *created == root).map(|(_, light)| light).or_else(|| assembly.object_lights.get(root as usize));
+            Some((index, light.map_or(fallback, |light| object_pass_light(assembly, light))))
         })
         .collect()
 }
@@ -259,7 +346,7 @@ impl<'a> ReachObjectMeshes<'a> {
                 index_count: batch.index_count,
                 material: *id,
                 kind: if *blended { PartKind::Transparent } else { PartKind::Opaque },
-                sort: batch.sort_position.map(|place| SortPoint { position: place.point }),
+                sort: batch.sort_position.map(|place| SortPoint { position: place.point, farther: 0.0 }),
             });
         }
         if parts.is_empty() {
@@ -307,6 +394,49 @@ fn read_method(reader: &TagReader, material: &RenderModelPreviewMaterial) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// F17 R-MAT: the weather sun scale (`s_rain_parameters` +0x114,
+    /// `dim_point_light`) is 1 on the levels the user tested: forge_halo has
+    /// no weather palette and m10's entry 0 is off (its rain is scripted).
+    /// Control: an accumulated `1 − dim` of 0.5 at weight 1 normalizes to 0.5.
+    #[test]
+    fn the_tested_levels_have_no_weather_sun_scale() {
+        use blam_sim::effects::rain_reach::{RainParameters, reach_weather_load_path};
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::HaloReach);
+        for scenario in ["levels\\multi\\forge_halo\\forge_halo", "levels\\solo\\m10\\m10"] {
+            let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+            if !file.exists() {
+                crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &file);
+                return;
+            }
+            let mut provider = SourceProvider::loose(&tags, blam_tags::game::GameId::HaloReach, &crate::core::bundled::locate_definitions_root());
+            let weather = reach_weather_load_path(&mut provider, scenario, &mut Vec::new());
+            assert_eq!(weather.sample([0.0, 0.0, 0.0]).dim_point_light, 1.0, "{scenario}");
+        }
+        let mut wet = RainParameters { dim_point_light: 0.5, weight: 1.0, ..RainParameters::default() };
+        wet.normalize();
+        assert_eq!(wet.dim_point_light, 0.5, "control");
+    }
+
+    /// F17 R-MAT: a lightmapped level instance takes its record's light as
+    /// `set_lightmap_analytical_light_constants` sets it (the light's own
+    /// direction, its colour × 1), and index 0 binds zero intensity. Control:
+    /// the object rule (`reach_pass_light`) blends the same sun toward the
+    /// sky's vMF lobe, so its direction and colour differ.
+    #[test]
+    fn level_instances_take_their_records_analytical_light() {
+        let terms: VmfTerms = [[0.0, 0.0, 1.0, 1.0], [1.2, 1.6, 1.9, 1.0], [0.0, 0.0, 1.0, 0.0], [0.1, 0.1, 0.1, 0.0]];
+        let sun = ([0.47768, -0.56928, 0.66913], [3.0, 2.8235, 2.5294]);
+        let sky = reach_pass_light(&terms, Some(sun));
+        let lit = level_analytical_light(&sky, Some(sun), 1.0);
+        assert_eq!((lit.direction, lit.intensity), sun, "the light as it is");
+        assert_eq!(lit.dual_vmf, sky.dual_vmf);
+        assert_eq!(level_analytical_light(&sky, Some(sun), 0.5).intensity, sun.1.map(|c| c * 0.5), "the weather's sun scale");
+        let none = level_analytical_light(&sky, None, 1.0);
+        assert_eq!(none.intensity, [0.0; 3], "index 0: no analytical light");
+        assert!(sky.direction != sun.0 && sky.intensity != sun.1, "control: the object rule blends toward the lobe: {sky:?}");
+    }
 
     /// The pass light keeps the terms' lobes, fills the mask, and writes the
     /// analytical share in the second lobe's w; a bright sun takes a larger

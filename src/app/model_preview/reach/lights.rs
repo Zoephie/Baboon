@@ -167,6 +167,9 @@ pub(crate) struct CheapLight {
     intensity: Arc<TagFunction>,
     radius: Arc<TagFunction>,
     falloff: f32,
+    /// `closeup fading distance`, which an effect's cheap light fades by
+    /// (RH-FX; reach_tag_test 0x140372B60, offset 112).
+    pub(crate) near_fading: f32,
 }
 
 /// A light as one frame draws it, in screen space or inline.
@@ -367,6 +370,12 @@ impl ReachLight {
 }
 
 impl CheapLight {
+    /// The light at `position` in the world, on no node (an effect part's,
+    /// at its location's marker).
+    pub(crate) fn placed_at(&self, position: [f32; 3]) -> Self {
+        Self { node: 0, position, ..self.clone() }
+    }
+
     pub(crate) fn inputs(&self) -> impl Iterator<Item = &str> {
         [&self.scale_by, &self.secondary_by]
             .into_iter()
@@ -501,7 +510,7 @@ pub(crate) fn read_reach_lights(
     )
 }
 
-fn read_cheap_light(reader: &TagReader, path: &str) -> Option<CheapLight> {
+pub(crate) fn read_cheap_light(reader: &TagReader, path: &str) -> Option<CheapLight> {
     let tag = reader.load(path, "cheap_light", *b"gldf").ok()?;
     let root = tag.root();
     let function = |name: &str| {
@@ -522,6 +531,7 @@ fn read_cheap_light(reader: &TagReader, path: &str) -> Option<CheapLight> {
         radius: function("radius")?,
         // `cheap_light_postprocess` clamps it.
         falloff: root.read_real("falloff").unwrap_or(0.0).clamp(0.0, 1.0),
+        near_fading: root.read_real("closeup fading distance").unwrap_or(0.0).max(0.0),
     })
 }
 

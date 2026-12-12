@@ -52,7 +52,7 @@ use blam_sim::structures::structure_runtime_decals_halo4::{Halo4DecalInputs, Hal
 
 use super::decorators::{share_slot_samplers, translated_pass};
 use super::level_frame::{ALBEDO_TARGET, H4Exposure, H4Slot, NORMAL_TARGET, h4_level_frame_value};
-use super::materials::{LIT, h4_level_layout};
+use super::materials::{LIT, h4_level_layout, normal_axis, write_mat3};
 use super::shaders::H4Shaders;
 use crate::app::model_preview::gen3::shaders::{Gen3Blend, Gen3Material, Gen3MaterialDialect, Gen3Value, Gen3Values};
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw, blend_constant};
@@ -64,6 +64,7 @@ use crate::app::model_preview::next::games::halo3::level_frame::constant_texture
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, material_texture, pass_state, sampler_groups, write_member};
 use crate::app::model_preview::next::games::halo3::transparents::pick_kind;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey, DepthBiasKey, StencilKey};
+use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::gpu::{PassState, ShaderId};
 use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
@@ -234,20 +235,32 @@ impl H4DecalMaterial {
     }
 
     fn block(&self, draw: &DrawContext<'_>) -> Vec<u8> {
+        self.block_at(draw.view, draw.scene.constants.view.time)
+    }
+
+    /// The block for `view` at the clock's `time`.
+    fn block_at(&self, view: &View, time: f32) -> Vec<u8> {
         let Some(block) = self.definition.interface.block.as_ref() else { return Vec::new() };
-        let view = draw.view;
         let mut bytes = vec![0u8; block.size as usize];
         let vp = view.view_projection();
         let row = |r: usize| [view.view[0][r], view.view[1][r], view.view[2][r]];
         let (_, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
         let mode = self.definition.blend_mode;
         let drawn = self.definition.gen3.h4().map_or_else(Gen3Values::new, |submit| {
-            let object = DrawnObject { values: None, time: draw.scene.constants.view.time, owner: 0 };
+            let object = DrawnObject { values: None, time, owner: 0 };
             submit.draw_values(H4Draw::Lit, &object, [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]])
         });
         let floats = |v: [f32; 4]| MemberValue::Value(Gen3Value::Floats(v));
         for member in &block.members {
             let value = match member.name.as_str() {
+                // `EncodeWorldspaceNormal` (`core_functions.fxh`, the
+                // `DECAL_OUTPUT_NORMAL` target 1) turns the decal's normal
+                // by it before it normalizes: left zero, the normal is NaN
+                // and the lit pixel black (F18 Valhalla's cracks).
+                "ps_worldspace_normal_axis" => {
+                    write_mat3(&mut bytes, member, &normal_axis(&camera_to_world));
+                    continue;
+                }
                 "vs_view_view_projection_matrix" => Some(MemberValue::Matrix(std::array::from_fn(|i| vp[i / 4][i % 4]))),
                 "vs_view_camera_to_world_matrix" | "ps_camera_to_world_matrix" => Some(MemberValue::Matrix(camera_to_world)),
                 "vs_view_camera_position" | "ps_camera_position" => Some(floats([view.position[0], view.position[1], view.position[2], 0.0])),
@@ -501,6 +514,55 @@ mod tests {
             }
         }
         assert!(translated_pass(&mut shaders, "shaders\\material_shaders\\decals\\base", "shaders\\material_shaders\\decals\\base", "albedo", ("world", "_default"), &[], &|_: &str| 0, "halo4 decal test").is_err());
+    }
+
+    /// With the Halo 4 kit: Valhalla's `cracks_tough_valhalla` decal
+    /// (`decals\base_alpha_normal`, `DECAL_OUTPUT_NORMAL`) reads
+    /// `ps_worldspace_normal_axis`, and its block carries the camera's axes
+    /// (`normal_axis`, as the level materials write it): orthonormal columns,
+    /// so `EncodeWorldspaceNormal`'s `normalize(mul(n, axis))` is finite for
+    /// a ground normal. The control: the zero matrix the block held before
+    /// (F18, Valhalla's black cracks) encodes that normal as NaN.
+    #[test]
+    fn valhalla_crack_decal_writes_the_worldspace_normal_axis() {
+        use crate::app::model_preview::harness::kit::kit_source;
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_tags::math::RealPoint3d;
+        let Some(source) = kit_source(crate::core::game::GameId::Halo4) else {
+            eprintln!("valhalla_crack_decal_writes_the_worldspace_normal_axis: kit skipped (no Halo 4 kit)");
+            return;
+        };
+        let mut shaders = H4Shaders::new(&source);
+        let definition = read_definition(&mut shaders, &source, "environments\\shared\\decals\\weathering\\cracks_tough_valhalla", 0, false, 0.000_1).expect("the crack decal builds");
+        let material = H4DecalMaterial { definition: Arc::new(definition), exposure: Arc::new(H4Exposure::preview()) };
+        let member = material.definition.interface.block.as_ref().and_then(|b| b.members.iter().find(|m| m.name == "ps_worldspace_normal_axis")).cloned().expect("the normal-output decal reads the normal axis");
+        // The user's camera at the cracks (F18 shot 257).
+        let view = FreeCamera { position: RealPoint3d { x: 138.19, y: 93.0, z: 7.76 }, yaw: 2.727, pitch: -0.314, fov_y: 1.2, speed: 1.0 }.view([640, 360]);
+        let bytes = material.block_at(&view, 0.0);
+        let float = |at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let axis: [[f32; 3]; 3] = std::array::from_fn(|c| std::array::from_fn(|r| float(member.offset as usize + c * 16 + r * 4)));
+        let row = |r: usize| [view.view[0][r], view.view[1][r], view.view[2][r]];
+        let (_, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
+        let expected = normal_axis(&camera_to_world);
+        assert_eq!(axis.concat(), expected.to_vec(), "the camera's axes, column by column");
+        for column in axis {
+            let length = column.iter().map(|v| v * v).sum::<f32>().sqrt();
+            assert!((length - 1.0).abs() < 1e-4, "a unit column: {axis:?}");
+        }
+        // `EncodeWorldspaceNormal` (DX11): normalize(mul(n, axis)), the
+        // Lambert rescale; `mul(row vector, float3x3)` reads the columns as
+        // GLSL holds them.
+        let encode = |n: [f32; 3], axis: [[f32; 3]; 3]| -> [f32; 2] {
+            let t: [f32; 3] = std::array::from_fn(|c| n[0] * axis[c][0] + n[1] * axis[c][1] + n[2] * axis[c][2]);
+            let l = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+            let t = t.map(|v| v / l);
+            let rescale = (t[2] * 8.0 + 8.0).max(0.0).sqrt();
+            let scale = if rescale > 0.0 { rescale } else { 1.0 };
+            [t[0] / scale + 512.0 / 1023.0, t[1] / scale + 512.0 / 1023.0]
+        };
+        let up = [0.0, 0.0, 1.0];
+        assert!(encode(up, axis).iter().all(|v| v.is_finite()), "the ground's normal encodes");
+        assert!(encode(up, [[0.0; 3]; 3]).iter().all(|v| v.is_nan()), "the control: the zero axis gives NaN");
     }
 
     /// With the Halo 4 kit: `ca_warhouse`'s and `z11_valhalla`'s decals dress

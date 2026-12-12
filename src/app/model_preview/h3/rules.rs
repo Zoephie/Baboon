@@ -14,11 +14,15 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
     },
     particles: ParticleRules {
         system_streams: true,
+        orphan_flags: true,
+        rolls_event_times: true,
         ..ParticleRules::DEFAULT
     },
     // `effect_new_looping`'s `up`/`gravity` vectors, at the object's origin.
     effect_vectors: true,
     effect_vectors_at_origin: true,
+    // `event_generate_part` makes no `effect` part.
+    effect_parts_play_effects: false,
     ..GameRules::DEFAULT
 };
 

@@ -410,13 +410,34 @@ pub fn reach_underwater_fog(
     Ok(fog)
 }
 
+/// The exposure a Reach water draw reads at the view's `stops`: Reach's
+/// `restore_render_target_globals_with_exposure` values
+/// ([`stops_exposure`], `2^S / 8` in `.r`: the lit target holds light three
+/// stops down), the same every Reach level material takes
+/// (`ReachMaterial::set_exposure_stops`). The water layer's materials sit on
+/// Halo 3's layer path, whose `halo3_global` answers Halo 3's
+/// `2^S / 1.4938` (5.36 times Reach's): the water's colour, reflection and
+/// diffuse all scale by it (`water_shading`: `output_color.rgb *=
+/// g_exposure.r`; the refraction divides it back out), so the lake and the
+/// puddles drew that much over the level around them.
+pub fn reach_water_exposure(stops: f32) -> [(&'static str, BlockValue); 2] {
+    use crate::app::model_preview::gen3::pipeline::{stops_alt_exposure, stops_exposure};
+    [("g_exposure", BlockValue::vec4(stops_exposure(stops))), ("g_alt_exposure", BlockValue::vec4(stops_alt_exposure(stops)))]
+}
+
 /// Clamped, bilinear (`submit_extern_texture`).
 fn bilinear_clamp() -> SamplerState {
     SamplerState { filter: Filter::Bilinear, ..SamplerState::point_clamp() }
 }
 
+/// An engine texture's name ([`crate::core::shader_interface::texture_binding_name`]);
+/// a method parameter keeps its whole name, so it is never taken for one.
 fn engine_name(name: &str) -> &str {
-    name.strip_prefix("GlobalTexture_").or_else(|| name.strip_prefix("LocalTexture_")).unwrap_or(name)
+    use crate::core::shader_interface::{TextureOrigin, texture_binding_name};
+    match texture_binding_name(name) {
+        (TextureOrigin::UserParameter, _) => name,
+        (_, bare) => bare,
+    }
 }
 
 /// Whether a part is drawn as displaced patches (the part function's
@@ -464,6 +485,11 @@ impl ReachWaterMaterial {
             ("k_view_dependent_buffer_center_shifting", BlockValue::vec4([center[0], center[1], 0.0, 0.0])),
             ("p_lightmap_compress_constant_0", BlockValue::vec4(self.level.compress)),
         ]);
+        // The layer state's globals are Halo 3's (`2^S / 1.4938`); Reach's
+        // water ends `output_color.rgb *= g_exposure.r` like every Reach
+        // pass, at Reach's exposure ([`reach_water_exposure`]).
+        let stops = self.frame.setup.state.as_ref().map_or(0.0, |state| state.view().camera_fx.stops());
+        values.extend(reach_water_exposure(stops));
         if let Some(m) = texcoord_to_world(view) {
             values.push(("k_ps_texcoord_to_world_matrix", BlockValue::mat4(&m)));
         }
@@ -995,5 +1021,58 @@ mod tests {
         let other = MeshDesc { layout: VertexLayout::plain(), ..flat };
         assert_eq!(reach_water_vertex_position(&other, 1), None, "control: not a water mesh");
         assert!(instanced_bytes_per_triangle() * 100 < patch_bytes_per_triangle());
+    }
+
+    /// F17 (the "nuclear" lake and the tan puddles): every forge_halo water
+    /// draw's block holds Reach's exposure (`g_exposure.r = 2^S / 8`, what
+    /// every Reach level material takes), not the layer path's Halo 3 value
+    /// (`2^S / 1.4938`). Control: Halo 3's `halo3_global` for the same view
+    /// (what the block held before) differs, so a block left on it fails.
+    #[test]
+    fn forge_halo_water_draws_at_reachs_exposure() {
+        use crate::app::model_preview::gen3::pipeline::stops_exposure;
+        use crate::app::model_preview::next::games::halo3::level_frame::{LevelSource, halo3_global};
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use crate::app::model_preview::next::level::reach_compose::build_reach_level_scene;
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::scenario::scenario_level_assembly_reach::reach_level_assembly;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        use blam_tags::game::GameId;
+        let scenario = "levels\\multi\\forge_halo\\forge_halo";
+        let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);
+        let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &file);
+            return;
+        }
+        let source = LevelSource { tags_root: tags, game: GameId::HaloReach, definitions_root: crate::core::bundled::locate_definitions_root() };
+        let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("forge_halo loads");
+        let assembly = reach_level_assembly(&level, &mut provider);
+        let scene = build_reach_level_scene(&level, &source, &assembly);
+        let part = scene.reach.as_ref().expect("a Reach part");
+        let globals = part.layer_state.as_ref().expect("the layer state").view();
+        let stops = globals.camera_fx.stops();
+        let reach = stops_exposure(stops)[0];
+        let v = view();
+        // The layer state answers Reach's rule now (`reach_exposure`); the
+        // control asks Halo 3's.
+        let halo3_rule = crate::app::model_preview::next::games::halo3::level_frame::Halo3ViewGlobals { reach_exposure: false, ..globals };
+        let BlockValue::Floats(halo3) = halo3_global("g_exposure", &v, &halo3_rule).expect("Halo 3's g_exposure") else { panic!("a vec4") };
+        assert!((halo3[0][0] - reach).abs() > reach * 0.5, "control: Halo 3's exposure {} is Reach's {reach}", halo3[0][0]);
+        let mut checked = 0;
+        for (i, instance) in scene.scene.instances.iter().enumerate().filter(|(_, i)| i.tags.intersects(DrawableTags::WATER) && !i.tags.intersects(DrawableTags::SKY)) {
+            let desc = &scene.scene.meshes[instance.mesh.0 as usize].desc;
+            let passes = &scene.scene.materials[desc.parts[0].material.0 as usize].passes;
+            let pass = passes.pass(REACH_WATER_ENTRY, VertexKind::World).expect("a Reach water pass");
+            let draw = DrawContext { stage: "water", view: &v, scene: &scene.scene, instance: i as u32, instances: &[i as u32], mesh: instance.mesh, part: 0, pass: &pass };
+            let bytes = passes.draw_block(REACH_WATER_ENTRY, &draw).expect("a block");
+            let member = pass.interface.as_ref().and_then(|f| f.block.as_ref()).and_then(|b| b.members.iter().find(|m| m.name == "g_exposure")).expect("the water reads g_exposure");
+            let at = member.offset as usize;
+            let r = f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+            assert_eq!(r, reach, "instance {i}: g_exposure.r {r}, Reach's {reach}, Halo 3's {}", halo3[0][0]);
+            checked += 1;
+        }
+        assert!(checked > 0, "forge_halo has water");
     }
 }

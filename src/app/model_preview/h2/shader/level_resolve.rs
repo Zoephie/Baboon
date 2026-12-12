@@ -46,6 +46,7 @@ use super::{H2Map, prepare_draw_pass_stored, resolve_h2_layer_passes};
 use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer, PASS_GLSL_VERSION, animation_function};
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::common::image::Image;
 use crate::app::model_preview::materials::decode_image;
 use crate::core::shader_translate::SamplerKind;
 use crate::core::shader_translate::h2::{PixelShaderOptions, translate};
@@ -122,10 +123,15 @@ impl H2LevelUse {
                 Dx9Layer::Bloom,
                 Dx9Layer::Transparent,
             ],
+            // `sh prt` (render layer 5) after the lightmap: a model with
+            // `PRT info` draws its PRT template layer there
+            // (`rasterizer_visible_section_render` M `0x949950` →
+            // `prt_setup_draw` M `0x6CC030`; F16 H2-MAT).
             Self::Object => &[
                 Dx9Layer::Texaccum,
                 Dx9Layer::LightAlbedo,
                 Dx9Layer::ObjectLightmap,
+                Dx9Layer::Prt,
                 Dx9Layer::Environment,
                 Dx9Layer::SelfIllumination,
                 Dx9Layer::Overlay,
@@ -156,6 +162,82 @@ pub(in crate::app::model_preview) struct H2LevelPass {
     pub(in crate::app::model_preview) object_externs: Vec<(u32, usize, String)>,
     /// Every texture stage bound to an extern, with the extern's name.
     pub(in crate::app::model_preview) extern_textures: Vec<(u32, String)>,
+    /// The pixel shader's constants declared under their own name
+    /// (`float4 distortion_scale : register(C1);`): the translated stage
+    /// keeps the name, so the draw fills it from that register (F16 H2-MAT).
+    pub(in crate::app::model_preview) named: Vec<(String, u32)>,
+    /// Stages whose bitmap's image follows a `bitmap index` animation
+    /// ([`H2LevelFlipbook`]).
+    pub(in crate::app::model_preview) flipbooks: Vec<H2LevelFlipbook>,
+}
+
+/// A shader parameter's `bitmap index` animation, as MCC Sapien runs it
+/// (`rasterizer_dx11_shader_submit_new.cpp`):
+///
+/// - the value (`sub_A80370` → `sub_A7D2C0`): the property's function at
+///   the time over its period, wrapped unless the function is periodic (the
+///   input every shader animation takes, `Dx9Animation::input`), stored in
+///   the stage's index slot (parameter struct `+824`, copied to the stage by
+///   `sub_A806E0`);
+/// - the image (`sub_A7F050`, line 2155): 0 below 1, else `floor(fmod(value,
+///   image count))` (`sub_5E58B0` rounds down): it steps, never blends.
+///
+/// Only where the template's parameter lets the compiler apply it
+/// ([`super::passes::template_takes_animation`], the `index` flag).
+#[derive(Clone)]
+pub(in crate::app::model_preview) struct IndexAnimation {
+    function: blam_tags::TagFunction,
+    period: f32,
+}
+
+impl IndexAnimation {
+    /// `name`'s `bitmap index` property in the shader, if the template takes
+    /// it (with no template, as authored).
+    pub(in crate::app::model_preview) fn read(shader: TagStruct<'_>, template: Option<TagStruct<'_>>, name: &str) -> Option<Self> {
+        let parameter = shader.field("parameters").and_then(|f| f.as_block())?.iter().find(|p| p.read_string_id("name").as_deref() == Some(name))?;
+        let property = parameter.field("animation properties").and_then(|f| f.as_block())?.iter().find(|p| p.read_enum_option("type").as_deref() == Some("bitmap index"))?;
+        if let Some(template) = template
+            && !super::passes::template_takes_animation(super::passes::template_parameter(template, name), "bitmap index")
+        {
+            return None;
+        }
+        let function = crate::app::model_preview::dx9::passes::animation_function(&property)?;
+        Some(Self { function, period: property.read_real("time period").unwrap_or(0.0) })
+    }
+
+    /// The value at `time` seconds.
+    pub(in crate::app::model_preview) fn value(&self, time: f32) -> f32 {
+        let input = if self.period > 0.0 {
+            let input = time / self.period;
+            if self.function.function_type() == blam_tags::tag_function::FunctionType::Periodic { input } else { input.rem_euclid(1.0) }
+        } else {
+            time
+        };
+        self.function.evaluate(input, 1.0)
+    }
+
+    /// The image of `count` bound at `time`.
+    pub(in crate::app::model_preview) fn frame_at(&self, time: f32, count: usize) -> usize {
+        index_frame(self.value(time), count)
+    }
+}
+
+/// `sub_A7F050`'s image of `count` for an index value: 0 below 1 (and for
+/// NaN), else `floor(fmod(value, count))`.
+pub(in crate::app::model_preview) fn index_frame(value: f32, count: usize) -> usize {
+    if count == 0 || !(value >= 1.0) {
+        return 0;
+    }
+    ((value % count as f32).floor() as usize).min(count - 1)
+}
+
+/// One stage's flipbook on the level path: every image of its bitmap (with
+/// its stored levels) and the animation choosing among them.
+#[derive(Clone)]
+pub(in crate::app::model_preview) struct H2LevelFlipbook {
+    pub(in crate::app::model_preview) slot: u32,
+    pub(in crate::app::model_preview) frames: Vec<(Arc<Image>, Option<Arc<[Image]>>)>,
+    pub(in crate::app::model_preview) animation: IndexAnimation,
 }
 
 /// A shader resolved for one use and lightmap mode.
@@ -392,7 +474,10 @@ impl H2LevelResolver {
             let mut failure = None;
             for pass in &passes {
                 match self.prepare(pass, layer, &directory, &cases, specular, &scales, None) {
-                    Ok(level_pass) => prepared.push(level_pass),
+                    Ok(mut level_pass) => {
+                        level_pass.flipbooks = self.flipbooks(pass, &level_pass.pass, root, template.as_ref().map(|t| t.root()));
+                        prepared.push(level_pass);
+                    }
                     Err(why) => {
                         failure = Some(why);
                         break;
@@ -402,6 +487,34 @@ impl H2LevelResolver {
             match failure {
                 Some(why) => out.notes.push(format!("{path} {layer:?}: {why}")),
                 None => out.passes.extend(prepared),
+            }
+        }
+        out
+    }
+
+    /// `pass`'s stages whose bitmap parameter animates its `bitmap index`
+    /// ([`IndexAnimation`]), with every image of the bitmap decoded as the
+    /// stage's first is.
+    fn flipbooks(&self, pass: &Dx9Pass, drawn: &Dx9DrawPass, shader: TagStruct<'_>, template: Option<TagStruct<'_>>) -> Vec<H2LevelFlipbook> {
+        let mut out = Vec::new();
+        for (slot, texture) in pass.textures.iter().enumerate() {
+            let Dx9ParameterValue::Bitmap(path) = &texture.value else { continue };
+            let Some(animation) = IndexAnimation::read(shader, template, &texture.parameter) else { continue };
+            let Some(kind) = drawn.textures.iter().find(|unit| unit.slot == slot as u32).map(|unit| unit.kind) else { continue };
+            let Ok(tag) = self.reader.load(path, "bitmap", *b"bitm") else { continue };
+            let count = tag.root().field("bitmaps").and_then(|f| f.as_block()).map_or(0, |b| b.len());
+            if count < 2 {
+                continue;
+            }
+            let frames: Vec<(Arc<Image>, Option<Arc<[Image]>>)> = (0..count)
+                .filter_map(|index| {
+                    let image = Arc::new(decode_image(&self.reader, path, kind, index)?);
+                    let mips = crate::app::model_preview::materials::stored_levels(&image).unwrap_or_else(|| crate::app::model_preview::materials::bitmap_stored_levels(&tag, index, &image));
+                    Some((image, Some(mips)))
+                })
+                .collect();
+            if frames.len() == count {
+                out.push(H2LevelFlipbook { slot: slot as u32, frames, animation });
             }
         }
         out
@@ -421,7 +534,9 @@ impl H2LevelResolver {
         let file = directory.join(pass.pixel_shader_file());
         let bytes = std::fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
         let psh = String::from_utf8_lossy(&bytes).into_owned();
-        let vertex = vertex.or_else(|| world_lightmap_stage(&pass.vertex_shader).map(|(stage, source)| (stage, Arc::<str>::from(source))));
+        let vertex = vertex
+            .or_else(|| world_lightmap_stage(&pass.vertex_shader).map(|(stage, source)| (stage, Arc::<str>::from(source))))
+            .or_else(|| level_prt_stage(&pass.vertex_shader).map(|(stage, source)| (stage, Arc::<str>::from(source))));
         // The constants' bindings, read once more to learn which components
         // an object's record fills (`prepare_draw_pass` keeps only values).
         let options = PixelShaderOptions { cases: cases.clone(), alpha_test: pass.alpha_test };
@@ -460,7 +575,7 @@ impl H2LevelResolver {
         }
         let images = &mut self.images;
         let reader = &self.reader;
-        let drawn = prepare_draw_pass_stored(
+        let mut drawn = prepare_draw_pass_stored(
             pass,
             &psh,
             cases.clone(),
@@ -477,7 +592,83 @@ impl H2LevelResolver {
             vertex,
         )
         .map_err(|error| format!("{}: {error}", pass.path))?;
-        Ok(H2LevelPass { layer, pass: drawn, lightmap_slot, object_externs, extern_textures })
+        fill_shader_value_externs(&mut drawn.constants, &bindings, &pass.parameters, specular_brightness);
+        let named = named_constant_registers(&psh);
+        Ok(H2LevelPass { layer, pass: drawn, lightmap_slot, object_externs, extern_textures, named, flipbooks: Vec::new() })
+    }
+}
+
+/// A `.psh`'s constants declared by a name other than their register's
+/// (`float4 distortion_scale : register(C1);` → `("distortion_scale", 1)`;
+/// `float4 c1 : register(C1);` is left out): `shader_translate::h2` keeps
+/// the declared name as the uniform's, so a draw that fills registers by
+/// `cN` must route these by the table (F16 H2-MAT; the parse is
+/// `games::halo2::water::named_registers`').
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
+pub(in crate::app::model_preview) fn named_constant_registers(psh: &str) -> Vec<(String, u32)> {
+    let mut out: Vec<(String, u32)> = Vec::new();
+    for line in psh.lines() {
+        let code = line.split("//").next().unwrap_or("").trim();
+        let Some((declaration, binding)) = code.split_once(':') else { continue };
+        let mut words = declaration.split_whitespace();
+        let (Some(kind), Some(name), None) = (words.next(), words.next(), words.next()) else { continue };
+        if !matches!(kind, "float" | "float2" | "float3" | "float4") {
+            continue;
+        }
+        let Some(register) = binding.trim().strip_prefix("register(").and_then(|rest| rest.split(')').next()) else { continue };
+        let Some(index) = register.strip_prefix(['c', 'C']).and_then(|n| n.parse::<u32>().ok()) else { continue };
+        if name == format!("c{index}") || out.iter().any(|(known, _)| known == name) {
+            continue;
+        }
+        out.push((name.to_owned(), index));
+    }
+    out
+}
+
+/// The value extern a pass reads off its own shader (F16 H2-MAT): `SHADER
+/// lightmap specular brightness` (shader-pass extern 53), the shader's
+/// `lightmap specular brightness`. `c_shader_submit_update_externs` (M
+/// `0x919810`) asks `rasterizer_get_value_extern` (M `0x9525F0`), whose
+/// case 21 returns `dword_1B9D364`, which the pass setup (M `0x915AC0`)
+/// loads from the shader's `+100` (`lightmap specular brightness`, after
+/// `+94` specular type and `+96` lightmap type). The shared constants
+/// (`constants::extern_value`) answer it with the unknown extern's
+/// `(0, 0, 0, 1)`, so every lightmap pass's `c1.a` read 1 (ten times
+/// `cliff_walls`' 0.1): the glossy blotches on 05b's stone. Filled here
+/// for the level's passes only (the object preview's GL path is left as it
+/// is).
+pub(in crate::app::model_preview) const SHADER_LIGHTMAP_SPECULAR_BRIGHTNESS: &str = "SHADER lightmap specular brightness";
+
+/// Writes the shader's own value externs ([`SHADER_LIGHTMAP_SPECULAR_BRIGHTNESS`])
+/// into `constants` at the components `bindings` bind them to.
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
+pub(in crate::app::model_preview) fn fill_shader_value_externs(
+    constants: &mut Vec<(u32, [f32; 4])>,
+    bindings: &[crate::core::shader_translate::h2::ConstantBinding],
+    parameters: &[(String, Dx9ParameterValue)],
+    specular_brightness: f32,
+) {
+    for binding in bindings {
+        let Some((_, Dx9ParameterValue::Extern(name))) = parameters.iter().find(|(parameter, _)| *parameter == binding.source) else { continue };
+        if name != SHADER_LIGHTMAP_SPECULAR_BRIGHTNESS {
+            continue;
+        }
+        let at = match constants.iter().position(|(register, _)| *register == binding.register) {
+            Some(at) => at,
+            None => {
+                constants.push((binding.register, [0.0, 0.0, 0.0, 1.0]));
+                constants.len() - 1
+            }
+        };
+        for component in binding.components.chars() {
+            let index = match component {
+                'r' | 'x' => 0,
+                'g' | 'y' => 1,
+                'b' | 'z' => 2,
+                _ => 3,
+            };
+            constants[at].1[index] = specular_brightness;
+        }
     }
 }
 
@@ -501,7 +692,11 @@ impl BitmapScales {
                 if authored.contains_key(&name) {
                     continue;
                 }
-                if let Some(axes) = scale_animation(&parameter) {
+                // Only what the template's parameter lets the compiler
+                // apply (`passes::template_takes_animation`); without a
+                // template, everything the shader authors.
+                let takes = |property: &str| template.is_none_or(|t| super::passes::template_takes_animation(super::passes::template_parameter(t, &name), property));
+                if let Some(axes) = scale_animation(&parameter, takes) {
                     authored.insert(name, axes);
                 }
             }
@@ -531,11 +726,15 @@ impl BitmapScales {
 }
 
 /// A parameter's own tiling per axis from its animation properties, each
-/// function at rest (`h2_scale_animation`'s rule).
+/// function at rest (`h2_scale_animation`'s rule), of the property types
+/// `takes` lets through.
 #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
-fn scale_animation(parameter: &TagStruct<'_>) -> Option<[Option<f32>; 2]> {
+fn scale_animation(parameter: &TagStruct<'_>, takes: impl Fn(&str) -> bool) -> Option<[Option<f32>; 2]> {
     let block = parameter.field("animation properties")?.as_block()?;
     let value_of = |kind: &str| {
+        if !takes(kind) {
+            return None;
+        }
         (0..block.len())
             .filter_map(|index| block.element(index))
             .find(|property| property.read_enum_option("type").as_deref() == Some(kind))
@@ -572,6 +771,29 @@ pub(in crate::app::model_preview) fn world_lightmap_stage(vertex_shader: &str) -
     let (per_vertex, twin) = world_lightmap_kind(vertex_shader)?;
     let stage = Dx9VertexStage::from_path(&twin).filter(|stage| stage.is_lightmap()).unwrap_or(Dx9VertexStage::Lightmap);
     Some((stage, world_stage_source(stage, per_vertex)))
+}
+
+/// A PRT pass's level stage (F16 H2-MAT): the GL preview's `prt` /
+/// `prt_lightmap` stage, its cluster and weights read from the level
+/// vertex's world-lightmap slots, which an object's dynamic stages never
+/// read: the cluster and the first weight in `a_lightmap_texcoord`
+/// (`TEXCOORD1`), the other three in `a_incident_radiosity` (`TEXCOORD2`),
+/// as `level::model_vertex_bytes` packs them. `None` for any other vertex
+/// shader.
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
+pub(in crate::app::model_preview) fn level_prt_stage(vertex_shader: &str) -> Option<(Dx9VertexStage, String)> {
+    let leaf = vertex_shader.rsplit(['\\', '/']).next()?;
+    let stage = Dx9VertexStage::from_path(leaf).filter(|s| matches!(s, Dx9VertexStage::Prt | Dx9VertexStage::PrtDetail))?;
+    let text = stage.source(PASS_GLSL_VERSION);
+    if !text.contains("in float a_prt_cluster;") || !text.contains("in vec4 a_prt_weights;") {
+        return None;
+    }
+    let text = text
+        .replacen("in float a_prt_cluster;", "in vec2 a_lightmap_texcoord;", 1)
+        .replacen("in vec4 a_prt_weights;", "in vec3 a_incident_radiosity;", 1)
+        .replace("a_prt_cluster", "a_lightmap_texcoord.x")
+        .replace("a_prt_weights", "vec4(a_lightmap_texcoord.y, a_incident_radiosity)");
+    Some((stage, text))
 }
 
 /// `stage`'s GL text with the world outputs: per-pixel (`oT3` the lightmap
@@ -633,6 +855,163 @@ mod tests {
         assert_eq!(world_lightmap_stage("lightmap_pervertex").unwrap().0, Dx9VertexStage::LightmapTargetEye);
         assert!(world_lightmap_stage("rasterizer\\vertex_shaders_dx9\\lightmap_dynamic_tex_detail").is_none());
         assert!(world_lightmap_stage("transparent_generic_default").is_none());
+    }
+
+    /// F16 H2-MAT: `SHADER lightmap specular brightness` takes the shader's
+    /// value at the components bound to it; the control: a binding to any
+    /// other extern keeps what the shared constants gave it.
+    #[test]
+    fn shader_specular_brightness_fills_its_binding() {
+        use crate::core::shader_translate::h2::ConstantBinding;
+        let bindings = [
+            ConstantBinding { register: 1, components: "a".to_owned(), source: "lightmap_specular_brightness".to_owned() },
+            ConstantBinding { register: 3, components: "rgb".to_owned(), source: "specular_color".to_owned() },
+            ConstantBinding { register: 4, components: "rgb".to_owned(), source: "lightmap_specular_color".to_owned() },
+        ];
+        let parameters = vec![
+            ("lightmap_specular_brightness".to_owned(), Dx9ParameterValue::Extern(SHADER_LIGHTMAP_SPECULAR_BRIGHTNESS.to_owned())),
+            ("specular_color".to_owned(), Dx9ParameterValue::Color([0.38, 0.4, 0.44])),
+            ("lightmap_specular_color".to_owned(), Dx9ParameterValue::Extern("LIGHTMAP object specular color".to_owned())),
+        ];
+        // What the shared constants give: the unknown extern's (0, 0, 0, 1).
+        let mut constants = vec![(1, [0.0, 0.0, 0.0, 1.0]), (3, [0.38, 0.4, 0.44, 0.0]), (4, [0.5, 0.5, 0.5, 1.0])];
+        fill_shader_value_externs(&mut constants, &bindings, &parameters, 0.1);
+        assert_eq!(constants[0], (1, [0.0, 0.0, 0.0, 0.1]), "c1.a is the shader's brightness, its rgb untouched");
+        assert_eq!(constants[1], (3, [0.38, 0.4, 0.44, 0.0]), "control: a colour parameter is untouched");
+        assert_eq!(constants[2], (4, [0.5, 0.5, 0.5, 1.0]), "control: another extern is untouched");
+    }
+
+    /// F16 H2-MAT, the kit: 05b's `cliff_walls` (lightmap specular
+    /// brightness 0.1) and `rock_a` (0) put their own brightness in the
+    /// per-pixel lightmap pass's `c1.a` (`lightmap_tex_detail`'s `#const
+    /// C1.a= $lightmap_specular_brightness`); the control, `temple_stone`
+    /// (1, same template), reads 1 as before.
+    #[test]
+    fn kit_lightmap_passes_read_their_shaders_specular_brightness() {
+        use crate::app::model_preview::harness::kit::kit_source;
+        use crate::core::game::GameId;
+        let Some(source) = kit_source(GameId::Halo2) else {
+            eprintln!("kit_lightmap_passes_read_their_shaders_specular_brightness: kit skipped (no Halo 2 kit)");
+            return;
+        };
+        let mut resolver = H2LevelResolver::new(&source);
+        for (shader, brightness) in [
+            ("scenarios\\shaders\\solo\\deltatemple\\cliff_walls", 0.1f32),
+            ("scenarios\\shaders\\solo\\deltatemple\\rock_a", 0.0),
+            ("scenarios\\shaders\\solo\\deltatemple\\temple_stone", 1.0),
+        ] {
+            let resolved = resolver.shader(shader, H2LevelUse::Structure, H2LightmapMode::PerPixel);
+            let pass = resolved.passes.iter().find(|p| p.layer == Dx9Layer::Lightmap).unwrap_or_else(|| panic!("{shader}: no lightmap pass ({:?})", resolved.notes));
+            let c1 = pass.pass.constants.iter().find(|(register, _)| *register == 1).unwrap_or_else(|| panic!("{shader}: no c1")).1;
+            assert!((c1[3] - brightness).abs() < 1e-6, "{shader}: c1.a {} is not the shader's lightmap specular brightness {brightness}", c1[3]);
+        }
+    }
+
+    /// F16 H2-MAT: a PRT pass's level stage reads the cluster and weights
+    /// from the level vertex's world-lightmap slots (the GL stage's own
+    /// inputs gone); the control: any other vertex shader has none.
+    /// The kit, level path: coagulation's cave pool (`coag_water_pool`,
+    /// water_pool_cube, its template's `bump_map` flagged `index`) resolves
+    /// its transparent pass with a 17-image bump flipbook on stage 0 whose
+    /// image moves with the time and holds at one time; `temple_stone` (no
+    /// `bitmap index` authored) has none (the control). `index_frame`
+    /// steps: 0 below 1, the floor of the value modulo the count.
+    #[test]
+    fn kit_level_flipbooks_follow_the_bitmap_index() {
+        use crate::app::model_preview::harness::kit::kit_source;
+        use crate::core::game::GameId;
+        assert_eq!((index_frame(0.5, 17), index_frame(1.0, 17), index_frame(16.6, 17), index_frame(17.0, 17), index_frame(f32::NAN, 17)), (0, 1, 16, 0, 0));
+        let Some(source) = kit_source(GameId::Halo2) else {
+            eprintln!("kit_level_flipbooks_follow_the_bitmap_index: kit skipped (no Halo 2 kit)");
+            return;
+        };
+        let mut resolver = H2LevelResolver::new(&source);
+        let pool = resolver.shader("scenarios\\shaders\\multi\\halo\\coagulation\\coag_water_pool", H2LevelUse::Structure, H2LightmapMode::PerPixel);
+        let flipbook = pool.passes.iter().flat_map(|p| &p.flipbooks).next().unwrap_or_else(|| panic!("no flipbook ({:?})", pool.notes));
+        assert_eq!(flipbook.slot, 0);
+        assert_eq!(flipbook.frames.len(), 17);
+        let count = flipbook.frames.len();
+        let frames: Vec<usize> = (0..8).map(|k| flipbook.animation.frame_at(k as f32 * 0.06, count)).collect();
+        eprintln!("NOTE coag_water_pool frames {frames:?}");
+        assert!(frames.windows(2).any(|w| w[0] != w[1]), "{frames:?}");
+        assert_eq!(flipbook.animation.frame_at(0.2, count), flipbook.animation.frame_at(0.2, count));
+        let stone = resolver.shader("scenarios\\shaders\\solo\\deltatemple\\temple_stone", H2LevelUse::Structure, H2LightmapMode::PerPixel);
+        assert!(!stone.passes.is_empty() && stone.passes.iter().all(|p| p.flipbooks.is_empty()));
+    }
+
+    /// F16 H2-ZANZ, the kit: zanzibar's beach (`tex_bump_detail_blend`)
+    /// authors `bitmap scale x/y` 0.04 on `base_map`, whose template
+    /// parameter sets no `bitmap animation flags`, so the compiler never
+    /// applies it (`passes::template_takes_animation`): the texture pass's
+    /// base row is the template's untiled 1 and nothing animates it. The
+    /// control: `detail_map` and `secondary_detail_map` (flag `scale`) keep
+    /// their own 128 × 64 and 32 × 16, animated as before.
+    #[test]
+    fn kit_template_flags_gate_the_shaders_bitmap_scales() {
+        use crate::app::model_preview::harness::kit::kit_source;
+        use crate::core::game::GameId;
+        let Some(source) = kit_source(GameId::Halo2) else {
+            eprintln!("kit_template_flags_gate_the_shaders_bitmap_scales: kit skipped (no Halo 2 kit)");
+            return;
+        };
+        let mut resolver = H2LevelResolver::new(&source);
+        let shader = "scenarios\\shaders\\multi\\zanzibar\\zanzibar_ground_beach";
+        let resolved = resolver.shader(shader, H2LevelUse::Structure, H2LightmapMode::PerPixel);
+        let pass = resolved.passes.iter().find(|p| p.layer == Dx9Layer::Texaccum).unwrap_or_else(|| panic!("{shader}: no texture pass ({:?})", resolved.notes));
+        // `detail_blend_texture_zwrite`: base_map in row 0, detail_map 1, secondary_detail_map 2.
+        let rows = pass.pass.texture_rows;
+        assert_eq!(&rows[0][..2], &[1.0, 1.0], "base_map: the template's scale, not the shader's 0.04");
+        assert_eq!(&rows[1][..2], &[128.0, 64.0], "control: detail_map keeps its own");
+        assert_eq!(&rows[2][..2], &[32.0, 16.0], "control: secondary_detail_map keeps its own");
+        let animated: Vec<usize> = pass.pass.animated_rows.iter().map(|row| row.register).collect();
+        assert!(!animated.contains(&0), "base_map's refused animations drive no row: {animated:?}");
+        assert!(animated.contains(&1) && animated.contains(&2), "control: the detail maps' rows still animate: {animated:?}");
+    }
+
+    /// F16 H2-MAT: constants declared by their own name route by register
+    /// (each once, as every `#case` repeats them); the control: `cN`, the
+    /// samplers and the textures are left out.
+    #[test]
+    fn named_constants_map_to_their_registers() {
+        let psh = "DX11_sampler2D(0);\nfloat4 bumpenv : register(C0);    // .r=m00\nfloat4 c1 : register(C1);\nfloat4 distortion_scale : register(C1);\nfloat4 zwriteout : register(c16);\nTexture2D s0tex : register(t0);\nfloat4 bumpenv : register(C0);\n";
+        assert_eq!(named_constant_registers(psh), vec![("bumpenv".to_owned(), 0), ("distortion_scale".to_owned(), 1), ("zwriteout".to_owned(), 16)]);
+    }
+
+    #[test]
+    fn prt_passes_take_a_level_stage() {
+        let (stage, text) = level_prt_stage("rasterizer\\vertex_shaders_dx9\\prt").expect("prt has a level stage");
+        assert_eq!(stage, Dx9VertexStage::Prt);
+        assert!(text.contains("in vec2 a_lightmap_texcoord;") && text.contains("in vec3 a_incident_radiosity;"));
+        assert!(!text.contains("a_prt_cluster") && !text.contains("a_prt_weights"), "the GL inputs are gone");
+        assert!(text.contains("int(a_lightmap_texcoord.x + 0.5)") && text.contains("vec4(a_lightmap_texcoord.y, a_incident_radiosity)"));
+        assert_eq!(level_prt_stage("PRT_LIGHTMAP").map(|(s, _)| s), Some(Dx9VertexStage::PrtDetail));
+        assert!(level_prt_stage("rasterizer\\vertex_shaders_dx9\\lightmap_dynamic_tex_detail").is_none());
+        assert!(H2LevelUse::Object.layers().contains(&Dx9Layer::Prt) && !H2LevelUse::Structure.layers().contains(&Dx9Layer::Prt));
+    }
+
+    /// F16 H2-MAT, the kit: 05b's gondola (`prt_simple`) resolves an object
+    /// `sh prt` pass through its level stage, and that stage links on the
+    /// level path; the control: the structure use resolves no PRT pass.
+    #[test]
+    fn kit_gondola_resolves_a_prt_pass() {
+        use crate::app::model_preview::harness::kit::kit_source;
+        use crate::core::game::GameId;
+        let Some(source) = kit_source(GameId::Halo2) else {
+            eprintln!("kit_gondola_resolves_a_prt_pass: kit skipped (no Halo 2 kit)");
+            return;
+        };
+        let mut resolver = H2LevelResolver::new(&source);
+        let shader = "scenarios\\objects\\solo\\deltatemple\\gondola\\shaders\\gondola_wall";
+        let object = resolver.shader(shader, H2LevelUse::Object, H2LightmapMode::Dynamic);
+        let prt: Vec<&H2LevelPass> = object.passes.iter().filter(|p| p.layer == Dx9Layer::Prt).collect();
+        assert!(!prt.is_empty(), "no PRT pass: {:?}", object.notes);
+        for pass in &prt {
+            assert!(pass.pass.vertex_source.as_deref().is_some_and(|s| s.contains("vec4(a_lightmap_texcoord.y, a_incident_radiosity)")));
+            #[cfg(feature = "wgpu-preview")]
+            crate::app::model_preview::next::games::halo2::shaders::level_pass_stages(&pass.pass).expect("the level PRT stage links");
+        }
+        let structure = resolver.shader(shader, H2LevelUse::Structure, H2LightmapMode::PerPixel);
+        assert!(!structure.passes.iter().any(|p| p.layer == Dx9Layer::Prt));
     }
 
     #[test]

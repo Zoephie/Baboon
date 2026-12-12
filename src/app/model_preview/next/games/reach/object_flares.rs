@@ -359,7 +359,7 @@ impl ReachObjectFlares {
                 layout: particle_layout(),
                 vertices: Arc::from(vec![0u8; 6 * 4]),
                 indices: Arc::from(vec![0u32, 1, 2, 3, 4, 5]),
-                parts: vec![MeshPart { index_start: 0, index_count: 6, material: id, kind: PartKind::Transparent, sort: Some(SortPoint { position: [0.0; 3] }) }],
+                parts: vec![MeshPart { index_start: 0, index_count: 6, material: id, kind: PartKind::Transparent, sort: Some(SortPoint { position: [0.0; 3], farther: 0.0 }) }],
                 streams: Vec::new(),
                 bounds: Aabb { min: [-1.0e5; 3], max: [1.0e5; 3] },
             };
