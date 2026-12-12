@@ -166,6 +166,9 @@ pub(crate) enum WidgetKind {
         manual: Option<[f32; 4]>,
         mirror_horizontal: bool,
         mirror_vertical: bool,
+        /// Halo 2's `flip horizontally` and `flip vertically`: drawn turned
+        /// over in place, across and down.
+        flip: [bool; 2],
         /// `auto permute external input1`: in a collection drawn once per
         /// datasource entry, each copy shows the sequence that many past
         /// `sequence` (the frag's schematic, then the plasma's).
@@ -239,6 +242,8 @@ pub(crate) struct Base {
     /// Halo 3's `die on active`: gone once booted, as the boot-up's wipes
     /// are.
     pub(crate) die_on_active: bool,
+    /// Halo 2's: the `shader` tag a widget draws with.
+    pub(crate) h2_shader: Option<String>,
     pub(crate) states: States,
     pub(crate) placements: Vec<Placement>,
     pub(crate) render: Option<Render>,
@@ -417,6 +422,13 @@ pub(crate) struct Curvature {
     /// grenade anchors sit along the top left (a best guess; Reach places
     /// its grenades itself).
     pub(crate) grenade_spacing: f32,
+    /// The share of the screen kept back on each axis for a television's
+    /// title-safe area: a tenth, except Halo 2's, which insets its anchors
+    /// instead.
+    pub(crate) title_safe: f32,
+    /// How far in from the virtual screen's edges its edge and corner
+    /// anchors sit: Halo 2's 48 units, else none.
+    pub(crate) anchor_inset: f32,
 }
 
 /// Halo 3's curvature: the virtual screen laid on a sphere between four
@@ -506,6 +518,8 @@ impl Curvature {
             crosshair: [0.0, 0.0],
             sphere: None,
             grenade_spacing: 0.0,
+            title_safe: 0.1,
+            anchor_inset: 0.0,
         }
     }
 }
@@ -591,11 +605,11 @@ impl HudGlobals {
 
 /// A name with its `{alias}`, `#comment` and other marks cut, as the
 /// editors show it.
-fn plain(name: &str) -> String {
+pub(crate) fn plain(name: &str) -> String {
     blam_tags::field_name::option_display_name(name).into_owned()
 }
 
-fn enum_name(holder: TagStruct<'_>, field: &str) -> String {
+pub(crate) fn enum_name(holder: TagStruct<'_>, field: &str) -> String {
     holder.read_enum_name(field).map(|name| plain(&name)).unwrap_or_default()
 }
 
@@ -896,6 +910,7 @@ fn read_base(reader: &TagReader, holder: TagStruct<'_>) -> Base {
         inherit_sort_layer: has_flag(base, "base flags", "inherit sort layer") || enum_name(base, "sort layer") == "inherited",
         flat: has_flag(base, "base flags", "no curvature (and on top)"),
         die_on_active: has_flag(base, "base flags", "die on active"),
+        h2_shader: None,
         states: first_of(reader, base, "state", "chud_widget_state_data_template", *b"wsdt", read_states_element)
             .unwrap_or_default(),
         placements,
@@ -924,6 +939,7 @@ pub(crate) fn read_hud_definition(reader: &TagReader, tag: &TagFile) -> HudDefin
                         manual: manual_coordinates(widget),
                         mirror_horizontal: has_flag(widget, "flags", "mirror horizontal"),
                         mirror_vertical: has_flag(widget, "flags", "mirror vertical"),
+                        flip: [false, false],
                         permute: has_flag(widget, "flags", "auto permute external input1"),
                         extend_border: has_flag(widget, "flags", "extend border"),
                     },
@@ -1046,6 +1062,8 @@ pub(crate) fn read_hud_globals(reader: &TagReader, skin: usize) -> HudGlobals {
                         sensor_squash,
                         crosshair: [0.0, 0.0],
                         sphere,
+                        title_safe: 0.1,
+                        anchor_inset: 0.0,
                         grenade_spacing: skin
                             .field("config info")
                             .and_then(|field| field.as_struct())

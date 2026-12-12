@@ -206,7 +206,7 @@ pub(super) fn draw_tag(
     // A Reach, Halo 3 or ODST weapon, vehicle or biped previews the HUDs
     // it references.
     let has_huds = is_model
-        && matches!(source_game, Some(GameId::HaloReach | GameId::Halo3 | GameId::Halo3Odst))
+        && matches!(source_game, Some(GameId::HaloReach | GameId::Halo3 | GameId::Halo3Odst | GameId::Halo2))
         && crate::app::model_preview::hud::may_reference_huds(entry.group_tag)
         && drawn.source.is_some_and(|source| {
             crate::app::model_preview::hud::has_object_huds(
@@ -244,7 +244,7 @@ pub(super) fn draw_tag(
         // tab of its own.
         if let Some(rel_path) = model_preview.hud.take_open_request() {
             edit.out.open_request = Some(crate::app::editor::state::OpenTagRequest {
-                group_tag: u32::from_be_bytes(*b"chdt"),
+                group_tag: model_preview.hud.hud_group(),
                 rel_path,
                 float: false,
             });

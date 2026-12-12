@@ -306,3 +306,48 @@ fn halo_3s_spartan_hud_reads_and_lays_out() {
     let quads = lay_out(&hud, ScreenMode::FullscreenWide, &curvature, &default_states(), &super::layout::Values::default(), super::layout::Motion::STILL, &|_, _| Some(([32.0, 32.0], [32.0, 32.0])));
     assert!(quads.len() > 5, "{}", quads.len());
 }
+
+/// Halo 2's Master Chief HUD: its widgets gathered by anchor, placed by
+/// their own offsets, shown by `[Y]` words any of whose bits will do and
+/// hidden by any `[N]` bit, on a flat screen 960 units high.
+#[test]
+fn halo_2s_master_chief_hud_reads_and_lays_out() {
+    let Some(source) = kit_source(crate::core::game::GameId::Halo2) else {
+        return;
+    };
+    let reader = crate::app::model_preview::load::TagReader::new(&source);
+    let tag = reader
+        .load(r"objects\characters\unsc\masterchief\masterchief", "new_hud_definition", *b"nhdt")
+        .unwrap();
+    let hud = super::read_h2::read_h2_hud_definition(&tag);
+    let widget = |name: &str| {
+        hud.collections
+            .iter()
+            .flat_map(|collection| &collection.widgets)
+            .find(|widget| widget.base.name == name)
+            .unwrap()
+    };
+    let shield = widget("shield_meter");
+    assert_eq!(shield.base.placements[0].anchor, "motion sensor");
+    assert_eq!(shield.base.placements[0].offset, [-1.0, -192.0]);
+    assert!(shield.base.states.active.iter().flatten().any(|state| state.name == "shield enabled"));
+    assert!(shield.base.states.hidden.iter().flatten().any(|state| state.name == "binoculars enabled"));
+    assert!(shield.base.h2_shader.is_some());
+    // The frag panel shows only with frag grenades picked.
+    let frag = widget("frag_grenade_default");
+    assert!(frag.base.states.active.iter().flatten().any(|state| state.name == "grenade type is frag"));
+    let globals = super::read_h2::h2_hud_globals();
+    let curvature = globals.curvature(super::read::ScreenMode::FullscreenWide);
+    assert_eq!(curvature.virtual_size[1], 960.0);
+    assert_eq!(super::layout::anchor_point("health and shield", &curvature), [curvature.virtual_size[0] - 48.0, 48.0]);
+    let laid_out = super::layout::lay_out(
+        &hud,
+        super::read::ScreenMode::FullscreenWide,
+        &curvature,
+        &super::layout::default_states(),
+        &Default::default(),
+        super::layout::Motion::STILL,
+        &|_, _| Some(([10.0, 10.0], [10.0, 10.0])),
+    );
+    assert!(laid_out.len() >= 4, "{} widgets drawn", laid_out.len());
+}

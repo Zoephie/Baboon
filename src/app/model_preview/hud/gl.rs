@@ -117,7 +117,8 @@ impl HudGl {
         let (file, vertex, pixel) = match (look, &quad.shader) {
             (Look::Bitmaps, _) => (BITMAPS, BITMAPS_VERTEX, BITMAPS_PIXEL),
             (Look::Game, Some((file, pass))) => (file.as_str(), pass.vertex.as_str(), pass.pixel.as_str()),
-            (Look::Game, None) => return None,
+            // Halo 2's, drawn as their bitmaps for now.
+            (Look::Game, None) => (BITMAPS, BITMAPS_VERTEX, BITMAPS_PIXEL),
         };
         self.programs
             .entry(file.to_owned())
@@ -291,6 +292,9 @@ pub(crate) fn paint_hud(info: &egui::PaintCallbackInfo, painter: &eframe::egui_g
                 // `w`: the widget's alpha, its animation's fade.
                 set("chud_scalar_output_EF", [scalars[4], scalars[5], 0.0, quad.alpha]);
                 set("g_exposure", [1.0; 4]);
+                for (register, value) in &quad.constants {
+                    set(&format!("c{register}"), *value);
+                }
                 gl.active_texture(glow::TEXTURE0);
                 gl.bind_texture(glow::TEXTURE_2D, texture);
                 // The widget's one bitmap, on every sampler the shader has.

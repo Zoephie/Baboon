@@ -1198,6 +1198,7 @@ fn app_shots_of_a_hud_preview() {
     let game = match std::env::var("BABOON_SHOT_GAME").as_deref() {
         Ok("h3") => GameId::Halo3,
         Ok("odst") => GameId::Halo3Odst,
+        Ok("h2") => GameId::Halo2,
         _ => GameId::HaloReach,
     };
     let entries = install_kit_subtree(&mut h, &root, game, &subtree);

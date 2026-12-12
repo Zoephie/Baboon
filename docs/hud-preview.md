@@ -22,6 +22,15 @@ Halo 3 and ODST share this HUD system, and their `chud_definition` pages, weapon
 - **Grenades:** the four grenade anchors sit in a row from the top left, `grenade anchor offset` apart. This matched an in-game Halo 3 shot, and ODST's along the bottom left.
 - **Colours:** skin colours are 8-bit `argb_color`s.
 
+Halo 2's HUDs are `new_hud_definition` tags, a different and simpler format, and their pages, weapons (`new hud interface`) and bipeds (`NEW HUD INTERFACES`) get the tab too:
+
+- **Widgets:** one flat list of bitmap widgets and one of text widgets. The Widgets pane groups them by anchor.
+- **The screen:** flat, with no curvature and no title-safe margin. A unit is a 960th of the screen's height, so the virtual screen is 1707 × 960 at 16:9, and anchors sit 48 units in from the edges. *Health and shield* is the top right (the weapon panel), *weapon hud* the top left (the grenades), *motion sensor* the bottom left. This matched an in-game shot of the Master Chief's HUD.
+- **Placement:** each widget has its own offset, registration point (a share of the sprite, its origin) and sprite per screen mode. `flip` flags turn a sprite over in place; `(scope) mirror` flags mirror it as Reach's do. The crosshair sheet (`ui\hud\bitmaps\new_hud\crosshairs\hud_reticles`) draws at half its texels wherever it's used: the game's one HUD bitmap made at twice the size, with no flag to say so.
+- **States:** a `[Y]` word with bits set is met by any of them, every such word must be met, and any `[N]` bit hides the widget. Defaults: frag grenades picked, one weapon held unzoomed in the primary slot, shields and motion sensor on, campaign solo.
+- **Shaders:** each widget's `shader` tag is drawn through its template's pass: the kit's `rasterizer\pixel_shaders_dx9` source, translated as the Model Preview translates Halo 2 shaders, with the shader's animated colours as they stand at rest.
+- **Not yet:** text (Halo 2's fonts), engine-driven meters such as the shield bar's fill, the game values its shaders read, and the Details card and Edit mode, which can't write its placements yet.
+
 The page is laid out like the Bitmap and Model Preview pages: the screen in a card with a header and footer, and a sidebar of cards on the right. Drag the gap between them to widen or narrow the sidebar.
 
 ## The screen

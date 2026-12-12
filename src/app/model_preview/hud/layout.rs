@@ -38,6 +38,14 @@ pub(crate) fn default_states() -> GameStates {
         "sensor range 25m",
         "binoculars disabled",
         "first person",
+        // Halo 2's: always set, frag grenades picked, one weapon held
+        // unzoomed in the primary slot, shields up.
+        "default",
+        "grenade type is frag",
+        "unit is single wielding",
+        "unit is unzoomed",
+        "shield enabled",
+        "primary weapon",
     ]
         .into_iter()
         .map(str::to_owned)
@@ -56,6 +64,9 @@ pub(crate) fn layer_states(layer: Layer, states: &GameStates) -> Cow<'_, GameSta
     // Halo 3's and ODST's names.
     states.remove("right hand");
     states.insert("backpack".to_owned());
+    // Halo 2's.
+    states.remove("primary weapon");
+    states.insert("backpack weapon".to_owned());
     Cow::Owned(states)
 }
 
@@ -120,15 +131,23 @@ pub(crate) fn placement_for(placements: &[Placement], mode: ScreenMode) -> Optio
 /// time (navpoints) sit at the centre, as Foundation shows them.
 pub(crate) fn anchor_point(anchor: &str, curvature: &Curvature) -> [f32; 2] {
     let [width, height] = curvature.virtual_size;
+    // Halo 2's edge anchors sit in from the edges.
+    let inset = curvature.anchor_inset;
+    let (left, top, right, bottom) = (inset, inset, width - inset, height - inset);
     match anchor {
         "motion sensor" => curvature.sensor_origin,
-        "crosshair" => [width * 0.5 + curvature.crosshair[0], height * 0.5 + curvature.crosshair[1]],
-        "parent" | "top left" => [0.0, 0.0],
-        "top center" | "top center savedfilm" => [width * 0.5, 0.0],
-        "top right" => [width, 0.0],
-        "bottom left" => [0.0, height],
-        "bottom center" => [width * 0.5, height],
-        "bottom right" => [width, height],
+        "crosshair" | "lock-on target" => [width * 0.5 + curvature.crosshair[0], height * 0.5 + curvature.crosshair[1]],
+        "parent" => [0.0, 0.0],
+        // Halo 2's: the weapon HUD's grenades at the top left, health and
+        // shield (the weapon panel) at the top right.
+        "top left" | "weapon hud" => [left, top],
+        "top center" | "top center savedfilm" => [width * 0.5, top],
+        "top right" | "health and shield" => [right, top],
+        "left center" => [left, height * 0.5],
+        "right center" => [right, height * 0.5],
+        "bottom left" => [left, bottom],
+        "bottom center" => [width * 0.5, bottom],
+        "bottom right" | "scoreboard" => [right, bottom],
         // Halo 3's grenades, one after another from the top left.
         "gren. human" => [0.0, 0.0],
         "gren. plasma" => [curvature.grenade_spacing, 0.0],
@@ -181,6 +200,20 @@ pub(crate) struct Affine {
 }
 
 impl Affine {
+    /// Turned over in place across (`flip[0]`) and down: the sprite's point
+    /// (u, v) drawn where (1 - u, v) was.
+    pub(crate) fn flipped(mut self, flip: [bool; 2]) -> Self {
+        for (axis, flipped) in flip.into_iter().enumerate() {
+            if flipped {
+                self.x[2] += self.x[axis];
+                self.x[axis] = -self.x[axis];
+                self.y[2] += self.y[axis];
+                self.y[axis] = -self.y[axis];
+            }
+        }
+        self
+    }
+
     pub(crate) fn apply(&self, [u, v]: [f32; 2]) -> [f32; 2] {
         [
             self.x[0] * u + self.x[1] * v + self.x[2],
@@ -620,6 +653,10 @@ pub(crate) fn lay_out(
             let pivot: [f32; 2] = std::array::from_fn(|axis| {
                 if size[axis] > 0.0 { 0.5 + origin[axis] * 0.5 * reach[axis] / size[axis] } else { 0.5 }
             });
+            let flip = match widget.kind {
+                WidgetKind::Bitmap { flip, .. } => flip,
+                WidgetKind::Text { .. } => [false, false],
+            };
             for mirror in mirrors {
                 let transform = widget_transform(
                     collection_placement,
@@ -630,6 +667,8 @@ pub(crate) fn lay_out(
                     &posed,
                     widget.base.active_animation.as_ref().is_some_and(|animation| animation.slide_keeps_scale),
                 );
+                let transform = transform.flipped(flip);
+                let pivot = std::array::from_fn(|axis| if flip[axis] { 1.0 - pivot[axis] } else { pivot[axis] });
                 quads.push(LaidOut {
                     collection: collection_index,
                     widget: widget_index,
@@ -675,7 +714,8 @@ pub(crate) fn safe_area(window: [f32; 2], curvature: &Curvature) -> [f32; 4] {
     let [across, down] = curvature.split;
     let screen = [0.0, 0.0, window[0] * across, window[1] * down];
     let own = [0.0, 0.0, window[0], window[1]];
-    let mut area = ding(intersect(ding(screen, [0.1, 0.1]), own), curvature.ding);
+    let title_safe = curvature.title_safe;
+    let mut area = ding(intersect(ding(screen, [title_safe, title_safe]), own), curvature.ding);
     let [horizontal, vertical] = curvature.safe_frame;
     if horizontal != 0.0 && vertical != 0.0 {
         area = intersect(area, ding(screen, [1.0 - horizontal, 1.0 - vertical]));

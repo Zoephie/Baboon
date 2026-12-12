@@ -3,7 +3,8 @@
 //! scaled and bent to the screen as `chud_globals_definition` says.
 //!
 //! Halo 3, ODST and Reach share this HUD system; Reach's layout differs in
-//! enum order and adds templates and blend modes. Only Reach is read so far.
+//! enum order and adds templates and blend modes. Halo 2's
+//! `new_hud_definition` is read into the same shape (`read_h2`).
 //!
 //! A weapon, vehicle or biped page shows the HUDs it references the same
 //! way, beside its Model Preview.
@@ -13,6 +14,7 @@ mod gl;
 pub(crate) mod layout;
 mod panel;
 pub(crate) mod read;
+pub(crate) mod read_h2;
 pub(crate) mod scene;
 mod sources;
 mod text;

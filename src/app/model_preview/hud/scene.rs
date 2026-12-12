@@ -84,7 +84,7 @@ pub(crate) fn widget_image(
     let sized = |flag| super::read::has_flag(tag.root(), "Flags", flag);
     let texels_per_unit = if sized("bitmap is triple sized") {
         3.0
-    } else if sized("bitmap is double sized") {
+    } else if sized("bitmap is double sized") || super::read_h2::is_half_sized(path) {
         2.0
     } else {
         1.0
@@ -149,6 +149,17 @@ pub(crate) enum Blend {
 }
 
 impl Blend {
+    /// A Halo 2 pass's `alpha-blend`: added (`add`) or laid over.
+    fn of_h2(blend: Option<crate::app::model_preview::dx9::passes::Dx9Blend>) -> Self {
+        use crate::app::model_preview::dx9::passes::Dx9BlendFactor;
+        match blend {
+            None => Self::Opaque,
+            Some(blend) if blend.destination == Dx9BlendFactor::One => Self::Additive,
+            Some(blend) if blend.source == Dx9BlendFactor::DstColor => Self::Multiply,
+            Some(_) => Self::Alpha,
+        }
+    }
+
     fn of(name: &str) -> Self {
         match name {
             "opaque" => Self::Opaque,
@@ -181,6 +192,8 @@ pub(crate) struct HudQuad {
     pub(crate) colors: [[f32; 4]; 6],
     pub(crate) scalars: [f32; 6],
     pub(crate) blend: Blend,
+    /// A Halo 2 pass's pixel shader constants, by register.
+    pub(crate) constants: Vec<(u32, [f32; 4])>,
     /// `no curvature (and on top)`: drawn flat.
     pub(crate) flat: bool,
     /// Its animation slides it along its bitmap, which repeats across.
@@ -431,6 +444,8 @@ pub(crate) struct HudSources<'a> {
     pub(crate) texts: &'a HashMap<(usize, usize), WidgetImage>,
     /// Each shader file's pass, or why it has none.
     pub(crate) passes: &'a HashMap<String, Result<Arc<Gen3Pass>, String>>,
+    /// Each Halo 2 widget's shading, by collection and widget.
+    pub(crate) h2_shading: &'a HashMap<(usize, usize), Arc<super::read_h2::H2Shading>>,
 }
 
 /// What a scene is drawn for: the screen mode, game state and values, and
@@ -471,7 +486,7 @@ impl HiddenLayers {
 
 /// The scene `settings` ask for.
 pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>) -> HudScene {
-    let HudSources { hud, globals, images, texts, passes } = *sources;
+    let HudSources { hud, globals, images, texts, passes, h2_shading } = *sources;
     let image_of = |key: &(usize, usize)| images.get(key).or_else(|| texts.get(key));
     let SceneSettings { mode, hidden, states, values, motion, look, curved, lowered_crosshair, background } = *settings;
     let mut curvature = globals.curvature(mode);
@@ -506,10 +521,17 @@ pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>
         .filter_map(|quad| {
             let widget = &hud.collections[quad.collection].widgets[quad.widget];
             let render = widget.base.render.clone().unwrap_or_default();
-            let shader = globals
-                .shader_file(&render)
-                .and_then(|file| Some((file.to_owned(), passes.get(file)?.as_ref().ok()?.clone())));
-            if look == Look::Game && shader.is_none() {
+            let h2 = h2_shading.get(&(quad.collection, quad.widget));
+            let shader = match h2 {
+                Some(shading) => Some((shading.key.clone(), shading.pass.clone())),
+                None => globals
+                    .shader_file(&render)
+                    .and_then(|file| Some((file.to_owned(), passes.get(file)?.as_ref().ok()?.clone()))),
+            };
+            // Halo 2's widgets draw with shaders of their own kind: until
+            // those are read, they show their bitmaps as they are.
+            let unshaded = globals.shader_files.is_empty();
+            if look == Look::Game && shader.is_none() && !unshaded {
                 return None;
             }
             Some(HudQuad {
@@ -539,7 +561,13 @@ pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>
                     globals.shader_file(&render),
                     image_of(&(quad.collection, quad.widget)).and_then(|image| image.meter_rounds),
                 ),
-                blend: if look == Look::Bitmaps { Blend::Alpha } else { Blend::of(&render.blend) },
+                blend: match h2 {
+                    Some(shading) if look == Look::Game => Blend::of_h2(shading.draw.blend),
+                    _ if look == Look::Bitmaps || unshaded => Blend::Alpha,
+                    _ => Blend::of(&render.blend),
+                },
+                // Halo 2's colours, as they stand once the HUD has settled.
+                constants: h2.map_or_else(Vec::new, |shading| shading.constants(0.0, quad.alpha)),
                 flat: widget.base.flat || !curved,
                 wraps: quad.texture.is_some(),
                 extend: quad.extend,

@@ -55,6 +55,15 @@ pub(crate) fn object_huds(reader: &TagReader, tag: &TagFile, tag_path: &str) -> 
             }
         }
     }
+    // Halo 2's.
+    if let Some(weapon) = holder_of(root, "new hud interface") {
+        add("HUD".to_owned(), ref_path(weapon, "new hud interface"), 0);
+    }
+    if let Some(unit) = holder_of(root, "NEW HUD INTERFACES") {
+        for interface in elements(unit, "NEW HUD INTERFACES") {
+            add("HUD".to_owned(), ref_path(interface, "new unit hud interface"), 0);
+        }
+    }
     if let Some(weapon) = holder_of(root, "chud interface") {
         add("HUD".to_owned(), ref_path(weapon, "chud interface"), 0);
         add("Alt State HUD".to_owned(), ref_path(weapon, "alt state chud interface"), 0);
@@ -95,7 +104,11 @@ pub(crate) fn grenade_names(reader: &TagReader) -> Vec<String> {
 
 /// A weapon's own HUD, its `chud interface`.
 pub(crate) fn weapon_hud(weapon: &TagFile) -> Option<String> {
-    ref_path(holder_of(weapon.root(), "chud interface")?, "chud interface")
+    // Halo 2's `new hud interface`.
+    let field = ["chud interface", "new hud interface"]
+        .into_iter()
+        .find(|field| holder_of(weapon.root(), field).is_some())?;
+    ref_path(holder_of(weapon.root(), field)?, field)
 }
 
 /// The game values a weapon's HUD reads at rest that aren't nothing: its
@@ -142,7 +155,7 @@ fn seat_label(marker: &str) -> String {
 }
 
 /// A tag path compared without its case, extension or kind of slash.
-fn tag_path_key(path: &str) -> String {
+pub(crate) fn tag_path_key(path: &str) -> String {
     let path = path.replace('/', "\\").to_ascii_lowercase();
     let file_start = path.rfind('\\').map_or(0, |slash| slash + 1);
     match path[file_start..].rfind('.') {

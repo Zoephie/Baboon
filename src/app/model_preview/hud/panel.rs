@@ -43,8 +43,28 @@ use crate::core::game::GameId;
 
 /// Whether a page of `group_tag` in `game` has a HUD Preview tab.
 pub(in crate::app) fn has_hud_preview(group_tag: u32, game: Option<GameId>) -> bool {
-    group_tag == u32::from_be_bytes(*b"chdt")
-        && matches!(game, Some(GameId::HaloReach | GameId::Halo3 | GameId::Halo3Odst))
+    (group_tag == u32::from_be_bytes(*b"chdt") && matches!(game, Some(GameId::HaloReach | GameId::Halo3 | GameId::Halo3Odst)))
+        || (group_tag == super::read_h2::NHDT && game == Some(GameId::Halo2))
+}
+
+/// The group of the HUD definitions the page's preview reads: Halo 2's
+/// `new_hud_definition`, else `chud_definition`.
+impl HudPreviewState {
+    pub(in crate::app) fn hud_group(&self) -> u32 {
+        if self.built.as_ref().is_some_and(|built| built.h2) { super::read_h2::NHDT } else { u32::from_be_bytes(*b"chdt") }
+    }
+}
+
+/// The HUD definition at `path`, a `chud_definition` or in Halo 2 a
+/// `new_hud_definition`, read.
+fn load_hud(reader: &TagReader, path: &str, h2: bool) -> Option<HudDefinition> {
+    if h2 {
+        let tag = reader.load(path, "new_hud_definition", *b"nhdt").ok()?;
+        Some(super::read_h2::read_h2_hud_definition(&tag))
+    } else {
+        let tag = reader.load(path, "chud_definition", *b"chdt").ok()?;
+        Some(read_hud_definition(reader, &tag))
+    }
 }
 
 const MODES: [(ScreenMode, &str); 5] = [
@@ -91,6 +111,11 @@ fn mode_label(mode: ScreenMode) -> &'static str {
 /// What the tab read from the kit for one revision of the tag.
 struct Built {
     revision: DrawRevision,
+    /// Read as Halo 2's `new_hud_definition`, whose placements the Details
+    /// card and Edit mode can't write yet.
+    h2: bool,
+    /// Each Halo 2 widget's shading, by collection and widget.
+    h2_shading: HashMap<(usize, usize), Arc<super::read_h2::H2Shading>>,
     /// The HUD an object page names, `None` on a HUD's own page.
     hud_path: Option<String>,
     /// The skin read.
@@ -371,7 +396,7 @@ impl HudPreviewState {
     /// What the Details card shows: the widget picked, or the group, in the
     /// HUD definition it comes from.
     pub(in crate::app) fn details_target(&self) -> Option<HudDetailsTarget> {
-        let built = self.built.as_ref()?;
+        let built = self.built.as_ref().filter(|built| !built.h2)?;
         match (self.selected, self.group_picked) {
             (Some((collection, widget)), _) => target_of(built, collection, Some(widget)),
             (None, Some(collection)) => target_of(built, collection, None),
@@ -543,16 +568,15 @@ fn build(
 ) -> Built {
     let Reads { source, live } = reads;
     let reader = TagReader::new(source);
+    let h2 = source.game() == Some(GameId::Halo2);
     // Held HUD definitions with unsaved edits, read in place of their files.
     for (path, _, tag) in live {
         reader.seed(path, "chud_definition", *b"chdt", tag.clone());
     }
     let mut hud = match hud_path {
+        None if h2 => super::read_h2::read_h2_hud_definition(tag),
         None => read_hud_definition(&reader, tag),
-        Some(path) => reader
-            .load(path, "chud_definition", *b"chdt")
-            .map(|hud| read_hud_definition(&reader, &hud))
-            .unwrap_or_default(),
+        Some(path) => load_hud(&reader, path, h2).unwrap_or_default(),
     };
     // The weapon the HUD is for rests at its least bloom: the page's own
     // weapon, the one a biped holds, or the one naming a HUD's own page.
@@ -573,12 +597,12 @@ fn build(
         let Some(chud) = super::sources::weapon_hud(&weapon) else {
             continue;
         };
-        let Ok(chud_tag) = reader.load(&chud, "chud_definition", *b"chdt") else {
+        let Some(mut read) = load_hud(&reader, &chud, h2) else {
             continue;
         };
         *weapon_hud = Some(chud);
         {
-            let mut weapon_hud = read_hud_definition(&reader, &chud_tag);
+            let weapon_hud = &mut read;
             for collection in &mut weapon_hud.collections {
                 collection.layer = layer;
             }
@@ -592,9 +616,12 @@ fn build(
         Vec::new()
     };
     hud.repeat_grenades(&grenades);
-    let globals = read_hud_globals(&reader, skin);
+    let globals = if h2 { super::read_h2::h2_hud_globals() } else { read_hud_globals(&reader, skin) };
     let mut images = HashMap::new();
     let mut passes = HashMap::new();
+    let mut h2_shading = HashMap::new();
+    // Halo 2's shaders, read once each, for their widgets to share.
+    let mut shaders: HashMap<String, Option<Arc<super::read_h2::H2Shading>>> = HashMap::new();
     let mut inputs = BTreeSet::new();
     let mut sources = Gen3Sources::new(source);
     let no_render = super::read::Render::default();
@@ -614,6 +641,20 @@ fn build(
             {
                 passes.insert(file.to_owned(), sources.chud_pass(file));
             }
+            if let Some(path) = &widget.base.h2_shader {
+                let shading = shaders
+                    .entry(path.clone())
+                    .or_insert_with(|| match super::read_h2::h2_shading(&reader, path) {
+                        Ok(shading) => Some(Arc::new(shading)),
+                        Err(error) => {
+                            eprintln!("hud preview: {error}");
+                            None
+                        }
+                    });
+                if let Some(shading) = shading {
+                    h2_shading.insert((collection_index, widget_index), shading.clone());
+                }
+            }
             for input in &widget.base.external_inputs {
                 // The datasource index is each grenade copy's own, fixed.
                 if !matches!(input.as_str(), "zero" | "datasource data index") && !inputs.contains(input) {
@@ -625,6 +666,8 @@ fn build(
     let text = HudText::read(&reader, &hud, &globals);
     Built {
         revision,
+        h2,
+        h2_shading,
         hud_path: hud_path.map(str::to_owned),
         skin,
         live: live.iter().map(|(path, stamp, _)| (path.clone(), *stamp)).collect(),
@@ -1264,6 +1307,7 @@ fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) 
         images: &built.images,
         texts: &texts,
         passes: &built.passes,
+        h2_shading: &built.h2_shading,
     };
     let settings = SceneSettings {
         mode: state.mode,
