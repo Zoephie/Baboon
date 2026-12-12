@@ -131,9 +131,9 @@ pub(crate) fn placement_for(placements: &[Placement], mode: ScreenMode) -> Optio
 /// time (navpoints) sit at the centre, as Foundation shows them.
 pub(crate) fn anchor_point(anchor: &str, curvature: &Curvature) -> [f32; 2] {
     let [width, height] = curvature.virtual_size;
-    // Halo 2's edge anchors sit in from the edges.
-    let inset = curvature.anchor_inset;
-    let (left, top, right, bottom) = (inset, inset, width - inset, height - inset);
+    // Halo 2's and CE's edge anchors sit in from the edges.
+    let [across, down] = curvature.anchor_inset;
+    let (left, top, right, bottom) = (across, down, width - across, height - down);
     match anchor {
         "motion sensor" => curvature.sensor_origin,
         "crosshair" | "lock-on target" => [width * 0.5 + curvature.crosshair[0], height * 0.5 + curvature.crosshair[1]],

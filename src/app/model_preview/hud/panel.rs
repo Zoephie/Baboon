@@ -45,25 +45,55 @@ use crate::core::game::GameId;
 pub(in crate::app) fn has_hud_preview(group_tag: u32, game: Option<GameId>) -> bool {
     (group_tag == u32::from_be_bytes(*b"chdt") && matches!(game, Some(GameId::HaloReach | GameId::Halo3 | GameId::Halo3Odst)))
         || (group_tag == super::read_h2::NHDT && game == Some(GameId::Halo2))
+        || (super::read_ce::is_ce_hud(group_tag) && game == Some(GameId::HaloCe))
+}
+
+/// Which game's HUD definitions a page's preview reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HudKind {
+    /// Reach's, Halo 3's and ODST's `chud_definition`.
+    Chud,
+    /// Halo 2's `new_hud_definition`.
+    H2,
+    /// Halo CE's unit, weapon and grenade HUD interfaces.
+    Ce,
+}
+
+impl HudKind {
+    fn of(game: Option<GameId>) -> Self {
+        match game {
+            Some(GameId::Halo2) => HudKind::H2,
+            Some(GameId::HaloCe) => HudKind::Ce,
+            _ => HudKind::Chud,
+        }
+    }
 }
 
 /// The group of the HUD definitions the page's preview reads: Halo 2's
 /// `new_hud_definition`, else `chud_definition`.
 impl HudPreviewState {
     pub(in crate::app) fn hud_group(&self) -> u32 {
-        if self.built.as_ref().is_some_and(|built| built.h2) { super::read_h2::NHDT } else { u32::from_be_bytes(*b"chdt") }
+        match self.built.as_ref().map(|built| built.kind) {
+            Some(HudKind::H2) => super::read_h2::NHDT,
+            Some(HudKind::Ce) => super::read_ce::WPHI,
+            _ => u32::from_be_bytes(*b"chdt"),
+        }
     }
 }
 
 /// The HUD definition at `path`, a `chud_definition` or in Halo 2 a
 /// `new_hud_definition`, read.
-fn load_hud(reader: &TagReader, path: &str, h2: bool) -> Option<HudDefinition> {
-    if h2 {
-        let tag = reader.load(path, "new_hud_definition", *b"nhdt").ok()?;
-        Some(super::read_h2::read_h2_hud_definition(&tag))
-    } else {
-        let tag = reader.load(path, "chud_definition", *b"chdt").ok()?;
-        Some(read_hud_definition(reader, &tag))
+fn load_hud(reader: &TagReader, path: &str, kind: HudKind) -> Option<HudDefinition> {
+    match kind {
+        HudKind::H2 => {
+            let tag = reader.load(path, "new_hud_definition", *b"nhdt").ok()?;
+            Some(super::read_h2::read_h2_hud_definition(&tag))
+        }
+        HudKind::Ce => super::read_ce::load_ce_hud(reader, path),
+        HudKind::Chud => {
+            let tag = reader.load(path, "chud_definition", *b"chdt").ok()?;
+            Some(read_hud_definition(reader, &tag))
+        }
     }
 }
 
@@ -111,9 +141,9 @@ fn mode_label(mode: ScreenMode) -> &'static str {
 /// What the tab read from the kit for one revision of the tag.
 struct Built {
     revision: DrawRevision,
-    /// Read as Halo 2's `new_hud_definition`, whose placements the Details
-    /// card and Edit mode can't write yet.
-    h2: bool,
+    /// The game's HUD definitions read: Halo 2's and CE's placements the
+    /// Details card and Edit mode can't write yet.
+    kind: HudKind,
     /// Each Halo 2 widget's shading, by collection and widget.
     h2_shading: HashMap<(usize, usize), Arc<super::read_h2::H2Shading>>,
     /// The HUD an object page names, `None` on a HUD's own page.
@@ -399,7 +429,7 @@ impl HudPreviewState {
     /// What the Details card shows: the widget picked, or the group, in the
     /// HUD definition it comes from.
     pub(in crate::app) fn details_target(&self) -> Option<HudDetailsTarget> {
-        let built = self.built.as_ref().filter(|built| !built.h2)?;
+        let built = self.built.as_ref().filter(|built| built.kind == HudKind::Chud)?;
         match (self.selected, self.group_picked) {
             (Some((collection, widget)), _) => target_of(built, collection, Some(widget)),
             (None, Some(collection)) => target_of(built, collection, None),
@@ -571,15 +601,18 @@ fn build(
 ) -> Built {
     let Reads { source, live } = reads;
     let reader = TagReader::new(source);
-    let h2 = source.game() == Some(GameId::Halo2);
+    let kind = HudKind::of(source.game());
     // Held HUD definitions with unsaved edits, read in place of their files.
     for (path, _, tag) in live {
         reader.seed(path, "chud_definition", *b"chdt", tag.clone());
     }
     let mut hud = match hud_path {
-        None if h2 => super::read_h2::read_h2_hud_definition(tag),
-        None => read_hud_definition(&reader, tag),
-        Some(path) => load_hud(&reader, path, h2).unwrap_or_default(),
+        None => match kind {
+            HudKind::H2 => super::read_h2::read_h2_hud_definition(tag),
+            HudKind::Ce => super::read_ce::read_ce_hud_definition(&reader, tag),
+            HudKind::Chud => read_hud_definition(&reader, tag),
+        },
+        Some(path) => load_hud(&reader, path, kind).unwrap_or_default(),
     };
     // The weapon the HUD is for rests at its least bloom: the page's own
     // weapon, the one a biped holds, or the one naming a HUD's own page.
@@ -600,7 +633,7 @@ fn build(
         let Some(chud) = super::sources::weapon_hud(&weapon) else {
             continue;
         };
-        let Some(mut read) = load_hud(&reader, &chud, h2) else {
+        let Some(mut read) = load_hud(&reader, &chud, kind) else {
             continue;
         };
         *weapon_hud = Some(chud);
@@ -619,7 +652,19 @@ fn build(
         Vec::new()
     };
     hud.repeat_grenades(&grenades);
-    let globals = if h2 { super::read_h2::h2_hud_globals() } else { read_hud_globals(&reader, skin) };
+    // A CE unit's grenades show from the globals' first grenade's HUD.
+    if kind == HudKind::Ce
+        && hud_path.is_some()
+        && let Some(path) = super::sources::ce_grenade_hud(&reader)
+        && let Some(mut read) = load_hud(&reader, &path, kind)
+    {
+        hud.collections.append(&mut read.collections);
+    }
+    let globals = match kind {
+        HudKind::H2 => super::read_h2::h2_hud_globals(),
+        HudKind::Ce => super::read_ce::ce_hud_globals(),
+        HudKind::Chud => read_hud_globals(&reader, skin),
+    };
     let mut images = HashMap::new();
     let mut passes = HashMap::new();
     let mut h2_shading = HashMap::new();
@@ -669,7 +714,7 @@ fn build(
     let text = HudText::read(&reader, &hud, &globals);
     Built {
         revision,
-        h2,
+        kind,
         h2_shading,
         hud_path: hud_path.map(str::to_owned),
         skin,

@@ -244,6 +244,8 @@ pub(crate) struct Base {
     pub(crate) die_on_active: bool,
     /// Halo 2's: the `shader` tag a widget draws with.
     pub(crate) h2_shader: Option<String>,
+    /// Halo CE's way of drawing it: a tinted sprite or a meter.
+    pub(crate) ce: Option<super::read_ce::CeLook>,
     pub(crate) states: States,
     pub(crate) placements: Vec<Placement>,
     pub(crate) render: Option<Render>,
@@ -428,7 +430,7 @@ pub(crate) struct Curvature {
     pub(crate) title_safe: f32,
     /// How far in from the virtual screen's edges its edge and corner
     /// anchors sit: Halo 2's 48 units, else none.
-    pub(crate) anchor_inset: f32,
+    pub(crate) anchor_inset: [f32; 2],
 }
 
 /// Halo 3's curvature: the virtual screen laid on a sphere between four
@@ -519,7 +521,7 @@ impl Curvature {
             sphere: None,
             grenade_spacing: 0.0,
             title_safe: 0.1,
-            anchor_inset: 0.0,
+            anchor_inset: [0.0; 2],
         }
     }
 }
@@ -911,6 +913,7 @@ fn read_base(reader: &TagReader, holder: TagStruct<'_>) -> Base {
         flat: has_flag(base, "base flags", "no curvature (and on top)"),
         die_on_active: has_flag(base, "base flags", "die on active"),
         h2_shader: None,
+        ce: None,
         states: first_of(reader, base, "state", "chud_widget_state_data_template", *b"wsdt", read_states_element)
             .unwrap_or_default(),
         placements,
@@ -1063,7 +1066,7 @@ pub(crate) fn read_hud_globals(reader: &TagReader, skin: usize) -> HudGlobals {
                         crosshair: [0.0, 0.0],
                         sphere,
                         title_safe: 0.1,
-                        anchor_inset: 0.0,
+                        anchor_inset: [0.0; 2],
                         grenade_spacing: skin
                             .field("config info")
                             .and_then(|field| field.as_struct())

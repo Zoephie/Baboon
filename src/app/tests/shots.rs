@@ -1199,6 +1199,7 @@ fn app_shots_of_a_hud_preview() {
         Ok("h3") => GameId::Halo3,
         Ok("odst") => GameId::Halo3Odst,
         Ok("h2") => GameId::Halo2,
+        Ok("ce") => GameId::HaloCe,
         _ => GameId::HaloReach,
     };
     let entries = install_kit_subtree(&mut h, &root, game, &subtree);

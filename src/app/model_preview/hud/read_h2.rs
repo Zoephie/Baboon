@@ -232,7 +232,7 @@ pub(crate) fn h2_hud_globals() -> HudGlobals {
             modes: mode.bit(),
             virtual_size: [width, UNITS_HIGH],
             title_safe: 0.0,
-            anchor_inset: ANCHOR_INSET,
+            anchor_inset: [ANCHOR_INSET; 2],
             sensor_origin: [ANCHOR_INSET, UNITS_HIGH - ANCHOR_INSET],
             ..Curvature::flat()
         }
@@ -281,7 +281,7 @@ impl H2Shading {
 /// The HUD's vertex stage for a Halo 2 pass: placed and fitted as the
 /// preview places its bitmaps, handing the pixel stage what the game's
 /// `screen` vertex shader does (the bitmap's coordinates, white).
-const H2_VERTEX: &str = "#version 330
+pub(crate) const H2_VERTEX: &str = "#version 330
 in vec2 a_POSITION0;
 in vec2 a_TEXCOORD0;
 uniform vec4 chud_screen_size;

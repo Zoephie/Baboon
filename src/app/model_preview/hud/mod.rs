@@ -14,6 +14,7 @@ mod gl;
 pub(crate) mod layout;
 mod panel;
 pub(crate) mod read;
+pub(crate) mod read_ce;
 pub(crate) mod read_h2;
 pub(crate) mod scene;
 mod sources;

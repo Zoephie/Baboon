@@ -84,7 +84,11 @@ pub(crate) fn widget_image(
     let sized = |flag| super::read::has_flag(tag.root(), "Flags", flag);
     let texels_per_unit = if sized("bitmap is triple sized") {
         3.0
-    } else if sized("bitmap is double sized") || super::read_h2::is_half_sized(path) {
+    } else if sized("bitmap is double sized")
+        || super::read_h2::is_half_sized(path)
+        // Halo CE's (MCC's) HUD bitmaps made at twice the size.
+        || super::read::has_flag(tag.root(), "flags", "hud scale 0.5")
+    {
         2.0
     } else {
         1.0
@@ -530,8 +534,10 @@ pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>
             let widget = &hud.collections[quad.collection].widgets[quad.widget];
             let render = widget.base.render.clone().unwrap_or_default();
             let h2 = h2_shading.get(&(quad.collection, quad.widget));
+            let ce = widget.base.ce.as_ref();
             let shader = match h2 {
                 Some(shading) => Some((shading.key.clone(), shading.pass.clone())),
+                None if ce.is_some() => Some(("ce:hud".to_owned(), super::read_ce::CE_PASS.clone())),
                 None => globals
                     .shader_file(&render)
                     .and_then(|file| Some((file.to_owned(), passes.get(file)?.as_ref().ok()?.clone()))),
@@ -575,7 +581,11 @@ pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>
                     _ => Blend::of(&render.blend),
                 },
                 // Halo 2's colours, as they stand once the HUD has settled.
-                constants: h2.map_or_else(Vec::new, |shading| shading.constants(0.0, quad.alpha, values.of(&widget.base))),
+                constants: match (h2, ce) {
+                    (Some(shading), _) => shading.constants(0.0, quad.alpha, values.of(&widget.base)),
+                    (None, Some(look)) => look.constants(values.of(&widget.base)[0], quad.alpha),
+                    (None, None) => Vec::new(),
+                },
                 flat: widget.base.flat || !curved,
                 wraps: quad.texture.is_some(),
                 extend: quad.extend,

@@ -73,6 +73,15 @@ pub(crate) fn object_huds(reader: &TagReader, tag: &TagFile, tag_path: &str) -> 
             add("HUD".to_owned(), ref_path(interface, "chud interface"), 0);
         }
     }
+    // Halo CE's: a weapon's `hud interface`, a unit's.
+    if let Some(weapon) = holder_of(root, "hud interface") {
+        add("HUD".to_owned(), ref_path(weapon, "hud interface"), 0);
+    }
+    if let Some(unit) = holder_of(root, "NEW HUD INTERFACES") {
+        for interface in elements(unit, "NEW HUD INTERFACES") {
+            add("HUD".to_owned(), ref_path(interface, "unit hud interface"), 0);
+        }
+    }
     if let Some(unit) = holder_of(root, "seats") {
         for seat in elements(unit, "seats") {
             let marker = seat.read_string_id("marker name").unwrap_or_default();
@@ -83,6 +92,12 @@ pub(crate) fn object_huds(reader: &TagReader, tag: &TagFile, tag_path: &str) -> 
         }
     }
     choices
+}
+
+/// The HUD of the first grenade CE's game globals list.
+pub(crate) fn ce_grenade_hud(reader: &TagReader) -> Option<String> {
+    let globals = reader.load(GAME_GLOBALS_PATH, "globals", *b"matg").ok()?;
+    elements(globals.root(), "grenades").into_iter().find_map(|grenade| ref_path(grenade, "hud interface"))
 }
 
 /// The grenades the game globals list, by name ("frag grenade"), in their
@@ -105,7 +120,7 @@ pub(crate) fn grenade_names(reader: &TagReader) -> Vec<String> {
 /// A weapon's own HUD, its `chud interface`.
 pub(crate) fn weapon_hud(weapon: &TagFile) -> Option<String> {
     // Halo 2's `new hud interface`.
-    let field = ["chud interface", "new hud interface"]
+    let field = ["chud interface", "new hud interface", "hud interface"]
         .into_iter()
         .find(|field| holder_of(weapon.root(), field).is_some())?;
     ref_path(holder_of(weapon.root(), field)?, field)

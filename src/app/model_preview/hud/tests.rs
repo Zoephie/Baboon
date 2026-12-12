@@ -365,3 +365,32 @@ fn halo_2s_fonts_read_their_glyphs() {
     }
     assert!(font.glyph('\u{4e00}').is_none(), "a character the font lacks has no glyph");
 }
+
+#[test]
+fn halo_ces_unit_and_weapon_huds_read_their_elements() {
+    use super::read_ce::{CeLook, load_ce_hud};
+    use crate::app::model_preview::load::TagReader;
+    let Some(source) = kit_source(GameId::HaloCe) else { return };
+    let reader = TagReader::new(&source);
+    let unit = load_ce_hud(&reader, r"ui\hud\cyborg").expect("the Cyborg's HUD");
+    let shield = unit
+        .collections
+        .iter()
+        .flat_map(|collection| &collection.widgets)
+        .find(|widget| widget.base.name == "shield meter")
+        .expect("a shield meter");
+    // Anchored top right, 14 in from the right edge.
+    let placement = &shield.base.placements[0];
+    assert_eq!((placement.anchor.as_str(), placement.offset, placement.origin), ("top right", [-14.0, 0.0], [1.0, -1.0]));
+    assert!(matches!(&shield.base.ce, Some(CeLook::Meter { input, .. }) if input == "unit shield"));
+    // The motion sensor sits at the bottom left.
+    let sensor = unit.collections.iter().find(|collection| collection.base.name == "motion sensor").expect("a motion sensor");
+    assert!(sensor.widgets.iter().all(|widget| widget.base.placements[0].anchor == "bottom left"));
+    // Its offset of 20 counts down the screen, as every CE offset does.
+    assert_eq!(sensor.widgets[0].base.placements[0].offset, [20.0, 20.0]);
+    // The assault rifle's HUD and its child's: statics, overlays and its
+    // aiming crosshair at the centre.
+    let weapon = load_ce_hud(&reader, r"weapons\assault rifle\assault rifle").expect("the rifle's HUD");
+    let names: Vec<&str> = weapon.collections.iter().map(|collection| collection.base.name.as_str()).collect();
+    assert!(names.contains(&"weapon") && names.contains(&"crosshair"), "{names:?}");
+}
