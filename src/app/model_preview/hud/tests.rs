@@ -393,4 +393,23 @@ fn halo_ces_unit_and_weapon_huds_read_their_elements() {
     let weapon = load_ce_hud(&reader, r"weapons\assault rifle\assault rifle").expect("the rifle's HUD");
     let names: Vec<&str> = weapon.collections.iter().map(|collection| collection.base.name.as_str()).collect();
     assert!(names.contains(&"weapon") && names.contains(&"crosshair"), "{names:?}");
+    // Its total ammo, from the child HUD, starts a digit cell (24) left of
+    // its offset of 58, three digits with leading zeros; the split-screen
+    // numbers are left out.
+    let numbers: Vec<_> = weapon
+        .collections
+        .iter()
+        .flat_map(|collection| &collection.widgets)
+        .filter_map(|widget| match &widget.kind {
+            super::read::WidgetKind::Text { input, format, .. } => Some((input.as_str(), format.digits, widget.base.placements[0].offset)),
+            super::read::WidgetKind::Bitmap { .. } => None,
+        })
+        .collect();
+    assert_eq!(numbers, [("weapon total ammo", 3, [34.0, 6.0])]);
+    // The digits make a font: every digit, written a screen digit width
+    // (18) apart, the last as wide as its sprite.
+    let text = super::text::HudText::read(&reader, &weapon, &super::read_ce::ce_hud_globals());
+    let image = text.image(0, "0123456789").expect("the digits");
+    assert!(image.size[0] > 9.0 * 18.0 && image.size[0] < 9.0 * 18.0 + 48.0, "{:?}", image.size);
 }
+

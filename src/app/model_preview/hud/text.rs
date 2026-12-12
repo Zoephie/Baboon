@@ -87,6 +87,11 @@ impl HudText {
                 characters.extend(message.chars());
             }
         }
+        // Halo CE writes its numbers in the game globals' digit sprites.
+        if reader.source.game() == Some(crate::core::game::GameId::HaloCe) {
+            let fonts = ce_digits(reader).map(|font| (0, font)).into_iter().collect();
+            return Self { fonts, messages };
+        }
         if reader.source.game() == Some(crate::core::game::GameId::Halo2) {
             let fonts = reader.kit_root().map_or_else(HashMap::new, |root| {
                 wanted
@@ -193,6 +198,51 @@ impl HudText {
             meter_rounds: None,
         })
     }
+}
+
+/// What each of Halo CE's digit sprites writes, in the sheet's order.
+const CE_DIGITS: [char; 15] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', ':', '-', 'm', ' '];
+
+/// Halo CE's numbers as a font: the sprites of the game globals' `hud
+/// digits definition` (a `hud_number`), each set `screen digit width`
+/// after the last, nudged by its `x offset` and `y offset`.
+fn ce_digits(reader: &TagReader) -> Option<HudFont> {
+    use crate::app::model_preview::common::fields::ref_path;
+    let (path, digits) = super::read_ce::hud_digits(reader)?;
+    let root = digits.root();
+    let bitmap_path = ref_path(root, "digits bitmap")?;
+    let bitmap = reader.load(&bitmap_path, "bitmap", *b"bitm").ok()?;
+    // MCC's HUD art is made at twice the size.
+    let texels = if super::read::has_flag(bitmap.root(), "flags", "hud scale 0.5") { 2 } else { 1 };
+    let definition = blam_tags::bitmap::BitmapDefinition::from_tag(&bitmap);
+    let sprites = &definition.sequences.first()?.sprites;
+    let (image, _, _) = crate::app::model_preview::gen3::materials::read_hud_bitmap(reader, &bitmap_path, 0)?;
+    let Image::Flat(image) = image.as_ref() else { return None };
+    let int = |name: &str| root.read_int_any(name).and_then(|value| i32::try_from(value).ok()).unwrap_or(0);
+    let advance = int("screen digit width") * texels;
+    let nudge = [int("x offset") * texels, int("y offset") * texels];
+    let mut glyphs = HashMap::new();
+    let mut ascent = 0;
+    for (character, sprite) in CE_DIGITS.into_iter().zip(sprites) {
+        let [left, right, top, bottom] = sprite.rect();
+        let column = |share: f32| (share * image.width as f32).round() as usize;
+        let row = |share: f32| (share * image.height as f32).round() as usize;
+        let (x0, x1, y0, y1) = (column(left), column(right).min(image.width), row(top), row(bottom).min(image.height));
+        let (width, height) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+        let mut rgba = Vec::with_capacity(width * height * 4);
+        for y in y0..y1 {
+            rgba.extend_from_slice(&image.rgba[(y * image.width + x0) * 4..(y * image.width + x1) * 4]);
+        }
+        let height_texels = i32::try_from(height).unwrap_or(0);
+        ascent = ascent.max(height_texels);
+        glyphs.insert(
+            character,
+            Glyph { advance, width, height, origin: [nudge[0], height_texels - nudge[1]], rgba },
+        );
+    }
+    glyphs.remove(&' ');
+    let info = FontInfo { name: path, ascent, descent: 0, scale: texels };
+    Some(HudFont { info, glyphs, units_per_texel: 1.0 / texels as f32 })
 }
 
 /// `source` laid over `target`, both straight-alpha RGBA.

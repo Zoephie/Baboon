@@ -131,6 +131,19 @@ pub(crate) fn weapon_hud(weapon: &TagFile) -> Option<String> {
 /// its most, as a gun at rest still has its least error. Measured in game,
 /// the magnum's and assault rifle's crosshair dashes rest there.
 pub(crate) fn resting_values(weapon: &TagFile) -> Vec<(String, f32)> {
+    // Halo CE's ammo counts: a full magazine and the rounds a weapon
+    // starts with.
+    if let Some(magazine) = holder_of(weapon.root(), "magazines").and_then(|holder| elements(holder, "magazines").first().copied())
+        && let (Some(loaded), Some(total)) =
+            (magazine.read_int_any("rounds loaded maximum"), magazine.read_int_any("rounds total initial"))
+    {
+        let (loaded, total) = (loaded as f32, total as f32);
+        let mut values = vec![("weapon loaded ammo".to_owned(), loaded), ("weapon total ammo".to_owned(), total)];
+        if loaded > 0.0 {
+            values.push(("weapon magazines".to_owned(), (total / loaded).floor()));
+        }
+        return values;
+    }
     let Some(barrel) = elements(weapon.root(), "barrels").first().copied() else {
         return Vec::new();
     };

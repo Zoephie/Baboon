@@ -1273,6 +1273,21 @@ fn write_texts(built: &mut Built, values: &Values) -> HashMap<(usize, usize), Wi
                 }
                 continue;
             }
+            // Halo CE's: the game value it names, a count of rounds or
+            // grenades, padded to its digits where it shows leading zeros.
+            if widget.base.ce.is_some() {
+                let value = values.get(input);
+                let string = if is_count(input) {
+                    format!("{:0width$}", value.max(0.0).round() as i64, width = format.digits)
+                } else {
+                    built.text.string(input, *format, value)
+                };
+                let text = &built.text;
+                if let Some(image) = built.written.entry((*font, string)).or_insert_with_key(|(font, string)| text.image(*font, string)) {
+                    texts.insert((collection_index, widget_index), image.clone());
+                }
+                continue;
+            }
             let render = widget.base.render.as_ref().unwrap_or(&no_render);
             // `chud_out_a` to `_f`: which scalar output a number shows.
             let output = input.strip_prefix("chud_out_").and_then(|letter| letter.bytes().next()).map_or(0, |letter| {

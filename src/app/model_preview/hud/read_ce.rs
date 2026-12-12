@@ -13,7 +13,9 @@ use std::sync::{Arc, LazyLock};
 
 use blam_tags::{TagField, TagFieldData, TagFile, TagStruct};
 
-use super::read::{Base, Collection, Curvature, HudDefinition, HudGlobals, Layer, Placement, ScreenMode, Widget, WidgetKind};
+use super::read::{
+    Base, Collection, Curvature, HudDefinition, HudGlobals, Layer, Placement, ScreenMode, TextFormat, Widget, WidgetKind,
+};
 use crate::app::model_preview::gen3::shaders::Gen3Pass;
 use crate::app::model_preview::load::TagReader;
 use crate::core::hlsl::parse::TextureKind;
@@ -129,7 +131,12 @@ pub(crate) fn ce_hud_globals() -> HudGlobals {
 /// The HUD in `tag`, a unit's, a weapon's or the grenades', with a weapon
 /// HUD's child HUDs (`reader` loads them) after its own elements.
 pub(crate) fn read_ce_hud_definition(reader: &TagReader, tag: &TagFile) -> HudDefinition {
-    let mut hud = Hud::default();
+    let mut hud = Hud {
+        digit_cell: hud_digits(reader)
+            .and_then(|(_, digits)| digits.root().read_int_any("bitmap digit width"))
+            .map_or(0.0, |width| width as f32),
+        ..Hud::default()
+    };
     let root = Fields::of(tag.root());
     match tag.group().tag {
         UNHI => hud.unit(&root),
@@ -149,6 +156,18 @@ pub(crate) fn read_ce_hud_definition(reader: &TagReader, tag: &TagFile) -> HudDe
         }
     }
     HudDefinition { collections: hud.collections }
+}
+
+/// The game globals' `hud digits definition`, the `hud_number` every CE
+/// number is written with, and its path.
+pub(crate) fn hud_digits(reader: &TagReader) -> Option<(String, Arc<TagFile>)> {
+    use crate::app::model_preview::common::fields::{elements, ref_path};
+    let globals = reader.load(r"globals\globals", "globals", *b"matg").ok()?;
+    let path = elements(globals.root(), "interface bitmaps")
+        .into_iter()
+        .find_map(|block| ref_path(block, "hud digits definition"))?;
+    let digits = reader.load(&path, "hud_number", *b"hud#").ok()?;
+    Some((path, digits))
 }
 
 /// The CE HUD at `path`, whichever of the three groups it is.
@@ -281,6 +300,10 @@ impl<'a> Fields<'a> {
 #[derive(Default)]
 struct Hud {
     collections: Vec<Collection>,
+    /// The digits' `bitmap digit width`: a number's offset is the right
+    /// edge of its first digit's cell (measured on an MCC capture: the ammo
+    /// and grenade counts sit a cell left of their offsets).
+    digit_cell: f32,
 }
 
 impl Hud {
@@ -299,6 +322,14 @@ impl Hud {
                 });
             }
         }
+    }
+
+    /// A number, moved to start a digit cell left of its offset.
+    fn shift_number(&self, mut widget: Option<Widget>) -> Option<Widget> {
+        if let Some(placement) = widget.as_mut().and_then(|widget| widget.base.placements.first_mut()) {
+            placement.offset[0] -= self.digit_cell;
+        }
+        widget
     }
 
     /// A unit's: its background, shield and health panels and motion
@@ -352,6 +383,16 @@ impl Hud {
             let input = format!("weapon {}", item.option("state attached to", 0));
             self.add("weapon", element(item, &format!("meter {index}"), &anchor_of(item), ("meter elements", index), &input));
         }
+        for (index, item) in root.block("number elements").iter().enumerate().filter(|(_, item)| fullscreen(item)) {
+            // Divided by the clip size, a count of magazines.
+            let input = if item.flag("weapon specific flags", "divide number by clip size") {
+                "weapon magazines".to_owned()
+            } else {
+                format!("weapon {}", item.option("state attached to", 0))
+            };
+            let widget = number(item, &format!("number {index}"), &anchor_of(item), &input, ("number elements", index));
+            self.add("weapon", self.shift_number(widget));
+        }
         for (index, item) in root.block("overlay elements").iter().enumerate().filter(|(_, item)| fullscreen(item)) {
             let bitmap = item.reference("Overlay bitmap");
             let anchor = anchor_of(item);
@@ -391,6 +432,11 @@ impl Hud {
             let name = if index == 0 { "background" } else { "total background" };
             self.add("grenades", element(fields, name, &anchor, ("elements", index), ""));
         }
+        // Then the total's number, the run with no bitmap.
+        if let Some(fields) = root.elements().get(2) {
+            let widget = number(fields, "count", &anchor, "unit grenade count", ("elements", 2));
+            self.add("grenades", self.shift_number(widget));
+        }
         let bitmap = root.reference("Overlay bitmap");
         for (index, overlay) in root.block("Overlays").iter().enumerate().filter(|(_, overlay)| shown_at_rest(overlay)) {
             self.add("grenades", sprite(overlay, &format!("overlay {index}"), &anchor, bitmap.clone(), ("Overlays", index)));
@@ -422,6 +468,33 @@ fn element(fields: &Fields<'_>, name: &str, anchor: &str, source: (&'static str,
         }
     };
     Some(widget(fields, name, anchor, bitmap, look, source))
+}
+
+/// A number: the game value `input` written in the game globals' digits
+/// (font 0, `hud digits definition`), tinted, with its leading zeros
+/// where it asks for them.
+fn number(fields: &Fields<'_>, name: &str, anchor: &str, input: &str, source: (&'static str, usize)) -> Option<Widget> {
+    let digits = fields.int("maximum number of digits").and_then(|digits| usize::try_from(digits).ok()).unwrap_or(0);
+    let decimals = fields.int("number of fractional digits").and_then(|digits| usize::try_from(digits).ok()).unwrap_or(0);
+    let format = TextFormat {
+        number: true,
+        digits: if fields.flag("flags", "show leading zeros") { digits } else { 0 },
+        decimals,
+        meters: fields.flag("flags", "show trailing m"),
+        ..TextFormat::default()
+    };
+    Some(Widget {
+        source,
+        base: Base {
+            name: name.to_owned(),
+            external_inputs: [input.to_owned(), "zero".to_owned()],
+            flat: true,
+            placements: vec![place(anchor, fields)],
+            ce: Some(CeLook::Tint(fields.argb("default color"))),
+            ..Base::default()
+        },
+        kind: WidgetKind::Text { font: 0, input: input.to_owned(), format },
+    })
 }
 
 /// An overlay or crosshair: a sprite of a bitmap its block names, tinted.

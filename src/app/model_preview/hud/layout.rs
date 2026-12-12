@@ -355,7 +355,11 @@ pub(crate) fn is_count(name: &str) -> bool {
 
 /// Whether an input is Halo 2's count of rounds, loaded or carried.
 pub(crate) fn is_rounds(name: &str) -> bool {
-    matches!(name, "WEAPON clip ammo" | "WEAPON total_ammo")
+    // Halo 2's, then Halo CE's.
+    matches!(
+        name,
+        "WEAPON clip ammo" | "WEAPON total_ammo" | "weapon loaded ammo" | "weapon total ammo" | "weapon magazines"
+    )
 }
 
 /// The most a count's slider reaches.
@@ -369,8 +373,9 @@ pub(crate) const MOST_GRENADES: f32 = 4.0;
 pub(crate) fn default_external(name: &str) -> f32 {
     // A full magazine and its spares, until the weapon says.
     match name {
-        "WEAPON clip ammo" => return 36.0,
-        "WEAPON total_ammo" => return 108.0,
+        "WEAPON clip ammo" | "weapon loaded ammo" => return 36.0,
+        "WEAPON total_ammo" | "weapon total ammo" => return 108.0,
+        "weapon magazines" => return 3.0,
         _ => {}
     }
     // A player starts with two of each grenade.
