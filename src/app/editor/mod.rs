@@ -203,9 +203,10 @@ pub(super) fn draw_tag(
             return;
         }
     }
-    // A Reach weapon, vehicle or biped previews the HUDs it references.
+    // A Reach, Halo 3 or ODST weapon, vehicle or biped previews the HUDs
+    // it references.
     let has_huds = is_model
-        && source_game == Some(GameId::HaloReach)
+        && matches!(source_game, Some(GameId::HaloReach | GameId::Halo3 | GameId::Halo3Odst))
         && crate::app::model_preview::hud::may_reference_huds(entry.group_tag)
         && drawn.source.is_some_and(|source| {
             crate::app::model_preview::hud::has_object_huds(

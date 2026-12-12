@@ -272,3 +272,37 @@ fn the_boot_up_plays_then_rests_hidden() {
     assert_eq!(boot_alpha(Motion { animate: true, boot: None, clock: settled }), 0.0);
     assert_eq!(boot_alpha(Motion::STILL), 0.0);
 }
+
+/// Halo 3's Spartan HUD reads as Reach's does: its placements straight off
+/// each widget's base, its states from flag words, and its globals' sphere bending
+/// the corners onto the safe area's.
+#[test]
+fn halo_3s_spartan_hud_reads_and_lays_out() {
+    use super::layout::{default_states, lay_out};
+    use super::read::{ScreenMode, read_hud_definition, read_hud_globals};
+    use crate::app::model_preview::load::TagReader;
+    let Some(source) = kit_source(GameId::Halo3) else {
+        return;
+    };
+    let reader = TagReader::new(&source);
+    let tag = reader.load(r"ui\chud\spartan", "chud_definition", *b"chdt").unwrap();
+    let hud = read_hud_definition(&reader, &tag);
+    let tracker = hud.collections.iter().find(|collection| collection.base.name == "motion_tracker").unwrap();
+    let placement = &tracker.base.placements[0];
+    assert_eq!(placement.anchor, "bottom left");
+    // Offsets count down the screen, as Reach's do.
+    assert_eq!(placement.offset, [5.0, 3.0]);
+    // The shield meter waits on its shield, among other states.
+    let shield = hud.collections.iter().find(|collection| collection.base.name == "shield_meter").unwrap();
+    assert!(shield.base.states.active.iter().flatten().any(|condition| condition.name == "shield available"));
+    let globals = read_hud_globals(&reader, 0);
+    let curvature = globals.curvature(ScreenMode::FullscreenWide);
+    let sphere = curvature.sphere.unwrap();
+    for (corner, expected) in [([0.0, 0.0], [-1.0, -1.0]), ([1.0, 1.0], [1.0, 1.0])] {
+        let bent = sphere.bend(corner);
+        assert!((bent[0] - expected[0]).abs() < 1e-3 && (bent[1] - expected[1]).abs() < 1e-3, "{bent:?}");
+    }
+    assert!(curvature.grenade_spacing > 0.0);
+    let quads = lay_out(&hud, ScreenMode::FullscreenWide, &curvature, &default_states(), &super::layout::Values::default(), super::layout::Motion::STILL, &|_, _| Some(([32.0, 32.0], [32.0, 32.0])));
+    assert!(quads.len() > 5, "{}", quads.len());
+}

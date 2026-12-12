@@ -12,7 +12,15 @@ A biped's HUD Preview has a **Weapons** card at the top of its sidebar, like the
 
 A HUD with grenades (the player HUDs, on their own pages or a biped's) draws its grenade collection once per grenade the game globals list (`globals\globals`' `grenades`: frag, then plasma), as the game does. Each copy's conditions and inputs name its grenade where the tag says `<grenade>` ("frag grenade selected", "plasma grenade count"), and its schematic, flagged `auto permute external input1`, shows that grenade's sequence of the bitmap. The Weapons card's **Grenade** menu picks which is selected (shown large, with its count) and so which are carried (small and dim); **None** selects none. Grenade counts are whole numbers, 0 to 4, starting at 2.
 
-Halo 3 and ODST share this HUD system but lay their tags out differently. Their previews are still to come.
+Halo 3 and ODST share this HUD system, and their `chud_definition` pages, weapons and bipeds get the same tab. Their tags differ from Reach's in ways the preview reads for:
+
+- **Layout:** placement, render, animation and state data sit straight on each widget's `base`, with no templates, and a widget's external inputs are on its render data.
+- **Upside-down shaders:** Halo 3's HUD shaders count their virtual screen up from the bottom (`1 - y / height`), while offsets still count down it as Reach's do (checked against the game: the AR's bullet row, offset 50, sits under its icon, offset 3). The preview hands the shaders the sphere's corners turned over to match.
+- **States:** a word of flags per kind of state (game, skin, window, unit zoom, weapon armed...). Each word with a bit set is one group, any of whose bits will do; `hidden state` hides and the two flash words flash. ODST's `not hidden state` (what stays up while the PDA is open) is left alone, since the preview never opens the PDA.
+- **Curvature:** Halo 3's globals bend the screen over a sphere (`source fov y`, `source aspect`, `dest offset z`), which the kit's shaders take as is. ODST's use nine points like Reach's, but its centre point sits 0.17 down: the lowered crosshair is built into the bend, so the Lowered option lowers nothing more there. Neither has a 3D motion sensor, so the tracker is never squashed.
+- **Boot-up wipes:** groups flagged `die on active` (the wipes) are gone once booted.
+- **Grenades:** the four grenade anchors sit in a row from the top left, `grenade anchor offset` apart. This matched an in-game Halo 3 shot, and ODST's along the bottom left.
+- **Colours:** skin colours are 8-bit `argb_color`s.
 
 The page is laid out like the Bitmap and Model Preview pages: the screen in a card with a header and footer, and a sidebar of cards on the right. Drag the gap between them to widen or narrow the sidebar.
 

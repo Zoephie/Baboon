@@ -43,7 +43,8 @@ use crate::core::game::GameId;
 
 /// Whether a page of `group_tag` in `game` has a HUD Preview tab.
 pub(in crate::app) fn has_hud_preview(group_tag: u32, game: Option<GameId>) -> bool {
-    group_tag == u32::from_be_bytes(*b"chdt") && game == Some(GameId::HaloReach)
+    group_tag == u32::from_be_bytes(*b"chdt")
+        && matches!(game, Some(GameId::HaloReach | GameId::Halo3 | GameId::Halo3Odst))
 }
 
 const MODES: [(ScreenMode, &str); 5] = [
@@ -2357,7 +2358,7 @@ fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {
         values.0.clear();
     }
 
-    let mode_conditions: Vec<&str> = MODES.iter().map(|(mode, _)| mode.condition()).collect();
+    let mode_conditions: Vec<&str> = MODES.iter().flat_map(|(mode, _)| mode.conditions().iter().copied()).collect();
     let game_states = &mut state.states;
     let states_changed = *game_states != default_states();
     let reset_states = draw_resettable_box(ui, "Game State", "hud_preview_states", states_changed, |ui, part| {
@@ -2423,7 +2424,7 @@ fn draw_widgets_pane(ui: &mut Ui, state: &mut HudPreviewState) {
         return;
     };
     let mut states = state.states.clone();
-    states.insert(state.mode.condition().to_owned());
+    states.extend(state.mode.conditions().iter().map(|name| (*name).to_owned()));
     // Another HUD, or other weapons, start with every layer shown and
     // none picked.
     let layers_of = (built.hud_path.clone(), built.weapons.clone());

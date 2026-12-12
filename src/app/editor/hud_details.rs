@@ -436,7 +436,7 @@ pub(in crate::app) fn draw_hud_details_fields(
     if let Some(name) = ordinal(base, "artist name") {
         draw_selected_fields(ui, &base, FieldScope { depth: 1, path_prefix: &base_path }, edit, &[name]);
     }
-    let placement = struct_field(base, &base_path, "placement data");
+    let placement = placement_holder(base, &base_path);
     draw_foundation_group(ui, "Position", ("hud_details_position", &holder_path), 1, true, None, |ui| {
         let Some((placement, placement_path)) = placement else {
             return;
@@ -478,7 +478,7 @@ pub(in crate::app) fn draw_hud_details_fields(
 fn placement_field_edits(tag: &TagFile, edit: &HudPlacementEdit) -> Vec<PendingFieldEdit> {
     let Some((element, path)) = holder_of(tag, &edit.target)
         .and_then(|(holder, path)| struct_field(holder, &path, "base"))
-        .and_then(|(base, path)| struct_field(base, &path, "placement data"))
+        .and_then(|(base, path)| placement_holder(base, &path))
         .and_then(|(data, path)| block_element(data, &path, "placement data", edit.index))
     else {
         return Vec::new();
@@ -496,6 +496,15 @@ fn placement_field_edits(tag: &TagFile, edit: &HudPlacementEdit) -> Vec<PendingF
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// What holds a widget's `placement data` block: Reach's struct of that
+/// name on `base` (with its template), or Halo 3's `base` itself.
+fn placement_holder<'a>(base: TagStruct<'a>, path: &str) -> Option<(TagStruct<'a>, String)> {
+    struct_field(base, path, "placement data").or_else(|| {
+        base.field("placement data")?.as_block()?;
+        Some((base, path.to_owned()))
+    })
 }
 
 /// The struct the target names (a collection, or a widget in one) and its

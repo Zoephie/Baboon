@@ -1193,7 +1193,14 @@ fn app_shots_of_a_hud_preview() {
     let mut h = Harness::recording().with_theme(std::env::var_os("BABOON_SHOT_DARK").is_some());
     h.frame(Vec::new());
     let subtree = tag.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned();
-    let entries = install_kit_subtree(&mut h, &root, GameId::HaloReach, &subtree);
+    // `BABOON_SHOT_GAME` (`h3`, `odst`) reads the kit at `BLAM_TEST_HREK`
+    // as that game's.
+    let game = match std::env::var("BABOON_SHOT_GAME").as_deref() {
+        Ok("h3") => GameId::Halo3,
+        Ok("odst") => GameId::Halo3Odst,
+        _ => GameId::HaloReach,
+    };
+    let entries = install_kit_subtree(&mut h, &root, game, &subtree);
     let key = entry_ending_with(&entries, &tag).key.clone();
     h.app.select_entry(key.clone(), &h.ctx.clone());
     frames_until(&mut h, "the HUD Preview tab", |h| h.painted.iter().any(|text| text == "HUD Preview"));

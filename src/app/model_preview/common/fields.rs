@@ -207,13 +207,21 @@ pub(in crate::app::model_preview) fn scale_or_one(value: Option<f32>) -> f32 {
 }
 
 /// A `real_argb_color` field as red, green, blue and alpha; the tag stores
-/// alpha first.
+/// alpha first. An `argb_color` (Halo 3's HUD colours) reads the same, its
+/// bytes as 0 to 1.
 pub(in crate::app::model_preview) fn argb(root: TagStruct<'_>, name: &str) -> [f32; 4] {
-    match root.field(name).and_then(|field| field.value()) {
-        Some(TagFieldData::RealArgbColor(color)) => {
-            [color.red, color.green, color.blue, color.alpha]
+    root.field(name).and_then(|field| field.value()).as_ref().and_then(color_of).unwrap_or([0.0; 4])
+}
+
+/// A colour field's value as red, green, blue and alpha, 0 to 1.
+pub(in crate::app::model_preview) fn color_of(value: &TagFieldData) -> Option<[f32; 4]> {
+    match value {
+        TagFieldData::RealArgbColor(color) => Some([color.red, color.green, color.blue, color.alpha]),
+        TagFieldData::ArgbColor(color) => {
+            let byte = |shift: u32| ((color.0 >> shift) & 0xff) as f32 / 255.0;
+            Some([byte(16), byte(8), byte(0), byte(24)])
         }
-        _ => [0.0; 4],
+        _ => None,
     }
 }
 

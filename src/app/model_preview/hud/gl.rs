@@ -209,6 +209,10 @@ pub(crate) fn paint_hud(info: &egui::PaintCallbackInfo, painter: &eframe::egui_g
     let [area_left, area_top, area_width, area_height] = safe_area(screen, &scene.curvature);
     let bent = curvature_basis(&scene.curvature.points);
     let flat = curvature_basis(&super::read::Curvature::flat().points);
+    // Halo 3's shaders bend by its sphere; flat, by one so narrow it bends
+    // nothing.
+    let sphere = scene.curvature.sphere;
+    let flat_sphere = super::read::Sphere::of(0.001, 1.0, 0.0, [1.0, 1.0]);
     HUD_GL.with(|cell| {
         let mut cached = cell.borrow_mut();
         if cached.as_ref().is_none_or(|cached| cached.context_id != context_id) {
@@ -257,6 +261,18 @@ pub(crate) fn paint_hud(info: &egui::PaintCallbackInfo, painter: &eframe::egui_g
                     set(name, [basis[pair][0], basis[pair][1], basis[pair + 1][0], basis[pair + 1][1]]);
                 }
                 set("chud_basis_8", [basis[8][0], basis[8][1], 0.0, 0.0]);
+                if let Some(sphere) = sphere {
+                    let sphere = if quad.flat { &flat_sphere } else { &sphere };
+                    // The shaders count the virtual screen up from the bottom
+                    // (`1 - y / height`) and the preview down from the top,
+                    // so their top corners are given the bottom ones.
+                    let [top_left, top_right, bottom_right, bottom_left] = sphere.basis;
+                    let turned_over = [bottom_left, bottom_right, top_right, top_left];
+                    for (name, [x, y, z]) in ["chud_basis_0", "chud_basis_1", "chud_basis_2", "chud_basis_3"].iter().zip(turned_over) {
+                        set(name, [x, y, z, 0.0]);
+                    }
+                    set("chud_project_scale_and_offset", sphere.project);
+                }
                 set("chud_widget_offset", [0.0; 4]);
                 set("chud_widget_mirror", [1.0, 1.0, 1.0, 1.0]);
                 let transform = quad.transform;

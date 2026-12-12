@@ -475,7 +475,11 @@ pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>
     let image_of = |key: &(usize, usize)| images.get(key).or_else(|| texts.get(key));
     let SceneSettings { mode, hidden, states, values, motion, look, curved, lowered_crosshair, background } = *settings;
     let mut curvature = globals.curvature(mode);
-    if lowered_crosshair {
+    // ODST lowers the whole middle of its screen in its curvature (its
+    // centre point sits 0.17 down, the crosshair location), so its
+    // crosshair is lowered already.
+    let lowered_by_curvature = curvature.points[4][1].abs() > 1e-3;
+    if lowered_crosshair && !lowered_by_curvature {
         // Measured in game (Reach, 1280 by 720): a location of 0.17 lowers
         // the crosshair anchor 98 virtual pixels, 0.8 of the virtual height
         // per unit, before the bend and safe frame.

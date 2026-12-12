@@ -20,6 +20,14 @@ pub(crate) type GameStates = HashSet<String>;
 pub(crate) fn default_states() -> GameStates {
     [
         "weapon is right hand",
+        // Halo 3's and ODST's names for it, for the Spartan's skin, for
+        // holding one weapon with a plain crosshair, and (ODST) the PDA
+        // put away.
+        "right hand",
+        "spartan",
+        "single wielding",
+        "normal",
+        "PDA inactive",
         "unzoomed",
         "campaign solo",
         // A player's own HUD: shields up, motion tracker on, binoculars
@@ -45,6 +53,9 @@ pub(crate) fn layer_states(layer: Layer, states: &GameStates) -> Cow<'_, GameSta
     let mut states = states.clone();
     states.remove("weapon is right hand");
     states.insert("weapon is backpacked".to_owned());
+    // Halo 3's and ODST's names.
+    states.remove("right hand");
+    states.insert("backpack".to_owned());
     Cow::Owned(states)
 }
 
@@ -52,7 +63,7 @@ pub(crate) fn layer_states(layer: Layer, states: &GameStates) -> Cow<'_, GameSta
 /// them from the split screen.
 fn with_mode(states: &GameStates, mode: ScreenMode) -> GameStates {
     let mut states = states.clone();
-    states.insert(mode.condition().to_owned());
+    states.extend(mode.conditions().iter().map(|name| (*name).to_owned()));
     states
 }
 
@@ -118,6 +129,11 @@ pub(crate) fn anchor_point(anchor: &str, curvature: &Curvature) -> [f32; 2] {
         "bottom left" => [0.0, height],
         "bottom center" => [width * 0.5, height],
         "bottom right" => [width, height],
+        // Halo 3's grenades, one after another from the top left.
+        "gren. human" => [0.0, 0.0],
+        "gren. plasma" => [curvature.grenade_spacing, 0.0],
+        "gren. brute" => [curvature.grenade_spacing * 2.0, 0.0],
+        "gren. fire" => [curvature.grenade_spacing * 3.0, 0.0],
         _ => [width * 0.5, height * 0.5],
     }
 }
@@ -567,6 +583,10 @@ pub(crate) fn lay_out(
                 let boot = widget.base.boot_animation.as_ref()?;
                 (at < duration(boot)).then_some((boot, at))
             });
+            // Halo 3's boot-up wipes die once booted.
+            if booting.is_none() && (widget.base.die_on_active || collection.base.die_on_active) {
+                continue;
+            }
             let posed = match booting {
                 Some((boot, at)) => pose_at(Some(boot), externals, Some(at), motion.clock),
                 None => {

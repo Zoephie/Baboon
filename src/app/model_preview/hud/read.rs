@@ -57,15 +57,35 @@ impl ScreenMode {
         }
     }
 
-    /// The `chud_state_enum` condition that holds in this mode.
-    pub(crate) fn condition(self) -> &'static str {
+    /// The conditions that hold in this mode: Reach's `chud_state_enum`
+    /// one, then Halo 3's `window state` bits for it (480p and 480i both
+    /// standard).
+    pub(crate) fn conditions(self) -> &'static [&'static str] {
         match self {
-            Self::FullscreenWide => "fullscreen wide",
-            Self::FullscreenStandard => "fullscreen standard",
-            Self::Halfscreen => "halfscreen",
-            Self::QuarterscreenWide => "quarterscreen wide",
-            Self::QuarterscreenStandard => "quarterscreen standard",
+            Self::FullscreenWide => &["fullscreen wide", "720p fullscreen"],
+            Self::FullscreenStandard => &["fullscreen standard", "480p fullscreen", "480i fullscreen"],
+            Self::Halfscreen => &["halfscreen", "720p halfscreen", "480 halfscreen"],
+            Self::QuarterscreenWide => &["quarterscreen wide", "720p quarterscreen"],
+            Self::QuarterscreenStandard => &["quarterscreen standard", "480p quarterscreen", "480i quarterscreen"],
         }
+    }
+
+    /// Halo 3's `res flags` (`chud_curvature_res_flags`) as Reach's
+    /// [`Self::bit`]s: 720p fullscreen, 720p halfscreen, 480p and 480i
+    /// fullscreen, 720p quarterscreen, 480 halfscreen, 480p and 480i
+    /// quarterscreen.
+    fn from_halo3_res_flags(flags: u32) -> u32 {
+        const MODES: [ScreenMode; 8] = [
+            ScreenMode::FullscreenWide,
+            ScreenMode::Halfscreen,
+            ScreenMode::FullscreenStandard,
+            ScreenMode::FullscreenStandard,
+            ScreenMode::QuarterscreenWide,
+            ScreenMode::Halfscreen,
+            ScreenMode::QuarterscreenStandard,
+            ScreenMode::QuarterscreenStandard,
+        ];
+        MODES.iter().enumerate().filter(|(bit, _)| flags & (1 << bit) != 0).fold(0, |all, (_, mode)| all | mode.bit())
     }
 }
 
@@ -216,6 +236,9 @@ pub(crate) struct Base {
     pub(crate) inherit_sort_layer: bool,
     /// `no curvature (and on top)`.
     pub(crate) flat: bool,
+    /// Halo 3's `die on active`: gone once booted, as the boot-up's wipes
+    /// are.
+    pub(crate) die_on_active: bool,
     pub(crate) states: States,
     pub(crate) placements: Vec<Placement>,
     pub(crate) render: Option<Render>,
@@ -387,6 +410,80 @@ pub(crate) struct Curvature {
     /// pixels: nothing centred, or the globals' crosshair location
     /// lowered.
     pub(crate) crosshair: [f32; 2],
+    /// Halo 3's bend, which its shaders take as it is; [`Self::points`]
+    /// then follow it at the nine points.
+    pub(crate) sphere: Option<Sphere>,
+    /// Halo 3's skin's `grenade anchor offset`: how far apart its four
+    /// grenade anchors sit along the top left (a best guess; Reach places
+    /// its grenades itself).
+    pub(crate) grenade_spacing: f32,
+}
+
+/// Halo 3's curvature: the virtual screen laid on a sphere between four
+/// corner directions and seen in perspective from `project`'s offset, as
+/// its shaders' `chud_transform` bends it. The globals give it as `source
+/// fov y` (the screen's height, as an angle), `source aspect` (how much
+/// wider than the virtual screen's shape it spans) and `dest offset z`
+/// (where it is seen from, toward the sphere from its centre).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Sphere {
+    /// Top left, top right, bottom right, bottom left: `chud_basis_0` to
+    /// `_3`.
+    pub(crate) basis: [[f32; 3]; 4],
+    /// `chud_project_scale_and_offset`: x and y scale, z offset, and how
+    /// far a widget's own depth pushes it (none).
+    pub(crate) project: [f32; 4],
+}
+
+impl Sphere {
+    pub(crate) fn of(fov_y: f32, source_aspect: f32, offset_z: f32, virtual_size: [f32; 2]) -> Self {
+        let tan_y = (fov_y * 0.5).tan();
+        let tan_x = tan_y * source_aspect * virtual_size[0] / virtual_size[1].max(1.0);
+        let corner = |x: f32, y: f32| normalized([x * tan_x, y * tan_y, 1.0]);
+        let basis = [corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)];
+        // Scaled so the corners land on the safe area's corners.
+        let [x, y, z] = basis[2];
+        let depth = offset_z + z;
+        Self { basis, project: [depth / x.max(1e-6), depth / y.max(1e-6), offset_z, 0.0] }
+    }
+
+    /// Where it takes the virtual screen's point at `u`, `v` (0 to 1 from
+    /// its top left), -1 to 1 across the safe area: `chud_transform`.
+    pub(crate) fn bend(&self, [u, v]: [f32; 2]) -> [f32; 2] {
+        let [top_left, top_right, bottom_right, bottom_left] = self.basis;
+        let top = along_great_circle(top_left, top_right, u);
+        let bottom = along_great_circle(bottom_left, bottom_right, u);
+        let [x, y, z] = normalized(along_great_circle(top, bottom, v));
+        let depth = 1.0 / (self.project[2] + z).max(1e-5);
+        [x * self.project[0] * depth, y * self.project[1] * depth]
+    }
+
+    /// Its bend at the corners, edge middles and centre, as Reach's nine
+    /// curvature points.
+    fn points(&self) -> [[f32; 2]; 9] {
+        std::array::from_fn(|index| self.bend([(index / 3) as f32 * 0.5, (index % 3) as f32 * 0.5]))
+    }
+}
+
+fn normalized([x, y, z]: [f32; 3]) -> [f32; 3] {
+    let length = (x * x + y * y + z * z).sqrt().max(1e-12);
+    [x / length, y / length, z / length]
+}
+
+/// `t` of the way from `a` to `b` round the great circle through both, as
+/// the shaders' `normals_interpolate` turns it.
+fn along_great_circle(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    let dot = |p: [f32; 3], q: [f32; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    let cosine = (dot(a, b) / (dot(a, a) * dot(b, b)).sqrt().max(1e-12)).clamp(-1.0, 1.0);
+    let angle = cosine.acos() * t;
+    let axis = normalized([a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]);
+    if angle.abs() < 1e-9 || dot(axis, axis) < 0.5 {
+        return a;
+    }
+    let (sine, cosine) = angle.sin_cos();
+    let along = dot(a, axis) * (1.0 - cosine);
+    let across = [axis[1] * a[2] - axis[2] * a[1], axis[2] * a[0] - axis[0] * a[2], axis[0] * a[1] - axis[1] * a[0]];
+    std::array::from_fn(|index| cosine * a[index] + along * axis[index] + sine * across[index])
 }
 
 impl Curvature {
@@ -407,6 +504,8 @@ impl Curvature {
             sensor_origin: [88.0, 656.0],
             sensor_squash: 1.0,
             crosshair: [0.0, 0.0],
+            sphere: None,
+            grenade_spacing: 0.0,
         }
     }
 }
@@ -566,11 +665,43 @@ fn state_tree(holder: TagStruct<'_>, block: &str) -> StateTree {
 }
 
 fn read_states_element(element: TagStruct<'_>) -> States {
+    if element.field("Active State").is_none() {
+        return read_flag_states(element);
+    }
     States {
         active: state_tree(element, "Active State"),
         flash: state_tree(element, "Flash State"),
         hidden: state_tree(element, "Hidden State"),
     }
+}
+
+/// Halo 3's and ODST's state data: a word of flags for each kind of state
+/// (game, skin, window, unit zoom, weapon armed...). A widget is active
+/// when each word with any bit set has one that holds, so each word is a
+/// group of conditions, any of which will do; `hidden state` hides it when
+/// one of its bits holds, and the two flash words flash it.
+fn read_flag_states(element: TagStruct<'_>) -> States {
+    let mut states = States::default();
+    for field in element.fields() {
+        let name = plain(field.name());
+        let Some(set) = element.read_flag_names(&name) else {
+            continue;
+        };
+        let group: Vec<Condition> =
+            set.iter().map(|(_, bit)| Condition { name: plain(bit), invert: false }).collect();
+        if group.is_empty() {
+            continue;
+        }
+        match name.as_str() {
+            // ODST: what stays up while the PDA hides the rest, which the
+            // preview never opens.
+            "not hidden state" => {}
+            "hidden state" => states.hidden.push(group),
+            "non weapon flash" | "weapon flash" => states.flash.push(group),
+            _ => states.active.push(group),
+        }
+    }
+    states
 }
 
 fn read_placement(element: TagStruct<'_>, index: usize, templated: bool) -> Placement {
@@ -601,7 +732,8 @@ fn read_render(element: TagStruct<'_>) -> Render {
 }
 
 /// The first element of a `<name> data` struct's block, its own or its
-/// template's, read by `read`.
+/// template's, read by `read`. Halo 3 keeps the block on `base` itself,
+/// with no templates.
 fn first_of<T>(
     reader: &TagReader,
     base: TagStruct<'_>,
@@ -610,7 +742,10 @@ fn first_of<T>(
     group: [u8; 4],
     read: impl Fn(TagStruct<'_>) -> T,
 ) -> Option<T> {
-    let data = base.field(&format!("{name} data"))?.as_struct()?;
+    let field = base.field(&format!("{name} data"))?;
+    let Some(data) = field.as_struct() else {
+        return elements(base, &format!("{name} data")).first().map(|element| read(*element));
+    };
     let (template, own) = data_block(reader, data, &format!("{name} data"), extension, group);
     if let Some(template) = template {
         return elements(template.root(), &format!("{name} data")).first().map(|element| read(*element));
@@ -709,7 +844,16 @@ fn read_base(reader: &TagReader, holder: TagStruct<'_>) -> Base {
     let Some(base) = holder.field("base").and_then(|field| field.as_struct()) else {
         return Base::default();
     };
-    let placements = base
+    // Halo 3's placement data is the block itself, on `base`.
+    let flat_placements = base.field("placement data").is_some_and(|field| field.as_struct().is_none());
+    let placements = if flat_placements {
+        elements(base, "placement data")
+            .into_iter()
+            .enumerate()
+            .map(|(index, element)| read_placement(element, index, false))
+            .collect()
+    } else {
+        base
         .field("placement data")
         .and_then(|field| field.as_struct())
         .map(|data| {
@@ -724,7 +868,18 @@ fn read_base(reader: &TagReader, holder: TagStruct<'_>) -> Base {
                 None => own.into_iter().enumerate().map(|(index, element)| read_placement(element, index, false)).collect(),
             }
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+    };
+    // Reach keeps a widget's external inputs on `base`, Halo 3 on its
+    // render data.
+    let external_inputs = if base.field("external input A").is_some() {
+        [enum_name(base, "external input A"), enum_name(base, "external input B")]
+    } else {
+        first_of(reader, base, "render", "chud_widget_render_data_template", *b"wrdt", |element| {
+            [enum_name(element, "external input A"), enum_name(element, "external input B")]
+        })
+        .unwrap_or_default()
+    };
     let (active_animation, boot_animation) = first_of(
         reader,
         base,
@@ -738,13 +893,14 @@ fn read_base(reader: &TagReader, holder: TagStruct<'_>) -> Base {
     Base {
         name: base.read_string_id("artist name").unwrap_or_default(),
         sort_layer: base.read_int_any("sort layer").and_then(|value| i32::try_from(value).ok()).unwrap_or(0),
-        inherit_sort_layer: has_flag(base, "base flags", "inherit sort layer"),
+        inherit_sort_layer: has_flag(base, "base flags", "inherit sort layer") || enum_name(base, "sort layer") == "inherited",
         flat: has_flag(base, "base flags", "no curvature (and on top)"),
+        die_on_active: has_flag(base, "base flags", "die on active"),
         states: first_of(reader, base, "state", "chud_widget_state_data_template", *b"wsdt", read_states_element)
             .unwrap_or_default(),
         placements,
         render: first_of(reader, base, "render", "chud_widget_render_data_template", *b"wrdt", read_render),
-        external_inputs: [enum_name(base, "external input A"), enum_name(base, "external input B")],
+        external_inputs,
         active_animation,
         boot_animation,
     }
@@ -853,8 +1009,22 @@ pub(crate) fn read_hud_globals(reader: &TagReader, skin: usize) -> HudGlobals {
                             .unwrap_or([(index / 3) as f32 - 1.0, (index % 3) as f32 - 1.0])
                     });
                     let integer = |field: &str| info.read_int_any(field).map_or(0.0, |value| value as f32);
+                    // Halo 3 bends by a sphere, and numbers its modes its own
+                    // way.
+                    let sphere = info.read_real("source fov y").map(|fov_y| {
+                        Sphere::of(
+                            fov_y,
+                            info.read_real("source aspect").unwrap_or(1.0),
+                            info.read_real("dest offset z").unwrap_or(0.0),
+                            [integer("virtual width"), integer("virtual height")],
+                        )
+                    });
+                    let (points, modes) = match &sphere {
+                        Some(sphere) => (sphere.points(), ScreenMode::from_halo3_res_flags(flag_bits(info, "res flags"))),
+                        None => (points, flag_bits(info, "res flags")),
+                    };
                     Curvature {
-                        modes: flag_bits(info, "res flags"),
+                        modes,
                         points,
                         virtual_size: [integer("virtual width"), integer("virtual height")],
                         safe_frame: [
@@ -875,6 +1045,12 @@ pub(crate) fn read_hud_globals(reader: &TagReader, skin: usize) -> HudGlobals {
                         sensor_origin: point(info, "sensor origin"),
                         sensor_squash,
                         crosshair: [0.0, 0.0],
+                        sphere,
+                        grenade_spacing: skin
+                            .field("config info")
+                            .and_then(|field| field.as_struct())
+                            .and_then(|config| config.read_real("grenade anchor offset"))
+                            .unwrap_or(0.0),
                     }
                 })
                 .collect()
@@ -883,12 +1059,9 @@ pub(crate) fn read_hud_globals(reader: &TagReader, skin: usize) -> HudGlobals {
     let colors = skin
         .map(|skin| {
             skin.fields()
-                .filter_map(|field| match field.value() {
-                    Some(blam_tags::TagFieldData::RealArgbColor(color)) => Some((
-                        plain(field.name()),
-                        [color.red, color.green, color.blue, color.alpha],
-                    )),
-                    _ => None,
+                .filter_map(|field| {
+                    let color = crate::app::model_preview::common::fields::color_of(&field.value()?)?;
+                    Some((plain(field.name()), color))
                 })
                 .collect()
         })
