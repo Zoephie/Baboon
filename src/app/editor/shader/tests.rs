@@ -29,19 +29,19 @@ const KINDS: [RenderMethodParameterType; 6] = [
     RenderMethodParameterType::ArgbColor,
 ];
 
-fn new_tag(group: &str) -> TagFile {
+fn new_tag(game: &str, group: &str) -> TagFile {
     TagFile::new(
         locate_definitions_root()
-            .join(GAME)
+            .join(game)
             .join(format!("{group}.json")),
     )
-    .unwrap_or_else(|error| panic!("{GAME}/{group}.json: {error:?}"))
+    .unwrap_or_else(|error| panic!("{game}/{group}.json: {error:?}"))
 }
 
 /// A shader naming `shaders\grid` as its definition, with one options slot
-/// per category.
-fn synthetic_shader(categories: usize) -> TagFile {
-    let mut tag = new_tag("shader");
+/// per category, from `game`'s definitions.
+fn synthetic_shader(game: &str, categories: usize) -> TagFile {
+    let mut tag = new_tag(game, "shader");
     let mut root = tag.root_mut();
     root.field_path_mut("render_method/definition")
         .expect("shader has render_method/definition")
@@ -189,8 +189,13 @@ impl Grid {
     }
 
     fn new(categories: usize) -> Self {
+        Self::new_in(GAME, categories)
+    }
+
+    /// [`Grid::new`] over a shader from `game`'s definitions.
+    fn new_in(game: &'static str, categories: usize) -> Self {
         let caches = render_method_caches(categories);
-        let shader = synthetic_shader(categories);
+        let shader = synthetic_shader(game, categories);
         let ctx = egui::Context::default();
         ctx.set_fonts(foundation_fonts());
         egui_extras::install_image_loaders(&ctx);
@@ -219,7 +224,7 @@ impl Grid {
             color_popup: None,
             function_popup: None,
             painted: Vec::new(),
-            game: GAME,
+            game,
             locked: false,
         }
     }
@@ -507,11 +512,46 @@ fn a_missing_option_slot_is_picked_by_growing_the_options_block() {
     assert_eq!(grid.ops.block_ops[0].path, "render_method/options");
     assert!(matches!(
         &grid.ops.block_ops[0].kind,
-        BlockOpKind::GrowAndSet { len: 3, index: 2, field, input } if field == "short" && input == "1"
+        BlockOpKind::GrowAndSet { len: 3, index: 2, field, input, fill: None } if field == "short" && input == "1"
     ));
     grid.apply();
     let render_method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
     assert_eq!(render_method.options, vec![0, 0, 1], "new slots are 0, the picked one set");
+}
+
+/// A new Reach shader has no options slots, and its categories could be seen
+/// but not changed: growing `options` was switched off for the games with
+/// templates. Reach's postprocess resizes the block with unset (-1) slots
+/// (ManagedBlam 0x1807F1480), so a pick grows it the same way, in one op.
+/// Control: Halo 3 still grows with option 0
+/// (`a_missing_option_slot_is_picked_by_growing_the_options_block`).
+#[test]
+fn a_reach_shader_grows_its_options_with_unset_slots() {
+    let mut grid = Grid::new_in("haloreach_mcc", 3);
+    {
+        let mut root = grid.doc.tag_mut().root_mut();
+        let mut field = root.field_path_mut("render_method/options").unwrap();
+        field.as_block_mut().unwrap().clear();
+    }
+    grid.revision += 1;
+    grid.idle(2);
+    assert_eq!(grid.count("missing option slot"), 0, "{:?}", grid.texts());
+    grid.click_at(rightmost_on_row(&grid, "grid_category_2", "Override Default").center());
+    assert!(grid.ops.pending.is_empty(), "the slot is not there to edit");
+    assert_eq!(grid.ops.block_ops.len(), 1);
+    assert_eq!(grid.ops.block_ops[0].path, "render_method/options");
+    assert!(matches!(
+        &grid.ops.block_ops[0].kind,
+        BlockOpKind::GrowAndSet { len: 3, index: 2, field, input, fill: Some(fill) }
+            if field == "short" && input == "0" && fill == "-1"
+    ));
+    grid.apply();
+    let render_method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
+    assert_eq!(
+        render_method.options,
+        vec![-1, -1, 0],
+        "new slots are unset, the picked one set"
+    );
 }
 
 /// "Override Default" on an inherited real creates the parameter at its
