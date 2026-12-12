@@ -12,6 +12,30 @@
 use super::layout::{Affine, anchor_point, scale_of};
 use super::read::{Curvature, Placement};
 
+/// Something a dragged widget or group can line up with, on one axis.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AlignTarget {
+    /// 0 lines up across (a vertical line), 1 down (a horizontal one).
+    pub(crate) axis: usize,
+    /// Where on that axis, in virtual pixels.
+    pub(crate) at: f32,
+    /// How far it reaches along the other axis, for its guide.
+    pub(crate) span: [f32; 2],
+    /// The widget it belongs to (its group and place there), if any.
+    pub(crate) widget: Option<(usize, usize)>,
+}
+
+/// A line showing what a drag has lined up with what.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Guide {
+    pub(crate) axis: usize,
+    pub(crate) at: f32,
+    /// From and to along the other axis, round both it and the dragged.
+    pub(crate) span: [f32; 2],
+    /// The widget it lined up with, outlined with it.
+    pub(crate) widget: Option<(usize, usize)>,
+}
+
 /// What a drag moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DragKind {
@@ -118,6 +142,16 @@ pub(crate) struct Drag {
     /// Shift is held: only the axis it has moved further along changes, in
     /// the tag's own terms (the bent screen's level isn't the HUD's).
     pub(crate) lock: bool,
+    /// The grid's spacing, in virtual pixels, while it shows and Ctrl is
+    /// not held: a widget or group lands with its origin on its lines.
+    pub(crate) grid: Option<f32>,
+    /// Its box on the virtual screen where the drag began (its widgets'
+    /// sprites, every mirrored copy), whose edges and centre line up.
+    pub(crate) bounds: Option<[[f32; 2]; 2]>,
+    /// What it can line up with.
+    pub(crate) targets: Vec<AlignTarget>,
+    /// The axes it lined up on last, which the grid leaves be.
+    pub(crate) aligned: [bool; 2],
 }
 
 impl Drag {
@@ -125,12 +159,77 @@ impl Drag {
     /// An origin drag can be given the point of its sprite (0 to 1 across)
     /// under the pointer as `on_sprite`, found on the bent screen as drawn,
     /// so a level drag on screen stays level along the sprite.
+    /// Lines the dragged widget or group up: where the pointer at `pointer`
+    /// would take it, each axis on its own, its edges, centre or origin
+    /// within `catch` virtual pixels of a target go onto it, the nearest
+    /// first. Returns the pointer moved to suit, and a guide for each axis
+    /// that lined up. `keep` is an axis Shift holds still, which lines up
+    /// with nothing.
+    pub(crate) fn align(&mut self, pointer: [f32; 2], catch: f32, keep: Option<usize>) -> ([f32; 2], Vec<Guide>) {
+        self.aligned = [false, false];
+        let Some(bounds) = self.bounds.filter(|_| self.kind != DragKind::Origin && !self.free) else {
+            return (pointer, Vec::new());
+        };
+        let delta = [pointer[0] - self.from[0], pointer[1] - self.from[1]];
+        let mut shift = [0.0_f32; 2];
+        let mut caught: [Option<&AlignTarget>; 2] = [None, None];
+        for axis in 0..2 {
+            if keep == Some(axis) {
+                continue;
+            }
+            let features = [bounds[0][axis], (bounds[0][axis] + bounds[1][axis]) * 0.5, bounds[1][axis], self.point[axis]];
+            let mut best: Option<(f32, &AlignTarget)> = None;
+            for target in self.targets.iter().filter(|target| target.axis == axis) {
+                for at in features {
+                    let miss = target.at - (at + delta[axis]);
+                    // Targets at the same place go to the first: the screen's
+                    // centre and the HUD area's edges come before widgets.
+                    if miss.abs() <= catch && best.is_none_or(|(least, ..)| miss.abs() < least.abs() - 0.25) {
+                        best = Some((miss, target));
+                    }
+                }
+            }
+            if let Some((miss, target)) = best {
+                shift[axis] = miss;
+                caught[axis] = Some(target);
+            }
+        }
+        let mut guides = Vec::new();
+        for axis in 0..2 {
+            let Some(target) = caught[axis] else {
+                continue;
+            };
+            self.aligned[axis] = true;
+            let other = 1 - axis;
+            let moved = [bounds[0][other] + delta[other] + shift[other], bounds[1][other] + delta[other] + shift[other]];
+            guides.push(Guide {
+                axis,
+                at: target.at,
+                span: [moved[0].min(target.span[0]), moved[1].max(target.span[1])],
+                widget: target.widget,
+            });
+        }
+        ([pointer[0] + shift[0], pointer[1] + shift[1]], guides)
+    }
+
     pub(crate) fn placement(&self, pointer: [f32; 2], on_sprite: Option<[f32; 2]>, curvature: &Curvature) -> Placement {
         let delta = [pointer[0] - self.from[0], pointer[1] - self.from[1]];
         let moved = [self.point[0] + delta[0], self.point[1] + delta[1]];
         let mut placement = self.start.clone();
         match self.kind {
             DragKind::Widget | DragKind::Group => {
+                // On the grid, its origin goes to the nearest line on each
+                // axis, counted out from the screen's middle as the grid is.
+                let moved: [f32; 2] = match self.grid {
+                    Some(spacing) => std::array::from_fn(|axis| {
+                        if self.aligned[axis] {
+                            return moved[axis];
+                        }
+                        let middle = curvature.virtual_size[axis] * 0.5;
+                        middle + ((moved[axis] - middle) / spacing).round() * spacing
+                    }),
+                    None => moved,
+                };
                 // Whatever its animation slides it by, it keeps.
                 let slide = {
                     let rest = self.hang.place(self.start.offset, curvature);
@@ -260,6 +359,10 @@ mod tests {
             snap: None,
             free: false,
             lock: false,
+            grid: None,
+            bounds: None,
+            targets: Vec::new(),
+            aligned: [false, false],
         }
     }
 
@@ -298,6 +401,54 @@ mod tests {
         let moved = moving.placement([600.0, 330.0], None, &curvature);
         assert_eq!(moved.anchor, "center");
         assert_eq!(moved.offset, [-20.0, -10.0]);
+    }
+
+    #[test]
+    fn on_the_grid_a_widget_lands_on_its_lines_unless_placed_freely() {
+        let mut curvature = curvature();
+        curvature.sensor_squash = 0.5;
+        // A widget on the tilted motion sensor lands on a line as drawn,
+        // whatever offset that takes.
+        let hang = Hang::anchor("motion sensor", &curvature);
+        let start = placement("motion sensor", [0.0, 0.0], [0.0, 0.0]);
+        let point = hang.place(start.offset, &curvature);
+        let mut moving = drag(DragKind::Widget, start, hang, point);
+        moving.grid = Some(20.0);
+        let moved = moving.placement([33.0, -27.0], None, &curvature);
+        let at = hang.place(moved.offset, &curvature);
+        let middle = curvature.virtual_size.map(|side| side * 0.5);
+        for axis in 0..2 {
+            assert_eq!((at[axis] - middle[axis]) % 20.0, 0.0, "axis {axis} at {at:?}");
+        }
+        // With Ctrl held there is no grid, and it goes where it is put.
+        moving.grid = None;
+        assert_eq!(moving.placement([33.0, -27.0], None, &curvature).offset, [33.0, -54.0]);
+    }
+
+    #[test]
+    fn a_dragged_widget_lines_up_by_its_edges_centre_or_origin() {
+        let start = placement("top left", [0.0, 0.0], [100.0, 100.0]);
+        let mut moving = drag(DragKind::Widget, start, Hang::anchor("top left", &curvature()), [100.0, 100.0]);
+        // A 40 by 20 box hung by its top left corner.
+        moving.bounds = Some([[100.0, 100.0], [140.0, 120.0]]);
+        moving.targets = vec![
+            AlignTarget { axis: 0, at: 640.0, span: [0.0, 720.0], widget: None },
+            AlignTarget { axis: 1, at: 300.0, span: [500.0, 560.0], widget: Some((1, 2)) },
+        ];
+        // Its centre (x 120 + 518 = 638) is 2 from the screen's centre, and
+        // its bottom edge (y 120 + 177 = 297) 3 from the meter's top.
+        let (pointer, guides) = moving.align([518.0, 177.0], 4.0, None);
+        assert_eq!(pointer, [520.0, 180.0]);
+        assert_eq!(moving.aligned, [true, true]);
+        assert_eq!((guides[0].at, guides[1].at), (640.0, 300.0));
+        // The guide reaches round both the dragged box and the meter.
+        assert_eq!(guides[1].span, [500.0, 660.0]);
+        assert_eq!((guides[0].widget, guides[1].widget), (None, Some((1, 2))));
+        // Too far, Shift holding an axis, or Ctrl: it lines up with nothing.
+        assert!(moving.align([450.0, 150.0], 4.0, None).1.is_empty());
+        assert_eq!(moving.align([518.0, 177.0], 4.0, Some(0)).1.len(), 1);
+        moving.free = true;
+        assert_eq!(moving.align([518.0, 177.0], 4.0, None), ([518.0, 177.0], Vec::new()));
     }
 
     #[test]

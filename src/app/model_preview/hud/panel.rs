@@ -12,7 +12,7 @@ use blam_tags::TagFile;
 
 use crate::core::document::ContentStamp;
 
-use super::drag::{Drag, DragKind, Hang};
+use super::drag::{AlignTarget, Drag, DragKind, Guide, Hang};
 use super::layout::{
     GameStates, Motion, MOST_GRENADES, SNAP_ANCHORS, Values, anchor_point, default_states, group_point, is_count, layer_states,
     missing, placement_for, safe_area, shows,
@@ -185,6 +185,8 @@ pub(in crate::app) struct HudPreviewState {
     edits: Vec<HudPlacementEdit>,
     /// Why the last drag in Edit mode moved nothing.
     notice: Option<String>,
+    /// What the drag under way has lined up with, for its guides.
+    guides: Vec<Guide>,
     /// Where the screen was drawn last pass: the part of the preview it
     /// shows in, which zooming in leaves it larger than.
     screen_rect: Option<Rect>,
@@ -285,6 +287,7 @@ impl Default for HudPreviewState {
             last_scene: None,
             edits: Vec::new(),
             notice: None,
+            guides: Vec::new(),
             screen_rect: None,
             zoom: 1.0,
             pan: Vec2::ZERO,
@@ -1488,6 +1491,40 @@ fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) 
             shapes
         });
     }
+    // What the drag has lined up with what: a line through both, past
+    // their ends, bent as the screen is, named at its far end.
+    if let Some(drag) = &state.drag {
+        // fixed: the guide's colour over the game's own, as Figma's guides
+        let guide_color = egui::Color32::from_rgb(255, 64, 160);
+        let screen = [rect.width(), rect.height()];
+        let page = |point: [f32; 2]| {
+            let [x, y] = scene.project(point, screen, drag.flat);
+            rect.min + Vec2::new(x, y)
+        };
+        // The widgets lined up with, outlined in the guides' colour, half
+        // as strong, each once.
+        let mut outlined: Vec<(usize, usize)> = Vec::new();
+        for widget in state.guides.iter().filter_map(|guide| guide.widget) {
+            if outlined.contains(&widget) {
+                continue;
+            }
+            outlined.push(widget);
+            let stroke = Stroke { color: guide_color.gamma_multiply(0.5), ..hairline };
+            for index in (0..scene.quads.len()).filter(|index| widget_of(*index) == widget) {
+                let mut closed: Vec<Pos2> = outline(&scene, rect, index).iter().map(|corner| snap(*corner)).collect();
+                closed.push(closed[0]);
+                painter.add(egui::Shape::line(closed, stroke));
+            }
+        }
+        for guide in &state.guides {
+            let reach = 8.0 * scene.curvature.virtual_size[0] / rect.width().max(1.0);
+            let (from, to) = (guide.span[0] - reach, guide.span[1] + reach);
+            let point = |along: f32| if guide.axis == 0 { [guide.at, along] } else { [along, guide.at] };
+            let steps = 24;
+            let line: Vec<Pos2> = (0..=steps).map(|step| snap(page(point(from + (to - from) * step as f32 / steps as f32)))).collect();
+            painter.add(egui::Shape::line(line, Stroke { color: guide_color, ..hairline }));
+        }
+    }
     // What the drag sets, by the pointer: the offset (and the anchor it
     // would join), or the origin.
     if let Some(drag) = &state.drag
@@ -1581,6 +1618,56 @@ fn offset_line(state: &HudPreviewState, built: &Built, scene: &HudScene) -> Opti
         }
         (None, None) => None,
     }
+}
+
+/// How near, in points, a dragged widget or group's edge, centre or origin
+/// has to come to something it lines up with.
+const ALIGN_CATCH: f32 = 6.0;
+
+/// What `drag` lines up by and with: its own box where it begins (every
+/// sprite of the widget or group, mirrored copies too), and the screen's
+/// centre, the HUD area's edges and every other widget showing: their
+/// edges, centres and origins.
+fn prepare_alignment(drag: &mut Drag, scene: &HudScene) {
+    let mine = |quad: &super::scene::HudQuad| quad.collection == drag.collection && drag.widget.is_none_or(|widget| quad.widget == widget);
+    let showing = |quad: &&super::scene::HudQuad| quad.alpha > 0.01;
+    let bounds = |quads: &mut dyn Iterator<Item = &super::scene::HudQuad>| {
+        quads.flat_map(|quad| quad.transform.corners()).fold(None, |all: Option<[[f32; 2]; 2]>, [x, y]| {
+            Some(match all {
+                Some([[left, top], [right, bottom]]) => [[left.min(x), top.min(y)], [right.max(x), bottom.max(y)]],
+                None => [[x, y], [x, y]],
+            })
+        })
+    };
+    drag.bounds = bounds(&mut scene.quads.iter().filter(showing).filter(|quad| mine(quad)));
+    let size = scene.curvature.virtual_size;
+    let mut targets = Vec::new();
+    for axis in 0..2 {
+        let whole = [0.0, size[1 - axis]];
+        for at in [size[axis] * 0.5, 0.0, size[axis]] {
+            targets.push(AlignTarget { axis, at, span: whole, widget: None });
+        }
+    }
+    // Each other widget, once for all its copies.
+    let mut seen: Vec<(usize, usize)> = Vec::new();
+    for quad in scene.quads.iter().filter(showing).filter(|quad| !mine(quad)) {
+        let key = (quad.collection, quad.widget);
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        let Some(box_) = bounds(&mut scene.quads.iter().filter(showing).filter(|other| (other.collection, other.widget) == key)) else {
+            continue;
+        };
+        for axis in 0..2 {
+            let span = [box_[0][1 - axis], box_[1][1 - axis]];
+            let middle = (box_[0][axis] + box_[1][axis]) * 0.5;
+            for at in [box_[0][axis], middle, box_[1][axis], quad.origin[axis]] {
+                targets.push(AlignTarget { axis, at, span, widget: Some(key) });
+            }
+        }
+    }
+    drag.targets = targets;
 }
 
 /// How near, in points, a dragged widget or group has to come to an anchor
@@ -1710,6 +1797,10 @@ fn start_drag(state: &mut HudPreviewState, scene: &HudScene, rect: Rect, pointer
                         snap: None,
                         free: false,
                         lock: false,
+                        grid: None,
+                        bounds: None,
+                        targets: Vec::new(),
+                        aligned: [false, false],
                     })
                 }
             }
@@ -1736,6 +1827,10 @@ fn start_drag(state: &mut HudPreviewState, scene: &HudScene, rect: Rect, pointer
                     snap: None,
                     free: false,
                     lock: false,
+                    grid: None,
+                    bounds: None,
+                    targets: Vec::new(),
+                    aligned: [false, false],
                 })
             }
         },
@@ -1840,7 +1935,11 @@ fn edit_step(ui: &Ui, response: &egui::Response, rect: Rect, state: &mut HudPrev
     {
         cancel_drag(state);
         state.drag = start_drag(state, &scene, rect, pointer);
+        if let Some(drag) = state.drag.as_mut() {
+            prepare_alignment(drag, &scene);
+        }
     }
+    state.guides.clear();
     let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
     if state.drag.is_some() && escape {
         cancel_drag(state);
@@ -1854,6 +1953,7 @@ fn edit_step(ui: &Ui, response: &egui::Response, rect: Rect, state: &mut HudPrev
     if state.drag.is_none() {
         nudge(ui, state);
     }
+    let grid = state.grid.spacing();
     let (Some(drag), Some(built)) = (state.drag.as_mut(), state.built.as_mut()) else {
         return;
     };
@@ -1864,8 +1964,23 @@ fn edit_step(ui: &Ui, response: &egui::Response, rect: Rect, state: &mut HudPrev
         // anchor; Ctrl joins no anchor and catches no origin.
         let (shift, ctrl) = ui.input(|input| (input.modifiers.shift, input.modifiers.command));
         (drag.free, drag.lock) = (ctrl, shift);
+        // The grid catches it while it shows; Ctrl places it freely.
+        drag.grid = grid.filter(|_| !ctrl);
         let press = ui.input(|input| input.pointer.press_origin()).unwrap_or(pointer);
         let at = scene.unproject([pointer.x - rect.min.x, pointer.y - rect.min.y], screen, drag.flat);
+        // Lined up with the screen's centre, the HUD area's edges or another
+        // widget, within a few points at any zoom; Shift lines up only
+        // along the axis it moves on.
+        let catch = {
+            let [_, _, area_width, _] = safe_area(screen, &scene.curvature);
+            ALIGN_CATCH * scene.curvature.virtual_size[0] / area_width.max(1.0)
+        };
+        let keep = drag.lock.then(|| {
+            let travel = pointer - press;
+            usize::from(travel.x.abs() >= travel.y.abs())
+        });
+        let (at, guides) = drag.align(at, catch, keep);
+        state.guides = guides;
         drag.snap = None;
         if drag.kind != DragKind::Origin && !drag.free && !drag.lock {
             let page = |point: [f32; 2]| {
