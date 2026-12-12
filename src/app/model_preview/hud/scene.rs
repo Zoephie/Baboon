@@ -149,13 +149,21 @@ pub(crate) enum Blend {
 }
 
 impl Blend {
-    /// A Halo 2 pass's `alpha-blend`: added (`add`) or laid over.
+    /// A Halo 2 pass's `alpha-blend`: added (`add`), multiplied, laid over
+    /// already weighed by its alpha (custom, one and inverse alpha), or laid
+    /// over.
     fn of_h2(blend: Option<crate::app::model_preview::dx9::passes::Dx9Blend>) -> Self {
         use crate::app::model_preview::dx9::passes::Dx9BlendFactor;
         match blend {
             None => Self::Opaque,
             Some(blend) if blend.destination == Dx9BlendFactor::One => Self::Additive,
             Some(blend) if blend.source == Dx9BlendFactor::DstColor => Self::Multiply,
+            // The shield bar's: its colour as it is, over what it lets through.
+            Some(blend)
+                if blend.source == Dx9BlendFactor::One && blend.destination == Dx9BlendFactor::OneMinusSrcAlpha =>
+            {
+                Self::PremultipliedAlpha
+            }
             Some(_) => Self::Alpha,
         }
     }
@@ -567,7 +575,7 @@ pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>
                     _ => Blend::of(&render.blend),
                 },
                 // Halo 2's colours, as they stand once the HUD has settled.
-                constants: h2.map_or_else(Vec::new, |shading| shading.constants(0.0, quad.alpha)),
+                constants: h2.map_or_else(Vec::new, |shading| shading.constants(0.0, quad.alpha, values.of(&widget.base))),
                 flat: widget.base.flat || !curved,
                 wraps: quad.texture.is_some(),
                 extend: quad.extend,

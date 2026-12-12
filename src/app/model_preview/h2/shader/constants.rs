@@ -56,6 +56,13 @@ pub(super) fn extern_value(name: &str, specular_brightness: f32) -> [f32; 4] {
         _ if name.starts_with("OBJECT change color") => [1.0; 4],
         // A pass's own value for it comes from the frame; see `camo_amounts`.
         ACTIVE_CAMO_AMOUNT => [1.0; 4],
+        // The game sets the HUD's own colours as it plays; the shield bar
+        // reads them as its flash, its gradient's dark end and its light
+        // end. These stand-ins are the blues of an in-game shot.
+        "HUD custom color 1" => [0.6, 0.85, 1.0, 1.0],
+        "HUD custom color 2" => [0.25, 0.55, 0.85, 1.0],
+        "HUD custom color 3" => [0.32, 0.68, 1.0, 1.0],
+        "HUD custom color 4" => [1.0; 4],
         _ => [0.0, 0.0, 0.0, 1.0],
     }
 }

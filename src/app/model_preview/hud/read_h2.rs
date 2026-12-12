@@ -147,9 +147,19 @@ fn read_base(widget: TagStruct<'_>, registered: bool) -> Base {
         let name = enum_name(unnamed_holding(widget, "input 1").unwrap_or(widget), field);
         if name.starts_with("BASIC zero") || name.is_empty() { "zero".to_owned() } else { name }
     };
+    // A shield meter's shader is handed the shield by the game: input 1
+    // is how far the bar is lit (`flash_extension`), input 2 where the
+    // shield stood before a hit (`flash_leading_edge_position`), the part
+    // between flashing as the shield lost. With nothing lost, both are the
+    // shield.
+    let external_inputs = if enum_name(widget, "special hud type") == "unit shield meter" {
+        ["UNIT shield".to_owned(), "UNIT shield".to_owned()]
+    } else {
+        [input("input 1"), input("input 2")]
+    };
     Base {
         name: widget.read_string_id("name").unwrap_or_default(),
-        external_inputs: [input("input 1"), input("input 2")],
+        external_inputs,
         flat: true,
         h2_shader: ref_path(widget, "shader"),
         states: read_states(widget),
@@ -249,10 +259,15 @@ pub(crate) struct H2Shading {
 
 impl H2Shading {
     /// The pixel shader's constants at `seconds`, faded by `alpha`.
-    pub(crate) fn constants(&self, seconds: f32, alpha: f32) -> Vec<(u32, [f32; 4])> {
+    /// The pass's constants at `seconds`, faded to `alpha`, with the
+    /// widget's `inputs` as `hud_input1` and `hud_input2`.
+    pub(crate) fn constants(&self, seconds: f32, alpha: f32, inputs: [f32; 2]) -> Vec<(u32, [f32; 4])> {
+        let values: crate::app::model_preview::functions::FunctionValues =
+            [("hud_input1".to_owned(), inputs[0]), ("hud_input2".to_owned(), inputs[1])].into();
+        let clock = Dx9Clock { time: seconds, values: Some(&values) };
         let mut constants = self.draw.constants.clone();
         for (register, value) in &mut constants {
-            self.draw.animate_constant(*register, value, Dx9Clock::from(seconds));
+            self.draw.animate_constant(*register, value, clock);
             for (faded, component) in &self.alpha {
                 if faded == register {
                     value[*component] = alpha;
