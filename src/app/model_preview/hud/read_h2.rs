@@ -13,13 +13,14 @@
 
 use std::sync::Arc;
 
-use blam_tags::{TagFieldData, TagFile, TagStruct};
+use blam_tags::{TagFieldData, TagFile, TagFunction, TagStruct};
 
 use super::read::{
     Base, Collection, Condition, Curvature, HudDefinition, HudGlobals, Layer, Placement, ScreenMode, States, TextFormat,
     Widget, WidgetKind, enum_name, has_flag, plain,
 };
 use crate::app::model_preview::common::fields::{elements, ref_path};
+use crate::app::model_preview::common::named_function::tag_function_at;
 use crate::app::model_preview::dx9::passes::{Dx9Clock, Dx9DrawPass, PASS_GLSL_VERSION};
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use crate::app::model_preview::gen3::shaders::Gen3Pass;
@@ -142,7 +143,7 @@ fn read_base(widget: TagStruct<'_>, registered: bool) -> Base {
             }
         })
         .collect();
-    // The game values its inputs 1 and 2 read (`hud_input1`, `hud_input2`).
+    // The game values its inputs read (`hud_input1` to `hud_input4`).
     let input = |field: &str| {
         let name = enum_name(unnamed_holding(widget, "input 1").unwrap_or(widget), field);
         if name.starts_with("BASIC zero") || name.is_empty() { "zero".to_owned() } else { name }
@@ -157,8 +158,10 @@ fn read_base(widget: TagStruct<'_>, registered: bool) -> Base {
     } else {
         [input("input 1"), input("input 2")]
     };
+    let h2_effect = elements(widget, "effect").first().and_then(|effect| read_effect(*effect, &input)).map(Arc::new);
     Base {
         name: widget.read_string_id("name").unwrap_or_default(),
+        h2_effect,
         external_inputs,
         flat: true,
         h2_shader: ref_path(widget, "shader"),
@@ -166,6 +169,106 @@ fn read_base(widget: TagStruct<'_>, registered: bool) -> Base {
         placements,
         ..Base::default()
     }
+}
+
+/// One of a widget effect's functions: what it reads, and its curve.
+#[derive(Debug, Clone)]
+pub(crate) struct EffectFunction {
+    /// The game value it reads (`input name`), or the time when unnamed.
+    input: Option<String>,
+    /// The game value its range reads (`range name`), or 1 when unnamed.
+    range: Option<String>,
+    /// Seconds to a cycle of the time.
+    period: f32,
+    /// None where its bytes don't read, when it stands still.
+    function: Option<TagFunction>,
+}
+
+impl EffectFunction {
+    /// Its value at the game `values`, `clock` milliseconds since the HUD
+    /// last changed (infinite once settled, which reads the time as 0), or
+    /// `rest` with no function.
+    pub(crate) fn value(&self, values: &super::layout::Values, clock: f32, rest: f32) -> f32 {
+        let Some(function) = &self.function else {
+            return rest;
+        };
+        let input = match &self.input {
+            Some(name) => values.get(name),
+            None if self.period > 0.0 && clock.is_finite() => (clock / 1000.0 / self.period).rem_euclid(1.0),
+            None => 0.0,
+        };
+        let range = self.range.as_ref().map_or(1.0, |name| values.get(name));
+        function.evaluate(input, range)
+    }
+}
+
+/// A widget's `effect`: its scale across and down, turn (clockwise, in
+/// radians) and offset across and down (in units), each where its flag
+/// applies it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct H2Effect {
+    pub(crate) scale: Option<[EffectFunction; 2]>,
+    pub(crate) theta: Option<EffectFunction>,
+    pub(crate) offset: Option<[EffectFunction; 2]>,
+}
+
+impl H2Effect {
+    /// The game values its applied functions read.
+    pub(crate) fn reads(&self) -> impl Iterator<Item = &String> {
+        let scale = self.scale.iter().flatten();
+        let offset = self.offset.iter().flatten();
+        scale.chain(&self.theta).chain(offset).flat_map(|function| function.input.iter().chain(&function.range))
+    }
+
+    /// `pose` with the effect applied at the game `values`.
+    pub(crate) fn apply(&self, pose: &mut super::layout::Pose, values: &super::layout::Values, clock: f32) {
+        if let Some(scale) = &self.scale {
+            for (axis, function) in scale.iter().enumerate() {
+                pose.scale[axis] *= function.value(values, clock, 1.0);
+            }
+        }
+        if let Some(theta) = &self.theta {
+            pose.rotation += theta.value(values, clock, 0.0);
+        }
+        if let Some(offset) = &self.offset {
+            for (axis, function) in offset.iter().enumerate() {
+                pose.offset[axis] += function.value(values, clock, 0.0);
+            }
+        }
+    }
+}
+
+/// A widget's `effect`, its five functions in order: horizontal and
+/// vertical scale, theta, horizontal and vertical offset. `input` names
+/// the game value each of the widget's `hud_input1` to `4` reads.
+fn read_effect(effect: TagStruct<'_>, input: &dyn Fn(&str) -> String) -> Option<H2Effect> {
+    let applies = |flag| has_flag(effect, "flags", flag);
+    let named = |holder: TagStruct<'_>, field: &str| {
+        let name = holder.read_string_id(field).filter(|name| !name.is_empty())?;
+        // `hud_inputN` reads the widget's input N; other names are read as
+        // they are.
+        Some(match name.strip_prefix("hud_input").and_then(|slot| slot.parse::<u8>().ok()) {
+            Some(slot @ 1..=4) => input(&format!("input {slot}")),
+            _ => name,
+        })
+    };
+    let functions: Vec<EffectFunction> = effect
+        .fields()
+        .filter_map(|field| field.as_struct())
+        .map(|holder| EffectFunction {
+            input: named(holder, "input name"),
+            range: named(holder, "range name"),
+            period: holder.read_real("time period in seconds").unwrap_or(0.0),
+            function: tag_function_at(&holder, "function/function"),
+        })
+        .collect();
+    let [horizontal, vertical, theta, across, down]: [EffectFunction; 5] = functions.try_into().ok()?;
+    let effect = H2Effect {
+        scale: applies("apply scale").then_some([horizontal, vertical]),
+        theta: applies("apply theta").then_some(theta),
+        offset: applies("apply offset").then_some([across, down]),
+    };
+    (effect.scale.is_some() || effect.theta.is_some() || effect.offset.is_some()).then_some(effect)
 }
 
 /// The `[Y]` words: each with a bit set is a group, any of whose bits will

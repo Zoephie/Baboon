@@ -413,3 +413,38 @@ fn halo_ces_unit_and_weapon_huds_read_their_elements() {
     assert!(image.size[0] > 9.0 * 18.0 && image.size[0] < 9.0 * 18.0 + 48.0, "{:?}", image.size);
 }
 
+
+/// With `BLAM_TEST_H2EK`: Halo 2's widget effects scale, turn and move a
+/// widget by their functions, read with the game values its inputs name.
+#[test]
+fn halo_2s_widget_effects_scale_turn_and_move() {
+    use super::layout::{Pose, Values};
+    let Some(source) = kit_source(GameId::Halo2) else {
+        return;
+    };
+    let reader = crate::app::model_preview::load::TagReader::new(&source);
+    let effect = |path: &str, name: &str| {
+        let tag = reader.load(path, "new_hud_definition", *b"nhdt").unwrap();
+        let hud = super::read_h2::read_h2_hud_definition(&tag);
+        let widget = hud.collections.iter().flat_map(|collection| &collection.widgets).find(|widget| widget.base.name == name).unwrap();
+        (widget.base.clone(), widget.base.h2_effect.clone().expect("an effect"))
+    };
+    let mut values = Values::default();
+    // The battle rifle's headshot crosshair grows 1.1 times its input 4.
+    let (base, headshot) = effect(r"objects\weapons\rifle\battle_rifle\battle_rifle", "crosshair_headshot");
+    let input = base.reads().next().unwrap().clone();
+    values.0.insert(input, 1.0);
+    let mut pose = Pose::REST;
+    headshot.apply(&mut pose, &values, f32::INFINITY);
+    assert!((pose.scale[0] - 1.1).abs() < 1e-4 && (pose.scale[1] - 1.1).abs() < 1e-4, "{pose:?}");
+    assert_eq!(pose.rotation, 0.0);
+    // The warthog's pointer turns a whole turn, clockwise, over its input
+    // 2, its scale and offset functions left unapplied.
+    let (base, pointer) = effect(r"objects\vehicles\warthog\warthog", "pointer");
+    assert!(pointer.scale.is_none() && pointer.offset.is_none());
+    let input = base.reads().next().unwrap().clone();
+    values.0.insert(input, 0.25);
+    let mut pose = Pose::REST;
+    pointer.apply(&mut pose, &values, f32::INFINITY);
+    assert!((pose.rotation - std::f32::consts::FRAC_PI_2).abs() < 1e-3, "{pose:?}");
+}

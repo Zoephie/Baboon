@@ -231,6 +231,15 @@ impl TextFormat {
     }
 }
 
+impl Base {
+    /// Every game value it reads: its external inputs, then those its
+    /// Halo 2 effect follows.
+    pub(crate) fn reads(&self) -> impl Iterator<Item = &String> {
+        let effect = self.h2_effect.iter().flat_map(|effect| effect.reads());
+        self.external_inputs.iter().chain(effect)
+    }
+}
+
 /// The fields widgets and their collections share (`base`).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Base {
@@ -246,6 +255,8 @@ pub(crate) struct Base {
     pub(crate) h2_shader: Option<String>,
     /// Halo CE's way of drawing it: a tinted sprite or a meter.
     pub(crate) ce: Option<super::read_ce::CeLook>,
+    /// Halo 2's `effect`: functions that scale, turn and move it.
+    pub(crate) h2_effect: Option<Arc<super::read_h2::H2Effect>>,
     pub(crate) states: States,
     pub(crate) placements: Vec<Placement>,
     pub(crate) render: Option<Render>,
@@ -914,6 +925,7 @@ fn read_base(reader: &TagReader, holder: TagStruct<'_>) -> Base {
         die_on_active: has_flag(base, "base flags", "die on active"),
         h2_shader: None,
         ce: None,
+        h2_effect: None,
         states: first_of(reader, base, "state", "chud_widget_state_data_template", *b"wsdt", read_states_element)
             .unwrap_or_default(),
         placements,

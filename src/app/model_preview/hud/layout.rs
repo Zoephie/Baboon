@@ -642,7 +642,7 @@ pub(crate) fn lay_out(
             if booting.is_none() && (widget.base.die_on_active || collection.base.die_on_active) {
                 continue;
             }
-            let posed = match booting {
+            let mut posed = match booting {
                 Some((boot, at)) => pose_at(Some(boot), externals, Some(at), motion.clock),
                 None => {
                     let animation = widget.base.active_animation.as_ref().filter(|animation| {
@@ -651,6 +651,10 @@ pub(crate) fn lay_out(
                     pose_at(animation, externals, None, motion.clock)
                 }
             };
+            // Halo 2's effect scales, turns and moves it by its functions.
+            if let Some(effect) = &widget.base.h2_effect {
+                effect.apply(&mut posed, values, motion.clock);
+            }
             let mirrors: &[[bool; 2]] = match &widget.kind {
                 WidgetKind::Bitmap { mirror_horizontal: true, mirror_vertical: true, .. } => {
                     &[[false, false], [true, false], [false, true], [true, true]]
@@ -687,7 +691,9 @@ pub(crate) fn lay_out(
                     *mirror,
                     curvature,
                     &posed,
-                    widget.base.active_animation.as_ref().is_some_and(|animation| animation.slide_keeps_scale),
+                    // Halo 2's effect offset is in plain units.
+                    widget.base.h2_effect.is_some()
+                        || widget.base.active_animation.as_ref().is_some_and(|animation| animation.slide_keeps_scale),
                 );
                 let transform = transform.flipped(flip);
                 let pivot = std::array::from_fn(|axis| if flip[axis] { 1.0 - pivot[axis] } else { pivot[axis] });

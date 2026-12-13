@@ -682,6 +682,13 @@ fn build(
                 if matches!(shader_file, Some("chud_meter" | "chud_meter_shield")) {
                     image.meter_rounds = super::scene::meter_rounds(&image);
                 }
+                // Halo 2's and CE's HUD shaders work on the texels as they
+                // are stored, with no sRGB curve: read through one, the
+                // last bullet of an empty meter (blue 4 of 255) fell under
+                // the shader's cut and lit.
+                if kind != HudKind::Chud {
+                    image.bitmap.1 = crate::app::model_preview::common::image::ImageTexels::Linear;
+                }
                 images.insert((collection_index, widget_index), image);
             }
             if let Some(file) = globals.shader_file(widget.base.render.as_ref().unwrap_or(&no_render))
@@ -703,7 +710,7 @@ fn build(
                     h2_shading.insert((collection_index, widget_index), shading.clone());
                 }
             }
-            for input in &widget.base.external_inputs {
+            for input in widget.base.reads() {
                 // The datasource index is each grenade copy's own, fixed.
                 if !matches!(input.as_str(), "zero" | "datasource data index") && !inputs.contains(input) {
                     inputs.insert(input.clone());
@@ -2463,7 +2470,7 @@ fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {
         let reads: Vec<&String> = built
             .inputs
             .iter()
-            .filter(|input| bases.iter().any(|base| base.external_inputs.contains(input)))
+            .filter(|input| bases.iter().any(|base| base.reads().any(|read| read == *input)))
             .collect();
         if reads.is_empty() {
             ui.weak(format!("{name} reads no game values."));
