@@ -47,6 +47,9 @@ pub struct GpuMesh {
     /// The extra streams, in `MeshDesc::streams` order (`None` where the
     /// stream has no bytes).
     pub streams: Vec<Option<wgpu::Buffer>>,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub bytes: u64,
     _keep: KeptBytes,
 }
@@ -148,13 +151,6 @@ impl TextureGroups {
         self.depth_views.clear();
     }
 
-    pub fn len(&self) -> usize {
-        self.groups.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.groups.is_empty()
-    }
 }
 
 impl FrameBuffers {
@@ -174,12 +170,6 @@ impl FrameBuffers {
             gpu.queue.write_buffer(buffer, 0, bytes);
         }
         buffer
-    }
-
-    /// A frame target of `format` at `size`, made on first use: the first of
-    /// that format and size ([`Self::target_nth`] with 0).
-    pub fn target(&mut self, gpu: &Gpu, format: wgpu::TextureFormat, size: [u32; 2]) -> Arc<GpuTexture> {
-        self.target_nth(gpu, format, size, 0)
     }
 
     /// The `nth` frame target of `format` at `size`, made on first use. Two
@@ -237,7 +227,9 @@ impl MeshCache {
             gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: &padded, usage })
         };
         let index_bytes: Vec<u8> = desc.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
-        let vertices = buffer("mesh vertices", &desc.vertices, wgpu::BufferUsages::VERTEX);
+        // COPY_DST: a cloth sheet is written over its vertices each frame
+        // (`effects::cloth::ClothPatch::write`).
+        let vertices = buffer("mesh vertices", &desc.vertices, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST);
         let indices = buffer("mesh indices", &index_bytes, wgpu::BufferUsages::INDEX);
         let streams: Vec<Option<wgpu::Buffer>> = desc
             .streams

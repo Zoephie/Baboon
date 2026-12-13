@@ -237,6 +237,9 @@ impl H4ScreenDefinition {
 /// An `area_screen_effect`'s rendering definitions.
 #[derive(Debug)]
 pub struct H4AreaScreenEffect {
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     path: String,
     definitions: Vec<H4ScreenDefinition>,
 }
@@ -271,6 +274,7 @@ impl H4AreaScreenEffect {
     }
 
     /// The most any definition reaches.
+    #[cfg(test)]
     pub fn reach(&self) -> f32 {
         self.definitions.iter().map(|definition| definition.radius).fold(0.0, f32::max)
     }
@@ -308,10 +312,12 @@ pub struct H4PlacedScreen {
 }
 
 impl H4PlacedScreen {
+    #[cfg(test)]
     pub fn path(&self) -> &str {
         &self.effect.path
     }
 
+    #[cfg(test)]
     pub fn reach(&self) -> f32 {
         self.effect.reach()
     }
@@ -342,10 +348,7 @@ impl H4LevelScreen {
         self.placed.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.placed.is_empty()
-    }
-
+    #[cfg(test)]
     pub fn placed(&self) -> &[H4PlacedScreen] {
         &self.placed
     }

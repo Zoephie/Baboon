@@ -85,7 +85,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use blam_sim::geometry::water_reach::{WATER_PATCH_INDEX_COUNT, WATER_VERTEX_FLOATS, WaterEntry, WaterPart, barycentric_interpolate, water_entry, water_patch_barycentrics};
+use blam_sim::geometry::water_reach::{WATER_PATCH_INDEX_COUNT, WATER_VERTEX_FLOATS, WaterEntry, WaterPart, water_entry, water_patch_barycentrics};
+#[cfg(test)]
+use blam_sim::geometry::water_reach::barycentric_interpolate;
 use blam_sim::scenario::scenario_level_assembly_reach::ReachLevelAssembly;
 use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::tag_files::{TagProvider, TagRef};
@@ -233,6 +235,7 @@ pub fn reach_water_mesh(patch: &WaterPatchMesh, triangles: Vec<u8>, material: Ma
 /// vertex shader places it before displacement: an instanced mesh's patch
 /// `bc` over its first stream element, an expanded mesh's own vertex. `None`
 /// for a mesh of neither water layout.
+#[cfg(test)]
 pub fn reach_water_vertex_position(desc: &MeshDesc, index: usize) -> Option<[f32; 3]> {
     let f = |bytes: &[u8], k: usize| bytes.get(4 * k..4 * k + 4).map(|b| f32::from_le_bytes(b.try_into().expect("four bytes")));
     if desc.layout_id() == reach_water_instanced_layout_id() {
@@ -289,6 +292,7 @@ pub fn pack_reach_water_patches(part: &WaterPart) -> Result<(Vec<u8>, Vec<u32>),
 
 /// A packed vertex's position as the vertex shader interpolates it (before
 /// any displacement).
+#[cfg(test)]
 pub fn reach_water_position(vertex: &[u8]) -> [f32; 3] {
     let f = |k: usize| f32::from_le_bytes(vertex[4 * k..4 * k + 4].try_into().expect("four bytes"));
     let corner = |c: usize| [f(WATER_VERTEX_FLOATS * c), f(WATER_VERTEX_FLOATS * c + 1), f(WATER_VERTEX_FLOATS * c + 2)];
@@ -330,6 +334,7 @@ pub fn reach_water_state(blend_mode: u8, underwater: bool) -> PassState {
 
 /// The scene copy (the lit colour into [`LayerTargets::scene_copy`]) and the
 /// water parts into the lit target, depth read-only.
+#[cfg(test)]
 pub fn reach_water_stages(targets: &LayerTargets) -> Vec<LayerStage> {
     reach_water_stages_with(targets, false)
 }
@@ -337,7 +342,16 @@ pub fn reach_water_stages(targets: &LayerTargets) -> Vec<LayerStage> {
 /// [`reach_water_stages`], with the underwater fog between the copy and the
 /// water when `fog` (`render_water`: the copy, `render_underwater_fog`, then
 /// the parts).
+#[cfg(test)]
 pub fn reach_water_stages_with(targets: &LayerTargets, fog: bool) -> Vec<LayerStage> {
+    reach_water_stages_copying(targets, fog, None)
+}
+
+/// [`reach_water_stages_with`], with the depth copied into `depth_copy`
+/// before the parts where given (`render_water`: the depth surface copied,
+/// then the parts drawn at z mode 0, writing the depth the fog after them
+/// reads), the parts then writing the depth instead of reading it only.
+pub fn reach_water_stages_copying(targets: &LayerTargets, fog: bool, depth_copy: Option<TargetRef>) -> Vec<LayerStage> {
     let lit = targets.lit.first().copied().unwrap_or(targets.depth);
     let fog = fog.then(|| LayerStage {
         slot: FrameSlot::Water,
@@ -373,11 +387,26 @@ pub fn reach_water_stages_with(targets: &LayerTargets, fog: bool) -> Vec<LayerSt
                 select: Select { tags: DrawableTags::WATER, pass: PassFilter::All },
                 entry: REACH_WATER_ENTRY,
                 order: DrawOrder::StateSorted,
-                depth_read_only: true,
+                depth_read_only: depth_copy.is_none(),
                 ..StageDesc::default()
             },
         },
     ];
+    if let Some(copy) = depth_copy {
+        stages.insert(
+            1,
+            LayerStage {
+                slot: FrameSlot::Water,
+                stage: StageDesc {
+                    name: "reach water depth copy",
+                    kind: StageKind::Copy { from: targets.depth.index(), to: copy.index() },
+                    select: Select { tags: DrawableTags(0), pass: PassFilter::All },
+                    entry: REACH_WATER_ENTRY,
+                    ..StageDesc::default()
+                },
+            },
+        );
+    }
     if let Some(fog) = fog {
         stages.insert(1, fog);
     }
@@ -425,7 +454,7 @@ pub fn reach_underwater_fog(
 /// g_exposure.r`; the refraction divides it back out), so the lake and the
 /// puddles drew that much over the level around them.
 pub fn reach_water_exposure(stops: f32) -> [(&'static str, BlockValue); 2] {
-    use crate::app::model_preview::gen3::pipeline::{stops_alt_exposure, stops_exposure};
+    use crate::app::model_preview::gen3::exposure::{stops_alt_exposure, stops_exposure};
     [("g_exposure", BlockValue::vec4(stops_exposure(stops))), ("g_alt_exposure", BlockValue::vec4(stops_alt_exposure(stops)))]
 }
 
@@ -458,6 +487,9 @@ pub fn tessellates(switch: bool, refraction: bool, waveshape: i64, lighting: Rea
 /// name, the cull flipped under water (module doc).
 pub struct ReachWaterMaterial {
     inner: Arc<dyn MaterialPasses>,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub entry: WaterEntry,
     pub lighting: ReachPartLighting,
     pub tessellated: bool,
@@ -497,6 +529,12 @@ impl ReachWaterMaterial {
         if let Some(m) = texcoord_to_world(view) {
             values.push(("k_ps_texcoord_to_world_matrix", BlockValue::mat4(&m)));
         }
+        // The control of `forge_halo_water_reads_the_camera`: the block's
+        // `Camera_To_World` left zero, as before the layer globals named it.
+        #[cfg(test)]
+        if tests::CAMERA_TO_WORLD_UNSET.load(std::sync::atomic::Ordering::Relaxed) {
+            values.push(("Camera_To_World", BlockValue::Floats(vec![[0.0; 4]; 4])));
+        }
         // The part function writes the cluster's offset as it is (x) and the
         // block's hdr scale (y), M `0x140811200`.
         if let (InstanceLighting::PerVertex { offset, .. }, Some((_, hdr))) = (lighting, self.level.per_vertex.as_ref()) {
@@ -507,6 +545,10 @@ impl ReachWaterMaterial {
 }
 
 impl MaterialPasses for ReachWaterMaterial {
+    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+        self.inner.lod_biases()
+    }
+
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         let mut pass = self.inner.pass(entry, vertex)?;
         if self.frame.camera_underwater().is_some() {
@@ -591,6 +633,21 @@ impl MaterialPasses for ReachWaterMaterial {
     }
 }
 
+/// The control of `forge_halo_water_writes_the_depth`: the level composed
+/// without the depth copy (the water's depth read-only, as before).
+#[cfg(test)]
+pub static WATER_DEPTH_UNCOPIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Where a level's water copies the depth before its parts
+/// ([`ReachWaterSetup::depth_copy`]): Reach's frame target 12.
+pub fn reach_water_depth_copy() -> Option<TargetRef> {
+    #[cfg(test)]
+    if WATER_DEPTH_UNCOPIED.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    Some(super::level_frame::WATER_DEPTH_TARGET)
+}
+
 /// What the water layer shares across its materials.
 pub struct ReachWaterSetup {
     pub source: TagSource,
@@ -602,6 +659,10 @@ pub struct ReachWaterSetup {
     /// The ripple passes over [`Self::frame`]'s ring (REACH-RIPPLE), drawn
     /// where the frame names both interaction surfaces.
     pub ripples: Option<super::ripples::ReachRipplePasses>,
+    /// Where `render_water` copies the depth before the parts: the parts
+    /// sample the copy and write the frame's depth (z mode 0) for the fog
+    /// after them. `None`: the depth is read-only and sampled as it is.
+    pub depth_copy: Option<TargetRef>,
 }
 
 /// What the layer built, for notes and gates.
@@ -625,21 +686,6 @@ fn waveshape_option(p: &mut dyn TagProvider, method: &TagRef) -> i64 {
     let options = root.field_path("render_method/options").and_then(|f| f.as_block());
     let first = options.and_then(|b| b.element(0)).and_then(|e| e.read_int_any("short")).map(|v| v as i64);
     first.unwrap_or(0)
-}
-
-/// Every active BSP's water parts (R-E's `ReachBspAssembly::water`) as a
-/// layer: one mesh and instance per part, placed in its cluster, lit as
-/// its cluster's part is (`cluster_part_lighting`), one material per (BSP,
-/// method, lighting), and the copy and water stages when any part drew.
-pub fn reach_water_layer(
-    level: &Level,
-    assembly: &ReachLevelAssembly,
-    p: &mut dyn TagProvider,
-    materials: &mut dyn LayerMaterials,
-    targets: &LayerTargets,
-    setup: &ReachWaterSetup,
-) -> (Layer, ReachWaterStats) {
-    reach_water_layer_with(level, assembly, p, materials, targets, setup, None)
 }
 
 /// [`reach_water_layer`], and with `fog` ([`reach_underwater_fog`]) and any
@@ -677,7 +723,8 @@ pub fn reach_water_layer_with(
                 continue;
             };
             let lighting = match water.cluster {
-                Some(cluster) => cluster_part_lighting(part, &bsp.lighting, usize::from(cluster)),
+                // Water is never `shader_foliage`.
+                Some(cluster) => cluster_part_lighting(part, &bsp.lighting, usize::from(cluster), false),
                 None => ReachPartLighting::Default,
             };
             let Some(method) = loaded.structure.materials.get(usize::from(part.material)) else {
@@ -711,7 +758,10 @@ pub fn reach_water_layer_with(
                 let per_pixel = !matches!(lighting, ReachPartLighting::PerVertex { .. });
                 let (entry, blend_mode) = water_entry(per_pixel, refraction);
                 let built = materials.method(&MethodRef::Tag { group: &method.group, path: &method.path }, Halo3Vertex::World, entry.name()).map(|(inner, inner_entry)| {
-                    let layer = LayerMaterial::new(inner, layout_id, REACH_WATER_ENTRY, reach_water_state(blend_mode, false), inner_entry);
+                    let mut state = reach_water_state(blend_mode, false);
+                    // z mode 0 where the depth is copied (`render_water`).
+                    state.depth_write = setup.depth_copy.is_some();
+                    let layer = LayerMaterial::new(inner, layout_id, REACH_WATER_ENTRY, state, inner_entry);
                     let level_bindings = Arc::new(reach_level_bindings(&setup.source, Some(&bsp.lighting), lighting, setup.sky_light));
                     let id = MaterialId(scene.materials.len() as u32);
                     let material = ReachWaterMaterial {
@@ -723,7 +773,7 @@ pub fn reach_water_layer_with(
                         frame: Arc::clone(&setup.frame),
                         cubemaps: setup.cubemaps.clone(),
                         scene_copy: targets.scene_copy,
-                        depth: targets.depth,
+                        depth: setup.depth_copy.unwrap_or(targets.depth),
                     };
                     scene.materials.push(MaterialEntry { passes: Arc::new(material) });
                     id
@@ -838,7 +888,7 @@ pub fn reach_water_layer_with(
         }
     }
     if out.instances > 0 {
-        ripple_stage_list.extend(reach_water_stages_with(targets, fog));
+        ripple_stage_list.extend(reach_water_stages_copying(targets, fog, setup.depth_copy));
         out.stages = ripple_stage_list;
     }
     (Layer::from_output("reach water", scene, out, shaders), stats)
@@ -995,6 +1045,12 @@ mod tests {
         assert_eq!(entries, vec![REACH_WATER_ENTRY, UNDERWATER_FOG_ENTRY, REACH_WATER_ENTRY]);
         assert!(matches!(fogged[0].stage.kind, StageKind::Copy { .. }) && fogged[1].stage.depth_read_only);
         assert_eq!(reach_water_stages_with(&targets, false).len(), 2);
+        // With the depth copy (`render_water`): copy, depth copy, water
+        // writing the depth; the control without it keeps the depth read-only.
+        let copied = reach_water_stages_copying(&targets, false, Some(TargetRef::Frame(12)));
+        assert_eq!(copied.len(), 3);
+        assert!(matches!(copied[1].stage.kind, StageKind::Copy { from, to } if from == TargetRef::Depth.index() && to == TargetRef::Frame(12).index()));
+        assert!(!copied[2].stage.depth_read_only && copied[2].stage.select.tags == DrawableTags::WATER);
     }
 
     /// The per-instance stream is the expansion's triangle data: each
@@ -1056,7 +1112,7 @@ mod tests {
     /// (what the block held before) differs, so a block left on it fails.
     #[test]
     fn forge_halo_water_draws_at_reachs_exposure() {
-        use crate::app::model_preview::gen3::pipeline::stops_exposure;
+        use crate::app::model_preview::gen3::exposure::stops_exposure;
         use crate::app::model_preview::next::games::halo3::level_frame::{LevelSource, halo3_global};
         use crate::app::model_preview::next::level::provider::SourceProvider;
         use crate::app::model_preview::next::level::reach_compose::build_reach_level_scene;
@@ -1100,5 +1156,156 @@ mod tests {
             checked += 1;
         }
         assert!(checked > 0, "forge_halo has water");
+    }
+
+    /// Set by the control of [`forge_halo_water_reads_the_camera`].
+    pub(super) static CAMERA_TO_WORLD_UNSET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// The user's view of forge_halo's waterfall pool (F15): the size and
+    /// the game's field of view of the user's window.
+    const USER_SIZE: [u32; 2] = [1476, 946];
+
+    /// forge_halo loaded and the user's camera, or `None` without the kit.
+    fn forge_halo_at_the_pool() -> Option<(std::sync::Arc<crate::app::model_preview::next::level::load::LoadedLevel>, crate::app::model_preview::next::camera::FreeCamera)> {
+        use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
+        use blam_tags::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);
+        let file = tags.join("levels/multi/forge_halo/forge_halo.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &file);
+            return None;
+        }
+        let request = LevelRequest {
+            tags_root: tags,
+            game: GameId::HaloReach,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: "levels\\multi\\forge_halo\\forge_halo".to_owned(),
+            document: None,
+            selection: None,
+        };
+        let loaded = load_level(request).expect("forge_halo loads");
+        let mut camera = loaded.start_camera();
+        (camera.position.x, camera.position.y, camera.position.z, camera.yaw, camera.pitch) = (-0.90, 62.62, 11.15, 1.75, -0.2);
+        camera.fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(GameId::HaloReach), None, USER_SIZE);
+        Some((loaded, camera))
+    }
+
+    /// `loaded` from `camera` with `layers`, upright RGBA rows.
+    fn shoot_pool(
+        loaded: &crate::app::model_preview::next::level::load::LoadedLevel,
+        camera: &crate::app::model_preview::next::camera::FreeCamera,
+        layers: crate::app::model_preview::next::host::layers::LevelLayers,
+        gpu: &crate::app::model_preview::next::gpu::Gpu,
+        caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
+    ) -> Vec<[u8; 4]> {
+        use crate::app::model_preview::next::gpu::SceneTargets;
+        use crate::app::model_preview::next::harness::shot::shoot_into;
+        use crate::app::model_preview::next::host::layers::{layered_frame, visible_level_layered};
+        use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, scene_at};
+        use crate::app::model_preview::next::stages::run_frame;
+        use blam_sim::visibility::visibility_collection::CameraClusterState;
+        let mut walk = CameraClusterState::default();
+        let visible = visible_level_layered(&loaded.level, &loaded.scene, camera, USER_SIZE, false, &mut walk, layers);
+        advance_level(&loaded.scene, camera, USER_SIZE, LevelMoment::still(0.0));
+        let scene = scene_at(&loaded.scene.scene, 0.0);
+        let frame = layered_frame(&loaded.scene, DebugColour::Game, layers);
+        let view = camera.view(USER_SIZE);
+        let targets = SceneTargets::new(gpu, USER_SIZE);
+        let mut last = Vec::new();
+        for _ in 0..60 {
+            let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, &frame, &scene, &visible.visible, caches, &view, encoder, &targets));
+            last = shot.ldr;
+            if shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0 {
+                break;
+            }
+            caches.pipelines.wait_idle();
+        }
+        let row = USER_SIZE[0] as usize * 4;
+        let upright: Vec<u8> = last.chunks_exact(row).rev().flatten().copied().collect();
+        upright.as_chunks::<4>().0.to_vec()
+    }
+
+    /// Writes `pixels` as `name` under `BABOON_WATER_SHOTS`, where set.
+    fn save_pool(pixels: &[[u8; 4]], name: &str) {
+        if let Ok(dir) = std::env::var("BABOON_WATER_SHOTS") {
+            let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+            image::RgbaImage::from_raw(USER_SIZE[0], USER_SIZE[1], bytes).expect("a whole picture").save(std::path::Path::new(&dir).join(name)).expect("the PNG saves");
+        }
+    }
+
+    /// F15 (forge_halo's checkered lake), from the user's camera above the
+    /// waterfall pool: the water's vertex stage takes `Camera_Position` out
+    /// of Reach's `Camera_To_World` (`hlsl_constant_global_list`), which the
+    /// layer path's globals never wrote, so the incident vector ran from the
+    /// world origin: level with the water, at about 90 units. Fresnel sat at
+    /// its maximum and the reflection read the cube's horizon, in hard pale
+    /// patches over the lake. With the camera's own matrix the lake is the
+    /// game's deep blue with fine ripples. Control: the block's
+    /// `Camera_To_World` left zero shows the patches. The metric: the share
+    /// of the open water below the rocks whose green passes 130.
+    #[test]
+    fn forge_halo_water_reads_the_camera() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::host::layers::LevelLayers;
+        let Some((loaded, camera)) = forge_halo_at_the_pool() else { return };
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("forge_halo_water_reads_the_camera") else { return };
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        // The open water below the rocks, right of the sand.
+        let pale = |p: &[[u8; 4]]| -> f32 {
+            let window: Vec<[u8; 4]> = (600..940).step_by(2).flat_map(|y| (600..1400).step_by(2).map(move |x| (x, y))).map(|(x, y)| p[y * USER_SIZE[0] as usize + x]).collect();
+            window.iter().filter(|px| px[1] > 130).count() as f32 / window.len() as f32
+        };
+        CAMERA_TO_WORLD_UNSET.store(true, std::sync::atomic::Ordering::Relaxed);
+        let unset = shoot_pool(&loaded, &camera, LevelLayers::ALL_ON, gpu, &mut caches);
+        CAMERA_TO_WORLD_UNSET.store(false, std::sync::atomic::Ordering::Relaxed);
+        let fixed = shoot_pool(&loaded, &camera, LevelLayers::ALL_ON, gpu, &mut caches);
+        save_pool(&fixed, "forge_halo-water-camera.png");
+        save_pool(&unset, "forge_halo-water-no-camera.png");
+        let (control, after) = (pale(&unset), pale(&fixed));
+        println!("  pale share of the open water: {after:.4} with the camera, {control:.4} without");
+        // Calibrated on the 17:25 build (REACH-LM's sun mask and sky sun):
+        // 0.063 with the camera, 0.299 without.
+        assert!(control > 0.2, "control: without the camera the lake shows its pale patches ({control:.4})");
+        assert!(after < 0.12, "the lake shows pale patches ({after:.4})");
+    }
+
+    /// F15 (the pale wedge below forge_halo's waterfall), from the user's
+    /// camera: MCC's `render_water` copies the depth surface before the
+    /// parts and draws them at z mode 0, writing the depth, so the fog after
+    /// them (stage 12) fogs the water surface's distance. With the depth
+    /// read-only (the control) the fog read the lake bed's, deep under the
+    /// rocks, and thickened over the bed's triangles in a pale wedge. The
+    /// metric: what the fog adds to the pool near the rocks (the frame with
+    /// the fog layer against it without), its mean and its spread.
+    #[test]
+    fn forge_halo_water_writes_the_depth() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::host::layers::LevelLayers;
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("forge_halo_water_writes_the_depth") else { return };
+        let fog_added = |uncopied: bool| -> Option<(f32, f32)> {
+            super::WATER_DEPTH_UNCOPIED.store(uncopied, std::sync::atomic::Ordering::Relaxed);
+            let loaded = forge_halo_at_the_pool();
+            super::WATER_DEPTH_UNCOPIED.store(false, std::sync::atomic::Ordering::Relaxed);
+            let (loaded, camera) = loaded?;
+            let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+            let fogged = shoot_pool(&loaded, &camera, LevelLayers::ALL_ON, gpu, &mut caches);
+            let clear = shoot_pool(&loaded, &camera, LevelLayers::parse_off("fog").expect("the fog layer"), gpu, &mut caches);
+            save_pool(&fogged, if uncopied { "forge_halo-water-depth-read-only.png" } else { "forge_halo-water-depth-written.png" });
+            // The pool from the rocks to the near shallows.
+            let added: Vec<f32> = (340..560)
+                .step_by(2)
+                .flat_map(|y| (500..1100).step_by(2).map(move |x| y * USER_SIZE[0] as usize + x))
+                .map(|i| (0..3).map(|c| f32::from(fogged[i][c]) - f32::from(clear[i][c])).sum::<f32>() / 3.0)
+                .collect();
+            let mean = added.iter().sum::<f32>() / added.len() as f32;
+            let spread = (added.iter().map(|a| (a - mean).powi(2)).sum::<f32>() / added.len() as f32).sqrt();
+            Some((mean, spread))
+        };
+        let Some(control) = fog_added(true) else { return };
+        let after = fog_added(false).expect("forge_halo loads");
+        println!("  the fog over the pool adds {:.2} (spread {:.2}) with the depth written, {:.2} (spread {:.2}) read-only", after.0, after.1, control.0, control.1);
+        // Calibrated on the 17:09 and 17:25 builds: 3.80 written, 12.5 read-only.
+        assert!(control.0 > 8.0, "control: with the depth read-only the fog thickens over the bed ({:.2})", control.0);
+        assert!(after.0 < control.0 * 0.5, "the fog over the pool adds {:.2}, the control {:.2}", after.0, control.0);
     }
 }

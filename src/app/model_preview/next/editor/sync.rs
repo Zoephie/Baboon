@@ -290,6 +290,9 @@ pub struct LivePatch {
     pub touched: Vec<u32>,
     pub retired: Vec<u32>,
     pub clusters: HashMap<u32, Vec<(u8, u16)>>,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub subjects: usize,
 }
 
@@ -523,10 +526,6 @@ impl LiveSync {
 
     pub fn has_overrides(&self) -> bool {
         !self.overrides.is_empty()
-    }
-
-    pub fn overrides(&self) -> &HashMap<SubjectRef, PlacementPose> {
-        &self.overrides
     }
 
     /// The scene to draw over `loaded`: the patch's with the overrides on

@@ -25,12 +25,13 @@
 //! scene (`helper_stages`: the wireframe over, the collision and physics
 //! overlays, the material editor's hover), depth-tested against the game's
 //! depth, which the targets keep between the two. With the grid shown the
-//! grid draws there too, first [differs from GL, which lays the grid before
-//! the game's passes and the composite over it: here a translucent part
-//! that lays no depth has the grid drawn over it].
+//! grid draws inside the game's frame, under its composite, as GL laid it
+//! before the game's passes with the composite over it ([`GridUnder`]): a
+//! translucent part that lays no depth draws over the grid, not under it.
 
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use crate::app::model_preview::common::features::paths::PARTICLES as PARTICLES_SHOWN;
 use crate::app::model_preview::common::image::Image;
 use crate::app::model_preview::data::RenderModelPreview;
 use crate::app::model_preview::frame::ModelGpuFrame;
@@ -43,6 +44,7 @@ use crate::app::model_preview::next::games::halo2::object_frame::{H2ObjectScene,
 use crate::app::model_preview::next::games::halo3::materials::{Halo3MaterialExtras, Halo3PassLight};
 use crate::app::model_preview::next::effects::held_bloom::BloomSite;
 use crate::app::model_preview::next::games::halo3::object_features::{Halo3ObjectFeatures, halo3_featured_object_frame, halo3_frame_lights, halo3_object_particles};
+use crate::app::model_preview::next::effects::cloth::ClothPatch;
 use crate::app::model_preview::next::effects::layer::EffectsLayer;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::stages::TargetRef;
@@ -51,6 +53,7 @@ use crate::app::model_preview::next::games::halo3::object_decorators::halo3_deco
 use crate::app::model_preview::next::games::halo3::object_distortion::add_halo3_distortion;
 use crate::app::model_preview::next::games::halo3::object_flares::Halo3ObjectFlares;
 use crate::app::model_preview::next::games::halo3::object_frame::{Halo3ObjectScene, halo3_object_scene_with};
+use crate::app::model_preview::next::games::halo3::object_picture::{Halo3PictureEffects, add_picture_stages, picture_mask_pass};
 use crate::app::model_preview::next::games::halo3::object_screen::{Halo3ScreenEffects, add_screen_stages};
 use crate::app::model_preview::next::games::halo3::object_screen_shaders::Halo3ScreenShaders;
 use crate::app::model_preview::next::games::halo3::object_strips::Halo3ObjectStrips;
@@ -67,13 +70,13 @@ use crate::app::model_preview::next::games::reach::object_frame::{ReachComposite
 use crate::app::model_preview::next::games::reach::object_screen_shaders::ReachScreenShaders;
 use crate::app::model_preview::next::games::reach::shaders::ReachShaders;
 use crate::app::model_preview::next::scene::{Scene, VisibleSet};
-use crate::app::model_preview::next::stages::FrameDesc;
+use crate::app::model_preview::next::stages::{ClearValues, FrameDesc, StageDesc};
 use crate::app::model_preview::next::stages::plain_object::{PlainObjectScene, grid_stage, helper_stages, plain_object_frame, plain_object_scene};
 use crate::app::model_preview::state::ModelRenderMode;
 use crate::core::game::GameId;
 use crate::core::source::TagSource;
 
-use super::object_view::{FramePass, ObjectDraw};
+use super::object_view::{FramePass, FramePassCx, ObjectDraw};
 
 /// Which drawing a preview goes to: `renderer::game::Route` (private to the
 /// GL renderer), mirrored.
@@ -96,7 +99,7 @@ pub(in crate::app::model_preview) fn route(preview: &RenderModelPreview) -> Obje
     match preview.game {
         Some(GameId::Halo3 | GameId::Halo3Odst) => ObjectRoute::Halo3,
         Some(GameId::HaloReach) => ObjectRoute::Reach,
-        Some(GameId::Halo4) => ObjectRoute::Halo4,
+        Some(GameId::Halo4 | GameId::Halo2Amp) => ObjectRoute::Halo4,
         Some(GameId::HaloCe) => ObjectRoute::HaloCe,
         Some(GameId::Halo2) => ObjectRoute::Halo2,
         _ if preview.generation == Some(blam_tags::game::Game::Halo3) => ObjectRoute::Halo3,
@@ -253,8 +256,9 @@ pub(in crate::app::model_preview) fn build_object_draws(
     let plain = plain_object_scene(frame);
     let draws: Vec<Arc<dyn ObjectDraw>> = match game {
         Some(game) => {
-            let helpers = HelperDraw::new(plain, frame);
-            let mut draws = vec![game];
+            let plain = Arc::new(plain);
+            let helpers = HelperDraw::new(Arc::clone(&plain), frame);
+            let mut draws: Vec<Arc<dyn ObjectDraw>> = vec![Arc::new(GridUnder { game, plain, place: Mutex::new(None) })];
             if !helpers.stages_empty {
                 draws.push(Arc::new(helpers));
             }
@@ -301,7 +305,10 @@ fn game_draw(source: Option<&TagSource>, frame: &ModelGpuFrame, previous: &[Arc<
                 // `halo3_object_particles` says to attach them; sorted from
                 // the frame's camera at a nominal size (a set's quads follow
                 // the view's frame, not its size).
-                let particles = halo3_object_particles(frame).map(|set| {
+                let particles = halo3_object_particles(frame).map(|mut set| {
+                    // Only the shown permutations' systems draw (the GL
+                    // preview's `draw_system`), each bake again.
+                    set.set_shown(frame.shown.list(PARTICLES_SHOWN));
                     let view = View::from_model_camera(&frame.camera, PARTICLE_VIEW_SIZE);
                     EffectsLayer::attach(vec![set], &mut built.scene, &view, Some(TargetRef::Depth))
                 });
@@ -321,7 +328,7 @@ fn game_draw(source: Option<&TagSource>, frame: &ModelGpuFrame, previous: &[Arc<
                 let screen_shaders = Halo3ScreenShaders::attach(source, &mut shaders, &mut built.scene, frame, depth);
                 built.notes.extend(screen_shaders.iter().flat_map(|own| own.shaders.notes.iter().cloned()));
                 let screen = Halo3ScreenEffects::with_shaders(screen_shaders);
-                Arc::new(Halo3Draw { built, lights: RwLock::new(Arc::from(Vec::new())), particles, volumes, strips, flares, screen }) as Arc<dyn ObjectDraw>
+                Arc::new(Halo3Draw { built, lights: RwLock::new(Arc::from(Vec::new())), particles, volumes, strips, flares, screen, picture: Halo3PictureEffects::default() }) as Arc<dyn ObjectDraw>
             })
         }
         ObjectRoute::Reach => {
@@ -355,11 +362,28 @@ fn game_draw(source: Option<&TagSource>, frame: &ModelGpuFrame, previous: &[Arc<
                 Image::Volume { width, height, depth, .. } => Some([*width, *height, *depth]),
                 _ => None,
             });
-            let settings = H4CompositeSettings::new(&Gen3ScreenSettings::default(), grading);
+            // H2AMP's grading and bloom (`H4CompositeSettings::for_engine`).
+            let settings = H4CompositeSettings::new(&Gen3ScreenSettings::default(), grading).for_engine(source.game().unwrap_or(crate::core::game::GameId::Halo4));
             h4_object_scene(source, frame, &mut shaders, depth, &settings).map(|built| Arc::new(H4Draw { built }) as Arc<dyn ObjectDraw>)
         }
     };
+    // The cloth runs on from the draw this one replaces (the GL slot kept
+    // its simulations while the geometry stayed).
+    if let (Ok(draw), Some(before)) = (&draw, previous.iter().find_map(|draw| draw.cloth()))
+        && let Some(cloth) = draw.cloth()
+    {
+        cloth.carry_from(before);
+    }
     Some(draw)
+}
+
+/// `move_cloth` at a bake: the cloth stepped to the frame (`effects::cloth`).
+/// A sheet's records cannot fail (its vertices weigh no node, so ride the
+/// spare); one that did would leave the sheet where it last stood.
+fn bake_cloth(cloth: Option<&ClothPatch>, frame: &ModelGpuFrame) {
+    if let Some(cloth) = cloth {
+        let _ = cloth.bake(frame);
+    }
 }
 
 /// Halo 3's (and ODST's) object frame: SW-H3's featured frame (decals, the
@@ -384,6 +408,8 @@ struct Halo3Draw {
     flares: Option<Halo3ObjectFlares>,
     /// The screen effects' composite settings and blur, sampled each bake.
     screen: Halo3ScreenEffects,
+    /// ODST's motion suck and VISR over the picture, decided each bake.
+    picture: Halo3PictureEffects,
 }
 
 /// Each game frame's bloom chains, which a snapshot builds once and holds
@@ -429,17 +455,25 @@ impl ObjectDraw for Halo3Draw {
         self.built.register(cache);
     }
     fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
+        bake_cloth(self.built.cloth.as_ref(), frame);
         if let Some(layer) = &self.particles {
             let eye = eye_position(&frame.camera);
             for feed in &layer.feeds {
                 feed.with_set(|set| {
+                    // The frame's values (a play's pulse, a slider) and the
+                    // shown permutations, as the GL slot read them each frame.
+                    set.take_values(frame);
+                    set.set_shown(frame.shown.list(PARTICLES_SHOWN));
                     set.bones.clone_from(&frame.bones);
-                    set.advance_to(frame.time, eye);
                 });
+                // Through the feed, which drops the quads it kept for the last
+                // view: a still camera would otherwise keep the first frame's.
+                feed.advance_to(frame.time, eye);
             }
         }
         self.screen.sample(frame);
         self.screen.bake_shaders(frame, size);
+        self.picture.bake(frame, &self.screen.settings(), size);
         self.volumes.bake(frame);
         if let Some(strips) = &self.strips {
             let tracks = |strip: &Arc<Gen3StripAt>| -> Vec<(u64, [f32; 3])> {
@@ -468,14 +502,19 @@ impl ObjectDraw for Halo3Draw {
         }
         self.screen.add_shader_stages(&mut desc);
         add_screen_stages(&mut desc, self.screen.blur());
+        add_picture_stages(&mut desc, &self.picture.plan());
         desc
     }
     fn frame_passes(&self, frame: &ModelGpuFrame, size: [u32; 2]) -> Vec<(usize, Arc<dyn FramePass>)> {
-        let Some(flares) = &self.flares else { return Vec::new() };
-        flares.frame_pass(&self.frame_desc(frame, size)).into_iter().collect()
+        let desc = self.frame_desc(frame, size);
+        let flares = self.flares.as_ref().and_then(|flares| flares.frame_pass(&desc));
+        flares.into_iter().chain(picture_mask_pass(&desc, &self.picture.plan())).collect()
     }
     fn bloom_sites(&self) -> &'static [BloomSite] {
         HALO3_BLOOM
+    }
+    fn cloth(&self) -> Option<&ClothPatch> {
+        self.built.cloth.as_ref()
     }
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -509,6 +548,7 @@ impl ObjectDraw for ReachDraw {
         self.built.register(cache);
     }
     fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
+        bake_cloth(self.built.cloth.as_ref(), frame);
         self.features.bake(&self.built, frame, size, &self.screen);
     }
     fn frame_desc(&self, frame: &ModelGpuFrame, size: [u32; 2]) -> FrameDesc {
@@ -521,6 +561,9 @@ impl ObjectDraw for ReachDraw {
     }
     fn bloom_sites(&self) -> &'static [BloomSite] {
         REACH_BLOOM
+    }
+    fn cloth(&self) -> Option<&ClothPatch> {
+        self.built.cloth.as_ref()
     }
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -551,6 +594,7 @@ impl ObjectDraw for H4Draw {
         self.built.register(cache);
     }
     fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
+        bake_cloth(self.built.cloth.as_ref(), frame);
         self.built.bake(frame, size);
     }
     fn frame_desc(&self, frame: &ModelGpuFrame, _size: [u32; 2]) -> FrameDesc {
@@ -561,6 +605,9 @@ impl ObjectDraw for H4Draw {
     }
     fn bloom_sites(&self) -> &'static [BloomSite] {
         H4_BLOOM
+    }
+    fn cloth(&self) -> Option<&ClothPatch> {
+        self.built.cloth.as_ref()
     }
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -587,6 +634,7 @@ impl ObjectDraw for H2Draw {
     }
     fn register(&self, _cache: &mut ShaderCache) {}
     fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
+        bake_cloth(self.built.cloth.as_ref(), frame);
         self.built.bake(frame, size);
     }
     fn frame_desc(&self, frame: &ModelGpuFrame, size: [u32; 2]) -> FrameDesc {
@@ -594,6 +642,9 @@ impl ObjectDraw for H2Draw {
     }
     fn bloom_sites(&self) -> &'static [BloomSite] {
         H2_BLOOM
+    }
+    fn cloth(&self) -> Option<&ClothPatch> {
+        self.built.cloth.as_ref()
     }
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -667,28 +718,143 @@ impl ObjectDraw for PlainDraw {
     }
 }
 
-/// SW-2's helpers over a game's frame, on the plain scene: the grid (when
-/// shown), then `helper_stages`. Nothing here clears: it draws over the
-/// game's LDR against its depth.
+/// A game's object frame with the ground grid (when shown) laid under its
+/// composite, as the GL preview laid it: GL drew the grid first, depth
+/// tested and written, and the game's composite blended its picture over it
+/// (premultiplied: what the accumulation's alpha leaves shows through). Here
+/// the game's depth is laid first, so the grid is drawn just before the
+/// composite (a [`FramePass`] over the plain scene), tested against the
+/// object's depth without writing it (the composite reads that depth as
+/// "drawn"), into the LDR the composite then blends over: the composite's
+/// clear of the LDR to the background moves onto the grid's stage. So an
+/// opaque part hides the lines behind it and a translucent one (a hologram,
+/// which lays no depth) is drawn over them, not under them. A frame with no
+/// such composite (Halo CE's, Halo 2's, which draw straight into the LDR)
+/// has the grid drawn after its last stage, depth tested and written, as
+/// the helpers drew it before.
+struct GridUnder {
+    game: Arc<dyn ObjectDraw>,
+    plain: Arc<PlainObjectScene>,
+    /// Where the last frame description put the grid: before stage `k`,
+    /// clearing the LDR to the colour, or after the last stage (`None`
+    /// colour), or nowhere (`None`: the grid hidden).
+    place: Mutex<Option<(usize, Option<[f64; 4]>)>>,
+}
+
+/// Where the grid goes in a game's frame `desc`: before its composite (the
+/// first stage after the first that clears the LDR's colour), taking that
+/// clear; else after its last stage.
+fn grid_place(desc: &FrameDesc) -> (usize, Option<[f64; 4]>) {
+    desc.stages
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find_map(|(at, stage)| {
+            let colour = stage.clear.as_ref()?.color?;
+            stage.targets.color.contains(&TargetRef::Ldr).then_some((at, Some(colour)))
+        })
+        .unwrap_or((desc.stages.len(), None))
+}
+
+/// The grid's stage under a composite (`clear` the LDR's background), or
+/// after a frame (`None`).
+fn grid_under_stage(clear: Option<[f64; 4]>) -> StageDesc {
+    match clear {
+        Some(colour) => StageDesc {
+            clear: Some(ClearValues { color: Some(colour), depth: None, stencil: None }),
+            depth_read_only: true,
+            ..grid_stage()
+        },
+        None => grid_stage(),
+    }
+}
+
+/// The grid drawn over the plain scene inside a game's frame ([`GridUnder`]).
+struct GridPass {
+    plain: Arc<PlainObjectScene>,
+    clear: Option<[f64; 4]>,
+}
+
+impl FramePass for GridPass {
+    fn encode(&self, cx: &mut FramePassCx<'_>) -> Result<(), String> {
+        let desc = FrameDesc { targets: Vec::new(), stages: vec![grid_under_stage(self.clear)], shaders: Vec::new() };
+        let stats = cx.run_scene(&desc, &self.plain.scene, &self.plain.visible());
+        if stats.errors.is_empty() { Ok(()) } else { Err(format!("grid: {}", stats.errors.join("; "))) }
+    }
+}
+
+impl ObjectDraw for GridUnder {
+    fn name(&self) -> &'static str {
+        self.game.name()
+    }
+    fn scene(&self) -> &Scene {
+        self.game.scene()
+    }
+    fn visible(&self) -> VisibleSet {
+        self.game.visible()
+    }
+    fn register(&self, cache: &mut ShaderCache) {
+        self.game.register(cache);
+    }
+    fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
+        self.game.bake(frame, size);
+        if frame.show_grid {
+            self.plain.bake(frame);
+        }
+    }
+    fn frame_desc(&self, frame: &ModelGpuFrame, size: [u32; 2]) -> FrameDesc {
+        let mut desc = self.game.frame_desc(frame, size);
+        let place = frame.show_grid.then(|| grid_place(&desc));
+        if let Some((at, Some(_))) = place
+            && let Some(clear) = desc.stages[at].clear.as_mut()
+        {
+            clear.color = None;
+            if clear.depth.is_none() && clear.stencil.is_none() {
+                desc.stages[at].clear = None;
+            }
+        }
+        *self.place.lock().unwrap_or_else(PoisonError::into_inner) = place;
+        desc
+    }
+    fn frame_passes(&self, frame: &ModelGpuFrame, size: [u32; 2]) -> Vec<(usize, Arc<dyn FramePass>)> {
+        let mut passes = self.game.frame_passes(frame, size);
+        // After the game's own passes at the same place (a stable sort).
+        if let Some((at, clear)) = *self.place.lock().unwrap_or_else(PoisonError::into_inner) {
+            passes.push((at, Arc::new(GridPass { plain: Arc::clone(&self.plain), clear })));
+        }
+        passes
+    }
+    fn bloom_sites(&self) -> &'static [BloomSite] {
+        self.game.bloom_sites()
+    }
+    fn notes(&self) -> &[String] {
+        self.game.notes()
+    }
+    fn cloth(&self) -> Option<&ClothPatch> {
+        self.game.cloth()
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self.game.as_any()
+    }
+}
+
+/// SW-2's helpers over a game's frame, on the plain scene:
+/// `helper_stages` (the grid is [`GridUnder`]'s). Nothing here clears: it
+/// draws over the game's LDR against its depth.
 struct HelperDraw {
-    plain: PlainObjectScene,
-    /// Neither the grid nor any helper draws: the draw is left out.
+    plain: Arc<PlainObjectScene>,
+    /// No helper draws: the draw is left out.
     stages_empty: bool,
 }
 
 impl HelperDraw {
-    fn new(plain: PlainObjectScene, frame: &ModelGpuFrame) -> Self {
+    fn new(plain: Arc<PlainObjectScene>, frame: &ModelGpuFrame) -> Self {
         let stages_empty = Self::stages(frame).is_empty();
         Self { plain, stages_empty }
     }
 
-    fn stages(frame: &ModelGpuFrame) -> Vec<crate::app::model_preview::next::stages::StageDesc> {
-        let mut stages = Vec::new();
-        if frame.show_grid {
-            stages.push(grid_stage());
-        }
-        stages.extend(helper_stages(frame));
-        stages
+    fn stages(frame: &ModelGpuFrame) -> Vec<StageDesc> {
+        helper_stages(frame)
     }
 }
 
@@ -843,5 +1009,74 @@ mod tests {
             moved.time += 3.0;
             assert_eq!(scene_key(&moved, true), key, "{game:?}: time alone does not rebuild");
         }
+    }
+
+    /// A stand-in game draw: an empty scene and `desc` as its frame.
+    struct FakeGame(FrameDesc, Scene);
+
+    impl ObjectDraw for FakeGame {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+        fn scene(&self) -> &Scene {
+            &self.1
+        }
+        fn visible(&self) -> VisibleSet {
+            VisibleSet::default()
+        }
+        fn register(&self, _cache: &mut ShaderCache) {}
+        fn bake(&self, _frame: &ModelGpuFrame, _size: [u32; 2]) {}
+        fn frame_desc(&self, _frame: &ModelGpuFrame, _size: [u32; 2]) -> FrameDesc {
+            self.0.clone()
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn notes(&self) -> &[String] {
+            &[]
+        }
+    }
+
+    /// OBJ-FX: the grid goes under a game's composite (Halo 4's: the stage
+    /// after the first that clears the LDR's colour), taking the composite's
+    /// clear to the background, so the composite blends the picture over
+    /// it; the pass is depth tested without writing the depth the composite
+    /// reads. Controls: with the grid hidden the game's frame is untouched
+    /// and no pass is added; a frame with no composite (Halo CE's, which
+    /// draws straight into the LDR) has the grid after its last stage, depth
+    /// written, clearing nothing.
+    #[test]
+    fn the_grid_goes_under_the_games_composite() {
+        use crate::app::model_preview::next::games::halo4::object_frame::h4_object_frame;
+        use crate::app::model_preview::next::games::halo_ce::object_frame::ce_object_frame;
+        let state = ModelPreviewState { show_grid: true, ..ModelPreviewState::default() };
+        let frame = frame_of(&state, 1.0);
+        let wrap = |desc: FrameDesc| GridUnder { game: Arc::new(FakeGame(desc, Scene::default())), plain: Arc::new(plain_object_scene(&frame)), place: Mutex::new(None) };
+        let background = [0.1, 0.2, 0.3];
+        let h4 = h4_object_frame(background);
+        let composite = h4.stages.iter().position(|stage| stage.name == "composite").expect("a composite");
+        let under = wrap(h4.clone());
+        let desc = under.frame_desc(&frame, [64, 64]);
+        assert_eq!(desc.stages.len(), h4.stages.len(), "no stage is added to the game's frame");
+        assert!(desc.stages[composite].clear.is_none(), "the composite no longer clears the LDR");
+        let passes = under.frame_passes(&frame, [64, 64]);
+        assert_eq!(passes.iter().map(|(at, _)| *at).collect::<Vec<_>>(), [composite], "the grid just before the composite");
+        assert_eq!(*under.place.lock().unwrap(), Some((composite, h4.stages[composite].clear.as_ref().and_then(|clear| clear.color))), "the composite's clear moves onto the grid");
+        let stage = grid_under_stage(Some([0.0, 0.0, 0.0, 1.0]));
+        assert!(stage.depth_read_only, "the grid tests the object's depth without writing it");
+        assert_eq!(stage.targets.color, [TargetRef::Ldr]);
+        // Control: the grid hidden.
+        let hidden = frame_of(&ModelPreviewState { show_grid: false, ..ModelPreviewState::default() }, 1.0);
+        let untouched = wrap(h4.clone());
+        let desc = untouched.frame_desc(&hidden, [64, 64]);
+        assert_eq!(desc.stages[composite].clear.as_ref().and_then(|clear| clear.color), h4.stages[composite].clear.as_ref().and_then(|clear| clear.color), "control: no grid, the composite clears");
+        assert!(untouched.frame_passes(&hidden, [64, 64]).is_empty(), "control: no grid, no pass");
+        // Control: no composite.
+        let ce = ce_object_frame(background);
+        let after = wrap(ce.clone());
+        let desc = after.frame_desc(&frame, [64, 64]);
+        assert_eq!(desc.stages.iter().map(|stage| stage.clear.as_ref().and_then(|clear| clear.color)).collect::<Vec<_>>(), ce.stages.iter().map(|stage| stage.clear.as_ref().and_then(|clear| clear.color)).collect::<Vec<_>>(), "control: Halo CE's clears are kept");
+        assert_eq!(after.frame_passes(&frame, [64, 64]).iter().map(|(at, _)| *at).collect::<Vec<_>>(), [ce.stages.len()], "control: after Halo CE's last stage");
+        assert!(!grid_under_stage(None).depth_read_only && grid_under_stage(None).clear.is_none(), "control: after a frame the grid writes depth and clears nothing");
     }
 }

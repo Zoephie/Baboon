@@ -156,7 +156,7 @@ fn read_definition(shaders: &mut H4Shaders, source: &TagSource, path: &str) -> R
         decal: false,
         decal_modulates_specular: false,
         after_lighting: false,
-        sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer::Invalid,
+        sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer::Invalid,
         prt: [None, None, None],
         camo: None,
         shadow_generate: None,

@@ -268,10 +268,6 @@ impl H4FogPass {
         Ok(Self { entry, table, stages, pass, interface, constants: Mutex::new(Halo4ScreenFogConstants::default()), functions: Mutex::new(None), exposure: Arc::new(H4Exposure::preview()), turned: std::sync::atomic::AtomicBool::new(false), turned_blocks: std::sync::atomic::AtomicUsize::new(0) })
     }
 
-    pub fn entry(&self) -> EntryName {
-        self.entry
-    }
-
     /// The pass reading the level's shared view exposure.
     #[must_use]
     pub fn with_exposure(mut self, exposure: Arc<H4Exposure>) -> Self {
@@ -287,11 +283,13 @@ impl H4FogPass {
 
     /// The control's switch: give the apply the turned matrix (`true`), or
     /// the game's (`false`, the default).
+    #[cfg(test)]
     pub fn set_turned(&self, turned: bool) {
         self.turned.store(turned, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Blocks written with the turned matrix so far.
+    #[cfg(test)]
     pub fn turned_blocks(&self) -> usize {
         self.turned_blocks.load(std::sync::atomic::Ordering::Relaxed)
     }

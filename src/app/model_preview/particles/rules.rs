@@ -103,18 +103,37 @@ pub(in crate::app::model_preview) struct ParticleRules {
     /// 360's 0x83081FC8, called by `effect_postprocess`) deletes a part or a
     /// particle system marked `disabled for debugging` (`scrub_event_parts`
     /// 0x830824A0, `scrub_event_particle_systems` 0x83082758), so neither
-    /// draws from the effect's seed. Halo 3's systems are refused at
-    /// creation, after their seed is drawn (FX-AUDIT).
+    /// draws from the effect's seed. Halo 3's and ODST's alike: MCC tool.exe
+    /// `effect_validate_events` 0x140A82D60 deletes disabled events and
+    /// systems (and invalid systems), `effect_validate_event_parts`
+    /// 0x140A82B20 disabled parts (ODST's 0x140AE9EE0, 0x140AE9CA0), from
+    /// `effect_postprocess`, which loose tags go through too.
     pub(in crate::app::model_preview) scrubs_disabled: bool,
+    /// Reach: the scrubber moves a part whose location is none or blank to a
+    /// location named `up` (`effects::part_location`); Halo 3's deletes it.
+    pub(in crate::app::model_preview) relocates_unplaced_parts: bool,
     /// Reach: the scrubber marks an effect that keeps a `jpt!`, `obje`,
     /// `ligh` or `char` part "must be deterministic"
     /// (`effect_part_deterministic`, the 360's `?effect_part_deterministic@@YA_NJ@Z`;
     /// definition flag 9), and `effect_seed` (0x82EB0598) then gives every
     /// draw made "potentially deterministic" (event delays, durations and
     /// skips, the offset-origin radius) the game's global seed, leaving the
-    /// effect's own to its systems' and locations' seeds. Not traced in
-    /// Halo 3's tool.
+    /// effect's own to its systems' and locations' seeds. Halo 3's tool
+    /// alike (MCC tool.exe `effect_validate_events` 0x140A82D60,
+    /// `effect_validate_event_parts` 0x140A82B20: flag 0x800, which
+    /// halo3.dll's `effect_real_random_range` 0x18014EAC0 reads), but for
+    /// `jpt!`, `obje` and `char` parts only ([`Self::deterministic_lights`]).
     pub(in crate::app::model_preview) deterministic_parts: bool,
+    /// Reach: a `ligh` part makes its effect deterministic too (MCC tool.exe
+    /// `scrub_event_parts` 0x140DD62C0); Halo 3's tool leaves lights out.
+    pub(in crate::app::model_preview) deterministic_lights: bool,
+    /// Halo 3, ODST and Reach: an effect's draws (delays, durations, skips,
+    /// radii, location and system seeds) take a state's high 16 bits times
+    /// the `f32` 1/65535 rather than over 65535, and a seed of 1.0 wraps to
+    /// 0 (`effect_real_random_range`, MCC haloreach.dll 0x18011A850, halo3.dll
+    /// 0x18014EAC0, ODST atlas_tag_test 0x140498030;
+    /// `effects::rolls::DrawMap::Product`).
+    pub(in crate::app::model_preview) effect_draws_by_product: bool,
     /// Reach: a GPU emitter draws its particles newest first
     /// (`c_particle_emitter_gpu::allocate_particle`, the 360's 0x826C6B78,
     /// fills each 16-particle row from its end and puts a new row at the
@@ -128,6 +147,10 @@ pub(in crate::app::model_preview) struct ParticleRules {
     /// (`collide_particle`, the 360's 0x82EDE3B8), with Reach's parameter
     /// defaults and flags.
     pub(in crate::app::model_preview) collision_budget: bool,
+    /// Halo 3 and ODST: the effect postprocess works each emitter's
+    /// bounding radius out again at load, over the tag's `bounding radius
+    /// estimate` ([`super::emitter::h3_emitter_bounding_radius`]).
+    pub(in crate::app::model_preview) recomputes_emitter_radius: bool,
 }
 
 impl ParticleRules {
@@ -154,9 +177,13 @@ impl ParticleRules {
         orphan_flags: false,
         rolls_event_times: false,
         scrubs_disabled: false,
+        relocates_unplaced_parts: false,
         deterministic_parts: false,
+        deterministic_lights: false,
+        effect_draws_by_product: false,
         draws_newest_first: false,
         collision_budget: false,
+        recomputes_emitter_radius: false,
     };
 
     /// The kit's game's, by its rules.

@@ -498,9 +498,6 @@ pub struct PathfindingDraw {
 }
 
 impl PathfindingDraw {
-    pub fn is_empty(&self) -> bool {
-        self.sectors.is_empty() && self.special_links.is_empty()
-    }
 
     /// The level's pathfinding as lines: each BSP's sector outlines (the
     /// engine's link walk) and its ledge / threshold links.
@@ -539,11 +536,6 @@ struct PathfindingSlot {
     level: Option<u64>,
     draw: Option<Arc<PathfindingDraw>>,
     note: Option<String>,
-}
-
-/// Keep `draw` as the pathfinding data of `level` in the tab `tab_key`.
-pub fn set_pathfinding(ctx: &egui::Context, tab_key: &str, level: u64, draw: Option<Arc<PathfindingDraw>>) {
-    with_tab_state::<PathfindingSlot, _>(ctx, tab_key, |slot| *slot = PathfindingSlot { level: Some(level), draw, note: None });
 }
 
 /// The tab's pathfinding data for `level`, if read.

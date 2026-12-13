@@ -370,7 +370,7 @@ impl MaterialPasses for CeLiveDecalBatch {
         if entry != self.entry {
             return Vec::new();
         }
-        let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Trilinear, anisotropy: 1, border: None };
+        let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Trilinear, anisotropy: 1, border: None, lod: [None; 2] };
         vec![match &self.image {
             Some(image) => MaterialTexture { sampler, ..image_texture(image) },
             None => solid(InterfaceTextureKind::D2, None),

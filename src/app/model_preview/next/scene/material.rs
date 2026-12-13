@@ -119,6 +119,9 @@ pub struct DrawContext<'a> {
     /// Every scene instance the draw places, in record order (instance
     /// `first + k` of the draw is `instances[k]`). Exactly one when the
     /// material answers `false` to [`MaterialPasses::merges_instances`].
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub instances: &'a [u32],
     pub mesh: MeshId,
     pub part: u32,
@@ -131,6 +134,16 @@ pub trait MaterialPasses: Send + Sync {
     /// The pass for `entry` on `vertex`, or `None` where the material has
     /// none.
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef>;
+
+    /// The sampler LOD bias of each of its own textures, by the uniform its
+    /// passes bind it as (`<uniform>_lod_bias`, `TranslateOptions::lod_bias`):
+    /// what its writers put in those members. Empty for a material whose
+    /// passes take no bias. Read by the level walk test
+    /// (`debug_frame::lod_bias_walk`).
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+        Vec::new()
+    }
 
     /// The textures `entry`'s pass samples, in binding order.
     fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {

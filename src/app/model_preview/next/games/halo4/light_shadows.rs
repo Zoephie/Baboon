@@ -207,6 +207,7 @@ impl H4ShadowFrame {
     }
 
     /// `p` in the view's space.
+    #[cfg(test)]
     pub fn to_view(self, p: [f32; 3]) -> [f32; 3] {
         let d = [p[0] - self.eye[0], p[1] - self.eye[1], p[2] - self.eye[2]];
         self.axes.map(|axis| dot(axis, d))
@@ -215,6 +216,7 @@ impl H4ShadowFrame {
     /// `p`'s place in the map as the generate pass writes it: `(u, v,
     /// depth)`, `u` right, `v` down (D3D's and wgpu's texture rows), depth 0
     /// at the near plane; `None` behind the light.
+    #[cfg(test)]
     pub fn map_point(&self, p: [f32; 3]) -> Option<[f32; 3]> {
         let v = self.to_view(p);
         let m = &self.projection;
@@ -261,6 +263,7 @@ pub fn lookup_rows(light: &Halo4DynamicLight) -> [[f32; 4]; 3] {
 
 /// What `gobo_specular.fx`'s shadow branch computes from `light_to_fragment`:
 /// the map coordinates `(r.y, r.x) / r.z` and the depth `−P.x + P.y / r.z`.
+#[cfg(test)]
 pub fn lookup_point(rows: &[[f32; 4]; 3], projection: [f32; 2], light_to_fragment: [f32; 3]) -> [f32; 3] {
     let r: [f32; 3] = std::array::from_fn(|k| dot([rows[k][0], rows[k][1], rows[k][2]], light_to_fragment));
     [r[1] / r[2], r[0] / r[2], (-r[2] * projection[0] + projection[1]) / r[2]]
@@ -419,7 +422,11 @@ pub struct H4ShadowedLight {
     pub sphere: BoundingSphere,
     /// The mirrors it draws (scene indices).
     pub mirrors: Vec<u32>,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub position: [f32; 3],
+    #[allow(dead_code)]
     pub forward: [f32; 3],
 }
 

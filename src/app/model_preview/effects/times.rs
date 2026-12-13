@@ -1,6 +1,6 @@
 //! When an effect's events and parts run: their times and the onsets the preview keeps.
 
-use super::rolls::{EventDraws, RolledPass, Rolls};
+use super::rolls::{DrawMap, EventDraws, PartDraw, RolledPass, Rolls};
 use super::{FunctionValues, elements, has_flag};
 use blam_tags::TagStruct;
 use std::sync::Arc;
@@ -149,7 +149,7 @@ impl EffectTimes {
         let loop_start = usize::try_from(effect.read_block_index("loop start event")).unwrap_or(0);
         let reuse_parts = !crate::app::model_preview::common::fields::has_flag_labelled(effect, "flags", &["do not re-use parts when looping"]);
         let origin = if self.once || self.offset > 0.0 { 0.0 } else { -crate::app::model_preview::particles::PRE_ROLL };
-        let mut rolls = Rolls::new(seed, events, self.parallel, loop_start, !self.once, reuse_parts, origin);
+        let mut rolls = Rolls::new(seed, events, self.parallel, loop_start, !self.once, reuse_parts, origin).with_draw_map(scrub.draws);
         if scrub.deterministic_parts && must_be_deterministic(effect, scrub) {
             rolls = rolls.with_global_timing(global_seed_stand_in(seed));
         }
@@ -371,7 +371,7 @@ impl EffectTimes {
     /// (parallel where `parallel`, parts reused, no skips or systems).
     #[cfg(test)]
     pub(in crate::app::model_preview) fn rolled_events(mut self, events: &[([f32; 2], [f32; 2])], seed: u32, parallel: bool) -> Self {
-        let draws = events.iter().map(|&(delay, duration)| EventDraws { delay, duration, skip: 0.0, systems: Vec::new(), part_draws: 0, location_draws: 0 }).collect();
+        let draws = events.iter().map(|&(delay, duration)| EventDraws { delay, duration, skip: 0.0, systems: Vec::new(), part_draws: Vec::new() }).collect();
         self.parallel = parallel;
         let origin = if self.once || self.offset > 0.0 { 0.0 } else { -crate::app::model_preview::particles::PRE_ROLL };
         self.rolls = Some(Arc::new(Rolls::new(seed, draws, parallel, self.loop_start, !self.once, true, origin)));
@@ -594,12 +594,25 @@ pub(in crate::app::model_preview) struct Scrub {
     pub(in crate::app::model_preview) disabled: bool,
     /// `ParticleRules::deterministic_parts`.
     pub(in crate::app::model_preview) deterministic_parts: bool,
+    /// `ParticleRules::deterministic_lights`.
+    pub(in crate::app::model_preview) lights: bool,
+    /// `ParticleRules::relocates_unplaced_parts`.
+    pub(in crate::app::model_preview) relocates: bool,
+    /// How its effect draws turn a state into a number
+    /// (`ParticleRules::effect_draws_by_product`).
+    pub(in crate::app::model_preview) draws: DrawMap,
 }
 
 impl Scrub {
     /// The game's, from its particle rules.
     pub(in crate::app::model_preview) fn of(rules: &crate::app::model_preview::particles::ParticleRules) -> Self {
-        Self { disabled: rules.scrubs_disabled, deterministic_parts: rules.deterministic_parts }
+        Self {
+            disabled: rules.scrubs_disabled,
+            deterministic_parts: rules.deterministic_parts,
+            lights: rules.deterministic_lights,
+            relocates: rules.relocates_unplaced_parts,
+            draws: if rules.effect_draws_by_product { DrawMap::Product } else { DrawMap::Quotient },
+        }
     }
 
     /// Whether `element` (a part or a system) is still in the effect.
@@ -608,19 +621,50 @@ impl Scrub {
     }
 }
 
-/// The groups `effect_part_deterministic` names (Reach, the 360's
-/// `?effect_part_deterministic@@YA_NJ@Z`): damage, object, light, character.
-const DETERMINISTIC_GROUPS: [[u8; 4]; 4] = [*b"jpt!", *b"obje", *b"ligh", *b"char"];
+/// The groups whose parts make an effect deterministic, by their runtime base
+/// group: damage, object, character, and in Reach light (`scrub_event_parts`,
+/// MCC Reach tool.exe 0x140DD62C0; Halo 3's `effect_validate_event_parts`,
+/// MCC tool.exe 0x140A82B20, has no light).
+const DETERMINISTIC_GROUPS: [[u8; 4]; 3] = [*b"jpt!", *b"obje", *b"char"];
 
-/// `s_effect_scrubber::scrub_event_parts`: an effect keeping a part of a
-/// [`DETERMINISTIC_GROUPS`] group must be deterministic.
+/// Whether the effect postprocess marks `effect` "must be deterministic"
+/// (Reach's flag 0x200: MCC tool.exe `scrub_events` 0x140DD6520 and
+/// `scrub_event_parts` 0x140DD62C0; Halo 3's 0x800: `effect_validate_events`
+/// 0x140A82D60 and `effect_validate_event_parts` 0x140A82B20): any event with
+/// an acceleration, or any part it keeps whose runtime base group (the
+/// referenced group's root: a `bloc`, `proj` or `weap` is an `obje`) is one
+/// of [`DETERMINISTIC_GROUPS`] (and `ligh` where [`Scrub::lights`]). Both
+/// delete a part `disabled for debugging` or with no type first; Halo 3's
+/// deletes one with a bad location too, where Reach's moves it. Every event
+/// counts, a `disabled for debugging` one too: both mark before deleting it.
 pub(super) fn must_be_deterministic(effect: TagStruct<'_>, scrub: Scrub) -> bool {
-    effect_events(effect, scrub.disabled).iter().flat_map(|event| elements(*event, "parts")).any(|part| {
-        scrub.keeps(part)
-            && part
-                .read_tag_ref_with_group("type")
-                .is_some_and(|(group, _)| DETERMINISTIC_GROUPS.iter().any(|named| u32::from_be_bytes(*named) == group))
+    let hierarchy = crate::core::group_hierarchy::bundled_group_hierarchy(Some(crate::core::game::GameId::HaloReach));
+    let light = u32::from_be_bytes(*b"ligh");
+    let deterministic = |group: u32| {
+        (scrub.lights && group == light) || DETERMINISTIC_GROUPS.iter().any(|named| hierarchy.is_a(group, u32::from_be_bytes(*named)))
+    };
+    let locations = elements(effect, "locations").len();
+    elements(effect, "events").into_iter().any(|event| {
+        !elements(event, "accelerations").is_empty()
+            || elements(event, "parts").into_iter().any(|part| {
+                !super::parts::part_disabled(part)
+                    && (scrub.relocates || usize::try_from(part.read_block_index("location")).is_ok_and(|at| at < locations))
+                    && part
+                        .read_tag_ref_with_group("type")
+                        .is_some_and(|(group, path)| !path.is_empty() && deterministic(group))
+            })
     })
+}
+
+/// Whether the scrubber keeps a particle system (`scrub_events`, MCC Reach
+/// tool.exe 0x140DD6520): it deletes one `disabled for debugging` or invalid
+/// (0x140AE4D40: no particle, no emitters; or no location).
+fn keeps_system(system: TagStruct<'_>, scrub: Scrub) -> bool {
+    scrub.keeps(system)
+        && !(scrub.disabled
+            && (system.read_tag_ref_with_group("particle").is_none_or(|(_, path)| path.is_empty())
+                || elements(system, "emitters").is_empty()
+                || system.read_block_index("location") < 0))
 }
 
 /// The preview's stand-in for the game's global seed, which a deterministic
@@ -629,11 +673,13 @@ fn global_seed_stand_in(seed: u32) -> u32 {
     seed.rotate_left(16) ^ 0x9E37_79B9
 }
 
-/// `effect_random_translational_velocity`'s draws (Ares `effects.cpp:3812`;
-/// Reach's 0x82EB6470): a speed, a cone fraction, and a direction (one
-/// `_random_range` into the direction table) only where the cone is not 0.
-fn velocity_draws(part: TagStruct<'_>) -> usize {
-    2 + usize::from(part.read_real("velocity cone angle").unwrap_or(0.0) != 0.0)
+/// Whether `effect_random_translational_velocity` (Ares `effects.cpp:3812`;
+/// Reach MCC 0x18011A8D8, the 360's 0x82EB6470) can draw a direction for
+/// `part` (one `_random` into the direction table, where the cone fraction
+/// drawn × the cone is not 0, [`PartDraw::Location`]). The cone is the
+/// tag's: no Reach kit part scales it by `A`/`B scales values` (bit 2).
+fn has_cone(part: TagStruct<'_>) -> bool {
+    part.read_real("velocity cone angle").unwrap_or(0.0) != 0.0
 }
 
 /// What `event` of `effect` draws from the effect's seed ([`super::rolls`]).
@@ -652,7 +698,7 @@ pub(super) fn event_draws(event: TagStruct<'_>, effect: TagStruct<'_>, baked: bo
     let systems = elements(event, "particle systems")
         .into_iter()
         .enumerate()
-        .filter(|(_, system)| scrub.keeps(*system) && super::parts::allowed_by(*system, "environment", "disposition"))
+        .filter(|(_, system)| keeps_system(*system, scrub) && super::parts::allowed_by(*system, "environment", "disposition"))
         .map(|(at, _)| at)
         .collect();
     let locations = elements(effect, "locations").len();
@@ -664,18 +710,26 @@ pub(super) fn event_draws(event: TagStruct<'_>, effect: TagStruct<'_>, baked: bo
     let parts: Vec<(TagStruct<'_>, u32)> = elements(event, "parts")
         .into_iter()
         .filter(|part| scrub.keeps(*part))
-        .filter(|part| usize::try_from(part.read_block_index("location")).is_ok_and(|at| at < locations))
+        // Reach's scrubber moves a part with no location to one of its own
+        // (`super::parts::part_location`); Halo 3's deletes it.
+        .filter(|part| scrub.relocates || usize::try_from(part.read_block_index("location")).is_ok_and(|at| at < locations))
         .filter(|part| super::parts::allowed_by(*part, "create in", super::parts::part_violence(*part)))
         .filter_map(|part| part.read_tag_ref_with_group("type").filter(|(_, path)| !path.is_empty()).map(|(group, _)| (part, group)))
         .collect();
-    let part_draws = parts.iter().filter(|(part, _)| has_flag(*part, "flags", "offset origin away from geometry (lights)")).count();
-    let location_draws = parts.iter().filter(|(_, group)| drawing.contains(group)).map(|(part, _)| velocity_draws(*part) + 1).sum();
+    let mut part_draws = Vec::new();
+    for (part, group) in &parts {
+        if has_flag(*part, "flags", "offset origin away from geometry (lights)") {
+            part_draws.push(PartDraw::Radius);
+        }
+        if drawing.contains(group) {
+            part_draws.push(PartDraw::Location { cone: has_cone(*part) });
+        }
+    }
     EventDraws {
         delay: bounds("delay bounds"),
         duration,
         skip: event.read_real("skip fraction").unwrap_or(0.0),
         systems,
         part_draws,
-        location_draws,
     }
 }

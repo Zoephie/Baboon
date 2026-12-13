@@ -45,10 +45,13 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::materials::{H4LevelGlobals, H4Material, NORMAL_TARGET, normal_axis};
+use super::materials::{H4Material, NORMAL_TARGET, normal_axis};
+#[cfg(test)]
+use super::materials::H4LevelGlobals;
 use super::shadows::{SHADOW_SIDE, across_source, down_source};
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gen3::pipeline::{camera_to_world, view_projection};
+use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
+#[cfg(test)]
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::common::camera::DEPTH_UNITS;
 use crate::app::model_preview::h4::shadow::{DEPTH_BIAS, DIRECT_FLOOR, FADE, H4ShadowCamera, SLOPE_BIAS, VSM};
@@ -416,10 +419,12 @@ impl MaterialPasses for H4SelfShadowApply {
 }
 
 /// The lit passes' level answers with a self shadow: the mask by name.
+#[cfg(test)]
 pub struct SelfShadowMask {
     pub target: TargetRef,
 }
 
+#[cfg(test)]
 impl H4LevelGlobals for SelfShadowMask {
     fn global(&self, name: &str, view: &View, instance: Option<&Instance>) -> Option<Gen3Value> {
         let _ = (name, view, instance);
@@ -441,6 +446,9 @@ pub const SHADOWED_LIGHTMAP_SCALE: [f32; 4] = [0.0, DIRECT_FLOOR, 0.0, 0.0];
 pub struct H4SelfShadow {
     pub camera: H4ShadowCamera,
     pub view: View,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub blob: bool,
     pub generate: Arc<H4SelfShadowGenerate>,
     pub apply: Arc<H4SelfShadowApply>,

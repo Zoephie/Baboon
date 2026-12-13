@@ -23,7 +23,7 @@
 //! level's clock, each part making its event where its effect's passes say
 //! (`EffectTimes::begins_within`, from the rolled passes where the game
 //! rolls them), seen from the view's camera; a still pre-rolls the ring
-//! from up to 10 s (the 300-tick activity window) before its moment, so it
+//! from up to 5 s (the 300-tick activity window) before its moment, so it
 //! shows the ripples standing then.
 
 use std::collections::HashMap;
@@ -48,12 +48,9 @@ use crate::core::source::TagSource;
 pub const WATER_SURFACE_EPSILON: f32 = 0.025;
 /// `k_water_physics_epsilon` (0x1808469DC): the tested sphere's radius.
 pub const WATER_PHYSICS_EPSILON: f32 = 0.01;
-/// `k_water_ripple_interaction_distance_maximum` (0x180847350); Reach's
-/// default ([`RippleDefinition::interaction_max_distance`]).
-pub const RIPPLE_INTERACTION_DISTANCE: f32 = 40.0;
 /// How far before a moment the ring is run from when it starts over: the
 /// activity window, past which nothing earlier shows.
-const PRE_ROLL: f32 = MAXIMUM_RIPPLE_LIFE_TICKS as f32 / 30.0;
+const PRE_ROLL: f32 = MAXIMUM_RIPPLE_LIFE_TICKS as f32 / super::water::GAME_TICK_RATE;
 /// The ring's draws: `local_random`'s in the game, fixed so a preview repeats.
 const RIPPLE_SEED: u32 = 0x5249_5050;
 
@@ -61,6 +58,9 @@ const RIPPLE_SEED: u32 = 0x5249_5050;
 #[derive(Debug, Clone)]
 pub struct RippleSource {
     /// `Level::objects` index of the object whose effect makes it.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub object: usize,
     pub part: Gen3RippleAt,
     /// The surface point above the part (`point_from_line3d(position, up,
@@ -115,6 +115,7 @@ pub struct Halo3Ripples {
 
 impl Halo3Ripples {
     /// Over `sources`; none without any.
+    #[cfg(test)]
     pub fn new(sources: Vec<RippleSource>) -> Option<Self> {
         Self::with_rules(sources, RippleRules::Halo3)
     }

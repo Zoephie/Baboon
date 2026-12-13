@@ -96,6 +96,7 @@ impl ScreenCoord {
     }
 
     /// Its value at corner `c`.
+    #[cfg(test)]
     pub fn at(&self, c: [f32; 2]) -> [f32; 3] {
         std::array::from_fn(|i| self.a[i] * c[0] + self.b[i] * c[1] + self.k[i])
     }
@@ -343,7 +344,7 @@ pub fn screen_state(blend: BlendKey, compare: wgpu::CompareFunction) -> PassStat
 }
 
 /// A linear, clamped sampler (the fog's gradient, the bloom's sources).
-pub const LINEAR_CLAMP: SamplerState = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
+pub const LINEAR_CLAMP: SamplerState = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] };
 
 /// One full-screen pass as a material: its stage, its textures by place,
 /// and the block it draws with (see the module doc).

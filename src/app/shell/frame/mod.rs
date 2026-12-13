@@ -19,7 +19,7 @@ impl eframe::App for Baboon {
         self.draw_root_ui(ui);
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self) {
         // A quit that never asks the window to close (macOS Cmd+Q) skips the
         // close request, which is where waiting checkpoints are otherwise flushed.
         self.flush_all_chimp_checkpoints();
@@ -59,7 +59,6 @@ impl Baboon {
         // renderer held for it: its level, scene and views, and what only
         // it used in the shared GPU caches. An object preview's go with its
         // dropped preview state.
-        #[cfg(feature = "wgpu-preview")]
         crate::app::model_preview::next::host::state::free_closed_tabs(ctx, |key| {
             self.views.all().any(|view| view.has_pane(key))
         });

@@ -46,21 +46,24 @@ pub(in crate::app::model_preview) fn settle_event_effects(
 
 /// A row for each effect an event would play, with a Play button. An effect
 /// starts when its function comes on, so a press turns it off for a frame
-/// and then on.
-pub(in crate::app::model_preview) fn draw_event_effects(
+/// and then on. The names pressed this frame.
+pub(in crate::app::model_preview) fn draw_event_effects<'a>(
     ui: &mut Ui,
     rows: &mut CardRows,
-    events: &[&str],
+    events: &[&'a str],
     key: u64,
     set: &mut FunctionInputs,
-) {
+) -> Vec<&'a str> {
+    let mut pressed = Vec::new();
     for name in events {
         if play_row(ui, rows, ButtonIcon::Play, name, "Play this effect") {
             set.insert(key, *name, STARTING);
             // It has to be seen off for a frame before it can come on.
             ui.ctx().request_repaint();
+            pressed.push(*name);
         }
     }
+    pressed
 }
 
 /// Sliders for what an object imports, `names` (the inputs of

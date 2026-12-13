@@ -6,10 +6,7 @@
 //! `static_prt_ambient`, linear and quadratic are "no longer supported" and
 //! light by `static_sh`. The client (`sub_1404019F0`) clamps the gray to 0..1.
 
-use crate::app::model_preview::data::RenderModelPreview;
-use crate::app::model_preview::common::streams::{VertexStream, VertexStreamKind, upload_float_stream};
 use blam_tags::{TagFile, TagStruct};
-use eframe::glow;
 
 use crate::app::model_preview::common::fields::elements;
 use crate::app::model_preview::common::math::rows_product;
@@ -198,63 +195,6 @@ pub(in crate::app::model_preview) fn second_order_rotation(
             (both[0][0] + both[1][1] + both[2][2]) / 2.0
         })
     })
-}
-
-/// The gen3 shaders' baked PRT coefficients, beside the model's vertices.
-pub(in crate::app::model_preview) struct Gen3PrtStream;
-
-impl VertexStream for Gen3PrtStream {
-    fn kind(&self) -> VertexStreamKind {
-        VertexStreamKind::Gen3Prt
-    }
-
-    fn present(&self, preview: &RenderModelPreview) -> bool {
-        preview.gen3.prt.is_some()
-    }
-
-    unsafe fn upload(
-        &self,
-        gl: &glow::Context,
-        preview: &RenderModelPreview,
-        buffer: glow::NativeBuffer,
-    ) {
-        let stride = std::mem::size_of::<[f32; COEFFICIENTS]>() as i32;
-        // Three coefficients each, 12 bytes apart; the first holds a fourth
-        // for the linear shader, in the second's first place.
-        let attributes: [(u32, i32, i32); 3] = std::array::from_fn(|index| {
-            let size = if index == 0 { 4 } else { 3 };
-            (super::pipeline::PRT_ATTRIBUTES[index], size, index as i32 * 12)
-        });
-        let vertices = preview.gen3.prt.as_ref().map(|prt| prt.vertices.as_slice());
-        unsafe { upload_float_stream(gl, buffer, vertices, stride, &attributes) }
-    }
-
-    fn pad(&self, preview: &mut RenderModelPreview, count: usize) {
-        if let Some(prt) = preview.gen3.prt.as_mut() {
-            prt.pad(count);
-        }
-    }
-
-    /// An attached object's own coefficients where it has them for every
-    /// vertex; else padding.
-    fn append_attached(
-        &self,
-        preview: &mut RenderModelPreview,
-        attached: &RenderModelPreview,
-        count: usize,
-    ) {
-        if let Some(prt) = preview.gen3.prt.as_mut() {
-            match attached
-                .gen3
-                .prt
-                .as_ref()
-                .filter(|own| own.vertices.len() == count)
-            {
-                Some(own) => prt.append(own),
-                None => prt.pad(count),
-            }
-        }
-    }
 }
 
 #[cfg(test)]

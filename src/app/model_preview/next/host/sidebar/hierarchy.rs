@@ -241,13 +241,6 @@ impl HierarchyState {
     }
 }
 
-/// Whether the tab's hierarchy hides `subject` (its node or one above it):
-/// for the overlays, which draw markers the tree lists.
-pub fn hides(ctx: &egui::Context, tab_key: &str, game: GameId, subject: &SubjectRef) -> bool {
-    let Some(row) = catalog::row_of_subject(game, subject) else { return false };
-    crate::app::model_preview::next::host::state::with_tab_state::<HierarchyState, _>(ctx, tab_key, |state| state.is_hidden(game, row.key))
-}
-
 /// The placement types the tab's hierarchy hides.
 pub fn hidden_types(ctx: &egui::Context, tab_key: &str, game: GameId) -> Vec<ObjectType> {
     crate::app::model_preview::next::host::state::with_tab_state::<HierarchyState, _>(ctx, tab_key, |state| state.hidden_types(game))

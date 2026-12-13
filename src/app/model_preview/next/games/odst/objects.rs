@@ -9,10 +9,12 @@
 //! needs when it holds an ODST type *index*: the VISR class table
 //! (`0x141965398`) and the per-type blocks (`chocolate_mountain_new`'s 15).
 
+#[cfg(test)]
 use blam_sim::objects::object_placement::ObjectType;
 
 /// ODST's `object_type_enum_definition`, by index (projectile has no
 /// placement block).
+#[cfg(test)]
 pub const ODST_OBJECT_TYPES: [(&str, Option<ObjectType>); 15] = [
     ("biped", Some(ObjectType::Biped)),
     ("vehicle", Some(ObjectType::Vehicle)),
@@ -32,18 +34,21 @@ pub const ODST_OBJECT_TYPES: [(&str, Option<ObjectType>); 15] = [
 ];
 
 /// The ODST index of `kind` (`None` for a type ODST lacks).
+#[cfg(test)]
 pub fn odst_type_index(kind: ObjectType) -> Option<usize> {
     ODST_OBJECT_TYPES.iter().position(|(_, k)| *k == Some(kind))
 }
 
 /// The type ODST's enum names `name`: an ODST type is resolved by its
 /// option name, never through Halo 3's numbering.
+#[cfg(test)]
 pub fn odst_type_named(name: &str) -> Option<ObjectType> {
     ODST_OBJECT_TYPES.iter().find(|(n, _)| *n == name).and_then(|(_, k)| *k)
 }
 
 /// `c_hud_camera_view::render`'s class table (`0x141965398`, read as 15
 /// dwords): 1 = by team, 0 = class 0, 3 = class 3, `None` = not drawn.
+#[cfg(test)]
 const VISR_TYPE_CLASS: [Option<u8>; 15] = [
     Some(1), // biped
     Some(1), // vehicle
@@ -65,6 +70,7 @@ const VISR_TYPE_CLASS: [Option<u8>; 15] = [
 /// An object's team as VISR reads it (`object_get_team`, then
 /// `game_team_is_friend(1, team)` / `game_team_is_enemy(1, team)`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub enum VisrTeam {
     /// No team, or one neither friend nor enemy of the player's.
     None,
@@ -79,6 +85,7 @@ pub enum VisrTeam {
 /// left as the table says: a weapon is skipped when `0x140B13A70` is false,
 /// and scenery or a crate takes a class when `0x140B3E550` is not NONE
 /// (the value assigned was lost).
+#[cfg(test)]
 pub fn visr_class(kind: ObjectType, team: VisrTeam) -> Option<u8> {
     let class = VISR_TYPE_CLASS[odst_type_index(kind)?]?;
     Some(match (class, team) {
@@ -91,15 +98,18 @@ pub fn visr_class(kind: ObjectType, team: VisrTeam) -> Option<u8> {
 
 /// The stencil value an object of class `class` writes in mode 17:
 /// `(int)(class × 255 × 0.25)`.
+#[cfg(test)]
 pub fn visr_stencil(class: u8) -> u8 {
     (f32::from(class) * 255.0 * 0.25) as u8
 }
 
 /// The value the VISR view clears stencil to: the world's class.
+#[cfg(test)]
 pub const VISR_WORLD_STENCIL: u8 = 254;
 
 /// The colour index the composite reads from a stencil value
 /// (`hud_camera_nightvision.hlsl`, DX11: `(stencil + 32) >> 6`).
+#[cfg(test)]
 pub fn visr_index(stencil: u8) -> usize {
     (usize::from(stencil) + 32) >> 6
 }

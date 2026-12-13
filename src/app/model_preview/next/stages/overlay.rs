@@ -117,6 +117,7 @@ impl OverlayLines {
     }
 
     /// Lines held.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.vertices.len() / 2
     }
@@ -265,11 +266,6 @@ impl OverlayRenderer {
         let hidden_triangles = pipeline("editor overlay see-through triangles", "fs_hidden", wgpu::CompareFunction::Less, triangles, false);
         let visible_writing = pipeline("editor overlay depth-writing lines", "fs_visible", wgpu::CompareFunction::GreaterEqual, lines, true);
         Self { depth_format, layout, visible, hidden, visible_triangles, hidden_triangles, visible_writing }
-    }
-
-    /// The depth format its pipelines were made for.
-    pub fn depth_format(&self) -> wgpu::TextureFormat {
-        self.depth_format
     }
 
     /// Record `input`'s lines over `targets` (after the frame, on the same

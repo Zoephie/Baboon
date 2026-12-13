@@ -13,12 +13,17 @@ pub mod texture;
 
 pub use buffer::FrameUniforms;
 pub use device::Gpu;
-pub use errors::{GpuError, UploadError, with_error_scope};
+pub use errors::{UploadError, with_error_scope};
 pub use pipeline::{
     BlendKey, CompareKey, CullKey, DepthBiasKey, PassState, PipelineCache, PipelineDesc, PipelineKey, PipelineState,
-    PolygonKey, ShaderId, StencilKey, TargetSetId, VertexLayoutId,
+    ShaderId, StencilKey, TargetSetId, VertexLayoutId,
 };
+#[cfg(test)]
+pub use pipeline::PolygonKey;
+#[cfg(test)]
 pub use readback::{read_back_rgba8, read_back_rgba16f};
 pub use sampler::{Filter, SamplerCache, SamplerState};
-pub use targets::{DEPTH_CLEAR, DEPTH_COMPARE, DEPTH_FORMAT, SceneTargets, TargetPool};
+pub use targets::{DEPTH_CLEAR, DEPTH_COMPARE, DEPTH_FORMAT, SceneTargets};
+#[cfg(test)]
+pub use targets::TargetPool;
 pub use texture::{GpuTexture, TextureKind, TextureUpload, upload_texture};

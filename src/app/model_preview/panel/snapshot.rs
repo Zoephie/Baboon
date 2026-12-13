@@ -170,33 +170,28 @@ fn draw_scale_menu(ui: &mut Ui, state: &mut ModelPreviewState) {
 }
 
 /// The largest side a snapshot draws at once, or `None` while it is not
-/// known: under wgpu the installed device's
-/// (`next::host::snapshot::snapshot_size_limit`), which draws it; under GL
-/// what the GL renderer noted once it drew.
+/// known: the installed device's
+/// (`next::host::snapshot::snapshot_size_limit`), which draws it; `None`
+/// with no renderer installed.
 fn snapshot_limit(ctx: &egui::Context) -> Option<i32> {
-    #[cfg(feature = "wgpu-preview")]
     if let Some(host) = crate::app::model_preview::next::host::state::host(ctx) {
         return Some(crate::app::model_preview::next::host::snapshot::snapshot_size_limit(&host.gpu));
     }
-    #[cfg(not(feature = "wgpu-preview"))]
-    let _ = ctx;
-    crate::app::model_preview::renderer::snapshot_size_limit()
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::{parse_pixels, parse_scale, scale_label};
 
-    /// Under wgpu the limit is the installed device's, known before
-    /// anything has drawn; with no renderer installed (the control) it is
-    /// whatever GL noted, unknown until a GL frame drew.
-    #[cfg(feature = "wgpu-preview")]
+    /// The limit is the installed device's, known before anything has
+    /// drawn; with no renderer installed (the control) it is unknown.
     #[test]
     fn the_snapshot_limit_is_the_installed_devices() {
         use crate::app::model_preview::next::host::{snapshot::snapshot_size_limit, state::install_on};
         let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("the_snapshot_limit_is_the_installed_devices") else { return };
         let bare = eframe::egui::Context::default();
-        assert_eq!(super::snapshot_limit(&bare), crate::app::model_preview::renderer::snapshot_size_limit(), "no host: GL's");
+        assert_eq!(super::snapshot_limit(&bare), None, "no host: unknown");
         let ctx = eframe::egui::Context::default();
         let _resources = install_on(&ctx, gpu.clone(), wgpu::TextureFormat::Rgba8Unorm);
         let limit = super::snapshot_limit(&ctx);

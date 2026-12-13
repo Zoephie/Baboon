@@ -46,7 +46,7 @@ use crate::app::model_preview::next::effects::systems::fog_corner;
 use crate::app::model_preview::next::scene::bounds::{normalize, transform_vector};
 use crate::app::model_preview::particles::{ParticleDraw, particle_exposure};
 use crate::app::model_preview::gen3::effects::light_volumes::Gen3LightVolumeAt;
-use crate::app::model_preview::gen3::pipeline::H3_RENDER_EXPOSURE;
+use crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE;
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::effects::layer::{add_part, placeholder_mesh};
@@ -261,10 +261,6 @@ impl LevelVolumeFeed {
         }
     }
 
-    /// The corners each part drew at its last view.
-    pub fn drawn(&self) -> Vec<usize> {
-        self.lock().drawn.clone()
-    }
 }
 
 impl CornerFeed for LevelVolumeFeed {
@@ -344,10 +340,6 @@ impl Halo3LevelVolumes {
         Some(Self { feed, instances, notes })
     }
 
-    /// The parts for a view's visible set, drawn whole.
-    pub fn visible(&self) -> Vec<(u32, f32)> {
-        self.instances.iter().map(|&instance| (instance, 1.0)).collect()
-    }
 }
 
 #[cfg(test)]

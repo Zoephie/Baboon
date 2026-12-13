@@ -61,6 +61,9 @@ pub(in crate::app::model_preview) struct SnapshotDraw<'a> {
     pub(in crate::app::model_preview) targets: &'a SceneTargets,
     /// Drawn in tiles: leave the composite's `view_scale` out (a tile can't
     /// sample its neighbours) and report it.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub(in crate::app::model_preview) tiled: bool,
 }
 

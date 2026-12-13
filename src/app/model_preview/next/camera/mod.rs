@@ -7,4 +7,4 @@ pub mod orbit;
 pub mod projection;
 
 pub use free::FreeCamera;
-pub use projection::{View, reversed_infinite_projection};
+pub use projection::View;

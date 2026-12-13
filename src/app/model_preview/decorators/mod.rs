@@ -16,57 +16,48 @@
 //! render flag, and Reach renamed every `render shader` option.
 
 mod bake;
-mod gpu;
 mod halo2;
 mod halo_ce;
 mod instances;
 mod layout;
+mod lighting;
 mod lod;
 mod material;
 mod read;
 mod shader;
-mod stipple;
 mod stream;
+mod stream_vertex;
 mod wind;
 
 pub(in crate::app::model_preview) use bake::{PERMUTATION, bake_placements, relayout, type_name};
-pub(in crate::app::model_preview) use gpu::{
-    DecoratorBuffers, INSTANCE_ATTRIBUTES, baked_light, decorator_value, placement_light,
-};
+pub(in crate::app::model_preview) use lighting::{baked_light, placement_light};
 // The wgpu object view packs a set's placements as the GL preview does
 // (`next::games::halo3::object_decorators`).
-#[cfg_attr(not(feature = "wgpu-preview"), allow(unused_imports))]
 pub(in crate::app::model_preview) use instances::{INSTANCE_BYTES, InstanceLayout, pack};
 pub(in crate::app::model_preview) use halo_ce::{
-    DetailFacing, bake_halo_ce, detail_object_pass, halo_ce_vertex_constants,
+    DetailFacing, bake_halo_ce, detail_object_pass,
     read_halo_ce_collection, scatter_halo_ce,
 };
-#[cfg_attr(not(feature = "wgpu-preview"), allow(unused_imports))]
 pub(in crate::app::model_preview) use halo_ce::{DetailType as HaloCeDetailType, HaloCeCollection};
 #[cfg(test)]
 pub(in crate::app::model_preview) use halo_ce::Instance as HaloCeInstance;
 pub(in crate::app::model_preview) use halo2::{
-    HALO_2_RIGID_CONSTANTS, bake_halo_2, halo_2_type_name, halo_2_vertex_constants,
-    read_halo_2_set, scatter_halo_2,
+    bake_halo_2, halo_2_type_name, read_halo_2_set, scatter_halo_2,
 };
-#[cfg_attr(not(feature = "wgpu-preview"), allow(unused_imports))]
 pub(in crate::app::model_preview) use halo2::{PREVIEW_MODEL_LIGHT, placement_color};
-#[cfg_attr(not(feature = "wgpu-preview"), allow(unused_imports))]
 pub(in crate::app::model_preview) use halo2::{ClassKind, Halo2Set, Record};
 #[cfg(test)]
 pub(in crate::app::model_preview) use halo2::{Class as Halo2Class, Permutation as Halo2Permutation};
 pub(in crate::app::model_preview) use layout::{Layout, scatter};
 pub(in crate::app::model_preview) use lod::DetailLevels;
-#[cfg_attr(not(feature = "wgpu-preview"), allow(unused_imports))]
 pub(in crate::app::model_preview) use lod::blocks;
 pub(in crate::app::model_preview) use material::{
     resolve_decorator_material, resolve_detail_object_material,
 };
 pub(in crate::app::model_preview) use read::read_decorator_set;
 pub(in crate::app::model_preview) use shader::DecoratorShader;
-pub(in crate::app::model_preview) use stream::{
-    DECORATOR_STREAM_ATTRIBUTES, DecoratorStream, DecoratorStreamVertex,
-};
+pub(in crate::app::model_preview) use stream::DecoratorStream;
+pub(in crate::app::model_preview) use stream_vertex::DecoratorStreamVertex;
 pub(in crate::app::model_preview) use wind::WindDefinition;
 
 #[cfg(test)]
@@ -101,8 +92,6 @@ pub(crate) struct DecoratorSet {
     pub levels: std::sync::Arc<[Vec<DecoratorMesh>]>,
     /// Reach's and Halo 4's levels and how the game picks between them.
     pub detail: Option<lod::DetailLevels>,
-    /// The pattern the game stipples its levels' cross-fade through.
-    pub stipple: Option<std::sync::Arc<Stipple>>,
     /// The patch [`Self::placements`] fill.
     pub layout: Layout,
     /// A Halo 2 set's own: its classes, models and placements. Its types
@@ -149,13 +138,6 @@ pub(crate) struct DecoratorMesh {
     /// The strip, `u32::MAX` where it restarts.
     pub strip: Vec<u32>,
     pub indices: Vec<u32>,
-}
-
-/// The stipple pattern: a value a pixel, tiled over the screen.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct Stipple {
-    pub size: [usize; 2],
-    pub values: Vec<u8>,
 }
 
 /// One decorator stood on the ground, as the game's placement keeps it.

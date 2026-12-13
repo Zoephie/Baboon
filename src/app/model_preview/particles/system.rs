@@ -196,8 +196,15 @@ pub(super) fn read_system_parts(
         // `GetSizeScale`: the effect's share times the system's own, each
         // as its postprocess leaves it.
         let size_scale = postprocessed_size_scale(system.read_real("size scale").unwrap_or(1.0)) * effect_size;
+        // Halo 3's and ODST's emitters size their bounding radius by the
+        // particle's (`effect_postprocess`).
+        let particle_radius = if ParticleRules::of(reader.source.game()).recomputes_emitter_radius {
+            super::emitter::h3_particle_radius(reader, &path)
+        } else {
+            std::f32::consts::FRAC_1_SQRT_2
+        };
         let read = |emitter: &TagStruct<'_>| {
-            read_emitter(reader, *emitter, flagged, &look, (size_scale, effect_size)).map(Arc::new)
+            read_emitter(reader, *emitter, flagged, &look, (size_scale, effect_size, particle_radius)).map(Arc::new)
         };
         let emitters = elements(system, "emitters")
             .iter()
@@ -354,7 +361,6 @@ impl ParticleSystem {
     /// calc_lod_amount`, Ares `effects/particle_location.cpp:302`). `None`
     /// is a level of detail of 1: the level draws a weather set only while
     /// the camera's cluster names its setting.
-    #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
     ///
     /// Its tile is its baked LOD's in and out distances
     /// (`c_particle_emitter_gpu::frame_advance` passes
@@ -449,6 +455,7 @@ impl ParticleSystem {
 
     /// Its emitters' largest culling radius (`calc_bounding_radius`, the
     /// sphere `c_particle_emitter::submit` tests), for tests and probes.
+    #[cfg(test)]
     pub(crate) fn largest_bounding_radius(&self) -> f32 {
         self.emitters.iter().map(|emitter| emitter.bounding_radius).fold(0.0, f32::max)
     }
@@ -463,11 +470,13 @@ impl ParticleSystem {
 
     /// When its event next begins a pass after `from`, by `to` (seconds
     /// since its onset), half a tick in ([`EffectTimes::begins_within`]).
+    #[cfg(test)]
     pub(in crate::app::model_preview) fn next_pass(&self, from: f32, to: f32) -> Option<f32> {
         self.times.begins_within(self.event, from, to)
     }
 
     /// Seconds since its event's current pass began, at `time`, while it runs.
+    #[cfg(test)]
     pub(in crate::app::model_preview) fn into_pass(&self, time: f32) -> Option<f32> {
         self.times.elapsed(self.event, time)
     }

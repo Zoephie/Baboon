@@ -103,37 +103,10 @@ fn run_window() -> Result<()> {
     .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
-/// Glow: a build without `wgpu-preview` has only the GL preview.
-#[cfg(not(feature = "wgpu-preview"))]
+/// eframe's wgpu backend, on which the preview's renderer is installed.
 fn native_options(viewport: eframe::egui::ViewportBuilder) -> eframe::NativeOptions {
-    eframe::NativeOptions {
-        viewport,
-        renderer: eframe::Renderer::Glow,
-        // The shared model viewport renders through an egui Glow callback and
-        // relies on hardware depth testing for dense, overlapping geometry.
-        depth_buffer: 24,
-        ..Default::default()
-    }
-}
-
-/// eframe's wgpu backend, on which the scenario preview's renderer is
-/// installed, unless `BABOON_RENDERER=glow` asks for the GL preview. Both
-/// backends are compiled in; one is chosen per run.
-#[cfg(feature = "wgpu-preview")]
-fn native_options(viewport: eframe::egui::ViewportBuilder) -> eframe::NativeOptions {
-    use crate::app::model_preview::next::{gpu::Gpu, host::state::wgpu_requested};
+    use crate::app::model_preview::next::gpu::Gpu;
     use eframe::egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
-    if !wgpu_requested() {
-        return eframe::NativeOptions {
-            viewport,
-            renderer: eframe::Renderer::Glow,
-            // The shared model viewport renders through an egui Glow callback
-            // and relies on hardware depth testing for dense, overlapping
-            // geometry.
-            depth_buffer: 24,
-            ..Default::default()
-        };
-    }
     eframe::NativeOptions {
         viewport,
         renderer: eframe::Renderer::Wgpu,

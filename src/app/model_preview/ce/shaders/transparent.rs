@@ -189,6 +189,21 @@ fn transparent_stage(first_map: FirstMapType, screenspace: bool) -> Dx9VertexSta
     }
 }
 
+/// A map's `map u-scale` and `map v-scale` as the shader's postprocess
+/// leaves them (MCC `shader_postprocess` 0x5A6780, sapien): a 0 takes the
+/// other axis's scale, and both 0 are 1. So for a transparent shader's maps
+/// (`shader_transparent_generic_postprocess` 0x5A63F0, chicago's inline case,
+/// `shader_transparent_chicago_extended_postprocess` 0x5A6530) and for a
+/// `shader_model`'s own pair (`shader_model_postprocess` 0x5A6250, +156 and
+/// +160; its detail scales default to 1 each on their own). b30's `waves`
+/// detail map stores `(0, 18)`, drawn `(18, 18)`; read as `(1, 18)` it
+/// smeared the surf into streaks.
+pub(in crate::app::model_preview) fn map_scale(u: f32, v: f32) -> [f32; 2] {
+    let u = if u == 0.0 { v } else { u };
+    let v = if v == 0.0 { u } else { v };
+    if u == 0.0 && v == 0.0 { [1.0, 1.0] } else { [u, v] }
+}
+
 /// Read a transparent shader's maps into textures and animations.
 fn read_transparent_maps(
     maps: Option<&TagBlock<'_>>,
@@ -222,10 +237,10 @@ fn read_transparent_maps(
         };
         textures.push(texture(slot as u32, kind, image));
         if !cube {
-            let scale = [
-                nonzero(element.read_real("map u-scale"), 1.0),
-                nonzero(element.read_real("map v-scale"), 1.0),
-            ];
+            let scale = map_scale(
+                element.read_real("map u-scale").unwrap_or(0.0),
+                element.read_real("map v-scale").unwrap_or(0.0),
+            );
             let offset = [
                 element.read_real("map u-offset").unwrap_or(0.0),
                 element.read_real("map v-offset").unwrap_or(0.0),
@@ -678,6 +693,17 @@ fn ce_transparent_passes_walking(
 mod tests {
     use super::LayerWalk;
     use super::layer_extension;
+    use super::map_scale;
+
+    /// The postprocess's map scales: a 0 takes the other axis's, both 0 are
+    /// 1, and set scales are kept (the control).
+    #[test]
+    fn a_zero_map_scale_takes_the_other_axis() {
+        assert_eq!(map_scale(0.0, 18.0), [18.0, 18.0], "b30's waves detail map");
+        assert_eq!(map_scale(2.0, 0.0), [2.0, 2.0]);
+        assert_eq!(map_scale(0.0, 0.0), [1.0, 1.0]);
+        assert_eq!(map_scale(3.0, 4.0), [3.0, 4.0], "control: both set");
+    }
 
     /// An extra layer loads by the group its reference names: every
     /// transparent kind, glass, meter, water and plasma among them.

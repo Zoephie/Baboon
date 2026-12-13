@@ -40,7 +40,7 @@ use crate::app::model_preview::common::camera::eye_position;
 use crate::app::model_preview::common::features::paths;
 use crate::app::model_preview::common::math::{Rows, rows4_inverse, rows_product};
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gen3::pipeline::{camera_to_world, view_projection};
+use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::h4::lighting::{h4_frame_value, h4_frame_values};
 use crate::app::model_preview::h4::lights::{H4LightBlend, H4LitLight};
@@ -66,7 +66,7 @@ pub type LightKey = (bool, usize);
 
 /// The matrix taking `(pixel x, pixel y, stored depth, 1)` to the world less
 /// `origin` in the object view (see the module doc): `view_projection` the
-/// GL preview's (column major, as `gen3::pipeline::view_projection` gives
+/// GL preview's (column major, as `gen3::frame_values::view_projection` gives
 /// it), the picture `size` pixels.
 pub fn object_pixel_to_relative_world(view_projection: &[f32; 16], size: [u32; 2], origin: [f32; 3]) -> Option<Rows<4>> {
     let clip: Rows<4> = std::array::from_fn(|row| std::array::from_fn(|column| view_projection[column * 4 + row]));
@@ -170,6 +170,7 @@ impl H4ObjectLightSlot {
     }
 
     /// The light it draws this frame.
+    #[cfg(test)]
     pub fn light(&self) -> Option<H4LitLight> {
         self.drawn.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|slot| slot.light.clone())
     }

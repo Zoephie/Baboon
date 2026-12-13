@@ -68,13 +68,14 @@ use blam_tags::bitmap::SubresourceOrder;
 
 use crate::app::model_preview::antennas::spring::AntennaSprings;
 use crate::app::model_preview::common::features::paths;
-use crate::app::model_preview::common::sprites::{AntennaQuad, GlobalSortLayer};
+use crate::app::model_preview::common::quads::{AntennaQuad, GlobalSortLayer};
 use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::gen3::effects::strips::{Gen3StripAt, Gen3StripField};
-use crate::app::model_preview::gen3::pipeline::{gen3_lighting_constants, stops_exposure};
+use crate::app::model_preview::gen3::probe::gen3_lighting_constants;
+use crate::app::model_preview::gen3::exposure::stops_exposure;
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use crate::app::model_preview::particles::cheap::{CheapField, CheapRenderTexture};
 use crate::app::model_preview::particles::{ParticleDraw, ParticleField, SimFrame};
@@ -143,6 +144,7 @@ pub struct SpriteKinds {
 
 impl SpriteKinds {
     pub const ALL: Self = Self { volumes: true, strips: true, antennas: true, cheap: true };
+    #[cfg(test)]
     pub const NONE: Self = Self { volumes: false, strips: false, antennas: false, cheap: false };
 }
 
@@ -444,7 +446,7 @@ impl StripState {
         let values = |object: u8| frame.function_values_of_object(object);
         let systems = &frame.preview.particles;
         if !systems.is_empty() {
-            let ground = crate::app::model_preview::renderer::particle_ground(&frame.preview);
+            let ground = crate::app::model_preview::common::grid::particle_ground(&frame.preview);
             let sim = SimFrame { bones, eye: view.eye, time: frame.time, load: frame.geometry_id };
             self.tracks.advance(systems, values, &mut self.track_onsets, sim, ground);
         }
@@ -504,6 +506,7 @@ pub struct StripFeed {
 
 impl StripFeed {
     /// Corners drawn at the last view.
+    #[cfg(test)]
     pub fn drawn_corners(&self) -> usize {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).corners
     }
@@ -643,7 +646,7 @@ impl CheapPart {
             ..WgpuInterface::default()
         };
         // `upload_cheap_render_texture`: clamped, trilinear.
-        let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Trilinear, anisotropy: 1, border: None };
+        let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Trilinear, anisotropy: 1, border: None, lod: [None; 2] };
         let texture = MaterialTexture { key: TextureKey::new(&format!("<reach cheap render {library:x}>"), 0), sampler, source: Arc::new(CheapSource { render: render.clone() }) };
         Self {
             texture,
@@ -718,6 +721,9 @@ pub struct ReachObjectSprites {
     cheap: Option<(Arc<CheapPart>, u32)>,
     simulations: Mutex<SpriteSimulations>,
     visible: Mutex<Vec<(u32, f32)>>,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub notes: Vec<String>,
 }
 
@@ -902,6 +908,7 @@ impl ReachObjectSprites {
     }
 
     /// The strips' corners at the last view, for a gate's notes.
+    #[cfg(test)]
     pub fn strip_corners(&self) -> usize {
         self.strips.as_ref().map_or(0, |(feed, _)| feed.drawn_corners())
     }
@@ -1133,7 +1140,7 @@ pub(super) mod gate {
     use crate::app::model_preview::next::games::reach::shaders::ReachShaders;
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
     use crate::app::model_preview::next::harness::device;
-    use crate::app::model_preview::next::harness::gl_oracle::gl_pictures;
+    use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
     use crate::app::model_preview::next::harness::shot::{Shot as Picture, shoot_into};
     use crate::app::model_preview::next::scene::VisibleSet;
     use crate::app::model_preview::next::stages::{FrameStats, run_frame};
@@ -1434,8 +1441,6 @@ pub(super) mod gate {
             }
             let mut on = off.clone();
             on.dropped.retain(|path| path != feature);
-            let pictures = gl_pictures(&source, &[(shot.clone(), on.clone()), (shot.clone(), off.clone())]);
-            let (gl_on, gl_off) = (&pictures[0], &pictures[1]);
             let with_frame = shot_frame(&source, &shot, &on).frame;
             let without_frame = shot_frame(&source, &shot, &off).frame;
             let (with, stats, extra, notes) = match ours(&source, gpu, &with_frame, parts(false)) {
@@ -1446,6 +1451,8 @@ pub(super) mod gate {
                 }
             };
             let Ok((without, _, _, _)) = ours(&source, gpu, &without_frame, parts(false)) else { continue };
+            let (golden_on, golden_off) = (golden_pixels(name, &shot, &on, &with), golden_pixels(name, &shot, &off, &without));
+            let (gl_on, gl_off) = (&golden_on, &golden_off);
             let Ok((turned, _, _, _)) = ours(&source, gpu, &with_frame, parts(true)) else { continue };
             let background = with_frame.background.map(|channel| (channel * 255.0).round() as u8);
             let drawn = drawn_match(gl_on, &with, background);
@@ -1580,7 +1587,11 @@ pub(super) mod gate {
     #[test]
     fn reach_object_cheap_particles_match_the_gl_preview() {
         let cases = [
-            Case { model: "levels\\solo\\m52\\fx\\city_damage_fx\\building_electrical_fire", kind: "effect_scenery", forced: &[], time: Some(2.0), framed: EFFECT_FRAMING },
+            // 7 s: the effect's event times are rolled as the game rolls
+            // them (MCC haloreach.dll 0x18011ED10), so its sparks burst at
+            // about 6.6 s and are all dead by 2 s (REACH-SPARKS; pinned by
+            // `particles::cheap::tests::kit_the_cheap_particle_gate_time_has_electrical_sparks_in_flight`).
+            Case { model: "levels\\solo\\m52\\fx\\city_damage_fx\\building_electrical_fire", kind: "effect_scenery", forced: &[], time: Some(7.0), framed: EFFECT_FRAMING },
             Case { model: "levels\\solo\\m45\\fx\\space_junk_huge", kind: "effect_scenery", forced: &[], time: Some(2.0), framed: EFFECT_FRAMING },
         ];
         gate("reach_object_cheap_particles_match_the_gl_preview", GEN3_CHEAP_EMITTERS, &cases, sprites_of(SpriteKinds { cheap: true, ..SpriteKinds::NONE }));

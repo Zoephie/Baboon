@@ -171,6 +171,7 @@ pub(in crate::app::model_preview) fn flare_table(sprite_at: impl Fn(f32) -> Opti
 
 /// The table read as the vertex stage reads it: none at or under the cut,
 /// else the entries either side interpolated (the shader's twin).
+#[cfg(test)]
 pub fn table_at(cut: f32, table: &[[f32; 2]], share: f32) -> Option<[f32; 2]> {
     if share <= cut || table.len() < 2 {
         return None;
@@ -512,6 +513,7 @@ impl Halo3ObjectFlares {
     }
 
     /// The flares drawing this bake, and how many take a test.
+    #[cfg(test)]
     pub fn counts(&self) -> (usize, usize) {
         let state = self.feed.lock();
         (state.draws.iter().flatten().count(), state.patches.len())
@@ -524,6 +526,7 @@ impl Halo3ObjectFlares {
 
     /// Fix each patch's share on the CPU (the gates' count of the drawn
     /// depth, FL-CORE's `count_patch`) in place of the resolve's.
+    #[cfg(test)]
     pub fn fix_shares(&self, shares: Vec<Option<f32>>) {
         let mut state = self.feed.lock();
         state.fixed = Some(shares);

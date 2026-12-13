@@ -63,3 +63,42 @@ fn every_blend_mode_is_defined_by_its_name_and_index() {
     }
     assert!(H4_DEFINES.iter().any(|&(define, value)| define == "BLEND_MODE_alpha_blend_additive_transparent" && value == "24"));
 }
+
+/// ZAN-FOAM: `ca_zan_water_foam_01`'s colour maps set `bitmap min mipmap`
+/// 3 (flag 0x80), clamp in v and filter mode 4. The game samples them with
+/// `MaxLOD` 3 and anisotropy 4 (the `level of smallest mipmap to use`
+/// goes to `MaxLOD`: tag_test 0x14087FAD0 → sapien 0x140C269C0 →
+/// 0x140C96E60). The control, `ca_zan_water_foam_03`, sets no mip range:
+/// both ends open.
+#[test]
+fn h2amp_foam_colour_maps_take_their_mip_range_as_lod_clamps() {
+    use crate::app::model_preview::load::TagReader;
+    use crate::app::model_preview::materials::ResolveCaches;
+    use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
+    let Some(source) = crate::app::model_preview::harness::kit::kit_source(crate::core::game::GameId::Halo2Amp) else { return };
+    let reader = TagReader::new(&source);
+    let mut caches = ResolveCaches::default();
+    let mut samplers = |path: &str| -> Vec<(String, Sampler, u8)> {
+        let tag = reader.load(path, "material", *b"mat ").expect("the material reads");
+        let material = blam_tags::material::Material::from_tag(&tag);
+        let shader = reader.load(&material.shader, "material_shader", *b"mats").expect("the material shader reads");
+        let shader = blam_tags::material::MaterialShader::from_tag(&shader);
+        let baked = bake_material(&reader, &material, &shader, &mut caches);
+        baked.textures.iter().filter(|t| t.parameter.starts_with("color_map") || t.parameter == "normal_map").map(|t| (t.parameter.clone(), h4_sampler(t), t.mip_bias_mode)).collect()
+    };
+    let foam_01 = samplers("levels\\sway\\ca_zanzibar\\materials\\ca_zan_water_foam_01");
+    let foam_03 = samplers("levels\\sway\\ca_zanzibar\\materials\\ca_zan_water_foam_03");
+    println!("foam_01 {foam_01:?}\nfoam_03 {foam_03:?}");
+    let color_map = |list: &[(String, Sampler, u8)]| list.iter().find(|(name, _, _)| name == "color_map").map(|(_, s, _)| *s).expect("a color_map");
+    let ours = color_map(&foam_01);
+    assert_eq!(ours.mips, [None, Some(3)], "foam_01's color_map: MaxLOD 3");
+    assert_eq!(ours.address, [BitmapAddressMode::Wrap, BitmapAddressMode::Clamp]);
+    assert_eq!(ours.filter, BitmapFilterMode::Anisotropic4Expensive, "filter mode 4 is 4× anisotropic");
+    assert!(foam_01.iter().filter(|(name, _, _)| name.starts_with("color_map")).all(|(_, s, _)| s.mips == [None, Some(3)]), "color_map2 sets the same range");
+    // The LOD bias (`2 − 0.25 × mode`): sharpen mode 12 under flag 0x20 is
+    // −1; the control, the normal map without the flag, keeps mode 8 (none).
+    let bias = |list: &[(String, Sampler, u8)], name: &str| list.iter().find(|(known, _, _)| known == name).map(|(_, _, mode)| crate::app::model_preview::common::image::LodBias { mode: *mode, by_height: false }.at(0)).expect("the texture");
+    assert_eq!(bias(&foam_01, "color_map"), -1.0, "foam_01's color_map sharpens");
+    assert_eq!(bias(&foam_01, "normal_map"), 0.0, "control: the normal map sets no sharpen mode");
+    assert_eq!(color_map(&foam_03).mips, [None, None], "control: foam_03 sets no range");
+}

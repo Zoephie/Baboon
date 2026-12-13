@@ -7,13 +7,12 @@
 //! by `color1.a`, so `color1` is left at 1.
 
 use crate::app::model_preview::h2::prt::H2_PRT_REGISTERS;
-use crate::app::model_preview::renderer::model_vertex_prelude;
+use crate::app::model_preview::common::model_glsl::model_vertex_prelude;
 
 mod kind;
 pub(in crate::app::model_preview) use kind::*;
 mod ce;
 pub(crate) use ce::CE_POINT_LIGHT_ROWS;
-#[cfg_attr(not(feature = "wgpu-preview"), allow(unused_imports))]
 pub(in crate::app::model_preview) use ce::CE_BUMPED_FOG;
 mod h2;
 mod source;

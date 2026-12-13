@@ -608,7 +608,7 @@ impl MaterialPasses for CeFogScreen {
         }
         let frame = self.step(draw.view, draw.scene.constants.view.time);
         let images = self.map_index().and_then(|index| self.maps.get(index));
-        let wrap = SamplerState { address: [wgpu::AddressMode::Repeat; 3], filter: Filter::Trilinear, anisotropy: 1, border: None };
+        let wrap = SamplerState { address: [wgpu::AddressMode::Repeat; 3], filter: Filter::Trilinear, anisotropy: 1, border: None, lod: [None; 2] };
         let mut textures: Vec<MaterialTexture> = (0..4)
             .map(|i| {
                 let image = frame.as_ref().filter(|f| i < f.layers).and_then(|f| images.and_then(|maps| maps.get(f.bitmaps[i])));

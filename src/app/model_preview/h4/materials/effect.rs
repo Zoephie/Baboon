@@ -3,7 +3,7 @@
 use crate::app::model_preview::{materials::ResolveCaches, load::TagReader};
 use super::options::{ENTRY_DEFAULT, read_shader};
 use super::resolve::{Frames, bake_material, baked_texture};
-use super::{Gen3Pass, Gen3Texture, H4Submit, Stage, translate_pass};
+use super::{Gen3Pass, Gen3Texture, H4Submit, Stage, reflect_pass};
 use blam_tags::material::Material;
 use std::sync::Arc;
 
@@ -12,10 +12,6 @@ use std::sync::Arc;
 /// of the shader's `_default` technique (`particle_techniques.fxh`).
 #[derive(Debug)]
 pub(crate) struct H4EffectMaterial {
-    /// Handed out once per resolve and never reused, so the slot's effect
-    /// GL can key this material's uploads by it across reloads (an address
-    /// can come back for another material).
-    pub(crate) id: u64,
     pub(crate) pass: Arc<Gen3Pass>,
     pub(crate) submit: H4Submit,
     pub(crate) values: crate::app::model_preview::gen3::shaders::Gen3Values,
@@ -27,7 +23,6 @@ pub(crate) struct H4EffectMaterial {
     /// sprites and tight bounds from (`postprocess_frame_animation`).
     pub(crate) first_bitmap: Option<String>,
     /// The `material_shader` it was translated from (the wgpu renderer translates it again).
-    #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
     pub(crate) shader: String,
     /// The material's own parameters over the shader's defaults, by name.
     reals: std::collections::BTreeMap<String, f32>,
@@ -45,12 +40,6 @@ impl H4EffectMaterial {
             .copied()
             .unwrap_or(false)
     }
-}
-
-/// A fresh [`H4EffectMaterial::id`]: never one handed out before.
-fn next_material_id() -> u64 {
-    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Bake `material` and translate its `_default` technique's `vertex_pass`
@@ -89,15 +78,12 @@ fn resolve_with_shader(
     shader: &super::H4Shader,
     caches: &mut ResolveCaches,
 ) -> Result<H4EffectMaterial, String> {
-    let (vertex, pixel) = shader.program.kept(&format!("effect|{vertex_pass}"), |program| {
-        Ok((translate_pass(program, "_default", vertex_pass, Stage::Vertex)?, translate_pass(program, "_default", "_default", Stage::Pixel)?))
+    // Its uniforms and textures by the wgpu reflection (no text); the wgpu
+    // effect draws translate the shader themselves.
+    let (vertex, pixel) = shader.program.kept(&format!("effect|{vertex_pass}|wgpu reflection"), |program| {
+        Ok((reflect_pass(program, "_default", vertex_pass, Stage::Vertex)?, reflect_pass(program, "_default", "_default", Stage::Pixel)?))
     })?;
-    let mut pass = crate::app::model_preview::gen3::shaders::pass_of(vertex, pixel);
-    // The depth fade reads the preview's depth, where the pixel shader has one.
-    if pass.pixel.contains("psDepthConstants") {
-        super::shaders::rewire_depth_fade(&mut pass)?;
-    }
-    let pass = Arc::new(pass);
+    let pass = Arc::new(crate::app::model_preview::gen3::shaders::reflection_of(vertex, pixel));
     let baked = bake_material(reader, material, &shader.shader, caches);
     // A parameter's value: the material's, else the shader's default.
     let mut reals = std::collections::BTreeMap::new();
@@ -122,10 +108,13 @@ fn resolve_with_shader(
         .filter(|path| !path.is_empty());
     let blend_mode = baked.alpha_blend_mode;
     let submit = H4Submit::new(baked, ENTRY_DEFAULT, ENTRY_DEFAULT, None);
+    // The textures' sampler LOD bias (`material_submit`'s texture loop, H2AMP
+    // sapien 0x140C269C0), which the particle, strip and decal passes read.
+    let mut values = submit.baked_values();
+    crate::app::model_preview::gen3::shaders::insert_lod_biases(&mut values, &textures);
     Ok(H4EffectMaterial {
-        id: next_material_id(),
         pass,
-        values: submit.baked_values(),
+        values,
         submit,
         textures,
         blend_mode,
@@ -134,18 +123,4 @@ fn resolve_with_shader(
         reals,
         bools,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    /// Each resolve's material gets an id no other material had, so the
-    /// slot's effect GL never takes a reloaded material's uploads for an
-    /// earlier one's, as an address it reused could (WP17a-33).
-    #[test]
-    fn material_ids_are_never_reused() {
-        let ids: Vec<u64> = (0..64).map(|_| super::next_material_id()).collect();
-        let distinct: std::collections::HashSet<_> = ids.iter().collect();
-        assert_eq!(distinct.len(), ids.len());
-        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
-    }
 }

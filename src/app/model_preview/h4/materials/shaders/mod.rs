@@ -13,8 +13,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::app::model_preview::common::fields::elements;
-use crate::app::model_preview::gen3::shaders::Gen3Pass;
-use crate::app::model_preview::gen3::shield::{DepthDecode, rewire_depth_decode};
 use crate::core::hlsl::emit::{Stage, TranslateOptions, Translated, translate};
 use crate::core::hlsl::parse::{Program, parse};
 use crate::core::hlsl::pre::{Preprocessor, Token};
@@ -136,6 +134,7 @@ pub(crate) static H4_DEFINES: std::sync::LazyLock<Vec<(&'static str, &'static st
     });
 
 /// One stage of a technique's pass, translated.
+#[cfg(test)]
 pub(crate) fn translate_pass(
     program: &Program,
     technique: &str,
@@ -147,6 +146,7 @@ pub(crate) fn translate_pass(
 
 /// [`translate_pass`], with the vertex inputs `integer_inputs` names fed as
 /// integers ([`TranslateOptions::integer_inputs`]).
+#[cfg(test)]
 pub(crate) fn translate_pass_feeding(
     program: &Program,
     technique: &str,
@@ -158,6 +158,7 @@ pub(crate) fn translate_pass_feeding(
 }
 
 /// [`translate_pass_feeding`] for `backend`.
+#[cfg(test)]
 pub(crate) fn translate_pass_for(
     program: &Program,
     technique: &str,
@@ -165,6 +166,19 @@ pub(crate) fn translate_pass_for(
     stage: Stage,
     integer_inputs: &[&str],
     backend: crate::core::hlsl::emit::Backend,
+) -> Result<Translated, String> {
+    pass_stage(program, technique, pass, stage, integer_inputs, backend, false)
+}
+
+/// [`translate_pass_for`], or with `reflect_only` its reflection alone.
+fn pass_stage(
+    program: &Program,
+    technique: &str,
+    pass: &str,
+    stage: Stage,
+    integer_inputs: &[&str],
+    backend: crate::core::hlsl::emit::Backend,
+    reflect_only: bool,
 ) -> Result<Translated, String> {
     let stage_name = match stage {
         Stage::Vertex => "vs",
@@ -185,7 +199,19 @@ pub(crate) fn translate_pass_for(
     let shader = program
         .pass_function(technique, pass, stage_name)
         .ok_or_else(|| format!("no {stage_name} in {technique}/{pass}"))?;
-    translate(program, &shader.function, stage, &TranslateOptions { arguments: &shader.arguments, integer_inputs, backend, ..TranslateOptions::default() })
+    let options = TranslateOptions { arguments: &shader.arguments, integer_inputs, backend, ..TranslateOptions::default() };
+    if reflect_only {
+        crate::core::hlsl::emit::reflect(program, &shader.function, stage, &options)
+    } else {
+        translate(program, &shader.function, stage, &options)
+    }
+}
+
+/// One stage of a technique's pass as the wgpu back end reflects it
+/// (`emit::reflect`: its uniforms and textures, no text, so no sampler
+/// limit): what a material binds by (GL removal P4).
+pub(crate) fn reflect_pass(program: &Program, technique: &str, pass: &str, stage: Stage) -> Result<Translated, String> {
+    pass_stage(program, technique, pass, stage, &[], crate::core::hlsl::emit::Backend::Wgpu450, true)
 }
 
 /// Which of an explicit shader's two stages a path names.
@@ -276,21 +302,6 @@ pub(crate) fn translate_technique(
         .find(|shader| &*shader.stage == stage_name)
         .ok_or_else(|| format!("no {stage_name} in technique {index}/{pass}"))?;
     translate(program, &shader.function, stage, &TranslateOptions { arguments: &shader.arguments, ..TranslateOptions::default() })
-}
-
-/// `ComputeDepthFade`'s decode of the game's reversed depth through
-/// `psDepthConstants`, made to read the preview's window depth back as world
-/// distance from the eye ([`rewire_depth_decode`]).
-pub(crate) fn rewire_depth_fade(pass: &mut Gen3Pass) -> Result<(), String> {
-    rewire_depth_decode(
-        pass,
-        DepthDecode {
-            line: "float l_sceneDepth = (1.0 / ((psDepthConstants.x + psDepthConstants.y) - (psDepthConstants.y * l_depthValue.x)));",
-            sampled: "l_depthValue",
-            scene: "l_sceneDepth",
-            anchor: "uniform vec4 psDepthConstants;",
-        },
-    )
 }
 
 #[cfg(test)]

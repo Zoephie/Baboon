@@ -29,9 +29,9 @@ use blam_tags::bitmap::SubresourceOrder;
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 
 use super::distortion::{DISTORTION_ENTRY, distortion_state, frame_copy_sampler};
-use super::shader::{PARTICLE_ENTRY, fragment_stage, particle_block, particle_layout, stage_ids, vertex_stage};
+use super::shader::{PARTICLE_ENTRY, fragment_stage, particle_layout, stage_ids, vertex_stage};
 use crate::app::model_preview::common::image::{Image, ImageTexels, Sampler};
-use crate::app::model_preview::common::sprites::GlobalSortLayer;
+use crate::app::model_preview::common::quads::GlobalSortLayer;
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
@@ -159,17 +159,13 @@ impl ParticleMaterial {
     /// clamped as the screen fog reads it.
     pub(in crate::app::model_preview) fn reading_fog_table(mut self, table: TargetRef) -> Self {
         if self.look.reach_fog {
-            let linear = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
+            let linear = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] };
             self.textures[5] = MaterialTexture::frame(table, linear);
             self.fog_table = true;
         }
         self
     }
 
-    /// The look it draws.
-    pub(in crate::app::model_preview) fn look(&self) -> &Arc<SpriteShader> {
-        &self.look
-    }
 }
 
 /// The state `ParticleGl::draw` leaves for `look` (module doc).
@@ -308,7 +304,7 @@ impl TextureSource for FlatImageSource {
         // `materials::stored_levels`) up to one cut short, as
         // `upload_image_linear` takes them; a chain only for an image no
         // bitmap stores.
-        let levels = crate::app::model_preview::gl::texture::upload_levels(&self.image, self.mips.as_deref());
+        let levels = crate::app::model_preview::materials::upload_levels(&self.image, self.mips.as_deref());
         let stored = levels.as_deref().map(|mips| {
             mips.iter().filter_map(|mip| if let Image::Flat(mip) = mip { Some(&mip.rgba[..mip.width * mip.height * 4]) } else { None }).collect()
         });
@@ -366,7 +362,7 @@ fn baked_sampler(sampler: Sampler) -> SamplerState {
     };
     let [u, v] = sampler.address.map(address);
     let border = [u, v].contains(&wgpu::AddressMode::ClampToBorder).then_some([0.0; 4]);
-    SamplerState { address: [u, v, u], filter, anisotropy, border }
+    SamplerState { address: [u, v, u], filter, anisotropy, border, lod: sampler.mips }
 }
 
 /// The sampler a map is read with: its baked one, else `upload_image_linear`'s
@@ -380,7 +376,7 @@ fn map_sampler(image: &Image, sampler: Option<Sampler>) -> SamplerState {
         Image::Flat(image) => [wrap(image.repeat_x), wrap(image.repeat_y), wgpu::AddressMode::Repeat],
         _ => [wgpu::AddressMode::Repeat; 3],
     };
-    SamplerState { address, filter: Filter::Trilinear, anisotropy: 1, border: None }
+    SamplerState { address, filter: Filter::Trilinear, anisotropy: 1, border: None, lod: [None; 2] }
 }
 
 /// A sprite map: its image, texel shape and stored levels.

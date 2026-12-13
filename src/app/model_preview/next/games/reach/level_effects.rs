@@ -305,6 +305,7 @@ impl ReachPartFeed {
 
     /// What each part drew at its last view: a volume's records, a beam's
     /// corners.
+    #[cfg(test)]
     pub fn drawn(&self) -> Vec<usize> {
         self.lock().drawn.clone()
     }
@@ -436,8 +437,8 @@ impl MaterialPasses for ReachVolumeMaterial {
 }
 
 /// `gen3_sort_layer`'s layer as the renderer's.
-fn sort_layer_of(layer: crate::app::model_preview::common::sprites::GlobalSortLayer) -> SortLayer {
-    use crate::app::model_preview::common::sprites::GlobalSortLayer;
+fn sort_layer_of(layer: crate::app::model_preview::common::quads::GlobalSortLayer) -> SortLayer {
+    use crate::app::model_preview::common::quads::GlobalSortLayer;
     match layer {
         GlobalSortLayer::PrePass => SortLayer::PRE,
         GlobalSortLayer::PostPass => SortLayer::POST,
@@ -448,7 +449,7 @@ fn sort_layer_of(layer: crate::app::model_preview::common::sprites::GlobalSortLa
 /// The fog table as the screen fog and the particles read it: linear,
 /// clamped.
 fn fog_table_texture(table: TargetRef) -> MaterialTexture {
-    MaterialTexture::frame(table, SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None })
+    MaterialTexture::frame(table, SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] })
 }
 
 /// A level's light volumes and beams in its scene (module doc).
@@ -459,7 +460,11 @@ pub struct ReachLevelParts {
     /// Each part's object (`Level::objects` index), in part order.
     pub objects: Vec<usize>,
     /// How many of them are volumes and beams.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub volumes: usize,
+    #[allow(dead_code)]
     pub beams: usize,
     pub notes: Vec<String>,
 }
@@ -532,10 +537,6 @@ impl ReachLevelParts {
         Some(Self { feed, instances, objects, volumes, beams, notes })
     }
 
-    /// Every part's instance, whole.
-    pub fn visible(&self) -> Vec<(u32, f32)> {
-        self.instances.iter().map(|&instance| (instance, 1.0)).collect()
-    }
 }
 
 #[cfg(test)]
@@ -599,7 +600,7 @@ mod tests {
 
 /// The lightprobe an object's attached effects light their particles by
 /// (REACH-FX-AUDIT), as a set's ten lighting constants
-/// ([`pack_probe_lighting`](crate::app::model_preview::gen3::pipeline::pack_probe_lighting)).
+/// ([`pack_probe_lighting`](crate::app::model_preview::gen3::exposure::pack_probe_lighting)).
 /// `effect_lightprobe_update_from_effect` (the 360's 0x82ED2688) takes an
 /// effect with an object, unless its definition is `force use own
 /// lightprobe` (none at rest in the census), to the object's cached render
@@ -618,7 +619,7 @@ pub fn effect_probe_lighting(
     created: Option<u32>,
 ) -> Option<[[f32; 4]; 10]> {
     let probe = effect_probe(objects, assembly, level, created?)?;
-    Some(crate::app::model_preview::gen3::pipeline::pack_probe_lighting(&probe))
+    Some(crate::app::model_preview::gen3::exposure::pack_probe_lighting(&probe))
 }
 
 /// [`effect_probe_lighting`]'s light itself, for the object `created`
@@ -628,8 +629,8 @@ pub(in crate::app::model_preview) fn effect_probe(
     assembly: &blam_sim::scenario::scenario_level_assembly_reach::ReachLevelAssembly,
     level: &blam_sim::scenario::scenario_zone_state::Level,
     created: u32,
-) -> Option<crate::app::model_preview::gen3::pipeline::ProbeParticleLight> {
-    use crate::app::model_preview::gen3::pipeline::ProbeParticleLight;
+) -> Option<crate::app::model_preview::gen3::exposure::ProbeParticleLight> {
+    use crate::app::model_preview::gen3::exposure::ProbeParticleLight;
     let object = objects.objects.iter().find(|object| object.created == created)?;
     let root = objects.objects.get(object.root as usize).map_or(object.created, |root| root.created);
     let sample = assembly.object_lights.get(root as usize)?;

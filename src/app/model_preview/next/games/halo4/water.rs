@@ -198,7 +198,7 @@ fn group_of(groups: &[(String, u32)], extra: u32, name: &str) -> u32 {
 pub fn h4_water_passes(shaders: &mut H4Shaders, shader: &str, material_groups: Vec<(String, u32)>) -> Result<(PassRef, PassRef, Arc<WgpuInterface>, Vec<ShaderStage>), String> {
     let (groups, extra) = water_groups(material_groups);
     let group = |name: &str| group_of(&groups, extra, name);
-    let (stages, vertex, fragment, interface) = super::decorators::translated_pass_by(
+    let (stages, vertex, fragment, interface) = super::decorators::translated_material_pass_by(
         shaders,
         shader,
         shader,
@@ -300,6 +300,11 @@ impl H4WaterMaterial {
 }
 
 impl MaterialPasses for H4WaterMaterial {
+    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+        self.gen3.textures.iter().map(|texture| (texture.uniform.clone(), texture.lod_bias)).collect()
+    }
+
+
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         let _ = vertex;
         if entry == WATER_ENTRY {
@@ -397,6 +402,9 @@ impl MaterialPasses for H4WaterMaterial {
 pub struct H4Water {
     copy: Arc<AtomicU32>,
     /// The scene instances of the water parts.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub instances: Vec<u32>,
 }
 

@@ -121,7 +121,7 @@ impl Halo3Cubemaps {
 
 /// The sampler the extern binds: clamp on all axes, trilinear.
 pub fn cubemap_sampler() -> SamplerState {
-    SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Trilinear, anisotropy: 1, border: None }
+    SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Trilinear, anisotropy: 1, border: None, lod: [None; 2] }
 }
 
 /// A cluster part's cubemap: entry 0 of the cluster's list (E-F's rebuilt

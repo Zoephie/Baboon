@@ -53,14 +53,10 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
     // After the extension weapons, whose screen effects join the object's:
     // `screen_effect_sample` (ODST tag_test 0x14059A6D0) sums every live
     // screen effect at the camera whatever made it, and VISR and the suck
-    // draw from that sum with settings from the globals.
-    if preview.h3.vision.is_none()
-        && preview
-            .gen3
-            .screen_effects
-            .iter()
-            .any(|effect| effect.turns_on_vision())
-    {
+    // draw from that sum with settings from the globals. VISR is read for
+    // every object whose globals have a vision mode (ODST's; Halo 3's have
+    // none), as the View menu's VISR toggle turns it on without an effect.
+    if preview.h3.vision.is_none() {
         preview.h3.vision =
             crate::app::model_preview::h3::vision::read_h3_vision(reader, model_tag).map(Arc::new);
     }

@@ -15,7 +15,7 @@ use crate::app::model_preview::data::{
     RenderModelPreviewRegion, RenderModelPreviewVertex,
 };
 use crate::app::model_preview::decorators::bake::{PERMUTATION, type_name};
-use crate::app::model_preview::decorators::stream::DecoratorStreamVertex;
+use crate::app::model_preview::decorators::stream_vertex::DecoratorStreamVertex;
 use super::{ClassKind, Halo2Set, Permutation, Plate, Record, Sprite, WHOLE_IMAGE};
 
 /// Shader references' group.

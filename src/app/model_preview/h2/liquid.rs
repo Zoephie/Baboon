@@ -23,7 +23,7 @@ use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::{cross, dot};
 use crate::app::model_preview::common::random::{high16_times_inverse_65535, lcg_step};
-use crate::app::model_preview::common::sprites::{AntennaQuad, facing_quad, screen_axes};
+use crate::app::model_preview::common::quads::{AntennaQuad, facing_quad, screen_axes};
 
 const OCTAVES: usize = 9;
 /// `liquid_arc_state_new`'s random starts, which never need to be the game's.

@@ -3,20 +3,20 @@
 //! strips, screen effects and PRT.
 
 pub(in crate::app::model_preview) mod attached;
+pub(in crate::app::model_preview) mod exposure;
+pub(in crate::app::model_preview) mod frame_values;
 pub(crate) mod effects;
 mod features;
 pub(in crate::app::model_preview) mod lights;
 pub(in crate::app::model_preview) mod materials;
-pub(in crate::app::model_preview) mod pipeline;
+pub(in crate::app::model_preview) mod probe;
 pub(in crate::app) mod prt;
-pub(in crate::app::model_preview) mod render;
+pub(in crate::app::model_preview) mod prt_stream;
 pub(in crate::app::model_preview) mod rules;
 pub(in crate::app::model_preview) mod screen_lights;
 pub(crate) mod shaders;
-pub(in crate::app::model_preview) mod shadow;
 pub(crate) mod shield;
-pub(in crate::app::model_preview) mod sprites;
-pub(in crate::app::model_preview) mod state;
+pub(in crate::app::model_preview) mod shield_quantities;
 
 /// What more than one of the gen3 games' objects bring to their previews:
 /// Halo 3's, ODST's, Reach's and Halo 4's, each field naming those it is for.

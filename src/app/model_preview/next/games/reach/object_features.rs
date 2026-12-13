@@ -96,7 +96,8 @@ use crate::app::model_preview::common::features::paths::{PARTICLES, REACH_CHEAP_
 use crate::app::model_preview::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
-use crate::app::model_preview::gen3::pipeline::{stops_exposure, view_projection};
+use crate::app::model_preview::gen3::exposure::stops_exposure;
+use crate::app::model_preview::gen3::frame_values::view_projection;
 use crate::app::model_preview::gen3::screen_lights::screen_to_relative_world;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
@@ -736,6 +737,7 @@ pub const BLOOM_TEMP: TargetRef = TargetRef::Frame(11);
 
 /// A frame size on the bloom's high resolution path, for a frame built
 /// without its size ([`ReachObjectFeatures::frame`]).
+#[cfg(test)]
 pub const HIGH_RESOLUTION_FRAME: [u32; 2] = [1920, 1080];
 
 /// The bloom of an object frame of one size: its chain (the level frame's,
@@ -1017,9 +1019,9 @@ const PARTICLE_VIEW_SIZE: [u32; 2] = [1024, 768];
 /// frame's exposure stops (`SpritePass::stops`), 0 at the default screen
 /// settings, as the set's.
 ///
-/// The GL preview hides a system the panel unticks one at a time; the layer
-/// has no instance per system index, so here the set draws while any system
-/// shows (`[not matched: a partly unticked set]`).
+/// The GL preview's `draw_system` skips a system on a permutation the
+/// object does not show; the set does the same each bake
+/// (`ParticleSet::set_shown`), and draws while any system shows.
 pub struct ObjectParticles {
     pub layer: EffectsLayer,
 }
@@ -1027,7 +1029,8 @@ pub struct ObjectParticles {
 impl ObjectParticles {
     /// The set attached to `built`'s scene, if the object has systems.
     pub(in crate::app::model_preview) fn build(built: &mut ReachObjectScene, frame: &ModelGpuFrame) -> Option<Self> {
-        let set = halo3_object_particles(frame)?;
+        let mut set = halo3_object_particles(frame)?;
+        set.set_shown(frame.shown.list(PARTICLES));
         let view = View::from_model_camera(&frame.camera, PARTICLE_VIEW_SIZE);
         let layer = EffectsLayer::attach(vec![set], &mut built.scene, &view, Some(TargetRef::Depth));
         built.notes.extend(layer.notes.iter().cloned());
@@ -1039,9 +1042,15 @@ impl ObjectParticles {
         let eye = eye_position(&frame.camera);
         for feed in &self.layer.feeds {
             feed.with_set(|set| {
+                // The frame's values (a play's pulse, a slider) and the shown
+                // permutations, as the GL slot read them each frame.
+                set.take_values(frame);
+                set.set_shown(frame.shown.list(PARTICLES));
                 set.bones.clone_from(&frame.bones);
-                set.advance_to(frame.time, eye);
             });
+            // Through the feed, which drops the quads it kept for the last
+            // view: a still camera would otherwise keep the first frame's.
+            feed.advance_to(frame.time, eye);
         }
     }
 }
@@ -1109,11 +1118,6 @@ impl ReachObjectFeatures {
         }
     }
 
-    /// Which stages the frame carries, at a high resolution size.
-    pub fn layout(&self) -> ObjectFrameLayout {
-        self.layout_at(HIGH_RESOLUTION_FRAME)
-    }
-
     /// The frame of `size` ([`reach_object_frame_with`]): rebuild it when
     /// the size changes (the bloom's levels are sized by it, and below 720
     /// lines take the low resolution path).
@@ -1139,6 +1143,7 @@ impl ReachObjectFeatures {
 
     /// The frame at a high resolution size ([`Self::frame_at`] with
     /// [`HIGH_RESOLUTION_FRAME`]): right for any frame above 720 lines.
+    #[cfg(test)]
     pub fn frame(&self, composite: ShaderId, background: [f32; 3]) -> FrameDesc {
         self.frame_at(composite, background, HIGH_RESOLUTION_FRAME)
     }
@@ -1415,7 +1420,7 @@ mod gate {
     use crate::app::model_preview::common::features::paths::{GEN3_CHEAP_EMITTERS, GEN3_FLARES, GEN3_LIGHT_VOLUMES, GEN3_SCREEN_EFFECTS, GEN3_STRIPS};
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
-    use crate::app::model_preview::next::harness::gl_oracle::gl_pictures;
+    use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
     use crate::app::model_preview::next::games::reach::object_frame::reach_object_scene;
     use crate::app::model_preview::next::games::reach::shaders::ReachShaders;
@@ -1562,10 +1567,8 @@ mod gate {
                 Feature::Prt => on.no_prt = false,
                 // `current_shield_damage` forced to 0.5: the shield shows
                 // (`ShieldSettings::showing`), recent and current alike.
-                Feature::Shield => on.forced.push((crate::app::model_preview::gen3::pipeline::SHIELD_DAMAGE.to_owned(), 0.5)),
+                Feature::Shield => on.forced.push((crate::app::model_preview::gen3::shield_quantities::SHIELD_DAMAGE.to_owned(), 0.5)),
             }
-            let pictures = gl_pictures(&source, &[(shot.clone(), on.clone()), (shot.clone(), off)]);
-            let (gl_on, gl_off) = (&pictures[0], &pictures[1]);
             let loaded = shot_frame(&source, &shot, &on);
             let frame = &loaded.frame;
             let switches = ObjectFeatureSwitches {
@@ -1597,6 +1600,8 @@ mod gate {
             let mut plain = frame.clone();
             plain.prt = false;
             let Ok((without, _, _)) = ours(&source, gpu, &plain, ObjectFeatureSwitches::default(), false) else { continue };
+            let (golden_on, golden_off) = (golden_pixels(&name, &shot, &on, &with), golden_pixels(&name, &shot, &off, &without));
+            let (gl_on, gl_off) = (&golden_on, &golden_off);
             let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
             // Full camo over the preview's flat background shows that
             // background from any camera: its pictures are compared over the
@@ -1760,8 +1765,6 @@ mod gate {
             eprintln!("NOTE {name} {model}: the eye {eye} units from {focus:?} (scale {:.3})", fit / eye);
             let mut off = on.clone();
             off.dropped.push(GEN3_SCREEN_EFFECTS.to_owned());
-            let pictures = gl_pictures(&source, &[(shot.clone(), on.clone()), (shot.clone(), off)]);
-            let (gl_on, gl_off) = (&pictures[0], &pictures[1]);
             let loaded = shot_frame(&source, &shot, &on);
             let frame = &loaded.frame;
             let noise = frame.preview.gen3.screen_effects.iter().any(|effect| effect.adds_noise());
@@ -1779,6 +1782,8 @@ mod gate {
                 }
             };
             let Ok((without, _, _)) = ours(&source, gpu, frame, ObjectFeatureSwitches::default(), false) else { continue };
+            let (golden_on, golden_off) = (golden_pixels(name, &shot, &on, &with), golden_pixels(name, &shot, &off, &without));
+            let (gl_on, gl_off) = (&golden_on, &golden_off);
             let Ok((turned, _, _)) = ours(&source, gpu, frame, switches, true) else { continue };
             let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
             let drawn = drawn_match(gl_on, &with, background);
@@ -1867,8 +1872,6 @@ mod gate {
             on.focus = Some([0.0, 0.0, 2.0]);
             let mut off = on.clone();
             off.dropped.push(PARTICLES.to_owned());
-            let pictures = gl_pictures(&source, &[(shot.clone(), on.clone()), (shot.clone(), off)]);
-            let (gl_on, gl_off) = (&pictures[0], &pictures[1]);
             let loaded = shot_frame(&source, &shot, &on);
             let frame = &loaded.frame;
             let switches = ObjectFeatureSwitches { particles: true, ..ObjectFeatureSwitches::default() };
@@ -1880,6 +1883,8 @@ mod gate {
                 }
             };
             let Ok((without, _, _)) = ours(&source, gpu, frame, ObjectFeatureSwitches::default(), false) else { continue };
+            let (golden_on, golden_off) = (golden_pixels(name, &shot, &on, &with), golden_pixels(name, &shot, &off, &without));
+            let (gl_on, gl_off) = (&golden_on, &golden_off);
             let Ok((turned, _, _)) = ours(&source, gpu, frame, switches, true) else { continue };
             let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
             let drawn = drawn_match(gl_on, &with, background);

@@ -51,7 +51,7 @@ use super::sprite_quads::{QuadSlots, add_quad_slots, quad_stage};
 use crate::app::model_preview::ce::lights::CeLight;
 use super::stages::OBJECT_BONES;
 use crate::app::model_preview::data::RenderModelPreviewVertex;
-use crate::app::model_preview::dx9::draw::sort_points;
+use crate::app::model_preview::dx9::sort::sort_points;
 use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer};
 use crate::app::model_preview::dx9::stage::CE_POINT_LIGHT_ROWS;
 use crate::app::model_preview::frame::ModelGpuFrame;
@@ -149,6 +149,7 @@ pub struct CeObjectScene {
 /// layer when camouflaged) and of its transparent layer, in pass order. A
 /// material whose passes do not all build is left out (the GL preview draws
 /// it through its slots then) and noted.
+#[cfg(test)]
 pub(in crate::app::model_preview) fn ce_object_scene(frame: &ModelGpuFrame) -> Result<CeObjectScene, String> {
     build_object_scene(frame, None)
 }
@@ -158,6 +159,7 @@ pub(in crate::app::model_preview) fn ce_object_scene(frame: &ModelGpuFrame) -> R
 /// (`SPRITES` drawn in their own stage, or `TRANSPARENT` sorted in when the
 /// batches carry sort points: `ce_sorts_transparents`). The flags' and the
 /// sprites' simulations run on in the slots' feed from frame to frame.
+#[cfg(test)]
 pub(in crate::app::model_preview) fn ce_object_scene_with_features(frame: &ModelGpuFrame) -> Result<CeObjectScene, String> {
     ce_object_scene_after(frame, None)
 }
@@ -395,6 +397,7 @@ impl CeObjectScene {
     /// and `CePointBinds` take them from the frame for the material's owner:
     /// the pose, outputs, change colours, functions and time, the camera's
     /// light where the light follows the camera, the owner's point lights.
+    #[cfg(test)]
     pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame) {
         self.bake_lit(frame, None);
     }
@@ -484,7 +487,7 @@ mod gate {
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
-    use crate::app::model_preview::next::harness::gl_oracle::gl_pixels;
+    use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
     use crate::app::model_preview::next::camera::View;
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
@@ -548,7 +551,6 @@ mod gate {
             let shot = Shot { model: model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(kind.to_owned()) };
             let mut options = ShotOptions::new(GameId::HaloCe);
             options.dropped = DROPPED.iter().map(|feature| (*feature).to_owned()).collect();
-            let gl = gl_pixels(&source, &shot, &options);
             let loaded = shot_frame(&source, &shot, &options);
             let frame = &loaded.frame;
             let built = match ce_object_scene(frame) {
@@ -577,6 +579,7 @@ mod gate {
             built.register(&mut caches.shaders);
             let desc = ce_object_frame(background);
             let (ours, stats) = draw_scene(gpu, &mut caches, &desc, &built, &view);
+            let gl = golden_pixels("ce_objects", &shot, &options, &ours);
             eprintln!(
                 "NOTE {model}: {} draws, {} waiting, {} failed, {} without pass, {} layout mismatches, {} missing textures, errors {:?}",
                 stats.draws, stats.draws_waiting, stats.pipelines_failed, stats.parts_without_pass, stats.layout_mismatches, stats.missing_textures, stats.errors
@@ -648,7 +651,6 @@ mod gate {
         let mut options = ShotOptions::new(GameId::HaloCe);
         options.dropped = DROPPED.iter().filter(|feature| !keep.contains(feature)).map(|feature| (*feature).to_owned()).collect();
         tweak(&mut options);
-        let gl = gl_pixels(source, &shot, &options);
         let loaded = shot_frame(source, &shot, &options);
         let frame = &loaded.frame;
         let label = format!("{model} {keep:?}");
@@ -667,6 +669,7 @@ mod gate {
         built.bake_at(frame, SHOT_SIZE);
         let (runs, sprites, left_out) = built.sprites.as_ref().map_or((0, 0, 0), |slots| slots.feed.counts());
         let (ours, stats) = draw_scene(gpu, &mut caches, &desc, &built, &view);
+        let gl = golden_pixels("ce_object_features", &shot, &options, &ours);
         eprintln!(
             "NOTE {label}: {runs} sprite runs ({sprites} sprites, {left_out} past the slots), {} draws, {} failed, errors {:?}",
             stats.draws, stats.pipelines_failed, stats.errors
@@ -843,7 +846,7 @@ mod gate {
         eprintln!("NOTE flag: {} flags", flags.len());
         assert!(!flags.is_empty(), "the flag weapon's flag");
         let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
-        let ground = crate::app::model_preview::renderer::particle_ground(&frame.preview);
+        let ground = crate::app::model_preview::common::grid::particle_ground(&frame.preview);
         let moved = crate::app::model_preview::ce::flags::CeFlagField::default().advance(flags, bones, ground, frame.time, frame.geometry_id);
         let mut expected = frame.preview.vertices.clone();
         for (first, cloth) in &moved {
@@ -967,7 +970,6 @@ mod gate {
             eprintln!("NOTE {label}: no flare sprite at t={time}: not gated");
             return Ok(false);
         }
-        let gl = gl_pixels(source, &shot, &options);
         let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
         let desc = ce_object_frame(frame.background);
         let mut off = desc.clone();
@@ -975,6 +977,7 @@ mod gate {
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         built.register(&mut caches.shaders);
         let (ours, stats) = draw_scene(gpu, &mut caches, &desc, &built, &view);
+        let gl = golden_pixels("ce_object_flares", &shot, &options, &ours);
         let (without, _) = draw_scene(gpu, &mut caches, &off, &built, &view);
         let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
         let (union, matched) = drawn_match(&gl, &ours, background);

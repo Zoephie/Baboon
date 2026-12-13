@@ -47,7 +47,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crate::app::model_preview::common::features::paths;
 use crate::app::model_preview::common::flares::FlareSprite;
 use crate::app::model_preview::common::image::Image;
-use crate::app::model_preview::common::sprites::AntennaQuad;
+use crate::app::model_preview::common::quads::AntennaQuad;
 use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
@@ -222,6 +222,7 @@ impl H2SpriteFeed {
 
     /// This frame's runs drawn, the quads they hold, and the runs past the
     /// slots.
+    #[cfg(test)]
     pub fn counts(&self) -> (usize, usize, usize) {
         self.quads.counts()
     }

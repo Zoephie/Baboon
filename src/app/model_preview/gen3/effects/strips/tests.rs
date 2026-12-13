@@ -1,6 +1,6 @@
-use crate::app::model_preview::gen3::pipeline::{stops_alt_exposure, stops_exposure};
+use crate::app::model_preview::gen3::exposure::{stops_alt_exposure, stops_exposure};
 use crate::app::{TagSource, export::load_referenced_tag_from_source};
-use crate::app::model_preview::gen3::pipeline::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
+use crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use super::contrail::RunningContrail;
 use super::geometry::*;

@@ -253,10 +253,10 @@ pub(in crate::app::model_preview) fn ce_model_passes(
             change_color: color_channel(root, "change color source"),
             animation: Some(read_model_animation(root, base_scale, detail_mask)),
             translucency: real("translucency"),
-            reflection_distances: [
+            reflection_distances: reflection_distances(
                 real("reflection falloff distance"),
                 real("reflection cutoff distance"),
-            ],
+            ),
             perpendicular: ReflectionColor {
                 brightness: real("perpendicular brightness"),
                 color: rgb("perpendicular tint color"),
@@ -307,4 +307,29 @@ pub(in crate::app::model_preview) fn ce_model_passes(
         }
     };
     Ok(build_passes(pass))
+}
+
+/// A `shader_model`'s `reflection falloff distance` and `reflection cutoff
+/// distance` as `shader_model_postprocess` (MCC 0x5A6250, sapien) leaves
+/// them: both 0 (no distance fade) when the falloff is not below the cutoff
+/// or the cutoff is not above 0.
+pub(super) fn reflection_distances(falloff: f32, cutoff: f32) -> [f32; 2] {
+    if falloff >= cutoff || cutoff <= 0.0 { [0.0, 0.0] } else { [falloff, cutoff] }
+}
+
+#[cfg(test)]
+mod reflection_distance_tests {
+    use super::reflection_distances;
+
+    /// The postprocess's rule: a falloff at or past the cutoff, or a cutoff
+    /// of 0 or less, turns the fade off. Control: a falloff below a positive
+    /// cutoff is kept.
+    #[test]
+    fn a_reflection_fade_the_game_drops_is_dropped() {
+        assert_eq!(reflection_distances(5.0, 3.0), [0.0, 0.0], "falloff past the cutoff");
+        assert_eq!(reflection_distances(3.0, 3.0), [0.0, 0.0], "falloff at the cutoff");
+        assert_eq!(reflection_distances(-2.0, -1.0), [0.0, 0.0], "a cutoff below 0");
+        assert_eq!(reflection_distances(0.0, 0.0), [0.0, 0.0]);
+        assert_eq!(reflection_distances(2.0, 6.0), [2.0, 6.0], "control: a falloff below a positive cutoff");
+    }
 }

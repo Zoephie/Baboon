@@ -199,7 +199,6 @@ impl Gen3StripAt {
     }
 
     /// Its shader, shared (the wgpu frames' particle material holds an `Arc`).
-    #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
     pub(crate) fn shader_shared(&self) -> &std::sync::Arc<SpriteShader> {
         &self.look.shader
     }

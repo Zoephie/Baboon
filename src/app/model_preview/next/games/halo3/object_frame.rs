@@ -33,17 +33,19 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::app::model_preview::next::effects::cloth::ClothPatch;
 use super::materials::{ALBEDO, Halo3CamoSortedPart, Halo3Material, Halo3MaterialExtras, Halo3NodeMaps, Halo3ObjectValues, Halo3PassLight, Halo3PrtPart, Halo3ShieldDraw, LIT, SKINNED_STRIDE, prt_slot, prt_stream, skinned_layout, vertex_color_stream};
 use super::objects::{Halo3ObjectLight, Halo3ObjectModel};
 use super::self_shadow::Halo3SelfShadow;
 use super::shaders::Halo3Shaders;
 use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
-use crate::app::model_preview::common::sprites::{GlobalSortLayer, layered_distance};
+use crate::app::model_preview::common::quads::{GlobalSortLayer, layered_distance};
 use crate::app::model_preview::common::view::{camera_view_frame, posed_on};
 use crate::app::model_preview::data::{BatchSortPosition, RenderModelPreviewMaterial, RenderModelPreviewVertex};
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
-use crate::app::model_preview::gen3::pipeline::{HALF_LENS, camera_to_world, gen3_bound_sphere, gen3_shield_quantities, gen3_shield_showing, object_shield_of, plain_frame_values, view_projection};
+use crate::app::model_preview::gen3::frame_values::{HALF_LENS, camera_to_world, plain_frame_values, view_projection};
+use crate::app::model_preview::gen3::shield_quantities::{gen3_bound_sphere, gen3_shield_quantities, gen3_shield_showing, object_shield_of};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -311,7 +313,7 @@ fn view_matrix(frame: &ModelGpuFrame) -> [f32; 16] {
 /// weight rides the spare node `spare` (the GL preview's `NODE_WEIGHTS`
 /// patch: weights `(1, 0, 0, 0)` on `STILL_NODE_SLOT`); an index the slots
 /// cannot hold is refused.
-fn skinned_vertices(vertices: &[RenderModelPreviewVertex], spare: usize) -> Result<Vec<u8>, String> {
+pub(in crate::app::model_preview) fn skinned_vertices(vertices: &[RenderModelPreviewVertex], spare: usize) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::with_capacity(vertices.len() * SKINNED_STRIDE as usize);
     for vertex in vertices {
         for value in vertex.position.iter().chain(&vertex.normal).chain(&vertex.texcoord).chain(&vertex.tangent).chain(&vertex.binormal) {
@@ -365,6 +367,8 @@ pub struct Halo3ObjectScene {
     /// the camo element as the GL preview's blended sort splits them
     /// ([`Self::bake_lit`]).
     camo_sorted: Vec<CamoSorted>,
+    /// The object's cloth in the mesh, stepped each bake (`effects::cloth`).
+    pub(in crate::app::model_preview) cloth: Option<ClothPatch>,
 }
 
 /// A blended part the camo sort places, and where it sorts from: the
@@ -415,6 +419,7 @@ fn part_middle(vertices: &[RenderModelPreviewVertex], indices: &[u32], start: u3
 /// material with a gen3 shader becomes a [`Halo3Material`] built for
 /// `depth`; a batch whose material has none, or whose material does not
 /// build, is left out and noted.
+#[cfg(test)]
 pub(in crate::app::model_preview) fn halo3_object_scene(source: &TagSource, frame: &ModelGpuFrame, shaders: &mut Halo3Shaders, depth: DepthConvention) -> Result<Halo3ObjectScene, String> {
     halo3_object_scene_with(source, frame, shaders, depth, Halo3MaterialExtras::default())
 }
@@ -539,6 +544,7 @@ pub(in crate::app::model_preview) fn halo3_object_scene_with(
         (skinned_vertices(&frame.preview.vertices, spare)?, frame.preview.indices.clone(), parts, None)
     };
     let bounds = Aabb { min: frame.preview.bounds_min, max: frame.preview.bounds_max };
+    let cloth = ClothPatch::new(frame, origins.as_deref(), u64::from(SKINNED_STRIDE), Box::new(move |vertices, _| skinned_vertices(vertices, spare)));
     let streams = prt.map(|prt| vec![prt_stream(Some(prt_bytes(&prt.vertices, origins.as_deref())))]).unwrap_or_default();
     let mesh = MeshDesc {
         layout: skinned_layout(),
@@ -569,7 +575,7 @@ pub(in crate::app::model_preview) fn halo3_object_scene_with(
         constants: Default::default(),
         bounds,
     };
-    Ok(Halo3ObjectScene { scene, materials, notes, node_slots: slots, prt_parts, camo_sorted })
+    Ok(Halo3ObjectScene { scene, materials, notes, node_slots: slots, prt_parts, camo_sorted, cloth })
 }
 
 /// The PRT coefficients as the stream's bytes: nine little-endian floats a
@@ -602,6 +608,7 @@ impl Halo3ObjectScene {
 
     /// How many blended parts the camo sort splits (0 unless the materials
     /// were built with camo and one draws it).
+    #[cfg(test)]
     pub fn camo_sorted_parts(&self) -> usize {
         self.camo_sorted.len()
     }
@@ -613,6 +620,7 @@ impl Halo3ObjectScene {
     }
 
     /// How many of them draw ahead of the camo as last baked.
+    #[cfg(test)]
     pub fn parts_behind_camo(&self) -> usize {
         self.camo_sorted.iter().filter(|sorted| sorted.part.behind()).count()
     }
@@ -628,6 +636,7 @@ impl Halo3ObjectScene {
     /// pose, the owner's change colours and function values, the engine's
     /// globals (`plain_frame_values`), and `bound_sphere` from the preview's
     /// bounds (the GL preview's fallback for an object with no sphere).
+    #[cfg(test)]
     pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
         self.bake_lit(frame, size, &Arc::from([]));
     }
@@ -887,6 +896,7 @@ impl<'a> Halo3ObjectMeshes<'a> {
 
     /// `model` under `regions` into `scene`: its mesh and any material not
     /// yet built; the mesh with its node frame (none when nothing draws).
+    #[cfg(test)]
     pub fn build(&mut self, scene: &mut Scene, model: &Halo3ObjectModel, regions: &RegionMask) -> Vec<(MeshId, [f32; 12])> {
         self.build_posed(scene, model, regions, None)
     }
@@ -918,6 +928,16 @@ impl<'a> Halo3ObjectMeshes<'a> {
 
     fn load_model(&mut self, path: &str) -> Result<std::rc::Rc<LoadedModel>, String> {
         use crate::core::format::TagNameIndexExt as _;
+        // A placed object's cloth, as a model of its own (`effects::cloth`).
+        if let Some((group, object)) = crate::app::model_preview::next::effects::cloth::cloth_object_of(path) {
+            let preview = crate::app::model_preview::next::effects::cloth::load_cloth_preview(self.source, crate::core::game::GameId::Halo3, group, object)?;
+            return Ok(std::rc::Rc::new(LoadedModel {
+                vertices: Arc::from(skinned_vertices(&preview.vertices, DEFAULT_NODE_SLOTS - 1)?),
+                indices: Arc::from(preview.indices.as_slice()),
+                vertex_colors: None,
+                preview: Arc::new(preview),
+            }));
+        }
         let root = self.source.loose_root().ok_or("only a loose kit's objects are read")?;
         if self.names.is_none() {
             let definitions = self.source.definitions_root().ok_or("the source names no definitions")?;
@@ -1236,7 +1256,7 @@ mod tests {
         use super::super::materials::{VERTEX_COLOR_ENTRY_SOURCE, vertex_color_layout_id};
         use crate::app::model_preview::harness::kit::kit_source;
         use crate::app::model_preview::next::scene::mesh::StreamKind;
-        use crate::app::model_preview::next::scene::material::{MaterialPasses as _, VertexKind};
+        use crate::app::model_preview::next::scene::material::VertexKind;
         let Some(source) = kit_source(crate::core::game::GameId::Halo3) else {
             eprintln!("a_vertex_coloured_sky_mesh_draws_static_per_vertex_color: kit skipped");
             return;
@@ -1361,7 +1381,7 @@ mod gate {
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
-    use crate::app::model_preview::next::harness::gl_oracle::gl_pixels;
+    use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
     use crate::app::model_preview::next::camera::View;
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
@@ -1527,7 +1547,6 @@ mod gate {
             let shot = Shot { model: model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(kind.to_owned()) };
             let mut options = ShotOptions::new(GameId::Halo3);
             options.no_prt = true;
-            let gl = gl_pixels(&source, &shot, &options);
             let loaded = shot_frame(&source, &shot, &options);
             let frame = &loaded.frame;
             let mut shaders = Halo3Shaders::new(&source);
@@ -1547,6 +1566,7 @@ mod gate {
             let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
             let (mut caches, desc) = caches_for(gpu, &built, background);
             let (ours, stats) = draw_scene(gpu, &mut caches, &desc, &built.scene, &view);
+            let gl = golden_pixels("halo3_objects", &shot, &options, &ours);
             eprintln!(
                 "NOTE {model}: {} draws, {} waiting, {} failed, {} without pass, {} layout mismatches, {} missing textures, errors {:?}",
                 stats.draws, stats.draws_waiting, stats.pipelines_failed, stats.parts_without_pass, stats.layout_mismatches, stats.missing_textures, stats.errors

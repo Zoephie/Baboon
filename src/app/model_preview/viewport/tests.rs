@@ -457,7 +457,6 @@ fn posing_with_the_armature_hidden_still_takes_a_joint() {
 /// Under wgpu the viewport's failure names the adapter and backend it
 /// failed on, as GL's named what crashed; with no host to name (the
 /// control) it says the failure alone.
-#[cfg(feature = "wgpu-preview")]
 #[test]
 fn the_wgpu_failure_names_the_adapter() {
     let on = super::wgpu_failure_note("2 pipelines failed; bad", Some("Apple M5 (Metal, IntegratedGpu)"));

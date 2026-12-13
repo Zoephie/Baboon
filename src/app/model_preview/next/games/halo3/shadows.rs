@@ -34,7 +34,6 @@ const FADE_INTERPOLATION: f32 = 7.0;
 const ALPHA_MIN_CUTOFF: f32 = 0.03;
 /// Generate pass bias (`set_shadow_generate_mode`, z-buffer mode 3).
 pub const GENERATE_SLOPE_BIAS: f32 = 1.414;
-pub const GENERATE_DEPTH_BIAS: f32 = 0.003;
 
 /// The throttles' shadow settings (the default tag for one window: 5
 /// casters, `shadow quality lod` 0.7).
@@ -69,6 +68,7 @@ pub struct ShadowBox {
 
 impl ShadowBox {
     /// A box-local point (each axis −1..1 of its extent) in the world.
+    #[cfg(test)]
     pub fn world(&self, local: [f32; 3]) -> [f32; 3] {
         std::array::from_fn(|i| {
             self.center[i]
@@ -235,6 +235,7 @@ pub const OCTAGON_QUADS: [[i16; 3]; 56] = [
 ];
 
 /// The prism's 56 corners (14 quads) in the world.
+#[cfg(test)]
 pub fn shadow_prism(b: &ShadowBox) -> Vec<[f32; 3]> {
     OCTAGON_QUADS.iter().map(|v| b.world(v.map(|c| f32::from(c) / 32767.0))).collect()
 }
@@ -325,7 +326,9 @@ pub fn halo3_shadow_casters(objects: &Halo3LevelObjects, view: &View, settings: 
 // - **Casters** are mirrors of the scene's structure, instance and object
 //   instances ([`SHADOW_CASTER`]): the same vertex and index buffers (the
 //   mesh cache keys by them, so nothing is uploaded twice) with one
-//   depth-only material per vertex layout ([`SHADOW_GENERATE`]). A shadow
+//   depth-only material per vertex layout ([`SHADOW_GENERATE`]); a part
+//   whose material alpha-tests draws that material's own `shadow_generate`
+//   instead ([`OwnShadowGenerate`]), as the game draws entry 10. A shadow
 //   map is a depth target drawn from the caster's orthographic camera
 //   through `StageDesc::view` into a `side × side` viewport.
 // - **Apply** draws the caster's box (its octagonal prism, back faces, so a
@@ -357,7 +360,9 @@ use crate::app::model_preview::next::scene::{
     DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry,
     MeshId, MeshPart, PartKind, PassRef, PickId, Scene, VertexKind, VertexLayout, VisibleSet,
 };
-use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetRef, TargetSet};
+use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetRef, TargetSet};
+#[cfg(test)]
+use crate::app::model_preview::next::stages::FrameDesc;
 
 /// Mirrors of the scene's casters, drawn only by shadow-generate stages.
 pub const SHADOW_CASTER: DrawableTags = DrawableTags::SHADOW_CASTER;
@@ -564,6 +569,72 @@ impl MaterialPasses for ShadowGenerateMaterial {
 
     fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
         (id == self.vertex.id()).then(|| self.vertex.clone())
+    }
+}
+
+/// Whether `definition` under `options` alpha-tests: its `alpha_test`
+/// category's choice is not off (`none` in the templates' option lists:
+/// `calc_alpha_test_off_ps` is empty, every other choice clips). Every
+/// template's `shadow_generate_ps` calls `calc_alpha_test_ps`
+/// (`shadow_generate.fx` in the Halo 3, ODST and Reach kits), so only such
+/// a material's own `shadow_generate` differs from the shared depth-only
+/// [`ShadowGenerateMaterial`].
+pub fn alpha_tested(definition: &crate::app::model_preview::gen3::shaders::Gen3Definition, options: &[usize]) -> bool {
+    definition.chosen("alpha_test", options).is_some_and(|name| !matches!(name, "none" | "off"))
+}
+
+/// Whether `material` casts through its own [`SHADOW_GENERATE`] pass on
+/// `vertex`: one with a pixel stage (the alpha-tested `shadow_generate`).
+pub fn casts_own_shadow(material: &dyn MaterialPasses, vertex: VertexKind) -> bool {
+    material.pass(SHADOW_GENERATE, vertex).is_some_and(|pass| pass.fragment.is_some())
+}
+
+/// A scene material's own [`SHADOW_GENERATE`] pass as a mirror in the rig's
+/// layer draws it: that entry alone, on the vertex type the original
+/// instance draws with (a mirror's tags name none), every per-draw answer
+/// the scene material's. The layer shares the material (an `Arc`), so
+/// nothing is translated or copied, and no other stage draws the mirror.
+pub struct OwnShadowGenerate {
+    pub inner: Arc<dyn MaterialPasses>,
+    pub vertex: VertexKind,
+}
+
+impl MaterialPasses for OwnShadowGenerate {
+    fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+        let _ = vertex;
+        (entry == SHADOW_GENERATE).then(|| self.inner.pass(entry, self.vertex)).flatten()
+    }
+
+    fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
+        self.inner.textures(entry)
+    }
+
+    fn uniforms(&self, entry: EntryName) -> Vec<u8> {
+        self.inner.uniforms(entry)
+    }
+
+    fn merges_instances(&self, entry: EntryName) -> bool {
+        self.inner.merges_instances(entry)
+    }
+
+    fn draw_block(&self, entry: EntryName, draw: &DrawContext<'_>) -> Option<Vec<u8>> {
+        self.inner.draw_block(entry, draw)
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        self.inner.stage(id)
+    }
+
+    fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
+        self.inner.draw_textures(entry, draw)
+    }
+
+    fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+        self.inner.draw_uniforms(entry, draw)
+    }
+
+    fn draw_storage(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<crate::app::model_preview::next::scene::StorageData> {
+        self.inner.draw_storage(entry, draw)
     }
 }
 
@@ -822,6 +893,9 @@ pub struct RigStats {
     pub mirrored_meshes: usize,
     /// Instances whose layout has no float position at location 0.
     pub unmirrored: usize,
+    /// Opaque mirrored parts that cast through their material's own
+    /// alpha-tested `shadow_generate` ([`OwnShadowGenerate`]).
+    pub own_shadow_parts: usize,
     pub shadow_boxes: usize,
     pub light_volumes: usize,
     pub flares: usize,
@@ -872,66 +946,133 @@ impl Halo3LightingRig {
         let mut layer = Halo3Layer { name: "halo3 placements lighting", ..Halo3Layer::default() };
         let mut stats = RigStats::default();
         // Caster mirrors: one depth material per layout, one mirror mesh
-        // per caster mesh.
+        // per caster mesh. A part whose material alpha-tests casts through
+        // that material's own `shadow_generate` instead (entry 10, as
+        // `c_object_renderer::render_shadows_generate` halo3.dll
+        // 0x1802B485C and `c_structure_renderer::render_shadows_generate`
+        // 0x180280054 draw every caster part): those parts go in a second
+        // mirror mesh (the original's layout and streams, which their pass
+        // reads) over the scene material, shared ([`OwnShadowGenerate`]).
         let mut layout_materials: HashMap<VertexLayoutId, Option<u32>> = HashMap::new();
-        let mut mirror_meshes: HashMap<u32, u32> = HashMap::new();
+        let mut own_materials: HashMap<(u32, VertexKind), u32> = HashMap::new();
+        let mut mirror_meshes: HashMap<(u32, VertexKind), [Option<u32>; 2]> = HashMap::new();
         let mut object_mirrors: HashMap<u32, Vec<u32>> = HashMap::new();
         let mut mirrors = Vec::new();
+        let mut mirrored_instances = 0;
         for (index, instance) in scene.instances.iter().enumerate() {
             if !instance.tags.intersects(CASTS) || instance.tags.intersects(DrawableTags::SKY) {
                 continue;
             }
             let Some(mesh) = scene.meshes.get(instance.mesh.0 as usize) else { continue };
-            let layout = mesh.desc.layout.id();
-            let material = *layout_materials.entry(layout).or_insert_with(|| {
-                ShadowGenerateMaterial::new(&mesh.desc.layout).map(|m| {
-                    layer.materials.push(MaterialEntry { passes: Arc::new(m) });
-                    (layer.materials.len() - 1) as u32
-                })
-            });
-            let Some(material) = material else {
-                stats.unmirrored += 1;
-                continue;
-            };
-            let local_mesh = *mirror_meshes.entry(instance.mesh.0).or_insert_with(|| {
+            let vertex = crate::app::model_preview::next::stages::executor::vertex_kind(instance.tags);
+            // Tests' before/after shots: `BABOON_SHADOWGEN_OFF=1` casts every
+            // part through the shared depth-only caster, as before.
+            #[cfg(test)]
+            let off = std::env::var_os("BABOON_SHADOWGEN_OFF").is_some_and(|v| v == "1");
+            #[cfg(not(test))]
+            let off = false;
+            let own = |part: &MeshPart| !off && scene.materials.get(part.material.0 as usize).is_some_and(|m| casts_own_shadow(&*m.passes, vertex));
+            // `BABOON_SHADOWGEN_LIST=1`: each caster with an own-pass part, and where.
+            #[cfg(test)]
+            if std::env::var_os("BABOON_SHADOWGEN_LIST").is_some() && mesh.desc.parts.iter().any(|p| p.kind == PartKind::Opaque && own(p)) {
+                let t = instance.transform;
+                println!("shadowgen caster: tags {:?} pick {:?} at ({:.2}, {:.2}, {:.2})", instance.tags, instance.pick.decode(), t[9], t[10], t[11]);
+            }
+            let meshes = *mirror_meshes.entry((instance.mesh.0, vertex)).or_insert_with(|| {
                 let desc = &mesh.desc;
-                layer.meshes.push(MeshEntry {
-                    desc: MeshDesc {
-                        layout: desc.layout.clone(),
-                        vertices: desc.vertices.clone(),
-                        indices: desc.indices.clone(),
-                        parts: desc
-                            .parts
-                            .iter()
-                            .filter(|p| p.kind == PartKind::Opaque)
-                            .map(|p| MeshPart { material: MaterialId(material), sort: None, ..p.clone() })
-                            .collect(),
-                        streams: Vec::new(),
-                        bounds: desc.bounds,
-                    },
+                let opaque = || desc.parts.iter().filter(|p| p.kind == PartKind::Opaque);
+                let shared_parts: Vec<&MeshPart> = opaque().filter(|p| !own(p)).collect();
+                let own_parts: Vec<&MeshPart> = opaque().filter(|p| own(p)).collect();
+                let shared = if shared_parts.is_empty() {
+                    None
+                } else {
+                    let material = *layout_materials.entry(desc.layout.id()).or_insert_with(|| {
+                        ShadowGenerateMaterial::new(&desc.layout).map(|m| {
+                            layer.materials.push(MaterialEntry { passes: Arc::new(m) });
+                            (layer.materials.len() - 1) as u32
+                        })
+                    });
+                    material.map(|material| {
+                        layer.meshes.push(MeshEntry {
+                            desc: MeshDesc {
+                                layout: desc.layout.clone(),
+                                vertices: desc.vertices.clone(),
+                                indices: desc.indices.clone(),
+                                parts: shared_parts.iter().map(|p| MeshPart { material: MaterialId(material), sort: None, ..(*p).clone() }).collect(),
+                                streams: Vec::new(),
+                                bounds: desc.bounds,
+                            },
+                        });
+                        (layer.meshes.len() - 1) as u32
+                    })
+                };
+                let own = (!own_parts.is_empty()).then(|| {
+                    let parts = own_parts
+                        .iter()
+                        .map(|p| {
+                            let material = *own_materials.entry((p.material.0, vertex)).or_insert_with(|| {
+                                let inner = Arc::clone(&scene.materials[p.material.0 as usize].passes);
+                                layer.materials.push(MaterialEntry { passes: Arc::new(OwnShadowGenerate { inner, vertex }) });
+                                (layer.materials.len() - 1) as u32
+                            });
+                            MeshPart { material: MaterialId(material), sort: None, ..(*p).clone() }
+                        })
+                        .collect::<Vec<_>>();
+                    stats.own_shadow_parts += parts.len();
+                    layer.meshes.push(MeshEntry {
+                        desc: MeshDesc {
+                            layout: desc.layout.clone(),
+                            vertices: desc.vertices.clone(),
+                            indices: desc.indices.clone(),
+                            parts,
+                            streams: desc.streams.clone(),
+                            bounds: desc.bounds,
+                        },
+                    });
+                    (layer.meshes.len() - 1) as u32
                 });
-                (layer.meshes.len() - 1) as u32
+                [shared, own]
             });
-            let local = layer.instances.len() as u32;
-            layer.instances.push(Instance {
-                mesh: MeshId(local_mesh),
-                transform: instance.transform,
-                lighting: InstanceLighting::None,
-                cubemap: None,
-                fade: FadeRange::default(),
-                cluster: instance.cluster,
-                tags: SHADOW_CASTER,
-                pick: instance.pick,
-            });
+            if meshes.iter().all(Option::is_none) {
+                // No opaque part, or none the layout's position can draw.
+                if layout_materials.get(&mesh.desc.layout.id()) == Some(&None) {
+                    stats.unmirrored += 1;
+                }
+                continue;
+            }
+            mirrored_instances += 1;
             let sphere = instance_sphere(scene, index as u32).unwrap_or_default();
-            mirrors.push((local, sphere));
-            if instance.tags.intersects(DrawableTags::OBJECT)
-                && let crate::app::model_preview::next::scene::instance::Picked::Object(object) = instance.pick.decode()
-            {
-                object_mirrors.entry(object).or_default().push(local);
+            for local_mesh in meshes.into_iter().flatten() {
+                let local = layer.instances.len() as u32;
+                layer.instances.push(Instance {
+                    mesh: MeshId(local_mesh),
+                    transform: instance.transform,
+                    lighting: InstanceLighting::None,
+                    cubemap: None,
+                    fade: FadeRange::default(),
+                    cluster: instance.cluster,
+                    tags: SHADOW_CASTER,
+                    pick: instance.pick,
+                });
+                mirrors.push((local, sphere));
+                if instance.tags.intersects(DrawableTags::OBJECT)
+                    && let crate::app::model_preview::next::scene::instance::Picked::Object(object) = instance.pick.decode()
+                {
+                    object_mirrors.entry(object).or_default().push(local);
+                }
             }
         }
-        stats.mirrored_instances = mirrors.len();
+        stats.mirrored_instances = mirrored_instances;
+        // `BABOON_SHADOWGEN_LIST=1`: the expensive lights that cast, and where.
+        #[cfg(test)]
+        if std::env::var_os("BABOON_SHADOWGEN_LIST").is_some() {
+            for light in &lights.lights {
+                if let Some(tag) = lights.tags.get(light.tag as usize).filter(|tag| tag.expensive() && tag.shadow_casting) {
+                    let p = light.position;
+                    println!("shadowgen light: {} at ({:.2}, {:.2}, {:.2}) forward {:?}", tag.path, p[0], p[1], p[2], light.forward);
+                }
+            }
+        }
         stats.mirrored_meshes = mirror_meshes.len();
 
         // Shadow boxes: one per object that may cast (its box is fixed: its
@@ -981,6 +1122,7 @@ impl Halo3LightingRig {
     /// Append the rig's targets to `frame` (built by `halo3_frame`, before
     /// any other target is added): an error, and nothing appended, if the
     /// frame does not have exactly `base` targets.
+    #[cfg(test)]
     pub fn append_targets(&self, frame: &mut FrameDesc) -> Result<(), String> {
         if frame.targets.len() != self.targets.base as usize {
             return Err(format!("the frame has {} targets; the rig was built for {}", frame.targets.len(), self.targets.base));
@@ -1604,5 +1746,296 @@ mod tests {
         println!("flare gate: added at the open flare {seen}, at the hidden one {behind}");
         assert!(seen > 0.5, "the open flare draws (white bitmap: 2 × brightness)");
         assert!(behind.abs() < 1e-3, "the hidden flare draws nothing");
+    }
+
+    /// Halo 3's and ODST's casters draw a part through its material's own
+    /// `shadow_generate` where the method alpha-tests (the generate's pixel
+    /// stage clips, so the shadow is cut out as the part is), as
+    /// `c_object_renderer::render_shadows_generate` and
+    /// `c_structure_renderer::render_shadows_generate` draw entry 10. With
+    /// the kit: `leaf` (a `shader_foliage`, alpha-tested) has the pass, its
+    /// pixel stage discarding, as an object material and as a level
+    /// (instanced geometry) material; the rig's mirrors of it answer the
+    /// generate entry with that pass. The control `solid` (alpha test off)
+    /// has none, and its mirrors keep the shared depth-only caster (no
+    /// pixel stage, a full shadow).
+    fn alpha_tested_parts_cast_through_their_own_shadow_generate(game: crate::core::game::GameId, leaf: &str, solid: &str) {
+        use super::super::level_frame::{Halo3LevelState, Halo3MaterialBuilder, MaterialAsk, base_layout};
+        use super::super::lightmaps::Halo3Lighting;
+        use super::super::materials::skinned_layout;
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(game) else {
+            eprintln!("no {game:?} kit, skipped");
+            return;
+        };
+        let foliage = (*b"rmfl", "shader_foliage");
+        let shader = (*b"rmsh", "shader");
+        // The object materials.
+        let mut kit = KitObjects::new(&source);
+        let leaf_object = kit.material(leaf, foliage);
+        let solid_object = kit.material(solid, shader);
+        let pass = leaf_object.pass(SHADOW_GENERATE, VertexKind::Rigid).expect("the leaf's own shadow pass");
+        let fragment = pass.fragment.and_then(|id| leaf_object.stage(id)).expect("a pixel stage");
+        let StageSource::Glsl { source: text, .. } = &fragment.source else { panic!("translated GLSL") };
+        assert!(text.contains("discard"), "the leaf's shadow_generate alpha-tests");
+        assert!(solid_object.pass(SHADOW_GENERATE, VertexKind::Rigid).is_none(), "control: alpha test off, no own pass");
+        // The level materials (instanced geometry).
+        let state = Arc::new(Halo3LevelState::default());
+        let mut builder = Halo3MaterialBuilder::new(&source, &crate::core::bundled::locate_definitions_root(), state);
+        let refs = [(leaf, foliage.1), (solid, shader.1)].map(|(path, group)| blam_sim::tag_files::TagRef { group: group.to_owned(), path: path.to_owned() });
+        for (k, method) in refs.iter().enumerate() {
+            builder.request(MaterialAsk { bsp: 0, material: k as u16, method: Some(method), lighting: Halo3Lighting::Default, vertex: VertexKind::Rigid, per_vertex_layout: false, colour: [1.0; 4] });
+        }
+        let (level, _, stats, _) = builder.finish_with_methods();
+        assert!(casts_own_shadow(&*level[0].passes, VertexKind::Rigid), "the leaf's level material: {:?}", stats.failures);
+        assert!(!casts_own_shadow(&*level[1].passes, VertexKind::Rigid), "control: the solid level material");
+        // The rig over two objects and two instances.
+        let triangle = |layout: VertexLayout, material: u32| {
+            let vertices = vec![0u8; layout.stride as usize * 3];
+            MeshDesc {
+                layout,
+                vertices: Arc::from(vertices),
+                indices: Arc::from(vec![0u32, 1, 2]),
+                parts: vec![MeshPart { index_start: 0, index_count: 3, material: MaterialId(material), kind: PartKind::Opaque, sort: None }],
+                streams: Vec::new(),
+                bounds: Aabb::from_points([[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+            }
+        };
+        let place = |mesh: u32, tags: DrawableTags, pick: PickId| Instance {
+            mesh: MeshId(mesh),
+            transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+            lighting: InstanceLighting::None,
+            cubemap: None,
+            fade: FadeRange::default(),
+            cluster: None,
+            tags,
+            pick,
+        };
+        let scene = Scene {
+            meshes: [triangle(skinned_layout(), 0), triangle(skinned_layout(), 1), triangle(base_layout(), 2), triangle(base_layout(), 3)].map(|desc| MeshEntry { desc }).into(),
+            materials: vec![
+                MaterialEntry { passes: leaf_object.clone() },
+                MaterialEntry { passes: solid_object.clone() },
+                MaterialEntry { passes: Arc::clone(&level[0].passes) },
+                MaterialEntry { passes: Arc::clone(&level[1].passes) },
+            ],
+            instances: vec![
+                place(0, DrawableTags::OBJECT, PickId::object(0)),
+                place(1, DrawableTags::OBJECT, PickId::object(1)),
+                place(2, DrawableTags::INSTANCE, PickId::instance(0)),
+                place(3, DrawableTags::INSTANCE, PickId::instance(1)),
+            ],
+            ..Scene::default()
+        };
+        let mut rig = Halo3LightingRig::new(&scene, &Halo3LevelObjects::default(), &Default::default(), &Default::default(), &missing_source(), gate_targets());
+        assert_eq!((rig.stats.mirrored_instances, rig.stats.own_shadow_parts), (4, 2));
+        let mut level_scene = super::super::level_frame::Halo3Scene { scene, ..Default::default() };
+        level_scene.add_layer(rig.take_layer());
+        let scene = level_scene.scene;
+        // Each mirror's pass as the generate stage gathers it.
+        let mut cast: Vec<(PickId, bool)> = Vec::new();
+        for instance in scene.instances.iter().filter(|i| i.tags == SHADOW_CASTER) {
+            let mesh = &scene.meshes[instance.mesh.0 as usize].desc;
+            for part in &mesh.parts {
+                let material = &scene.materials[part.material.0 as usize];
+                let pass = material.passes.pass(SHADOW_GENERATE, crate::app::model_preview::next::stages::executor::vertex_kind(instance.tags)).expect("every mirror part answers the generate entry");
+                assert_eq!(pass.layout, mesh.layout_id(), "the mirror's layout is its pass's");
+                cast.push((instance.pick, pass.fragment.is_some()));
+            }
+        }
+        cast.sort_by_key(|(pick, _)| pick.0);
+        let mut expected = vec![(PickId::object(0), true), (PickId::object(1), false), (PickId::instance(0), true), (PickId::instance(1), false)];
+        expected.sort_by_key(|(pick, _)| pick.0);
+        assert_eq!(cast, expected, "the alpha-tested parts clip, the controls cast whole");
+    }
+
+    #[test]
+    fn halo3_alpha_tested_parts_cast_through_their_own_shadow_generate() {
+        alpha_tested_parts_cast_through_their_own_shadow_generate(
+            crate::core::game::GameId::Halo3,
+            "levels\\multi\\riverworld\\shaders\\riverworld_tree_leafa",
+            "objects\\vehicles\\warthog\\shaders\\exterior",
+        );
+    }
+
+    #[test]
+    fn odst_alpha_tested_parts_cast_through_their_own_shadow_generate() {
+        alpha_tested_parts_cast_through_their_own_shadow_generate(
+            crate::core::game::GameId::Halo3Odst,
+            "levels\\dlc\\bunkerworld\\shaders\\bunkerworld_treebranch",
+            "objects\\vehicles\\warthog\\shaders\\exterior",
+        );
+    }
+
+    /// What share of a grid of ground points under a quad caster at z = 1
+    /// (UVs 0..1 across it, lit from straight above) its shadow darkens,
+    /// with `material` on the quad: the rig's generate and apply stages
+    /// drawn on the GPU.
+    fn quad_shadow_coverage(material: Arc<dyn MaterialPasses>) -> f32 {
+        use super::super::materials::{SKINNED_STRIDE, skinned_layout};
+        let mut scene = scenes::ground_and_cube();
+        let h = 0.6f32;
+        let mut vertices = Vec::new();
+        for (x, y, u, v) in [(-h, -h, 0.0f32, 1.0f32), (h, -h, 1.0, 1.0), (h, h, 1.0, 0.0), (-h, h, 0.0, 0.0)] {
+            let mut vertex = vec![0u8; SKINNED_STRIDE as usize];
+            let floats: [(usize, &[f32]); 6] = [(0, &[x, y, 0.0]), (12, &[0.0, 0.0, 1.0]), (24, &[u, v]), (32, &[1.0, 0.0, 0.0]), (44, &[0.0, 1.0, 0.0]), (72, &[1.0, 0.0, 0.0, 0.0])];
+            for (at, values) in floats {
+                for (k, value) in values.iter().enumerate() {
+                    vertex[at + 4 * k..at + 4 * k + 4].copy_from_slice(&value.to_le_bytes());
+                }
+            }
+            vertices.extend(vertex);
+        }
+        scene.materials.push(MaterialEntry { passes: material });
+        scene.meshes[1].desc = MeshDesc {
+            layout: skinned_layout(),
+            vertices: Arc::from(vertices),
+            indices: Arc::from(vec![0u32, 1, 2, 0, 2, 3]),
+            parts: vec![MeshPart { index_start: 0, index_count: 6, material: MaterialId(1), kind: PartKind::Opaque, sort: None }],
+            streams: Vec::new(),
+            bounds: Aabb::from_points([[-h, -h, 0.0], [h, h, 0.0]]),
+        };
+        let objects = cube_object(100.0);
+        let mut rig = Halo3LightingRig::new(&scene, &objects, &Default::default(), &Default::default(), &missing_source(), gate_targets());
+        let mut level = super::super::level_frame::Halo3Scene { scene, ..Default::default() };
+        let base = level.scene.instances.len() as u32;
+        level.add_layer(rig.take_layer());
+        let view = gate_view();
+        let settings = ShadowSettings::default();
+        let caps = super::super::lights::LightCaps::default();
+        let frame = RigFrame { objects: &objects, lights: &Default::default(), view: &view, shadows: &settings, caps: &caps, flares: false };
+        let stages: Vec<StageDesc> = rig.frame_stages(base, &frame).into_iter().map(|(_, s)| s).collect();
+        assert_eq!(stages.len(), 2, "one caster: generate and apply");
+        let shot = shoot(&level.scene, &gate_frame(&rig, stages), &view);
+        assert!(shot.stats.errors.is_empty(), "{:?}", shot.stats.errors);
+        println!("quad shadow: {} draws, {} layout mismatches, {} missing textures", shot.stats.draws, shot.stats.layout_mismatches, shot.stats.missing_textures);
+        assert_eq!(shot.stats.layout_mismatches, 0, "every mirror part draws");
+        let open = red_at(&shot, &view, [1.5, -0.3, 0.0]);
+        assert!(open > 0.1, "the open ground is drawn");
+        let steps = 9;
+        let mut dark = 0;
+        for i in 0..steps {
+            for j in 0..steps {
+                let at = |k: usize| -0.5 + k as f32 / (steps - 1) as f32;
+                if red_at(&shot, &view, [at(i), at(j), 0.0]) < 0.5 * open {
+                    dark += 1;
+                }
+            }
+        }
+        dark as f32 / (steps * steps) as f32
+    }
+
+    /// On the GPU: a leaf quad's shadow (`leaf`, alpha-tested, through its
+    /// own `shadow_generate`) has holes where the leaf texture's alpha cuts
+    /// the quad, while some of it still shadows. Control: the same quad
+    /// with `solid` (alpha test off, the shared depth-only caster) shadows
+    /// the whole grid.
+    fn an_alpha_tested_quads_shadow_is_clipped(game: crate::core::game::GameId, name: &str, leaf: &str, solid: &str) {
+        let Some(_gpu) = crate::app::model_preview::next::harness::device::gpu_for(name) else { return };
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(game) else {
+            eprintln!("no {game:?} kit, skipped");
+            return;
+        };
+        let mut kit = KitObjects::new(&source);
+        let leaf = kit.material(leaf, (*b"rmfl", "shader_foliage"));
+        let solid = kit.material(solid, (*b"rmsh", "shader"));
+        let clipped = quad_shadow_coverage(leaf);
+        let whole = quad_shadow_coverage(solid);
+        println!("{name}: quad shadow coverage: leaf {clipped}, solid {whole}");
+        assert!(whole > 0.99, "control: the solid quad shadows the whole grid");
+        assert!(clipped > 0.0 && clipped < whole - 0.05, "the leaf's shadow is cut out by its alpha test");
+    }
+
+    #[test]
+    fn halo3_an_alpha_tested_quads_shadow_is_clipped_and_a_solid_ones_is_whole() {
+        an_alpha_tested_quads_shadow_is_clipped(
+            crate::core::game::GameId::Halo3,
+            "halo3_an_alpha_tested_quads_shadow_is_clipped_and_a_solid_ones_is_whole",
+            "levels\\multi\\riverworld\\shaders\\riverworld_tree_leafa",
+            "objects\\vehicles\\warthog\\shaders\\exterior",
+        );
+    }
+
+    #[test]
+    fn odst_an_alpha_tested_quads_shadow_is_clipped_and_a_solid_ones_is_whole() {
+        an_alpha_tested_quads_shadow_is_clipped(
+            crate::core::game::GameId::Halo3Odst,
+            "odst_an_alpha_tested_quads_shadow_is_clipped_and_a_solid_ones_is_whole",
+            "levels\\dlc\\bunkerworld\\shaders\\bunkerworld_treebranch",
+            "objects\\vehicles\\warthog\\shaders\\exterior",
+        );
+    }
+
+    /// Object materials from a kit, as the level's object builder makes them.
+    struct KitObjects {
+        reader: crate::app::model_preview::load::TagReader,
+        caches: crate::app::model_preview::materials::ResolveCaches,
+        shaders: super::super::shaders::Halo3Shaders,
+    }
+
+    impl KitObjects {
+        fn new(source: &crate::core::source::TagSource) -> Self {
+            Self {
+                reader: crate::app::model_preview::load::TagReader::new(source),
+                caches: crate::app::model_preview::materials::resolve_caches(source),
+                shaders: super::super::shaders::Halo3Shaders::new(source),
+            }
+        }
+
+        fn material(&mut self, path: &str, group: ([u8; 4], &str)) -> Arc<super::super::materials::Halo3Material> {
+            self.material_with(path, group, super::super::materials::Halo3MaterialExtras::default())
+        }
+
+        fn material_with(&mut self, path: &str, (group, extension): ([u8; 4], &str), extras: super::super::materials::Halo3MaterialExtras) -> Arc<super::super::materials::Halo3Material> {
+            use crate::app::model_preview::data::RenderModelPreviewMaterial;
+            use crate::app::model_preview::next::camera::projection::DepthConvention;
+            use super::super::materials::Halo3Material;
+            let wanted = RenderModelPreviewMaterial { shader_path: path.to_owned(), shader_group: u32::from_be_bytes(group), ..Default::default() };
+            let resolved = crate::app::model_preview::materials::resolve_model_textures_with(&self.reader, &mut self.caches, &[wanted]).remove(0);
+            let gen3 = resolved.gen3.unwrap_or_else(|| panic!("{path}: {:?}", resolved.error));
+            let tag = self.reader.load(path, extension, group).unwrap_or_else(|e| panic!("{path}: {e}"));
+            let method = blam_tags::render_method::RenderMethod::from_tag(&tag).unwrap_or_else(|e| panic!("{path}: {e:?}"));
+            Arc::new(Halo3Material::new_with(&mut self.shaders, &method, gen3, DepthConvention::Direct, false, extras).unwrap_or_else(|e| panic!("{path}: {e}")))
+        }
+    }
+
+    /// The object view's self shadow casts as the object's shadow generate
+    /// does (entry 10): with the kit, the leaf method (alpha-tested) built
+    /// with the self shadow casts through its own `shadow_generate`, its
+    /// pixel stage discarding, its vertex stage laying the self shadow map's
+    /// depth (GL's window depth plus the caster's bias); the control, the
+    /// warthog's `exterior` (alpha test off), keeps the depth-only caster
+    /// (no pixel stage).
+    fn the_self_shadow_casts_through_the_own_shadow_generate(game: crate::core::game::GameId, leaf: &str) {
+        use super::super::materials::Halo3MaterialExtras;
+        use super::super::self_shadow::SELF_SHADOW_GENERATE;
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(game) else {
+            eprintln!("no {game:?} kit, skipped");
+            return;
+        };
+        let mut kit = KitObjects::new(&source);
+        let extras = Halo3MaterialExtras { self_shadow: true, ..Halo3MaterialExtras::default() };
+        let leaf = kit.material_with(leaf, (*b"rmfl", "shader_foliage"), extras);
+        let solid = kit.material_with("objects\\vehicles\\warthog\\shaders\\exterior", (*b"rmsh", "shader"), extras);
+        assert!(leaf.casts_own_self_shadow(), "{:?}", leaf.skipped());
+        let pass = leaf.pass(SELF_SHADOW_GENERATE, VertexKind::Skinned).expect("the leaf's self shadow caster");
+        let fragment = pass.fragment.and_then(|id| leaf.stage(id)).expect("a pixel stage");
+        let StageSource::Glsl { source: text, .. } = &fragment.source else { panic!("translated GLSL") };
+        assert!(text.contains("discard"), "the caster alpha-tests");
+        let vertex = leaf.stage(pass.vertex).expect("the vertex stage");
+        let StageSource::Glsl { source: text, .. } = &vertex.source else { panic!("translated GLSL") };
+        assert!(text.contains("gl_Position.z = gl_Position.z * 0.5 + gl_Position.w * (0.003 + 0.5);"), "the self shadow map's depth");
+        assert!(solid.casts_self_shadow() && !solid.casts_own_self_shadow());
+        let pass = solid.pass(SELF_SHADOW_GENERATE, VertexKind::Skinned).expect("control: the depth-only caster");
+        assert!(pass.fragment.is_none(), "control: no pixel stage");
+    }
+
+    #[test]
+    fn halo3_the_self_shadow_casts_through_the_own_shadow_generate() {
+        the_self_shadow_casts_through_the_own_shadow_generate(crate::core::game::GameId::Halo3, "levels\\multi\\riverworld\\shaders\\riverworld_tree_leafa");
+    }
+
+    #[test]
+    fn odst_the_self_shadow_casts_through_the_own_shadow_generate() {
+        the_self_shadow_casts_through_the_own_shadow_generate(crate::core::game::GameId::Halo3Odst, "levels\\dlc\\bunkerworld\\shaders\\bunkerworld_treebranch");
     }
 }

@@ -41,7 +41,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::level_frame::is_bloom_stage;
 use super::lights::screen_triangle;
-use super::materials::CAMO;
 use super::object_frame::ReachObjectScene;
 use super::object_screen_shaders::ReachScreenShaders;
 use super::object_sprites::{position, put_target};
@@ -205,11 +204,6 @@ pub struct ReachObjectPost {
     pub notes: Vec<String>,
 }
 
-/// The size [`ReachObjectPost::bake`] gives the screen shaders' globals
-/// when its caller names none (the host passes its own through
-/// [`ReachObjectPost::bake_at`]).
-pub const UNSIZED_BAKE: [u32; 2] = [1920, 1080];
-
 impl ReachObjectPost {
     /// The post stages for `frame`'s object in `built`: the blur where it
     /// has screen effects, the camo's bloom source when `camo_bloom` (the
@@ -253,11 +247,6 @@ impl ReachObjectPost {
         self.screen_shaders = shaders;
     }
 
-    /// [`Self::bake_at`] at [`UNSIZED_BAKE`].
-    pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame) {
-        self.bake_at(frame, UNSIZED_BAKE);
-    }
-
     /// `frame`'s screen settings sampled (the GL frame's
     /// `gen3_screen_settings`, with onsets of its own), the blur set from
     /// them and the screen shaders placed for their list (globals at
@@ -295,6 +284,7 @@ impl ReachObjectPost {
     /// The frame-end screen shaders the last bake's settings carry that no
     /// screen shader material drew (all of them without
     /// [`Self::set_screen_shaders`]).
+    #[cfg(test)]
     pub fn frame_end_shaders(&self) -> usize {
         *self.frame_end.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -551,7 +541,7 @@ mod gate {
     use crate::app::model_preview::next::games::reach::shaders::ReachShaders;
     use crate::app::model_preview::next::gpu::Gpu;
     use crate::app::model_preview::next::harness::device;
-    use crate::app::model_preview::next::harness::gl_oracle::gl_pictures;
+    use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
     use crate::app::model_preview::next::stages::FrameStats;
     use crate::core::game::GameId;
     use crate::core::source::TagSource;
@@ -719,7 +709,6 @@ mod gate {
         let mut gated = 0usize;
         for (model, kind) in cases {
             let shot = shot(model, kind);
-            let gl = gl_pictures(&source, &[(shot.clone(), options.clone())]).remove(0);
             let frame = shot_frame(&source, &shot, options).frame;
             let (on, stats, notes) = match ours(&source, gpu, &frame, switches, with, false) {
                 Ok(drawn) => drawn,
@@ -728,6 +717,7 @@ mod gate {
                     continue;
                 }
             };
+            let gl = golden_pixels(name, &shot, options, &on);
             let Ok((off, _, _)) = ours(&source, gpu, &frame, switches, without, false) else { continue };
             let Ok((turned, _, _)) = ours(&source, gpu, &frame, switches, with, true) else { continue };
             let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
@@ -781,8 +771,6 @@ mod gate {
         let mut gated = 0usize;
         for (model, kind) in cases {
             let shot = shot(model, kind);
-            let pictures = gl_pictures(&source, &[(shot.clone(), on_options.clone()), (shot.clone(), off_options.clone())]);
-            let (gl_on, gl_off) = (&pictures[0], &pictures[1]);
             let frame = shot_frame(&source, &shot, &on_options).frame;
             let frame_off = shot_frame(&source, &shot, &off_options).frame;
             let (with, stats, notes) = match ours(&source, gpu, &frame, camo, Post::Plain, false) {
@@ -794,6 +782,8 @@ mod gate {
             };
             let Ok((without, _, _)) = ours(&source, gpu, &frame, camo, Post::Without, false) else { continue };
             let Ok((uncamo, _, _)) = ours(&source, gpu, &frame_off, plain, Post::Plain, false) else { continue };
+            let (golden_on, golden_off) = (golden_pixels("reach_object_camo_bloom_source", &shot, &on_options, &with), golden_pixels("reach_object_camo_bloom_source", &shot, &off_options, &uncamo));
+            let (gl_on, gl_off) = (&golden_on, &golden_off);
             let Ok((uncamo_turned, _, _)) = ours(&source, gpu, &frame_off, plain, Post::Plain, true) else { continue };
             let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
             let drawn = drawn_match_over(gl_on, &with, gl_off, background);

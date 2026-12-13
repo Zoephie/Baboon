@@ -95,6 +95,7 @@ pub const DECORATOR_VERTEX_BYTES: u32 = 56;
 /// `uint4 instance_position_int : TEXCOORD1` (as four floats of the
 /// words' values; module docs), quaternion `TEXCOORD2` and colour
 /// `TEXCOORD3`.
+#[cfg(test)]
 pub fn decorator_layout() -> VertexLayout {
     decorator_layout_for(false)
 }
@@ -393,8 +394,37 @@ pub fn halo3_decorators_layer(
     Layer::from_output("halo3 decorators", scene, decorators.output, stages)
 }
 
+/// `render_decorators`' sun before any cluster binds one, `(direction,
+/// colour)`: (0, 0, 1), white (halo3.dll `xmmword_180847B30` / `B50`;
+/// atlas_tag_test `0x141488EB0` / `EE0`, written at the top of each
+/// frame's decorators).
+pub const FRAME_START_SUN: ([f32; 3], [f32; 3]) = ([0.0, 0.0, 1.0], [1.0; 3]);
+
+/// `get_sun_constants_from_sky`'s sun for a sky index that names no sky
+/// with `sky lights` (out of range, no scenery, model or render model, or
+/// an empty block), `(direction, colour)`: white, (0, 0, −1) (halo3.dll
+/// `get_sun_constants_from_sky`; atlas_tag_test `0x140655450`).
+pub const NO_SKY_LIGHT_SUN: ([f32; 3], [f32; 3]) = ([0.0, 0.0, -1.0], [1.0; 3]);
+
+/// The decorators' sun for a cluster, `(direction, colour)`, as
+/// `render_decorators` binds it (halo3.dll `0x18027F8B4`, atlas_tag_test
+/// `0x14093F690`): `sky` is the cluster's zone-set visible sky index
+/// (`scenario_zone_set_structure_bsp_cluster_visible_sky_index_get`,
+/// atlas_tag_test `0x1404EB300`: the zone set's `visible sky indices`),
+/// `skies` each scenario sky's light ([`super::sky::sky_lights`], its sun
+/// stored `(intensity, direction)`). The sky's last `sky lights` element
+/// gives the direction and `intensity × solid angle × 0.2` the colour;
+/// a sky without one [`NO_SKY_LIGHT_SUN`]. `None` for a cluster with no
+/// visible sky (−1): the game binds nothing there, keeping the sun last
+/// bound (the caller takes [`FRAME_START_SUN`]).
+pub fn decorator_sun(sky: Option<i16>, skies: &[super::sky::SkyLight]) -> Option<([f32; 3], [f32; 3])> {
+    let sky = usize::try_from(sky?).ok()?;
+    Some(skies.get(sky).and_then(|s| s.sun).map_or(NO_SKY_LIGHT_SUN, |(intensity, direction)| (direction, intensity)))
+}
+
 /// Add every active BSP's decorator groups to `scene`. `sun` gives a
-/// cluster's sun direction and colour (its sky's), where it has one.
+/// cluster's sun direction and colour ([`decorator_sun`]), `None` where
+/// the cluster binds none ([`FRAME_START_SUN`] is drawn).
 #[allow(clippy::too_many_arguments)]
 pub fn halo3_decorators(
     scene: &mut Scene,
@@ -471,7 +501,7 @@ pub fn halo3_decorators(
                 material.lod = Some((definition.start_fade * k, definition.end_fade * k));
                 let material = Arc::new(material);
                 let n = model.geometry.subpart_indices.first().map_or(0, Vec::len) as f32;
-                let sun = sun(*bsp_index, cluster as u16).unwrap_or(([0.0, 0.0, 1.0], [0.0; 3]));
+                let sun = sun(*bsp_index, cluster as u16).unwrap_or(FRAME_START_SUN);
                 let values = group_constants(group, n, model, sun);
                 let values: Vec<(&str, &[f32])> = values.iter().map(|(name, value)| (*name, value.as_slice())).collect();
                 material.set_values(&values);
@@ -542,6 +572,7 @@ mod tests {
             node_weights: [0.0; 4],
             lightmap_texcoord: RealPoint2d::default(),
             vert_color: RealVector3d::default(),
+            texcoord1: blam_tags::math::RealPoint2d::ZERO,
         };
         // Mesh 0: one triangle; mesh 1: two.
         DecoratorSubpartGeometry { vertices: vec![v(0.0, 0.0), v(1.0, 0.0), v(0.0, 1.0), v(1.0, 1.0)], subpart_indices: vec![vec![0, 1, 2], vec![0, 1, 2, 2, 1, 3]] }
@@ -860,5 +891,184 @@ mod tests {
     fn odst_decorators_sway_in_the_levels_wind() {
         use crate::app::model_preview::next::games::halo4::decorators::{WindRule, wind_moves_decorators};
         let _ = wind_moves_decorators(crate::core::game::GameId::Halo3Odst, "levels\\atlas\\h100\\h100", WindRule::Halo3);
+    }
+
+    /// sc110 at the user's camera (zone set Initial, BSP sc110_000 cluster
+    /// 6, eye (-26.75, -693.50, 7.73)): violet pixels (hue 248°–310°,
+    /// saturation above 0.25), as a fraction of the picture.
+    #[cfg(target_os = "macos")]
+    fn sc110_violet_fraction(gpu: &crate::app::model_preview::next::gpu::Gpu, sun_as_stored: bool) -> f32 {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::gpu::SceneTargets;
+        use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
+        use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame, visible_level_layered};
+        use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, draw_until_ready, scene_at};
+        use crate::app::model_preview::next::level::halo3_compose::DECORATOR_SUN_AS_STORED;
+        use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
+        use crate::core::game::GameId;
+        const SIZE: [u32; 2] = [1480, 940];
+        DECORATOR_SUN_AS_STORED.set(sun_as_stored);
+        let loaded = load_level(LevelRequest {
+            tags_root: crate::core::test_kits::kit_tags(GameId::Halo3Odst),
+            game: GameId::Halo3Odst,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: "levels\\atlas\\sc110\\sc110".to_owned(),
+            document: None,
+            selection: None,
+        });
+        DECORATOR_SUN_AS_STORED.set(false);
+        let loaded = loaded.expect("sc110 loads");
+        let mut camera = loaded.start_camera();
+        (camera.position.x, camera.position.y, camera.position.z, camera.yaw, camera.pitch) = (-26.75, -693.50, 7.73, -2.66, -0.5);
+        let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
+        let visible = visible_level_layered(&loaded.level, &loaded.scene, &camera, SIZE, false, &mut walk, LevelLayers::ALL_ON);
+        advance_level(&loaded.scene, &camera, SIZE, LevelMoment::still(0.0));
+        let timed = scene_at(&loaded.scene.scene, 0.0);
+        let frame = layered_frame(&loaded.scene, DebugColour::Game, LevelLayers::ALL_ON);
+        let view = camera.view(SIZE);
+        let targets = SceneTargets::new(gpu, SIZE);
+        let mut caches = ResourceCaches::new(gpu, Budget::default());
+        // The auto exposure settled, as the app's unchanging view converges.
+        if let Some(halo3) = &loaded.scene.halo3 {
+            let _ = halo3.state.settle_exposure(|_| {
+                draw_until_ready(gpu, &frame, &timed, &visible.visible, &mut caches, &view, &targets);
+                crate::app::model_preview::next::games::halo3::exposure::read_exposure(gpu, &mut caches, &frame, SIZE)
+            });
+        }
+        let frame = layered_frame(&loaded.scene, DebugColour::Game, LevelLayers::ALL_ON);
+        let stats = draw_until_ready(gpu, &frame, &timed, &visible.visible, &mut caches, &view, &targets);
+        assert_eq!(stats.draws_waiting, 0, "sc110: every draw ready");
+        let pixels = read_back_rgba8(gpu, &targets.ldr);
+        let violet = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| {
+                let [r, g, b] = [p[0], p[1], p[2]].map(|c| f32::from(c) / 255.0);
+                let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+                if max <= 0.0 || (max - min) / max <= 0.25 || max != b {
+                    return false;
+                }
+                // Hue with blue the largest: 240° + 60°·(r − g)/(max − min).
+                let hue = 240.0 + 60.0 * (r - g) / (max - min);
+                (248.0..=310.0).contains(&hue)
+            })
+            .count();
+        violet as f32 / (SIZE[0] * SIZE[1]) as f32
+    }
+
+    /// ODST-PURPLE: the user's sc110 view, where the decorators lit by the
+    /// sun (`still + sun light only`: the tire, the kelp, the shrine rocks)
+    /// drew deep violet. The level compose gave the decorators the sky's sun
+    /// as `(intensity, direction)` where they take `(direction, colour)`
+    /// (`render_decorators`, atlas_tag_test `0x140655450`), so the sun's
+    /// direction, (−0.39, −0.59, 0.71) on sc110, became its colour. Fixed,
+    /// almost nothing in the view is violet (the sand, rocks, water and
+    /// decorators are warm). The control is the same view with the sun given
+    /// as stored: the violet decorators come back.
+    /// A cluster whose visible sky has no `sky lights` gets the game's
+    /// white sun straight down (`get_sun_constants_from_sky`'s defaults),
+    /// as does a sky index past the scenario's skies; a cluster with no
+    /// visible sky binds none (the frame's starting sun is drawn). The
+    /// control: a sky with a light gives that light, so the check tells a
+    /// lit sky from an unlit one; and the old fallback (direction (0, 0, 1),
+    /// colour 0) is not the game's.
+    #[test]
+    fn a_sky_without_lights_gives_the_games_white_sun_straight_down() {
+        use super::super::sky::SkyLight;
+        let lit = SkyLight { probe: None, sun: Some(([0.5, 0.4, 0.3], [0.3, 0.4, 0.866])) };
+        let skies = [SkyLight::default(), lit];
+        assert_eq!(decorator_sun(Some(0), &skies), Some(([0.0, 0.0, -1.0], [1.0; 3])), "an unlit sky: white, straight down");
+        assert_eq!(decorator_sun(Some(7), &skies), Some(NO_SKY_LIGHT_SUN), "a sky index past the scenario's skies");
+        assert_eq!(decorator_sun(None, &skies), None, "no visible sky binds nothing");
+        assert_eq!(decorator_sun(Some(-1), &skies), None, "a visible sky index of -1 binds nothing");
+        assert_eq!(FRAME_START_SUN, ([0.0, 0.0, 1.0], [1.0; 3]));
+        // Controls.
+        assert_eq!(decorator_sun(Some(1), &skies), Some(([0.3, 0.4, 0.866], [0.5, 0.4, 0.3])), "control: a lit sky gives its own light, (direction, colour)");
+        assert_ne!(NO_SKY_LIGHT_SUN, ([0.0, 0.0, 1.0], [0.0; 3]), "control: the old fallback is not the game's");
+    }
+
+    /// The sun follows the cluster's zone-set visible sky, not its BSP's
+    /// `default sky`: on a level whose clusters see different skies, each
+    /// cluster's sun is its own sky's. The control: the BSP default's sun,
+    /// what was bound before, differs for those clusters.
+    #[test]
+    fn the_decorator_sun_follows_the_clusters_visible_sky() {
+        use super::super::sky::SkyLight;
+        let a = SkyLight { probe: None, sun: Some(([1.0, 0.9, 0.8], [0.0, 0.6, 0.8])) };
+        let b = SkyLight { probe: None, sun: Some(([0.2, 0.3, 0.9], [0.6, 0.0, 0.8])) };
+        let skies = [a, b];
+        // A BSP whose default sky is 0 with a cluster that sees sky 1.
+        let (default_sky, visible_sky) = (0i16, 1i16);
+        let picked = decorator_sun(Some(visible_sky), &skies).expect("a lit sky");
+        assert_eq!(picked, ([0.6, 0.0, 0.8], [0.2, 0.3, 0.9]), "the cluster's own sky");
+        let by_default = decorator_sun(Some(default_sky), &skies).expect("a lit sky");
+        assert_ne!(picked, by_default, "control: the BSP default's sun differs");
+    }
+
+    /// The level compose takes each cluster's visible sky from the zone
+    /// set (`PortalGraph::visible_sky`): on sc110, the clusters' visible
+    /// skies are the zone set's, and where one differs from its BSP's
+    /// default sky the sun follows the cluster's. Prints the clusters that
+    /// differ; the control is a cluster whose visible sky is its BSP's
+    /// default, where both agree.
+    #[test]
+    fn sc110_clusters_take_their_visible_skys_sun() {
+        use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
+        use crate::core::game::GameId;
+        use blam_sim::structures::structure_bsp_constants::ClusterReference;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3Odst);
+        let scenario = tags.join("levels/atlas/sc110/sc110.scenario");
+        if !scenario.is_file() {
+            crate::core::test_kits::skip_missing_kit_file("halo3odst_mcc", &scenario);
+            return;
+        }
+        let loaded = load_level(LevelRequest {
+            tags_root: tags,
+            game: GameId::Halo3Odst,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: "levels\\atlas\\sc110\\sc110".to_owned(),
+            document: None,
+            selection: None,
+        })
+        .expect("sc110 loads");
+        let skies = &loaded.scene.halo3.as_ref().expect("a Halo 3 family level").state.skies;
+        let (mut same, mut differ) = (0usize, 0usize);
+        for bsp in &loaded.level.bsps {
+            let default_sky = loaded.level.scenario.bsps.get(usize::from(bsp.index)).and_then(|b| b.default_sky).map(|s| s as i16);
+            for cluster in 0..bsp.structure.clusters.len() as u16 {
+                let visible = loaded.level.portals.visible_sky(ClusterReference { bsp: bsp.index, cluster });
+                let sun = decorator_sun(visible, skies);
+                if visible.is_some_and(|v| v >= 0) {
+                    assert!(sun.is_some(), "bsp {} cluster {cluster}: a visible sky binds a sun", bsp.index);
+                }
+                if visible == default_sky {
+                    same += 1;
+                    assert_eq!(sun, decorator_sun(default_sky, skies), "control: where the visible sky is the default, both agree");
+                } else {
+                    differ += 1;
+                    println!("bsp {} cluster {cluster}: visible sky {visible:?}, BSP default {default_sky:?}", bsp.index);
+                }
+            }
+        }
+        println!("sc110: {same} clusters see their BSP's default sky, {differ} another");
+        assert!(same > 0, "sc110 has clusters to check");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn odst_sc110_sun_decorators_are_not_violet() {
+        let tags = crate::core::test_kits::kit_tags(crate::core::game::GameId::Halo3Odst);
+        let scenario = tags.join("levels/atlas/sc110/sc110.scenario");
+        if !scenario.is_file() {
+            crate::core::test_kits::skip_missing_kit_file("halo3odst_mcc", &scenario);
+            return;
+        }
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("odst_sc110_sun_decorators_are_not_violet") else { return };
+        let fixed = sc110_violet_fraction(gpu, false);
+        let control = sc110_violet_fraction(gpu, true);
+        println!("sc110 violet pixels: fixed {:.4}%, control (the sun as stored) {:.4}%", fixed * 100.0, control * 100.0);
+        assert!(control > 0.02, "control: with the sun's direction as its colour the decorators draw violet ({:.4}% of the view)", control * 100.0);
+        assert!(fixed < 0.002, "violet decorators at the user's sc110 view: {:.4}% of the view", fixed * 100.0);
     }
 }

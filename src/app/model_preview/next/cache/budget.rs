@@ -20,6 +20,7 @@ pub struct Budget {
 
 impl Budget {
     /// No limit.
+    #[cfg(test)]
     pub const UNLIMITED: Budget = Budget { limit_bytes: u64::MAX };
 }
 
@@ -79,6 +80,7 @@ impl Owners {
     }
 
     /// Whether `owner` uses it.
+    #[cfg(test)]
     pub fn has(&self, owner: u64) -> bool {
         self.tabs.contains(&owner)
     }
@@ -116,10 +118,6 @@ impl<K: Eq + Hash + Clone, V> LruStore<K, V> {
         self.frame += 1;
     }
 
-    pub fn frame(&self) -> u64 {
-        self.frame
-    }
-
     /// Note what is got or inserted from now on as `owner`'s (`None`: as
     /// no tab's, kept).
     pub fn set_owner(&mut self, owner: Option<u64>) {
@@ -143,6 +141,7 @@ impl<K: Eq + Hash + Clone, V> LruStore<K, V> {
         }
     }
 
+    #[cfg(test)]
     pub fn contains(&self, key: &K) -> bool {
         self.entries.contains_key(key)
     }
@@ -182,17 +181,20 @@ impl<K: Eq + Hash + Clone, V> LruStore<K, V> {
     }
 
     /// Entries `owner` uses.
+    #[cfg(test)]
     pub fn owned_by(&self, owner: u64) -> usize {
         self.entries.values().filter(|entry| entry.owners.has(owner)).count()
     }
 
     /// Keep `key` however long it goes unused, until unpinned.
+    #[cfg(test)]
     pub fn pin(&mut self, key: &K) {
         if let Some(entry) = self.entries.get_mut(key) {
             entry.pinned += 1;
         }
     }
 
+    #[cfg(test)]
     pub fn unpin(&mut self, key: &K) {
         if let Some(entry) = self.entries.get_mut(key) {
             entry.pinned = entry.pinned.saturating_sub(1);
@@ -204,10 +206,12 @@ impl<K: Eq + Hash + Clone, V> LruStore<K, V> {
         self.bytes
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -232,6 +236,7 @@ impl<K: Eq + Hash + Clone, V> LruStore<K, V> {
 
     /// Evict least recently used unreferenced entries until at most
     /// `limit` bytes are held or none is left to evict; how many went.
+    #[cfg(test)]
     pub fn trim(&mut self, limit: u64) -> u64 {
         let mut evicted = 0;
         while self.bytes > limit {
@@ -333,6 +338,7 @@ impl ResourceCaches {
 
     /// How many entries each cache holds, for a test to compare against a
     /// baseline.
+    #[cfg(test)]
     pub fn sizes(&self) -> CacheSizes {
         CacheSizes {
             textures: self.textures.store.len(),
@@ -357,6 +363,7 @@ pub struct Released {
 
 /// Entries held by each cache ([`ResourceCaches::sizes`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg(test)]
 pub struct CacheSizes {
     pub textures: usize,
     pub failed_textures: usize,

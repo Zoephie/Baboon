@@ -22,7 +22,7 @@ use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotFrame, ShotO
 use crate::app::model_preview::next::gpu::Gpu;
 use crate::app::model_preview::next::harness::device;
 use crate::app::model_preview::next::harness::object_shot::shoot_object;
-use crate::app::model_preview::renderer::preview_background;
+use crate::app::model_preview::common::grid::preview_background;
 use crate::app::model_preview::state::{ModelPreviewBackground, ModelPreviewState, ModelShading};
 use crate::core::game::GameId;
 use crate::core::source::TagSource;
@@ -35,7 +35,8 @@ const MIN_CHANGED: usize = 200;
 const TIME: f32 = 1.5;
 
 /// One toggle on one model: the menu's label, the model, whether it loads
-/// with Game Shaders, the fit's scale (`None`: the panel's), and the flip.
+/// with Game Shaders, the fit's scale (`None`: the panel's), what is set
+/// before either picture (`None`: nothing), and the flip.
 struct Case {
     toggle: &'static str,
     game: GameId,
@@ -43,6 +44,7 @@ struct Case {
     kind: &'static str,
     shaders: bool,
     scale: Option<f32>,
+    setup: Option<fn(&mut ModelPreviewState)>,
     flip: fn(&mut ModelPreviewState),
 }
 
@@ -50,7 +52,7 @@ const H3_CHIEF: &str = "objects\\characters\\masterchief\\masterchief";
 const H2_CHIEF: &str = "objects\\characters\\masterchief\\masterchief";
 
 const fn case(toggle: &'static str, game: GameId, model: &'static str, kind: &'static str, shaders: bool, flip: fn(&mut ModelPreviewState)) -> Case {
-    Case { toggle, game, model, kind, shaders, scale: None, flip }
+    Case { toggle, game, model, kind, shaders, scale: None, setup: None, flip }
 }
 
 /// Every toggle the renderer draws, with a model it shows on.
@@ -66,11 +68,16 @@ const CASES: &[Case] = &[
         let on = state.wireframe_overlay();
         state.set_wireframe_overlay(!on);
     }),
-    // Inside the model, where every face it shows is a back face: the
-    // shader scales the model by the zoom about a fixed eye 1.9 radii out
-    // (`PreviewCamera::eye_distance`), so at 20 times the eye is a tenth of
-    // a radius from the middle.
-    Case { scale: Some(20.0), ..case("Render Backfaces", GameId::Halo3, H3_CHIEF, "biped", false, |state| state.show_backfaces = !state.show_backfaces) },
+    // On the wireframe shading, which has no fill to hide the far side:
+    // its edges (back faces, from here) draw only with Render Backfaces on.
+    // (Zoomed 20 times into the Chief, as the GL gate shot it, the eye sits
+    // between the legs and sees no back face either way.)
+    Case {
+        setup: Some(|state| {
+            state.set_shading(ModelShading::Wireframe);
+        }),
+        ..case("Render Backfaces", GameId::Halo3, H3_CHIEF, "biped", false, |state| state.show_backfaces = !state.show_backfaces)
+    },
     // Game Shaders' own options, each on a game it applies to.
     case("Default Lights", GameId::Halo2, H2_CHIEF, "biped", true, |state| state.default_lights = !state.default_lights),
     case("PRT", GameId::Halo3, H3_CHIEF, "biped", true, |state| state.prt = !state.prt),
@@ -123,12 +130,22 @@ fn every_view_toggle_changes_the_wgpu_picture() {
         let shot = Shot { model: case.model.to_owned(), shaders: case.shaders, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(case.kind.to_owned()) };
         let options = ShotOptions { scale: case.scale, time: TIME, ..ShotOptions::new(case.game) };
         let mut loaded = shot_frame(&source, &shot, &options);
+        if let Some(setup) = case.setup {
+            setup(&mut loaded.state);
+        }
         let before = shoot(gpu, &source, &loaded, &loaded.state);
         let again = shoot(gpu, &source, &loaded, &loaded.state);
         (case.flip)(&mut loaded.state);
         let after = shoot(gpu, &source, &loaded, &loaded.state);
         let (noise, toggled) = (changed(&before, &again), changed(&before, &after));
         eprintln!("{} ({:?} {}): {toggled} pixels changed; {noise} drawn again", case.toggle, case.game, case.model);
+        // `BABOON_APP_SHOTS` keeps each case's two pictures, to look at.
+        if let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") {
+            let stem: String = case.toggle.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+            let dir = std::path::Path::new(&dir).join("view_menu_gate");
+            crate::app::model_preview::harness::shot::save_shot_png(&dir.join(format!("{stem}_before.png")), &before);
+            crate::app::model_preview::harness::shot::save_shot_png(&dir.join(format!("{stem}_after.png")), &after);
+        }
         if noise != 0 {
             failures.push(format!("{}: the same state drew {noise} pixels differently: the comparison is noise", case.toggle));
         }

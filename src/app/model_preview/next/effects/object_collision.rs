@@ -56,8 +56,7 @@ impl ObjectKinds {
     pub const BIPEDS: Self = Self::of(ObjectType::Biped);
     pub const VEHICLES: Self = Self::of(ObjectType::Vehicle);
     pub const SCENERY: Self = Self::of(ObjectType::Scenery);
-    pub const MACHINES: Self = Self::of(ObjectType::Machine);
-    pub const CONTROLS: Self = Self::of(ObjectType::Control);
+    #[cfg(test)]
     pub const CRATES: Self = Self::of(ObjectType::Crate);
 
     /// The bit of `kind`.
@@ -179,6 +178,7 @@ impl ObjectCollision {
         self.placed.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.placed.is_empty()
     }

@@ -138,6 +138,8 @@ pub(in crate::app::model_preview) struct OpenEffect<'a> {
     /// Its game's scrubber deletes `disabled for debugging` events
     /// (`super::times::effect_events`).
     pub(in crate::app::model_preview) scrubbed: bool,
+    /// Its game's scrubber moves a part with no location ([`part_location`]).
+    pub(in crate::app::model_preview) relocates: bool,
 }
 
 impl<'a> OpenEffect<'a> {
@@ -150,6 +152,30 @@ impl<'a> OpenEffect<'a> {
     pub(in crate::app::model_preview) fn location(&self, element: TagStruct<'_>, field: &str) -> Option<TagStruct<'a>> {
         let at = usize::try_from(element.read_block_index(field)).ok()?;
         self.locations.get(at).copied()
+    }
+}
+
+/// The marker name Reach's scrubber gives a part whose location is missing or
+/// blank: it moves the part to the effect's first location named `up`
+/// (string id 237), adding one where there is none (MCC tool.exe
+/// `scrub_event_parts` 0x140DD62C0).
+pub(in crate::app::model_preview) const RELOCATED_PART_MARKER: &str = "up";
+
+/// Where a part's `location` puts it, as its game's postprocess leaves it:
+/// `Ok` its location; `Err(())` Reach's scrubber (`relocates`) moved it to
+/// [`RELOCATED_PART_MARKER`]; none where the location is missing and the
+/// part is not moved (Halo 3's `effect_validate_event_parts`, MCC tool.exe
+/// 0x140A82B20, deletes it).
+pub(in crate::app::model_preview) fn part_location<'a>(
+    locations: &[TagStruct<'a>],
+    part: TagStruct<'_>,
+    relocates: bool,
+) -> Option<Result<TagStruct<'a>, ()>> {
+    let location = usize::try_from(part.read_block_index("location")).ok().and_then(|at| locations.get(at).copied());
+    match location {
+        Some(location) if !(relocates && super::placement::marker_name(location, "marker name").is_empty()) => Some(Ok(location)),
+        _ if relocates => Some(Err(())),
+        _ => None,
     }
 }
 
@@ -178,6 +204,7 @@ pub(in crate::app::model_preview) fn for_each_attached_effect(
             times: Arc::new(times),
             world_oriented: ObjectEffect::world_oriented(root),
             scrubbed: rules.scrubs_disabled,
+            relocates: rules.relocates_unplaced_parts,
         });
     }
 }
@@ -195,12 +222,15 @@ pub(in crate::app::model_preview) fn for_each_attached_part(
                 let Some((group, path)) = part.read_tag_ref_with_group("type") else {
                     continue;
                 };
-                let location = open.location(part, "location");
+                let location = part_location(&open.locations, part, open.relocates);
                 let made = part_is_made(part, group);
                 let (false, Some(location), true) = (path.is_empty(), location, made) else {
                     continue;
                 };
-                let marker = object_effect.marker_of(location);
+                let marker = match location {
+                    Ok(location) => object_effect.marker_of(location),
+                    Err(()) => RELOCATED_PART_MARKER.to_owned(),
+                };
                 let secondary_marker = open
                     .location(part, "secondary location (beams)")
                     .map(|at| object_effect.marker_of(at));

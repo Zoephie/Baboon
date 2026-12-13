@@ -289,8 +289,10 @@ fn cached_dx9_image(
         .clone()
 }
 
-/// A `shader_model`'s map scales, each 0 read as 1 ([`scale_or_one`]):
-/// `map u-scale`/`map v-scale`, `detail map scale` and `detail map v-scale`.
+/// A `shader_model`'s map scales as `shader_model_postprocess` (MCC
+/// 0x5A6250) leaves them: `map u-scale`/`map v-scale` by [`super::map_scale`]
+/// (a 0 takes the other's, both 0 are 1), `detail map scale` and `detail map
+/// v-scale` each 0 read as 1 ([`scale_or_one`]).
 pub(super) struct SosoScales {
     pub(super) map: [f32; 2],
     pub(super) detail: f32,
@@ -300,10 +302,7 @@ pub(super) struct SosoScales {
 impl SosoScales {
     pub(super) fn of(root: TagStruct<'_>) -> Self {
         Self {
-            map: [
-                scale_or_one(root.read_real("map u-scale")),
-                scale_or_one(root.read_real("map v-scale")),
-            ],
+            map: super::map_scale(root.read_real("map u-scale").unwrap_or(0.0), root.read_real("map v-scale").unwrap_or(0.0)),
             detail: scale_or_one(root.read_real("detail map scale")),
             detail_v: scale_or_one(root.read_real("detail map v-scale")),
         }
@@ -317,6 +316,28 @@ mod tests {
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;
+
+    /// A `shader_model`'s map scales as `shader_model_postprocess` (MCC
+    /// 0x5A6250) leaves them: a 0 `map u-scale` takes `map v-scale` (and the
+    /// other way round), both 0 are 1; the detail scales are 1 each when 0.
+    /// Control: both map scales set are kept as they are.
+    #[test]
+    fn a_model_shader_s_zero_map_scale_takes_the_other_axis() {
+        use blam_tags::{TagFieldData, TagFile};
+        let schema = crate::core::bundled::locate_definitions_root().join("haloce_mcc/shader_model.json");
+        let scales = |u: f32, v: f32| {
+            let mut tag = TagFile::new(&schema).expect("a new shader_model");
+            let mut root = tag.root_mut();
+            root.field_mut("map u-scale").expect("map u-scale").set(TagFieldData::Real(u)).unwrap();
+            root.field_mut("map v-scale").expect("map v-scale").set(TagFieldData::Real(v)).unwrap();
+            let read = SosoScales::of(tag.root());
+            (read.map, read.detail, read.detail_v)
+        };
+        assert_eq!(scales(0.0, 6.0), ([6.0, 6.0], 1.0, 1.0));
+        assert_eq!(scales(3.0, 0.0), ([3.0, 3.0], 1.0, 1.0));
+        assert_eq!(scales(0.0, 0.0).0, [1.0, 1.0]);
+        assert_eq!(scales(2.0, 5.0).0, [2.0, 5.0], "control: both set");
+    }
 
     /// With `BLAM_TEST_HCEEK`: a numeric pass splits into a pass per image
     /// of its bitmap, and keeps the bitmap's count, so the next resolve of

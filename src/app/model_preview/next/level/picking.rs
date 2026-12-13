@@ -81,6 +81,7 @@ fn ray_meets_sphere(o: [f32; 3], d: [f32; 3], c: [f32; 3], r: f32) -> bool {
 
 /// The nearest drawn triangle of `visible` (scene instance indices) along
 /// the unit ray from `origin` in `direction`.
+#[cfg(test)]
 pub fn pick(scene: &LevelScene, visible: &[u32], origin: [f32; 3], direction: [f32; 3]) -> Option<Picked> {
     pick_in(scene, &scene.scene, visible, origin, direction)
 }
@@ -160,6 +161,9 @@ pub enum MarkerShape {
     /// A polygon's outline (world points) extruded up by `height`.
     Polygon { points: Vec<[f32; 3]>, height: f32 },
     /// A segment from the origin to `to`, picked within `radius`.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     Segment { to: [f32; 3], radius: f32 },
 }
 
@@ -381,6 +385,7 @@ impl SubjectPick {
 /// The nearest thing along the unit ray: the meshes of `visible` (through
 /// [`pick`], resolved by `index`) or `markers` (analytic). A marker wins a
 /// tie, being drawn over the geometry it sits on.
+#[cfg(test)]
 pub fn pick_subject(
     scene: &LevelScene,
     visible: &[u32],
@@ -477,6 +482,7 @@ mod tests {
             halo2: None,
             ce: None,
             walk: Default::default(),
+            cloth: Default::default(),
         }
     }
 

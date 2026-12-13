@@ -4,8 +4,8 @@
 //! ([`H4Material`] on the skinned vertex, the level frame's entries), each
 //! object lit by H4-A's sample of its ultimate parent
 //! (`halo4_object_lighting`, `setup_object_lighting_for_pass`: 2-h4 §2), the
-//! sky by the cleared sample (2-h4 §4: "`static_probe` under the cleared
-//! sample", self-illumination only).
+//! sky, never sampled, by its render state's template sample: the default
+//! lobes ([`H4PassLight::sky`]).
 //!
 //! [`H4ObjectMeshes`] is R-B's `ReachObjectMeshes` for Halo 4: a render
 //! model loaded as the object preview loads it, the parts its region mask
@@ -18,7 +18,7 @@
 //! `ps_bsp_lightmap_scale_constants.y` = the objects' 0.3, and
 //! `ps_model_sh_lighting[8]` as `SetLightmapSHConstants` packs the sample's
 //! SH (X 0x82A7EEB0, M 0x1408C38F0: H4-A's `halo4_pack_sh_constants`); the
-//! sky's is the cleared sample's packing. An analytic (`stli`)
+//! sky's SH is the cleared sample's packing. An analytic (`stli`)
 //! light the sample names is not drawn (`ps_boolean_using_analytic_light` 0).
 
 use std::collections::HashMap;
@@ -26,11 +26,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use blam_sim::render::render_objects_static_lighting_halo4::{Halo4ObjectLight, halo4_pack_sh_constants};
-use blam_sim::scenario::scenario_lightmap_halo4::{CLEARED_VMF, Halo4Vmf, MINIMUM_DIRECT_UNDER_SHADOW};
+use blam_sim::scenario::scenario_lightmap_halo4::{DEFAULT_LIGHTING, Halo4Vmf, MINIMUM_DIRECT_UNDER_SHADOW};
 
 use super::level_frame::{ALBEDO, SHADOW_MASK_TARGET, STATIC_LIGHTING, TRANSPARENT};
-use super::materials::{H4LevelGlobals, H4Material, h4_skinned_layout};
-use super::object_frame::{h4_skinned_vertices_with_alpha, h4_vertex_alpha};
+use super::materials::{H4_DYNAMIC_CUBEMAP, H4LevelGlobals, H4Material, h4_skinned_layout};
+use crate::app::model_preview::next::games::halo3::cubemaps::{CubemapChoice, CubemapSource, Halo3Cubemaps, cubemap_sampler};
+use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
+use blam_sim::scenario::scenario_zone_state::Level;
+use blam_sim::tag_files::TagProvider;
+use super::object_frame::{H4VertexExtra, h4_skinned_vertices_with, h4_vertex_extra};
 use super::shaders::{H4Shaders, H4Vertex};
 use crate::app::model_preview::data::{ModelPreviewLayer, RenderModelPreview, RenderModelPreviewMaterial};
 use crate::app::model_preview::gen3::shaders::{Gen3Blend, Gen3Value};
@@ -38,7 +42,7 @@ use crate::app::model_preview::h4::lighting::{H4_DEFAULT_VMF, h4_frame_value};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
-use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, Halo3ObjectModel, Halo3SingleObject};
+use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, Halo3ObjectModel};
 use crate::app::model_preview::next::games::reach::materials::NodeMaps;
 use crate::app::model_preview::next::games::reach::object_frame::split_by_node_maps;
 use crate::app::model_preview::next::gpu::SamplerState;
@@ -73,10 +77,21 @@ impl H4PassLight {
     /// probe (`[7] = (0, 0, −1, 1)`), no sun.
     pub const DEFAULT: Self = Self { vmf: H4_DEFAULT_VMF, sh: DEFAULT_SH, sun: None, minimum_direct: MINIMUM_DIRECT_UNDER_SHADOW };
 
-    /// The sky's: the cleared sample (`s_lightmap_sample::clear`: no SH, no
-    /// normal, confidence 0), so only self-illumination shows.
+    /// The sky's. A sky is never sampled (`object_update_cached_render_
+    /// lighting` returns for type-6 objects with flag bit 2 at +0x470, 2-h4
+    /// §2.2), so it keeps the sample its render state was made with:
+    /// `object_get_cached_render_state` (M 0x1408A7B37) → M 0x1408A2180
+    /// copies the template `unk_14512CBE0` into the state's sample, and the
+    /// static initialiser M 0x140038900 builds that template with
+    /// `s_lightmap_sample::clear` then M 0x1408E6BD0, which ends in
+    /// `SetDefaultLighting`'s values. `setup_object_lighting_for_pass` sends
+    /// those lobes (sample + 0x20): the default lighting, not the cleared
+    /// sample's zero colour. H2AMP is the same (A 0x1400387C0, A 0x140893FA0,
+    /// A 0x1408E4350). The SH stays the cleared packing. A sky material that
+    /// reads the lobes (H2AMP's `water_io_relic` on ca_relic's sky) drew
+    /// black under the cleared ones; self-illuminated ones never read them.
     pub fn sky() -> Self {
-        Self { vmf: CLEARED_VMF, sh: halo4_pack_sh_constants(&[[0.0; 9]; 3], None, 0.0), sun: None, minimum_direct: MINIMUM_DIRECT_UNDER_SHADOW }
+        Self { vmf: DEFAULT_LIGHTING, sh: halo4_pack_sh_constants(&[[0.0; 9]; 3], None, 0.0), sun: None, minimum_direct: MINIMUM_DIRECT_UNDER_SHADOW }
     }
 
     /// H4-A's light of one object.
@@ -100,30 +115,76 @@ pub fn level_object_lights(objects: &Halo3LevelObjects, object_lights: &[Halo4Ob
         .collect()
 }
 
-/// [`level_object_lights`] for a single-object build: per family object (its
-/// index), the light of its ultimate parent's creation, an entry of
-/// `resampled` (by `Level::objects` index) before `object_lights`'. Halo 4's
-/// sample of one moved object is the engine's `halo4_object_lighting` over a
-/// retained context (notes-p3-f2.md, engine lines).
-pub fn single_object_lights(single: &Halo3SingleObject, object_lights: &[Halo4ObjectLight], resampled: &[(u32, Halo4ObjectLight)]) -> Vec<(u32, H4PassLight)> {
-    let objects = &single.objects.objects;
-    single
-        .family
-        .iter()
-        .filter_map(|&index| {
-            let object = objects.get(index as usize)?;
-            let root = objects.get(object.root as usize).map_or(object.created, |root| root.created);
-            let light = resampled.iter().find(|(created, _)| *created == root).map(|(_, light)| light).or_else(|| object_lights.get(root as usize));
-            Some((index, light.map_or(H4PassLight::DEFAULT, H4PassLight::of)))
-        })
-        .collect()
-}
-
 /// The [`H4LevelGlobals`] of a level's objects and sky: each draw's light
 /// by its instance's `InstanceLighting::Probe` index.
 pub struct H4ObjectLighting {
     pub lights: Vec<H4PassLight>,
     pub sharpen_falloff: Option<MaterialTexture>,
+    /// Per placed object, by the same index as `lights`: its change colours
+    /// and how many it has ([`level_object_change_colors`]).
+    pub change_colors: Vec<([[f32; 3]; 4], u8)>,
+    /// What each object's dynamic-cubemap samplers bind.
+    pub dynamic_cubemaps: H4DynamicCubemaps,
+}
+
+/// The cube a Halo 4 / H2AMP object's dynamic-cubemap sampler binds
+/// ([`H4_DYNAMIC_CUBEMAP`]; MCC H2A sapien.exe `sub_140C259C0`, the 360
+/// debug build's `MaterialSubmitDynamicCubemap`): image `index` of the
+/// `bsp specific cubemap` (scenario `structure bsps` element +72, its index
+/// read at +84) of the BSP of the object's cluster. The index is the
+/// object's `c_dynamic_cubemap_sample`: the nearest entry of its cluster's
+/// `cluster cubemaps` list, 0 when the list is empty (no H2AMP scenario has
+/// `cubemaps`, and no kit sbsp a cluster list). No cluster, no bitmap, or
+/// an index past the bitmap's images: nothing (the material's own bitmap
+/// stays bound).
+#[derive(Debug, Clone, Default)]
+pub struct H4DynamicCubemaps {
+    pub cubemaps: Halo3Cubemaps,
+    /// Where the cubes are read from.
+    pub source: Option<LevelSource>,
+}
+
+impl H4DynamicCubemaps {
+    /// `level`'s BSP cubemaps with their image counts read; warnings for
+    /// those that would not read.
+    pub fn load(level: &Level, source: &LevelSource, provider: &mut dyn TagProvider) -> (Self, Vec<String>) {
+        let mut cubemaps = Halo3Cubemaps::new(level);
+        let warnings = cubemaps.read_image_counts(provider);
+        (Self { cubemaps, source: Some(source.clone()) }, warnings)
+    }
+
+    /// The cube `instance` binds, if any (see the type).
+    pub fn texture(&self, instance: Option<&Instance>) -> Option<MaterialTexture> {
+        let instance = instance?;
+        let (bsp, _) = instance.cluster?;
+        let choice = self.cubemaps.resolve(bsp, Some(instance.cubemap.unwrap_or(0)));
+        if choice == CubemapChoice::Default {
+            return None;
+        }
+        let source = self.source.as_ref()?;
+        Some(MaterialTexture {
+            key: Halo3Cubemaps::texture_key(&source.tags_root, &choice),
+            sampler: cubemap_sampler(),
+            source: Arc::new(CubemapSource { tags_root: source.tags_root.clone(), game: source.game, definitions_root: source.definitions_root.clone(), choice }),
+        })
+    }
+}
+
+/// Per placed object (by [`Halo3LevelObjects::objects`] index, as
+/// [`level_object_lights`]): its change colours as B-7 resolves them, and its
+/// definition's change colour count (at most 4).
+///
+/// For example, ca_relic's spawn points (`objects\multi\spawning\*.scenery`)
+/// have one change colour. Its only weighted initial permutation is blue,
+/// which their `srf_constant_change_color` materials read as primary_cc:
+/// Sapien draws them blue.
+pub fn level_object_change_colors(objects: &Halo3LevelObjects) -> Vec<([[f32; 3]; 4], u8)> {
+    (0..objects.objects.len())
+        .map(|index| {
+            let count = objects.definition_of(index).map_or(0, |definition| definition.change_colors.len().min(4) as u8);
+            (objects.objects[index].change_colors, count)
+        })
+        .collect()
 }
 
 impl H4ObjectLighting {
@@ -159,10 +220,17 @@ impl H4LevelGlobals for H4ObjectLighting {
     /// pass's `ps_lightmap_sharpen_falloff_texture`) bound the solid stand-in
     /// on every object (F18).
     fn texture(&self, name: &str, instance: Option<&Instance>) -> Option<MaterialTexture> {
-        let _ = instance;
         match name.strip_suffix("_texture").unwrap_or(name) {
             "ps_view_shadow_mask" => Some(MaterialTexture::frame(SHADOW_MASK_TARGET, SamplerState::point_clamp())),
             "ps_lightmap_sharpen_falloff" => self.sharpen_falloff.clone(),
+            H4_DYNAMIC_CUBEMAP => self.dynamic_cubemaps.texture(instance),
+            _ => None,
+        }
+    }
+
+    fn object_change_colors(&self, instance: Option<&Instance>) -> Option<([[f32; 3]; 4], u8)> {
+        match instance.map(|instance| instance.lighting) {
+            Some(InstanceLighting::Probe(index)) => self.change_colors.get(index as usize).copied(),
             _ => None,
         }
     }
@@ -273,11 +341,15 @@ impl<'a> H4ObjectMeshes<'a> {
     }
 
     fn load_model(&mut self, path: &str) -> Result<Arc<RenderModelPreview>, String> {
+        // A placed object's cloth, as a model of its own (`effects::cloth`).
+        if let Some((group, object)) = crate::app::model_preview::next::effects::cloth::cloth_object_of(path) {
+            return crate::app::model_preview::next::effects::cloth::load_cloth_preview(self.source, crate::app::model_preview::next::games::halo4::engine_game(self.source.game()), group, object).map(Arc::new);
+        }
         let root = self.source.loose_root().ok_or("only a loose kit's objects are read")?;
         use crate::core::format::TagNameIndexExt as _;
         if self.names.is_none() {
             let definitions = self.source.definitions_root().ok_or("the source names no definitions")?;
-            let names = crate::core::format::TagNameIndex::load_game(definitions, crate::core::game::GameId::Halo4).map_err(|error| error.to_string())?;
+            let names = crate::core::format::TagNameIndex::load_game(definitions, crate::app::model_preview::next::games::halo4::engine_game(self.source.game())).map_err(|error| error.to_string())?;
             self.names = Some(Rc::new(names));
         }
         let names = self.names.clone().expect("loaded above");
@@ -320,7 +392,9 @@ impl<'a> H4ObjectMeshes<'a> {
                 if self.spotlight && gen3.blend == Gen3Blend::Opaque && shaders.has_technique(&shader, "midnight_spotlight") {
                     wanted.push((super::materials::SPOTLIGHT, "midnight_spotlight"));
                 }
+                // The shader's own alpha-tested shadow pass, where it has one.
                 H4Material::with_entries(shaders, &shader, gen3, &wanted, &[H4Vertex::Skinned], DepthConvention::Direct, false)
+                    .map(|made| made.with_shadow_generate(shaders, &shader, DepthConvention::Direct))
             });
             let built = match made {
                 Ok(made) => {
@@ -440,11 +514,12 @@ impl<'a> H4ObjectMeshes<'a> {
             for (part, map) in split.maps.into_iter().enumerate() {
                 self.maps.insert((mesh.0, part as u32), map);
             }
-            // Position w: the raw vertex colour's red (`h4_vertex_alpha`).
-            let alpha = |i: usize| split.origins.get(i).map_or(1.0, |&o| h4_vertex_alpha(&preview, o as usize));
-            (h4_skinned_vertices_with_alpha(&split.vertices, &alpha, spare)?, split.indices, split.parts)
+            // Position w: the raw vertex colour's red; TEXCOORD5: the raw
+            // second UV (`h4_vertex_extra`).
+            let extra = |i: usize| split.origins.get(i).map_or(H4VertexExtra::NONE, |&o| h4_vertex_extra(&preview, o as usize));
+            (h4_skinned_vertices_with(&split.vertices, &extra, spare)?, split.indices, split.parts)
         } else {
-            (h4_skinned_vertices_with_alpha(source_vertices, &|i| h4_vertex_alpha(&preview, i), spare)?, preview.indices.clone(), parts)
+            (h4_skinned_vertices_with(source_vertices, &|i| h4_vertex_extra(&preview, i), spare)?, preview.indices.clone(), parts)
         };
         scene.meshes.push(MeshEntry {
             desc: MeshDesc {
@@ -481,7 +556,7 @@ mod tests {
     /// A draw reads its probe's light: the lobes, row 7, the sun and its
     /// flag, the objects' 0.3; an instance with no probe (and a probe past
     /// the table) reads the GL preview's default (the control: a lit object
-    /// differs from it), the sky the cleared sample.
+    /// differs from it), the sky its template's default lobes.
     #[test]
     fn object_draws_read_their_probe() {
         // A probe whose SH is only a DC term: rows 0–2's w carry fC0·c0.
@@ -489,7 +564,7 @@ mod tests {
         sh[0][0] = 1.0;
         let packed = halo4_pack_sh_constants(&sh, Some([0.0, 0.0, 1.0]), 0.5);
         let lit = H4PassLight { vmf: [[0.5; 4]; 4], sh: packed, sun: Some(([0.0, 0.0, -1.0], [2.0, 2.0, 2.0])), minimum_direct: 0.3 };
-        let lighting = H4ObjectLighting { lights: vec![lit, H4PassLight::sky()], sharpen_falloff: None };
+        let lighting = H4ObjectLighting { lights: vec![lit, H4PassLight::sky()], sharpen_falloff: None, change_colors: Vec::new(), dynamic_cubemaps: H4DynamicCubemaps::default() };
         let view = View::default();
         let (a, sky, none, past) = (instance(InstanceLighting::Probe(0)), instance(InstanceLighting::Probe(1)), instance(InstanceLighting::None), instance(InstanceLighting::Probe(9)));
         assert_eq!(lighting.global("ps_lighting_constants", &view, Some(&a)), Some(Gen3Value::FloatArray(vec![[0.5; 4]; 4])));
@@ -502,13 +577,95 @@ mod tests {
         assert_eq!(rows[7], [0.0, 0.0, -1.0, 1.0], "−normal, confidence below 1");
         // The control: the default probe's rows are the cleared ones, not the sample's.
         assert_eq!(lighting.global("ps_model_sh_lighting", &view, Some(&none)), Some(Gen3Value::FloatArray(DEFAULT_SH.to_vec())));
-        assert_eq!(lighting.global("ps_lighting_constants", &view, Some(&sky)), Some(Gen3Value::FloatArray(CLEARED_VMF.to_vec())));
+        assert_eq!(lighting.global("ps_lighting_constants", &view, Some(&sky)), Some(Gen3Value::FloatArray(DEFAULT_LIGHTING.to_vec())));
+        assert_ne!(DEFAULT_LIGHTING, blam_sim::scenario::scenario_lightmap_halo4::CLEARED_VMF, "control: the template's lobes are not the cleared sample's");
         for unlit in [&none, &past] {
             assert_eq!(lighting.global("ps_lighting_constants", &view, Some(unlit)), Some(Gen3Value::FloatArray(H4_DEFAULT_VMF.to_vec())));
             assert_eq!(lighting.global("ps_boolean_using_floating_sun", &view, Some(unlit)), Some(Gen3Value::Integer(0)));
         }
         assert_ne!(lighting.global("ps_lighting_constants", &view, Some(&a)), lighting.global("ps_lighting_constants", &view, Some(&none)));
         assert!(lighting.texture("ps_view_shadow_mask", Some(&a)).is_some_and(|t| t.frame_target() == Some(SHADOW_MASK_TARGET)));
+    }
+
+    /// A placed object's draw reads its own change colours and count.
+    /// The control is a draw with no object (no probe) and one past the
+    /// table: both stay unanswered, so `draw_values` keeps white and a count of 0.
+    #[test]
+    fn object_draws_read_their_change_colors() {
+        let blue = [[0.095, 0.216, 0.527], [1.0; 3], [1.0; 3], [1.0; 3]];
+        let lighting = H4ObjectLighting { lights: vec![H4PassLight::DEFAULT], sharpen_falloff: None, change_colors: vec![(blue, 1)], dynamic_cubemaps: H4DynamicCubemaps::default() };
+        let (a, none, past) = (instance(InstanceLighting::Probe(0)), instance(InstanceLighting::None), instance(InstanceLighting::Probe(9)));
+        assert_eq!(lighting.object_change_colors(Some(&a)), Some((blue, 1)));
+        assert_eq!(lighting.object_change_colors(Some(&none)), None);
+        assert_eq!(lighting.object_change_colors(Some(&past)), None);
+        assert_eq!(lighting.object_change_colors(None), None);
+    }
+
+    /// Diagnostic for the over-lit H2AMP vehicles: ca_relic's scorpion and
+    /// warthog, the rule that lit each (`Halo4LightingSource`), its sample,
+    /// and the lobes and SH it binds. It prints only.
+    #[test]
+    fn h2amp_relic_vehicle_lighting_sources() {
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::scenario::scenario_level_assembly_halo4::Halo4ObjectLightingSampler;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        use crate::core::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo2Amp);
+        if !tags.join("levels/sway/ca_relic/ca_relic.scenario").exists() {
+            eprintln!("BLAM_TEST_H2AEK unset, skipped");
+            return;
+        }
+        let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo2Amp, &crate::core::bundled::locate_definitions_root());
+        let level = level_load(&mut provider, "levels\\sway\\ca_relic\\ca_relic", None, &CreationOptions::default()).expect("ca_relic loads");
+        let sampler = Halo4ObjectLightingSampler::load(&level, &mut provider);
+        for (created, object) in level.objects.iter().enumerate() {
+            let Some(p) = level.scenario.placements.get(object.placement as usize) else { continue };
+            let Some(definition) = &p.definition else { continue };
+            if !(definition.path.contains("scorpion") || definition.path.contains("warthog")) {
+                continue;
+            }
+            let Some(light) = sampler.sample(&level, created as u32) else { continue };
+            let s = light.sample.as_ref();
+            println!(
+                "vehicle {} at ({:.2}, {:.2}, {:.2}): source {:?}; sample at {:?} normal {:?} pure probe {:?} bsp {:?}; vmf {:?}; sh dc {:?}",
+                definition.path,
+                p.position.x,
+                p.position.y,
+                p.position.z,
+                light.source,
+                s.map(|s| (s.position.x, s.position.y, s.position.z)),
+                s.map(|s| s.normal),
+                s.map(|s| s.pure_air_probe),
+                s.and_then(|s| s.bsp),
+                light.vmf,
+                light.sh.map(|c| c[0]),
+            );
+        }
+    }
+
+    /// H2AMP's `initial_spawn_point` (the user's ca_relic shore, which
+    /// Sapien draws blue): one change colour, whose only weighted initial
+    /// permutation is blue. It reaches `ps_material_object_parameters[0]`
+    /// as blue with w 1. The control is the second slot, which the object
+    /// lacks: white with w 0.
+    #[test]
+    fn h2amp_spawn_points_take_their_blue_change_color() {
+        use crate::app::model_preview::h4::materials::submit::object_parameters;
+        use crate::app::model_preview::next::games::halo3::objects::{definition_change_colors, halo3_object_definition};
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use crate::core::game::GameId;
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo2Amp) else { return };
+        let mut provider = SourceProvider::new(source, GameId::Halo2Amp, &crate::core::bundled::locate_definitions_root());
+        let reference = blam_sim::tag_files::TagRef { group: "scenery".into(), path: "objects\\multi\\spawning\\initial_spawn_point".into() };
+        let (definition, _) = halo3_object_definition(&mut provider, &reference, &mut Vec::new()).expect("the spawn point reads");
+        assert_eq!(definition.change_colors.len(), 1);
+        let colors = definition_change_colors(Some(&definition), "");
+        let blue = [0.095_307_47, 0.215_860_5, 0.527_115_1];
+        assert!(colors[0].iter().zip(blue).all(|(a, b)| (a - b).abs() < 1e-4), "primary {:?}", colors[0]);
+        let parameters = object_parameters(colors, definition.change_colors.len() as u8);
+        assert!(parameters[0][2] > parameters[0][0] * 4.0 && parameters[0][3] == 1.0, "blue, counted: {:?}", parameters[0]);
+        assert_eq!(parameters[1], [1.0, 1.0, 1.0, 0.0], "control: an absent slot stays white, uncounted");
+        assert_eq!(object_parameters(colors, 0)[0], [1.0, 1.0, 1.0, 0.0], "control: uncounted, as the level drew it before");
     }
 
     /// The pass's `ps_lightmap_sharpen_falloff_texture` binds the
@@ -518,11 +675,115 @@ mod tests {
     #[test]
     fn object_textures_answer_the_translated_names() {
         let falloff = MaterialTexture::frame(SHADOW_MASK_TARGET, SamplerState::point_clamp());
-        let lighting = H4ObjectLighting { lights: Vec::new(), sharpen_falloff: Some(falloff.clone()) };
+        let lighting = H4ObjectLighting { lights: Vec::new(), sharpen_falloff: Some(falloff.clone()), change_colors: Vec::new(), dynamic_cubemaps: H4DynamicCubemaps::default() };
         let a = instance(InstanceLighting::Probe(0));
         assert_eq!(lighting.texture("ps_lightmap_sharpen_falloff_texture", Some(&a)).map(|t| t.key), Some(falloff.key));
         assert!(lighting.texture("ps_view_shadow_mask_texture", Some(&a)).is_some_and(|t| t.frame_target() == Some(SHADOW_MASK_TARGET)));
         assert!(lighting.texture("ps_bsp_lightprobe_hdr_color_texture", Some(&a)).is_none());
+    }
+
+    /// An object binds image `cubemap` (0 without a sample) of its cluster's
+    /// BSP's `bsp specific cubemap`. The controls: no cluster, a BSP without
+    /// a cubemap, and an index past the bitmap's images bind nothing.
+    #[test]
+    fn objects_bind_their_bsps_cubemap() {
+        use crate::app::model_preview::next::games::halo3::cubemaps::BspCubemaps;
+        use blam_sim::tag_files::TagRef;
+        let source = LevelSource { tags_root: "/h2a/tags".into(), game: blam_tags::game::GameId::Halo2Amp, definitions_root: "/defs".into() };
+        let cube = TagRef { group: "bitmap".into(), path: "levels\\sway\\ca_relic\\textures\\ca_relic_cubemap".into() };
+        let cubemaps = H4DynamicCubemaps {
+            cubemaps: Halo3Cubemaps { bsps: vec![BspCubemaps { bsp: 0, bitmap: Some(cube.clone()), images: Some(1) }, BspCubemaps { bsp: 1, bitmap: None, images: None }] },
+            source: Some(source.clone()),
+        };
+        let at = |cluster: Option<(u8, u16)>, cubemap: Option<u16>| Instance { cluster, cubemap, ..instance(InstanceLighting::Probe(0)) };
+        let bound = cubemaps.texture(Some(&at(Some((0, 1)), None))).expect("the BSP's cube");
+        assert_eq!(bound.key, Halo3Cubemaps::texture_key(&source.tags_root, &CubemapChoice::Bitmap { path: cube.path.clone(), image: 0 }));
+        assert_eq!(bound.sampler, cubemap_sampler());
+        assert!(cubemaps.texture(Some(&at(None, None))).is_none(), "control: no cluster");
+        assert!(cubemaps.texture(Some(&at(Some((1, 0)), None))).is_none(), "control: a BSP without a cubemap");
+        assert!(cubemaps.texture(Some(&at(Some((0, 1)), Some(1)))).is_none(), "control: past the bitmap's one image");
+        assert!(cubemaps.texture(None).is_none());
+        let lighting = H4ObjectLighting { lights: Vec::new(), sharpen_falloff: None, change_colors: Vec::new(), dynamic_cubemaps: cubemaps };
+        assert_eq!(lighting.texture(H4_DYNAMIC_CUBEMAP, Some(&at(Some((0, 1)), None))).map(|t| t.key), Some(bound.key));
+    }
+
+    /// F15 H2A-VEH: ca_relic's scorpion from the user's Sapien camera (shot
+    /// 428, camera (36.21, −0.70, −0.46)). There its hull reads 45–51 in
+    /// luma beside ground at 48–59: a ratio of 0.8–1.0. Its `srf_pbr`
+    /// reflection now takes the BSP's cube, so the ratio must stay under 1.5.
+    /// The control is the same pixels with the material's own
+    /// `sk_test_cubemap` bound (near white, alpha 1, so ×11): it must sit
+    /// clearly above Sapien's band, over the same 1.5.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn h2amp_relic_scorpion_is_lit_like_sapien() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::gpu::SceneTargets;
+        use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
+        use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame};
+        use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, draw_until_ready, scene_at, visible_level};
+        use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
+        use crate::core::game::GameId;
+        use blam_sim::visibility::visibility_collection::CameraClusterState;
+        const SIZE: [u32; 2] = [1476, 946];
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo2Amp);
+        if !tags.join("levels/sway/ca_relic/ca_relic.scenario").exists() {
+            eprintln!("BLAM_TEST_H2AEK unset, skipped");
+            return;
+        }
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("h2amp_relic_scorpion_is_lit_like_sapien") else { return };
+        let request = LevelRequest {
+            tags_root: tags,
+            game: GameId::Halo2Amp,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: "levels\\sway\\ca_relic\\ca_relic".to_owned(),
+            document: None,
+            selection: None,
+        };
+        let loaded = load_level(request).expect("ca_relic loads");
+        let mut camera = loaded.start_camera();
+        (camera.position.x, camera.position.y, camera.position.z) = (36.21, -0.70, -0.46);
+        (camera.yaw, camera.pitch) = (-0.12, -0.30);
+        camera.fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(GameId::Halo2Amp), None, SIZE);
+        let shoot = |own: bool| -> Vec<u8> {
+            super::super::materials::OWN_REFLECTION.with(|c| c.set(own));
+            // Fresh caches: no bind group of the other binding is kept.
+            let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+            let mut state = CameraClusterState::default();
+            let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, false, &mut state);
+            advance_level(&loaded.scene, &camera, SIZE, LevelMoment::still(0.0));
+            let timed = scene_at(&loaded.scene.scene, 0.0);
+            let frame = layered_frame(&loaded.scene, DebugColour::Game, LevelLayers::ALL_ON);
+            let targets = SceneTargets::new(gpu, SIZE);
+            let stats = draw_until_ready(gpu, &frame, &timed, &visible.visible, &mut caches, &camera.view(SIZE), &targets);
+            super::super::materials::OWN_REFLECTION.with(|c| c.set(false));
+            assert_eq!(stats.draws_waiting, 0, "the frame drew whole");
+            read_back_rgba8(gpu, &targets.ldr)
+        };
+        // Mean of the RGB over 17×17 patches: the hull's deck and treads,
+        // and the ground right of the tank.
+        let luma = |picture: &[u8], patches: &[(u32, u32)]| -> f32 {
+            let mut sum = 0.0;
+            let mut n = 0.0;
+            for &(cx, cy) in patches {
+                for y in cy - 8..=cy + 8 {
+                    for x in cx - 8..=cx + 8 {
+                        let at = ((y * SIZE[0] + x) * 4) as usize;
+                        sum += picture[at..at + 3].iter().map(|&c| f32::from(c)).sum::<f32>() / 3.0;
+                        n += 1.0;
+                    }
+                }
+            }
+            sum / n
+        };
+        let hull = [(550, 630), (650, 680), (560, 560)];
+        let ground = [(1200, 700), (1300, 820), (1150, 880)];
+        let fixed = shoot(false);
+        let own = shoot(true);
+        let ratio = |picture: &[u8]| luma(picture, &hull) / luma(picture, &ground);
+        println!("hull/ground: BSP cube {:.2} (hull {:.1}), own cube {:.2} (hull {:.1})", ratio(&fixed), luma(&fixed, &hull), ratio(&own), luma(&own, &hull));
+        assert!(ratio(&fixed) < 1.5, "the scorpion is lit as Sapien lights it: {:.2}", ratio(&fixed));
+        assert!(ratio(&own) > 1.5, "control: the test cube floods it white: {:.2}", ratio(&own));
     }
 
     /// Opaque materials draw albedo + `static_probe` in the level, blended

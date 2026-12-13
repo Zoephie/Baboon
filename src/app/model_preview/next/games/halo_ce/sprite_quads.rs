@@ -219,6 +219,9 @@ pub(in crate::app::model_preview) struct QuadRun {
     pub look: QuadLook,
     pub image: Arc<Image>,
     pub records: StorageData,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub quads: usize,
 }
 
@@ -272,6 +275,7 @@ impl QuadFeed {
 
     /// This frame's runs drawn, the quads they hold, and the runs past the
     /// slots.
+    #[cfg(test)]
     pub fn counts(&self) -> (usize, usize, usize) {
         let state = self.lock();
         (state.runs.len().min(QUAD_SLOTS), state.runs.iter().take(QUAD_SLOTS).map(|run| run.quads).sum(), state.left_out)
@@ -608,6 +612,7 @@ pub fn quad_stage(name: &'static str, entry: EntryName) -> StageDesc {
 /// `depth_at` reads the reversed depth buffer at a pixel of a `size` target;
 /// `patch` is in pixels (centre, half extents, rows as the GL's window
 /// rows) at buffer depth `depth`. None when it covers no pixel on screen.
+#[cfg(test)]
 pub fn patch_share(depth_at: impl Fn([i32; 2]) -> f32, size: [u32; 2], center: [f32; 2], half: [f32; 2], depth: f32) -> Option<f32> {
     let side = |axis: usize| {
         let extent = size[axis] as f32;

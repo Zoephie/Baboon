@@ -26,6 +26,7 @@
 //! (`fixed random seed`, else the GL preview's play seed of its path), so the
 //! same level shows the same particles every load.
 
+pub mod cloth;
 pub mod distortion;
 pub mod flare_occlusion;
 pub mod flare_resolve;
@@ -46,7 +47,6 @@ pub mod weather;
 #[cfg(all(test, target_os = "macos"))]
 mod gate;
 
-pub use layer::{EffectsLayer, PARTICLES, particle_stage};
-pub use material::ParticleMaterial;
+#[cfg(test)]
+pub use layer::particle_stage;
 pub use shader::PARTICLE_ENTRY;
-pub use systems::{ParticleSet, STILL_TIME, view_frame_of};

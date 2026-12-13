@@ -259,15 +259,18 @@ mod tests {
     /// A light 0.1 above a floor, pushed with radius 0.5: the floor is clear
     /// of the centre (0.1 off its plane), so the casts toward it (down) and
     /// away (up, nothing hit) bracket the midpoint of the floor and 0.6
-    /// up, 0.3 above the floor, radius 0.3. Controls: a sphere too small to
-    /// reach the floor stays where it was; no radius, no move.
+    /// up, 0.3 above the floor, radius 0.3. Controls: a sphere that reaches
+    /// no point of the floor (2 past its edge) stays where it was; no
+    /// radius, no move. (A sphere above the floor's middle is kept out by
+    /// the gather, `collision_get_features_in_sphere`, not here: the game's
+    /// loop measures from the centre dropped onto the plane.)
     #[test]
     fn a_light_by_a_floor_moves_off_it() {
         let (center, radius, moved) = unobstructed_point(&[floor()], [0.0, 0.0, 0.1], 0.5);
         assert!(moved);
         assert!((center[2] - 0.3).abs() < 1e-5 && center[0].abs() < 1e-6 && center[1].abs() < 1e-6, "{center:?}");
         assert!((radius - 0.3).abs() < 1e-5, "{radius}");
-        assert_eq!(unobstructed_point(&[floor()], [0.0, 0.0, 0.6], 0.5), ([0.0, 0.0, 0.6], 0.5, false), "the control: out of reach");
+        assert_eq!(unobstructed_point(&[floor()], [3.0, 0.0, 0.1], 0.5), ([3.0, 0.0, 0.1], 0.5, false), "the control: out of reach");
         assert_eq!(unobstructed_point(&[floor()], [0.0, 0.0, 0.1], 0.0), ([0.0, 0.0, 0.1], 0.0, false), "the control: no radius");
     }
 

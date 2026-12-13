@@ -30,13 +30,20 @@
 //!   spawn's random draws were not read; the seed makes the picture
 //!   repeatable]`. `one creature per source` spawns one per source.
 
+#[cfg(test)]
 use std::collections::HashMap;
 
+#[cfg(test)]
 use blam_sim::objects::object_placement::ObjectType;
+#[cfg(test)]
 use blam_sim::scenario::scenario_constants::BspMask;
+#[cfg(test)]
 use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::{TagProvider, TagRef};
+use blam_sim::tag_files::TagRef;
+#[cfg(test)]
+use blam_sim::tag_files::TagProvider;
 use blam_tags::TagStruct;
+#[cfg(test)]
 use blam_tags::math::RealEulerAngles3d;
 
 /// A tag reference field as a [`TagRef`] (the group's name from its tag).
@@ -53,6 +60,7 @@ fn tag_ref(s: &TagStruct<'_>, name: &str) -> Option<TagRef> {
 
 /// What an attachment of an effect scenery starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg(test)]
 pub enum AttachmentKind {
     Effect,
     Light,
@@ -61,7 +69,9 @@ pub enum AttachmentKind {
     Other,
 }
 
+#[cfg(test)]
 impl AttachmentKind {
+    #[cfg(test)]
     fn of(group: &str) -> Self {
         match group {
             "effect" => Self::Effect,
@@ -75,6 +85,7 @@ impl AttachmentKind {
 
 /// One attachment an effect scenery object starts at load.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg(test)]
 pub struct SceneryAttachment {
     /// The object's index in `Level::objects`.
     pub object: u32,
@@ -90,19 +101,23 @@ pub struct SceneryAttachment {
 
 /// Effect scenery's attachments, and what could not be read.
 #[derive(Debug, Clone, Default)]
+#[cfg(test)]
 pub struct EffectScenery {
     pub attachments: Vec<SceneryAttachment>,
     pub warnings: Vec<String>,
 }
 
+#[cfg(test)]
 impl EffectScenery {
     /// How many attachments of `kind`.
+    #[cfg(test)]
     pub fn count(&self, kind: AttachmentKind) -> usize {
         self.attachments.iter().filter(|a| a.kind == kind).count()
     }
 }
 
 /// An object definition's `attachments[]`: kind, tag and marker.
+#[cfg(test)]
 pub fn object_attachments(root: &TagStruct<'_>) -> Vec<(AttachmentKind, TagRef, String)> {
     let Some(block) = root.field("attachments").and_then(|f| f.as_block()) else {
         return Vec::new();
@@ -119,6 +134,7 @@ pub fn object_attachments(root: &TagStruct<'_>) -> Vec<(AttachmentKind, TagRef, 
 
 /// The attachments every created effect scenery object starts (each
 /// definition read once).
+#[cfg(test)]
 pub fn effect_scenery(level: &Level, p: &mut dyn TagProvider) -> EffectScenery {
     let mut out = EffectScenery::default();
     let mut definitions: HashMap<String, Vec<(AttachmentKind, TagRef, String)>> = HashMap::new();
@@ -193,6 +209,7 @@ pub fn weather_effects(effects: &[Option<TagRef>], active: impl IntoIterator<Ite
 
 /// A flock source (`flock_source_block`).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[cfg(test)]
 pub struct FlockSource {
     pub position: [f32; 3],
     /// `starting yaw, pitch`, degrees.
@@ -203,6 +220,7 @@ pub struct FlockSource {
 
 /// A scenario `flocks[]` element, by field name.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[cfg(test)]
 pub struct Flock {
     pub name: String,
     /// The scenario BSP it belongs to.
@@ -217,6 +235,7 @@ pub struct Flock {
 }
 
 /// The scenario's flocks.
+#[cfg(test)]
 pub fn flocks_read(scenario: &TagStruct<'_>) -> Vec<Flock> {
     let creatures: Vec<Option<TagRef>> = scenario
         .field("creature palette")
@@ -269,6 +288,7 @@ pub fn flocks_read(scenario: &TagStruct<'_>) -> Vec<Flock> {
 
 /// A boid to place (as a creature object, B-7's path).
 #[derive(Debug, Clone, PartialEq)]
+#[cfg(test)]
 pub struct BoidSpawn {
     /// Its flock's index in the scenario's `flocks`.
     pub flock: usize,
@@ -310,6 +330,7 @@ impl FlockRandom {
 
 /// The settled boids of every flock created on `active` BSPs (module doc),
 /// seeded by `seed` and the flock's index.
+#[cfg(test)]
 pub fn flock_boids(flocks: &[Flock], active: BspMask, seed: u64) -> Vec<BoidSpawn> {
     let mut out = Vec::new();
     for (index, flock) in flocks.iter().enumerate() {

@@ -47,31 +47,30 @@ use blam_sim::tag_files::TagRef;
 use blam_tags::bitmap::BitmapDefinition;
 use blam_tags::{TagFieldData, TagFile, TagReferenceData};
 
-use super::layer::{PARTICLES, add_part, placeholder_mesh};
-use super::material::{CornerFeed, MaterialFeed, ParticleMaterial};
+use super::layer::{add_part, placeholder_mesh};
+use super::material::CornerFeed;
 use super::scenery::fog_sprite;
 use super::shader::PARTICLE_ENTRY;
 use crate::app::model_preview::ce::blend::FramebufferBlend;
 use crate::app::model_preview::common::image::Image;
 use crate::app::model_preview::next::games::halo_ce::level_view::CeLevelView;
 use crate::app::model_preview::next::games::halo_ce::object_sprites::{CeFedSprites, RunLook, effect_sprite, sprite_records};
-use super::shader::pack_corners;
 use super::systems::{ParticleSet, view_frame_of};
 use crate::app::model_preview::common::fields::elements;
 use crate::app::model_preview::common::marker::MarkerFrame;
-use crate::app::model_preview::common::sprites::screen_axes;
 use crate::app::model_preview::common::view::ViewFrame;
 use crate::app::model_preview::data::RenderModelPreviewMarker;
 use crate::app::model_preview::effects::marker_name;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
-use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::games::halo3::effects::{WeatherEffect, weather_effects};
 use crate::app::model_preview::next::scene::bounds::{Aabb, translation};
 use crate::app::model_preview::next::scene::material::{MaterialEntry, StorageData};
 use crate::app::model_preview::next::scene::{MaterialId, Scene};
-use crate::app::model_preview::particles::{ParticleCorner, SpriteShader, read_particles, sprite_frame};
+use crate::app::model_preview::particles::{read_particles, sprite_frame};
+#[cfg(test)]
+use crate::app::model_preview::particles::ParticleCorner;
 use crate::core::game::GameId;
 use crate::core::shader_translate::SamplerKind;
 
@@ -245,10 +244,6 @@ impl WeatherShelter {
             }
         }
         Self::from_triangles(triangles)
-    }
-
-    pub fn triangle_count(&self) -> usize {
-        self.triangles.len()
     }
 
     /// The highest surface at `(x, y)` between `low` and `high` (the
@@ -538,6 +533,7 @@ fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 }
 
 /// [`ce_weather_strips`] as a triangle list (two a sprite).
+#[cfg(test)]
 pub(in crate::app::model_preview) fn ce_weather_corners(
     definition: &WeatherParticleType,
     population: &WeatherTypePopulation,

@@ -1,5 +1,20 @@
 # Scenario preview, Phase 1: the build design and the package split
 
+> **Current state (2026-12-12): OpenGL is gone; the app is wgpu only.** The GL
+> preview, its harness and its oracle pictures were deleted (GL removal P1–P6),
+> and so were the `wgpu-preview` feature, `BABOON_RENDERER`, eframe's `glow`
+> backend and the egui fork patch. wgpu, `blam-sim` and
+> `blam-tags-definitions` are plain dependencies. wgpu is built without its
+> default features: DX12 (with DXC linked in, `static-dxc`, as the Windows CI
+> gates), Metal and Vulkan, plus naga's GLSL and WGSL front ends; there is no
+> `gles` fallback. eframe uses `wgpu_no_default_features`. The object picture
+> gates compare against recorded wgpu pictures (`next/harness/object_goldens.rs`;
+> the GL pictures were archived outside the repo). The HLSL→GLSL emitter and
+> the Halo CE / Halo 2 GLSL intermediates stay, because naga reads GLSL. The
+> design below is the record of how the wgpu renderer was brought in beside
+> GL; where it describes GL, the feature or a backend choice per run, that is
+> history.
+
 Status: a design only. I changed no files and built nothing. Paths are absolute unless they sit under a named crate root. Engine root: `/Users/camden/Source/blam-tags-objsim` (a worktree of `/Users/camden/Source/blam-tags`, branch `scenario-preview` = master + object-simulator, head `99b92e1`). Baboon root: `/Users/camden/Source/Baboon-local` (branch `scenario-preview` = main `742bf452`). Ares: `/Users/camden/Source/MonkeyNuts/Ares/source`.
 
 ---
@@ -262,7 +277,7 @@ Limits per family (from round 4):
 
 ---
 
-## 2. Baboon: the new renderer behind `wgpu-preview`
+## 2. Baboon: the new renderer (built behind `wgpu-preview`, since removed)
 
 ### 2.1 Module tree (new; the GL preview is not edited beyond three cfg'd dispatch lines)
 
@@ -372,6 +387,7 @@ Draws are instanced by `(mesh, part, material)` within a stage. Per-draw constan
 
 ### 2.5 Hosting in egui (B-4)
 
+- *Now:* eframe runs wgpu only (`startup.rs::native_options`), `on_exit` takes no GL context, and the app shots and the snapshot go through wgpu. What follows is the design as it was.
 - **One eframe backend per run, with both compiled in.** `eframe` features `["glow", "wgpu"]` under the feature. `startup.rs` chooses `Renderer::Wgpu` when `BABOON_RENDERER=wgpu` (default stays Glow, so the feature build remains fully usable). It then sets `depth_buffer: 0` and `wgpu_options` with `Gpu::device_descriptor` and `AutoVsync`, `desired_maximum_frame_latency: Some(1)`.
 - **The three GL uses:**
   - `on_exit` keeps its glow signature while glow is compiled; it becomes `fn on_exit(&mut self)` at the switch.
@@ -387,7 +403,9 @@ Draws are instanced by `(mesh, part, material)` within a stage. Per-draw constan
 
 ### 2.6 Consuming the engine branch
 
-The P0 change to `Cargo.toml`:
+*Now:* the dependencies below are unconditional, the `[features]` table is gone, and wgpu reads `default-features = false, features = ["dx12", "glsl", "metal", "parking_lot", "static-dxc", "std", "vulkan", "wgsl"]`.
+
+The P0 change to `Cargo.toml` (as it was):
 
 ```toml
 [features]
@@ -610,7 +628,7 @@ Package agents: read this before relying on a signature above.
     - `active(ctx) -> bool`
     - `draw_panel(ui, tag_key: &str)`
   - `src/core/mod.rs` gained `mod shader_interface;`.
-- **The patch applies to every build.** The `[patch]` on blam-tags means the default (glow) build also compiles against `/Users/camden/Source/blam-tags-objsim/blam-tags`.
+- **The patch applies to every build.** The `[patch]` on blam-tags means every build compiles against `/Users/camden/Source/blam-tags-objsim/blam-tags`.
 - **`windows` crate pin.** This cannot be done with `cargo update`. `cpal 0.15` (through `rodio`) requires `windows ^0.54`, so the resolver also gave `gpu-allocator 0.28` 0.54, while `wgpu-hal 30` uses 0.62. `cargo update -p windows@0.54.0 --precise 0.62.2` fails on cpal. Instead, the `gpu-allocator` entry in `Cargo.lock` was edited by hand to `"windows 0.62.2"` (within its accepted 0.53–0.62 range), so cpal keeps 0.54. `--locked` accepts the edit, and `cargo xwin check --release --locked --target x86_64-pc-windows-msvc --features wgpu-preview` passes, with `gpu-allocator` built against 0.62.2. A plain `cargo check` for that target stops earlier on macOS, because `ogg_next_sys` (blam-tags `audio`) needs the MSVC C headers, which cargo-xwin supplies. **Any `cargo update` or other re-lock can undo this. After one, check `grep -A11 'name = "gpu-allocator"' Cargo.lock` and edit it again.** Build with `--locked`.
 - **Clean release build time with `wgpu-preview`:** 278 s (4 min 38 s) on this Mac after `cargo clean --release`, against 74 s for an incremental default build. Moderate: no need to keep `blam-tags-definitions` changes out of package branches yet.
 

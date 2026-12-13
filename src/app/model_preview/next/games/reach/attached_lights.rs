@@ -336,7 +336,7 @@ fn simple_light_of(lit: &ReachLitLight, up: [f32; 3]) -> super::lights::ReachSim
 /// exposes every colour by `g_exposure.r`, so a cheap light's carries the
 /// ratio.
 pub fn cheap_exposure_ratio() -> f32 {
-    let [scaled, _, whole, _] = crate::app::model_preview::gen3::pipeline::stops_exposure(0.0);
+    let [scaled, _, whole, _] = crate::app::model_preview::gen3::exposure::stops_exposure(0.0);
     whole / scaled
 }
 

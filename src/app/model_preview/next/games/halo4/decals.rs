@@ -50,7 +50,9 @@ use std::sync::Arc;
 
 use blam_sim::structures::structure_runtime_decals_halo4::{Halo4DecalInputs, Halo4DecalMesh, Halo4Decals};
 
-use super::decorators::{share_slot_samplers, translated_pass};
+use super::decorators::share_slot_samplers;
+#[cfg(test)]
+use super::decorators::translated_pass;
 use super::level_frame::{ALBEDO_TARGET, H4Exposure, H4Slot, NORMAL_TARGET, h4_level_frame_value};
 use super::materials::{LIT, h4_level_layout, normal_axis, write_mat3};
 use super::shaders::H4Shaders;
@@ -129,6 +131,7 @@ pub fn h4_decal_stencil() -> StencilKey {
 }
 
 /// Whether mode 10 draws over a pixel whose stencil is `value`.
+#[cfg(test)]
 pub fn decal_stencil_passes(value: u32) -> bool {
     value & DECAL_STENCIL_READ_MASK != DECAL_STENCIL_REFERENCE & DECAL_STENCIL_READ_MASK
 }
@@ -201,6 +204,9 @@ struct DecalDefinition {
     interface: Arc<WgpuInterface>,
     stages: Arc<[ShaderStage]>,
     fade_time: f32,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     vertex_pass: &'static str,
 }
 
@@ -228,7 +234,7 @@ fn read_definition(shaders: &mut H4Shaders, source: &TagSource, path: &str, deca
         decal: true,
         decal_modulates_specular: false,
         after_lighting: post_lighting,
-        sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer::Invalid,
+        sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer::Invalid,
         prt: [None, None, None],
         camo: None,
         shadow_generate: None,
@@ -246,7 +252,10 @@ fn read_definition(shaders: &mut H4Shaders, source: &TagSource, path: &str, deca
     let groups = sampler_groups(&gen3);
     let base = groups.iter().map(|(_, id)| id + 1).max().unwrap_or(0);
     let group = |name: &str| -> u32 { groups.iter().find(|(known, _)| known == name).map_or(base, |(_, id)| *id) };
-    let (stages, vertex, fragment, interface) = translated_pass(shaders, &material.shader, &material.shader, "_default", (vertex_pass, "_default"), &[], &group, "halo4 decal")?;
+    // A decal's material submits its textures with their LOD bias
+    // (`DecalSystem` H2AMP sapien 0x14050A050 → `material_submit`), read
+    // from the effect material's values (`insert_lod_biases`).
+    let (stages, vertex, fragment, interface) = super::decorators::translated_material_pass_by(shaders, &material.shader, &material.shader, super::decorators::TechniqueRef::Named("_default"), (vertex_pass, "_default"), &[], &group, "halo4 decal")?;
     let pass = PassRef { vertex, fragment: Some(fragment), layout: h4_level_layout().id(), interface: Some(interface.clone()), state: h4_decal_state(blend, post_lighting) };
     let entry = if post_lighting { H4_DECAL_LIT } else { H4_DECAL_ALBEDO };
     Ok(DecalDefinition { gen3: Arc::new(gen3), blend_mode, entry, pass, interface, stages: Arc::from(stages), fade_time, vertex_pass })
@@ -260,10 +269,6 @@ pub struct H4DecalMaterial {
 }
 
 impl H4DecalMaterial {
-    /// The vertex pass it was translated on (`world` or `flat_world`).
-    pub fn vertex_pass(&self) -> &'static str {
-        self.definition.vertex_pass
-    }
 
     fn block(&self, draw: &DrawContext<'_>) -> Vec<u8> {
         self.block_at(draw.view, draw.scene.constants.view.time)
@@ -329,6 +334,11 @@ impl H4DecalMaterial {
 }
 
 impl MaterialPasses for H4DecalMaterial {
+    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+        self.definition.gen3.textures.iter().map(|texture| (texture.uniform.clone(), texture.lod_bias)).collect()
+    }
+
+
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         let _ = vertex;
         (entry == self.definition.entry).then(|| self.definition.pass.clone())

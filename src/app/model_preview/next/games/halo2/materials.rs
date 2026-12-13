@@ -63,12 +63,13 @@ use crate::app::model_preview::dx9::passes::{
     DX9_REFLECTION_SCALE, Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Clock, Dx9Compare, Dx9Cull, Dx9DrawPass, Dx9Light,
     Dx9TextureSource, normalization_face,
 };
-use crate::app::model_preview::dx9::shadow::{ShadowStyle, shadow_matrix};
+use crate::app::model_preview::dx9::shadow_light::{dx9_shadow_toward, shadow_matrix};
+#[cfg(test)]
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
-use crate::app::model_preview::gl::texture::mip_below;
+use crate::app::model_preview::materials::mip_below;
 use crate::app::model_preview::next::games::halo3::materials::{SKINNED_STRIDE, skinned_layout};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey, StencilKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, TextureKind, VertexLayoutId};
@@ -90,7 +91,7 @@ pub const FRAME_COPY_TARGET: TargetRef = TargetRef::Frame(1);
 /// target 2 is its own (`target_z`); no level pass reads this one.
 pub const SHADOW_MAP_TARGET: TargetRef = TargetRef::Frame(2);
 /// `SHADOW_MAP_SIZE`, the GL preview's map side.
-pub const SHADOW_MAP_SIDE: u32 = crate::app::model_preview::dx9::shadow::SHADOW_MAP_SIZE as u32;
+pub const SHADOW_MAP_SIDE: u32 = crate::app::model_preview::dx9::shadow_light::SHADOW_MAP_SIZE as u32;
 /// The map's format: depth, sampled as an unfilterable float.
 pub const SHADOW_MAP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -284,14 +285,17 @@ const CUBE_STORAGE_ORDER: [usize; 6] = [0, 2, 1, 3, 4, 5];
 /// How a generated level rounds a box sum that falls exactly on a half
 /// (`sum % 4 == 2`). Only a map whose bitmap's levels are not known has a
 /// generated chain (both paths upload a bitmap's stored levels), and the GL
-/// preview builds it by [`MipTies::Up`] too (`gl::texture::mip_below`): the
+/// preview builds it by [`MipTies::Up`] too (`materials::mip_below`): the
 /// gate draws with `Up` and, below its bar, again with the other two, to
 /// show how much of the difference such chains carry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MipTies {
-    /// `(sum + 2) / 4`, `gl::texture::mip_below`: what both paths draw.
+    /// `(sum + 2) / 4`, `materials::mip_below`: what both paths draw.
     Up,
     /// `(sum + 1) / 4`.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     Down,
     /// To the even result.
     Even,
@@ -320,7 +324,7 @@ fn next_level_tied(level: &[u8], width: usize, height: usize, ties: MipTies) -> 
     (out, w, h)
 }
 
-/// `rgba` and a generated chain to 1×1, as `gl::texture::generated_mips`
+/// `rgba` and a generated chain to 1×1, as `materials::generated_mips`
 /// builds the GL preview's (with [`MipTies::Up`]).
 fn chain(rgba: &[u8], width: usize, height: usize, ties: MipTies) -> (Vec<u8>, u32) {
     let mut bytes = rgba.to_vec();
@@ -451,7 +455,7 @@ impl TextureSource for H2ImageSource {
         // MIP-RULE: the levels the bitmap stores (`mips`, else its decode's)
         // up to one cut short, as `upload_dx9_image` takes them; a chain only
         // for an image no bitmap stores.
-        let levels = crate::app::model_preview::gl::texture::upload_levels(&self.image, self.mips.as_deref());
+        let levels = crate::app::model_preview::materials::upload_levels(&self.image, self.mips.as_deref());
         let stored = levels.as_deref();
         Ok(match &*self.image {
             Image::Flat(image) => {
@@ -534,7 +538,7 @@ impl TextureSource for NormalizationSource {
 }
 
 fn solid(kind: InterfaceTextureKind, rgba: [u8; 4]) -> MaterialTexture {
-    let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Point, anisotropy: 1, border: None };
+    let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Point, anisotropy: 1, border: None, lod: [None; 2] };
     MaterialTexture { key: TextureKey::new(&format!("<halo2 solid {kind:?} {rgba:?}>"), 0), sampler, source: Arc::new(SolidSource { kind, rgba }) }
 }
 
@@ -575,9 +579,7 @@ fn unit_texture_with(source: Option<&Dx9TextureSource>, mips: Option<&Arc<[Image
             // A game bitmap goes up as its stored levels at its own size,
             // as `upload_dx9_image`'s texture is created (H4-WARTHOG); the
             // capped decode only for what has none.
-            if let Some((key, source)) =
-                crate::app::model_preview::next::games::halo3::materials::stored_blocks_texture(image, crate::app::model_preview::common::image::ImageTexels::Linear, true)
-            {
+            if let Some((key, source)) = crate::app::model_preview::next::games::halo3::materials::stored_blocks_texture(image, stored_texels(image), true) {
                 return MaterialTexture { key, sampler, source };
             }
             let address = Arc::as_ptr(image) as usize;
@@ -590,7 +592,7 @@ fn unit_texture_with(source: Option<&Dx9TextureSource>, mips: Option<&Arc<[Image
         }
         Some(Dx9TextureSource::Normalization) => MaterialTexture {
             key: TextureKey::new("<halo2 normalization cube>", 0),
-            sampler: SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None },
+            sampler: SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] },
             source: Arc::new(NormalizationSource),
         },
         Some(Dx9TextureSource::Texaccum) => MaterialTexture::frame(TEXACCUM_TARGET, SamplerState::point_clamp()),
@@ -598,6 +600,20 @@ fn unit_texture_with(source: Option<&Dx9TextureSource>, mips: Option<&Arc<[Image
         Some(Dx9TextureSource::Falloff) if kind == InterfaceTextureKind::D3 => solid(kind, [255; 4]),
         Some(Dx9TextureSource::Gel) if kind == InterfaceTextureKind::D2 => solid(kind, [255; 4]),
         _ => placeholder(),
+    }
+}
+
+/// How a game bitmap's stored texels read: MCC creates the signed formats
+/// (`v8u8`, `q8w8v8u8`, `v16u16`) as `_SNORM` textures (the water's
+/// [`super::water::SIGNED_FORMATS`]), so a bump map read through a
+/// dependent read (`water_pool`'s `bumpenv` texbem) ripples about 0, not
+/// about ½ (H2-TUNNEL); everything else is linear.
+fn stored_texels(image: &Image) -> crate::app::model_preview::common::image::ImageTexels {
+    use blam_tags::bitmap::BitmapFormat as F;
+    use crate::app::model_preview::common::image::ImageTexels;
+    match crate::app::model_preview::gen3::materials::stored_blocks(image).map(|blocks| blocks.format) {
+        Some(F::V8u8 | F::Q8w8v8u8 | F::V16u16) => ImageTexels::Signed,
+        _ => ImageTexels::Linear,
     }
 }
 
@@ -635,9 +651,31 @@ fn pass_textures_with(pass: &Dx9DrawPass, interface: &WgpuInterface, ties: MipTi
             }
             let slot = binding.name.strip_prefix('s').and_then(|slot| slot.parse::<u32>().ok());
             let unit = pass.textures.iter().find(|unit| Some(unit.slot) == slot);
-            unit_texture_with(unit.map(|unit| &unit.source), unit.and_then(|unit| unit.mips.as_ref()), binding.kind, ties, gel)
+            let mut texture = unit_texture_with(unit.map(|unit| &unit.source), unit.and_then(|unit| unit.mips.as_ref()), binding.kind, ties, gel);
+            if let Some(modes) = unit.and_then(unit_address) {
+                texture.sampler.address = modes;
+            }
+            texture
         })
         .collect()
+}
+
+/// `unit`'s own address modes from its pass (`Dx9DrawTexture::address`,
+/// MCC's `AddressU/V/W` for every stage of every pass, H2-TUNNEL), when it
+/// is bound to a flat image: targets, generated maps, cubes and volumes
+/// keep their own samplers. `None` keeps the bitmap's own.
+pub(in crate::app::model_preview) fn unit_address(unit: &crate::app::model_preview::dx9::passes::Dx9DrawTexture) -> Option<[wgpu::AddressMode; 3]> {
+    use crate::app::model_preview::dx9::passes::Dx9Address;
+    let Dx9TextureSource::Image(Some(image)) = &unit.source else { return None };
+    if !matches!(**image, Image::Flat(_)) {
+        return None;
+    }
+    let mode = |address: Dx9Address| match address {
+        Dx9Address::Wrap => wgpu::AddressMode::Repeat,
+        Dx9Address::Mirror => wgpu::AddressMode::MirrorRepeat,
+        Dx9Address::Clamp => wgpu::AddressMode::ClampToEdge,
+    };
+    unit.address.map(|modes| modes.map(mode))
 }
 
 /// `values` written at `member`'s place in `bytes` (the block past the
@@ -676,6 +714,9 @@ pub struct H2PassMaterial {
     /// moves every frame (SW-H2b).
     gel_rows: Mutex<Option<[[f32; 4]; 4]>>,
     /// The gel its textures bind, a gel light's.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     gel: Option<Arc<Image>>,
     stages: H2Stages,
     pass_ref: PassRef,
@@ -688,6 +729,7 @@ pub struct H2PassMaterial {
 impl H2PassMaterial {
     /// `pass` of preview material `material`, drawn for `entry` (under
     /// `light`, for a light's layer), or why it cannot draw.
+    #[cfg(test)]
     pub fn new(pass: &Dx9DrawPass, material: usize, entry: EntryName, light: Option<Dx9Light>, show_backfaces: bool) -> Result<Self, String> {
         Self::on_layout(pass, material, entry, light, show_backfaces, h2_skinned_layout().id())
     }
@@ -695,6 +737,7 @@ impl H2PassMaterial {
     /// [`Self::new`] for a mesh whose layout id is `layout` (the object
     /// vertex with the PRT stream bound beside it, when PRT is on), and a
     /// PRT stage through [`object_pass_stages`].
+    #[cfg(test)]
     pub fn on_layout(pass: &Dx9DrawPass, material: usize, entry: EntryName, light: Option<Dx9Light>, show_backfaces: bool, layout: VertexLayoutId) -> Result<Self, String> {
         Self::with_gel(pass, material, entry, light, show_backfaces, layout, None)
     }
@@ -760,15 +803,12 @@ impl H2PassMaterial {
     }
 
     /// Its pass state (tests).
+    #[cfg(test)]
     pub fn state(&self) -> &PassState {
         &self.pass_ref.state
     }
 
-    /// The layer's pass it draws.
-    pub fn draw_pass(&self) -> &Dx9DrawPass {
-        &self.pass
-    }
-
+    #[cfg(test)]
     pub fn entry(&self) -> EntryName {
         self.entry
     }
@@ -776,6 +816,7 @@ impl H2PassMaterial {
     /// This pass with its maps' generated chains breaking ties by `ties`
     /// (the gate's measure of what the chain carries), its block as last
     /// baked.
+    #[cfg(test)]
     pub fn retied(&self, ties: MipTies) -> Self {
         Self {
             entry: self.entry,
@@ -790,10 +831,6 @@ impl H2PassMaterial {
             blend_constant: self.blend_constant,
             block: Mutex::new(self.block_bytes()),
         }
-    }
-
-    pub fn interface(&self) -> &WgpuInterface {
-        &self.stages.interface
     }
 
     /// The block's values for `frame` drawn at `size` (see the module doc).
@@ -813,6 +850,7 @@ impl H2PassMaterial {
 
     /// The pass in a line, for a gate's breakdown: its vertex stage, pixel
     /// shader key, blend and depth.
+    #[cfg(test)]
     pub fn describe(&self) -> String {
         format!("{:?} psh {:x} blend {:?} depth {:?}", self.pass.stage, self.pass.fragment.key(), self.pass.blend, self.pass.depth)
     }
@@ -941,7 +979,7 @@ impl<'a> PassValues<'a> {
             // `bind_dx9_uniforms`: the self shadow's light matrix, toward
             // `ShadowStyle::dx9`'s light (the key light under the default
             // lights, else the object path's).
-            "u_shadow_matrix" => shadow_matrix(&self.frame.preview, ShadowStyle::dx9(self.frame).toward).to_vec(),
+            "u_shadow_matrix" => shadow_matrix(&self.frame.preview, dx9_shadow_toward(self.frame)).to_vec(),
             "u_gel_rows" => self.gel_rows?.as_flattened().to_vec(),
             "zwriteout" => vec![1.0; 4],
             _ if name == DEPTH_BIAS_MEMBER => vec![self.pass.depth_bias],
@@ -982,7 +1020,7 @@ impl MaterialPasses for H2PassMaterial {
 mod tests {
     use super::*;
     use crate::app::model_preview::common::image::ImageTexels;
-    use crate::app::model_preview::gl::texture::generated_mips;
+    use crate::app::model_preview::materials::generated_mips;
     use crate::app::model_preview::next::games::halo3::materials::next_level;
     use crate::app::model_preview::dx9::passes::Dx9Depth;
     use crate::app::model_preview::next::cache::shaders::StageSource;
@@ -1156,7 +1194,7 @@ mod tests {
     /// (a cube each face's, in storage order); one stored without mips
     /// loads its top alone; an image no bitmap stores (none given, none
     /// registered) the generated chain, which is
-    /// `gl::texture::generated_mips`' (the GL preview's). The control: the
+    /// `materials::generated_mips`' (the GL preview's). The control: the
     /// stored chain is not the generated one.
     #[test]
     fn a_map_loads_its_stored_levels() {
@@ -1273,6 +1311,52 @@ mod tests {
     /// frame; the stencil states mark (always, replace) and test (equal,
     /// keep, no write). The controls: without a gel the unit stays white, and
     /// a pass built without a stencil has none.
+    /// H2-TUNNEL: an object pass's image stage is sampled with its pass's own
+    /// address modes (MCC sets every stage's `AddressU/V/W`, `sub_B1AB70` →
+    /// `sub_B23320`), over the bitmap's own wrap: a clamped stage binds
+    /// `ClampToEdge`. The control: the same unit with no address state keeps
+    /// the bitmap's wrap; a frame target keeps its own sampler.
+    #[test]
+    fn kit_signed_bumps_read_signed() {
+        use crate::app::model_preview::common::image::ImageTexels;
+        use crate::core::game::GameId;
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo2) else {
+            eprintln!("kit_signed_bumps_read_signed: kit skipped (no Halo 2 kit)");
+            return;
+        };
+        let reader = crate::app::model_preview::load::TagReader::new(&source);
+        let image = |path: &str| crate::app::model_preview::materials::decode_game_image(&reader, path, crate::core::shader_translate::SamplerKind::Texture2D, 0).unwrap_or_else(|| panic!("{path} decodes"));
+        // `park_pond`'s bump (`water_mip`, v8u8): signed, as MCC creates it.
+        assert_eq!(stored_texels(&image("scenarios\\bitmaps\\water\\water_mip")), ImageTexels::Signed);
+        // The control: a colour map stays linear.
+        assert_eq!(stored_texels(&image("scenarios\\bitmaps\\multi\\cyclotron\\water_reflection")), ImageTexels::Linear);
+    }
+
+    #[test]
+    fn object_pass_stages_take_their_address_states() {
+        use crate::app::model_preview::dx9::passes::{Dx9Address, Dx9DrawTexture};
+        use crate::core::shader_translate::SamplerKind;
+        let image = Arc::new(Image::Flat(crate::app::model_preview::materials::TextureImage {
+            rgba: Arc::new(vec![10, 20, 30, 255].into()),
+            width: 1,
+            height: 1,
+            repeat_x: true,
+            repeat_y: true,
+            scale: [1.0, 1.0],
+        }));
+        let bound = |address: Option<[Dx9Address; 3]>| {
+            let mut pass = Dx9DrawPass::new(Dx9VertexStage::Default, PIXEL.to_owned(), Dx9Depth::default());
+            pass.textures = vec![Dx9DrawTexture { address, ..Dx9DrawTexture::image(0, SamplerKind::Texture2D, Some(Arc::clone(&image))) }];
+            let built = H2PassMaterial::new(&pass, 0, EntryName("object"), None, false).unwrap_or_else(|why| panic!("{why}"));
+            built.textures(EntryName("object"))[0].sampler.address
+        };
+        assert_eq!(bound(Some([Dx9Address::Clamp; 3])), [wgpu::AddressMode::ClampToEdge; 3]);
+        assert_eq!(bound(Some([Dx9Address::Mirror, Dx9Address::Wrap, Dx9Address::Wrap])), [wgpu::AddressMode::MirrorRepeat, wgpu::AddressMode::Repeat, wgpu::AddressMode::Repeat]);
+        assert_eq!(bound(None), [wgpu::AddressMode::Repeat; 3], "the control: the bitmap's own wrap");
+        let copy = Dx9DrawTexture { slot: 0, kind: SamplerKind::Texture2D, source: Dx9TextureSource::FrameCopy, mips: None, address: Some([Dx9Address::Wrap; 3]) };
+        assert_eq!(unit_address(&copy), None, "a target keeps its own sampler");
+    }
+
     #[test]
     fn shadow_and_gel_passes_bind_their_sources() {
         use crate::app::model_preview::dx9::passes::dx9_shadow_passes;

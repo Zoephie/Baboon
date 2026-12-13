@@ -88,7 +88,7 @@ use super::self_shadow::{SELF_SHADOW_MAP, self_shadow_apply_stage, self_shadow_g
 use crate::app::model_preview::common::features::paths::H3_LIGHTS;
 use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gen3::pipeline::gen3_lighting_constants;
+use crate::app::model_preview::gen3::probe::gen3_lighting_constants;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::effects::layer::particle_stage;
 use crate::app::model_preview::next::effects::systems::ParticleSet;
@@ -401,6 +401,7 @@ pub struct Halo3BloomChain {
 
 /// `H3Bloom::build` for a frame of `size`, its six surfaces from frame
 /// target `base` ([`bloom_targets`]), from the accumulation.
+#[cfg(test)]
 pub fn halo3_bloom_chain(size: [u32; 2], base: u32) -> Halo3BloomChain {
     halo3_bloom_chain_from(size, base, TargetRef::Hdr)
 }
@@ -626,7 +627,7 @@ pub(in crate::app::model_preview) fn halo3_object_particles(frame: &ModelGpuFram
         .collect();
     let mut set = ParticleSet::new("object".to_owned(), frame.preview.particles.clone(), IDENTITY_TRANSFORM);
     set.values = values;
-    set.ground = crate::app::model_preview::renderer::particle_ground(&frame.preview);
+    set.ground = crate::app::model_preview::common::grid::particle_ground(&frame.preview);
     set.lighting = gen3_lighting_constants(frame);
     set.bones.clone_from(&frame.bones);
     set.load = frame.geometry_id;
@@ -836,7 +837,7 @@ pub(in crate::app::model_preview) mod gate {
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
-    use crate::app::model_preview::next::harness::gl_oracle::gl_pixels;
+    use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
     use crate::app::model_preview::next::camera::View;
     use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -1035,13 +1036,12 @@ pub(in crate::app::model_preview) mod gate {
         if proves == Proves::Shield {
             // `current_shield_damage` at half: the impact shows on a unit
             // whose model has the effect (`gen3_shield_showing`).
-            options.forced.push((crate::app::model_preview::gen3::pipeline::SHIELD_DAMAGE.to_owned(), 0.5));
+            options.forced.push((crate::app::model_preview::gen3::shield_quantities::SHIELD_DAMAGE.to_owned(), 0.5));
         }
         options.dropped = SPRITES.iter().map(|feature| (*feature).to_owned()).collect();
         if proves != Proves::Lights {
             options.dropped.push(H3_LIGHTS.to_owned());
         }
-        let gl = gl_pixels(source, &shot, &options);
         let loaded = shot_frame(source, &shot, &options);
         let frame = &loaded.frame;
         let mut shaders = Halo3Shaders::new(source);
@@ -1073,6 +1073,7 @@ pub(in crate::app::model_preview) mod gate {
         let desc = halo3_featured_object_frame(&features, &settings, background, SHOT_SIZE);
         let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
         let (ours, stats) = draw_scene(gpu, &mut caches, &desc, &built.scene, &view);
+        let gl = golden_pixels("halo3_object_features", &shot, &options, &ours);
         let (union, drawn) = drawn_match(&gl, &ours, background_bytes);
         let mut off = proves.off(features).map(|off| {
             let desc = halo3_featured_object_frame(&off, &settings, background, SHOT_SIZE);
@@ -1092,9 +1093,9 @@ pub(in crate::app::model_preview) mod gate {
             // its own unshadowed picture, and the caster's bias measured.
             let mut unshadowed = options.clone();
             unshadowed.shadow = false;
-            let gl_off = gl_pixels(source, &shot, &unshadowed);
             let off_desc = halo3_featured_object_frame(&Halo3ObjectFeatures { self_shadow: false, ..features }, &settings, background, SHOT_SIZE);
             let (ours_off, _) = draw_scene(gpu, &mut caches, &off_desc, &built.scene, &view);
+            let gl_off = golden_pixels("halo3_object_unshadowed", &shot, &unshadowed, &ours_off);
             notes.push(shadow_breakdown(&gl, &gl_off, &ours, &ours_off));
             let scaled = Halo3SelfShadow::of_frame(frame, built.node_slots).map(|shadow| Halo3SelfShadow { bias_by_exponent: true, ..shadow });
             built.bake_shadowed(frame, SHOT_SIZE, &lights, scaled);

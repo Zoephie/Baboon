@@ -385,13 +385,11 @@ impl DebugModels {
         self.by_definition.insert((group.to_owned(), path.to_ascii_lowercase()), lines);
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.by_definition.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.by_definition.is_empty()
-    }
 }
 
 /// Every shown placement's `part` edges, placed.

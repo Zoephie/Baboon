@@ -100,11 +100,6 @@ impl HeldBloom {
         self.with(Mode::Hold { window }, draw)
     }
 
-    /// Whether a bloom was captured under `key`.
-    pub fn holds(&self, key: &str) -> bool {
-        self.textures.lock().unwrap_or_else(PoisonError::into_inner).contains_key(key)
-    }
-
     fn with<R>(self: &Arc<Self>, mode: Mode, draw: impl FnOnce() -> R) -> R {
         let before = SESSION.with(|session| session.replace(Some((Arc::clone(self), mode))));
         // Put back as it was, even when the draw panics (the snapshot catches it).
@@ -118,6 +113,17 @@ impl HeldBloom {
         let _restore = Restore(before);
         draw()
     }
+}
+
+/// The window of the whole picture the thread's draws are of (`[x, y, w,
+/// h]`, fractions from its bottom left): a held snapshot tile's, else the
+/// whole picture. GL's `bloom_window`, which its picture effects (Halo 3's
+/// suck and VISR) also placed themselves by.
+pub fn hold_window() -> [f32; 4] {
+    SESSION.with(|session| match session.borrow().as_ref() {
+        Some((_, Mode::Hold { window })) => *window,
+        _ => WHOLE,
+    })
 }
 
 /// `desc` and `passes` of a draw whose blooms are `sites`, as the thread's

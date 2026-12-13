@@ -77,7 +77,7 @@ use super::materials::{CeLighting, CeObjectValues, CePassMaterial, DECAL, OPAQUE
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use super::object_frame::object_vertices;
 use crate::app::model_preview::data::{ModelPreviewLayer, RenderModelPreview};
-use crate::app::model_preview::dx9::draw::sort_points;
+use crate::app::model_preview::dx9::sort::sort_points;
 use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Fragment, Dx9Layer};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::ResolveCaches;
@@ -335,6 +335,7 @@ impl<'a> CeObjectBuilder<'a> {
     }
 
     /// The reader every model and shader is read through.
+    #[cfg(test)]
     pub fn reader(&self) -> &TagReader {
         &self.reader
     }
@@ -358,7 +359,8 @@ impl<'a> CeObjectBuilder<'a> {
     /// batches' `shader_model` parts, each through its shader's map pass
     /// (`rasterizer_environment_shadow_model_draw` MCC `0x85D370`: base map
     /// alpha-tested at 127 unless `not alpha-tested`, culled unless
-    /// `two-sided`, the maps' `map u-scale`/`v-scale`, 0 → 1).
+    /// `two-sided`, the maps' `map u-scale`/`v-scale` as the shader's
+    /// postprocess leaves them, `ce::shaders::map_scale`).
     pub fn shadow_mesh(&mut self, scene: &mut Scene, path: &str, variant: Option<i32>) -> Option<MeshId> {
         let key = (path.to_owned(), variant.filter(|v| *v > 0));
         if let Some(known) = self.shadow_meshes.get(&key) {
@@ -392,7 +394,7 @@ impl<'a> CeObjectBuilder<'a> {
                 }
                 let tag = self.reader.load(&shader.shader_path, "shader_model", *b"soso").ok()?;
                 let root = tag.root();
-                let scale = |name: &str| root.read_real(name).filter(|v| *v != 0.0).unwrap_or(1.0);
+                let raw = |name: &str| root.read_real(name).unwrap_or(0.0);
                 let base = root
                     .read_tag_ref_path("base map")
                     .filter(|p| !p.is_empty())
@@ -401,7 +403,7 @@ impl<'a> CeObjectBuilder<'a> {
                 let made = Arc::new(CeShadowMapMaterial::new(
                     &source,
                     base,
-                    [scale("map u-scale"), scale("map v-scale")],
+                    crate::app::model_preview::ce::shaders::map_scale(raw("map u-scale"), raw("map v-scale")),
                     !has_flag_in_any(root, "flags", "not alpha-tested"),
                     has_flag_in_any(root, "flags", "two-sided"),
                 ));
@@ -745,6 +747,7 @@ impl CeObjectLighting {
 
     /// [`Self::sample`] for the level's own object `index`; `None` past the
     /// level's objects or for an object whose placement is missing.
+    #[cfg(test)]
     pub fn sample_level_object(&mut self, level: &Level, assembly: &Halo1LevelAssembly, provider: &mut dyn TagProvider, index: usize) -> Option<Halo1ObjectLight> {
         let object = level.objects.get(index)?;
         let placement = level.scenario.placements.get(object.placement as usize)?;
@@ -762,11 +765,16 @@ pub(in crate::app::model_preview) struct CeObjectChanges {
     /// Its dynamic lights changed (position, axes or definition, or their
     /// count): every object's `points` were re-worked, and the light and
     /// specular receivers need re-placing.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub lights: bool,
     /// Its shadow caster now (its mirror mesh in the scene); `None` when it
     /// casts none.
+    #[allow(dead_code)]
     pub caster: Option<CasterInput>,
     /// Its lights' lens flares now.
+    #[allow(dead_code)]
     pub light_flares: Vec<CeLightFlare>,
 }
 

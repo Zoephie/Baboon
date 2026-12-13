@@ -121,6 +121,9 @@ struct Decoder {
     jobs: Arc<(std::sync::Mutex<DecodeJobs>, std::sync::Condvar)>,
     /// The bitmap tags this run of decodes has read (TAG-LOAD W1): shared by
     /// the workers until the queue runs dry.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     burst: Arc<super::burst_tags::BurstTags>,
     done: Arc<std::sync::Mutex<Vec<Decoded>>>,
     workers: Vec<std::thread::JoinHandle<()>>,
@@ -196,10 +199,6 @@ impl Decoder {
         self.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(key, _, _)| !keys.contains(key));
     }
 
-    /// Decodes still queued for a worker.
-    fn queued(&self) -> usize {
-        self.jobs.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).queue.len()
-    }
 }
 
 impl Drop for Decoder {
@@ -254,6 +253,9 @@ pub struct TextureCache {
     white: Option<Arc<GpuTexture>>,
     /// 1×1 white stand-ins of the other kinds: array, cube, volume.
     whites: HashMap<crate::core::shader_interface::TextureKind, Arc<GpuTexture>>,
+    /// 1×1 stand-ins of zero, one per binding kind: what a texture of
+    /// another shape than its binding reads ([`Self::zero_of`]).
+    zeros: HashMap<crate::core::shader_interface::TextureKind, Arc<GpuTexture>>,
     /// Decodes on workers when set ([`Self::decode_on_workers`]); else each
     /// texture decodes where it is first asked for.
     decoder: Option<Decoder>,
@@ -286,13 +288,9 @@ impl TextureCache {
 
     /// Bitmap tags read for texture loads through this cache's bursts
     /// (TAG-LOAD W1): the decoder's, else this cache's own.
+    #[cfg(test)]
     pub fn burst_tag_reads(&self) -> usize {
         self.decoder.as_ref().map_or(&self.burst, |decoder| &decoder.burst).reads()
-    }
-
-    /// Decodes queued for a worker and not yet started.
-    pub fn queued_decodes(&self) -> usize {
-        self.decoder.as_ref().map_or(0, Decoder::queued)
     }
 
     /// Note what is asked for from now on as `owner`'s (a tab's token;
@@ -347,13 +345,6 @@ impl TextureCache {
             // either is the asking tabs'.
             let _ = self.keep(gpu, key, source, loaded, owners);
         }
-    }
-
-    /// `texture` on the GPU, loaded and uploaded if it is not; `None` when
-    /// it cannot be (the reason is in [`Self::failed`]) or is still being
-    /// decoded.
-    pub fn get_or_upload(&mut self, gpu: &Gpu, texture: &MaterialTexture) -> Option<Arc<GpuTexture>> {
-        self.get_or_upload_shaped(gpu, texture).ok().map(|(texture, _)| texture)
     }
 
     /// [`Self::get_or_upload`] with the texture's shape.
@@ -414,6 +405,7 @@ impl TextureCache {
     /// shape (a cube on a 2D binding, ...) or its format's sample type (an
     /// integer or depth format) is not what a float binding of that kind
     /// holds. A bind group made with it would be invalid.
+    #[cfg(test)]
     pub fn get_or_upload_as(
         &mut self,
         gpu: &Gpu,
@@ -430,7 +422,9 @@ impl TextureCache {
     /// shader's undefined, and drivers commonly read its first slice (Halo
     /// 4's launch pad streams bind the 4-layer `light_streaks_02` to
     /// `particle_scrolling`'s 2D `basemap`; Halo 3's `BitmapSource` reads a
-    /// cube's face 0 for a 2D slot alike).
+    /// cube's face 0 for a 2D slot alike). Any other shape (a 2D texture
+    /// on a cube binding, a volume on a 2D one, ...) binds the zero
+    /// stand-in of the binding's kind ([`Self::zero_of`]), noted.
     pub fn get_or_upload_noting(
         &mut self,
         gpu: &Gpu,
@@ -445,7 +439,11 @@ impl TextureCache {
             let view = self.layer_view(&texture.key, &made);
             (view, Some(format!("{} is a {kind:?} texture; its binding samples a D2: its layer 0 is bound as a 2D view", name())))
         } else {
-            return Err(Refusal::Mismatch(format!("{} is a {kind:?} texture; its binding samples a {declared:?}", name())));
+            let why = format!("{} is a {kind:?} texture; its binding samples a {declared:?}", name());
+            match self.zero_of(gpu, declared) {
+                Some(zero) => (zero, Some(format!("{why}: it reads zero"))),
+                None => return Err(Refusal::Mismatch(why)),
+            }
         };
         let features = if gpu.has(wgpu::Features::FLOAT32_FILTERABLE) { wgpu::Features::FLOAT32_FILTERABLE } else { wgpu::Features::empty() };
         match made.format.sample_type(None, Some(features)) {
@@ -495,6 +493,28 @@ impl TextureCache {
             .map(Arc::new);
         }
         self.white.clone()
+    }
+
+    /// A 1×1 texture of zero (black, alpha 0) of the kind a binding
+    /// declares: what a texture of another shape than its binding reads.
+    /// MCC binds such a texture's view unchanged (`render_method_submit_
+    /// set_texture` → `c_rasterizer::set_sampler_texture`, no kind check, no
+    /// default: halo3.dll 0x18028827C, atlas_tag_test 0x14090DF20); D3D11
+    /// gives a view of another dimension than the shader declares no result
+    /// (the debug layer calls it invalid), read here as an empty slot reads,
+    /// 0 in every component [inferred]. The one exception, an array or cube
+    /// on a 2D binding, binds its layer 0 ([`Self::get_or_upload_noting`]).
+    /// Same rule as `games::halo3::level_frame::MISMATCH_RGBA`. Outside the
+    /// budget.
+    pub fn zero_of(&mut self, gpu: &Gpu, kind: crate::core::shader_interface::TextureKind) -> Option<Arc<GpuTexture>> {
+        if let Some(found) = self.zeros.get(&kind) {
+            return Some(found.clone());
+        }
+        let shape = crate::app::model_preview::next::games::halo3::level_frame::texture_kind(kind);
+        let bytes = vec![0; 4 * shape.layers() as usize];
+        let made = upload_raw(gpu, wgpu::TextureFormat::Rgba8Unorm, shape, 1, 1, 1, SubresourceOrder::ChainMajor, &bytes).ok().map(Arc::new)?;
+        self.zeros.insert(kind, made.clone());
+        Some(made)
     }
 
     /// A 1×1 opaque white texture of the kind a binding declares: what a
@@ -590,9 +610,10 @@ mod tests {
         assert!(weak.upgrade().is_none(), "evicted: the pixels are freed");
     }
 
-    /// A texture of another shape than its binding, or of a format a float
-    /// binding cannot sample, is refused with why (a bind group made with
-    /// it is invalid); the control, the same texture on its own kind, binds.
+    /// A texture of another shape than its binding never makes an invalid
+    /// bind group: an array or cube on a 2D binding binds its layer 0, any
+    /// other shape the binding kind's zero stand-in, noted; the control,
+    /// the same texture on its own kind, binds itself with no note.
     #[test]
     fn a_texture_of_another_shape_than_its_binding_is_refused() {
         let Ok(gpu) = Gpu::windowless() else {
@@ -608,11 +629,23 @@ mod tests {
             Ok((view, _, Some(note))) => assert!(note.contains("Cube") && note.contains("layer 0") && view.size[2] == 1, "{note}"),
             other => panic!("a cube on a 2D binding: {:?}", other.map(|(_, f, n)| (f, n))),
         }
+        // Any other shape binds the zero stand-in of the binding's kind,
+        // noted: a volume on a 2D binding, a 2D texture on a cube binding
+        // (ODST `hub_panels`' `environment_map`).
         let volume = by_address(&Arc::new(vec![255u8; 4 * 4 * 4]), TextureKind::D3(2));
-        match cache.get_or_upload_as(&gpu, &volume, Declared::D2) {
-            Err(Refusal::Mismatch(why)) => assert!(why.contains("D3") && why.contains("D2"), "{why}"),
-            other => panic!("a volume on a 2D binding is still refused: {:?}", other.map(|(_, f)| f)),
+        match cache.get_or_upload_noting(&gpu, &volume, Declared::D2) {
+            Ok((zero, _, Some(note))) => assert!(note.contains("D3") && note.contains("D2") && note.contains("zero") && zero.size[..2] == [1, 1], "{note}"),
+            other => panic!("a volume on a 2D binding: {:?}", other.map(|(_, f, n)| (f, n))),
         }
+        let flat = by_address(&Arc::new(vec![255u8; 4 * 4 * 4]), TextureKind::D2);
+        match cache.get_or_upload_noting(&gpu, &flat, Declared::Cube) {
+            Ok((zero, _, Some(note))) => {
+                assert!(note.contains("D2") && note.contains("Cube") && note.contains("zero"), "{note}");
+                assert!(Arc::ptr_eq(&zero, &cache.zero_of(&gpu, Declared::Cube).expect("the zero cube")), "the zero cube stand-in");
+            }
+            other => panic!("a 2D texture on a cube binding: {:?}", other.map(|(_, f, n)| (f, n))),
+        }
+        assert!(matches!(cache.get_or_upload_noting(&gpu, &flat, Declared::D2), Ok((_, true, None))), "control: the 2D texture on a 2D binding");
         assert!(fits(TextureKind::D2Array(1), Declared::D2Array) && !fits(TextureKind::D2Array(1), Declared::D2));
         assert!(fits(TextureKind::D3(4), Declared::D3) && !fits(TextureKind::D3(4), Declared::Cube));
     }

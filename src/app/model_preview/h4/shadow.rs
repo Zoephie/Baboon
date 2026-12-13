@@ -164,16 +164,6 @@ impl H4ShadowCamera {
         }
     }
 
-    /// `ps_gaussian_parameters` for mode 8 at full resolution: the
-    /// horizontal blur's weights, and the vertical one's offsets in texels.
-    pub(crate) fn gaussian(&self) -> [[f32; 4]; 2] {
-        let n = self.pixels as f32;
-        [
-            [1.0 / 16.0, 4.0 / 16.0, 6.0 / 16.0, 0.0],
-            [-1.5 / n, -0.5 / n, 0.5 / n, 1.5 / n],
-        ]
-    }
-
     /// `ps_shadow_direction`: the light's way back, in the space the normal
     /// buffer holds (`mul(normal, ps_worldspace_normal_axis)`).
     pub(crate) fn direction_in(&self, axis: &[f32; 9]) -> Vector {

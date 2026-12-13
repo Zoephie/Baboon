@@ -457,7 +457,7 @@ impl H2ContrailQuad {
     /// One colour for the whole segment: the mean of its corners'.
     #[cfg(test)]
     pub(crate) fn mean_color(&self) -> [f32; 4] {
-        crate::app::model_preview::common::sprites::mean_color(&self.colors)
+        crate::app::model_preview::common::quads::mean_color(&self.colors)
     }
 }
 

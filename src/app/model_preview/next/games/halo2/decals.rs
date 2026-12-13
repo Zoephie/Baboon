@@ -202,10 +202,6 @@ impl H2DecalMaterial {
         Ok(Self { entry, stage, vertex, pass_ref, textures, constants, color, window: ALWAYS })
     }
 
-    pub fn entry(&self) -> EntryName {
-        self.entry
-    }
-
     /// It stands from `born` to `dies` on the level clock (an effect's
     /// decal, `games::halo2::effect_decals`).
     pub fn with_window(self, born: f32, dies: f32) -> Self {
@@ -243,7 +239,7 @@ impl MaterialPasses for H2DecalMaterial {
 }
 
 /// A decal bitmap's sampler: linear with mips, clamped.
-pub const DECAL_SAMPLER: SamplerState = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Trilinear, anisotropy: 1, border: None };
+pub const DECAL_SAMPLER: SamplerState = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Trilinear, anisotropy: 1, border: None, lod: [None; 2] };
 
 /// `decal`'s mesh: its vertices in [`decal_layout`], its triangles, one part
 /// of `material`.
@@ -267,6 +263,7 @@ pub fn decal_mesh(decal: &Halo2DecalMesh, material: MaterialId) -> MeshDesc {
 
 /// The unit right-hand normal of the triangle `a b c` (`(b − a) × (c − a)`);
 /// `None` for a degenerate one.
+#[cfg(test)]
 pub fn right_hand_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> Option<[f32; 3]> {
     let (u, w) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
     let n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
@@ -276,6 +273,7 @@ pub fn right_hand_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> Option<[f32; 
 
 /// The right-hand normal of `decal`'s first triangle (a gate's camera faces
 /// it; its winding is checked against the structure's).
+#[cfg(test)]
 pub fn decal_normal(decal: &Halo2DecalMesh) -> Option<[f32; 3]> {
     let t = decal.triangles.first()?;
     let p = |i: u16| decal.vertices.get(usize::from(i)).map(|v| v.position);

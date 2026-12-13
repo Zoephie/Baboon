@@ -275,10 +275,25 @@ pub fn decorator_sun(baked: Option<([f32; 3], [f32; 3])>) -> ([f32; 4], [f32; 4]
 /// whole screen of its game) takes 1 and 1. Dividing the literals by the
 /// preview viewport's size gave 2 + 2 in a small panel (decorators gone at
 /// half their distance) and 0 + 0 on a large one.
+#[cfg(test)]
 pub fn fov_pixel_linear_scale(view: &View) -> f32 {
-    let tan_half = 1.0 / view.projection[1][1].max(1e-6);
+    fov_pixel_linear_scale_of(1.0 / view.projection[1][1].max(1e-6))
+}
+
+/// [`fov_pixel_linear_scale`] of a view whose `tan(vfov/2)` is `tan_half`.
+pub fn fov_pixel_linear_scale_of(tan_half: f32) -> f32 {
     let sum = WHOLE_SCREEN_WIDTH_RATIO + WHOLE_SCREEN_HEIGHT_RATIO;
     (tan_half * sum as f32 * 0.5).max(0.001)
+}
+
+/// `tan(vfov/2)` a decorator's LOD measures with: `lens` where the draws
+/// have one ([`H4DecoratorWind::lens`], an object preview's), else
+/// `view`'s, `1 / projection[1][1]` (a level's free camera). The object
+/// preview's view is no such projection: its `[1][1]` is the clip offset
+/// times the perspective (0 centred), which read as a lens measured every
+/// block a million times as far, and culled every faded level.
+pub fn decorator_tan_half_fov(lens: Option<f32>, view: &View) -> f32 {
+    lens.unwrap_or_else(|| 1.0 / view.projection[1][1].max(1e-6))
 }
 
 /// Backbuffer over window width (an integer division) for a whole-screen view.
@@ -355,6 +370,7 @@ pub fn lod_draw(level: usize, choice: Option<(usize, f32, bool)>) -> Option<(boo
 /// writes into stencil bits 0–3 with explicit 45 `stencil_stipple`, four
 /// passes (write masks 1, 2, 4, 8; `ps_block_size` 2, 2, 1, 1; `ps_odd_bits`
 /// 0, 1, 0, 1; mode 1: ALWAYS, REPLACE, reference 0xFF): at pixel `(x, y)`.
+#[cfg(test)]
 pub fn stipple_pattern(x: u32, y: u32) -> u32 {
     ((y >> 1) & 1) | ((((x ^ y) >> 1) & 1) << 1) | ((y & 1) << 2) | (((x ^ y) & 1) << 3)
 }
@@ -515,10 +531,20 @@ pub enum WindRule {
     Reach,
 }
 
+/// How far back a wind clock replays to reach a moment, seconds: a clock
+/// started at a later moment (a still at `BABOON_LEVEL_TIME`, a second
+/// view) steps from 0 as the game's would have, up to an hour of it.
+const WIND_REPLAY: f32 = 3600.0;
+
 /// `s_wind_values` (module doc): the clock and the two 20-bit scrolls.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct H4WindClock {
+    /// The preview's moment the clock has stepped to.
     pub time: f32,
+    /// The wind's own time as the update keeps it: whole seconds and a
+    /// 16-bit fraction (`(int)(frac + dt·65536)`, carried past 0x10000).
+    whole: i32,
+    frac: i32,
     pub scroll: [i32; 2],
     /// The last update's `(sin, cos)` of the direction, bend, oscillation.
     last: [f32; 4],
@@ -526,6 +552,7 @@ pub struct H4WindClock {
 
 impl H4WindClock {
     /// Step on to `time` (a clock that ran back starts over).
+    #[cfg(test)]
     pub fn advance(&mut self, wind: &H4Wind, time: f32) {
         self.advance_by(wind, time, WindRule::Reach);
     }
@@ -535,23 +562,42 @@ impl H4WindClock {
         if time < self.time {
             *self = Self::default();
         }
-        self.time = crate::app::model_preview::common::clock::resume_point(self.time, time, 0.0);
+        let from = crate::app::model_preview::common::clock::resume_point(self.time, time, WIND_REPLAY);
+        if from > self.time {
+            // Past the replay: the wind's time jumps with the clock.
+            self.time = from;
+            self.whole = from.floor() as i32;
+            self.frac = ((from - from.floor()) * 65536.0) as i32;
+        }
         while self.time + WIND_STEP <= time {
             self.step_by(wind, WIND_STEP, rule);
         }
     }
 
     /// One update of `dt` (M `0x1403C2830`).
+    #[cfg(test)]
     pub fn step(&mut self, wind: &H4Wind, dt: f32) {
         self.step_by(wind, dt, WindRule::Reach);
     }
 
-    /// One update of `dt` by `rule`.
+    /// The wind's time: `whole + frac / 65536`.
+    fn wind_time(&self) -> f32 {
+        self.frac as f32 * (1.0 / 65536.0) + self.whole as f32
+    }
+
+    /// One update of `dt` by `rule` (Reach `0x18077EC2C`, Sapien
+    /// `0x14064D900`; Ares `s_wind_definition::update` for Halo 3).
     pub fn step_by(&mut self, wind: &H4Wind, dt: f32, rule: WindRule) {
-        let dt = if rule == WindRule::Reach { dt.min(1024.0) } else { dt };
         self.time += dt;
-        let (sin, cos) = H4Wind::eval(&wind.direction, self.time).to_radians().sin_cos();
-        let speed = wind_speed_input(H4Wind::eval(&wind.speed, self.time));
+        let dt = if rule == WindRule::Reach { dt.min(1024.0) } else { dt };
+        self.frac = (dt * 65536.0 + self.frac as f32) as i32;
+        if self.frac > 0x10000 {
+            self.whole += self.frac / 0x10000;
+            self.frac %= 0x10000;
+        }
+        let time = self.wind_time();
+        let (sin, cos) = (H4Wind::eval(&wind.direction, time) * std::f32::consts::PI / 180.0).sin_cos();
+        let speed = wind_speed_input(H4Wind::eval(&wind.speed, time));
         let bend = H4Wind::eval(&wind.bend, speed);
         let oscillation = H4Wind::eval(&wind.oscillation, speed);
         let frequency = H4Wind::eval(&wind.frequency, speed);
@@ -570,11 +616,11 @@ impl H4WindClock {
     pub fn constants(&self, wind: &H4Wind) -> [[f32; 4]; 2] {
         let [sin, cos, bend, oscillation] = self.last;
         let steps = 1.0 / 1_048_576.0;
-        [[self.scroll[0] as f32 * steps, self.scroll[1] as f32 * steps, 1.0 / wind.gust_size, 0.0], [sin * bend, cos * bend, oscillation, self.time]]
+        [[self.scroll[0] as f32 * steps, self.scroll[1] as f32 * steps, 1.0 / wind.gust_size, 0.0], [sin * bend, cos * bend, oscillation, self.wind_time()]]
     }
 }
 
-/// The level's winds and the one clock every decorator draw shares.
+/// The level's winds and the clocks the decorator draws step (one a view).
 #[derive(Default)]
 pub struct H4DecoratorWind {
     /// Per BSP its `wind`; `default` the globals'.
@@ -587,6 +633,11 @@ pub struct H4DecoratorWind {
     /// The frame's view (`Halo4Part::set_frame_view`): each decorator draw's
     /// LOD, pass and stencil reference follow it.
     pub view: std::sync::Mutex<Option<View>>,
+    /// The `tan(vfov/2)` every decorator draw's LOD measures with in place of
+    /// the view's ([`decorator_tan_half_fov`]): an object preview's lens
+    /// (`PERSPECTIVE_FOV_Y`), as the GL preview's decorators measured (a
+    /// snapshot's tiles keep the whole picture's); `None` in a level.
+    pub lens: Option<f32>,
     /// The game's scroll rule.
     pub rule: WindRule,
     /// Halo 3 / ODST / Reach `get_wind_definition`: the globals' default
@@ -597,10 +648,23 @@ pub struct H4DecoratorWind {
     /// `rasterizer_globals` default bitmap 10, which `setup_wind_constants`
     /// binds without a wind (or a wind without gust noise).
     pub fallback: Option<MaterialTexture>,
-    clock: std::sync::Mutex<H4WindClock>,
+    /// The clocks the draws step: one per moment asked for, at most
+    /// [`WIND_CLOCKS`] ([`Self::constants_at`]).
+    clocks: std::sync::Mutex<Vec<H4WindClock>>,
 }
 
+/// The most wind clocks one level keeps: a view each (a split shows the
+/// level twice, each view on its own clock).
+const WIND_CLOCKS: usize = 4;
+
 impl H4DecoratorWind {
+    /// These winds with every decorator draw's LOD measured through `lens`
+    /// (`tan(vfov/2)`, [`Self::lens`]).
+    pub fn with_lens(mut self, lens: f32) -> Self {
+        self.lens = Some(lens);
+        self
+    }
+
     /// The camera BSP's wind, else the default; and its texture key.
     fn current(&self) -> (Option<&Arc<H4Wind>>, Option<u8>) {
         let bsp = *self.camera_bsp.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -625,7 +689,27 @@ impl H4DecoratorWind {
     /// [`Self::constants`] with the camera in `bsp`.
     pub fn constants_at(&self, bsp: Option<u8>, time: f32) -> [[f32; 4]; 2] {
         let (Some(wind), _) = self.current_at(bsp) else { return [[0.0; 4]; 2] };
-        let mut clock = self.clock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut clocks = self.clocks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The furthest clock not past `time` steps on to it. Every clock
+        // steps the same 1/30 s grid from 0, so it reads what one clock
+        // stepped all the way would. With one shared clock, two views on
+        // their own clocks (a split) took turns resetting it: each frame
+        // stepped only the last second of scroll and the gusts all but
+        // stood still.
+        let at = clocks.iter().enumerate().filter(|(_, clock)| clock.time <= time).max_by(|(_, a), (_, b)| a.time.total_cmp(&b.time)).map(|(i, _)| i);
+        let index = match at {
+            Some(index) => index,
+            None => {
+                if clocks.len() >= WIND_CLOCKS {
+                    // The furthest ahead goes: the least likely to be asked for.
+                    let furthest = clocks.iter().enumerate().max_by(|(_, a), (_, b)| a.time.total_cmp(&b.time)).map_or(0, |(i, _)| i);
+                    clocks.swap_remove(furthest);
+                }
+                clocks.push(H4WindClock::default());
+                clocks.len() - 1
+            }
+        };
+        let clock = &mut clocks[index];
         clock.advance_by(wind, time, self.rule);
         clock.constants(wind)
     }
@@ -692,6 +776,7 @@ impl H4DecoratorWind {
 /// height_scale`, `height_scale = √(h / (h + |w|²))`, `h = scale·z + 0.01`.
 /// `sample` stands for the gust texture. For tests: the shader itself is
 /// what draws.
+#[cfg(test)]
 pub fn decorator_wind_offset(constants: [[f32; 4]; 2], sample: &dyn Fn([f32; 2]) -> [f32; 2], instance_xy: [f32; 2], vertex_z: f32, motion: f32, instance_scale: f32) -> [f32; 2] {
     let [data, data2] = constants;
     let gust = sample([instance_xy[0] * data[2] + data[0], instance_xy[1] * data[2] + data[1]]);
@@ -801,6 +886,42 @@ pub(crate) fn translated_pass_by(
     group: &dyn Fn(&str) -> u32,
     label: &'static str,
 ) -> Result<(Vec<ShaderStage>, ShaderId, ShaderId, Arc<WgpuInterface>), String> {
+    translated_pass_with(shaders, vertex_path, pixel_path, technique, passes, integer_inputs, group, label, false)
+}
+
+/// [`translated_pass_by`] for a `material`'s pass, whose textures take
+/// their sampler's LOD bias (`TranslateOptions::lod_bias`): every material
+/// draw submits its textures through `material_submit`'s texture loop
+/// (H2AMP sapien 0x140C26F20 / 0x140C210C0 → 0x140C25E20 → 0x140C269C0,
+/// which packs the postprocess texture's bias mode): decals (0x14050A050,
+/// "decal system") and water among them. The caller writes each
+/// `<texture>_lod_bias`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn translated_material_pass_by(
+    shaders: &mut H4Shaders,
+    vertex_path: &str,
+    pixel_path: &str,
+    technique: TechniqueRef<'_>,
+    passes: (&str, &str),
+    integer_inputs: &[&str],
+    group: &dyn Fn(&str) -> u32,
+    label: &'static str,
+) -> Result<(Vec<ShaderStage>, ShaderId, ShaderId, Arc<WgpuInterface>), String> {
+    translated_pass_with(shaders, vertex_path, pixel_path, technique, passes, integer_inputs, group, label, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn translated_pass_with(
+    shaders: &mut H4Shaders,
+    vertex_path: &str,
+    pixel_path: &str,
+    technique: TechniqueRef<'_>,
+    passes: (&str, &str),
+    integer_inputs: &[&str],
+    group: &dyn Fn(&str) -> u32,
+    label: &'static str,
+    lod_bias: bool,
+) -> Result<(Vec<ShaderStage>, ShaderId, ShaderId, Arc<WgpuInterface>), String> {
     // Both translations kept on disk between runs (TAG-LOAD step 3): the
     // first learns the textures (`group` names their samplers), the second
     // is the pass. Read back, neither shader is parsed.
@@ -809,11 +930,11 @@ pub(crate) fn translated_pass_by(
         let pixel_program = shaders.program(pixel_path)?;
         let vs = pass_shader(&vertex_program, technique, passes.0, "vs").ok_or_else(|| format!("{vertex_path}: no vs in {technique:?}/{}", passes.0))?;
         let ps = pass_shader(&pixel_program, technique, passes.1, "ps").ok_or_else(|| format!("{pixel_path}: no ps in {technique:?}/{}", passes.1))?;
-        let vertex = translate(&vertex_program, &vs.function, Stage::Vertex, &TranslateOptions { arguments: &vs.arguments, integer_inputs, backend: Backend::Wgpu450, sampler_states: states })?;
-        let pixel = translate(&pixel_program, &ps.function, Stage::Pixel, &TranslateOptions { arguments: &ps.arguments, integer_inputs, backend: Backend::Wgpu450, sampler_states: states })?;
+        let vertex = translate(&vertex_program, &vs.function, Stage::Vertex, &TranslateOptions { arguments: &vs.arguments, integer_inputs, backend: Backend::Wgpu450, sampler_states: states, lod_bias })?;
+        let pixel = translate(&pixel_program, &ps.function, Stage::Pixel, &TranslateOptions { arguments: &ps.arguments, integer_inputs, backend: Backend::Wgpu450, sampler_states: states, lod_bias })?;
         Ok((vertex, pixel))
     };
-    let what = format!("pass|{technique:?}|{passes:?}|{integer_inputs:?}");
+    let what = format!("pass|{technique:?}|{passes:?}|{integer_inputs:?}{}", if lod_bias { "|lod bias" } else { "" });
     let (first_vertex, first_pixel) = shaders.kept(&[vertex_path, pixel_path], &format!("{what}|[]"), |shaders| stages_with(shaders, &[]))?;
     let mut names: Vec<String> = first_vertex.textures.iter().chain(&first_pixel.textures).map(|(name, _)| name.clone()).collect();
     names.dedup();
@@ -897,7 +1018,7 @@ impl H4DecoratorMaterial {
         if self.throttle == 0.0 {
             return None;
         }
-        let s = lod_scale(self.throttle, fov_pixel_linear_scale(view));
+        let s = lod_scale(self.throttle, fov_pixel_linear_scale_of(decorator_tan_half_fov(self.wind.lens, view)));
         let [x, y, z] = self.centre;
         let p = view.position;
         let distance = ((x - p[0]).powi(2) + (y - p[1]).powi(2) + (z - p[2]).powi(2)).sqrt();
@@ -1360,6 +1481,28 @@ mod tests {
     /// 1920, by the window's), so 1920×1080, 1280×720 and an 800×600 panel
     /// all give tan(vfov/2). The control: the old literal division gave the
     /// 800×600 panel 1.5·tan, drawing its decorators at 2/3 the distance.
+    /// The LOD's lens: with one (an object preview's draws) it is what they
+    /// measure with; without (a level) the free camera's view gives its own
+    /// tan(vfov/2) (the control). The object preview's own view is no lens:
+    /// read as one, its `[1][1]` measures a million times too far (GL-P1).
+    #[test]
+    fn an_object_preview_measures_through_its_lens() {
+        use crate::app::model_preview::data::{RenderModelPreview, model_preview_data};
+        use crate::app::model_preview::frame::build_frame;
+        use crate::app::model_preview::state::ModelPreviewState;
+        let free = crate::app::model_preview::next::camera::FreeCamera { fov_y: 78f32.to_radians(), ..Default::default() }.view([1280, 720]);
+        assert!((decorator_tan_half_fov(None, &free) - 39f32.to_radians().tan()).abs() < 1e-4, "control: a level's view");
+        let lens = (crate::app::model_preview::common::camera::PERSPECTIVE_FOV_Y * 0.5).tan();
+        assert_eq!(decorator_tan_half_fov(Some(lens), &free), lens);
+        let data = model_preview_data("a.model".to_owned(), "a".to_owned(), RenderModelPreview::default(), Vec::new());
+        let rect = eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, eframe::egui::vec2(64.0, 64.0));
+        let frame = build_frame(&data, &ModelPreviewState::default(), rect, 0.0, [0.0; 3], &[]);
+        let object = View::from_model_camera(&frame.camera, [64, 64]);
+        assert!(decorator_tan_half_fov(None, &object) > 1000.0, "the preview's view read as a lens: {}", decorator_tan_half_fov(None, &object));
+        assert_eq!(decorator_tan_half_fov(Some(lens), &object), lens);
+        assert_eq!(H4DecoratorWind::default().with_lens(lens).lens, Some(lens));
+    }
+
     #[test]
     fn the_fov_scale_divides_as_integers() {
         let view = |w, h| crate::app::model_preview::next::camera::FreeCamera { fov_y: 78f32.to_radians(), ..Default::default() }.view([w, h]);
@@ -1389,7 +1532,7 @@ mod tests {
         // A step past 1024 s is cut to 1024 (`update`'s clamp).
         let mut long = H4WindClock::default();
         long.step(&still, 5000.0);
-        assert_eq!(long.time, 1024.0);
+        assert_eq!(long.constants(&still)[1][3], 1024.0, "the wind's time");
         // The speed feeds the rest ÷ 6.818182 ÷ 200: 1363.6364 → 1.
         assert!((wind_speed_input(1_363.636_4) - 1.0).abs() < 1e-4);
         assert_ne!(wind_speed_input(1.0), 1.0);

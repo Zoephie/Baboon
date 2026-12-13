@@ -4,15 +4,16 @@
 //! 4 material shader's techniques, translated with `Backend::Wgpu450` and
 //! each stage validated and written by naga as wgpu 30 would, the pixel
 //! stage's inputs checked against what its vertex stage writes, and the
-//! uniform block checked against naga's own offsets. A pass the OpenGL back
-//! end cannot translate is counted apart: the wgpu back end owes nothing
-//! more than OpenGL does.
+//! uniform block checked against naga's own offsets. Every pass is
+//! translated by the wgpu back end itself (the renderer has no OpenGL path
+//! left), so a pass it refuses is a failure; textures for a pass past the
+//! sampler limit come from its wgpu reflection.
 
 use super::kit::{kit_root, kit_source_at, tags_under};
 use crate::app::model_preview::gen3::shaders::{Gen3Sources, VERTEX_RIGID, VERTEX_SKINNED, read_h3_definition};
 use crate::app::model_preview::h4::materials::shaders::{H4_DEFINES, H4ShaderSource};
 use crate::core::game::GameId;
-use crate::core::hlsl::emit::{Backend, Stage, TranslateOptions, Translated, link, translate};
+use crate::core::hlsl::emit::{Backend, Stage, TranslateOptions, Translated, link, reflect, translate};
 use crate::core::hlsl::parse::Program;
 use crate::core::hlsl::wgpu_tests::{block_disagreement, interface_mismatch, naga_check};
 use std::collections::BTreeMap;
@@ -22,20 +23,12 @@ use std::collections::BTreeMap;
 struct Tally {
     /// Pairs whose two stages validate and meet.
     good: usize,
-    /// Pairs OpenGL cannot translate either, left out.
-    opengl_refuses: usize,
     /// Pairs only the wgpu back end refused to translate, by reason.
     translation: BTreeMap<String, (usize, String)>,
     /// Stages naga refused, by its first line.
     naga: BTreeMap<String, (usize, String)>,
     /// Pairs whose interfaces or blocks disagree.
     interface: BTreeMap<String, (usize, String)>,
-    /// Stages whose `uniforms` or `textures` differ between the OpenGL and
-    /// the wgpu translation (LOAD-PERF E / GL removal P4: materials learn
-    /// their values and textures from the wgpu translation's).
-    reflection: BTreeMap<String, (usize, String)>,
-    /// Stages whose reflections were compared.
-    reflected: usize,
     /// Pairs refused for more than 16 sampler states, then validated with one
     /// shared state, as a caller's grouping would.
     sampler_limited: usize,
@@ -49,21 +42,19 @@ impl Tally {
     }
 
     fn failures(&self) -> usize {
-        [&self.translation, &self.naga, &self.interface, &self.reflection].iter().map(|map| map.values().map(|(count, _)| count).sum::<usize>()).sum()
+        [&self.translation, &self.naga, &self.interface].iter().map(|map| map.values().map(|(count, _)| count).sum::<usize>()).sum()
     }
 
     fn report(&self, name: &str) {
-        for (kind, map) in [("TR", &self.translation), ("NAGA", &self.naga), ("IFACE", &self.interface), ("REFLECT", &self.reflection)] {
+        for (kind, map) in [("TR", &self.translation), ("NAGA", &self.naga), ("IFACE", &self.interface)] {
             for (count, example) in map.values() {
                 eprintln!("NOTE {name} {kind} x{count} {example}");
             }
         }
         eprintln!(
-            "NOTE {name} WGPU good {} pairs ({} stages validated, {} reflections compared); opengl refuses {}; sampler-limited {} (validated shared); failures {}",
+            "NOTE {name} WGPU good {} pairs ({} stages validated); sampler-limited {} (validated shared); failures {}",
             self.good,
             self.stages,
-            self.reflected,
-            self.opengl_refuses,
             self.sampler_limited,
             self.failures()
         );
@@ -98,38 +89,22 @@ impl Tally {
         let (Some(vertex), Some(pixel)) = (&vertex.interface, &pixel.interface) else {
             return;
         };
-        if let Some(error) = interface_mismatch(vertex, pixel) {
+        // The vertex stage as linked: an output its pixel stage reads wider
+        // is widened (`emit::widened_varyings`).
+        let linked_vertex = crate::core::shader_interface::WgpuInterface { varyings: crate::core::hlsl::emit::widened_varyings(vertex, pixel), ..vertex.clone() };
+        // The pixel stage as linked: an input its vertex stage never writes
+        // reads 0 (`emit::unwritten_inputs`).
+        let unwritten = crate::core::hlsl::emit::unwritten_inputs(vertex, pixel);
+        let linked_pixel = crate::core::shader_interface::WgpuInterface {
+            varyings: pixel.varyings.iter().filter(|input| !unwritten.contains(&input.semantic)).cloned().collect(),
+            ..pixel.clone()
+        };
+        if let Some(error) = interface_mismatch(&linked_vertex, &linked_pixel) {
             Self::note(&mut self.interface, &error, what);
             ok = false;
         }
         if ok {
             self.good += 1;
-        }
-    }
-}
-
-/// `gl` and `wgpu` (one stage under each back end) reflect the same
-/// uniforms and textures, in the same order; else what differs.
-fn reflection_differs(gl: &Translated, wgpu: &Translated) -> Option<String> {
-    if gl.uniforms != wgpu.uniforms {
-        let only_gl: Vec<_> = gl.uniforms.iter().filter(|u| !wgpu.uniforms.contains(u)).collect();
-        let only_wgpu: Vec<_> = wgpu.uniforms.iter().filter(|u| !gl.uniforms.contains(u)).collect();
-        return Some(format!("uniforms differ: OpenGL only {only_gl:?}, wgpu only {only_wgpu:?} (empty both: the order)"));
-    }
-    if gl.textures != wgpu.textures {
-        return Some(format!("textures differ: OpenGL {:?}, wgpu {:?}", gl.textures, wgpu.textures));
-    }
-    None
-}
-
-impl Tally {
-    /// Each stage's reflection under both back ends.
-    fn reflect(&mut self, gl: [&Translated; 2], wgpu: [&Translated; 2], what: &str) {
-        for (stage, (gl, wgpu)) in ["vertex", "pixel"].into_iter().zip(gl.into_iter().zip(wgpu)) {
-            self.reflected += 1;
-            if let Some(error) = reflection_differs(gl, wgpu) {
-                Self::note(&mut self.reflection, &error, &format!("{what} {stage}"));
-            }
         }
     }
 }
@@ -158,22 +133,63 @@ fn sweep_gen3(game: GameId, limit: usize) -> Option<Tally> {
         if !folder.is_dir() {
             continue;
         }
+        // What the game draws, and so what the renderer translates: the
+        // vertex types the definition lists (of the rigid and skinned ones
+        // the sweep covers; particles, beams, light volumes and contrails
+        // list their own and are drawn natively), and the entry points each
+        // template compiles (its `entry points` element with a pass).
+        let Ok(rmdf) = reader.load(&family, "render_method_definition", *b"rmdf") else { continue };
+        let listed: Vec<String> = crate::app::model_preview::common::fields::elements(rmdf.root(), "vertex_types")
+            .into_iter()
+            .filter_map(|element| element.read_enum_option("vertex type"))
+            .collect();
+        // Water lists its own `water` vertex; the renderer translates it on
+        // the world vertex with water's layout (`games::halo3::shaders`).
+        let vertex_types: Vec<usize> = if definition.name == "water" {
+            vec![0]
+        } else {
+            [(VERTEX_RIGID, "rigid"), (VERTEX_SKINNED, "skinned")]
+                .into_iter()
+                .filter(|(_, name)| listed.iter().any(|kind| kind == name))
+                .map(|(index, _)| index)
+                .collect()
+        };
+        let indices: Vec<(String, usize)> = crate::app::model_preview::common::fields::elements(rmdf.root(), "entry_points")
+            .into_iter()
+            .filter_map(|entry| Some((entry.read_enum_option("entry point")?, usize::try_from(entry.read_int_any("entry point")?).ok()?)))
+            .collect();
+        drop(rmdf);
         for template in tags_under(&root, &folder, "render_method_template").iter().take(limit) {
             let name = template.rsplit('\\').next().unwrap_or(template);
             let options: Vec<usize> = name.split('_').filter_map(|digit| digit.parse().ok()).collect();
-            for entry in &definition.entry_points {
-                for vertex_type in [VERTEX_RIGID, VERTEX_SKINNED] {
+            let compiled: Vec<bool> = match reader
+                .load(template, "render_method_template", *b"rmt2")
+                .ok()
+                .and_then(|tag| blam_tags::render_method::RenderMethodTemplate::from_tag(&tag).ok())
+            {
+                Some(rmt2) => definition
+                    .entry_points
+                    .iter()
+                    .map(|entry| {
+                        indices
+                            .iter()
+                            .find(|(raw, _)| raw == entry || raw.replace(' ', "_") == *entry)
+                            .and_then(|&(_, index)| rmt2.entry_points.get(index))
+                            .is_some_and(|at| at.count() > 0)
+                    })
+                    .collect(),
+                None => vec![true; definition.entry_points.len()],
+            };
+            // Water draws `static_per_vertex` alone (`games::halo3::water::WATER_ENTRY`).
+            let drawn = |entry: &String| definition.name != "water" || entry == "static_per_vertex";
+            for (entry, _) in definition.entry_points.iter().zip(&compiled).filter(|(entry, compiled)| **compiled && drawn(entry)) {
+                for &vertex_type in &vertex_types {
                     let what = format!("{template} {entry} {vertex_type}");
-                    if sources.translate_entry_for(Backend::Gl410, &[], &definition, &options, entry, vertex_type, false).is_err() {
-                        tally.opengl_refuses += 1;
-                        continue;
-                    }
-                    // Both stages' textures, from the OpenGL translation, for a pass past 16 samplers.
-                    let (gl_vertex, gl_pixel) = sources
-                        .translate_entry_for(Backend::Gl410, &[], &definition, &options, entry, vertex_type, false)
-                        .expect("translated above");
-                    let mut textures = gl_vertex.textures.clone();
-                    textures.extend(gl_pixel.textures.iter().cloned());
+                    // Both stages' textures, from the wgpu reflection, for a pass past 16 samplers.
+                    let textures = match sources.reflect_entry_for(&definition, &options, entry, vertex_type, false) {
+                        Ok((vertex, pixel)) => vertex.textures.iter().chain(pixel.textures.iter()).cloned().collect(),
+                        Err(_) => Vec::new(),
+                    };
                     let shared = one_state(&textures);
                     let mut states: &[(&str, u32)] = &[];
                     let mut translated =
@@ -184,9 +200,6 @@ fn sweep_gen3(game: GameId, limit: usize) -> Option<Tally> {
                         tally.sampler_limited += 1;
                         states = &shared;
                         translated = sources.translate_entry_for(Backend::Wgpu450, states, &definition, &options, entry, vertex_type, false);
-                    }
-                    if let Ok((vertex, pixel)) = &translated {
-                        tally.reflect([&gl_vertex, &gl_pixel], [vertex, pixel], &what);
                     }
                     match translated {
                         Ok((vertex, pixel)) => match link(&vertex, &pixel, states) {
@@ -216,11 +229,23 @@ fn h4_stage(program: &Program, technique: &str, pass: &str, stage: Stage, option
     translate(program, &shader.function, stage, &TranslateOptions { arguments: &shader.arguments, ..options })
 }
 
+/// [`h4_stage`]'s wgpu reflection ([`reflect`]: its textures, no text).
+pub(super) fn h4_reflect(program: &Program, technique: &str, pass: &str, stage: Stage) -> Result<Translated, String> {
+    let stage_name = if stage == Stage::Vertex { "vs" } else { "ps" };
+    let pass = if stage == Stage::Pixel && program.pass_function(technique, "_default", stage_name).is_some() { "_default" } else { pass };
+    let shader = program
+        .pass_function(technique, pass, stage_name)
+        .ok_or_else(|| format!("no {stage_name} in {technique}/{pass}"))?;
+    reflect(program, &shader.function, stage, &TranslateOptions { arguments: &shader.arguments, backend: Backend::Wgpu450, ..TranslateOptions::default() })
+}
+
 /// Halo 4: `limit` material shaders of every folder, each technique's
 /// vertex passes against its pixel stage.
-fn sweep_h4(limit: usize) -> Option<Tally> {
-    let root = kit_root(GameId::Halo4)?;
-    let source = kit_source_at(&root, GameId::Halo4);
+/// `game`: Halo 4, or Halo 2 Anniversary multiplayer, whose material shaders
+/// are Halo 4's kind (each embeds its `.fx` and includes).
+fn sweep_h4(game: GameId, limit: usize) -> Option<Tally> {
+    let root = kit_root(game)?;
+    let source = kit_source_at(&root, game);
     let reader = crate::app::model_preview::load::TagReader::new(&source);
     let mut tally = Tally::default();
     let base = root.join("shaders/material_shaders");
@@ -231,7 +256,6 @@ fn sweep_h4(limit: usize) -> Option<Tally> {
             let Ok(program) = H4ShaderSource::read(&reader, tag).and_then(|shader| shader.program(&H4_DEFINES)) else {
                 continue;
             };
-            let gl = TranslateOptions::default();
             let wgpu = TranslateOptions { backend: Backend::Wgpu450, ..TranslateOptions::default() };
             for technique in &program.techniques {
                 let technique = &*technique.name;
@@ -239,20 +263,24 @@ fn sweep_h4(limit: usize) -> Option<Tally> {
                     .techniques
                     .iter()
                     .find(|candidate| &*candidate.name == technique)
-                    .map(|found| found.passes.iter().map(|(name, _)| name.to_string()).filter(|name| name != "_default").collect())
+                    // The vertex passes the renderer draws (`H4Vertex`: world,
+                    // rigid, skinned); the blendshaped and boned ones are not.
+                    .map(|found| found.passes.iter().map(|(name, _)| name.to_string()).filter(|name| matches!(name.as_str(), "world" | "rigid" | "skinned")).collect())
                     .unwrap_or_default();
                 for pass in passes {
                     let what = format!("{tag} {technique} {pass}");
-                    let opengl = h4_stage(&program, technique, &pass, Stage::Vertex, gl)
-                        .and_then(|_| h4_stage(&program, technique, &pass, Stage::Pixel, gl));
-                    if opengl.is_err() {
-                        tally.opengl_refuses += 1;
+                    // A technique with no pixel stage is depth-only; the
+                    // renderer draws no material technique that way (its
+                    // shadows use explicit shaders).
+                    if h4_reflect(&program, technique, &pass, Stage::Pixel).is_err_and(|error| error.starts_with("no ps in")) {
                         continue;
                     }
-                    let pixel = opengl.as_ref().expect("translated above");
-                    let gl_vertex = h4_stage(&program, technique, &pass, Stage::Vertex, gl).expect("translated above");
-                    let mut textures = gl_vertex.textures.clone();
-                    textures.extend(pixel.textures.iter().cloned());
+                    // Both stages' textures, from the wgpu reflection, for a pass past 16 samplers.
+                    let textures: Vec<_> = [Stage::Vertex, Stage::Pixel]
+                        .into_iter()
+                        .filter_map(|stage| h4_reflect(&program, technique, &pass, stage).ok())
+                        .flat_map(|reflected| reflected.textures)
+                        .collect();
                     let shared = one_state(&textures);
                     let mut states: &[(&str, u32)] = &[];
                     let mut stages = (
@@ -269,9 +297,6 @@ fn sweep_h4(limit: usize) -> Option<Tally> {
                             h4_stage(&program, technique, &pass, Stage::Vertex, options),
                             h4_stage(&program, technique, &pass, Stage::Pixel, options),
                         );
-                    }
-                    if let (Ok(vertex), Ok(wgpu_pixel)) = &stages {
-                        tally.reflect([&gl_vertex, pixel], [vertex, wgpu_pixel], &what);
                     }
                     match stages {
                         (Ok(vertex), Ok(pixel)) => match link(&vertex, &pixel, states) {
@@ -291,7 +316,7 @@ fn sweep_h4(limit: usize) -> Option<Tally> {
 }
 
 /// The whole gate: set `WGPU_SWEEP=<templates per family>` (a large number
-/// for all) and the Halo 3, ODST, Reach and Halo 4 kits' tags folders. It
+/// for all) and the Halo 3, ODST, Reach, Halo 4 and H2AMP kits' tags folders. It
 /// fails on any pass the wgpu back end translates worse than OpenGL, any
 /// stage naga refuses, and any pair whose stages or block disagree.
 #[test]
@@ -308,11 +333,47 @@ fn wgpu_every_swept_pass_validates_in_naga() {
             failures += tally.failures();
         }
     }
-    if let Some(tally) = sweep_h4(limit) {
-        tally.report("Halo4");
-        failures += tally.failures();
+    for game in [GameId::Halo4, GameId::Halo2Amp] {
+        if let Some(tally) = sweep_h4(game, limit) {
+            tally.report(&format!("{game:?}"));
+            failures += tally.failures();
+        }
     }
     assert_eq!(failures, 0, "wgpu passes failed; the NOTE lines above say which");
+}
+
+/// With the Reach kit: the zero-fill at link (`emit::unwritten_inputs`)
+/// finds nothing unwritten in a pass whose vertex stage writes all its
+/// pixel stage reads: `forge_halo`'s pine (`forge_pine_tree_foliage`,
+/// `foliage` template `_1_1_2_0`), `static_per_vertex` on the world and
+/// rigid vertices, whose pixel stage reads `front_face_lighting :
+/// TEXCOORD1` and `back_face_lighting : COLOR1`. The control: `custom`'s
+/// additive `single_pass_per_pixel` (`_0_0_0_0_3_0_3_1_0_0_0`), whose
+/// shared vertex stage writes no COLOR0, has exactly COLOR0 unwritten.
+#[test]
+fn reach_zero_fill_touches_only_truly_unwritten_inputs() {
+    use crate::core::hlsl::emit::unwritten_inputs;
+    let Some(root) = kit_root(GameId::HaloReach) else {
+        eprintln!("no Reach kit, skipped");
+        return;
+    };
+    let source = kit_source_at(&root, GameId::HaloReach);
+    let reader = crate::app::model_preview::load::TagReader::new(&source);
+    let mut sources = Gen3Sources::new(&source);
+    let unwritten = |sources: &mut Gen3Sources, family: &str, template: &str, entry: &str, vertex_type: usize| -> Vec<String> {
+        let definition = read_h3_definition(&reader, family).expect("the definition reads");
+        let options: Vec<usize> = template.split('_').filter_map(|digit| digit.parse().ok()).collect();
+        let (vertex, pixel) = sources
+            .translate_entry_for(Backend::Wgpu450, &[], &definition, &options, entry, vertex_type, false)
+            .unwrap_or_else(|error| panic!("{family} {template} {entry} {vertex_type}: {error}"));
+        unwritten_inputs(vertex.interface.as_ref().unwrap(), pixel.interface.as_ref().unwrap())
+    };
+    for vertex_type in [0, VERTEX_RIGID] {
+        let found = unwritten(&mut sources, "shaders\\foliage", "_1_1_2_0", "static_per_vertex", vertex_type);
+        assert!(found.is_empty(), "the pine's per-vertex pass on vertex type {vertex_type}: {found:?}");
+    }
+    let control = unwritten(&mut sources, "shaders\\custom", "_0_0_0_0_3_0_3_1_0_0_0", "single_pass_per_pixel", VERTEX_RIGID);
+    assert_eq!(control, ["COLOR0"], "control: the custom additive pass reads a COLOR0 its vertex stage never writes");
 }
 
 /// A sample of the gate on every run with the kits: two templates of every
@@ -324,9 +385,15 @@ fn wgpu_a_sample_of_the_kits_passes_validates_in_naga() {
         assert!(tally.good > 0, "no Halo 3 pass was swept");
         assert_eq!(tally.failures(), 0);
     }
-    if let Some(tally) = sweep_h4(2) {
+    if let Some(tally) = sweep_h4(GameId::Halo4, 2) {
         tally.report("Halo4 sample");
         assert!(tally.good > 0, "no Halo 4 pass was swept");
+        assert_eq!(tally.failures(), 0);
+    }
+    // H2AMP's banks through the same path; Halo 4's above is the control.
+    if let Some(tally) = sweep_h4(GameId::Halo2Amp, 2) {
+        tally.report("Halo2Amp sample");
+        assert!(tally.good > 0, "no H2AMP pass was swept");
         assert_eq!(tally.failures(), 0);
     }
 }

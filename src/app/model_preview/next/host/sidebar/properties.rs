@@ -330,6 +330,9 @@ pub fn new_object_name_ops(root: TagStruct<'_>, element: &str, text: &str) -> Re
 
 /// What the card drew and asks for.
 pub struct PropertiesDrawn {
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub plan: PropertiesPlan,
     /// What the field rows queued, already copied to every other selected
     /// element when several are.

@@ -22,6 +22,12 @@ pub(in crate::app::model_preview) fn shader_version_update(
     if method.class == blam_tags::render_method::RenderMethodClass::Shader {
         method.version_update(definition);
     }
+    // Reach's load postprocess (`sub_140B32C00` → `sub_140B33B60(method,
+    // 1)`, MCC Reach Sapien) then splits `specular_color_by_angle` into
+    // the tints and steepness the pixel shader reads (REACH-MISSING:
+    // forge_halo's far sea took the option defaults, white and mid grey,
+    // and glared).
+    method.specular_color_by_angle_to_components(definition);
 }
 
 /// The template a Reach shader names as its `reference`, which Reach's tool
@@ -93,7 +99,9 @@ pub(in crate::app::model_preview) fn read_resolved_map(
     let sampler = Sampler {
         address: [binding.address_mode_x, binding.address_mode_y],
         filter: binding.filter_mode,
-    };
+        mips: [None; 2],
+    }
+    .sampled_by(reader.source.game());
     Some((bitmap, sampler))
 }
 
@@ -127,6 +135,7 @@ pub(super) fn default_environment_maps(
         let sampler = Sampler {
             address: [BitmapAddressMode::Clamp; 2],
             filter: BitmapFilterMode::Trilinear,
+            mips: [None; 2],
         };
         material.textures.push(Gen3Texture::sampled(uniform.clone(), image, texels, mips, Some(sampler)));
     }

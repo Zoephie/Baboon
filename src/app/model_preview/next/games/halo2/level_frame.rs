@@ -54,6 +54,7 @@ use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc,
 use crate::core::dxbc::{Library, Role};
 
 /// The full-screen roles the level frame draws.
+#[cfg(test)]
 pub const SCREEN_ROLES: [Role; 7] =
     [Role::FogAtmospheric, Role::FogSky, Role::BloomThreshold, Role::ScreenCopy, Role::BloomBlur4, Role::BloomComposite, Role::ScreenGamma];
 

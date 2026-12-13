@@ -75,11 +75,6 @@ use crate::app::model_preview::next::stages::{DrawOrder, PassFilter, Select, Sta
 pub const REACH_LIGHT: DrawableTags = DrawableTags::LIGHT_VOLUME;
 /// The lights stage's entry.
 pub const LIGHT: EntryName = EntryName("reach_screen_light");
-/// `diffuse_light_cosine_raise` (kit `hlsl_constant_globals`), written
-/// into the WGSL as 0.06.
-pub const COSINE_RAISE: f32 = 0.06;
-/// `cheap_albedo_blend` (`material_coeff.x`), written into the WGSL as 1.0.
-pub const CHEAP_ALBEDO_BLEND: f32 = 1.0;
 /// The pick kind of a light quad.
 const LIGHT_PICK_KIND: u8 = 12;
 /// The lights a view draws when the throttle names no cap `[inferred]`.
@@ -280,12 +275,17 @@ struct VsOut {{
 }};
 
 // The full-screen triangle (corners −1 and 3), its [−1, 1] square laid on
-// the light's rectangle.
+// the light's rectangle. The rectangle is in the view's NDC (y up); the
+// renderer draws every pass with y = −y (`to_clip`, and `world_at` reads
+// rows that way), so the rectangle is flipped the same way: unflipped, it
+// lit the rows mirrored about the middle, and the frame caches' picture
+// lost the light where the full-screen one had it (30_settlement).
 @vertex
 fn vs_light(@location(0) position: vec3<f32>, @builtin(instance_index) i: u32) -> VsOut {{
     var out: VsOut;
     let t = (position.xy + vec2<f32>(1.0)) * 0.5;
-    out.clip = vec4<f32>(mix(draw.rect.xy, draw.rect.zw, t), 0.0, 1.0);
+    let p = mix(draw.rect.xy, draw.rect.zw, t);
+    out.clip = vec4<f32>(p.x, -p.y, 0.0, 1.0);
     out.fade = records[i].fade.x;
     return out;
 }}
@@ -298,6 +298,19 @@ fn fs_light(i: VsOut) -> @location(0) vec4<f32> {{
         discard;
     }}
     let w = world_at(i.clip.xy, depth);
+    // The game draws each light's sphere (or frustum), so a pixel whose
+    // view ray misses the sphere of the far attenuation end takes nothing,
+    // whatever position a far depth rebuilds (`world_at` is imprecise far
+    // out): the ray's closest approach to the light, against the end. The
+    // rectangle the frame caches draw ([`light_rect`]) bounds that sphere,
+    // so both paths light the same pixels.
+    let ray = normalize(w - draw.eye_position.xyz);
+    let to_light = draw.position.xyz - draw.eye_position.xyz;
+    let along_ray = max(dot(to_light, ray), 0.0);
+    let closest = to_light - ray * along_ray;
+    if (dot(closest, closest) > draw.position.w * draw.position.w) {{
+        discard;
+    }}
     let to_fragment = w - draw.position.xyz;
     let distance = length(to_fragment);
     if (distance <= 0.0) {{
@@ -493,6 +506,9 @@ impl MaterialPasses for ReachLightMaterial {
 /// The level's screen-space lights in the scene, and each view's stage.
 pub struct ReachLights {
     pub lights: Vec<ReachScreenLight>,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub counts: ReachLightCounts,
     /// Per light, its scene instance.
     pub instances: Vec<u32>,
@@ -506,11 +522,6 @@ impl ReachLights {
     /// next draw on (the level sets it per view).
     pub fn set_exposure(&self, exposure: f32) {
         self.exposure.store(exposure.to_bits(), Ordering::Relaxed);
-    }
-
-    /// The exposure the lights' colours take.
-    pub fn exposure(&self) -> f32 {
-        f32::from_bits(self.exposure.load(Ordering::Relaxed))
     }
 
     /// A triangle and material per light in `scene`, the colour exposed at
@@ -682,6 +693,7 @@ pub fn simple_light_rows(light: &ReachSimpleLight, fade: f32) -> [[f32; 4]; SIMP
 /// The kit's `calculate_simple_light` on one record, behind its bounding
 /// test (`dist² >= row 4.x` skips the light): `(radiance, fragment→light)`.
 /// The CPU reference the shaders' reading is checked against.
+#[cfg(test)]
 pub fn simple_light_radiance(rows: &[[f32; 4]; SIMPLE_LIGHT_ROWS], world: [f32; 3]) -> Option<([f32; 3], [f32; 3])> {
     let to_light: [f32; 3] = std::array::from_fn(|i| rows[0][i] - world[i]);
     let d2: f32 = to_light.iter().map(|v| v * v).sum();
@@ -898,8 +910,8 @@ impl ReachRerenderLights {
     }
 
     /// `view`'s stage-10 stages: per light in range (nearest first, at the
-    /// cap), its map (spots, shadows allowed) from the level's opaque depth
-    /// pass ([`super::level_frame::Z_PREPASS`]), then its draw.
+    /// cap), its map (spots, shadows allowed: [`rerender_shadow_stage`]),
+    /// then its draw.
     pub fn stages(&self, view: &View, map: TargetRef) -> Vec<(ReachSlot, StageDesc)> {
         let chosen = simple_lights_for_view(&self.lights, view.position, self.cap);
         let constants: Vec<RerenderLightConstants> = chosen.iter().map(|&(i, fade)| rerender_constants(&self.lights[i], fade, self.shadows)).collect();
@@ -915,8 +927,16 @@ impl ReachRerenderLights {
     }
 }
 
+/// What a re-render light's map draws: structure, instanced geometry and
+/// objects (`generate_shadow` reach_tag_test 0x14082DD80 runs
+/// `c_object_renderer::render_shadows_generate` 0x140883CF0 and
+/// `c_structure_renderer::render_shadows_generate` 0x14080B9B0), not the sky.
+pub const RERENDER_SHADOW_TAGS: DrawableTags = DrawableTags::STRUCTURE.union(DrawableTags::INSTANCE).union(DrawableTags::OBJECT);
+
 /// The opaque level's depth from a light into `map`, standard depth (cleared
-/// to 1, less-equal).
+/// to 1, less-equal), each part through its material's `shadow_generate`
+/// (entry 10, pass 3 in both renderers above: the alpha-tested pixel stage
+/// where the method has one, `ReachMaterial::add_shadow_generate`).
 pub fn rerender_shadow_stage(map: TargetRef, view: View) -> StageDesc {
     use crate::app::model_preview::next::gpu::CompareKey;
     use crate::app::model_preview::next::stages::ClearValues;
@@ -926,8 +946,8 @@ pub fn rerender_shadow_stage(map: TargetRef, view: View) -> StageDesc {
         kind: StageKind::Draw,
         targets: TargetSet { color: Vec::new(), depth: Some(map), inputs: Vec::new() },
         clear: Some(ClearValues { color: None, depth: Some(1.0), stencil: None }),
-        select: Select { tags: super::level_frame::LEVEL_TAGS, pass: PassFilter::Opaque },
-        entry: super::level_frame::Z_PREPASS,
+        select: Select { tags: RERENDER_SHADOW_TAGS, pass: PassFilter::Opaque },
+        entry: crate::app::model_preview::next::games::halo3::shadows::SHADOW_GENERATE,
         order: DrawOrder::StateSorted,
         state_override: Some(PassState { depth_write: true, depth_compare: CompareKey::new(wgpu::CompareFunction::LessEqual), cull: CullKey::BACK, ..PassState::default() }),
         view: Some(Arc::new(StageView { view, visible: None, viewport: Some([0, 0, side[0], side[1]]) })),

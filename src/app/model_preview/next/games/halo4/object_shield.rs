@@ -44,7 +44,8 @@ use super::materials::{H4_SKINNED_STRIDE, h4_skinned_layout, normal_axis, skinne
 use super::object_frame::h4_skinned_vertices;
 use super::shaders::H4Shaders;
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gen3::pipeline::{SHIELD_DAMAGE, camera_to_world, view_projection};
+use crate::app::model_preview::gen3::shield_quantities::SHIELD_DAMAGE;
+use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
 use crate::app::model_preview::gen3::shaders::{Gen3Texture, Gen3Value};
 use crate::app::model_preview::gen3::shield::draws_shield;
 use crate::app::model_preview::h4::lighting::h4_frame_values;
@@ -331,11 +332,6 @@ impl H4ShieldMaterial {
     /// The level's globals (exposure and the rest) its level draws read.
     pub fn set_level(&self, globals: Arc<dyn super::materials::H4LevelGlobals>) {
         *self.globals.lock().unwrap_or_else(PoisonError::into_inner) = Some(globals);
-    }
-
-    /// Its stages, for a frame to register.
-    pub fn shader_stages(&self) -> [ShaderStage; 2] {
-        [self.pass.vertex.clone(), self.pass.fragment.clone()]
     }
 
     /// A level draw's values (`render_object_internal`, M 0x1408EE840): the

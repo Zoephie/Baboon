@@ -129,6 +129,7 @@ impl CatalogRow {
     /// Whether the key is a Sapien node tag rather than one of ours: never in
     /// Halo CE, whose tree has no tags; in Halo 2 and Halo 4 the later
     /// game's tag for the same node (module doc).
+    #[cfg(test)]
     pub fn sapien_key(&self, game: GameId) -> bool {
         game != GameId::HaloCe && !self.key.starts_with('_')
     }
@@ -447,6 +448,7 @@ pub fn resolve_block<'a>(root: TagStructDefinition<'a>, path: &str) -> Option<Ta
 
 /// Whether `row` lists a block that `root` (a scenario's root struct
 /// definition) has: true for a row with no block.
+#[cfg(test)]
 pub fn row_resolves(root: TagStructDefinition<'_>, row: &CatalogRow) -> bool {
     row.block.is_none_or(|path| resolve_block(root, path).is_some())
 }
@@ -470,10 +472,6 @@ impl ElementPath {
         &self.indices[..usize::from(self.depth).min(MAX_DEPTH)]
     }
 
-    /// The element's index in its own block (the last index).
-    pub fn last(&self) -> Option<u32> {
-        self.as_slice().last().copied()
-    }
 }
 
 /// Call `f` with every element of the block at `path` under `root` (a
@@ -522,6 +520,7 @@ pub fn count(root: TagStruct<'_>, path: &str) -> Option<usize> {
 }
 
 /// The element at `position` in the block at `path`, if it is there.
+#[cfg(test)]
 pub fn element_at<'a>(root: TagStruct<'a>, path: &str, position: &ElementPath) -> Option<TagStruct<'a>> {
     let (block_path, index) = element_block_path(root, path, position)?;
     root.field_path(&block_path)?.as_block()?.element(index)

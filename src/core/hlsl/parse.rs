@@ -562,6 +562,13 @@ impl Parser<'_> {
             self.skip_braces()?;
             return Ok(Variable { ty, name, semantic, init: None, dimensions, is_static: false, interpolation: None });
         }
+        // D3D11 effects spell the same state as a block straight after the
+        // name (`SamplerState s { Filter = ..; AddressU = Wrap; };`,
+        // H2AMP's `water_io`): a state object, not an initializer.
+        if ty == Type::Sampler && self.at_mark("{") {
+            self.skip_braces()?;
+            return Ok(Variable { ty, name, semantic, init: None, dimensions, is_static: false, interpolation: None });
+        }
         let init = if self.eat("=") { Some(self.initializer()?) } else { None };
         Ok(Variable { ty, name, semantic, init, dimensions, is_static: false, interpolation: None })
     }
@@ -1112,6 +1119,26 @@ mod tests {
         assert!(program.globals[1].init.is_some(), "an annotated initializer survives");
         assert!(program.globals[2].init.is_none(), "sampler state is the engine's");
         assert_eq!(program.functions.len(), 1);
+    }
+
+    /// H2AMP's `water_io` declares its sampler the D3D11 effects way, the
+    /// state block straight after the name: it parses as a sampler with no
+    /// initializer. The control: a block after any other type's name is
+    /// still an error.
+    #[test]
+    fn a_d3d11_sampler_state_block_falls_away() {
+        let program = parsed(concat!(
+            "Texture2D t;\n",
+            "SamplerState MeshTextureSampler\n{\n\tFilter = MIN_MAG_MIP_LINEAR;\n\tAddressU = Wrap;\n\tAddressV = Wrap;\n};\n",
+            "float4 f(float2 uv) { return t.Sample(MeshTextureSampler, uv); }\n",
+        ));
+        let sampler = program.globals.iter().find(|global| &*global.name == "MeshTextureSampler").expect("the sampler is a global");
+        assert_eq!(sampler.ty, Type::Sampler);
+        assert!(sampler.init.is_none());
+        assert_eq!(program.functions.len(), 1);
+        let mut include = |_: &str, _: &str| None;
+        let tokens = Preprocessor::new(&[], &mut include).run("float4 v { 1 };\n").expect("preprocesses");
+        assert!(parse(&tokens).is_err(), "control: a block after a non-sampler stays an error");
     }
 
     #[test]

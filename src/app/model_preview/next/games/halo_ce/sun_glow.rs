@@ -458,7 +458,7 @@ pub fn draw_state() -> PassState {
 }
 
 fn linear_clamp() -> SamplerState {
-    SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None }
+    SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] }
 }
 
 /// One sun-capable flare source, placed: its square instance (the mask,

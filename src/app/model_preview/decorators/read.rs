@@ -3,19 +3,13 @@
 use crate::app::model_preview::common::fields::{elements, elements_at, has_flag};
 use crate::app::model_preview::load::TagReader;
 use super::lod::{self, Decimation, DetailLevels, LodRule};
-use super::{DecoratorMesh, DecoratorSet, DecoratorShader, DecoratorType, Stipple, WindDefinition};
+use super::{DecoratorMesh, DecoratorSet, DecoratorShader, DecoratorType, WindDefinition};
 use crate::core::game::GameId;
 use blam_tags::{TagFieldData, TagFile, TagStruct};
-use std::sync::Arc;
 
 /// The four render model slots of a set with [`lod::has_four_levels`],
 /// nearest first; Halo 3's one is `render model`.
 pub(super) const LEVEL_FIELDS: [&str; 4] = ["Base", "Lod2", "Lod3", "Lod4"];
-
-/// `rasterizer_globals`' `default bitmaps` element the stipple's pattern is
-/// (`rasterizer_stipple_initialize`): Reach's `dither_pattern4`, Halo 4's
-/// `dither_pattern3`.
-const STIPPLE_BITMAP: usize = 9;
 
 /// The set `tag`, with each type's mesh read from its render model.
 /// `notes` gains what the preview shows without, and why.
@@ -114,7 +108,6 @@ pub(in crate::app::model_preview) fn read_decorator_set(
         meshes: meshes.into(),
         levels: models.into(),
         detail,
-        stipple: rule.and_then(|_| read_stipple(reader)).map(Arc::new),
         layout: Default::default(),
         halo2: None,
         halo_ce: None,
@@ -179,34 +172,6 @@ fn decorator_fade_scale(reader: &TagReader) -> Option<f32> {
     elements(throttles.root(), "Performance Throttles")
         .first()?
         .read_real("decorator fade dist scale")
-}
-
-/// The stipple's pattern: `default bitmaps[9]`'s first image, one value a
-/// pixel, which `rasterizer_stipple_initialize` writes into the stencil.
-fn read_stipple(reader: &TagReader) -> Option<Stipple> {
-    let globals = reader
-        .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
-        .ok()?;
-    let path = elements(globals.root(), "default bitmaps")
-        .get(STIPPLE_BITMAP)?
-        .read_tag_ref_path("default bitmaps")?;
-    let tag = reader.load(path.trim(), "bitmap", *b"bitm").ok()?;
-    let bitmap = blam_tags::bitmap::Bitmap::new(&tag).ok()?;
-    let image = bitmap.image(0)?;
-    let (width, height) = (image.width(), image.height());
-    let rgba = blam_tags::bitmap::decode::decode_to_rgba8(
-        image.format().ok()?,
-        width,
-        height,
-        image.pixel_bytes().ok()?,
-        bitmap.p8_palette(),
-    )
-    .ok()?;
-    let values: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|texel| texel[0]).collect();
-    (width > 0 && height > 0 && values.len() == (width * height) as usize).then_some(Stipple {
-        size: [width as usize, height as usize],
-        values,
-    })
 }
 
 /// A type; `placed_by_the_game` for a set with [`lod::has_four_levels`],

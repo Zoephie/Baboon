@@ -93,11 +93,13 @@ impl OdstShaders {
     }
 
     /// Every entry but `stipple`: Halo 3's translation, unchanged.
+    #[cfg(test)]
     pub fn halo3(&mut self) -> &mut Halo3Shaders {
         &mut self.halo3
     }
 
     /// The render method definition at `path`, read once.
+    #[cfg(test)]
     pub fn definition(&mut self, path: &str) -> Option<Arc<Gen3Definition>> {
         self.halo3.definition(path)
     }

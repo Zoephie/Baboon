@@ -144,6 +144,7 @@ pub(in crate::app::model_preview) fn set_geometry(set: &DecoratorSet) -> Decorat
                 node_weights: [0.0; 4],
                 lightmap_texcoord: RealPoint2d::default(),
                 vert_color: RealVector3d::default(),
+                texcoord1: blam_tags::math::RealPoint2d::ZERO,
             });
         }
         geometry.subpart_indices.push(mesh.indices.iter().map(|&index| first + index).collect());
@@ -299,6 +300,11 @@ impl ClockedDecorator {
 }
 
 impl MaterialPasses for ClockedDecorator {
+    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+        self.inner.lod_biases()
+    }
+
+
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         self.inner.pass(entry, vertex)
     }

@@ -326,6 +326,8 @@ struct Emitter<'a> {
     /// a wgpu stage leaves out.
     dead: HashSet<Arc<str>>,
     backend: Backend,
+    /// [`TranslateOptions::lod_bias`], for a wgpu pixel stage.
+    lod_bias: bool,
     wgpu: WgpuState<'a>,
 }
 
@@ -342,6 +344,10 @@ struct WgpuState<'a> {
     /// texture's `hlsl_s_<name>` (a macro naming its slot's sampler), a
     /// parameter's own sampler parameter.
     samplers_of: HashMap<String, String>,
+    /// Each texture value's LOD bias ([`TranslateOptions::lod_bias`]), by
+    /// the texture's GLSL text: a global's `<name>_lod_bias` block member, a
+    /// parameter's own bias parameter.
+    biases_of: HashMap<String, String>,
     /// Texture declarations in binding order.
     textures: Vec<(String, TextureKind)>,
     /// The texture values (by GLSL text) a sampling, load or size call
@@ -376,6 +382,14 @@ pub(crate) struct TranslateOptions<'a> {
     /// sampler slot, one left out has its own. More than
     /// [`shader_interface::MAX_SAMPLERS`] slots is an error.
     pub(crate) sampler_states: &'a [(&'a str, u32)],
+    /// Under [`Backend::Wgpu450`], in a pixel stage: the samplers' LOD bias
+    /// (Direct3D 11's `MipLODBias`, which wgpu samplers lack). Each texture
+    /// gets a float block member `<name>_lod_bias`, carried with it into
+    /// functions, and every implicit-LOD sample takes it: `Sample` and
+    /// `tex2D` as a bias, `SampleBias` added to its own, `SampleGrad` as
+    /// gradients scaled by `exp2(bias)` (the same level shift). A 1D
+    /// texture, which WGSL cannot bias, takes none.
+    pub(crate) lod_bias: bool,
 }
 
 /// `entry` of `program` as GLSL for `stage`, with `options`' arguments and
@@ -386,36 +400,8 @@ pub(crate) fn translate(
     stage: Stage,
     options: &TranslateOptions<'_>,
 ) -> Result<Translated, String> {
-    let TranslateOptions { arguments, integer_inputs, backend, sampler_states } = *options;
-    let index = program
-        .functions
-        .iter()
-        .position(|function| &*function.name == entry)
-        .ok_or_else(|| format!("no entry point {entry}"))?;
-    let mut emitter = Emitter {
-        program,
-        stage,
-        integer_inputs,
-        scopes: Vec::new(),
-        functions: HashMap::new(),
-        function_text: Vec::new(),
-        open: HashSet::new(),
-        loaders: HashSet::new(),
-        structs: Vec::new(),
-        struct_text: Vec::new(),
-        globals: HashMap::new(),
-        global_lines: Vec::new(),
-        global_inits: Vec::new(),
-        uniforms: Vec::new(),
-        textures: Vec::new(),
-        before: Vec::new(),
-        after: Vec::new(),
-        temporaries: 0,
-        returns: Type::Void,
-        dead: HashSet::new(),
-        backend,
-        wgpu: WgpuState { states: sampler_states, ..WgpuState::default() },
-    };
+    let TranslateOptions { arguments, backend, .. } = *options;
+    let (mut emitter, index) = emitter_for(program, entry, stage, options)?;
     let name = emitter.function(index).map_err(|error| format!("{entry}: {error}"))?;
     let (attributes, main) = emitter.main_function(&program.functions[index], &name, arguments)?;
     emitter.global_lines.sort_by_key(|(at, _)| *at);
@@ -464,9 +450,68 @@ pub(crate) fn translate(
     Ok(Translated { source, uniforms: emitter.uniforms, textures: emitter.textures, attributes, interface, bindings })
 }
 
+/// What [`translate`] reflects of `entry` (its uniforms, textures and
+/// vertex inputs, the same lists in the same order) without writing the
+/// stage: no source, no interface and no bindings. The declarations are not
+/// made, so a stage past the wgpu back end's sampler limit, or with a
+/// texture it cannot bind, still reflects (GL removal P4: what a material
+/// learns its values and textures from).
+pub(crate) fn reflect(
+    program: &Program,
+    entry: &str,
+    stage: Stage,
+    options: &TranslateOptions<'_>,
+) -> Result<Translated, String> {
+    let (mut emitter, index) = emitter_for(program, entry, stage, options)?;
+    let name = emitter.function(index).map_err(|error| format!("{entry}: {error}"))?;
+    let (attributes, _) = emitter.main_function(&program.functions[index], &name, options.arguments)?;
+    Ok(Translated { source: String::new(), uniforms: emitter.uniforms, textures: emitter.textures, attributes, interface: None, bindings: None })
+}
+
+/// The emitter [`translate`] and [`reflect`] run, and `entry`'s index.
+fn emitter_for<'a>(
+    program: &'a Program,
+    entry: &str,
+    stage: Stage,
+    options: &TranslateOptions<'a>,
+) -> Result<(Emitter<'a>, usize), String> {
+    let TranslateOptions { integer_inputs, backend, sampler_states, lod_bias, .. } = *options;
+    let index = program
+        .functions
+        .iter()
+        .position(|function| &*function.name == entry)
+        .ok_or_else(|| format!("no entry point {entry}"))?;
+    let emitter = Emitter {
+        program,
+        stage,
+        integer_inputs,
+        scopes: Vec::new(),
+        functions: HashMap::new(),
+        function_text: Vec::new(),
+        open: HashSet::new(),
+        loaders: HashSet::new(),
+        structs: Vec::new(),
+        struct_text: Vec::new(),
+        globals: HashMap::new(),
+        global_lines: Vec::new(),
+        global_inits: Vec::new(),
+        uniforms: Vec::new(),
+        textures: Vec::new(),
+        before: Vec::new(),
+        after: Vec::new(),
+        temporaries: 0,
+        returns: Type::Void,
+        dead: HashSet::new(),
+        backend,
+        lod_bias: lod_bias && backend == Backend::Wgpu450 && stage == Stage::Pixel,
+        wgpu: WgpuState { states: sampler_states, ..WgpuState::default() },
+    };
+    Ok((emitter, index))
+}
+
 /// A pass's two wgpu stages, each declaring the bindings of both, so the
 /// two agree on every uniform, texture, sampler and buffer binding.
-// The scenario preview's pass assembly (`next::games`, behind `wgpu-preview`) and the wgpu sweeps link pairs.
+// The scenario preview's pass assembly (`next::games`) and the wgpu sweeps link pairs.
 #[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct LinkedPass {
@@ -483,7 +528,7 @@ pub(crate) struct LinkedPass {
 /// both sample at one binding; `states` share sampler slots across the two
 /// ([`TranslateOptions::sampler_states`]). The interface's attributes are
 /// the vertex stage's and its varyings the pixel stage's inputs.
-// The scenario preview's pass assembly (`next::games`, behind `wgpu-preview`) and the wgpu sweeps link pairs.
+// The scenario preview's pass assembly (`next::games`) and the wgpu sweeps link pairs.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn link(vertex: &Translated, pixel: &Translated, states: &[(&str, u32)]) -> Result<LinkedPass, String> {
     let (Some(vertex_bindings), Some(pixel_bindings)) = (&vertex.bindings, &pixel.bindings) else {
@@ -492,18 +537,129 @@ pub(crate) fn link(vertex: &Translated, pixel: &Translated, states: &[(&str, u32
     let union = vertex_bindings.union(pixel_bindings)?;
     let mut sources = Vec::with_capacity(2);
     let mut interface = WgpuInterface::default();
-    for stage in [vertex, pixel] {
+    let widened_vertex = widen_vertex_outputs(vertex, pixel);
+    let (fed_pixel, unwritten) = zero_unwritten_inputs(vertex, pixel);
+    for stage_source in [&widened_vertex, &fed_pixel] {
         // Structs the stage defines outside its old bindings stay; the rest come with the new ones.
-        let bare = replace_bindings(&stage.source, "")?;
+        let bare = replace_bindings(stage_source, "")?;
         let (text, declared) = union.declare(states, &bare)?;
-        sources.push(replace_bindings(&stage.source, &text)?);
+        sources.push(replace_bindings(stage_source, &text)?);
         interface = declared;
     }
     interface.attributes = vertex.interface.as_ref().map(|interface| interface.attributes.clone()).unwrap_or_default();
-    interface.varyings = pixel.interface.as_ref().map(|interface| interface.varyings.clone()).unwrap_or_default();
+    interface.varyings = pixel
+        .interface
+        .as_ref()
+        .map(|interface| interface.varyings.iter().filter(|input| !unwritten.contains(&input.semantic)).cloned().collect())
+        .unwrap_or_default();
     let pixel_source = sources.pop().unwrap_or_default();
     let vertex_source = sources.pop().unwrap_or_default();
     Ok(LinkedPass { vertex: vertex_source, pixel: pixel_source, interface })
+}
+
+/// A float vector's width, for [`widen_vertex_outputs`].
+fn float_width(ty: ValueType) -> Option<usize> {
+    match ty {
+        ValueType::Float => Some(1),
+        ValueType::Vec2 => Some(2),
+        ValueType::Vec3 => Some(3),
+        ValueType::Vec4 => Some(4),
+        _ => None,
+    }
+}
+
+/// The GLSL type of a float vector `width` wide.
+fn float_glsl(width: usize) -> &'static str {
+    ["float", "vec2", "vec3", "vec4"][width.clamp(1, 4) - 1]
+}
+
+/// The vertex stage's outputs a pixel stage reads wider (a float vector at
+/// the same location and semantic): what the pass links them as.
+pub(crate) fn widened_varyings(vertex: &WgpuInterface, pixel: &WgpuInterface) -> Vec<Varying> {
+    vertex
+        .varyings
+        .iter()
+        .map(|output| {
+            let wider = pixel.varyings.iter().find(|input| input.location == output.location && input.semantic == output.semantic).filter(|input| {
+                matches!((float_width(output.ty), float_width(input.ty)), (Some(written), Some(read)) if read > written)
+            });
+            match wider {
+                Some(input) => Varying { ty: input.ty, ..output.clone() },
+                None => output.clone(),
+            }
+        })
+        .collect()
+}
+
+/// `vertex`'s source with each output its pixel stage reads wider declared
+/// that wide, the components it never wrote 0. D3D links by register: a
+/// pixel shader reading `float4 COLOR1` behind a vertex shader writing
+/// `float3 COLOR1` gets the written components and undefined others (ODST's
+/// `cortana_fx` `static_sh` does this, and reads only `.xyz`); wgpu refuses
+/// the mismatch outright.
+fn widen_vertex_outputs(vertex: &Translated, pixel: &Translated) -> String {
+    let (Some(written), Some(read)) = (&vertex.interface, &pixel.interface) else { return vertex.source.clone() };
+    let mut source = vertex.source.clone();
+    for (output, widened) in written.varyings.iter().zip(widened_varyings(written, read)) {
+        let (Some(from), Some(to)) = (float_width(output.ty), float_width(widened.ty)) else { continue };
+        if to <= from {
+            continue;
+        }
+        let name = varying_name(&output.semantic);
+        let declared = format!("out {} {name};", float_glsl(from));
+        source = source.replacen(&declared, &format!("out {} {name};", float_glsl(to)), 1);
+        let write = format!("    {name} = ");
+        if let Some(at) = source.find(&write) {
+            let start = at + write.len();
+            if let Some(end) = source[start..].find(";\n") {
+                let value = source[start..start + end].to_owned();
+                let padding = vec!["0.0"; to - from].join(", ");
+                source.replace_range(start..start + end, &format!("{}({value}, {padding})", float_glsl(to)));
+            }
+        }
+    }
+    source
+}
+
+/// The pixel stage's inputs its vertex stage never writes (no output at
+/// that location and semantic).
+pub(crate) fn unwritten_inputs(vertex: &WgpuInterface, pixel: &WgpuInterface) -> Vec<String> {
+    pixel
+        .varyings
+        .iter()
+        .filter(|input| !vertex.varyings.iter().any(|output| output.location == input.location && output.semantic == input.semantic))
+        .map(|input| input.semantic.clone())
+        .collect()
+}
+
+/// `pixel`'s source with each input its vertex stage never writes made a
+/// zero-valued global, and those inputs' semantics. D3D11 binds such a
+/// pair and the read is undefined; drivers return 0 for an unwritten
+/// register, and wgpu refuses the pair outright. Reach MCC does it:
+/// `render_method_get_shared_vertex_shader` (reach_tag_test 0x1408170D0)
+/// gives `custom`'s `single_pass_per_pixel` the shared vertex shader 17
+/// (no COLOR0) whatever the blend mode, while
+/// `render_method_submit_shaders_for_entry` (0x140819E50) binds the
+/// template's pixel shader, which reads COLOR0 (register 7) in the additive
+/// templates (`select_mesh_entry_point_for_pass` 0x14084C910 picks that
+/// entry in the single-pass lighting pass).
+fn zero_unwritten_inputs(vertex: &Translated, pixel: &Translated) -> (String, Vec<String>) {
+    let (Some(written), Some(read)) = (&vertex.interface, &pixel.interface) else { return (pixel.source.clone(), Vec::new()) };
+    let unwritten = unwritten_inputs(written, read);
+    let mut source = pixel.source.clone();
+    for semantic in &unwritten {
+        let name = varying_name(semantic);
+        let tail = format!(" {name};\n");
+        let Some(end) = source.find(&tail) else { continue };
+        let start = source[..end].rfind('\n').map_or(0, |at| at + 1);
+        let line = &source[start..end];
+        if !line.starts_with("layout(location") || !line.contains(" in ") {
+            continue;
+        }
+        let ty = line.rsplit(' ').next().unwrap_or("vec4").to_owned();
+        source.replace_range(start..end + tail.len(), &format!("{ty} {name} = {ty}(0);\n"));
+    }
+    (source, unwritten)
 }
 
 /// How many times `identifier` appears in `text` as a whole word.
@@ -792,6 +948,11 @@ impl<'a> Emitter<'a> {
                 // Declared with the block, by binding (`wgpu_declarations`).
                 wgpu_texture_kind(*kind)?;
                 self.wgpu.samplers_of.insert(uniform.clone(), format!("hlsl_s_{uniform}"));
+                if self.lod_bias {
+                    let bias = format!("{uniform}_lod_bias");
+                    self.block_member(index, &bias, &Type::Scalar(Scalar::Float))?;
+                    self.wgpu.biases_of.insert(uniform.clone(), bias);
+                }
                 self.wgpu.textures.push((uniform.clone(), *kind));
                 self.textures.push((uniform.clone(), *kind));
                 let code = Code::new(uniform, ty);
@@ -937,6 +1098,19 @@ impl<'a> Emitter<'a> {
                     }
                     _ => {
                         let element = self.std140(leaf)?;
+                        if let (Type::Matrix(_, rows, _), false) = (leaf, element.suffix.is_empty()) {
+                            // A matrix std140 cannot hold as is (`float3x2`)
+                            // is its rows, each in a 4-vector: an array of
+                            // them is every element's rows in turn, one
+                            // `vec4` array (`copy_from_std140` rebuilds it).
+                            let rows = u32::try_from(*rows).map_err(|_| "a matrix too tall")?;
+                            return Ok(Std140 {
+                                layout: Layout::Widened(ValueType::Vec4, count * rows),
+                                base: "vec4".to_owned(),
+                                suffix: format!("[{}]", length * rows as usize),
+                                converted: true,
+                            });
+                        }
                         if !element.suffix.is_empty() {
                             return Err(format!("a uniform array of {leaf:?}, which wgpu stores as an array of its own"));
                         }
@@ -1012,6 +1186,14 @@ impl<'a> Emitter<'a> {
                                 _ => item,
                             };
                             let _ = writeln!(out, "    {target}[{at}] = {value};");
+                        }
+                    }
+                    Type::Matrix(_, rows, columns) if !matches!((*rows, *columns), (3, 3) | (4, 4) | (4, 3)) => {
+                        // Stored row after row ([`Self::std140`]).
+                        for at in 0..length {
+                            for row in 0..*rows {
+                                let _ = writeln!(out, "    {target}[{at}][{row}] = {source}[{}].{};", at * rows + row, swizzle(0..*columns)?);
+                            }
                         }
                     }
                     _ => {
@@ -1095,6 +1277,18 @@ impl<'a> Emitter<'a> {
 
     fn sampler_of(&self, texture: &str) -> Result<&str, String> {
         self.wgpu.samplers_of.get(texture).map(String::as_str).ok_or_else(|| format!("no sampler for the texture {texture}"))
+    }
+
+    /// The texture `texture`'s LOD bias under [`TranslateOptions::lod_bias`]
+    /// (0 for one that carries none), else `None`.
+    fn lod_bias_of(&self, texture: &str) -> Option<String> {
+        self.lod_bias.then(|| self.wgpu.biases_of.get(texture).cloned().unwrap_or_else(|| "0.0".to_owned()))
+    }
+
+    /// [`Self::lod_bias_of`] for a sample of a `kind` texture: none for a 1D
+    /// texture, which WGSL cannot sample with a bias.
+    fn sample_bias_of(&self, texture: &str, kind: TextureKind) -> Option<String> {
+        if kind == TextureKind::Line { None } else { self.lod_bias_of(texture) }
     }
 
     fn zero(&mut self, ty: &Type) -> Result<String, String> {
@@ -1528,7 +1722,13 @@ impl<'a> Emitter<'a> {
                 if let Ok(kind) = texture_kind(&ty) {
                     let sampler = format!("{glsl}_s");
                     positions.push(Some(parameters.len()));
-                    parameters.push((format!("in {} {glsl}, in sampler {sampler}", texture_type(kind)), Some(glsl.clone())));
+                    let mut declared = format!("in {} {glsl}, in sampler {sampler}", texture_type(kind));
+                    if self.lod_bias {
+                        let bias = format!("{glsl}_lb");
+                        let _ = write!(declared, ", in float {bias}");
+                        self.wgpu.biases_of.insert(glsl.clone(), bias);
+                    }
+                    parameters.push((declared, Some(glsl.clone())));
                     self.wgpu.samplers_of.insert(glsl.clone(), sampler);
                     scope.insert(parameter.variable.name.clone(), Code::new(glsl, ty));
                     continue;
@@ -1688,7 +1888,11 @@ impl<'a> Emitter<'a> {
                     && step_hoists.0.is_empty()
                     && step_hoists.1.is_empty()
                 {
-                    let condition = condition.as_ref().map_or("", |condition| condition.text.as_str());
+                    // The test in parentheses: naga's GLSL front end reads a
+                    // test that opens with a type (`bool(l_n)`) as a
+                    // declaration and refuses it (Halo 4's
+                    // `forge_lightmap_postprocess`).
+                    let condition = condition.as_ref().map_or(String::new(), |condition| format!("({})", condition.text));
                     let _ = writeln!(text, "for (; {condition}; {step})");
                 } else {
                     // A hoist in the header would run once, before the loop,
@@ -2232,7 +2436,10 @@ impl<'a> Emitter<'a> {
                 let texture = self.convert(value, &ty)?.text;
                 let sampler = self.sampler_of(&texture)?.to_owned();
                 self.wgpu.sampled.insert(texture.clone());
-                passed.push(format!("{texture}, {sampler}"));
+                match self.lod_bias_of(&texture) {
+                    Some(bias) => passed.push(format!("{texture}, {sampler}, {bias}")),
+                    None => passed.push(format!("{texture}, {sampler}")),
+                }
             } else if parameter.direction == Direction::In {
                 passed.push(self.convert(value, &ty)?.text);
             } else if refuse_row_write(&value).is_err() {
@@ -2520,8 +2727,12 @@ impl<'a> Emitter<'a> {
                 if self.backend == Backend::Wgpu450 {
                     self.wgpu.sampled.insert(texture.text.clone());
                 }
+                let bias = self.sample_bias_of(&texture.text, kind);
                 let texture = self.sampled(&texture.text, kind)?;
-                Ok(Code::new(format!("texture({texture}, {})", coordinate.text), vec4()))
+                Ok(Code::new(match bias {
+                    Some(bias) => format!("texture({texture}, {}, {bias})", coordinate.text),
+                    None => format!("texture({texture}, {})", coordinate.text),
+                }, vec4()))
             }
             other => Err(format!("unknown function {other}")),
         }
@@ -2706,6 +2917,27 @@ impl<'a> Emitter<'a> {
                     let wanted = if name == "SampleGrad" { gradient_type(kind) } else { Type::Scalar(Scalar::Float) };
                     inputs.push(self.convert(extra, &wanted)?.text);
                 }
+                // The sampler's LOD bias ([`TranslateOptions::lod_bias`]).
+                let mut biased = name == "SampleBias";
+                if let Some(bias) = self.sample_bias_of(&texture, kind) {
+                    match name {
+                        "Sample" => {
+                            inputs.push(bias);
+                            biased = true;
+                        }
+                        "SampleBias" => {
+                            if let Some(own) = inputs.last_mut() {
+                                *own = format!("({own} + {bias})");
+                            }
+                        }
+                        "SampleGrad" => {
+                            for gradient in inputs.iter_mut().skip(2) {
+                                *gradient = format!("({gradient} * exp2({bias}))");
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 let base = match name {
                     "SampleLevel" => "textureLod",
                     "SampleGrad" => "textureGrad",
@@ -2714,7 +2946,7 @@ impl<'a> Emitter<'a> {
                 let text = match offset {
                     Some(offset) => {
                         // GLSL puts a bias after the offset.
-                        let bias = (name == "SampleBias").then(|| inputs.pop()).flatten();
+                        let bias = biased.then(|| inputs.pop()).flatten();
                         inputs.push(offset.text);
                         inputs.extend(bias);
                         format!("{base}Offset({})", inputs.join(", "))

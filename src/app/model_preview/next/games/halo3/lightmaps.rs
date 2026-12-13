@@ -30,7 +30,6 @@
 use blam_sim::geometry::geometry_sampling::Sh9Light;
 use blam_sim::geometry::lightprobe_definitions::half_to_f32;
 use blam_sim::scenario::scenario_lightmap::{LightmapBsp, LightmapKind, LightmapRecordKind, PerVertexBlock, PerVertexEncoding};
-use blam_tags::render_model::PrtVertexType;
 
 /// How a part is lit, which picks its static lighting entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -48,8 +47,13 @@ pub enum Halo3Lighting {
 /// A mesh's PRT type (`PRT vertex type`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PrtKind {
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     Ambient,
+    #[allow(dead_code)]
     Linear,
+    #[allow(dead_code)]
     Quadratic,
 }
 
@@ -78,27 +82,6 @@ impl Halo3Lighting {
         }
     }
 
-    /// Every variant, in a fixed order.
-    pub const ALL: [Halo3Lighting; 7] = [
-        Self::PerPixel,
-        Self::PerVertex,
-        Self::Probe,
-        Self::Prt(PrtKind::Ambient),
-        Self::Prt(PrtKind::Linear),
-        Self::Prt(PrtKind::Quadratic),
-        Self::Default,
-    ];
-}
-
-/// `render_mesh_part_default`'s table: the mesh's PRT type, `None` for no
-/// PRT (which draws `static_sh`).
-pub fn prt_kind(kind: PrtVertexType) -> Option<PrtKind> {
-    match kind {
-        PrtVertexType::Ambient => Some(PrtKind::Ambient),
-        PrtVertexType::Linear => Some(PrtKind::Linear),
-        PrtVertexType::Quadratic => Some(PrtKind::Quadratic),
-        _ => None,
-    }
 }
 
 /// `p_lightmap_compress_constant_0..2` from E-B's five scales
@@ -288,6 +271,7 @@ fn frexp(x: f32) -> (f32, i32) {
 
 /// The shader's unpack of one per-vertex `float4`: `v = 2v − 1`, then
 /// `rgb · exp2(a · 31.75)`.
+#[cfg(test)]
 pub fn unpack_per_vertex(v: [f32; 4]) -> [f32; 3] {
     let u = v.map(|x| 2.0 * x - 1.0);
     let scale = (u[3] * 31.75).exp2();

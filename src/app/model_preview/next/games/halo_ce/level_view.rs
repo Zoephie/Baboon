@@ -62,6 +62,7 @@ impl CeLevelView {
     }
 
     /// Set the camera's cluster and view as given (tests and shots).
+    #[cfg(test)]
     pub fn set(&self, cluster: Option<ClusterReference>, view: &View) {
         *self.current.write().unwrap_or_else(PoisonError::into_inner) = Some(CeViewValues { cluster, view: *view });
     }

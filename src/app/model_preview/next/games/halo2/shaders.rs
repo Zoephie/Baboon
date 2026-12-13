@@ -316,8 +316,20 @@ pub fn level_pass_stages(pass: &Dx9DrawPass) -> Result<H2Stages, String> {
             link(source, pass.fragment.glsl())
         }
         Some(source) if matches!(pass.stage, Dx9VertexStage::Decorator(_)) => link_translated(source, pass.fragment.glsl()),
+        // A water pool pass carries the kit's translated stage
+        // (`level_resolve::water_pool_static_stage`, H2-TUNNEL), which
+        // projects the frame copy's read from its clip position: linked
+        // turned in its bank (the level material turns `c[1]`,
+        // [`level_bank_is_turned`]).
+        Some(source) if level_bank_is_turned(pass) => link_translated_turned_in_bank(source, pass.fragment.glsl()),
         _ => pass_stages_turned(pass, ClipTurn::AfterMain),
     }
+}
+
+/// Whether a level pass's translated stage reads the engine bank with its
+/// clip turned in it ([`turn_bank_clip`]): a water pool's kit stage.
+pub fn level_bank_is_turned(pass: &Dx9DrawPass) -> bool {
+    pass.stage == Dx9VertexStage::Water && pass.vertex_source.as_deref().is_some_and(|source| !source.contains("gl_Position = clip_position("))
 }
 
 /// A GL vertex stage, its uniforms taken out.
@@ -838,7 +850,7 @@ mod tests {
         validate(&linked).unwrap_or_else(|why| panic!("mask: {why}"));
         let StageSource::Glsl { source: plain, .. } = &pass_stages(&mask).unwrap().vertex.source else { panic!("GLSL") };
         assert!(!plain.contains("vec4 baboon_shadow_clip("), "only the caster carries the shadow clip");
-        let (_, gel) = crate::app::model_preview::h2::lighting::gel_mask_pass();
+        let (_, gel) = crate::app::model_preview::h2::gel_mask::gel_mask_pass();
         let linked = pass_stages(&gel).unwrap_or_else(|why| panic!("gel mask: {why}"));
         let StageSource::Glsl { source: pixel, .. } = &linked.fragment.source else { panic!("GLSL") };
         assert!(pixel.contains(GEL_MASK_OUTPUT.1), "{pixel}");

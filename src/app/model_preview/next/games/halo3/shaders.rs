@@ -38,6 +38,9 @@ pub enum Halo3Vertex {
     /// Decals on structure: `s_flat_world_vertex`.
     FlatWorld,
     /// Decals on instances: `s_flat_rigid_vertex`.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     FlatRigid,
 }
 
@@ -135,9 +138,14 @@ pub enum WaterRippleEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Halo3Explicit {
     PatchyFog,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     ShadowApply(ShadowApplyQuality),
+    #[allow(dead_code)]
     ShadowGeometry,
     Decorator(Halo3Decorator),
+    #[allow(dead_code)]
     LensFlare,
     WaterRipple(WaterRippleEntry),
 }
@@ -250,6 +258,7 @@ impl Halo3Shaders {
 
     /// `definition`'s pass for `entry` on `vertex`, with `options` (the
     /// render method's, one per category). See [`Self::method_pass`].
+    #[cfg(test)]
     pub fn halo3_passes(
         &mut self,
         definition: &Gen3Definition,

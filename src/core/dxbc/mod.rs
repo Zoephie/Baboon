@@ -20,10 +20,9 @@
 //! - [`scan`]: finding the blobs in the kit's executables, cached by file
 //!   size and modification time.
 //!
-//! The translator is dependency-free text generation: it builds with and
-//! without the `wgpu-preview` feature. naga validates its output in the
-//! tests (a dev-dependency); the GPU comparison tests run only with
-//! `wgpu-preview`, which brings wgpu.
+//! The translator is dependency-free text generation. naga validates its
+//! output in the tests (a dev-dependency); the GPU comparison tests draw it
+//! through wgpu.
 
 // Nothing consumes the translator until the Halo 2 renderer binds it, so its
 // items and the re-exports below go unused outside the tests; remove this
@@ -39,7 +38,7 @@ pub mod wgsl;
 
 #[cfg(test)]
 mod formulas;
-#[cfg(all(test, feature = "wgpu-preview"))]
+#[cfg(test)]
 mod gpu_tests;
 #[cfg(test)]
 mod interp;

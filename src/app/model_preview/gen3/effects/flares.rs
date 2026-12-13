@@ -25,7 +25,7 @@ use blam_tags::tag_function::transition_function_evaluate;
 use crate::app::model_preview::common::named_function::tag_function_at;
 use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
 use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
-use crate::app::model_preview::gen3::pipeline::H3_RENDER_EXPOSURE;
+use crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE;
 use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::math::{SMALLEST, dot, unit_by_reciprocal};
 use crate::core::shader_translate::SamplerKind;

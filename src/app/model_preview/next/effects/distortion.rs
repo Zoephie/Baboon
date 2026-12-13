@@ -127,7 +127,7 @@ pub fn distortion_state() -> PassState {
 /// How Halo 2's frame distortion samples the copy of the frame: linear and
 /// clamped (the GL preview's `copy_frame` target, `Sampling::LINEAR_CLAMPED`).
 pub fn frame_copy_sampler() -> SamplerState {
-    SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None }
+    SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] }
 }
 
 /// The game's distortion viewport in a frame of `size`: its pixel bounds
@@ -286,7 +286,7 @@ mod tests {
     use crate::app::model_preview::next::gpu::readback::half_to_f32;
     use crate::app::model_preview::next::scene::bounds::Aabb;
     use crate::app::model_preview::next::scene::material::StorageData;
-    use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId, MaterialPasses, Scene, VertexKind};
+    use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId, Scene, VertexKind};
     use crate::app::model_preview::next::stages::FrameDesc;
     use crate::app::model_preview::next::stages::desc::TargetFormats;
     use crate::app::model_preview::next::stages::executor::plan_frame;

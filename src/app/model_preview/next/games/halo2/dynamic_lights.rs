@@ -71,14 +71,12 @@ pub const LIGHT_ALBEDO: EntryName = EntryName("h2 light albedo (lights)");
 pub const LIGHT_ALBEDO_STAGE: &str = "h2 light albedo (lights)";
 /// The receivers: drawn only by the light stage.
 pub const LIGHT_RECEIVER: DrawableTags = DrawableTags::LIGHT_VOLUME;
-/// Their pick kind (as Halo 3's and Halo CE's light receivers).
-pub const LIGHT_PICK_KIND: u8 = 12;
 
 /// The `LIGHT falloff` volume's sampler: clamped, bilinear `[inferred: the
 /// stage's sampler state was not read]`; past the radius the coordinate
 /// leaves 0..1 and reads the volume's edge.
 pub fn falloff_sampler() -> SamplerState {
-    SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None }
+    SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] }
 }
 
 /// One dynamic light placed in the level.
@@ -87,11 +85,16 @@ pub struct H2DynamicLight {
     pub source: Halo2LightSource,
     pub definition: Arc<Halo2LightDefinition>,
     pub position: [f32; 3],
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub forward: [f32; 3],
     /// The value its colours and size interpolate by (1 for a scenario
     /// light).
+    #[allow(dead_code)]
     pub value: f32,
     pub shine: Halo2LightShine,
+    #[allow(dead_code)]
     pub cluster: (BspIndex, u16),
     /// An effect's light (H2-FX-AUDIT): lit on the level's clock by its
     /// effect's events ([`H2LevelEffectLight`]); its `shine` then holds only

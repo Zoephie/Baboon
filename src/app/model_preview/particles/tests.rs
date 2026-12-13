@@ -97,6 +97,24 @@ fn a_direction_turns_around_rather_than_across() {
 /// either end, nothing halfway. Control: ends that normalize to exactly
 /// opposite ways ((0, 0, 0.1)) give NaN, the shader's 0/0; ends a quarter
 /// turn apart still turn along the arc (the middle unit length).
+/// forge_halo's falls mist (`relative direction` from radius 1 at pitch π to
+/// radius 0, its function a constant 0): the tool makes the radius-0 end no
+/// vector (`editable_vector`), so the direction is the start, finite, as the
+/// game's `interpolate` gives it (a product of norms of 0 taken as 1).
+/// Control: that end read as a unit vector (radius 0 taken as 1, as before)
+/// is exactly opposite the start, and the interpolation divides by nothing.
+#[test]
+fn a_zero_radius_end_is_no_vector() {
+    use super::shader::editable_vector;
+    let start = editable_vector(1.0, 0.0, 3.141_592_5);
+    let end = editable_vector(0.0, 0.0, 0.0);
+    assert_eq!(end, [0.0; 3]);
+    let at = slerped([start, end], 0.0);
+    assert!(at.iter().zip(start).all(|(a, b)| (a - b).abs() < 1e-6), "{at:?} vs {start:?}");
+    let unit = editable_vector(1.0, 0.0, 0.0);
+    assert!(slerped([start, unit], 0.0).iter().any(|axis| !axis.is_finite()), "control: the unit end is opposite");
+}
+
 #[test]
 fn opposite_ends_turn_through_nothing() {
     let ends = [[0.05, 0.05, 0.05], [-0.05, -0.05, -0.05]];

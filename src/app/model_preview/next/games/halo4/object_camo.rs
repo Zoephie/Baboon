@@ -49,7 +49,7 @@ pub const CAMO_TAGS: DrawableTags = DrawableTags::H4_CAMO;
 
 /// The copy of the picture the camo reads: the GL preview's `RGBA8`, read
 /// bilinear and clamped (its `camo_scene` texture's parameters).
-pub const CAMO_SCENE_SAMPLER: SamplerState = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
+pub const CAMO_SCENE_SAMPLER: SamplerState = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] };
 
 /// The copy's target: the LDR target's format and size (a copy needs both
 /// alike).
@@ -77,6 +77,9 @@ pub struct H4ObjectCamo {
     /// The copy's frame target index ([`camo_target`]).
     pub scene_target: u32,
     /// The mirror's scene instance.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub mirror: u32,
 }
 

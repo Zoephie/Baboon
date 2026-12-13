@@ -50,16 +50,21 @@ pub struct LoadedLevel {
     pub level: Level,
     /// A Halo 3 level's assembly (E-H): palettes, atmosphere, camera fx, and
     /// what the placement and layer builders read.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub assembly: Option<Halo3LevelAssembly>,
     pub scene: Arc<LevelScene>,
     pub selection: Option<BspSelection>,
     pub elapsed: Duration,
     /// Tags read, in order.
+    #[allow(dead_code)]
     pub reads: Vec<String>,
     /// An ODST level's own: its vision mode and VISR classes (O-E).
     pub odst: Option<OdstLoaded>,
     /// Wall time per load step (engine load, assembly, scene and its
     /// dressing's own steps), in order.
+    #[allow(dead_code)]
     pub steps: Vec<(&'static str, Duration)>,
     /// The scenario's first player starting location: where it stands and
     /// the yaw it faces (radians), if it has one.
@@ -79,7 +84,11 @@ pub struct LoadedLevel {
 
 /// What an ODST load keeps beyond Halo 3's assembly.
 pub struct OdstLoaded {
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub vision_mode: Option<blam_sim::scenario::scenario_level_assembly_odst::VisionModeInUse>,
+    #[allow(dead_code)]
     pub visr_classes: Vec<blam_sim::scenario::scenario_level_assembly_odst::VisrClass>,
     pub warnings: Vec<String>,
 }
@@ -135,18 +144,21 @@ pub fn describe_level_error(error: &LevelError) -> String {
 /// Load `request` now, on this thread. A level opens as the game has it
 /// with no scripts running: what its scenario places, nothing a script
 /// would create (the owner's decision, 2026-12-10).
+#[cfg(test)]
 pub fn load_level(request: LevelRequest) -> LevelLoadResult {
     load_level_with(request, &CreationOptions::default())
 }
 
 /// [`load_level`] with the engine's creation options (the game-mode
 /// filter, not-automatically-created objects: `overlay::creation_options`).
+#[cfg(test)]
 pub fn load_level_with(request: LevelRequest, creation: &CreationOptions) -> LevelLoadResult {
     load_level_cancellable(request, creation, &std::sync::atomic::AtomicBool::new(false))
 }
 
 /// [`load_level_with`], stopping with [`LOAD_CANCELLED`] at the next step
 /// after `cancel` is set (each step itself runs to its end).
+#[cfg(test)]
 pub fn load_level_cancellable(request: LevelRequest, creation: &CreationOptions, cancel: &std::sync::atomic::AtomicBool) -> LevelLoadResult {
     load_level_cancellable_with(request, creation, cancel, Vec::new())
 }
@@ -228,7 +240,7 @@ fn load_level_memoized(request: LevelRequest, creation: &CreationOptions, cancel
         let scene = super::reach_compose::build_reach_level_scene(&level, &source, &assembly);
         timings.step("scene build and dressing");
         (None, scene, None)
-    } else if level.scenario.game == GameId::Halo4 {
+    } else if crate::app::model_preview::next::games::halo4::is_halo4_engine(level.scenario.game) {
         let scene = super::halo4_compose::build_halo4_level_scene(&level, &source);
         timings.step("scene build and dressing");
         (None, scene, None)
@@ -323,16 +335,6 @@ impl LoadedLevel {
             ..overview
         }
     }
-}
-
-/// Start loading `request` on a worker; the worker repaints `ctx` when done.
-pub fn load_level_job(ctx: &egui::Context, request: LevelRequest) -> LevelJob {
-    load_level_job_with(ctx, request, CreationOptions::default())
-}
-
-/// [`load_level_job`] with the engine's creation options.
-pub fn load_level_job_with(ctx: &egui::Context, request: LevelRequest, creation: CreationOptions) -> LevelJob {
-    load_level_job_with_documents(ctx, request, creation, Vec::new())
 }
 
 /// [`load_level_job_with`], reading the editor's copies of other tags
@@ -1010,7 +1012,7 @@ mod tests {
                 if passes.len() == entries.len() {
                     answered += 1;
                 }
-                mismatched += passes.iter().filter(|p| p.layout != mesh.layout.id()).count();
+                mismatched += passes.iter().filter(|p| p.layout != mesh.layout_id()).count();
             }
         }
         println!("guardian halo3: {answered} of {parts} structure parts answer every entry of their stages");
@@ -1036,7 +1038,10 @@ mod tests {
                     .filter_map(|s| material.pass(s.entry, vertex_kind(instance.tags)))
                     .collect();
                 layer_answered += usize::from(!passes.is_empty());
-                layer_mismatched += passes.iter().filter(|p| p.layout != mesh.layout.id()).count();
+                // The mesh's layout with its bound streams (a vertex colour
+                // or PRT stream beside the skinned vertex), the id the
+                // executor matches a pass against (`MeshDesc::layout_id`).
+                layer_mismatched += passes.iter().filter(|p| p.layout != mesh.layout_id()).count();
             }
         }
         println!("guardian halo3: {layer_answered} of {layer_parts} layer parts answer a stage that selects them");

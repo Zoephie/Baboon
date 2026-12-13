@@ -118,7 +118,7 @@ use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo2::screen::{screen_instance, screen_quad};
 use crate::app::model_preview::next::games::halo3::level_frame::{BitmapSource, LevelSource};
 use crate::app::model_preview::next::games::halo4::level_frame::{
-    ALBEDO, BILINEAR_CLAMP, DEFAULT_LIT_CLEAR, H4Bitmap, H4BspBindings, H4LevelLighting, LIGHTMAP_TEXTURE_NAMES, STATIC_LIGHTING, TRANSPARENT, cluster_entry,
+    ALBEDO, BILINEAR_CLAMP, H4Bitmap, H4BspBindings, H4LevelLighting, LIGHTMAP_TEXTURE_NAMES, STATIC_LIGHTING, TRANSPARENT, cluster_entry,
     entry_technique, h4_level_frame, level_vertices, structure_technique,
 };
 use crate::app::model_preview::next::games::halo4::materials::{H4LevelGlobals, H4Material, h4_level_layout};
@@ -144,7 +144,7 @@ use crate::app::model_preview::next::games::halo4::level_frame::FOG_TABLE_TARGET
 use crate::app::model_preview::next::games::halo4::light_shadows::{H4LightShadow, H4LightShadows, gobo_aspect, h4_light_shadows_layer};
 use crate::app::model_preview::next::games::halo4::lights::{H4Gobo, H4ScreenLight, LIGHT, dynamic_lit_light, shadowed_technique};
 use crate::app::model_preview::next::games::halo4::object_imposters::{H4ObjectImposters, H4ObjectToImpose, h4_object_imposters_layer};
-use crate::app::model_preview::next::games::halo4::objects::{H4ObjectLighting, H4ObjectMeshes, H4PassLight, level_object_lights};
+use crate::app::model_preview::next::games::halo4::objects::{H4ObjectLighting, H4ObjectMeshes, H4PassLight, level_object_change_colors, level_object_lights};
 use crate::app::model_preview::next::games::halo4::shaders::{H4Shaders, H4Vertex};
 use crate::app::model_preview::next::games::halo3::objects::{Halo3ObjectInputs, Halo3ObjectModel, compose, halo3_level_objects, halo3_object_definition, halo3_place_object_meshes};
 use crate::app::model_preview::next::scene::{DrawableTags, FadeRange, Instance, PickId, RegionMask, Scene};
@@ -189,6 +189,8 @@ pub struct Halo4ComposeStats {
     pub decorator_blocks: usize,
     pub decorator_instances: usize,
     pub decorator_blocks_left_out: usize,
+    /// Placements the game does not draw ([`draws_placed_decorators`]).
+    pub decorators_not_drawn: usize,
     pub single_pass_composite: bool,
     /// The throttle's `decorator fade dist scale`, ×1000.
     pub decorator_throttle_milli: i32,
@@ -245,6 +247,9 @@ pub struct Halo4ComposeStats {
 pub struct Halo4Part {
     /// The placed objects' table (P3-F2: the seed of a single-object build,
     /// and the editor's object markers); empty without an assembly.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub objects: Arc<crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects>,
     /// The level's frame without the per-view stages (the composite's quad
     /// has its own visible set); [`Self::frame_now`] adds the lights.
@@ -253,6 +258,7 @@ pub struct Halo4Part {
     /// built.
     pub lights_quad: Option<u32>,
     /// The screen-space spots' gobos (each with its switch).
+    #[allow(dead_code)]
     pub gobos: Vec<crate::app::model_preview::next::games::halo4::lights::H4Gobo>,
     /// The last view ([`Self::set_frame_view`]): the lights' stage draws
     /// from it (their constants rebuild the world from the pixel).
@@ -284,6 +290,7 @@ pub struct Halo4Part {
     /// screen-space lights (stage 13).
     pub forward: Option<H4ForwardLights>,
     /// The level's water (W1c): stage 14's copy, colour and depth draws.
+    #[allow(dead_code)]
     pub water: Option<H4Water>,
     /// The patchy fog (W1c): explicit 56's two passes per view.
     pub patchy_fog: Option<crate::app::model_preview::next::games::halo4::patchy_fog::H4PatchyFogLayer>,
@@ -307,6 +314,17 @@ pub struct Halo4Part {
     /// one (H4-FX-3, `games::halo4::level_screen`): their stops add to the
     /// camera fx's per view.
     pub screen_effects: Option<crate::app::model_preview::next::games::halo4::level_screen::H4LevelScreen>,
+    /// H2AMP's water volumes and underwater pass (`games::halo4::h2a_water`):
+    /// with the camera in a volume, the pass replaces the transparents per
+    /// view.
+    pub underwater: Option<crate::app::model_preview::next::games::halo4::h2a_water::H2aUnderwater>,
+    /// The exposure surface's stage per camera fx sensitivity (H4-EXPOSURE,
+    /// `games::halo4::exposure`), with the bloom.
+    pub exposure_stages: Option<H4ExposureStages>,
+    /// An auto level's exposure meter, made by the first measurement;
+    /// `None`: the view holds the starting target.
+    pub exposure_meter: std::sync::Mutex<Option<crate::app::model_preview::next::games::halo4::exposure::H4ExposureMeter>>,
+    #[allow(dead_code)]
     pub stats: Halo4ComposeStats,
     pub notes: Vec<String>,
     pub timings: Vec<(&'static str, std::time::Duration)>,
@@ -341,6 +359,42 @@ fn lit_technique(blend: Gen3Blend, entry: Halo4Entry, has: &mut dyn FnMut(&str) 
 /// 21, 34–36: `render_submit_vertex_streams`, M 0x1408AB4B0).
 fn reads_lightmap_uvs(technique: &str) -> bool {
     technique.starts_with("static_per_pixel") || technique == "single_pass_per_pixel"
+}
+
+/// The lit clear for `level` (`level_frame::zone_set_lit_clear`, Halo 4's
+/// `render_static_lighting` M 0x1408B8930 and H2AMP Sapien 0x140C71050
+/// alike): its current zone set's override colour, else the game's default,
+/// black on map ids 12000/12100. A single-BSP view has no zone set.
+fn level_lit_clear(reader: &TagReader, level: &Level, game: crate::core::game::GameId) -> [f64; 4] {
+    let zone_set = match level.selection {
+        blam_sim::scenario::scenario_zone_sets::BspSelection::ZoneSet(z) => Some(usize::from(z)),
+        _ => None,
+    };
+    scenario_lit_clear(reader, &level.scenario.path, zone_set, game)
+}
+
+/// [`level_lit_clear`] from the scenario tag at `path` and zone set
+/// `zone_set`.
+pub fn scenario_lit_clear(reader: &TagReader, path: &str, zone_set: Option<usize>, game: crate::core::game::GameId) -> [f64; 4] {
+    use crate::app::model_preview::next::games::halo4::level_frame::{default_lit_clear, zone_set_lit_clear};
+    let default = default_lit_clear(game);
+    let Ok(tag) = reader.load(path, "scenario", *b"scnr") else { return default };
+    let root = tag.root();
+    let map_id = root.read_int_any("map id").unwrap_or(0) as i32;
+    let zone = zone_set.and_then(|z| elements(root, "zone sets").into_iter().nth(z));
+    let override_sky = zone.filter(|z| crate::app::model_preview::common::fields::has_flag(*z, "flags", "override sky clear color")).and_then(|z| {
+        match z.field("sky clear color").and_then(|f| f.value()) {
+            Some(blam_tags::TagFieldData::RealRgbColor(c)) => Some([c.red, c.green, c.blue]),
+            _ => None,
+        }
+    });
+    zone_set_lit_clear(default, override_sky, map_id)
+}
+
+/// Whether `game`'s level draws its placed decorators: Halo 4 does, Halo 2
+/// Anniversary multiplayer does not (step 5 of [`dress_halo4`]).
+pub fn draws_placed_decorators(game: crate::core::game::GameId) -> bool {
+    game != crate::core::game::GameId::Halo2Amp
 }
 
 /// `level`'s scene with Halo 4's frame (module doc). The lead's
@@ -445,7 +499,11 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     stats.forward_gobos = spot_gobos.iter().flatten().count();
     let spots: Arc<[H4ForwardSpot]> = Arc::from(found_spots);
     let spot_gobos: Arc<[Option<crate::app::model_preview::next::scene::material::MaterialTexture>]> = Arc::from(spot_gobos);
-    let globals: Arc<dyn H4LevelGlobals> = H4ForwardGlobals::wrap_with_gobos(lighting.clone(), &spots, &spot_gobos);
+    // H2AMP's level draws read `ps_textureSize` (`games::halo4::h2a_water`).
+    let globals: Arc<dyn H4LevelGlobals> = crate::app::model_preview::next::games::halo4::h2a_water::H2aLevelGlobals::wrap(
+        source.game,
+        H4ForwardGlobals::wrap_with_gobos(lighting.clone(), &spots, &spot_gobos),
+    );
 
     // Each BSP instance's world sphere (the tag's), by scene index: the
     // volume fog's per-part constants (G-H4e, `games::halo4::volume_fog`).
@@ -734,6 +792,24 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
             let mut build = |s: &mut Scene, m: &Halo3ObjectModel, r: &RegionMask, pose: Option<&[[f32; 4]]>| -> Vec<(MeshId, [f32; 12])> { builder.build_posed(s, m, r, pose) };
             halo3_place_object_meshes(&mut scene.scene, &objects, &mut build)
         };
+        // The placed cloth, stepped on the level's clock (`effects::cloth`):
+        // Halo 4's records (each vertex's alpha and second UV from the
+        // cloth's own preview, `h4_vertex_extra`, by the run's preview
+        // indices), the node indices 64 bytes in.
+        scene.cloth = crate::app::model_preview::next::effects::cloth::LevelCloth::of_placed(
+            &tag_source,
+            level.scenario.game,
+            &placed.cloth,
+            &scene.scene,
+            u64::from(crate::app::model_preview::next::games::halo4::materials::H4_SKINNED_STRIDE),
+            64,
+            |spare, preview| {
+                use crate::app::model_preview::next::games::halo4::object_frame::{H4VertexExtra, h4_skinned_vertices_with, h4_vertex_extra};
+                let preview = Arc::clone(preview);
+                Box::new(move |vertices, origins| h4_skinned_vertices_with(vertices, &|i| origins.get(i).map_or(H4VertexExtra::NONE, |&o| h4_vertex_extra(&preview, o as usize)), spare))
+            },
+            &mut notes,
+        );
         stats.objects = placed.instances.len();
         add_sky(level, &mut provider, &mut scene.scene, &mut builder, sky_light, &mut notes);
         stats.sky = scene.scene.instances.len() - first_instance as usize - stats.objects;
@@ -749,10 +825,16 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         );
         notes.extend(level_shields.notes.iter().map(|note| format!("shields: {note}")));
         name_layer(scene, layer, first_instance..scene.scene.instances.len() as u32, first_mesh);
-        let object_lighting: Arc<dyn H4LevelGlobals> = H4ForwardGlobals::wrap_with_gobos(
-            Arc::new(H4ExposedGlobals { inner: Arc::new(H4ObjectLighting { lights, sharpen_falloff: lighting.sharpen_falloff.clone() }), exposure: lighting.exposure.clone() }),
-            &spots,
-            &spot_gobos,
+        // F15 H2A-VEH: the BSP cubes the objects' dynamic-cubemap samplers bind.
+        let (dynamic_cubemaps, cube_warnings) = crate::app::model_preview::next::games::halo4::objects::H4DynamicCubemaps::load(level, source, &mut provider);
+        notes.extend(cube_warnings.into_iter().map(|w| format!("dynamic cubemaps: {w}")));
+        let object_lighting: Arc<dyn H4LevelGlobals> = crate::app::model_preview::next::games::halo4::h2a_water::H2aLevelGlobals::wrap(
+            source.game,
+            H4ForwardGlobals::wrap_with_gobos(
+                Arc::new(H4ExposedGlobals { inner: Arc::new(H4ObjectLighting { lights, sharpen_falloff: lighting.sharpen_falloff.clone(), change_colors: level_object_change_colors(&objects), dynamic_cubemaps }), exposure: lighting.exposure.clone() }),
+                &spots,
+                &spot_gobos,
+            ),
         );
         builder.finish(&object_lighting);
         level_shields.set_level(&object_lighting);
@@ -1083,10 +1165,21 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     }
 
     // 5. Decorators (stage 5) and the single-pass composite (stage 12).
+    // H2AMP draws no placed decorators: its `render_decorators` (MCC Sapien
+    // 0x140BEC5C0, halo2a_tag_test 0x1408F6A60) keeps no per-cluster loop
+    // and draws only Sapien's decorator-brush overlay (explicit 240, the
+    // byte only the brush's setter 0x140BEC1B0 writes), so the level view
+    // draws none ([`draws_placed_decorators`]).
     let mut layers = Vec::new();
     let mut stipple_added = false;
     let mut decorator_wind_held = None;
     if let Some(assembly) = assembly
+        && !draws_placed_decorators(source.game)
+    {
+        stats.decorators_not_drawn = assembly.decorators.bsps.iter().map(|b| b.placed).sum();
+    }
+    if let Some(assembly) = assembly
+        && draws_placed_decorators(source.game)
         && assembly.decorators.bsps.iter().any(|b| b.placed > 0)
     {
         let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
@@ -1232,7 +1325,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         Image::Volume { width, height, depth, .. } => Some([*width, *height, *depth]),
         _ => None,
     });
-    let mut settings = H4CompositeSettings::new(&Gen3ScreenSettings::default(), size);
+    let mut settings = H4CompositeSettings::new(&Gen3ScreenSettings::default(), size).for_engine(source.game);
     if camera_fx.is_some() {
         settings.filmic = crate::app::model_preview::h4::lighting::h4_filmic_params(post.filmic.unwrap_or([0.0; 7]), false);
         stats.filmic = post.filmic.is_some();
@@ -1241,9 +1334,20 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     // flares' targets; the composite adds its result.
     let bloom_base = (frame_targets().len() + if flares.is_some() { ReachFlares::targets().len() } else { 0 }) as u32;
     let bloom = camera_fx.as_ref().map(|fx| {
-        let load = halo4_bloom_settings(&reader, fx, None);
-        let entries: Vec<H4BloomSettings> = (0..fx.in_use.palette.len()).map(|entry| halo4_bloom_settings(&reader, fx, Some(entry))).collect();
-        H4BloomLayer::new(bloom_base, load, &entries)
+        // H2AMP's bloom has no resolution scale (`H4BloomSettings::for_engine`).
+        let load = halo4_bloom_settings(&reader, fx, None).for_engine(source.game);
+        let entries: Vec<H4BloomSettings> = (0..fx.in_use.palette.len()).map(|entry| halo4_bloom_settings(&reader, fx, Some(entry)).for_engine(source.game)).collect();
+        // The curve's intensity: the load's colour grading lookup's alpha,
+        // or the sample's alpha without one (`colorGradingCount` 0).
+        use crate::app::model_preview::next::games::halo4::bloom::{BloomGrading, BloomIntensity};
+        let intensity = match grading.as_deref() {
+            Some(Image::Volume { width, height, depth, rgba }) => {
+                let bytes: &[u8] = rgba;
+                BloomIntensity::Graded(BloomGrading::from_rgba([*width, *height, *depth], bytes, settings.grading_scale, settings.grading_offset))
+            }
+            _ => BloomIntensity::Alpha,
+        };
+        H4BloomLayer::with_intensity(bloom_base, load, &entries, &intensity)
     });
     stats.bloom_chains = bloom.as_ref().map_or(0, |b| b.chains.len());
     // 16. Patchy fog and light shafts (W1c): explicit 56 and 209 on screen
@@ -1340,7 +1444,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
                 Ok(Ok(passes)) => {
                     let quad = add_quad(scene, passes.iter().map(|p| MaterialEntry { passes: p.clone() }).collect(), SHAFT_LAYER);
                     light_shafts = Some(H4LightShafts { level: fog_level, atmosphere: assembly.atmosphere.clone(), atmosphere_index, suns, quad, passes, base });
-                    atmosphere_targets.extend(shaft_targets());
+                    atmosphere_targets.extend(shaft_targets(source.game));
                     shaft_shaders = shafted_add_shaders(bloom_layer);
                     stats.light_shafts = true;
                 }
@@ -1362,7 +1466,11 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     let screen = scene.scene.instances.len() as u32;
     scene.scene.instances.push(screen_instance(quad));
     scene.origins.push(InstanceOrigin::Layer { layer: 0, pick: crate::app::model_preview::next::scene::PickId::NONE });
-    let mut frame = h4_level_frame(screen, DEFAULT_LIT_CLEAR, layers);
+    // The zone set's lit clear (`level_lit_clear`) and the game's shadow-mask clear.
+    let mut frame = crate::app::model_preview::next::games::halo4::level_frame::with_engine_clears(
+        h4_level_frame(screen, level_lit_clear(&reader, level, source.game), layers),
+        source.game,
+    );
     if effect_cheap.is_some() {
         // H4-FX-2: the cheap particles right after the sorted transparents
         // (`c_player_view::render`, M 0x1408B63C0: "cheap particles render"
@@ -1402,6 +1510,39 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
             frame.stages.insert(at + k, stage);
         }
     }
+    // H2AMP's underwater pass (`render_water` A 0x14089DFD0 → A 0x14089DD90):
+    // its quad, material and copy target; per view, [`Halo4Part::frame_now`]
+    // splices it in when the camera is in a water volume.
+    let underwater = if source.game == crate::core::game::GameId::Halo2Amp {
+        use crate::app::model_preview::next::games::halo4::h2a_water::{H2aUnderwater, H2aUnderwaterPass, read_water_volumes, underwater_copy_target, underwater_quad};
+        let volumes = read_water_volumes(&reader, &level.scenario.path);
+        if volumes.is_empty() {
+            None
+        } else {
+            match H2aUnderwaterPass::new(&mut shaders, &tag_source, lighting.exposure.clone()) {
+                Ok(pass) => {
+                    let pass = Arc::new(pass);
+                    pass.set_copy(frame.targets.len() as u32);
+                    frame.targets.push(underwater_copy_target());
+                    let material = MaterialId(scene.scene.materials.len() as u32);
+                    scene.scene.materials.push(MaterialEntry { passes: pass.clone() });
+                    let mesh = MeshId(scene.scene.meshes.len() as u32);
+                    scene.scene.meshes.push(MeshEntry { desc: underwater_quad(material) });
+                    scene.meshes.push(super::scene_build::MeshOrigin { bsp: 0, mesh: 0, layer: Some(0) });
+                    let quad = scene.scene.instances.len() as u32;
+                    scene.scene.instances.push(screen_instance(mesh));
+                    scene.origins.push(InstanceOrigin::Layer { layer: 0, pick: crate::app::model_preview::next::scene::PickId::NONE });
+                    Some(H2aUnderwater { volumes: Arc::from(volumes), pass, quad })
+                }
+                Err(why) => {
+                    notes.push(format!("underwater pass not built: {why}"));
+                    None
+                }
+            }
+        }
+    } else {
+        None
+    };
     if let Some(shadows) = &object_shadows {
         // The depth map and the two variance targets, after the frame's.
         shadows.set_base(frame.targets.len() as u32);
@@ -1419,6 +1560,40 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         frame.targets.extend(volume_fog_targets());
         frame.shaders.extend(volume_fog_shaders());
     }
+    // H4-EXPOSURE: the exposure surface (`downsample_generate`: 35 from the
+    // mini right after the bloom's second gaussian), its 1 × 1 target last.
+    let exposure_stages = match (&bloom, &camera_fx) {
+        (Some(_), Some(fx)) => {
+            use crate::app::model_preview::next::games::halo4::bloom::bloom_mini;
+            use crate::app::model_preview::next::games::halo4::exposure::h4_exposure_stage;
+            use crate::app::model_preview::next::stages::desc::TargetRef;
+            let target = TargetRef::Frame(frame.targets.len() as u32);
+            frame.targets.push(crate::app::model_preview::next::stages::TargetDesc {
+                name: crate::app::model_preview::next::games::halo3::level_frame::EXPOSURE_TARGET_NAME,
+                format: wgpu::TextureFormat::Rgba16Float,
+                size: Some([1, 1]),
+            });
+            let mut stages = H4ExposureStages { stages: Vec::new(), by_entry: Vec::new() };
+            let add = |sensitivity: f32, stages: &mut H4ExposureStages, frame: &mut FrameDesc| -> usize {
+                if let Some(known) = stages.stages.iter().position(|(s, _)| *s == sensitivity) {
+                    return known;
+                }
+                let (stage, shader) = h4_exposure_stage(sensitivity, bloom_mini(bloom_base), target);
+                frame.shaders.push(shader);
+                stages.stages.push((sensitivity, stage));
+                stages.stages.len() - 1
+            };
+            add(fx.values_of(None).exposure_sensitivity, &mut stages, &mut frame);
+            for entry in 0..fx.in_use.palette.len() {
+                let k = add(fx.values_of(Some(entry)).exposure_sensitivity, &mut stages, &mut frame);
+                stages.by_entry.push(k);
+            }
+            let at = frame.stages.iter().position(|s| s.name == "halo4 bloom mini").map_or(frame.stages.len(), |i| i + 1);
+            frame.stages.insert(at, stages.stages[0].1.clone());
+            Some(stages)
+        }
+        _ => None,
+    };
     // The albedo draws' mode 16 reference: the structure's (M 0x14088BAD0).
     for stage in frame.stages.iter_mut().filter(|s| s.name == "albedo") {
         stage.stencil_reference = crate::app::model_preview::next::games::halo4::decorators::ALBEDO_STENCIL_REFERENCE;
@@ -1453,6 +1628,9 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         object_imposters,
         effect_cheap,
         screen_effects,
+        underwater,
+        exposure_stages,
+        exposure_meter: std::sync::Mutex::new(None),
         stats,
         notes,
         timings,
@@ -1494,7 +1672,11 @@ impl Halo4Part {
     fn set_view_exposure(&self) {
         let Some(fx) = &self.camera_fx else { return };
         let cluster = self.cluster.lock().ok().and_then(|held| *held);
-        let values = fx.values(cluster);
+        let mut values = fx.values(cluster);
+        // An auto level's metered exposure (H4-EXPOSURE).
+        if values.exposure.auto {
+            values.metered = self.exposure_meter.lock().ok().and_then(|meter| meter.as_ref().map(|m| m.exposure));
+        }
         let view = self.view.lock().ok().and_then(|held| *held);
         let stops = match (&self.screen_effects, view) {
             (Some(screen), Some(view)) => screen.sample(&view).stops(),
@@ -1502,6 +1684,68 @@ impl Halo4Part {
         };
         let (stops, illum) = crate::app::model_preview::next::games::halo4::level_screen::h4_view_exposure(&values, stops);
         self.lighting.exposure.set(stops, illum);
+    }
+
+    /// The held cluster's exposure parameter and its movement, when it
+    /// meters (auto, with an exposure surface).
+    fn metered_exposure(&self) -> Option<(crate::app::model_preview::next::games::halo3::camera_fx::Exposure, crate::app::model_preview::next::games::halo4::exposure::H4ExposureRule)> {
+        let fx = self.camera_fx.as_ref().filter(|_| self.exposure_stages.is_some())?;
+        let cluster = self.cluster.lock().ok().and_then(|held| *held);
+        let entry = fx.entry_index(cluster);
+        let exposure = fx.values_of(entry).exposure;
+        exposure.auto.then(|| (exposure, fx.exposure_rule(entry)))
+    }
+
+    /// A live view's exposure update, once a frame: one
+    /// `calculate_new_value` per exposure surface read back since the last
+    /// frame (`measured`, oldest first). Nothing for a fixed level.
+    pub fn meter_exposure(&self, measured: &[f32]) {
+        let Some((exposure, rule)) = self.metered_exposure() else { return };
+        if let Ok(mut meter) = self.exposure_meter.lock() {
+            meter.get_or_insert_with(Default::default).step(&exposure, rule, measured);
+        }
+        self.set_view_exposure();
+    }
+
+    /// Before the view is first shown (FIRST-FRAME): the settle's search
+    /// over live read-backs instead of the game's adaptation
+    /// (`H4ExposureMeter::snap`). Whether the view may show (a fixed level
+    /// always may).
+    pub fn snap_exposure(&self, measured: &[f32]) -> bool {
+        let Some((exposure, _)) = self.metered_exposure() else { return true };
+        let settled = match self.exposure_meter.lock() {
+            Ok(mut meter) => {
+                let meter = meter.get_or_insert_with(Default::default);
+                meter.snap(&exposure, measured);
+                meter.settled
+            }
+            Err(_) => true,
+        };
+        self.set_view_exposure();
+        settled
+    }
+
+    /// Settle an auto level's exposure for a still view
+    /// (`H4ExposureMeter::settle`): `measure(e)` draws the view with the
+    /// meter at `e` and reads its exposure surface. The settled stops;
+    /// `None` for a fixed level.
+    #[cfg(test)]
+    pub fn settle_exposure(&self, mut measure: impl FnMut(f32) -> Option<f32>) -> Option<f32> {
+        use crate::app::model_preview::next::games::halo4::exposure::H4ExposureMeter;
+        let (exposure, _) = self.metered_exposure()?;
+        let mut meter = self.exposure_meter.lock().ok()?.take().unwrap_or_default();
+        let settled = meter.settle(&exposure, |e| {
+            if let Ok(mut held) = self.exposure_meter.lock() {
+                *held = Some(H4ExposureMeter::at(e));
+            }
+            self.set_view_exposure();
+            measure(e)
+        });
+        if let Ok(mut held) = self.exposure_meter.lock() {
+            *held = Some(meter);
+        }
+        self.set_view_exposure();
+        Some(settled)
     }
 
     /// Add to the frame's visible set what the sorted transparents draw
@@ -1619,6 +1863,14 @@ impl Halo4Part {
             let cluster = self.cluster.lock().ok().and_then(|held| *held);
             swap_bloom(&mut frame.stages, bloom.chain(fx.entry_index(cluster)));
         }
+        if let (Some(exposure), Some(fx)) = (&self.exposure_stages, &self.camera_fx) {
+            // The camera cluster's sensitivity.
+            let cluster = self.cluster.lock().ok().and_then(|held| *held);
+            let chosen = exposure.stage(fx.entry_index(cluster)).clone();
+            if let Some(stage) = frame.stages.iter_mut().find(|s| s.name == crate::app::model_preview::next::games::halo4::exposure::H4_EXPOSURE_STAGE) {
+                *stage = chosen;
+            }
+        }
         if let Some(flares) = &self.flares {
             // Stage 17, after the transparents and before the bloom and
             // composite.
@@ -1627,7 +1879,11 @@ impl Halo4Part {
                 frame.stages.insert(at + k, stage);
             }
         }
-        if let Some(shafts) = &self.light_shafts {
+        // With the Fog layer hidden (Sapien's `render_atmosphere_fog 0`:
+        // `sample_atmosphere`, A 0x140888EF0, then leaves the view's
+        // parameters zeroed, so `RenderLightShaftBuffer`'s shaft weight
+        // +364 is 0 and the small add takes no shafts), no shafts.
+        if let Some(shafts) = self.light_shafts.as_ref().filter(|_| !self.lighting.exposure.fog_hidden()) {
             // RenderLightShaftBuffer after the bloom curve's input is ready,
             // before postprocess_bloom_buffer: before the first bloom stage,
             // after the flares; the small add takes the shafts.
@@ -1643,6 +1899,10 @@ impl Halo4Part {
                     frame.stages.insert(at + k, stage);
                 }
             }
+        }
+        if let Some(underwater) = &self.underwater {
+            // Under water: `render_water`'s pass, no transparents.
+            underwater.apply(&mut frame, &view);
         }
         frame
     }
@@ -1779,6 +2039,26 @@ impl H4CameraFx {
         self.sources(cluster).iter().flatten().map(|t| t.tag.path.clone()).collect()
     }
 
+    /// The exposure parameter `choose_valid_parameter` picks for palette
+    /// entry `entry` (the first source not `use default`, else the last):
+    /// its `maximum change` and `maximum change is relative`
+    /// (`calculate_new_value` reads `+8` and flag bit 1).
+    pub fn exposure_rule(&self, entry: Option<usize>) -> crate::app::model_preview::next::games::halo4::exposure::H4ExposureRule {
+        use blam_sim::render::camera_fx_settings::parameter_flag;
+        let mut chosen = None;
+        for tag in self.sources_of(entry.filter(|&i| i < self.in_use.palette.len())).into_iter().flatten() {
+            let e = &tag.settings.exposure;
+            chosen = Some(crate::app::model_preview::next::games::halo4::exposure::H4ExposureRule {
+                max_change: e.maximum_change,
+                relative: parameter_flag(&e.flags, "maximum change is relative"),
+            });
+            if !parameter_flag(&e.flags, "use default (ignore these values)") {
+                break;
+            }
+        }
+        chosen.unwrap_or_default()
+    }
+
     /// `c_camera_fx_values::update` for a view in `cluster` (module doc).
     pub fn values(&self, cluster: Option<(u8, u16)>) -> CameraFxValues {
         self.values_of(self.entry_index(cluster))
@@ -1800,6 +2080,22 @@ impl H4CameraFx {
             bloom_intensity: e.bloom_intensity,
         });
         camera_fx_values(own.as_ref(), scenario.as_ref(), default.as_ref(), palette.as_ref())
+    }
+}
+
+/// The exposure stage per distinct camera fx sensitivity: the load's
+/// first, and which one each palette entry takes.
+#[derive(Debug, Clone)]
+pub struct H4ExposureStages {
+    pub stages: Vec<(f32, crate::app::model_preview::next::stages::StageDesc)>,
+    pub by_entry: Vec<usize>,
+}
+
+impl H4ExposureStages {
+    /// The stage of a view whose camera cluster names palette entry `entry`.
+    pub fn stage(&self, entry: Option<usize>) -> &crate::app::model_preview::next::stages::StageDesc {
+        let k = entry.and_then(|e| self.by_entry.get(e).copied()).unwrap_or(0);
+        &self.stages.get(k).unwrap_or(&self.stages[0]).1
     }
 }
 
@@ -1893,6 +2189,7 @@ fn bloom_settings_of(roots: &[blam_tags::TagStruct<'_>], palette: Option<&blam_s
             color("bloom_medium_color", "medium color").unwrap_or([1.0; 3]),
             color("bloom_small_color", "small color").unwrap_or([1.0; 3]),
         ],
+        resolution_scaled: true,
     };
     if let Some(entry) = palette.filter(|e| halo4_bloom_override_applies(e)) {
         settings.inherent = entry.inherent_bloom;
@@ -2114,6 +2411,346 @@ mod tests {
         assert_eq!(lit_technique(Gen3Blend::AlphaBlend, Halo4Entry::StaticPerVertex, &mut |_| true), ("single_pass_per_vertex", false));
         assert_eq!(lit_technique(Gen3Blend::Additive, Halo4Entry::VertexColorLighting, &mut |_| true), ("single_pass_single_probe", true));
         assert_eq!(lit_technique(Gen3Blend::AlphaBlend, Halo4Entry::StaticPerPixel, &mut |t| t != "single_pass_per_pixel"), ("single_pass_single_probe", true));
+    }
+
+    /// With the H2AMP kit: `ca_relic` loads through the level loader's Halo 4
+    /// route (H2AMP is Halo 4's engine) and dresses for the Halo 4 frame with
+    /// its own material shaders: its BSP lightmapped, materials built, the
+    /// frame ending in the composite. Before the route it fell into the Halo 3
+    /// path and drew no Game Shaders. The control, the same level with its
+    /// lightmaps taken away, must disagree: no BSP lightmapped, more parts on
+    /// the `static_probe` deviation.
+    #[test]
+    fn ca_relic_draws_through_the_halo4_game_shaders() {
+        use super::super::load::{LevelRequest, load_level};
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        use blam_tags::game::GameId;
+        let scenario = "levels\\sway\\ca_relic\\ca_relic";
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo2Amp);
+        let file = tags.join("levels/sway/ca_relic/ca_relic.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2AEK", &file);
+            return;
+        }
+        let definitions_root = crate::core::bundled::locate_definitions_root();
+        let loaded = load_level(LevelRequest {
+            tags_root: tags.clone(),
+            game: GameId::Halo2Amp,
+            definitions_root: definitions_root.clone(),
+            scenario: scenario.to_owned(),
+            document: None,
+            selection: None,
+        })
+        .expect("ca_relic loads");
+        assert!(loaded.scene.halo3.is_none(), "ca_relic fell into the Halo 3 path");
+        let part = loaded.scene.halo4.as_ref().expect("ca_relic dresses for the Halo 4 frame");
+        println!("ca_relic: {:?}", part.stats);
+        for note in part.notes.iter().take(30) {
+            println!("NOTE {note}");
+        }
+        assert!(part.stats.lightmapped_bsps > 0, "ca_relic's Lbsp is valid");
+        assert!(part.stats.built > 0, "no H2AMP material built");
+        assert!(part.stats.materials_failed < part.stats.materials, "every material failed");
+        assert!(part.stats.objects > 0, "no object placed");
+        assert!(matches!(part.frame.stages.last().map(|s| s.entry), Some(super::super::super::games::halo4::object_frame::COMPOSITE)));
+        // H2AMP's own clears (the control, Halo 4's, in `level_frame`).
+        let clear = |name: &str| part.frame.stages.iter().find(|s| s.name == name).and_then(|s| s.clear.and_then(|c| c.color));
+        // ca_relic's zone set overrides the sky clear colour (0.2118,
+        // 0.2667, 0.2941), gamma to linear.
+        let lit = clear("static lighting").expect("the lit clear");
+        let want = [0.211_764_7f64.powf(2.2), 0.266_666_7f64.powf(2.2), 0.294_117_7f64.powf(2.2)];
+        assert!((0..3).all(|k| (lit[k] - want[k]).abs() < 1e-4) && lit[3] == 0.0, "{lit:?}");
+        assert_ne!(lit, super::super::super::games::halo4::level_frame::HALO2AMP_LIT_CLEAR, "control: not the default");
+        assert_eq!(clear("shadow mask"), Some([1.0; 4]));
+        let mut provider = super::super::provider::SourceProvider::loose(&tags, GameId::Halo2Amp, &definitions_root);
+        let mut level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("ca_relic loads");
+        for bsp in &mut level.bsps {
+            bsp.lightmap = None;
+        }
+        let source = LevelSource { tags_root: tags, game: GameId::Halo2Amp, definitions_root };
+        let mut scene = super::super::scene_build::build_level_scene(&level);
+        let unlit = dress_halo4(&level, &mut scene, &source, None);
+        println!("ca_relic without lightmaps: {:?}", unlit.stats);
+        assert_eq!(unlit.stats.lightmapped_bsps, 0, "control: no lightmap, no BSP lightmapped");
+        assert!(unlit.stats.deviations > part.stats.deviations, "control: without a lightmap more parts take the deviation");
+    }
+
+    /// With the H2AMP kit: the engine's level meshes keep each raw vertex's
+    /// second UV. ca_sanctuary_bsp01's wet rock (mesh 282, the user's
+    /// flickering boulder) reads its `texcoord1`, which varies over the mesh
+    /// and is not its `texcoord`. The control, a Halo 3 BSP (no `texcoord1`
+    /// in its raw vertex), reads zero everywhere.
+    #[test]
+    fn level_meshes_keep_the_raw_second_uv() {
+        use blam_sim::geometry::geometry_definitions::level_geometry_read;
+        use blam_tags::game::GameId;
+        let read = |game: GameId, path: &str| {
+            let file = crate::core::test_kits::kit_tags(game).join(path);
+            if !file.exists() {
+                crate::core::test_kits::skip_missing(crate::core::test_kits::kit_var(game).unwrap_or("the kit"), &file);
+                return None;
+            }
+            let tag = blam_tags::TagFile::read(&file).expect("the BSP reads");
+            Some(level_geometry_read(&tag, None, game).expect("its geometry reads"))
+        };
+        if let Some(geometry) = read(GameId::Halo2Amp, "levels/sway/ca_sanctuary/ca_sanctuary_bsp01.scenario_structure_bsp") {
+            let rock = &geometry.meshes[282];
+            let second: Vec<[f32; 2]> = rock.vertices.iter().map(|v| [v.texcoord1.x, v.texcoord1.y]).collect();
+            let distinct = second.iter().filter(|uv| **uv != second[0]).count();
+            let unlike_first = rock.vertices.iter().filter(|v| (v.texcoord1.x, v.texcoord1.y) != (v.texcoord.x, v.texcoord.y)).count();
+            println!("ca_sanctuary_bsp01 mesh 282: {} vertices, {distinct} second UVs unlike the first, {unlike_first} unlike their texcoord; first {:?}", rock.vertices.len(), second.first());
+            assert!(distinct > rock.vertices.len() / 2, "the second UV varies over the rock");
+            assert!(unlike_first > rock.vertices.len() / 2, "the second UV is its own, not the texcoord");
+        }
+        if let Some(geometry) = read(GameId::Halo3, "levels/multi/riverworld/riverworld.scenario_structure_bsp") {
+            assert!(geometry.meshes.iter().flat_map(|m| &m.vertices).all(|v| (v.texcoord1.x, v.texcoord1.y) == (0.0, 0.0)), "control: Halo 3 has no second UV");
+        }
+    }
+
+    /// With the Halo 4 kit, the zone-set lit clear (`render_static_lighting`
+    /// M 0x1408B8930): `z11_valhalla`'s zone set 0 overrides it with (1, 1,
+    /// 0), `m95_epilogue` (map id 12100, no override) clears black, and
+    /// `ca_warhouse` (no override, the control) keeps the default.
+    #[test]
+    fn halo4_zone_sets_pick_the_lit_clear() {
+        use crate::app::model_preview::next::games::halo4::level_frame::DEFAULT_LIT_CLEAR;
+        use crate::core::game::GameId;
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo4) else {
+            eprintln!("no Halo 4 kit, skipped");
+            return;
+        };
+        let reader = TagReader::new(&source);
+        assert_eq!(scenario_lit_clear(&reader, "levels\\multi\\z11_valhalla\\z11_valhalla", Some(0), GameId::Halo4), [1.0, 1.0, 0.0, 0.0]);
+        assert_eq!(scenario_lit_clear(&reader, "environments\\solo\\m95_epilogue\\m95_epilogue", Some(0), GameId::Halo4), [0.0; 4]);
+        assert_eq!(scenario_lit_clear(&reader, "levels\\multi\\ca_warhouse\\ca_warhouse", Some(0), GameId::Halo4), DEFAULT_LIT_CLEAR, "control");
+        assert_eq!(scenario_lit_clear(&reader, "levels\\multi\\z11_valhalla\\z11_valhalla", None, GameId::Halo4), DEFAULT_LIT_CLEAR, "control: no zone set");
+    }
+
+    /// With the H2AMP kit: `ca_sanctuary` places decorators
+    /// (`ca_sanctuary_deco`), and H2AMP draws none of them (MCC Sapien
+    /// `render_decorators` 0x140BEC5C0 draws only the decorator brush's
+    /// overlay): no decorator stage, no instance, the placements counted
+    /// as not drawn. The control is the count itself: the level does place
+    /// them, so the gate is what kept them out; Halo 4 still draws its own.
+    #[test]
+    fn h2amp_draws_no_placed_decorators() {
+        use super::super::load::{LevelRequest, load_level};
+        use blam_tags::game::GameId;
+        let scenario = "levels\\sway\\ca_sanctuary\\ca_sanctuary";
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo2Amp);
+        let file = tags.join("levels/sway/ca_sanctuary/ca_sanctuary.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2AEK", &file);
+            return;
+        }
+        let loaded = load_level(LevelRequest {
+            tags_root: tags,
+            game: GameId::Halo2Amp,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: scenario.to_owned(),
+            document: None,
+            selection: None,
+        })
+        .expect("ca_sanctuary loads");
+        let part = loaded.scene.halo4.as_ref().expect("ca_sanctuary dresses for the Halo 4 frame");
+        println!("ca_sanctuary: {:?}", part.stats);
+        assert!(part.stats.decorators_not_drawn > 0, "control: ca_sanctuary places decorators");
+        assert_eq!((part.stats.decorator_blocks, part.stats.decorator_instances), (0, 0), "H2AMP draws no placed decorator");
+        assert!(!part.frame.stages.iter().any(|s| s.name == "decorators"), "no decorator stage");
+        assert!(draws_placed_decorators(GameId::Halo4) && !draws_placed_decorators(GameId::Halo2Amp));
+    }
+
+    /// H2A-SKY diagnostic: ca_zanzibar's screen-fog input at the user's
+    /// Sapien camera (-16.24, -4.85, 6.37), as uploaded (palette entry,
+    /// blend, constants, function-table samples), and the kit shader's own
+    /// math (`screen_atmospheric_fog.fx`'s table generation, mixed fog with
+    /// function tables, and `GetAtmosphericFogTableCoords`) evaluated on the
+    /// CPU at three world points. The CPU constants are MCC's (read stage by
+    /// stage), so this is MCC's extinction there, and Baboon's GPU fog can be
+    /// compared with it. Prints only.
+    #[test]
+    fn ca_zanzibar_fog_at_sapiens_camera() {
+        use super::super::load::{LevelRequest, load_level};
+        use blam_tags::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo2Amp);
+        let file = tags.join("levels/sway/ca_zanzibar/ca_zanzibar.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2AEK", &file);
+            return;
+        }
+        let loaded = load_level(LevelRequest {
+            tags_root: tags,
+            game: GameId::Halo2Amp,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: "levels\\sway\\ca_zanzibar\\ca_zanzibar".to_owned(),
+            document: None,
+            selection: None,
+        })
+        .expect("ca_zanzibar loads");
+        let part = loaded.scene.halo4.as_ref().expect("Halo 4 frame");
+        let fog = part.fog.as_ref().expect("a screen fog");
+        let eye = blam_tags::math::RealPoint3d { x: -16.24, y: -4.85, z: 6.37 };
+        println!("palette {:?}; settings {:?}", fog.atmosphere.palette, fog.atmosphere.settings.iter().map(|(r, _)| &r.path).collect::<Vec<_>>());
+        if let Some((_, s)) = fog.atmosphere.settings.first() {
+            println!("postprocessed setting: flags {:?}\n sky {:?}\n ground {:?}\n fog light {:?}", s.flags, s.sky, s.ground, s.fog_light);
+        }
+        let (weights, blend, c) = fog.atmosphere.sample(fog.palette_entry(None), eye, fog.sun);
+        let tables = fog.atmosphere.function_tables(&weights, &blend);
+        println!("weights {weights:?}\nblend {blend:?}\nconstants {c:?}");
+        if let Some(t) = &tables {
+            println!("ground table [0, 64, 128, 192, 255]: {:?}", [0, 64, 128, 192, 255].map(|i| t.ground[i]));
+            println!("sky table [0, 64, 128, 192, 255]: {:?}", [0, 64, 128, 192, 255].map(|i| t.sky[i]));
+        }
+        // The shader, transcribed (mixed fog, `blendFunctions`).
+        let [l0, l1, l2, _] = c.lut;
+        let (max_d, floor, ceil, clamped_view_z) = (l0[0], l0[2], l0[3], l1[2]);
+        let (coeff_a, coeff_b) = (l1[0], l1[1]);
+        let (exp2_neg_a, log_one_over_b) = (l2[2], l2[3]);
+        let [sky, ground, _] = c.layers;
+        let bias = sky[1][3];
+        let table = |t: &[f32; 256], weight: f32, d: f32, max: f32| -> f32 {
+            let f = if max == 0.0 { 0.0 } else { weight * d / max };
+            let x = (255.0 * f).clamp(0.0, 255.0);
+            let i = x.floor() as usize;
+            let j = (i + 1).min(255);
+            t[i] + (t[j] - t[i]) * x.fract()
+        };
+        let tw = |rel: f32, h: f32| if h == 0.0 { 0.0 } else { ((h - rel) / h).clamp(0.0, 1.0).powi(2) };
+        let extinction = |world: [f32; 3]| -> (f32, [f32; 2]) {
+            let v = [world[0] - eye.x, world[1] - eye.y, world[2] - eye.z];
+            let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            let delta = 0.0001;
+            let view_off = v[2].abs() + delta;
+            let world_off = (world[2].clamp(floor, ceil) - clamped_view_z).abs() + delta;
+            let tx = ((1.0 / max_d) * world_off / (view_off / len)).sqrt().clamp(0.0, 1.0);
+            let ty = (((world[2] - floor).max(delta) + log_one_over_b) * exp2_neg_a).clamp(0.0, 1.0);
+            let Some(t) = &tables else { return (f32::NAN, [tx, ty]) };
+            // Table generation at (tx, ty).
+            let world_z = (coeff_a * ty).powf(coeff_b) + floor;
+            let view_distance = tx * tx * max_d;
+            let (vz, sz) = (eye.z, world_z);
+            let top = vz.max(sz) + 0.001;
+            let bottom = vz.min(sz);
+            let diff = top - bottom;
+            let ground_abs = ground[1][0] + ground[1][1];
+            // calc_solo for the sky above the ground fog.
+            let (s_top, s_bot) = (top - sky[1][1], bottom.max(ground_abs) - sky[1][1]);
+            let s_top = s_top.min(sky[1][0]);
+            let s_ratio = ((s_top - s_bot) / diff).clamp(0.0, 1.0);
+            let s_w = tw(s_bot, sky[1][0]);
+            let s_d = ((view_distance + bias) * s_ratio).max(0.0).min(sky[1][2]);
+            let sky_ext = table(&t.sky, s_w, s_d, sky[1][2]);
+            // calc_mixed for the ground.
+            let (g_top, g_bot) = (top.min(ground_abs) - ground[1][1], bottom - ground[1][1]);
+            let g_top = g_top.min(ground[1][0]);
+            let g_ratio = ((g_top - g_bot) / diff).clamp(0.0, 1.0);
+            let g_w = tw(g_bot, ground[1][0]);
+            let g_d = ((view_distance + bias) * g_ratio).max(0.0);
+            let base_d = g_d.min(sky[1][2] - s_d);
+            let g_d = g_d.min(ground[1][2]);
+            let ext = table(&t.ground, g_w, g_d, ground[1][2]) * table(&t.sky, 1.0, base_d, sky[1][2]);
+            (sky_ext * ext, [tx, ty])
+        };
+        for (name, p) in [
+            ("sea 1000 u out at z -4", [eye.x - 1000.0, eye.y, -4.0]),
+            ("city 1500 u out at z 50", [eye.x, eye.y + 1500.0, 50.0]),
+            ("sky 20° up at 4300 u", [eye.x + 4300.0 * 20f32.to_radians().cos(), eye.y, eye.z + 4300.0 * 20f32.to_radians().sin()]),
+            ("rocks 30 u out at z 0", [eye.x - 30.0, eye.y, 0.0]),
+        ] {
+            let (e, coords) = extinction(p);
+            println!("{name}: table coords {coords:?}, shader extinction {e:.3}");
+        }
+    }
+
+    /// With the H2AMP kit, at Sapien's ca_zanzibar camera facing the fog
+    /// light: the light shafts run with the Fog layer shown, and not with it
+    /// hidden. Sapien's `render_atmosphere_fog 0` (`g_rasterizer_game_states
+    /// +2`, A 0x140844630) makes `sample_atmosphere` (A 0x140888EF0) leave the
+    /// view's parameters zeroed, so `RenderLightShaftBuffer`'s shaft weight
+    /// (+364) is 0 and the shafts are skipped; Baboon ran them with the fog
+    /// hidden, the cream wash over the fog-off sky. The control is the
+    /// shown layer.
+    #[test]
+    fn ca_zanzibar_shafts_follow_the_fog_layer() {
+        use super::super::load::{LevelRequest, load_level};
+        use blam_tags::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo2Amp);
+        let file = tags.join("levels/sway/ca_zanzibar/ca_zanzibar.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2AEK", &file);
+            return;
+        }
+        let loaded = load_level(LevelRequest {
+            tags_root: tags,
+            game: GameId::Halo2Amp,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: "levels\\sway\\ca_zanzibar\\ca_zanzibar".to_owned(),
+            document: None,
+            selection: None,
+        })
+        .expect("ca_zanzibar loads");
+        let part = loaded.scene.halo4.as_ref().expect("Halo 4 frame");
+        assert!(part.light_shafts.is_some(), "ca_zanzibar's fog has light shafts");
+        // Sapien's camera, facing the fog light (yaw 132°, pitch 20°).
+        let eye = [-16.26, -4.86, 6.37];
+        let toward = [-0.629, 0.698, 0.342];
+        part.set_frame_view(camera_at(eye, std::array::from_fn(|k| eye[k] + 100.0 * toward[k])).view([1280, 720]));
+        let shafts = |part: &Halo4Part| part.frame_now().stages.iter().filter(|s| s.name.starts_with("light shaft")).count();
+        part.lighting.exposure.set_fog_hidden(false);
+        assert_eq!(shafts(part), 3, "the control: with the fog shown, the three shaft passes");
+        part.lighting.exposure.set_fog_hidden(true);
+        let hidden = shafts(part);
+        part.lighting.exposure.set_fog_hidden(false);
+        assert_eq!(hidden, 0, "the fog hidden still frames the shafts");
+    }
+
+    /// With the H2AMP kit: `ca_forge_skybox01`'s `tempcubeshape` (BSP
+    /// instance flags 0x0802, `render only` + `cinema only`; material
+    /// `ca_forge_invisible`, plain `srf_pbr`) was drawn as a black box around
+    /// the start camera. The game's per-instance visibility skips `cinema
+    /// only` outside a cinematic (`halo2a_tag_test` 0x140775960), so the
+    /// level view leaves it out. Controls: the flag is read by name on that
+    /// instance, and the BSP's clusters still reach the scene.
+    #[test]
+    fn h2amp_leaves_cinema_only_instances_out() {
+        use super::super::load::{LevelRequest, load_level};
+        use super::super::scene_build::InstanceOrigin;
+        use blam_tags::game::GameId;
+        let scenario = "levels\\sway\\ca_forge_skybox01\\ca_forge_skybox01";
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo2Amp);
+        let file = tags.join("levels/sway/ca_forge_skybox01/ca_forge_skybox01.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2AEK", &file);
+            return;
+        }
+        let loaded = load_level(LevelRequest {
+            tags_root: tags,
+            game: GameId::Halo2Amp,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: scenario.to_owned(),
+            document: None,
+            selection: None,
+        })
+        .expect("ca_forge_skybox01 loads");
+        let mut cinema_only = Vec::new();
+        for bsp in &loaded.level.bsps {
+            for (i, instance) in bsp.structure.instances.iter().enumerate() {
+                if instance.flags.cinema_only {
+                    cinema_only.push((bsp.index, i as u16, instance.name.clone()));
+                }
+            }
+        }
+        println!("cinema only: {cinema_only:?}");
+        assert!(cinema_only.iter().any(|(_, _, name)| name == "tempcubeshape"), "control: tempcubeshape reads as cinema only");
+        let origins = &loaded.scene.origins;
+        for (bsp, index, name) in &cinema_only {
+            let placed = origins.iter().any(|o| matches!(o, InstanceOrigin::Instance { bsp: b, index: i } if b == bsp && i == index));
+            assert!(!placed, "{name} (cinema only) reached the scene");
+        }
+        // That BSP holds only `tempcubeshape`: its clusters are the control.
+        let bsp = cinema_only[0].0;
+        assert!(origins.iter().any(|o| matches!(o, InstanceOrigin::Cluster { bsp: b, .. } if *b == bsp)), "control: the BSP's clusters are drawn");
     }
 
     /// With the Halo 4 kit: `ca_blood_crash` (a valid `Lbsp`) dresses for the
@@ -2490,6 +3127,220 @@ mod tests {
     fn engine_mesh_position(vertices: &[u8], stride: usize, v: usize) -> [f32; 3] {
         let f = |at: usize| vertices.get(at..at + 4).map_or(0.0, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
         [f(v * stride), f(v * stride + 4), f(v * stride + 8)]
+    }
+
+    /// With the H2AMP kit and a GPU, at the user's two ca_relic cameras:
+    /// the near-shore sea (`ca_relic_closewater_01` on `water_io_relic`, a
+    /// part of the sky model `ca_relic_sky`, drawn among the transparents;
+    /// the scenery `ca_relic_oceanwater_close` is in the palette but not
+    /// placed) builds and covers pixels. Before, its effect did not parse
+    /// (the D3D11 `SamplerState MeshTextureSampler { .. }` block) and no
+    /// pass was compiled, so the seabed showed bare. The material must
+    /// build: no "closewater … not drawn" note. The control is the same
+    /// frame without its transparents stage: the change between the two is
+    /// the water's (the level's other transparents there are a few
+    /// particles). Then its colour from the user's Sapien camera: lit and
+    /// translucent with foam, not the near-black sheet it drew while the
+    /// sky read the cleared sample (`objects::H4PassLight::sky`).
+    /// `BABOON_WATER_SHOTS=<dir>` writes both pictures from each camera.
+    #[test]
+    fn ca_relic_near_shore_water_covers_the_shore() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::harness::device;
+        use crate::app::model_preview::next::level::debug_frame::engine_point;
+        use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
+        use crate::core::game::GameId;
+        const TEST: &str = "ca_relic_near_shore_water_covers_the_shore";
+        let scenario = "levels\\sway\\ca_relic\\ca_relic";
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo2Amp);
+        let file = tags.join("levels/sway/ca_relic/ca_relic.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2AEK", &file);
+            return;
+        }
+        if device::gpu_for(TEST).is_none() {
+            return;
+        }
+        let loaded = load_level(LevelRequest {
+            tags_root: tags,
+            game: GameId::Halo2Amp,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: scenario.to_owned(),
+            document: None,
+            selection: None,
+        })
+        .expect("ca_relic loads");
+        let part = loaded.scene.halo4.as_ref().expect("ca_relic dresses for the Halo 4 frame");
+        let unbuilt: Vec<&String> = part.notes.iter().filter(|n| n.contains("closewater") || n.contains("water_io")).collect();
+        assert!(unbuilt.is_empty(), "the close water's material did not build: {unbuilt:?}");
+        let gpu = device::gpu().expect("a windowless adapter");
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        const SIZE: [u32; 2] = [738, 473];
+        let all = |_: u32| true;
+        let dry = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| s.name != "transparents");
+        let shots = std::env::var("BABOON_WATER_SHOTS").ok();
+        // The user's cameras (377 and 378); their yaw and pitch were not
+        // given, so each looks round, level and down.
+        for (name, position) in [("377", [-6.37, -29.92, 6.77]), ("378", [-14.70, -37.29, -2.72])] {
+            let mut best = (0, 0.0, 0.0);
+            for k in 0..16 {
+                let (yaw, pitch) = ((k % 8) as f32 * std::f32::consts::FRAC_PI_4, if k < 8 { -0.35 } else { 0.0 });
+                let camera = FreeCamera { position: engine_point(position), yaw, pitch, fov_y: 1.0, speed: 1.0 };
+                let wet = level_shot(&loaded, camera, &|_, _| {}, &all, &mut caches, SIZE);
+                let bare = level_shot(&loaded, camera, &dry, &all, &mut caches, SIZE);
+                let changed = differing(&wet, &bare);
+                println!("  camera {name} yaw {yaw:.2} pitch {pitch}: the close water changes {changed} px");
+                if let Some(dir) = &shots {
+                    let dir = std::path::Path::new(dir);
+                    crate::app::model_preview::next::harness::object_shot::save_png(&dir.join(format!("ca_relic_{name}_{k}_water.png")), &wet, SIZE);
+                    crate::app::model_preview::next::harness::object_shot::save_png(&dir.join(format!("ca_relic_{name}_{k}_bare.png")), &bare, SIZE);
+                }
+                if changed > best.0 {
+                    best = (changed, yaw, pitch);
+                }
+            }
+            // A tenth of the picture at least: the near-shore sea fills the
+            // lower half of both of the user's pictures.
+            let floor = (SIZE[0] * SIZE[1] / 10) as usize;
+            assert!(best.0 >= floor, "camera {name}: the close water covers {} px at best (yaw {}, pitch {}), under {floor}", best.0, best.1, best.2);
+        }
+        // The colour, against the user's H2A Sapien shot from (−8.25,
+        // −26.46, 1.55) looking out to sea: the near-shore water is
+        // translucent (the seabed shows through), lit, with bright foam;
+        // it was an opaque near-black sheet while the sky (which carries
+        // it) read the cleared sample. Over the pixels the water changes:
+        // few near black, the seabed's texture kept, some foam.
+        let camera = FreeCamera { position: engine_point([-8.28, -25.45, 1.47]), yaw: 0.0, pitch: -0.45, fov_y: 1.0, speed: 1.0 };
+        let wet = level_shot(&loaded, camera, &|_, _| {}, &all, &mut caches, SIZE);
+        let bare = level_shot(&loaded, camera, &dry, &all, &mut caches, SIZE);
+        if let Some(dir) = &shots {
+            let dir = std::path::Path::new(dir);
+            crate::app::model_preview::next::harness::object_shot::save_png(&dir.join("ca_relic_424_water.png"), &wet, SIZE);
+            crate::app::model_preview::next::harness::object_shot::save_png(&dir.join("ca_relic_424_bare.png"), &bare, SIZE);
+        }
+        let traits = |wet: &[u8]| -> (usize, f32, f32, usize) {
+            let luma = |p: &[u8; 4]| 0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2]);
+            let pairs: Vec<(&[u8; 4], &[u8; 4])> =
+                wet.as_chunks::<4>().0.iter().zip(bare.as_chunks::<4>().0.iter()).filter(|(w, b)| w[..3].iter().zip(&b[..3]).any(|(x, y)| x.abs_diff(*y) > 2)).collect();
+            let deviation = |values: &[f32]| {
+                let mean = values.iter().sum::<f32>() / values.len().max(1) as f32;
+                (values.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / values.len().max(1) as f32).sqrt()
+            };
+            let wet_luma: Vec<f32> = pairs.iter().map(|(w, _)| luma(w)).collect();
+            let bare_luma: Vec<f32> = pairs.iter().map(|(_, b)| luma(b)).collect();
+            let black = pairs.iter().filter(|(w, _)| w[..3].iter().all(|c| *c < 20)).count();
+            // Foam: the water's bright tail, over twice its median (a fixed
+            // 8-bit cut counted the white spawn markers drawn among the
+            // transparents, and missed the foam once they turned blue).
+            let mut sorted = wet_luma.clone();
+            sorted.sort_by(f32::total_cmp);
+            let median = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
+            let foam = wet_luma.iter().filter(|l| **l > 2.0 * median.max(1.0)).count();
+            (pairs.len(), black as f32 / pairs.len().max(1) as f32, deviation(&wet_luma) / deviation(&bare_luma).max(1e-3), foam)
+        };
+        let (water, black, texture, foam) = traits(&wet);
+        println!("  424: water {water} px, near black {black:.3}, texture kept {texture:.3}, foam {foam} px");
+        assert!(water >= (SIZE[0] * SIZE[1] / 10) as usize, "the water covers too little of the shot: {water} px");
+        // Measured on the 15:51 build next to the Sapien shot: 0.1% near
+        // black, the texture's spread 1.19× the bare seabed's, 5.6% of the
+        // water over twice its median luminance; the floors keep about a
+        // third of that margin.
+        assert!(black < 0.05, "{:.0}% of the water is near black (Sapien: lit, translucent)", black * 100.0);
+        assert!(texture > 0.5, "the seabed's texture does not show through the water ({texture:.3})");
+        assert!(foam * 50 >= water, "no bright foam along the shore ({foam} of {water} px)");
+        // The control: the same water painted the old opaque near-black
+        // fails each of the colour traits.
+        let painted: Vec<u8> = wet
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(bare.as_chunks::<4>().0.iter())
+            .flat_map(|(w, b)| if w[..3].iter().zip(&b[..3]).any(|(x, y)| x.abs_diff(*y) > 2) { [4, 5, 6, 255] } else { *w })
+            .collect();
+        let (_, black, texture, foam) = traits(&painted);
+        assert!(black >= 0.05 && texture <= 0.5 && foam * 50 < water, "control: a near-black sheet passed ({black:.3}, {texture:.3}, {foam})");
+    }
+
+    /// With the H2AMP kit and a GPU: a camera under ca_relic's sea (inside
+    /// `structure_design` water volume 281, below its surface at z −4.76)
+    /// gets the underwater pass where `render_water` draws it, and loses the
+    /// transparents (`render_transparents` skips them under water); the
+    /// pass changes the picture (the frame without its two stages is the
+    /// comparison). The control: the user's camera 378 at the same x, y,
+    /// above the surface, gets no pass, keeps its transparents, and the
+    /// same edit changes nothing. `BABOON_WATER_SHOTS=<dir>` writes the
+    /// pictures.
+    #[test]
+    fn ca_relic_underwater_fogs_the_picture() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::games::halo4::h2a_water::{UNDERWATER_COPY_STAGE, UNDERWATER_STAGE, camera_volume};
+        use crate::app::model_preview::next::harness::device;
+        use crate::app::model_preview::next::level::debug_frame::engine_point;
+        let Some(loaded) = load_ca_relic("ca_relic_underwater_fogs_the_picture") else { return };
+        let part = loaded.scene.halo4.as_ref().expect("ca_relic dresses for the Halo 4 frame");
+        let under = part.underwater.as_ref().expect("ca_relic has water volumes and its underwater pass builds");
+        println!("ca_relic: {} water volumes", under.volumes.len());
+        const SIZE: [u32; 2] = [738, 473];
+        let below = FreeCamera { position: engine_point([-14.70, -37.29, -8.0]), yaw: 0.6, pitch: 0.0, fov_y: 1.0, speed: 1.0 };
+        let above = FreeCamera { position: engine_point([-14.70, -37.29, -2.72]), ..below };
+        assert!(camera_volume(&under.volumes, [-14.70, -37.29, -8.0]).is_some(), "the camera below is in a volume");
+        assert!(camera_volume(&under.volumes, [-14.70, -37.29, -2.72]).is_none(), "control: the camera above is in none");
+        let names = |camera: FreeCamera| {
+            let mut frame = part.frame.clone();
+            under.apply(&mut frame, &camera.view(SIZE));
+            frame.stages.iter().map(|s| s.name).collect::<Vec<_>>()
+        };
+        let (wet, dry) = (names(below), names(above));
+        assert!(wet.contains(&UNDERWATER_STAGE) && wet.contains(&UNDERWATER_COPY_STAGE) && !wet.contains(&"transparents"), "{wet:?}");
+        assert!(!dry.contains(&UNDERWATER_STAGE) && dry.contains(&"transparents"), "control: {dry:?}");
+        let gpu = device::gpu().expect("a windowless adapter");
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        let all = |_: u32| true;
+        let without = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| s.name != UNDERWATER_STAGE && s.name != UNDERWATER_COPY_STAGE);
+        let shots = std::env::var("BABOON_WATER_SHOTS").ok();
+        let mut changed = Vec::new();
+        for (name, camera) in [("below", below), ("above", above)] {
+            let with = level_shot(&loaded, camera, &|_, _| {}, &all, &mut caches, SIZE);
+            let bare = level_shot(&loaded, camera, &without, &all, &mut caches, SIZE);
+            let n = differing(&with, &bare);
+            println!("  {name}: the underwater pass changes {n} px");
+            if let Some(dir) = &shots {
+                let dir = std::path::Path::new(dir);
+                crate::app::model_preview::next::harness::object_shot::save_png(&dir.join(format!("ca_relic_underwater_{name}.png")), &with, SIZE);
+                crate::app::model_preview::next::harness::object_shot::save_png(&dir.join(format!("ca_relic_underwater_{name}_without.png")), &bare, SIZE);
+            }
+            changed.push(n);
+        }
+        let floor = (SIZE[0] * SIZE[1] / 2) as usize;
+        assert!(changed[0] >= floor, "under water the pass changes {} px, under {floor}", changed[0]);
+        // The frames are not bit-exact run to run (51 px of 349,074 seen):
+        // a thousandth of the picture.
+        assert!(changed[1] <= (SIZE[0] * SIZE[1] / 1000) as usize, "control: above water nothing changes ({} px)", changed[1]);
+    }
+
+    /// `ca_relic` loaded with the H2AMP kit and a GPU (skips without).
+    fn load_ca_relic(test: &str) -> Option<Arc<super::super::load::LoadedLevel>> {
+        use crate::app::model_preview::next::harness::device;
+        use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
+        use crate::core::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo2Amp);
+        let file = tags.join("levels/sway/ca_relic/ca_relic.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2AEK", &file);
+            return None;
+        }
+        device::gpu_for(test)?;
+        let request = LevelRequest {
+            tags_root: tags,
+            game: GameId::Halo2Amp,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: "levels\\sway\\ca_relic\\ca_relic".to_owned(),
+            document: None,
+            selection: None,
+        };
+        Some(load_level(request).expect("ca_relic loads"))
     }
 
     fn load_halo4(scenario: &str, test: &str) -> Option<Arc<super::super::load::LoadedLevel>> {
@@ -4165,15 +5016,22 @@ mod tests {
     /// clouds). A step measured a few pixels either side cannot tell a fade
     /// from a hard edge where the rim's feather is narrower than the gap
     /// (build 01:26: 15 of 21 "steps" with the sheets visibly faded), but
-    /// on the edge itself the vertex alpha is 0. It exceeds 30 (8-bit) at
-    /// most 1 in 5 times where the control's does. The control: the level
-    /// loaded with every vertex opaque, as the user's build drew it, must
-    /// show the mist there at 20 such samples or more.
+    /// on the edge itself the vertex alpha is 0. The mist's share of the
+    /// pixel is taken against a third load with every vertex alpha 0 (the
+    /// mist gone, everything else as drawn), so neither the backdrop nor
+    /// the sky's other transparents count: against the frame without any
+    /// transparents (the earlier comparison) the sky's mountain sheets and
+    /// clouds counted as mist, and once the sky's lit parts read its
+    /// template's lobes (15:39) the rim's raw share passed the fixed 30.
+    /// Where the control's rim shows the mist (share above 30) the fixed
+    /// load keeps over half of it at most 1 in 5 times. The control: the
+    /// level loaded with every vertex opaque, as the user's build drew it,
+    /// must show the mist on its rim at 20 such samples or more.
     #[test]
     fn gore_valley_sky_mist_fades_at_its_rim() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
         use crate::app::model_preview::next::camera::FreeCamera;
-        use crate::app::model_preview::next::games::halo4::level_frame::vertex_alpha_control::set_opaque;
+        use crate::app::model_preview::next::games::halo4::level_frame::vertex_alpha_control::set_forced;
         use crate::app::model_preview::next::games::halo4::materials::H4_SKINNED_STRIDE;
         use crate::app::model_preview::next::level::debug_frame::engine_point;
         use crate::app::model_preview::next::scene::bounds::transform_point;
@@ -4207,7 +5065,7 @@ mod tests {
         };
         // The border edges (in one triangle only, both ends at w 0 in the
         // fixed load's buffer) of the sky's transparent parts, in the world.
-        let borders_of = |loaded: &super::super::load::LoadedLevel| -> Vec<[[f32; 3]; 2]> {
+        let borders_of = |loaded: &super::super::load::LoadedLevel| -> Vec<[[f32; 3]; 3]> {
             let scene = &loaded.scene.scene;
             let mut out = Vec::new();
             for instance in scene.instances.iter().filter(|i| i.tags.intersects(DrawableTags::SKY)) {
@@ -4230,16 +5088,20 @@ mod tests {
                     if !mist {
                         continue;
                     }
-                    let mut edges: HashMap<(u32, u32), u32> = HashMap::new();
+                    // Each edge's count and its triangle's third vertex.
+                    let mut edges: HashMap<(u32, u32), (u32, u32)> = HashMap::new();
                     for t in indices.chunks_exact(3) {
-                        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-                            *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+                        for (a, b, c) in [(t[0], t[1], t[2]), (t[1], t[2], t[0]), (t[2], t[0], t[1])] {
+                            let entry = edges.entry((a.min(b), a.max(b))).or_insert((0, c));
+                            entry.0 += 1;
                         }
                     }
-                    for ((a, b), _) in edges.into_iter().filter(|(_, n)| *n == 1) {
-                        if float(at(a) + 12) <= 0.0 && float(at(b) + 12) <= 0.0 {
+                    for ((a, b), (_, c)) in edges.into_iter().filter(|(_, (n, _))| *n == 1) {
+                        // The third vertex inside the sheet (painted above
+                        // 0), where the mist shows at its own strength.
+                        if float(at(a) + 12) <= 0.0 && float(at(b) + 12) <= 0.0 && float(at(c) + 12) > 0.0 {
                             let p = |v: u32| transform_point(&instance.transform, [float(at(v)), float(at(v) + 4), float(at(v) + 8)]);
-                            out.push([p(a), p(b)]);
+                            out.push([p(a), p(b), p(c)]);
                         }
                     }
                 }
@@ -4250,21 +5112,20 @@ mod tests {
         let borders = borders_of(&loaded);
         println!("ca_gore_valley sky: {} transparent border edges at vertex alpha 0", borders.len());
         assert!(borders.len() >= 20, "the sky's mist has no border at vertex alpha 0: {} edges", borders.len());
-        // Per aim and border edge on screen, the luminance step across it.
-        let steps = |loaded: &super::super::load::LoadedLevel, label: &str| -> Vec<f32> {
+        // Per aim and border edge on screen, the picture's luminance at the
+        // edge's middle (patchy fog out of the frame).
+        let rims = |loaded: &super::super::load::LoadedLevel, label: &str| -> Vec<f32> {
             let gpu = crate::app::model_preview::next::harness::device::gpu().expect("a windowless adapter");
             let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
             let fogless = loaded.scene.halo4.as_ref().and_then(|h| h.patchy_fog.as_ref()).map(|p| p.sorted);
             let keep = |i: u32| Some(i) != fogless;
             let no_patchy = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| !s.name.starts_with("patchy fog"));
-            let behind = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| !s.name.starts_with("patchy fog") && s.name != "transparents");
             let mut out = Vec::new();
             let aims: Vec<(f32, f32)> = test_aim().map_or(GORE_VALLEY_USER_AIMS.to_vec(), |aim| vec![aim]);
             let dump = std::env::var("BABOON_TEST_DUMP").is_ok();
             for &(yaw, pitch) in &aims {
                 let camera = FreeCamera { position: engine_point(GORE_VALLEY_USER_EYE), yaw, pitch, ..loaded.start_camera() };
                 let picture = level_shot(loaded, camera, &no_patchy, &keep, &mut caches, SIZE);
-                let back = level_shot(loaded, camera, &behind, &keep, &mut caches, SIZE);
                 let view = camera.view(SIZE);
                 // The shot's rows are the target's: the top of the view on the
                 // last row, so clip y +1 is the last row.
@@ -4272,48 +5133,60 @@ mod tests {
                     let c = view.clip(p);
                     (c[3] > 0.0).then(|| [(c[0] / c[3] + 1.0) * 0.5 * SIZE[0] as f32, (1.0 + c[1] / c[3]) * 0.5 * SIZE[1] as f32])
                 };
-                let at = |x: f32, y: f32| -> Option<f32> {
-                    ((0.0..SIZE[0] as f32).contains(&x) && (0.0..SIZE[1] as f32).contains(&y)).then(|| {
-                        let k = (y as usize * SIZE[0] as usize + x as usize) * 4;
-                        luminance(&picture[k..k + 4]) - luminance(&back[k..k + 4])
-                    })
-                };
-                for [a, b] in &borders {
+                for [a, b, _] in &borders {
                     let (Some(a), Some(b)) = (screen(*a), screen(*b)) else { continue };
                     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
                     if (dx * dx + dy * dy).sqrt() < 2.0 {
                         continue;
                     }
                     let (mx, my) = ((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5);
-                    if let Some(share) = at(mx, my) {
+                    if (0.0..SIZE[0] as f32).contains(&mx) && (0.0..SIZE[1] as f32).contains(&my) {
+                        let k = (my as usize * SIZE[0] as usize + mx as usize) * 4;
+                        let value = luminance(&picture[k..k + 4]);
                         if dump {
-                            println!("mist border ({label}): aim ({yaw}, {pitch}) pixel ({mx:.1}, {my:.1}) target row (view row {:.1}) share {share:.1}", SIZE[1] as f32 - 1.0 - my);
+                            println!("mist border ({label}): aim ({yaw}, {pitch}) pixel ({mx:.1}, {my:.1}) target row (view row {:.1}) luminance {value:.1}", SIZE[1] as f32 - 1.0 - my);
                         }
-                        out.push(share.abs());
+                        out.push(value);
                     }
                 }
             }
             out
         };
-        let fixed = steps(&loaded, "fixed");
+        // Three loads that differ in the mist's vertex alpha alone (the
+        // sky's other transparent parts read none): its own (fixed), all 1
+        // (the control, as the user's build drew it) and all 0 (the mist
+        // gone: the picture behind it, every other part as drawn).
+        let fixed = rims(&loaded, "fixed");
         drop(loaded);
-        set_opaque(true);
-        let control = load_halo4(SCENARIO, "gore_valley_sky_mist_fades_at_its_rim");
-        set_opaque(false);
-        let opaque = steps(&control.expect("the level loaded once"), "control");
-        assert_eq!(fixed.len(), opaque.len(), "both loads see the same borders");
-        let hard_in_control: Vec<usize> = (0..opaque.len()).filter(|&k| opaque[k] > 30.0).collect();
-        let still_hard = hard_in_control.iter().filter(|&&k| fixed[k] > 30.0).count();
-        let mean = |v: &[f32], set: &[usize]| set.iter().map(|&k| v[k]).sum::<f32>() / set.len().max(1) as f32;
+        let load_forced = |w: f32| {
+            set_forced(Some(w));
+            let loaded = load_halo4(SCENARIO, "gore_valley_sky_mist_fades_at_its_rim");
+            set_forced(None);
+            loaded.expect("the level loaded once")
+        };
+        let opaque = rims(&load_forced(1.0), "control");
+        let clear = rims(&load_forced(0.0), "clear");
+        assert!(fixed.len() == opaque.len() && fixed.len() == clear.len(), "the loads see the same borders");
+        // The mist's share of each rim pixel: against the same picture with
+        // the mist gone, so the backdrop and the sky's other transparents
+        // (lit since the sky reads its template's lobes; behind the old
+        // comparison against no transparents at all, which counted them as
+        // the mist) drop out. Where the control shows the mist on the rim
+        // (share above 30) the fixed load keeps over half of it at most 1
+        // in 5 times.
+        let share = |v: &[f32], k: usize| (v[k] - clear[k]).abs();
+        let hard_in_control: Vec<usize> = (0..opaque.len()).filter(|&k| share(&opaque, k) > 30.0).collect();
+        let still_hard = hard_in_control.iter().filter(|&&k| share(&fixed, k) > 0.5 * share(&opaque, k)).count();
+        let mean = |v: &[f32], set: &[usize]| set.iter().map(|&k| share(v, k)).sum::<f32>() / set.len().max(1) as f32;
         println!(
-            "ca_gore_valley sky mist: {} border samples on screen over the four aims; the control shows the mist at {} (mean share {:.1}), of which {still_hard} still show it (mean {:.1})",
+            "ca_gore_valley sky mist: {} border samples on screen over the four aims; the control shows the mist on the rim at {} (mean share {:.1}), of which {still_hard} keep over half of it (fixed mean {:.1})",
             fixed.len(),
             hard_in_control.len(),
             mean(&opaque, &hard_in_control),
             mean(&fixed, &hard_in_control)
         );
-        assert!(hard_in_control.len() >= 20, "the control shows the mist at only {} border samples: the test cannot see the hard edge", hard_in_control.len());
-        assert!(still_hard * 5 <= hard_in_control.len(), "{still_hard} of {} border samples still show the mist on its w-0 border", hard_in_control.len());
+        assert!(hard_in_control.len() >= 20, "the control shows the mist on its rim at only {} samples: the test cannot see the hard edge", hard_in_control.len());
+        assert!(still_hard * 5 <= hard_in_control.len(), "{still_hard} of {} rim samples keep over half the mist's share on its w-0 border", hard_in_control.len());
     }
 
     /// With the Halo 4 kit and a GPU: `ca_redoubt`'s light shafts, the camera
@@ -5614,5 +6487,157 @@ mod tests {
         // still drawn; the mirrored rows read before gave 198 of 552).
         assert!(darkened * 2 <= control_darkened, "the overlays still darken {darkened} px of the control's {control_darkened}: not cut by their vertex alpha");
         assert!(kept * 5 <= shard.len(), "{kept} of {} cut pixels still draw the shard", shard.len());
+    }
+
+    /// With the Halo 4 kit: `ca_gore_valley`'s bloom curve reads its colour
+    /// grading lookup's alpha (`gore_16_color_grading`, 16³; its alpha is
+    /// the graded colour's Rec. 601 luma) through the stage's constants, as
+    /// 159's `colorGradingCount` 1 technique; the control, the level
+    /// dressed without an assembly, has no bloom.
+    #[test]
+    fn gore_valley_bloom_curve_reads_its_grading_lookup() {
+        use crate::app::model_preview::next::stages::StageKind;
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        use blam_tags::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo4);
+        let file = tags.join("levels/multi/ca_gore_valley/ca_gore_valley.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H4EK", &file);
+            return;
+        }
+        let definitions_root = crate::core::bundled::locate_definitions_root();
+        let mut provider = super::super::provider::SourceProvider::loose(&tags, GameId::Halo4, &definitions_root);
+        let level = level_load(&mut provider, "levels\\multi\\ca_gore_valley\\ca_gore_valley", None, &CreationOptions::default()).expect("ca_gore_valley loads");
+        let assembly = halo4_level_assembly(&level, &mut provider);
+        let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root };
+        let mut scene = super::super::scene_build::build_level_scene(&level);
+        let part = dress_halo4(&level, &mut scene, &source, Some(&assembly));
+        let curve = part.frame.stages.iter().find(|s| s.name == "halo4 bloom curve").expect("the bloom curve");
+        let StageKind::FullScreenWith { constants, .. } = &curve.kind else { panic!("the curve reads the lookup through constants: {:?}", curve.kind) };
+        let words: Vec<u32> = constants.iter().flatten().map(|&w| w as u32).collect();
+        let alpha = |k: usize| ((words[k / 3] >> ((k % 3) * 8)) & 255) as u8;
+        // The kit's texels (x fastest): black 0, white 254, (5, 10, 3) 143.
+        assert_eq!((alpha(0), alpha(4095), alpha(5 + 10 * 16 + 3 * 256)), (0, 254, 143), "{} constants rows", constants.len());
+        let mut bare = super::super::scene_build::build_level_scene(&level);
+        let control = dress_halo4(&level, &mut bare, &source, None);
+        assert!(!control.frame.stages.iter().any(|s| s.name == "halo4 bloom curve"), "control: no camera fx, no bloom");
+    }
+
+    /// H4-EXPOSURE: settle `loaded`'s exposure at `camera` (`Halo4Part::
+    /// settle_exposure` over drawn frames and their exposure surface), with
+    /// the shot at the fixed hold and the settled one written to
+    /// `BABOON_H4_EXPOSURE_OUT` when set. The settled stops.
+    fn settle_at(loaded: &super::super::load::LoadedLevel, caches: &mut crate::app::model_preview::next::cache::ResourceCaches, name: &str, camera: crate::app::model_preview::next::camera::FreeCamera) -> f32 {
+        use crate::app::model_preview::next::games::halo3::exposure::read_exposure;
+        use crate::app::model_preview::next::harness::device;
+        use crate::app::model_preview::next::level::debug_frame::DebugColour;
+        let gpu = device::gpu().expect("a windowless adapter");
+        let part = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
+        let size = [640, 360];
+        let all = |_: u32| true;
+        if let Ok(mut meter) = part.exposure_meter.lock() {
+            *meter = None;
+        }
+        let held = level_shot(loaded, camera, &|_, _| {}, &all, caches, size);
+        let held_stops = part.lighting.exposure.stops();
+        let settled = part
+            .settle_exposure(|e| {
+                let _ = level_shot(loaded, camera, &|_, _| {}, &all, caches, size);
+                let frame = loaded.scene.frame(DebugColour::Game);
+                let measured = read_exposure(gpu, caches, &frame, size);
+                println!("  {name}: drawn at {e:.3} stops, the surface reads {measured:?}");
+                measured
+            })
+            .expect("an auto level settles");
+        let shot = level_shot(loaded, camera, &|_, _| {}, &all, caches, size);
+        println!("{name}: held {held_stops:.3} stops, settled {settled:.3}, view {:.3}", part.lighting.exposure.stops());
+        if let Some(dir) = std::env::var("BABOON_H4_EXPOSURE_OUT").ok().map(std::path::PathBuf::from) {
+            let _ = std::fs::create_dir_all(&dir);
+            for (tag, pixels) in [("held", held), ("settled", shot)] {
+                if let Some(picture) = image::RgbaImage::from_raw(size[0], size[1], pixels) {
+                    let _ = picture.save(dir.join(format!("{name}_{tag}.png")));
+                }
+            }
+        }
+        settled
+    }
+
+    /// H4-EXPOSURE (`games::halo4::exposure`), with the Halo 4 kit and a
+    /// GPU. `ca_gore_valley`'s camera fx (`ca_gore_valley.camera_fx_settings`:
+    /// auto, `[−0.5, 1.25]`, brightness stored 0.5 under `fixed2!`, so
+    /// 0.5 − 7.9657841 stops after Halo 4's postprocess; `maximum change`
+    /// 0.5, relative) settles a dark interior (the military side's spawn
+    /// room) brighter than the fixed hold (the starting target clamped: 0)
+    /// and inside its clamp. The control: the starting camera's sunlit snow
+    /// stays at the minimum.
+    #[test]
+    fn gore_valley_auto_exposure_settles_by_the_light() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::harness::device;
+        use crate::app::model_preview::next::level::debug_frame::engine_point;
+        let Some(loaded) = load_halo4("levels\\multi\\ca_gore_valley\\ca_gore_valley", "gore_valley_auto_exposure_settles_by_the_light") else { return };
+        let gpu = device::gpu().expect("a windowless adapter");
+        let part = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
+        let fx = part.camera_fx.as_ref().expect("an assembled level has its camera fx");
+        let values = fx.values(None);
+        let rule = fx.exposure_rule(None);
+        println!("ca_gore_valley exposure {:?}, sensitivity {}, rule {rule:?}", values.exposure, values.exposure_sensitivity);
+        assert!(values.exposure.auto && part.exposure_stages.is_some(), "an auto level with its exposure surface");
+        assert!((values.exposure.brightness - (0.5 - 7.965_784_1)).abs() < 1e-4, "Halo 4's postprocess: the stored brightness less 7.9657841, not log2 of it");
+        assert_eq!(rule, crate::app::model_preview::next::games::halo4::exposure::H4ExposureRule { max_change: 0.5, relative: true });
+        let (lo, hi) = (values.exposure.min, values.exposure.max);
+        let fixed = values.stops();
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        let dark = settle_at(&loaded, &mut caches, "gore_valley_interior", FreeCamera { position: engine_point([-20.0, 19.0, -1.0]), yaw: std::f32::consts::PI, pitch: 0.0, fov_y: 1.0, speed: 1.0 });
+        let bright = settle_at(&loaded, &mut caches, "gore_valley_snow", FreeCamera { position: engine_point([-29.86, -2.83, -2.1]), yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 });
+        assert!(dark > fixed + 0.1 && dark <= hi + 1e-4, "the interior settles brighter than the fixed {fixed} and inside [{lo}, {hi}]: {dark}");
+        assert!((bright - lo).abs() < 1e-3, "control: the sunlit snow holds the minimum {lo}: {bright}");
+    }
+
+    /// H4-EXPOSURE through H2AMP, with the H2AMP kit and a GPU:
+    /// `ca_zanzibar`'s camera fx (`post_fx\zanzibar_default_camera`: auto,
+    /// `[0, 1.5]`, `maximum change` 0.1, relative) settles the base's dark
+    /// interior room brighter than the fixed hold (0) and inside its clamp;
+    /// the control, the starting camera on the sunlit beach, holds the
+    /// minimum 0.
+    #[test]
+    fn zanzibar_auto_exposure_settles_by_the_light() {
+        use super::super::load::{LevelRequest, load_level};
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::harness::device;
+        use crate::app::model_preview::next::level::debug_frame::engine_point;
+        use blam_tags::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo2Amp);
+        let file = tags.join("levels/sway/ca_zanzibar/ca_zanzibar.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2AEK", &file);
+            return;
+        }
+        let Some(gpu) = device::gpu_for("zanzibar_auto_exposure_settles_by_the_light") else { return };
+        let loaded = load_level(LevelRequest {
+            tags_root: tags,
+            game: GameId::Halo2Amp,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: "levels\\sway\\ca_zanzibar\\ca_zanzibar".to_owned(),
+            document: None,
+            selection: None,
+        })
+        .expect("ca_zanzibar loads");
+        let part = loaded.scene.halo4.as_ref().expect("Halo 4 frame");
+        let fx = part.camera_fx.as_ref().expect("camera fx");
+        let values = fx.values(None);
+        println!("ca_zanzibar exposure {:?}, rule {:?}", values.exposure, fx.exposure_rule(None));
+        assert!(values.exposure.auto && part.exposure_stages.is_some(), "an auto level with its exposure surface");
+        let (lo, hi) = (values.exposure.min, values.exposure.max);
+        let fixed = values.stops();
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        let dark = settle_at(&loaded, &mut caches, "zanzibar_interior", FreeCamera { position: engine_point([25.0, 0.0, 2.0]), yaw: std::f32::consts::PI, pitch: 0.0, fov_y: 1.0, speed: 1.0 });
+        let start = loaded.start_camera();
+        let bright = settle_at(&loaded, &mut caches, "zanzibar_beach", start);
+        assert!(dark > fixed + 0.1 && dark <= hi + 1e-4, "the interior settles brighter than the fixed {fixed} and inside [{lo}, {hi}]: {dark}");
+        assert!((bright - lo).abs() < 1e-3, "control: the sunlit beach holds the minimum {lo}: {bright}");
     }
 }

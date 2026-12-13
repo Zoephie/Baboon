@@ -1,12 +1,9 @@
 //! A shot of a real model as the preview loads it: what it shows ([`Shot`],
 //! [`ShotOptions`]), its size ([`SHOT_SIZE`]) and its frame on the processor
 //! ([`shot_frame`], the `ModelGpuFrame` the panel would draw), which the wgpu
-//! gates load too; and the GL oracle's names and records ([`oracle`]). These
-//! outlive the GL preview.
-//!
-//! `gl_render` is GL's half: the headless paint, its read-back and `shoot`,
-//! with the GL tests, whose docs list every `H2_SHOT_*` variable a manual
-//! shot reads. Deleting GL deletes that module and the re-exports below.
+//! gates load too. These outlive the GL preview; the object gates' goldens
+//! are `next::harness::object_goldens`; the manual shot tool and its
+//! `H2_SHOT_*` variables are `next::harness::object_shot`'s.
 
 use crate::app::model_preview::*;
 use crate::app::model_preview::state::ModelRenderMode;
@@ -15,26 +12,13 @@ use crate::app::model_preview::common::camera::preview_center_radius;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::load::PreviewLoadSettings;
 use crate::app::model_preview::load::load_model_preview;
-use crate::app::model_preview::renderer::preview_background;
+use crate::app::model_preview::common::grid::preview_background;
 use crate::app::model_preview::selection::default_variant_index;
 use crate::app::model_preview::selection::reset_model_preview_selection;
 use crate::core::game::GameId;
 use crate::core::source::TagSource;
 use eframe::egui;
 use std::sync::Arc;
-
-#[cfg(any(target_os = "macos", windows))]
-mod gl_render;
-pub(in crate::app::model_preview) mod oracle;
-
-// The GL snapshot tests used it; they run on wgpu now (P1), and P5 deletes it.
-#[cfg(target_os = "macos")]
-#[allow(unused_imports)]
-pub(in crate::app::model_preview) use gl_render::paint_frame;
-#[cfg(any(target_os = "macos", windows))]
-pub(in crate::app::model_preview) use gl_render::{Shown, shoot};
-#[cfg(any(target_os = "macos", windows))]
-pub(super) use gl_render::{paint_shot, render};
 
 
 /// The `H2_SHOT_*` game flag.
@@ -43,6 +27,8 @@ pub(in crate::app::model_preview) fn shot_game() -> GameId {
         GameId::HaloCe
     } else if std::env::var_os("H2_SHOT_ODST").is_some() {
         GameId::Halo3Odst
+    } else if std::env::var_os("H2_SHOT_H2AMP").is_some() {
+        GameId::Halo2Amp
     } else if std::env::var_os("H2_SHOT_H4").is_some() {
         GameId::Halo4
     } else if std::env::var_os("H2_SHOT_REACH").is_some() {
@@ -54,8 +40,9 @@ pub(in crate::app::model_preview) fn shot_game() -> GameId {
     }
 }
 
-/// How a shot is taken beyond its model and angle: what `gl_render::shot` reads
-/// from its `H2_SHOT_*` variables, and what the gates set themselves.
+/// How a shot is taken beyond its model and angle: what the shot tool
+/// (`next::harness::object_shot`) reads from its `H2_SHOT_*` variables, and
+/// what the gates set themselves.
 #[derive(Debug, Clone)]
 pub(in crate::app::model_preview) struct ShotOptions {
     pub(in crate::app::model_preview) game: GameId,
@@ -97,7 +84,8 @@ pub(in crate::app::model_preview) struct ShotOptions {
     pub(in crate::app::model_preview) functions: Vec<(String, f32)>,
     /// What functions export, set over what they make.
     pub(in crate::app::model_preview) forced: Vec<(String, f32)>,
-    /// VISR's ping counts from when it comes on, a frame before.
+    /// VISR on (the View menu's toggle); its ping counts from when it
+    /// comes on, a frame before.
     pub(in crate::app::model_preview) vision: bool,
     /// `<text>@<seconds>`: plays each Halo CE event effect named with the text.
     pub(in crate::app::model_preview) play: Option<String>,
@@ -117,10 +105,9 @@ pub(in crate::app::model_preview) struct ShotOptions {
     /// An `area_screen_effect` whose blurring definitions are laid over the model's centre,
     /// running from 0 s (`Gen3ScreenEffectAt::blurring_at`; tests only).
     pub(in crate::app::model_preview) screen_effect: Option<String>,
-    /// GL only: the frame painted without `apply_distortions`
-    /// (`gen3::pipeline::SKIP_DISTORTION_APPLY`, set for the paint), the
-    /// distortion gate's base (F7-DIST). Its own GL oracle case; the wgpu
-    /// frame (`shot_frame`) ignores it.
+    /// The GL preview's frame painted without `apply_distortions`, the
+    /// distortion gate's base (F7-DIST). It names its own object golden
+    /// case; the frame (`shot_frame`) ignores it.
     pub(in crate::app::model_preview) skip_distortion_apply: bool,
 }
 
@@ -312,29 +299,6 @@ fn shot_clear_color(options: &ShotOptions) -> [f32; 3] {
     })
 }
 
-/// The colour a shot clears to, as the bytes its pixels hold.
-pub(super) fn shot_background(options: &ShotOptions) -> [u8; 3] {
-    shot_clear_color(options).map(|channel| (channel * 255.0).round() as u8)
-}
-
-/// How many of a shot's pixels are not its cleared background, give or take
-/// a step of rounding. Pixel 0 is the frame's bottom-left corner, which a
-/// drawn field may cover, so tests compare against the cleared colour.
-pub(super) fn drawn_pixels(pixels: &[u8], background: [u8; 3]) -> usize {
-    pixels
-        .chunks(4)
-        .filter(|pixel| pixel[..3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1))
-        .count()
-}
-
-/// How many pixels two shots of one size differ at, colour only.
-pub(super) fn changed_pixels(a: &[u8], b: &[u8]) -> usize {
-    a.chunks(4)
-        .zip(b.chunks(4))
-        .filter(|(a, b)| a[..3] != b[..3])
-        .count()
-}
-
 /// A shot's model loaded and posed, and the frame the viewport would draw of
 /// it: what `render` paints, and what a snapshot test draws again.
 pub(in crate::app::model_preview) struct ShotFrame {
@@ -521,6 +485,7 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
     state.show_imposter = options.imposter;
     state.active_camo = options.camo;
     state.bloom = options.bloom;
+    state.visr = options.vision;
     state.self_shadow = options.shadow;
     state.prt = !options.no_prt;
     if let Some(values) = options.inputs {

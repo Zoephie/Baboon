@@ -17,7 +17,6 @@ pub(in crate::app) struct ModelPreviewState {
     /// The new renderer's claim on its view (`next::host::state::GpuOwner`):
     /// dropped with this state (its tab closed), the view's state and what
     /// only it took from the shared GPU caches are freed.
-    #[cfg(feature = "wgpu-preview")]
     pub(in crate::app) gpu_owner: crate::app::model_preview::next::host::state::GpuOwner,
     pub(in crate::app) loaded_key: Option<String>,
     /// Identifies the base geometry/variant build currently running. A newer
@@ -131,10 +130,16 @@ pub(in crate::app) struct ModelPreviewState {
     pub(in crate::app) bloom: bool,
     pub(in crate::app) self_shadow: bool,
     pub(in crate::app) prt: bool,
+    /// ODST's VISR over the object (the View menu's camera toggle): the
+    /// player's vision mode, fully on.
+    pub(in crate::app) visr: bool,
     /// What the panel has set and played of an opened Halo CE object.
     pub(in crate::app) ce: super::ce::panel::CePanelState,
     /// What the panel has set of a Halo 2 or later object's functions.
     pub(in crate::app) function_inputs: super::functions::FunctionInputs,
+    /// The last play of each object's shield effects (by `geometry_id`),
+    /// which runs its shield (`functions::shield`).
+    pub(in crate::app) shield_plays: std::collections::HashMap<u64, super::functions::ShieldPlay>,
     /// A texture-resolve job is running for the loaded model.
     pub(in crate::app) textures_pending: bool,
     /// `.model` overlays only: draw the render model itself. Off leaves just
@@ -222,7 +227,6 @@ const MAX_SETTLE_SECONDS: f64 = 3.0;
 impl Default for ModelPreviewState {
     fn default() -> Self {
         Self {
-            #[cfg(feature = "wgpu-preview")]
             gpu_owner: Default::default(),
             loaded_key: None,
             preview_load_id: None,
@@ -271,8 +275,10 @@ impl Default for ModelPreviewState {
             bloom: true,
             self_shadow: false,
             prt: true,
+            visr: false,
             ce: Default::default(),
             function_inputs: Default::default(),
+            shield_plays: Default::default(),
             textures_pending: false,
             show_render: true,
             show_lod_model: false,

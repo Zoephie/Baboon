@@ -564,6 +564,10 @@ fn apply_before_walk(scene: &LevelScene, layers: LevelLayers) {
     if let Some(halo4) = &scene.halo4 {
         halo4.lighting.exposure.set_fog_hidden(!fog);
     }
+    // Reach's blended parts fog themselves too (FALLS-3).
+    if let Some(reach) = &scene.reach {
+        reach.set_fog_hidden(!fog);
+    }
 }
 
 /// What a layer sets after the walk (which rebuilds the view's values):
@@ -938,6 +942,7 @@ mod tests {
             halo2: None,
             ce: None,
             walk: LevelWalk::default(),
+            cloth: Default::default(),
         };
         for colour in DebugColour::ALL {
             assert_eq!(shape(&layered_frame(&level, colour, LevelLayers::ALL_ON)), shape(&level.frame(colour)), "{colour:?}");

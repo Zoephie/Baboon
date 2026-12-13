@@ -634,14 +634,6 @@ fn transform_edits(tag: &TagFile, game: GameId, role: TagRole, edit: &TransformE
     Ok(out)
 }
 
-/// The edits that write `o` into the row's own orientation fields. A kind
-/// the row cannot hold is refused by name; Euler angles and a forward/up
-/// basis convert into each other through the engine's basis
-/// (`euler_basis`, H3 G 0x1800A1540, and [`euler_of_basis`]).
-pub fn orientation_edits(tag: &TagFile, row: &SubjectBlock, index: &ElementIndex, o: &SubjectOrientation, out: &mut Vec<PendingFieldEdit>) -> Result<(), String> {
-    orientation_edits_at(tag, row, &|field| row.field_path(index, field), o, out)
-}
-
 /// [`orientation_edits`] with the element's field paths from `path_of` (a
 /// resource tag names its blocks its own way).
 fn orientation_edits_at(tag: &TagFile, row: &SubjectBlock, path_of: &dyn Fn(&str) -> String, o: &SubjectOrientation, out: &mut Vec<PendingFieldEdit>) -> Result<(), String> {
@@ -1358,6 +1350,9 @@ pub struct EditBinding {
     pub command: EditCommand,
     pub chord: Chord,
     /// What Sapien binds, for the help overlay.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub sapien: &'static str,
 }
 

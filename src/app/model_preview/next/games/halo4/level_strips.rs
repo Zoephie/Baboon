@@ -45,7 +45,7 @@ use crate::app::model_preview::gen3::effects::light_volumes::Gen3LightVolumeAt;
 use crate::app::model_preview::h4::materials::H4EffectMaterial;
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw};
 use crate::app::model_preview::h4::tracers::H4TracerAt;
-use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage};
+use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::effects::PARTICLE_ENTRY;
@@ -156,11 +156,6 @@ impl H4LevelStripMaterial {
         let made = Arc::new(Drawn { view: *view, time, draw, states });
         *held = Some(Arc::clone(&made));
         made
-    }
-
-    /// Every uniform its pass reads, by name.
-    pub fn uniform_names(&self) -> Vec<&str> {
-        self.shared.pass.interface.block.as_ref().map(|block| block.members.iter().map(|member| member.name.as_str()).collect()).unwrap_or_default()
     }
 
     /// The view's matrices and the part's functions (owner 0), as a level
@@ -333,22 +328,6 @@ impl H4LevelStrips {
         }
     }
 
-    /// Every part's instance, whole.
-    pub fn instances(&self) -> Vec<(u32, f32)> {
-        self.instances.iter().map(|&instance| (instance, 1.0)).collect()
-    }
-
-    pub fn register(&self, cache: &mut ShaderCache) {
-        for material in &self.materials {
-            cache.register(material.shared.pass.vertex.clone());
-            cache.register(material.shared.pass.fragment.clone());
-        }
-    }
-
-    /// Each part's states at its last draw, for a report.
-    pub fn drawn_states(&self) -> Vec<usize> {
-        self.materials.iter().map(|material| material.drawn.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map_or(0, |drawn| drawn.draw.states.len())).collect()
-    }
 }
 
 /// A part's bounds from the starting view, grown so a turning camera's

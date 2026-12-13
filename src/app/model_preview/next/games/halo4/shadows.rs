@@ -35,10 +35,14 @@
 //!
 //! Per caster, in order (the targets are reused caster after caster):
 //! 1. **Generate** (`render_shadow_generate` X `0x83A99FA0`): the caster
-//!    family's depth from the light into a [`SHADOW_SIDE`]² map, through
-//!    Halo 3's depth-only mirror material (`games::halo3::shadows`)
-//!    `[deviation: the materials' own shadow_generate entry, which alpha
-//!    tests, is not used; alpha-tested casters shadow whole]`. The camera is
+//!    family's depth from the light into a [`SHADOW_SIDE`]² map. MCC
+//!    renders each caster with its material's own `shadow_generate`
+//!    (`render_shadow_generate` M 0x140896780: pass 3, entry 13): a part
+//!    whose shader alpha-tests it (`REQUIRE_Z_PASS_PIXEL_SHADER`) casts
+//!    through that pass on its own mesh
+//!    ([`super::materials::H4Material::with_shadow_generate`]), the rest
+//!    through Halo 3's depth-only mirror material (`games::halo3::shadows`),
+//!    which draws the depth their depth-only technique would. The camera is
 //!    the sphere's width across, from the light plane at the sphere's near
 //!    side to the game's reach past the centre ([`shadow_reach`]: 3 radii,
 //!    a biped's from its height along the light, `object_shadow_visible` X
@@ -127,6 +131,7 @@ pub const H4_SHADOW_APPLY: EntryName = EntryName("halo4_shadow_apply");
 /// or past the darkness cut (`darkness > 0.001`). `Off` draws as the game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
+#[cfg(test)]
 pub enum ShadowApplyProbe {
     Off = 0,
     Rasterized = 1,
@@ -136,8 +141,10 @@ pub enum ShadowApplyProbe {
     PastDarkness = 5,
 }
 
+#[cfg(test)]
 impl ShadowApplyProbe {
     /// Every checkpoint, in fragment order.
+    #[cfg(test)]
     pub const CHECKPOINTS: [Self; 5] = [Self::Rasterized, Self::PastDepth, Self::PastSides, Self::PastEnds, Self::PastDarkness];
 }
 
@@ -147,6 +154,9 @@ pub enum H4ShadowType {
     None,
     Dynamic,
     DynamicAndLightmap,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     Lightmap,
     Blob,
 }
@@ -287,6 +297,9 @@ pub fn caster_view(direction: [f32; 3], center: [f32; 3], radius: f32, reach: f3
 #[derive(Debug, Clone)]
 pub struct H4Caster {
     /// Its index in [`Halo3LevelObjects::objects`].
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub object: u32,
     pub blob: bool,
     pub direction: [f32; 3],
@@ -310,6 +323,9 @@ pub struct H4ObjectShadows {
     /// The blur shaders (register through `FrameDesc::shaders`).
     shaders: Vec<ShaderStage>,
     /// The applies' diagnostic probe ([`Self::set_probe`]).
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     probe: Arc<AtomicU32>,
 }
 
@@ -342,6 +358,7 @@ impl H4ObjectShadows {
     /// apply writes (0, 0, 0, 0) instead of its darkening at a checkpoint of
     /// the fragment stage, so a gate counting the pixels each changes finds
     /// the step that drops them. See [`ShadowApplyProbe`].
+    #[cfg(test)]
     pub fn set_probe(&self, probe: ShadowApplyProbe) {
         self.probe.store(probe as u32, Ordering::Relaxed);
     }
@@ -729,7 +746,17 @@ pub struct H4ShadowsBuilt {
     pub drawn: usize,
     pub blob: usize,
     pub mirrors: usize,
+    /// Opaque parts that cast through their material's own alpha-tested
+    /// `shadow_generate` ([`H4Material::with_shadow_generate`]).
+    ///
+    /// [`H4Material::with_shadow_generate`]: super::materials::H4Material::with_shadow_generate
+    pub own_shadow_parts: usize,
     pub notes: Vec<String>,
+}
+
+/// Whether `part`'s material casts through its own `shadow_generate`.
+fn own_material(materials: &[MaterialEntry], part: &MeshPart) -> bool {
+    materials.get(part.material.0 as usize).is_some_and(|m| m.passes.pass(SHADOW_GENERATE, VertexKind::Skinned).is_some())
 }
 
 /// Every casting root object of `objects` (module doc) with its mirrors and
@@ -785,6 +812,30 @@ pub fn h4_object_shadows_layer(scene: &mut Scene, objects: &Halo3LevelObjects, l
                 let original = scene.instances[source_index as usize].clone();
                 let Some(mesh) = scene.meshes.get(original.mesh.0 as usize) else { continue };
                 let layout = mesh.desc.layout.clone();
+                // Parts whose material casts through its own alpha-tested
+                // `shadow_generate` ([`H4Material::with_shadow_generate`]):
+                // the original mesh draws them in the generate stage (its
+                // node maps key by that mesh), the rest through the shared
+                // depth-only material.
+                let own_parts = mesh.desc.parts.iter().filter(|p| p.kind == PartKind::Opaque && own_material(&scene.materials, p)).count();
+                let shared_parts = mesh.desc.parts.iter().filter(|p| p.kind == PartKind::Opaque && !own_material(&scene.materials, p)).count();
+                if own_parts > 0 {
+                    built.own_shadow_parts += own_parts;
+                    mirrors.push(scene.instances.len() as u32);
+                    scene.instances.push(Instance {
+                        mesh: original.mesh,
+                        transform: original.transform,
+                        lighting: InstanceLighting::None,
+                        cubemap: None,
+                        fade: FadeRange::default(),
+                        cluster: original.cluster,
+                        tags: MIRROR_TAGS,
+                        pick: original.pick,
+                    });
+                }
+                if shared_parts == 0 {
+                    continue;
+                }
                 let material = *layout_materials.entry(layout.id()).or_insert_with(|| {
                     ShadowGenerateMaterial::new(&layout).map(|m| {
                         scene.materials.push(MaterialEntry { passes: Arc::new(m) });
@@ -798,7 +849,7 @@ pub fn h4_object_shadows_layer(scene: &mut Scene, objects: &Halo3LevelObjects, l
                         layout: desc.layout.clone(),
                         vertices: desc.vertices.clone(),
                         indices: desc.indices.clone(),
-                        parts: desc.parts.iter().filter(|p| p.kind == PartKind::Opaque).map(|p| MeshPart { material, sort: None, ..p.clone() }).collect(),
+                        parts: desc.parts.iter().filter(|p| p.kind == PartKind::Opaque && !own_material(&scene.materials, p)).map(|p| MeshPart { material, sort: None, ..p.clone() }).collect(),
                         streams: Vec::new(),
                         bounds: desc.bounds,
                     };

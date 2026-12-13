@@ -129,6 +129,7 @@ impl DrawableTags {
     pub const ALL: DrawableTags = DrawableTags(u32::MAX);
     /// Every bit, named: the test keeps them apart, and every bit of the
     /// `u32` is taken (a new tag widens `DrawableTags` to `u64` first).
+    #[cfg(test)]
     pub const NAMED: [DrawableTags; 32] = [
         Self::STRUCTURE,
         Self::INSTANCE,
@@ -181,6 +182,9 @@ pub enum InstanceLighting {
     PerPixel { bsp: u8 },
     PerVertex { bsp: u8, offset: u32 },
     Probe(u32),
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     Prt,
 }
 
@@ -266,6 +270,7 @@ impl FadeRange {
 
     /// A Reach or Halo 4 instance's fade over its transition distance,
     /// without the view's LOD scale (`s` = 1).
+    #[cfg(test)]
     pub fn transition(complete: f32) -> FadeRange {
         FadeRange { distance: Some(DistanceFade::Transition { complete, lod: None }), ..FadeRange::default() }
     }

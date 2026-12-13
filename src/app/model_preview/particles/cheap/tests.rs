@@ -1198,6 +1198,57 @@ fn kit_an_electrical_fire_reads_its_postprocessed_sparks() {
     );
 }
 
+/// With `BLAM_TEST_HREK`: the Reach cheap-particle gate's time for m52's
+/// electrical fire (`reach_object_cheap_particles_match_the_gl_preview`,
+/// 7.0 s) falls while sparks are in flight. Reach rolls each pass's delay
+/// and duration (`effect_start_event`, MCC haloreach.dll 0x18011ED10; the
+/// 360's 0x82EB1890) and a looping run is made a `PRE_ROLL` before 0, so
+/// the first burst is at −6 s and the next after `raging_inferno`'s rolled
+/// 10 to 20 s; the sparks live 1.5 to 4 s. The control is the gate's old
+/// 2.0 s, the unrolled timing's (a 15 s cycle from 0): every spark of the
+/// last burst is dead there, so the gate drew none (REACH-SPARKS).
+#[test]
+fn kit_the_cheap_particle_gate_time_has_electrical_sparks_in_flight() {
+    let Some(source) = kit_source(GameId::HaloReach) else {
+        return;
+    };
+    let path = "levels\\solo\\m52\\fx\\city_damage_fx\\building_electrical_fire";
+    let object = load_referenced_tag_from_source(&source, path, "effect_scenery", *b"efsc").unwrap();
+    let marker = RenderModelPreviewMarker {
+        name: "marker".to_owned(),
+        node_index: 0,
+        position: [0.0; 3],
+        axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        scale: 1.0,
+        only_under: None,
+    };
+    let frame = |marker: &RenderModelPreviewMarker| {
+        (
+            MarkerFrame {
+                axes: marker.axes,
+                position: marker.position,
+                node: marker.node_index,
+                bind: None,
+            },
+            0,
+        )
+    };
+    let emitters = read_reach_cheap_emitters(
+        &crate::app::model_preview::load::TagReader::new(&source),
+        &object,
+        0,
+        &[marker],
+        frame,
+    );
+    assert_eq!(emitters.len(), 1, "one cpem part");
+    let (times, event) = (&emitters[0].times, emitters[0].event);
+    // The burst lasts a tenth of a second; its sparks live 1.5 to 4 s.
+    let gate = times.since_begun(event, 7.0).expect("a pass of the sparks has begun by the gate's time");
+    assert!(gate > 0.1 && gate < 1.5, "every spark of the burst {gate} s before the gate's time still flies");
+    let control = times.since_begun(event, 2.0).expect("the pre-roll's pass has begun by 2 s");
+    assert!(control > 4.0, "the control: at 2 s the last burst ({control} s before) has burnt out");
+}
+
 /// With `BLAM_TEST_HREK`: m45's huge space junk attaches its effect on
 /// `marker`, and its cheap particle part sits at `up`, a vector
 /// `build_gravity_effect_vectors` makes, not a marker of the model. An
@@ -1368,7 +1419,6 @@ fn kit_the_render_texture_reads_on_demand_as_before() {
     for (level, lazy) in render.levels.iter().enumerate() {
         assert!(lazy.as_slice() == eager(level as u32).as_slice(), "level {level}");
     }
-    #[cfg(feature = "wgpu-preview")]
     {
         use crate::app::model_preview::next::cache::textures::OwnedTexture;
         use crate::app::model_preview::next::gpu::TextureKind;

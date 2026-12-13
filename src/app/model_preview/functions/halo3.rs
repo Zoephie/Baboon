@@ -52,7 +52,7 @@ impl RestGame {
         match game {
             GameId::Halo3 | GameId::Halo3Odst => Some(Self::Halo3),
             GameId::HaloReach => Some(Self::Reach),
-            GameId::Halo4 => Some(Self::Halo4),
+            GameId::Halo4 | GameId::Halo2Amp => Some(Self::Halo4),
             _ => None,
         }
     }

@@ -41,11 +41,13 @@
 //! the identity; `w` the node index ÷ 255), normal, and the `raw imposter
 //! data` BRDF: diffuse (TEXCOORD1), ambient (2), specular and shininess (3),
 //! the change colour tints of the diffuse and the specular (4, 5). The
-//! vertex stage squares every colour, so each is stored as its square root
-//! `[inferred]`: the type-27 buffer builder was not found in M (the tag's
-//! diffuse equals its raw vertex colour, the colour the imposter shows);
-//! shininess is stored as is (the pixel stage multiplies it by 100) and
-//! the tints in their `(red, green, blue, alpha)` order `[inferred]`.
+//! game packs the BRDF into five UNORM byte dwords
+//! ([`ObjectImposterPacking`]: M `0x1404E1450`, H2AMP A `0x1404DDF10`):
+//! every colour as its square root (the vertex stage squares it back), the
+//! shininess as `clamp(s / 100, 0.01, 1)` (the pixel stage multiplies it by
+//! 100), the tints in the tag's `(a, r, g, b)` order. Here the bytes go up
+//! as the floats UNORM reads them. H2AMP's packing is byte-reversed and its
+//! DX11 shader reads every member as `float4` and swizzles it back.
 //!
 //! # Here
 //!
@@ -112,7 +114,8 @@ pub const OBJECT_IMPOSTER_PASS: &str = "object_imposter";
 /// The stage's name in the frame.
 pub const OBJECT_IMPOSTER_STAGE: &str = "object imposters";
 
-/// `s_object_imposter_vertex` as uploaded: semantic, format, offset.
+/// `s_object_imposter_vertex` as uploaded for Halo 4: semantic, format,
+/// offset. Its DX11 shader reads diffuse and ambient as `float3`.
 pub const OBJECT_IMPOSTER_ATTRIBUTES: [(&str, VertexFormat, u32); 7] = [
     ("POSITION0", VertexFormat::Float32x4, 0),
     ("NORMAL0", VertexFormat::Float32x3, 16),
@@ -123,18 +126,107 @@ pub const OBJECT_IMPOSTER_ATTRIBUTES: [(&str, VertexFormat, u32); 7] = [
     ("TEXCOORD5", VertexFormat::Float32x4, 84),
 ];
 
-/// Bytes of one [`ObjectImposterVertex`] record.
+/// Bytes of one Halo 4 [`ObjectImposterVertex`] record.
 pub const OBJECT_IMPOSTER_STRIDE: u32 = 100;
 
-/// The object imposter vertex layout, at the translator's locations; why
-/// not when a semantic has none.
+/// `s_object_imposter_vertex` as uploaded for Halo 2 Anniversary
+/// Multiplayer: its DX11 shader declares all five BRDF members `float4`
+/// (and swizzles them, [`ObjectImposterPacking::Halo2Amp`]).
+pub const H2AMP_OBJECT_IMPOSTER_ATTRIBUTES: [(&str, VertexFormat, u32); 7] = [
+    ("POSITION0", VertexFormat::Float32x4, 0),
+    ("NORMAL0", VertexFormat::Float32x3, 16),
+    ("TEXCOORD1", VertexFormat::Float32x4, 28),
+    ("TEXCOORD2", VertexFormat::Float32x4, 44),
+    ("TEXCOORD3", VertexFormat::Float32x4, 60),
+    ("TEXCOORD4", VertexFormat::Float32x4, 76),
+    ("TEXCOORD5", VertexFormat::Float32x4, 92),
+];
+
+/// Bytes of one Halo 2 Anniversary Multiplayer record.
+pub const H2AMP_OBJECT_IMPOSTER_STRIDE: u32 = 108;
+
+/// How a game packs the `raw imposter data` BRDF into the vertex's five
+/// `byte_vector4d_normalized` dwords (`R8G8B8A8_UNORM`, read as `float4`
+/// of the bytes 0..3 ÷ 255). Each colour channel is `√max(0, c)` and every
+/// byte `(int)(clamp(x, 0, 1) · 255 + 0.5)`; the shininess byte is
+/// `clamp(shininess / 100, 0.01, 1)`, which the pixel stage multiplies by
+/// 100 again.
+/// - Halo 4 (`halo4_tag_test` M `0x1404E1450`; a flag picks byte 0 or byte
+///   3 for the first value, and byte 0 is taken as the PC's `[inferred]`:
+///   Halo 4's DX11 shader reads `.rgb` with no swizzle): diffuse and ambient
+///   `(r, g, b, 0)`, specular `(r, g, b, shininess)`, the change colour
+///   tints in the tag's `(a, r, g, b)` order.
+/// - Halo 2 Anniversary Multiplayer (`halo2a_tag_test` A `0x1404DDF10`, one
+///   order only: the first value in byte 3): diffuse and ambient `(0, b, g,
+///   r)`, specular `(shininess, b, g, r)`, the tints `(b, g, r, a)`. Its
+///   shader undoes it (`.abgr`; the specular `.agb`, so its green and blue
+///   cross, as in the game).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectImposterPacking {
+    Halo4,
+    Halo2Amp,
+}
+
+impl ObjectImposterPacking {
+    /// The packing of `game`'s kit (Halo 4's for any but H2AMP).
+    pub fn of(game: Option<crate::core::game::GameId>) -> Self {
+        if game == Some(crate::core::game::GameId::Halo2Amp) { Self::Halo2Amp } else { Self::Halo4 }
+    }
+
+    fn attributes(self) -> &'static [(&'static str, VertexFormat, u32); 7] {
+        match self {
+            Self::Halo4 => &OBJECT_IMPOSTER_ATTRIBUTES,
+            Self::Halo2Amp => &H2AMP_OBJECT_IMPOSTER_ATTRIBUTES,
+        }
+    }
+
+    /// Bytes of one record.
+    pub fn stride(self) -> u32 {
+        match self {
+            Self::Halo4 => OBJECT_IMPOSTER_STRIDE,
+            Self::Halo2Amp => H2AMP_OBJECT_IMPOSTER_STRIDE,
+        }
+    }
+
+    /// The five BRDF dwords of `v` as the shader reads them (bytes 0..3 ÷
+    /// 255).
+    pub fn brdf(self, v: &ObjectImposterVertex) -> [[f32; 4]; 5] {
+        let rgb = |c: [f32; 3]| c.map(|x| unorm(root(x)));
+        let shininess = unorm((v.shininess / 100.0).clamp(0.01, 1.0));
+        let [d, a, s] = [rgb(v.diffuse), rgb(v.ambient), rgb(v.specular)];
+        // The tints as the tag holds them: alpha first.
+        let argb = |[r, g, b, alpha]: [f32; 4]| [alpha, r, g, b].map(|x| unorm(root(x)));
+        let [cd, cs] = [argb(v.change_diffuse), argb(v.change_specular)];
+        match self {
+            Self::Halo4 => [[d[0], d[1], d[2], 0.0], [a[0], a[1], a[2], 0.0], [s[0], s[1], s[2], shininess], cd, cs],
+            Self::Halo2Amp => {
+                let reversed = |x: [f32; 4]| [x[3], x[2], x[1], x[0]];
+                [[0.0, d[2], d[1], d[0]], [0.0, a[2], a[1], a[0]], [shininess, s[2], s[1], s[0]], reversed(cd), reversed(cs)]
+            }
+        }
+    }
+}
+
+/// A `[0, 1]` value as the byte the game writes, read back as UNORM.
+fn unorm(x: f32) -> f32 {
+    (x.clamp(0.0, 1.0) * 255.0 + 0.5).floor() / 255.0
+}
+
+/// The object imposter vertex layout for Halo 4, at the translator's
+/// locations; why not when a semantic has none.
+#[cfg(test)]
 pub fn object_imposter_layout() -> Result<VertexLayout, String> {
-    let mut attributes = Vec::with_capacity(OBJECT_IMPOSTER_ATTRIBUTES.len());
-    for (semantic, format, offset) in OBJECT_IMPOSTER_ATTRIBUTES {
+    object_imposter_layout_for(ObjectImposterPacking::Halo4)
+}
+
+/// The object imposter vertex layout for `packing`'s game.
+pub fn object_imposter_layout_for(packing: ObjectImposterPacking) -> Result<VertexLayout, String> {
+    let mut attributes = Vec::with_capacity(7);
+    for &(semantic, format, offset) in packing.attributes() {
         let location = crate::core::hlsl::wgpu::attribute_location(semantic).ok_or_else(|| format!("the object imposter vertex's {semantic} is not in the translator's attribute table"))?;
         attributes.push(VertexAttribute { location, format, offset });
     }
-    Ok(VertexLayout { stride: OBJECT_IMPOSTER_STRIDE, attributes })
+    Ok(VertexLayout { stride: packing.stride(), attributes })
 }
 
 /// One object imposter vertex as the tag holds it (module doc).
@@ -157,9 +249,11 @@ fn root(v: f32) -> f32 {
     v.max(0.0).sqrt()
 }
 
-/// `vertices` in [`OBJECT_IMPOSTER_ATTRIBUTES`]' records.
-pub fn object_imposter_vertices(vertices: &[ObjectImposterVertex]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(vertices.len() * OBJECT_IMPOSTER_STRIDE as usize);
+/// `vertices` in `packing`'s records: position (`w` the node ÷ 255),
+/// normal, then the BRDF ([`ObjectImposterPacking::brdf`]); Halo 4's
+/// diffuse and ambient keep their first three.
+pub fn object_imposter_vertices_for(vertices: &[ObjectImposterVertex], packing: ObjectImposterPacking) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(vertices.len() * packing.stride() as usize);
     for v in vertices {
         let mut put = |x: f32| bytes.extend_from_slice(&x.to_le_bytes());
         let [x, y, z] = v.position;
@@ -167,12 +261,10 @@ pub fn object_imposter_vertices(vertices: &[ObjectImposterVertex]) -> Vec<u8> {
             put(value);
         }
         v.normal.iter().for_each(|&c| put(c));
-        v.diffuse.iter().for_each(|&c| put(root(c)));
-        v.ambient.iter().for_each(|&c| put(root(c)));
-        v.specular.iter().for_each(|&c| put(root(c)));
-        put(v.shininess);
-        v.change_diffuse.iter().for_each(|&c| put(root(c)));
-        v.change_specular.iter().for_each(|&c| put(root(c)));
+        for (slot, values) in packing.brdf(v).iter().enumerate() {
+            let three = packing == ObjectImposterPacking::Halo4 && slot < 2;
+            values[..if three { 3 } else { 4 }].iter().for_each(|&c| put(c));
+        }
     }
     bytes
 }
@@ -325,7 +417,13 @@ fn argb(element: &blam_tags::TagStruct<'_>, name: &str) -> [f32; 4] {
 /// imposter data`, each permutation's mesh's part 0. Why not when no
 /// permutation has a mesh with vertices and indices (the postprocess's
 /// "all vertex or index buffers … are empty").
+#[cfg(test)]
 pub fn read_imposter_geometry(impo: &TagFile) -> Result<ImposterGeometry, String> {
+    read_imposter_geometry_for(impo, ObjectImposterPacking::Halo4)
+}
+
+/// [`read_imposter_geometry`] in `packing`'s records.
+pub fn read_imposter_geometry_for(impo: &TagFile, packing: ObjectImposterPacking) -> Result<ImposterGeometry, String> {
     let root = impo.root();
     let meshes = blam_tags::render_model::extract_render_geometry_meshes_at(&root, "geometry").map_err(|error| error.to_string())?;
     let raw = crate::app::model_preview::common::fields::elements_at(root, "geometry/per mesh temporary");
@@ -380,7 +478,7 @@ pub fn read_imposter_geometry(impo: &TagFile) -> Result<ImposterGeometry, String
         return Err("all vertex or index buffers are empty".to_owned());
     }
     Ok(ImposterGeometry {
-        vertices: Arc::from(object_imposter_vertices(&records)),
+        vertices: Arc::from(object_imposter_vertices_for(&records, packing)),
         indices: Arc::from(indices),
         spans,
         bounds,
@@ -479,7 +577,7 @@ impl MaterialPasses for H4ObjectImposterMaterial {
 /// patched, on the object imposter layout in the imposter state; the
 /// vertex stage's path (so a gate can name the file).
 pub fn h4_object_imposter_pass(shaders: &mut H4Shaders, source: &TagSource, technique: &str) -> Result<(PassRef, Arc<WgpuInterface>, Vec<ShaderStage>, String), String> {
-    let layout = object_imposter_layout()?;
+    let layout = object_imposter_layout_for(ObjectImposterPacking::of(source.game()))?;
     let reader = TagReader::new(source);
     let vertex_path = h4_explicit_path(&reader, OBJECT_IMPOSTER_EXPLICIT, ExplicitStage::Vertex)?;
     let pixel_path = h4_explicit_path(&reader, OBJECT_IMPOSTER_EXPLICIT, ExplicitStage::Pixel)?;
@@ -493,10 +591,14 @@ pub fn h4_object_imposter_pass(shaders: &mut H4Shaders, source: &TagSource, tech
 #[derive(Debug, Clone)]
 pub struct H4ObjectImposterEntry {
     /// `Halo3LevelObjects::objects` index.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub object: u32,
     /// The imposter's scene instance.
     pub scene: u32,
     /// The model's scene instances.
+    #[allow(dead_code)]
     pub model_instances: Vec<u32>,
     /// The model's first instance's sphere (the LOD distance's).
     pub sphere: BoundingSphere,
@@ -516,6 +618,7 @@ impl H4ObjectImposterEntry {
     }
 
     /// Its stipple reference now.
+    #[cfg(test)]
     pub fn reference(&self) -> u32 {
         self.reference.load(Ordering::Relaxed)
     }
@@ -637,7 +740,8 @@ pub fn h4_object_imposters_layer(
     let mut built = H4ObjectImpostersBuilt::default();
     let mut out = H4ObjectImposters::default();
     let reader = TagReader::new(source);
-    let layout = match object_imposter_layout() {
+    let packing = ObjectImposterPacking::of(source.game());
+    let layout = match object_imposter_layout_for(packing) {
         Ok(layout) => Some(layout),
         Err(why) => {
             notes.push(format!("object imposters left out: {why}"));
@@ -675,7 +779,7 @@ pub fn h4_object_imposters_layer(
                         notes.push(format!("{model_path}: imposter {impo_path} is out of step with its render model (cleared)"));
                         return None;
                     }
-                    read_imposter_geometry(&impo).map_err(|e| notes.push(format!("{model_path}: imposter {impo_path}: {e} (cleared)"))).ok().map(Arc::new)
+                    read_imposter_geometry_for(&impo, packing).map_err(|e| notes.push(format!("{model_path}: imposter {impo_path}: {e} (cleared)"))).ok().map(Arc::new)
                 });
                 (Halo4ModelLod::postprocess(&read.fields, read.radius, geometry.is_some(), read.policy), geometry)
             })
@@ -772,10 +876,11 @@ mod tests {
         crate::app::model_preview::next::camera::FreeCamera { position: blam_tags::math::RealPoint3d { x: eye[0], y: eye[1], z: eye[2] }, yaw: 0.0, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([640, 360])
     }
 
-    /// The records lie as the attributes say (position, node in `w`, the
-    /// colours stored as square roots the vertex stage squares back, the
-    /// shininess as is); the control: the tag's colour itself is not what
-    /// is stored.
+    /// The records lie as the attributes say (position, node in `w`, then
+    /// the BRDF bytes as UNORM reads them: square roots the vertex stage
+    /// squares back, the shininess ÷ 100, the tints alpha first); the
+    /// control: the tag's colour and shininess themselves are not what is
+    /// stored.
     #[test]
     fn imposter_records_follow_the_vertex() {
         let v = ObjectImposterVertex {
@@ -785,31 +890,86 @@ mod tests {
             diffuse: [0.25, 0.04, 0.0],
             ambient: [0.01, 0.0, 0.0],
             specular: [0.09, 0.0, 0.0],
-            shininess: 1.3,
+            shininess: 50.0,
             change_diffuse: [0.16, 0.0, 0.0, 1.0],
             change_specular: [0.0; 4],
         };
-        let bytes = object_imposter_vertices(&[v]);
-        assert_eq!(bytes.len(), OBJECT_IMPOSTER_STRIDE as usize);
-        let f = |at: u32| f32::from_le_bytes(bytes[at as usize..at as usize + 4].try_into().unwrap());
-        let at = |semantic: &str| OBJECT_IMPOSTER_ATTRIBUTES.iter().find(|a| a.0 == semantic).unwrap().2;
-        assert_eq!((f(0), f(4), f(8)), (1.0, 2.0, 3.0));
-        assert!((f(12) * 255.0 - 51.0).abs() < 1e-3, "the node in w");
-        assert_eq!(f(at("NORMAL0") + 8), 1.0);
-        assert!((f(at("TEXCOORD1")) - 0.5).abs() < 1e-6 && (f(at("TEXCOORD1") + 4) - 0.2).abs() < 1e-6, "√diffuse");
-        assert!((f(at("TEXCOORD1")).powi(2) - 0.25).abs() < 1e-6, "squared back: the tag's diffuse");
-        assert_ne!(f(at("TEXCOORD1")), 0.25, "the control: not stored as is");
-        assert!((f(at("TEXCOORD3")) - 0.3).abs() < 1e-6 && (f(at("TEXCOORD3") + 12) - 1.3).abs() < 1e-6, "√specular, shininess");
-        assert!((f(at("TEXCOORD4")) - 0.4).abs() < 1e-6 && (f(at("TEXCOORD4") + 12) - 1.0).abs() < 1e-6);
-        // Every attribute ends inside the record.
-        for (_, format, offset) in OBJECT_IMPOSTER_ATTRIBUTES {
-            let size = match format {
-                VertexFormat::Float32x3 => 12,
-                _ => 16,
-            };
-            assert!(offset + size <= OBJECT_IMPOSTER_STRIDE);
+        let near = |a: f32, b: f32| (a - b).abs() < 1.0 / 255.0;
+        for packing in [ObjectImposterPacking::Halo4, ObjectImposterPacking::Halo2Amp] {
+            let bytes = object_imposter_vertices_for(&[v], packing);
+            assert_eq!(bytes.len(), packing.stride() as usize);
+            let f = |at: u32| f32::from_le_bytes(bytes[at as usize..at as usize + 4].try_into().unwrap());
+            let at = |semantic: &str| packing.attributes().iter().find(|a| a.0 == semantic).unwrap().2;
+            assert_eq!((f(0), f(4), f(8)), (1.0, 2.0, 3.0));
+            assert!((f(12) * 255.0 - 51.0).abs() < 1e-3, "the node in w");
+            assert_eq!(f(at("NORMAL0") + 8), 1.0);
+            // Every value is a byte ÷ 255.
+            for k in (at("TEXCOORD1")..packing.stride()).step_by(4) {
+                assert!((f(k) * 255.0 - (f(k) * 255.0).round()).abs() < 1e-3, "{packing:?} +{k}: {}", f(k));
+            }
+            let d = at("TEXCOORD1");
+            let s = at("TEXCOORD3");
+            let c = at("TEXCOORD4");
+            match packing {
+                ObjectImposterPacking::Halo4 => {
+                    assert!(near(f(d), 0.5) && near(f(d + 4), 0.2) && f(d + 8) == 0.0, "√diffuse (r, g, b)");
+                    assert!(near(f(s), 0.3) && near(f(s + 12), 0.5), "√specular, shininess ÷ 100");
+                    assert!(near(f(c), 1.0) && near(f(c + 4), 0.4), "tints alpha first");
+                }
+                ObjectImposterPacking::Halo2Amp => {
+                    assert!(f(d) == 0.0 && near(f(d + 8), 0.2) && near(f(d + 12), 0.5), "√diffuse (0, b, g, r)");
+                    assert!(near(f(s), 0.5) && near(f(s + 12), 0.3), "shininess ÷ 100, √specular reversed");
+                    assert!(near(f(c + 12), 1.0) && near(f(c + 8), 0.4), "tints reversed: (b, g, r, a)");
+                }
+            }
+            assert_ne!(f(d), 0.25, "the control: not stored as is");
+            assert!(object_imposter_layout_for(packing).is_ok(), "every semantic has a location");
+            for &(_, format, offset) in packing.attributes() {
+                let size = if matches!(format, VertexFormat::Float32x3) { 12 } else { 16 };
+                assert!(offset + size <= packing.stride(), "every attribute ends inside the record");
+            }
         }
-        assert!(object_imposter_layout().is_ok(), "every semantic has a location");
+    }
+
+    /// What each game's vertex stage makes of its own packing is the same
+    /// lit material: Halo 4 squares `.rgb`, H2AMP squares `.abgr` (and
+    /// `.agb` for the specular, whose green and blue cross as in the game)
+    /// and reads the shininess from `.r`. The control: H2AMP's swizzle over
+    /// Halo 4's records (the bug: the plasma grenade's imposter drew red)
+    /// is not the material.
+    #[test]
+    fn h2amp_swizzle_undoes_its_packing() {
+        let v = ObjectImposterVertex {
+            diffuse: [0.36, 0.09, 0.01],
+            ambient: [0.04, 0.16, 0.25],
+            specular: [0.49, 0.0, 0.81],
+            shininess: 64.0,
+            change_diffuse: [0.25, 0.5, 0.0, 1.0],
+            ..ObjectImposterVertex::default()
+        };
+        let sq = |x: f32| x * x;
+        // Halo 4's DX11 stage over its record.
+        let h4 = ObjectImposterPacking::Halo4.brdf(&v);
+        let h4_diffuse = [sq(h4[0][0]), sq(h4[0][1]), sq(h4[0][2])];
+        let h4_specular = [sq(h4[2][0]), sq(h4[2][1]), sq(h4[2][2])];
+        let h4_change = h4[3].map(sq);
+        // H2AMP's: `.abgr` (`.agb`, `.r`).
+        let h2a_stage = |r: [[f32; 4]; 5]| {
+            let abgr = |x: [f32; 4]| [x[3], x[2], x[1], x[0]].map(sq);
+            let diffuse = abgr(r[0]);
+            ([diffuse[0], diffuse[1], diffuse[2]], [sq(r[2][3]), sq(r[2][1]), sq(r[2][2])], r[2][0], abgr(r[3]))
+        };
+        let (diffuse, specular, shininess, change) = h2a_stage(ObjectImposterPacking::Halo2Amp.brdf(&v));
+        let close = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6);
+        assert!(close(&diffuse, &h4_diffuse), "{diffuse:?} vs {h4_diffuse:?}");
+        assert!(close(&change, &h4_change), "{change:?} vs {h4_change:?}");
+        assert!((shininess - h4[2][3]).abs() < 1e-6 && (shininess * 100.0 - 64.0).abs() < 0.5);
+        // The specular's green and blue cross in H2AMP's stage.
+        assert!(close(&specular, &[h4_specular[0], h4_specular[2], h4_specular[1]]), "{specular:?} vs {h4_specular:?}");
+        assert!(h4_diffuse[0] > 0.35 && h4_diffuse[2] < 0.02, "the diffuse is the tag's (squared back)");
+        // The control: H2AMP's stage over Halo 4's records (its old upload).
+        let (wrong, ..) = h2a_stage(h4);
+        assert!(!close(&wrong, &h4_diffuse), "{wrong:?}");
     }
 
     /// The reference keeps the complement of the model's stipple: whole at

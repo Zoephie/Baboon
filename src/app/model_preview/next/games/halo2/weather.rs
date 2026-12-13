@@ -58,7 +58,7 @@ pub const CORNER_FLOATS: usize = 9;
 
 /// The sprites' sampler `[inferred: render_weather sets no sampler state
 /// for stage 3; trilinear, wrapped]`.
-pub const SPRITE_SAMPLER: SamplerState = SamplerState { address: [wgpu::AddressMode::Repeat; 3], filter: Filter::Trilinear, anisotropy: 1, border: None };
+pub const SPRITE_SAMPLER: SamplerState = SamplerState { address: [wgpu::AddressMode::Repeat; 3], filter: Filter::Trilinear, anisotropy: 1, border: None, lod: [None; 2] };
 
 /// Each drawn palette entry's weight this view (`render_weather`'s `v53`),
 /// set by the level each frame and read by the systems' draws; and each
@@ -231,10 +231,6 @@ impl H2WeatherMaterial {
     /// Corners its placeholder holds: six a particle.
     pub fn capacity(&self) -> u32 {
         (self.system.max_particles as usize * 6) as u32
-    }
-
-    pub fn role(&self) -> Role {
-        self.stage.role
     }
 
     /// The live field's seed (`[deviation]`: the mass and turbulence the

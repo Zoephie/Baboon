@@ -4,7 +4,8 @@
 use crate::app::model_preview::animation::{DecodedAnimationPose, PreviewAnimationEntry};
 use crate::app::model_preview::cloth::{ClothGame, ClothRules};
 use crate::app::model_preview::common::marker::MarkerFrame;
-use crate::app::model_preview::common::streams::{VertexStream, VertexStreamKind};
+use crate::app::model_preview::common::stream_kind::VertexStreamKind;
+use crate::app::model_preview::common::streams::VertexStream;
 use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer};
 use crate::app::model_preview::functions::{FunctionRules, TypeExporter};
 use crate::app::{
@@ -30,6 +31,7 @@ pub(in crate::app::model_preview) fn rules(game: Option<GameId>) -> &'static Gam
         Some(GameId::Halo3Odst) => &crate::app::model_preview::h3::rules::ODST_RULES,
         Some(GameId::HaloReach) => &crate::app::model_preview::reach::rules::RULES,
         Some(GameId::Halo4) => &crate::app::model_preview::h4::rules::RULES,
+        Some(GameId::Halo2Amp) => &crate::app::model_preview::h4::rules::H2AMP_RULES,
         Some(GameId::CampaignEvolved) => &crate::app::model_preview::campaign_evolved::rules::RULES,
         _ => &GameRules::DEFAULT,
     }
@@ -109,7 +111,7 @@ pub(super) fn read_object_features(
         }
         // Halo 4's functions and switches feed its materials' functions; its
         // attachments, lights and effects wait on their own readers.
-        Some(GameId::Halo4) => {
+        Some(GameId::Halo4 | GameId::Halo2Amp) => {
             object.read_colors_and_functions(data, notes);
             crate::app::model_preview::h4::object::read_h4_object_features(
                 reader, model_tag, model, data, notes,
@@ -158,7 +160,7 @@ pub(in crate::app::model_preview) fn read_attached_features<
 ) {
     let center = || crate::app::model_preview::common::camera::preview_center(attached);
     match cx.reader.source.game() {
-        Some(GameId::Halo4) => {
+        Some(GameId::Halo4 | GameId::Halo2Amp) => {
             crate::app::model_preview::h4::attached::read_h4_attached_features(cx, center(), preview);
         }
         Some(GameId::HaloReach) => {
@@ -192,7 +194,7 @@ pub(in crate::app::model_preview) fn read_extension_weapon_features<
 /// 4's colour grading, for Game Shaders.
 pub(super) fn read_model_features(reader: Option<&TagReader>, data: &mut ModelPreviewData) {
     if let Some(reader) = reader.filter(|reader| {
-        reader.game_shaders() && reader.source.game() == Some(GameId::Halo4)
+        reader.game_shaders() && matches!(reader.source.game(), Some(GameId::Halo4 | GameId::Halo2Amp))
     }) {
         // Just built: no other handle shares it, so this does not copy.
         Arc::make_mut(&mut data.preview).h4.color_grading =
@@ -272,7 +274,7 @@ pub(in crate::app::model_preview) fn own_state_moves(
     crate::app::model_preview::ce::frame::object_functions(data).any(|functions| functions.move_at_rest())
         || data.preview.reach.shield.as_ref().is_some_and(|shield| {
             let damage = function_values
-                .and_then(|values| values.get(crate::app::model_preview::gen3::pipeline::SHIELD_DAMAGE))
+                .and_then(|values| values.get(crate::app::model_preview::gen3::shield_quantities::SHIELD_DAMAGE))
                 .copied()
                 .unwrap_or(0.0);
             shield.settings.showing(damage)
@@ -416,7 +418,7 @@ pub(in crate::app::model_preview) fn function_rules(
 /// same machinery.
 pub(in crate::app::model_preview) fn shadow_passes() -> Vec<(Dx9Layer, Dx9DrawPass)> {
     let mut passes = crate::app::model_preview::dx9::passes::dx9_shadow_passes().to_vec();
-    passes.push(crate::app::model_preview::h2::lighting::gel_mask_pass());
+    passes.push(crate::app::model_preview::h2::gel_mask::gel_mask_pass());
     passes.push(crate::app::model_preview::h3::shadow::shadow_apply_pass());
     passes
 }
@@ -425,8 +427,8 @@ pub(in crate::app::model_preview) fn shadow_passes() -> Vec<(Dx9Layer, Dx9DrawPa
 /// the slot uploads them.
 pub(in crate::app::model_preview) fn vertex_streams() -> [&'static dyn VertexStream; 3] {
     [
-        &crate::app::model_preview::h2::prt::H2PrtStream,
-        &crate::app::model_preview::gen3::prt::Gen3PrtStream,
+        &crate::app::model_preview::h2::prt_stream::H2PrtStream,
+        &crate::app::model_preview::gen3::prt_stream::Gen3PrtStream,
         &crate::app::model_preview::decorators::DecoratorStream,
     ]
 }

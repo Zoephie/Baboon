@@ -87,7 +87,7 @@ pub fn layers_size(scene: [u32; 2]) -> ([u32; 2], [u32; 4]) {
 
 /// The noise maps' sampler (`rasterizer_patchy_fog_layers_setup`: address
 /// wrap, linear).
-pub const NOISE_SAMPLER: SamplerState = SamplerState { address: [wgpu::AddressMode::Repeat; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
+pub const NOISE_SAMPLER: SamplerState = SamplerState { address: [wgpu::AddressMode::Repeat; 3], filter: Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] };
 
 /// What one view draws: the tag and `render_fog`'s patchy values.
 #[derive(Debug, Clone)]
@@ -159,6 +159,7 @@ impl H2PatchyShared {
         inner.view = view;
     }
 
+    #[cfg(test)]
     pub fn view(&self) -> Option<H2PatchyView> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner).view.clone()
     }
@@ -213,10 +214,6 @@ impl H2PatchyMaterial {
         };
         let pass_ref = PassRef { vertex: stage.vertex.id(), fragment: Some(stage.fragment.id()), layout: screen_layout().id(), interface: Some(stage.interface.clone()), state };
         Ok(Self { entry, pass, stage, pass_ref, shared, source })
-    }
-
-    pub fn role(&self) -> Role {
-        self.stage.role
     }
 
     /// The block for one draw: `cb0` then the vertex side.

@@ -120,7 +120,7 @@ fn find_shader_input_names(data: &ModelPreviewData, object: u8) -> Vec<String> {
         .any(|m| m.object == object && m.shield_layer() == Some(Dx9Layer::Overshield));
     let gate = gate
         .into_iter()
-        .chain((gen3_shield || overshield).then_some(gen3::pipeline::OVERSHIELD));
+        .chain((gen3_shield || overshield).then_some(gen3::shield_quantities::OVERSHIELD));
     let sourced = sourced.iter().map(String::as_str);
     let mut seen = std::collections::HashSet::new();
     for name in passes
@@ -136,6 +136,19 @@ fn find_shader_input_names(data: &ModelPreviewData, object: u8) -> Vec<String> {
 }
 
 /// Every name an opened object answers to.
+/// The panel's inputs with the shield's state `time` into the object's last
+/// play of its shield effects written over them, where it has one
+/// (`functions::shield`); none where nothing runs its shield.
+pub(in crate::app::model_preview) fn shield_inputs(
+    data: &ModelPreviewData,
+    state: &crate::app::model_preview::state::ModelPreviewState,
+    time: f32,
+) -> Option<crate::app::model_preview::functions::FunctionInputs> {
+    let rules = data.shield.as_ref()?;
+    let play = state.shield_plays.get(&data.geometry_id)?;
+    Some(crate::app::model_preview::functions::with_shield(&state.function_inputs, data.geometry_id, rules, play, time))
+}
+
 pub(in crate::app::model_preview) fn object_function_values(
     data: &ModelPreviewData,
     set: &crate::app::model_preview::functions::FunctionInputs,
@@ -220,12 +233,12 @@ pub(in crate::app::model_preview) fn object_moves(
                             .extension()
                             .is_some_and(|extension| extension.moves())
                         || (material.shield.is_some()
-                            && gen3::pipeline::gen3_shield_showing(
+                            && gen3::shield_quantities::gen3_shield_showing(
                                 function_values,
                                 // The opened object's own rule, where its game
                                 // gates per object (Halo 3's and ODST's).
                                 (!data.preview.h3.object_shields.is_empty()).then(|| {
-                                    gen3::pipeline::object_shield_of(
+                                    gen3::shield_quantities::object_shield_of(
                                         &data.preview.h3.object_shields,
                                         0,
                                     )

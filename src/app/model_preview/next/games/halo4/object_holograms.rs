@@ -127,7 +127,7 @@ const BLOOM_NAMES: [&str; 7] = [
 /// `globals\defaults\hologram.camera_fx_settings` (the GL preview's
 /// `HOLOGRAM_BLOOM`): highlight 0.1, inherent 0, self-illumination 0,
 /// intensity 0.7, the large colour black, medium and small (0.1, 0.2, 0.3).
-pub const HOLOGRAM_BLOOM: H4BloomSettings = H4BloomSettings { highlight: 0.1, inherent: 0.0, self_illum: 0.0, intensity: 0.7, colors: [[0.0; 3], [0.1, 0.2, 0.3], [0.1, 0.2, 0.3]] };
+pub const HOLOGRAM_BLOOM: H4BloomSettings = H4BloomSettings { highlight: 0.1, inherent: 0.0, self_illum: 0.0, intensity: 0.7, colors: [[0.0; 3], [0.1, 0.2, 0.3], [0.1, 0.2, 0.3]], resolution_scaled: true };
 
 /// The holograms' frame targets, appended after the frame's others: the
 /// surfaces RGBA8 at the picture's size, the depth the scene's format, the
@@ -226,7 +226,7 @@ pub fn hologram_bloom_result(base: u32) -> TargetRef {
 }
 
 /// The surfaces are sampled bilinear and clamped (`Sampling::LINEAR_CLAMPED`).
-const SURFACE_SAMPLER: SamplerState = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
+const SURFACE_SAMPLER: SamplerState = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] };
 
 fn wgsl_float(x: f32) -> String {
     if x.is_finite() { format!("{x:?}") } else { "0.0".to_owned() }
@@ -777,7 +777,7 @@ mod tests {
     /// compared; the control: another intensity reads differently).
     #[test]
     fn the_hologram_bloom_is_the_gl_previews() {
-        let gl = format!("{:?}", crate::app::model_preview::h4::bloom::H4BloomSettings::hologram(1.0));
+        let gl = format!("{:?}", crate::app::model_preview::h4::bloom_settings::H4BloomSettings::hologram(1.0));
         let s = HOLOGRAM_BLOOM;
         let c = |k: usize| format!("[{:?}, {:?}, {:?}]", s.colors[k][0], s.colors[k][1], s.colors[k][2]);
         let wanted = format!(

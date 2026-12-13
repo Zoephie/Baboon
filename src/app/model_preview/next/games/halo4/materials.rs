@@ -12,8 +12,10 @@
 //!   fringe: `single_pass_single_probe` again, under `alpha_blend`
 //!   (`material_submit_volatile_per_shader`, X360 0x83B08008). A level part
 //!   takes the entry its lightmap gives it (`level_frame::structure_entry`).
-//!   Decals are refused here (they draw into the albedo target, which these
-//!   frames do not run). A hologram is refused by [`h4_entries`]; the object
+//!   A decal material's part draws its decal technique's `_default` as
+//!   [`ALBEDO_DECAL`] (`c_object_renderer::render_albedo_decals`, see
+//!   [`albedo_decal_state`]); a frame without that stage leaves it out. A
+//!   hologram is refused by [`h4_entries`]; the object
 //!   frame draws it through `RenderHolograms`' three passes instead
 //!   ([`H4Material::hologram`], [`h4_hologram_entries`], S4-H4).
 //! - **Values** (`draw_pass`'s order for a Halo 4 material): the matrices
@@ -30,9 +32,10 @@
 //!   (`gen3/shaders/pass.rs`, `TANGENT_WITHOUT_HANDEDNESS`). Here the tangent
 //!   stream is four floats and w is that sign, so the text is not touched.
 //!   `BLENDINDICES` (`uint4` under DX11) arrives as floats, as the emitter
-//!   feeds every input not named an integer. `TEXCOORD5` (the second UV,
-//!   which the GL preview leaves unbound: GL's default attribute, 0) is fed
-//!   as zero. A weightless vertex rides the spare node (the GL preview's
+//!   feeds every input not named an integer. `TEXCOORD5` is the raw
+//!   vertex's second UV (`texcoord1`, decompressed as `texcoord` is), which
+//!   materials read as `texcoord.zw`; the GL preview left it unbound (0),
+//!   which collapsed every second-UV map to one texel. A weightless vertex rides the spare node (the GL preview's
 //!   `NODE_WEIGHTS` patch), done in the vertex data.
 //! - **The shadow mask.** The lit passes `Load` `ps_view_shadow_mask` at
 //!   their pixel; with no level it is the white stand-in, which the GL
@@ -86,6 +89,55 @@ pub const HOLOGRAM_BLEND: EntryName = EntryName("halo4_hologram_blend");
 /// Its pass 3, "hologram postbloom": layer-3 holograms under their own baked
 /// blend, after the hologram bloom.
 pub const HOLOGRAM_POST_BLOOM: EntryName = EntryName("halo4_hologram_post_bloom");
+/// An object's decal part (`c_object_renderer::render_albedo_decals`, H2AMP
+/// tag_test M `0x1408F2810`, Halo 4 tag_test M `0x1408F50D0`): object pass 1
+/// `_pass_albedo_decal`, entry 0 (`select_mesh_entry_point_for_pass`'s
+/// default), which is the decal technique's `_default`, over the albedo
+/// target after the scenario decals and before the lights
+/// (`c_player_view::render_albedo`). See [`albedo_decal_state`].
+pub const ALBEDO_DECAL: EntryName = EntryName("halo4_albedo_decal");
+
+/// The state an object's decal part draws under. `c_player_view::render_albedo`
+/// (H2AMP M `0x1408B4780`, Halo 4 M `0x1408B7900`) calls
+/// `DecalManager::RenderDecals(0)`, which ends at cull mode 2 and colour
+/// writes 7 (RGB) on targets 0 and 1. Then it sets z mode 1 (tested, not
+/// written, the default bias, which nothing writes: none), and
+/// `render_albedo_decals` sets stencil mode 29 ([`albedo_decal_stencil`]).
+/// The part's material submit sets its own `alpha blend mode`. Afterwards
+/// the caller resets the blend to opaque and the writes to 15. The base decal
+/// shaders write only target 0. When a shader writes target 1 (`o_target1`,
+/// `DECAL_OUTPUT_NORMAL`), its RGB is written too. Cull follows the model
+/// (mode 2 is the object passes' own).
+pub fn albedo_decal_state(blend: Gen3Blend, two_sided: bool, writes_normal: bool) -> crate::app::model_preview::next::gpu::PassState {
+    use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
+    let key = if blend == Gen3Blend::Opaque { BlendKey::NONE } else { pass_state(LIT, blend, two_sided).blend[0] };
+    let rgb = wgpu::ColorWrites::COLOR.bits() as u8;
+    crate::app::model_preview::next::gpu::PassState {
+        blend: [key; 4],
+        depth_write: false,
+        stencil: albedo_decal_stencil(),
+        cull: if two_sided { CullKey::NONE } else { CullKey::BACK },
+        write_mask: [rgb, if writes_normal { rgb } else { 0 }, 0, 0],
+        ..crate::app::model_preview::next::gpu::PassState::default()
+    }
+}
+
+/// Stencil mode 29's reference and read mask (`set_stencil_mode` H2AMP M
+/// `0x1408557A0`): the test is `NOT_EQUAL` against 0x80 over read mask
+/// 0x80, with no write. It is mode 10's test on bit 7 instead of bit 5. The
+/// object preview's albedo never sets bit 7, so the test passes everywhere.
+pub const ALBEDO_DECAL_STENCIL_REFERENCE: u32 = 0x80;
+
+/// Stencil mode 29 ([`ALBEDO_DECAL_STENCIL_REFERENCE`]).
+pub fn albedo_decal_stencil() -> crate::app::model_preview::next::gpu::pipeline::StencilKey {
+    let face = wgpu::StencilFaceState {
+        compare: wgpu::CompareFunction::NotEqual,
+        fail_op: wgpu::StencilOperation::Keep,
+        depth_fail_op: wgpu::StencilOperation::Keep,
+        pass_op: wgpu::StencilOperation::Keep,
+    };
+    crate::app::model_preview::next::gpu::pipeline::StencilKey::new(&wgpu::StencilState { front: face, back: face, read_mask: ALBEDO_DECAL_STENCIL_REFERENCE, write_mask: 0 })
+}
 
 /// The technique every hologram pass draws (`resolve`'s `lit` for a
 /// hologram: `single_pass_single_probe`).
@@ -130,7 +182,7 @@ pub fn h4_hologram_entries(gen3: &Gen3Material) -> Result<Vec<(EntryName, &'stat
     }
     let blend = submit.hologram_blend();
     let mut entries = Vec::new();
-    if gen3.sort_layer == crate::app::model_preview::common::sprites::GlobalSortLayer::PostPass {
+    if gen3.sort_layer == crate::app::model_preview::common::quads::GlobalSortLayer::PostPass {
         if blend.is_some() {
             entries.push((HOLOGRAM_POST_BLOOM, HOLOGRAM_TECHNIQUE));
         }
@@ -345,7 +397,7 @@ pub fn engine_sampler_groups(base: u32) -> Vec<(String, u32)> {
 
 /// The sampler states a material's passes share slots by: its own maps',
 /// then the engine's two ([`engine_sampler_groups`]).
-fn material_sampler_groups(gen3: &Gen3Material) -> Vec<(String, u32)> {
+pub(in crate::app::model_preview) fn material_sampler_groups(gen3: &Gen3Material) -> Vec<(String, u32)> {
     let mut groups = sampler_groups(gen3);
     let base = groups.iter().map(|(_, id)| id + 1).max().unwrap_or(0);
     groups.extend(engine_sampler_groups(base));
@@ -387,6 +439,17 @@ fn translate_entry(
     Ok((vertex_id, fragment, interface))
 }
 
+/// Whether the kept pixel stage `fragment` writes the second target
+/// (`o_target1`, a decal's `DECAL_OUTPUT_NORMAL`).
+fn writes_target_one(stages: &[ShaderStage], fragment: Option<ShaderId>) -> bool {
+    let Some(fragment) = fragment else { return false };
+    stages.iter().filter(|stage| stage.id() == fragment).any(|stage| match &stage.source {
+        StageSource::Glsl { source, .. } => source.contains("o_target1"),
+        #[allow(unreachable_patterns)]
+        _ => false,
+    })
+}
+
 /// A Halo 4 material's entries, from what the GL preview's resolve made of it
 /// (see the module doc): `(entry, technique)` in drawing order, or why the
 /// material is not drawn here.
@@ -395,8 +458,11 @@ pub fn h4_entries(gen3: &Gen3Material, has: &mut dyn FnMut(&str) -> bool) -> Res
     if submit.is_hologram() {
         return Err("a hologram draws through `RenderHolograms`, which this frame does not".to_owned());
     }
+    // `render_albedo_decals` draws every decal part of an object, whatever
+    // its `decal post lighting` flag (the flag is not read on that path, and
+    // no other object pass draws a decal part).
     if gen3.decal {
-        return Err("a decal draws into the albedo target, which this frame does not yet".to_owned());
+        return Ok(vec![(ALBEDO_DECAL, "_default")]);
     }
     let opaque = gen3.blend == Gen3Blend::Opaque;
     let mut entries = Vec::new();
@@ -437,6 +503,30 @@ pub struct H4ObjectValues {
     pub hologram_node: [[f32; 4]; 3],
 }
 
+/// The name [`H4LevelGlobals::texture`] answers with the draw's object's
+/// dynamic cubemap: the engine's extern
+/// (`_render_method_extern_texture_dynamic_environment_map_0`, extern 26).
+pub const H4_DYNAMIC_CUBEMAP: &str = "dynamic_environment_map_0";
+
+#[cfg(test)]
+thread_local! {
+    /// Test control: draws on this thread keep each dynamic-cubemap
+    /// sampler's own bitmap (the binding before F15 H2A-VEH).
+    pub static OWN_REFLECTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether [`OWN_REFLECTION`] is set (never outside tests).
+fn own_reflection_forced() -> bool {
+    #[cfg(test)]
+    {
+        OWN_REFLECTION.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
 /// A level's answers to what a Halo 4 material draw reads beyond the
 /// material: the engine's globals for the draw's instance (its lightmap
 /// constants, its probe, the sun, the exposure) and the textures that are
@@ -446,6 +536,16 @@ pub trait H4LevelGlobals: Send + Sync {
 
     fn texture(&self, name: &str, instance: Option<&Instance>) -> Option<MaterialTexture> {
         let _ = (name, instance);
+        None
+    }
+
+    /// The draw's placed object's change colours and how many of them reach
+    /// its materials (`render_object_update_change_colors` packs the first
+    /// four the object has; `sub_1408C7650`, H2AMP tag_test M, fills
+    /// `ps_material_object_parameters` from them). `None` for no object:
+    /// white, none counted.
+    fn object_change_colors(&self, instance: Option<&Instance>) -> Option<([[f32; 3]; 4], u8)> {
+        let _ = instance;
         None
     }
 }
@@ -571,7 +671,13 @@ impl H4Material {
             for &(entry, technique) in wanted {
                 let (vertex_id, fragment, interface) = translate_entry(shaders, shader, technique, vertex, &layout, fed, &states, depth, &mut stages)?;
                 let blend = if entry == FRINGE { Gen3Blend::AlphaBlend } else { gen3.blend };
-                let mut state = if entry == SPOTLIGHT { spotlight_state(two_sided) } else { pass_state(if entry == ALBEDO { ALBEDO } else { LIT }, blend, two_sided) };
+                let mut state = if entry == SPOTLIGHT {
+                    spotlight_state(two_sided)
+                } else if entry == ALBEDO_DECAL {
+                    albedo_decal_state(blend, two_sided, writes_target_one(&stages, fragment))
+                } else {
+                    pass_state(if entry == ALBEDO { ALBEDO } else { LIT }, blend, two_sided)
+                };
                 // Structure and objects laid over decorator-stamped albedo
                 // clear the decorator bit, so stage 12 composites only
                 // decorators still in view (H4-C, notes-h4-b-halo4.md).
@@ -601,6 +707,46 @@ impl H4Material {
         }
         material.hologram = true;
         Ok(material)
+    }
+
+    /// The material's own shadow pass, where its shader alpha-tests one:
+    /// `shadow_generate` as `shadow_generate_textured` (a pixel stage that
+    /// clips) under `REQUIRE_Z_PASS_PIXEL_SHADER` (`techniques.fxh`; Halo 4's
+    /// foliage and Forerunner-light shaders, H2AMP's `srf_foliage_clip`), as
+    /// [`SHADOW_GENERATE`] on the skinned vertex in the generate state. MCC
+    /// renders every caster with its material's `shadow_generate`
+    /// (`c_lightmap_shadows_view::render_shadow_generate` halo4_tag_test
+    /// 0x140896780: `render_object` in pass 3, entry 13 by
+    /// `select_mesh_entry_point_for_pass` 0x1408CE100). A depth-only
+    /// technique (no pixel stage) is left to the shared depth-only caster
+    /// material, which draws the same depth.
+    ///
+    /// [`SHADOW_GENERATE`]: crate::app::model_preview::next::games::halo3::shadows::SHADOW_GENERATE
+    pub fn with_shadow_generate(mut self, shaders: &mut H4Shaders, shader: &str, depth: DepthConvention) -> Self {
+        use crate::app::model_preview::next::games::halo3::shadows::{SHADOW_GENERATE, shadow_generate_state};
+        const TECHNIQUE: &str = "shadow_generate";
+        // Only opaque parts cast (the caster mirrors take opaque parts).
+        if self.gen3.blend != Gen3Blend::Opaque || !shaders.has_technique(shader, TECHNIQUE) {
+            return self;
+        }
+        let groups = material_sampler_groups(&self.gen3);
+        let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
+        let layout = h4_skinned_layout();
+        let mut stages = std::mem::take(&mut self.stages);
+        let made = translate_entry(shaders, shader, TECHNIQUE, H4Vertex::Skinned, &layout, SKINNED_SEMANTICS, &states, depth, &mut stages);
+        self.stages = stages;
+        if let Ok((vertex, fragment @ Some(_), interface)) = made {
+            let pass = PassRef { vertex, fragment, layout: layout.id(), interface: Some(interface.clone()), state: shadow_generate_state() };
+            self.passes.push(EntryPass { entry: SHADOW_GENERATE, vertex: VertexKind::Skinned, draw: H4Draw::Lit, pass, interface });
+            self.entries.push((SHADOW_GENERATE, TECHNIQUE.to_owned()));
+        }
+        self
+    }
+
+    /// Whether it casts through its own [`Self::with_shadow_generate`] pass.
+    #[cfg(test)]
+    pub fn casts_own_shadow(&self) -> bool {
+        self.passes.iter().any(|pass| pass.entry == crate::app::model_preview::next::games::halo3::shadows::SHADOW_GENERATE)
     }
 
     /// Whether it draws through `RenderHolograms` ([`Self::hologram`]).
@@ -671,6 +817,7 @@ impl H4Material {
         self.gen3.blend != Gen3Blend::Opaque
     }
 
+    #[cfg(test)]
     pub fn entries(&self) -> &[(EntryName, String)] {
         &self.entries
     }
@@ -717,8 +864,9 @@ impl H4Material {
     }
 
     /// What one draw reads: the object view's values if set, else the
-    /// level's from the draw's view and instance (white change colours, no
-    /// functions, the bind pose: a level object's own are not yet carried).
+    /// level's from the draw's view and instance (the placed object's change
+    /// colours, [`H4LevelGlobals::object_change_colors`]; no functions and the
+    /// bind pose: a level object's own are not yet carried).
     /// The level's globals are looked up for `names` alone, the members the
     /// caller reads (FRAME-PERF: every pass's names were looked up and
     /// sorted per draw, twice, for the one block read).
@@ -766,14 +914,15 @@ impl H4Material {
             }
             globals.insert(ATMOSPHERE_ON.to_owned(), Gen3Value::Integer(i32::from(fogged)));
         }
+        let (change_colors, change_color_count) = level.as_ref().and_then(|level| level.object_change_colors(instance)).unwrap_or(([[1.0; 3]; 4], 0));
         Arc::new(H4ObjectValues {
             view_projection,
             camera_to_world,
             pose: Vec::new(),
             transform: instance.map(|instance| instance.transform),
             globals,
-            change_colors: [[1.0; 3]; 4],
-            change_color_count: 0,
+            change_colors,
+            change_color_count,
             time: draw.scene.constants.view.time,
             owner: 0,
             functions: None,
@@ -824,6 +973,12 @@ impl H4Material {
                     let rows = node_rows(member.count as usize, pose, values.transform.as_ref());
                     write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::FloatArray(rows)));
                 }
+                // A texture's sampler LOD bias (`TranslateOptions::lod_bias`).
+                name if name.ends_with(LOD_BIAS_SUFFIX) => {
+                    let texture = &name[..name.len() - LOD_BIAS_SUFFIX.len()];
+                    let bias = self.gen3.textures.iter().find(|known| known.uniform == texture).map_or(0.0, |known| known.lod_bias.at(0));
+                    write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::Floats([bias, 0.0, 0.0, 0.0])));
+                }
                 name => {
                     let asked;
                     let global = match values.globals.get(name) {
@@ -854,12 +1009,26 @@ impl H4Material {
         let object = DrawnObject { values: values.functions.as_ref(), time: values.time, owner: values.owner };
         let resolved: Vec<(BoundTexture, bool)> = bindings
             .iter()
-            .map(|binding| match level.and_then(|level| level.texture(&binding.name, instance)) {
+            .map(|binding| {
+                // A dynamic-cubemap sampler (`H4Submit::takes_dynamic_cubemap`)
+                // binds the level's cube for the draw's object, under the
+                // material's own sampler state (the extern sets the texture
+                // alone); with none, its own bitmap stays bound.
+                if !own_reflection_forced()
+                    && let Some(level) = level
+                    && self.gen3.h4().is_some_and(|submit| submit.takes_dynamic_cubemap(&binding.name))
+                    && let Some(cube) = level.texture(H4_DYNAMIC_CUBEMAP, instance)
+                {
+                    let (_, _, state) = self.bound_texture(&binding.name, binding.kind, None);
+                    return ((cube.key, cube.source, state), true);
+                }
+                match level.and_then(|level| level.texture(&binding.name, instance)) {
                 Some(texture) => ((texture.key, texture.source, texture.sampler), true),
                 None => {
                     let frame = self.gen3.h4().and_then(|submit| submit.frame(&binding.name, &object));
                     let real = self.gen3.textures.iter().any(|texture| texture.uniform == binding.name) || matches!(binding.name.as_str(), "albedo_texture" | "ps_view_albedo" | "normal_texture" | "ps_view_normal");
                     (self.bound_texture(&binding.name, binding.kind, frame), real)
+                }
                 }
             })
             .collect();
@@ -1039,6 +1208,11 @@ fn bound_texture(gen3: &Gen3Material, name: &str, kind: InterfaceTextureKind, fr
 }
 
 impl MaterialPasses for H4Material {
+    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+        self.gen3.textures.iter().map(|texture| (texture.uniform.clone(), texture.lod_bias)).collect()
+    }
+
+
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         self.entry_pass(entry, Some(vertex)).map(|pass| pass.pass.clone())
     }
@@ -1091,6 +1265,8 @@ impl MaterialPasses for H4Material {
     }
 }
 
+pub(in crate::app::model_preview) use crate::app::model_preview::gen3::shaders::LOD_BIAS_SUFFIX;
+
 /// What a level draw's instance is lit by, for [`H4LevelGlobals`]
 /// implementations: the BSP of a lightmapped instance.
 pub fn lit_bsp(instance: Option<&Instance>) -> Option<u8> {
@@ -1103,6 +1279,46 @@ pub fn lit_bsp(instance: Option<&Instance>) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With the Halo 4 kit: Valhalla's tree leaves (`srf_foliage_clip`,
+    /// `REQUIRE_Z_PASS_PIXEL_SHADER`) cast through their own
+    /// `shadow_generate`, a pass with a pixel stage that clips, so their
+    /// shadow is cut out; the control, a plain `srf_blinn` material (the
+    /// cruise missile's), whose technique is depth-only, keeps the shared
+    /// solid caster.
+    #[test]
+    fn foliage_casts_through_its_own_alpha_tested_shadow_generate() {
+        use crate::app::model_preview::data::RenderModelPreviewMaterial;
+        use crate::app::model_preview::load::TagReader;
+        use crate::app::model_preview::next::games::halo3::shadows::SHADOW_GENERATE;
+        use crate::core::game::GameId;
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo4) else {
+            eprintln!("no Halo 4 kit, skipped");
+            return;
+        };
+        let reader = TagReader::with_game_shaders(&source, true);
+        let mut caches = crate::app::model_preview::materials::resolve_caches(&source);
+        let mut shaders = H4Shaders::new(&source);
+        let mut build = |path: &str| -> H4Material {
+            let wanted = RenderModelPreviewMaterial { shader_path: path.to_owned(), shader_group: u32::from_be_bytes(*b"mat "), ..Default::default() };
+            let resolved = crate::app::model_preview::materials::resolve_model_textures_with(&reader, &mut caches, &[wanted]).remove(0);
+            let gen3 = resolved.gen3.unwrap_or_else(|| panic!("{path}: {:?}", resolved.error));
+            let tag = reader.load(path, "material", *b"mat ").expect("the material reads");
+            let shader = blam_tags::material::Material::from_tag(&tag).shader;
+            H4Material::with_entries(&mut shaders, &shader, gen3, &[(ALBEDO, "albedo")], &[H4Vertex::Skinned], DepthConvention::Direct, false)
+                .expect("the albedo pass translates")
+                .with_shadow_generate(&mut shaders, &shader, DepthConvention::Direct)
+        };
+        let leaves = build("levels\\multi\\z11_valhalla\\materials\\tree_valhalla_leaves");
+        assert!(leaves.casts_own_shadow(), "the leaves cast through their own pass");
+        let pass = leaves.pass(SHADOW_GENERATE, VertexKind::Skinned).expect("a skinned shadow pass");
+        let fragment = pass.fragment.and_then(|id| leaves.stage(id)).expect("the pass clips in a pixel stage");
+        let StageSource::Glsl { source: text, .. } = &fragment.source else { panic!("translated GLSL") };
+        assert!(text.contains("discard"), "the pixel stage alpha-tests");
+        let solid = build("objects\\vehicles\\remote_vehicles\\rv_cruise_missile\\shaders\\rv_cruise_missile");
+        assert!(!solid.casts_own_shadow(), "control: a depth-only technique keeps the shared caster");
+        assert!(solid.pass(SHADOW_GENERATE, VertexKind::Skinned).is_none());
+    }
 
     /// A bound texture kept by `H4Material`'s memo follows the stored
     /// blocks registered for its image: bound before the image's blocks
@@ -1249,6 +1465,32 @@ mod tests {
     /// Entries per kind: the albedo's by draw, the fringe's under its own;
     /// the camo reads the lit draw's (the GL preview's hooks: neither albedo
     /// nor fringe).
+    /// `render_albedo`'s state for an object's decal part: its own blend,
+    /// depth tested and not written, no bias, RGB on target 0, and target 1
+    /// only for a shader that writes it. Stencil mode 29 passes where bit 7
+    /// is clear. The control is the lit pass of the same blend: it writes
+    /// alpha and carries no stencil.
+    #[test]
+    fn an_object_decal_draws_under_render_albedos_state() {
+        use crate::app::model_preview::next::gpu::pipeline::{CullKey, DepthBiasKey, StencilKey};
+        let rgb = wgpu::ColorWrites::COLOR.bits() as u8;
+        let state = albedo_decal_state(Gen3Blend::AlphaBlend, false, false);
+        assert!(!state.depth_write);
+        assert_eq!(state.bias, DepthBiasKey::default());
+        assert_eq!(state.cull, CullKey::BACK);
+        assert_eq!(state.write_mask, [rgb, 0, 0, 0]);
+        assert_eq!(state.blend[0], pass_state(LIT, Gen3Blend::AlphaBlend, false).blend[0]);
+        assert_eq!(albedo_decal_state(Gen3Blend::AlphaBlend, true, true).write_mask, [rgb, rgb, 0, 0]);
+        assert_eq!(albedo_decal_state(Gen3Blend::AlphaBlend, true, true).cull, CullKey::NONE);
+        let stencil = state.stencil.state();
+        assert_eq!((stencil.front.compare, stencil.read_mask, stencil.write_mask), (wgpu::CompareFunction::NotEqual, 0x80, 0));
+        let passes = |value: u32| value & stencil.read_mask != ALBEDO_DECAL_STENCIL_REFERENCE & stencil.read_mask;
+        assert!(passes(0) && passes(0x3F) && !passes(0x80));
+        let lit = pass_state(LIT, Gen3Blend::AlphaBlend, false);
+        assert_ne!(lit.write_mask, state.write_mask);
+        assert_eq!(lit.stencil, StencilKey::NONE);
+    }
+
     #[test]
     fn each_entry_reads_its_own_submit_draw() {
         assert_eq!(submit_draw(ALBEDO), H4Draw::Albedo);

@@ -62,11 +62,27 @@ pub const SHAFT_EXTRACT: EntryName = EntryName("halo4_shaft_extract");
 pub const SHAFT_DOWNSAMPLE: EntryName = EntryName("halo4_shaft_downsample");
 pub const SHAFT_MARCH: EntryName = EntryName("halo4_shaft_march");
 
-/// The three surfaces: temp (½), temp2 (¼), the result (¼).
-pub fn shaft_targets() -> Vec<TargetDesc> {
+/// The three surfaces: temp (½), temp2 (¼), the result (¼), as `game`
+/// makes them. H2AMP's surface table (halo2a_tag_test `0x1424A74D8`, 88-byte
+/// rows, the format at +24) makes all three (47, 48, 49) R8G8B8A8_UNORM
+/// (28), so the extract's average and the downsample's luminance (alpha,
+/// what the march reads) clamp to [0, 1] in 8 bits. Halo 4's table
+/// (halo4_tag_test `0x1424A6008`) makes the two temps R16G16B16A16_UNORM
+/// (11): Rgba16Unorm where the device has `TEXTURE_FORMAT_16BIT_NORM`
+/// ([`Gpu::unorm16_targets`](crate::app::model_preview::next::gpu::Gpu::unorm16_targets)).
+pub fn shaft_targets(game: crate::core::game::GameId) -> Vec<TargetDesc> {
+    shaft_targets_for(game, crate::app::model_preview::next::gpu::Gpu::unorm16_targets())
+}
+
+/// [`shaft_targets`] with the device's UNORM16 support given. Without it,
+/// Halo 4's temps fall back to Rgba8Unorm: the same clamp to [0, 1] in the
+/// write, at 8 bits where the game keeps 16 (a precision difference only on
+/// such devices).
+pub fn shaft_targets_for(game: crate::core::game::GameId, unorm16: bool) -> Vec<TargetDesc> {
+    let temp = if game != crate::core::game::GameId::Halo2Amp && unorm16 { wgpu::TextureFormat::Rgba16Unorm } else { wgpu::TextureFormat::Rgba8Unorm };
     vec![
-        TargetDesc::divided("aux_volumetric_light_shafts_temp", wgpu::TextureFormat::Rgba16Float, 2),
-        TargetDesc::divided("aux_volumetric_light_shafts_temp2", wgpu::TextureFormat::Rgba16Float, 4),
+        TargetDesc::divided("aux_volumetric_light_shafts_temp", temp, 2),
+        TargetDesc::divided("aux_volumetric_light_shafts_temp2", temp, 4),
         TargetDesc::divided("aux_volumetric_light_shafts", wgpu::TextureFormat::Rgba8Unorm, 4),
     ]
 }
@@ -406,7 +422,7 @@ fn resolution_scale() -> f32 {{
 fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     let target_size = max(floor(vec2<f32>(textureDimensions(scene)) / 4.0 + vec2<f32>(0.5)), vec2<f32>(1.0));
     let uv = frag.xy / target_size;
-    let k = vec3<f32>({k0}, {k1}, {k2}) * resolution_scale();
+    let k = vec3<f32>({k0}, {k1}, {k2}) * {factor};
     let b = bilinear(input1, uv);
     let shafts = bilinear(input2, uv);
     return vec4<f32>(k * bilinear(input0, uv).rgb * b.a + b.rgb + shafts.rgb, b.a);
@@ -415,6 +431,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
         k0 = wgsl_float(k[0]),
         k1 = wgsl_float(k[1]),
         k2 = wgsl_float(k[2]),
+        factor = if settings.resolution_scaled { "resolution_scale()" } else { "1.0" },
     );
     ShaderStage { label: "halo4 bloom small add with shafts", source: StageSource::Wgsl(Arc::from(source)), entry: "fs_main".to_owned() }
 }
@@ -460,7 +477,7 @@ mod tests {
     use crate::core::game::GameId;
     use crate::core::hlsl::wgpu_tests::naga_check;
 
-    const SETTINGS: H4BloomSettings = H4BloomSettings { highlight: 0.05, inherent: 0.0, self_illum: 5.0, intensity: 3.0, colors: [[1.0; 3]; 3] };
+    const SETTINGS: H4BloomSettings = H4BloomSettings { highlight: 0.05, inherent: 0.0, self_illum: 5.0, intensity: 3.0, colors: [[1.0; 3]; 3], resolution_scaled: true };
 
     fn level_view() -> View {
         crate::app::model_preview::next::camera::FreeCamera { fov_y: 1.0, ..Default::default() }.view([640, 360])
@@ -522,8 +539,57 @@ mod tests {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).expect("validates");
         let mut bare: Vec<StageDesc> = chain.stages.iter().filter(|s| s.name != SMALL_ADD).cloned().collect();
         assert!(!shafted_small_add(&mut bare, &SETTINGS, shaft_result(30)));
-        assert_eq!(shaft_targets()[0].size_at([1280, 720]), [640, 360]);
-        assert_eq!(shaft_targets()[2].size_at([1280, 720]), [320, 180]);
+        assert_eq!(shaft_targets(GameId::Halo4)[0].size_at([1280, 720]), [640, 360]);
+        assert_eq!(shaft_targets(GameId::Halo4)[2].size_at([1280, 720]), [320, 180]);
+    }
+
+    /// H2AMP's three shaft surfaces are R8G8B8A8_UNORM (its surface table's
+    /// rows 47–49 hold format 28), so the temps clamp what the march reads.
+    /// The control: Halo 4's temps are UNORM16 (format 11) where the device
+    /// can, else the 8-bit fallback; never a float surface.
+    #[test]
+    fn h2amp_shaft_temps_are_unorm8() {
+        for unorm16 in [false, true] {
+            let h2a = shaft_targets_for(GameId::Halo2Amp, unorm16);
+            assert!(h2a.iter().all(|t| t.format == wgpu::TextureFormat::Rgba8Unorm), "{:?}", h2a.iter().map(|t| t.format).collect::<Vec<_>>());
+        }
+        let h4 = shaft_targets_for(GameId::Halo4, true);
+        assert_eq!([h4[0].format, h4[1].format, h4[2].format], [wgpu::TextureFormat::Rgba16Unorm, wgpu::TextureFormat::Rgba16Unorm, wgpu::TextureFormat::Rgba8Unorm]);
+        let fallback = shaft_targets_for(GameId::Halo4, false);
+        assert!(fallback.iter().all(|t| t.format == wgpu::TextureFormat::Rgba8Unorm));
+    }
+
+    /// With a GPU: Halo 4's shaft temps are Rgba16Unorm (the game's
+    /// R16G16B16A16_UNORM) where the device can draw into, sample and filter
+    /// it, else the 8-bit fallback; either way the chosen format is made as
+    /// a frame target here (render attachment + sampled) without a
+    /// validation error. The 17:25 build chose Rgba16Unorm by the feature
+    /// alone and panicked on Apple M5 (Metal), where it isn't renderable.
+    #[test]
+    fn halo4_shaft_temps_are_renderable_here() {
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("halo4_shaft_temps_are_renderable_here") else { return };
+        let h4 = shaft_targets(GameId::Halo4);
+        let unorm16 = crate::app::model_preview::next::gpu::Gpu::unorm16_targets();
+        let want = if unorm16 { wgpu::TextureFormat::Rgba16Unorm } else { wgpu::TextureFormat::Rgba8Unorm };
+        assert_eq!((h4[0].format, h4[1].format), (want, want));
+        assert!(!unorm16 || gpu.has(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM));
+        eprintln!("Halo 4 shaft temps on {}: {want:?}", gpu.info.name);
+        let made = crate::app::model_preview::next::gpu::with_error_scope(gpu, || {
+            for target in &h4 {
+                let _ = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("shaft format check"),
+                    size: wgpu::Extent3d { width: 8, height: 8, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: target.format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+            }
+        });
+        let error = made.err();
+        assert!(error.is_none(), "a shaft target is not renderable here: {error:?}");
     }
 
     /// With `BLAM_TEST_H4EK`: explicit 209 is the `light_shafts` material on

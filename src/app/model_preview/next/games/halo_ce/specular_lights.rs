@@ -132,7 +132,7 @@ impl CeSpecularReceiverMaterial {
             (true, Some(gel)) => MaterialTexture { sampler: clamp_bilinear(), ..image_texture(gel) },
             (true, None) => solid(InterfaceTextureKind::Cube, Some([255; 4])),
             (false, Some(attenuation)) => {
-                let border = SamplerState { address: [wgpu::AddressMode::ClampToBorder; 3], filter: Filter::Bilinear, anisotropy: 1, border: Some([0.0; 4]) };
+                let border = SamplerState { address: [wgpu::AddressMode::ClampToBorder; 3], filter: Filter::Bilinear, anisotropy: 1, border: Some([0.0; 4]), lod: [None; 2] };
                 MaterialTexture { sampler: border, ..image_texture(attenuation) }
             }
             (false, None) => solid(InterfaceTextureKind::D3, Some([0, 0, 0, 255])),

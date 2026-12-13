@@ -70,7 +70,6 @@ pub(crate) struct H2Flare {
     pub(super) falloff: u8,
     pub(crate) images: Vec<Arc<Image>>,
     /// Its tag path (G-H2d: the level view loads the engine's definition by it).
-    #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
     pub(crate) path: String,
 }
 
@@ -515,7 +514,6 @@ pub(crate) struct AttachmentDraw<'a> {
 /// What `lens_flare_submit` is handed for one object flare, in the object's
 /// model space (G-H2d, `next::games::halo2::objects`).
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) struct H2FlareSubmitParts {
     pub(in crate::app::model_preview) path: String,
     pub(in crate::app::model_preview) position: [f32; 3],
@@ -533,7 +531,6 @@ impl H2FlareAt {
     /// (a light's diffuse, else its change colour; white under `scale by
     /// marker`), its radius scale; brightness 1 (`render_submit.cpp` S
     /// 0x8208A0; a light's `1 − fade`, 0 at rest). None while it is out.
-    #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
     pub(in crate::app::model_preview) fn submit_parts(
         &self,
         values: Option<&FunctionValues>,

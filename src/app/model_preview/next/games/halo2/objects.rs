@@ -198,6 +198,7 @@ impl H2ObjectLighting {
 
     /// [`Self::sample`] for the level's own object `index`; `None` past the
     /// level's objects or for an object whose placement is missing.
+    #[cfg(test)]
     pub fn sample_level_object(&mut self, level: &Level, p: &mut dyn TagProvider, index: usize) -> Option<Halo2ObjectLight> {
         let object = level.objects.get(index)?;
         let placement = level.scenario.placements.get(object.placement as usize)?;
@@ -205,6 +206,7 @@ impl H2ObjectLighting {
     }
 
     /// What would not read (a BSP, a lightmap page, a definition).
+    #[cfg(test)]
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }

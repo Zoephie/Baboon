@@ -51,11 +51,12 @@ use super::object_frame::{reach_skinned_vertices, split_by_node_maps, view_matri
 use super::shaders::{ReachExplicit, ReachShaders, SHIELD_OSCILLATION};
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
-use crate::app::model_preview::gen3::pipeline::{SHIELD_DAMAGE, camera_to_world, view_projection};
+use crate::app::model_preview::gen3::shield_quantities::SHIELD_DAMAGE;
+use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
 use crate::app::model_preview::gen3::shaders::{Gen3Texture, Gen3Value};
 use crate::app::model_preview::data::RenderModelPreviewVertex;
 use crate::app::model_preview::functions::FunctionValues;
-use crate::app::model_preview::gen3::pipeline::{stops_alt_exposure, stops_exposure};
+use crate::app::model_preview::gen3::exposure::{stops_alt_exposure, stops_exposure};
 use crate::app::model_preview::gen3::shield::{OSCILLATION, PLASMA, ShieldSettings, shield_glows};
 use crate::app::model_preview::next::scene::MeshPart;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
@@ -369,6 +370,7 @@ impl ReachShieldMaterial {
 
     /// `render_object_internal`'s draw gate on a level effect's shield
     /// ([`shield_glows`]) at `time`: whether any of its colours shows.
+    #[cfg(test)]
     pub fn level_effect_glows(&self, time: f32) -> bool {
         let Some(effect) = self.effect.as_ref() else { return false };
         let state = effect.state(self.settings(), time);
@@ -412,11 +414,6 @@ impl ReachShieldMaterial {
     /// The `Nodes` slots its pass holds, past which a mesh is split.
     pub fn node_slots(&self) -> usize {
         shield_node_slots(&self.interface)
-    }
-
-    pub fn register(&self, cache: &mut ShaderCache) {
-        cache.register(self.vertex.clone());
-        cache.register(self.fragment.clone());
     }
 
     /// Its stages, for a frame to register.

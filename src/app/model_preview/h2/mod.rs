@@ -4,7 +4,6 @@
 
 pub(in crate::app::model_preview) mod attached;
 mod attachments;
-pub(super) mod bloom;
 pub(in crate::app::model_preview) mod cloth;
 pub(super) mod contrails;
 pub(in crate::app::model_preview) mod effect_decals;
@@ -13,16 +12,15 @@ mod features;
 pub(in crate::app::model_preview) mod frame;
 pub(in crate::app::model_preview) mod function_exports;
 pub(super) mod light_volumes;
-pub(super) mod lighting;
 pub(super) mod lights;
 pub(super) mod liquid;
 pub(in crate::app::model_preview) mod overlays;
 pub(in crate::app::model_preview) mod particles;
 pub(in crate::app) mod prt;
-pub(in crate::app::model_preview) mod render;
+pub(in crate::app::model_preview) mod prt_stream;
+pub(in crate::app::model_preview) mod gel_mask;
 pub(in crate::app::model_preview) mod rules;
 pub(in crate::app::model_preview) mod shader;
-pub(in crate::app::model_preview) mod slot;
 pub(in crate::app::model_preview) mod wind;
 
 /// What a Halo 2 material carries beside the shader it names.

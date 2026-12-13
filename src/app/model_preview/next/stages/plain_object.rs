@@ -40,8 +40,8 @@ use super::desc::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDe
 use crate::app::model_preview::common::palette::material_color;
 use crate::app::model_preview::data::{BatchOutline, ModelPreviewLayer, RenderModelPreviewBatch, RenderModelPreviewVertex};
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gl::buffer::model_draw_range;
-use crate::app::model_preview::gl::texture::mip_below;
+use crate::app::model_preview::common::bytes::model_draw_range;
+use crate::app::model_preview::materials::mip_below;
 use crate::app::model_preview::materials::{DetailComposition, DetailFunction, SLOT_COUNT, TextureImage};
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
@@ -54,7 +54,7 @@ use crate::app::model_preview::next::scene::{
     Aabb, DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc,
     MeshEntry, MeshId, MeshPart, PartKind, PassRef, PickId, Scene, StorageData, VertexKind, VertexLayout, VisibleSet,
 };
-use crate::app::model_preview::renderer::{HIGHLIGHT_FILL_OPACITY, OVERLAY_FACE_OPACITY, background_is_dark, grid_line_color, grid_line_vertices};
+use crate::app::model_preview::common::grid::{HIGHLIGHT_FILL_OPACITY, OVERLAY_FACE_OPACITY, background_is_dark, grid_line_color, grid_line_vertices};
 
 /// The model's visible batches.
 pub const PLAIN_MODEL: DrawableTags = DrawableTags::PLAIN_MODEL;
@@ -440,7 +440,7 @@ const IMAGE_DOWN_TAG: &str = "<plain object image, ties down>";
 
 /// How a slot image's generated levels break a box sum that falls exactly
 /// on a half. The look draws [`SlotTies::Up`] (`mip_below`, the CPU chain
-/// `gl::texture::generated_mips` builds); `Down` is the gate's measure of
+/// `materials::generated_mips` builds); `Down` is the gate's measure of
 /// how much of a difference the chain carries (the GL slot upload's
 /// `glGenerateMipmap` breaks ties by the driver's own rule, which no rule
 /// reproduces: notes-lv-2-halo2.md, "mip hypothesis measured").
@@ -474,7 +474,7 @@ fn slot_level_below(level: &[u8], width: usize, height: usize, ties: SlotTies) -
 
 /// A slot's image with the levels its bitmap stores (MIP-RULE), or, for an
 /// image no bitmap stores, a generated chain down to 1×1 by [`SlotTies`]
-/// (drawn: [`mip_below`], the rule `gl::texture::generated_mips` builds
+/// (drawn: [`mip_below`], the rule `materials::generated_mips` builds
 /// by).
 struct SlotImage(TextureImage, SlotTies);
 
@@ -494,7 +494,7 @@ impl TextureSource for SlotImage {
         // the GL slot upload (`upload_dx9_image`) and the game do; the chain
         // below only for an image no bitmap stores.
         let top = crate::app::model_preview::common::image::Image::Flat(image.clone());
-        if let Some(levels) = crate::app::model_preview::gl::texture::upload_levels(&top, None) {
+        if let Some(levels) = crate::app::model_preview::materials::upload_levels(&top, None) {
             for level in levels.iter() {
                 if let crate::app::model_preview::common::image::Image::Flat(level) = level {
                     bytes.extend_from_slice(&level.rgba[..level.width * level.height * 4]);
@@ -543,7 +543,7 @@ impl TextureSource for White {
 /// A slot's sampler: `upload_image`'s trilinear filter and its wrap per axis.
 fn slot_sampler(image: &TextureImage) -> SamplerState {
     let wrap = |repeat: bool| if repeat { wgpu::AddressMode::Repeat } else { wgpu::AddressMode::ClampToEdge };
-    SamplerState { address: [wrap(image.repeat_x), wrap(image.repeat_y), wgpu::AddressMode::ClampToEdge], filter: Filter::Trilinear, anisotropy: 1, border: None }
+    SamplerState { address: [wrap(image.repeat_x), wrap(image.repeat_y), wgpu::AddressMode::ClampToEdge], filter: Filter::Trilinear, anisotropy: 1, border: None, lod: [None; 2] }
 }
 
 /// What every material of one scene reads of the frame now, set at build
@@ -1084,6 +1084,7 @@ impl PlainObjectScene {
     /// instances added to `visible`: what [`helper_stages`] draws over a
     /// game's frame. Its tags are its own, so the game's stages never
     /// select them.
+    #[cfg(test)]
     pub fn merge_into(&self, scene: &mut Scene, visible: &mut VisibleSet) {
         let mesh_base = scene.meshes.len() as u32;
         let material_base = scene.materials.len() as u32;
@@ -1465,7 +1466,7 @@ mod plain_object_gate {
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
-    use crate::app::model_preview::next::harness::gl_oracle::gl_pixels;
+    use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
     use crate::app::model_preview::next::harness::device;
@@ -1558,7 +1559,6 @@ mod plain_object_gate {
             if case.highlight {
                 options.highlight = Some(String::new());
             }
-            let gl = gl_pixels(&source, &shot, &options);
             let loaded = shot_frame(&source, &shot, &options);
             let frame = &loaded.frame;
             let built = plain_object_scene(frame);
@@ -1575,6 +1575,7 @@ mod plain_object_gate {
             );
             let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
             let (ours, stats) = draw(gpu, &mut caches, frame, &built);
+            let gl = golden_pixels("plain_objects", &shot, &options, &ours);
             eprintln!(
                 "NOTE {label}: {} draws, {} waiting, {} failed, {} without pass, {} layout mismatches, {} missing textures, errors {:?}",
                 stats.draws, stats.draws_waiting, stats.pipelines_failed, stats.parts_without_pass, stats.layout_mismatches, stats.missing_textures, stats.errors

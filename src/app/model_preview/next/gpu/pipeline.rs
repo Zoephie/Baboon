@@ -422,6 +422,9 @@ pub enum ShaderCode {
     /// WGSL.
     Wgsl(String),
     /// A module already made (by the shader cache).
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     Module(Arc<wgpu::ShaderModule>),
 }
 
@@ -445,6 +448,7 @@ impl ShaderStageDesc {
     }
 
     /// A WGSL stage at `entry`.
+    #[cfg(test)]
     pub fn wgsl(source: impl Into<String>, entry: &str) -> Self {
         Self { code: ShaderCode::Wgsl(source.into()), entry: entry.to_owned() }
     }
@@ -706,6 +710,7 @@ impl PipelineCache {
     }
 
     /// Requests waiting for a worker, not yet started.
+    #[cfg(test)]
     pub fn queued(&self) -> usize {
         let jobs = self.queue.jobs();
         jobs.first.len() + jobs.rest.len()
@@ -759,11 +764,6 @@ impl PipelineCache {
         self.shared.states().len()
     }
 
-    /// Whether nothing was requested yet.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
     /// Requests not yet built.
     pub fn pending(&self) -> usize {
         self.shared.pending.load(Ordering::SeqCst)
@@ -780,6 +780,7 @@ impl PipelineCache {
 
     /// Request `key` and wait for its worker. Never on the UI thread: for
     /// tests, snapshots and loading jobs.
+    #[cfg(test)]
     pub fn get_blocking(&self, key: &PipelineKey, build: impl FnOnce() -> PipelineDesc + Send + 'static) -> PipelineState {
         let _ = self.get_or_request(key, build);
         let mut states = self.shared.states();

@@ -451,8 +451,10 @@ fn an_events_effect_is_named_by_its_field_and_tag() {
 }
 
 /// Each game's effect postprocess, by game: Halo 3's, ODST's and Halo 2
-/// Anniversary MP's bake a duration that can be 0 to a tick; Reach's and
-/// Halo 4's leave it as authored.
+/// Anniversary MP's bake a duration that can be 0 to a tick, and Reach's
+/// scrubber does too (`s_effect_scrubber::build_flags`, the 360's
+/// 0x83082A30, though its `fix_events` is empty: REACH-FX-AUDIT batch 4);
+/// Halo 4's leaves it as authored.
 #[test]
 fn each_game_bakes_event_durations_as_its_postprocess_does() {
     use crate::app::model_preview::particles::ParticleRules;
@@ -461,7 +463,7 @@ fn each_game_bakes_event_durations_as_its_postprocess_does() {
     assert!(bakes(GameId::Halo3));
     assert!(bakes(GameId::Halo3Odst));
     assert!(bakes(GameId::Halo2Amp));
-    assert!(!bakes(GameId::HaloReach));
+    assert!(bakes(GameId::HaloReach));
     assert!(!bakes(GameId::Halo4));
 }
 
@@ -732,7 +734,7 @@ fn kit_reach_parallel_ceiling_dust_never_skips() {
     let Some(tag) = reach_effect(path) else { return };
     let root = tag.root();
     let seed = effect_seed(root, path);
-    let scrub = Scrub { disabled: true, deterministic_parts: true };
+    let scrub = Scrub { disabled: true, deterministic_parts: true, lights: true, relocates: true, ..Scrub::default() };
     let rolled = EffectTimes::read(root, false).rolled_by(root, seed, false, scrub);
     let passes = rolled.rolls.as_ref().expect("rolled").passes_to(60.0);
     let count = |passes: &[RolledPass], event: usize| passes.iter().filter(|pass| pass.event == event).count();
@@ -753,7 +755,7 @@ fn kit_reach_scrubbed_systems_draw_no_seed() {
     let path = "levels\\solo\\m70\\fx\\smelters\\smelter01_base_01";
     let Some(tag) = reach_effect(path) else { return };
     let event = elements(tag.root(), "events")[0];
-    let scrubbed = event_draws(event, tag.root(), false, Scrub { disabled: true, deterministic_parts: true });
+    let scrubbed = event_draws(event, tag.root(), false, Scrub { disabled: true, deterministic_parts: true, lights: true, relocates: true, ..Scrub::default() });
     assert_eq!(scrubbed.systems, vec![2, 3, 4, 5]);
     let kept = event_draws(event, tag.root(), false, Scrub::default());
     assert_eq!(kept.systems, vec![0, 1, 2, 3, 4, 5], "the control: unscrubbed, all draw");
@@ -766,13 +768,13 @@ fn kit_reach_scrubbed_systems_draw_no_seed() {
 /// and a seed, and no offset radius.
 #[test]
 fn kit_reach_deterministic_effects_and_location_draws() {
-    let scrub = Scrub { disabled: true, deterministic_parts: true };
+    let scrub = Scrub { disabled: true, deterministic_parts: true, lights: true, relocates: true, ..Scrub::default() };
     let Some(fire) = reach_effect("levels\\solo\\m10\\fx\\warthog_fire\\warthog_fire") else { return };
     assert!(must_be_deterministic(fire.root(), scrub), "a light part");
     let vent = reach_effect("objects\\levels\\multi\\35_island\\covy_heat_vent\\fx\\gravlift").expect("kit");
     assert!(!must_be_deterministic(vent.root(), scrub), "a light volume part is not deterministic");
     let draws = event_draws(elements(vent.root(), "events")[0], vent.root(), false, scrub);
-    assert_eq!((draws.location_draws, draws.part_draws), (3, 0));
+    assert_eq!(draws.part_draws, vec![super::rolls::PartDraw::Location { cone: false }]);
 }
 
 /// With `BLAM_TEST_H2EK` (H2-FX-AUDIT): Halo 2's rules roll an event's delay
@@ -829,4 +831,104 @@ fn kit_reach_scrubbed_events_are_gone() {
     assert_eq!(cheap_lights(&kept), 0, "no engine glow is placed");
     let all = effect_events(root, false);
     assert_eq!((all.len(), cheap_lights(&all)), (2, 1), "the control: unscrubbed, both events and the glow");
+}
+
+/// REACH-MCC: Halo 3, ODST and Reach make their effect draws as MCC does,
+/// the high bits times the `f32` 1/65535 with the seed wrapping
+/// (halo3.dll 0x18014EAC0, atlas_tag_test 0x140498030, haloreach.dll
+/// 0x18011A850). Control: Halo 2, whose map is not traced, keeps the
+/// quotient.
+#[test]
+fn gen3_effect_draws_multiply_by_the_inverse_of_65535() {
+    use super::rolls::DrawMap;
+    use crate::core::game::GameId;
+    let map = |game| Scrub::of(&crate::app::model_preview::load::rules(Some(game)).particles).draws;
+    for game in [GameId::Halo3, GameId::Halo3Odst, GameId::HaloReach] {
+        assert_eq!(map(game), DrawMap::Product, "{game:?}");
+    }
+    assert_eq!(map(GameId::Halo2), DrawMap::Quotient, "the control: Halo 2's is untraced");
+}
+
+/// With `BLAM_TEST_HREK` (REACH-MCC): the MCC Reach tool's scrubber
+/// (tool.exe 0x140DD6520, 0x140DD62C0) marks an effect deterministic for a
+/// part whose runtime base group is `obje` (the mine tank's `bloc` part) and
+/// for an event with an acceleration (the ghost's firing, otherwise sounds
+/// and particles), and deletes invalid systems: the jet pack's have no
+/// location, so they draw no seed. Controls: the heat vent's light volume is
+/// not deterministic; unscrubbed, the jet pack's systems draw.
+#[test]
+fn kit_reach_tool_scrub_marks_object_parts_and_accelerations() {
+    let scrub = Scrub { disabled: true, deterministic_parts: true, lights: true, relocates: true, ..Scrub::default() };
+    let Some(tank) = reach_effect("objects\\scenery\\human\\industrial\\mine_tank_small\\fx\\destruction_tank") else { return };
+    assert!(must_be_deterministic(tank.root(), scrub), "a `bloc` part is an `obje`");
+    let ghost = reach_effect("objects\\vehicles\\covenant\\ghost\\fx\\weapon\\firing").expect("kit");
+    assert!(must_be_deterministic(ghost.root(), scrub), "an acceleration");
+    let vent = reach_effect("objects\\levels\\multi\\35_island\\covy_heat_vent\\fx\\gravlift").expect("kit");
+    assert!(!must_be_deterministic(vent.root(), scrub), "the control: a light volume part");
+    let jet = reach_effect("objects\\equipment\\jet_pack\\feedback\\jet_pack_activate").expect("kit");
+    let event = elements(jet.root(), "events")[0];
+    assert!(event_draws(event, jet.root(), false, scrub).systems.is_empty(), "no location: deleted");
+    assert!(!event_draws(event, jet.root(), false, Scrub::default()).systems.is_empty(), "the control: unscrubbed, they draw");
+}
+
+/// With `BLAM_TEST_H3EK` (REACH-MCC): Halo 3's tool marks an effect
+/// deterministic (flag 0x800, `effect_validate_event_parts`, MCC tool.exe
+/// 0x140A82B20) for a part whose base group is `obje` (100lc's window
+/// `bloc`), but not for a light (010la's cigar light). Control: Reach's
+/// rule, which counts lights, marks the cigar.
+#[test]
+fn kit_halo3_tool_marks_object_parts_but_not_lights() {
+    use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
+    use crate::core::game::GameId;
+    let Some(root) = kit_root(GameId::Halo3) else { return };
+    let source = kit_source_at(&root, GameId::Halo3);
+    let load = |path: &str| crate::app::export::load_referenced_tag_from_source(&source, path, "effect", *b"effe").expect(path);
+    let halo3 = Scrub::of(&crate::app::model_preview::load::rules(Some(GameId::Halo3)).particles);
+    assert!(halo3.deterministic_parts && !halo3.lights);
+    let window = load("fx\\cinematics\\100lc_miranda\\01\\shot_2\\window_destroyed_topright");
+    assert!(must_be_deterministic(window.root(), halo3), "a `bloc` part");
+    let cigar = load("fx\\cinematics\\010la_jungle_intro\\02\\light_cigar");
+    assert!(!must_be_deterministic(cigar.root(), halo3), "a light alone");
+    assert!(must_be_deterministic(cigar.root(), Scrub { lights: true, ..halo3 }), "the control: Reach's rule counts it");
+}
+
+/// With `BLAM_TEST_HREK` (REACH-MCC): Reach's scrubber moves a part with no
+/// location to a location named `up` (MCC tool.exe `scrub_event_parts`
+/// 0x140DD62C0, string id 237 in `g_constant_string_id_table`): 045la's
+/// smoke tunnel part (location none). Controls: unscrubbed (Halo 3's tool
+/// deletes it) the part has none; the heat vent's placed part keeps its own.
+#[test]
+fn kit_reach_scrubber_moves_an_unplaced_part_up() {
+    let Some(tunnel) = reach_effect("cinematics\\045la_blastoff\\fx\\005\\smoke_tunnel") else { return };
+    let locations = elements(tunnel.root(), "locations");
+    let part = elements(elements(tunnel.root(), "events")[0], "parts")[0];
+    assert_eq!(part.read_block_index("location"), -1);
+    assert_eq!(part_location(&locations, part, true).map(|at| at.is_err()), Some(true), "moved to `up`");
+    assert!(part_location(&locations, part, false).is_none(), "the control: unscrubbed, dropped");
+    let vent = reach_effect("objects\\levels\\multi\\35_island\\covy_heat_vent\\fx\\gravlift").expect("kit");
+    let locations = elements(vent.root(), "locations");
+    let placed = elements(elements(vent.root(), "events")[0], "parts")[0];
+    assert!(matches!(part_location(&locations, placed, true), Some(Ok(_))), "the control: a placed part stays");
+}
+
+/// With `BLAM_TEST_H3EK` (REACH-MCC): Halo 3's postprocess deletes a
+/// `disabled for debugging` system (MCC tool.exe `effect_validate_events`
+/// 0x140A82D60), so it draws no seed: 040lb's secondary explosion keeps
+/// systems 0, 1, 4, 5 and 6. Control: the old rule (refused at creation,
+/// after the seed) draws for 2 and 3 too.
+#[test]
+fn kit_halo3_postprocess_deletes_disabled_systems() {
+    use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
+    use crate::core::game::GameId;
+    let Some(root) = kit_root(GameId::Halo3) else { return };
+    let source = kit_source_at(&root, GameId::Halo3);
+    let path = "fx\\cinematics\\040lb_cov_flee\\01\\secondary_explosion";
+    let tag = crate::app::export::load_referenced_tag_from_source(&source, path, "effect", *b"effe").expect(path);
+    let halo3 = Scrub::of(&crate::app::model_preview::load::rules(Some(GameId::Halo3)).particles);
+    assert!(halo3.disabled && !halo3.relocates);
+    let event = elements(tag.root(), "events")[0];
+    let scrubbed = event_draws(event, tag.root(), false, halo3).systems;
+    assert!(!scrubbed.contains(&2) && !scrubbed.contains(&3), "{scrubbed:?}");
+    let old = event_draws(event, tag.root(), false, Scrub { disabled: false, ..halo3 }).systems;
+    assert!(old.contains(&2) || old.contains(&3), "the control: the old rule draws for them: {old:?}");
 }

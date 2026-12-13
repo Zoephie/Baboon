@@ -75,8 +75,7 @@ use blam_sim::scenario::scenario_zone_state::Level;
 use blam_tags::math::RealPoint3d;
 
 use super::layer::{add_part, corner_capacity, placeholder_mesh};
-use super::material::{CornerFeed, MaterialFeed, ParticleMaterial};
-use super::shader::pack_corners;
+use super::material::CornerFeed;
 use super::systems::{ParticleSet, affine_inverse, view_frame_of};
 use crate::app::model_preview::ce::blend::FramebufferBlend;
 use crate::app::model_preview::ce::effects::{CeAdvanceTo, CeEffectDef, CeEventPlays, CeObjectInputs, CeParticleField, CeParticleLight, def_key, reachable_defs};
@@ -85,23 +84,22 @@ use blam_sim::scenario::scenario_level_assembly_halo1::{Halo1BspAssembly, Halo1L
 use blam_sim::structures::structure_bsp_constants::ClusterReference;
 use crate::app::model_preview::ce::particle_systems::CeParticleSystemField;
 use crate::app::model_preview::common::attached::attachment_refs;
-use crate::app::model_preview::common::image::{Image, ImageTexels};
+use crate::app::model_preview::common::image::Image;
 use crate::app::model_preview::common::view::ViewFrame;
 use crate::app::model_preview::data::RenderModelPreview;
-use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use crate::app::model_preview::next::camera::{FreeCamera, View};
 use crate::app::model_preview::next::games::halo3::objects::placement_transform;
 use crate::app::model_preview::next::level::scene_build::{InstanceOrigin, LevelScene, MeshOrigin};
 use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM, max_axis_scale, normalize, transform_point, transform_vector};
 use crate::app::model_preview::next::scene::material::{MaterialEntry, StorageData};
 use crate::app::model_preview::next::scene::{MaterialId, Scene};
-use crate::app::model_preview::particles::{ParticleCorner, ParticleSystem, SpriteShader};
+use crate::app::model_preview::particles::{ParticleCorner, ParticleSystem};
 use crate::app::model_preview::ce::sprite_sheet::CeSecondaryDraw;
 use crate::app::model_preview::next::games::halo_ce::level_view::CeLevelView;
 use crate::app::model_preview::next::games::halo_ce::object_sprites::{CeFedSprites, CeObjectSprite, RunLook, effect_sprite, sprite_records};
 use super::shader::PARTICLE_ENTRY;
 use blam_sim::render::render_fog_halo1::{FogVertexConstants, vertex_fog_survival};
-use crate::app::model_preview::renderer::particle_ground;
+use crate::app::model_preview::common::grid::particle_ground;
 use crate::core::game::GameId;
 use crate::core::source::TagSource;
 
@@ -594,7 +592,7 @@ impl<'a> EffectSceneryLoader<'a> {
     fn level_collision(&mut self, level: &Level) -> Option<Arc<blam_sim::physics::collisions::LevelCollision>> {
         // Reach's colliders meet the level as its view's heap picks them
         // (REACH-FX-AUDIT, `with_budget`).
-        if !matches!(self.game, GameId::Halo3 | GameId::Halo3Odst | GameId::Halo2 | GameId::HaloReach | GameId::Halo4) {
+        if !matches!(self.game, GameId::Halo3 | GameId::Halo3Odst | GameId::Halo2 | GameId::HaloReach | GameId::Halo4 | GameId::Halo2Amp) {
             return None;
         }
         Some(Arc::clone(self.collision.get_or_insert_with(|| Arc::new(level.collision.clone()))))
@@ -607,12 +605,6 @@ impl<'a> EffectSceneryLoader<'a> {
     /// whole for unset LODs). None for Halo CE ([`Self::ce_sets`]).
     pub fn sets(&mut self, level: &Level, time: f32, eye: Option<[f32; 3]>) -> Vec<ParticleSet> {
         self.sets_where(level, time, eye, None)
-    }
-
-    /// [`Self::sets`] for the created objects `only` names (`Level::objects` indices): each set as
-    /// `sets` makes it (same index, values, LOD), for a single object's rebuild (P3-F2).
-    pub fn sets_of(&mut self, level: &Level, time: f32, eye: Option<[f32; 3]>, only: &[u32]) -> Vec<ParticleSet> {
-        self.sets_where(level, time, eye, Some(only))
     }
 
     fn sets_where(&mut self, level: &Level, time: f32, eye: Option<[f32; 3]>, only: Option<&[u32]>) -> Vec<ParticleSet> {
@@ -1437,9 +1429,13 @@ const GROUP_PARTICLE: u8 = 3;
 pub(in crate::app::model_preview) struct CeQuad {
     pub(in crate::app::model_preview) key: CePartKey,
     pub(in crate::app::model_preview) image: Arc<Image>,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub(in crate::app::model_preview) blend: FramebufferBlend,
     pub(in crate::app::model_preview) corners: [ParticleCorner; 6],
     /// Whether it has a second map.
+    #[allow(dead_code)]
     pub(in crate::app::model_preview) secondary: bool,
     /// The sprite as the `effect` program draws it, its strip in the world.
     pub(in crate::app::model_preview) sprite: CeObjectSprite,
@@ -1914,6 +1910,7 @@ impl CeSceneryLayer {
     }
 
     /// Set `set`'s scene instances (in the order the sets were given).
+    #[cfg(test)]
     pub fn instances_of(&self, set: usize) -> &[u32] {
         self.set_instances.get(set).map(Vec::as_slice).unwrap_or_default()
     }
@@ -2030,25 +2027,36 @@ mod tests {
             let mut sets = loader.sets(&level, time, None);
             let systems: usize = sets.iter().map(ParticleSet::len).sum();
             let clustered = sets.iter().filter(|set| object_cluster(&level, set.object).is_some()).count();
+            let mut unplaced = Vec::new();
             let corners: Vec<Vec<[f32; 3]>> = sets
                 .iter_mut()
                 .flat_map(|set| {
                     let frame = view_frame_of(&behind(set.origin()).view([640, 360]));
-                    set.quads(&frame)
+                    let name = set.name.clone();
+                    set.quads(&frame).into_iter().map(move |q| (name.clone(), q))
                 })
-                .map(|q| q.corners.iter().map(|c| c.place).collect())
+                .map(|(name, q)| {
+                    let places: Vec<[f32; 3]> = q.corners.iter().map(|c| c.place).collect();
+                    let bad = places.iter().filter(|p| p.iter().any(|v| !v.is_finite())).count();
+                    if bad > 0 {
+                        unplaced.push(format!("{name} system {}: {bad} of {} corners", q.system, places.len()));
+                    }
+                    places
+                })
                 .collect();
-            (sets.len(), systems, clustered, corners, loader.notes)
+            (sets.len(), systems, clustered, corners, loader.notes, unplaced)
         };
-        let (count, systems, clustered, first, notes) = quads(STILL_TIME);
+        let (count, systems, clustered, first, notes, unplaced) = quads(STILL_TIME);
         let total: usize = first.iter().map(Vec::len).sum();
         println!("{scenario}: {count} sets ({clustered} in a cluster), {systems} systems, {total} corners at {STILL_TIME} s; notes {notes:?}");
+        // A non-finite corner is no place (and no moment equals itself).
+        assert!(unplaced.is_empty(), "non-finite corners: {unplaced:?}");
         assert!(count > 0, "{scenario} places objects whose attached effects have particle systems");
         assert!(total > 0, "something is in flight at the still's moment");
         assert!(clustered > 0, "the collision puts some set's object in a cluster");
-        let (_, _, _, again, _) = quads(STILL_TIME);
+        let (_, _, _, again, _, _) = quads(STILL_TIME);
         assert_eq!(first, again, "the same moment twice is the same particles");
-        let (_, _, _, later, _) = quads(STILL_TIME + 0.5);
+        let (_, _, _, later, _, _) = quads(STILL_TIME + 0.5);
         assert_ne!(first, later, "another moment is other particles");
     }
 
@@ -2923,7 +2931,7 @@ mod tests {
     /// doubles and their alpha holds, so the colour is the exposed one.
     #[test]
     fn halo3_guardian_attachments_carry_their_light_volumes() {
-        use crate::app::model_preview::gen3::pipeline::H3_RENDER_EXPOSURE;
+        use crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE;
         use crate::app::model_preview::next::games::halo3::level_volumes::LevelPart;
         use crate::app::model_preview::next::level::halo3_compose::HALO3_EFFECT_OBJECTS;
         let Some((level, source)) = kit_level(GameId::Halo3, "levels\\multi\\guardian\\guardian") else { return };
@@ -2960,7 +2968,7 @@ mod tests {
     /// holds, so the colour is the view's exposed one.
     #[test]
     fn reach_level_cannons_and_lasers_draw_their_volumes_and_beams() {
-        use crate::app::model_preview::gen3::pipeline::stops_alt_exposure;
+        use crate::app::model_preview::gen3::exposure::stops_alt_exposure;
         use crate::app::model_preview::next::games::halo3::level_volumes::LevelPart;
         use crate::app::model_preview::next::games::reach::level_effects::{ReachLevelParts, VOLUME_RECORD_FLOATS};
         use crate::app::model_preview::next::stages::desc::TargetRef;
@@ -3071,6 +3079,12 @@ mod tests {
         let mut loader = EffectSceneryLoader::new(&source, GameId::HaloReach);
         let placements = loader.screen_effects(&level, STILL_TIME);
         let places: Vec<[f32; 3]> = placements.iter().flat_map(|placement| placement.effects.iter().map(|effect| effect.place())).collect();
+        let reaches: Vec<f32> = placements.iter().flat_map(|placement| placement.effects.iter().map(|effect| effect.reach())).collect();
+        for effect in placements.iter().flat_map(|placement| placement.effects.iter()) {
+            for at in [0.0, 0.5, 1.0, 1.5, STILL_TIME] {
+                println!("  timing at {at} s: {:?}", effect.timing_at(at));
+            }
+        }
         println!("dlc_invasion: {} area screen effects at {places:?}", places.len());
         assert!(!places.is_empty(), "the cave fog starts an area screen effect");
         let screen = ReachLevelScreen::new(Halo3LevelScreen::read(placements, &source, &level.scenario.path).expect("screen effects"), STILL_TIME);
@@ -3080,6 +3094,14 @@ mod tests {
         };
         let far = seen([1.0e4, 1.0e4, 1.0e4]);
         assert_eq!(far, seen([-1.0e4, 1.0e4, 1.0e4]), "control: far views agree");
+        // What each place shows from behind it and from its centre, and
+        // the definitions' reach and timing, for a failure to say which
+        // falloff (distance or lifetime) left the view as it was.
+        for (&at, reach) in places.iter().zip(&reaches) {
+            let inside = screen.settings(&FreeCamera { position: RealPoint3d { x: at[0], y: at[1], z: at[2] }, ..behind(at) }.view([640, 360]));
+            println!("  effect at {at:?}: reach {reach}; behind {:?}; inside stops {} ({:?})", seen(at), inside.stops(), ReachCompositeSettings::from_screen(&inside));
+        }
+        println!("  far {far:?}");
         assert!(places.iter().any(|&at| seen(at) != far), "at the effect the view changes");
     }
 

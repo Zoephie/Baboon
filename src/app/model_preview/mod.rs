@@ -17,7 +17,6 @@ pub(in crate::app) mod functions;
 #[cfg(test)]
 mod gates;
 pub(crate) mod gen3;
-mod gl;
 pub(in crate::app) mod h2;
 pub(crate) mod h3;
 pub(crate) mod h4;
@@ -30,7 +29,6 @@ mod panel;
 pub(crate) mod particles;
 pub(crate) mod pose;
 mod reach;
-mod renderer;
 mod selection;
 pub(in crate::app) mod snapshot;
 pub(in crate::app) mod state;
@@ -38,7 +36,6 @@ pub(in crate::app) mod state;
 mod tests;
 mod viewport;
 pub(in crate::app) mod weapons;
-#[cfg(feature = "wgpu-preview")]
 pub(in crate::app) mod next;
 
 // Re-exported up to `crate::app` for the animation worker's messages.

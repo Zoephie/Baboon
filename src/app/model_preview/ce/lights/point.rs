@@ -1,15 +1,9 @@
 //! Point lights, baked to the register rows the shader passes read.
 
-use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::dx9::binds::Dx9Binds;
-use crate::app::model_preview::dx9::passes::Dx9DrawPass;
-use crate::app::model_preview::dx9::stage::Dx9VertexStage;
-use crate::app::model_preview::gl::program::Linked;
 use super::flare::read_flare;
 use super::light::CeLight;
 use super::{UNSET, argb, dot, has_flag, RgbInterpolation};
-use eframe::glow::{self, HasContext as _};
 use std::sync::Arc;
 
 pub(crate) use crate::app::model_preview::dx9::stage::CE_POINT_LIGHT_ROWS;
@@ -127,89 +121,4 @@ pub(super) fn read_light_tag(reader: &TagReader, path: &str) -> Option<CeLight> 
         flare,
         fixed: None,
     })
-}
-
-/// Halo CE's own part of a dx9 pass's uniforms: the two point lights on each
-/// object, and the key light that follows the camera.
-#[derive(Default)]
-pub(in crate::app::model_preview) struct CePointBinds {
-    /// The frame's point lights with those its effects have made, which
-    /// only the drawing knows; none while effects make no lights.
-    pub(in crate::app::model_preview) now: Option<Vec<[[f32; 4]; CE_POINT_LIGHT_ROWS]>>,
-}
-
-/// Whether `pass` is lit through Halo CE's model stages.
-fn is_ce_lit(pass: &Dx9DrawPass) -> bool {
-    matches!(
-        pass.stage,
-        Dx9VertexStage::CeModel | Dx9VertexStage::CeGlassLit
-    )
-}
-
-impl Dx9Binds for CePointBinds {
-    /// A Halo CE detail object's vertex constants.
-    unsafe fn bind_own_stage(
-        &self,
-        gl: &glow::Context,
-        frame: &ModelGpuFrame,
-        program: &Linked,
-        pass: &Dx9DrawPass,
-    ) {
-        if let (Dx9VertexStage::DetailObject(_), Some(set)) = (pass.stage, frame.preview.decorators.as_ref())
-            && let Some(collection) = &set.halo_ce
-        {
-            let constants =
-                crate::app::model_preview::decorators::halo_ce_vertex_constants(frame, collection, set.layout.fade);
-            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-            unsafe {
-                let location = program.location(gl, "c");
-                gl.uniform_4_f32_slice(location.as_ref(), constants.as_flattened());
-            }
-        }
-    }
-
-    /// Halo CE's game shaders keep their constants in one register array
-    /// (`shader_translate::ce`).
-    unsafe fn own_register_location(
-        &self,
-        gl: &glow::Context,
-        program: glow::NativeProgram,
-        register: u32,
-    ) -> Option<glow::NativeUniformLocation> {
-        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-        unsafe {
-            gl.get_uniform_location(
-                program,
-                &format!("{}[{register}]", crate::core::shader_translate::ce::REGISTER_ARRAY),
-            )
-        }
-    }
-
-    unsafe fn bind_own_lights(
-        &self,
-        gl: &glow::Context,
-        frame: &ModelGpuFrame,
-        material: usize,
-        program: &Linked,
-        pass: &Dx9DrawPass,
-    ) {
-        if !is_ce_lit(pass) {
-            return;
-        }
-        let object = frame
-            .preview
-            .materials
-            .get(material)
-            .map_or(0, |material| material.object);
-        unsafe {
-            let location = program.location(gl, "u_ce_point");
-            let points = self.now.as_ref().unwrap_or(&frame.ce.points);
-            let rows = points.get(usize::from(object)).copied().unwrap_or_default();
-            gl.uniform_4_f32_slice(location.as_ref(), rows.as_flattened());
-        }
-    }
-
-    fn light_follows_camera(&self, frame: &ModelGpuFrame, pass: &Dx9DrawPass) -> bool {
-        is_ce_lit(pass) && frame.light_follows_camera
-    }
 }

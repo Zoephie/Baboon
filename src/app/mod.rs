@@ -264,7 +264,6 @@ impl Baboon {
         // The scenario preview's renderer, when the app runs on wgpu (the
         // default); under glow (`BABOON_RENDERER=glow`) there is no render
         // state and nothing is installed.
-        #[cfg(feature = "wgpu-preview")]
         crate::app::model_preview::next::host::install(&cc.egui_ctx, cc.wgpu_render_state.as_ref());
         let StoredPrefs {
             prefs,

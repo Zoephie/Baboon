@@ -229,7 +229,7 @@ impl MaterialPasses for CeShadowMapMaterial {
         // No base map (or `not alpha-tested`, where the game sets none): an
         // opaque white map, whose alpha passes the test.
         vec![match self.base.as_ref().filter(|_| self.alpha_tested) {
-            Some(image) => MaterialTexture { sampler: SamplerState { address: [wgpu::AddressMode::Repeat; 3], filter: Filter::Bilinear, anisotropy: 1, border: None }, ..image_texture(image) },
+            Some(image) => MaterialTexture { sampler: SamplerState { address: [wgpu::AddressMode::Repeat; 3], filter: Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] }, ..image_texture(image) },
             None => solid(InterfaceTextureKind::D2, Some([255; 4])),
         }]
     }
@@ -273,7 +273,7 @@ pub struct CeShadowReceiverMaterial {
 
 impl CeShadowReceiverMaterial {
     fn new(linked: Arc<CeLinkedPass>, matrix: Halo1ShadowMatrix, shadow_color: [f32; 3], corner_fade: Option<&Arc<Image>>) -> Self {
-        let border = SamplerState { address: [wgpu::AddressMode::ClampToBorder; 3], filter: Filter::Bilinear, anisotropy: 1, border: Some([0.0; 4]) };
+        let border = SamplerState { address: [wgpu::AddressMode::ClampToBorder; 3], filter: Filter::Bilinear, anisotropy: 1, border: Some([0.0; 4]), lod: [None; 2] };
         let units = vec![
             MaterialTexture::frame(SHADOW_BLUR, border),
             match corner_fade {

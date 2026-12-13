@@ -2,6 +2,7 @@
 
 pub mod atmosphere;
 pub mod camera_fx;
+pub mod chocolate_mountain;
 pub mod cubemaps;
 pub mod decals;
 pub mod decorators;
@@ -19,6 +20,7 @@ pub mod object_distortion;
 pub mod object_features;
 pub mod object_flares;
 pub mod object_frame;
+pub mod object_picture;
 pub mod object_screen;
 pub mod object_screen_shaders;
 pub mod object_strips;

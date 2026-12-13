@@ -20,7 +20,8 @@
 //!   `graded` branch). A full-screen stage binds only targets, so that pass
 //!   is a material on a screen quad ([`H4BloomCurve`]), drawn by a stage
 //!   ([`curve_stage`]) in the level curve's place. With no lookup the
-//!   level's luminance curve is the GL preview's ungraded branch, and stays.
+//!   level chain's curve stays: 159's `colorGradingCount` 0 technique, its
+//!   intensity the sample's alpha (`min(a, 1/32)`), not a luminance.
 
 use std::sync::Arc;
 
@@ -41,7 +42,7 @@ use crate::core::shader_interface::{
 /// The preview camera fx's bloom: the GL preview's `VIEW_BLOOM`
 /// (`m80_cam_fx_global`'s `bloom_highlight` 0.05, `bloom_inherent` 0,
 /// `bloom_self_illum` 5, `bloom_intensity` 3, the three colours white).
-pub const OBJECT_BLOOM: H4BloomSettings = H4BloomSettings { highlight: 0.05, inherent: 0.0, self_illum: 5.0, intensity: 3.0, colors: [[1.0; 3]; 3] };
+pub const OBJECT_BLOOM: H4BloomSettings = H4BloomSettings { highlight: 0.05, inherent: 0.0, self_illum: 5.0, intensity: 3.0, colors: [[1.0; 3]; 3], resolution_scaled: true };
 
 /// The curve quad: drawn only by [`curve_stage`].
 pub const BLOOM_CURVE_TAGS: DrawableTags = DrawableTags::H4_BLOOM_CURVE;
@@ -113,7 +114,7 @@ pub fn h4_object_bloom_chain(settings: &H4BloomSettings, base: u32, drawn_curve:
             let large = stage.name.contains(" large ");
             let c = settings.colors[0];
             let scale = if large { [c[0] * settings.intensity, c[1] * settings.intensity, c[2] * settings.intensity, 1.0] } else { [1.0; 4] };
-            Some(object_down_shader(divisor, scale, large))
+            Some(object_down_shader(divisor, scale, large && settings.resolution_scaled))
         } else {
             None
         };
@@ -301,7 +302,7 @@ mod tests {
     /// intensity reads differently).
     #[test]
     fn the_object_bloom_is_the_gl_previews_view_bloom() {
-        let gl = format!("{:?}", crate::app::model_preview::h4::bloom::VIEW_BLOOM);
+        let gl = format!("{:?}", crate::app::model_preview::h4::bloom_settings::VIEW_BLOOM);
         let s = OBJECT_BLOOM;
         let c = |k: usize| format!("[{:?}, {:?}, {:?}]", s.colors[k][0], s.colors[k][1], s.colors[k][2]);
         let wanted = format!(

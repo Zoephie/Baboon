@@ -100,6 +100,7 @@ pub fn reach_flare_tag_at(path: &str, root: &blam_tags::TagStruct<'_>, scale: f3
 /// Reach's occlusion share for a flare `pixels` wide plus high on screen
 /// (the CPU twin of the resolve's rule): `inner + (1 − inner)(1 −
 /// saturate(pixels / 600))`.
+#[cfg(test)]
 pub fn reach_occlusion_share(inner: f32, pixels: f32) -> f32 {
     inner + (1.0 - inner) * (1.0 - (pixels / 600.0).clamp(0.0, 1.0))
 }

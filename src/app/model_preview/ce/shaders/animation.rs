@@ -166,6 +166,8 @@ pub(crate) struct CeModelAnimation {
     pub(super) fade_source: Option<usize>,
     pub(super) meter: Option<CeMeter>,
     pub(super) plasma: Option<CePlasma>,
+    /// Water's ripples: its reflection pass's scroll and ripple registers.
+    pub(super) water: Option<super::water::CeWaterRipples>,
 }
 
 /// One of plasma's two noise lookups.
@@ -283,6 +285,7 @@ impl PassAnimation for CeModelAnimation {
     fn moves(&self) -> bool {
         self.maps.iter().any(|map| map.moves(&[0.0; 4]))
             || self.colors.iter().any(CeColorAnimation::moves)
+            || self.water.is_some()
     }
 
     /// Whether it moves by itself while `outputs` hold: plasma's noise always
@@ -293,6 +296,7 @@ impl PassAnimation for CeModelAnimation {
             .as_ref()
             .is_some_and(|plasma| plasma.intensity(outputs) > 0.0)
             || self.maps.iter().any(|map| map.moves(outputs))
+            || self.water.is_some()
     }
 
     /// Which of the object's outputs this reads.
@@ -336,6 +340,9 @@ impl PassAnimation for CeModelAnimation {
         if let Some(plasma) = &self.plasma {
             plasma.apply(rows, time, outputs);
         }
+        if let Some(water) = &self.water {
+            water.apply_rows(rows, time);
+        }
     }
 
     /// The color `register` holds, if it is one of these.
@@ -358,6 +365,9 @@ impl PassAnimation for CeModelAnimation {
             && let Some(constant) = meter.constants(outputs).get(register as usize)
         {
             *value = *constant;
+        }
+        if let Some(constant) = self.water.as_ref().and_then(|water| water.constant(register, time)) {
+            *value = constant;
         }
     }
 
@@ -449,6 +459,7 @@ pub(super) fn read_model_animation(
         fade_source: None,
         meter: None,
         plasma: None,
+        water: None,
         colors: (detail_mask == CeDetailMask::None)
             .then(|| CeColorAnimation {
                 register: 0,

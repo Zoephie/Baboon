@@ -47,7 +47,6 @@ pub(crate) fn resolve_model_textures(
 /// [`resolve_model_textures`] with the caller's reader and caches, so a
 /// level resolving many models decodes each bitmap and reads the kit's
 /// names once (the wgpu level view's object builder).
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) fn resolve_model_textures_with(
     reader: &TagReader,
     caches: &mut ResolveCaches,
@@ -204,7 +203,7 @@ fn resolve_one_material(
     let shader = match reader.load(&material.shader_path, &extension, group) {
         Ok(tag) => tag,
         Err(error) => {
-            return MaterialTextures { missing_method: true, ..MaterialTextures::failed(error.to_string()) };
+            return MaterialTextures::failed(error.to_string());
         }
     };
     if let Some(textures) =
@@ -263,7 +262,7 @@ fn resolve_one_material(
         sort_layer: shader
             .root()
             .descend("render_method")
-            .map_or(crate::app::model_preview::common::sprites::GlobalSortLayer::Normal, crate::app::model_preview::particles::gen3_sort_layer),
+            .map_or(crate::app::model_preview::common::quads::GlobalSortLayer::Normal, crate::app::model_preview::particles::gen3_sort_layer),
     };
     let mut textures = MaterialTextures {
         used_shader_parameters_only: resolved.is_none(),
@@ -430,7 +429,6 @@ pub(in crate::app::model_preview) fn decode_image(
         // Halo CE's dx9 passes read a decode (linear), for a renderer that
         // uploads them as the game does (H4-WARTHOG); a gen3 decode replaces
         // this with its own texels (`read_gen3_bitmap`).
-        #[cfg(feature = "wgpu-preview")]
         if let Some(blocks) = crate::app::model_preview::gen3::materials::stored_blocks_of(
             &reader.source,
             path,
@@ -509,15 +507,12 @@ fn lazy_from_tag(
 /// cube where the GPU reads it (H4-WARTHOG); a gen3 read replaces this with
 /// its own texels.
 fn register_cube_blocks(source: &TagSource, path: &str, tag: &blam_tags::TagFile, index: usize, image: &Image) {
-    #[cfg(feature = "wgpu-preview")]
     if let Some(blocks) = crate::app::model_preview::gen3::materials::stored_blocks_of(source, path, tag, index, crate::app::model_preview::common::image::ImageTexels::Linear)
         .filter(|blocks| blocks.cube)
         && let Image::Cube { faces, .. } = image
     {
         crate::app::model_preview::gen3::materials::register_flat_blocks(&faces[0], Arc::new(blocks));
     }
-    #[cfg(not(feature = "wgpu-preview"))]
-    let _ = (source, path, tag, index, image);
 }
 
 /// [`bitmap_stored_levels`] with each level decoded (from `source` again)

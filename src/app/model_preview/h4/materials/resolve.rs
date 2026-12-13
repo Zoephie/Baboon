@@ -13,7 +13,7 @@ use super::options::{
 };
 use super::{
     Gen3Blend, Gen3Material, Gen3MaterialDialect, Gen3Pass, Gen3Texture, H4HologramPost,
-    H4ScreenMaterial, H4Submit, Sampler, SamplerKind, Stage, TextureKind, elements, translate_pass,
+    H4ScreenMaterial, H4Submit, Sampler, SamplerKind, Stage, TextureKind, elements,
 };
 use super::submit::HologramKind;
 use blam_tags::material::{
@@ -80,19 +80,22 @@ fn screen_material(
             return Err(error.to_string());
         }
     };
-    let pixel = shader.program.kept("screen pixel", |program| translate_pass(program, "", "screen", Stage::Pixel));
+    // Its textures by the wgpu reflection (GL removal P4).
+    let reflected = shader.program.kept("screen pixel|wgpu reflection", |program| {
+        crate::app::model_preview::h4::materials::shaders::reflect_pass(program, "", "screen", Stage::Pixel)
+    });
     let baked = bake_material(reader, &material, &shader.shader, caches);
     caches
         .h4
         .shaders
         .insert(material.shader.clone(), Ok(shader));
-    let pixel = pixel?;
+    let reflected = reflected?;
     let pass = Arc::new(Gen3Pass {
         fullscreen: true,
-        vertex: SCREEN_VERTEX.to_owned(),
-        pixel: pixel.source,
-        uniforms: pixel.uniforms,
-        textures: pixel.textures,
+        vertex: String::new(),
+        pixel: String::new(),
+        uniforms: reflected.uniforms,
+        textures: reflected.textures,
     });
     let mut textures: Vec<Gen3Texture> = Vec::new();
     for texture in &baked.textures {
@@ -104,9 +107,10 @@ fn screen_material(
     }
     // `set_explicit_shaders` (X360 0x82AA4FC8) submits for every phase.
     let submit = H4Submit::new(baked, 0, 0, None);
+    let mut values = submit.baked_values();
+    crate::app::model_preview::gen3::shaders::insert_lod_biases(&mut values, &textures);
     Ok(H4ScreenMaterial {
-        values: submit.baked_values(),
-        pass,
+        values,
         submit,
         textures,
     })
@@ -252,6 +256,8 @@ pub(super) fn baked_texture(
             mips,
             sampler: Some(h4_sampler(texture)),
             frames,
+            // `MipLODBias = 2 − 0.25 × mode` (`h4_sampler`'s notes).
+            lod_bias: crate::app::model_preview::common::image::LodBias { mode: texture.mip_bias_mode & 0xF, by_height: false },
         },
         count,
     ))
@@ -459,6 +465,8 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
                 }
                 h3.textures.push(read);
             }
+            // The textures' sampler LOD bias, for every pass's writer.
+            crate::app::model_preview::gen3::shaders::insert_lod_biases(&mut h3.values, &h3.textures);
             // `c_render_active_camo` binds `globals`' distortion texture at s13.
             let camo_texture = caches
                 .h4
@@ -482,6 +490,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
                 let sampler = Sampler {
                     address: [BitmapAddressMode::Wrap; 2],
                     filter: BitmapFilterMode::Bilinear,
+                    mips: [None; 2],
                 };
                 h3.textures.push(Gen3Texture::sampled(uniform, image, texels, mips, Some(sampler)));
             }
@@ -513,7 +522,6 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
 /// functions on entry 2's phases (`render_water`'s refractive entry, M
 /// `0x1408A0010`). `lit` names `wanted` alone and has no sources: nothing
 /// draws it.
-#[cfg(feature = "wgpu-preview")]
 pub(in crate::app::model_preview) fn resolve_h4_water_material(
     reader: &TagReader,
     tag: &TagFile,
@@ -549,6 +557,8 @@ pub(in crate::app::model_preview) fn resolve_h4_water_material(
         }
         textures.push(read);
     }
+    let mut values = values;
+    crate::app::model_preview::gen3::shaders::insert_lod_biases(&mut values, &textures);
     let lit = Arc::new(Gen3Pass { fullscreen: false, vertex: String::new(), pixel: String::new(), uniforms: Vec::new(), textures: wanted });
     Ok(Gen3Material {
         dialect: Gen3MaterialDialect::Halo4(Arc::new(submit)),

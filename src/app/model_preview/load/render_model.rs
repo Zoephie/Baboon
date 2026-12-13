@@ -723,6 +723,10 @@ fn append_render_mesh_to_preview(
     let alpha = &mut preview.h4.vertex_alpha;
     alpha.resize(first_vertex, 1.0);
     alpha.extend(mesh.vertices.iter().map(|vertex| vertex.vert_color.i.clamp(0.0, 1.0)));
+    // And each one's second UV: Halo 4's `TEXCOORD5` (`h4_vertex_extra`).
+    let second = &mut preview.h4.texcoord1;
+    second.resize(first_vertex, [0.0; 2]);
+    second.extend(mesh.vertices.iter().map(|vertex| [vertex.texcoord1.x, vertex.texcoord1.y]));
     // A vertex-coloured mesh's colours, beside its vertices (`mesh has vertex
     // color`; Halo 3's sky meshes bake them, black included).
     if mesh.has_vertex_color {
@@ -905,6 +909,7 @@ mod tests {
             node_weights: [0.0; 4],
             lightmap_texcoord: RealPoint2d { x: 0.0, y: 0.0 },
             vert_color: RealVector3d::ZERO,
+            texcoord1: blam_tags::math::RealPoint2d::ZERO,
         };
         let part = |index_start| RenderMeshPart {
             material_index: index_start as u16 / 3,
@@ -966,6 +971,7 @@ mod tests {
             node_weights: [0.0; 4],
             lightmap_texcoord: RealPoint2d { x: 0.0, y: 0.0 },
             vert_color: RealVector3d::ZERO,
+            texcoord1: blam_tags::math::RealPoint2d::ZERO,
         };
         let positioned = blam_tags::render_model::SortingPosition {
             position: RealPoint3d { x: 1.0, y: 2.0, z: 3.0 },

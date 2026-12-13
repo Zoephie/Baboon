@@ -518,6 +518,7 @@ pub fn read_source(folder: &Path, name: &str) -> Result<String, String> {
 
 /// The dx9 stages Halo CE's passes draw with (every `Dx9VertexStage` the
 /// `ce::shaders` resolve names but the detail object's).
+#[cfg(test)]
 pub(in crate::app::model_preview) const CE_STAGES: [Dx9VertexStage; 13] = [
     Dx9VertexStage::CeModel,
     Dx9VertexStage::CeTransparent,

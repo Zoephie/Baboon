@@ -49,7 +49,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use blam_sim::decorators::decorators_halo2::{DecoratorGroup, Halo2Decorators, RawPlacement, decode_placement};
+use blam_sim::decorators::decorators_halo2::{Halo2Decorators, RawPlacement, decode_placement};
+#[cfg(test)]
+use blam_sim::decorators::decorators_halo2::DecoratorGroup;
 use blam_sim::render::render_water_halo2::Halo2Water;
 
 use super::level::{bone_rows, engine_bank, view_axes};
@@ -76,6 +78,7 @@ pub const CELL: f32 = 8.0;
 pub const DECORATOR_STRIDE: u32 = 136;
 
 /// `0xE979C4`: the fade's rate by `fade distance` (close, medium, far).
+#[cfg(test)]
 pub const FADE_RATES: [f32; 3] = [0.375, 0.1875, 0.125];
 /// `0xE979D0`: the fade's offset, 3 for each.
 pub const FADE_OFFSET: f32 = 3.0;
@@ -339,10 +342,6 @@ impl H2TranslatedMaterial {
             }
         }
         Ok(Self { entry, pass: pass.clone(), stages, pass_ref, textures, blend_constant, sort_layer, usage })
-    }
-
-    pub fn entry(&self) -> EntryName {
-        self.entry
     }
 
     /// `textures` with the flipbook's stage bound to its image at `time`.

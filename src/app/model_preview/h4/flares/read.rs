@@ -16,9 +16,11 @@ use std::sync::Arc;
 pub(super) const SMALLEST: f32 = 1e-4;
 
 /// `lens_flares_render`'s least visible share that draws.
+#[cfg(test)]
 pub(super) const MINIMUM_VISIBLE: f32 = 0.05;
 
 /// The fewest samples `lens_flares_render` counts a patch as, seen or expected.
+#[cfg(test)]
 pub(super) const FEWEST_SAMPLES: f32 = 10.0;
 
 /// Width plus height, in pixels, past which a patch tests its inner share alone.
@@ -336,7 +338,6 @@ pub(crate) struct H4FlareDraw {
 /// transition, whether each reflection eases the last one's opacity, and
 /// whether it tests at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(crate) struct H4OcclusionRule {
     pub(crate) falloff_function: u8,
     pub(crate) feedback: bool,
@@ -347,7 +348,6 @@ pub(crate) struct H4OcclusionRule {
 /// flare's reflections, its draw at opacity 1, and whether its radius
 /// follows the opacity.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(crate) struct H4ReflectionDraw {
     pub(crate) reflection: usize,
     pub(crate) draw: H4FlareDraw,

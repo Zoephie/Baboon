@@ -34,15 +34,17 @@ use std::sync::Arc;
 use blam_sim::geometry::geometry_definitions::{LevelMesh, LevelPart};
 use blam_sim::scenario::scenario_lightmap_reach::{ReachBspLighting, ReachInstanceLighting};
 use blam_sim::tag_files::TagRef;
+use blam_tags::bitmap::BitmapFormat;
 use blam_tags::math::RealPoint2d;
 use blam_tags::render_method::RenderMethod;
 
-use super::level_frame::{ALBEDO, SINGLE_PASS};
+use super::level_frame::{ALBEDO, SINGLE_PASS, SINGLE_PASS_FAR};
 use super::lightmaps::{LightingPolicy, ReachLighting, per_pixel_compress_constant, single_pass_entry, static_entry};
 use super::materials::{FedSemantics, LIT, ReachLevelBindings, ReachMaterial, ReachVertexSpec, decal_entries, handedness_w};
 use super::shaders::ReachShaders;
 use crate::app::model_preview::data::RenderModelPreviewMaterial;
 use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo3::level_frame::BitmapSource;
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Vertex;
@@ -134,8 +136,17 @@ impl ReachPartLighting {
 /// A cluster part's path: per vertex when flagged and its cluster has a
 /// per-vertex binding (X `0x826edd20`: "only parts flagged `per vertex
 /// lightmap part` read it"), else per pixel when the BSP has the maps, else
-/// the default.
-pub fn cluster_part_lighting(part: &LevelPart, lighting: &ReachBspLighting, cluster: usize) -> ReachPartLighting {
+/// the default. A `foliage` part (a `shader_foliage` material) is never
+/// lightmapped on a cluster: MCC's cluster-part gate (reach_tag_test
+/// `sub_140807890`) answers 0 for a part whose render method is `rmfl`, and
+/// `select_mesh_entry_point_for_pass` (`0x14084C910`) then takes the mesh's
+/// unlit entry. Instances have no such gate
+/// (`update_cluster_instance_stream_and_determine_lighting_attributes`,
+/// `0x14080CF80`).
+pub fn cluster_part_lighting(part: &LevelPart, lighting: &ReachBspLighting, cluster: usize, foliage: bool) -> ReachPartLighting {
+    if foliage {
+        return ReachPartLighting::Default;
+    }
     let per_vertex = lighting.clusters.get(cluster).copied().flatten();
     match per_vertex {
         Some(binding) if part.part_flags.per_vertex_lightmap_part => ReachPartLighting::PerVertex { block: binding.block },
@@ -156,8 +167,11 @@ pub fn instance_part_lighting(record: Option<&ReachInstanceLighting>, has_uvs: b
 }
 
 /// The entries a structure part draws (see the module doc), those its
-/// definition has: `(frame entry, rmdf entry)`.
-pub fn part_entries(entry_points: &[String], transparent: bool, cannot_two_pass: bool, lighting: ReachPartLighting) -> Vec<(EntryName, &'static str)> {
+/// definition has: `(frame entry, rmdf entry)`. An opaque two-pass
+/// `instance` part also answers [`SINGLE_PASS_FAR`] with its single-pass
+/// twin, which the far stage draws when its instance is beyond the
+/// single-pass distance (MCC Reach's visible entry bit 4).
+pub fn part_entries(entry_points: &[String], transparent: bool, cannot_two_pass: bool, instance: bool, lighting: ReachPartLighting) -> Vec<(EntryName, &'static str)> {
     let has = |entry: &str| entry_points.iter().any(|known| known == entry);
     let kind = lighting.kind();
     let lit = static_entry(kind);
@@ -171,6 +185,9 @@ pub fn part_entries(entry_points: &[String], transparent: bool, cannot_two_pass:
     } else {
         out.push((ALBEDO, "albedo"));
         out.push((LIT, lit));
+        if instance && let Some(single) = single_pass_entry(kind) {
+            out.push((SINGLE_PASS_FAR, single));
+        }
     }
     out.retain(|(_, entry)| has(entry));
     out
@@ -199,6 +216,10 @@ impl StructureMaterial {
 /// pass's own entry in mode 16; every other method answers for the pass's
 /// own entry.
 impl MaterialPasses for StructureMaterial {
+    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+        self.game.as_ref().map_or_else(Vec::new, |game| game.lod_biases())
+    }
+
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         if Self::is_plain(entry) {
             let layout = reach_level_layout().id();
@@ -254,12 +275,48 @@ impl MaterialPasses for StructureMaterial {
     }
 }
 
+/// A Reach bitmap as MCC Reach's DirectX 11 rasterizer creates it
+/// (`rasterizer_bitmap_format_to_dxgi_format`, Reach Sapien `0x140B70010`,
+/// table `0x141B3E9B0`): `dxn_mono_alpha` (format 44) is
+/// `DXGI_FORMAT_BC5_UNORM` (83), sampled as (luminance, alpha, 0, 1) with no
+/// swizzle. `blam_tags` decodes it the Xbox 360's way, (L, L, L, A); the
+/// per-pixel lightmap's direction map is `dxn_mono_alpha`, and the DX11
+/// path of `normalvmfTextureFetch` (kit `lightmap_sampling.fx`) reads it
+/// `.xyxy`: the bandwidth in x, the visibility mask (the sun's shadow) in
+/// y. Read (L, L, L, A), `.xyxy` put the bandwidth in the mask too, and
+/// every per-pixel surface took the same partial sun, shadowed or not
+/// (REACH-LM, forge_halo's flat rocks and sunlit cave floor). Its blocks are
+/// BC5's (luminance the first half), so it goes up as `dxn`.
+pub struct ReachBitmap(pub BitmapSource);
+
+impl ReachBitmap {
+    pub fn texture(self, sampler: SamplerState) -> MaterialTexture {
+        let key = TextureKey::in_source(self.0.source.root_path(), &format!("{}:{:?}:reach", self.0.path, self.0.kind), self.0.image.max(0) as u32);
+        MaterialTexture { key, sampler, source: Arc::new(self) }
+    }
+}
+
+/// The format MCC Reach uploads a stored `format` as (see [`ReachBitmap`]).
+pub fn reach_upload_format(format: BitmapFormat) -> BitmapFormat {
+    if format == BitmapFormat::DxnMonoAlpha { BitmapFormat::Dxn } else { format }
+}
+
+impl TextureSource for ReachBitmap {
+    fn load(&self) -> Result<OwnedTexture, String> {
+        let mut texture = self.0.load()?;
+        if let OwnedTexture::Bitmap { format, .. } = &mut texture {
+            *format = reach_upload_format(*format);
+        }
+        Ok(texture)
+    }
+}
+
 /// What a structure part lit by `part` binds of its BSP's `lighting` (the
 /// per-pixel maps and scalar, or the per-vertex block; the direction LUT
 /// is a method parameter, bound with the material's others), with the light table index `sky_light` a draw lit by no probe
 /// reads. Water's parts bind the same (`reach::water`).
 pub fn reach_level_bindings(source: &TagSource, lighting: Option<&ReachBspLighting>, part: ReachPartLighting, sky_light: Option<u32>) -> ReachLevelBindings {
-    let clamp = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
+    let clamp = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] };
     let bitmap = |reference: &TagRef, kind: InterfaceTextureKind, sampler: SamplerState| -> MaterialTexture {
         BitmapSource { source: source.clone(), path: reference.path.clone(), image: 0, kind }.texture(sampler)
     };
@@ -267,7 +324,8 @@ pub fn reach_level_bindings(source: &TagSource, lighting: Option<&ReachBspLighti
     match part {
         ReachPartLighting::PerPixel => {
             if let Some((direction, intensity, scalar)) = lighting.and_then(|l| l.per_pixel.as_ref()) {
-                out.direction = Some(bitmap(direction, InterfaceTextureKind::D2, clamp));
+                let direction = BitmapSource { source: source.clone(), path: direction.path.clone(), image: 0, kind: InterfaceTextureKind::D2 };
+                out.direction = Some(ReachBitmap(direction).texture(clamp));
                 out.intensity = Some(bitmap(intensity, InterfaceTextureKind::D2Array, clamp));
                 out.compress = per_pixel_compress_constant(*scalar);
             }
@@ -376,16 +434,12 @@ impl ReachStructureBuilder {
         at
     }
 
-    /// `(bsp, material)` of each requested material, in order.
-    pub fn origins(&self) -> Vec<(u8, u16)> {
-        self.requests.iter().map(|(key, _, _)| (key.bsp, key.material)).collect()
-    }
-
     /// Every requested material, in request order; `None` where its method
     /// did not resolve or translate (the reason is in the stats returned).
-    /// `bindings` are per BSP; `sky_light` the light table index a draw lit
-    /// by no probe reads; `shaders` translate.
-    pub fn finish(mut self, shaders: &mut ReachShaders, bindings: &[BspBindings], sky_light: Option<u32>) -> (Vec<StructureMaterial>, StructureBuildStats) {
+    /// `bindings` are per BSP; `sky_lights` per BSP the light table index a
+    /// draw lit by no probe reads (its BSP's sky, `reach_compose::structure_sky_index`);
+    /// `shaders` translate.
+    pub fn finish(mut self, shaders: &mut ReachShaders, bindings: &[BspBindings], sky_lights: &[(u8, u32)]) -> (Vec<StructureMaterial>, StructureBuildStats) {
         let requests = std::mem::take(&mut self.requests);
         let reader = TagReader::with_game_shaders(&self.source, true);
         let mut caches = crate::app::model_preview::materials::resolve_caches(&self.source);
@@ -420,6 +474,7 @@ impl ReachStructureBuilder {
             let level = match level_bindings.get(&(key.bsp, key.lighting)) {
                 Some(known) => Arc::clone(known),
                 None => {
+                    let sky_light = sky_lights.iter().find(|(bsp, _)| *bsp == key.bsp).map(|&(_, light)| light);
                     let made = Arc::new(self.bindings(bindings.iter().find(|b| b.bsp == key.bsp).map(|b| &b.lighting), key.lighting, sky_light));
                     level_bindings.insert((key.bsp, key.lighting), Arc::clone(&made));
                     made
@@ -492,7 +547,7 @@ impl ReachStructureBuilder {
             let wanted = if definition.is_decal() {
                 decal_entries(&definition.entry_points, method.gen3.after_lighting).unwrap_or_default()
             } else {
-                part_entries(&definition.entry_points, transparent, key.cannot_two_pass, key.lighting)
+                part_entries(&definition.entry_points, transparent, key.cannot_two_pass, key.vertex == Halo3Vertex::Rigid, key.lighting)
             };
             let options: Vec<usize> = method.method.options.iter().map(|option| (*option).max(0) as usize).collect();
             let groups = crate::app::model_preview::next::games::halo3::materials::sampler_groups(&method.gen3);
@@ -530,20 +585,34 @@ impl ReachStructureBuilder {
         let wanted = if definition.is_decal() {
             decal_entries(&definition.entry_points, method.gen3.after_lighting).unwrap_or_default()
         } else {
-            part_entries(&definition.entry_points, transparent, key.cannot_two_pass, key.lighting)
+            part_entries(&definition.entry_points, transparent, key.cannot_two_pass, key.vertex == Halo3Vertex::Rigid, key.lighting)
         };
         if wanted.is_empty() {
             return Err(format!("{}: no entry for {:?}", definition.path, key.lighting));
         }
-        // The structure draws both faces (the Halo 3 level builder's rule).
+        // Faces culled as MCC Reach culls them in every pass:
+        // `render_mesh_part_default` (reach_tag_test 0x14084BAB0) sets the
+        // method's mode, `sub_1407F1090`: none for `rmfl` (foliage), else
+        // 2, D3D11 CULL_FRONT with clockwise fronts (the state word's
+        // initial 0x2F, `sub_140895D00`): the counter-clockwise faces stay,
+        // as our one-sided objects' `CullKey::BACK` keeps them. Decals stay
+        // two-sided [deviation: coplanar sheets, kept as before].
+        let two_sided = method.method.group_tag == super::materials::FOLIAGE_GROUP || definition.is_decal();
         let spec = level_spec(key.vertex);
-        let mut made = ReachMaterial::with_entries(shaders, &method.method, Arc::clone(&method.gen3), &wanted, &spec, DepthConvention::Direct, true, Some(level))?
+        let mut made = ReachMaterial::with_entries(shaders, &method.method, Arc::clone(&method.gen3), &wanted, &spec, DepthConvention::Direct, two_sided, Some(level))?
             .with_dynamic_cubemaps(method.dynamic.clone());
         if self.dynamic_lights
             && !transparent
-            && let Err(why) = made.add_dynamic_light(shaders, &method.method, &spec, DepthConvention::Direct, true)
+            && let Err(why) = made.add_dynamic_light(shaders, &method.method, &spec, DepthConvention::Direct, two_sided)
         {
             self.stats.fail(format!("re-render light pass: {why}"));
+        }
+        // What a re-render light's map draws the part with: entry 10
+        // (`generate_shadow` reach_tag_test 0x14082DD80 draws the structure
+        // through `c_structure_renderer::render_shadows_generate` 0x14080B9B0,
+        // pass 3).
+        if self.dynamic_lights && !transparent {
+            made.add_shadow_generate(shaders, &definition, &method.method, &spec, DepthConvention::Direct);
         }
         Ok(made)
     }
@@ -575,11 +644,30 @@ mod tests {
             clusters: vec![Some(ClusterPerVertex { block: 3, offset: 10, hdr_scale: 1.0 }), None],
             ..Default::default()
         };
-        assert_eq!(cluster_part_lighting(&part(true), &lighting, 0), ReachPartLighting::PerVertex { block: 3 });
-        assert_eq!(cluster_part_lighting(&part(false), &lighting, 0), ReachPartLighting::PerPixel);
-        assert_eq!(cluster_part_lighting(&part(true), &lighting, 1), ReachPartLighting::PerPixel, "flagged, but no binding");
+        assert_eq!(cluster_part_lighting(&part(true), &lighting, 0, false), ReachPartLighting::PerVertex { block: 3 });
+        assert_eq!(cluster_part_lighting(&part(false), &lighting, 0, false), ReachPartLighting::PerPixel);
+        assert_eq!(cluster_part_lighting(&part(true), &lighting, 1, false), ReachPartLighting::PerPixel, "flagged, but no binding");
         lighting.per_pixel = None;
-        assert_eq!(cluster_part_lighting(&part(false), &lighting, 0), ReachPartLighting::Default);
+        assert_eq!(cluster_part_lighting(&part(false), &lighting, 0, false), ReachPartLighting::Default);
+    }
+
+    /// A foliage part of a cluster takes the default whatever its flags and
+    /// the cluster's binding (MCC's cluster-part gate answers 0 for `rmfl`,
+    /// reach_tag_test `sub_140807890`). The control: the same flagged part of
+    /// the same cluster, not foliage, reads its per-vertex block, and an
+    /// unflagged one the maps.
+    #[test]
+    fn foliage_cluster_parts_are_never_lightmapped() {
+        let tag = |path: &str| TagRef { group: "bitmap".to_owned(), path: path.to_owned() };
+        let lighting = ReachBspLighting {
+            per_pixel: Some((tag("a"), tag("b"), 2.0)),
+            clusters: vec![Some(ClusterPerVertex { block: 3, offset: 10, hdr_scale: 1.0 })],
+            ..Default::default()
+        };
+        assert_eq!(cluster_part_lighting(&part(true), &lighting, 0, true), ReachPartLighting::Default);
+        assert_eq!(cluster_part_lighting(&part(false), &lighting, 0, true), ReachPartLighting::Default);
+        assert_eq!(cluster_part_lighting(&part(true), &lighting, 0, false), ReachPartLighting::PerVertex { block: 3 }, "control");
+        assert_eq!(cluster_part_lighting(&part(false), &lighting, 0, false), ReachPartLighting::PerPixel, "control");
     }
 
     /// An instance follows its record; a per-pixel record needs its own UVs
@@ -600,12 +688,18 @@ mod tests {
     #[test]
     fn part_entries_follow_the_digest() {
         let full: Vec<String> = ["albedo", "static_per_pixel", "static_sh", "single_pass_per_pixel", "static_per_vertex"].iter().map(|s| (*s).to_owned()).collect();
-        assert_eq!(part_entries(&full, false, false, ReachPartLighting::PerPixel), [(ALBEDO, "albedo"), (LIT, "static_per_pixel")]);
-        assert_eq!(part_entries(&full, true, false, ReachPartLighting::Default), [(LIT, "static_sh")]);
-        assert_eq!(part_entries(&full, false, true, ReachPartLighting::PerPixel), [(SINGLE_PASS, "single_pass_per_pixel")]);
-        assert_eq!(part_entries(&full, false, false, ReachPartLighting::PerVertex { block: 0 }), [(ALBEDO, "albedo"), (LIT, "static_per_vertex")]);
+        assert_eq!(part_entries(&full, false, false, false, ReachPartLighting::PerPixel), [(ALBEDO, "albedo"), (LIT, "static_per_pixel")]);
+        assert_eq!(part_entries(&full, true, false, false, ReachPartLighting::Default), [(LIT, "static_sh")]);
+        assert_eq!(part_entries(&full, false, true, false, ReachPartLighting::PerPixel), [(SINGLE_PASS, "single_pass_per_pixel")]);
+        assert_eq!(part_entries(&full, false, false, false, ReachPartLighting::PerVertex { block: 0 }), [(ALBEDO, "albedo"), (LIT, "static_per_vertex")]);
+        // An instance part also answers the far stage with its twin; a
+        // cluster part (above) does not.
+        assert_eq!(
+            part_entries(&full, false, false, true, ReachPartLighting::PerPixel),
+            [(ALBEDO, "albedo"), (LIT, "static_per_pixel"), (SINGLE_PASS_FAR, "single_pass_per_pixel")]
+        );
         let short: Vec<String> = vec!["albedo".to_owned()];
-        assert_eq!(part_entries(&short, false, false, ReachPartLighting::PerPixel), [(ALBEDO, "albedo")]);
+        assert_eq!(part_entries(&short, false, false, true, ReachPartLighting::PerPixel), [(ALBEDO, "albedo")]);
     }
 
     /// F17: a per-vertex structure part's lit pass (forge_halo's rocks,
@@ -629,7 +723,7 @@ mod tests {
         let rocks = TagRef { group: "shader_terrain".to_owned(), path: "levels\\multi\\forge_halo\\shaders\\forge_halo_rocks".to_owned() };
         let per_vertex = builder.request(0, 0, Some(&rocks), ReachPartLighting::PerVertex { block: 0 }, Halo3Vertex::Rigid, false, [1.0; 4]);
         let default = builder.request(0, 0, Some(&rocks), ReachPartLighting::Default, Halo3Vertex::Rigid, false, [1.0; 4]);
-        let (built, stats) = builder.finish(&mut shaders, &[], None);
+        let (built, stats) = builder.finish(&mut shaders, &[], &[]);
         let game = |at: u32| built[at as usize].game.clone().unwrap_or_else(|| panic!("material {at} did not build: {stats:?}"));
         let material = game(per_vertex);
         let keys = material.bound_texture_keys(LIT);
@@ -742,7 +836,7 @@ mod tests {
                 }
             }
         }
-        let (built, _) = builder.finish(&mut shaders, &[], None);
+        let (built, _) = builder.finish(&mut shaders, &[], &[]);
         for (at, label, method) in asked {
             if let Some(game) = built[at as usize].game.clone() {
                 materials.push((label, game, method));

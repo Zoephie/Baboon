@@ -58,6 +58,7 @@ use blam_tags::math::RealPoint3d;
 use eframe::egui;
 
 use super::OverlayOut;
+#[cfg(test)]
 use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 use crate::app::model_preview::next::host::state::with_tab_state;
 use crate::app::model_preview::next::level::load::LoadedLevel;
@@ -149,6 +150,7 @@ pub fn world_bounds(structures: &[TagRef], provider: &mut dyn TagProvider) -> Op
 }
 
 /// [`world_bounds`] of `level`'s active BSPs, read from `source`.
+#[cfg(test)]
 pub fn level_world_bounds(level: &Level, source: &LevelSource) -> Option<Aabb> {
     let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
     world_bounds(&active_structures(level), &mut provider)

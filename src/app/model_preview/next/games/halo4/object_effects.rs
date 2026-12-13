@@ -36,7 +36,8 @@ use super::shaders::H4Shaders;
 use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::functions::FunctionValues;
-use crate::app::model_preview::gen3::pipeline::{camera_to_world, gen3_lighting_constants, view_projection};
+use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
+use crate::app::model_preview::gen3::probe::gen3_lighting_constants;
 use crate::app::model_preview::h4::lighting::h4_frame_values;
 use crate::app::model_preview::next::cache::shaders::ShaderCache;
 use crate::app::model_preview::next::camera::View;
@@ -62,7 +63,8 @@ pub(in crate::app::model_preview) fn h4_object_particle_set(frame: &ModelGpuFram
     }
     let mut set = ParticleSet::new("halo4 object".to_owned(), frame.preview.particles.clone(), IDENTITY_TRANSFORM);
     set.values = owner_values(frame);
-    set.ground = crate::app::model_preview::renderer::particle_ground(&frame.preview);
+    set.set_shown(frame.shown.list(crate::app::model_preview::common::features::paths::PARTICLES));
+    set.ground = crate::app::model_preview::common::grid::particle_ground(&frame.preview);
     set.lighting = gen3_lighting_constants(frame);
     set.bones.clone_from(&frame.bones);
     set.load = frame.geometry_id;
@@ -122,9 +124,16 @@ impl H4ObjectParticles {
         for feed in &self.layer.feeds {
             feed.with_set(|set| {
                 set.values = owner_values(frame);
+                // Only the shown permutations' systems draw (the GL
+                // preview's `draw_system`): Spartan armor effects sit on the
+                // `armor_fx` region's markers, which a variant naming no
+                // permutation the render model has leaves off.
+                set.set_shown(frame.shown.list(crate::app::model_preview::common::features::paths::PARTICLES));
                 set.bones.clone_from(&frame.bones);
-                set.advance_to(frame.time, eye);
             });
+            // Through the feed, which drops the quads it kept for the last
+            // view: a still camera would otherwise keep the first frame's.
+            feed.advance_to(frame.time, eye);
         }
         for feed in &self.parts.feeds {
             feed.invalidate();

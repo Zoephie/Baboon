@@ -38,6 +38,8 @@ pub(in crate::app::model_preview) mod options;
 pub(in crate::app::model_preview) use numeric::*;
 mod glass;
 mod special;
+mod water;
+pub(in crate::app::model_preview) use water::water_ripple_registers;
 pub(in crate::app::model_preview) use camo::*;
 #[cfg(test)]
 mod tests;

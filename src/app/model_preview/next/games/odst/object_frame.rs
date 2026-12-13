@@ -3,7 +3,9 @@
 //! them through `H3Game` (`renderer::game`: `Halo3 | Halo3Odst` route to
 //! Halo 3's game, `load::games` swapping in `ODST_RULES` alone). Nothing of
 //! the level's ODST differences reaches an object view: the `stipple` fade
-//! is the level's instance fade, VISR is off.
+//! is the level's instance fade. VISR over an object (a screen effect's
+//! `vision mode`, or the View menu's toggle) is Halo 3's object frame's
+//! too (`halo3::object_picture`).
 //!
 //! What is here is the gate (SW-H3): ODST kit objects of its own drawn by
 //! the GL preview and by Halo 3's featured object frame

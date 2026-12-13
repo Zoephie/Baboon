@@ -209,6 +209,7 @@ impl H3Light {
                 .any(|channel| channel.input.is_empty() && channel.function.as_constant().is_none())
     }
 
+    #[cfg(test)]
     pub(crate) fn scale_name(&self) -> &str {
         &self.scale_by
     }

@@ -62,7 +62,7 @@ use crate::app::model_preview::next::effects::sorted::{SortedEntry, ViewSorted};
 use crate::app::model_preview::next::scene::material::SortLayer;
 use crate::app::model_preview::next::scene::PartKind;
 use super::shadows::{DRAW_HEADER_WGSL, WORLD_AT_WGSL, block, mat4_floats, wgsl_stage};
-use crate::app::model_preview::gen3::pipeline::stops_exposure;
+use crate::app::model_preview::gen3::exposure::stops_exposure;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::{MAT4_IDENTITY, Mat4};
@@ -466,6 +466,7 @@ pub fn patchy_constants(inputs: &PatchyInputs, camera: &PatchyCamera, history: &
 /// The apply's result over `picture` for one pixel (the CPU reference):
 /// `noise` the eight sheets' prepass values, `distance` the scene's view
 /// depth, `exposure` `g_exposure.r`.
+#[cfg(test)]
 pub fn patchy_apply(c: &PatchyConstants, noise: [f32; SHEETS], distance: f32, exposure: f32, picture: [f32; 3]) -> [f32; 3] {
     let mut optical = 0.0;
     for (j, n) in noise.iter().enumerate() {
@@ -1022,6 +1023,56 @@ mod tests {
             assert!((ratio - want).abs() < 0.01, "sheet {j}: the noise follows the world, damped: {ratio} against {want}");
             let fixed = noise_at(&control, j, 0.0)[0] - noise_at(&a, j, 0.0)[0];
             assert!(fixed.abs() < 0.1 * seen.abs(), "control, sheet {j}: the stateless noise stays on the screen ({fixed})");
+        }
+    }
+
+    /// The same check from the level view's own cameras (`PatchyCamera::of`
+    /// a free camera's view at ca_sanctuary's spot, the app's 1476 × 946):
+    /// per sheet, the noise the prepass gives a fixed world point after a
+    /// turn in place (yaw, pitch, both) against before, over a
+    /// screen-locked fog's change (the turn unseen: the history's last view
+    /// the new one). Reach damps the turn against its warp, so the slip is
+    /// small, not 0. The control: the screen-locked change is the point's
+    /// own motion on the screen.
+    #[test]
+    fn turning_the_level_view_keeps_the_patchy_fog_on_the_world() {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        let camera = |yaw: f32, pitch: f32| FreeCamera { position: RealPoint3d { x: -8.82, y: 18.21, z: 8.4 }, yaw, pitch, fov_y: 1.0, speed: 1.0 }.view([1476, 946]);
+        let inputs = PatchyInputs { full: -100.0, half: 100.0, ..inputs() };
+        let uv = |c: &PatchyConstants, j: usize, ndc: [f32; 2]| -> [f32; 2] {
+            let t = [c.optical_depth_scale[2], c.optical_depth_scale[3]];
+            let delta = [ndc[0] * t[0], ndc[1] * t[1]];
+            let d2 = delta[0] * delta[0] + delta[1] * delta[1];
+            let offset = d2 * -0.185 + d2 * d2 * -0.023;
+            let s = [ndc[0] + delta[0] * offset / t[0], ndc[1] + delta[1] * offset / t[1]];
+            let (pair, lane) = (j / 2, (j & 1) * 2);
+            let at = |k: usize| c.offsets[pair][lane + k] + c.x_scale[pair][lane + k] * s[0] + c.y_scale[pair][lane + k] * s[1];
+            [at(0), at(1)]
+        };
+        let ndc = |view: &View, point: [f32; 3]| {
+            let c = view.clip(point);
+            [c[0] / c[3], c[1] / c[3]]
+        };
+        let distance = |a: [f32; 2], b: [f32; 2]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+        for (yaw, pitch) in [(0.55f32, -0.1f32), (0.4, 0.05), (0.52, 0.02)] {
+            let (va, vb) = (camera(0.4, -0.1), camera(yaw, pitch));
+            let point: [f32; 3] = std::array::from_fn(|k| vb.position[k] + 60.0 * vb.forward[k]);
+            let mut history = PatchyHistory::default();
+            patchy_constants(&inputs, &PatchyCamera::of(&va), &mut history, 0.0).expect("drawn");
+            let before = patchy_constants(&inputs, &PatchyCamera::of(&va), &mut history, 0.0).expect("drawn");
+            let mut unseen = history.clone();
+            let after = patchy_constants(&inputs, &PatchyCamera::of(&vb), &mut history, 0.0).expect("drawn");
+            let b = PatchyCamera::of(&vb);
+            (unseen.last_eye, unseen.last_forward, unseen.last_up) = (b.eye, b.forward, b.up);
+            let locked = patchy_constants(&inputs, &b, &mut unseen, 0.0).expect("drawn");
+            for j in 0..SHEETS {
+                let was = uv(&before, j, ndc(&va, point));
+                let riding = distance(uv(&locked, j, ndc(&vb, point)), was);
+                let slip = distance(uv(&after, j, ndc(&vb, point)), was) / riding;
+                println!("turn to ({yaw}, {pitch}) sheet {j}: slip {slip:.3} of the screen-locked change {riding:.4}");
+                assert!(riding > 1e-3, "the control: the turn moves the point on the screen");
+                assert!(slip < 0.25, "sheet {j}: the noise at the world point slipped {slip:.3} of a screen-locked fog's change");
+            }
         }
     }
 

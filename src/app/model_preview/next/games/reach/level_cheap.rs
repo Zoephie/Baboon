@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::app::model_preview::effects::EffectOnsets;
 use crate::app::model_preview::functions::FunctionValues;
-use crate::app::model_preview::gen3::pipeline::stops_exposure;
+use crate::app::model_preview::gen3::exposure::stops_exposure;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
@@ -156,11 +156,6 @@ impl CheapFeed {
         }
     }
 
-    /// Quads' corners each object drew at the last view.
-    pub fn drawn(&self) -> Vec<usize> {
-        self.lock().drawn.clone()
-    }
-
     fn records(&self, part: usize, view: &View) -> (StorageData, f32) {
         let mut state = self.lock();
         let same = state.view.as_ref().is_some_and(|last| View { size: [0, 0], ..*last } == View { size: [0, 0], ..*view });
@@ -272,10 +267,14 @@ pub struct ReachLevelCheap {
     /// Each host's instance.
     pub instances: Vec<u32>,
     /// The hosts' objects (a flag's effect has none).
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub objects: Vec<usize>,
     /// Each object's cluster (`Halo3LevelObject::cluster`), its part's.
     pub clusters: Vec<Option<(u8, u16)>>,
     /// Emitters read, over every object.
+    #[allow(dead_code)]
     pub emitters: usize,
     pub notes: Vec<String>,
 }
@@ -349,7 +348,7 @@ impl ReachLevelCheap {
             ..WgpuInterface::default()
         });
         // `upload_cheap_render_texture`: clamped, trilinear.
-        let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Trilinear, anisotropy: 1, border: None };
+        let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Trilinear, anisotropy: 1, border: None, lod: [None; 2] };
         let texture = MaterialTexture { key: TextureKey::new(&format!("<reach cheap render {library:x}>"), 0), sampler, source: Arc::new(CheapSource { render }) };
         let mut instances = Vec::with_capacity(kept.len());
         for (part, host) in kept.iter().enumerate() {

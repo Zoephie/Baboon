@@ -160,6 +160,7 @@ impl ShaderCache {
     }
 
     /// Full-screen slots holding the pipeline they last drew with.
+    #[cfg(test)]
     pub fn full_screen_drawn_len(&self) -> usize {
         self.full_screen_drawn.len()
     }
@@ -168,32 +169,9 @@ impl ShaderCache {
         self.stages.get(&id)
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.stages.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.stages.is_empty()
-    }
-
-    /// The layout of a pass sampling `textures`, made on first use.
-    pub fn standard_layout(&mut self, gpu: &Gpu, textures: &[TextureKind]) -> Arc<StandardLayout> {
-        self.standard_layout_for(gpu, textures, 0)
-    }
-
-    /// The layout of a pass sampling `textures`, where texture `i` is bound
-    /// unfilterable (`Float { filterable: false }` with a non-filtering
-    /// sampler) when bit `i` of `unfilterable` is set: a depth target or a
-    /// 32-bit float target sampled as a material texture. Made on first use.
-    pub fn standard_layout_for(&mut self, gpu: &Gpu, textures: &[TextureKind], unfilterable: u64) -> Arc<StandardLayout> {
-        self.standard_layout_with(gpu, textures, unfilterable, 0)
-    }
-
-    /// [`Self::standard_layout_for`] with `storage` read-only storage
-    /// buffers in group 2 (bindings 0..storage).
-    pub fn standard_layout_with(&mut self, gpu: &Gpu, textures: &[TextureKind], unfilterable: u64, storage: u32) -> Arc<StandardLayout> {
-        let identity: Vec<u32> = (0..textures.len() as u32).collect();
-        self.standard_layout_slotted(gpu, textures, &identity, unfilterable, storage)
     }
 
     /// [`Self::standard_layout_with`] where texture `i` is sampled through
@@ -286,12 +264,6 @@ impl ShaderCache {
     /// (`stages::executor::prepare_full_screen`).
     pub fn last_full_screen(&self, slot: &FullScreenSlot) -> Option<Arc<wgpu::RenderPipeline>> {
         self.full_screen_drawn.get(&FullScreenSlot { view: self.view, ..slot.clone() }).cloned()
-    }
-
-    /// The layout of a full-screen stage reading `inputs` colour targets
-    /// with `textureLoad`, at bindings 0, 1, ... of group 0.
-    pub fn full_screen_layout(&mut self, gpu: &Gpu, inputs: usize) -> Arc<wgpu::BindGroupLayout> {
-        self.full_screen_layout_with(gpu, inputs, false)
     }
 
     /// [`Self::full_screen_layout`], and when `constants` a uniform block

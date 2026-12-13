@@ -20,7 +20,6 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
         screen_clock: Gen3Clock::PeriodicIndexShift,
         single_pass_entries: true,
         shadow_generate: true,
-        camo_pass: Some(super::camo::camo_pass),
         environment_maps: true,
         screen_effect_terms: true,
         strip_terms: true,
@@ -48,7 +47,10 @@ pub(in crate::app::model_preview) const REACH_PARTICLES: ParticleRules = Particl
     // `event_create_particle_systems` (0x82EB1AF0) passes the event's flag.
     orphan_flags: true,
     scrubs_disabled: true,
+    relocates_unplaced_parts: true,
     deterministic_parts: true,
+    deterministic_lights: true,
+    effect_draws_by_product: true,
     draws_newest_first: true,
     ..SIMULATION
 };

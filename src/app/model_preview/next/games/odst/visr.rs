@@ -135,7 +135,11 @@ pub struct VisionMode {
     /// Weapons/equipment/vehicles/devices, friendly bipeds, enemy bipeds,
     /// terminals, everything else.
     pub classes: [VisrClass; 5],
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub mask_bitmap: Option<String>,
+    #[allow(dead_code)]
     pub camera_fx_overlay: Option<String>,
 }
 
@@ -188,6 +192,7 @@ impl VisionMode {
 
 /// The `vision_mode` tag a scenario draws with: its `vision mode override`,
 /// else `rasterizer_globals`' `Vision Mode Settings`.
+#[cfg(test)]
 pub fn vision_mode_path(scenario: TagStruct<'_>, rasterizer_globals: Option<TagStruct<'_>>) -> Option<String> {
     scenario
         .read_tag_ref_path("vision mode override")
@@ -235,6 +240,7 @@ pub fn visr_constants(settings: &VisionMode, camera: VisrCamera, phase: f32, int
 
 /// The CPU twin of the composite's distance terms: `(mask, pulse)` at
 /// distance `d`.
+#[cfg(test)]
 pub fn visr_mask_and_pulse(constants: &VisrConstants, d: f32) -> (f32, f32) {
     let q = d * constants.falloff[0];
     let mut mask = (-(q.powi(8))).exp2();
@@ -364,11 +370,6 @@ pub fn visr_blend() -> BlendKey {
 }
 
 impl VisrConstants {
-    /// One line for a gate: the ping and falloff, and the world class's
-    /// colours (what every pixel draws with).
-    pub fn describe(&self) -> String {
-        format!("falloff {:?}, ping {:?}, world colours {:?}", self.falloff, self.ping, self.colors[WORLD_CLASS])
-    }
 }
 
 /// The composite's stage: full screen over the LDR picture, reading scene

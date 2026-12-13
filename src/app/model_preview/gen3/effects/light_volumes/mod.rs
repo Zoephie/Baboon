@@ -12,17 +12,17 @@ use crate::app::model_preview::effects::{
 };
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_gen3_bitmap, resolve_embedded_method};
-use crate::app::model_preview::gen3::pipeline::stops_alt_exposure;
+use crate::app::model_preview::gen3::exposure::stops_alt_exposure;
 use crate::app::model_preview::particles::inline_real;
 use crate::app::model_preview::gen3::effects::strips::EPSILON;
-use crate::app::model_preview::gen3::pipeline::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
+use crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
 use crate::app::model_preview::gen3::shaders::{Gen3Blend, read_h3_definition};
 use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::image::Sampler;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::{clamped_unit, cross, length};
 use crate::app::model_preview::common::random::{high16_over_65535, lcg_step};
-use crate::app::model_preview::common::sprites::AntennaQuad;
+use crate::app::model_preview::common::quads::AntennaQuad;
 use crate::core::shader_translate::SamplerKind;
 
 mod property;

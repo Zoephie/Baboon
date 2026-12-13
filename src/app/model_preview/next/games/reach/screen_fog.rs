@@ -34,7 +34,7 @@ use blam_tags::math::RealPoint3d;
 
 use super::level_frame::FOG_TABLE_TARGET;
 use super::shaders::{ReachExplicit, ReachShaders};
-use crate::app::model_preview::gen3::pipeline::stops_exposure;
+use crate::app::model_preview::gen3::exposure::stops_exposure;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
@@ -327,7 +327,7 @@ impl MaterialPasses for ReachScreenFog {
         let Some(pass) = self.fog_pass(entry) else { return Vec::new() };
         let mut bindings: Vec<_> = pass.interface.textures.iter().collect();
         bindings.sort_by_key(|binding| binding.binding);
-        let linear = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
+        let linear = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] };
         bindings
             .iter()
             .map(|binding| {

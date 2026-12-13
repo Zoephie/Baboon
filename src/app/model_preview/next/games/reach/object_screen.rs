@@ -43,7 +43,7 @@ use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::effects::screen::{Gen3ScreenSettings, gen3_screen_settings};
-use crate::app::model_preview::gen3::pipeline::HALF_LENS;
+use crate::app::model_preview::gen3::frame_values::HALF_LENS;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
 use crate::app::model_preview::next::games::halo3::level_frame::constant_texture;
@@ -53,7 +53,7 @@ use crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
 use crate::app::model_preview::next::scene::{DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshEntry, MeshId, PassRef, PickId, Scene, VertexKind};
 use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, PassFilter, Select, StageDesc, StageKind, TargetRef, TargetSet};
-use crate::app::model_preview::reach::composite::{REACH_DARK_MULTIPLIER, reach_composite_gamma, reach_noise_offset, reach_noise_params};
+use crate::app::model_preview::reach::screen_noise::{REACH_DARK_MULTIPLIER, reach_composite_gamma, reach_noise_offset, reach_noise_params};
 use crate::core::shader_interface::TextureKind as InterfaceTextureKind;
 
 /// The composite's entry.

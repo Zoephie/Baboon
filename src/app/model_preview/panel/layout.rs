@@ -49,7 +49,6 @@ pub(in crate::app::model_preview) fn model_preview_supports_textures(game: Optio
 /// render model's key, not the tab's, so a source said under the tab's key
 /// was never found and every Halo 3, ODST, Reach and Halo 4 object drew
 /// plainly. Nothing for a tab outside a loose kit.
-#[cfg(feature = "wgpu-preview")]
 pub(in crate::app::model_preview) fn say_preview_source(
     ctx: &egui::Context,
     state: &ModelPreviewState,
@@ -103,7 +102,6 @@ pub(in crate::app) fn draw_model_preview_panel(
     // load or viewport. Every other tag keeps this panel, its viewport
     // drawn by the new renderer (`next::host::object_view`), which reads the
     // kit's render methods from the source said here.
-    #[cfg(feature = "wgpu-preview")]
     if crate::app::model_preview::next::host::active(ui.ctx()) {
         use crate::app::model_preview::next::host::panel;
         let group_name = names.name_for(entry.group_tag);

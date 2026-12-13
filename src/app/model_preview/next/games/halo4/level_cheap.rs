@@ -66,7 +66,7 @@ pub(in crate::app::model_preview) fn h4_cheap_hosts(
 /// at `intensity`, with no object.
 fn flag_host(reader: &crate::app::model_preview::load::TagReader, flag: &Halo4AttachedAtFlag, intensity: f32, definitions: &std::path::Path) -> Option<CheapHost> {
     let path = flag.tag.path.as_str();
-    let object = crate::app::model_preview::next::effects::weather::stand_in_object(definitions, crate::core::game::GameId::Halo4, path).ok()?;
+    let object = crate::app::model_preview::next::effects::weather::stand_in_object(definitions, crate::app::model_preview::next::games::halo4::engine_game(reader.source.game()), path).ok()?;
     let effect = reader.load(path, "effect", *b"effe").ok()?;
     let names: Vec<String> = std::iter::once(String::new())
         .chain(crate::app::model_preview::common::fields::elements(effect.root(), "locations").into_iter().map(|location| crate::app::model_preview::effects::marker_name(location, "marker name")))

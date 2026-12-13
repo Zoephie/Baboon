@@ -45,6 +45,12 @@ use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc,
 pub const Z_PREPASS: EntryName = EntryName("reach_z_prepass");
 /// Stage 4: a material's single-pass entry, where it draws single-pass.
 pub const SINGLE_PASS: EntryName = EntryName("reach_single_pass");
+/// Stage 4: an instance part's single-pass twin, drawn when its visible
+/// instance is beyond the single-pass distance (MCC Reach's visible entry
+/// bit 4: `blam_sim::structures::structure_instance_group_visibility_reach::instance_draws_single_pass`).
+/// Its stage selects nothing until the view's far set is handed it
+/// (`games::reach::instance_order`).
+pub const SINGLE_PASS_FAR: EntryName = EntryName("reach_single_pass_far");
 /// Stage 5: `albedo`.
 pub const ALBEDO: EntryName = EntryName("albedo");
 /// Stage 9: the part's static entry (`lightmaps::static_entry`).
@@ -83,6 +89,15 @@ pub const BLOOM_MINI2: TargetRef = TargetRef::Frame(10);
 /// particles accumulate before `apply_distortions` bends the picture.
 pub const DISTORTION_TARGET: TargetRef = TargetRef::Frame(11);
 
+/// The depth copy the water samples (12): `render_water` copies the depth
+/// surface before the parts, which write the depth (z mode 0).
+pub const WATER_DEPTH_TARGET: TargetRef = TargetRef::Frame(12);
+
+/// The exposure surface (13): `downsample_generate`'s 1 × 1 `R16G16B16A16F`
+/// that `exposure_downsample` writes and the auto exposure reads back
+/// (named as Halo 3's, so `halo3::exposure`'s readback finds it).
+pub const EXPOSURE_TARGET: TargetRef = TargetRef::Frame(13);
+
 /// The bloom levels' fixed sizes: `sub_140848A60` fixes `aux_small`,
 /// `aux_tiny` and `aux_mini` at 288×180, 72×45 and 18×11 when the frame is
 /// high resolution (`sub_1407C4D90 || sub_1407C4E10`: more than 720 lines,
@@ -112,6 +127,8 @@ pub fn frame_targets() -> Vec<TargetDesc> {
         bloom("aux_mini", BLOOM_MINI_SIZE),
         bloom("aux_mini2", BLOOM_MINI_SIZE),
         crate::app::model_preview::next::effects::distortion::distortion_target(),
+        TargetDesc { name: "water_depth", format: wgpu::TextureFormat::Depth32Float, size: None },
+        TargetDesc { name: crate::app::model_preview::next::games::halo3::level_frame::EXPOSURE_TARGET_NAME, format: wgpu::TextureFormat::Rgba16Float, size: Some([1, 1]) },
     ]
 }
 
@@ -213,6 +230,7 @@ fn draw(name: &'static str, targets: TargetSet, pass: PassFilter, entry: EntryNa
 /// Reach's level frame (see the module doc), compositing with `composite`
 /// (a [`super::object_frame::reach_composite_stage`] id) over black, with
 /// `layers` (each at its slot, in the order given) in place.
+#[cfg(test)]
 pub fn reach_level_frame(composite: ShaderId, layers: Vec<(ReachSlot, StageDesc)>) -> FrameDesc {
     level_frame(composite, layers, None)
 }
@@ -244,6 +262,13 @@ fn level_frame(composite: ShaderId, mut layers: Vec<(ReachSlot, StageDesc)>, blo
         StageDesc {
             clear: Some(ClearValues { color: Some([0.0; 4]), depth: None, stencil: None }),
             ..draw("single pass", set(vec![TargetRef::Hdr, NORMAL_TARGET], Vec::new()), PassFilter::Opaque, SINGLE_PASS)
+        },
+        // The far instances' parts (the single-pass iterator draws them
+        // with the structure, reach_tag_test 0x140809DC0); nothing selected
+        // until a view hands it its set.
+        StageDesc {
+            select: Select { tags: DrawableTags(0), pass: PassFilter::Opaque },
+            ..draw("single pass far", set(vec![TargetRef::Hdr, NORMAL_TARGET], Vec::new()), PassFilter::Opaque, SINGLE_PASS_FAR)
         },
     ];
     stages.extend(take(ReachSlot::SinglePass));
@@ -319,13 +344,16 @@ pub struct ReachBloomSettings {
     pub intensity: f32,
     /// Large, medium, small.
     pub colors: [[f32; 3]; 3],
+    /// `m_auto_exposure_sensitivity`, the exposure surface's
+    /// `ps_postprocess_scale.x` ([`exposure_shader`]).
+    pub exposure_sensitivity: f32,
 }
 
 impl ReachBloomSettings {
     /// From the camera effects a view holds (Reach's chain, its palette
     /// bloom override by Reach's rule).
     pub fn from_camera_fx(values: &crate::app::model_preview::next::games::halo3::camera_fx::CameraFxValues) -> Self {
-        Self { highlight: values.bloom_point, inherent: values.bloom_inherent, intensity: values.bloom_intensity, colors: values.bloom_colors }
+        Self { highlight: values.bloom_point, inherent: values.bloom_inherent, intensity: values.bloom_intensity, colors: values.bloom_colors, exposure_sensitivity: values.exposure_sensitivity }
     }
 
     /// A level's colour × the intensity, as the passes take it.
@@ -340,7 +368,7 @@ impl Default for ReachBloomSettings {
     /// `reach::bloom` holds it: highlight 0.1, inherent 0, intensity 0.3,
     /// large black, medium 0.2406, small white.
     fn default() -> Self {
-        Self { highlight: 0.1, inherent: 0.0, intensity: 0.3, colors: [[0.0; 3], [0.240_627_5; 3], [1.0; 3]] }
+        Self { highlight: 0.1, inherent: 0.0, intensity: 0.3, colors: [[0.0; 3], [0.240_627_5; 3], [1.0; 3]], exposure_sensitivity: 0.4 }
     }
 }
 
@@ -355,6 +383,7 @@ pub struct ReachBloomChain {
 /// `0x14184DBB0`, the GL preview's pass 1): the averaged lit sample
 /// saturated, × 8 (the target holds light three stops down), its luma `I`,
 /// `c · (highlight · I + inherent)` with `I` in alpha, a quarter, at most 8.
+#[cfg(test)]
 pub fn bloom_curve(sample: [f32; 4], highlight: f32, inherent: f32) -> [f32; 4] {
     let c = [0, 1, 2].map(|i| sample[i].clamp(0.0, 1.0) * 8.0);
     let intensity = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
@@ -530,6 +559,93 @@ fn add_shader(size: [u32; 2], scale: [f32; 4]) -> ShaderStage {
     bloom_shader("reach bloom add", size, true, &body)
 }
 
+/// Reach's `shaders\default_bitmaps\bitmaps\auto_exposure_weight` (18 × 10,
+/// green, rows top down): rasterizer_globals default bitmap 7, which MCC
+/// Reach binds as the exposure surface's weights (Sapien `sub_140B4FE10`).
+/// Halo 3's bitmap of the same name differs by a few levels, most in its
+/// outer columns.
+#[rustfmt::skip]
+pub const REACH_EXPOSURE_WEIGHTS: [u8; 180] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 2, 8, 22, 38, 58, 75, 84, 84, 75, 58, 38, 22, 8, 2, 0, 0,
+    0, 0, 5, 16, 35, 61, 88, 111, 126, 126, 111, 88, 61, 35, 16, 4, 0, 0,
+    0, 2, 10, 25, 51, 85, 125, 157, 176, 176, 157, 125, 85, 51, 25, 8, 2, 0,
+    0, 3, 13, 35, 67, 111, 158, 199, 221, 221, 199, 158, 111, 67, 35, 13, 2, 0,
+    1, 4, 17, 41, 80, 130, 186, 229, 255, 255, 229, 186, 130, 80, 41, 17, 3, 0,
+    1, 5, 17, 43, 83, 135, 192, 239, 255, 255, 239, 192, 135, 83, 43, 17, 4, 0,
+    1, 3, 15, 36, 71, 117, 164, 206, 229, 229, 206, 164, 117, 71, 36, 15, 3, 0,
+    0, 2, 8, 25, 50, 84, 120, 152, 169, 169, 152, 120, 84, 50, 25, 8, 2, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+
+/// 35 `exposure_downsample` (`c_screen_postprocess::downsample_generate`,
+/// X360 0x82696240: right after the two 49 downsamples into `aux_tiny` and
+/// `aux_mini`, before the mini is blurred), into the 1 × 1 exposure
+/// surface at the mini's centre: the kit's `exposure_downsample.hlsl`, 4 × 8
+/// bilinear taps at odd texel offsets x −3…3, y −7…7, each weighted by the
+/// `auto_exposure_weight` bitmap's green at the same coordinate
+/// ([`REACH_EXPOSURE_WEIGHTS`]: MCC Reach Sapien `sub_140B4FE10` binds
+/// rasterizer_globals default bitmap 7, Reach's own, on sampler 1, clamped,
+/// bilinear; it is not Halo 3's); each
+/// tap's intensity is its alpha × 32/4 ("to match Xenon tex2D data", the
+/// one difference from Halo 3's); the weighted mean of `log2(0.00001 + i)`
+/// and `log2(0.00001 +` the weighted mean of `i)` mixed by `sensitivity`
+/// (`ps_postprocess_scale.x`, `c_camera_fx_values` +268). The meter reads
+/// red back ([`super::super::halo3::camera_fx::ExposureMeter`], the same
+/// `calculate_new_value`: X360 0x82732F20).
+///
+/// The scene's targets hold the picture bottom row first (the renderer's
+/// y = −y), so the mini's row 0 is the screen's bottom, where D3D's
+/// texture coordinate 0 (and the weight bitmap's row 0) is the top: the
+/// weights are read at `1 − v`, pairing each bitmap row with the screen
+/// row MCC pairs it with.
+pub fn exposure_shader(sensitivity: f32) -> ShaderStage {
+    use std::fmt::Write as _;
+    let mut weights = String::new();
+    for (i, w) in REACH_EXPOSURE_WEIGHTS.iter().enumerate() {
+        if i > 0 {
+            weights.push(',');
+        }
+        let _ = write!(weights, "{w}.0");
+    }
+    let body = format!(
+        r#"    let n = vec2<f32>({w}, {h});
+    var average = vec3<f32>(0.0);
+    for (var x = -3; x <= 3; x += 2) {{
+        for (var y = -7; y <= 7; y += 2) {{
+            let at = vec2<f32>(0.5) + vec2<f32>(f32(x), f32(y)) / n;
+            // The bitmap's rows run top down, the mini's bottom up.
+            let weight = weight_at(vec2<f32>(at.x, 1.0 - at.y));
+            let intensity = bilinear0(at).a * (32.0 / 4.0);
+            average += weight * vec3<f32>(log2(0.00001 + intensity), intensity, 1.0);
+        }}
+    }}
+    let mean = average.xy / average.z;
+    let log_of_mean = log2(0.00001 + mean.y);
+    let s = {sensitivity};
+    return vec4<f32>(log_of_mean * s + mean.x * (1.0 - s), 0.0, 0.0, 1.0);
+}}
+
+var<private> weights: array<f32, 180> = array<f32, 180>({weights});
+fn weight_texel(i: vec2<i32>) -> f32 {{
+    let c = clamp(i, vec2<i32>(0), vec2<i32>(17, 9));
+    return weights[c.x + c.y * 18] / 255.0;
+}}
+// The 18 x 10 weight texture read bilinearly at `uv`, clamped.
+fn weight_at(uv: vec2<f32>) -> f32 {{
+    let b = uv * vec2<f32>(18.0, 10.0) - vec2<f32>(0.5);
+    let i = vec2<i32>(floor(b));
+    let f = b - floor(b);
+    let top = mix(weight_texel(i), weight_texel(i + vec2<i32>(1, 0)), f.x);
+    let bottom = mix(weight_texel(i + vec2<i32>(0, 1)), weight_texel(i + vec2<i32>(1, 1)), f.x);
+    return mix(top, bottom, f.y);"#,
+        w = wgsl_float(BLOOM_MINI_SIZE[0] as f32),
+        h = wgsl_float(BLOOM_MINI_SIZE[1] as f32),
+        sensitivity = wgsl_float(sensitivity),
+    );
+    bloom_shader("reach exposure", [1, 1], false, &body)
+}
+
 /// Reach's bloom (`postprocess_player_view` M `0x1408428C0`, `sub_140841B00`,
 /// as the GL preview's `reach::bloom::ReachBloom::build` orders it, on the
 /// high resolution path): the curve into `aux_small`; two 4×4 gaussians
@@ -544,6 +660,7 @@ pub fn reach_bloom_chain(settings: &ReachBloomSettings) -> ReachBloomChain {
         ("reach bloom curve", curve_shader(settings), BLOOM_SMALL, vec![TargetRef::Hdr]),
         ("reach bloom tiny", gaussian_shader(BLOOM_TINY_SIZE), BLOOM_TINY, vec![BLOOM_SMALL]),
         ("reach bloom mini", gaussian_shader(BLOOM_MINI_SIZE), BLOOM_MINI, vec![BLOOM_TINY]),
+        ("reach exposure", exposure_shader(settings.exposure_sensitivity), EXPOSURE_TARGET, vec![BLOOM_MINI]),
         ("reach bloom large across", horizontal_shader(BLOOM_MINI_SIZE), BLOOM_MINI2, vec![BLOOM_MINI]),
         ("reach bloom large down", kernel5_shader(BLOOM_MINI_SIZE, settings.scaled(0)), BLOOM_MINI, vec![BLOOM_MINI2]),
         ("reach bloom medium add", add_alpha1_shader(BLOOM_TINY_SIZE, settings.scaled(1)), BLOOM_TINY2, vec![BLOOM_TINY, BLOOM_MINI]),
@@ -692,6 +809,57 @@ mod tests {
         frame.stages.iter().map(|stage| stage.name).collect()
     }
 
+    /// CAVE-SUN: Reach's exposure surface weights the lower screen as MCC's
+    /// does (its bitmap's heavy rows 5–8 are the lower screen in D3D, and
+    /// the scene's targets hold the bottom row first): a mini bright in its
+    /// bottom half meters brighter than one bright in its top half. With
+    /// the weights read at `v`, as before, the order flipped, and the cave
+    /// of Sapien 458 (bright sunlit floor at the bottom) settled 0.15 stop
+    /// higher. The control: the bitmap's lower rows outweigh its upper.
+    #[test]
+    fn reach_exposure_surface_weights_the_lower_screen() {
+        use crate::app::model_preview::next::cache::shaders::StageSource;
+        let lower: u32 = REACH_EXPOSURE_WEIGHTS[90..].iter().map(|&w| u32::from(w)).sum();
+        let upper: u32 = REACH_EXPOSURE_WEIGHTS[..90].iter().map(|&w| u32::from(w)).sum();
+        assert!(lower > upper, "control: the bitmap's lower rows weigh more ({lower} against {upper})");
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("reach_exposure_surface_weights_the_lower_screen") else { return };
+        let stage = exposure_shader(0.4);
+        let StageSource::Wgsl(fs) = &stage.source else { panic!("wgsl") };
+        let meter = |alpha: &dyn Fn(u32) -> f32| crate::app::model_preview::next::games::halo3::camera_fx::meter_mini(gpu, fs, None, BLOOM_MINI_SIZE, alpha);
+        let bottom = meter(&|row| if row < 6 { 1.0 } else { 0.01 });
+        let top = meter(&|row| if row >= 5 { 1.0 } else { 0.01 });
+        println!("bottom bright {bottom}, top bright {top}");
+        assert!(bottom > top + 0.1, "the lower screen weighs more: bottom-bright {bottom} against top-bright {top}");
+    }
+
+    /// CAVE-SUN: Reach's exposure weights are Reach's own
+    /// `auto_exposure_weight` bitmap (green), rasterizer_globals default
+    /// bitmap 7, the one MCC Reach Sapien `sub_140B4FE10` binds. The
+    /// control: Halo 3's bitmap, which the stage used before, differs.
+    #[test]
+    fn reach_exposure_weights_are_reachs_own_bitmap() {
+        use blam_tags::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);
+        let globals = tags.join("globals/rasterizer_globals.rasterizer_globals");
+        let file = tags.join("shaders/default_bitmaps/bitmaps/auto_exposure_weight.bitmap");
+        if !file.exists() || !globals.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &file);
+            return;
+        }
+        let globals = blam_tags::TagFile::read(&globals).expect("rasterizer_globals reads");
+        let bound = globals.root().field_path("default bitmaps[7]/default bitmaps").and_then(|f| f.value()).map(|v| format!("{v:?}")).unwrap_or_default();
+        assert!(bound.contains("auto_exposure_weight"), "default bitmap 7 is the weight bitmap: {bound}");
+        let tag = blam_tags::TagFile::read(&file).expect("the bitmap reads");
+        let bitmap = blam_tags::bitmap::Bitmap::new(&tag).expect("a bitmap");
+        let image = bitmap.image(0).expect("one image");
+        assert_eq!((image.width(), image.height()), (18, 10));
+        let rgba = blam_tags::bitmap::decode::decode_to_rgba8(image.format().expect("a format"), 18, 10, image.pixel_bytes().expect("pixels"), bitmap.p8_palette())
+            .expect("decodes");
+        let green: Vec<u8> = rgba.chunks_exact(4).map(|p| p[1]).collect();
+        assert_eq!(green, REACH_EXPOSURE_WEIGHTS.to_vec());
+        assert_ne!(green, crate::app::model_preview::next::games::halo3::camera_fx::EXPOSURE_WEIGHTS.to_vec(), "control: Halo 3's weights differ");
+    }
+
     /// The game's order: prepass, single pass before albedo (4 before 5),
     /// the mask cleared before static lighting, transparents far to near,
     /// the composite last reading the accumulation and depth.
@@ -700,7 +868,7 @@ mod tests {
         let frame = reach_level_frame(ShaderId(3), Vec::new());
         assert_eq!(
             names(&frame),
-            ["z prepass", "single pass", "clear albedo first", "albedo", "shadow mask", "static lighting", "transparents", "composite"]
+            ["z prepass", "single pass", "single pass far", "clear albedo first", "albedo", "shadow mask", "static lighting", "transparents", "composite"]
         );
         let stage = |name: &str| frame.stages.iter().find(|stage| stage.name == name).unwrap();
         assert_eq!(stage("single pass").entry, SINGLE_PASS);
@@ -1052,18 +1220,22 @@ mod tests {
             with(4, DrawableTags::INSTANCE, Some((0, 1))),
             with(5, DrawableTags::OBJECT, None),
         ];
+        // As the walk lists it for Reach (`ReachInstanceOrder::arrange`): each
+        // cluster's instances, then its structure, then the rest; the
+        // control's set is the cull's own order (structure first).
+        let arranged = VisibleSet { instances: [2u32, 0, 4, 3, 1, 5].iter().map(|&i| (i, 1.0)).collect(), objects: Vec::new() };
         let vis = VisibleSet { instances: (0..6).map(|i| (i, 1.0)).collect(), objects: Vec::new() };
         let frame = reach_level_frame(ShaderId(3), Vec::new());
         let formats = TargetFormats::scene(&frame);
         let view = crate::app::model_preview::next::camera::FreeCamera::default().view([64, 64]);
         let lit = frame.stages.iter().find(|stage| stage.name == "static lighting").unwrap().clone();
-        let drawn = |stage: StageDesc| -> Vec<u32> {
-            let plan = plan_frame(&FrameDesc { stages: vec![stage], ..FrameDesc::default() }, &scene, &vis, &view, &formats);
+        let drawn = |stage: StageDesc, vis: &VisibleSet| -> Vec<u32> {
+            let plan = plan_frame(&FrameDesc { stages: vec![stage], ..FrameDesc::default() }, &scene, vis, &view, &formats);
             plan.stages[0].batches.iter().map(|batch| batch.instance).collect()
         };
-        let game = drawn(lit.clone());
+        let game = drawn(lit.clone(), &arranged);
         assert_eq!(game, [5, 2, 0, 4, 3, 1], "objects; cluster 3's card, then its ground; cluster 1's; the sky");
-        let control = drawn(StageDesc { order: DrawOrder::StateSorted, ..lit });
+        let control = drawn(StageDesc { order: DrawOrder::StateSorted, ..lit }, &vis);
         assert_eq!(control, [0, 1, 2, 3, 4, 5], "control: pipelines in the order first reached");
         let lit_order = |order: &[u32]| -> Vec<bool> { order.iter().filter(|&&i| i == ground || i == card).map(|&i| i == card).collect() };
         // Where the card's alpha clips, the ground keeps its own light.

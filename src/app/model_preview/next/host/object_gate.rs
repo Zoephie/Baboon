@@ -73,6 +73,11 @@ struct PanelHarness {
     time: f64,
     /// Where the viewport lay in the last pass, in points (= pixels).
     viewport: egui::Rect,
+    /// The texts the last pass painted inside the viewport.
+    texts: Vec<String>,
+    /// The textured meshes (images: the loading rings) the last pass
+    /// painted inside the viewport.
+    images: usize,
 }
 
 impl PanelHarness {
@@ -95,7 +100,7 @@ impl PanelHarness {
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let screen = GpuTexture { texture, view, format: FORMAT, size: [SCREEN[0], SCREEN[1], 1], mips: 1 };
-        Self { ctx, gpu, renderer, screen, time: 0.0, viewport: egui::Rect::NOTHING }
+        Self { ctx, gpu, renderer, screen, time: 0.0, viewport: egui::Rect::NOTHING, texts: Vec::new(), images: 0 }
     }
 
     /// One pass of the panel's viewport over `data`, painted as eframe
@@ -116,6 +121,20 @@ impl PanelHarness {
                 draw_model_viewport(ui, data, state, viewport_size());
             });
         });
+        let inside = self.viewport.expand(1.0);
+        self.texts = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if inside.contains_rect(clipped.shape.visual_bounding_rect()) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        self.images = output
+            .shapes
+            .iter()
+            .filter(|clipped| matches!(&clipped.shape, egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() && inside.intersects(mesh.calc_bounds())))
+            .count();
         let gpu = self.gpu;
         for (id, deltas) in &output.textures_delta.set {
             for delta in deltas {
@@ -241,7 +260,7 @@ fn say_as_the_panel(ctx: &egui::Context, state: &mut ModelPreviewState, data: &M
 /// The games whose object frames read render methods from the kit, so a
 /// view without the tab's kit draws them plainly.
 fn reads_the_kit(game: GameId) -> bool {
-    matches!(game, GameId::Halo3 | GameId::Halo3Odst | GameId::HaloReach | GameId::Halo4)
+    matches!(game, GameId::Halo3 | GameId::Halo3Odst | GameId::HaloReach | GameId::Halo4 | GameId::Halo2Amp)
 }
 
 /// The empty tag of the control: a preview of `game` with no part, its
@@ -396,4 +415,67 @@ fn each_game_draws_its_object_in_the_panel_under_wgpu() {
     }
     eprintln!("NOTE {drawn_games} games drawn in the panel under wgpu");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The object view's wait (POP-IN), as the level view's: until a frame of
+/// the model leaves nothing out, the viewport is the loading card (the
+/// object preview's rings, "Building the view…", the shader count once
+/// one is asked for, nothing about textures); once shown, no card, and the
+/// screen shows the view. A fresh host has built nothing, so the first
+/// drawing frame waits. The control: the card goes once the picture is
+/// shown (the same texts, read the same way, no longer hold the title).
+#[test]
+fn the_object_view_is_the_loading_card_until_its_picture_is_whole() {
+    use super::present::BUILDING_NOTE;
+    let Some(gpu) = device::gpu_for("the_object_view_is_the_loading_card_until_its_picture_is_whole") else {
+        return;
+    };
+    let Some((game, model, source)) = OBJECTS.iter().find_map(|(game, model)| Some((*game, *model, kit_source(*game)?))) else {
+        eprintln!("the_object_view_is_the_loading_card_until_its_picture_is_whole: no kit");
+        return;
+    };
+    let shot = Shot { model: model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some("biped".to_owned()) };
+    let loaded = shot_frame(&source, &shot, &ShotOptions::new(game));
+    let (data, mut state) = (loaded.data, loaded.state);
+    state.game_shaders = true;
+    state.render_mode = ModelRenderMode::Textured;
+    let mut harness = PanelHarness::new(gpu);
+    egui_extras::install_image_loaders(&harness.ctx);
+    say_as_the_panel(&harness.ctx, &mut state, &data, &source, game);
+    let started = Instant::now();
+    let (mut previous, mut cards, mut counted, mut after) = (ObjectViewReport::default(), 0, false, 0);
+    loop {
+        harness.pass(&data, &mut state);
+        let report = harness.report().unwrap_or_default();
+        let card = harness.texts.iter().any(|text| text == BUILDING_NOTE);
+        // The card a pass paints reads the frame before's report.
+        if previous.drawing && !previous.shown {
+            cards += 1;
+            assert!(card, "{game:?}: waiting, the viewport is the card (said {:?})", harness.texts);
+            assert!(harness.images >= 2, "{game:?}: waiting, the rings draw ({} images)", harness.images);
+            assert!(harness.texts.iter().all(|text| !text.to_lowercase().contains("texture")), "{game:?}: no textures count (said {:?})", harness.texts);
+            counted |= harness.texts.iter().any(|text| text.starts_with("Shaders ") && text.contains(" / "));
+        }
+        if previous.drawing && previous.shown {
+            assert!(!card, "{game:?}: shown, no card (said {:?})", harness.texts);
+            after += 1;
+            if after >= 2 {
+                break;
+            }
+        }
+        previous = report;
+        assert!(started.elapsed() < SETTLE, "{game:?}: the view was never shown: {previous:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    eprintln!("NOTE {game:?} {model}: {cards} passes showed the card; a shader count said: {counted}");
+    assert!(cards >= 1, "{game:?}: a fresh host's first drawing frame waits, so a card was shown");
+    // Its first card reads a frame that had asked for its shaders: from the
+    // second card on, the count is there.
+    if cards >= 2 {
+        assert!(counted, "{game:?}: a waiting card said its shader count");
+    }
+    let (pixels, size) = harness.view_pixels().expect("the view's targets");
+    let screen = read_back_rgba8(gpu, &harness.screen);
+    let shown = screen_shows_view(&screen, &pixels, size, harness.viewport.min);
+    assert!(shown >= 0.99, "{game:?}: shown, the screen shows the view ({:.2}%)", 100.0 * shown);
 }

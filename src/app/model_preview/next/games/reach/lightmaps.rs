@@ -35,8 +35,12 @@ pub enum ReachLighting {
 /// order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LightingPolicy {
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     VertexColor,
     SingleProbe,
+    #[allow(dead_code)]
     PrtAmbient,
 }
 
@@ -44,6 +48,7 @@ impl LightingPolicy {
     /// The option at `index`; an index past the list is the single probe,
     /// the policy every kit mesh computes to (digest: "Policy is 0 on every
     /// mesh: compute").
+    #[cfg(test)]
     pub fn from_index(index: usize) -> Self {
         match index {
             0 => Self::VertexColor,
@@ -84,6 +89,7 @@ pub fn per_pixel_compress_constant(scalar: f32) -> [f32; 4] {
 
 /// `per_vertex_lighting_offset` for a cluster or instance: the first raw
 /// vertex of its probes in x, the BSP's `vertex buffer hdr scale` in y.
+#[cfg(test)]
 pub fn per_vertex_lighting_offset(first_vertex: u32, hdr_scale: f32) -> [f32; 4] {
     [first_vertex as f32, hdr_scale, 0.0, 0.0]
 }
@@ -98,6 +104,7 @@ pub fn per_vertex_lighting_offset_signed(x: f32, hdr_scale: f32) -> [f32; 4] {
 /// `converted lightprobe[]` as `per_vertex_lightprobe_buffer` holds it: 6
 /// bytes a probe, packed tight, `ceil(1.5 · N)` dwords (1-reach-level.md
 /// section 3.4; probe `i` at bytes `6i..6i + 6`, as [`fetch_probe`] reads it).
+#[cfg(test)]
 pub fn pack_per_vertex_probes(probes: &[[u8; 6]]) -> Vec<u32> {
     let mut bytes: Vec<u8> = probes.iter().flatten().copied().collect();
     bytes.resize(bytes.len().div_ceil(4) * 4, 0);
@@ -106,6 +113,7 @@ pub fn pack_per_vertex_probes(probes: &[[u8; 6]]) -> Vec<u32> {
 
 /// `fetch_stream` on the CPU (kit `lightmap_sampling.fx`, DX11 path): probe
 /// `index`'s two vectors, as bytes (`vmf_light0`, `vmf_light1` with zw zero).
+#[cfg(test)]
 pub fn fetch_probe(buffer: &[u32], index: usize) -> Option<([u8; 4], [u8; 4])> {
     let unpack = |word: u32| word.to_le_bytes();
     // `UnpackUByte4(x).wzyx`: the bytes high to low.
@@ -128,6 +136,7 @@ pub fn fetch_probe(buffer: &[u32], index: usize) -> Option<([u8; 4], [u8; 4])> {
 /// intensity array's three texels (RGBA in 0..1), `direction` the direction
 /// map's (x the bandwidth, y the visibility mask: the shader reads `.xyxy`),
 /// `scalar` the compression scalar.
+#[cfg(test)]
 pub fn decompress_vmf(layers: [[f32; 4]; 3], direction: [f32; 2], scalar: f32) -> [[f32; 4]; 4] {
     let [t0, t1, t2] = layers;
     let raw = [t0[3] * 2.0 - 1.0, t1[3] * 2.0 - 1.0, t2[3] * 2.0 - 1.0];

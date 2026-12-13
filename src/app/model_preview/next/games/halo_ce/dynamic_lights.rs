@@ -367,7 +367,7 @@ pub(in crate::app::model_preview) struct CeLightReceiverMaterial {
 
 impl CeLightReceiverMaterial {
     fn new(linked: Arc<CeLinkedPass>, look: &CeEnvironmentLook, light: Arc<CeDynamicLight>, attenuation: Option<&Arc<Image>>) -> Self {
-        let border = SamplerState { address: [wgpu::AddressMode::ClampToBorder; 3], filter: Filter::Bilinear, anisotropy: 1, border: Some([0.0; 4]) };
+        let border = SamplerState { address: [wgpu::AddressMode::ClampToBorder; 3], filter: Filter::Bilinear, anisotropy: 1, border: Some([0.0; 4]), lod: [None; 2] };
         let units = vec![
             texture_or(look.bump.as_ref(), wrap(Filter::Trilinear, 1), [128, 128, 255, 255]),
             match &light.look.gel {

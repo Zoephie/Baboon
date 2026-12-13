@@ -157,11 +157,15 @@ pub(in crate::app::model_preview) fn view_exposure_scale(look: &ParticleLook, [e
 #[derive(Debug, Clone)]
 pub struct SystemQuads {
     pub system: usize,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub distance: f32,
     pub(in crate::app::model_preview) corners: Vec<ParticleCorner>,
 }
 
 impl SystemQuads {
+    #[cfg(test)]
     pub fn corner_count(&self) -> usize {
         self.corners.len()
     }
@@ -229,6 +233,8 @@ pub struct ParticleSet {
     /// Halo 2's particle fog for the view (c12..c15), which every look's
     /// alpha takes on the card; none draws them unfogged.
     pub h2_fog: Option<super::shader::H2ParticleFog>,
+    /// Which systems draw, by index ([`Self::set_shown`]); empty draws all.
+    shown: Vec<bool>,
     time: f32,
 }
 
@@ -319,8 +325,42 @@ impl ParticleSet {
             exposure: None,
             reach_fog: None,
             h2_fog: None,
+            shown: Vec::new(),
             time: 0.0,
         }
+    }
+
+    /// Which systems draw, by index (an object's `FeatureShown` list for
+    /// `particles`): a system on a marker of a permutation the object does
+    /// not show still runs but draws nothing, as the GL preview's
+    /// `draw_system` skipped it (`object_get_markers_by_string_id` finds only
+    /// the shown permutations' markers). Empty, or short, draws the rest.
+    pub(in crate::app::model_preview) fn set_shown(&mut self, shown: &[bool]) {
+        if self.shown != shown {
+            self.shown = shown.to_vec();
+        }
+    }
+
+    /// Whether system `index` draws ([`Self::set_shown`]).
+    pub(in crate::app::model_preview) fn drawn(&self, index: usize) -> bool {
+        self.shown.get(index).copied().unwrap_or(true)
+    }
+
+    /// Each owner's function values as `frame` has them, for the systems'
+    /// next advance: what a play (an event function pulsed by the panel's
+    /// Effects card) or a slider sets reaches the field only through these,
+    /// so every bake takes them (a set's values taken once when it was
+    /// built hold the object at rest).
+    pub(in crate::app::model_preview) fn take_values(&mut self, frame: &crate::app::model_preview::frame::ModelGpuFrame) {
+        let mut values = HashMap::new();
+        for system in &self.systems {
+            if !values.contains_key(&system.object)
+                && let Some(of) = frame.function_values_of_object(system.object)
+            {
+                values.insert(system.object, of.clone());
+            }
+        }
+        self.values = values;
     }
 
     pub(in crate::app::model_preview) fn systems(&self) -> &[Arc<ParticleSystem>] {
@@ -341,6 +381,7 @@ impl ParticleSet {
     /// Whether system `index` draws through a material of its own (Halo 4's
     /// particle materials), which this renderer's quads do not.
     /// The `index`-th system.
+    #[cfg(test)]
     pub(in crate::app::model_preview) fn system(&self, index: usize) -> &ParticleSystem {
         &self.systems[index]
     }
@@ -351,10 +392,6 @@ impl ParticleSet {
 
     pub fn len(&self) -> usize {
         self.systems.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.systems.is_empty()
     }
 
     /// The time it was last run to.
@@ -515,7 +552,7 @@ impl ParticleSet {
         let bones = self.bones.as_deref().map(Vec::as_slice);
         let mut out = Vec::with_capacity(self.systems.len());
         for (index, system) in self.systems.iter().enumerate() {
-            if system.look.material.is_some() {
+            if system.look.material.is_some() || !self.shown.get(index).copied().unwrap_or(true) {
                 out.push(SystemQuads { system: index, distance: 0.0, corners: Vec::new() });
                 continue;
             }
@@ -571,7 +608,7 @@ impl ParticleSet {
     /// owner's values, the pose, the view, the time and the onset), in the
     /// systems' space (the caller carries `to_world` out by `transform`).
     pub(in crate::app::model_preview) fn live_emitters(&mut self, index: usize, view: &ViewFrame) -> Vec<crate::app::model_preview::particles::LiveEmitter> {
-        let Some(system) = self.systems.get(index) else { return Vec::new() };
+        let Some(system) = self.systems.get(index).filter(|_| self.drawn(index)) else { return Vec::new() };
         let local = self.local_view(view);
         let values = self.values.get(&system.object);
         let onset = self.onsets.of(system.object, system.scale_name(), values, self.time);
@@ -610,9 +647,10 @@ pub const MCC_EFFECTS_SETTING: u8 = 2;
 /// (`performance_throttles_apply_video_settings_mcc` `0x1800D862C`, field
 /// +12) and Reach MCC (`sub_18003AEF8`, +12) multiply it by 0.5, 1 or 3 for
 /// setting 0, 1 or 2 and keep it in [0, 8]: the tags' 1 is 3, so particle
-/// LOD distances reach 3 times as far. ODST and Halo 4: as the tag holds it
-/// (their MCC game DLLs are not on hand; Halo 4's tag_test copies the
-/// throttle unchanged, `sub_1408883E0`).
+/// LOD distances reach 3 times as far. ODST, Halo 4 and Halo 2 Anniversary
+/// multiplayer: as the tag holds it (their MCC game DLLs are not on hand;
+/// Halo 4's tag_test copies the throttle unchanged, `sub_1408883E0`, and
+/// H2AMP's MCC Sapien the same way, `sub_140C098A0`).
 pub fn mcc_effect_lod_distance_scale(game: crate::core::game::GameId, tag: f32) -> f32 {
     use crate::core::game::GameId;
     match game {
@@ -737,6 +775,8 @@ mod tests {
         assert_eq!(mcc_effect_lod_distance_scale(GameId::HaloReach, 4.0), 8.0);
         assert_eq!(mcc_effect_lod_distance_scale(GameId::Halo3, 0.0), 0.0);
         assert_eq!(mcc_effect_lod_distance_scale(GameId::Halo4, 0.5), 0.5, "control: Halo 4 unscaled");
+        // H2AMP's throttle copy (MCC Sapien `sub_140C098A0`) is Halo 4's.
+        assert_eq!(mcc_effect_lod_distance_scale(GameId::Halo2Amp, 0.5), 0.5, "H2AMP unscaled");
         assert_eq!(mcc_effect_lod_distance_scale(GameId::Halo3Odst, 1.0), 1.0, "control: ODST unscaled");
     }
 
@@ -749,7 +789,7 @@ mod tests {
     /// Reach look keep theirs.
     #[test]
     fn halo3_particles_stand_at_the_views_exposure() {
-        use crate::app::model_preview::gen3::pipeline::H3_RENDER_EXPOSURE;
+        use crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE;
         let look = |blend: Gen3Blend, exposed: bool, later: bool| ParticleLook {
             exposed,
             later_look: later,
@@ -868,7 +908,7 @@ mod tests {
     /// control: a probe of zeros packs to zeros, not to these.
     #[test]
     fn default_lighting_is_the_preview_probe_packed() {
-        use crate::app::model_preview::gen3::pipeline::DEFAULT_PROBE;
+        use crate::app::model_preview::gen3::probe::DEFAULT_PROBE;
         let engine = blam_sim::geometry::geometry_sampling::DEFAULT_LIGHTPROBE;
         assert_eq!(engine, DEFAULT_PROBE, "the engine's default probe is the GL preview's");
         let lighting = default_probe_lighting();

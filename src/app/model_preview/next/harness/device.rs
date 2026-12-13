@@ -37,6 +37,11 @@ pub fn gpu() -> Option<&'static Gpu> {
 /// The shared device for test `name`, or `None` after printing that it
 /// skipped.
 pub fn gpu_for(name: &str) -> Option<&'static Gpu> {
+    // GL-P2's toggle: `BABOON_P2_OLD_TEXTURE_WAIT` gives this test's thread
+    // POP-IN's old texture wait (`executor::OLD_TEXTURE_WAIT`).
+    if std::env::var_os("BABOON_P2_OLD_TEXTURE_WAIT").is_some() {
+        crate::app::model_preview::next::stages::executor::OLD_TEXTURE_WAIT.set(true);
+    }
     let gpu = gpu();
     if gpu.is_none() {
         eprintln!("{name}: skipped, no adapter");

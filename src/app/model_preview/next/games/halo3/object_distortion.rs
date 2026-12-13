@@ -29,6 +29,7 @@
 //!   distortion is bent here and not in the GL (the GL applies before
 //!   `shield_impact`). Both on at once is the only case that differs.
 
+#[cfg(test)]
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::next::effects::distortion::{DistortionResolution, DistortionTargets, apply_shader, apply_stages, distortion_stage, distortion_target};
 use crate::app::model_preview::next::gpu::targets::HDR_FORMAT;
@@ -41,6 +42,7 @@ const COPY_NAME: &str = "distortion scene copy";
 /// particle systems bends the scene. The frame must draw its sprites too
 /// (`draws_object_sprites`, Game Shaders on), which the featured frame's
 /// particles feature already says.
+#[cfg(test)]
 pub(in crate::app::model_preview) fn halo3_object_distorts(frame: &ModelGpuFrame) -> bool {
     frame.preview.particles.iter().any(|system| system.look.shader.distortion.is_some())
 }
@@ -209,9 +211,8 @@ mod gate {
     use crate::app::model_preview::next::camera::View;
     use crate::app::model_preview::next::effects::layer::EffectsLayer;
     use crate::app::model_preview::next::effects::material::distorts;
-    use crate::app::model_preview::next::harness::gl_oracle::gl_pixels;
+    use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
     use crate::core::game::GameId;
-    use crate::core::source::TagSource;
 
     fn nothing(_: &ModelGpuFrame) -> Vec<String> {
         Vec::new()
@@ -258,15 +259,14 @@ mod gate {
         })
     }
 
-    /// The GL picture without the distortion: the same shot with
-    /// `apply_distortions` left out (`ShotOptions::skip_distortion_apply`,
-    /// which sets `SKIP_DISTORTION_APPLY` for the paint; the shimmer draws
-    /// nothing else). The option keys it as its own GL oracle case, so it is
-    /// recorded and loaded as the shot with the distortion is.
-    fn gl_without_the_distortion(source: &TagSource, shot: &Shot, options: &ShotOptions) -> Option<Vec<u8>> {
+    /// The golden without the distortion: our picture with the particles
+    /// but not the distortion stage, filed as the same shot with
+    /// `ShotOptions::skip_distortion_apply` set (the case the GL oracle took
+    /// without `apply_distortions`), so it is its own case.
+    fn gl_without_the_distortion(shot: &Shot, options: &ShotOptions, without: &[u8]) -> Option<Vec<u8>> {
         let mut unapplied = options.clone();
         unapplied.skip_distortion_apply = true;
-        Some(gl_pixels(source, shot, &unapplied))
+        Some(golden_pixels("halo3_object_distortion_off", shot, &unapplied, without))
     }
 
     #[test]

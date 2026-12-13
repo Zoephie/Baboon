@@ -4,12 +4,9 @@
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::common::image::ImageTexels;
 use super::effects::light_volumes::Gen3VolumeDefinition;
-use super::shaders::{Gen3Clock, Gen3Pass, RenderMethodDialect};
+use super::shaders::{Gen3Clock, RenderMethodDialect};
 use blam_tags::TagStruct;
 use blam_tags::bitmap::{BitmapCurve, BitmapFormat};
-
-/// Rewrites an active camo pass as the preview draws it.
-pub(crate) type CamoPass = fn(&Gen3Pass) -> Result<Gen3Pass, String>;
 
 /// One game's gen3 choices, flag by flag.
 #[derive(Debug, Clone, Copy)]
@@ -29,10 +26,6 @@ pub(crate) struct Gen3Rules {
     pub(crate) single_pass_entries: bool,
     /// Whether an opaque material compiles its `shadow_generate` pass.
     pub(crate) shadow_generate: bool,
-    /// The active camo pass as the preview draws it, where the game's writes
-    /// back what it samples (Reach's), which the preview's copy holds
-    /// encoded. `None` keeps the pass as compiled.
-    pub(crate) camo_pass: Option<CamoPass>,
     /// Whether each pass binds the material's environment maps as Reach's do.
     pub(crate) environment_maps: bool,
     /// How a bitmap's format and curve upload, where the game has its own
@@ -79,7 +72,6 @@ impl Gen3Rules {
         screen_clock: Gen3Clock::IndexShift,
         single_pass_entries: false,
         shadow_generate: false,
-        camo_pass: None,
         environment_maps: false,
         texels: None,
         luminance_as_red: false,

@@ -167,7 +167,7 @@ struct CompiledPasses {
 }
 
 /// The method's definition read, and each entry point it draws through
-/// compiled for its options.
+/// compiled for its options: their wgpu reflections (GL removal P4).
 fn compile_passes(
     reader: &TagReader,
     method: &RenderMethod,
@@ -242,17 +242,6 @@ fn compile_passes(
         .any(|entry| entry == "active_camo"))
     .then(|| pass("active_camo", false))
     .transpose()?;
-    // An untranslated pass has no text to rewrite (LOAD-PERF E3).
-    let camo = match rules.camo_pass {
-        Some(_) if reflection => camo,
-        Some(camo_pass) => camo.and_then(|pass| {
-            camo_pass(&pass)
-                .map_err(|error| reader.note(format!("active camo not drawn: {error}")))
-                .ok()
-                .map(Arc::new)
-        }),
-        None => camo,
-    };
     let shadow_generate = (rules.shadow_generate && opaque && has("shadow_generate"))
         .then(|| pass("shadow_generate", false))
         .transpose()?;
@@ -430,6 +419,18 @@ fn bind_pass_textures(
         {
             continue;
         }
+        // Reach's samplers' LOD bias for every texture of the method, its
+        // own bitmaps, its options' and its externs alike: the bake gives
+        // each postprocess texture a mode (Reach tool 0x1411623C0) and the
+        // submit sets it before binding the bitmap or the extern
+        // (haloreach.dll 0x1802637F4).
+        if reader.rules().gen3.dialect == RenderMethodDialect::Reach
+            && let Some(name) = uniform.strip_prefix("UserParameterTexture_")
+        {
+            let bound = parameter_bitmap(values, uniform).map(|(path, _, _)| path).unwrap_or_default();
+            let bias = reach_lod_bias(reader, values.method, name, &bound);
+            super::super::shaders::keep_lod_bias(&mut material.values, uniform, bias);
+        }
         let animated = material.animations.iter().any(|animation| {
             animation.writes == Gen3Animated::Frame && animation.uniform == *uniform
         });
@@ -452,6 +453,8 @@ fn parameter_texture(
     animated: bool,
 ) -> Option<Gen3Texture> {
     let (path, index, sampler) = parameter_bitmap(values, uniform)?;
+    // The stored filter mode as this game's renderer samples it.
+    let sampler = sampler.map(|sampler| sampler.sampled_by(reader.source.game()));
     let kind = match kind {
         TextureKind::Cube => SamplerKind::Cube,
         TextureKind::Volume => SamplerKind::Volume,
@@ -477,7 +480,35 @@ fn parameter_texture(
         mips,
         sampler,
         frames,
+        lod_bias: crate::app::model_preview::common::image::LodBias::NONE,
     })
+}
+
+/// Reach's LOD bias mode for parameter `name`'s texture bound to `bitmap`:
+/// the material bake (Reach tool 0x1411623C0) packs the parameter's
+/// `bitmap sharpen mode` when it names a bitmap of its own and sets flag
+/// 0x20, else 10 (bias −0.5); the submit (haloreach.dll 0x1802637F4) moves
+/// a self-illum bitmap's (usage 5) by the window height
+/// ([`LodBias::at`](crate::app::model_preview::common::image::LodBias::at)).
+pub(in crate::app::model_preview) fn reach_lod_bias(reader: &TagReader, method: &RenderMethod, name: &str, bitmap: &str) -> crate::app::model_preview::common::image::LodBias {
+    let own = method.parameters.iter().find(|parameter| parameter.parameter_name == name && !parameter.bitmap_path.is_empty());
+    reach_lod_bias_with(reader, own.map(|parameter| (parameter.bitmap_flags, parameter.bitmap_sharpen_mode)), bitmap)
+}
+
+/// [`reach_lod_bias`] from the parameter's own `(bitmap flags, bitmap
+/// sharpen mode)` when it names a bitmap of its own.
+pub(in crate::app::model_preview) fn reach_lod_bias_with(reader: &TagReader, own: Option<(i16, i16)>, bitmap: &str) -> crate::app::model_preview::common::image::LodBias {
+    const SHARPEN: i16 = 0x20;
+    let mode = match own {
+        Some((flags, sharpen)) if flags & SHARPEN != 0 => (sharpen & 0xF) as u8,
+        _ => 10,
+    };
+    let by_height = reader
+        .load(bitmap, "bitmap", *b"bitm")
+        .ok()
+        .and_then(|tag| tag.root().read_enum_name("Usage"))
+        .is_some_and(|usage| usage.eq_ignore_ascii_case("self-illum map"));
+    crate::app::model_preview::common::image::LodBias { mode, by_height }
 }
 
 /// The bitmap (path, image, the sampler its parameter bakes) a user texture
@@ -494,6 +525,7 @@ fn parameter_bitmap(values: &Values<'_>, uniform: &str) -> Option<(String, i16, 
             Some(Sampler {
                 address: [binding.address_mode_x, binding.address_mode_y],
                 filter: binding.filter_mode,
+                mips: [None; 2],
             }),
         )),
         Some(ParameterSource::Extern(extern_source)) => {
@@ -526,11 +558,13 @@ pub(in crate::app::model_preview) fn parameter_bitmaps(
     let values = Values {
         resolved: Some(&resolved),
         method,
-        sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer::Normal,
+        sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer::Normal,
     };
     uniforms
         .iter()
-        .filter_map(|uniform| parameter_bitmap(&values, uniform).map(|(path, index, sampler)| (uniform.clone(), path, index, sampler)))
+        .filter_map(|uniform| {
+            parameter_bitmap(&values, uniform).map(|(path, index, sampler)| (uniform.clone(), path, index, sampler.map(|sampler| sampler.sampled_by(reader.source.game()))))
+        })
         .collect()
 }
 
@@ -592,7 +626,7 @@ pub(in crate::app::model_preview) fn parameter_textures(
     let values = Values {
         resolved: Some(&resolved),
         method,
-        sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer::Normal,
+        sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer::Normal,
     };
     uniforms
         .iter()
@@ -620,5 +654,34 @@ mod tests {
         assert!(!takes_shield_impact(Gen3Blend::Opaque, true, true));
         assert!(!takes_shield_impact(Gen3Blend::AlphaBlend, false, false));
         assert!(takes_shield_impact(Gen3Blend::Opaque, false, false));
+    }
+}
+
+#[cfg(test)]
+mod reach_lod_bias_tests {
+    use super::*;
+
+    /// With the Reach kit: the headset's `base_map` sets flag 0x20 with a
+    /// sharpen mode of 12, so its texture samples at −1. The controls: a
+    /// parameter of the shader without the flag, and one the shader does not
+    /// name (the option's default bitmap), take the bake's mode 10 (−0.5).
+    #[test]
+    fn reach_textures_take_mode_10_unless_the_shader_sharpens_them() {
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(crate::core::game::GameId::HaloReach) else { return };
+        let reader = TagReader::new(&source);
+        let path = "objects\\cinematics\\headset\\shaders\\headset";
+        let tag = reader.load(path, "shader", *b"rmsh").expect("the headset shader reads");
+        let method = RenderMethod::from_tag(&tag).expect("a render method");
+        let sharpened = method.parameters.iter().find(|p| p.parameter_name == "base_map").expect("base_map");
+        assert!(sharpened.bitmap_flags & 0x20 != 0, "base_map sets the sharpen flag");
+        let base = reach_lod_bias(&reader, &method, "base_map", &sharpened.bitmap_path);
+        assert_eq!((base.mode, base.at(1080)), (12, -1.0), "the shader's own sharpen mode");
+        let plain = method.parameters.iter().find(|p| p.bitmap_flags & 0x20 == 0 && !p.bitmap_path.is_empty());
+        if let Some(plain) = plain {
+            let bias = reach_lod_bias(&reader, &method, &plain.parameter_name, &plain.bitmap_path);
+            assert_eq!(bias.mode, 10, "control: {} without the flag", plain.parameter_name);
+        }
+        let unnamed = reach_lod_bias(&reader, &method, "no_such_parameter", "shaders\\default_bitmaps\\bitmaps\\default_diff");
+        assert_eq!((unnamed.mode, unnamed.at(720)), (10, -0.5), "control: the option's default bitmap");
     }
 }

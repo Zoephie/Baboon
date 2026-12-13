@@ -20,10 +20,10 @@ use crate::app::model_preview::common::camera::{PERSPECTIVE_FOV_Y, preview_cente
 use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::functions::FunctionValues;
-use crate::app::model_preview::gen3::pipeline::gen3_lighting_constants;
+use crate::app::model_preview::gen3::probe::gen3_lighting_constants;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
-use crate::app::model_preview::next::harness::gl_oracle::gl_pixels;
+use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
 use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -36,7 +36,7 @@ use crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::{Scene, VisibleSet};
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{FrameDesc, FrameStats, run_frame};
-use crate::app::model_preview::renderer::particle_ground;
+use crate::app::model_preview::common::grid::particle_ground;
 use crate::core::game::GameId;
 
 /// The share of drawn pixels that must match.
@@ -131,7 +131,6 @@ fn compare_object(gpu: &Gpu, source: &crate::core::source::TagSource, model: &st
     let fit = 1.1 * radius / (PERSPECTIVE_FOV_Y * 0.5).tan();
     options.scale = Some(fit / EYE_DISTANCE);
     options.focus = Some([0.0, 0.0, 2.0]);
-    let gl = gl_pixels(source, &shot, &options);
     let loaded = shot_frame(source, &shot, &options);
     let frame = &loaded.frame;
     if frame.preview.particles.is_empty() {
@@ -170,6 +169,7 @@ fn compare_object(gpu: &Gpu, source: &crate::core::source::TagSource, model: &st
     let triangles = layer.counts.triangles;
     visible.instances.extend(layer.instances());
     let (ours, stats) = draw_scene(gpu, &mut caches, &desc, &scene, &visible, &view);
+    let gl = golden_pixels("halo3_effect_particles", &shot, &options, &ours);
     let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
     let (union, matched) = drawn_match(&gl, &ours, background);
     // The control: the same moment from a camera turned 0.3 radians (the

@@ -202,6 +202,7 @@ pub fn back_to_front_split(view: &View, keys: &[SortKey], centroids: &[[f32; 3]]
 
 /// The order to draw elements at `depths` (distance ahead of the eye) in:
 /// near to far, ties in the order given.
+#[cfg(test)]
 pub fn front_to_back(depths: &[f32]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..depths.len()).collect();
     order.sort_by(|&a, &b| depths[a].total_cmp(&depths[b]));

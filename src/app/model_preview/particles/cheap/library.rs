@@ -127,12 +127,9 @@ impl CheapRenderTexture {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        #[cfg(feature = "wgpu-preview")]
         let blocks = crate::app::model_preview::gen3::materials::stored_blocks_of(&reader.source, path, &tag, 0, crate::app::model_preview::common::image::ImageTexels::Linear)
             .filter(|blocks| blocks.array.is_some())
             .map(std::sync::Arc::new);
-        #[cfg(not(feature = "wgpu-preview"))]
-        let blocks = None;
         Some(Self {
             width: width as usize,
             height: height as usize,

@@ -38,3 +38,12 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
     textures: true,
     ..GameRules::DEFAULT
 };
+
+/// Halo 2 Anniversary multiplayer's load rules: Halo 4's (its engine), but
+/// its effect postprocess bakes an event's duration that can be 0 to a tick,
+/// as Halo 3's does (halo2a_tag_test `sub_1403ABE40`, read for the
+/// low-severity audit, 41ee870c), where Halo 4's `fix_events` is empty.
+pub(in crate::app::model_preview) const H2AMP_RULES: GameRules = GameRules {
+    particles: ParticleRules { bakes_event_durations: true, ..RULES.particles },
+    ..RULES
+};

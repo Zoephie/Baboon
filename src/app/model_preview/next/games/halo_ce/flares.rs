@@ -97,7 +97,11 @@ use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::decode_image;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::effects::flare_occlusion::{OcclusionPatch, flare_taps, flare_taps_wgsl, project};
+use crate::app::model_preview::next::effects::flare_occlusion::flare_taps_wgsl;
+#[cfg(test)]
+use crate::app::model_preview::next::effects::flare_occlusion::{OcclusionPatch, project};
+#[cfg(test)]
+use crate::app::model_preview::next::effects::flare_occlusion::flare_taps;
 use crate::app::model_preview::next::games::reach::screen_fog::screen_quad_layout;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
@@ -119,6 +123,7 @@ pub const FLARE_TAGS: DrawableTags = DrawableTags::FLARE;
 /// The pick kind of flare instances.
 pub const FLARE_PICK_KIND: u8 = 11;
 /// Taps a side of the occlusion square.
+#[cfg(test)]
 pub const OCCLUSION_TAPS: u32 = 8;
 
 fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -194,6 +199,9 @@ pub struct CeFlareReflection {
 /// A `lens_flare` tag as the draw reads it.
 #[derive(Debug, Clone)]
 pub struct CeFlareTag {
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub path: String,
     /// +8, +12: the runtime cosines.
     pub cos_falloff: f32,
@@ -524,6 +532,7 @@ pub fn occlusion_square(tag: &CeFlareTag, source: &FlareSource, camera: &FlareCa
 /// reference): the square's 8 × 8 taps against `depth_at` (a texel of a
 /// `view.size` target), half extents at least a pixel, passed over every
 /// tap (`0x862CB0`'s unclipped count, module doc); `None` behind the eye.
+#[cfg(test)]
 pub fn ce_occlusion_share(tag: &CeFlareTag, source: &FlareSource, view: &View, depth_at: impl Fn([i32; 2]) -> f32) -> Option<f32> {
     let (centre, r) = occlusion_square(tag, source, &FlareCamera::of(view));
     let w = view.clip(centre)[3];

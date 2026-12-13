@@ -36,9 +36,12 @@
 //! initial weapons (`unit_add_initial_weapons`) are not created (the
 //! warthog turret's gun has no model).
 //!
+//! - Halo 3 and ODST: its type's chocolate mountain minimum
+//!   ([`Halo3ObjectLight::constants_at`]).
+//!
 //! Not done (named): corpse and stored poses, device animations (the
-//! values are kept in [`DeviceRest`]), the change-colour random pick, the
-//! chocolate-mountain scale, a weapon's `initially at rest` lift.
+//! values are kept in [`DeviceRest`]), the change-colour random pick, a
+//! weapon's `initially at rest` lift.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -252,6 +255,21 @@ pub struct Halo3ObjectDefinition {
     /// another game, and for a tag with no such block), which
     /// [`Halo3LevelObjects::function_at_rest`] evaluates.
     pub functions: Option<std::sync::Arc<ObjectFunctions>>,
+    /// Whether a `cloth` hangs from it (a widget or an attachment of that
+    /// type): its placements get the cloth's mesh of their own
+    /// ([`halo3_place_object_meshes_except`], `effects::cloth`).
+    pub cloth: bool,
+    /// A Halo 3 / ODST crate storing no bounding radius: its model's physics
+    /// model, for the physics bounding sphere ([`crate_physics_spheres`]).
+    pub crate_physics: Option<std::sync::Arc<CratePhysics>>,
+}
+
+/// A crate's physics model and its model's first variant's regions (the
+/// permutation sort's records, `0x140A7AE40`), by region name.
+#[derive(Debug, Clone, Default)]
+pub struct CratePhysics {
+    pub model: blam_sim::physics::havok_broadphase_halo3::PhysicsModel,
+    pub first_variant: Vec<(String, Option<Vec<blam_sim::physics::havok_broadphase_halo3::VariantPermutation>>)>,
 }
 
 impl Halo3ObjectDefinition {
@@ -331,6 +349,9 @@ pub struct Halo3ObjectModel {
     /// The render model's path.
     pub render_model: String,
     /// The model's `lod_render_model`.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub lod_render_model: Option<String>,
     /// Each region's name and its permutations' names, in render-model order.
     pub regions: Vec<(String, Vec<String>)>,
@@ -459,6 +480,7 @@ impl Tables {
     /// The tables of a level already built: its definitions and models
     /// keep their indices (the first of a tag listed twice answers, as the
     /// first read did), and only a tag it lacks is read.
+    #[cfg(test)]
     fn seeded(seed: &Halo3LevelObjects) -> Self {
         let mut by_definition = HashMap::new();
         for (index, definition) in seed.definitions.iter().enumerate() {
@@ -505,17 +527,29 @@ impl Tables {
         // Reach's and Halo 4's loaders fill a radius <= 0 (and the offset) from
         // the model's runtime sphere (`object_postprocess`, Reach X 0x82CADB08,
         // M 0x140D88C20).
-        let (offset, bounding_radius) = if matches!(p.game(), blam_tags::game::GameId::HaloReach | blam_tags::game::GameId::Halo4) {
+        let stored_radius = object.read_real("bounding radius").unwrap_or(0.0);
+        let (offset, bounding_radius) = if matches!(p.game(), blam_tags::game::GameId::HaloReach | blam_tags::game::GameId::Halo4 | blam_tags::game::GameId::Halo2Amp) {
             blam_sim::objects::object_definitions_reach::object_postprocess_bounding_sphere(p, &object)
         } else {
-            (object.read_point3d("bounding offset"), object.read_real("bounding radius").unwrap_or(0.0))
+            // Halo 3's object postprocess (H3 MCC Sapien `0x1409AB180`): a
+            // radius <= 0 takes the model's `model object data[0]` (radius,
+            // and the offset through the render model's node-0 inverse);
+            // kit crates such as riverworld's antennae mast store 0, which
+            // left them a zero sphere and so no lightmap shadow (H3-TOWERSHADOW).
+            let stored = (object.read_point3d("bounding offset"), object.read_real("bounding radius").unwrap_or(0.0));
+            let filled = if stored.1 <= 0.0 && matches!(p.game(), blam_tags::game::GameId::Halo3 | blam_tags::game::GameId::Halo3Odst) {
+                blam_sim::scenario::scenario_zone_state::halo3_model_object_bounds(p, &object).unwrap_or(stored)
+            } else {
+                stored
+            };
+            (filled.0, filled.1.max(0.0))
         };
         let mut out = Halo3ObjectDefinition {
             tag: r.clone(),
             bounding_radius,
             bounding_offset: offset.to_array(),
             default_variant: object.read_string_id("default model variant").unwrap_or_default(),
-            unknown_variant_takes_default: matches!(p.game(), blam_tags::game::GameId::HaloReach | blam_tags::game::GameId::Halo4),
+            unknown_variant_takes_default: matches!(p.game(), blam_tags::game::GameId::HaloReach | blam_tags::game::GameId::Halo4 | blam_tags::game::GameId::Halo2Amp),
             lightmap_shadow_mode: LightmapShadowMode::read(&object),
             does_not_cast_shadow: has_flag(&object, "flags", "does not cast shadow"),
             ..Halo3ObjectDefinition::default()
@@ -551,6 +585,10 @@ impl Tables {
                 })
             })
             .collect();
+        out.cloth = elements(&object, "widgets")
+            .iter()
+            .chain(&elements(&object, "attachments"))
+            .any(|e| tag_ref(e, "type").is_some_and(|kind| kind.group == "cloth"));
         let model = tag_ref(&object, "model");
         let model_tag = model.as_ref().and_then(|model| self.read(p, model));
         // Each gen3 game's exporters at rest (`functions::RestGame`): Reach and
@@ -586,6 +624,15 @@ impl Tables {
                     (v.read_string_id("name").unwrap_or_default(), objects)
                 })
                 .collect();
+            // `calculate_physics_bounding_sphere` (S `0x1404E6AF0`) applies to
+            // a crate whose definition stores no radius.
+            if r.group == "crate" && stored_radius <= 0.0 && matches!(p.game(), blam_tags::game::GameId::Halo3 | blam_tags::game::GameId::Halo3Odst)
+                && let Some(physics) = tag_ref(&m, "physics_model").and_then(|r| self.read(p, &r))
+            {
+                let model = blam_sim::physics::havok_broadphase_halo3::read_physics_model(&physics.root());
+                let first_variant = model.regions.iter().map(|(name, _)| (name.clone(), blam_sim::physics::havok_broadphase_halo3::read_first_variant_region(&m, name))).collect();
+                out.crate_physics = Some(std::sync::Arc::new(CratePhysics { model, first_variant }));
+            }
             let render = tag_ref(&m, "render model");
             let lod = tag_ref(&m, "lod_render_model").map(|r| r.path);
             drop(model_tag);
@@ -604,7 +651,7 @@ impl Tables {
         let index = self.read(p, r).and_then(|tag| match RenderModel::from_tag(&tag) {
             Ok(model) => {
                 self.models.push(object_model(&model, &r.path, lod));
-                self.models.last_mut().expect("pushed").missing_marker_gives_none = matches!(p.game(), blam_tags::game::GameId::HaloReach | blam_tags::game::GameId::Halo4);
+                self.models.last_mut().expect("pushed").missing_marker_gives_none = matches!(p.game(), blam_tags::game::GameId::HaloReach | blam_tags::game::GameId::Halo4 | blam_tags::game::GameId::Halo2Amp);
                 Some((self.models.len() - 1) as u32)
             }
             Err(error) => {
@@ -692,9 +739,14 @@ pub struct ObjectCubemap {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Halo3ObjectLight {
     pub sample: Sh9Light,
-    /// `p/v_lighting_constant_0..9` (scale 1: the chocolate mountain is not
-    /// applied).
+    /// `p/v_lighting_constant_0..9` at scale 1; a draw under the chocolate
+    /// mountain takes [`Self::constants_at`].
     pub constants: [[f32; 4]; 10],
+    /// The drawn object's type's `min luminance` in the level's chocolate
+    /// mountain (`chocolate_mountain::chocolate_mountain_load`); 0 (off)
+    /// without one. The object's own type, its ultimate parent's light (H3
+    /// Sapien `0x140815750`).
+    pub mountain_min_luminance: f32,
     /// The direction the shadow falls: `normalize(−dominant)`, `(0, 0, −1)`
     /// under 0.01, then `k = min(−|k|, −0.1)` (`object_refresh_lighting`,
     /// Ares `render_objects_static_lighting.cpp:1313`, G `0x18028C2C4`).
@@ -706,7 +758,17 @@ impl Halo3ObjectLight {
         let d = sample.dominant_direction;
         let mut shadow = if length3(d) < 0.01 { [0.0, 0.0, -1.0] } else { normalize3(d.map(|v| -v)) };
         shadow[2] = (-shadow[2].abs()).min(-0.1);
-        Self { sample, constants: ravi_constants(&sample, 1.0), shadow_direction: shadow }
+        Self { sample, constants: ravi_constants(&sample, 1.0), shadow_direction: shadow, mountain_min_luminance: 0.0 }
+    }
+
+    /// The ravi constants a draw sets from a view of render exposure `e`
+    /// (`m_render_exposure`): scaled by the chocolate mountain
+    /// (`chocolate_mountain::halo3_lighting_scale`) when this light's
+    /// minimum is above 0, else [`Self::constants`].
+    pub fn constants_at(&self, render_exposure: f32) -> [[f32; 4]; 10] {
+        use super::chocolate_mountain::{halo3_lighting_scale, halo3_mountain_scale};
+        let scale = halo3_lighting_scale(halo3_mountain_scale(self.mountain_min_luminance, render_exposure), &self.sample);
+        if scale == 1.0 { self.constants } else { ravi_constants(&self.sample, scale) }
     }
 }
 
@@ -723,6 +785,9 @@ pub struct Halo3LevelObject {
     pub definition: Option<u32>,
     /// An index into [`Halo3LevelObjects::models`].
     pub model: Option<u32>,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub name: Option<String>,
     /// The variant asked for (empty for the model's base selection).
     pub variant: String,
@@ -779,12 +844,14 @@ pub struct Halo3LevelObjects {
 }
 
 /// Bytes of one light in [`Halo3LevelObjects::lighting_buffer`].
+#[cfg(test)]
 pub const LIGHT_RECORD_BYTES: usize = 12 * 16;
 
 impl Halo3LevelObjects {
     /// Every light, std430: the ten constants, `(dominant direction, 1)`
     /// and `(dominant intensity, 1)` (`set_object_dominant_light_direction_
     /// and_intensity`, G `0x180298F68`: registers 11 and 13).
+    #[cfg(test)]
     pub fn lighting_buffer(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.lights.len() * LIGHT_RECORD_BYTES);
         for light in &self.lights {
@@ -1017,6 +1084,7 @@ pub fn reach_model_lod_postprocess(begin: f32, disappear: f32, radius: f32) -> (
 /// `globals\defaults\default.performance_throttles`) times 0.5, 1 or 3 for
 /// video setting 0, 1 or 2, clamped to [0.1, 8] (`sub_18003AEF8`, M
 /// haloreach.dll, field +20); `sub_18024B84C` reads it unclamped.
+#[cfg(test)]
 pub fn reach_object_fade_modifier(tag: f32, setting: u8) -> f32 {
     let scale = match setting {
         0 => 0.5,
@@ -1172,6 +1240,7 @@ fn build_objects(level: &Level, inputs: &Halo3ObjectInputs<'_>, p: &mut dyn TagP
     }
 
     stored_poses(m, &mut objects, &tables.definitions, &tables.models, p, &mut tables.warnings);
+    crate_physics_spheres(&mut objects, &tables.definitions, &tables.models, &mut tables.warnings);
 
     let variant_children = create_variant_children(&mut objects, &mut tables, p);
 
@@ -1180,12 +1249,19 @@ fn build_objects(level: &Level, inputs: &Halo3ObjectInputs<'_>, p: &mut dyn TagP
     let root_info: Vec<(u32, Option<u32>)> = roots.iter().map(|&r| (objects[r].created, objects[r].definition)).collect();
     let mut lights = Vec::with_capacity(objects.len());
     let root_spheres: Vec<BoundingSphere> = roots.iter().map(|&r| objects[r].sphere).collect();
+    // Halo 3 and ODST: each object's type's chocolate mountain minimum
+    // (Reach lights its objects through its own path).
+    let mountain = matches!(m.game, blam_tags::game::GameId::Halo3 | blam_tags::game::GameId::Halo3Odst)
+        .then(|| super::chocolate_mountain::chocolate_mountain_load(p, level, &mut tables.warnings))
+        .flatten();
     for (index, object) in objects.iter_mut().enumerate() {
         let (root_created, root_definition) = root_info[index];
         object.root = roots[index] as u32;
         let sample = inputs.lighting.get(root_created as usize).copied().unwrap_or_else(Sh9Light::default_sample);
         object.light = lights.len() as u32;
-        lights.push(Halo3ObjectLight::new(sample));
+        let mut light = Halo3ObjectLight::new(sample);
+        light.mountain_min_luminance = mountain.as_ref().and_then(|c| c.for_type(m.game, object.kind)).map_or(0.0, |d| d.min_luminance);
+        lights.push(light);
         let def = object.definition.and_then(|d| tables.definitions.get(d as usize));
         object.casts_shadow =
             object.parent.is_none() && def.is_some_and(|d| casts_lightmap_shadow(object.kind, d.lightmap_shadow_mode, d.does_not_cast_shadow));
@@ -1365,7 +1441,7 @@ pub(crate) fn stored_pose_rows(nodes: &[RenderModelPreviewNode], stored: &Stored
 /// in every game ([`keeps_stored_pose_with_graph`]).
 fn stored_pose_block(game: blam_tags::game::GameId, kind: ObjectType, dead: bool) -> Option<(&'static str, &'static str)> {
     use blam_tags::game::GameId;
-    if !matches!(game, GameId::Halo3 | GameId::Halo3Odst | GameId::HaloReach | GameId::Halo4) {
+    if !matches!(game, GameId::Halo3 | GameId::Halo3Odst | GameId::HaloReach | GameId::Halo4 | GameId::Halo2Amp) {
         return None;
     }
     Some(match kind {
@@ -1389,7 +1465,7 @@ fn keeps_stored_pose_with_graph(game: blam_tags::game::GameId, kind: ObjectType,
     use blam_tags::game::GameId;
     match (game, kind, graph) {
         (_, _, None) => true,
-        (GameId::Halo4, ObjectType::Scenery, Some(_)) => true,
+        (GameId::Halo4 | GameId::Halo2Amp, ObjectType::Scenery, Some(_)) => true,
         (GameId::Halo3 | GameId::Halo3Odst | GameId::HaloReach, ObjectType::Scenery, Some(idle_plays)) => !idle_plays,
         _ => false,
     }
@@ -1507,6 +1583,132 @@ fn stored_poses(m: &ScenarioModel, objects: &mut [Halo3LevelObject], definitions
                     model.nodes.len()
                 )),
             }
+        }
+    }
+}
+
+/// A 3×4 row-major matrix as a column-major affine one.
+fn rows_to_columns(r: [[f32; 4]; 3]) -> [f32; 12] {
+    [r[0][0], r[1][0], r[2][0], r[0][1], r[1][1], r[2][1], r[0][2], r[1][2], r[2][2], r[0][3], r[1][3], r[2][3]]
+}
+
+/// A column-major affine matrix as an `hkTransform` (scale dropped).
+fn hk_transform(m: &[f32; 12]) -> blam_sim::physics::havok_broadphase_halo3::HkTransform {
+    blam_sim::physics::havok_broadphase_halo3::HkTransform::from_scaled_columns(m)
+}
+
+/// Each crate whose definition stores no radius and whose Havok component
+/// holds more than one rigid body takes the physics bounding sphere
+/// (`object_compute_bounding_sphere_recursive` S `0x140946F90` →
+/// `calculate_physics_bounding_sphere` S `0x1404E6AF0`; blam-sim
+/// `physics::havok_broadphase_halo3`). The bodies stand at the object's node
+/// matrices as placed (its stored pose, else the render model's default),
+/// `object node i` = physics node `i` (`s_physics_model_instance::
+/// get_node_matrix` G `0x180482DC0`; the model postprocess requires the
+/// physics nodes to match the model's).
+///
+/// The mapping (G `0x180402480`, `0x1804029F0`): a physics-model body counts
+/// when its region is the physics region of a model region (by name: the
+/// model postprocess, tool `0x140A7C300`; the model's runtime regions are the
+/// render model's) whose drawn permutation's physics permutation is the
+/// body's ([`model_physics_permutations`]: same name, else the sorted
+/// neighbour, else `wildcard`). `[divergence]` Where the pick rests on sort
+/// records `0x140A7AE40` never writes (the game reads stack memory: no
+/// defined value), the object keeps its definition's sphere, noted.
+///
+/// `[divergence]` Sapien steps physics while its window is active
+/// (`game_tick` S `0x140427520` → `havok_update` S `0x140447980`). A crate
+/// placed `create at rest` sits in an island made inactive at load
+/// (`havok_set_initial_simulation_island_activity` G `0x1802D59B0`) and keeps
+/// the boxes it was added with: this value. One placed without it simulates
+/// (gravity, constraints) and its boxes move; it gets this placed-pose value,
+/// the game's before its first step.
+fn crate_physics_spheres(objects: &mut [Halo3LevelObject], definitions: &[Halo3ObjectDefinition], models: &[Halo3ObjectModel], warnings: &mut Vec<String>) {
+    use blam_sim::physics::havok_broadphase_halo3::{AxisSweep, HALO3_SAPIEN_TICK_RATE, PhysicsPermutation, halo3_world_collision_tolerance, havok_bodies, havok_body_shape, model_physics_permutations, physics_bounding_sphere};
+    use crate::app::model_preview::next::effects::systems::affine_inverse;
+    for object in objects.iter_mut() {
+        if object.kind != ObjectType::Crate {
+            continue;
+        }
+        let Some(definition) = object.definition.and_then(|d| definitions.get(d as usize)) else { continue };
+        let Some(crate_physics) = definition.crate_physics.as_deref() else { continue };
+        let physics = &crate_physics.model;
+        let Some(model) = object.model.and_then(|m| models.get(m as usize)) else { continue };
+        // Each physics region's drawn physics permutation (the model
+        // postprocess's mapping for the model region of its name).
+        let mut drawn_physics: Vec<Option<usize>> = Vec::with_capacity(physics.regions.len());
+        let mut undefined = None;
+        for (k, (physics_region, physics_permutations)) in physics.regions.iter().enumerate() {
+            let Some(r) = model.regions.iter().position(|(name, _)| name == physics_region) else {
+                drawn_physics.push(None);
+                continue;
+            };
+            let Some(drawn) = object.regions.permutations.get(r).copied().flatten().map(usize::from) else {
+                drawn_physics.push(None);
+                continue;
+            };
+            let variant = crate_physics.first_variant.get(k).and_then(|(_, v)| v.as_deref());
+            let mapping = model_physics_permutations(&model.regions[r].1, variant, physics_permutations);
+            drawn_physics.push(match mapping.get(drawn) {
+                Some(PhysicsPermutation::Index(p)) => Some(*p),
+                Some(PhysicsPermutation::Undefined) => {
+                    undefined = Some(k);
+                    None
+                }
+                _ => None,
+            });
+        }
+        if let Some(region) = undefined {
+            warnings.push(format!(
+                "crate {}: its drawn permutation of region `{}` has no physics permutation of its name and the game picks one by sort records it never writes (stack memory); the definition's sphere stands",
+                definition.tag.path, physics.regions[region].0
+            ));
+            continue;
+        }
+        let mapped = |b: usize| -> bool {
+            let body = &physics.rigid_bodies[b];
+            usize::try_from(body.region).ok().and_then(|r| drawn_physics.get(r)).copied().flatten().is_some_and(|p| p as i16 == body.permutation)
+        };
+        let bodies = havok_bodies(physics, mapped);
+        if bodies.len() <= 1 {
+            continue;
+        }
+        let nodes = &model.nodes;
+        let rows: Vec<[f32; 4]> = match &object.pose {
+            Some(pose) if pose.len() == nodes.len() * 3 => pose.to_vec(),
+            _ => crate::app::model_preview::next::games::halo_ce::sky_animation::skin_rows(nodes, |_, node| {
+                let [i, j, k, w] = node.bind_rotation;
+                let [x, y, z] = node.bind_translation;
+                (blam_tags::math::RealQuaternion { i, j, k, w }, blam_tags::math::RealVector3d { i: x, j: y, k: z }, 1.0)
+            }),
+        };
+        let inverse_bind = |n: usize| nodes.get(n).map(|node| rows_to_columns(node.inverse_bind));
+        let node_world = |n: i16| -> Option<[f32; 12]> {
+            if n < 0 {
+                return Some(object.transform);
+            }
+            let n = n as usize;
+            let skin = rows_to_columns([*rows.get(3 * n)?, *rows.get(3 * n + 1)?, *rows.get(3 * n + 2)?]);
+            Some(compose(&object.transform, &compose(&skin, &affine_inverse(&inverse_bind(n)?))))
+        };
+        let mut placed = Vec::with_capacity(bodies.len());
+        for body in &bodies {
+            let first = &physics.rigid_bodies[body[0]];
+            let shape = havok_body_shape(
+                physics,
+                body,
+                |n| usize::try_from(n).ok().and_then(inverse_bind).map(|m| hk_transform(&affine_inverse(&m))),
+                |n| usize::try_from(n).ok().and_then(inverse_bind).map(|m| hk_transform(&m)),
+            );
+            let (Some(shape), Some(world)) = (shape, node_world(first.node)) else {
+                placed.clear();
+                break;
+            };
+            let pad = body.iter().map(|&b| physics.rigid_bodies[b].bounding_sphere_pad).fold(0.0f32, f32::max);
+            placed.push((shape, hk_transform(&world), pad));
+        }
+        if let Some((center, radius)) = physics_bounding_sphere(&placed, halo3_world_collision_tolerance(HALO3_SAPIEN_TICK_RATE), &AxisSweep::halo3()) {
+            object.sphere = BoundingSphere { center, radius };
         }
     }
 }
@@ -1718,6 +1920,9 @@ fn sky_parent_frames(
     out
 }
 
+/// The region of a cloth's own model (`cloth::cloth_only_preview`).
+const CLOTH_REGION: &str = crate::app::model_preview::cloth::CLOTH_ONLY_REGION;
+
 /// What [`halo3_place_object_meshes`] added to a scene.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlacedObjects {
@@ -1729,7 +1934,24 @@ pub struct PlacedObjects {
     pub builds: usize,
     /// Objects whose builder gave no mesh.
     pub empty: usize,
+    /// Each placed cloth's mesh of its own ([`PlacedCloth`]).
+    pub cloth: Vec<PlacedCloth>,
 }
+
+/// A placed object's cloth, meshed for it alone (each placement steps its
+/// own sheet: `effects::cloth::LevelCloth`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedCloth {
+    /// Its object's index in [`Halo3LevelObjects::objects`].
+    pub object: u32,
+    pub mesh: MeshId,
+    /// The object tag whose cloth it is.
+    pub tag: TagRef,
+    /// The placement's stored pose, which the pins follow.
+    pub pose: Option<Arc<[[f32; 4]]>>,
+}
+
+impl Eq for PlacedCloth {}
 
 /// Meshes built, by model and region mask.
 type BuiltMeshes = HashMap<(u32, Vec<Option<u16>>), Vec<(MeshId, [f32; 12])>>;
@@ -1821,6 +2043,7 @@ pub fn halo3_place_object_meshes_except(scene: &mut Scene, objects: &Halo3LevelO
     let first_instance = scene.instances.len() as u32;
     let mut built: BuiltMeshes = HashMap::new();
     let mut empty = 0;
+    let mut cloth = Vec::new();
     for (index, object) in objects.objects.iter().enumerate() {
         if left_out.contains(&(index as u32)) {
             continue;
@@ -1839,7 +2062,22 @@ pub fn halo3_place_object_meshes_except(scene: &mut Scene, objects: &Halo3LevelO
         if pieces.is_empty() {
             empty += 1;
         }
-        for (mesh, node) in pieces {
+        // Its cloth, in a mesh of its own (a pose, even none, builds one).
+        let definition = object.definition.and_then(|d| objects.definitions.get(d as usize)).filter(|d| d.cloth);
+        let cloth_pieces = match definition {
+            Some(definition) => {
+                let model = Halo3ObjectModel {
+                    render_model: crate::app::model_preview::next::effects::cloth::cloth_model_path(&definition.tag.group, &definition.tag.path),
+                    regions: vec![(CLOTH_REGION.to_owned(), vec![CLOTH_REGION.to_owned()])],
+                    ..Halo3ObjectModel::default()
+                };
+                let pieces = meshes(scene, &model, &RegionMask::default(), Some(object.pose.as_deref().unwrap_or(&[])));
+                cloth.extend(pieces.iter().map(|&(mesh, _)| PlacedCloth { object: index as u32, mesh, tag: definition.tag.clone(), pose: object.pose.clone() }));
+                pieces
+            }
+            None => Vec::new(),
+        };
+        for (mesh, node) in pieces.into_iter().chain(cloth_pieces) {
             scene.instances.push(Instance {
                 mesh,
                 transform: compose(&object.transform, &node),
@@ -1858,7 +2096,7 @@ pub fn halo3_place_object_meshes_except(scene: &mut Scene, objects: &Halo3LevelO
         }
         o
     }));
-    PlacedObjects { first_object, instances: first_instance..scene.instances.len() as u32, builds: built.len(), empty }
+    PlacedObjects { first_object, instances: first_instance..scene.instances.len() as u32, builds: built.len(), empty, cloth }
 }
 
 // ---------------------------------------------------------------------------
@@ -1869,6 +2107,7 @@ pub fn halo3_place_object_meshes_except(scene: &mut Scene, objects: &Halo3LevelO
 /// ([`halo3_level_objects_cached`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(clippy::enum_variant_names)] // each names what changed
+#[cfg(test)]
 pub enum SingleObjectRefusal {
     /// The created objects differ from the loaded table's (one created or
     /// no longer created: off every active BSP, palette NONE, an element
@@ -1881,6 +2120,7 @@ pub enum SingleObjectRefusal {
     DrawnSetChanged { object: u32 },
 }
 
+#[cfg(test)]
 impl std::fmt::Display for SingleObjectRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -1893,6 +2133,7 @@ impl std::fmt::Display for SingleObjectRefusal {
 
 /// One placement's objects, built alone ([`halo3_single_object`]).
 #[derive(Clone)]
+#[cfg(test)]
 pub struct Halo3SingleObject {
     /// Shaped as the loaded table: the same object count and indices, so
     /// pick ids, light indices, `root` / `parent` and the functions' object
@@ -1913,9 +2154,11 @@ pub struct Halo3SingleObject {
     pub family: Vec<u32>,
 }
 
+#[cfg(test)]
 impl Halo3SingleObject {
     /// For each of `self.objects.instances`: the slot of `full.instances`
     /// its object already holds (`u32::MAX` where it holds none).
+    #[cfg(test)]
     pub fn instance_slots(&self, full: &Halo3LevelObjects) -> Vec<u32> {
         let mut slots = vec![u32::MAX; self.objects.instances.len()];
         for &index in &self.family {
@@ -1937,6 +2180,7 @@ impl Halo3SingleObject {
     /// children, and any definition or model read for the first time.
     /// `full` then holds what [`halo3_level_objects`] gives for the edited
     /// level (warnings aside).
+    #[cfg(test)]
     pub fn splice_into(&self, full: &mut Halo3LevelObjects) {
         let slots = self.instance_slots(full);
         let family_slots: std::collections::HashSet<u32> = slots.iter().copied().filter(|&s| s != u32::MAX).collect();
@@ -1991,6 +2235,7 @@ impl Halo3SingleObject {
 
 /// Whether `index`'s chain of parents reaches `target` (itself counts),
 /// over at most [`ultimate_parent`]'s 16 links.
+#[cfg(test)]
 fn chain_reaches(parent: impl Fn(usize) -> Option<usize>, index: usize, target: usize) -> bool {
     let mut at = index;
     for _ in 0..=16 {
@@ -2007,12 +2252,14 @@ fn chain_reaches(parent: impl Fn(usize) -> Option<usize>, index: usize, target: 
 
 /// An object outside the family: its indices kept, nothing drawn or
 /// attached.
+#[cfg(test)]
 fn inert(object: &Halo3LevelObject) -> Halo3LevelObject {
     Halo3LevelObject { definition: None, model: None, instance: None, ..object.clone() }
 }
 
 /// Object `index` and every object whose `parent` chain reaches it (placed
 /// children and model variant children), ascending: what moves with it.
+#[cfg(test)]
 pub fn halo3_object_family(objects: &Halo3LevelObjects, index: u32) -> Vec<u32> {
     let parent = |i: usize| objects.objects.get(i).and_then(|o| o.parent).map(|p| p as usize);
     (0..objects.objects.len()).filter(|&i| chain_reaches(parent, i, index as usize)).map(|i| i as u32).collect()
@@ -2021,6 +2268,7 @@ pub fn halo3_object_family(objects: &Halo3LevelObjects, index: u32) -> Vec<u32> 
 /// [`halo3_level_objects`] reading definitions and models from `cache`
 /// first (the loaded table): the objects-layer rebuild. The same records;
 /// a tag `cache` holds keeps its index.
+#[cfg(test)]
 pub fn halo3_level_objects_cached(level: &Level, inputs: &Halo3ObjectInputs<'_>, cache: &Halo3LevelObjects, p: &mut dyn TagProvider) -> Halo3LevelObjects {
     build_objects(level, inputs, p, Tables::seeded(cache), None)
 }
@@ -2037,6 +2285,7 @@ pub fn halo3_level_objects_cached(level: &Level, inputs: &Halo3ObjectInputs<'_>,
 /// in `seed`: a placed one by its created index, a variant child by its
 /// parent and `objects` element. Refused when those indices would move
 /// ([`SingleObjectRefusal`]).
+#[cfg(test)]
 pub fn halo3_single_object(
     level: &Level,
     inputs: &Halo3ObjectInputs<'_>,
@@ -2200,16 +2449,22 @@ pub fn halo3_single_object(
 /// them), and the same per-object rule it maps over `Level::objects`
 /// (`object_lighting_traced`, Ares `object_lights.cpp:178`; ODST's
 /// `odst_object_lighting_traced`).
+#[cfg(test)]
 pub struct Halo3ObjectLightingContext {
     sampling: blam_sim::geometry::geometry_sampling::LevelSampling,
     inputs: blam_sim::render::render_objects_static_lighting::ObjectLightingInputs,
     odst: bool,
     /// What did not load.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub warnings: Vec<String>,
 }
 
+#[cfg(test)]
 impl Halo3ObjectLightingContext {
     /// The sampler (the assembly's default options) and the inputs of `level`.
+    #[cfg(test)]
     pub fn load(level: &Level, p: &mut dyn TagProvider) -> Self {
         use blam_sim::geometry::geometry_sampling::{SamplingOptions, level_sampling_load};
         let sampling = level_sampling_load(p, level, SamplingOptions::default());
@@ -2219,14 +2474,8 @@ impl Halo3ObjectLightingContext {
         Self { sampling, inputs, odst: level.scenario.game == blam_tags::game::GameId::Halo3Odst, warnings }
     }
 
-    /// Read the inputs again (they are per placement: after a palette
-    /// change or an element added, removed or reordered).
-    pub fn reload_inputs(&mut self, level: &Level, p: &mut dyn TagProvider) {
-        self.inputs = blam_sim::render::render_objects_static_lighting::object_lighting_inputs_load(p, level);
-        self.warnings.extend_from_slice(&self.inputs.warnings);
-    }
-
     /// Created object `created`'s sample, as the assembly gives it.
+    #[cfg(test)]
     pub fn sample(&self, level: &Level, created: u32) -> Option<Sh9Light> {
         let object = level.objects.get(created as usize)?;
         let (light, _) = if self.odst {
@@ -2468,6 +2717,100 @@ mod tests {
         assert_eq!(nearest_cluster_cubemap(&lists, 0, [2.0, 0.0, 0.0]), Some((0, 10)));
         assert_eq!(nearest_cluster_cubemap(&lists, 0, [5.0, 0.0, 0.0]), Some((0, 10)), "a tie keeps the first");
         assert_eq!(nearest_cluster_cubemap(&lists, 1, [0.0; 3]), None, "an empty list gives none");
+    }
+
+    /// H3-TOWERSHADOW: a crate storing no radius whose Havok component holds
+    /// more than one rigid body takes the physics bounding sphere
+    /// ([`crate_physics_spheres`]). 010_jungle's `plant_tree_palm` placed
+    /// `create at rest` (nine bodies on nine nodes, ragdoll joints, so nine
+    /// Havok bodies): its sphere is no longer the model's `model object data`
+    /// sphere, it holds the palm's origin, and its radius stays within the
+    /// tree's size. Control: riverworld's antennae mast (one body, node −1)
+    /// keeps the model's sphere (radius 2.042).
+    #[test]
+    fn a_multi_body_crate_takes_the_physics_bounding_sphere() {
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::physics::havok_broadphase_halo3::havok_bodies;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        use blam_tags::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let jungle = tags.join("levels/solo/010_jungle/010_jungle.scenario");
+        if !jungle.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &jungle);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        // 010_jungle's palms stand in BSPs its first zone set (`set_null`)
+        // leaves out: zone set 24, `all`.
+        let load = |scenario: &str, selection: Option<blam_sim::scenario::scenario_zone_sets::BspSelection>| {
+            let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo3, &definitions);
+            let level = level_load(&mut provider, scenario, selection, &CreationOptions::default()).expect("the level loads");
+            let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
+            (level, objects)
+        };
+        let (level, objects) = load("levels\\solo\\010_jungle\\010_jungle", Some(blam_sim::scenario::scenario_zone_sets::BspSelection::ZoneSet(24)));
+        for w in objects.warnings.iter().filter(|w| w.starts_with("crate ")) {
+            println!("  warning: {w}");
+        }
+        // Placements of the palm in the scenario, created or not.
+        let placed: Vec<(usize, bool)> = level
+            .scenario
+            .placements
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.definition.as_ref().is_some_and(|d| d.path.to_ascii_lowercase().ends_with("plant_tree_palm")))
+            .map(|(k, p)| (k, p.flags.create_at_rest))
+            .collect();
+        println!("010_jungle plant_tree_palm placements (index, create at rest): {placed:?}");
+        // Created crates storing no radius whose Havok component holds more
+        // than one body, placed `create at rest`.
+        let multi: Vec<usize> = (0..objects.objects.len())
+            .filter(|&i| {
+                let o = &objects.objects[i];
+                o.parent.is_none()
+                    && o.kind == ObjectType::Crate
+                    && objects.definition_of(i).and_then(|d| d.crate_physics.as_deref()).is_some_and(|physics| havok_bodies(&physics.model, |_| true).len() > 1)
+                    && level.scenario.placements.get(o.placement as usize).is_some_and(|p| p.flags.create_at_rest)
+            })
+            .collect();
+        for &i in &multi {
+            println!("  multi-body crate {i}: {}", objects.definition_of(i).map_or("", |d| d.tag.path.as_str()));
+        }
+        let palms: Vec<usize> = multi.iter().copied().filter(|&i| objects.definition_of(i).is_some_and(|d| d.tag.path.to_ascii_lowercase().ends_with("plant_tree_palm"))).collect();
+        for &i in &palms {
+            let o = &objects.objects[i];
+            let definition = objects.definition_of(i).expect("checked");
+            let physics = &definition.crate_physics.as_deref().expect("a crate storing no radius reads its physics model").model;
+            let bodies = havok_bodies(physics, |_| true);
+            let model_sphere = world_sphere(&o.transform, Some(definition));
+            let origin = [o.transform[9], o.transform[10], o.transform[11]];
+            let to_origin = length3(std::array::from_fn(|k| origin[k] - o.sphere.center[k]));
+            println!(
+                "palm {i} at {origin:?}: {} Havok bodies; physics sphere {:?} r {:.4}; model sphere {:?} r {:.4}",
+                bodies.len(),
+                o.sphere.center,
+                o.sphere.radius,
+                model_sphere.center,
+                model_sphere.radius
+            );
+            assert_eq!(bodies.len(), 9, "nine nodes joined by ragdoll constraints make nine Havok bodies");
+            assert!((o.sphere.radius - model_sphere.radius).abs() > 1e-3 || length3(std::array::from_fn(|k| o.sphere.center[k] - model_sphere.center[k])) > 1e-3, "the physics sphere replaced the model's");
+            assert!(to_origin < o.sphere.radius, "the sphere holds the palm's origin");
+            assert!(o.sphere.radius > 0.5 && o.sphere.radius < 4.0 * model_sphere.radius.max(1.0), "radius {} within the tree's size", o.sphere.radius);
+        }
+        // Control: the mast's one Havok body leaves the model's sphere.
+        let (_, river) = load("levels\\multi\\riverworld\\riverworld", None);
+        let mast = (0..river.objects.len())
+            .find(|&i| river.definition_of(i).is_some_and(|d| d.tag.path.ends_with("antennae_mast")) && river.objects[i].parent.is_none())
+            .expect("riverworld places the antennae mast");
+        let o = &river.objects[mast];
+        let definition = river.definition_of(mast).expect("checked");
+        let physics = &definition.crate_physics.as_deref().expect("the mast stores no radius").model;
+        assert_eq!(havok_bodies(physics, |_| true).len(), 1, "one object-space body");
+        let model_sphere = world_sphere(&o.transform, Some(definition));
+        println!("mast: sphere {:?} r {:.4}", o.sphere.center, o.sphere.radius);
+        assert_eq!(o.sphere, model_sphere);
+        assert!((o.sphere.radius - 2.0424).abs() < 1e-3);
     }
 
     /// Guardian's objects: every created object but sound scenery gets a
@@ -3247,7 +3590,7 @@ mod stored_pose_tests {
         let t = stored.translations[0].expect("node 0's translation");
         assert!(near([t.i, t.j, t.k], [15.0, 0.0, -15.0]), "{t:?}");
         let q = stored.rotations[1].expect("node 1's rotation");
-        assert!(near([q.i, q.j, q.k], [0.0, 0.0, 0.7071]) && (q.w - 0.7071).abs() < 1e-3, "{q:?}");
+        assert!(near([q.i, q.j, q.k], [0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2]) && (q.w - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3, "{q:?}");
         assert_eq!(StoredNodeOrientations::decode(2, &[0b0110], &numbers[..6]), None, "the numbers run short");
         assert_eq!(StoredNodeOrientations::decode(0, &[], &[]), None, "no nodes");
     }

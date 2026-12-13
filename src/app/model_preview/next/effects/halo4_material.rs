@@ -69,10 +69,10 @@ use super::layer::{EffectsLayer, SetFeed, add_part};
 use super::shader::{PARTICLE_ENTRY, particle_layout};
 use super::systems::{ParticleSet, view_frame_of};
 use crate::app::model_preview::common::image::{Image, ImageTexels};
-use crate::app::model_preview::common::sprites::GlobalSortLayer;
+use crate::app::model_preview::common::quads::GlobalSortLayer;
 use crate::app::model_preview::common::view::ViewFrame;
 use crate::app::model_preview::gen3::shaders::{Gen3Texture, Gen3Value, Gen3Values};
-use crate::app::model_preview::h4::effects::particle_pass::H4EmitterDraw;
+use crate::app::model_preview::h4::effects::emitter_draw::H4EmitterDraw;
 use crate::app::model_preview::h4::effects::particles::{H4ParticleRender, custom_vert_registers};
 use crate::app::model_preview::h4::lighting::h4_frame_value;
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw, blend_constant, blend_constant_in_view};
@@ -80,7 +80,7 @@ use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, 
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
-use crate::app::model_preview::gl::texture::mip_below;
+use crate::app::model_preview::materials::mip_below;
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, patch_stage, sampler_state, write_member};
 use crate::app::model_preview::next::games::halo4::materials::{H4LevelGlobals, H4ObjectValues, normal_axis, write_mat3};
 use crate::app::model_preview::next::games::halo4::shaders::H4Shaders;
@@ -146,6 +146,7 @@ pub fn model_indices(particles: u32, vertices: u32) -> Vec<u32> {
 /// 626–663 and 474–475), with `SV_InstanceID` read as 0 and
 /// `particle_index_range.x` 0: the billboard's corner swap (`vertex_id ^
 /// ((vertex_id & 2) >> 1)`) first, then the split by `vertex_count`.
+#[cfg(test)]
 pub fn shader_particle(index: u32, vertex_count: u32, billboard: bool) -> (i32, i32) {
     let input = if billboard { index ^ ((index & 2) >> 1) } else { index };
     let count = vertex_count as f32;
@@ -232,6 +233,7 @@ pub const GL_WINDOW_DEPTH: &str = "float l_window_d = 1.0 - l_depthValue.x;\nflo
 
 /// [`GL_WINDOW_DEPTH`]'s rounding on the CPU: `1 − stored` in `f32` lands on
 /// the same grid.
+#[cfg(test)]
 pub fn gl_window_depth(stored: f32) -> f32 {
     1.0 - stored
 }
@@ -271,6 +273,7 @@ pub fn fade_constants(view_projection: &[f32; 16], camera_to_world: &[f32; 16]) 
 
 /// The distance [`depth_decode`] gives for a stored `depth` value (the
 /// shader's arithmetic, for tests).
+#[cfg(test)]
 pub fn decoded_depth(constants: [f32; 4], convention: DepthConvention, depth: f32) -> f32 {
     let q = match convention {
         DepthConvention::Direct => depth,
@@ -313,7 +316,11 @@ fn default_stage(program: &Program, pass: &str, stage: Stage, states: &[(&str, u
         program,
         &shader.function,
         stage,
-        &TranslateOptions { arguments: &shader.arguments, backend: Backend::Wgpu450, sampler_states: states, ..TranslateOptions::default() },
+        // The material's sampler LOD bias: particles, tracers and light
+        // volumes submit through `material_submit` (H2AMP sapien 0x140C64850,
+        // 0x140C684E0, 0x140C6BAA0 → 0x140C26F20 → 0x140C269C0); the values
+        // are the effect material's (`insert_lod_biases`).
+        &TranslateOptions { arguments: &shader.arguments, backend: Backend::Wgpu450, sampler_states: states, lod_bias: true, ..TranslateOptions::default() },
     )
 }
 
@@ -395,7 +402,7 @@ fn generated_chain(rgba: &[u8], width: usize, height: usize, texels: ImageTexels
 }
 
 /// `top` and the first `count` of its stored `levels` (whole flats, cut by
-/// `gl::texture::whole_levels`) appended to `out` as its texels upload.
+/// `materials::whole_levels`) appended to `out` as its texels upload.
 fn stored_chain(top: &[u8], levels: &[Image], count: usize, texels: ImageTexels, out: &mut Vec<u8>) {
     out.extend(texel_bytes(top, texels));
     for level in levels.iter().take(count) {
@@ -455,7 +462,7 @@ impl TextureSource for EffectMap {
             .map(|(at, image)| {
                 // `mips` are `image`'s, which is a layer only alone.
                 let given = if at == 0 && self.layers.len() == 1 { self.mips.as_deref() } else { None };
-                crate::app::model_preview::gl::texture::upload_levels(image, given)
+                crate::app::model_preview::materials::upload_levels(image, given)
             })
             .collect();
         let mips = match levels {
@@ -492,7 +499,7 @@ impl TextureSource for Fallback {
 }
 
 fn fallback(kind: InterfaceTextureKind) -> MaterialTexture {
-    let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Point, anisotropy: 1, border: None };
+    let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Point, anisotropy: 1, border: None, lod: [None; 2] };
     MaterialTexture { key: TextureKey::new(&format!("<halo4 fx fallback {kind:?}>"), 0), sampler, source: Arc::new(Fallback(kind)) }
 }
 
@@ -500,7 +507,7 @@ fn fallback(kind: InterfaceTextureKind) -> MaterialTexture {
 /// (`sampler_state`); an array with none wraps (GL's default) trilinear.
 fn map_sampler(texture: &Gen3Texture, array: bool) -> SamplerState {
     if array && texture.sampler.is_none() {
-        return SamplerState { address: [wgpu::AddressMode::Repeat; 3], filter: Filter::Trilinear, anisotropy: 1, border: None };
+        return SamplerState { address: [wgpu::AddressMode::Repeat; 3], filter: Filter::Trilinear, anisotropy: 1, border: None, lod: [None; 2] };
     }
     sampler_state(texture)
 }
@@ -977,6 +984,7 @@ impl H4Feed {
     }
 
     /// Particles past their slots' capacity at the last view drawn.
+    #[cfg(test)]
     pub fn dropped(&self) -> usize {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).dropped
     }
@@ -1301,6 +1309,21 @@ impl H4ParticleParts {
                         }
                     }
                 }
+                // A system that has not run when the layer is built (an
+                // event's effect before its play, a permutation not shown)
+                // shows nothing from any view: room for what each of its
+                // emitters can hold (`ParticleField::emitter_bound`), as the
+                // gen3 quads take `corner_bound`, or a play draws nothing.
+                for (index, counts) in most.iter_mut().enumerate() {
+                    let Some(system) = set.systems().get(index).filter(|_| set.own_material(index)) else { continue };
+                    let (emitters, bound) = crate::app::model_preview::particles::ParticleField::emitter_bound(system);
+                    if counts.len() < emitters {
+                        counts.resize(emitters, 0);
+                    }
+                    for count in counts.iter_mut() {
+                        *count = (*count).max(bound);
+                    }
+                }
                 set.transform = transform;
                 (set.systems().to_vec(), set.looks(), most, load, places, origin)
             });
@@ -1391,13 +1414,6 @@ impl H4ParticleParts {
         for (material, _) in self.materials.iter().zip(&self.material_sets).filter(|(_, at)| **at == set) {
             *material.lighting.lock().unwrap_or_else(PoisonError::into_inner) = lighting;
         }
-    }
-
-    /// The lighting vectors set `set`'s draws read ([`Self::set_lighting`]);
-    /// `None` when it has no own-material slot.
-    pub fn lighting_of(&self, set: usize) -> Option<[[f32; 4]; 4]> {
-        let at = self.material_sets.iter().position(|at| *at == set)?;
-        Some(*self.materials[at].lighting.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// Every slot's draws read `globals` (a level's) before the preview's.
@@ -1791,7 +1807,7 @@ mod tests {
     /// was lost and the two tied in tag order, so the key is f64.
     #[test]
     fn sort_biases_order_systems_as_the_engine_does() {
-        use crate::app::model_preview::common::sprites::layered_distance;
+        use crate::app::model_preview::common::quads::layered_distance;
         use crate::app::model_preview::next::stages::sort::{SortKey, back_to_front};
         let view = free_view(DepthConvention::Direct);
         let place: [f32; 3] = std::array::from_fn(|k| view.position[k] + 8.0 * view.forward[k]);
@@ -1921,11 +1937,11 @@ mod gate {
     use crate::app::model_preview::frame::ModelGpuFrame;
     use crate::app::model_preview::functions::FunctionValues;
     use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
-    use crate::app::model_preview::gen3::pipeline::{camera_to_world, view_projection};
+    use crate::app::model_preview::gen3::frame_values::{camera_to_world, view_projection};
     use crate::app::model_preview::h4::lighting::h4_frame_values;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
-    use crate::app::model_preview::next::harness::gl_oracle::gl_pixels;
+    use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
     use crate::app::model_preview::next::effects::layer::particle_stage;
     use crate::app::model_preview::next::games::halo2::screen::{screen_instance, screen_quad};
@@ -1935,7 +1951,7 @@ mod gate {
     use crate::app::model_preview::next::harness::shot::shoot_into;
     use crate::app::model_preview::next::scene::{MeshEntry, MeshId, VisibleSet};
     use crate::app::model_preview::next::stages::{FrameDesc, FrameStats, run_frame};
-    use crate::app::model_preview::renderer::particle_ground;
+    use crate::app::model_preview::common::grid::particle_ground;
     use crate::core::game::GameId;
 
     const DRAWN_MATCH: f64 = 0.98;
@@ -2166,7 +2182,6 @@ mod gate {
         let fit = 1.1 * radius / (PERSPECTIVE_FOV_Y * 0.5).tan();
         options.scale = Some(fit / EYE_DISTANCE);
         options.focus = Some([0.0, 0.0, 2.0]);
-        let gl = gl_pixels(source, &shot, &options);
         let loaded = shot_frame(source, &shot, &options);
         let frame = &loaded.frame;
         if frame.preview.particles.is_empty() {
@@ -2226,6 +2241,7 @@ mod gate {
         visible.instances.extend(layer.instances());
         visible.instances.extend(parts.instances());
         let (ours, hdr, stats) = draw_scene_hdr(gpu, &mut caches, &desc, &scene, &visible, &view);
+        let gl = golden_pixels("halo4_effect_particles", &shot, &options, &ours);
         let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
         let (union, matched) = drawn_match(&gl, &ours, background);
         breakdown(model, "frame", &gl, &ours, background);

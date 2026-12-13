@@ -19,8 +19,8 @@ use blam_tags::bitmap::SubresourceOrder;
 use super::stages::{LinkedStages, PIXEL_VARYINGS, link, object_vertex_stage};
 use crate::app::model_preview::common::image::{Image, ImageTexels};
 use crate::app::model_preview::dx9::passes::{
-    DX9_REFLECTION_SCALE, Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Clock, Dx9Compare, Dx9Cull, Dx9DrawPass,
-    Dx9DrawTexture, Dx9TextureSource, normalization_face,
+    DX9_REFLECTION_SCALE, Dx9Address, Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Clock, Dx9Compare, Dx9Cull,
+    Dx9DrawPass, Dx9DrawTexture, Dx9TextureSource, normalization_face,
 };
 use crate::app::model_preview::dx9::stage::{CE_POINT_LIGHT_ROWS, Dx9VertexStage};
 use crate::app::model_preview::functions::FunctionValues;
@@ -335,7 +335,7 @@ impl TextureSource for CeImageSource {
         }
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let order = SubresourceOrder::ChainMajor;
-        let levels = crate::app::model_preview::gl::texture::upload_levels(&self.image, None);
+        let levels = crate::app::model_preview::materials::upload_levels(&self.image, None);
         let stored = levels.as_deref();
         match &*self.image {
             Image::Flat(flat) => {
@@ -429,7 +429,7 @@ impl TextureSource for NormalizationSource {
 }
 
 pub(super) fn clamp_bilinear() -> SamplerState {
-    SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None }
+    SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] }
 }
 
 /// A solid of `kind`: white for a 2D map (the GL preview's placeholder),
@@ -437,7 +437,7 @@ pub(super) fn clamp_bilinear() -> SamplerState {
 pub(super) fn solid(kind: InterfaceTextureKind, rgba: Option<[u8; 4]>) -> MaterialTexture {
     let rgba = rgba.unwrap_or(if kind == InterfaceTextureKind::D2 { [255; 4] } else { [0, 0, 0, 255] });
     let key = TextureKey::new(&format!("<ce solid {kind:?} {rgba:?}>"), 0);
-    let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Point, anisotropy: 1, border: None };
+    let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Point, anisotropy: 1, border: None, lod: [None; 2] };
     MaterialTexture { key, sampler, source: Arc::new(SolidSource { kind, rgba }) }
 }
 
@@ -450,7 +450,7 @@ pub(in crate::app::model_preview) fn image_texture(image: &Arc<Image>) -> Materi
         Image::Cube { .. } => [wgpu::AddressMode::ClampToEdge; 3],
         Image::Volume { .. } => [wgpu::AddressMode::Repeat; 3],
     };
-    let sampler = SamplerState { address, filter: Filter::Trilinear, anisotropy: 1, border: None };
+    let sampler = SamplerState { address, filter: Filter::Trilinear, anisotropy: 1, border: None, lod: [None; 2] };
     // A game bitmap goes up as its stored levels at its own size, as
     // `hcex_tex_2d_copytohw` creates it (H4-WARTHOG); the capped decode only
     // for what has none.
@@ -478,7 +478,15 @@ fn fits(image: &Image, kind: InterfaceTextureKind) -> bool {
 pub(in crate::app::model_preview) fn unit_texture(texture: Option<&Dx9DrawTexture>, kind: InterfaceTextureKind) -> MaterialTexture {
     let Some(texture) = texture else { return solid(kind, None) };
     match &texture.source {
-        Dx9TextureSource::Image(Some(image)) if fits(image, kind) => image_texture(image),
+        // A stage whose pass sets its address (water's clamped base map, its
+        // wrapped ripple map) samples so, whatever the bitmap's own.
+        Dx9TextureSource::Image(Some(image)) if fits(image, kind) => {
+            let mut bound = image_texture(image);
+            if let Some(modes) = texture.address {
+                bound.sampler.address = modes.map(address_mode);
+            }
+            bound
+        }
         Dx9TextureSource::Normalization if kind == InterfaceTextureKind::Cube => MaterialTexture {
             key: TextureKey::new("<ce normalization cube>", 0),
             sampler: clamp_bilinear(),
@@ -487,6 +495,15 @@ pub(in crate::app::model_preview) fn unit_texture(texture: Option<&Dx9DrawTextur
         Dx9TextureSource::Falloff if kind == InterfaceTextureKind::D3 => solid(kind, Some([255; 4])),
         Dx9TextureSource::FrameCopy if kind == InterfaceTextureKind::D2 => MaterialTexture::frame(FRAME_COPY, clamp_bilinear()),
         _ => solid(kind, None),
+    }
+}
+
+/// A dx9 stage's address mode as wgpu's.
+fn address_mode(mode: Dx9Address) -> wgpu::AddressMode {
+    match mode {
+        Dx9Address::Wrap => wgpu::AddressMode::Repeat,
+        Dx9Address::Mirror => wgpu::AddressMode::MirrorRepeat,
+        Dx9Address::Clamp => wgpu::AddressMode::ClampToEdge,
     }
 }
 
@@ -557,9 +574,97 @@ pub struct CePassMaterial {
     /// register (opacity c2.x, reflection c1.x; `rasterizer_water_draw_pp`
     /// MCC `0x8615B0`, 3-ce §A.2.4) set while the level feeds the fog.
     water_fog: bool,
+    /// Water's reflection tint on a coplanar structure surface (see
+    /// [`CeWaterTint`]); `None` keeps the pass's own white.
+    water_tint: Option<CeWaterTint>,
+    /// Water's reflection reading ripples (`ce::shaders::water`): its own
+    /// ripples (registers c2–c7 as its animation gives them, the ripple map
+    /// at its binding), and the level's [`CeWaterFrame`] that says whose
+    /// ripples a draw reads.
+    ripples: Option<(Arc<CeRippleSource>, usize)>,
+    ripple_frame: Option<Arc<CeWaterFrame>>,
     /// A level's view fog: with it, the fog registers take the object's
     /// constants each draw (3-ce §A.2.5).
     fog: OnceLock<Arc<super::level_view::CeLevelView>>,
+}
+
+/// The tint `rasterizer_water_draw` (MCC `sub_623200`) puts in the reflection
+/// pass's c0 when its transparent group carries a plane (a structure
+/// material's `plane` where its `coplanar` flag is set, `sub_6715A0` → group
+/// `+0x8C`): `v = saturate(−normal · camera forward)`, c0 = `perpendicular ×
+/// v + parallel × (1 − v)`, alpha 0. A group with no plane (a zero normal)
+/// keeps `(1, 1, 1, 0)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CeWaterTint {
+    pub normal: [f32; 3],
+    pub perpendicular: [f32; 3],
+    pub parallel: [f32; 3],
+}
+
+impl CeWaterTint {
+    /// c0 seen along `forward`.
+    pub fn constant(&self, forward: [f32; 3]) -> [f32; 4] {
+        let [n, f] = [self.normal, forward];
+        if n[0] * n[0] + n[1] * n[1] + n[2] * n[2] <= 0.0 {
+            return [1.0, 1.0, 1.0, 0.0];
+        }
+        let v = (-(n[0] * f[0] + n[1] * f[1] + n[2] * f[2])).clamp(0.0, 1.0);
+        let [p, q] = [self.perpendicular, self.parallel];
+        [p[0] * v + q[0] * (1.0 - v), p[1] * v + q[1] * (1.0 - v), p[2] * v + q[2] * (1.0 - v), 0.0]
+    }
+}
+
+/// One water's ripples as any water's reflection reads them: the animation
+/// that gives its ripple registers (c2–c6, c7's fade and map size) and its
+/// ripple map.
+pub struct CeRippleSource {
+    animation: Arc<dyn crate::app::model_preview::dx9::passes::PassAnimation>,
+    texture: MaterialTexture,
+}
+
+impl std::fmt::Debug for CeRippleSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CeRippleSource").field("texture", &self.texture.key).finish()
+    }
+}
+
+/// The ripple target of a level's frame. `rasterizer_water_build_bumpmap`
+/// (MCC `sub_622740`) builds target 8 once a frame, from the shader of the
+/// first water group `rasterizer_water_draw` (`sub_623200`) draws that frame
+/// (`byte_5278AE5`, set at the frame's start by `sub_4C0AE0`, cleared by
+/// that build), and every water drawn after it samples that target. Its
+/// draw's own MaxLOD and bias (its levels, its detail bias) still apply.
+///
+/// The executor prepares a frame's draws in draw order, each draw's
+/// textures before its block, so the first water draw of a frame names the
+/// source. A frame is known by its view, its time and its scene: two frames
+/// alike in all three draw their water in the same order, so the source
+/// carried over between them is the one each would pick.
+#[derive(Debug, Default)]
+pub struct CeWaterFrame {
+    first: Mutex<Option<(Vec<u64>, Arc<CeRippleSource>)>>,
+}
+
+impl CeWaterFrame {
+    /// The source of the frame `key`: the one already named, else `own`.
+    fn source(&self, key: Vec<u64>, own: &Arc<CeRippleSource>) -> Arc<CeRippleSource> {
+        let mut first = self.first.lock().unwrap_or_else(PoisonError::into_inner);
+        match &*first {
+            Some((known, source)) if *known == key => Arc::clone(source),
+            _ => {
+                *first = Some((key, Arc::clone(own)));
+                Arc::clone(own)
+            }
+        }
+    }
+
+    /// What tells one frame from another: the view, the time, the scene.
+    fn key(draw: &DrawContext<'_>) -> Vec<u64> {
+        let view = draw.view;
+        let mut key: Vec<u64> = view.view.as_flattened().iter().chain(view.projection.as_flattened()).map(|x| u64::from(x.to_bits())).collect();
+        key.extend([u64::from(view.size[0]), u64::from(view.size[1]), u64::from(draw.scene.constants.view.time.to_bits()), std::ptr::from_ref(draw.scene) as usize as u64]);
+        key
+    }
 }
 
 /// The four object fog constants' registers in a translated pixel stage
@@ -638,7 +743,7 @@ impl CePassMaterial {
         let vertex_fog = takes_vertex_fog(draw.stage);
         let (pixel, pixel_interface) = wgpu_pixel_stage(&draw.fragment, &PIXEL_VARYINGS)?;
         let LinkedStages { vertex, pixel, block, interface } = link(&vertex, &pixel, &pixel_interface)?;
-        let textures = interface
+        let textures: Vec<MaterialTexture> = interface
             .textures
             .iter()
             .map(|binding| {
@@ -647,6 +752,17 @@ impl CePassMaterial {
                 unit_texture(unit, binding.kind)
             })
             .collect();
+        // Water's reflection reading its ripples (`ce::shaders::water`):
+        // the ripple map at `s0`.
+        let ripples = draw
+            .own_animation
+            .as_ref()
+            .filter(|_| draw.stage == Dx9VertexStage::Bumped && draw.fragment.contains("ce_water_bump("))
+            .and_then(|animation| {
+                let binding = interface.textures.iter().position(|binding| binding.name == "s0")?;
+                let texture: &MaterialTexture = textures.get(binding)?;
+                Some((Arc::new(CeRippleSource { animation: Arc::clone(animation), texture: texture.clone() }), binding))
+            });
         let vertex = ShaderStage { label: "ce object vertex", source: StageSource::Glsl { source: Arc::from(vertex), fragment: false }, entry: "main".to_owned() };
         let fragment = ShaderStage { label: "ce object pixel", source: StageSource::Glsl { source: Arc::from(pixel), fragment: true }, entry: "main".to_owned() };
         let pass = PassRef {
@@ -670,6 +786,9 @@ impl CePassMaterial {
             fog_registers,
             vertex_fog,
             water_fog: false,
+            water_tint: None,
+            ripples,
+            ripple_frame: None,
             fog: OnceLock::new(),
         })
     }
@@ -680,10 +799,6 @@ impl CePassMaterial {
         if self.fog_registers.is_some() || self.vertex_fog {
             let _ = self.fog.set(view);
         }
-    }
-
-    pub fn fogs(&self) -> bool {
-        self.fog_registers.is_some() || self.vertex_fog
     }
 
     /// The same pass with its state changed by `change` (a sky part's
@@ -699,6 +814,34 @@ impl CePassMaterial {
         self
     }
 
+    /// The same pass as water's reflection tinted by `tint` (only the
+    /// reflection pass, on the `Bumped` stage, reads it).
+    pub fn with_water_tint(mut self, tint: Option<CeWaterTint>) -> Self {
+        self.water_tint = tint.filter(|_| self.draw.stage == Dx9VertexStage::Bumped);
+        self
+    }
+
+    /// The same pass reading its ripples from `frame`'s source: the first
+    /// water drawn each frame (see [`CeWaterFrame`]). A pass that reads no
+    /// ripples ignores it.
+    pub fn with_ripple_frame(mut self, frame: &Arc<CeWaterFrame>) -> Self {
+        if self.ripples.is_some() {
+            self.ripple_frame = Some(Arc::clone(frame));
+        }
+        self
+    }
+
+    /// Whose ripples `draw` reads, and the binding of its ripple map: the
+    /// frame's source, else its own.
+    fn ripple_source(&self, draw: &DrawContext<'_>) -> Option<(Arc<CeRippleSource>, usize)> {
+        let (own, binding) = self.ripples.as_ref()?;
+        let source = match &self.ripple_frame {
+            Some(frame) => frame.source(CeWaterFrame::key(draw), own),
+            None => Arc::clone(own),
+        };
+        Some((source, *binding))
+    }
+
     /// The same pass sorting its transparent parts in `layer` (Halo CE's
     /// `draw before water` and water groups sort ahead of the rest).
     pub fn with_sort_layer(mut self, layer: SortLayer) -> Self {
@@ -711,10 +854,7 @@ impl CePassMaterial {
         *self.objects.lock().unwrap_or_else(PoisonError::into_inner) = Some(objects);
     }
 
-    pub fn state(&self) -> &PassState {
-        &self.pass.state
-    }
-
+    #[cfg(test)]
     pub fn entry(&self) -> EntryName {
         self.entry
     }
@@ -722,10 +862,6 @@ impl CePassMaterial {
     /// The pass's blend (the glass tint's is `ZERO, SRCCOLOR`).
     pub(in crate::app::model_preview) fn blend(&self) -> Option<crate::app::model_preview::dx9::passes::Dx9Blend> {
         self.draw.blend
-    }
-
-    pub fn stage_kind(&self) -> Dx9VertexStage {
-        self.draw.stage
     }
 
     /// The pass's two stages, registered.
@@ -843,6 +979,27 @@ impl CePassMaterial {
             }
             put_register(&mut bytes, block, *register, value);
         }
+        if let Some(tint) = &self.water_tint {
+            put_register(&mut bytes, block, 0, tint.constant(view.forward));
+        }
+        // Another water's ripples (the frame's first): its c2–c6 and c7's
+        // fade and map size; this water's own detail bias and levels.
+        if let (Some((source, _)), Some((own, _))) = (self.ripple_source(draw), self.ripples.as_ref())
+            && !Arc::ptr_eq(&source, own)
+        {
+            for register in crate::app::model_preview::ce::shaders::water_ripple_registers() {
+                let mut value = [0.0; 4];
+                source.animation.constant(register, &mut value, time, &values.change_colors, &outputs);
+                if register == crate::app::model_preview::ce::shaders::water_ripple_registers().end - 1 {
+                    let mut mine = [0.0; 4];
+                    own.animation.constant(register, &mut mine, time, &values.change_colors, &outputs);
+                    // Its levels past the source's were never built: read
+                    // the source's last.
+                    value = [value[0], mine[1], value[2], mine[3].min(value[3])];
+                }
+                put_register(&mut bytes, block, register, value);
+            }
+        }
         // The object's fog (3-ce §A.2.5): from its bounding sphere's centre
         // (here its mesh's bounds' centre, placed), after the pass's own
         // no-fog values above. The sky takes none (geometry flag bit 2).
@@ -899,6 +1056,18 @@ impl MaterialPasses for CePassMaterial {
 
     fn draw_block(&self, entry: EntryName, draw: &DrawContext<'_>) -> Option<Vec<u8>> {
         (entry == self.entry).then(|| self.block_for(draw))
+    }
+
+    /// Water's reflection binds the ripple map of the frame's first water.
+    fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
+        let mut textures = self.textures(entry);
+        if entry == self.entry
+            && let Some((source, binding)) = self.ripple_source(draw)
+            && let Some(slot) = textures.get_mut(binding)
+        {
+            *slot = source.texture.clone();
+        }
+        textures
     }
 
     fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
@@ -1007,7 +1176,7 @@ mod tests {
         assert_eq!((mips, bytes.len()), (2, 16 + 4), "the chain to 1 × 1");
         let wrong = unit_texture(Some(&unit), InterfaceTextureKind::Cube);
         assert!(wrong.key.tag.starts_with("<ce solid"), "a flat image in a cube unit is the placeholder");
-        let normal = Dx9DrawTexture { slot: 3, kind: crate::core::shader_translate::SamplerKind::Cube, source: Dx9TextureSource::Normalization, mips: None };
+        let normal = Dx9DrawTexture { slot: 3, kind: crate::core::shader_translate::SamplerKind::Cube, source: Dx9TextureSource::Normalization, mips: None, address: None };
         let Ok(OwnedTexture::Raw { kind, bytes, .. }) = unit_texture(Some(&normal), InterfaceTextureKind::Cube).source.load() else { panic!() };
         assert_eq!((kind, bytes.len()), (TextureKind::Cube, 6 * 64 * 64 * 4));
     }
@@ -1026,6 +1195,103 @@ mod tests {
         assert_eq!(fog_registers(text), Some([1, 2, 3, 6]));
         assert_eq!(complex_fog("void main() { out_color = vec4(1.0); }"), None);
         assert_eq!(fog_registers("#define c_fog_color c6\n"), None);
+    }
+
+    /// With `BLAM_TEST_HCEEK`: the reflection pass of water shader `path`,
+    /// as a structure material sharing `frame`, or with none.
+    fn water_reflection(path: &str, frame: Option<&Arc<CeWaterFrame>>) -> Option<CePassMaterial> {
+        use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
+        use crate::core::game::GameId;
+        let root = kit_root(GameId::HaloCe)?;
+        let source = kit_source_at(root, GameId::HaloCe);
+        let tag = crate::app::export::load_referenced_tag_from_source(&source, path, "shader_transparent_water", *b"swat").expect("the water loads");
+        let ripple_map = |side: usize| {
+            Arc::new(Image::Flat(crate::app::model_preview::materials::TextureImage {
+                rgba: Arc::new(vec![128; side * side * 4].into()),
+                width: side,
+                height: side,
+                repeat_x: true,
+                repeat_y: true,
+                scale: [1.0, 1.0],
+            }))
+        };
+        let passes = crate::app::model_preview::ce::shaders::ce_transparent_passes(
+            &crate::app::model_preview::load::TagReader::new(&source),
+            tag.root(),
+            *b"swat",
+            &mut |_, kind| match kind {
+                crate::core::shader_translate::SamplerKind::Cube => Some(Arc::new(Image::cube_of(1, std::array::from_fn(|_| vec![0; 4])))),
+                crate::core::shader_translate::SamplerKind::Volume => None,
+                crate::core::shader_translate::SamplerKind::Texture2D => Some(ripple_map(256)),
+            },
+            &mut crate::app::model_preview::ce::shaders::CeTranslated::default(),
+            &mut Vec::new(),
+        )
+        .expect("the water resolves");
+        let reflection = passes.into_iter().find(|pass| pass.stage == Dx9VertexStage::Bumped).expect("a reflection pass");
+        let layout = crate::app::model_preview::next::games::halo3::materials::skinned_layout().id();
+        let made = CePassMaterial::new(reflection, crate::app::model_preview::next::games::halo_ce::structure::TRANSPARENT_WATER, layout, false).expect("a wgpu pass");
+        Some(match frame {
+            Some(frame) => made.with_ripple_frame(frame),
+            None => made,
+        })
+    }
+
+    /// Register `register` of `material`'s block for a draw from `view` at `time`.
+    fn ripple_register(material: &CePassMaterial, view: &crate::app::model_preview::next::camera::View, scene: &crate::app::model_preview::next::scene::Scene, register: u32) -> [f32; 4] {
+        let pass = material.pass(material.entry, VertexKind::World).expect("its pass");
+        let instances = [0];
+        let draw = DrawContext { stage: "transparent water", view, scene, instance: 0, instances: &instances, mesh: crate::app::model_preview::next::scene::MeshId(0), part: 0, pass: &pass };
+        // As the executor prepares a draw: its textures, then its block.
+        let _ = material.draw_textures(material.entry, &draw);
+        let block = material.block_for(&draw);
+        let member = material.block.members.iter().find(|m| m.name == format!("c{register}")).expect("the register");
+        let at = member.offset as usize;
+        std::array::from_fn(|k| f32::from_le_bytes(block[at + 4 * k..at + 4 * k + 4].try_into().unwrap()))
+    }
+
+    /// Every water reads the ripples of the first water drawn in its frame
+    /// (`rasterizer_water_build_bumpmap` runs once a frame, from the first
+    /// water `rasterizer_water_draw` draws). b30's ocean and c10's swamp: in
+    /// a frame b30 draws first, the swamp reads b30's ripple registers; in
+    /// the next frame (another view) the swamp draws first and b30 reads
+    /// the swamp's; the drawing water keeps its own detail bias. Control: a
+    /// water with no frame reads its own.
+    #[test]
+    fn every_water_reads_the_first_waters_ripples() {
+        use crate::app::model_preview::next::camera::projection::{look_along, reversed_infinite_projection};
+        let frame = Arc::new(CeWaterFrame::default());
+        let (Some(ocean), Some(swamp), Some(alone)) = (
+            water_reflection("levels\\b30\\shaders\\water", Some(&frame)),
+            water_reflection("levels\\c10\\shaders\\swamp_a_water", Some(&frame)),
+            water_reflection("levels\\c10\\shaders\\swamp_a_water", None),
+        ) else {
+            return;
+        };
+        let mut scene = crate::app::model_preview::next::scene::Scene::default();
+        scene.constants.view.time = 7.0;
+        let view = |forward: [f32; 3]| crate::app::model_preview::next::camera::View {
+            position: [0.0; 3],
+            view: look_along([0.0; 3], forward, [0.0, 0.0, 1.0]),
+            projection: reversed_infinite_projection(1.2, 16.0 / 9.0, 0.05),
+            size: [1280, 720],
+            forward,
+            depth: DepthConvention::Direct,
+        };
+        let (first, second) = (view([1.0, 0.0, 0.0]), view([0.0, 1.0, 0.0]));
+        let own_ocean = ripple_register(&ocean, &first, &scene, 2);
+        let own_swamp = ripple_register(&alone, &first, &scene, 2);
+        assert_ne!(own_ocean, own_swamp, "the two waters' ripples differ");
+        assert_eq!(ripple_register(&alone, &second, &scene, 2), own_swamp, "control: no frame, its own");
+        // Frame 1: the ocean first.
+        assert_eq!(ripple_register(&ocean, &first, &scene, 2), own_ocean);
+        assert_eq!(ripple_register(&swamp, &first, &scene, 2), own_ocean, "the swamp reads the ocean's ripples");
+        let swamp_c7 = ripple_register(&swamp, &first, &scene, 7);
+        let alone_c7 = ripple_register(&alone, &first, &scene, 7);
+        assert_eq!(swamp_c7[1], alone_c7[1], "its own detail bias");
+        // Frame 2: the swamp first.
+        assert_eq!(ripple_register(&swamp, &second, &scene, 2), own_swamp);
+        assert_eq!(ripple_register(&ocean, &second, &scene, 2), own_swamp, "the ocean reads the swamp's ripples");
     }
 
     #[test]

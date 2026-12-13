@@ -24,7 +24,9 @@ pub use blam_sim::objects::object_placement::ObjectType;
 use blam_sim::scenario::scenario::{Placement, PlacementSource};
 use blam_sim::scenario::scenario_constants::BspIndex;
 pub use blam_sim::scenario::scenario_subjects::{ElementIndex, SubjectBlockId};
+#[cfg(test)]
 use blam_sim::scenario::scenario_subjects::{row, subject_rows};
+#[cfg(test)]
 use blam_tags::game::GameId;
 
 /// Where an element is stored: the scenario tag's own block, or a resource
@@ -76,6 +78,7 @@ pub enum SubjectRef {
 }
 
 /// Every object type, in [`ObjectType`]'s declaration order.
+#[cfg(test)]
 pub const OBJECT_TYPES: [ObjectType; 17] = [
     ObjectType::Biped,
     ObjectType::Vehicle,
@@ -120,6 +123,7 @@ pub fn object_type_key(kind: ObjectType) -> &'static str {
 }
 
 /// The type a key names, case ignored.
+#[cfg(test)]
 pub fn object_type_from_key(key: &str) -> Option<ObjectType> {
     OBJECT_TYPES.into_iter().find(|&kind| object_type_key(kind).eq_ignore_ascii_case(key.trim()))
 }
@@ -134,6 +138,7 @@ pub fn block_key(block: SubjectBlockId) -> String {
 }
 
 /// The block id a key names (see [`block_key`]), case ignored.
+#[cfg(test)]
 pub fn block_from_key(key: &str) -> Option<SubjectBlockId> {
     if let Some(kind) = object_type_from_key(key) {
         return Some(SubjectBlockId::Object(kind));
@@ -231,6 +236,7 @@ impl SubjectRef {
 
     /// Where this reference points once an element is inserted at
     /// `inserted`'s index of its block: one higher at or above it.
+    #[cfg(test)]
     pub fn after_insert(self, inserted: &SubjectRef) -> SubjectRef {
         if !self.same_block(inserted) {
             return self;
@@ -243,6 +249,7 @@ impl SubjectRef {
 
     /// The block hops from the scenario root to its element (the table
     /// row's `block`) in `game`.
+    #[cfg(test)]
     fn hops(&self, game: GameId) -> Option<&'static [&'static str]> {
         row(game, self.block_id()?).map(|r| r.block)
     }
@@ -253,6 +260,7 @@ impl SubjectRef {
     /// tag in `game`: `None` when it is that element or lies inside it, the
     /// index at that hop one lower when it lies inside a later sibling,
     /// else unchanged.
+    #[cfg(test)]
     pub fn after_block_delete(self, game: GameId, source: SubjectSource, hops: &[&str], indices: &[u32]) -> Option<SubjectRef> {
         let Some(at) = self.shared_hop(game, source, hops, indices) else { return Some(self) };
         let mine = self.element_index()?.as_slice()[at];
@@ -266,6 +274,7 @@ impl SubjectRef {
 
     /// The mirror of [`Self::after_block_delete`] for an element inserted
     /// at `indices`: the index at that hop one higher at or after it.
+    #[cfg(test)]
     pub fn after_block_insert(self, game: GameId, source: SubjectSource, hops: &[&str], indices: &[u32]) -> SubjectRef {
         let Some(at) = self.shared_hop(game, source, hops, indices) else { return self };
         let Some(index) = self.element_index() else { return self };
@@ -275,6 +284,7 @@ impl SubjectRef {
 
     /// The hop the op's block is, when this reference lies in that block
     /// of the same tag under the same parents.
+    #[cfg(test)]
     fn shared_hop(&self, game: GameId, source: SubjectSource, hops: &[&str], indices: &[u32]) -> Option<usize> {
         if self.source()? != source || hops.is_empty() || hops.len() != indices.len() {
             return None;
@@ -322,6 +332,7 @@ impl SubjectRef {
 
     /// A reference from its [`label`](SubjectRef::label), or the shorter
     /// `scenery:12` / `scenery@2:12`.
+    #[cfg(test)]
     pub fn parse(spec: &str) -> Result<SubjectRef, String> {
         let spec = spec.trim();
         if let Some(rest) = spec.strip_prefix("cluster") {

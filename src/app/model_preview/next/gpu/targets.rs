@@ -55,10 +55,6 @@ impl SceneTargets {
         Self { size, hdr, depth, ldr }
     }
 
-    /// Bytes the three targets take.
-    pub fn bytes(&self) -> u64 {
-        u64::from(self.size[0]) * u64::from(self.size[1]) * (8 + 8 + 4)
-    }
 }
 
 fn target(
@@ -86,17 +82,21 @@ fn target(
 /// Targets kept by size; three sizes, as the GL preview keeps. The least
 /// recently used size goes when a fourth is asked for.
 #[derive(Default)]
+#[cfg(test)]
 pub struct TargetPool {
     /// Each entry with the tick it was last asked for.
     entries: Vec<(SceneTargets, u64)>,
     tick: u64,
 }
 
+#[cfg(test)]
 impl TargetPool {
     /// Sizes kept.
+    #[cfg(test)]
     pub const KEEP: usize = 3;
 
     /// Targets of `size`, made on first use.
+    #[cfg(test)]
     pub fn get(&mut self, gpu: &Gpu, size: [u32; 2]) -> &SceneTargets {
         self.tick += 1;
         let limit = gpu.limits.max_texture_dimension_2d;
@@ -119,16 +119,13 @@ impl TargetPool {
     }
 
     /// Sizes held.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// Whether none is held.
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
     /// Whether targets of `size` are held.
+    #[cfg(test)]
     pub fn holds(&self, size: [u32; 2]) -> bool {
         self.entries.iter().any(|(targets, _)| targets.size == size)
     }

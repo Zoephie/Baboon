@@ -385,18 +385,6 @@ impl H2LensFlareMaterial {
         Ok(material)
     }
 
-    pub fn role(&self) -> Role {
-        self.stage.role
-    }
-
-    pub fn reflection(&self) -> usize {
-        self.reflection
-    }
-
-    pub fn source(&self) -> &H2FlareSource {
-        &self.source
-    }
-
     /// This reflection's sprite from `view` with both occlusion results 1
     /// (the GPU applies the measured ones: module doc), when it draws.
     pub fn sprite(&self, view: &View) -> Option<LensFlareSprite> {

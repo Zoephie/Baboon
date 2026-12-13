@@ -6,6 +6,7 @@
 //! device, same hashes).
 
 use super::device::Gpu;
+#[cfg(test)]
 use super::texture::GpuTexture;
 
 /// One subresource's texels, rows unpadded: layer `layer` of mip `mip`, the
@@ -59,6 +60,7 @@ pub fn read_back(gpu: &Gpu, texture: &wgpu::Texture, aspect: wgpu::TextureAspect
 
 /// An RGBA8 texture's pixels, rows unpadded. A BGRA8 texture comes back
 /// swizzled to RGBA.
+#[cfg(test)]
 pub fn read_back_rgba8(gpu: &Gpu, tex: &GpuTexture) -> Vec<u8> {
     use wgpu::TextureFormat as F;
     let mut bytes = read_back(gpu, &tex.texture, wgpu::TextureAspect::All, 0, 0);
@@ -75,6 +77,7 @@ pub fn read_back_rgba8(gpu: &Gpu, tex: &GpuTexture) -> Vec<u8> {
 }
 
 /// An `Rgba16Float` texture's pixels as half bits, rows unpadded.
+#[cfg(test)]
 pub fn read_back_rgba16f(gpu: &Gpu, tex: &GpuTexture) -> Vec<u16> {
     assert_eq!(tex.format, wgpu::TextureFormat::Rgba16Float, "read_back_rgba16f of a {:?} texture", tex.format);
     let bytes = read_back(gpu, &tex.texture, wgpu::TextureAspect::All, 0, 0);
@@ -82,6 +85,7 @@ pub fn read_back_rgba16f(gpu: &Gpu, tex: &GpuTexture) -> Vec<u16> {
 }
 
 /// A depth texture's depth, as `f32`.
+#[cfg(test)]
 pub fn read_back_depth(gpu: &Gpu, tex: &GpuTexture) -> Vec<f32> {
     let bytes = read_back(gpu, &tex.texture, wgpu::TextureAspect::DepthOnly, 0, 0);
     bytes.as_chunks::<4>().0.iter().map(|v| f32::from_le_bytes([v[0], v[1], v[2], v[3]])).collect()

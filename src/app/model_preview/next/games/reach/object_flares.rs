@@ -328,6 +328,9 @@ pub struct ReachObjectFlares {
     pass: Arc<FlareResolvePass>,
     onsets: Mutex<EffectOnsets>,
     visible: Mutex<Vec<(u32, f32)>>,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub notes: Vec<String>,
 }
 
@@ -416,11 +419,13 @@ impl ReachObjectFlares {
     }
 
     /// The last bake's patches, texel order.
+    #[cfg(test)]
     pub fn patches(&self) -> Vec<FlarePatch> {
         self.pass.patches().to_vec()
     }
 
     /// The target the resolve writes.
+    #[cfg(test)]
     pub fn result_target(&self) -> TargetRef {
         FLARE_RESULT
     }

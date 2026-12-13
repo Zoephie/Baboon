@@ -67,8 +67,12 @@ pub enum OdstStencilMode {
     ObjectNoStipple,
     /// 17 `_stencil_mode_object_rendering`: always, replace, 0xFF / 0xFF
     /// (VISR's object classes).
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     ObjectRendering,
     /// 10, decals: not equal, keep, read 0x20, write 0x00 (reference 0x20).
+    #[allow(dead_code)]
     Decals,
 }
 
@@ -109,6 +113,7 @@ pub fn stipple_threshold(byte: u8) -> f32 {
 
 /// `stipple_test`: the pixel survives where the dither texel is at most
 /// the threshold (`clip(stipple_threshold - stipple)`).
+#[cfg(test)]
 pub fn stipple_keeps(dither: f32, threshold: f32) -> bool {
     threshold - dither >= 0.0
 }
@@ -261,6 +266,11 @@ impl OdstEntries {
 }
 
 impl MaterialPasses for OdstEntries {
+    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+        self.inner.lod_biases()
+    }
+
+
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         match entry {
             // Only a part the albedo pass draws (opaque) takes the pre-pass.

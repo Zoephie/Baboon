@@ -35,12 +35,14 @@ use blam_sim::scenario::scenario_level_assembly_halo4::Halo4AttachedAtFlag;
 use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::tag_files::TagProvider;
 
+#[cfg(test)]
 use super::level_frame::H4Slot;
 use super::light_cones::cone_forward;
 use crate::app::model_preview::next::games::halo3::flares::{FlareOwner, FlareSource, Halo3FlareTag, Halo3Flares, halo3_flare_sources};
 use crate::app::model_preview::next::games::halo3::lights::Halo3Lights;
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
 use crate::app::model_preview::next::games::reach::flares::reach_flare_tag;
+#[cfg(test)]
 use crate::app::model_preview::next::games::reach::level_frame::ReachSlot;
 
 /// The owner a `structure_meta` flag's flare carries: Halo 3's owners name
@@ -171,6 +173,7 @@ pub fn halo4_effect_flag_flares(flares: &mut Halo3Flares, effects: &[Halo4Attach
 
 /// Halo 4's slot for a stage Reach's flare layer gives (its flares are
 /// stage 16 there, 17 here).
+#[cfg(test)]
 pub fn halo4_flare_slot(slot: ReachSlot) -> H4Slot {
     match slot {
         ReachSlot::Lights => H4Slot::Lights,

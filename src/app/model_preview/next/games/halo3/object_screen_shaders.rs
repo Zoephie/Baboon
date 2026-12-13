@@ -85,13 +85,15 @@ use super::shaders::{Halo3Shaders, Halo3Vertex};
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::gen3::effects::screen::Gen3ScreenShader;
-use crate::app::model_preview::gen3::pipeline::plain_frame_values;
+use crate::app::model_preview::gen3::frame_values::plain_frame_values;
 use crate::app::model_preview::gen3::shaders::{Gen3Animated, Gen3Blend, Gen3Material, Gen3Texture, Gen3Value, SCENE_LDR_TEXTURE};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::reach::materials::reach_read_method;
-use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
+use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
+#[cfg(test)]
+use crate::app::model_preview::next::gpu::Filter;
 use crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::mesh::VertexFormat;
@@ -455,11 +457,25 @@ impl ScreenShaderMaterial {
             self.draw.lock().unwrap_or_else(PoisonError::into_inner).slot = None;
             return false;
         };
+        // A Reach texture's sampler LOD bias follows the picture's height
+        // (`LodBias::at`); the globals give it as the viewport's.
+        let height = match global("ps_global_viewport_res") {
+            Some(Gen3Value::Floats(size)) => size[1].max(1.0) as u32,
+            // Every game's frame values answer it; 720 moves nothing.
+            _ => 720,
+        };
         let globals = self
             .uniform_names()
             .into_iter()
             .filter_map(|name| {
-                let value = if VERTEX_SCREEN_XFORMS.contains(&name) { Some(Gen3Value::Floats([1.0, 1.0, 0.0, 0.0])) } else { global(name) };
+                let value = if VERTEX_SCREEN_XFORMS.contains(&name) {
+                    Some(Gen3Value::Floats([1.0, 1.0, 0.0, 0.0]))
+                } else if name.ends_with(crate::app::model_preview::gen3::shaders::LOD_BIAS_SUFFIX) {
+                    let bias = crate::app::model_preview::gen3::shaders::kept_lod_bias(&self.gen3.values, name).map_or(0.0, |bias| bias.at(height));
+                    Some(Gen3Value::Floats([bias, 0.0, 0.0, 0.0]))
+                } else {
+                    global(name)
+                };
                 value.map(|value| (name.to_owned(), value))
             })
             .collect();
@@ -494,7 +510,7 @@ impl ScreenShaderMaterial {
                 Some(Gen3Value::Floats(slot)) => slot,
                 _ => [0.0; 4],
             };
-            animation.apply(&mut slot, draw.time, draw.owner, draw.functions.as_ref());
+            animation.apply(&mut slot, draw.time, u16::from(draw.owner), draw.functions.as_ref());
             value = Some(Gen3Value::Floats(slot));
         }
         value.map(MemberValue::Value)
@@ -520,7 +536,7 @@ impl ScreenShaderMaterial {
             .animations
             .iter()
             .find(|animation| animation.writes == Gen3Animated::Frame && animation.uniform == uniform)
-            .map(|animation| animation.frame(count, draw.time, draw.owner, draw.functions.as_ref()))
+            .map(|animation| animation.frame(count, draw.time, u16::from(draw.owner), draw.functions.as_ref()))
     }
 
     /// Whether texture `name` reads the picture (`draw_pass`'s
@@ -882,7 +898,7 @@ mod tests {
         use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
         let image = || Arc::new(Image::Flat(TextureImage { rgba: Arc::new(vec![0; 4].into()), width: 1, height: 1, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] }));
         let sampled = |name: &str, address: BitmapAddressMode| {
-            Gen3Texture::sampled(name, image(), ImageTexels::Linear, None, Some(Sampler { address: [address; 2], filter: BitmapFilterMode::Bilinear }))
+            Gen3Texture::sampled(name, image(), ImageTexels::Linear, None, Some(Sampler { address: [address; 2], filter: BitmapFilterMode::Bilinear, mips: [None; 2] }))
         };
         let (base, detail, warp) =
             if olde_timey { (BitmapAddressMode::Mirror, BitmapAddressMode::Mirror, BitmapAddressMode::Clamp) } else { (BitmapAddressMode::Wrap, BitmapAddressMode::Wrap, BitmapAddressMode::Wrap) };
@@ -923,7 +939,7 @@ mod tests {
             assert_eq!(picture_sampler(&textures, &base.uniform).filter, Filter::Bilinear, "the game filters the picture as the parameter says");
             let fixed = slot_samplers(&textures, |texture| if reads_picture(texture) { picture_sampler(&textures, &texture.uniform) } else { sampler_state(texture) });
             assert!(fixed.iter().all(|(asked, bound)| asked == bound), "olde_timey {olde_timey}: {fixed:?}");
-            let round5 = SamplerState { address: [wgpu::AddressMode::Repeat; 3], filter: Filter::Point, anisotropy: 1, border: None };
+            let round5 = SamplerState { address: [wgpu::AddressMode::Repeat; 3], filter: Filter::Point, anisotropy: 1, border: None, lod: [None; 2] };
             let old = slot_samplers(&textures, |texture| if reads_picture(texture) { round5 } else { sampler_state(texture) });
             assert!(old.iter().any(|(asked, bound)| asked != bound), "olde_timey {olde_timey}: the round-5 copy sampler shared its slot");
         }
@@ -975,7 +991,7 @@ mod gate {
     use crate::app::model_preview::next::games::halo3::materials::Halo3MaterialExtras;
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
     use crate::app::model_preview::next::harness::device;
-    use crate::app::model_preview::next::harness::gl_oracle::gl_pictures;
+    use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
     use crate::app::model_preview::next::harness::shot::shoot_into;
     use crate::app::model_preview::next::scene::VisibleSet;
     use crate::app::model_preview::next::stages::{FrameStats, run_frame};
@@ -1063,7 +1079,6 @@ mod gate {
             options.no_prt = true;
             options.dropped = [PARTICLES, ANTENNAS, GEN3_CHEAP_EMITTERS, GEN3_FLARES, GEN3_LIGHT_VOLUMES, GEN3_STRIPS, H3_LIGHTS].map(str::to_owned).into();
             options.forced = vec![("odst_damage_stamina".to_owned(), 1.0), ("flashlight_intensity".to_owned(), 0.0)];
-            let gl = gl_pictures(&source, &[(shot.clone(), options.clone())]).remove(0);
             let frame = shot_frame(&source, &shot, &options).frame;
             let (with, stats, notes) = match ours(&source, gpu, &frame, true, false) {
                 Ok(drawn) => drawn,
@@ -1072,6 +1087,7 @@ mod gate {
                     continue;
                 }
             };
+            let gl = golden_pixels("odst_object_screen_shaders", &shot, &options, &with);
             let Ok((without, _, _)) = ours(&source, gpu, &frame, false, false) else { continue };
             let Ok((turned, _, _)) = ours(&source, gpu, &frame, true, true) else { continue };
             let background = frame.background.map(|channel| (channel * 255.0).round() as u8);

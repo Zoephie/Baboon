@@ -57,6 +57,34 @@ pub struct WheelEvent {
     pub modifiers: Modifiers,
 }
 
+/// What the frame's events did to a Shift tap, in their order: egui's
+/// per-frame `modifiers` is only where Shift ended, so a tap whose down and
+/// up land in one frame would never be seen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShiftStep {
+    /// Shift went (or stayed) down or up (`Event::ModifiersChanged`).
+    Shift(bool),
+    /// A key, button or wheel turned the tap into a chord or a boost.
+    Spoil,
+}
+
+/// Whether `key` is a modifier's own key (this egui sends `Key::ShiftLeft`
+/// and the rest as key events as well as the modifier change): pressing
+/// Shift is not a key "used with" Shift.
+pub fn is_modifier_key(key: Key) -> bool {
+    matches!(
+        key,
+        Key::ShiftLeft
+            | Key::ShiftRight
+            | Key::ControlLeft
+            | Key::ControlRight
+            | Key::AltLeft
+            | Key::AltRight
+            | Key::SuperLeft
+            | Key::SuperRight
+    )
+}
+
 /// How the user wants scrolling read (a preference, §2.2): by the event's
 /// unit and source, or always one way. Whether every mouse reports Line on
 /// macOS and Windows is checked by hand (plan P5); this is the fallback.
@@ -93,6 +121,9 @@ pub struct FrameInput {
     /// The product of this frame's pinch factors (1: none).
     pub zoom: f32,
     pub modifiers: Modifiers,
+    /// The Shift changes and tap spoilers of the frame, in event order
+    /// (empty for a frame built by hand: then only `modifiers` is read).
+    pub shift_steps: Vec<ShiftStep>,
     /// The pointer is over the viewport and nothing covers it.
     pub over: bool,
     /// The viewport may read keys: no text field has the keyboard.
@@ -139,12 +170,20 @@ impl FrameInput {
             match *event {
                 egui::Event::PointerButton { pos, button, pressed, modifiers } => {
                     frame.buttons.push(ButtonEvent { button, pos, pressed, modifiers });
+                    if pressed {
+                        frame.shift_steps.push(ShiftStep::Spoil);
+                    }
                 }
                 egui::Event::Key { key, pressed, repeat, modifiers, .. } => {
                     frame.keys.push(KeyEvent { key, pressed, repeat, modifiers });
+                    if pressed && !is_modifier_key(key) {
+                        frame.shift_steps.push(ShiftStep::Spoil);
+                    }
                 }
+                egui::Event::ModifiersChanged(modifiers) => frame.shift_steps.push(ShiftStep::Shift(modifiers.shift)),
                 egui::Event::MouseWheel { unit, delta, source, modifiers, .. } => {
                     frame.wheel.push(WheelEvent { unit, delta, source, modifiers });
+                    frame.shift_steps.push(ShiftStep::Spoil);
                 }
                 egui::Event::MouseMoved(delta) => {
                     *frame.raw_motion.get_or_insert(Vec2::ZERO) += delta;
@@ -384,7 +423,6 @@ impl Gestures {
         if !over || self.press.is_some() {
             return;
         }
-        self.shift_spoiled = true;
         // On macOS, Ctrl+click is the secondary click (the platform's rule).
         let mac_secondary = situation.platform == Platform::MacOs && event.modifiers.ctrl;
         let kind = match event.button {
@@ -459,10 +497,9 @@ impl Gestures {
 
     fn keys(&mut self, input: &FrameInput, situation: Situation, out: &mut Vec<Gesture>) {
         for event in &input.keys {
-            if !event.pressed {
+            if !event.pressed || is_modifier_key(event.key) {
                 continue;
             }
-            self.shift_spoiled = true;
             if event.key == LOOK_HOLD {
                 if !event.repeat && !situation.space_claimed && !self.space_look && self.press.is_none() {
                     self.space_look = true;
@@ -490,29 +527,43 @@ impl Gestures {
         }
     }
 
+    /// A Shift tap: down and up inside [`TAP_SECONDS`] with no key, button,
+    /// wheel or movement between, read from the frame's events in order (a
+    /// tap whose down and up land in one frame is still a tap), then from
+    /// where the frame's modifiers ended.
     fn taps(&mut self, input: &FrameInput, keyboard: bool, out: &mut Vec<Gesture>) {
-        let moving = MOVE_KEYS.iter().any(|&key| input.held.contains(&key));
-        if !input.wheel.is_empty() || moving {
-            self.shift_spoiled = true;
+        if !keyboard {
+            // The keyboard went elsewhere: no tap from what it did there.
+            self.shift_down_since = None;
+            return;
         }
-        // Shift: a modifier, so it is seen through the frame's modifiers.
-        let shift = input.modifiers.shift && keyboard;
-        match (self.shift_down_since, shift) {
-            (None, true) => {
-                self.shift_down_since = Some(input.time);
-                // The frame Shift went down in may also hold its spoiler.
-                self.shift_spoiled = !input.buttons.is_empty()
-                    || moving
-                    || !input.wheel.is_empty()
-                    || input.keys.iter().any(|event| event.pressed);
-            }
-            (Some(since), false) => {
-                self.shift_down_since = None;
-                if !self.shift_spoiled && input.time - since <= TAP_SECONDS {
-                    out.push(Gesture::SpeedTap);
+        let moving = MOVE_KEYS.iter().any(|&key| input.held.contains(&key));
+        // A frame built by hand has no event order: its spoilers are the
+        // frame's presses (the frame Shift went down in may hold them).
+        let unordered_spoiler = input.shift_steps.is_empty()
+            && (input.buttons.iter().any(|event| event.pressed)
+                || !input.wheel.is_empty()
+                || input.keys.iter().any(|event| event.pressed && !is_modifier_key(event.key)));
+        let steps = input.shift_steps.iter().copied().chain(std::iter::once(ShiftStep::Shift(input.modifiers.shift)));
+        for step in steps {
+            match (step, self.shift_down_since) {
+                (ShiftStep::Shift(true), None) => {
+                    self.shift_down_since = Some(input.time);
+                    self.shift_spoiled = moving || unordered_spoiler;
                 }
+                (ShiftStep::Shift(false), Some(since)) => {
+                    self.shift_down_since = None;
+                    if !self.shift_spoiled && input.time - since <= TAP_SECONDS {
+                        out.push(Gesture::SpeedTap);
+                    }
+                }
+                (ShiftStep::Spoil, Some(_)) => self.shift_spoiled = true,
+                _ => {}
             }
-            _ => {}
+        }
+        if moving || unordered_spoiler {
+            // Shift held while flying is the ×4 boost, not a tap.
+            self.shift_spoiled = true;
         }
     }
 }

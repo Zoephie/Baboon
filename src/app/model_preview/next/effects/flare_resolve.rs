@@ -107,6 +107,7 @@ impl FlarePatch {
 
 /// What one patch's samples found.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg(test)]
 pub struct FlareCounts {
     /// Samples on screen the scene does not hide (GL's `LEQUAL` query).
     pub passed: u32,
@@ -114,9 +115,11 @@ pub struct FlareCounts {
     pub total: u32,
 }
 
+#[cfg(test)]
 impl FlareCounts {
     /// The gen3 games' share (`sprite_occlusion_late`): passed over total,
     /// none when no sample is on screen.
+    #[cfg(test)]
     pub fn share(self) -> Option<f32> {
         (self.total > 0).then(|| self.passed as f32 / self.total as f32)
     }
@@ -125,6 +128,7 @@ impl FlareCounts {
 /// A clip position in the target: pixels from the top-left corner (row =
 /// (ndc y + 1) / 2 × height: the renderer's shaders turn y at the end) and
 /// the depth the buffer would hold.
+#[cfg(test)]
 fn to_screen(c: [f32; 4], size: [u32; 2], depth: DepthConvention) -> [f32; 3] {
     let ndc = [c[0] / c[3], c[1] / c[3], c[2] / c[3]];
     let z = match depth {
@@ -136,6 +140,7 @@ fn to_screen(c: [f32; 4], size: [u32; 2], depth: DepthConvention) -> [f32; 3] {
 
 /// The depth at `p` when it lies inside triangle `t` (screen points), by
 /// its barycentric weights; none outside or for a triangle of no area.
+#[cfg(test)]
 fn in_triangle(t: [[f32; 3]; 3], p: [f32; 2]) -> Option<f32> {
     let edge = |a: [f32; 3], b: [f32; 3]| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
     let area = (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0]);
@@ -153,6 +158,7 @@ fn in_triangle(t: [[f32; 3]; 3], p: [f32; 2]) -> Option<f32> {
 /// behind the eye is none: the GPU clips it, this twin does not. Pixel
 /// centres exactly on an edge are a tie the hardware's fill rule settles;
 /// the tests keep their edges off the centres.
+#[cfg(test)]
 pub fn count_patch(depth_at: impl Fn([i32; 2]) -> f32, size: [u32; 2], patch: &FlarePatch, depth: DepthConvention) -> Option<FlareCounts> {
     if patch.corners.iter().any(|c| c[3] <= 1e-6) {
         return None;
@@ -434,12 +440,6 @@ impl FlareResolver {
         });
         pipelines.push((format, pipeline.clone()));
         pipeline
-    }
-
-    /// The raw counts: (passed, total) as two `u32` per patch,
-    /// `STORAGE | COPY_SRC`, valid after the encoded commands run.
-    pub fn counts_buffer(&self) -> &wgpu::Buffer {
-        &self.counts
     }
 
     /// Record the resolve of `patches` (at most [`MAX_FLARES`]; the rest are

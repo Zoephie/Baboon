@@ -110,6 +110,7 @@ impl GameSet {
         1 << (game as u32)
     }
 
+    #[cfg(test)]
     pub const NONE: GameSet = GameSet(0);
     /// The seven MCC games.
     pub const ALL: GameSet = GameSet::from_games(&[

@@ -190,7 +190,7 @@ pub(in crate::app::model_preview) fn effect_hosts(
     }
     for flag in flags {
         let path = flag.tag.path.as_str();
-        let Ok(object) = crate::app::model_preview::next::effects::weather::stand_in_object(definitions, crate::core::game::GameId::Halo4, path) else { continue };
+        let Ok(object) = crate::app::model_preview::next::effects::weather::stand_in_object(definitions, crate::app::model_preview::next::games::halo4::engine_game(reader.source.game()), path) else { continue };
         let Ok(effect) = reader.load(path, "effect", *b"effe") else { continue };
         let names: Vec<String> = std::iter::once(String::new())
             .chain(crate::app::model_preview::common::fields::elements(effect.root(), "locations").into_iter().map(|location| crate::app::model_preview::effects::marker_name(location, "marker name")))

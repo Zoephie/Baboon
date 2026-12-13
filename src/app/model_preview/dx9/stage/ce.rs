@@ -78,7 +78,6 @@ macro_rules! ce_water_fog {
 /// `D0.w = F`; water's reflection: `transparent_water_reflection.vsh` `T4 =
 /// saturate(c6 · P)`), for the wgpu object stages to append to that stage
 /// (the GL preview's `Bumped` text, Halo 2's too, is left as it is).
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) const CE_BUMPED_FOG: &str =
     ce_fog_block!("v_color0.a *= fog_survival;\n        v_tc4 = vec4(clamp(fog_z, 0.0, 1.0));");
 

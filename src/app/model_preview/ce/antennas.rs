@@ -10,7 +10,7 @@ use crate::app::model_preview::antennas::{ANTENNA_TRIM, AntennaSprite, aimed, an
 use crate::app::model_preview::common::fields::{elements, object_block};
 use crate::app::model_preview::common::image::Image;
 use crate::app::model_preview::common::math::{cross, dot, nonzero_unit};
-use crate::app::model_preview::common::sprites::AntennaQuad;
+use crate::app::model_preview::common::quads::AntennaQuad;
 use crate::app::model_preview::common::view::{ViewFrame, posed_on};
 use crate::app::model_preview::materials::decode_image;
 use super::markers::CeObjectMarkers;

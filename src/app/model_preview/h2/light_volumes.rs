@@ -19,7 +19,7 @@ use super::effect_part::{H2EffectPart, H2PartPlacement};
 use super::lights::AttachmentDraw;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::dot;
-use crate::app::model_preview::common::sprites::{AntennaQuad, facing_quad, screen_axes};
+use crate::app::model_preview::common::quads::{AntennaQuad, facing_quad, screen_axes};
 use crate::core::shader_translate::SamplerKind;
 
 /// `sprites[256]`.
@@ -859,7 +859,7 @@ mod tests {
             "linear {}, geometric {}, table {}, nowhere {}",
             kinds[0], kinds[1], kinds[2], kinds[3]
         );
-        crate::app::model_preview::harness::frame_cost::timing_log("light volume read_volume (solve_offsets)", &mut timed);
+        crate::app::model_preview::common::time::timing_log("light volume read_volume (solve_offsets)", &mut timed);
         assert!(tables > 0, "no volume needed the solver");
     }
 

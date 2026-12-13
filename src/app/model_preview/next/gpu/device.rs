@@ -9,11 +9,36 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use eframe::egui_wgpu;
 
+#[cfg(test)]
 use super::errors::GpuError;
+
+/// Whether a device with `features` on `adapter` lets Rgba16Unorm be a
+/// render attachment that is also sampled with filtering (a frame target
+/// the next pass reads bilinearly). The device validates against the
+/// adapter's own format features only with
+/// `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`, else against the format's
+/// guaranteed ones (which, with `TEXTURE_FORMAT_16BIT_NORM` alone, leave out
+/// the attachment: Apple M5 on Metal).
+pub fn unorm16_renderable(adapter: &wgpu::Adapter, features: wgpu::Features) -> bool {
+    if !features.contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM) {
+        return false;
+    }
+    let format = if features.contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES) {
+        adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Unorm)
+    } else {
+        wgpu::TextureFormat::Rgba16Unorm.guaranteed_format_features(features)
+    };
+    format.allowed_usages.contains(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING)
+        && format.flags.contains(wgpu::TextureFormatFeatureFlags::FILTERABLE)
+}
+
+/// Set by [`Gpu::from_parts`]: see [`Gpu::unorm16_targets`].
+static UNORM16_TARGETS: AtomicBool = AtomicBool::new(false);
 
 /// A wgpu device and queue with what the adapter gave.
 #[derive(Clone)]
@@ -47,6 +72,7 @@ impl Gpu {
     /// A device with no surface (`compatible_surface: None`), for tests and
     /// snapshots. Reads no environment (`new_without_display_handle`), so the
     /// adapter a test gets doesn't depend on `WGPU_BACKEND`.
+    #[cfg(test)]
     pub fn windowless() -> Result<Gpu, GpuError> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -59,14 +85,14 @@ impl Gpu {
         .map_err(|_| GpuError::NoAdapter)?;
         let (device, queue) = block_on(adapter.request_device(&Self::device_descriptor(&adapter)))
             .map_err(|error| GpuError::Device(error.to_string()))?;
-        Ok(Self::from_parts(device, queue, adapter.get_info()))
+        Ok(Self::from_parts(device, queue, &adapter))
     }
 
     /// egui's device, when the app runs on wgpu. egui made it from
     /// [`Self::device_descriptor`] (B-4 passes it in `wgpu_options`), so the
     /// features read back here are what was granted.
     pub fn from_render_state(rs: &egui_wgpu::RenderState) -> Gpu {
-        Self::from_parts(rs.device.clone(), rs.queue.clone(), rs.adapter.get_info())
+        Self::from_parts(rs.device.clone(), rs.queue.clone(), &rs.adapter)
     }
 
     /// [`Self::WANTED`] as far as `adapter` has it, with the adapter's limits.
@@ -81,10 +107,22 @@ impl Gpu {
         }
     }
 
-    fn from_parts(device: wgpu::Device, queue: wgpu::Queue, info: wgpu::AdapterInfo) -> Gpu {
+    fn from_parts(device: wgpu::Device, queue: wgpu::Queue, adapter: &wgpu::Adapter) -> Gpu {
+        let info = adapter.get_info();
         let features = device.features();
+        UNORM16_TARGETS.store(unorm16_renderable(adapter, features), Ordering::Relaxed);
         let limits = device.limits();
         Gpu { device: Arc::new(device), queue: Arc::new(queue), info, features, limits }
+    }
+
+    /// Whether the last device made has `TEXTURE_FORMAT_16BIT_NORM`
+    /// (requested through [`Self::WANTED`] where the adapter has it) and its
+    /// adapter lets Rgba16Unorm be drawn into, sampled and filtered
+    /// ([`unorm16_renderable`]: Apple M5 on Metal grants the feature but
+    /// not the attachment), so level loads can describe UNORM16 frame
+    /// targets before they hold a `Gpu`. False until a device exists.
+    pub fn unorm16_targets() -> bool {
+        UNORM16_TARGETS.load(Ordering::Relaxed)
     }
 
     /// Whether the device has every feature in `features`.
@@ -94,11 +132,13 @@ impl Gpu {
 
     /// The adapter as a file-name-safe key: its name and backend
     /// (`apple-m2-max-metal`). Goldens are kept per adapter under this name.
+    #[cfg(test)]
     pub fn adapter_key(&self) -> String {
         adapter_key(&self.info.name, self.info.backend)
     }
 
     /// Block until the GPU has finished all submitted work.
+    #[cfg(test)]
     pub fn wait_idle(&self) {
         let _ = self
             .device
@@ -107,6 +147,7 @@ impl Gpu {
 }
 
 /// [`Gpu::adapter_key`] from an adapter's name and backend.
+#[cfg(test)]
 pub fn adapter_key(name: &str, backend: wgpu::Backend) -> String {
     let backend = format!("{backend:?}").to_ascii_lowercase();
     let mut key = String::with_capacity(name.len() + backend.len() + 1);

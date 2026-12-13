@@ -32,7 +32,9 @@ use crate::app::model_preview::next::cache::shaders::ShaderCache;
 use crate::app::model_preview::next::games::halo3::object_decorators::{draw_from_direct_view, shown_types};
 use crate::app::model_preview::next::gpu::DEPTH_CLEAR;
 use crate::app::model_preview::next::host::object_view::ObjectDraw;
-use crate::app::model_preview::next::scene::{DrawableTags, Scene, VisibleSet};
+use crate::app::model_preview::next::scene::{Scene, VisibleSet};
+#[cfg(test)]
+use crate::app::model_preview::next::scene::DrawableTags;
 use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageKind, TargetRef, TargetSet};
 use crate::app::model_preview::next::stages::{ClearValues, FrameDesc, StageDesc};
 use crate::core::source::TagSource;

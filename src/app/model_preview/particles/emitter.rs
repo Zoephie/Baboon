@@ -272,6 +272,77 @@ pub(in crate::app::model_preview) fn emitter_bounding_radius(emitter: TagStruct<
     emitter.read_real("bounding radius estimate").unwrap_or(0.0)
 }
 
+/// Halo 3's and ODST's emitter bounding radius, as `effect_postprocess`
+/// leaves it at load (MCC halo3_sapien 0x1405BFAF0, ODST
+/// halo3odst_mcc_sapien 0x140645E30): `calc_bounding_radius` (0x1406CC880;
+/// ODST 0x1407538A0) writes the estimate over whatever the tag stored,
+/// `emission radius + size · particle_radius · scale + life · v + life² · a`
+/// (each property's `get_max`, 0x140741EA0: the larger end of its range,
+/// the low end for a constant; `v` the initial velocity's, `a` the
+/// self-acceleration's less, under the movement's `physics` flag, the
+/// `get_min` of the physics movement's parameter element 1, 1 where there
+/// is none; `life` the lifespan's, shortened to `v / −a` when `a` is
+/// negative); then a non-zero `bounding radius override` replaces it.
+/// `particle_radius` is [`h3_particle_radius`]'s. Riverworld's man cannon
+/// (an older layout naming neither field) stored 0 and so was culled by its
+/// marker's point.
+pub(in crate::app::model_preview) fn h3_emitter_bounding_radius(emitter: TagStruct<'_>, particle_radius: f32) -> f32 {
+    let over = emitter.read_real("bounding radius override").unwrap_or(0.0);
+    if over != 0.0 {
+        return over;
+    }
+    let property = |name: &str| emitter.descend(name).and_then(|holder| ParticleProperty::unallocated(holder));
+    let most = |name: &str| property(name).map_or(0.0, |property| property.range_most());
+    let friction = emitter
+        .descend("particle movement")
+        .filter(|movement| has_flag(*movement, "flags", "physics"))
+        .map(|movement| {
+            // `sub_1405C2D10(movement, 0, 1)`: the first movement of type 0
+            // (`physics`), its parameter at element 1 (not by id).
+            elements(movement, "movements")
+                .into_iter()
+                .find(|entry| entry.read_enum_option("type").as_deref() == Some("physics"))
+                .and_then(|entry| elements(entry, "parameters").into_iter().nth(1))
+                .and_then(|parameter| parameter.descend("property"))
+                .and_then(|holder| ParticleProperty::unallocated(holder))
+                .map_or(1.0, |property| property.range_least())
+        })
+        .unwrap_or(0.0);
+    let speed = most("particle initial velocity").abs();
+    let pull = most("particle self-acceleration").abs() - friction;
+    let mut life = most("particle lifespan");
+    if pull < 0.0 {
+        life = life.min(-(speed / pull));
+    }
+    let size = most("particle size") * particle_radius * most("particle scale");
+    (most("emission radius") + size) + (life * life * pull + speed * life)
+}
+
+/// The particle's radius Halo 3's and ODST's `effect_postprocess` hands
+/// [`h3_emitter_bounding_radius`]: √2/2, or for a particle model (the
+/// particle's `is particle model` bit, which its postprocess, 0x1405C17E0,
+/// sets when `Model`'s first mesh has a vertex buffer, 0x1405C2810) the
+/// largest magnitude of its `compression info[0]` position bounds
+/// (0x1405C2760).
+pub(in crate::app::model_preview) fn h3_particle_radius(reader: &TagReader, particle: &str) -> f32 {
+    let quad = std::f32::consts::FRAC_1_SQRT_2;
+    let Ok(tag) = reader.load(particle, "particle", *b"prt3") else { return quad };
+    let Some(model) = tag.root().read_tag_ref_path("Model").filter(|model| !model.is_empty()) else { return quad };
+    let Ok(model) = reader.load(&model, "particle_model", *b"pmdf") else { return quad };
+    let root = model.root();
+    let Some(geometry) = root.descend("render geometry") else { return quad };
+    let imported = elements(geometry, "meshes")
+        .first()
+        .and_then(|mesh| mesh.field("vertex buffer indices")?.as_array()?.element(0)?.read_int_any("vertex buffer index"))
+        .is_some_and(|index| index as u16 != u16::MAX);
+    if !imported {
+        return quad;
+    }
+    let Some(info) = elements(geometry, "compression info").into_iter().next() else { return quad };
+    let (low, high) = (info.read_point3d("position bounds 0"), info.read_point3d("position bounds 1"));
+    [low.x, low.y, low.z, high.x, high.y, high.z].into_iter().map(f32::abs).fold(0.0, f32::max)
+}
+
 /// Halo 4's emitter bounding radius: `effect_postprocess` (X 0x831F5C58)
 /// calls `c_particle_emitter_definition::calc_bounding_radius` (X
 /// 0x83823978) on every emitter with `√2/2 × global size scale` (a particle
@@ -450,7 +521,7 @@ pub(super) fn read_emitter(
     emitter: TagStruct<'_>,
     system_flagged: impl Fn(&str) -> bool,
     look: &ParticleLook,
-    (size_scale, effect_size): (f32, f32),
+    (size_scale, effect_size, particle_radius): (f32, f32, f32),
 ) -> Option<Emitter> {
     // Halo 4 seeds and moves as Reach does, with terms of its own.
     let rules = ParticleRules::of(reader.source.game());
@@ -541,9 +612,15 @@ pub(super) fn read_emitter(
     let scroll = emitter.read_vec2("uv scrolling");
     let raw_scale = emitter.read_point3d("axis scale");
     Some(Emitter {
-        // Halo 4 (the game with update terms of its own) works it out at
-        // load; the others keep the tag's.
-        bounding_radius: if rules.read_emitter_terms.is_some() { h4_emitter_bounding_radius(emitter, effect_size) } else { emitter_bounding_radius(emitter) },
+        // Halo 4 (the game with update terms of its own), Halo 3 and ODST
+        // work it out at load; the others keep the tag's.
+        bounding_radius: if rules.read_emitter_terms.is_some() {
+            h4_emitter_bounding_radius(emitter, effect_size)
+        } else if rules.recomputes_emitter_radius {
+            h3_emitter_bounding_radius(emitter, particle_radius)
+        } else {
+            emitter_bounding_radius(emitter)
+        },
         update,
         card_lerps: rules.card_lerps,
         card_at_rest,
@@ -613,4 +690,64 @@ pub(super) fn read_emitter(
             read(emitter, read_so_far)
         }),
     })
+}
+
+#[cfg(test)]
+mod h3_radius_tests {
+    use super::*;
+    use crate::app::export::load_referenced_tag_from_source;
+    use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
+    use crate::app::model_preview::particles::system::read_system_parts;
+    use crate::core::game::GameId;
+
+    /// H3-FXCULL, with `BLAM_TEST_H3EK`: riverworld's man cannon (the
+    /// user's light shafts over the drain) stores no bounding radius (an
+    /// older layout: `runtime m_bounding_radius` 0, no estimate or override
+    /// named), and MCC Sapien's `effect_postprocess` works each emitter's out
+    /// at load (`calc_bounding_radius`, halo3_sapien 0x1406CC880), from the
+    /// tag's functions: system 0 (`antigrav_light`) 0.4 + 0.5 · √2/2 · 1 +
+    /// 4 · 0.3; system 1 (`wispy_smoke`, its scale a one-segment type-8
+    /// curve that `tag_function_is_constant`, tool 0x1407F4EF0 / 0x1407F5670,
+    /// finds not flat, so its get_max is 2) 0.35 + 0.35 · √2/2 · 2 + 4 ·
+    /// 0.65; system 2 (`spark_ember`, a self-acceleration of 1) 0.4 +
+    /// 0.0075 · √2/2 + 0.5² · 1 + 5 · 0.5; system 3 0.35 + 0.3 · √2/2 + 4 ·
+    /// 0.5. Control: the stored estimate, which `c_particle_emitter::submit`
+    /// was given before, reads 0 for every emitter (the marker's point).
+    #[test]
+    fn kit_halo3_man_cannon_emitters_take_the_postprocess_bounding_radius() {
+        let Some(h3) = kit_root(GameId::Halo3) else { return };
+        let source = kit_source_at(&h3, GameId::Halo3);
+        let path = "levels\\multi\\riverworld\\fx\\man_cannon\\man_cannon";
+        let effect = load_referenced_tag_from_source(&source, path, "effect", *b"effe").expect(path);
+        let reader = TagReader::new(&source);
+        let event = elements(effect.root(), "events").into_iter().next().expect("the man cannon's event");
+        let systems = elements(event, "particle systems");
+        assert_eq!(systems.len(), 4, "antigrav_light, wispy_smoke, spark_ember, distortion_shimmer");
+        let quad = std::f32::consts::FRAC_1_SQRT_2;
+        let expected = [0.4 + 0.5 * quad + 4.0 * 0.3, 0.35 + 0.35 * quad * 2.0 + 4.0 * 0.65, 0.4 + 0.0075 * quad + 0.25 + 5.0 * 0.5, 0.35 + 0.3 * quad + 4.0 * 0.5];
+        for (index, (system, expected)) in systems.iter().zip(expected).enumerate() {
+            let parts = read_system_parts(&reader, *system, 1.0).expect("the system reads");
+            let radius = parts.emitters[0].bounding_radius;
+            let stored = elements(*system, "emitters").first().map(|emitter| emitter_bounding_radius(*emitter));
+            println!("system {index}: bounding radius {radius}, stored estimate {stored:?}");
+            assert_eq!(stored, Some(0.0), "control: system {index}'s tag stores no radius");
+            assert!((radius - expected).abs() < 1e-4, "system {index}: {radius} against {expected}");
+        }
+    }
+
+    /// A particle model's radius is its `compression info[0]` position
+    /// bounds' largest magnitude, read from the tag's floats (0x1405C2760:
+    /// shield_sphere's bounds are ±0.77688..0.77714, the largest |z min|
+    /// 0.77713674); a quad's (the man cannon's `antigrav_light`, no model)
+    /// √2/2.
+    #[test]
+    fn kit_halo3_particle_model_radius_is_its_largest_position_bound() {
+        let Some(h3) = kit_root(GameId::Halo3) else { return };
+        let source = kit_source_at(&h3, GameId::Halo3);
+        let reader = TagReader::new(&source);
+        let model = h3_particle_radius(&reader, "fx\\particles\\models\\mesh_fx\\shield_sphere");
+        assert!((model - 0.777_136_74).abs() < 1e-6, "shield_sphere: {model}");
+        let quad = h3_particle_radius(&reader, "fx\\particles\\energy\\antigrav_light");
+        assert_eq!(quad, std::f32::consts::FRAC_1_SQRT_2, "control: a quad");
+    }
 }

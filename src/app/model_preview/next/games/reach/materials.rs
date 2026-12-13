@@ -48,7 +48,7 @@ use blam_tags::render_method::RenderMethod;
 
 use super::shaders::ReachShaders;
 use crate::app::model_preview::functions::FunctionValues;
-use crate::app::model_preview::gen3::pipeline::{stops_alt_exposure, stops_exposure};
+use crate::app::model_preview::gen3::exposure::{stops_alt_exposure, stops_exposure};
 use crate::app::model_preview::gen3::shaders::{Gen3Animated, Gen3Blend, Gen3Material, Gen3Value};
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
@@ -254,7 +254,7 @@ pub fn simple_light_global(name: &str, entry: EntryName, lights: &SimpleLightBin
 
 /// The shader group `c_render_method::get_culling_mode` draws with no face
 /// culled: `shader_foliage`.
-const FOLIAGE_GROUP: u32 = u32::from_be_bytes(*b"rmfl");
+pub const FOLIAGE_GROUP: u32 = u32::from_be_bytes(*b"rmfl");
 
 /// Bytes of one [`reach_skinned_layout`] vertex.
 pub const REACH_SKINNED_STRIDE: u32 = 80;
@@ -380,6 +380,9 @@ pub(in crate::app::model_preview) fn reach_read_method(reader: &crate::app::mode
         let mut cache = HashMap::new();
         let reference = reference_shader(reader, &method, path, &definition, &mut cache);
         method.apply_reference_shader(&definition, reference.as_deref());
+        // After the reference merge, as the load postprocess runs it
+        // (`shader_version_update`).
+        method.specular_color_by_angle_to_components(&definition);
     }
     Ok(method)
 }
@@ -439,6 +442,7 @@ impl ReachCubemapTable {
             filter: crate::app::model_preview::next::gpu::Filter::Trilinear,
             anisotropy: 1,
             border: None,
+            lod: [None; 2],
         };
         let Some(source) = &self.source else {
             return crate::app::model_preview::next::games::halo3::level_frame::constant_texture(InterfaceTextureKind::Cube, [255; 4]);
@@ -454,6 +458,27 @@ impl ReachCubemapTable {
 pub const REACH_DEPTH_CONSTANTS: &str = "UserParameter_global_depth_constants";
 /// Its `global_camera_forward`, bound to the `camera forward` extern.
 pub const REACH_CAMERA_FORWARD: &str = "UserParameter_global_camera_forward";
+
+/// The foliage's `g_tree_animation_coeff` (`templated\foliage.hlsl`), which
+/// every `foliage_options` material option binds to the `tree animation
+/// timer` extern: the phase `vibration` sways each branch by
+/// (`abs(frac(offset + coeff) − 0.5)·2`), its reach scaled by the method's
+/// `animation_amplitude_horizontal`. Halo 3 and ODST name it the same.
+pub const TREE_ANIMATION_COEFF: &str = "UserParameter_g_tree_animation_coeff";
+
+/// Reach's `tree animation timer` extern at `time` seconds (REACH-WIND). MCC
+/// Reach (haloreach.dll `0x18026268A`; Sapien's extern switch
+/// `0x140B593D0`, case 29): `((N mod 0x19999) / 2¹⁶) · 0.625`, `N` the
+/// render clock's 16.16 seconds (`+= (int)(dt·65536)` a frame, dll
+/// `0x180285BFC` / Sapien `0x140B87330`, `dt` the frame's game time): a
+/// 0..1 saw that wraps every 1.6 s. The preview's `N` is its time's (the
+/// game's per-frame truncation drifts it by under 1/65536 s a frame). Left
+/// at the parameter's default 0, as before, every branch held its offset
+/// and the pines only breathed with their 40 s amplitude.
+pub fn reach_tree_animation_timer(time: f32) -> f32 {
+    let n = ((f64::from(time) * 65536.0).floor() as i64).rem_euclid(1 << 32) as u32;
+    (n % 0x19999) as f32 * (1.0 / 65536.0) * 0.625
+}
 
 /// The level stage whose draws may sample the scene depth for
 /// `compute_depth_fade`: the transparents, which hold it read-only
@@ -479,6 +504,53 @@ pub fn bind_depth_buffer(interface: &WgpuInterface, textures: &mut [MaterialText
     for (binding, texture) in bindings.iter().zip(textures.iter_mut()) {
         if engine_name(&binding.name) == "depth_buffer" && binding.kind == InterfaceTextureKind::D2 {
             *texture = MaterialTexture::frame(crate::app::model_preview::next::stages::desc::TargetRef::Depth, crate::app::model_preview::next::gpu::SamplerState::point_clamp());
+        }
+    }
+}
+
+/// FALLS-3: the vertex fog of a pass drawn among the transparents. Reach's
+/// single-pass entries fog themselves: `compute_scattering` (the kit's
+/// `shared\atmosphere.hlsl_include`, called from
+/// `templated\entry_points.hlsl_include`'s single-pass vertex stages) reads
+/// `get_atmosphere_fog_optimized_LUT(k_vs_sampler_atm_fog_table,
+/// k_vs_LUT_constants, k_vs_fog_constants, …, k_vs_boolean_enable_atm_fog)`,
+/// and the pixel stage takes `colour · extinction + inscatter`. Those are
+/// the screen fog's own LUT and fog-light constants for the view
+/// ([`super::screen_fog::fog_member`]), and the fog table stage 12 makes.
+pub(in crate::app::model_preview) fn is_transparent_fog_constant(name: &str) -> bool {
+    name == "k_vs_boolean_enable_atm_fog"
+        || (name.starts_with("k_vs_") && ["atmosphere_lut_constants", "LUT_constants", "atmosphere_fog_constants", "fog_constants"].iter().any(|block| name.contains(&format!("{block}."))))
+}
+
+/// Whether `method`'s transparent draws take the view's fog: its `shader
+/// flags` lack `don't fog me` (`render_method_submit_volatile_per_shader`,
+/// [`is_transparent_fog_constant`]). One rule for every class: structure,
+/// objects and the sky.
+pub fn takes_transparent_fog(method: &RenderMethod) -> bool {
+    !method.flags.contains(blam_tags::render_method::GlobalRenderMethodFlags::DontFogMe)
+}
+
+/// The value of transparent fog constant `name` ([`is_transparent_fog_constant`])
+/// with `fog`: the enable bool off without it.
+pub(in crate::app::model_preview) fn reach_transparent_fog(name: &str, fog: Option<&super::screen_fog::FogValues>) -> Option<Gen3Value> {
+    if name == "k_vs_boolean_enable_atm_fog" {
+        return Some(Gen3Value::Integer(i32::from(fog.is_some())));
+    }
+    match super::screen_fog::fog_member(name, fog?)? {
+        crate::app::model_preview::next::games::halo3::materials::MemberValue::Value(value) => Some(value),
+        _ => None,
+    }
+}
+
+/// `textures` with the vertex stage's fog table (`k_vs_sampler_atm_fog_table`,
+/// bilinear, clamped: `tfetch2D … MagFilter=linear`) on the frame's fog table.
+pub fn bind_fog_table(interface: &WgpuInterface, textures: &mut [MaterialTexture]) {
+    use crate::app::model_preview::next::gpu::SamplerState;
+    let mut bindings: Vec<_> = interface.textures.iter().collect();
+    bindings.sort_by_key(|binding| binding.binding);
+    for (binding, texture) in bindings.iter().zip(textures.iter_mut()) {
+        if engine_name(&binding.name).ends_with("atm_fog_table") && binding.kind == InterfaceTextureKind::D2 {
+            *texture = MaterialTexture::frame(super::level_frame::FOG_TABLE_TARGET, SamplerState::bilinear_clamp());
         }
     }
 }
@@ -509,7 +581,8 @@ pub(in crate::app::model_preview) fn reach_level_global(name: &str, view: &View,
             floats([r, g, b, 0.0])
         }
         "k_ps_bool_is_uber_light_directional" => Some(Gen3Value::Integer(1)),
-        "k_ps_bounce_light_direction" | "k_ps_bounce_light_intensity" => floats([0.0; 4]),
+        "k_ps_bounce_light_direction" => floats(light.bounce.map_or([0.0; 4], |(direction, _)| direction)),
+        "k_ps_bounce_light_intensity" => floats(light.bounce.map_or([0.0; 4], |(_, [r, g, b])| [r, g, b, 0.0])),
         "shadow_mask_enabled" | "vs_boolean_enable_wet_effect" | "ps_boolean_enable_wet_effect" | "simple_light_count" => Some(Gen3Value::Integer(0)),
         "dynamic_environment_blend" => floats([0.0, 0.0, 0.0, 1.0]),
         "g_exposure" => floats(stops_exposure(0.0)),
@@ -618,16 +691,17 @@ pub fn level_texture(name: &str, level: &ReachLevelBindings) -> Option<MaterialT
 /// A structure pass's lightmap constants for a draw lit by `lighting`:
 /// `p_lightmap_compress_constant_0` (the BSP's per-pixel scalar) and
 /// `per_vertex_lighting_offset` (`static_per_vertex_vs`: probe =
-/// `SV_VertexID − x`; a cluster's draw starts its probes at the record's
-/// `pervertex block offset`, so x is that offset negated, an instance's 0,
-/// R-E's reading of `0x14080ABF0`; y the block's hdr scale).
+/// `SV_VertexID − x`; x is a cluster's `pervertex block offset` as stored,
+/// so the probe is the vertex less it, an instance's 0: MCC
+/// `render_cluster_mesh_part`, `reach_tag_test` `0x14080ABF0`, sets
+/// `(float)offset`; y the block's hdr scale).
 pub fn level_uniform(name: &str, level: &ReachLevelBindings, lighting: InstanceLighting) -> Option<Gen3Value> {
     match name {
         "p_lightmap_compress_constant_0" => Some(Gen3Value::Floats(level.compress)),
         "per_vertex_lighting_offset" => {
             let hdr = level.per_vertex.as_ref().map_or(0.0, |(_, hdr)| *hdr);
             let first = match lighting {
-                InstanceLighting::PerVertex { offset, .. } => -(offset as i32 as f32),
+                InstanceLighting::PerVertex { offset, .. } => offset as i32 as f32,
                 _ => 0.0,
             };
             Some(Gen3Value::Floats(super::lightmaps::per_vertex_lighting_offset_signed(first, hdr)))
@@ -644,6 +718,12 @@ pub fn level_uniform(name: &str, level: &ReachLevelBindings, lighting: InstanceL
 pub struct InstanceLights {
     pub by_instance: HashMap<u32, u32>,
     pub omni: std::collections::HashSet<u32>,
+    /// Scene instance → its structure instance index, the render method
+    /// context a structure instance part submits (MCC
+    /// `setup_structure_instance_part`, the 360's 0x826f0cc0: the visible
+    /// instance's index), which `unique_id` animations read as
+    /// `(index & 0xFFF) × 1.37317` (`evaluate_function`).
+    pub unique_ids: HashMap<u32, u16>,
 }
 
 /// F17 R-MAT diagnostic (tests only): `BABOON_REACH_DIAG=<modes>` zeroes
@@ -682,7 +762,9 @@ pub struct ReachObjectValues {
     pub globals: HashMap<String, Gen3Value>,
     pub bound_sphere: [f32; 4],
     pub time: f32,
-    pub owner: u8,
+    /// The `unique_id` context: an object's index, or a structure
+    /// instance's (masked to its low 12 bits, as `evaluate_function` reads it).
+    pub owner: u16,
     pub functions: Option<FunctionValues>,
     /// The self shadow map's `View_Projection` (rowed as `view_projection`,
     /// in OpenGL's clip depth), which an [`OBJECT_SHADOW_GENERATE`] draw
@@ -692,6 +774,12 @@ pub struct ReachObjectValues {
     /// reads as `k_vs_active_camo_factor` and `p_lighting_constant_9`;
     /// `None` with no camo drawn.
     pub camo_factor: Option<[f32; 4]>,
+    /// The view's height in pixels, which a self-illum texture's LOD bias
+    /// follows (`LodBias::at`).
+    pub view_height: u32,
+    /// The analytical light's cloud gel (`GlobalTexture_analytical_gel`),
+    /// for a draw lit by a sky light whose sky has one (`super::gel`).
+    pub gel: Option<MaterialTexture>,
 }
 
 #[derive(Debug, Clone)]
@@ -760,6 +848,8 @@ pub struct ReachMaterial {
     /// map's slots, and its draw uploads those nodes' rows ([`NodeMaps`]).
     node_maps: Mutex<Option<Arc<NodeMaps>>>,
     lights: Mutex<Option<Arc<[ReachObjectLighting]>>>,
+    /// The level's cloud gels ([`Self::set_gel`]).
+    gel: Mutex<Option<Arc<super::gel::ReachGel>>>,
     /// A level instance's analytical light: scene instance → light table
     /// index ([`Self::set_instance_lights`]); instances not named read the
     /// sky's.
@@ -783,6 +873,12 @@ pub struct ReachMaterial {
     simple_lights: Mutex<SimpleLightBindings>,
     /// What the object hides, for its camo pass's `scene_ldr_texture`.
     scene_behind: Mutex<Option<crate::app::model_preview::next::stages::desc::TargetRef>>,
+    /// The view's atmosphere fog ([`Self::set_fog`]): the transparents'
+    /// own vertex fog reads it.
+    fog: Mutex<Option<super::screen_fog::FogValues>>,
+    /// The method's `shader flags` lack `don't fog me`: its transparent
+    /// draws take the view's fog ([`Self::set_fog`]).
+    fogged: bool,
 }
 
 impl std::fmt::Debug for ReachMaterial {
@@ -851,10 +947,21 @@ impl ReachMaterial {
         if self.gen3.blend != Gen3Blend::Opaque || self.gen3.decal || self.albedo_decal || self.gen3.shadow_generate.is_none() || self.entry_pass(OBJECT_SHADOW_GENERATE).is_some() {
             return false;
         }
-        let Some(source) = self.entry_pass(ALBEDO).or_else(|| self.entry_pass(LIT)).cloned() else {
+        // The object's own shadow generate (entry 10, `c_lightmap_shadows_
+        // view`'s generate, reach_tag_test 0x140867F60): its alpha-tested pass
+        // where [`Self::add_shadow_generate`] built one, else the depth of the
+        // albedo (or lit) pass's vertex stage.
+        let own = self.entry_pass(crate::app::model_preview::next::games::halo3::shadows::SHADOW_GENERATE).filter(|pass| pass.pass.fragment.is_some()).cloned();
+        let depth_only = || {
+            self.entry_pass(ALBEDO).or_else(|| self.entry_pass(LIT)).cloned().map(|mut source| {
+                source.pass.fragment = None;
+                source
+            })
+        };
+        let Some(source) = own.or_else(depth_only) else {
             return false;
         };
-        let pass = PassRef { vertex: source.pass.vertex, fragment: None, layout: source.pass.layout, interface: source.pass.interface, state };
+        let pass = PassRef { vertex: source.pass.vertex, fragment: source.pass.fragment, layout: source.pass.layout, interface: source.pass.interface, state };
         self.passes.push(EntryPass { entry: OBJECT_SHADOW_GENERATE, pass, interface: source.interface });
         self.entries.push((OBJECT_SHADOW_GENERATE, "shadow_generate".to_owned()));
         true
@@ -992,7 +1099,51 @@ impl ReachMaterial {
             reach_entries(&definition.entry_points, gen3.blend).ok_or_else(|| format!("{} has no lit entry", definition.path))?
         };
         let two_sided = show_backfaces || method.group_tag == FOLIAGE_GROUP;
-        Self::with_entries(shaders, method, gen3, &wanted, &ReachVertexSpec::skinned(), depth, two_sided, None)
+        let mut made = Self::with_entries(shaders, method, gen3, &wanted, &ReachVertexSpec::skinned(), depth, two_sided, None)?;
+        made.add_shadow_generate(shaders, &definition, method, &ReachVertexSpec::skinned(), depth);
+        Ok(made)
+    }
+
+    /// The method's `shadow_generate` (entry 10) as [`SHADOW_GENERATE`], the
+    /// pass MCC draws every caster part with: `c_object_renderer::render_
+    /// shadows_generate` (reach_tag_test 0x140883CF0) and `c_structure_
+    /// renderer::render_shadows_generate` (0x14080B9B0) draw pass 3, entry
+    /// 10 by `select_mesh_entry_point_for_pass` (0x14084C910), for an
+    /// object's shadow map (`c_lightmap_shadows_view`'s generate 0x140867F60)
+    /// and a re-render light's (`generate_shadow` 0x14082DD80, structure and
+    /// objects). Where the method alpha-tests (`shadows\shadow_generate`'s
+    /// pixel stage clips through `calc_alpha_test_ps`) it is translated on
+    /// `spec`'s vertex; otherwise that pixel stage writes nothing the map
+    /// keeps, and the pass is the depth the albedo (else lit) pass's vertex
+    /// stage lays (`always_local_to_view` in both), no pixel stage. A pass
+    /// that does not translate leaves the depth-only one. Whether added.
+    ///
+    /// [`SHADOW_GENERATE`]: crate::app::model_preview::next::games::halo3::shadows::SHADOW_GENERATE
+    pub fn add_shadow_generate(&mut self, shaders: &mut ReachShaders, definition: &crate::app::model_preview::gen3::shaders::Gen3Definition, method: &RenderMethod, spec: &ReachVertexSpec, depth: DepthConvention) -> bool {
+        use crate::app::model_preview::next::games::halo3::shadows::{SHADOW_GENERATE, alpha_tested};
+        let options: Vec<usize> = method.options.iter().map(|option| (*option).max(0) as usize).collect();
+        if self.gen3.blend != Gen3Blend::Opaque || self.gen3.decal || self.albedo_decal || !definition.entry_points.iter().any(|e| e == "shadow_generate") || self.entry_pass(SHADOW_GENERATE).is_some() {
+            return false;
+        }
+        let state = super::shadows::shadow_generate_state(0.0, 0.0);
+        if alpha_tested(definition, &options) {
+            let groups = sampler_groups(&self.gen3);
+            let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
+            if let Ok((vertex, fragment @ Some(_), interface, made)) = translate_entry(shaders, definition, &options, "shadow_generate", spec, depth, &states) {
+                self.stages.extend(made);
+                let pass = PassRef { vertex, fragment, layout: spec.layout.id(), interface: Some(interface.clone()), state };
+                self.passes.push(EntryPass { entry: SHADOW_GENERATE, pass, interface });
+                self.entries.push((SHADOW_GENERATE, "shadow_generate".to_owned()));
+                return true;
+            }
+        }
+        let Some(source) = self.entry_pass(ALBEDO).or_else(|| self.entry_pass(LIT)).cloned() else {
+            return false;
+        };
+        let pass = PassRef { vertex: source.pass.vertex, fragment: None, layout: source.pass.layout, interface: source.pass.interface, state };
+        self.passes.push(EntryPass { entry: SHADOW_GENERATE, pass, interface: source.interface });
+        self.entries.push((SHADOW_GENERATE, "shadow_generate (depth only)".to_owned()));
+        true
     }
 
     /// `method`'s `wanted` entries (each `(frame entry, rmdf entry)`)
@@ -1040,7 +1191,7 @@ impl ReachMaterial {
             entries.push((entry, name.to_owned()));
         }
         let albedo_decal = decal && !gen3.after_lighting;
-        let mut made = Self { gen3, parameter_textures: Vec::new(), array_parameters: Vec::new(), passes, stages, object: Mutex::new(None), node_maps: Mutex::new(None), lights: Mutex::new(None), instance_lights: Mutex::new(None), entries, level, albedo_decal, stops: AtomicU32::new(0), dynamic: Vec::new(), cubemaps: Mutex::new(None), shadow_mask: Mutex::new(None), simple_lights: Mutex::new(SimpleLightBindings::default()), scene_behind: Mutex::new(None) };
+        let mut made = Self { gen3, parameter_textures: Vec::new(), array_parameters: Vec::new(), passes, stages, object: Mutex::new(None), node_maps: Mutex::new(None), lights: Mutex::new(None), gel: Mutex::new(None), instance_lights: Mutex::new(None), entries, level, albedo_decal, stops: AtomicU32::new(0), dynamic: Vec::new(), cubemaps: Mutex::new(None), shadow_mask: Mutex::new(None), simple_lights: Mutex::new(SimpleLightBindings::default()), scene_behind: Mutex::new(None), fog: Mutex::new(None), fogged: takes_transparent_fog(method) };
         made.bind_parameter_textures(shaders, method);
         Ok(made)
     }
@@ -1054,6 +1205,10 @@ impl ReachMaterial {
     /// (its own value, else the option's or `global_shader_options`'
     /// default bitmap: `rasterizer\direction_lut_1002` for the LUT).
     fn bind_parameter_textures(&mut self, shaders: &ReachShaders, method: &RenderMethod) {
+        // GL-P2's toggle (tests only): binds none, as the GL preview.
+        if cfg!(test) && std::env::var_os("BABOON_P2_NO_PARAMETER_TEXTURES").is_some() {
+            return;
+        }
         let mut wanted: Vec<(String, crate::core::hlsl::parse::TextureKind)> = Vec::new();
         let mut arrays: Vec<String> = Vec::new();
         for binding in self.passes.iter().flat_map(|pass| pass.interface.textures.iter()) {
@@ -1093,6 +1248,9 @@ impl ReachMaterial {
                 continue;
             }
             let state = sampler.map_or_else(crate::app::model_preview::next::gpu::SamplerState::wrap, crate::app::model_preview::next::games::halo3::materials::baked_sampler);
+            if cfg!(test) && std::env::var_os("BABOON_P2_TRACE_PARAMS").is_some() {
+                eprintln!("P2 TRACE array parameter {uniform}: {path} #{index}");
+            }
             let texture = crate::app::model_preview::next::games::halo3::level_frame::BitmapSource { source: reader.source.clone(), path, image: index, kind: InterfaceTextureKind::D2Array }.texture(state);
             self.array_parameters.push((uniform, texture));
         }
@@ -1115,6 +1273,7 @@ impl ReachMaterial {
         self.albedo_decal
     }
 
+    #[cfg(test)]
     pub fn entries(&self) -> &[(EntryName, String)] {
         &self.entries
     }
@@ -1153,11 +1312,24 @@ impl ReachMaterial {
             "bound_sphere" => return Some(MemberValue::Value(Gen3Value::Floats(values.bound_sphere))),
             _ => {}
         }
+        // A texture's sampler LOD bias (`TranslateOptions::lod_bias`), at
+        // the window's height.
+        if let Some(texture) = name.strip_suffix(crate::app::model_preview::next::games::halo4::materials::LOD_BIAS_SUFFIX) {
+            let _ = texture;
+            let bias = crate::app::model_preview::gen3::shaders::kept_lod_bias(&self.gen3.values, name).map_or(0.0, |bias| bias.at(values.view_height));
+            return Some(MemberValue::Value(Gen3Value::Floats([bias, 0.0, 0.0, 0.0])));
+        }
         let change_color = self.gen3.change_colors.iter().find(|(uniform, _)| uniform == name).map(|(_, channel)| {
             let [r, g, b] = values.change_colors.get(*channel).copied().unwrap_or([1.0; 3]);
             Gen3Value::Floats([r, g, b, 1.0])
         });
-        let mut value = change_color.or_else(|| values.globals.get(name).cloned()).or_else(|| self.gen3.values.get(name).cloned()).or_else(|| crate::app::model_preview::gen3::materials::unbound_xform(name));
+        // The `tree animation timer` extern, from the draw's time.
+        let tree = (name == TREE_ANIMATION_COEFF).then(|| Gen3Value::Floats([reach_tree_animation_timer(values.time), 0.0, 0.0, 0.0]));
+        let mut value = change_color
+            .or(tree)
+            .or_else(|| values.globals.get(name).cloned())
+            .or_else(|| self.gen3.values.get(name).cloned())
+            .or_else(|| crate::app::model_preview::gen3::materials::unbound_xform(name));
         for animation in self.gen3.animations.iter().filter(|animation| animation.uniform == name) {
             let mut slot = match value {
                 Some(Gen3Value::Floats(slot)) => slot,
@@ -1252,10 +1424,23 @@ impl ReachMaterial {
         self.stops.store(stops.to_bits(), Ordering::Relaxed);
     }
 
+    /// FALLS-3: the view's atmosphere fog (the screen fog's values;
+    /// `None` with no fog), which a pass drawn among the transparents takes
+    /// in its vertex stage ([`reach_transparent_fog`]).
+    pub fn set_fog(&self, fog: Option<super::screen_fog::FogValues>) {
+        *self.fog.lock().unwrap_or_else(PoisonError::into_inner) = fog;
+    }
+
     /// A level's object lighting: a draw lit by `InstanceLighting::Probe(i)`
     /// reads light `i`.
     pub(in crate::app::model_preview) fn set_lights(&self, lights: Arc<[ReachObjectLighting]>) {
         *self.lights.lock().unwrap_or_else(PoisonError::into_inner) = Some(lights);
+    }
+
+    /// The level's cloud gels: a draw whose light reads a sky's gel binds
+    /// its texture and `p_analytical_gel_xform` (`super::gel`).
+    pub(in crate::app::model_preview) fn set_gel(&self, gel: Arc<super::gel::ReachGel>) {
+        *self.gel.lock().unwrap_or_else(PoisonError::into_inner) = Some(gel);
     }
 
     /// Each level instance's analytical light (`set_lightmap_analytical_light_constants`'s
@@ -1286,12 +1471,56 @@ impl ReachMaterial {
         };
         let light = index.and_then(|index| lights.as_deref().and_then(|lights| lights.get(index as usize)));
         let view = draw.view;
+        let stops = f32::from_bits(self.stops.load(Ordering::Relaxed));
+        // A level object's light as its draw sets it: the chocolate
+        // mountain at the view's render exposure and the object's LOD
+        // distance (its fade's; 0 without one, as the game's other callers
+        // pass), then the bounce constants.
+        let drawn = light.filter(|l| l.mountain.is_some()).map(|l| {
+            let distance = match instance.and_then(|i| i.fade.distance) {
+                Some(crate::app::model_preview::next::scene::instance::DistanceFade::ObjectLod { center, radius, .. }) => {
+                    let d = [0, 1, 2].map(|k| center[k] - view.position[k]);
+                    ((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() - radius).max(0.0) * crate::app::model_preview::next::scene::instance::collection_lod_scale(view)
+                }
+                _ => 0.0,
+            };
+            super::objects::reach_object_draw_light(l, distance, stops_exposure(stops)[2])
+        });
+        let light = drawn.as_ref().or(light);
+        // The sky light's cloud gel: its texture and transform, only where
+        // the sky has one (MCC sets the transform only with a gel bound).
+        let level_gel = self.gel.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let gel = light.and_then(|l| Some((l, l.gel_sky?))).and_then(|(l, sky)| {
+            let g = level_gel.as_deref()?;
+            let texture = g.texture(sky)?.clone();
+            Some((texture, super::gel::gel_xform(g.scale, g.speed, g.direction, l.direction, draw.scene.constants.view.time)))
+        });
         let vp = view.view_projection();
         let view_projection: [f32; 16] = std::array::from_fn(|i| vp[i / 4][i % 4]);
         let row = |r: usize| [view.view[0][r], view.view[1][r], view.view[2][r]];
         let (view_matrix, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
         let level = self.level.as_deref();
-        let stops = f32::from_bits(self.stops.load(Ordering::Relaxed));
+        // The transparents' vertex fog, for their stage alone (the fog table
+        // is made at stage 12, before it).
+        // Every class alike (structure, objects, the sky): MCC Reach's
+        // `render_method_submit_volatile_per_shader` (reach_tag_test
+        // `0x140819610`) sets the vertex fog bool for a method whose
+        // postprocess blends, at its lit and single-pass entries, to "no
+        // `don't fog me` flag" (`atmosphere_set_vs_fog_enable`
+        // `0x140803230`, ANDed with the view's fog being on); the
+        // constants and table are set once before the transparents, the
+        // sky's included (`c_player_view__render_transparents`
+        // `0x1408376E0`: `set_constants_internal(…, 0)` then
+        // `submit_and_render_sky`). `use custom setting` and the method's
+        // `Custom fog setting index` are read by nothing here, as in MCC
+        // Reach: that function tests the flags' bit 0 alone, where Halo 3's
+        // (Ares `render_method_submit.cpp`) sets the custom setting's
+        // constants (`set_atmosphere_constants_by_index`).
+        let fog = if draw.stage == REACH_DEPTH_READ_STAGE && self.fogged { *self.fog.lock().unwrap_or_else(PoisonError::into_inner) } else { None };
+        // `BABOON_REACH_DIAG=nofog` (tests only): the transparents' fog off,
+        // for an A/B of a frame with and without it.
+        #[cfg(test)]
+        let fog = fog.filter(|_| !std::env::var("BABOON_REACH_DIAG").is_ok_and(|modes| modes.split(',').any(|m| m == "nofog")));
         let shadow_mask = *self.shadow_mask.lock().unwrap_or_else(PoisonError::into_inner);
         let simple_lights = self.simple_lights.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let every;
@@ -1306,7 +1535,9 @@ impl ReachMaterial {
             .copied()
             .filter_map(|name| {
                 let value = match name {
+                    _ if is_transparent_fog_constant(name) => reach_transparent_fog(name, fog.as_ref()),
                     "g_exposure" => Some(Gen3Value::Floats(stops_exposure(stops))),
+                    "p_analytical_gel_xform" if gel.is_some() => gel.as_ref().map(|(_, rows)| Gen3Value::FloatArray(rows.to_vec())),
                     "g_alt_exposure" => Some(Gen3Value::Floats(stops_alt_exposure(stops))),
                     // The single-pass stage (4) draws before the mask is made
                     // (stage 7); stage 8 multiplies the mask onto its output
@@ -1317,7 +1548,7 @@ impl ReachMaterial {
                     // An omni uber light (`set_lightmap_analytical_light_constants`
                     // binds its position; the shader's omni branch).
                     "k_ps_bool_is_uber_light_directional" if omni => Some(Gen3Value::Integer(0)),
-                    "shadow_mask_enabled" if shadow_mask.is_some() && canonical(entry) != super::level_frame::SINGLE_PASS => Some(Gen3Value::Integer(1)),
+                    "shadow_mask_enabled" if shadow_mask.is_some() && canonical(entry) != super::level_frame::SINGLE_PASS && canonical(entry) != super::level_frame::SINGLE_PASS_FAR => Some(Gen3Value::Integer(1)),
                     // Ahead of `reach_level_global`, which answers
                     // `simple_light_count` 0.
                     _ => simple_light_global(name, entry, &simple_lights)
@@ -1339,10 +1570,12 @@ impl ReachMaterial {
             globals,
             bound_sphere: [0.0, 0.0, 0.0, 1.0],
             time: draw.scene.constants.view.time,
-            owner: 0,
+            owner: instance_lights.as_ref().and_then(|map| map.unique_ids.get(&draw.instance)).map_or(0, |index| index & 0xFFF),
             functions: None,
             shadow_view_projection: None,
             camo_factor: None,
+            view_height: view.size[1],
+            gel: gel.map(|(texture, _)| texture),
         })
     }
 
@@ -1380,7 +1613,8 @@ impl ReachMaterial {
                 } else {
                     None
                 };
-                let lightmap = dynamic.or(mask).or(light).or_else(|| self.level.as_deref().and_then(|level| level_texture(&binding.name, level)));
+                let gel = (engine_name(&binding.name) == "analytical_gel").then(|| values.gel.clone()).flatten();
+                let lightmap = dynamic.or(mask).or(light).or(gel).or_else(|| self.level.as_deref().and_then(|level| level_texture(&binding.name, level)));
                 let bound = match lightmap {
                     Some(texture) => (texture.key, texture.source, texture.sampler),
                     None => match (self.array_parameters.iter().find(|(name, _)| *name == binding.name), self.parameter_textures.iter().find(|texture| texture.uniform == binding.name)) {
@@ -1463,6 +1697,11 @@ impl ReachMaterial {
 }
 
 impl MaterialPasses for ReachMaterial {
+    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+        crate::app::model_preview::gen3::shaders::kept_lod_biases(&self.gen3.values)
+    }
+
+
     /// The entry's pass on the skinned vertex, whatever `vertex` the executor
     /// names: an object's mesh is the skinned vertex.
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
@@ -1483,6 +1722,9 @@ impl MaterialPasses for ReachMaterial {
         let level = self.object.lock().unwrap_or_else(PoisonError::into_inner).is_none();
         if level && draw.stage == REACH_DEPTH_READ_STAGE && reach_depth_constants(draw.view).is_some() {
             bind_depth_buffer(&pass.interface, &mut textures);
+        }
+        if draw.stage == REACH_DEPTH_READ_STAGE && self.fogged && self.fog.lock().unwrap_or_else(PoisonError::into_inner).is_some() {
+            bind_fog_table(&pass.interface, &mut textures);
         }
         textures
     }
@@ -1693,14 +1935,16 @@ mod tests {
         }
     }
 
-    /// A cluster's draw reads its probes from the record's offset (x is it
-    /// negated), an instance's from 0, both at the block's hdr scale; the
-    /// compression scalar is the BSP's; other names are not the lightmap's.
+    /// A cluster's draw passes its record's offset as stored (x = +offset,
+    /// so `SV_VertexID − x` is the vertex less it, as MCC
+    /// `render_cluster_mesh_part` sets it); an instance's is 0 (the control:
+    /// unchanged), both at the block's hdr scale; the compression scalar is
+    /// the BSP's; other names are not the lightmap's.
     #[test]
     fn lightmap_constants_follow_the_draw() {
         let level = ReachLevelBindings { compress: [3.5, 0.0, 0.0, 0.0], per_vertex: Some((StorageData::new(Arc::from(vec![0u8; 8])), 2.0)), ..Default::default() };
         let cluster = InstanceLighting::PerVertex { bsp: 0, offset: 120 };
-        assert_eq!(level_uniform("per_vertex_lighting_offset", &level, cluster), Some(Gen3Value::Floats([-120.0, 2.0, 0.0, 0.0])));
+        assert_eq!(level_uniform("per_vertex_lighting_offset", &level, cluster), Some(Gen3Value::Floats([120.0, 2.0, 0.0, 0.0])));
         let instance = InstanceLighting::PerVertex { bsp: 0, offset: 0 };
         assert_eq!(level_uniform("per_vertex_lighting_offset", &level, instance), Some(Gen3Value::Floats([0.0, 2.0, 0.0, 0.0])));
         assert_eq!(level_uniform("p_lightmap_compress_constant_0", &level, instance), Some(Gen3Value::Floats([3.5, 0.0, 0.0, 0.0])));
@@ -1866,5 +2110,95 @@ mod tests {
         assert_eq!(extern_of(REACH_DEPTH_CONSTANTS.trim_start_matches("UserParameter_")), "depth constants");
         assert_eq!(extern_of(REACH_CAMERA_FORWARD.trim_start_matches("UserParameter_")), "camera forward");
         assert_eq!(extern_of("depth_buffer"), "z target");
+    }
+
+    /// REACH-WIND: the `tree animation timer` is MCC Reach's
+    /// `((N mod 0x19999) / 2¹⁶) · 0.625` of the 16.16 render clock, a saw
+    /// that wraps every 104857/65536 s; Halo 3's is `frac(ticks/60 · 0.6)`.
+    /// Control: the two games' saws differ.
+    #[test]
+    fn the_tree_animation_timer_is_the_games_saw() {
+        let expect = |time: f32| {
+            let n = (f64::from(time) * 65536.0).floor() as u64;
+            (n % 104_857) as f32 / 65536.0 * 0.625
+        };
+        for time in [0.0f32, 0.25, 0.8, 1.3, 1.599, 1.6, 2.4, 37.75, 1000.0] {
+            let got = reach_tree_animation_timer(time);
+            assert!((got - expect(time)).abs() < 1e-6, "{time}: {got} against {}", expect(time));
+            assert!((0.0..1.0).contains(&got), "{time}: {got}");
+        }
+        assert_eq!(reach_tree_animation_timer(0.0), 0.0);
+        assert!((reach_tree_animation_timer(0.8) - 0.5).abs() < 1e-4, "half way at 0.8 s");
+        // One period on: 104857 / 65536 s.
+        let period = 104_857.0 / 65536.0;
+        assert!((reach_tree_animation_timer(0.3 + period) - reach_tree_animation_timer(0.3)).abs() < 1e-4);
+        // Control: Halo 3's timer is another saw (0.6 a second, per tick).
+        let h3 = crate::app::model_preview::next::games::halo3::materials::halo3_tree_animation_timer;
+        assert!((h3(0.5) - 0.3).abs() < 1e-5 && (h3(1.0) - 0.6).abs() < 1e-5 && (h3(2.0) - 0.2).abs() < 1e-4);
+        assert!((reach_tree_animation_timer(1.0) - h3(1.0)).abs() > 0.01, "the games' timers differ");
+    }
+
+    /// The kit's foliage options bind `g_tree_animation_coeff` to the
+    /// `tree animation timer` extern (what [`TREE_ANIMATION_COEFF`]
+    /// answers); control: `animation_amplitude_horizontal` is the method's
+    /// own value, no extern.
+    #[test]
+    fn the_kit_binds_the_tree_animation_timer() {
+        use crate::app::model_preview::harness::kit::kit_source;
+        use crate::core::game::GameId;
+        let Some(source) = kit_source(GameId::HaloReach) else {
+            eprintln!("skipping: no Reach kit");
+            return;
+        };
+        let reader = crate::app::model_preview::load::TagReader::new(&source);
+        for option in ["material_flat", "material_specular", "material_translucent"] {
+            let option = reader.render_method_option(&format!("shaders\\foliage_options\\{option}")).expect("the option");
+            let parameter = option.parameters.iter().find(|p| p.parameter_name == TREE_ANIMATION_COEFF.trim_start_matches("UserParameter_")).expect("g_tree_animation_coeff");
+            let source: &'static str = parameter.source_extern.expect("an extern").get().into();
+            assert_eq!(source, "tree animation timer");
+        }
+        let method = reader.render_method_option("shaders\\foliage_options\\material_translucent").expect("the option");
+        let amplitude = method.parameters.iter().find(|p| p.parameter_name == "animation_amplitude_horizontal").expect("the option declares the amplitude");
+        let source: Option<&'static str> = amplitude.source_extern.map(|e| e.get().into());
+        assert!(matches!(source, None | Some("none")), "the amplitude is the method's own value, no extern: {source:?}");
+    }
+
+    /// REACH-MISSING (forge_halo's far sea, the user's 463/465 against
+    /// Sapien 464): Reach's load postprocess (`sub_140B32C00` →
+    /// `sub_140B33B60(method, 1)`, MCC Reach Sapien) splits
+    /// `specular_color_by_angle` into `specular_tint` (its color 0),
+    /// `fresnel_color` (its color 1) and `fresnel_curve_steepness` (its
+    /// exponent). `forge_halo_terrain_water` holds only the by-angle
+    /// function (black, then (5, 6, 8)/255; exponent 5); read as the level
+    /// reads it, its pixel shader takes those, not the option defaults
+    /// (white, mid grey), which tinted its cubemap reflection about 25×
+    /// brighter at grazing angles. The control: the tag read without the
+    /// split resolves to the defaults.
+    #[test]
+    fn forge_halo_far_sea_takes_its_specular_color_by_angle() {
+        use crate::app::model_preview::load::TagReader;
+        use blam_tags::render_method::{ParameterSource, RenderMethod, ResolvedRenderMethod, ResolvedValue};
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(crate::core::game::GameId::HaloReach) else {
+            eprintln!("no Reach kit, skipped");
+            return;
+        };
+        let reader = TagReader::new(&source);
+        let path = "levels\\multi\\forge_halo\\shaders\\forge_halo_terrain_water";
+        let color = |method: &RenderMethod, name: &str| -> [f32; 3] {
+            let definition = reader.render_method_definition(&method.definition_path).expect("the definition");
+            let resolved = ResolvedRenderMethod::resolve(method, &definition, |path| reader.render_method_option(path).map(|option| (*option).clone()));
+            match resolved.find(name).map(|p| &p.source) {
+                Some(ParameterSource::Inline(ResolvedValue::Color(c))) => [c[0], c[1], c[2]],
+                other => panic!("{name}: {other:?}"),
+            }
+        };
+        let read = reach_read_method(&reader, path, "shader", u32::from_be_bytes(*b"rmsh")).expect("the far sea's shader");
+        let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3);
+        assert!(near(color(&read, "specular_tint"), [0.0, 0.0, 0.0]), "{:?}", color(&read, "specular_tint"));
+        assert!(near(color(&read, "fresnel_color"), [5.0 / 255.0, 6.0 / 255.0, 8.0 / 255.0]), "{:?}", color(&read, "fresnel_color"));
+        let tag = reader.load(path, "shader", *b"rmsh").expect("the tag");
+        let raw = RenderMethod::from_tag(&tag).expect("a render method");
+        let default = color(&raw, "fresnel_color");
+        assert!(default.iter().all(|c| (c - 0.5).abs() < 0.01), "control: unsplit, the option default (128/255) {default:?}");
     }
 }

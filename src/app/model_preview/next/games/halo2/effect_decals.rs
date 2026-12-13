@@ -121,7 +121,8 @@ mod tests {
         assert!(effect_decal_windows(&borns[..10]).iter().all(|d| d.is_infinite()));
     }
 
-    /// `decal_new` for an effect's part on Halo 2 MCC's 03a: a cast from a
+    /// `decal_new` for an effect's part on Halo 2 MCC's elongation (03a's
+    /// kit scenario places no decal): a cast from a
     /// scenario decal's place along its direction, half a unit (a decal
     /// part's default reach), meets the surface and builds the decal; the
     /// same cast turned away meets nothing (the control).
@@ -132,7 +133,7 @@ mod tests {
         use blam_sim::structures::structure_runtime_decals_halo2::{halo2_decal_definitions_load, structure_bsp_build_runtime_decals_halo2};
         use blam_tags::game::GameId;
         use crate::app::model_preview::next::level::provider::SourceProvider;
-        let scenario = "scenarios\\solo\\03a_oldmombasa\\03a_oldmombasa";
+        let scenario = "scenarios\\multi\\elongation\\elongation";
         let tags = crate::core::test_kits::kit_tags(GameId::Halo2);
         let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
         if !file.exists() {
@@ -141,11 +142,17 @@ mod tests {
         }
         let definitions_root = crate::core::bundled::locate_definitions_root();
         let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions_root);
-        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("03a loads");
+        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("elongation loads");
         let mut warnings = Vec::new();
         let definitions = halo2_decal_definitions_load(&mut provider, &level, &mut warnings);
         let bsp = level.bsps.first().expect("a BSP").index;
         let decals = structure_bsp_build_runtime_decals_halo2(&level, bsp);
+        // What the scenario places and where it resolves, for a failure to
+        // say whether the decals are unread or in another BSP.
+        let read = &level.scenario.decals;
+        let defined = read.iter().filter(|d| d.definition.is_some() && d.yaw_pitch.is_some()).count();
+        let per_bsp: Vec<_> = level.bsps.iter().map(|b| (b.index, structure_bsp_build_runtime_decals_halo2(&level, b.index).len())).collect();
+        println!("elongation: {} scenario decals ({defined} with a definition and angles), {} definitions read; BSPs {:?}, first {bsp:?}; runtime decals per BSP {per_bsp:?}; warnings {:?}", read.len(), definitions.len(), level.bsps.iter().map(|b| b.index).collect::<Vec<_>>(), warnings.iter().take(5).collect::<Vec<_>>());
         // The first runtime decal the scenario places that the cast finds.
         let mut tried = 0;
         for rd in decals.iter().take(50) {
@@ -158,13 +165,13 @@ mod tests {
             if made.is_empty() {
                 continue;
             }
-            println!("03a: decal {} made {} meshes ({} surfaces) after {tried} tried", rd.definition.path, made.len(), made[0].surfaces);
+            println!("elongation: decal {} made {} meshes ({} surfaces) after {tried} tried", rd.definition.path, made.len(), made[0].surfaces);
             assert!(!made[0].triangles.is_empty());
             assert_eq!(made[0].scenario_decal, u32::MAX, "an effect's, not the scenario's");
             let away = halo2_effect_decal_new(&level, &definitions, &request(along.map(|c| -c)), &mut DecalRandom::from_seed(1), &mut Halo2DecalRecent::default());
             assert!(away.is_empty(), "turned away it meets nothing within half a unit");
             return;
         }
-        panic!("none of 03a's first {tried} runtime decals took an effect decal");
+        panic!("none of elongation's first {tried} runtime decals took an effect decal");
     }
 }

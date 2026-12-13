@@ -295,17 +295,18 @@ mod tests {
 
     /// FRAME-PERF on 30_settlement at its start: as for valhalla, with its
     /// screen lights drawn over their rectangles (`reach::lights::light_rect`).
-    /// Expected: drawn over the whole screen, the lights lit 2046 pixels of
-    /// the distant tower by up to 20 levels, every one outside every
-    /// light's rectangle (the diagnostic below counts them; the HDR holds no
-    /// non-finite pixel). A pixel outside a light's rectangle looks along a
-    /// ray that misses its far-end sphere, so nothing it shows is in the
-    /// light's reach: the light there came from the position rebuilt from a
-    /// far depth (`world_at`, imprecise that far out). The game draws each
-    /// light's sphere or frustum and never reaches those pixels.
+    /// Drawn over the whole screen, the lights used to light ~2000 far pixels
+    /// of the distant tower by up to 20–35 levels, every one outside every
+    /// light's rectangle: there the position rebuilt from a far depth
+    /// (`world_at`) is imprecise and fell inside a light's reach. The game
+    /// draws each light's sphere or frustum, so a pixel whose view ray misses
+    /// the sphere takes nothing; `fs_light` now discards those
+    /// (closest approach of the ray against the attenuation end), and the two
+    /// paths draw the same picture (the diagnostic below still counts any
+    /// difference inside or outside the rectangles).
     #[test]
     fn settlement_draws_the_same_picture_with_the_frame_caches() {
-        same_picture_with_the_frame_caches(GameId::HaloReach, "BLAM_TEST_HREK", "levels\\multi\\30_settlement\\30_settlement", None, "albedo", &[("lights", 20)]);
+        same_picture_with_the_frame_caches(GameId::HaloReach, "BLAM_TEST_HREK", "levels\\multi\\30_settlement\\30_settlement", None, "albedo", &[]);
     }
 
     /// The largest channel difference between `a` and `b` (RGBA8).
@@ -400,7 +401,10 @@ mod tests {
                     .map(|(i, _)| {
                         let l = &lighting.lights.lights[i];
                         let [x0, y0, x1, y1] = light_rect(&view, l.position, l.attenuation[0]);
-                        [(x0 + 1.0) * 0.5 * SIZE[0] as f32, (1.0 - y1) * 0.5 * SIZE[1] as f32, (x1 + 1.0) * 0.5 * SIZE[0] as f32, (1.0 - y0) * 0.5 * SIZE[1] as f32]
+                        // In the read-back rows, as the renderer lays them
+                        // (y = −y: row = (NDC y + 1) / 2 × height), the rows
+                        // `vs_light` draws the rectangle over.
+                        [(x0 + 1.0) * 0.5 * SIZE[0] as f32, (y0 + 1.0) * 0.5 * SIZE[1] as f32, (x1 + 1.0) * 0.5 * SIZE[0] as f32, (y1 + 1.0) * 0.5 * SIZE[1] as f32]
                     })
                     .collect();
                 let (mut inside, mut outside) = (0, 0);

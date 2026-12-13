@@ -28,6 +28,7 @@ use blam_sim::scenario::scenario_zone_state::Level;
 
 use super::subjects::{ObjectType, SubjectRef};
 use crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects;
+#[cfg(test)]
 use crate::app::model_preview::next::level::picking::Picked;
 use crate::app::model_preview::next::level::scene_build::LevelScene;
 use crate::app::model_preview::next::scene::instance::Picked as PickKind;
@@ -136,11 +137,13 @@ impl PlacementIndex {
     }
 
     /// The subject scene instance `instance` belongs to.
+    #[cfg(test)]
     pub fn subject_of_instance(&self, scene: &LevelScene, instance: u32) -> Option<SubjectRef> {
         scene.scene.instances.get(instance as usize).and_then(|i| self.subject_of_pick(i.pick))
     }
 
     /// The subject a mesh hit names (a structure hit names none).
+    #[cfg(test)]
     pub fn subject_of_hit(&self, scene: &LevelScene, hit: &Picked) -> Option<SubjectRef> {
         self.subject_of_instance(scene, hit.instance)
     }
@@ -189,13 +192,11 @@ impl PlacementIndex {
     }
 
     /// Created placements.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.order.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.order.is_empty()
-    }
 }
 
 #[cfg(test)]

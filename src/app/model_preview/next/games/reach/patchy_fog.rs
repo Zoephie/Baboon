@@ -55,7 +55,7 @@ use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::tag_files::TagProvider;
 
 use super::shaders::{ReachExplicit, ReachShaders};
-use crate::app::model_preview::gen3::pipeline::stops_exposure;
+use crate::app::model_preview::gen3::exposure::stops_exposure;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
@@ -188,6 +188,7 @@ impl PlanarFog {
 /// `(inscatter, extinction)` at a scene point `pixel`, the depth taken along
 /// the plane from the fog surface point `surface` (the `default` entry), or
 /// from the plane alone when `surface` is `None` (the full screen entry).
+#[cfg(test)]
 pub fn planar_fog_at(c: &PlanarFogConstants, pixel: [f32; 3], surface: Option<[f32; 3]>) -> ([f32; 3], f32) {
     let plane = c.settings[1];
     let n = [plane[0], plane[1], plane[2]];
@@ -527,7 +528,7 @@ impl ReachPlanarFogs {
         let mut instances = Vec::with_capacity(fogs.len());
         for (k, fog) in fogs.iter().enumerate() {
             let palette = fog.appearance.as_ref().filter(|a| a.enable_color_palette).and_then(|a| a.palette.clone()).map(|path| {
-                let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
+                let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] };
                 BitmapSource { source: source.clone(), path, image: 0, kind: InterfaceTextureKind::D2 }.texture(sampler)
             });
             let material = MaterialId(scene.materials.len() as u32);

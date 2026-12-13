@@ -10,12 +10,17 @@ use blam_tags::material::{
 use std::sync::Arc;
 
 use crate::app::model_preview::gen3::shaders::{
-    Gen3Material, Gen3MaterialExtension, Gen3Pass, Gen3Texture, Gen3Value, Gen3Values,
+    Gen3Material, Gen3MaterialExtension, Gen3Texture, Gen3Value, Gen3Values,
 };
 
 /// `e_material_extern`s 35 to 41: a hologram's key, fill and rim light
 /// directions (odd) and the scalars beside them (even).
 const HOLOGRAM_EXTERNS: std::ops::RangeInclusive<u8> = 35..=41;
+
+/// `_render_method_extern_texture_dynamic_environment_map_0`: the extern
+/// the bake pushes at a bitmap parameter's register when the material sets
+/// its bitmap flag 0x40 (`bitmap_flags::DYNAMIC_CUBEMAP`).
+const DYNAMIC_CUBEMAP_EXTERN: u8 = 26;
 
 /// A transform the bake left no constant for: no scale, no offset.
 const IDENTITY_TRANSFORM: [f32; 4] = [1.0, 1.0, 0.0, 0.0];
@@ -159,7 +164,6 @@ impl HologramKind {
 /// screen pass, its per-draw state, and its bitmaps.
 #[derive(Debug)]
 pub(crate) struct H4ScreenMaterial {
-    pub(crate) pass: Arc<Gen3Pass>,
     pub(crate) submit: H4Submit,
     pub(crate) values: Gen3Values,
     pub(crate) textures: Vec<Gen3Texture>,
@@ -223,6 +227,21 @@ impl H4Submit {
     /// bitmap path, sampler state).
     pub(crate) fn textures(&self) -> &[blam_tags::material::BakedTexture] {
         &self.baked.textures
+    }
+
+    /// Whether the pixel sampler `uniform` binds the level's dynamic cubemap
+    /// in place of its own bitmap: its parameter carries bitmap flag 0x40, so
+    /// the bake pushed extern 26 at its register. MCC H2A sapien.exe
+    /// `sub_140C274C0` (the extern switch, cases 25/26) binds it through
+    /// `sub_140C259C0` (360 debug name `MaterialSubmitDynamicCubemap`).
+    /// ca_relic's scorpion and warthog `srf_pbr` materials name the near-white
+    /// `sk_test_cubemap` with this flag set: the game never shows it.
+    pub(crate) fn takes_dynamic_cubemap(&self, uniform: &str) -> bool {
+        self.baked.externs.iter().filter(|e| e[0] == DYNAMIC_CUBEMAP_EXTERN).any(|&[_, register, _, _]| {
+            self.baked.textures.iter().any(|texture| {
+                !texture.vertex && texture.sampler == register & 0x1F && format!("{}Texture", texture.parameter).eq_ignore_ascii_case(uniform)
+            })
+        })
     }
 
     /// The sampler `uniform` shows the image a queued function picks, of
@@ -520,25 +539,6 @@ pub(crate) fn hologram_rows(
 }
 
 impl Gen3MaterialExtension for H4Submit {
-    /// The sampler's frame-index function, on the object's values.
-    fn frame(
-        &self,
-        uniform: &str,
-        values: Option<&crate::app::model_preview::functions::FunctionValues>,
-        time: f32,
-        owner: u8,
-    ) -> Option<usize> {
-        H4Submit::frame(
-            self,
-            uniform,
-            &DrawnObject {
-                values,
-                time,
-                owner,
-            },
-        )
-    }
-
     fn moves(&self) -> bool {
         H4Submit::moves(self)
     }
@@ -792,6 +792,22 @@ mod tests {
         assert_eq!(drawn.get("ps_material_blend_constant"), Some(&expected));
         assert_eq!(drawn.get("vs_material_blend_constant"), Some(&expected));
         assert_eq!(submit.blend_state(H4Draw::Fringe), MaterialAlphaBlendMode::AlphaBlend);
+    }
+
+    /// F15 H2A-VEH: the scorpion chassis' `reflection_map` (bitmap flag
+    /// 0x40) takes the level's dynamic cubemap, its other samplers their
+    /// own bitmaps. The control: the warthog wheel's `reflection_map`
+    /// (flag 0, its own `ca_canyon_reactors_cubemap`) keeps its bitmap.
+    #[test]
+    fn h2amp_flagged_reflection_maps_take_the_dynamic_cubemap() {
+        let Some(root) = kit_root(GameId::Halo2Amp) else { return };
+        let submit = |path: &str| H4Submit::new(bake_kit_material(&root, path), 1, 23, None);
+        let chassis = submit("objects/vehicles/h2a_scorpion/materials/h2a_scorpion_chassis.material");
+        assert!(chassis.takes_dynamic_cubemap("reflection_mapTexture"), "the chassis' flagged reflection map");
+        assert!(!chassis.takes_dynamic_cubemap("color_mapTexture"), "its colour map keeps its bitmap");
+        let wheel = submit("objects/vehicles/h2a_warthog/materials/storm_warthog_default/h2a_warthog_wheel.material");
+        assert!(wheel.textures().iter().any(|t| t.parameter == "reflection_map"), "the wheel binds a reflection map");
+        assert!(!wheel.takes_dynamic_cubemap("reflection_mapTexture"), "control: flag 0 keeps its own cube");
     }
 
     /// The colours the object has come through packed to bytes; the rest

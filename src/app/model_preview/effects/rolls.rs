@@ -33,7 +33,7 @@
 //! rolled as far as asked, from the effect's making at `origin`.
 
 use super::times::ONE_TICK;
-use crate::app::model_preview::common::random::Random;
+use crate::app::model_preview::common::random::{high16_times_inverse_65535, lcg_step, Random};
 use std::sync::{Mutex, PoisonError};
 
 /// What one event draws, from its tag.
@@ -49,11 +49,72 @@ pub(in crate::app::model_preview) struct EventDraws {
     /// The systems that draw a seed: allowed by environment, disposition
     /// and camera, in block order, by their index in the event's block.
     pub(in crate::app::model_preview) systems: Vec<usize>,
-    /// Draws its parts make each pass (offset-origin radii).
-    pub(in crate::app::model_preview) part_draws: usize,
-    /// Draws its beams', contrails' and light volumes' locations make while
-    /// the event has not run already (velocity, then seed).
-    pub(in crate::app::model_preview) location_draws: usize,
+    /// What its parts draw, in block order ([`PartDraw`]).
+    pub(in crate::app::model_preview) part_draws: Vec<PartDraw>,
+}
+
+/// One part's draws at one location, as `event_generate_parts` makes them
+/// part by part (MCC haloreach.dll 0x18011FD48; the 360's 0x82EB4108): the
+/// offset-origin radius first (0x18011FFE3), then `event_generate_part`'s
+/// location request (0x180120238).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::app::model_preview) enum PartDraw {
+    /// `offset origin away from geometry`: a radius every pass, potentially
+    /// deterministic.
+    Radius,
+    /// A beam's, contrail's or light volume's location
+    /// (`event_request_*_system_location`, MCC 0x18011DD20, 0x18011CD14,
+    /// 0x18011D5B0), from the effect's own seed and only while the event has
+    /// not run already: `effect_part_random_translational_velocity`
+    /// (0x18011AB6C → 0x18011A8D8) draws a speed and a cone fraction, and a
+    /// direction only where fraction × cone is not 0; then the seed.
+    /// `cone`: the part's `velocity cone angle` is not 0.
+    Location { cone: bool },
+}
+
+/// How a game turns a state into an effect draw.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(in crate::app::model_preview) enum DrawMap {
+    /// The high 16 bits over 65535, a seed saturating at `u32::MAX`.
+    #[default]
+    Quotient,
+    /// Reach MCC's `effect_real_random_range` (haloreach.dll 0x18011A850,
+    /// inlined alike in 0x18011C010 and the location requests): the high 16
+    /// bits times the `f32` 1/65535 (0x37800080), times the span, plus the
+    /// lower bound; a seed `cvttss2si`'s that × 2^32 into 64 bits and keeps
+    /// the low 32 (1.0 makes 0).
+    Product,
+}
+
+impl DrawMap {
+    /// `[0, 1]`.
+    fn fraction(self, random: &mut Random) -> f32 {
+        match self {
+            Self::Quotient => random.next(),
+            Self::Product => {
+                random.0 = lcg_step(random.0);
+                high16_times_inverse_65535(random.0)
+            }
+        }
+    }
+
+    /// `_real_random_range`.
+    fn range(self, random: &mut Random, lower: f32, upper: f32) -> f32 {
+        match self {
+            Self::Quotient => random.range(lower, upper),
+            Self::Product => self.fraction(random) * (upper - lower) + lower,
+        }
+    }
+
+    /// `event_create_particle_systems`' (and a location's) seed:
+    /// `effect_real_random_range(0, 1) * UNSIGNED_LONG_MAX`.
+    fn seed(self, random: &mut Random) -> u32 {
+        let scaled = self.range(random, 0.0, 1.0) * 4_294_967_295.0;
+        match self {
+            Self::Quotient => scaled as u32,
+            Self::Product => (scaled as i64) as u32,
+        }
+    }
 }
 
 /// One pass of one event: it starts its delay at `start`.
@@ -110,24 +171,20 @@ pub(in crate::app::model_preview) struct Rolls {
     reuse_parts: bool,
     /// When the effect was made.
     origin: f32,
+    map: DrawMap,
     state: Mutex<RollState>,
 }
 
 impl PartialEq for Rolls {
     fn eq(&self, other: &Self) -> bool {
-        (self.seed, &self.events, self.parallel, self.loop_start, self.looping, self.reuse_parts, self.origin)
-            == (other.seed, &other.events, other.parallel, other.loop_start, other.looping, other.reuse_parts, other.origin)
+        (self.seed, &self.events, self.parallel, self.loop_start, self.looping, self.reuse_parts, self.origin, self.map)
+            == (other.seed, &other.events, other.parallel, other.loop_start, other.looping, other.reuse_parts, other.origin, other.map)
     }
 }
 
 /// `_real_random_range` only where the bounds differ, as `effect_start_event` draws.
-fn roll(random: &mut Random, [lower, upper]: [f32; 2]) -> f32 {
-    if lower == upper { lower } else { random.range(lower, upper) }
-}
-
-/// `event_create_particle_systems`' seed: `effect_real_random_range(0, 1) * UNSIGNED_LONG_MAX`.
-fn system_seed(random: &mut Random) -> u32 {
-    (random.range(0.0, 1.0) * 4_294_967_295.0) as u32
+fn roll(map: DrawMap, random: &mut Random, [lower, upper]: [f32; 2]) -> f32 {
+    if lower == upper { lower } else { map.range(random, lower, upper) }
 }
 
 impl Rolls {
@@ -142,6 +199,7 @@ impl Rolls {
             looping,
             reuse_parts,
             origin,
+            map: DrawMap::Quotient,
             state: Mutex::new(RollState {
                 random: Random(seed),
                 timing: None,
@@ -161,6 +219,12 @@ impl Rolls {
     /// global seed, which a still cannot know.
     pub(in crate::app::model_preview) fn with_global_timing(self, global: u32) -> Self {
         self.lock().timing = Some(Random(global));
+        self
+    }
+
+    /// The same, its draws made as `map` makes them.
+    pub(in crate::app::model_preview) fn with_draw_map(mut self, map: DrawMap) -> Self {
+        self.map = map;
         self
     }
 
@@ -264,21 +328,30 @@ impl Rolls {
     /// its systems' seeds where it has not run already, its parts'.
     fn enter_duration(&self, state: &mut RollState, event: usize) -> f32 {
         let draws = &self.events[event];
-        let duration = roll(state.timing(), draws.duration);
+        let map = self.map;
+        let duration = roll(map, state.timing(), draws.duration);
         let first = !state.running_already[event];
         if first {
-            let seeds: Vec<(usize, u32)> = draws.systems.iter().map(|&system| (system, system_seed(&mut state.random))).collect();
+            let seeds: Vec<(usize, u32)> = draws.systems.iter().map(|&system| (system, map.seed(&mut state.random))).collect();
             if state.system_seeds[event].is_empty() {
                 state.system_seeds[event] = seeds;
             }
         }
         // `event_generate_parts`, before the event is marked as run.
-        for _ in 0..draws.part_draws {
-            state.timing().next();
-        }
-        if first {
-            for _ in 0..draws.location_draws {
-                state.random.next();
+        for draw in &draws.part_draws {
+            match *draw {
+                PartDraw::Radius => {
+                    map.fraction(state.timing());
+                }
+                PartDraw::Location { cone } if first => {
+                    map.fraction(&mut state.random);
+                    let fraction = map.fraction(&mut state.random);
+                    if cone && fraction != 0.0 {
+                        map.fraction(&mut state.random);
+                    }
+                    map.seed(&mut state.random);
+                }
+                PartDraw::Location { .. } => {}
             }
         }
         if self.reuse_parts {
@@ -308,7 +381,7 @@ impl Rolls {
                 break None;
             }
             let skip = self.events[candidate].skip;
-            if skip > 0.0 && state.timing().range(0.0, 1.0) < skip {
+            if skip > 0.0 && self.map.range(state.timing(), 0.0, 1.0) < skip {
                 next = Some(candidate);
                 continue;
             }
@@ -323,7 +396,7 @@ impl Rolls {
             state.running_already[event] = false;
         }
         state.last = Some(event);
-        let delay = roll(state.timing(), self.events[event].delay);
+        let delay = roll(self.map, state.timing(), self.events[event].delay);
         let duration = self.enter_duration(state, event);
         let start = state.next_start;
         state.passes.push(RolledPass { event, start, delay, duration });
@@ -341,7 +414,7 @@ impl Rolls {
         let mut delays = vec![0.0f32; count];
         let mut durations = vec![None; count];
         for event in 0..count {
-            delays[event] = roll(state.timing(), self.events[event].delay);
+            delays[event] = roll(self.map, state.timing(), self.events[event].delay);
             if delays[event] == 0.0 {
                 durations[event] = Some(self.enter_duration(state, event));
             }
@@ -371,7 +444,12 @@ mod tests {
     use super::*;
 
     fn fixed(delay: f32, duration: f32) -> EventDraws {
-        EventDraws { delay: [delay; 2], duration: [duration; 2], skip: 0.0, systems: Vec::new(), part_draws: 0, location_draws: 0 }
+        EventDraws { delay: [delay; 2], duration: [duration; 2], skip: 0.0, systems: Vec::new(), part_draws: Vec::new() }
+    }
+
+    /// The seed the default map draws.
+    fn system_seed(random: &mut Random) -> u32 {
+        DrawMap::Quotient.seed(random)
     }
 
     /// Fixed bounds draw nothing: the passes are the tag's, one after
@@ -403,17 +481,18 @@ mod tests {
     /// three draws come before the second duration too.
     #[test]
     fn location_draws_come_only_on_an_events_first_pass() {
-        let event = |part_draws, location_draws| EventDraws { duration: [0.5, 2.0], part_draws, location_draws, ..fixed(0.0, 0.0) };
-        let first_only = Rolls::new(5, vec![event(0, 3)], false, 0, true, true, 0.0).passes_to(10.0);
+        let event = |part_draws| EventDraws { duration: [0.5, 2.0], part_draws, ..fixed(0.0, 0.0) };
+        let location = || vec![PartDraw::Location { cone: false }];
+        let first_only = Rolls::new(5, vec![event(location())], false, 0, true, true, 0.0).passes_to(10.0);
         let mut expected = Random(5);
         assert_eq!(first_only[0].duration, expected.range(0.5, 2.0));
         (0..3).for_each(|_| { expected.next(); });
         assert_eq!(first_only[1].duration, expected.range(0.5, 2.0), "after the first pass's location draws");
         assert_eq!(first_only[2].duration, expected.range(0.5, 2.0), "the event ran already: no location draws");
-        let every = Rolls::new(5, vec![event(3, 0)], false, 0, true, true, 0.0).passes_to(10.0);
+        let every = Rolls::new(5, vec![event(vec![PartDraw::Radius; 3])], false, 0, true, true, 0.0).passes_to(10.0);
         assert_eq!(every[1].duration, first_only[1].duration);
         assert_ne!(every[2].duration, first_only[2].duration, "the control: offset radii draw every pass");
-        let unreused = Rolls::new(5, vec![event(0, 3)], false, 0, true, false, 0.0).passes_to(10.0);
+        let unreused = Rolls::new(5, vec![event(location())], false, 0, true, false, 0.0).passes_to(10.0);
         assert_eq!(unreused[2].duration, every[2].duration, "`do not re-use parts`: every pass is a first pass");
     }
 
@@ -441,7 +520,7 @@ mod tests {
     /// each new block index draw again.
     #[test]
     fn systems_draw_on_an_events_first_pass_after_its_times() {
-        let event = EventDraws { delay: [0.0, 1.0], duration: [1.0, 2.0], skip: 0.0, systems: vec![0, 2], part_draws: 0, location_draws: 0 };
+        let event = EventDraws { delay: [0.0, 1.0], duration: [1.0, 2.0], skip: 0.0, systems: vec![0, 2], part_draws: Vec::new() };
         let rolls = Rolls::new(3, vec![event.clone()], false, 0, true, true, 0.0);
         let passes = rolls.passes_to(20.0);
         let mut expected = Random(3);
@@ -481,5 +560,57 @@ mod tests {
         let passes = rolls.passes_to(100.0);
         assert_eq!(passes.iter().map(|pass| pass.event).collect::<Vec<_>>(), vec![0, 2]);
         assert_eq!(rolls.finished(), Some(1.5));
+    }
+
+    /// A seed whose `draw`th draw has high bits `high` (the generator run
+    /// backwards from that state).
+    fn seed_drawing(high: u32, draw: usize) -> u32 {
+        const INVERSE: u32 = 4_276_115_653; // 1664525⁻¹ mod 2³²
+        (0..draw).fold(high << 16, |state, _| state.wrapping_sub(1_013_904_223).wrapping_mul(INVERSE))
+    }
+
+    /// REACH-MCC: a light volume's location draws a direction only where
+    /// its cone fraction × cone is not 0 (haloreach.dll 0x18011A8D8): a
+    /// fraction of exactly 0 (high bits 0) draws speed, fraction and seed,
+    /// so the second pass's duration is the fifth draw. Control: a fraction
+    /// that is not 0 draws the direction too (the sixth), and a part with no
+    /// cone never does.
+    #[test]
+    fn a_location_whose_cone_fraction_is_zero_draws_no_direction() {
+        let event = |cone| EventDraws { duration: [0.5, 2.0], part_draws: vec![PartDraw::Location { cone }], ..fixed(0.0, 0.0) };
+        let second = |seed, cone| Rolls::new(seed, vec![event(cone)], false, 0, true, true, 0.0).passes_to(10.0)[1].duration;
+        let nth = |seed, draw: usize| {
+            let mut random = Random(seed);
+            (1..draw).for_each(|_| { random.next(); });
+            random.range(0.5, 2.0)
+        };
+        // Draws: duration, speed, fraction (3rd), [direction], seed.
+        let zero = seed_drawing(0, 3);
+        assert_eq!(second(zero, true), nth(zero, 5), "fraction 0: no direction");
+        assert_eq!(second(zero, false), nth(zero, 5));
+        let some = seed_drawing(0x1234, 3);
+        assert_eq!(second(some, true), nth(some, 6), "the control: a direction is drawn");
+        assert_eq!(second(some, false), nth(some, 5), "the control: no cone, no direction");
+    }
+
+    /// REACH-MCC: Reach's draws multiply the high bits by the `f32` 1/65535
+    /// (haloreach.dll 0x18011A850, constant 0x37800080), which differs from
+    /// dividing by 65535 in the last bit for 512 of the 65536 states (high
+    /// bits 257 is the first), and a seed of fraction 1.0 wraps to 0
+    /// (`cvttss2si rax`). Control: the quotient map keeps the quotient and
+    /// saturates.
+    #[test]
+    fn reach_draws_multiply_by_the_inverse_of_65535() {
+        let event = EventDraws { duration: [0.0, 1.0], systems: vec![0], ..fixed(0.0, 0.0) };
+        let rolls = |seed, map| Rolls::new(seed, vec![event.clone()], false, 0, true, true, 0.0).with_draw_map(map);
+        let seed = seed_drawing(257, 1);
+        let product = rolls(seed, DrawMap::Product).passes_to(1.0)[0].duration;
+        let quotient = rolls(seed, DrawMap::Quotient).passes_to(1.0)[0].duration;
+        assert_eq!(product, 257.0 * 1.525_902_2e-5);
+        assert_eq!(quotient, 257.0 / 65_535.0);
+        assert_ne!(product, quotient, "the control: the two maps differ here");
+        let full = seed_drawing(0xFFFF, 2);
+        assert_eq!(rolls(full, DrawMap::Product).system_seed(0, 0), Some(0), "1.0 × 2³² wraps to 0");
+        assert_eq!(rolls(full, DrawMap::Quotient).system_seed(0, 0), Some(u32::MAX), "the control: saturates");
     }
 }

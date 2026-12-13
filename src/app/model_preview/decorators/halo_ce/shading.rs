@@ -8,10 +8,8 @@
 //! alone. The vertex shaders read their constants from tables
 //! `detail_object_build_vertices` and the begin fill (`c13` to `c18`, every
 //! type's from `c19` with no cap, then a sprite's from `c29`, over the types
-//! past the tenth as in the game), which [`halo_ce_vertex_constants`]
-//! fills from the collection.
+//! past the tenth as in the game).
 
-use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::dx9::passes::{
     Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Compare, Dx9Cull, Dx9Depth, Dx9DrawPass,
     Dx9DrawTexture,
@@ -19,7 +17,7 @@ use crate::app::model_preview::dx9::passes::{
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::decode_image;
-use super::{DetailType, HaloCeCollection};
+use super::DetailType;
 use crate::core::shader_translate::SamplerKind;
 use crate::core::hlsl::emit::{Stage, TranslateOptions, translate};
 use crate::core::hlsl::parse::parse;
@@ -159,94 +157,6 @@ fn pixel_reading(pixel: &str, vertex: &str) -> Result<String, String> {
     Ok(pixel.replace("S0Tex", "s0"))
 }
 
-/// `c13`: the colour bytes' scale to an index (`255.01`), the least a
-/// screen-facing object's lift is, and the vertical (`.yyzy`).
-const DETAIL_OBJECT_OFFSET: [f32; 4] = [255.01, 0.0, 1.0, 1.0];
-
-/// `c14`: a cell's size and how far a screen-facing object is lifted toward
-/// the eye looking down (`rasterizer_debug_options`' default, 0.4).
-const DETAIL_OBJECT_CELL: [f32; 4] = [8.0, 8.0, 8.0, 0.4];
-
-/// `c15` to `c18`: each corner's texcoord across its sprite and its place,
-/// across from −½ to ½ and up from 0 to 1, standing on its bottom edge.
-const CORNERS: [[f32; 4]; 4] = [
-    [0.0, 1.0, -0.5, 0.0],
-    [1.0, 1.0, 0.5, 0.0],
-    [1.0, 0.0, 0.5, 1.0],
-    [0.0, 0.0, -0.5, 1.0],
-];
-
-const TYPE_DATA: usize = 19;
-const FRAME_DATA: usize = 29;
-const EYE_XFORM: usize = 27;
-
-/// The detail object vertex shaders' constants (`float4 c[...]`) for
-/// `frame`'s view of `collection`.
-pub(in crate::app::model_preview) fn halo_ce_vertex_constants(
-    frame: &ModelGpuFrame,
-    collection: &HaloCeCollection,
-    // Whether the Distance card's fade is on.
-    fade: bool,
-) -> Vec<[f32; 4]> {
-    use crate::app::model_preview::gen3::pipeline::view_projection;
-    use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
-    let sprites = || collection.plate.sequences.iter().flatten();
-    let length = (FRAME_DATA + sprites().count()).max(TYPE_DATA + collection.types.len());
-    let mut constants = vec![[0.0; 4]; length];
-    let columns = view_projection(&frame.camera);
-    for (row, constant) in constants.iter_mut().take(4).enumerate() {
-        *constant = std::array::from_fn(|column| columns[column * 4 + row]);
-    }
-    let (yaw, pitch) = (frame.camera.yaw, frame.camera.pitch);
-    let axis = |vector| {
-        let [x, y, z] = unrotate_view_vector(yaw, pitch, vector);
-        [x, y, z, 0.0]
-    };
-    let [x, y, z] = eye_position(&frame.camera);
-    // `.w` is `C_TWO`.
-    constants[4] = [x, y, z, 2.0];
-    constants[5] = axis([0.0, 1.0, 0.0]);
-    constants[13] = DETAIL_OBJECT_OFFSET;
-    constants[14] = DETAIL_OBJECT_CELL;
-    constants[15..19].copy_from_slice(&CORNERS);
-    // In the game's order: the eye axes, then every type from `c19`
-    // (`rasterizer_detail_objects_draw`, HCEX 0x837133A8, uploads the whole
-    // type table there), then the sprite table from `c29`. A collection of
-    // more than eight types overwrites the eye axes with types 8 and 9, and
-    // the sprites overwrite types 10 on, as the game's do.
-    constants[EYE_XFORM] = axis([1.0, 0.0, 0.0]);
-    constants[EYE_XFORM + 1] = axis([0.0, 0.0, 1.0]);
-    for (index, kind) in collection.types.iter().enumerate() {
-        constants[TYPE_DATA + index] = type_data(collection, kind, fade);
-    }
-    for (index, sprite) in sprites().enumerate() {
-        let [left, right, top, bottom] = sprite.bounds;
-        constants[FRAME_DATA + index] = [left, top, right - left, bottom - top];
-    }
-    constants
-}
-
-/// `c19 + type`: its fade, `(far − depth) / (far − near)` as `depth · y + x`
-/// (none at all where far is no further than near, and whole with the fade
-/// off), and its sequence's first image's size in texels times its `size`.
-fn type_data(collection: &HaloCeCollection, kind: &DetailType, fade: bool) -> [f32; 4] {
-    let image = collection
-        .plate
-        .sequences
-        .get(kind.sequence)
-        .and_then(|sprites| sprites.first())
-        .and_then(|sprite| collection.plate.images.get(sprite.image))
-        .copied()
-        .unwrap_or([0.0; 2]);
-    let span = kind.far_fade - kind.near_fade;
-    let (scale, offset) = match (fade, span > 0.0) {
-        (false, _) => (0.0, 1.0),
-        (true, true) => (-1.0 / span, kind.far_fade / span),
-        (true, false) => (0.0, 0.0),
-    };
-    [offset, scale, image[0] * kind.size, image[1] * kind.size]
-}
-
 /// The light Sapien's colour reads off the lightmap under a detail object
 /// (`sub_427EC0`): 0.5 grey where it finds none, plus the 0.1 it adds.
 const GROUND_LIGHT: f32 = 0.6;
@@ -372,64 +282,6 @@ mod tests {
         let [r, g, _] = rgb565([0.5, 0.5, 0.0]);
         assert!(r < 0.5 && (r - 0.5).abs() < 8.0 / 255.0, "{r}");
         assert!(g <= 0.5 && (g - 0.5).abs() < 4.0 / 255.0, "{g}");
-    }
-
-    /// A type fades between its near and far fade distance with the fade on,
-    /// and stays whole with it off.
-    #[test]
-    fn a_types_fade_follows_the_distance_card() {
-        let kind = DetailType {
-            near_fade: 3.0,
-            far_fade: 8.0,
-            ..Default::default()
-        };
-        let collection = HaloCeCollection {
-            types: vec![kind.clone()],
-            ..Default::default()
-        };
-        let [offset, scale, ..] = type_data(&collection, &kind, true);
-        assert!((3.0 * scale + offset - 1.0).abs() < 1e-5 && (8.0 * scale + offset).abs() < 1e-5);
-        let [offset, scale, ..] = type_data(&collection, &kind, false);
-        assert_eq!((offset, scale), (1.0, 0.0));
-    }
-
-    /// Every type is laid from `c19`, as the game uploads its whole table, so
-    /// a ninth and tenth type land on the eye axes, as the game's do.
-    #[test]
-    fn every_type_is_laid_out_from_c19_as_the_game_uploads_them() {
-        use crate::app::model_preview::{
-            state::ModelPreviewState, data::{RenderModelPreview, model_preview_data},
-            frame::build_frame,
-        };
-        let data = model_preview_data(
-            String::new(),
-            String::new(),
-            RenderModelPreview::default(),
-            Vec::new(),
-        );
-        let rect = eframe::egui::Rect::from_min_size(
-            eframe::egui::Pos2::ZERO,
-            eframe::egui::vec2(64.0, 64.0),
-        );
-        let frame = build_frame(&data, &ModelPreviewState::default(), rect, 0.0, [0.0; 3], &[]);
-        let kind = |near_fade: f32| DetailType {
-            near_fade,
-            far_fade: near_fade + 10.0,
-            ..Default::default()
-        };
-        let collection = HaloCeCollection {
-            types: (0..12).map(|at| kind(at as f32)).collect(),
-            ..Default::default()
-        };
-        let constants = halo_ce_vertex_constants(&frame, &collection, true);
-        assert!(constants.len() >= TYPE_DATA + 12);
-        for at in 0..12 {
-            assert_eq!(
-                constants[TYPE_DATA + at],
-                type_data(&collection, &collection.types[at], true),
-                "type {at}"
-            );
-        }
     }
 
     /// A translated pixel stage takes what the vertex stage writes whole and

@@ -24,11 +24,19 @@ pub enum VertexFormat {
     Float32x4,
     Unorm8x4,
     Snorm8x4,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     Snorm16x2,
+    #[allow(dead_code)]
     Snorm16x4,
+    #[allow(dead_code)]
     Unorm16x2,
+    #[allow(dead_code)]
     Unorm16x4,
+    #[allow(dead_code)]
     Uint8x4,
+    #[allow(dead_code)]
     Uint16x4,
     Uint32,
 }
@@ -52,6 +60,7 @@ impl VertexFormat {
         }
     }
 
+    #[cfg(test)]
     pub fn size(self) -> u32 {
         self.wgpu().size() as u32
     }
@@ -123,7 +132,11 @@ impl VertexLayout {
 /// What an extra stream carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StreamKind {
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     LightmapUv,
+    #[allow(dead_code)]
     PerVertexProbe,
     Prt,
     /// A baked colour a vertex (Halo 3's `mesh has vertex color`).
@@ -163,6 +176,9 @@ impl StreamStep {
 /// `instance_index`, which then counts the stream's elements.
 #[derive(Debug, Clone, Default)]
 pub struct StreamDesc {
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub kind: Option<StreamKind>,
     pub layout: VertexLayout,
     pub bytes: Option<Arc<[u8]>>,

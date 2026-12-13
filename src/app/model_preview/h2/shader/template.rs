@@ -149,7 +149,14 @@ pub(in crate::app) struct Dx9PassTexture {
     pub(in crate::app) parameter: String,
     pub(in crate::app) mode: String,
     pub(in crate::app) value: Dx9ParameterValue,
+    /// The stage's `address state[0]` U, V, W, when the pass has one and
+    /// every mode is one read here. MCC sets the sampler's
+    /// `AddressU/V/W` from it for every stage of the pass
+    /// (`rasterizer_dx11_shader_submit_new.cpp`, halo2_mcc_tool
+    /// `sub_B1AB70` → `sub_B23320(stage, 1..3, …)`).
+    pub(in crate::app::model_preview) address: Option<[crate::app::model_preview::dx9::passes::Dx9Address; 3]>,
 }
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(in crate::app) struct Dx9Pass {
     pub(in crate::app) path: String,

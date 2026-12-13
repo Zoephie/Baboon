@@ -59,12 +59,11 @@ use super::materials::{image_texture, solid};
 use crate::app::model_preview::ce;
 use crate::app::model_preview::ce::blend::FramebufferBlend;
 use crate::app::model_preview::ce::lights::CeLight;
-use crate::app::model_preview::ce::slot::CeSimulations;
+use crate::app::model_preview::ce::simulations::CeSimulations;
 use crate::app::model_preview::ce::sprite_sheet::CeSecondaryDraw;
 use crate::app::model_preview::common::camera::clip_position;
-use crate::app::model_preview::common::features::FeatureList as _;
 use crate::app::model_preview::common::image::Image;
-use crate::app::model_preview::common::sprites::AntennaQuad;
+use crate::app::model_preview::common::quads::AntennaQuad;
 use crate::app::model_preview::common::view::{ViewFrame, camera_view_frame};
 use crate::app::model_preview::dx9::stage::CE_POINT_LIGHT_ROWS;
 use crate::app::model_preview::frame::ModelGpuFrame;
@@ -265,7 +264,7 @@ pub type MovedFlag = (usize, Vec<([f32; 3], [f32; 3])>);
 impl CeObjectSimulations {
     /// Where particles land (`particle_ground`), found once.
     fn ground(&mut self, frame: &ModelGpuFrame) -> f32 {
-        *self.ground.get_or_insert_with(|| crate::app::model_preview::renderer::particle_ground(&frame.preview))
+        *self.ground.get_or_insert_with(|| crate::app::model_preview::common::grid::particle_ground(&frame.preview))
     }
 
     /// `move_ce_flags`: each flag's first vertex and its vertices (position,
@@ -455,6 +454,9 @@ pub(in crate::app::model_preview) struct SpriteRun {
     pub image: Arc<Image>,
     pub second: Option<Arc<Image>>,
     pub records: StorageData,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub sprites: usize,
     /// The sort key its slot takes.
     pub z_sort: f32,
@@ -583,6 +585,7 @@ impl CeSpriteFeed {
 
     /// This frame's runs: how many, the sprites they hold, and how many were
     /// past the slots.
+    #[cfg(test)]
     pub fn counts(&self) -> (usize, usize, usize) {
         let state = self.lock();
         (state.runs.len().min(SPRITE_SLOTS), state.runs.iter().take(SPRITE_SLOTS).map(|run| run.sprites).sum(), state.left_out)

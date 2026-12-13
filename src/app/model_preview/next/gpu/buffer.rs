@@ -75,12 +75,6 @@ impl FrameUniforms {
         self.buffer.as_ref()
     }
 
-    /// Which buffer and binding size the last flush left: a bind group made
-    /// at another generation points at a dropped buffer or binds too little.
-    pub fn generation(&self) -> u64 {
-        self.generation
-    }
-
     /// The size to bind at each offset: the largest block pushed, rounded to
     /// 16 bytes (std140 blocks are), at least 16.
     pub fn binding_size(&self) -> u64 {
@@ -92,10 +86,6 @@ impl FrameUniforms {
         self.staged.len()
     }
 
-    /// Whether nothing was pushed this frame.
-    pub fn is_empty(&self) -> bool {
-        self.staged.is_empty()
-    }
 }
 
 #[cfg(test)]

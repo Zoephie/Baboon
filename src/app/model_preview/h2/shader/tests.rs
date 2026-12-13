@@ -195,6 +195,7 @@ fn frame_textures_other_than_normalization_are_refused() {
             parameter: String::new(),
             mode: String::new(),
             value: Dx9ParameterValue::Extern(name.to_owned()),
+            address: None,
         }],
         ..Default::default()
     };

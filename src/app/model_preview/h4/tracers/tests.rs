@@ -379,13 +379,14 @@ fn kit_halo_4_tracers_read_and_run_between_their_markers() {
     let tag = load_referenced_tag_from_source(&source, path, "tracer_system", *b"trac").expect(path);
     let element = elements(tag.root(), "tracers")[0];
     let tracer = read_tracer(&reader, element).expect("its tracer");
-    assert!(
-        tracer
-            .material
-            .pass
-            .vertex
-            .contains("vs_tracer_profile_state_buffer")
-    );
+    // Its pass reflects the profile buffer the wgpu tracer draw fills
+    // (`next::games::halo4::object_tracers`, `draw_storage`). The control: a
+    // light volume's buffer, which a tracer's pass does not read, is not there.
+    let reads_buffer = |name: &str| {
+        tracer.material.pass.textures.iter().any(|(texture, kind)| texture == name && *kind == crate::core::hlsl::parse::TextureKind::Bytes)
+    };
+    assert!(reads_buffer("vs_tracer_profile_state_buffer"), "{:?}", tracer.material.pass.textures);
+    assert!(!reads_buffer("vs_light_volume_state_buffer"), "control: {:?}", tracer.material.pass.textures);
     assert!(
         tracer.tracer.appearance & ORIGIN_FADED != 0,
         "the beam hole fades from its origin"

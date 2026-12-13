@@ -34,6 +34,7 @@ use super::input::{
 };
 use super::readouts::{camera_text, pointer_text, speed_value};
 use super::sidebar::{self, CardId, LogLevel};
+#[cfg(test)]
 use super::state::with_tab_state;
 use super::toolbar;
 use crate::app::model_preview::next::camera::FreeCamera;
@@ -59,9 +60,6 @@ impl Default for OrbitCamera {
 
 /// The nearest the reversed infinite projection sees.
 const NEAR: f32 = 0.05;
-const MIN_DISTANCE: f32 = 2.0;
-const MAX_DISTANCE: f32 = 200.0;
-const PITCH_LIMIT: f32 = 1.5;
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -136,48 +134,6 @@ impl OrbitCamera {
             light: [light[0], light[1], light[2], 0.25],
         }
     }
-
-    /// Turn by a drag of `delta` points; dolly by `scroll` points.
-    pub fn apply_input(&mut self, delta: egui::Vec2, scroll: f32) {
-        self.yaw -= delta.x * 0.01;
-        self.pitch = (self.pitch + delta.y * 0.01).clamp(-PITCH_LIMIT, PITCH_LIMIT);
-        self.distance = (self.distance * (-scroll * 0.002).exp()).clamp(MIN_DISTANCE, MAX_DISTANCE);
-    }
-}
-
-/// Fill `rect` with the view of the tab `tag_key`, taking its input.
-pub fn draw_viewport(ui: &mut egui::Ui, rect: egui::Rect, tag_key: &str) {
-    let id = ui.scope_id().with(("next-host-viewport", tag_key));
-    let response = ui.interact(rect, id, egui::Sense::click_and_drag());
-    let drag = if response.dragged() { response.drag_delta() } else { egui::Vec2::ZERO };
-    let scroll = if response.hovered() { ui.input(|input| input.smooth_scroll_delta.y) } else { 0.0 };
-    if response.hovered() {
-        ui.input_mut(FrameInput::consume_scroll);
-    }
-    let reset = response.double_clicked();
-    let camera = with_tab_state::<OrbitCamera, _>(ui.ctx(), tag_key, |camera| {
-        if reset {
-            *camera = OrbitCamera::default();
-        }
-        camera.apply_input(drag, scroll);
-        *camera
-    });
-    let pixels_per_point = ui.ctx().pixels_per_point();
-    let size_px = [
-        (rect.width() * pixels_per_point).round().max(1.0) as u32,
-        (rect.height() * pixels_per_point).round().max(1.0) as u32,
-    ];
-    let call = ViewCallback {
-        // Per panel on screen, so one tag in two tiles keeps two sets of
-        // targets and neither overwrites the other's uniforms.
-        view: id.value(),
-        size_px,
-        uniforms: camera.uniforms(rect.width() / rect.height().max(1.0)),
-        frame_nr: ui.ctx().cumulative_frame_nr(),
-        level: None,
-        owner: Some(super::state::tab_owner(ui.ctx(), tag_key)),
-    };
-    ui.painter().add(paint_callback(rect, call));
 }
 
 /// The level view's input over `rect`: its response (a click picks).
@@ -333,6 +289,22 @@ fn speed_line(state: &ViewportState) -> String {
     format!("Camera speed is now {}", speed_value(state.speed.multiplier))
 }
 
+/// The view takes the keys while the pointer is over it, as Sapien's view
+/// does: a widget elsewhere that kept the focus (the browser row the tag was
+/// opened from, which egui lets go of only on a click, never on a look drag)
+/// gives it up. A text field keeps it, until a press in the view.
+fn take_the_keyboard(ui: &egui::Ui, over: bool) {
+    if !over {
+        return;
+    }
+    let ctx = ui.ctx();
+    let Some(focused) = ctx.memory(|memory| memory.focused()) else { return };
+    let pressed = ui.input(|input| input.pointer.any_pressed());
+    if pressed || !ctx.text_edit_focused() {
+        ctx.memory_mut(|memory| memory.surrender_focus(focused));
+    }
+}
+
 /// The level view's input for a frame over `response` (its rect `rect`):
 /// the camera flies, looks, steps its speed and goes to things; the
 /// context menu, Snap Camera, the help overlay and the rubber band draw;
@@ -366,6 +338,7 @@ pub fn level_input(
         }
     }
     let over = response.contains_pointer() || response.hovered();
+    take_the_keyboard(ui, over);
     let keyboard_free = !ctx.egui_wants_keyboard_input();
     let frame = ui.input(|input| FrameInput::read(input, over, keyboard_free));
     // The view takes every scroll and pinch over it (dolly, strafe, speed):
@@ -740,26 +713,13 @@ mod tests {
         assert!((0.0..=1.0).contains(&dn) && (0.0..=1.0).contains(&df));
     }
 
-    #[test]
-    fn input_turns_and_dollies_within_limits() {
-        let mut camera = OrbitCamera::default();
-        let before = camera;
-        camera.apply_input(egui::vec2(10.0, 0.0), 0.0);
-        assert_ne!(camera.yaw, before.yaw);
-        camera.apply_input(egui::vec2(0.0, 10_000.0), 0.0);
-        assert_eq!(camera.pitch, PITCH_LIMIT);
-        camera.apply_input(egui::Vec2::ZERO, 1e6);
-        assert_eq!(camera.distance, MIN_DISTANCE);
-        camera.apply_input(egui::Vec2::ZERO, -1e6);
-        assert_eq!(camera.distance, MAX_DISTANCE);
-    }
-
     // The level view's input, driven headlessly (plan §2.6). The pointer
     // slides onto its target over three frames with a clock; the first frame
     // is a warm-up (egui hit-tests against the previous frame).
     mod level {
         use super::super::*;
         use crate::app::model_preview::next::editor::selection::ClickModifier;
+        use crate::app::model_preview::next::host::input::Gestures;
         use crate::app::model_preview::next::host::input::gestures::ScrollMeaning;
         use crate::app::model_preview::next::host::sidebar::log::ScenarioLog;
         use blam_tags::math::RealPoint3d;
@@ -784,6 +744,21 @@ mod tests {
             intents: Vec<Intent>,
             commands: Vec<egui::ViewportCommand>,
             menu_open: bool,
+            /// A widget beside the view (in its top-left corner, away from
+            /// the pointer) and whether it asks for the focus next frame.
+            other: Other,
+            grab_focus: bool,
+            text: String,
+            other_focused: bool,
+        }
+
+        /// What else the rig's page holds.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Other {
+            Nothing,
+            /// A focusable non-text widget, as the browser's tag row.
+            Button,
+            Text,
         }
 
         impl Rig {
@@ -801,6 +776,10 @@ mod tests {
                     intents: Vec::new(),
                     commands: Vec::new(),
                     menu_open: false,
+                    other: Other::Nothing,
+                    grab_focus: false,
+                    text: String::new(),
+                    other_focused: false,
                 };
                 // Warm-up: the view exists and the pointer rests on it.
                 rig.frame(vec![egui::Event::PointerMoved(CENTRE - egui::vec2(20.0, 0.0))]);
@@ -822,7 +801,21 @@ mod tests {
                     (&mut self.camera, self.platform, self.game, self.claim, self.focus, self.hit);
                 let mut intents = Vec::new();
                 let mut menu = None;
+                let (other, grab, text) = (self.other, std::mem::take(&mut self.grab_focus), &mut self.text);
+                let mut other_id = None;
                 let output = crate::app::run_ui_test(&self.ctx, raw, |ui| {
+                    let corner = egui::Rect::from_min_size(egui::pos2(4.0, 4.0), egui::vec2(80.0, 20.0));
+                    let widget = match other {
+                        Other::Nothing => None,
+                        Other::Button => Some(ui.put(corner, egui::Button::new("row"))),
+                        Other::Text => Some(ui.put(corner, egui::TextEdit::singleline(text))),
+                    };
+                    if let Some(widget) = widget {
+                        if grab {
+                            widget.request_focus();
+                        }
+                        other_id = Some(widget.id);
+                    }
                     let response = level_response(ui, rect(), KEY);
                     let mut probe = |_: [f32; 3], _: [f32; 3]| hit;
                     let mut input = LevelInput {
@@ -839,6 +832,7 @@ mod tests {
                     menu = Some(context_menu_id(&response));
                 });
                 self.intents.extend(intents);
+                self.other_focused = other_id.is_some_and(|id| self.ctx.memory(|memory| memory.focused()) == Some(id));
                 self.commands.extend(output.viewport_output.values().flat_map(|viewport| viewport.commands.iter().cloned()));
                 self.menu_open = menu.is_some_and(|id| egui::Popup::is_id_open(&self.ctx, id));
             }
@@ -1034,6 +1028,146 @@ mod tests {
             // H4's six-entry table is back at 1 after six taps; Reach's five-entry one is not.
             assert_eq!(shift_taps(GameId::Halo4, 6), 1.0);
             assert_eq!(shift_taps(GameId::HaloReach, 6), 5.0);
+        }
+
+        const SHIFT: egui::Modifiers = egui::Modifiers { shift: true, ..egui::Modifiers::NONE };
+
+        /// The key event this egui sends for the Shift key itself, beside
+        /// the modifier change (egui-winit maps the physical ShiftLeft).
+        fn shift_key(pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
+            egui::Event::Key { key: egui::Key::ShiftLeft, physical_key: Some(egui::Key::ShiftLeft), pressed, repeat: false, modifiers }
+        }
+
+        /// The user's case (macOS, the app): a quick Shift tap arrives as
+        /// the modifier change and a ShiftLeft key event, down in one frame
+        /// and up in the next. The key event of Shift itself spoiled every
+        /// tap, so the speed stayed at 1×.
+        #[test]
+        fn a_shift_tap_with_its_own_key_events_steps_the_speed() {
+            let mut rig = Rig::new(Platform::MacOs);
+            rig.modifiers = SHIFT;
+            rig.frame(vec![shift_key(true, SHIFT)]);
+            rig.modifiers = egui::Modifiers::NONE;
+            rig.frame(vec![shift_key(false, egui::Modifiers::NONE)]);
+            assert_eq!(rig.speed(), 5.0, "one tap: Halo 3's next step");
+            // Control: Shift with W pressed between is a boost, no tap.
+            rig.modifiers = SHIFT;
+            rig.frame(vec![shift_key(true, SHIFT)]);
+            rig.frame(vec![egui::Event::Key { key: egui::Key::W, physical_key: None, pressed: true, repeat: false, modifiers: SHIFT }]);
+            rig.frame(vec![egui::Event::Key { key: egui::Key::W, physical_key: None, pressed: false, repeat: false, modifiers: SHIFT }]);
+            rig.modifiers = egui::Modifiers::NONE;
+            rig.frame(vec![shift_key(false, egui::Modifiers::NONE)]);
+            assert_eq!(rig.speed(), 5.0, "Shift used with W is a boost, not a tap");
+        }
+
+        /// A tap whose down and up land in one frame (a slow frame on a big
+        /// level): the per-frame modifiers end where they began, so only the
+        /// frame's events in order show the tap. Control: the same frame read
+        /// by the per-frame sample alone (no events, the modifiers as they
+        /// ended) is no tap.
+        #[test]
+        fn a_shift_tap_inside_one_frame_steps_the_speed() {
+            let mut rig = Rig::new(Platform::MacOs);
+            rig.frame(vec![
+                egui::Event::ModifiersChanged(SHIFT),
+                shift_key(true, SHIFT),
+                shift_key(false, egui::Modifiers::NONE),
+                egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            ]);
+            assert_eq!(rig.speed(), 5.0);
+            // The machine on that frame with its events in order, then the
+            // control: the same frame as the per-frame sample alone sees it.
+            use crate::app::model_preview::next::host::input::gestures::ShiftStep;
+            let situation = Situation { platform: Platform::MacOs, mode: toolbar::ToolMode::Look, space_claimed: false, scroll: ScrollMeaning::Auto };
+            let ordered = FrameInput {
+                time: 1.0,
+                over: true,
+                keyboard_free: true,
+                zoom: 1.0,
+                shift_steps: vec![ShiftStep::Shift(true), ShiftStep::Shift(false)],
+                ..FrameInput::default()
+            };
+            assert!(Gestures::default().step(&ordered, situation).contains(&Gesture::SpeedTap));
+            let sampled = FrameInput { shift_steps: Vec::new(), ..ordered };
+            assert!(!Gestures::default().step(&sampled, situation).contains(&Gesture::SpeedTap), "control");
+        }
+
+        /// No frame between the down and the up (the app repaints only on
+        /// input): the tap is timed by the two frames' clocks.
+        #[test]
+        fn a_shift_tap_across_a_gap_without_frames_is_timed_by_its_frames() {
+            let mut rig = Rig::new(Platform::MacOs);
+            rig.modifiers = SHIFT;
+            rig.frame(vec![shift_key(true, SHIFT)]);
+            rig.time += 0.15;
+            rig.modifiers = egui::Modifiers::NONE;
+            rig.frame(vec![shift_key(false, egui::Modifiers::NONE)]);
+            assert_eq!(rig.speed(), 5.0, "0.17 s down is a tap");
+            // Control: held 0.4 s is no tap.
+            rig.modifiers = SHIFT;
+            rig.frame(vec![shift_key(true, SHIFT)]);
+            rig.time += 0.4;
+            rig.modifiers = egui::Modifiers::NONE;
+            rig.frame(vec![shift_key(false, egui::Modifiers::NONE)]);
+            assert_eq!(rig.speed(), 5.0);
+        }
+
+        /// Shift held while flying boosts ×4 (and is no tap).
+        #[test]
+        fn shift_held_while_flying_boosts_and_is_no_tap() {
+            let flown = |shift: bool| {
+                let mut rig = Rig::new(Platform::MacOs);
+                let before = at(&rig.camera);
+                rig.modifiers = if shift { SHIFT } else { egui::Modifiers::NONE };
+                if shift {
+                    rig.frame(vec![shift_key(true, SHIFT)]);
+                }
+                rig.key(egui::Key::W, true);
+                for _ in 0..5 {
+                    rig.frame(Vec::new());
+                }
+                rig.key(egui::Key::W, false);
+                rig.modifiers = egui::Modifiers::NONE;
+                rig.frame(if shift { vec![shift_key(false, egui::Modifiers::NONE)] } else { Vec::new() });
+                let after = at(&rig.camera);
+                let distance = (0..3).map(|i| (after[i] - before[i]).powi(2)).sum::<f32>().sqrt();
+                (distance, rig.speed())
+            };
+            let (boosted, speed) = flown(true);
+            let (plain, _) = flown(false);
+            assert_eq!(speed, 1.0, "no tap");
+            assert!(plain > 0.0 && (boosted / plain - 4.0).abs() < 0.2, "×4: {boosted} against {plain}");
+        }
+
+        /// The user's case: the tag was opened from the browser, whose row
+        /// kept the focus (egui lets go of it on a click, never on a look
+        /// drag), so `[` and `]` over the view did nothing until a click in
+        /// it. The pointer over the view takes the keys from it.
+        #[test]
+        fn the_view_takes_the_keys_from_a_focused_row_and_a_text_field_keeps_them() {
+            let mut rig = Rig::new(Platform::MacOs);
+            rig.other = Other::Button;
+            rig.grab_focus = true;
+            rig.frame(Vec::new());
+            rig.key(egui::Key::CloseBracket, true);
+            rig.key(egui::Key::CloseBracket, false);
+            assert_eq!(rig.speed(), 5.0, "] stepped the speed");
+            assert!(!rig.other_focused, "the row let go of the focus");
+            // Control: a text field keeps the keys while the pointer only rests on the view.
+            let mut rig = Rig::new(Platform::MacOs);
+            rig.other = Other::Text;
+            rig.grab_focus = true;
+            rig.frame(Vec::new());
+            rig.key(egui::Key::CloseBracket, true);
+            rig.key(egui::Key::CloseBracket, false);
+            assert_eq!(rig.speed(), 1.0, "the field has the keyboard");
+            assert!(rig.other_focused);
+            // ...until a press in the view (a look drag's press is enough).
+            rig.button(egui::PointerButton::Secondary, true);
+            assert!(!rig.other_focused);
+            rig.button(egui::PointerButton::Secondary, false);
+            rig.key(egui::Key::CloseBracket, true);
+            assert_eq!(rig.speed(), 5.0);
         }
 
         #[test]

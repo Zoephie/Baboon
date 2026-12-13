@@ -10,6 +10,8 @@ pub(in crate::app::model_preview) use read::*;
 mod change_colors;
 pub(in crate::app::model_preview) use change_colors::*;
 mod controls;
+mod shield;
+pub(in crate::app::model_preview) use shield::*;
 mod evaluate;
 mod halo3;
 pub(crate) use halo3::{DeviceRestValues, RestGame, halo3_rest_inputs, read_gen3_object_functions};

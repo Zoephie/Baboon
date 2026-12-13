@@ -56,12 +56,11 @@ use blam_sim::geometry::geometry_definitions::{LevelGeometry, LevelVertex, MeshO
 use blam_sim::render::render_fog_halo1::Halo1ViewFog;
 use blam_sim::scenario::scenario_level_assembly_halo1::{Halo1Material, Halo1ShaderFacts, Halo1ShaderType};
 use blam_sim::scenario::scenario_lightmap::{LightmapBsp, LightmapKind};
-use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::structures::structures::StructureBspModel;
 
 use super::decals::{DECAL_EARLY, DECAL_LATE, DECAL_WATER};
 use super::level_view::CeLevelView;
-use super::materials::{CeLighting, CeObjectValues, CePassMaterial, TRANSPARENT, clamp_bilinear, image_texture, put, put_register, solid};
+use super::materials::{CeLighting, CeObjectValues, CePassMaterial, CeWaterFrame, CeWaterTint, TRANSPARENT, clamp_bilinear, image_texture, put, put_register, solid};
 use super::object_frame::object_vertices;
 use super::stages::{LinkedStages, kit_vertex_stage, link, read_source};
 use crate::app::model_preview::ce::options::{CeOption, PeriodicFunction};
@@ -74,7 +73,9 @@ use crate::app::model_preview::data::RenderModelPreviewVertex;
 use crate::app::model_preview::dx9::passes::Dx9Layer;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::{ResolveCaches, decode_game_image};
-use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
+use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+#[cfg(test)]
+use crate::app::model_preview::next::cache::shaders::ShaderCache;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::mat_row;
 use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
@@ -278,12 +279,6 @@ impl CeStructureShaders {
         let made = self.make(vertex, pixel, true, None);
         self.linked.insert(key, made.clone());
         made
-    }
-
-    /// The kit's vertex stage `vertex` (a `vsh` file), translated once.
-    pub(super) fn vertex_text(&mut self, vertex: &'static str) -> Result<String, String> {
-        let vsh = &self.vsh;
-        self.vertex.entry(vertex).or_insert_with(|| kit_vertex_stage(vsh, vertex)).clone()
     }
 
     fn make(&mut self, vertex: &'static str, pixel: &str, writes: bool, selected: Option<&str>) -> Result<Arc<CeLinkedPass>, String> {
@@ -507,11 +502,15 @@ pub struct CeSpecularLook {
 /// passes.
 pub struct CeStructureMaterial {
     passes: Vec<StructurePass>,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub shader: String,
     pub look: CeEnvironmentLook,
 }
 
 impl CeStructureMaterial {
+    #[cfg(test)]
     pub fn register(&self, cache: &mut ShaderCache) {
         for pass in &self.passes {
             cache.register(pass.linked.vertex.clone());
@@ -525,6 +524,7 @@ impl CeStructureMaterial {
 
     /// The pass of `entry`: its uniform layout, the block it writes for
     /// `draw`, and its vertex and pixel GLSL (the mirror gate's probes).
+    #[cfg(test)]
     pub fn pass_probe(&self, entry: EntryName, draw: &DrawContext<'_>) -> Option<(UniformBlock, Vec<u8>, [String; 2])> {
         let pass = self.of(entry)?;
         let text = |stage: &ShaderStage| match &stage.source {
@@ -575,7 +575,7 @@ pub(super) fn by_slot(interface: &WgpuInterface, units: &[MaterialTexture]) -> V
 }
 
 pub(super) fn wrap(filter: Filter, anisotropy: u16) -> SamplerState {
-    SamplerState { address: [wgpu::AddressMode::Repeat; 3], filter, anisotropy, border: None }
+    SamplerState { address: [wgpu::AddressMode::Repeat; 3], filter, anisotropy, border: None, lod: [None; 2] }
 }
 
 /// The normalization cube a lightmap pass's stage 3 binds.
@@ -585,6 +585,7 @@ pub(super) fn normalization() -> MaterialTexture {
         kind: SamplerKind::Cube,
         source: crate::app::model_preview::dx9::passes::Dx9TextureSource::Normalization,
         mips: None,
+        address: None,
     };
     super::materials::unit_texture(Some(&unit), InterfaceTextureKind::Cube)
 }
@@ -733,6 +734,9 @@ pub struct CeStructureBuilder {
     /// `rasterizer data`'s `atmospheric fog density` and `planar fog
     /// density`, read once.
     fog_maps: Option<Result<[Arc<Image>; 2], String>>,
+    /// The level's ripple target: every water reflection reads the ripples
+    /// of the first water drawn each frame ([`CeWaterFrame`]).
+    pub(super) ripple_frame: Arc<CeWaterFrame>,
     pub notes: Vec<String>,
 }
 
@@ -749,6 +753,7 @@ impl CeStructureBuilder {
             resolve: ResolveCaches::default(),
             fog: None,
             fog_maps: None,
+            ripple_frame: Arc::default(),
             notes: Vec::new(),
         })
     }
@@ -774,13 +779,6 @@ impl CeStructureBuilder {
     pub(super) fn image(&mut self, path: &str, kind: SamplerKind, index: usize) -> Option<Arc<Image>> {
         let reader = &self.reader;
         self.images.entry((path.to_owned(), kind, index)).or_insert_with(|| decode_game_image(reader, path, kind, index)).clone()
-    }
-
-    /// The opaque environment `shader` (a `shader_environment` path) lit by
-    /// `lightmap` (the lightmap bitmap and the page), as the game's two
-    /// passes.
-    pub fn environment(&mut self, shader: &str, lightmap: Option<(&str, usize)>) -> Result<CeStructureMaterial, String> {
-        self.environment_mirrored(shader, lightmap, false)
     }
 
     /// [`Self::environment`]; with `mirror` (the material's shader is a
@@ -1150,12 +1148,6 @@ impl CeStructureBuilder {
         })
     }
 
-    /// A transparent structure shader (`group` its group name) as the GL
-    /// preview's CE resolve draws it: each pass of its transparent layer.
-    pub fn transparent(&mut self, group: &str, shader: &str) -> Result<Vec<CePassMaterial>, String> {
-        self.transparent_as(group, shader, None)
-    }
-
     /// [`Self::transparent`] for structure material `material` (CE-E's
     /// assembly): its `shader permutation`, its slot in the frame
     /// ([`transparent_slot`]), and its baked lighting for the lit stages
@@ -1188,8 +1180,20 @@ impl CeStructureBuilder {
         }
         let lighting = material.map(|m| CeLighting::of(&m.lighting));
         let fog = self.fog.clone();
+        let ripple_frame = Arc::clone(&self.ripple_frame);
         // Water fogs (atmospheric only) when its shader flag says so.
         let water_fog = group == "shader_transparent_water" && ShaderFlags::of(tag.root()).has("atmospheric fog");
+        // Water's reflection tint by its surface's plane, where the material
+        // is coplanar (`rasterizer_water_draw`, [`CeWaterTint`]).
+        let water_tint = (group == "shader_transparent_water")
+            .then_some(material)
+            .flatten()
+            .filter(|m| m.coplanar)
+            .map(|m| CeWaterTint {
+                normal: [m.plane[0], m.plane[1], m.plane[2]],
+                perpendicular: crate::app::model_preview::common::fields::rgb(tag.root(), "view perpendicular tint color"),
+                parallel: crate::app::model_preview::common::fields::rgb(tag.root(), "view parallel tint color"),
+            });
         passes
             .iter()
             .map(|pass| {
@@ -1198,7 +1202,9 @@ impl CeStructureBuilder {
                 let made = CePassMaterial::new(pass.clone(), entry, layout, false)?
                     .with_state(|state| state.cull = turned_cull(state.cull))
                     .with_sort_layer(layer)
-                    .with_water_fog(water_fog);
+                    .with_water_fog(water_fog)
+                    .with_water_tint(water_tint)
+                    .with_ripple_frame(&ripple_frame);
                 if let Some(fog) = &fog {
                     made.set_fog(Arc::clone(fog));
                 }
@@ -1312,6 +1318,9 @@ enum Built {
 /// instance is.
 pub struct CeLevelPart {
     pub scene: Scene,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub frame: FrameDesc,
     /// Per scene instance: its BSP and cluster.
     pub clusters: Vec<(u8, u16)>,
@@ -1329,6 +1338,7 @@ pub struct CeLevelPart {
     /// each listed under every cluster but its own, so it draws, once, when
     /// any of them is visible.
     pub also_listed: Vec<(u32, Vec<(u8, u16)>)>,
+    #[allow(dead_code)]
     pub notes: Vec<String>,
 }
 
@@ -1349,6 +1359,7 @@ impl CeLevelPart {
         }
     }
 
+    #[cfg(test)]
     pub fn register(&self, cache: &mut ShaderCache) {
         for material in &self.structure {
             material.register(cache);
@@ -1763,23 +1774,6 @@ fn ce_cluster_group(
             Err(why) => builder.notes.push(format!("cluster {cluster}'s transparents: {why}")),
         }
     }
-}
-
-/// A CE level's structure as the wgpu renderer draws it: every active BSP
-/// (Halo CE has one at a time) through [`ce_bsp_structure`], the frame
-/// cleared to black (the level compose, `level::ce_compose`, adds the fog,
-/// the sky, objects and decals from CE-E's assembly).
-pub(in crate::app::model_preview) fn ce_level_part(level: &Level, source: &TagSource) -> CeLevelPart {
-    let mut part = CeLevelPart::new();
-    let Some(mut builder) = CeStructureBuilder::new(source) else {
-        part.notes.push("the structure's passes read the kit's shader source, and this source has no kit".to_owned());
-        return part;
-    };
-    for bsp in &level.bsps {
-        ce_bsp_structure(&mut builder, bsp.index, &bsp.structure, &bsp.geometry, bsp.lightmap.as_ref(), None, &mut part);
-    }
-    part.notes.append(&mut builder.notes);
-    part
 }
 
 #[cfg(test)]

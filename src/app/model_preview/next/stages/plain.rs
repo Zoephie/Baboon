@@ -271,7 +271,11 @@ pub fn register(shaders: &mut ShaderCache) {
 pub enum PlainColour {
     Material,
     Cluster,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     Instance,
+    #[allow(dead_code)]
     Bsp,
     LightmapChecker,
 }

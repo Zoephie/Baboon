@@ -4,9 +4,9 @@ use crate::app::model_preview::load::TagReader;
 use super::defines::{base_defines, option_defines};
 use super::definition::{Gen3Definition, VERTEX_SKINNED, entry_functions, read_h3_definition};
 use super::dialect::RenderMethodDialect;
-use super::pass::{Gen3Pass, SCREEN_VERTEX, pass_of, reflection_of};
+use super::pass::{Gen3Pass, reflection_of};
 use super::{Preprocessor, Stage, TagSource, Translated, parse};
-use crate::core::hlsl::emit::{Backend, TranslateOptions, translate};
+use crate::core::hlsl::emit::{Backend, TranslateOptions, reflect, translate};
 use crate::core::hlsl::parse::Program;
 use crate::core::hlsl::pre::Lines;
 use std::collections::HashMap;
@@ -85,8 +85,6 @@ struct PassKey {
     options: [Vec<Option<usize>>; 2],
     entry: String,
     own_albedo: bool,
-    /// Kept as its reflection alone ([`reflection_of`]).
-    reflection: bool,
 }
 
 /// A kit's sources, read once.
@@ -101,6 +99,9 @@ pub(crate) struct Gen3Sources {
     /// fails to preprocess or translate fails the same way for every
     /// material that asks, so the failure is kept too.
     passes: HashMap<PassKey, Result<Arc<Gen3Pass>, Arc<str>>>,
+    /// While set, [`Self::compile_for`] reflects ([`reflect`]) rather than
+    /// translates: [`Self::reflected`]'s stages.
+    reflecting: bool,
 }
 
 impl Gen3Sources {
@@ -113,6 +114,7 @@ impl Gen3Sources {
             definitions: HashMap::new(),
             files: HashMap::new(),
             passes: HashMap::new(),
+            reflecting: false,
         }
     }
 
@@ -211,12 +213,15 @@ impl Gen3Sources {
         entry: &str,
         stage: Stage,
     ) -> Result<Translated, String> {
-        let options = TranslateOptions { backend: target.backend, sampler_states: target.sampler_states, integer_inputs: target.integer_inputs, ..TranslateOptions::default() };
+        let options = TranslateOptions { backend: target.backend, sampler_states: target.sampler_states, integer_inputs: target.integer_inputs, lod_bias: target.lod_bias, ..TranslateOptions::default() };
         // A stage is a pure function of its program and these options: kept
         // for the load's other readers too (LOAD-PERF E: the material
         // resolve's reflection and the wgpu passes translate the same).
+        let reflecting = self.reflecting;
         let key = self.program_key(defines, main).map(|program| {
-            format!("{program}|{entry}|{stage:?}|{:?}|{:?}|{:?}", options.backend, options.sampler_states, options.integer_inputs)
+            let kind = if reflecting { "|reflection" } else { "" };
+            let bias = if options.lod_bias { "|lod bias" } else { "" };
+            format!("{program}|{entry}|{stage:?}|{:?}|{:?}|{:?}{kind}{bias}", options.backend, options.sampler_states, options.integer_inputs)
         });
         // Kept on disk between runs too (TAG-LOAD step 3).
         let kit = self.reader.source.loose_root().map(std::path::Path::to_path_buf);
@@ -224,22 +229,9 @@ impl Gen3Sources {
         crate::app::model_preview::common::program_memo::memo_translation(key, || {
             crate::app::model_preview::common::translation_cache::get_or_make(disk_key.as_deref(), kit.as_deref(), || {
                 let program = self.program(defines, main)?;
-                translate(&program, entry, stage, &options)
+                if reflecting { reflect(&program, entry, stage, &options) } else { translate(&program, entry, stage, &options) }
             })
         })
-    }
-
-    /// [`Self::compile`], with the vertex inputs `integer_inputs` names fed
-    /// as integers ([`TranslateOptions::integer_inputs`]).
-    fn compile_feeding(
-        &mut self,
-        defines: &[(String, String)],
-        main: &str,
-        entry: &str,
-        stage: Stage,
-        integer_inputs: &[&str],
-    ) -> Result<Translated, String> {
-        self.compile_for(TranslateOptions { integer_inputs, ..TranslateOptions::default() }, defines, main, entry, stage)
     }
 
     /// `main` preprocessed with `defines` and its includes, and parsed:
@@ -268,9 +260,12 @@ impl Gen3Sources {
         self.reader.source.loose_root().map(|root| format!("gen3|{}|{:?}|{main}|{defines:?}", root.display(), self.dialect))
     }
 
-    /// A decorator set's explicit shader, `file`: Halo 3's `shaders\<file>`,
-    /// Reach's `shaders\decorators\<file>`. Reach's packs a placement's
-    /// position into one `uint`, `POSITION1`, which arrives as one.
+    /// A decorator set's explicit shader, `file`, as its reflection (no
+    /// text): Halo 3's `shaders\<file>`, Reach's
+    /// `shaders\decorators\<file>`. Reach's packs a placement's position
+    /// into one `uint`, `POSITION1`, which arrives as one. The material binds
+    /// its textures by these names; the wgpu decorator draws translate their
+    /// own stages.
     pub(crate) fn decorator_pass(&mut self, file: &str) -> Result<Arc<Gen3Pass>, String> {
         let (main, integer_inputs): (String, &[&str]) = match self.dialect {
             RenderMethodDialect::Halo3 => (format!("#include \"{file}.hlsl\"\n"), &[]),
@@ -278,64 +273,25 @@ impl Gen3Sources {
         };
         let vertex_defines = base_defines(self.dialect, VERTEX_SKINNED, Stage::Vertex);
         let pixel_defines = base_defines(self.dialect, VERTEX_SKINNED, Stage::Pixel);
-        let vertex = self.compile_feeding(&vertex_defines, &main, "default_vs", Stage::Vertex, integer_inputs)?;
-        let pixel = self.compile(&pixel_defines, &main, "default_ps", Stage::Pixel)?;
-        Ok(Arc::new(pass_of(vertex, pixel)))
-    }
-
-    /// One of the engine's own `.hlsl` passes, on a skinned vertex.
-    pub(crate) fn explicit_pass(&mut self, file: &str) -> Result<Arc<Gen3Pass>, String> {
-        // Reach keeps its explicit shaders in `shaders\explicit`.
-        let main = match self.dialect {
-            RenderMethodDialect::Halo3 => format!("#include \"{file}.hlsl\"\n"),
-            RenderMethodDialect::Reach => format!("#include \"explicit\\{file}.hlsl\"\n"),
-        };
-        let vertex_defines = base_defines(self.dialect, VERTEX_SKINNED, Stage::Vertex);
-        let pixel_defines = base_defines(self.dialect, VERTEX_SKINNED, Stage::Pixel);
-        let vertex = self.compile(&vertex_defines, &main, "default_vs", Stage::Vertex)?;
-        let pixel = self.compile(&pixel_defines, &main, "default_ps", Stage::Pixel)?;
-        Ok(Arc::new(pass_of(vertex, pixel)))
+        let wgpu = TranslateOptions { backend: Backend::Wgpu450, ..TranslateOptions::default() };
+        self.reflecting = true;
+        let vertex = self.compile_for(TranslateOptions { integer_inputs, ..wgpu }, &vertex_defines, &main, "default_vs", Stage::Vertex);
+        let pixel = self.compile_for(wgpu, &pixel_defines, &main, "default_ps", Stage::Pixel);
+        self.reflecting = false;
+        Ok(Arc::new(reflection_of(vertex?, pixel?)))
     }
 
     /// A `shader_screen`'s pixel shader, fed by a triangle over the picture
-    /// rather than the world vertices its family's `default_vs` reads.
-    pub(crate) fn screen_pass(
+    /// rather than the world vertices its family's `default_vs` reads: its
+    /// reflection (no text), as [`Self::pass_with`]'s.
+    pub(in crate::app::model_preview) fn screen_pass(
         &mut self,
         definition: &Gen3Definition,
         options: &[usize],
     ) -> Result<Arc<Gen3Pass>, String> {
-        let (vertex, pixel) = self.stages(definition, options, "default", VERTEX_SKINNED, false, TranslateOptions::default())?;
-        let mut pass = pass_of(vertex, pixel);
-        SCREEN_VERTEX.clone_into(&mut pass.vertex);
+        let mut pass = without_text(&*self.reflected(definition, options, "default", false)?);
         pass.fullscreen = true;
         Ok(Arc::new(pass))
-    }
-
-    /// An entry point's pass, as the draw would link it.
-    #[cfg(all(test, target_os = "macos"))]
-    pub(crate) fn translate_entry(
-        &mut self,
-        definition: &Gen3Definition,
-        options: &[usize],
-        entry: &str,
-        vertex_type: usize,
-    ) -> Result<Gen3Pass, String> {
-        let (vertex, pixel) = self.stages(definition, options, entry, vertex_type, false, TranslateOptions::default())?;
-        Ok(pass_of(vertex, pixel))
-    }
-
-    /// [`Self::translate_entry`]'s two stages as translated, before
-    /// [`pass_of`] patches them: what the patch-anchor sweep reads, which
-    /// runs on macOS only.
-    #[cfg(all(test, target_os = "macos"))]
-    pub(crate) fn translate_entry_unpatched(
-        &mut self,
-        definition: &Gen3Definition,
-        options: &[usize],
-        entry: &str,
-        vertex_type: usize,
-    ) -> Result<(Translated, Translated), String> {
-        self.stages(definition, options, entry, vertex_type, false, TranslateOptions::default())
     }
 
     /// [`Self::translate_entry`]'s two stages for `backend`, with
@@ -356,8 +312,23 @@ impl Gen3Sources {
         vertex_type: usize,
         own_albedo: bool,
     ) -> Result<(Translated, Translated), String> {
-        let target = TranslateOptions { backend, sampler_states, ..TranslateOptions::default() };
+        // Reach's material samplers carry a `MipLODBias` (mode 10 by default,
+        // Reach tool 0x1411623C0); Halo 3 and ODST never set one.
+        let lod_bias = self.dialect() == RenderMethodDialect::Reach;
+        let target = TranslateOptions { backend, sampler_states, lod_bias, ..TranslateOptions::default() };
         self.stages(definition, options, entry, vertex_type, own_albedo, target)
+    }
+
+    /// [`Self::translate_entry_for`]'s two stages reflected for the wgpu back
+    /// end ([`reflect`]: no text, so past the sampler limit too): what a
+    /// sweep groups sampler states by.
+    #[cfg(test)]
+    pub(crate) fn reflect_entry_for(&mut self, definition: &Gen3Definition, options: &[usize], entry: &str, vertex_type: usize, own_albedo: bool) -> Result<(Translated, Translated), String> {
+        let wgpu = TranslateOptions { backend: Backend::Wgpu450, ..TranslateOptions::default() };
+        self.reflecting = true;
+        let stages = self.stages(definition, options, entry, vertex_type, own_albedo, wgpu);
+        self.reflecting = false;
+        stages
     }
 
     fn stages(
@@ -393,18 +364,18 @@ impl Gen3Sources {
 }
 
 impl Gen3Sources {
-    /// An entry point's reflection (LOAD-PERF E, a level load): translated
-    /// for wgpu, as the level's own passes are (and shared with them through
-    /// the load's memo), kept as its uniforms and textures with no text. A
-    /// pass past the wgpu back end's sampler limit, or one it refuses,
-    /// reflects its OpenGL translation instead: the sweep's gate holds the
-    /// two reflections equal wherever both translate.
-    fn reflected(&mut self, definition: &Gen3Definition, options: &[usize], entry: &str, own_albedo: bool) -> Result<Arc<Gen3Pass>, String> {
+    /// An entry point's reflection (LOAD-PERF E; GL removal P4): its
+    /// uniforms and textures as the wgpu back end emits them, with no text
+    /// written ([`reflect`]: so a pass past the back end's sampler limit
+    /// reflects too), merged as [`pass_of`] merges them. No OpenGL
+    /// translation is made. `p4_material_reflections_agree_in_every_kit_shader`
+    /// holds it equal to the OpenGL pass's.
+    pub(in crate::app::model_preview) fn reflected(&mut self, definition: &Gen3Definition, options: &[usize], entry: &str, own_albedo: bool) -> Result<Arc<Gen3Pass>, String> {
         let wgpu = TranslateOptions { backend: Backend::Wgpu450, ..TranslateOptions::default() };
-        let (vertex, pixel) = match self.stages(definition, options, entry, VERTEX_SKINNED, own_albedo, wgpu) {
-            Ok(stages) => stages,
-            Err(_) => self.stages(definition, options, entry, VERTEX_SKINNED, own_albedo, TranslateOptions::default())?,
-        };
+        self.reflecting = true;
+        let stages = self.stages(definition, options, entry, VERTEX_SKINNED, own_albedo, wgpu);
+        self.reflecting = false;
+        let (vertex, pixel) = stages?;
         Ok(Arc::new(reflection_of(vertex, pixel)))
     }
 
@@ -414,8 +385,9 @@ impl Gen3Sources {
         &self.reader
     }
 
-    /// An entry point's pass, kept for the next material of its template.
-    pub(crate) fn pass(
+    /// An entry point's pass, kept for the next material of its template:
+    /// its wgpu reflection (uniforms and textures, no text).
+    pub(in crate::app::model_preview) fn pass(
         &mut self,
         definition: &Gen3Definition,
         options: &[usize],
@@ -434,21 +406,19 @@ impl Gen3Sources {
             // Only Halo 3's compile reads it (`stage`), so Reach materials
             // that differ in it alone share their pass.
             own_albedo: own_albedo && self.dialect == RenderMethodDialect::Halo3,
-            reflection: crate::app::model_preview::common::program_memo::reflection_only(),
         };
         if let Some(pass) = self.passes.get(&key) {
             return pass.clone().map_err(|error| error.to_string());
         }
-        let pass = if key.reflection {
-            self.reflected(definition, options, entry, own_albedo)
-        } else {
-            self.stages(definition, options, entry, VERTEX_SKINNED, own_albedo, TranslateOptions::default())
-                .map(|(vertex, pixel)| Arc::new(pass_of(vertex, pixel)))
-        }
-        .map_err(Arc::<str>::from);
+        let pass = self.reflected(definition, options, entry, own_albedo).map_err(Arc::<str>::from);
         self.passes.insert(key, pass.clone());
         pass.map_err(|error| error.to_string())
     }
+}
+
+/// `pass`'s reflection, no text.
+pub(in crate::app::model_preview) fn without_text(pass: &Gen3Pass) -> Gen3Pass {
+    Gen3Pass { fullscreen: pass.fullscreen, vertex: String::new(), pixel: String::new(), uniforms: pass.uniforms.clone(), textures: pass.textures.clone() }
 }
 
 #[cfg(test)]

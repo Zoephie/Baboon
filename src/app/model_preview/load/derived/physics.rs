@@ -2,7 +2,7 @@
 
 use crate::app::model_preview::common::math::{cross, length, minus};
 use crate::app::{
-    model_preview::{data::{BatchOutline, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewVertex}, renderer::MAX_PREVIEW_BONES},
+    model_preview::{data::{BatchOutline, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewVertex}, common::model_glsl::MAX_PREVIEW_BONES},
     export::physics_jms_for_game,
 };
 use blam_tags::TagFile;

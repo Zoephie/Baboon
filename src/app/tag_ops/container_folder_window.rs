@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::app::editor::{picker_search_field, picker_results};
-use crate::app::ui_kit::wheel::{COMBO_POPUP_MAX_HEIGHT};
+use crate::app::ui_kit::wheel::COMBO_POPUP_MAX_HEIGHT;
 
 impl ContainerFolderDialog {
     pub(in crate::app) fn select_parent_directory(&mut self, root: &Path, picked: &Path) -> Result<(), String> {

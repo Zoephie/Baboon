@@ -532,6 +532,7 @@ pub fn start_read(ctx: &egui::Context, tab_key: &str, loaded: &Arc<LoadedLevel>,
 }
 
 /// Read `loaded`'s sound markers now, on this thread, and keep them (a shot).
+#[cfg(test)]
 pub fn read_now(loaded: &LoadedLevel, request: &LevelRequest) -> Arc<SoundData> {
     SOUND.put(loaded.id, read_sound_for(request, loaded))
 }

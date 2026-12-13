@@ -1,7 +1,7 @@
 //! A pose made world: muted nodes, world and bind matrices, skinning rows, weapon IK and the armature.
 
 use crate::app::model_preview::{
-    renderer::MAX_PREVIEW_BONES, data::{ModelPreviewData, RenderModelPreviewNode},
+    common::model_glsl::MAX_PREVIEW_BONES, data::{ModelPreviewData, RenderModelPreviewNode},
     state::ModelPreviewState,
 };
 use super::playback::{PreviewAnimationEntry, sampled_frames};

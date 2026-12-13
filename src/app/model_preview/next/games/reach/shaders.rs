@@ -37,6 +37,7 @@ use crate::core::source::TagSource;
 /// The structure entries a Reach level's parts select, in the rmdf's names
 /// (1-reach-level.md section 2.4; digest section 4). A definition without one
 /// is skipped.
+#[cfg(test)]
 pub const LEVEL_ENTRIES: [&str; 11] = [
     "albedo",
     "static_per_pixel",
@@ -66,11 +67,18 @@ pub const DECORATOR_LAYOUT: VertexLayoutId = VertexLayoutId(0x0403);
 /// `shadow_apply`'s variants, by quality.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReachShadowQuality {
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     Point,
+    #[allow(dead_code)]
     Bilinear,
+    #[allow(dead_code)]
     Faster,
+    #[allow(dead_code)]
     Fancy,
     /// MCC's `high_quality_shadows`.
+    #[allow(dead_code)]
     Hq,
 }
 
@@ -83,9 +91,14 @@ pub enum ReachExplicit {
     /// `static_per_pixel` both (1-reach-level.md section 5.3).
     ScreenAtmFog(&'static str),
     /// Explicit 144: the shadow mask onto the single-pass output (stage 8).
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     ShadowSinglePassApply,
+    #[allow(dead_code)]
     ShadowApply(ReachShadowQuality),
     /// Explicit 56; `default` or `albedo`.
+    #[allow(dead_code)]
     PatchyFog(&'static str),
     /// Explicit 142; `default` (the volume) or `albedo` (full screen).
     PlanarFog(&'static str),
@@ -290,6 +303,7 @@ impl ReachShaders {
 }
 
 /// Every explicit shader [`ReachExplicit`] names, for the gate.
+#[cfg(test)]
 pub const EXPLICIT: [ReachExplicit; 20] = [
     ReachExplicit::ScreenAtmFog("albedo"),
     ReachExplicit::ScreenAtmFog("default"),

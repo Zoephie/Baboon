@@ -139,8 +139,10 @@ pub const MARKER_FORWARD: f32 = 0.5;
 /// Length of its up and right vectors.
 pub const MARKER_SIDE: f32 = 0.25;
 /// The marker's lines: forward, up, right.
+#[cfg(test)]
 pub const MARKER_LINES: usize = 3;
 /// Segments per great circle of `overlay::glyph_sphere`.
+#[cfg(test)]
 pub const SPHERE_SEGMENTS: usize = 24;
 /// Ares draws airprobes as 0.5 wu spheres.
 pub const AIRPROBE_RADIUS: f32 = 0.5;
@@ -162,6 +164,7 @@ pub enum LightShape {
 
 impl LightShape {
     /// How far the light reaches: a sphere's radius, a frustum's cutoff.
+    #[cfg(test)]
     pub fn reach(&self) -> f32 {
         match *self {
             LightShape::Sphere { radius } => radius,
@@ -686,6 +689,7 @@ impl<T: Send + Sync + 'static> ReadStore<T> {
     }
 
     /// Keep `data` as level `level`'s (a read done on this thread: a shot).
+    #[cfg(test)]
     pub fn put(&self, level: u64, data: T) -> Arc<T> {
         let data = Arc::new(data);
         if let Some((slot, _)) = self.slot(level, true)
@@ -736,6 +740,7 @@ pub fn start_read(ctx: &egui::Context, tab_key: &str, loaded: &Arc<LoadedLevel>,
 }
 
 /// Read `loaded`'s lighting now, on this thread, and keep it (a shot).
+#[cfg(test)]
 pub fn read_now(loaded: &LoadedLevel, request: &LevelRequest) -> Arc<LightingData> {
     LIGHTING.put(loaded.id, read_lighting_for(request, loaded))
 }
@@ -824,9 +829,6 @@ impl Pinned {
         Self { address: Arc::as_ptr(data) as *const () as usize, _held: Arc::clone(data) as Arc<dyn std::any::Any + Send + Sync> }
     }
 
-    pub(crate) fn address(&self) -> usize {
-        self.address
-    }
 }
 
 impl PartialEq for Pinned {

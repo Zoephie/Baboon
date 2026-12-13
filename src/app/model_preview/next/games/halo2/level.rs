@@ -376,6 +376,13 @@ pub fn fog_extern_value(name: &str, fog: &Halo2RenderFog) -> Option<[f32; 4]> {
     })
 }
 
+/// The stages of `level_pass` bound to a flat image, with the address modes
+/// its pass gives them (`materials::unit_address`, MCC's `AddressU/V/W` per
+/// stage).
+pub(in crate::app::model_preview) fn stage_addresses(level_pass: &H2LevelPass) -> Vec<(u32, [wgpu::AddressMode; 3])> {
+    level_pass.pass.textures.iter().filter_map(|unit| Some((unit.slot, super::materials::unit_address(unit)?))).collect()
+}
+
 /// The engine's vertex constant bank (`float4 c[208]`) as a translated
 /// stage reads it, from what the kit's HLSL shows of it: `c0..c3` the
 /// view-projection's rows (here the view's own reversed-depth matrix, so
@@ -466,7 +473,7 @@ impl TextureSource for H2LightmapSource {
 /// Image `image` of the bitmap `path` as the `LIGHTMAP` extern's texture:
 /// bilinear and clamped `[inferred: the address mode was not read]`.
 pub fn lightmap_texture(source: &TagSource, path: &str, image: usize) -> MaterialTexture {
-    let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
+    let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] };
     bitmap_texture(source, path, image, sampler)
 }
 
@@ -629,20 +636,22 @@ pub struct H2LevelPassMaterial {
     /// The pass's `bitmap index` flipbooks (`H2LevelFlipbook`): where in
     /// [`Self::textures`] each binds, its images, and its animation.
     flipbooks: Vec<(usize, Vec<MaterialTexture>, crate::app::model_preview::h2::shader::level_resolve::IndexAnimation)>,
+    /// The registers the pass leaves to the pixel constant cache
+    /// (`H2LevelPass::carried_bumpenv`) and the drawn water whose
+    /// `render_water` bump turns they then hold ([`Self::with_carried_water`]).
+    carried_bumpenv: Vec<u32>,
+    carried_water: Option<Arc<blam_sim::render::render_water_halo2::Halo2Water>>,
 }
 
 impl H2LevelPassMaterial {
-    /// `level_pass` drawn for `entry` at `placement`, or why it cannot draw.
-    pub(in crate::app::model_preview) fn new(
-        level_pass: &H2LevelPass,
-        entry: EntryName,
-        specular_brightness: f32,
-        sort_layer: u8,
-        placement: H2Placement,
-        instances: H2Instances,
-        default_lightmap: MaterialTexture,
-    ) -> Result<Self, String> {
-        Self::with_externs(level_pass, entry, specular_brightness, sort_layer, placement, instances, default_lightmap, &[], None)
+
+    /// The level's drawn water (`render_water` runs each frame): the pass's
+    /// [`Self::carried_bumpenv`] registers then read its bump turns for the
+    /// view (`water::water_pixel_constants`), as MCC's constant cache holds
+    /// them when the pass draws. No effect on a pass that fills them.
+    pub(in crate::app::model_preview) fn with_carried_water(mut self, water: Option<Arc<blam_sim::render::render_water_halo2::Halo2Water>>) -> Self {
+        self.carried_water = water.filter(|_| !self.carried_bumpenv.is_empty());
+        self
     }
 
     /// [`Self::new`] with `externs`' textures bound to the stages its pass
@@ -676,6 +685,9 @@ impl H2LevelPassMaterial {
             state,
         };
         let mut textures = pass_textures(pass, &stages.interface);
+        // `pass_textures` samples each image stage with the pass's own
+        // address modes (`materials::unit_address`); a flipbook's frames too.
+        let addressed = stage_addresses(level_pass);
         for (slot, name) in &level_pass.extern_textures {
             let Some((_, texture)) = externs.iter().find(|(known, _)| known == name) else { continue };
             let binding = format!("s{slot}");
@@ -690,7 +702,18 @@ impl H2LevelPassMaterial {
                 let name = format!("s{}", flipbook.slot);
                 let at = stages.interface.textures.iter().position(|binding| binding.name == name)?;
                 let kind = stages.interface.textures[at].kind;
-                let frames = flipbook.frames.iter().map(|(image, mips)| super::materials::flipbook_texture(image, mips.as_ref(), kind)).collect();
+                let address = addressed.iter().find(|(slot, _)| *slot == flipbook.slot).map(|(_, modes)| *modes);
+                let frames = flipbook
+                    .frames
+                    .iter()
+                    .map(|(image, mips)| {
+                        let mut frame = super::materials::flipbook_texture(image, mips.as_ref(), kind);
+                        if let Some(modes) = address {
+                            frame.sampler.address = modes;
+                        }
+                        frame
+                    })
+                    .collect();
                 Some((at, frames, flipbook.animation.clone()))
             })
             .collect();
@@ -717,6 +740,8 @@ impl H2LevelPassMaterial {
             fog,
             specular_light: level_pass.layer == crate::app::model_preview::dx9::passes::Dx9Layer::LightSpecular,
             flipbooks,
+            carried_bumpenv: level_pass.carried_bumpenv.clone(),
+            carried_water: None,
         })
     }
 
@@ -728,15 +753,6 @@ impl H2LevelPassMaterial {
                 *slot = frame.clone();
             }
         }
-    }
-
-    pub fn entry(&self) -> EntryName {
-        self.entry
-    }
-
-    /// Whether its pass binds the `LIGHTMAP` extern.
-    pub fn binds_lightmap(&self) -> bool {
-        self.lightmap_place.is_some()
     }
 
     /// The level's instance table as it stands (a patch replaces it, P3-C).
@@ -778,7 +794,18 @@ impl H2LevelPassMaterial {
         };
         let fog = self.fog.as_ref().map(|shared| shared.lock().unwrap_or_else(PoisonError::into_inner).clone());
         let mut constants: HashMap<u32, [f32; 4]> = HashMap::with_capacity(self.pass.constants.len());
+        if let Some(water) = &self.carried_water {
+            let turns = super::water::water_pixel_constants(water, view.forward);
+            for &register in &self.carried_bumpenv {
+                if let Some(row) = turns.get(register as usize) {
+                    constants.insert(register, *row);
+                }
+            }
+        }
         for (register, value) in &self.pass.constants {
+            if self.carried_water.is_some() && self.carried_bumpenv.contains(register) {
+                continue;
+            }
             let mut value = *value;
             self.pass.animate_constant(*register, &mut value, clock);
             if let Some(animation) = &self.pass.own_animation {
@@ -841,7 +868,13 @@ impl H2LevelPassMaterial {
                 // c70.. and c68).
                 "u_prt" => data?.prt.as_ref()?.clusters.as_flattened().to_vec(),
                 "u_prt_light" => data?.prt.as_ref()?.light.to_vec(),
-                "c" => engine_bank(view, &bones, &rows, back).as_flattened().to_vec(),
+                "c" => {
+                    let mut bank = engine_bank(view, &bones, &rows, back);
+                    if super::shaders::level_bank_is_turned(&self.pass) {
+                        super::shaders::turn_bank_clip(&mut bank);
+                    }
+                    bank.as_flattened().to_vec()
+                }
                 _ if name == DEPTH_BIAS_MEMBER => vec![self.pass.depth_bias],
                 _ if name == PIN_FAR_MEMBER => vec![pin],
                 _ => {

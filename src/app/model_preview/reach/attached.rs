@@ -52,9 +52,9 @@ pub(in crate::app::model_preview) fn read_reach_attached_features<
             .iter()
             .any(|effect| effect.adds_noise())
     {
-        preview.reach.screen_noise = super::composite::read_reach_screen_noise(reader);
+        preview.reach.screen_noise = super::screen_noise::read_reach_screen_noise(reader);
     }
     read_reach_antennas(cx, preview);
     crate::app::model_preview::cloth::read_cloth(cx, preview, ClothGame::Reach, center);
-    super::light_pass::read_reach_light_passes(reader, preview);
+    super::light_programs::read_reach_light_passes(reader, preview);
 }

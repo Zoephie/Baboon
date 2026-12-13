@@ -26,7 +26,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::app::model_preview::h4::materials::shaders::{ExplicitStage, h4_explicit_path};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Stage;
 use crate::app::model_preview::next::gpu::{PassState, ShaderId, VertexLayoutId};
@@ -58,15 +57,6 @@ impl H4Vertex {
         }
     }
 }
-
-/// Layout ids of passes on Halo 4's vertex types: the material builds the
-/// mesh layout and keys its passes by that layout's own id
-/// (`VertexLayout::id`); these name the explicit passes, whose layouts are
-/// the screen's.
-pub const SCREEN_LAYOUT: VertexLayoutId = VertexLayoutId(0x0500);
-/// `s_tiny_position_vertex`: the screen-space lights' volumes and the shadow
-/// apply boxes.
-pub const TINY_POSITION_LAYOUT: VertexLayoutId = VertexLayoutId(0x0501);
 
 /// FNV-1a over `text`, the stage kind first (S-2's identity of a stage).
 pub fn shader_id(text: &str, stage: Stage) -> ShaderId {
@@ -109,22 +99,9 @@ fn technique_stage(program: &Program, technique: &str, vertex_pass: &str, stage:
         program,
         &shader.function,
         stage,
-        &TranslateOptions { arguments: &shader.arguments, backend: Backend::Wgpu450, sampler_states: states, ..TranslateOptions::default() },
-    )
-}
-
-/// One stage of the `index`th technique's `pass` (explicit shaders' unnamed
-/// techniques), with the wgpu back end.
-fn indexed_stage(program: &Program, index: usize, pass: &str, stage: Stage, states: &[(&str, u32)]) -> Result<Translated, String> {
-    let stage_name = if stage == Stage::Vertex { "vs" } else { "ps" };
-    let technique = program.techniques.get(index).ok_or_else(|| format!("no technique {index}"))?;
-    let (_, shaders) = technique.passes.iter().find(|(name, _)| &**name == pass).ok_or_else(|| format!("no pass {pass} in technique {index}"))?;
-    let shader = shaders.iter().find(|shader| &*shader.stage == stage_name).ok_or_else(|| format!("no {stage_name} in technique {index}/{pass}"))?;
-    translate(
-        program,
-        &shader.function,
-        stage,
-        &TranslateOptions { arguments: &shader.arguments, backend: Backend::Wgpu450, sampler_states: states, ..TranslateOptions::default() },
+        // The material samplers' `MipLODBias` (`2 − 0.25 × mode`, H2AMP
+        // sapien 0x140C96E60), which `halo4::materials` writes per texture.
+        &TranslateOptions { arguments: &shader.arguments, backend: Backend::Wgpu450, sampler_states: states, lod_bias: true, ..TranslateOptions::default() },
     )
 }
 
@@ -134,6 +111,9 @@ pub struct H4Shaders {
     programs: HashMap<String, Result<Arc<Program>, Arc<str>>>,
     stages: HashMap<ShaderId, Halo3Stage>,
     passes: HashMap<PassKey, Result<PassRef, Arc<str>>>,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     explicit: HashMap<ExplicitKey, Result<PassRef, Arc<str>>>,
 }
 
@@ -198,7 +178,7 @@ impl H4Shaders {
         // Kept on disk between runs (TAG-LOAD step 3): a pass is made from
         // its `material_shader` alone, which carries its sources.
         let kit = self.reader.source.loose_root().map(std::path::Path::to_path_buf);
-        let disk_key = kit.as_ref().map(|root| format!("h4 pass|{}|{path}|{technique}|{}|{states:?}", root.display(), vertex.pass()));
+        let disk_key = kit.as_ref().map(|root| format!("h4 pass|lod bias|{}|{path}|{technique}|{}|{states:?}", root.display(), vertex.pass()));
         let sources: Vec<std::path::PathBuf> =
             kit.as_ref().map(|root| crate::core::tag_path::resolve_tag_path(root, path, "material_shader")).into_iter().collect();
         let made = crate::app::model_preview::common::translation_cache::get_or_make_from(disk_key.as_deref(), kit.as_deref(), &sources, || {
@@ -214,35 +194,6 @@ impl H4Shaders {
             .map_err(|error| Arc::<str>::from(format!("{path} {technique} {}: {error}", vertex.pass())));
         self.passes.insert(key, made.clone());
         made.map_err(|error| error.to_string())
-    }
-
-    /// Explicit shader `index` of `rasterizer_globals`: technique `technique`
-    /// (by place), pass `pass`, its vertex stage from the explicit vertex
-    /// shader and its pixel stage from the explicit pixel shader (often the
-    /// same `material_shader`).
-    pub fn explicit(&mut self, index: usize, technique: usize, pass: &str, layout: VertexLayoutId, states: &[(&str, u32)]) -> Result<PassRef, String> {
-        let key = ExplicitKey { index, technique, pass: pass.to_owned(), layout, states: states.iter().map(|(name, id)| ((*name).to_owned(), *id)).collect() };
-        if let Some(known) = self.explicit.get(&key) {
-            return known.clone().map_err(|error| error.to_string());
-        }
-        let made = self
-            .explicit_linked(index, technique, pass, states)
-            .map(|linked| self.keep(linked, layout))
-            .map_err(|error| Arc::<str>::from(format!("explicit {index} technique {technique} {pass}: {error}")));
-        self.explicit.insert(key, made.clone());
-        made.map_err(|error| error.to_string())
-    }
-
-    fn explicit_linked(&mut self, index: usize, technique: usize, pass: &str, states: &[(&str, u32)]) -> Result<LinkedPass, String> {
-        let vertex_path = h4_explicit_path(&self.reader, index, ExplicitStage::Vertex)?;
-        let pixel_path = h4_explicit_path(&self.reader, index, ExplicitStage::Pixel)?;
-        self.kept(&[&vertex_path, &pixel_path], &format!("explicit|{technique}|{pass}|{states:?}"), |shaders| {
-            let vertex_program = shaders.program(&vertex_path)?;
-            let pixel_program = shaders.program(&pixel_path)?;
-            let vertex = indexed_stage(&vertex_program, technique, pass, Stage::Vertex, states)?;
-            let pixel = indexed_stage(&pixel_program, technique, pass, Stage::Pixel, states)?;
-            link(&vertex, &pixel, states)
-        })
     }
 
     fn keep(&mut self, linked: LinkedPass, layout: VertexLayoutId) -> PassRef {

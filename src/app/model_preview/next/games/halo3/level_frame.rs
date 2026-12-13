@@ -40,6 +40,8 @@
 //!   orientation under `FrontFace::Cw`) and, under direct depth, no GL z
 //!   fix-up.
 
+use crate::app::model_preview::common::image::LodBias;
+use crate::app::model_preview::next::games::halo4::materials::LOD_BIAS_SUFFIX;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -680,6 +682,17 @@ pub fn halo3_global(name: &str, view: &View, globals: &Halo3ViewGlobals) -> Opti
             [f[2], -right[2], up[2], p[2]],
             [0.0, 0.0, 0.0, 1.0],
         ])),
+        // Reach's `Camera_To_World` (`hlsl_constant_global_list`: right, up,
+        // backward and the eye in its columns, rowed for HLSL), which Reach's
+        // shaders read `Camera_Position` out of (`._m03_m13_m23`); the Reach
+        // passes drawn on this layer path (water) read it. Halo 3 declares
+        // no such constant.
+        "Camera_To_World" => Some(BlockValue::Floats(vec![
+            [right[0], up[0], -f[0], p[0]],
+            [right[1], up[1], -f[1], p[1]],
+            [right[2], up[2], -f[2], p[2]],
+            [0.0, 0.0, 0.0, 1.0],
+        ])),
         "Camera_Position" | "Camera_Position_PS" => v4([p[0], p[1], p[2], 0.0]),
         "Camera_Forward" => v4([f[0], f[1], f[2], 0.0]),
         "Camera_Left" => v4([-right[0], -right[1], -right[2], 0.0]),
@@ -687,9 +700,9 @@ pub fn halo3_global(name: &str, view: &View, globals: &Halo3ViewGlobals) -> Opti
         "Position_Compression_Scale" => v4([1.0; 4]),
         "Position_Compression_Offset" => v4([0.0; 4]),
         "UV_Compression_Scale_Offset" | "screenspace_xform" => v4([1.0, 1.0, 0.0, 0.0]),
-        "g_exposure" | "v_exposure" if globals.reach_exposure => v4(crate::app::model_preview::gen3::pipeline::stops_exposure(globals.camera_fx.stops())),
+        "g_exposure" | "v_exposure" if globals.reach_exposure => v4(crate::app::model_preview::gen3::exposure::stops_exposure(globals.camera_fx.stops())),
         "g_alt_exposure" | "v_alt_exposure" if globals.reach_exposure => {
-            v4(crate::app::model_preview::gen3::pipeline::stops_alt_exposure(globals.camera_fx.stops()))
+            v4(crate::app::model_preview::gen3::exposure::stops_alt_exposure(globals.camera_fx.stops()))
         }
         "g_exposure" | "v_exposure" => v4(globals.camera_fx.g_exposure()),
         "g_alt_exposure" | "v_alt_exposure" => v4(globals.camera_fx.g_alt_exposure()),
@@ -854,6 +867,22 @@ impl Halo3LevelState {
     /// each exposure surface read back since the last frame (`measured`,
     /// oldest first; `ExposureMeter::step`), none when none came back.
     /// Nothing for a fixed level.
+    /// Before the view is first shown: [`ExposureMeter::snap`] instead of
+    /// the game's adaptation. Returns whether the view may show (a fixed
+    /// level always may).
+    pub fn snap_exposure(&self, measured: &[f32]) -> bool {
+        let exposure = self.view().camera_fx.exposure;
+        if !exposure.auto {
+            return true;
+        }
+        let Ok(mut meter) = self.exposure.lock() else { return true };
+        let meter = meter.get_or_insert_with(Default::default);
+        meter.snap(&exposure, measured);
+        let (stops, settled) = (meter.exposure, meter.settled);
+        self.hold_metered(stops);
+        settled
+    }
+
     pub fn meter_exposure(&self, measured: &[f32]) {
         let exposure = self.view().camera_fx.exposure;
         if !exposure.auto {
@@ -870,6 +899,7 @@ impl Halo3LevelState {
     /// (`ExposureMeter::settle`): `measure(e)` draws the view at `e` stops
     /// and reads its exposure surface. Returns the settled stops; `None`
     /// for a fixed level (nothing metered).
+    #[cfg(test)]
     pub fn settle_exposure(&self, mut measure: impl FnMut(f32) -> Option<f32>) -> Option<f32> {
         let exposure = self.view().camera_fx.exposure;
         if !exposure.auto {
@@ -945,13 +975,6 @@ impl Halo3LevelState {
         }
     }
 
-    /// The per-view values with the camera in `camera` seeing `visible`
-    /// (`compute_cluster_weights` + `populate_atmosphere_parameters`,
-    /// `setup_camera_fx_parameters`, `setup_default_lighting`).
-    pub fn view_for(&self, level: &Level, camera: Option<ClusterReference>, visible: &[ClusterReference]) -> Halo3ViewGlobals {
-        self.view_at(level, camera, visible, None)
-    }
-
     /// [`Self::view_for`] with the eye at `eye`: the atmosphere blends the
     /// clusters around it (`compute_cluster_weights`' blended path,
     /// `atmosphere::clusters_around`), unless the fast path holds; without
@@ -1020,11 +1043,6 @@ impl Halo3LevelState {
                 .collect(),
             None => vec![(setting(start), 0.0)],
         }
-    }
-
-    /// Update the per-view values ([`Self::view_for`]).
-    pub fn update_view(&self, level: &Level, camera: Option<ClusterReference>, visible: &[ClusterReference]) {
-        self.update_view_at(level, camera, visible, None);
     }
 
     /// Replace the view's camera fx (an ODST level's, which reads the vision
@@ -1117,7 +1135,7 @@ pub fn curve_reads_srgb(curve: BitmapCurve, format: blam_tags::bitmap::BitmapFor
 }
 
 /// Every (bitmap path, its image's kind, the binding's kind) a
-/// [`BitmapSource`] answered with white, in this process.
+/// [`BitmapSource`] answered with zero ([`MISMATCH_RGBA`]), in this process.
 static KIND_MISMATCHES: std::sync::Mutex<std::collections::BTreeSet<(String, String, String)>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
 
 /// One mismatch, reported the first time it is seen.
@@ -1125,12 +1143,31 @@ fn report_kind_mismatch(path: &str, stored: TextureKind, bound: InterfaceTexture
     let entry = (path.to_owned(), format!("{stored:?}"), format!("{bound:?}"));
     let fresh = KIND_MISMATCHES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(entry);
     if fresh {
-        eprintln!("warning: bitmap {path} is a {stored:?} image bound as {bound:?}; drawn white");
+        eprintln!("warning: bitmap {path} is a {stored:?} image bound as {bound:?}; reads zero");
     }
 }
 
+/// What a binding of a bitmap image of another kind than the shader
+/// declares reads: zero in every channel (black, alpha 0). The game binds
+/// the image's view unchanged: `render_method_submit_set_texture` →
+/// `c_rasterizer::set_sampler_texture` stores the texture's SRV for the slot
+/// with no kind check and no default substitution (MCC halo3.dll
+/// 0x18028827C → 0x180278714, flushed by `PSSetShaderResources` in
+/// 0x1802792EC; ODST atlas_tag_test 0x14090DF20, the SRV from
+/// 0x140970B40); only a missing bitmap takes a default texture. A
+/// Texture2D view in a TextureCube slot (ODST `hub_panels`'
+/// `environment_map` = the 2D `d_metal_hub_detail`, `env_map_per_pixel`)
+/// is a view-dimension mismatch D3D11 defines no result for (the debug
+/// layer calls it invalid); it is read as an empty slot reads, 0 in every
+/// component (D3D11.3 functional spec, `sample_d`: "Fetching from an input
+/// slot that has nothing bound to it returns 0") [inferred: the hardware's
+/// reading of a mismatched view; DXVK binds a zero view for it]. White made
+/// such an environment map glow.
+pub const MISMATCH_RGBA: [u8; 4] = [0; 4];
+
 /// The [`BitmapSource`] kind mismatches seen so far: (path, the image's
 /// kind, the binding's kind).
+#[cfg(test)]
 pub fn kind_mismatches() -> Vec<(String, String, String)> {
     KIND_MISMATCHES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().cloned().collect()
 }
@@ -1169,8 +1206,8 @@ pub mod bitmap_control {
 /// the resource; the shader's `Load(int4(x, y, 0, 0))` reads slice 0:
 /// Halo 4's per-vertex AO bitmap); a cube image bound as 2D reads its
 /// face 0 (+X, D3D's slice 0). An image of any other kind than the
-/// binding's comes back as a white texture of the binding's kind, and is
-/// reported once ([`kind_mismatches`]).
+/// binding's comes back as a zero texture of the binding's kind
+/// ([`MISMATCH_RGBA`]), and is reported once ([`kind_mismatches`]).
 pub struct BitmapSource {
     pub source: TagSource,
     pub path: String,
@@ -1244,7 +1281,9 @@ impl TextureSource for BitmapSource {
         );
         if !wanted {
             report_kind_mismatch(&self.path, kind, self.kind);
-            return ConstantTexture { kind: texture_kind(self.kind), rgba: [255; 4] }.load();
+            // The H4 AO test's control keeps the old white answer.
+            let rgba = if bitmap_control::white_2d_as_array() { [255; 4] } else { MISMATCH_RGBA };
+            return ConstantTexture { kind: texture_kind(self.kind), rgba }.load();
         }
         let srgb = curve_reads_srgb(curve, stored.format);
         Ok(OwnedTexture::Bitmap {
@@ -1271,16 +1310,16 @@ fn address(mode: BitmapAddressMode) -> wgpu::AddressMode {
     }
 }
 
+/// A filter mode as [`mcc_sampler_filter`](crate::app::model_preview::common::image::mcc_sampler_filter)
+/// leaves it (point, bilinear, trilinear, anisotropic 2, 3 or 4), as the
+/// materials' `baked_sampler` maps it.
 fn filter(mode: BitmapFilterMode) -> (Filter, u16) {
     match mode {
         BitmapFilterMode::Point | BitmapFilterMode::ComparisonPoint => (Filter::Point, 1),
-        BitmapFilterMode::Bilinear | BitmapFilterMode::ComparisonBilinear => (Filter::Bilinear, 1),
-        BitmapFilterMode::Anisotropic1 => (Filter::Anisotropic, 2),
-        BitmapFilterMode::Anisotropic2Expensive => (Filter::Anisotropic, 4),
-        BitmapFilterMode::Anisotropic3Expensive => (Filter::Anisotropic, 8),
-        BitmapFilterMode::Anisotropic4Expensive | BitmapFilterMode::Anisotropic8 | BitmapFilterMode::Anisotropic16 => {
-            (Filter::Anisotropic, 16)
-        }
+        BitmapFilterMode::Bilinear | BitmapFilterMode::ComparisonBilinear | BitmapFilterMode::LightprobeTextureArray => (Filter::Bilinear, 1),
+        BitmapFilterMode::Anisotropic2Expensive => (Filter::Anisotropic, 2),
+        BitmapFilterMode::Anisotropic3Expensive => (Filter::Anisotropic, 3),
+        BitmapFilterMode::Anisotropic4Expensive => (Filter::Anisotropic, 4),
         _ => (Filter::Trilinear, 1),
     }
 }
@@ -1495,6 +1534,7 @@ impl Halo3LevelMaterial {
         match entry {
             ALBEDO => Some("albedo"),
             STATIC_LIGHTING | TRANSPARENT => Some(self.lighting.entry()),
+            super::shadows::SHADOW_GENERATE => Some("shadow_generate"),
             _ => None,
         }
     }
@@ -1529,6 +1569,21 @@ impl Halo3LevelMaterial {
     }
 }
 
+/// A Reach method's texture LOD biases as `resolve_method` stores them in
+/// its params (`<uniform>_lod_bias` → `(mode, by height)`).
+#[cfg_attr(not(test), allow(dead_code))]
+fn params_lod_biases(params: &HashMap<String, BlockValue>) -> Vec<(String, LodBias)> {
+    params
+        .iter()
+        .filter_map(|(name, value)| {
+            let uniform = name.strip_suffix(LOD_BIAS_SUFFIX)?;
+            let BlockValue::Floats(rows) = value else { return None };
+            let row = rows.first()?;
+            Some((uniform.to_owned(), LodBias { mode: row[0] as u8, by_height: row[1] != 0.0 }))
+        })
+        .collect()
+}
+
 /// What a game pass's block reads beyond the engine's globals: a render
 /// method's own values and fog, the lightmap of its BSP, and the level's
 /// probes.
@@ -1552,6 +1607,18 @@ impl MethodValues<'_> {
         // Looked up once (FRAME-PERF: twice a member a draw was a fifth of
         // the frame's CPU on s3d_reactor).
         let param = self.params.get(name);
+        // A texture's sampler LOD bias, stored as `(mode, by height)`.
+        if name.ends_with(LOD_BIAS_SUFFIX) {
+            let bias = match param {
+                Some(BlockValue::Floats(rows)) => rows.first().map_or(0.0, |row| LodBias { mode: row[0] as u8, by_height: row[1] != 0.0 }.at(view.size[1])),
+                _ => 0.0,
+            };
+            return Some(BlockValue::vec4([bias, 0.0, 0.0, 0.0]));
+        }
+        // The foliage's `tree animation timer` extern, from the draw's time.
+        if name == crate::app::model_preview::next::games::reach::materials::TREE_ANIMATION_COEFF {
+            return Some(BlockValue::vec4([super::materials::halo3_tree_animation_timer(self.time), 0.0, 0.0, 0.0]));
+        }
         if let Some(found) = animated(param, self.animations, name, self.time) {
             return Some(found);
         }
@@ -1623,6 +1690,11 @@ fn animated(base: Option<&BlockValue>, animations: &[Gen3Animation], name: &str,
 }
 
 impl MaterialPasses for Halo3LevelMaterial {
+    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+        params_lod_biases(&self.params)
+    }
+
+
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         if Self::is_plain(entry) {
             // The debug colourings, on this material's vertices.
@@ -1778,6 +1850,28 @@ fn structure_pass_state_game(entry: &str, blend: Option<BlendKey>) -> PassState 
         Some(blend) => PassState { cull: CullKey::BACK, ..PassState::blended(blend) },
         None => PassState { cull: CullKey::BACK, depth_write: false, ..PassState::opaque() },
     }
+}
+
+/// The render-method entry a caster's shadow map draws (entry 10).
+const SHADOW_GENERATE_ENTRY: &str = "shadow_generate";
+
+/// The entries a level material is built with: its lit entry, after
+/// `albedo` for an opaque method; and an opaque method's own
+/// `shadow_generate` where it alpha-tests, which
+/// `c_structure_renderer::render_shadows_generate` (halo3.dll 0x180280054;
+/// ODST atlas_tag_test 0x140940AA0) draws every cluster and instance part
+/// of a dynamic light's shadow map with (a method that does not
+/// alpha-test draws the same depth through the rig's shared caster,
+/// `shadows::ShadowGenerateMaterial`).
+fn level_entries(definition: &Gen3Definition, options: &[usize], transparent: bool, lighting: Halo3Lighting) -> Vec<&'static str> {
+    if transparent {
+        return vec![lighting.entry()];
+    }
+    let mut entries = vec!["albedo", lighting.entry()];
+    if definition.entry_points.iter().any(|e| e == SHADOW_GENERATE_ENTRY) && super::shadows::alpha_tested(definition, options) {
+        entries.push(SHADOW_GENERATE_ENTRY);
+    }
+    entries
 }
 
 /// What a material is built from.
@@ -1978,7 +2072,7 @@ impl Halo3MaterialBuilder {
         for request in requests {
             let Some(method) = request.method.as_ref().and_then(|m| self.method(m)) else { continue };
             let transparent = method.definition.blend(&method.options) != Gen3Blend::Opaque;
-            let entries: Vec<&'static str> = if transparent { vec![request.key.lighting.entry()] } else { vec!["albedo", request.key.lighting.entry()] };
+            let entries = level_entries(&method.definition, &method.options, transparent, request.key.lighting);
             for entry in entries {
                 for &vertex in &request.vertices {
                     passes.extend(Halo3Shaders::prewarm_pass(&method.definition, &method.options, entry, Halo3Vertex::from(vertex), &[]));
@@ -2044,7 +2138,11 @@ impl Halo3MaterialBuilder {
         let dynamic = dynamic_positions(&interface, &method.dynamic);
         let framed = framed_bindings(&interface, method, &self.source);
         let transparent = method.definition.blend(&method.options) != Gen3Blend::Opaque;
-        let state = structure_pass_state(entry, transparent.then(|| blend_key(method.definition.blend(&method.options))));
+        let state = if entry == SHADOW_GENERATE_ENTRY {
+            super::shadows::shadow_generate_state()
+        } else {
+            structure_pass_state(entry, transparent.then(|| blend_key(method.definition.blend(&method.options))))
+        };
         Ok(MaterialPass {
             pass: PassRef { vertex: vertex_id, fragment: fragment_id, layout: layout.id(), interface: Some(interface), state },
             textures,
@@ -2065,7 +2163,7 @@ impl Halo3MaterialBuilder {
         }
         let name = name.strip_prefix("GlobalTexture_").unwrap_or(name);
         let lightmap = self.state.lightmap(request.key.bsp);
-        let clamp = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
+        let clamp = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] };
         let wrap = SamplerState { filter: Filter::Bilinear, ..SamplerState::wrap() };
         match (name, lightmap) {
             ("lightprobe_texture_array", Some(l)) => {
@@ -2077,13 +2175,6 @@ impl Halo3MaterialBuilder {
             ("lightprobe_texture_array" | "dominant_light_intensity_map", None) => constant_texture(kind, [0, 0, 0, 255]),
             _ => constant_texture(kind, [255; 4]),
         }
-    }
-
-    /// Every requested material, built: the scene's materials in request
-    /// order, and every stage their passes name.
-    pub fn finish(self) -> (Vec<MaterialEntry>, Vec<ShaderStage>, Halo3BuildStats) {
-        let (materials, stages, stats, _) = self.finish_with_methods();
-        (materials, stages, stats)
     }
 
     /// [`Self::finish`], with each material's render method as built (its
@@ -2114,7 +2205,7 @@ impl Halo3MaterialBuilder {
                 params.clone_from(&method.params);
                 animations = Arc::clone(&method.animations);
                 frames = Arc::clone(&method.frames);
-                let entries: Vec<&'static str> = if transparent { vec![request.key.lighting.entry()] } else { vec!["albedo", request.key.lighting.entry()] };
+                let entries = level_entries(&method.definition, &method.options, transparent, request.key.lighting);
                 for entry in entries {
                     if !method.definition.entry_points.iter().any(|e| e == entry) {
                         self.stats.fail(format!("{} has no entry {entry}", method.definition.path));
@@ -2177,6 +2268,14 @@ pub struct BuiltMethod {
     pub transparent: bool,
 }
 
+/// The sampler groups a level layer pass of `method` binds with
+/// ([`method_sampler_groups`] of [`method_parameters`]' bitmaps), for the
+/// sampler sweep (`harness::sampler_sweep`).
+#[cfg(test)]
+pub(in crate::app::model_preview) fn level_sampler_groups(method: &RenderMethod, resolved: &ResolvedRenderMethod, game: Option<crate::core::game::GameId>) -> Vec<(String, u32)> {
+    method_sampler_groups(&method_parameters(method, resolved, game).1)
+}
+
 /// `method` resolved (`what` names it in errors): its definition's shader
 /// source, options, parameters as uniforms and textures, fog and sort layer.
 /// `bitmaps`' textures named with a sampler state id, equal states one id
@@ -2206,7 +2305,21 @@ fn resolve_method(reader: &TagReader, shaders: &mut Halo3Shaders, what: &str, me
         .definition(&method.definition_path)
         .ok_or_else(|| format!("{what}: {} has no shader source", method.definition_path))?;
     let resolved = ResolvedRenderMethod::resolve(method, &rmdf, |path| reader.render_method_option(path).map(|o| (*o).clone()));
-    let (params, bitmaps, dynamic) = method_parameters(method, &resolved);
+    let (mut params, bitmaps, dynamic) = method_parameters(method, &resolved, reader.source.game());
+    // Reach's samplers' LOD bias for each parameter's own bitmap, as
+    // `(mode, by height)`: `MethodValues::value` takes it at the view's height.
+    if reader.rules().gen3.dialect == crate::app::model_preview::gen3::shaders::RenderMethodDialect::Reach {
+        // Every bitmap parameter, an extern's too: the bake gives each
+        // postprocess texture a mode and the submit sets it before binding
+        // the bitmap or the extern (haloreach.dll 0x1802637F4).
+        let parameters = resolved.parameters.iter().filter(|parameter| parameter.parameter_type == blam_tags::render_method::RenderMethodParameterType::Bitmap);
+        for parameter in parameters {
+            let uniform = format!("UserParameterTexture_{}", parameter.name);
+            let path = bitmaps.get(&uniform).map(|(path, _, _)| path.as_str()).unwrap_or_default();
+            let bias = crate::app::model_preview::gen3::materials::reach_lod_bias(reader, method, &parameter.name, path);
+            params.insert(format!("{uniform}{LOD_BIAS_SUFFIX}"), BlockValue::vec4([f32::from(bias.mode), f32::from(u8::from(bias.by_height)), 0.0, 0.0]));
+        }
+    }
     // What runs on the clock is written per draw at the scene's time
     // (`MethodValues::value`); an image choice is not a block value.
     let (frames, animations): (Vec<Gen3Animation>, Vec<Gen3Animation>) = parameter_animations(method, reader.rules().gen3.clock)
@@ -2328,6 +2441,11 @@ impl Halo3LayerMethodMaterial {
 }
 
 impl MaterialPasses for Halo3LayerMethodMaterial {
+    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+        params_lod_biases(&self.params)
+    }
+
+
     fn pass(&self, entry: EntryName, _vertex: VertexKind) -> Option<PassRef> {
         (entry == LAYER_METHOD).then(|| self.pass.clone())
     }
@@ -2544,7 +2662,8 @@ pub fn blend_key(blend: Gen3Blend) -> BlendKey {
 /// translated stages give them (`UserParameter_<name>`,
 /// `UserParameter_<name>_xform`, `UserParameterTexture_<name>`; the GL
 /// preview's `bind_pass_values` / `bind_pass_textures`).
-fn method_parameters(method: &RenderMethod, resolved: &ResolvedRenderMethod) -> (HashMap<String, BlockValue>, MethodBitmaps, Vec<String>) {
+/// `game` decides how a stored filter mode samples ([`mcc_sampler_filter`](crate::app::model_preview::common::image::mcc_sampler_filter)).
+fn method_parameters(method: &RenderMethod, resolved: &ResolvedRenderMethod, game: Option<crate::core::game::GameId>) -> (HashMap<String, BlockValue>, MethodBitmaps, Vec<String>) {
     let mut values = HashMap::new();
     let mut bitmaps = HashMap::new();
     let mut dynamic = Vec::new();
@@ -2564,12 +2683,13 @@ fn method_parameters(method: &RenderMethod, resolved: &ResolvedRenderMethod) -> 
                 values.insert(format!("UserParameter_{name}"), BlockValue::Int(i32::from(*v)));
             }
             ParameterSource::Inline(ResolvedValue::Bitmap(binding)) => {
-                let (filter, anisotropy) = filter(binding.filter_mode);
+                let (filter, anisotropy) = filter(crate::app::model_preview::common::image::mcc_sampler_filter(game, binding.filter_mode));
                 let sampler = SamplerState {
                     address: [address(binding.address_mode_x), address(binding.address_mode_y), wgpu::AddressMode::Repeat],
                     filter,
                     anisotropy,
                     border: matches!(binding.address_mode_x, BitmapAddressMode::BlackBorder).then_some([0.0, 0.0, 0.0, 0.0]),
+                    lod: [None; 2],
                 };
                 bitmaps.insert(format!("UserParameterTexture_{name}"), (binding.bitmap_path.clone(), binding.bitmap_index, sampler));
                 values.insert(format!("UserParameter_{name}_xform"), BlockValue::vec4(xform(method, name)));
@@ -2705,13 +2825,38 @@ pub fn halo3_level_state(level: &Level, assembly: &Halo3LevelAssembly, source: &
 mod tests {
     use super::*;
 
+    /// With the ODST kit: `hub_panels` (h100, sc100-sc150, l300; the
+    /// `env_map_per_pixel` template `_0_2_0_1_7_1_0_0_0_0`) gives its
+    /// `environment_map`, a cube sampler, the 2D `d_metal_hub_detail`.
+    /// MCC binds that 2D view unchanged, which reads zero: the binding is a
+    /// 1 × 1 cube of zeros in all six faces, reported, not white (an
+    /// environment map of white made the panels glow). The control: the
+    /// same image bound as 2D (its `detail_map`) is the stored image.
+    #[test]
+    fn odst_hub_panels_2d_environment_map_reads_zero() {
+        use crate::app::model_preview::harness::kit::kit_source;
+        let Some(source) = kit_source(crate::core::game::GameId::Halo3Odst) else {
+            eprintln!("odst_hub_panels_2d_environment_map_reads_zero: kit skipped (no ODST kit)");
+            return;
+        };
+        let path = "levels\\atlas\\shared\\default\\bitmaps\\d_metal_hub_detail";
+        let bound = |kind| BitmapSource { source: source.clone(), path: path.to_owned(), image: 0, kind }.load().expect("the detail map loads");
+        let OwnedTexture::Raw { kind, width, height, bytes, .. } = bound(InterfaceTextureKind::Cube) else { panic!("bound as a cube: the zero stand-in") };
+        assert_eq!((kind, width, height), (TextureKind::Cube, 1, 1));
+        assert_eq!(bytes, vec![0u8; 24], "six faces of zero");
+        assert!(kind_mismatches().iter().any(|(p, stored, b)| p == path && stored == "D2" && b == "Cube"), "the mismatch is reported");
+        let OwnedTexture::Bitmap { kind, width, height, .. } = bound(InterfaceTextureKind::D2) else { panic!("the control: bound as 2D it is the stored image") };
+        assert_eq!(kind, TextureKind::D2);
+        assert!(width > 1 && height > 1, "the control: {width}x{height}");
+    }
+
     /// With the Halo 3 kit: lockout's `metal_pipes` binds the level's
     /// cubemaps (`lockout_lockout_cubemaps`, a 128² DXT5 cube) as
     /// `flat_environment_map`, a 2D sampler (`env_map_from_flat_texture`).
     /// It goes up as face 0 with its mip chain: a 2D image whose bytes are
     /// the stored cube's slot 0 at each level, not the white stand-in. The
     /// control: bound as a cube it stays a cube of all six faces, and as a
-    /// 3D texture it is the reported white stand-in.
+    /// 3D texture it is the reported zero stand-in.
     #[test]
     fn lockout_cubemap_bound_as_2d_reads_face_0() {
         use crate::app::model_preview::harness::kit::kit_source;
@@ -2733,7 +2878,7 @@ mod tests {
         }
         assert_eq!(face, expected, "face 0's chain");
         assert!(cube.len() >= 6 * face.len(), "the control: the cube keeps its six faces");
-        assert!(matches!(bound(InterfaceTextureKind::D3), OwnedTexture::Raw { width: 1, height: 1, .. }), "the control: a 3D binding is the white stand-in");
+        assert!(matches!(bound(InterfaceTextureKind::D3), OwnedTexture::Raw { width: 1, height: 1, .. }), "the control: a 3D binding is the zero stand-in");
         assert!(kind_mismatches().iter().any(|(p, _, b)| p == path && b == "D3"), "the control's mismatch is reported");
     }
 
@@ -3050,7 +3195,7 @@ mod tests {
     /// keeps it through a view update; Halo 3's own state does not (control).
     #[test]
     fn reachs_layer_state_answers_reachs_exposure() {
-        use crate::app::model_preview::gen3::pipeline::{stops_alt_exposure, stops_exposure};
+        use crate::app::model_preview::gen3::exposure::{stops_alt_exposure, stops_exposure};
         use crate::app::model_preview::next::camera::FreeCamera;
         let view = FreeCamera { position: blam_tags::math::RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view([640, 480]);
         let state = Halo3LevelState::default();
@@ -3173,8 +3318,9 @@ mod tests {
         let transparents = names.iter().position(|n| *n == "halo3 transparents").unwrap();
         assert!(lit < water && water < transparents, "{names:?}");
         assert_eq!(frame.stages.last().unwrap().targets.color, vec![TargetRef::Ldr], "the composite writes LDR");
-        // The post chain's twelve and the albedo copy.
-        assert_eq!(frame.shaders.len(), 13);
+        // The post chain's thirteen (the threshold, the bloom's ten, the
+        // exposure surface's meter and the composite) and the albedo copy.
+        assert_eq!(frame.shaders.len(), 14);
         // `copy_albedo_pc`: the albedo copy into the lit target opens the
         // static lighting, after the albedo stage and every layer of it
         // (the decorators); the control, the layer's water, comes after.
@@ -3183,12 +3329,16 @@ mod tests {
         assert!(albedo < copy && copy + 1 == lit && copy < water, "{names:?}");
         assert_eq!(frame.stages[copy].targets.color, vec![TargetRef::Hdr]);
         assert_eq!(frame.stages[copy].targets.inputs, vec![ALBEDO_TARGET]);
-        // No two targets share a name; same-format targets are told apart by
-        // ordinal: the bloom source is f32, bloom a, bloom b and the scene
-        // copy are 16F (ordinals 0, 1, 2).
+        // No two targets share a name; targets of one format and size are
+        // told apart by ordinal: the bloom source is f32, bloom a, bloom b
+        // and the scene copy are 16F (ordinals 0, 1, 2); then the 1 × 1
+        // exposure surface and the game's own-size levels (Ares
+        // `rasterizer_render_targets.cpp`): `aux_small`/`aux_small2` 16F at a
+        // quarter (0, 1), the threshold's small source f32 (0),
+        // `aux_tiny`/`aux_tiny2` (0, 1), `aux_mini`/`aux_mini2` (0, 1).
         let names_of: std::collections::HashSet<_> = frame.targets.iter().map(|t| t.name).collect();
         assert_eq!(names_of.len(), frame.targets.len(), "two frame targets of one name");
-        assert_eq!(frame.target_ordinals([1280, 720]), vec![0, 0, 0, 0, 0, 1, 2]);
+        assert_eq!(frame.target_ordinals([1280, 720]), vec![0, 0, 0, 0, 0, 1, 2, 0, 0, 1, 0, 0, 1, 0, 1]);
         // Every full-screen stage's shader is in the frame's list.
         for stage in &frame.stages {
             if let Some(id) = stage.kind.full_screen_shader() {

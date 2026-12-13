@@ -134,6 +134,7 @@ impl LevelAtmosphere {
     /// `get_atmosphere_setting`: a cluster's setting from its palette
     /// entry's `Atmosphere Setting Index` (`None` = the cluster's index is
     /// NONE, which takes `settings[0]`); past the block, none.
+    #[cfg(test)]
     pub fn setting_for(&self, palette_setting: Option<usize>) -> Option<usize> {
         let index = palette_setting.unwrap_or(0);
         (index < self.settings.len()).then_some(index)
@@ -370,6 +371,7 @@ pub fn custom_constants(atmosphere: &LevelAtmosphere, index: i32, sky_sun: Optio
 
 /// The view's constants with the camera in `cluster_setting`'s cluster
 /// (its palette's setting, `None` for NONE).
+#[cfg(test)]
 pub fn view_constants(atmosphere: &LevelAtmosphere, cluster_setting: Option<usize>, sky_sun: Option<([f32; 3], [f32; 3])>) -> AtmosphereConstants {
     let setting = atmosphere.setting_for(cluster_setting);
     let weights = cluster_weights(atmosphere, &[(setting, 0.0)]);

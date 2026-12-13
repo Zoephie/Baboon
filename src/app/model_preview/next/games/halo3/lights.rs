@@ -55,6 +55,9 @@ pub const SIMPLE_LIGHT_SLOTS: usize = 8;
 /// A `light` tag (2-h3-placed §7.2), read by field name.
 #[derive(Debug, Clone)]
 pub struct Halo3LightTag {
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub path: String,
     /// `allow shadows and gels`: "expensive".
     pub allow_shadows_and_gels: bool,
@@ -69,6 +72,7 @@ pub struct Halo3LightTag {
     pub field_of_view: f32,
     pub(in crate::app::model_preview) color: Option<NamedFunction>,
     pub(in crate::app::model_preview) intensity: Option<NamedFunction>,
+    #[allow(dead_code)]
     pub gel: Option<String>,
     /// `distance diffusion`, the light's size.
     pub diffusion: f32,
@@ -158,6 +162,9 @@ pub struct LightGeometry {
 /// One light in the level.
 #[derive(Debug, Clone)]
 pub struct Halo3Light {
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub source: LightSource,
     /// An index into [`Halo3Lights::tags`].
     pub tag: u32,
@@ -280,6 +287,7 @@ impl LightFades {
     }
 
     /// A light's fade and pause frames (a light never ticked: full, none).
+    #[cfg(test)]
     pub fn of(&self, index: u32) -> (u8, u8) {
         self.states.get(index as usize).copied().unwrap_or((u8::MAX, 0))
     }
@@ -711,6 +719,7 @@ pub fn simple_light_rows(position: [f32; 3], direction: [f32; 3], color: [f32; 3
 
 /// What `simple_lights_fx` makes of the rows at a point with normal `n`:
 /// the radiance, for tests and the CPU side (HLSL `simple_lights_fx`).
+#[cfg(test)]
 pub fn simple_light_radiance(rows: &[[f32; 4]; 5], at: [f32; 3], n: [f32; 3]) -> [f32; 3] {
     let to: [f32; 3] = std::array::from_fn(|i| rows[0][i] - at[i]);
     let d2 = dot3(to, to);
@@ -807,6 +816,7 @@ impl ViewLights {
 
     /// `simple_lights` as the lit passes read it: 8 rows of 5 `float4` (640
     /// bytes), unused rows zero; the count goes in `simple_light_count`.
+    #[cfg(test)]
     pub fn simple_block(&self) -> Vec<u8> {
         let mut out = vec![0u8; SIMPLE_LIGHT_SLOTS * 5 * 16];
         for (slot, light) in self.simple.iter().take(SIMPLE_LIGHT_SLOTS).enumerate() {

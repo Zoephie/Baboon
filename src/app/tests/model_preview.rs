@@ -301,16 +301,29 @@ fn a_game_shaders_switch_keeps_the_page_while_the_model_reloads() {
 /// A loaded model's viewport draws it: the page holds the model's data
 /// out of its state while it draws, and asked of the state then, the
 /// viewport took itself for reloading and showed loading rings forever.
+/// Drawn, the viewport queues the wgpu object view's paint callback once
+/// the view's draws have built; the control, the same page with no
+/// renderer installed, queues none, so the callback is the view's. Skipped
+/// with no wgpu adapter.
 #[test]
 fn a_loaded_models_viewport_draws_instead_of_waiting() {
+    let painted = |h: &Harness| {
+        h.recording.as_ref().unwrap().shapes.iter().any(|clipped| matches!(clipped.shape, egui::Shape::Callback(_)))
+    };
+    let mut bare = Harness::recording();
+    let _bare_kit = model_preview_pane(&mut bare);
+    bare.frame(Vec::new());
+    assert!(!painted(&bare), "control: no renderer installed, no view painted");
+
+    let Some(render_state) = crate::app::tests::shots::wgpu_render_state() else {
+        eprintln!("skip: no wgpu adapter");
+        return;
+    };
     let mut h = Harness::recording();
+    crate::app::model_preview::next::host::install(&h.ctx, Some(&render_state));
     let _kit = model_preview_pane(&mut h);
-    h.frame(Vec::new());
-    let shapes = &h.recording.as_ref().unwrap().shapes;
-    assert!(
-        shapes.iter().any(|clipped| matches!(clipped.shape, egui::Shape::Callback(_))),
-        "the viewport painted no model"
-    );
+    // The view's draws build in the background, then it paints.
+    frames_until(&mut h, "the viewport to paint the model", painted);
 }
 
 /// The sidebar's left edge drags its width, which is saved and kept

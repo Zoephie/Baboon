@@ -87,6 +87,34 @@ pub(crate) struct Dx9DrawTexture {
     /// (`materials::stored_levels`, Halo CE's), and only an image no bitmap stores gets a
     /// generated chain (MIP-RULE).
     pub(crate) mips: Option<std::sync::Arc<[Image]>>,
+    /// The stage's own address modes U, V, W from its pass (Halo 2's
+    /// `address state[0]`), which MCC sets on the stage's sampler for every
+    /// pass (`rasterizer_dx11_shader_submit_new.cpp`, halo2_mcc_tool
+    /// `sub_B1AB70` → `sub_B23320(stage, 1..3, …)`); `None` keeps the
+    /// bitmap's own.
+    pub(crate) address: Option<[Dx9Address; 3]>,
+}
+
+/// A pass texture stage's address mode (`shader_texture_state_address_state`'s
+/// options `wrap`, `mirror`, `clamp`, `clamp to edge`; `border` is not
+/// read: the stage keeps its bitmap's own).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dx9Address {
+    Wrap,
+    Mirror,
+    Clamp,
+}
+
+impl Dx9Address {
+    /// The option named `name`.
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "wrap" => Some(Self::Wrap),
+            "mirror" => Some(Self::Mirror),
+            "clamp" | "clamp to edge" => Some(Self::Clamp),
+            _ => None,
+        }
+    }
 }
 
 /// What a pass's texture unit is bound to: one of the material's images, or
@@ -116,10 +144,12 @@ impl Dx9DrawTexture {
             kind,
             source: Dx9TextureSource::Image(image),
             mips: None,
+            address: None,
         }
     }
 
     /// The image it is bound to, when it is bound to one.
+    #[cfg(test)]
     pub(crate) fn bound_image(&self) -> Option<&std::sync::Arc<Image>> {
         match &self.source {
             Dx9TextureSource::Image(image) => image.as_ref(),
@@ -135,12 +165,16 @@ impl Dx9DrawTexture {
 #[derive(Debug, Clone)]
 pub(crate) struct Dx9Fragment {
     glsl: std::sync::Arc<str>,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     key: u64,
 }
 
 impl Dx9Fragment {
     /// The hash of the source, which the program cache keys by; the source
     /// itself settles a collision.
+    #[cfg(test)]
     pub(crate) fn key(&self) -> u64 {
         self.key
     }
@@ -150,6 +184,7 @@ impl Dx9Fragment {
     }
 
     /// Whether `other` is this source: the same text, shared or not.
+    #[cfg(test)]
     pub(crate) fn same_source(&self, other: &std::sync::Arc<str>) -> bool {
         std::sync::Arc::ptr_eq(&self.glsl, other) || *self.glsl == **other
     }

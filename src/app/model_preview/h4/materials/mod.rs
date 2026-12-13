@@ -14,7 +14,7 @@ use crate::app::model_preview::common::image::Sampler;
 use crate::core::shader_translate::SamplerKind;
 use crate::core::hlsl::parse::TextureKind;
 
-use crate::app::model_preview::h4::materials::shaders::translate_pass;
+use crate::app::model_preview::h4::materials::shaders::reflect_pass;
 #[cfg(test)]
 use crate::app::model_preview::h4::materials::shaders::H4_DEFINES;
 use crate::app::model_preview::h4::materials::submit::{

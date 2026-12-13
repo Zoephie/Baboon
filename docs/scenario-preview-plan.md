@@ -367,8 +367,10 @@ decals, weather, fog screen and mirrors.
 
 **The switch.** The shipped app moves to wgpu once every game's object
 preview passes its gates there; the OpenGL preview and the egui fork's
-context patch are then deleted. Until then `main` ships as it does today
-and the new renderer runs under the build feature and in the harness.
+context patch are then deleted. *Done 2026-12-12:* the app is wgpu only
+(DX12 with static DXC on Windows, Metal, Vulkan; no GL fallback), and the
+GL preview, its oracle, the `wgpu-preview` feature, `BABOON_RENDERER` and the
+egui fork are gone.
 
 Halo 3 goes first because four games share its path, its evidence is the
 best (Ares, the symbolled build, and MCC's game, tool and Sapien all read),

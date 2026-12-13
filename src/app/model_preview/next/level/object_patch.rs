@@ -106,6 +106,9 @@ pub struct ObjectBuildRequest<'a> {
     /// The document's value (palette resolved in `definition`).
     pub placement: &'a Placement,
     /// Its `ScenarioModel::placements` index (the loaded one's too).
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub placement_index: u32,
     /// Its `Level::objects` index (creation order).
     pub created: u32,
@@ -114,9 +117,11 @@ pub struct ObjectBuildRequest<'a> {
     /// Its creation over the document (BSP mask, device position at rest).
     pub object: &'a CreatedObject,
     /// Every placement with the document's values (the loaded list's order).
+    #[allow(dead_code)]
     pub placements: &'a [Placement],
     /// `objects_create_from_scenario` over the document (the same set and
     /// order as `Level::objects`, or there would be no patch).
+    #[allow(dead_code)]
     pub objects: &'a [CreatedObject],
 }
 
@@ -262,6 +267,9 @@ struct H2Adapter<'l> {
     lighting: Option<crate::app::model_preview::next::games::halo2::objects::H2ObjectLighting>,
     /// The last build's instance data, for [`ObjectBuilder::commit`].
     pending: Option<crate::app::model_preview::next::games::halo2::level::H2InstanceData>,
+    /// The last build's cloth (its preview and rest pose), for
+    /// [`ObjectBuilder::commit`] to step in its new mesh.
+    pending_cloth: Option<(std::sync::Arc<crate::app::model_preview::data::RenderModelPreview>, Option<std::sync::Arc<[[f32; 4]]>>)>,
 }
 
 impl<'l> H2Adapter<'l> {
@@ -273,6 +281,7 @@ impl<'l> H2Adapter<'l> {
             provider: super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root),
             lighting: None,
             pending: None,
+            pending_cloth: None,
         }
     }
 }
@@ -300,6 +309,7 @@ impl ObjectBuilder for H2Adapter<'_> {
             halo2: None,
             ce: None,
             walk: Default::default(),
+            cloth: Default::default(),
         };
         let build = h2_build_level_object(&mut builder, level, request.created as usize, request.placement, request.object, Some(&light), &mut scratch);
         let Some(instance) = build.instance.clone() else {
@@ -307,6 +317,7 @@ impl ObjectBuilder for H2Adapter<'_> {
             return Err(if notes.is_empty() { "nothing of it draws".to_owned() } else { notes.join("; ") });
         };
         self.pending = Some(build.data);
+        self.pending_cloth = build.cloth.map(|(_, preview, rows)| (preview, rows));
         Ok(SceneParts {
             meshes: scratch.scene.meshes,
             materials: scratch.scene.materials,
@@ -319,7 +330,18 @@ impl ObjectBuilder for H2Adapter<'_> {
     /// its new materials read; the loaded instances' entries are untouched.
     /// Its dynamic lights, shadows and flares keep the loaded values until a
     /// reload.
-    fn commit(&mut self, _request: &ObjectBuildRequest<'_>, replaced: &ReplacedInstances, _scene: &mut Scene) -> Result<(), String> {
+    fn commit(&mut self, request: &ObjectBuildRequest<'_>, replaced: &ReplacedInstances, scene: &mut Scene) -> Result<(), String> {
+        // Its cloth steps in its new mesh (`effects::cloth`), in place of
+        // the sheet a rebuild before this one added.
+        if let Some((preview, rows)) = self.pending_cloth.take() {
+            for instance in replaced.added.clone() {
+                let Some(mesh) = scene.instances.get(instance as usize).map(|instance| instance.mesh) else { continue };
+                let Some(entry) = scene.meshes.get(mesh.0 as usize) else { continue };
+                let stride = u64::from(crate::app::model_preview::next::games::halo2::level::H2_LEVEL_STRIDE);
+                let vertices = std::sync::Arc::clone(&entry.desc.vertices);
+                self.loaded.scene.cloth.add_rebuilt(request.created, mesh, vertices, std::sync::Arc::clone(&preview), rows.clone(), stride, super::halo2_compose::h2_cloth_encoder());
+            }
+        }
         let Some(data) = self.pending.take() else { return Ok(()) };
         let part = self.loaded.scene.halo2.as_ref().ok_or("not a Halo 2 level")?;
         let mut table = part.instances.write().unwrap_or_else(std::sync::PoisonError::into_inner);

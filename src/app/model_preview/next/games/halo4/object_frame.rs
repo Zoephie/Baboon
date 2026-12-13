@@ -63,8 +63,8 @@ use std::sync::Arc;
 
 use blam_tags::bitmap::SubresourceOrder;
 
-use super::bloom::{H4BloomChain, bloom_result, bloom_targets};
-use super::materials::{FRINGE, H4_SKINNED_STRIDE, H4Material, H4ObjectValues, LIT, h4_skinned_layout, tangent_sign};
+use super::bloom::{H4BloomChain, H4BloomSettings, bloom_result, bloom_targets};
+use super::materials::{ALBEDO_DECAL, FRINGE, H4_SKINNED_STRIDE, H4Material, H4ObjectValues, LIT, h4_skinned_layout, tangent_sign};
 use super::object_bloom::{H4BloomCurve, OBJECT_BLOOM, h4_object_bloom_chain};
 use super::object_camo::{H4ObjectCamo, H4ObjectLevel, camo_globals, camo_target};
 use super::object_effects::{H4ObjectParticles, object_particle_stage};
@@ -80,13 +80,14 @@ use crate::app::model_preview::common::image::Image;
 use crate::app::model_preview::data::RenderModelPreviewVertex;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
-use crate::app::model_preview::gen3::pipeline::{HALF_LENS, camera_to_world, view_projection};
+use crate::app::model_preview::gen3::frame_values::{HALF_LENS, camera_to_world, view_projection};
 use crate::app::model_preview::gen3::shaders::Gen3Value;
-use crate::app::model_preview::h4::composite::h4_grading_scale_offset;
+use crate::app::model_preview::h4::grading::h4_grading_scale_offset;
 use crate::app::model_preview::h4::lighting::{H4_DARK_MULTIPLIER, H4_FILMIC_CURVE, h4_filmic_params, h4_frame_values};
-use crate::app::model_preview::h4::pass_hooks::h4_hologram_node;
+use crate::app::model_preview::h4::matrices::h4_hologram_node;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
+use crate::app::model_preview::next::effects::cloth::ClothPatch;
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo2::screen::{screen_instance, screen_layout, screen_quad};
@@ -129,6 +130,8 @@ pub struct H4CompositeSettings {
     /// Where the lookup's texel centres lie (`h4_grading_scale_offset`).
     pub grading_scale: [f32; 3],
     pub grading_offset: [f32; 3],
+    /// The bloom's high-resolution scale ([`super::bloom::H4BloomSettings::resolution_scaled`]).
+    pub bloom_resolution_scaled: bool,
 }
 
 impl H4CompositeSettings {
@@ -142,7 +145,22 @@ impl H4CompositeSettings {
             view_scale: screen.view_scale(HALF_LENS),
             grading_scale,
             grading_offset,
+            bloom_resolution_scaled: true,
         }
+    }
+
+    /// These settings as `game` draws them. Halo 2 Anniversary
+    /// multiplayer sets one vector per lookup, `((N−1)/N, weight)`, with no
+    /// half-texel offset (`SetColorGradingParameters`, H2AMP MCC Sapien
+    /// 0x140C47F90, halo2a_tag_test 0x1408BAC90), and its `final_composite`
+    /// samples `color · scale` alone where Halo 4's adds
+    /// `ps_color_grading_half_texel_offset`; its bloom has no resolution
+    /// scale.
+    pub fn for_engine(self, game: crate::core::game::GameId) -> Self {
+        if game != crate::core::game::GameId::Halo2Amp {
+            return self;
+        }
+        Self { grading_offset: [0.0; 3], bloom_resolution_scaled: false, ..self }
     }
 }
 
@@ -176,6 +194,7 @@ fn vs_h4_composite(@location(0) corner: vec2<f32>) -> @builtin(position) vec4<f3
 /// its constants written in, reading the accumulation and depth at the
 /// texel the GL preview samples at its centre. Depth is reversed here
 /// (cleared to 0), so "drawn" is depth above 0 where GL's is below 1.
+#[cfg(test)]
 pub fn composite_fragment_stage(settings: &H4CompositeSettings) -> ShaderStage {
     composite_fragment(settings, false)
 }
@@ -243,6 +262,7 @@ fn fs_h4_composite(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32>
 /// The composite pass's interface: the block, the three textures (the
 /// accumulation, the depth, the lookup) each with its own sampler, the
 /// corner at location 0.
+#[cfg(test)]
 fn composite_interface() -> WgpuInterface {
     composite_interface_with(false)
 }
@@ -282,7 +302,7 @@ impl TextureSource for GradingSource {
         // never generates a chain): level after level, each a whole volume.
         let mut mips = 1;
         if let Some(image) = self.image.as_deref()
-            && let Some(levels) = crate::app::model_preview::gl::texture::upload_levels(image, None)
+            && let Some(levels) = crate::app::model_preview::materials::upload_levels(image, None)
         {
             for level in levels.iter() {
                 let Image::Volume { rgba, .. } = level else { break };
@@ -296,7 +316,7 @@ impl TextureSource for GradingSource {
 
 /// The lookup's sampler: `SetColorGradingParameters`' sampler 8, bilinear,
 /// clamped.
-const GRADING_SAMPLER: SamplerState = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
+const GRADING_SAMPLER: SamplerState = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] };
 
 /// The lookup as a texture (the composite's and the bloom curve's: one
 /// cache key per image).
@@ -407,15 +427,39 @@ pub fn h4_object_frame(background: [f32; 3]) -> FrameDesc {
     if let (Some(fringe), Some(at)) = (fringe, frame.stages.iter().position(|stage| stage.name == "transparents")) {
         frame.stages.insert(at + 1, fringe);
     }
+    insert_after(&mut frame.stages, "albedo", vec![albedo_decal_stage()]);
     frame
+}
+
+/// `c_object_renderer::render_albedo_decals` (H2AMP M `0x1408F2810`, Halo 4
+/// M `0x1408F50D0`), the last thing `c_player_view::render_albedo` draws:
+/// each decal part's [`ALBEDO_DECAL`] over the albedo and normal targets,
+/// on the albedo pass's depth, under stencil mode 29's reference. The game
+/// draws the parts in mesh order (`sub_1409123C0` walks the regions'
+/// meshes and parts in order). This stage sorts them by state, so two
+/// overlapping blended decals of different materials could layer the other
+/// way [not seen: storm_masterchief's decals are one material].
+pub const ALBEDO_DECAL_STAGE: &str = "albedo decals";
+
+fn albedo_decal_stage() -> StageDesc {
+    StageDesc {
+        name: ALBEDO_DECAL_STAGE,
+        kind: StageKind::Draw,
+        targets: TargetSet { color: vec![TargetRef::Frame(0), TargetRef::Frame(1)], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+        select: Select { tags: DrawableTags::OBJECT, pass: PassFilter::All },
+        entry: ALBEDO_DECAL,
+        order: DrawOrder::StateSorted,
+        stencil_reference: super::materials::ALBEDO_DECAL_STENCIL_REFERENCE,
+        ..StageDesc::default()
+    }
 }
 
 /// The preview's vertices as [`h4_skinned_layout`] records: the tangent's w
 /// the handedness ([`tangent_sign`]); a vertex with no weight rides the spare
 /// node `spare`; a weighted index past it is refused. Position w 1 (see
-/// [`h4_skinned_vertices_with_alpha`]).
+/// [`h4_skinned_vertices_with`]).
 pub(in crate::app::model_preview) fn h4_skinned_vertices(vertices: &[RenderModelPreviewVertex], spare: usize) -> Result<Vec<u8>, String> {
-    h4_skinned_vertices_with_alpha(vertices, &|_| 1.0, spare)
+    h4_skinned_vertices_with(vertices, &|_| H4VertexExtra::NONE, spare)
 }
 
 /// Vertex `index`'s position w: its raw `vertex color` red, saturated
@@ -428,18 +472,68 @@ pub(in crate::app::model_preview) fn h4_skinned_vertices(vertices: &[RenderModel
 /// by it. A test's control (`level_frame::vertex_alpha_control`) builds
 /// them all with w 1, as before.
 pub(in crate::app::model_preview) fn h4_vertex_alpha(preview: &crate::app::model_preview::data::RenderModelPreview, index: usize) -> f32 {
-    if super::level_frame::vertex_alpha_control::opaque() {
-        return 1.0;
+    if let Some(w) = super::level_frame::vertex_alpha_control::forced() {
+        return w;
     }
     preview.h4.vertex_alpha.get(index).copied().unwrap_or(1.0)
 }
 
-/// [`h4_skinned_vertices`] with vertex `i`'s position w `alpha(i)`.
-pub(in crate::app::model_preview) fn h4_skinned_vertices_with_alpha(vertices: &[RenderModelPreviewVertex], alpha: &dyn Fn(usize) -> f32, spare: usize) -> Result<Vec<u8>, String> {
+/// What a Halo 4 vertex carries beyond the preview's vertex: the position's
+/// w ([`h4_vertex_alpha`]) and the second UV at `TEXCOORD5`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::app::model_preview) struct H4VertexExtra {
+    pub alpha: f32,
+    pub texcoord1: [f32; 2],
+}
+
+impl H4VertexExtra {
+    /// A vertex with no raw data behind it: opaque, second UV zero.
+    pub const NONE: Self = Self { alpha: 1.0, texcoord1: [0.0; 2] };
+}
+
+/// Vertex `index`'s [`H4VertexExtra`]: its alpha ([`h4_vertex_alpha`]) and
+/// its raw `texcoord1` (`H4Features::texcoord1`; zero where the preview has
+/// none). The engine's `rasterizer_vertex_write` writes the second UV into
+/// the skinned and rigid vertices' `texcoord1` (`TEXCOORD5`,
+/// `core_vertex_types.fxh`), which `albedo.fxh` passes on as `texcoord.zw`:
+/// detail, grime and water maps read it (`srf_pbr_rock_base.fx` `uv2`).
+pub(in crate::app::model_preview) fn h4_vertex_extra(preview: &crate::app::model_preview::data::RenderModelPreview, index: usize) -> H4VertexExtra {
+    let texcoord1 = if second_uv_control::zero() { [0.0; 2] } else { preview.h4.texcoord1.get(index).copied().unwrap_or([0.0; 2]) };
+    H4VertexExtra { alpha: h4_vertex_alpha(preview, index), texcoord1 }
+}
+
+/// A test's control: Halo 4 vertices (objects and level) built with the
+/// second UV zero, as before `texcoord1` was read, on this thread only.
+pub mod second_uv_control {
+    #[cfg(test)]
+    thread_local! {
+        static ZERO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Whether this thread's Halo 4 vertices take a zero second UV.
+    pub fn zero() -> bool {
+        #[cfg(test)]
+        return ZERO.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        false
+    }
+
+    /// Build (`true`) or stop building (`false`) this thread's Halo 4
+    /// vertices with a zero second UV.
+    #[cfg(test)]
+    pub fn set_zero(zero: bool) {
+        ZERO.with(|cell| cell.set(zero));
+    }
+}
+
+/// [`h4_skinned_vertices`] with vertex `i`'s position w and second UV
+/// `extra(i)`.
+pub(in crate::app::model_preview) fn h4_skinned_vertices_with(vertices: &[RenderModelPreviewVertex], extra: &dyn Fn(usize) -> H4VertexExtra, spare: usize) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::with_capacity(vertices.len() * H4_SKINNED_STRIDE as usize);
     let put = |bytes: &mut Vec<u8>, value: f32| bytes.extend_from_slice(&value.to_le_bytes());
     for (index, vertex) in vertices.iter().enumerate() {
-        for value in vertex.position.into_iter().chain([alpha(index)]).chain(vertex.normal).chain([1.0]).chain(vertex.texcoord).chain([0.0, 0.0]).chain(vertex.tangent) {
+        let H4VertexExtra { alpha, texcoord1 } = extra(index);
+        for value in vertex.position.into_iter().chain([alpha]).chain(vertex.normal).chain([1.0]).chain(vertex.texcoord).chain(texcoord1).chain(vertex.tangent) {
             put(&mut bytes, value);
         }
         put(&mut bytes, tangent_sign(vertex.normal, vertex.tangent, vertex.binormal));
@@ -504,6 +598,7 @@ pub struct H4ObjectFeatures {
 
 impl H4ObjectFeatures {
     /// The plain look: none of them.
+    #[cfg(test)]
     pub const PLAIN: Self = Self { self_shadow: false, lights: false, bloom: false, camo: false, shield: false, particles: false, strips: false, trails: false, flares: false, holograms: false };
 
     /// As the GL preview decides them for `frame`: the self shadow when the
@@ -562,6 +657,9 @@ pub struct H4ObjectScene {
     pub materials: Vec<(usize, Arc<H4Material>)>,
     pub composite: Arc<H4Composite>,
     pub notes: Vec<String>,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub features: H4ObjectFeatures,
     pub lights: Option<H4ObjectLights>,
     pub shadow: Option<H4SelfShadow>,
@@ -582,6 +680,8 @@ pub struct H4ObjectScene {
     pub hides_object: bool,
     /// The features' scene instances (past the object and the screen quad).
     extra: Vec<u32>,
+    /// The object's cloth in the mesh, stepped each bake (`effects::cloth`).
+    pub(in crate::app::model_preview) cloth: Option<ClothPatch>,
 }
 
 /// The model `frame` shows as one skinned mesh placed once, tagged `OBJECT`,
@@ -677,6 +777,7 @@ pub(in crate::app::model_preview) fn h4_object_scene_with(
     let slots = materials.iter().find_map(|(_, material)| material.node_slots()).unwrap_or(DEFAULT_NODE_SLOTS);
     let spare = slots.saturating_sub(1);
     let mut node_maps = None;
+    let mut cloth_origins: Option<Vec<u32>> = None;
     let (vertices, indices, parts) = if names_past(&frame.preview.vertices, spare) {
         // The preview names the skeleton's nodes; the skinning matrices
         // hold one mesh's map at a time, so each part gets its own map.
@@ -688,13 +789,21 @@ pub(in crate::app::model_preview) fn h4_object_scene_with(
         }
         node_maps = Some(maps);
         notes.push(format!("{} nodes: each part skinned through its own node map", frame.preview.nodes.len()));
-        let alpha = |i: usize| split.origins.get(i).map_or(1.0, |&o| h4_vertex_alpha(&frame.preview, o as usize));
-        (h4_skinned_vertices_with_alpha(&split.vertices, &alpha, spare)?, split.indices, split.parts)
+        cloth_origins = Some(split.origins.clone());
+        let extra = |i: usize| split.origins.get(i).map_or(H4VertexExtra::NONE, |&o| h4_vertex_extra(&frame.preview, o as usize));
+        (h4_skinned_vertices_with(&split.vertices, &extra, spare)?, split.indices, split.parts)
     } else {
-        (h4_skinned_vertices_with_alpha(&frame.preview.vertices, &|i| h4_vertex_alpha(&frame.preview, i), spare)?, frame.preview.indices.clone(), parts)
+        (h4_skinned_vertices_with(&frame.preview.vertices, &|i| h4_vertex_extra(&frame.preview, i), spare)?, frame.preview.indices.clone(), parts)
     };
     let bounds = Aabb { min: frame.preview.bounds_min, max: frame.preview.bounds_max };
     let mesh = MeshDesc { layout: h4_skinned_layout(), vertices: Arc::from(vertices), indices: Arc::from(indices), parts, streams: Vec::new(), bounds };
+    let cloth = {
+        let preview = Arc::clone(&frame.preview);
+        let encode = move |vertices: &[RenderModelPreviewVertex], origins: &[u32]| {
+            h4_skinned_vertices_with(vertices, &|i| origins.get(i).map_or(H4VertexExtra::NONE, |&o| h4_vertex_extra(&preview, o as usize)), spare)
+        };
+        ClothPatch::new(frame, cloth_origins.as_deref(), u64::from(H4_SKINNED_STRIDE), Box::new(encode))
+    };
     let grading = frame.preview.h4.color_grading.as_ref().map(|(image, ..)| Arc::clone(image));
 
     // The features' frame targets follow the frame's own: the self shadow's
@@ -790,8 +899,9 @@ pub(in crate::app::model_preview) fn h4_object_scene_with(
     // lookup (the GL preview's `graded` branch).
     let bloom = bloom_base.map(|base| {
         let graded = matches!(grading.as_deref(), Some(Image::Volume { .. }));
-        let chain = h4_object_bloom_chain(&OBJECT_BLOOM, base, graded);
-        let curve = graded.then(|| Arc::new(H4BloomCurve::new(&OBJECT_BLOOM, base, grading_texture(grading.clone()), settings.grading_scale, settings.grading_offset)));
+        let object_bloom = H4BloomSettings { resolution_scaled: settings.bloom_resolution_scaled, ..OBJECT_BLOOM };
+        let chain = h4_object_bloom_chain(&object_bloom, base, graded);
+        let curve = graded.then(|| Arc::new(H4BloomCurve::new(&object_bloom, base, grading_texture(grading.clone()), settings.grading_scale, settings.grading_offset)));
         if let Some(curve) = &curve {
             let id = MaterialId(scene_materials.len() as u32);
             scene_materials.push(MaterialEntry { passes: curve.clone() });
@@ -859,7 +969,7 @@ pub(in crate::app::model_preview) fn h4_object_scene_with(
         notes.push(format!("holograms: none drawn ({} hologram materials built)", hologram_materials.len()));
     }
 
-    Ok(H4ObjectScene { scene, materials, composite, notes, features, lights, shadow, bloom, shield, particles, strips, trails, flares, holograms, camo, hides_object, extra })
+    Ok(H4ObjectScene { scene, materials, composite, notes, features, lights, shadow, bloom, shield, particles, strips, trails, flares, holograms, camo, hides_object, extra, cloth })
 }
 
 /// `new` inserted into `stages` right after the stage named `after` (at the
@@ -942,7 +1052,7 @@ impl H4ObjectScene {
             debug_assert_eq!(frame.targets.len() as u32, shadow.base, "the self shadow's targets follow the frame's own");
             frame.targets.extend(self_shadow_targets());
             frame.shaders.extend(shadow.shaders());
-            insert_after(&mut frame.stages, "albedo", shadow.stages());
+            insert_after(&mut frame.stages, ALBEDO_DECAL_STAGE, shadow.stages());
         }
         if self.lights.is_some() {
             insert_after(&mut frame.stages, "static lighting", vec![lights_stage()]);
@@ -979,14 +1089,15 @@ impl H4ObjectScene {
         if let Some(flares) = &self.flares {
             add_flares(&mut frame, flares.result());
         }
-        // The holograms' generate right after the albedo, ahead of the self
-        // shadow (`after_albedo` runs before `self_shadow`); their composite
+        // The holograms' generate right after the albedo (and its decals:
+        // `render_albedo` ends with them), ahead of the self shadow
+        // (`after_albedo` runs before `self_shadow`); their composite
         // is a part of the transparents.
         if let Some(holograms) = &self.holograms {
             debug_assert_eq!(frame.targets.len() as u32, holograms.base, "the holograms' targets follow every other feature's");
             frame.targets.extend(hologram_targets());
             frame.shaders.extend(holograms.shaders());
-            insert_after(&mut frame.stages, "albedo", holograms.stages());
+            insert_after(&mut frame.stages, ALBEDO_DECAL_STAGE, holograms.stages());
         }
         frame
     }
@@ -1070,17 +1181,18 @@ impl H4ObjectScene {
 mod tests {
     use super::*;
 
-    /// Halo 3's order with Halo 4's entries, the fringe after the
+    /// Halo 3's order with Halo 4's entries, the albedo decals right after
+    /// the albedo (`render_albedo` ends with them), the fringe after the
     /// transparents, and the composite a draw of the screen quad onto the
     /// LDR target (the control: Halo 3's composite is a full-screen stage).
     #[test]
     fn the_h4_object_frame_composites_on_the_screen_quad() {
         let frame = h4_object_frame([0.1, 0.2, 0.3]);
         let names: Vec<_> = frame.stages.iter().map(|stage| stage.name).collect();
-        assert_eq!(names, ["albedo", "static lighting", "transparents", "fringe", "composite"]);
-        assert_eq!((frame.stages[1].entry, frame.stages[2].entry, frame.stages[3].entry), (LIT, LIT, FRINGE));
-        assert_eq!(frame.stages[3].select.pass, PassFilter::Opaque);
-        let composite = &frame.stages[4];
+        assert_eq!(names, ["albedo", ALBEDO_DECAL_STAGE, "static lighting", "transparents", "fringe", "composite"]);
+        assert_eq!((frame.stages[1].entry, frame.stages[2].entry, frame.stages[3].entry, frame.stages[4].entry), (ALBEDO_DECAL, LIT, LIT, FRINGE));
+        assert_eq!(frame.stages[4].select.pass, PassFilter::Opaque);
+        let composite = &frame.stages[5];
         assert!(matches!(composite.kind, StageKind::Draw));
         assert_eq!((composite.entry, composite.select.tags), (COMPOSITE, DrawableTags::SCREEN));
         assert_eq!(composite.targets.color, [TargetRef::Ldr]);
@@ -1096,6 +1208,13 @@ mod tests {
         let settings = H4CompositeSettings::new(&Gen3ScreenSettings::default(), Some([16, 16, 16]));
         assert_eq!(settings.view_scale, 1.0);
         assert_eq!(settings.grading_scale, [15.0 / 16.0; 3]);
+        // H2AMP: one vector per lookup, no half texel, no bloom resolution
+        // scale (`H4CompositeSettings::for_engine`); Halo 4 unchanged (the
+        // control).
+        let h2a = settings.clone().for_engine(crate::core::game::GameId::Halo2Amp);
+        assert_eq!((h2a.grading_scale, h2a.grading_offset, h2a.bloom_resolution_scaled), ([15.0 / 16.0; 3], [0.0; 3], false));
+        assert_eq!(settings.clone().for_engine(crate::core::game::GameId::Halo4), settings, "control");
+        assert_eq!(settings.grading_offset, [1.0 / 32.0; 3], "control: Halo 4's half texel");
         let stage = composite_fragment_stage(&settings);
         let StageSource::Wgsl(text) = &stage.source else { panic!("a WGSL stage") };
         assert!(text.contains("* 8.0") && text.contains("sqrt(") && text.contains("textureSampleLevel(grading"), "{text}");
@@ -1171,13 +1290,16 @@ mod tests {
         assert!(!lighting.select.pass.admits(PartKind::Transparent));
     }
 
+    /// Each feature's stages where `frame_desc` puts them: the self shadow
+    /// after the albedo decals (`render_albedo` ends with them), then the
+    /// GL preview's order for the rest.
     #[test]
-    fn feature_stages_go_where_the_gl_preview_runs_them() {
+    fn feature_stages_go_where_the_game_runs_them() {
         let frame = h4_object_frame([0.0; 3]);
         assert_eq!(frame.targets.len() as u32, OBJECT_FRAME_TARGETS);
         let named = |name: &'static str| StageDesc { name, ..StageDesc::default() };
         let mut stages = frame.stages;
-        insert_after(&mut stages, "albedo", vec![named("shadow a"), named("shadow b")]);
+        insert_after(&mut stages, ALBEDO_DECAL_STAGE, vec![named("shadow a"), named("shadow b")]);
         insert_after(&mut stages, "static lighting", vec![named("lights")]);
         insert_before(&mut stages, "composite", vec![named("bloom")]);
         insert_after(&mut stages, "fringe", vec![shield_stage(), object_particle_stage()]);
@@ -1186,7 +1308,7 @@ mod tests {
         let names: Vec<_> = stages.iter().map(|stage| stage.name).collect();
         assert_eq!(
             names,
-            ["albedo", "shadow a", "shadow b", "static lighting", "lights", "transparents", "fringe", "halo4 shield", "particles", "bloom", "composite", "camo", "last"]
+            ["albedo", ALBEDO_DECAL_STAGE, "shadow a", "shadow b", "static lighting", "lights", "transparents", "fringe", "halo4 shield", "particles", "bloom", "composite", "camo", "last"]
         );
         assert_eq!(H4ObjectFeatures::default(), H4ObjectFeatures::PLAIN);
     }
@@ -1222,6 +1344,34 @@ mod tests {
         assert_eq!((float(second, 64), float(second, 80)), (69.0, 1.0));
         assert!(h4_skinned_vertices(&[vertex([0.0, 1.0, 0.0], [69.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0])], 69).is_err());
     }
+
+    /// An object's vertices carry each one's raw second UV
+    /// (`H4Features::texcoord1`) at `TEXCOORD5`, offset 40, beside the
+    /// texcoord at 32; a vertex past the side vector reads zero. The
+    /// control: under `second_uv_control`, the same preview writes zero
+    /// there, as before.
+    #[test]
+    fn h4_vertices_carry_the_raw_second_uv() {
+        let mut preview = crate::app::model_preview::data::RenderModelPreview::default();
+        preview.vertices = vec![
+            vertex([0.0, 1.0, 0.0], [0.0; 4], [1.0, 0.0, 0.0, 0.0]),
+            vertex([0.0, 1.0, 0.0], [0.0; 4], [1.0, 0.0, 0.0, 0.0]),
+            vertex([0.0, 1.0, 0.0], [0.0; 4], [1.0, 0.0, 0.0, 0.0]),
+        ];
+        preview.h4.texcoord1 = vec![[0.125, 0.75], [2.5, -1.0]];
+        let stride = H4_SKINNED_STRIDE as usize;
+        let float = |bytes: &[u8], at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let build = || h4_skinned_vertices_with(&preview.vertices, &|i| h4_vertex_extra(&preview, i), 69).unwrap();
+        let bytes = build();
+        assert_eq!((float(&bytes, 32), float(&bytes, 36)), (0.5, 0.25), "the texcoord");
+        assert_eq!((float(&bytes, 40), float(&bytes, 44)), (0.125, 0.75), "the raw second UV");
+        assert_eq!((float(&bytes, stride + 40), float(&bytes, stride + 44)), (2.5, -1.0));
+        assert_eq!((float(&bytes, 2 * stride + 40), float(&bytes, 2 * stride + 44)), (0.0, 0.0), "past the side vector");
+        second_uv_control::set_zero(true);
+        let control = build();
+        second_uv_control::set_zero(false);
+        assert_eq!((float(&control, 40), float(&control, stride + 40)), (0.0, 0.0), "control: the zero second UV");
+    }
 }
 
 /// The gate: Halo 4 objects drawn by the GL preview and by this frame from
@@ -1238,7 +1388,7 @@ mod gate {
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
-    use crate::app::model_preview::next::harness::gl_oracle::gl_pixels;
+    use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
     use crate::app::model_preview::next::camera::View;
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
@@ -1369,7 +1519,6 @@ mod gate {
             let shot = Shot { model: model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(kind.to_owned()) };
             let mut options = ShotOptions::new(GameId::Halo4);
             options.dropped = PLAIN_DROPPED.map(str::to_owned).to_vec();
-            let gl = gl_pixels(&source, &shot, &options);
             let loaded = shot_frame(&source, &shot, &options);
             let frame = &loaded.frame;
             let mut shaders = H4Shaders::new(&source);
@@ -1397,6 +1546,7 @@ mod gate {
             let desc = h4_object_frame(background);
             let visible = built.visible();
             let (ours, stats) = draw_scene(gpu, &mut caches, &desc, &built.scene, &visible, &view);
+            let gl = golden_pixels("halo4_objects", &shot, &options, &ours);
             eprintln!(
                 "NOTE {model}: {} draws, {} waiting, {} failed, {} without pass, {} layout mismatches, {} missing textures, errors {:?}",
                 stats.draws, stats.draws_waiting, stats.pipelines_failed, stats.parts_without_pass, stats.layout_mismatches, stats.missing_textures, stats.errors
@@ -1560,7 +1710,6 @@ mod gate {
             let mut options = ShotOptions::new(GameId::Halo4);
             options.dropped = PLAIN_DROPPED.map(str::to_owned).to_vec();
             (gate.on)(&source, &shot, &mut options);
-            let gl = gl_pixels(&source, &shot, &options);
             let loaded = shot_frame(&source, &shot, &options);
             let frame = &loaded.frame;
             let features = H4ObjectFeatures::of(frame);
@@ -1569,10 +1718,6 @@ mod gate {
                 continue;
             }
             let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
-            let share = |pixels: &[u8]| {
-                let (union, matched) = drawn_match(&gl, pixels, background);
-                (union, matched as f64 / union.max(1) as f64)
-            };
             let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
             let (ours, stats, notes) = match feature_picture(&source, gpu, &mut caches, frame, features, &[]) {
                 Ok(picture) => picture,
@@ -1580,6 +1725,11 @@ mod gate {
                     failures.push(format!("{model}: the scene did not build: {why}"));
                     continue;
                 }
+            };
+            let gl = golden_pixels(gate.name, &shot, &options, &ours);
+            let share = |pixels: &[u8]| {
+                let (union, matched) = drawn_match(&gl, pixels, background);
+                (union, matched as f64 / union.max(1) as f64)
             };
             for note in &notes {
                 eprintln!("NOTE {} {model}: {note}", gate.name);
@@ -1677,6 +1827,81 @@ mod gate {
         assert!(failures.is_empty(), "{}: {}", gate.name, failures.join("\n"));
     }
 
+    /// H2AMP's storm_masterchief, variant `spartan_iv` (the user's report).
+    /// Its `h2a_spartan_var1_decals` material (`decals\base`, alpha blend)
+    /// was refused, and its 5 visible batches were left out. They now draw as
+    /// [`ALBEDO_DECAL`] in the albedo decals stage
+    /// (`c_object_renderer::render_albedo_decals`). The notes no longer
+    /// refuse the decal or leave batches out.
+    ///
+    /// The control is the same frame without [`ALBEDO_DECAL_STAGE`]. The
+    /// decals must change some pixels, all on the object except one-pixel
+    /// cracks between its meshes that a decal bridges (see the check).
+    ///
+    /// `H2AOBJ_OUT=<folder>` writes both pictures there.
+    #[test]
+    fn h2amp_object_decals_draw_in_the_albedo_decals_stage() {
+        const NAME: &str = "h2amp_object_decals_draw_in_the_albedo_decals_stage";
+        let Some(source) = kit_source(GameId::Halo2Amp) else { return };
+        let Some(gpu) = device::gpu_for(NAME) else { return };
+        let shot = Shot {
+            model: "objects\\characters\\storm_masterchief\\storm_masterchief".to_owned(),
+            shaders: true,
+            lights: true,
+            yaw: 0.0,
+            pitch: 0.1,
+            kind: Some("biped".to_owned()),
+        };
+        let mut options = ShotOptions::new(GameId::Halo2Amp);
+        options.variant = Some("spartan_iv".to_owned());
+        options.dropped = PLAIN_DROPPED.map(str::to_owned).to_vec();
+        let loaded = shot_frame(&source, &shot, &options);
+        let frame = &loaded.frame;
+        let features = H4ObjectFeatures::of(frame);
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        let (ours, stats, notes) = feature_picture(&source, gpu, &mut caches, frame, features, &[]).expect("the scene builds");
+        let (bare, ..) = feature_picture(&source, gpu, &mut caches, frame, features, &[ALBEDO_DECAL_STAGE]).expect("the control builds");
+        for note in &notes {
+            eprintln!("NOTE {NAME}: {note}");
+        }
+        if let Some(folder) = std::env::var_os("H2AOBJ_OUT").map(std::path::PathBuf::from) {
+            let _ = std::fs::create_dir_all(&folder);
+            crate::app::model_preview::next::harness::object_shot::save_png(&folder.join("decals.png"), &ours, SHOT_SIZE);
+            crate::app::model_preview::next::harness::object_shot::save_png(&folder.join("no_decals.png"), &bare, SHOT_SIZE);
+        }
+        assert!(stats.pipelines_failed == 0 && stats.errors.is_empty(), "{} pipelines failed: {:?}", stats.pipelines_failed, stats.errors);
+        assert!(!notes.iter().any(|note| note.contains("a decal draws into the albedo target")), "the decal is still refused: {notes:?}");
+        assert!(!notes.iter().any(|note| note.contains("have no Halo 4 material")), "batches are still left out: {notes:?}");
+        let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
+        let drawn = |pixels: &[u8], at: usize| pixels[at * 4..at * 4 + 3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1);
+        let own = changed(&ours, &bare);
+        eprintln!("NOTE {NAME}: the decals change {} pixels", own.len());
+        assert!(own.len() >= 100, "the decals change only {} pixels", own.len());
+        // A decal mesh can bridge a one-pixel crack between armour meshes
+        // (binary 14:55: (478, 196), background inside armour on all sides).
+        // The game draws it there too: depth passes over the cleared far
+        // plane, and stencil mode 29 tests only bit 7, which the background
+        // lacks as well. So a changed pixel off the object must be such a
+        // crack, mostly surrounded by object, and such pixels must be rare.
+        let width = SHOT_SIZE[0] as usize;
+        let enclosed = |at: usize| {
+            let (x, y) = ((at % width) as i64, (at / width) as i64);
+            let around = [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)];
+            around
+                .iter()
+                .filter(|(dx, dy)| {
+                    let (nx, ny) = (x + dx, y + dy);
+                    nx >= 0 && ny >= 0 && (nx as usize) < width && ((ny as usize) * width + nx as usize) * 4 < bare.len() && drawn(&bare, (ny as usize) * width + nx as usize)
+                })
+                .count()
+                >= 6
+        };
+        let off: Vec<usize> = own.iter().copied().filter(|&at| !drawn(&bare, at)).collect();
+        eprintln!("NOTE {NAME}: {} of them off the object: {:?}", off.len(), off.iter().map(|at| (at % width, at / width)).collect::<Vec<_>>());
+        assert!(off.iter().all(|&at| enclosed(at)), "a decal pixel lies off the object, outside any crack");
+        assert!(off.len() * 100 <= own.len(), "{} of {} decal pixels lie off the object", off.len(), own.len());
+    }
+
     /// The self shadow (`H2_SHOT_SHADOW`): a biped (normal test), a weapon
     /// (the blob), a vehicle.
     #[test]
@@ -1766,7 +1991,7 @@ mod gate {
         run_feature_gate(&FeatureGate {
             name: "halo4_object_shield_matches_the_gl_preview",
             candidates: &[("objects\\characters\\storm_masterchief\\storm_masterchief", "biped"), ("objects\\characters\\storm_elite_ai\\storm_elite_ai", "biped")],
-            on: |_, _, options| options.forced.push((crate::app::model_preview::gen3::pipeline::SHIELD_DAMAGE.to_owned(), 0.5)),
+            on: |_, _, options| options.forced.push((crate::app::model_preview::gen3::shield_quantities::SHIELD_DAMAGE.to_owned(), 0.5)),
             off: |features| H4ObjectFeatures { shield: false, ..features },
             holds: |features| features.shield,
             own_stages: &[],

@@ -26,27 +26,15 @@ use eframe::egui_wgpu;
 use super::egui::ViewportResources;
 use crate::app::model_preview::next::gpu::Gpu;
 
-/// The environment variable that picks the renderer at run time.
-pub const RENDERER_VARIABLE: &str = "BABOON_RENDERER";
-
-/// Whether `value` (of [`RENDERER_VARIABLE`]) leaves the app on wgpu: the
-/// default, unless it asks for `glow` (the GL preview, kept one round as a
-/// fallback until it is deleted).
-pub fn wants_wgpu(value: Option<&str>) -> bool {
-    !value.is_some_and(|value| value.trim().eq_ignore_ascii_case("glow"))
-}
-
-/// Whether this run draws on wgpu (unless [`RENDERER_VARIABLE`] is `glow`).
-pub fn wgpu_requested() -> bool {
-    wants_wgpu(std::env::var(RENDERER_VARIABLE).ok().as_deref())
-}
-
 /// The renderer as installed: egui's device, and the format egui's own pass
 /// draws into, which the viewport's last pipeline is built for.
 pub struct Host {
     pub gpu: Gpu,
     /// The window surface's format (`Bgra8Unorm`, in gamma space, on Metal),
     /// or the offscreen target's in a headless shot.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub target_format: wgpu::TextureFormat,
     /// Why the viewport's pipelines could not be made (a validation error
     /// caught at install), if so; the panel shows it instead of a view.
@@ -214,6 +202,7 @@ pub fn tab_owner(ctx: &egui::Context, tag_key: &str) -> u64 {
 }
 
 /// Whether the tab `tag_key` holds anything here.
+#[cfg(test)]
 pub fn holds_tab(ctx: &egui::Context, tag_key: &str) -> bool {
     ctx.data(|data| data.get_temp::<TabRegistry>(registry_id()).is_some_and(|registry| registry.tabs.contains_key(tag_key)))
 }
@@ -319,16 +308,6 @@ pub fn note_object_slot<T: Clone + Default + Send + Sync + 'static>(ctx: &egui::
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_glow_selects_the_gl_preview() {
-        assert!(wants_wgpu(None), "the default");
-        assert!(wants_wgpu(Some("")));
-        assert!(wants_wgpu(Some("wgpu")));
-        assert!(wants_wgpu(Some("glow2")));
-        assert!(!wants_wgpu(Some("glow")));
-        assert!(!wants_wgpu(Some(" GLOW ")));
-    }
 
     /// The adapter's words: its name, backend and kind, and the driver
     /// only when the backend names one (Metal names none: the control).

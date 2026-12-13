@@ -8,7 +8,9 @@ use blam_tags::game::GameId;
 use blam_tags::math::RealPoint3d;
 
 use super::projection::{DepthConvention, View, look_along, reversed_infinite_projection};
-use crate::app::model_preview::next::scene::bounds::{Aabb, cross, dot, length, normalize, sub};
+use crate::app::model_preview::next::scene::bounds::{cross, dot, length, normalize, sub};
+#[cfg(test)]
+use crate::app::model_preview::next::scene::bounds::Aabb;
 
 /// The free camera's near plane, world units (about 3 cm). Depth is
 /// `near / distance` in the direct form, which loses nothing far away, so
@@ -100,6 +102,7 @@ impl FreeCamera {
 
     /// Turn by `yaw` and `pitch` radians (left and up positive), pitch held
     /// short of the poles.
+    #[cfg(test)]
     pub fn look(&mut self, yaw: f32, pitch: f32) {
         self.look_within(yaw, pitch, PITCH_LIMIT);
     }
@@ -191,6 +194,7 @@ impl FreeCamera {
 
     /// A camera standing off `bounds` looking at its centre, a little from
     /// above, with a speed that crosses the level in about eight seconds.
+    #[cfg(test)]
     pub fn framing(bounds: &Aabb) -> FreeCamera {
         let center = bounds.center();
         let radius = bounds.radius().max(1.0);

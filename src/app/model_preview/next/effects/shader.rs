@@ -41,11 +41,13 @@
 use std::sync::{Arc, LazyLock};
 
 use crate::app::model_preview::common::image::ImageTexels;
-use crate::app::model_preview::gen3::pipeline::probe_of_lighting;
+use crate::app::model_preview::gen3::exposure::probe_of_lighting;
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::{DepthConvention, mat_vec};
+use crate::app::model_preview::next::camera::projection::mat_vec;
+#[cfg(test)]
+use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::gpu::ShaderId;
 use crate::app::model_preview::next::scene::EntryName;
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
@@ -66,8 +68,9 @@ pub const CORNER_OFFSETS: [usize; 10] = [0, 3, 5, 7, 9, 13, 16, 19, 22, 25];
 /// Bytes of the material's part of the block, after the 96-byte header:
 /// nine vectors, the probe light's three rows, the distortion's four (the
 /// camera's right, up and forward axes with `screen_constants`, and the
-/// distortion flag and range) and the ten lighting constants.
-pub const BLOCK_BYTES: usize = (9 + 3 + 4 + 8 + 10) * 16;
+/// distortion flag and range), the fog's eight, the four maps' LOD bias
+/// and the ten lighting constants.
+pub const BLOCK_BYTES: usize = (9 + 3 + 4 + 8 + 1 + 10) * 16;
 
 /// Reach's particle fog as one draw reads it (`compute_scattering` in
 /// `shared\atmosphere.fx`, the vertex shader's): the fog table's
@@ -101,6 +104,7 @@ impl H2ParticleFog {
     /// `r8` block, with c4.w = 1 and c15.y = 0): the planar term blends the
     /// above-the-plane shape (depth and distance) toward the in-fog one
     /// (distance alone) by c15.x. The WGSL `h2_particle_fog` is the same.
+    #[cfg(test)]
     pub fn transmission(&self, point: [f32; 3]) -> f32 {
         let [c12, c13, c14, c15] = self.rows;
         let dot = |c: [f32; 4]| c[0] * point[0] + c[1] * point[1] + c[2] * point[2] + c[3];
@@ -217,6 +221,7 @@ pub fn depth_terms(view: &View) -> [f32; 4] {
 
 /// The distance along the view a depth-buffer value `window` stands for, as
 /// the program's `view_depth` computes it.
+#[cfg(test)]
 pub fn view_depth(terms: [f32; 4], depth: DepthConvention, window: f32) -> f32 {
     let q = match depth {
         DepthConvention::Direct => window,
@@ -231,6 +236,7 @@ pub fn view_depth(terms: [f32; 4], depth: DepthConvention, window: f32) -> f32 {
 /// exposure-added light at `stops`, the soft fade's range where the frame's
 /// depth is bound (`depth_fade`), the view's depth terms, Reach's probe light
 /// and the ten lighting constants.
+#[cfg(test)]
 pub(in crate::app::model_preview) fn particle_block(look: &SpriteShader, lighting: &[[f32; 4]; 10], stops: f32, depth_fade: bool, view: &View) -> Vec<u8> {
     particle_block_at(look, lighting, (stops, None), depth_fade, view)
 }
@@ -238,12 +244,14 @@ pub(in crate::app::model_preview) fn particle_block(look: &SpriteShader, lightin
 /// [`particle_block`] with the view's `V_ILLUM_EXPOSURE` (`illum`) where a
 /// level's camera fx gives one, which Halo 3's constant self-illumination is
 /// added at ([`SpriteShader::add_at`]).
+#[cfg(test)]
 pub(in crate::app::model_preview) fn particle_block_at(look: &SpriteShader, lighting: &[[f32; 4]; 10], (stops, illum): (f32, Option<f32>), depth_fade: bool, view: &View) -> Vec<u8> {
     particle_block_fogged(look, lighting, (stops, illum), depth_fade, view, None)
 }
 
 /// [`particle_block_at`] with Reach's particle fog where the look fogs
 /// (`SpriteShader::reach_fog`) and the draw has the level's fog table.
+#[cfg(test)]
 pub(in crate::app::model_preview) fn particle_block_fogged(look: &SpriteShader, lighting: &[[f32; 4]; 10], (stops, illum): (f32, Option<f32>), depth_fade: bool, view: &View, fog: Option<ReachParticleFog>) -> Vec<u8> {
     particle_block_with_fog(look, lighting, (stops, illum), depth_fade, view, fog, None)
 }
@@ -298,7 +306,8 @@ pub(in crate::app::model_preview) fn particle_block_with_fog(
     let [light0, light1, light2] = fog.map_or([[0.0; 4]; 3], |fog| fog.light);
     let fogged = [lut0, lut1, lut2, lut3, light0, light1, light2, [flag(fog.is_some()), fog.map_or(0.0, |fog| fog.exposure), flag(h2.is_some()), 0.0]];
     let mut bytes = Vec::with_capacity(BLOCK_BYTES);
-    for value in vectors.iter().chain(fogged.iter()).chain(lighting.iter()).flatten() {
+    let lod_bias = [look.lod_bias.map(|bias| bias.at(view.size[1]))];
+    for value in vectors.iter().chain(fogged.iter()).chain(lod_bias.iter()).chain(lighting.iter()).flatten() {
         bytes.extend_from_slice(&value.to_le_bytes());
     }
     bytes
@@ -336,6 +345,9 @@ struct Draw {
     // light (fog_data0..2), then x: on, y: v_exposure.x. z: Halo 2's
     // particle fog on, its c12..c15 in the first four.
     fog: array<vec4<f32>, 8>,
+    // The sampler LOD bias of the base, alpha, palette and second maps
+    // (Reach's `MipLODBias`; 0 for Halo 3 and ODST).
+    lod_bias: vec4<f32>,
     lighting: array<vec4<f32>, 10>,
 };
 @group(0) @binding(0) var<uniform> draw: Draw;
@@ -503,12 +515,12 @@ fn albedo_at(sprite: vec2<f32>, other: vec2<f32>, billboard: vec2<f32>, row: f32
     let albedo = i32(draw.mode0.x + 0.5);
     let external_alpha = particle_alpha * depth_fade;
     if (albedo == ALBEDO_DIFFUSE_MODULATED) {
-        let diffuse = textureSample(base_map, base_sampler, sprite);
+        let diffuse = textureSampleBias(base_map, base_sampler, sprite, draw.lod_bias.x);
         let brightness = dot(diffuse.rgb, diffuse.rgb) / sqrt(3.0);
         return vec4<f32>(diffuse.rgb * mix(draw.tint.xyz, vec3<f32>(1.0), vec3<f32>(draw.shape.x * brightness)), diffuse.a);
     }
     if (albedo == ALBEDO_PALETTE_GLOW) {
-        let ramp = textureSample(base_map, base_sampler, sprite).g;
+        let ramp = textureSampleBias(base_map, base_sampler, sprite, draw.lod_bias.x).g;
         let glow = row * ramp;
         return vec4<f32>(clamp(draw.tint.xyz * glow * pow(2.0, glow * 6.0), vec3<f32>(0.0), vec3<f32>(1.0)), ramp);
     }
@@ -517,30 +529,30 @@ fn albedo_at(sprite: vec2<f32>, other: vec2<f32>, billboard: vec2<f32>, row: f32
         if (draw.mode2.x > 0.5) {
             second = other;
         }
-        let noise_a = textureSample(base_map, base_sampler, sprite * draw.base_xform.xy + draw.base_xform.zw).r;
-        let noise_b = textureSample(second_map, second_sampler, second * draw.second_xform.xy + draw.second_xform.zw).r;
-        let alpha = textureSample(alpha_map, alpha_sampler, billboard).a;
+        let noise_a = textureSampleBias(base_map, base_sampler, sprite * draw.base_xform.xy + draw.base_xform.zw, draw.lod_bias.x).r;
+        let noise_b = textureSampleBias(second_map, second_sampler, second * draw.second_xform.xy + draw.second_xform.zw, draw.lod_bias.w).r;
+        let alpha = textureSampleBias(alpha_map, alpha_sampler, billboard, draw.lod_bias.y).a;
         if (albedo == ALBEDO_PALETTE_2D_PLASMA) {
             var index = clamp(abs(noise_a - noise_b), 0.0, 1.0);
             index = clamp(index + (1.0 - alpha * particle_alpha) * draw.add.w, 0.0, 1.0);
-            return vec4<f32>(textureSample(palette_map, palette_sampler, vec2<f32>(index, depth_fade)).rgb, alpha);
+            return vec4<f32>(textureSampleBias(palette_map, palette_sampler, vec2<f32>(index, depth_fade), draw.lod_bias.z).rgb, alpha);
         }
         let index = clamp(abs(noise_a - noise_b) + (1.0 - alpha * external_alpha) * draw.shape.y, 0.0, 1.0);
-        return vec4<f32>(textureSample(palette_map, palette_sampler, vec2<f32>(index, row)).rgb, alpha);
+        return vec4<f32>(textureSampleBias(palette_map, palette_sampler, vec2<f32>(index, row), draw.lod_bias.z).rgb, alpha);
     }
-    let base = textureSample(base_map, base_sampler, sprite);
+    let base = textureSampleBias(base_map, base_sampler, sprite, draw.lod_bias.x);
     var tone = base;
     if (albedo >= ALBEDO_PALETTE && albedo <= ALBEDO_PALETTE_SPRITE_ALPHA) {
         var index = clamp(base.r + (1.0 - depth_fade * particle_alpha) * draw.add.w, 0.0, 1.0);
         if (draw.add.w == 0.0) {
             index = base.r;
         }
-        tone = textureSample(palette_map, palette_sampler, vec2<f32>(index, row));
+        tone = textureSampleBias(palette_map, palette_sampler, vec2<f32>(index, row), draw.lod_bias.z);
     }
     if (albedo == ALBEDO_DIFFUSE_BILLBOARD_ALPHA || albedo == ALBEDO_PALETTE_BILLBOARD_ALPHA) {
-        tone.a = textureSample(alpha_map, alpha_sampler, billboard).a;
+        tone.a = textureSampleBias(alpha_map, alpha_sampler, billboard, draw.lod_bias.y).a;
     } else if (albedo == ALBEDO_DIFFUSE_SPRITE_ALPHA || albedo == ALBEDO_PALETTE_SPRITE_ALPHA) {
-        tone.a = textureSample(alpha_map, alpha_sampler, sprite).a;
+        tone.a = textureSampleBias(alpha_map, alpha_sampler, sprite, draw.lod_bias.y).a;
     }
     return tone;
 }
@@ -775,6 +787,26 @@ mod tests {
 
     /// The block is the WGSL struct's size after the header, the albedo
     /// option first and the lighting constants last.
+    /// ZAN-FOAM: the four maps' LOD bias sits after the fog's eight rows,
+    /// at the view's height: Reach's mode 10 is −0.5, a self-illum map at
+    /// 1080 rows moves to mode 8 (none), a sharpened one (12) is −1. The
+    /// control: a Halo 3 look (no bias) writes zeros there.
+    #[test]
+    fn the_block_carries_each_maps_lod_bias() {
+        use crate::app::model_preview::common::image::LodBias;
+        let lighting = [[0.0; 4]; 10];
+        let view = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 1.0, speed: 1.0 }.view([1920, 1080]);
+        let mut look = SpriteShader::plain(Gen3Blend::AlphaBlend);
+        look.lod_bias = [LodBias { mode: 10, by_height: false }, LodBias { mode: 10, by_height: true }, LodBias { mode: 12, by_height: false }, LodBias::NONE];
+        let block = particle_block(&look, &lighting, 0.0, false, &view);
+        assert_eq!(block.len(), BLOCK_BYTES);
+        let at = (9 + 3 + 4 + 8) * 16;
+        let row = |block: &[u8]| -> [f32; 4] { std::array::from_fn(|k| f32::from_le_bytes(block[at + 4 * k..at + 4 * k + 4].try_into().expect("four bytes"))) };
+        assert_eq!(row(&block), [-0.5, 0.0, -1.0, 0.0]);
+        let plain = particle_block(&SpriteShader::plain(Gen3Blend::AlphaBlend), &lighting, 0.0, false, &view);
+        assert_eq!(row(&plain), [0.0; 4], "control: no bias");
+    }
+
     #[test]
     fn the_block_lays_out_as_the_program_reads_it() {
         let mut look = SpriteShader::plain(Gen3Blend::Multiply);

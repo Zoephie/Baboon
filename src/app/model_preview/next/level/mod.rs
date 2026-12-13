@@ -16,4 +16,6 @@ pub mod picking;
 mod pop_in;
 pub mod provider;
 pub mod reach_compose;
+mod reach_falls;
+mod riverworld_cannon;
 pub mod scene_build;

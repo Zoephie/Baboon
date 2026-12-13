@@ -1,7 +1,6 @@
 use crate::core::format::TagNameIndexExt as _;
 use super::*;
 
-#[cfg(feature = "wgpu-preview")]
 impl Harness {
     /// A recording harness on a windowless wgpu device of its own, with the
     /// new renderer installed on it as the app installs it: what
@@ -63,7 +62,6 @@ impl Harness {
 }
 
 /// The longest [`Harness::shoot`] waits for a view to settle.
-#[cfg(feature = "wgpu-preview")]
 const SHOT_SETTLE: Duration = Duration::from_secs(120);
 
 /// Opens a kit's `subtree` as the active kit, from the kit at `root`.
@@ -150,7 +148,7 @@ pub(super) fn open_model_page(h: &mut Harness, entries: &[TagEntry], rel: &str) 
 /// Screenshots of the whole app with Reach's banshee imposter open, on
 /// its own and beside its model, as PNGs in `BABOON_APP_SHOTS`, with
 /// `BLAM_TEST_HREK` naming the kit's tags.
-#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
 fn app_shots_of_the_banshee_imposter() {
@@ -190,7 +188,7 @@ fn app_shots_of_the_banshee_imposter() {
 /// `shader_simplified.png` and `shader_classic.png` in `BABOON_APP_SHOTS`.
 /// `BLAM_TEST_H2EK` names the kit's tags (any game's, with
 /// `BABOON_SHOT_GAME`), and `BABOON_SHOT_TAG` the shader.
-#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
 fn app_shots_of_a_shader_page() {
@@ -236,7 +234,7 @@ fn app_shots_of_a_shader_page() {
 }
 
 /// The Help window on each of its tabs, as PNGs in `BABOON_APP_SHOTS`.
-#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 #[ignore = "writes pictures; run with BABOON_APP_SHOTS"]
 fn app_shots_of_the_help_window() {
@@ -266,7 +264,7 @@ fn app_shots_of_the_help_window() {
 /// values, an added entry, a removed one and a move. With
 /// `BABOON_APP_SHOTS` naming a folder for the pictures and
 /// `BLAM_TEST_H3EK` the kit's tags.
-#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 #[ignore = "writes pictures; run with BABOON_APP_SHOTS and BLAM_TEST_H3EK"]
 fn app_shots_of_the_compare_view() {
@@ -434,7 +432,7 @@ fn app_shots_of_the_compare_view() {
 /// `BLAM_TEST_H2EK` naming the kit's tags. With `BABOON_SHOT_CLICK` as
 /// `x,y`, it then clicks there (the Other menu, say) and saves
 /// `model_light_clicked.png`.
-#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
 fn app_shots_of_the_model_preview() {
@@ -581,7 +579,7 @@ fn app_shots_of_the_model_preview() {
 /// (under `BLAM_TEST_H2EK`'s tags, in `BABOON_SHOT_GAME`'s kit), light and
 /// dark, at the full width and about half of it, and its mini player after
 /// moving on to `BABOON_SHOT_OTHER`.
-#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
 fn app_shots_of_the_sound_players() {
@@ -647,7 +645,7 @@ fn app_shots_of_the_sound_players() {
     }
 }
 
-#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
 fn app_shots_of_git_review_loading() {
@@ -670,7 +668,7 @@ fn app_shots_of_git_review_loading() {
 /// Port Tags, light and dark: as a typical port shows it, with every
 /// hint, and asking about one conflict. `BABOON_APP_SHOTS` names the
 /// folder for the PNGs.
-#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
 fn app_shots_of_port_tags() {
@@ -841,7 +839,7 @@ fn app_shots_of_port_tags() {
 /// `BABOON_APP_SHOTS` shots of the changed-on-disk banner over
 /// `BABOON_SHOT_TAG` (under `BLAM_TEST_H2EK`'s tags), light and dark, at
 /// the full width and about half of it.
-#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
 fn app_shots_of_the_disk_banner() {
@@ -903,7 +901,7 @@ fn app_shots_of_the_disk_banner() {
 /// (under `BLAM_TEST_H2EK`'s tags) open in a folder tab, its subfolders
 /// and tags carrying keywords, then the keyword field's suggestions with
 /// "bru" typed. Light and dark.
-#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
 fn app_shots_of_folder_keywords() {
@@ -980,7 +978,7 @@ fn app_shots_of_folder_keywords() {
 }
 
 /// `BABOON_APP_SHOTS` shots of the theme with `BABOON_SHOT_TAG` open.
-#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
 fn app_shots_of_the_themes() {
@@ -1060,7 +1058,7 @@ fn app_shots_of_the_themes() {
 
 /// `BABOON_APP_SHOTS` shots of Settings' Interface tab in each theme,
 /// to compare its sliders.
-#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
 fn app_shots_of_the_interface_settings() {
@@ -1090,7 +1088,7 @@ fn app_shots_of_the_interface_settings() {
 
 /// `BABOON_APP_SHOTS` shots of the Theme Editor in a light and a dark
 /// built-in, with the accent edited live and the picker open on it.
-#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
 fn app_shots_of_the_theme_editor() {
@@ -1135,7 +1133,6 @@ fn app_shots_of_the_theme_editor() {
 /// A windowless egui-wgpu render state whose device comes from the new
 /// renderer's descriptor, as `startup.rs` asks eframe for one; `None` with
 /// no adapter.
-#[cfg(feature = "wgpu-preview")]
 pub(super) fn wgpu_render_state() -> Option<eframe::egui_wgpu::RenderState> {
     use crate::app::model_preview::next::gpu::{Gpu, device::block_on};
     use eframe::egui_wgpu::{RenderState, RendererOptions, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
@@ -1150,7 +1147,6 @@ pub(super) fn wgpu_render_state() -> Option<eframe::egui_wgpu::RenderState> {
     block_on(RenderState::create(&config, &instance, None, RendererOptions::default())).ok()
 }
 
-#[cfg(feature = "wgpu-preview")]
 impl Harness {
     /// [`Harness::shoot`] through egui's wgpu renderer on `render_state`:
     /// the last frame's textures and shapes, paint callbacks (route A)
@@ -1254,7 +1250,6 @@ impl Harness {
 }
 
 /// Distinct colours of `image` inside `rect` (points at `pixels_per_point`).
-#[cfg(feature = "wgpu-preview")]
 fn distinct_colours(image: &image::RgbaImage, rect: egui::Rect, pixels_per_point: f32) -> usize {
     let mut colours = std::collections::HashSet::new();
     let x0 = (rect.min.x * pixels_per_point).max(0.0) as u32;
@@ -1275,7 +1270,6 @@ fn distinct_colours(image: &image::RgbaImage, rect: egui::Rect, pixels_per_point
 /// structure BSP tab, also previewable, queues no callback and says it is
 /// not on the new renderer yet. `BLAM_TEST_H3EK` names the Halo 3 kit's
 /// tags; `BABOON_APP_SHOTS`, if set, keeps the shots.
-#[cfg(feature = "wgpu-preview")]
 #[test]
 fn app_on_wgpu_draws_a_scenario_through_route_a() {
     use crate::app::model_preview::next::host::{self, panel};
@@ -1415,7 +1409,7 @@ fn app_on_wgpu_draws_a_scenario_through_route_a() {
 /// rect. The control: the same page with the render model hidden, whose
 /// viewport holds only the backdrop and grid. With `BLAM_TEST_H3EK` naming
 /// the kit's tags.
-#[cfg(all(feature = "wgpu-preview", any(target_os = "macos", windows)))]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn app_shots_paint_the_model_view_through_wgpu() {
     let root = crate::core::test_kits::kit_tags(GameId::Halo3);
@@ -1460,7 +1454,6 @@ fn app_shots_paint_the_model_view_through_wgpu() {
 
 /// Pixels of `a` and `b` inside `rect` (points at `pixels_per_point`) whose
 /// colours differ.
-#[cfg(feature = "wgpu-preview")]
 fn changed_pixels(a: &image::RgbaImage, b: &image::RgbaImage, rect: egui::Rect, pixels_per_point: f32) -> usize {
     let x0 = (rect.min.x * pixels_per_point).max(0.0) as u32;
     let y0 = (rect.min.y * pixels_per_point).max(0.0) as u32;

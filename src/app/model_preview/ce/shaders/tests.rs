@@ -2,7 +2,7 @@ use super::glass::decal_bias;
 use crate::core::source::TagSource;
 use super::*;
 use crate::app::export::load_referenced_tag_from_source;
-use crate::app::model_preview::gl::glslang::{assert_links_under_glslang, glslang_missing};
+use crate::app::model_preview::common::glslang::{assert_links_under_glslang, glslang_missing};
 use crate::app::model_preview::harness::kit::{kit_root, kit_source, kit_source_at};
 use crate::core::game::GameId;
 use crate::app::model_preview::ce::options::{CeOption, FadeMode, PeriodicFunction};

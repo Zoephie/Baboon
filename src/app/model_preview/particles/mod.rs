@@ -5,11 +5,6 @@
 
 /// Reach's cheap particles, which Halo 4 runs too.
 pub(super) mod cheap;
-mod gl;
-pub(in crate::app::model_preview) use cheap::{
-    CheapGl, link_cheap_gl, upload_cheap_render_texture,
-};
-pub(in crate::app::model_preview) use gl::*;
 
 use super::common::fields::{elements, has_flag, has_flag_labelled};
 use super::common::image::Image;
@@ -24,10 +19,8 @@ use super::gen3::effects::strips::{Gen3StripAt, read_carried_strips};
 use super::gen3::materials::{
     Gen3Bitmap, read_gen3_bitmap, read_resolved_map, resolve_embedded_method,
 };
-use super::gen3::pipeline::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
-use super::gen3::pipeline::{
-    probe_of_lighting, stops_alt_exposure, stops_exposure,
-};
+use super::gen3::probe::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
+use super::gen3::exposure::{probe_of_lighting, stops_alt_exposure, stops_exposure};
 use super::gen3::shaders::{Gen3Blend, read_h3_definition};
 use super::materials::{TextureImage, decode_image};
 use crate::app::model_preview::common::attached::attached;

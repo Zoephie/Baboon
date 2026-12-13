@@ -1347,7 +1347,7 @@ fn a_stage_binds_more_than_sixteen_textures_through_shared_samplers() {
     let Some(gpu) = gpu_for("a_stage_binds_more_than_sixteen_textures_through_shared_samplers") else { return };
     let cache = PipelineCache::new(gpu, 1);
     let mut samplers = SamplerCache::default();
-    let point = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Point, anisotropy: 1, border: None };
+    let point = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Point, anisotropy: 1, border: None, lod: [None; 2] };
     let bilinear = SamplerState { filter: Filter::Bilinear, ..point };
     let states: Vec<SamplerState> = (0..SAMPLERS).map(|k| if k % 2 == 0 { point } else { SamplerState { anisotropy: 1 + k as u16, ..bilinear } }).collect();
     let pixels = draw_many_textures(gpu, &cache, &mut samplers, &states);

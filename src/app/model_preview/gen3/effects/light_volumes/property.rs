@@ -261,7 +261,7 @@ impl VolumeProperties {
             blend: Gen3Blend::Additive,
             bitmap: None,
             sampler: None,
-            sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer::Normal,
+            sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer::Normal,
             own_terms: false,
             circular: None,
             depth_fade: None,

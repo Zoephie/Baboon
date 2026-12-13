@@ -380,7 +380,10 @@ impl ParticleSystem {
                     // cutoff or its override). A tall beam whose middle is
                     // inside the cutoff keeps its far corners. Halo 3's and
                     // ODST's shader; Reach's `[inferred]` the same.
-                    let depth = dot(view.forward, minus(spot, view.eye));
+                    // H3-GATES' toggle (tests only): `BABOON_H3G_NEAR_MIDDLE`
+                    // takes the depth at the particle's middle, as before F15-LIFT.
+                    let depth_at = if cfg!(test) && std::env::var_os("BABOON_H3G_NEAR_MIDDLE").is_some() { place } else { spot };
+                    let depth = dot(view.forward, minus(depth_at, view.eye));
                     let near = system.near_range * (depth - system.near_cutoff);
                     let mut faded = alpha * if near.is_nan() { 0.0 } else { near.clamp(0.0, 1.0) };
                     if let Some([range, cutoff]) = look.edge_fade {
@@ -502,4 +505,23 @@ impl ParticleSystem {
             }
         }
     }
+}
+
+/// How far, in half the screen, a corner's distortion leans toward `reach`:
+/// the two clip positions' difference after the divide. A point at or behind
+/// the eye has no place on the screen, so the lean there is none rather than
+/// a division by zero or a flip through the eye. Times the frame's size it
+/// is the game's `m_tangent.xy` (or `m_binormal.xy`) times
+/// `screen_constants.z` over the depth, in pixels (`particle.frag` mixes the
+/// push in those, as `compute_normalized_distortion` does).
+#[cfg(test)]
+pub(in crate::app::model_preview) fn screen_lean(
+    [a, b, d]: [f32; 3],
+    [x, y, _, w]: [f32; 4],
+) -> [f32; 2] {
+    const NEAREST: f32 = 1e-6;
+    if d <= NEAREST || w <= NEAREST {
+        return [0.0; 2];
+    }
+    [(x / w - a / d) * 0.5, (y / w - b / d) * 0.5]
 }

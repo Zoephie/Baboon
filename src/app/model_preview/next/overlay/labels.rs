@@ -96,6 +96,7 @@ pub fn draw_labels(ui: &egui::Ui, rect: egui::Rect, view: &View, frame: &FrameOv
             LabelRole::Name | LabelRole::Index => anchor + egui::vec2(-size.x * 0.5, -size.y - 3.0),
         };
         let plate = egui::Rect::from_min_size(top_left, size).expand2(egui::vec2(3.0, 1.0));
+        // fixed: a backing plate over the 3D view, which no theme colours
         painter.rect_filled(plate, 3.0, egui::Color32::from_black_alpha(150));
         painter.galley(top_left, galley, colour);
     }

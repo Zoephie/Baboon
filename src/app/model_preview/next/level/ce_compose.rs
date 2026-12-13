@@ -117,12 +117,18 @@ pub struct CePart {
     /// The per-view state every fogged material and the frame read.
     pub view: Arc<CeLevelView>,
     /// Built environments (each with lightmap, diffuse and fog passes).
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub environments: usize,
     /// Transparent structure pass materials.
+    #[allow(dead_code)]
     pub transparent_passes: usize,
     /// Structure instances (`0..structure_instances` of the scene).
+    #[allow(dead_code)]
     pub structure_instances: u32,
     pub objects: CeLevelObjects,
+    #[allow(dead_code)]
     pub decals: PlacedDecals,
     pub details: CeDetailObjects,
     /// One weather layer per (BSP slot, weather palette entry) with a
@@ -148,8 +154,10 @@ pub struct CePart {
     pub instance_count: u32,
     /// The opaque environments as built (the mirror gate's probes read
     /// their passes).
+    #[allow(dead_code)]
     pub structure_materials: Vec<Arc<CeStructureMaterial>>,
     /// What was left out, and why.
+    #[allow(dead_code)]
     pub notes: Vec<String>,
     /// Wall time per step.
     pub timings: Vec<(&'static str, std::time::Duration)>,
@@ -979,7 +987,11 @@ mod tests {
                 assert!(matches!(scene.origins[i], InstanceOrigin::Layer { layer: 0, .. }));
             }
             if instance.tags.intersects(DrawableTags::DECAL) {
-                assert!(matches!(scene.origins[i], InstanceOrigin::Layer { layer: 1, .. }));
+                // The scenario's decals are the decals layer; the effect
+                // scenery's live decal batches (`ce_place_live_decals`)
+                // belong to the effect scenery that makes them.
+                let layer = if ce.decals.instances.contains(&(i as u32)) { 1 } else { 6 };
+                assert!(matches!(scene.origins[i], InstanceOrigin::Layer { layer: l, .. } if l == layer), "decal instance {i}: {:?}", scene.origins[i]);
             }
             if instance.tags.intersects(DrawableTags::SHADOW_CASTER.union(DrawableTags::SHADOW_VOLUME)) {
                 assert!(matches!(scene.origins[i], InstanceOrigin::Layer { layer: 7, .. }), "object shadows");

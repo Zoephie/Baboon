@@ -51,7 +51,7 @@ use super::systems::view_frame_of;
 use crate::app::model_preview::common::image::Image;
 use crate::app::model_preview::common::view::ViewFrame;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
-use crate::app::model_preview::gen3::pipeline::stops_exposure;
+use crate::app::model_preview::gen3::exposure::stops_exposure;
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;

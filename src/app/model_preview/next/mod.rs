@@ -1,7 +1,6 @@
-//! The scenario preview's new renderer, on wgpu, behind the `wgpu-preview`
-//! feature (docs/scenario-preview-build.md). It lives inside `model_preview`
-//! to reuse the preview's material resolve, kit helpers and translators
-//! without widening them; the GL preview is not edited.
+//! The preview's renderer, on wgpu (docs/scenario-preview-build.md). It
+//! lives inside `model_preview` to reuse the preview's material resolve, kit
+//! helpers and translators without widening them.
 //!
 //! - [`gpu`]: the wgpu toolkit: device, targets, textures, samplers, uniform
 //!   ring, pipeline cache, read-back, error scopes (B-1).
@@ -17,7 +16,6 @@
 // Scaffold (P0): nothing reaches the new renderer until B-4 installs it from
 // the app, so its items and the re-exports below go unused; remove this once
 // `host` is wired.
-#![allow(dead_code, unused_imports)]
 
 pub mod cache;
 pub mod camera;

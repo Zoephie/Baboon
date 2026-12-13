@@ -1199,7 +1199,9 @@ impl Emitter {
             // 0x1802696C0, and the card's `rnd_sample` unpacks), not draws of
             // their own. The draws above stay, so what follows them is
             // drawn as before.
-            if look.exposed && !look.later_look {
+            // GL-P2's toggle (tests only): `BABOON_P2_NO_SEED_FLIPS` draws
+            // as before H3-FX round 4.
+            if look.exposed && !look.later_look && !(cfg!(test) && std::env::var_os("BABOON_P2_NO_SEED_FLIPS").is_some()) {
                 flip = seed_flips(&seeds);
             }
             // One random word gives both: `& 1` mirrors v, `% count` the
@@ -1744,7 +1746,10 @@ impl ParticleField {
                 // starting count again (`c_particle_emitter::pulse`, Ares
                 // `particle_emitter.cpp:561`). A single looping event never
                 // goes quiet between its passes, so nothing else would.
+                // H3-GATES' toggle (tests only): `BABOON_H3G_NO_RESTART`
+                // leaves out the restart, as before F15-LIFT.
                 if state.is_some()
+                    && !(cfg!(test) && std::env::var_os("BABOON_H3G_NO_RESTART").is_some())
                     && system
                         .times
                         .begins_within(system.event, now - onset - dt, now - onset)
@@ -1892,6 +1897,31 @@ impl ParticleField {
     /// still, where s3d_turf's sparks have just been made, alpha 0) still
     /// gets room to draw.
     /// None for a child system, whose runs are counted by what is seen.
+    /// How many emitters `system` has, and the most particles any one of
+    /// them can hold at once, as [`Self::corner_bound`] counts each (none
+    /// for a child, whose runs are not counted there): room for a Halo 4
+    /// material's slots, one per live emitter, before the system has run.
+    pub(crate) fn emitter_bound(system: &ParticleSystem) -> (usize, usize) {
+        if system.child {
+            return (0, 0);
+        }
+        let most = system
+            .emitters
+            .iter()
+            .map(|emitter| {
+                let most = emitter.most.most();
+                let made = if most > 0.0 {
+                    most
+                } else {
+                    emitter.starting.most().max(0.0) + emitter.rate.most().max(0.0) * emitter.lifespan.most().max(0.0)
+                };
+                (made.ceil().max(0.0) as usize + 1).min(MOST_PARTICLES)
+            })
+            .max()
+            .unwrap_or(0);
+        (system.emitters.len(), most)
+    }
+
     pub(crate) fn corner_bound(system: &ParticleSystem) -> usize {
         if system.child {
             return 0;

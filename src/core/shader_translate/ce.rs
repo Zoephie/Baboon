@@ -64,7 +64,6 @@ impl TranslatedFxShader {
     /// through an `out` parameter (`eff_common.h`'s `void main(PS_INPUT i,
     /// out float4 oColor : SV_TARGET)`): `call` writes `fx_out`, as
     /// `pixel_main(i, fx_out)`.
-    #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
     pub(crate) fn entry_writing(&self, call: &str) -> String {
         format!(
             "{}void main() {{\n    PS_INPUT i = {};\n    vec4 fx_out = vec4(0.0);\n    {call};\n    out_color = fx_out;\n}}\n",
@@ -979,7 +978,6 @@ pub(crate) fn translate_fx_for(
 /// register two declarations share (`env_spec_light_*.psh`: `Texture1_CUBE`
 /// and `Texture1_3D` at `t1`) binds the one the kept code samples. The
 /// caller calls `entry(…)` by the entry's own name.
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(crate) fn translate_fx_entry_for(
     target: Target,
     file: &str,

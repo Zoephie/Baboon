@@ -45,7 +45,7 @@ pub(in crate::app::model_preview) fn read_h4_attached_features<
     );
     preview.h4.lights.extend(cx.named(lights));
     preview.h4.cheap_lights.extend(cx.named(cheap));
-    crate::app::model_preview::h4::light_pass::read_h4_light_passes(reader, preview);
+    crate::app::model_preview::h4::light_programs::read_h4_light_passes(reader, preview);
     let particles = crate::app::model_preview::particles::read_particles(reader, object, owner, markers, frame);
     preview
         .particles

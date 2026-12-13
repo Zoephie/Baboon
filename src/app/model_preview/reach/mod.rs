@@ -5,21 +5,17 @@
 
 pub(in crate::app::model_preview) mod antennas;
 pub(in crate::app::model_preview) mod attached;
-pub(in crate::app::model_preview) mod bloom;
 pub(in crate::app::model_preview) mod camo;
 pub(in crate::app::model_preview) mod cloth;
-pub(in crate::app::model_preview) mod composite;
 mod features;
 pub(in crate::app::model_preview) mod ik;
-pub(in crate::app::model_preview) mod light_pass;
+pub(in crate::app::model_preview) mod light_programs;
 pub(in crate::app::model_preview) mod lighting;
 pub(in crate::app::model_preview) mod lights;
 pub(in crate::app::model_preview) mod object;
-pub(in crate::app::model_preview) mod pass_hooks;
-pub(in crate::app::model_preview) mod render;
 pub(in crate::app::model_preview) mod rules;
+pub(in crate::app::model_preview) mod screen_noise;
 pub(in crate::app::model_preview) mod shadow;
-pub(in crate::app::model_preview) mod shadow_pass;
 pub(in crate::app::model_preview) mod shield;
 
 /// What only a Reach object brings to its preview: its lights and their

@@ -60,7 +60,7 @@
 
 use std::collections::HashMap;
 
-use blam_sim::geometry::geometry_sampling::{DEFAULT_LIGHTPROBE, Sh9Light, render_model_default_lightprobe, render_model_of};
+use blam_sim::geometry::geometry_sampling::{Sh9Light, render_model_default_lightprobe, render_model_of};
 use blam_sim::geometry::lightprobe_definitions::Sh9Rgb;
 use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::structures::structure_bsp_constants::ClusterReference;
@@ -371,12 +371,6 @@ pub fn keep_visible_sky(visible: &mut crate::app::model_preview::next::scene::Vi
             }
         }
     }
-}
-
-/// The engine's default probe (`m_default_lightprobe_sample`), for tests
-/// and for a level with no sky.
-pub fn engine_default_probe() -> Sh9Rgb {
-    Sh9Rgb(DEFAULT_LIGHTPROBE)
 }
 
 #[cfg(test)]

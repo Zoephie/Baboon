@@ -16,7 +16,7 @@ pub(in crate::app::model_preview) struct Values<'a> {
     pub(in crate::app::model_preview) resolved: Option<&'a ResolvedRenderMethod>,
     pub(in crate::app::model_preview) method: &'a RenderMethod,
     /// `render_method`'s `sort layer`, by option name.
-    pub(in crate::app::model_preview) sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer,
+    pub(in crate::app::model_preview) sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer,
 }
 
 /// What one slot binds to.

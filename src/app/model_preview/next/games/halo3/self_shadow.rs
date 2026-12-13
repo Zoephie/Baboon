@@ -37,13 +37,15 @@ use std::sync::Arc;
 
 use super::materials::{Halo3ObjectValues, NORMAL_TARGET, node_rows, skinned_layout};
 use super::shadows::DRAW_HEADER_WGSL;
-use crate::app::model_preview::dx9::shadow::shadow_matrix;
+use crate::app::model_preview::dx9::shadow_light::shadow_matrix;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::h3::shadow::{H3_SHADOW_APPLY_BIAS, H3_SHADOW_DEPTH_BIAS, H3_SHADOW_MAP_SIZE, H3_SHADOW_SLOPE_BIAS, h3_shadow_light};
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey, DepthBiasKey};
-use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId, VertexLayoutId};
+use crate::app::model_preview::next::gpu::{PassState, SamplerState, VertexLayoutId};
+#[cfg(test)]
+use crate::app::model_preview::next::gpu::ShaderId;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{DrawableTags, EntryName, PassRef};
 use crate::app::model_preview::next::stages::desc::TargetRef;
@@ -167,6 +169,26 @@ pub fn self_shadow_apply_state(two_sided: bool) -> PassState {
         write_mask: [wgpu::ColorWrites::COLOR.bits() as u8, 0, 0, 0],
         ..PassState::blended(darken)
     }
+}
+
+/// A material's own `shadow_generate` vertex stage (translated GLSL, before
+/// `patch_stage`) as the self shadow's caster draws it: the block header,
+/// then the map's depth as [`self_shadow_source`]'s `vs_generate` writes
+/// it (GL's window depth plus the caster's constant bias, rows as GL's).
+/// The draw supplies `View_Projection` as the shadow matrix
+/// (`Halo3Material`'s self shadow values). MCC draws an object's shadow
+/// casters with their material's own `shadow_generate` (entry 10:
+/// `c_object_renderer::render_shadows_generate` halo3.dll 0x1802B485C, ODST
+/// atlas_tag_test 0x140978700), whose pixel stage alpha-tests.
+pub fn patch_self_shadow_generate(stage: &str) -> Result<String, String> {
+    use crate::core::hlsl::emit::Stage;
+    const FLIP: &str = "    gl_Position.y = -gl_Position.y;\n";
+    let patched = super::materials::patch_stage(stage, Stage::Vertex, DepthConvention::Direct)?;
+    if !patched.contains(FLIP) {
+        return Err("the stage's gl_Position was not patched".to_owned());
+    }
+    let depth = format!("{FLIP}    gl_Position.z = gl_Position.z * 0.5 + gl_Position.w * ({} + 0.5);\n", H3_SHADOW_DEPTH_BIAS);
+    Ok(patched.replace(FLIP, &depth))
 }
 
 /// The passes' WGSL for a camera of `depth` (the object materials'): the
@@ -333,6 +355,7 @@ impl SelfShadowPasses {
     }
 
     /// The stage `id` names, if it is one of these.
+    #[cfg(test)]
     pub fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
         self.stages().into_iter().find(|stage| stage.id() == id).cloned()
     }

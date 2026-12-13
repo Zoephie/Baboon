@@ -242,10 +242,6 @@ impl SetFeed {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).set.h2_fog = fog;
     }
 
-    /// Triangles drawn at the last view.
-    pub fn triangles(&self) -> usize {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).counts.1
-    }
 }
 
 impl CornerFeed for SetFeed {

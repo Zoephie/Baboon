@@ -34,6 +34,7 @@
 //! reflection walk with opacity feedback), the flare's distance and angle
 //! fades on the patch, and `rotate occlusion testing box`.
 
+#[cfg(test)]
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -47,8 +48,11 @@ use super::objects::{Halo3LevelObjects, compose, dot3, elements, halo3_object_de
 use crate::app::model_preview::common::flares::{OcclusionOffset, occlusion_inner_scale};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::effects::flare_occlusion::flare_taps_wgsl;
+#[cfg(test)]
 use crate::app::model_preview::next::gpu::{Gpu, GpuTexture, with_error_scope};
-use crate::app::model_preview::next::scene::bounds::{BoundingSphere, IDENTITY_TRANSFORM};
+use crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM;
+#[cfg(test)]
+use crate::app::model_preview::next::scene::bounds::BoundingSphere;
 
 /// The most flares a frame resolves (`lens_flares_create`'s table holds 256).
 pub const MAX_FLARES: usize = 256;
@@ -141,6 +145,7 @@ impl Halo3FlareTag {
     }
 
     /// The drawn radius at `scale`: `(upper − lower)·scale + lower`.
+    #[cfg(test)]
     pub fn radius_at(&self, scale: f32) -> f32 {
         (self.radius[1] - self.radius[0]) * scale + self.radius[0]
     }
@@ -501,6 +506,7 @@ fn sky_flare_sources(level: &Level, table: &mut FlareTable, out: &mut Halo3Flare
 
 /// One flare's occlusion patch on screen.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg(test)]
 pub struct FlareProbe {
     /// The source's index in [`Halo3Flares::sources`].
     pub source: u32,
@@ -516,6 +522,7 @@ pub struct FlareProbe {
 /// and buffer depth, or none behind the eye. The renderer's shaders keep
 /// OpenGL's clip space and append `y = −y` (B-2), so row = (ndc y + 1) / 2 ×
 /// height; depth is `z / w` (direct) or `(z / w + 1) / 2` (the GL form).
+#[cfg(test)]
 pub fn project(view: &View, p: [f32; 3]) -> Option<([f32; 2], f32)> {
     crate::app::model_preview::next::effects::flare_occlusion::project(view, p)
 }
@@ -524,6 +531,7 @@ pub fn project(view: &View, p: [f32; 3]) -> Option<([f32; 2], f32)> {
 /// (`lens_flare_render_occlusion`): its centre pushed `occlusion offset
 /// distance` along its direction, its radius the drawn one (× distance
 /// where the reflection asks) × the inner share, as a square on screen.
+#[cfg(test)]
 pub fn flare_probes(flares: &Halo3Flares, view: &View) -> Vec<FlareProbe> {
     let mut out = Vec::new();
     for (index, source) in flares.sources.iter().enumerate().take(MAX_FLARES) {
@@ -557,6 +565,7 @@ pub fn flare_probes(flares: &Halo3Flares, view: &View) -> Vec<FlareProbe> {
 /// What `lens_flares_render` makes of a resolved fraction: 0 at or under
 /// 0.05 when tested, else through the falloff transition; a flare that does
 /// not test is whole.
+#[cfg(test)]
 pub fn flare_visibility(tag: &Halo3FlareTag, fraction: Option<f32>) -> f32 {
     if !tag.tests_occlusion {
         return transition_function_evaluate(tag.falloff, 1.0);
@@ -570,6 +579,7 @@ pub fn flare_visibility(tag: &Halo3FlareTag, fraction: Option<f32>) -> f32 {
 
 /// The standalone resolve's source: one fragment per probe over a
 /// `count` × 1 viewport, the shared taps ([`flare_taps_wgsl`]).
+#[cfg(test)]
 fn resolve_wgsl() -> String {
     format!(
         r"
@@ -596,6 +606,7 @@ struct Params {{ header: vec4<u32>, flares: array<vec4<f32>, 512> }}
 }
 
 /// The occlusion resolve: a pipeline and its target.
+#[cfg(test)]
 pub struct FlareResolve {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
@@ -605,9 +616,12 @@ pub struct FlareResolve {
 }
 
 /// Bytes of the resolve's uniform block: a header and two vectors a flare.
+#[cfg(test)]
 const PARAMS_BYTES: u64 = 16 + (MAX_FLARES as u64) * 32;
 
+#[cfg(test)]
 impl FlareResolve {
+    #[cfg(test)]
     pub fn new(gpu: &Gpu) -> Result<Self, String> {
         with_error_scope(gpu, || {
             let device = &gpu.device;
@@ -687,6 +701,7 @@ impl FlareResolve {
     }
 
     /// A view of `depth`'s depth aspect, as the resolve binds it.
+    #[cfg(test)]
     pub fn depth_view(depth: &wgpu::Texture) -> wgpu::TextureView {
         depth.create_view(&wgpu::TextureViewDescriptor { aspect: wgpu::TextureAspect::DepthOnly, ..Default::default() })
     }
@@ -696,6 +711,7 @@ impl FlareResolve {
     /// share of taps on screen, passed taps, 1). Run it after the opaque
     /// depth is final; the flares' own pass then `textureLoad`s its texel
     /// in the same frame.
+    #[cfg(test)]
     pub fn encode(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, depth: &wgpu::TextureView, probes: &[FlareProbe]) {
         let count = probes.len().min(MAX_FLARES);
         let mut words: Vec<u32> = vec![0; (PARAMS_BYTES / 4) as usize];

@@ -235,7 +235,7 @@ fn dx9_names_no_game_of_its_own() {
 /// point without bones, stays put.
 #[test]
 fn a_rigid_transparent_part_sorts_where_its_node_poses_it() {
-    use crate::app::model_preview::dx9::draw::posed_sort_point;
+    use crate::app::model_preview::dx9::sort::posed_sort_point;
     let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
     let moved = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 2.0], [0.0, 0.0, 1.0, 0.0]];
     let bones: Vec<[f32; 4]> = identity.into_iter().chain(moved).collect();

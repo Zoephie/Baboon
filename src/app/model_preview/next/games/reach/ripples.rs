@@ -42,8 +42,8 @@
 //! [`RippleSource::close_to`]). Only the event's x and y place a ripple, so
 //! the surface height it finds does not show. Every design the scenario
 //! names is taken as active, as `rain_reach`'s occluders take them. The
-//! 300-tick window is counted at 30 ticks a second, Halo 3's clock
-//! (`water::game_ticks`). `ripple_add` draws the position's y offset before
+//! 300-tick window is counted at 60 ticks a second, Reach Sapien's
+//! `game_tick_rate()` as Halo 3's (`water::game_ticks`). `ripple_add` draws the position's y offset before
 //! its x; the ring here draws x first (the two are one distribution, and
 //! the game's local random is not seeded deterministically).
 //!

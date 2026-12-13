@@ -13,7 +13,7 @@ use crate::app::model_preview::materials::decode_image;
 use crate::app::model_preview::ce::blend::FramebufferBlend;
 use crate::app::model_preview::common::fields::argb;
 use crate::app::model_preview::common::math::{cross, dot, nonzero_unit};
-use crate::app::model_preview::common::sprites::AntennaQuad;
+use crate::app::model_preview::common::quads::AntennaQuad;
 use crate::core::shader_translate::SamplerKind;
 
 /// The paths of `object`'s widgets of `group`, in the order its `widgets`

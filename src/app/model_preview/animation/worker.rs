@@ -2,7 +2,7 @@
 
 use crate::app::Baboon;
 use crate::app::{
-    kits::KitStamp, model_preview::{renderer::MAX_PREVIEW_BONES, state::ModelPreviewState},
+    kits::KitStamp, model_preview::{common::model_glsl::MAX_PREVIEW_BONES, state::ModelPreviewState},
     shell::{WorkerMessage, spawn_worker}, editor::is_object_family_group,
 };
 use crate::app::model_preview::load::OwnClip;

@@ -36,38 +36,6 @@ impl<T> Tried<T> {
         }
     }
 
-    /// What was made, if it was.
-    pub(in crate::app::model_preview) fn made(&self) -> Option<&T> {
-        match self {
-            Self::Made(made) => Some(made),
-            _ => None,
-        }
-    }
-
-    /// Whether it was made.
-    pub(in crate::app::model_preview) fn is_made(&self) -> bool {
-        matches!(self, Self::Made(_))
-    }
-
-    /// What was made, taken out and leaving `Failed` until the caller puts
-    /// it back; `None`, and nothing changed, when nothing was made.
-    pub(in crate::app::model_preview) fn take_made(&mut self) -> Option<T> {
-        match std::mem::replace(self, Self::Failed(String::new())) {
-            Self::Made(made) => Some(made),
-            other => {
-                *self = other;
-                None
-            }
-        }
-    }
-
-    /// What was made, for deleting with the context it was made in.
-    pub(in crate::app::model_preview) fn into_made(self) -> Option<T> {
-        match self {
-            Self::Made(made) => Some(made),
-            _ => None,
-        }
-    }
 }
 
 #[cfg(test)]

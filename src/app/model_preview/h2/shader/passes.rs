@@ -505,10 +505,15 @@ pub(super) fn read_pass(
             } else {
                 resolve_parameter(levels, &parameter, Some(ParameterKind::Bitmap))
             };
+            let address = texture.descend("address state[0]").and_then(|state| {
+                let mode = |name: &str| state.read_enum_option(name).as_deref().and_then(crate::app::model_preview::dx9::passes::Dx9Address::from_name);
+                Some([mode("U address mode")?, mode("V address mode")?, mode("W address mode")?])
+            });
             Dx9PassTexture {
                 parameter,
                 mode: texture.read_enum_option("mode").unwrap_or_default(),
                 value,
+                address,
             }
         })
         .collect();

@@ -1,10 +1,11 @@
 //! A flare's parameters for a frame: its view, occlusion and reflections.
 
 use super::read::{
-    FEWEST_SAMPLES, H4FlareAt, H4FlareDraw, H4FlareView, H4OcclusionPatch, H4OcclusionRule,
-    H4Reflection, H4ReflectionColor, H4ReflectionDraw, MINIMUM_VISIBLE, OCCLUSION_PIXELS,
-    SMALLEST,
+    H4FlareAt, H4FlareDraw, H4FlareView, H4OcclusionPatch, H4OcclusionRule, H4Reflection,
+    H4ReflectionColor, H4ReflectionDraw, OCCLUSION_PIXELS, SMALLEST,
 };
+#[cfg(test)]
+use super::read::{FEWEST_SAMPLES, MINIMUM_VISIBLE};
 use crate::app::model_preview::common::flares::corona_rotation;
 use super::{
     FunctionValues, OcclusionOffset, dot, object_value, posed_on, unit_unless_under_micro,
@@ -315,6 +316,7 @@ impl H4FlareAt {
 
     /// `lens_flares_render`' share of the patch seen, from the samples that
     /// passed; 1 for a flare that tests nothing.
+    #[cfg(test)]
     pub(crate) fn visibility(&self, passed: Option<(f32, f32)>) -> f32 {
         if self.flare.flags.no_occlusion_test {
             return 1.0;
@@ -332,6 +334,7 @@ impl H4FlareAt {
 
     /// `lens_flare_render_internal`'s reflections at `visibility`, none below
     /// the least visible share.
+    #[cfg(test)]
     pub(crate) fn draws(
         &self,
         values: Option<&FunctionValues>,
@@ -422,7 +425,6 @@ impl H4FlareAt {
     }
 
     /// The rule OF-H4's GPU resolve follows for this flare.
-    #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
     pub(crate) fn occlusion_rule(&self) -> H4OcclusionRule {
         let flags = self.flare.flags;
         H4OcclusionRule {
@@ -432,13 +434,11 @@ impl H4FlareAt {
         }
     }
 
-    #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
     pub(crate) fn reflection_count(&self) -> usize {
         self.flare.reflections.len()
     }
 
     /// Reflection `reflection`'s image, by `images` place.
-    #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
     pub(crate) fn reflection_image(&self, reflection: usize) -> Option<usize> {
         self.flare
             .reflections
@@ -449,7 +449,6 @@ impl H4FlareAt {
     /// `lens_flare_render_internal`'s reflections at opacity 1, each by its
     /// place (OF-H4: the GPU applies the opacity chain; `object_flares::occluded`
     /// is its CPU twin, gated against `draws`).
-    #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
     pub(crate) fn reflection_draws(
         &self,
         values: Option<&FunctionValues>,

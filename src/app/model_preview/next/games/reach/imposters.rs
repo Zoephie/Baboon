@@ -27,10 +27,18 @@
 //! The game feeds `(UHenDN3 position, ARGB dword)` (`build_group_buffers` X
 //! `0x833BDF90`) under the group's compression. Here the position is the
 //! build's world position as four floats (w 1) with the compression the
-//! identity (`Position_Compression_Scale` 1, `_Offset` 0), and the dword as
-//! four bytes R, G, B, A, so `COLOR0` reads as D3DCOLOR does (the exponent,
-//! or the card's HDR scale, in `.a`; the card's tile in `.z`, the dword's
-//! low byte). Strips become triangle lists with their windings
+//! identity (`Position_Compression_Scale` 1, `_Offset` 0), and the dword in
+//! its memory order (little-endian: B, G, R, A of the ARGB reading), as the
+//! MCC builds copy it (`*(u32*)(vertex + 12) = color`: Reach M
+//! `0x14028A6A0`, Halo 4 M `0x14039D2E0`) and `COLOR0` reads it as
+//! `R8G8B8A8_UNORM`: `.x` the dword's low byte, `.z` its bits 16–23, `.w`
+//! the exponent (or the card's HDR scale). The cards settle the order: in
+//! every kit (Reach, Halo 4, H2AMP) a card's vertices hold small tile
+//! indices in bits 16–23 (0x00, 0x01, 0x10, 0x11, 0x20…: `.z` in the
+//! shader, 16 to a row) and its texcoord in the low byte and bits 8–15
+//! (`.xy`), together a compact patch of the atlas. Read as D3DCOLOR (`.z`
+//! the low byte) the tile jumped across each card, drawing foliage as
+//! striped slats, and the polygons' red and blue crossed (blue rocks). Strips become triangle lists with their windings
 //! (`strip_to_list`).
 //!
 //! # Which imposters a view draws
@@ -70,7 +78,7 @@ use blam_sim::structures::structure_instance_imposters_reach::{
 
 use super::level_frame::{NORMAL_TARGET, ReachSlot, reach_stencil_mode};
 use super::shaders::{ReachExplicit, ReachShaders};
-use crate::app::model_preview::gen3::pipeline::stops_exposure;
+use crate::app::model_preview::gen3::exposure::stops_exposure;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
@@ -137,10 +145,10 @@ pub fn imposter_layout() -> VertexLayout {
     }
 }
 
-/// An ARGB dword as the bytes `Unorm8x4` reads as D3DCOLOR's `.rgba`.
+/// The colour dword as the vertex buffer holds it (module doc): its
+/// little-endian bytes, which `Unorm8x4` reads as `R8G8B8A8_UNORM` does.
 pub fn argb_bytes(color: u32) -> [u8; 4] {
-    let [a, r, g, b] = color.to_be_bytes();
-    [r, g, b, a]
+    color.to_le_bytes()
 }
 
 /// `vertices` in the imposter layout.
@@ -157,6 +165,7 @@ pub fn imposter_vertices(vertices: &[ImposterVertex]) -> Vec<u8> {
 
 /// The polygon's colour as the vertex stage makes it: `rgb · 2^(a · 63.75 −
 /// 31.75)` (the gate's reading of a dword).
+#[cfg(test)]
 pub fn polygon_colour(color: u32) -> [f32; 3] {
     let [r, g, b, a] = argb_bytes(color).map(|x| f32::from(x) / 255.0);
     let scale = (a * 63.75 - 31.75).exp2();
@@ -184,6 +193,7 @@ pub fn imposter_state() -> PassState {
 /// The imposter stage from `view` over `visible` (scene instance, fade):
 /// onto the accumulation and the normal with the depth, at the reference
 /// of an instance faded out (level 0: drawn everywhere).
+#[cfg(test)]
 pub fn imposter_stage(view: &View, visible: Vec<(u32, f32)>) -> StageDesc {
     imposter_stage_at(view, visible, IMPOSTER_STENCIL_REFERENCE)
 }
@@ -612,6 +622,7 @@ impl ReachImposters {
     /// decorators), one per stipple level of the instances' bytes (mode 20
     /// at `fade_value(byte, 160)`), levels ascending; none when no imposter
     /// shows.
+    #[cfg(test)]
     pub fn stages(&self, view: &View) -> Vec<(ReachSlot, StageDesc)> {
         self.stages_in(view, None)
     }
@@ -677,7 +688,7 @@ pub fn reach_imposters_layer(scene: &mut Scene, found: &LevelInstanceImposters, 
         if card && atlas_path.is_none() {
             return Err("a card in a BSP whose imposter tag names no atlas".to_owned());
         }
-        let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
+        let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] };
         let atlas = atlas_path.filter(|_| card).map(|path| BitmapSource { source: source.clone(), path, image: 0, kind: InterfaceTextureKind::D2 }.texture(sampler));
         let id = MaterialId(scene.materials.len() as u32);
         scene.materials.push(MaterialEntry {
@@ -717,25 +728,61 @@ mod tests {
         assert_eq!(f32::from_bits(imposters.stops.load(Ordering::Relaxed)), 1.5);
     }
 
-    /// The dword's bytes in D3DCOLOR order and the polygon's colour: 0x77F46740
-    /// is exponent 0x77 (2^−2) over (0xF4, 0x67, 0x40); read in memory order
-    /// (the control) the blue byte would lead. The layout covers the stride.
+    /// The dword's bytes in memory order and the polygon's colour: 0x77F46740
+    /// is exponent 0x77 (2^−2) over (0x40, 0x67, 0xF4) as `.rgb`. Two kit
+    /// cards (Reach `20_sword_slayer` imposter 251, H2AMP `ca_sanctuary_bsp01`
+    /// imposter 212; their first 16 vertices) each stay within half of a
+    /// 256 px block (`.xy` + the tile `.z`, 16 to a row, in block units)
+    /// read so; the control: read as D3DCOLOR (`.z` the low byte) the same
+    /// cards sweep many blocks, the striped slats.
     #[test]
-    fn the_colour_reads_as_d3dcolor() {
-        assert_eq!(argb_bytes(0x77F4_6740), [0xF4, 0x67, 0x40, 0x77]);
-        assert_ne!(argb_bytes(0x77F4_6740), 0x77F4_6740u32.to_le_bytes());
+    fn the_colour_reads_in_memory_order() {
+        assert_eq!(argb_bytes(0x77F4_6740), [0x40, 0x67, 0xF4, 0x77]);
         let [r, g, b] = polygon_colour(0x77F4_6740);
         let scale = (f32::from(0x77u8) / 255.0 * 63.75 - 31.75).exp2();
         assert!((scale - 0.25).abs() < 1e-3, "{scale}");
-        assert!((r - 0xF4 as f32 / 255.0 * scale).abs() < 1e-6 && g < r && b < g);
+        assert!((b - 0xF4 as f32 / 255.0 * scale).abs() < 1e-6 && r < g && g < b);
         // Exponent byte 0 (the rainbow box): black.
         assert!(polygon_colour(0x0080_8080).iter().all(|c| *c < 1e-9));
+        let reach: [u32; 16] = [
+            0x70CAE6F5, 0x1600807C, 0x1600467C, 0x16008080, 0x16004680, 0x16004400, 0x16004100, 0x1600447A, 0x1600417A, 0x16008000, 0x16004600, 0x1600807A, 0x1600467A,
+            0x16003F7C, 0x1600057C, 0x16003F80,
+        ];
+        let h2amp: [u32; 16] = [
+            0x16449EDD, 0x1320006F, 0x1310D46F, 0x13200080, 0x1310D480, 0x1310D200, 0x1310C100, 0x1310D26D, 0x1310C16D, 0x13200000, 0x1310D400, 0x1320006D, 0x1310D46D,
+            0x1310BF6F, 0x1310936F, 0x1310BF80,
+        ];
+        // The card's texcoord span in 256 px blocks, as the card stage
+        // reads `bytes` (the first vertex of each list is the strip's lead,
+        // left out).
+        let span = |card: &[u32], read: &dyn Fn(u32) -> [u8; 4]| {
+            let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+            for &c in &card[1..] {
+                let [x, y, z, _] = read(c);
+                let uv = [f32::from(x) / 255.0 + f32::from(z % 16), f32::from(y) / 255.0 + f32::from(z / 16)];
+                for k in 0..2 {
+                    lo[k] = lo[k].min(uv[k]);
+                    hi[k] = hi[k].max(uv[k]);
+                }
+            }
+            (hi[0] - lo[0]).max(hi[1] - lo[1])
+        };
+        let d3dcolor = |c: u32| {
+            let [a, r, g, b] = c.to_be_bytes();
+            [r, g, b, a]
+        };
+        for (name, card) in [("reach", &reach[..]), ("h2amp", &h2amp[..])] {
+            let read = span(card, &argb_bytes);
+            let control = span(card, &d3dcolor);
+            assert!(read <= 0.55, "{name}: the card spans {read} blocks read in memory order");
+            assert!(control > 1.0, "{name}: read as D3DCOLOR the card spans only {control} blocks");
+        }
         let layout = try_imposter_layout().expect("both semantics have locations");
         assert_eq!(layout.attributes.len(), 2);
         let bytes = imposter_vertices(&[ImposterVertex { position: [1.0, 2.0, 3.0], color: 0x7F01_0203 }]);
         assert_eq!(bytes.len(), IMPOSTER_STRIDE as usize);
         assert_eq!(f32::from_le_bytes(bytes[12..16].try_into().unwrap()), 1.0);
-        assert_eq!(&bytes[16..20], &[1, 2, 3, 0x7F]);
+        assert_eq!(&bytes[16..20], &[3, 2, 1, 0x7F]);
     }
 
     /// The state: mode 20 (the inverted stipple) at 0xA0 | level, both

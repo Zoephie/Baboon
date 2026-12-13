@@ -70,19 +70,6 @@ pub(crate) struct Gen3ScreenSettings {
     suck_toward: [f32; 3],
 }
 
-#[cfg(test)]
-impl Gen3ScreenSettings {
-    /// The defaults, with VISR at `vision` and the view seeming to move by
-    /// `suck_toward`.
-    pub(crate) fn seeing(vision: f32, suck_toward: [f32; 3]) -> Self {
-        Self {
-            vision,
-            suck_toward,
-            ..Self::default()
-        }
-    }
-}
-
 impl Default for Gen3ScreenSettings {
     /// `set_defaults`.
     fn default() -> Self {
@@ -158,6 +145,7 @@ impl Gen3ScreenSettings {
         }
     }
 
+    /// ODST's vision mode, which draws VISR above 0.
     pub(crate) fn vision(&self) -> f32 {
         self.vision
     }
@@ -689,6 +677,10 @@ pub(crate) struct Gen3ScreenEffectAt {
     scale_by: String,
     times: Arc<EffectTimes>,
     event: usize,
+    /// Its effect's `do not re-use parts when looping`: every pass of its
+    /// event makes another screen effect, which lives out its own lifetime
+    /// beside the next ([`Self::instance_ages`]).
+    remade: bool,
     definitions: Arc<Vec<Gen3ScreenDefinition>>,
 }
 
@@ -739,6 +731,28 @@ impl Gen3ScreenEffectAt {
             scale_by: String::new(),
             times: Arc::new(EffectTimes::of_events(&[([0.0; 2], [1000.0; 2])], reader.rules().gen3.screen_effect_terms)),
             event: 0,
+            remade: false,
+            definitions: Arc::new(definitions),
+        })
+    }
+
+    /// The definitions of the `area_screen_effect` at `path` that pull the
+    /// view with the motion suck, placed as [`Self::blurring_at`] places
+    /// its blurring ones.
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn sucking_at(reader: &TagReader, path: &str, position: [f32; 3]) -> Option<Self> {
+        let tag = reader.load(path, "area_screen_effect", *b"sefc").ok()?;
+        let mut definitions = read_definitions(reader, tag.root());
+        definitions.retain(|definition| definition.settings.suck != 0.0);
+        (!definitions.is_empty()).then(|| Self {
+            object: 0,
+            node: 0,
+            position,
+            follow: PartFollow::Turned,
+            scale_by: String::new(),
+            times: Arc::new(EffectTimes::of_events(&[([0.0; 2], [1000.0; 2])], reader.rules().gen3.screen_effect_terms)),
+            event: 0,
+            remade: false,
             definitions: Arc::new(definitions),
         })
     }
@@ -767,6 +781,61 @@ impl Gen3ScreenEffectAt {
     #[cfg(test)]
     pub(crate) fn reach(&self) -> f32 {
         self.definitions.iter().map(|definition| definition.radius).fold(0.0, f32::max)
+    }
+
+    /// Its event's age at `time` from an onset of 0 (`since_begun`), each
+    /// definition's delay and lifetime, and whether each is active then:
+    /// for a test to say why a screen effect shows nothing.
+    #[cfg(test)]
+    pub(crate) fn timing_at(&self, time: f32) -> (Vec<f32>, Vec<(f32, f32, bool)>) {
+        let ages = self.instance_ages(time);
+        let definitions = self.definitions.iter().map(|definition| (definition.delay, definition.lifetime, ages.iter().any(|&age| definition.active(age)))).collect();
+        (ages, definitions)
+    }
+
+    /// The ages at `time` of the screen effects its event has made that may
+    /// still be alive, newest first. `event_generate_parts` makes the screen
+    /// effect only while the event is not `_event_running_already` (Ares
+    /// `effects.cpp:6453`), a bit `effect_start_event` sets after the first
+    /// pass unless the effect has `do not re-use parts when looping`
+    /// (`effects.cpp:5542`) and `effect_set_event` clears only when the event
+    /// moves to another block index ([`EffectTimes::loops_back_to_itself`]).
+    /// Each made one then lives its own `lifetime` (`screen_effect_new`), so
+    /// a remade one overlaps the next pass's while its lifetime is the longer.
+    fn instance_ages(&self, time: f32) -> Vec<f32> {
+        let Some(newest) = self.times.since_begun(self.event, time) else {
+            return Vec::new();
+        };
+        if !self.remade && self.times.loops_back_to_itself(self.event) {
+            // Made once, on the first pass: its age since then.
+            let first = self
+                .times
+                .first_begins(self.event)
+                .and_then(|at| self.times.since_begun(self.event, at).map(|into| at - into));
+            return vec![first.map_or(newest, |begun| time - begun)];
+        }
+        // Remade every pass: the newest, then each earlier pass's while one
+        // of its definitions could still be alive (a lifetime of 0 lasts as
+        // long as its event, the newest alone).
+        let longest = self.definitions.iter().map(|definition| definition.delay + definition.lifetime).fold(0.0, f32::max);
+        let lasting = self.definitions.iter().any(|definition| definition.lifetime <= 0.0);
+        let mut ages = vec![newest];
+        if lasting {
+            return ages;
+        }
+        let mut begun = time - newest;
+        for _ in 0..64 {
+            // Just before that pass began, the one before it was under way.
+            let before = begun - 1.0e-3;
+            let Some(into) = self.times.since_begun(self.event, before) else { break };
+            let earlier = before - into;
+            if earlier >= begun || time - earlier > longest {
+                break;
+            }
+            ages.push(time - earlier);
+            begun = earlier;
+        }
+        ages
     }
 
     /// The object functions its object falloffs read.
@@ -806,6 +875,9 @@ pub(in crate::app::model_preview) fn read_h3_screen_effects(
         if definitions.is_empty() {
             return;
         }
+        let remade = reader
+            .load(&part.effect.path, "effect", *b"effe")
+            .is_ok_and(|effect| has_flag_labelled(effect.root(), "flags", &["do not re-use parts when looping"]));
         // Placed as every other part is: `never attached to object` lets go
         // of the node, and the part's own offset moves it.
         let (offset, yaw, pitch) = read_part_placement(part.part);
@@ -821,6 +893,7 @@ pub(in crate::app::model_preview) fn read_h3_screen_effects(
                 scale_by: part.effect.scale_by.clone(),
                 times: Arc::clone(&part.times),
                 event: part.event,
+                remade,
                 definitions: Arc::clone(&definitions),
             });
         }
@@ -892,14 +965,15 @@ pub(crate) fn gen3_screen_settings<'a>(
                 .and_then(|values| values.get(&effect.scale_by))
                 .is_some_and(|value| *value > 0.0);
         let onset = onsets.of(effect.object, &effect.scale_by, scope, time);
-        // It outlives its event: nothing ends it but its own lifetime.
-        let Some(age) = effect
-            .times
-            .since_begun(effect.event, time - onset)
-            .filter(|_| on)
-        else {
+        if !on {
             continue;
-        };
+        }
+        // It outlives its event: nothing ends it but its own lifetime, and
+        // each screen effect the event made counts ([`Gen3ScreenEffectAt::instance_ages`]).
+        let ages = effect.instance_ages(time - onset);
+        if ages.is_empty() {
+            continue;
+        }
         let place = effect.follow.place(effect.node, effect.position, bones);
         let to_effect: [f32; 3] = std::array::from_fn(|axis| place[axis] - view.eye[axis]);
         let distance = (0..3)
@@ -910,7 +984,7 @@ pub(crate) fn gen3_screen_settings<'a>(
             .map(|axis| to_effect[axis] * view.forward[axis])
             .sum::<f32>();
         let angle = (along / distance.max(f32::EPSILON)).clamp(-1.0, 1.0).acos();
-        for definition in effect.definitions.iter() {
+        for (definition, &age) in effect.definitions.iter().flat_map(|definition| ages.iter().map(move |age| (definition, age))) {
             if definition.active(age) {
                 let falloff = definition.falloff(distance, angle, age, scope);
                 if falloff > 0.0 {
@@ -996,6 +1070,34 @@ mod tests {
             predates_object_falloff: false,
             shader: None,
         }
+    }
+
+    /// dlc_invasion's cave tint: a 1 s event looping on itself under `do not
+    /// re-use parts when looping` makes a screen effect of 1.1 s lifetime
+    /// (Reach: strict on its delay) every pass. At 2 s the pass's new one is
+    /// at age 0, not yet showing, and the one made at 1 s, age 1, still is.
+    /// Control: an effect that reuses its parts made it once, on the first
+    /// pass, and at 2 s it is over (age 2).
+    #[test]
+    fn each_pass_remakes_a_screen_effect_that_outlives_the_pass() {
+        let at = |remade: bool| Gen3ScreenEffectAt {
+            object: 0,
+            node: 0,
+            position: [0.0; 3],
+            follow: PartFollow::Turned,
+            scale_by: String::new(),
+            times: Arc::new(EffectTimes::of_events(&[([0.0; 2], [1.0; 2])], true)),
+            event: 0,
+            remade,
+            definitions: Arc::new(vec![Gen3ScreenDefinition { strict_delay: true, ..timed(0.0, 1.1) }]),
+        };
+        let ages = at(true).instance_ages(2.0);
+        assert!(ages.len() == 2 && ages[0].abs() < 1e-3 && (ages[1] - 1.0).abs() < 1e-3, "{ages:?}");
+        let (_, active) = at(true).timing_at(2.0);
+        assert!(active[0].2, "the pass before's is still showing");
+        let once = at(false).instance_ages(2.0);
+        assert!(once.len() == 1 && (once[0] - 2.0).abs() < 1e-3, "control: made once: {once:?}");
+        assert!(!at(false).timing_at(2.0).1[0].2, "control: made once, over at 2 s");
     }
 
     #[test]
@@ -1249,7 +1351,7 @@ mod tests {
             )
             .is_empty()
         );
-        let (image, ..) = crate::app::model_preview::reach::composite::read_reach_screen_noise(
+        let (image, ..) = crate::app::model_preview::reach::screen_noise::read_reach_screen_noise(
             &crate::app::model_preview::load::TagReader::new(&source),
         )
         .expect("monochrome_random");
@@ -1401,6 +1503,7 @@ mod tests {
             scale_by: String::new(),
             times: Arc::new(EffectTimes::of_events(&[([0.0; 2], [10.0; 2])], true)),
             event: 0,
+            remade: false,
             definitions: Arc::clone(&definitions),
         };
         let mut preview = RenderModelPreview::default();

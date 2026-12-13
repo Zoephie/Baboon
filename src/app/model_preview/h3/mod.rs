@@ -5,20 +5,14 @@
 //! shares with Reach and Halo 4 is in `gen3`.
 
 pub(in crate::app::model_preview) mod attached;
-pub(in crate::app::model_preview) mod bloom;
 pub(in crate::app::model_preview) mod cloth;
-pub(in crate::app::model_preview) mod composite;
 mod features;
 pub(crate) mod leaves;
-mod light_pass;
 pub(crate) mod lights;
 pub(in crate::app::model_preview) mod object;
-pub(in crate::app::model_preview) mod render;
 pub(in crate::app::model_preview) mod rules;
 pub(in crate::app::model_preview) mod shadow;
-pub(in crate::app::model_preview) mod slot;
 pub(crate) mod vision;
-mod vision_pass;
 
 /// What only a Halo 3 or ODST object brings to its preview: its lights,
 /// shield override, leaves, VISR and motion blur.

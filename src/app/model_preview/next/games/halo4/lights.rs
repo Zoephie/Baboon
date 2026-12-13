@@ -120,6 +120,7 @@ pub fn dynamic_lit_light(light: &Halo4DynamicLight) -> Option<H4LitLight> {
 
 /// The technique a Dynamic light draws with when it has no shadow map:
 /// [`shadowed_technique`] without one.
+#[cfg(test)]
 pub fn drawn_technique(light: &Halo4DynamicLight, gobo: bool) -> usize {
     shadowed_technique(light, gobo, false)
 }
@@ -179,7 +180,11 @@ pub struct H4Gobo {
     pub texture: MaterialTexture,
     pub rows: [[f32; 4]; 3],
     /// The spot's place and axis (where a camera frames it).
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub position: [f32; 3],
+    #[allow(dead_code)]
     pub forward: [f32; 3],
     /// On by default. Off, the gobo binds white: the light then draws as it
     /// would without one (`gobo.rgb` = 1), the gates' "without" picture.
@@ -202,7 +207,7 @@ impl H4Gobo {
             Halo4GoboTile::Repeat => wgpu::AddressMode::Repeat,
             Halo4GoboTile::Mirror => wgpu::AddressMode::MirrorRepeat,
         };
-        let sampler = SamplerState { address: [address; 3], filter: Filter::Trilinear, anisotropy: 1, border: None };
+        let sampler = SamplerState { address: [address; 3], filter: Filter::Trilinear, anisotropy: 1, border: None, lod: [None; 2] };
         let bitmap = BitmapSource { source: source.clone(), path: gobo.path.clone(), image: 0, kind: crate::core::shader_interface::TextureKind::D2 };
         Some(H4Gobo {
             texture: H4Bitmap(bitmap).texture(sampler),
@@ -218,6 +223,7 @@ impl H4Gobo {
 /// `origin`, for the level picture's turned rows (see the module doc).
 /// `view_projection` is the level view's (columns, as
 /// `View::view_projection` gives them).
+#[cfg(test)]
 pub fn wgpu_pixel_to_relative_world(view_projection: &[[f32; 4]; 4], size: [u32; 2], origin: [f32; 3]) -> Option<Rows<4>> {
     pixel_to_relative_world(view_projection, size, origin, true)
 }

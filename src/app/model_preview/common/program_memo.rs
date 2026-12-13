@@ -57,8 +57,7 @@ struct Memo {
     /// Translated stages by program key and options, the same window.
     translations: HashMap<String, Result<Translated, Arc<str>>>,
     translation_order: VecDeque<String>,
-    /// Whether materials learn their values and textures from the wgpu
-    /// translation alone, with no OpenGL text ([`reflection_only`]).
+    /// Whether materials bind untranslated ([`reflection_only`]).
     reflection_only: bool,
     /// Include files split into lines, by their text.
     lines: HashMap<Arc<str>, Arc<Lines>>,
@@ -105,8 +104,8 @@ pub(in crate::app::model_preview) fn install<R>(memo: Option<LoadMemo>, f: impl 
 }
 
 /// Whether the installed memo's load wants reflection only (LOAD-PERF E):
-/// a material's passes translated for wgpu and kept as their uniforms and
-/// textures, with no OpenGL text. False outside a level load.
+/// a level load's materials bind every declared parameter, untranslated
+/// (LOAD-PERF E3). False outside a level load.
 pub(in crate::app::model_preview) fn reflection_only() -> bool {
     current().is_some_and(|memo| memo.lock().reflection_only)
 }
@@ -299,9 +298,9 @@ mod tests {
     }
 
     /// LOAD-PERF E: in a reflecting load, a Halo 3 material's pass is its
-    /// reflection alone (no text) with the uniforms and textures the
-    /// OpenGL pass has; control: a load that does not reflect keeps the
-    /// OpenGL text.
+    /// reflection alone (no text), with the uniforms and textures the same
+    /// pass has outside one; and a pass samples something (the control:
+    /// equal empty lists would agree too).
     #[test]
     fn a_reflecting_load_keeps_the_reflection_alone() {
         use crate::app::model_preview::gen3::shaders::{Gen3Sources, read_h3_definition};
@@ -322,14 +321,12 @@ mod tests {
         templates.sort();
         let options: Vec<usize> = templates[0].split('_').filter_map(|digit| digit.parse().ok()).collect();
         for entry in ["albedo", "static_sh"] {
-            let gl = Gen3Sources::new(&source).pass(&definition, &options, entry, false).expect(entry);
+            let outside = Gen3Sources::new(&source).pass(&definition, &options, entry, false).expect(entry);
             let (reflected, _) = with_level_memo(true, || Gen3Sources::new(&source).pass(&definition, &options, entry, false).expect(entry));
             assert!(reflected.vertex.is_empty() && reflected.pixel.is_empty(), "{entry}: a reflection has no text");
-            assert_eq!(reflected.uniforms, gl.uniforms, "{entry}");
-            assert_eq!(reflected.textures, gl.textures, "{entry}");
-            assert!(!gl.textures.is_empty(), "{entry}: the pass samples something");
-            let (plain, _) = with_level_memo(false, || Gen3Sources::new(&source).pass(&definition, &options, entry, false).expect(entry));
-            assert_eq!(plain.pixel, gl.pixel, "control: {entry} keeps its text");
+            assert_eq!(reflected.uniforms, outside.uniforms, "{entry}");
+            assert_eq!(reflected.textures, outside.textures, "{entry}");
+            assert!(!outside.textures.is_empty(), "{entry}: the pass samples something");
         }
     }
 
@@ -382,7 +379,7 @@ mod tests {
                 continue;
             };
             compared += 1;
-            assert!(!old.lit.pixel.is_empty() && new.lit.pixel.is_empty(), "{path}: translated, then not");
+            assert!(old.lit.pixel.is_empty() && new.lit.pixel.is_empty(), "{path}: no text either way");
             for texture in &old.textures {
                 let found = new.textures.iter().find(|t| t.uniform == texture.uniform).unwrap_or_else(|| panic!("{path}: {} unbound", texture.uniform));
                 use crate::app::model_preview::common::image::Image;

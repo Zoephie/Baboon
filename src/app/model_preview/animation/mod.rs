@@ -17,10 +17,8 @@ pub(crate) use playback::*;
 mod skinning;
 pub(in crate::app::model_preview) use skinning::*;
 mod decode;
-#[cfg(feature = "wgpu-preview")]
 pub(in crate::app::model_preview) use decode::{RestOverlay, decode_held_animation, decode_overlays_at_rest};
 mod graph;
-#[cfg(feature = "wgpu-preview")]
 pub(in crate::app::model_preview) use graph::list_model_animations;
 #[cfg(test)]
 mod tests;

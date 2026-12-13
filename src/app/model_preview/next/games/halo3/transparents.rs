@@ -43,7 +43,7 @@ use std::sync::{Arc, Mutex};
 
 use blam_tags::TagStruct;
 
-use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
+use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::TextureKey;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
@@ -55,7 +55,9 @@ use crate::app::model_preview::next::scene::{
     DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc,
     MeshEntry, MeshId, MeshPart, PartKind, PassRef, PickId, Scene, SortPoint, VertexKind, VertexLayout,
 };
-use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageDesc, StageKind, TargetRef, TargetSet};
+use crate::app::model_preview::next::stages::desc::{StageDesc, TargetRef, TargetSet};
+#[cfg(test)]
+use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageKind};
 use crate::core::hlsl::emit::Stage;
 use super::level_frame::{BlockValue, Halo3LevelState, Halo3ViewGlobals, halo3_global, write_block};
 use super::shaders::{Halo3Explicit, Halo3Shaders, Halo3Vertex};
@@ -99,6 +101,9 @@ pub enum FrameSlot {
     /// After the opaque world: the scene copy, then water.
     Water,
     /// The sorted transparents.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     Transparents,
 }
 
@@ -228,13 +233,13 @@ impl LayerMaterial {
         self.entries.iter().find(|(known, _)| *known == entry).map(|(_, state)| state)
     }
 
-    /// The blend constant draws of `entry` use (see the field).
-    pub fn blend_constant(&self, entry: EntryName) -> Option<[f64; 4]> {
-        self.state(entry).and(self.blend_constant)
-    }
 }
 
 impl MaterialPasses for LayerMaterial {
+    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+        self.inner.lod_biases()
+    }
+
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         let state = self.state(entry)?.clone();
         let pass = self.inner.pass(self.inner_entry, vertex)?;
@@ -365,14 +370,6 @@ impl ExplicitMaterial {
         }
     }
 
-    /// The pass's stages into `cache` (the executor also registers them on
-    /// first need through [`MaterialPasses::stage`]).
-    pub fn register(&self, cache: &mut ShaderCache) {
-        for stage in &self.stages {
-            cache.register(stage.clone());
-        }
-    }
-
     /// The names of the textures the pass binds, in binding order.
     pub fn texture_names(&self) -> Vec<String> {
         self.pass.interface.as_deref().map(|i| i.textures.iter().map(|t| t.name.clone()).collect()).unwrap_or_default()
@@ -498,6 +495,7 @@ pub const TRANSPARENT_ENTRY: EntryName = EntryName("halo3_transparent");
 /// drawn with `entry` into the lit targets, far to near within each sort
 /// layer. Blend, depth and cull are each material's own (the render
 /// method's blend mode, 1-h3 §2.4 "Blend").
+#[cfg(test)]
 pub fn transparents_stage(targets: &LayerTargets, entry: EntryName) -> LayerStage {
     LayerStage {
         slot: FrameSlot::Transparents,
@@ -525,6 +523,7 @@ pub fn transparents_stage(targets: &LayerTargets, entry: EntryName) -> LayerStag
 
 /// Transparent parts in a scene, and those with a sorting position.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg(test)]
 pub struct TransparentCount {
     pub parts: usize,
     pub with_sort_point: usize,
@@ -532,6 +531,7 @@ pub struct TransparentCount {
 
 /// How many structure and instance parts the transparents stage draws, and
 /// how many sort from their own `part sorting position`.
+#[cfg(test)]
 pub fn structure_transparents(scene: &Scene) -> TransparentCount {
     let mut count = TransparentCount::default();
     let structure = DrawableTags::STRUCTURE.union(DrawableTags::INSTANCE);
@@ -667,8 +667,8 @@ impl PatchyFogWeighted {
 }
 
 /// `c_patchy_fog`'s state for one view (D.5.3). The camera is still between
-/// frames in the preview but for the user's moves, which `advance` takes as
-/// the eye's movement.
+/// frames in the preview but for the user's moves and turns, which
+/// `advance` takes as the engine's `get_relative_movement` does.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PatchyFogState {
     pub distance_to_first_sheet: f32,
@@ -676,12 +676,14 @@ pub struct PatchyFogState {
     pub roll: f32,
     pub lateral: [f32; 100],
     pub vertical: [f32; 100],
-    last_eye: Option<[f32; 3]>,
+    /// The last frame's eye, forward and up (`m_last_eye_position`,
+    /// `m_last_forward`, `m_last_up`); `None` before the first frame.
+    last: Option<([f32; 3], [f32; 3], [f32; 3])>,
 }
 
 impl Default for PatchyFogState {
     fn default() -> Self {
-        Self { distance_to_first_sheet: 0.0, starting_sheet: 0, roll: 0.0, lateral: [0.0; 100], vertical: [0.0; 100], last_eye: None }
+        Self { distance_to_first_sheet: 0.0, starting_sheet: 0, roll: 0.0, lateral: [0.0; 100], vertical: [0.0; 100], last: None }
     }
 }
 
@@ -689,26 +691,62 @@ impl Default for PatchyFogState {
 /// (`camera::free`), the engine's `near_z`.
 pub const PATCHY_FOG_NEAR: f32 = crate::app::model_preview::next::camera::free::FREE_CAMERA_NEAR;
 
+/// Halo 3's `quaternion_to_euler_angles` (Ares `math/real_math.cpp`, MCC
+/// `0x18018B1C0`) of `(i, j, k, w)`: `[yaw, pitch, roll]` in its own order,
+/// `pitch` the turn about forward and `roll` the turn up or down (Halo 4
+/// names them the other way round, `sky_atm::patchy_fog_halo4`).
+pub fn halo3_quaternion_to_euler(q: [f32; 4]) -> [f32; 3] {
+    let [x, y, z, w] = q;
+    let (xx, yy, zz, ww) = (x * x, y * y, z * z, w * w);
+    let yaw = (2.0 * (x * y + z * w)).atan2(xx - yy - zz + ww);
+    let pitch = (2.0 * (z * y + x * w)).atan2(-xx - yy + zz + ww);
+    let numerator = -2.0 * (z * x - y * w);
+    let denominator = xx + yy + zz + ww;
+    let roll = if denominator != 0.0 { (numerator / denominator).clamp(-1.0, 1.0).asin() } else { 0.0 };
+    [yaw, pitch, roll]
+}
+
+/// `c_patchy_fog::get_relative_movement` (Ares `render_patchy_fog.cpp`,
+/// MCC `0x1806B31B0`) then `find_euler_angles` (`0x1806B34E0`): the turn
+/// from the last basis (`forward`, `up`) to this one, in the last basis, as
+/// [`halo3_quaternion_to_euler`]'s angles.
+pub fn halo3_relative_turn(last_forward: [f32; 3], last_up: [f32; 3], forward: [f32; 3], up: [f32; 3]) -> [f32; 3] {
+    let last_left = cross(last_up, last_forward);
+    let relative = |v: [f32; 3]| [dot(last_forward, v), dot(last_left, v), dot(last_up, v)];
+    let (f, u) = (relative(forward), relative(up));
+    let left = cross(u, f);
+    let q = blam_sim::sky_atm::patchy_fog_halo4::matrix3x3_rotation_to_quaternion([f, left, u]);
+    halo3_quaternion_to_euler(q)
+}
+
 impl PatchyFogState {
-    /// One frame of `dt` seconds (D.5.3): the eye's movement less the wind's
-    /// drift, split along the view; the first sheet moves by the forward
-    /// part and is kept within one sheet spacing of the near plane, whole
-    /// sheets stepping the attribute index (mod 100); each sheet's noise
-    /// offset moves by the sideways and upward parts over the spacing. The
-    /// rotation terms are left out: the free camera has no roll, and its
-    /// turns move the noise only through `d_theta`/`d_phi`, which a still
-    /// preview does not have.
+    /// One frame of `dt` seconds (D.5.3, `render_patchy_fog.cpp`): the eye's
+    /// movement less the wind's drift, split along the view; the first
+    /// sheet moves by the forward part and is kept within one sheet
+    /// spacing of the near plane, whole sheets stepping the attribute index
+    /// (mod 100); each sheet's noise offset moves by the sideways and
+    /// upward parts over the spacing, and by the camera's turn since the
+    /// last frame (`d_theta = −yaw`, `d_phi = −roll`, whole: Halo 3 and
+    /// ODST (`atlas_tag_test` `0x14095C870`) damp nothing, unlike Reach and
+    /// Halo 4) times the sheet's distance over the spacing, so a sheet's
+    /// noise stays on the world as the camera turns; the turn about forward
+    /// turns the texture basis (`m_roll −= pitch`). The first frame moves
+    /// nothing (the engine's first frame from a cleared state reads the
+    /// eye's offset from the origin and a half turn; the preview starts its
+    /// sheets where it is [deviation, the still pictures]).
     pub fn advance(&mut self, view: &View, wind: [f32; 3], spacing: f32, dt: f32) {
         let spacing = spacing.max(1e-3);
-        let movement = match self.last_eye {
-            Some(last) => std::array::from_fn(|k| view.position[k] - last[k]),
-            None => [0.0; 3],
-        };
-        self.last_eye = Some(view.position);
-        let net: [f32; 3] = std::array::from_fn(|k| movement[k] - wind[k] * dt);
         let forward = view.forward;
         let right = normalize(cross(forward, [0.0, 0.0, 1.0]));
         let up = cross(right, forward);
+        let (movement, turn) = match self.last {
+            Some((eye, last_forward, last_up)) => (std::array::from_fn(|k| view.position[k] - eye[k]), halo3_relative_turn(last_forward, last_up, forward, up)),
+            None => ([0.0; 3], [0.0; 3]),
+        };
+        self.last = Some((view.position, forward, up));
+        let (d_theta, d_phi) = (-turn[0], -turn[2]);
+        self.roll -= turn[1];
+        let net: [f32; 3] = std::array::from_fn(|k| movement[k] - wind[k] * dt);
         let (forward_motion, upward_motion, rightward_motion) = (dot(net, forward), dot(net, up), dot(net, right));
         self.distance_to_first_sheet -= forward_motion;
         let near = PATCHY_FOG_NEAR;
@@ -724,8 +762,11 @@ impl PatchyFogState {
         let basis = [c, s, -s, c];
         for i in 0..8 {
             let attr = ((self.starting_sheet + i) % 100) as usize;
+            let scale = (self.distance_to_first_sheet + i as f32 * spacing) / spacing;
             self.lateral[attr] += (rightward_motion / spacing) * basis[0] + (upward_motion / spacing) * basis[2];
             self.vertical[attr] += (rightward_motion / spacing) * basis[1] + (upward_motion / spacing) * basis[3];
+            self.lateral[attr] += scale * d_theta * basis[0] + scale * d_phi * basis[2];
+            self.vertical[attr] += scale * d_theta * basis[1] + scale * d_phi * basis[3];
         }
     }
 }
@@ -1056,30 +1097,6 @@ pub fn missing_texture(name: &str) -> MaterialTexture {
     MaterialTexture { key: TextureKey::new(&format!("<frame:{name}>"), 0), sampler: SamplerState::point_clamp(), source: Arc::new(Missing) }
 }
 
-/// Each frame: move the quad (`mesh`: the layer's mesh where the frame put
-/// it) to `view`, advance the sheets by `dt` and write the constants. A
-/// frame whose weighted density does not draw writes a zero density, so
-/// the quad adds nothing (`dst = 0 + dst·(1 − 0)`).
-pub fn patchy_fog_follow(
-    mesh: &mut MeshEntry,
-    fog: &mut PatchyFog,
-    view: &View,
-    weighted: &PatchyFogWeighted,
-    dt: f32,
-) {
-    let mut desc = patchy_fog_quad(view, fog.globals.transparent_sort_distance);
-    if let Some(part) = mesh.desc.parts.first() {
-        desc.parts[0].material = part.material;
-    }
-    mesh.desc = desc;
-    let draws = weighted.draws(&fog.globals);
-    fog.state.advance(view, weighted.wind_direction, fog.globals.distance_between_sheets, dt);
-    let shown = if draws { *weighted } else { PatchyFogWeighted { density: 0.0, ..*weighted } };
-    let constants = patchy_fog_constants(view, &fog.globals, &shown, &fog.state);
-    let borrowed: Vec<(&str, &[f32])> = constants.iter().map(|(n, v)| (n.as_str(), v.as_slice())).collect();
-    fog.material.set_values(&borrowed);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1239,8 +1256,12 @@ mod tests {
             panic!("B-6 answers the vertex atmosphere constants")
         };
         assert_eq!([f32_at(&a, 112), f32_at(&a, 116), f32_at(&a, 120), f32_at(&a, 124)], fog[0], "the pixel stage's name, the view's value");
-        // LOD at 640x360 (res 0.5) against 1920x1080 (res 1.5).
-        assert!((f32_at(&a, 80) - 0.7 / (6.0 - 7.0)).abs() < 1e-5 && (f32_at(&b, 80) - 0.7 / (18.0 - 21.0)).abs() < 1e-5);
+        // LOD at each draw's view: MCC's scale (the throttle over the
+        // camera's fov scale, × the resolution: `decorator_distance_scale`)
+        // of 640x360 against 1920x1080, which differ.
+        let lod = |view: &View| super::super::decorators::lod_constants(12.0, 14.0, super::super::decorators::decorator_distance_scale(view));
+        assert!((f32_at(&a, 80) - lod(&small)[0]).abs() < 1e-5 && (f32_at(&b, 80) - lod(&large)[0]).abs() < 1e-5);
+        assert_ne!(f32_at(&a, 80), f32_at(&b, 80), "control: the views' scales differ");
         assert!(material.draw_block(EntryName("other"), &DrawContext { stage: "test", view: &small, scene: &scene, instance: 0, instances: &[0], mesh: MeshId(0), part: 0, pass: &pass }).is_none());
     }
 
@@ -1459,6 +1480,68 @@ mod tests {
         let right = normalize(cross(v.forward, [0.0, 0.0, 1.0]));
         state.advance(&v, right, 4.0, 1.0);
         assert_ne!(before, state.lateral);
+    }
+
+    /// The user's report (the fog "moves wildly when the camera moves"
+    /// while it only turns): the noise a sheet shows at a fixed world point
+    /// stays put when the camera turns in place. Per sheet, the world
+    /// point's noise coordinate after a turn (yaw, pitch, both) is compared
+    /// with before; the slip is that change over the change a fog riding on
+    /// the screen makes (the shader's `tex_coord_transform` and
+    /// `texcoord_basis` at the quad texcoord = the point's NDC). The game
+    /// scrolls the whole turn by `half fov` per screen half-width where the
+    /// point moves `tan(turn) / tan(half fov)` half-widths: a slip of about
+    /// `1 − hf / tan hf` (0.13 at the game's 70°), not 0. The control: a
+    /// frame that does not see the turn (the state's last view the new one,
+    /// as every frame was before the preview took the turn) rides on the
+    /// screen: its slip is 1, and the turn moves the point on the screen.
+    #[test]
+    fn turning_in_place_keeps_the_patchy_fog_on_the_world() {
+        let globals = PatchyFogGlobals {
+            fog_bitmap: Some("fog".into()),
+            texture_repeat_rate: 3.0,
+            distance_between_sheets: 20.0,
+            depth_fade_factor: 0.1,
+            transparent_sort_distance: 30.0,
+            sort_layer: SortLayer::NORMAL,
+        };
+        let weighted = PatchyFogWeighted { reference_datum_plane: 0.0, density: 1.0, full_intensity_height: 0.0, half_intensity_height: 10.0, wind_direction: [0.0; 3] };
+        let camera = |yaw: f32, pitch: f32| FreeCamera { position: RealPoint3d { x: -8.8, y: 18.2, z: 8.4 }, yaw, pitch, fov_y: 1.0, speed: 1.0 }.view([1476, 946]);
+        let uv = |c: &[(String, Vec<f32>)], i: usize, ndc: [f32; 2]| -> [f32; 2] {
+            let get = |name: &str| c.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone()).unwrap();
+            let (t, b) = (get(&format!("tex_coord_transform{i}")), get("texcoord_basis"));
+            [t[0] + ndc[0] * t[2] * b[0] + ndc[1] * t[3] * b[2], t[1] + ndc[0] * t[2] * b[1] + ndc[1] * t[3] * b[3]]
+        };
+        let ndc = |view: &View, p: [f32; 3]| {
+            let c = view.clip(p);
+            [c[0] / c[3], c[1] / c[3]]
+        };
+        let (a, b) = ((0.4f32, -0.1f32), [(0.55f32, -0.1f32), (0.4, 0.05), (0.52, 0.02)]);
+        for (yaw, pitch) in b {
+            let (va, vb) = (camera(a.0, a.1), camera(yaw, pitch));
+            // The world point at the turned view's centre, 60 units out.
+            let point: [f32; 3] = std::array::from_fn(|k| vb.position[k] + 60.0 * vb.forward[k]);
+            let mut state = PatchyFogState::default();
+            state.advance(&va, [0.0; 3], 20.0, 0.0);
+            state.advance(&va, [0.0; 3], 20.0, 0.0);
+            let before = patchy_fog_constants(&va, &globals, &weighted, &state);
+            let mut unseen = state.clone();
+            state.advance(&vb, [0.0; 3], 20.0, 0.0);
+            let after = patchy_fog_constants(&vb, &globals, &weighted, &state);
+            // The control: the turned view's frame with the turn unseen.
+            unseen.last = Some((vb.position, vb.forward, cross(normalize(cross(vb.forward, [0.0, 0.0, 1.0])), vb.forward)));
+            unseen.advance(&vb, [0.0; 3], 20.0, 0.0);
+            let locked = patchy_fog_constants(&vb, &globals, &weighted, &unseen);
+            let distance = |p: [f32; 2], q: [f32; 2]| ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt();
+            for i in 0..8 {
+                let was = uv(&before, i, ndc(&va, point));
+                let riding = distance(uv(&locked, i, ndc(&vb, point)), was);
+                let slip = distance(uv(&after, i, ndc(&vb, point)), was) / riding;
+                println!("turn to ({yaw}, {pitch}) sheet {i}: slip {slip:.3} of the screen-locked change {riding:.4}");
+                assert!(riding > 1e-3, "the control: the turn moves the point on the screen");
+                assert!(slip < 0.25, "sheet {i}: the noise at the world point slipped {slip:.3} of a screen-locked fog's change");
+            }
+        }
     }
 }
 

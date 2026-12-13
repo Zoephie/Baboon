@@ -36,6 +36,7 @@ use super::level_frame::{H4Exposure, frame_targets};
 use super::object_frame::{COMPOSITE, H4Composite, H4CompositeSettings};
 use super::shaders::H4Shaders;
 use crate::app::model_preview::decorators::{DecoratorSet, InstanceLayout};
+use crate::app::model_preview::common::image::Image;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
 use crate::app::model_preview::load::TagReader;
@@ -76,6 +77,9 @@ pub struct DecoratorQuads {
 /// A Halo 4 decorator set's object draw (module doc).
 pub(in crate::app::model_preview) struct H4DecoratorSetDraw {
     pub scene: Scene,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub built: H4DecoratorsBuilt,
     pub quads: DecoratorQuads,
     pub clock: Arc<DecoratorClock>,
@@ -121,7 +125,10 @@ fn build(source: &TagSource, frame: &ModelGpuFrame, set: &DecoratorSet) -> Resul
     let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::new(source.clone(), game, &definitions_root);
     let sampler = SamplerState { filter: Filter::Bilinear, ..SamplerState::wrap() };
     let mut texture = |path: &str| Some(BitmapSource { source: source.clone(), path: path.to_owned(), image: 0, kind: InterfaceTextureKind::D2 }.texture(sampler));
-    let wind = Arc::new(H4DecoratorWind::read_gen3(&mut provider, "", WindRule::Reach, &mut texture));
+    // Each level's distance measured through the preview's lens, as the GL
+    // preview's decorators measured it (`H4DecoratorWind::lens`).
+    let lens = (crate::app::model_preview::common::camera::PERSPECTIVE_FOV_Y * 0.5).tan();
+    let wind = Arc::new(H4DecoratorWind::read_gen3(&mut provider, "", WindRule::Reach, &mut texture).with_lens(lens));
     let clock = Arc::new(DecoratorClock::new(Some(Arc::clone(&wind)), set.layout.sway));
     let exposure = Arc::new(H4Exposure::preview());
     let mut shaders = H4Shaders::new(source);
@@ -156,7 +163,15 @@ fn build(source: &TagSource, frame: &ModelGpuFrame, set: &DecoratorSet) -> Resul
             None
         }
     };
-    let composite = Arc::new(H4Composite::new(&H4CompositeSettings::new(&Gen3ScreenSettings::default(), None), None));
+    // The preview's colour grading lookup (the default camera fx's, read
+    // with the set), as the object frame's composite takes it: with none
+    // the composite reads a white lookup, and the whole picture is white.
+    let grading = frame.preview.h4.color_grading.as_ref().map(|(image, ..)| Arc::clone(image));
+    let grading_size = grading.as_deref().and_then(|image| match image {
+        Image::Volume { width, height, depth, .. } => Some([*width, *height, *depth]),
+        _ => None,
+    });
+    let composite = Arc::new(H4Composite::new(&H4CompositeSettings::new(&Gen3ScreenSettings::default(), grading_size), grading));
     let id = MaterialId(scene.materials.len() as u32);
     scene.materials.push(MaterialEntry { passes: composite.clone() });
     let composite_quad_at = add_quad(&mut scene, screen_quad(&[id]));

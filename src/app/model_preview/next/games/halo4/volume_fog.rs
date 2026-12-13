@@ -507,6 +507,9 @@ pub struct VolumeFogStages {
     /// The queued apply.
     pub apply: Option<StageDesc>,
     /// The parts drawn, and those with the camera inside.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub parts: usize,
     pub inside: usize,
 }

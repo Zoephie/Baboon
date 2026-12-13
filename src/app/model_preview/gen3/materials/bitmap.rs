@@ -291,7 +291,6 @@ pub(in crate::app::model_preview) fn stored_blocks_of(
     Some(StoredBlocks { source: source.clone(), path: path.to_owned(), index, format, cube, depth, array, width, height, mips, order: image.subresource_order(), view })
 }
 
-#[cfg(feature = "wgpu-preview")]
 impl StoredBlocks {
     /// The texture, read again from the tags.
     pub(in crate::app::model_preview) fn load(&self) -> Result<crate::app::model_preview::next::cache::textures::OwnedTexture, String> {

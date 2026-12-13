@@ -408,17 +408,25 @@ pub struct Halo2Part {
     /// Each drawn scenario sky's instance.
     pub skies: Vec<(u16, u32)>,
     /// The structure copies' instances.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub structure: Range<u32>,
     /// The objects' instances.
+    #[allow(dead_code)]
     pub objects: Range<u32>,
     /// The objects drawn in their rest pose (G-H2c): instance and index in
     /// the level's objects.
+    #[allow(dead_code)]
     pub posed_objects: Vec<(u32, usize)>,
     /// The runtime decals' instances, and each one's index in the
     /// assembly's `decals`.
+    #[allow(dead_code)]
     pub decals: Range<u32>,
+    #[allow(dead_code)]
     pub decal_sources: Vec<usize>,
     /// The decorators' instances.
+    #[allow(dead_code)]
     pub decorators: Range<u32>,
     /// The water grid's instance and its definition.
     pub water: Option<u32>,
@@ -429,6 +437,12 @@ pub struct Halo2Part {
     /// Whether render layer 6 (`water edge blend`) has parts: the game then
     /// draws them before the water instead of the alpha clear.
     pub water_edge: bool,
+    /// Whether the drawn water's pass reads `GLOBAL water refraction`
+    /// (extern 20): `render_water` then copies the frame before its alpha
+    /// clear; otherwise the copy is the first extern-20 draw's
+    /// (`rasterizer_dx11_visible_section.cpp`, halo2_mcc_tool `sub_B3A9D0`
+    /// → `sub_8E2C00`), after the clear and the water ([`Self::frame_toggled`]).
+    pub water_reads_frame_copy: bool,
     /// The patchy fog the passes draw this frame, and every patchy fog tag
     /// the level's fog can name, by lowercase path.
     pub patchy: Arc<H2PatchyShared>,
@@ -470,6 +484,7 @@ pub struct Halo2Part {
     pub light_flares: Vec<(usize, u32)>,
     /// Objects' flares at rest (G-H2d) and each reflection's source (index in
     /// `object_flare_sources`) and instance (also in [`Self::lens_flares`], as [`LIGHT_FLARE`]).
+    #[allow(dead_code)]
     pub object_flare_sources: Vec<H2ObjectFlare>,
     pub object_flares: Vec<(usize, u32)>,
     /// The skies' suns (H2-SUN, `games::halo2::sun_glow`): each sky light
@@ -477,6 +492,7 @@ pub struct Halo2Part {
     pub sun_glow: crate::app::model_preview::next::games::halo2::sun_glow::H2SunGlow,
     /// The dynamic lights placed and their receivers' instances (W9d).
     pub lights: Vec<H2DynamicLight>,
+    #[allow(dead_code)]
     pub light_receivers: Range<u32>,
     /// Each receiver's light, sphere and fade: the light stage picks those
     /// a view draws ([`receivers_in_view`]).
@@ -512,7 +528,9 @@ pub struct Halo2Part {
     /// its values.
     pub last: Mutex<Option<(H2ViewSettings, Option<String>)>>,
     pub counts: Halo2Counts,
+    #[allow(dead_code)]
     pub notes: Vec<String>,
+    #[allow(dead_code)]
     pub layers: Vec<&'static str>,
     pub timings: Vec<(&'static str, Duration)>,
 }
@@ -530,6 +548,7 @@ impl Halo2Part {
     }
 
     /// This view's settings (module doc).
+    #[cfg(test)]
     pub fn settings(&self, inputs: &H2FrameInputs) -> H2ViewSettings {
         self.settings_for(inputs, &self.view_fog(inputs))
     }
@@ -668,7 +687,6 @@ impl Halo2Part {
         // The water's reflection (`render_water`): target 21 cleared to the
         // horizon colour, then the view's sky from the mirrored camera.
         if let (true, Some(definition), Some(at)) = (water && self.water.is_some(), &self.water_definition, frame.stages.iter().position(|stage| stage.entry == entries::WATER)) {
-            use crate::app::model_preview::next::games::halo2::materials::H2_TARGET_FORMAT;
             use crate::app::model_preview::next::games::halo2::water::{WATER_REFLECTION_INDEX, WATER_REFLECTION_TARGET, mirrored_view};
             if frame.targets.len() == WATER_REFLECTION_INDEX {
                 frame.targets.push(crate::app::model_preview::next::games::halo2::water::reflection_target());
@@ -726,6 +744,19 @@ impl Halo2Part {
                 order: DrawOrder::BackToFront,
                 ..StageDesc::default()
             });
+        }
+        // H2-TUNNEL: the refraction copy (`GLOBAL water refraction`, target
+        // 22) when the water's own pass does not read it: MCC copies the
+        // frame lazily, at the first draw whose pass needs extern 20
+        // (`sub_B3A9D0` → `sub_8E2C00`, once a frame), so after
+        // `render_water`'s alpha clear and the water. The copy's alpha is
+        // then the clear's 0 wherever the water did not draw, and a water
+        // pool reading it (`water_pool`'s output alpha is the refraction's)
+        // leaves the frame as it is there. One copy before the transparents
+        // (the first extern-20 draw among them) `[deviation: the game's is at
+        // that draw]`.
+        if water && self.water.is_some() && !self.water_reads_frame_copy {
+            move_frame_copy_after_water(&mut frame);
         }
         if let Some(stage) = frame.stages.iter_mut().find(|stage| stage.entry == entries::WATER) {
             let instances = self.water.filter(|_| water).map(|i| vec![(i, 1.0)]).unwrap_or_default();
@@ -954,6 +985,19 @@ impl Halo2Part {
 }
 
 /// [`Halo2Part::planar_split`] over `structure` (copy, BSP, cluster) and
+/// The level frame's `frame copy` moved from before the water to right
+/// after the `h2 water` stage (`H2Frame::frame_toggled`, H2-TUNNEL). No
+/// change when either is missing or the copy already follows the water.
+pub fn move_frame_copy_after_water(frame: &mut FrameDesc) {
+    let Some(copy) = frame.stages.iter().position(|stage| stage.name == "frame copy") else { return };
+    let Some(water) = frame.stages.iter().position(|stage| stage.entry == entries::WATER) else { return };
+    if copy > water {
+        return;
+    }
+    let stage = frame.stages.remove(copy);
+    frame.stages.insert(water, stage);
+}
+
 /// `objects` (instance, the clusters listing it) for the planar fog `tag`
 /// (`None`: no cluster is in it). Objects take the structure's flags
 /// (`visibility_collection_get_section_flags`, Sapien `0x673E70`, called
@@ -1107,6 +1151,15 @@ pub(in crate::app::model_preview) struct ModelLightData {
     /// `colony` parts (`games::halo2::effect_decals`).
     effect_lights: Vec<crate::app::model_preview::h2::lights::H2PointLight>,
     effect_decals: crate::app::model_preview::h2::effect_decals::H2EffectDecalsFound,
+    /// Drawn in a hologram group (H2-HOLO), which no dynamic light lights:
+    /// `visibility_collection_submit_object_sections` (MCC halo2_tag_test
+    /// 0x5790A0, through `render_visible_section_add`) keeps an object's model
+    /// group in a light's collection (type 1), and
+    /// `render_visible_sections_submit_parts` (0x6CE1F0) submits only the
+    /// sections of no group (31); the groups are submitted only for the
+    /// view's own collection (`render_submit_special_model_groups` 0x6BDF20,
+    /// `if (!collection_type)`).
+    in_hologram_group: bool,
 }
 
 /// Builds materials, each (shader, use, mode, pass) once.
@@ -1126,6 +1179,10 @@ struct Materials {
     /// The view's fog, which every pass reads for its vertex fog (the
     /// `transparent_generic*` stages' c12..c15, `u_h2_fog`).
     fog_view: Option<H2FogShared>,
+    /// The level's drawn water definition, whose `render_water` bump turns
+    /// the passes that leave c0–c2 to the constant cache read
+    /// (`H2LevelPassMaterial::with_carried_water`, H2-TUNNEL).
+    carried_water: Option<Arc<blam_sim::render::render_water_halo2::Halo2Water>>,
     /// Each object definition's tag and object preview, read once per load
     /// (POP-IN): a vehicle at rest and a per-vertex lit scenery build their
     /// own mesh per placement, and each read the whole preview again.
@@ -1197,7 +1254,8 @@ impl Materials {
                         self.default_lightmap.clone(),
                         &falloff,
                         self.fog_view.clone(),
-                    );
+                    )
+                    .map(|material| material.with_carried_water(self.carried_water.clone()));
                     let id = match built {
                         Ok(material) => {
                             materials.push(MaterialEntry { passes: Arc::new(material) });
@@ -1289,6 +1347,9 @@ pub(in crate::app::model_preview) struct H2ObjectBuilder<'a> {
     /// Each object shader's template layers, read once: a part on list 0
     /// (any layer but transparent) gets the planar fog pass.
     shader_layers: blam_sim::render::render_primitive_halo2::Halo2ShaderCache,
+    /// Each built mesh with cloth (`effects::cloth`): its preview, and
+    /// whether a placement has it yet (the next gets a copy of its own).
+    cloth_meshes: HashMap<MeshId, (Arc<crate::app::model_preview::data::RenderModelPreview>, bool)>,
 }
 
 impl<'a> H2ObjectBuilder<'a> {
@@ -1310,6 +1371,7 @@ impl<'a> H2ObjectBuilder<'a> {
             change_warnings: Vec::new(),
             probes: HashMap::new(),
             shader_layers: Default::default(),
+            cloth_meshes: HashMap::new(),
         }
     }
 
@@ -1332,6 +1394,7 @@ impl<'a> H2ObjectBuilder<'a> {
             bloom_parts: 0,
             light_falloff: None,
             fog_view: out.halo2.as_ref().map(|part| Arc::clone(&part.fog_view)),
+            carried_water: out.halo2.as_ref().and_then(|part| part.water_definition.clone()).map(Arc::new),
             previews: HashMap::new(),
         };
         let mut builder = Self::new(tag_source, source, materials, rest_poses);
@@ -1356,6 +1419,9 @@ impl<'a> H2ObjectBuilder<'a> {
 /// ([`h2_build_level_object`]).
 pub(in crate::app::model_preview) struct H2ObjectBuild {
     /// Its `Level::objects` index (`PickId::object(index)`).
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub index: usize,
     /// Its instance of an `OBJECT_LAYER` mesh, not yet in the scene;
     /// `None` when nothing draws (no definition, an unknown group, or a
@@ -1370,6 +1436,31 @@ pub(in crate::app::model_preview) struct H2ObjectBuild {
     /// What the dynamic lights, the shadows and the object flares read of
     /// it; its `instance` is the caller's to set (0 here).
     pub record: Option<H2ObjectRecord>,
+    /// Its cloth (`effects::cloth`): its mesh (its own, not shared with
+    /// another placement), the object preview whose sheets it holds, and
+    /// the rest pose its pins follow.
+    pub cloth: Option<H2PlacedCloth>,
+}
+
+/// A Halo 2 placement's cloth: its mesh, the preview holding its sheets,
+/// its rest pose's skinning rows.
+pub(in crate::app::model_preview) type H2PlacedCloth = (MeshId, Arc<crate::app::model_preview::data::RenderModelPreview>, Option<Arc<[[f32; 4]]>>);
+
+/// `out`'s Halo 2 cloth: each of `placed` stepped on the level's clock in
+/// its mesh's level records (no PRT or bucket colours: a sheet has none).
+pub(in crate::app::model_preview) fn h2_level_cloth(placed: Vec<H2PlacedCloth>, scene: &crate::app::model_preview::next::scene::Scene) -> crate::app::model_preview::next::effects::cloth::LevelCloth {
+    let mut cloth = crate::app::model_preview::next::effects::cloth::LevelCloth::default();
+    for (mesh, preview, rows) in placed {
+        let Some(entry) = scene.meshes.get(mesh.0 as usize) else { continue };
+        cloth.add(mesh, Arc::clone(&entry.desc.vertices), preview, rows, u64::from(crate::app::model_preview::next::games::halo2::level::H2_LEVEL_STRIDE), h2_cloth_encoder());
+    }
+    cloth
+}
+
+/// Halo 2's level records for a sheet's vertices (`model_vertex_bytes`,
+/// no PRT or bucket colours: a sheet has none).
+pub(in crate::app::model_preview) fn h2_cloth_encoder() -> crate::app::model_preview::next::effects::cloth::ClothEncoder {
+    Box::new(|vertices: &[crate::app::model_preview::data::RenderModelPreviewVertex], _: &[u32]| Ok(crate::app::model_preview::next::games::halo2::level::model_vertex_bytes(vertices, None, None)))
 }
 
 /// One level object, `level.objects[index]`, built alone exactly as the
@@ -1415,7 +1506,7 @@ fn build_object(
     out: &mut LevelScene,
     scene_materials: &mut Vec<MaterialEntry>,
 ) -> H2ObjectBuild {
-    let mut built = H2ObjectBuild { index: i, instance: None, data: H2InstanceData::default(), posed: false, record: None };
+    let mut built = H2ObjectBuild { index: i, instance: None, data: H2InstanceData::default(), posed: false, record: None, cloth: None };
     let Some(definition) = placement.definition.as_ref().filter(|d| !d.path.is_empty()) else { return built };
     let Some(group) = object_group_tag(&definition.group) else { return built };
     // The pose the object rests in (G-H2c, `object_rest_pose_halo2`).
@@ -1494,7 +1585,12 @@ fn build_object(
                         None => false,
                     };
                     b.counts.posed_models += usize::from(posed);
-                    Some((push_mesh(out, OBJECT_LAYER, &mut b.local_mesh, model.desc), model.functions, model.geometry_id, Arc::new(model.light), posed))
+                    let cloth = model.cloth.clone();
+                    let mesh = push_mesh(out, OBJECT_LAYER, &mut b.local_mesh, model.desc);
+                    if let Some(preview) = cloth {
+                        b.cloth_meshes.insert(mesh, (preview, false));
+                    }
+                    Some((mesh, model.functions, model.geometry_id, Arc::new(model.light), posed))
                 }
                 Err(why) => {
                     *b.object_failures.entry(why).or_default() += 1;
@@ -1505,8 +1601,21 @@ fn build_object(
             model
         }
     };
-    let Some((mesh, functions, geometry_id, light_data, posed)) = model else { return built };
+    let Some((mut mesh, functions, geometry_id, light_data, posed)) = model else { return built };
     b.counts.objects_posed += usize::from(posed);
+    // A model with cloth: each placement steps its own sheet, so a second
+    // placement takes a copy of the mesh, its vertices its own
+    // (`effects::cloth`).
+    if let Some((preview, taken)) = b.cloth_meshes.get(&mesh).cloned() {
+        if taken {
+            let mut desc = out.scene.meshes[mesh.0 as usize].desc.clone();
+            desc.vertices = Arc::from(desc.vertices.to_vec());
+            mesh = push_mesh(out, OBJECT_LAYER, &mut b.local_mesh, desc);
+        } else if let Some(entry) = b.cloth_meshes.get_mut(&mesh) {
+            entry.1 = true;
+        }
+        built.cloth = Some((mesh, preview, light_data.rows.clone()));
+    }
     let p = placement.position;
     let cluster = level.collision.cluster_at(object.bsps, p).map(|c| (c.bsp, c.cluster));
     let transform = placement_transform([p.x, p.y, p.z], placement.rotation, placement.scale_or_one());
@@ -1566,6 +1675,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         bloom_parts: 0,
         light_falloff: None,
         fog_view: None,
+        carried_water: level.bsps.iter().find_map(|b| assembly.bsp(b.index).and_then(|a| a.water.clone())).map(Arc::new),
         previews: HashMap::new(),
     };
     let mut scene_materials = std::mem::take(&mut out.scene.materials);
@@ -1665,6 +1775,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     let mut posed_objects: Vec<(u32, usize)> = Vec::new();
     // Each object drawn, for the dynamic lights (W9d).
     let mut object_records: Vec<H2ObjectRecord> = Vec::new();
+    let mut placed_cloth: Vec<H2PlacedCloth> = Vec::new();
     // Each object through the one-object builder (P3-F1), which takes the
     // material builder, the counts, the notes (a pass's note is noted once)
     // and the mesh counter for the loop.
@@ -1684,7 +1795,15 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
             record.instance = at;
             object_records.push(record);
         }
+        if let Some(cloth) = built.cloth {
+            placed_cloth.push(cloth);
+        }
         data.insert(at, built.data);
+    }
+    // The placed cloth, stepped on the level's clock (`effects::cloth`).
+    out.cloth = h2_level_cloth(placed_cloth, &out.scene);
+    if !out.cloth.is_empty() {
+        object_builder.notes.push(format!("cloth: {} placed sheets step on the level's clock", out.cloth.len()));
     }
     let mut materials = object_builder.materials;
     local_mesh = object_builder.local_mesh;
@@ -1754,7 +1873,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
             reached += 1;
         }
         for record in &object_records {
-            if light.ignores_object(record.object) {
+            if light.ignores_object(record.object) || record.light.in_hologram_group {
                 continue;
             }
             let bounds = out.scene.meshes[record.mesh.0 as usize].desc.bounds;
@@ -1970,11 +2089,13 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         }
         Err(why) => notes.push(format!("alpha clear: {why}")),
     }
+    let mut water_reads_frame_copy = false;
     if let Some(water) = level.bsps.iter().find_map(|b| assembly.bsp(b.index).and_then(|a| a.water.clone())) {
         use crate::app::model_preview::next::games::halo2::decorators::{H2TranslatedMaterial, TranslatedUse};
         use crate::app::model_preview::next::games::halo2::water::{water_mesh, water_pass};
         let path = water.shader.as_ref().map(|s| s.path.clone()).unwrap_or_default();
         let built = water_pass(materials.resolver.reader(), &path).and_then(|built| {
+            water_reads_frame_copy = built.pass.textures.iter().any(|unit| matches!(unit.source, crate::app::model_preview::dx9::passes::Dx9TextureSource::FrameCopy));
             // The reflection target, and the signed bump as MCC creates it.
             let replace: Vec<(u32, MaterialTexture)> = built.replaced_textures();
             let usage = TranslatedUse::Water { water: Box::new(water.clone()), z_far: H2_Z_FAR, cull: built.cull, named: built.named.clone(), flipbook: built.flipbook.clone() };
@@ -2638,6 +2759,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         water: water_instance,
         water_alpha_clear: alpha_clear.is_some(),
         water_edge,
+        water_reads_frame_copy,
         patchy,
         patchy_definitions,
         selfibloomination: counts.bloom_parts > 0,
@@ -3569,10 +3691,11 @@ fn model_mesh(
         parts: count,
         fog_parts,
         hologram_parts,
-        light: ModelLightData { batches, markers: posed_markers(&preview.markers, rows.as_deref()), flares: preview.h2.flares.clone(), rows, prt, volumes: preview.h2.light_volumes.clone(), liquids: preview.h2.liquids.clone(), antennas: preview.antennas.clone(), effect_lights: preview.h2.point_lights.iter().filter(|p| p.effect_made()).cloned().collect(), effect_decals: preview.h2.effect_decals.clone() },
+        light: ModelLightData { batches, markers: posed_markers(&preview.markers, rows.as_deref()), flares: preview.h2.flares.clone(), rows, prt, volumes: preview.h2.light_volumes.clone(), liquids: preview.h2.liquids.clone(), antennas: preview.antennas.clone(), effect_lights: preview.h2.point_lights.iter().filter(|p| p.effect_made()).cloned().collect(), effect_decals: preview.h2.effect_decals.clone(), in_hologram_group: hologram.is_some() },
         functions: data.object_functions.clone(),
         geometry_id,
         pose: pose.map(|pose| pose.map(|skinning| format!("{}@{}", skinning.clip, skinning.frame))),
+        cloth: (!preview.cloth.is_empty()).then(|| Arc::clone(&data.preview)),
     })
 }
 
@@ -3627,6 +3750,8 @@ struct BuiltModel {
     /// The rest pose asked for (G-H2c): the clip and frame drawn, or why the
     /// default pose stays.
     pose: Option<Result<String, String>>,
+    /// The preview, where cloth hangs on it (`effects::cloth`).
+    cloth: Option<Arc<crate::app::model_preview::data::RenderModelPreview>>,
 }
 
 /// A placement's change colour overrides as `object_new` hands them to
@@ -3784,6 +3909,7 @@ fn h2_prt_lighting(prt: &crate::app::model_preview::h2::prt::H2Prt, probes: &[H2
 
 /// The scene's instances outside `structure` (a gate's control: the frame
 /// without Halo 2's structure).
+#[cfg(test)]
 pub fn without(visible: &crate::app::model_preview::next::scene::VisibleSet, structure: &Range<u32>) -> crate::app::model_preview::next::scene::VisibleSet {
     crate::app::model_preview::next::scene::VisibleSet {
         instances: visible.instances.iter().copied().filter(|(i, _)| !structure.contains(i)).collect(),
@@ -3795,6 +3921,35 @@ pub fn without(visible: &crate::app::model_preview::next::scene::VisibleSet, str
 mod tests {
     use super::*;
     use blam_sim::scenario::scenario_fog_halo2::{BloomOverride, FogLayer};
+
+    /// H2-TUNNEL: with a water whose pass reads no frame copy (`ec_ocean*`,
+    /// `ocean_static_opaque`), the refraction copy follows the water and its
+    /// alpha clear (MCC's lazy copy at the first extern-20 draw), so a
+    /// `water_pool` reading it takes the clear's alpha. The control: the
+    /// copy already after the water, or no water stage, is left as it is.
+    #[test]
+    fn the_refraction_copy_follows_the_water() {
+        let stage = |name: &'static str, entry: EntryName| StageDesc { name, entry, ..StageDesc::default() };
+        let names = |frame: &FrameDesc| frame.stages.iter().map(|s| s.name).collect::<Vec<_>>();
+        let mut frame = FrameDesc {
+            stages: vec![
+                stage("h2 atmospheric fog", EntryName("fog")),
+                stage("frame copy", EntryName("")),
+                stage("h2 water alpha clear", EntryName("clear")),
+                stage("h2 water", entries::WATER),
+                stage("h2 transparent", EntryName("transparent")),
+            ],
+            ..FrameDesc::default()
+        };
+        move_frame_copy_after_water(&mut frame);
+        assert_eq!(names(&frame), ["h2 atmospheric fog", "h2 water alpha clear", "h2 water", "frame copy", "h2 transparent"]);
+        let before = names(&frame);
+        move_frame_copy_after_water(&mut frame);
+        assert_eq!(names(&frame), before, "already after the water: unchanged");
+        let mut dry = FrameDesc { stages: vec![stage("frame copy", EntryName("")), stage("h2 transparent", EntryName("transparent"))], ..FrameDesc::default() };
+        move_frame_copy_after_water(&mut dry);
+        assert_eq!(names(&dry), ["frame copy", "h2 transparent"], "no water stage: unchanged");
+    }
 
     /// H2-HOLO: a placed object draws the variant the game makes it as,
     /// the one whose children it gets: with no name and no object default,
@@ -3885,13 +4040,37 @@ mod tests {
         let (mut thrones, mut projectors) = (0, 0);
         for instance in &scene.scene.instances {
             let Picked::Object(i) = instance.pick.decode() else { continue };
+            // The object's own model; its dynamic lights' receiver copies
+            // (`dynamic_lights`, `LIGHT_VOLUME`, the object's pick) draw
+            // only the light stages and are not what is drawn in the group.
+            if !instance.tags.intersects(DrawableTags::OBJECT) {
+                continue;
+            }
             let placement = &level.scenario.placements[level.objects[i as usize].placement as usize];
             let path = placement.definition.as_ref().map(|d| d.path.to_ascii_lowercase()).unwrap_or_default();
             let parts = &scene.scene.meshes[instance.mesh.0 as usize].desc.parts;
             let answers = |entry: EntryName| parts.iter().any(|p| scene.scene.materials[p.material.0 as usize].passes.pass(entry, VertexKind::Rigid).is_some());
             if path.ends_with("gravity_throne_holo") {
+                // Which instance, and what its parts answer, for a failure
+                // to name it: object, tags, mesh, each part's material passes.
+                let describe = || {
+                    let entries: Vec<Vec<&str>> = parts
+                        .iter()
+                        .map(|p| {
+                            let passes = &scene.scene.materials[p.material.0 as usize].passes;
+                            ["h2 hologram group hologram", "h2 hologram group texaccum", "h2 hologram group lightmap", "h2 texaccum", "h2 object lightmap", "h2 environment", "h2 hologram"]
+                                .into_iter()
+                                .filter(|name| {
+                                    let entry = entries::HOLOGRAM_GROUP.iter().find(|(_, e)| e.0 == *name).map_or(EntryName(name), |(_, e)| *e);
+                                    passes.pass(entry, VertexKind::Rigid).is_some()
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    format!("object {i} (placement {}), tags {:?}, mesh {:?}, {} parts answering {entries:?}", level.objects[i as usize].placement, instance.tags, instance.mesh, parts.len())
+                };
                 for name in ["h2 hologram group hologram", "h2 hologram group texaccum", "h2 hologram group lightmap"] {
-                    assert!(answers(group(name)), "{path}: no {name} pass");
+                    assert!(answers(group(name)), "{path}: no {name} pass: {}", describe());
                 }
                 for world in ["h2 texaccum", "h2 object lightmap", "h2 environment", "h2 hologram"] {
                     assert!(!answers(EntryName(world)), "{path}: drawn by the world's {world}");
@@ -3911,6 +4090,21 @@ mod tests {
         assert!(thrones >= 1 && projectors >= 1, "thrones {thrones}, projectors {projectors}");
         assert!(part.counts.hologram_parts > 0);
         assert!(part.settings(&part.frame_inputs()).options.holograms, "the frame draws the groups");
+        // No dynamic light lights an object in a hologram group (a light's
+        // collection submits only sections of no model group,
+        // `ModelLightData::in_hologram_group`): the throne's own engine
+        // lights redraw no receiver of it. The control: those lights do
+        // reach other objects' receivers.
+        let throne = |instance: &crate::app::model_preview::next::scene::Instance| match instance.pick.decode() {
+            Picked::Object(i) => level.scenario.placements[level.objects[i as usize].placement as usize]
+                .definition
+                .as_ref()
+                .is_some_and(|d| d.path.to_ascii_lowercase().ends_with("gravity_throne_holo")),
+            _ => false,
+        };
+        let receivers = || scene.scene.instances.iter().filter(|instance| instance.tags.intersects(DrawableTags::LIGHT_VOLUME));
+        assert_eq!(receivers().filter(|instance| throne(instance)).count(), 0, "a hologram throne lit as a receiver");
+        assert!(receivers().any(|instance| matches!(instance.pick.decode(), Picked::Object(_))), "the control: some object is a light receiver");
     }
 
     /// F16 H2-MAT: 03a BSP 1's garage doors, scenery the lightmap lights

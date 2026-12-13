@@ -224,12 +224,14 @@ impl ClusterPaletteKind {
 
     /// The key [`Self::key`] gives back, for the level shot's
     /// `BABOON_LEVEL_COLOUR` and the hierarchy.
+    #[cfg(test)]
     pub fn from_key(key: &str) -> Option<ClusterPaletteKind> {
         Self::ALL.into_iter().find(|k| k.key() == key)
     }
 
     /// A short key: `fog`, `background_sound`, `sound_environment`,
     /// `weather`, `atmospheric_fog`, `acoustics`, `atmosphere`, `camera_fx`.
+    #[cfg(test)]
     pub fn key(self) -> &'static str {
         match self {
             ClusterPaletteKind::Fog => "fog",
@@ -364,6 +366,10 @@ pub fn visible_level(
     if let Some(reach) = &scene.reach {
         reach.set_frame_view(camera.view(size));
         reach.set_frame_cluster(visible.start);
+        // FALLS-3: the effects by the game's PVS and frustum rule, not the walk.
+        if !all_clusters {
+            reach.keep_visible_effects(level, &scene.scene, &mut visible.visible, visible.start, &camera.view(size));
+        }
         // Patchy fog's apply, drawn in the sorted transparents.
         reach.add_frame_drawables(&mut visible.visible);
         reach.set_frame_visible(&visible.visible);
@@ -425,6 +431,7 @@ pub struct LevelMoment {
 
 impl LevelMoment {
     /// A still at `time`: nothing steps.
+    #[cfg(test)]
     pub fn still(time: f32) -> Self {
         Self { time, dt: 0.0 }
     }
@@ -490,6 +497,9 @@ pub fn level_animates(scene: &LevelScene, colour: DebugColour) -> bool {
 /// steps nothing that is not a function of its time.
 pub fn advance_level(scene: &LevelScene, camera: &FreeCamera, size: [u32; 2], moment: LevelMoment) {
     let eye = [camera.position.x, camera.position.y, camera.position.z];
+    // The placed cloth on the level's clock (`effects::cloth`): a time that
+    // stands (Animate off, a still) steps nothing.
+    scene.cloth.advance(moment.time);
     let mut feeds = Vec::new();
     if let Some(halo3) = &scene.halo3 {
         halo3.state.set_frame_time(moment.time);
@@ -644,21 +654,47 @@ fn walk_level(
             .iter()
             .flat_map(|&(bsp, count)| (0..count).map(move |cluster| ClusterReference { bsp, cluster }))
             .collect();
-        return VisibleLevel { visible: cull(&scene.scene, &view, None), clusters, start, overflowed: false };
+        let mut visible = cull(&scene.scene, &view, None);
+        // Reach: each cluster's instances (by their own cluster), then its
+        // structure, as `DrawOrder::ClusterTwoPass` reads the list.
+        if scene.reach.as_ref().is_some_and(|reach| reach.instance_order.is_some()) {
+            let own: Vec<((u8, u16), u32)> = visible.instances.iter().filter_map(|&(i, _)| scene.scene.instances[i as usize].cluster.map(|c| (c, i))).collect();
+            let order: Vec<(u8, u16)> = scene.cluster_counts.iter().flat_map(|&(bsp, count)| (0..count).map(move |c| (bsp, c))).collect();
+            crate::app::model_preview::next::games::reach::instance_order::ReachInstanceOrder::arrange(&scene.scene, &mut visible, &own, &order);
+        }
+        return VisibleLevel { visible, clusters, start, overflowed: false };
     }
     let Some(start) = start else {
         return VisibleLevel::default();
     };
-    let rules = VisibilityRules::for_family(level.scenario.family);
-    let activity = scene.walk.activity(&level.portals);
-    let region = visibility_build_region(&level.portals, &rules, &walk_projection(camera, size), start, &activity);
+    let region = walk_region(level, scene, camera, size, start);
     let region_view = region_view(&region, scene, scene.walk.objects(level, &scene.scene));
+    let mut visible = cull(&scene.scene, &view, Some(&region_view));
+    // Reach: instanced geometry in the order the game collects it (the
+    // static lighting's `ClusterTwoPass` keeps it; `games::reach::instance_order`).
+    #[cfg(test)]
+    let arranged = !crate::app::model_preview::next::stages::executor::OWN_CLUSTER_KEYS.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let arranged = true;
+    if arranged && let Some(order) = scene.reach.as_ref().and_then(|reach| reach.instance_order.as_deref()) {
+        let collected = order.collect_by_cluster(&region, &view);
+        let clusters: Vec<(u8, u16)> = region.clusters.iter().map(|c| (c.cluster.bsp, c.cluster.cluster)).collect();
+        crate::app::model_preview::next::games::reach::instance_order::ReachInstanceOrder::arrange(&scene.scene, &mut visible, &collected, &clusters);
+    }
     VisibleLevel {
-        visible: cull(&scene.scene, &view, Some(&region_view)),
+        visible,
         clusters: region.clusters.iter().map(|c| c.cluster).collect(),
         start: Some(start),
         overflowed: region.overflowed,
     }
+}
+
+/// The portal walk's region from `camera` in a `size` pixel view, starting
+/// in `start`, across the portals the level's doors leave open.
+pub(crate) fn walk_region(level: &Level, scene: &LevelScene, camera: &FreeCamera, size: [u32; 2], start: ClusterReference) -> VisibilityRegion {
+    let rules = VisibilityRules::for_family(level.scenario.family);
+    let activity = scene.walk.activity(&level.portals);
+    visibility_build_region(&level.portals, &rules, &walk_projection(camera, size), start, &activity)
 }
 
 /// The walk's region as B-2's `cull` reads it: each reached cluster with
@@ -752,6 +788,7 @@ impl LevelWalk {
     }
 
     /// A walk with its object partition already built.
+    #[cfg(test)]
     pub fn with_objects(doors: Option<LevelDoors>, objects: ObjectPartition) -> Self {
         LevelWalk { doors, objects: OnceLock::from(objects) }
     }
@@ -886,6 +923,7 @@ pub fn partition_objects(
 
 /// Draw `frame` until no draw waits on a pipeline (at most 60 times).
 #[allow(clippy::too_many_arguments, reason = "run_frame's inputs")]
+#[cfg(test)]
 pub fn draw_until_ready(
     gpu: &crate::app::model_preview::next::gpu::Gpu,
     frame: &crate::app::model_preview::next::stages::FrameDesc,
@@ -1246,7 +1284,11 @@ mod level_shot {
                         .map(|i| blam_sim::scenario::scenario_zone_sets::BspSelection::ZoneSet(i.trim().parse().expect("BABOON_LEVEL_ZONE_SET: a zone set index")))
                 }),
         };
-        let loaded = load_level(request).expect("the level loads");
+        // `BABOON_LEVEL_NOT_AUTOMATICALLY=1`: Sapien's `not automatically`
+        // option (scripted placements created too, the menus' flag).
+        let not_automatically = std::env::var("BABOON_LEVEL_NOT_AUTOMATICALLY").is_ok_and(|v| v == "1");
+        let creation = blam_sim::objects::object_placement::CreationOptions { not_automatically, ..Default::default() };
+        let loaded = crate::app::model_preview::next::level::load::load_level_with(request, &creation).expect("the level loads");
         let mut camera = loaded.start_camera();
         if let Ok(spec) = std::env::var("BABOON_LEVEL_CAMERA") {
             let v: Vec<f32> = spec.split(',').map(|n| n.trim().parse().expect("a number")).collect();
@@ -1255,6 +1297,11 @@ mod level_shot {
             camera.position.z = v[2];
             camera.yaw = v[3];
             camera.pitch = v[4];
+        }
+        // `BABOON_LEVEL_GAME_FOV=1`: the app's field of view for the game
+        // (the Camera card's default), not the free camera's 70°.
+        if std::env::var("BABOON_LEVEL_GAME_FOV").is_ok_and(|v| v == "1") {
+            camera.fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(game), None, size);
         }
         println!("camera {:?} yaw {} pitch {}", camera.position, camera.yaw, camera.pitch);
         use crate::app::model_preview::next::host::layers::{Layer, LevelLayers, available_layers, layered_frame, visible_level_layered};
@@ -1440,9 +1487,41 @@ mod level_shot {
             println!("exposure: starting {start:.3} stops, settled {settled:?}");
             frame = build_frame();
         }
+        // Reach's, the same way (`ReachPart::settle_exposure`).
+        if let Some(reach) = &loaded.scene.reach
+            && std::env::var("BABOON_LEVEL_EXPOSURE").map_or(true, |v| v != "start")
+        {
+            let start = reach.view_camera_fx().stops();
+            let settled = reach.settle_exposure(|e| {
+                let frame = build_frame();
+                draw_until_ready(gpu, &frame, &timed, &visible.visible, &mut caches, &view, &targets);
+                let measured = crate::app::model_preview::next::games::halo3::exposure::read_exposure(gpu, &mut caches, &frame, size);
+                println!("exposure: drawn at {e:.3} stops, the surface reads {measured:?}");
+                measured
+            });
+            println!("exposure: starting {start:.3} stops, settled {settled:?}");
+            frame = build_frame();
+        }
+        // Halo 4's and H2AMP's (`Halo4Part::settle_exposure`, H4-EXPOSURE).
+        if let Some(halo4) = &loaded.scene.halo4
+            && std::env::var("BABOON_LEVEL_EXPOSURE").map_or(true, |v| v != "start")
+        {
+            let start = halo4.lighting.exposure.stops();
+            let settled = halo4.settle_exposure(|e| {
+                let frame = build_frame();
+                draw_until_ready(gpu, &frame, &timed, &visible.visible, &mut caches, &view, &targets);
+                let measured = crate::app::model_preview::next::games::halo3::exposure::read_exposure(gpu, &mut caches, &frame, size);
+                println!("exposure: drawn at {e:.3} stops, the surface reads {measured:?}");
+                measured
+            });
+            println!("exposure: starting {start:.3} stops, settled {settled:?}, view {:.3}", halo4.lighting.exposure.stops());
+            frame = build_frame();
+        }
         let mut stats = Default::default();
         for _ in 0..60 {
             let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("level shot") });
+            // The placed cloth at the shot's moment (`advance_level`).
+            loaded.scene.cloth.write(gpu, &mut caches.meshes, &timed);
             stats = run_frame(gpu, &frame, &timed, &visible.visible, &mut caches, &view, &mut encoder, &targets);
             gpu.queue.submit([encoder.finish()]);
             caches.end_frame();
@@ -1987,6 +2066,64 @@ mod level_time {
         }
         assert!(best >= 100, "riverworld's water does not move with the level clock (best {best} px)");
     }
+
+    /// The mean luma difference of two pictures.
+    fn mean_luma_change(a: &[u8], b: &[u8]) -> f32 {
+        let luma = |p: &[u8; 4]| 0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2]);
+        let (a, b) = (a.as_chunks::<4>().0, b.as_chunks::<4>().0);
+        a.iter().zip(b).map(|(x, y)| (luma(x) - luma(y)).abs()).sum::<f32>() / a.len().max(1) as f32
+    }
+
+    /// The user's ca_sanctuary view (cluster 9 of bsp01): the wet rocks
+    /// (`ca_sanctuary_rockflat_water`, `srf_pbr_rock_world_grime_up_vrough_
+    /// water`) scroll a water normal map along their second UV (`uv2 =
+    /// texcoord.zw`, `offset v` over a 1 s period). With the raw `texcoord1`
+    /// at `TEXCOORD5` the ripples vary over the rock and two frames 1/30 s
+    /// apart barely differ. The control, the same level built with the
+    /// second UV zero (as before), reads one texel of the wave map over the
+    /// whole rock, which pulses as it scrolls: the user's flicker.
+    #[test]
+    fn sanctuary_wet_rocks_do_not_flicker_on_their_second_uv() {
+        use crate::app::model_preview::next::games::halo4::object_frame::second_uv_control;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo2Amp);
+        let file = tags.join("levels/sway/ca_sanctuary/ca_sanctuary.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2AEK", &file);
+            return;
+        }
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("sanctuary_wet_rocks_do_not_flicker_on_their_second_uv") else { return };
+        let load = |zero: bool| {
+            second_uv_control::set_zero(zero);
+            let loaded = load_level(LevelRequest {
+                tags_root: tags.clone(),
+                game: GameId::Halo2Amp,
+                definitions_root: crate::core::bundled::locate_definitions_root(),
+                scenario: "levels\\sway\\ca_sanctuary\\ca_sanctuary".to_owned(),
+                document: None,
+                selection: None,
+            });
+            second_uv_control::set_zero(false);
+            loaded.expect("ca_sanctuary loads")
+        };
+        let change = |loaded: &LoadedLevel| {
+            let mut camera = loaded.start_camera();
+            camera.position = engine_point([2.39, -6.18, 8.29]);
+            (camera.yaw, camera.pitch) = (0.15, 0.35);
+            let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+            let all = |_: u32| true;
+            // Two pairs of frames 1/30 s apart, the worst kept.
+            [(1.0333, 1.0667), (1.5, 1.5333)]
+                .into_iter()
+                .map(|(a, b)| mean_luma_change(&shoot_at(loaded, gpu, &mut caches, &camera, a, &all), &shoot_at(loaded, gpu, &mut caches, &camera, b, &all)))
+                .fold(0.0_f32, f32::max)
+        };
+        let fixed = change(&load(false));
+        let control = change(&load(true));
+        println!("ca_sanctuary: mean luma change over 1/30 s {fixed:.2} with the second UV, {control:.2} with it zero");
+        // Measured on 14:26: 0.50 with the second UV, 6.33 with it zero.
+        assert!(control > 5.0 * fixed, "control: the zero second UV must pulse far more ({control:.2} against {fixed:.2})");
+        assert!(fixed < 1.0, "the wet rocks still flicker ({fixed:.2})");
+    }
 }
 
 /// H2-WHITE: every game's level still at its start camera, as the app shows
@@ -2059,7 +2196,7 @@ mod start_stills {
     }
 
     /// Halo 2's 03a and 06a, CE's a30, Halo 3's guardian, Reach's
-    /// 30_settlement and Halo 4's z11_valhalla: each start still, as the app
+    /// 30_settlement, Halo 4's z11_valhalla and H2AMP's ca_relic: each start still, as the app
     /// shows it ([`as_shown`]: opaque), is neither saturated nor blank.
     /// Controls: an all-white picture fails the check; and Halo 2's raw still,
     /// its frame alpha kept (0 after its post) and composited over white as
@@ -2076,6 +2213,7 @@ mod start_stills {
             (GameId::Halo3, "levels\\multi\\guardian\\guardian"),
             (GameId::HaloReach, "levels\\multi\\30_settlement\\30_settlement"),
             (GameId::Halo4, "levels\\multi\\z11_valhalla\\z11_valhalla"),
+            (GameId::Halo2Amp, "levels\\sway\\ca_relic\\ca_relic"),
         ];
         let mut failures = Vec::new();
         for (game, scenario) in levels {
@@ -2096,6 +2234,79 @@ mod start_stills {
             }
         }
         assert!(failures.is_empty(), "start stills not sane: {failures:#?}");
+    }
+
+    /// ca_zanzibar from the user's Sapien camera, (-16.24, -4.85, 6.37), at
+    /// the game's field of view, upright as the app shows it.
+    fn zanzibar_from_sapiens_camera(gpu: &crate::app::model_preview::next::gpu::Gpu, loaded: &crate::app::model_preview::next::level::load::LoadedLevel, yaw: f32, pitch: f32) -> Vec<[f32; 3]> {
+        let mut camera = loaded.start_camera();
+        (camera.position.x, camera.position.y, camera.position.z) = (-16.24, -4.85, 6.37);
+        (camera.yaw, camera.pitch) = (yaw, pitch);
+        camera.fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(GameId::Halo2Amp), None, SIZE);
+        let mut walk = CameraClusterState::default();
+        let visible = visible_level_layered(&loaded.level, &loaded.scene, &camera, SIZE, false, &mut walk, LevelLayers::ALL_ON);
+        advance_level(&loaded.scene, &camera, SIZE, LevelMoment::still(0.0));
+        let scene = scene_at(&loaded.scene.scene, 0.0);
+        let frame = layered_frame(&loaded.scene, DebugColour::Game, LevelLayers::ALL_ON);
+        let targets = SceneTargets::new(gpu, SIZE);
+        let mut caches = ResourceCaches::new(gpu, Budget::default());
+        let stats = draw_until_ready(gpu, &frame, &scene, &visible.visible, &mut caches, &camera.view(SIZE), &targets);
+        assert_eq!(stats.draws_waiting, 0, "every draw ready");
+        let raw = read_back_rgba8(gpu, &targets.ldr);
+        // The read-back is bottom-up; turn it upright.
+        raw.chunks_exact(SIZE[0] as usize * 4).rev().flat_map(|row| row.as_chunks::<4>().0.iter().map(|p| [f32::from(p[0]), f32::from(p[1]), f32::from(p[2])])).collect()
+    }
+
+    /// Mean RGB and luma spread of the rows `rows` (fractions of the height,
+    /// top down) of an upright picture from [`zanzibar_from_sapiens_camera`].
+    fn band(pixels: &[[f32; 3]], rows: std::ops::Range<f32>) -> ([f32; 3], f32) {
+        let (w, h) = (SIZE[0] as usize, SIZE[1] as usize);
+        let picked: Vec<[f32; 3]> = pixels.chunks_exact(w).enumerate().filter(|(y, _)| rows.contains(&(*y as f32 / h as f32))).flat_map(|(_, row)| row.iter().copied()).collect();
+        let n = picked.len() as f32;
+        let mean = [0, 1, 2].map(|k| picked.iter().map(|p| p[k]).sum::<f32>() / n);
+        let luma = |p: &[f32; 3]| 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
+        let m = picked.iter().map(luma).sum::<f32>() / n;
+        let spread = (picked.iter().map(|p| (luma(p) - m).powi(2)).sum::<f32>() / n).sqrt();
+        (mean, spread)
+    }
+
+    /// H2A-SKY: the user's H2A Sapien shots of ca_zanzibar from (-16.24,
+    /// -4.85, 6.37) show a blue sky with crisp clouds away from the sun and a
+    /// warm glow only around it. Baboon's sky was washed flat grey-orange. The
+    /// cause was the fog light at `tint color intensity` (200) × tint; MCC
+    /// adds the plain tint (H2AMP Sapien `sub_140C07A80`, blam-sim
+    /// `the_fog_light_colour_is_the_tint`). Away from the sun (yaw 312°,
+    /// opposite the fog light's 132°) the sky band must read blue and keep
+    /// its cloud detail. The control is the view into the sun (yaw 132°,
+    /// pitch 20°): the fog light still glows there, so that band is warmer
+    /// than the blue one.
+    #[test]
+    #[ignore = "open (H2A-SKY): Baboon's fog chain matches MCC's, read stage by stage, yet Sapien shows far less fog; see todo/scenario-preview/briefs/notes-f15-h2asky.md"]
+    fn ca_zanzibar_sky_reads_blue_away_from_the_sun() {
+        let scenario = "levels\\sway\\ca_zanzibar\\ca_zanzibar";
+        let file = crate::core::test_kits::kit_tags(GameId::Halo2Amp).join("levels/sway/ca_zanzibar/ca_zanzibar.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2AEK", &file);
+            return;
+        }
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("ca_zanzibar_sky_reads_blue_away_from_the_sun") else { return };
+        let loaded = load_level(LevelRequest {
+            tags_root: crate::core::test_kits::kit_tags(GameId::Halo2Amp),
+            game: GameId::Halo2Amp,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: scenario.to_owned(),
+            document: None,
+            selection: None,
+        })
+        .expect("ca_zanzibar loads");
+        let away = zanzibar_from_sapiens_camera(gpu, &loaded, 312f32.to_radians(), 0.35);
+        let toward = zanzibar_from_sapiens_camera(gpu, &loaded, 132f32.to_radians(), 20f32.to_radians());
+        let (sky, spread) = band(&away, 0.0..0.35);
+        let (sun, _) = band(&toward, 0.3..0.7);
+        println!("away from the sun: sky mean {sky:?}, luma spread {spread:.1}; toward it: {sun:?}");
+        assert!(sky[2] > sky[0] + 10.0, "the sky away from the sun is not blue: {sky:?}");
+        assert!(spread > 4.0, "the sky away from the sun is flat (no cloud detail): spread {spread:.1}");
+        assert!(sun[0] - sun[2] > sky[0] - sky[2] + 10.0, "control: the fog light's glow is gone ({sun:?} against {sky:?})");
     }
 }
 
@@ -2375,6 +2586,7 @@ mod tests {
             halo2: None,
             ce: None,
             walk: LevelWalk::default(),
+            cloth: Default::default(),
         }
     }
 
@@ -2455,7 +2667,7 @@ mod glass_floor {
     use crate::app::model_preview::next::cache::shaders::ShaderStage;
     use crate::app::model_preview::next::gpu::ShaderId;
     use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
-    use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialId, MaterialPasses as _, PartKind, PassRef, VertexKind};
+    use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialId, PartKind, PassRef, VertexKind};
     use crate::app::model_preview::next::stages::executor::vertex_kind;
     use crate::app::model_preview::next::stages::run_frame;
     use crate::core::game::GameId;
@@ -2772,7 +2984,7 @@ mod sky_transparents {
     use crate::app::model_preview::next::games::halo3::sky::SKY_TAGS;
     use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
     use crate::app::model_preview::next::scene::bounds::transform_point;
-    use crate::app::model_preview::next::scene::{MaterialPasses as _, PartKind};
+    use crate::app::model_preview::next::scene::PartKind;
     use crate::app::model_preview::next::stages::desc::TargetFormats;
     use crate::app::model_preview::next::stages::executor::{plan_frame, vertex_kind};
     use crate::core::game::GameId;
@@ -2869,7 +3081,6 @@ mod zz_docks_probe {
     use crate::app::model_preview::next::level::picking::ray_triangle;
     use crate::app::model_preview::next::level::scene_build::mesh_vertex_position;
     use crate::app::model_preview::next::scene::bounds::transform_point;
-    use crate::app::model_preview::next::scene::MaterialPasses as _;
     use crate::app::model_preview::next::stages::executor::vertex_kind;
     use crate::core::game::GameId;
 
@@ -3299,5 +3510,151 @@ mod live_post {
         assert_eq!(thresholds.len(), LIVE, "control: the threshold's constant moved every frame");
         assert!(apart > (SIZE[0] * SIZE[1] / 10) as usize, "control: the two views differ ({apart} pixels)");
         assert!(stale * 1000 < (SIZE[0] * SIZE[1]) as usize, "the last live frame is its own view's picture ({stale} pixels differ)");
+    }
+}
+
+/// ZAN-FOAM: every texture LOD bias member a level's material passes read
+/// is written (`TranslateOptions::lod_bias`).
+#[cfg(test)]
+mod lod_bias_walk {
+    use super::DebugColour;
+    use crate::app::model_preview::common::image::LodBias;
+    use crate::app::model_preview::gen3::shaders::LOD_BIAS_SUFFIX;
+    use crate::app::model_preview::next::harness::device;
+    use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
+    use crate::app::model_preview::next::scene::DrawContext;
+    use crate::app::model_preview::next::stages::executor::vertex_kind;
+    use crate::core::game::GameId;
+    use crate::core::shader_interface::UniformMember;
+    use std::sync::Arc;
+
+    const SIZE: [u32; 2] = [1476, 946];
+
+    fn load(game: GameId, scenario: &str, test: &str) -> Option<Arc<LoadedLevel>> {
+        let tags = crate::core::test_kits::kit_tags(game);
+        let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+        if !file.exists() {
+            crate::core::test_kits::skip_missing_kit_file(game.as_str(), &file);
+            return None;
+        }
+        device::gpu_for(test)?;
+        let request = LevelRequest {
+            tags_root: tags,
+            game,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: scenario.to_owned(),
+            document: None,
+            selection: None,
+        };
+        Some(load_level(request).expect("the level loads"))
+    }
+
+    /// The bias members of `members` in `bytes` that do not hold what
+    /// `biases` gives at `height` (0 for a texture the material does not own:
+    /// the engine's own, which the game binds unbiased), as `(member, read,
+    /// wanted)`; and how many were checked and how many want a bias.
+    fn unwritten(members: &[UniformMember], bytes: &[u8], biases: &[(String, LodBias)], height: u32) -> (Vec<(String, f32, f32)>, usize, usize) {
+        let mut wrong = Vec::new();
+        let (mut checked, mut biased) = (0, 0);
+        for member in members {
+            let Some(texture) = member.name.strip_suffix(LOD_BIAS_SUFFIX) else { continue };
+            let wanted = biases.iter().find(|(uniform, _)| uniform == texture).map_or(0.0, |(_, bias)| bias.at(height));
+            let at = member.offset as usize;
+            let read = bytes.get(at..at + 4).map_or(f32::NAN, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            checked += 1;
+            biased += usize::from(wanted != 0.0);
+            if read != wanted {
+                wrong.push((member.name.clone(), read, wanted));
+            }
+        }
+        (wrong, checked, biased)
+    }
+
+    /// Every instance part, over every entry the level's frame draws, whose
+    /// pass reads bias members: their blocks as the material writes them
+    /// for the start camera. `(label, members, block, biases)`.
+    fn blocks(loaded: &LoadedLevel) -> Vec<(String, Vec<UniformMember>, Vec<u8>, Vec<(String, LodBias)>)> {
+        let scene = &loaded.scene.scene;
+        let view = loaded.start_camera().view(SIZE);
+        let frame = loaded.scene.frame(DebugColour::Game);
+        let mut entries: Vec<(&'static str, crate::app::model_preview::next::scene::EntryName)> = Vec::new();
+        for stage in &frame.stages {
+            if !entries.iter().any(|(_, entry)| *entry == stage.entry) {
+                entries.push((stage.name, stage.entry));
+            }
+        }
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (index, instance) in scene.instances.iter().enumerate() {
+            let desc = &scene.meshes[instance.mesh.0 as usize].desc;
+            for (part_index, part) in desc.parts.iter().enumerate() {
+                let passes = &scene.materials[part.material.0 as usize].passes;
+                for &(stage, entry) in &entries {
+                    let Some(pass) = passes.pass(entry, vertex_kind(instance.tags)) else { continue };
+                    let Some(members) = pass.interface.as_ref().and_then(|i| i.block.as_ref()).map(|block| block.members.clone()) else { continue };
+                    if !members.iter().any(|member| member.name.ends_with(LOD_BIAS_SUFFIX)) {
+                        continue;
+                    }
+                    // One block per material, entry and vertex kind.
+                    if !seen.insert((part.material.0, entry, vertex_kind(instance.tags))) {
+                        continue;
+                    }
+                    let instances = [index as u32];
+                    let draw = DrawContext { stage, view: &view, scene, instance: index as u32, instances: &instances, mesh: instance.mesh, part: part_index as u32, pass: &pass };
+                    // As the executor takes it: a game pass's whole block
+                    // (`draw_block`), else the material's own part, whose
+                    // members its writer puts at their offsets.
+                    let bytes = passes.draw_block(entry, &draw).unwrap_or_else(|| passes.draw_uniforms(entry, &draw));
+                    assert!(!bytes.is_empty(), "instance {index} part {part_index} {entry:?}: no block written");
+                    out.push((format!("instance {index} part {part_index} material {} {entry:?}", part.material.0), members, bytes, passes.lod_biases()));
+                }
+            }
+        }
+        out
+    }
+
+    /// With the H2AMP and Reach kits and a GPU: in ca_zanzibar and
+    /// 20_sword_slayer, every bias member of every material pass the start
+    /// camera's frame draws holds its texture's bias (the game's
+    /// `MipLODBias`: H2AMP sapien 0x140C269C0, Reach tool 0x14119C7E0), and
+    /// some want one (Reach's mode 10, H2AMP's sharpened maps). The control:
+    /// a real block with one biased member zeroed, as a writer that left it,
+    /// is caught, that member alone.
+    #[test]
+    fn every_lod_bias_member_of_a_levels_passes_is_written() {
+        for (game, scenario) in [(GameId::Halo2Amp, "levels\\sway\\ca_zanzibar\\ca_zanzibar"), (GameId::HaloReach, "levels\\multi\\20_sword_slayer\\20_sword_slayer")] {
+            let Some(loaded) = load(game, scenario, "every_lod_bias_member_of_a_levels_passes_is_written") else { continue };
+            let blocks = blocks(&loaded);
+            let (mut checked, mut biased) = (0, 0);
+            let mut wrong = Vec::new();
+            for (label, members, bytes, biases) in &blocks {
+                let (found, c, b) = unwritten(members, bytes, biases, SIZE[1]);
+                checked += c;
+                biased += b;
+                wrong.extend(found.into_iter().map(|(member, read, wanted)| format!("{label} {member}: {read} (want {wanted})")));
+            }
+            println!("{game:?} {scenario}: {} blocks, {checked} bias members, {biased} biased, {} wrong", blocks.len(), wrong.len());
+            for line in wrong.iter().take(20) {
+                println!("  {line}");
+            }
+            assert!(checked > 0, "{scenario}: no pass reads a bias member");
+            assert!(biased > 0, "{scenario}: no texture wants a bias");
+            assert!(wrong.is_empty(), "{scenario}: {} bias members unwritten or wrong", wrong.len());
+            // Control: one biased member zeroed is caught, alone.
+            let wants_bias = |members: &[UniformMember], biases: &[(String, LodBias)]| {
+                members.iter().find(|member| {
+                    member.name.strip_suffix(LOD_BIAS_SUFFIX).is_some_and(|texture| biases.iter().any(|(uniform, bias)| uniform == texture && bias.at(SIZE[1]) != 0.0))
+                }).cloned()
+            };
+            let (label, members, bytes, biases, member) = blocks
+                .iter()
+                .find_map(|(label, members, bytes, biases)| wants_bias(members, biases).map(|member| (label, members, bytes, biases, member)))
+                .expect("a block with a biased member");
+            let target = member.name.clone();
+            let mut zeroed = bytes.clone();
+            zeroed[member.offset as usize..member.offset as usize + 4].copy_from_slice(&0f32.to_le_bytes());
+            let (caught, _, _) = unwritten(members, &zeroed, biases, SIZE[1]);
+            assert_eq!(caught.len(), 1, "control: {label}'s zeroed {target} is caught alone: {caught:?}");
+        }
     }
 }

@@ -567,7 +567,7 @@ pub(in crate::app::model_preview) fn h2_stored_mips(
 #[cfg(test)]
 mod stored_mip_tests {
     use super::*;
-    use crate::app::model_preview::gl::texture::generated_mips;
+    use crate::app::model_preview::materials::generated_mips;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;
 

@@ -5,6 +5,7 @@ use super::device::{Gpu, block_on};
 
 /// Why no device was made.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(test)]
 pub enum GpuError {
     /// No adapter answered `request_adapter` (macOS has no software adapter;
     /// research 3 section 6).
@@ -13,6 +14,7 @@ pub enum GpuError {
     Device(String),
 }
 
+#[cfg(test)]
 impl std::fmt::Display for GpuError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -22,6 +24,7 @@ impl std::fmt::Display for GpuError {
     }
 }
 
+#[cfg(test)]
 impl std::error::Error for GpuError {}
 
 /// Why a texture wasn't uploaded.

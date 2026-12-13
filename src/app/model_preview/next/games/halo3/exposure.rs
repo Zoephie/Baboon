@@ -20,7 +20,9 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use super::level_frame::EXPOSURE_TARGET_NAME;
 use crate::app::model_preview::next::cache::ResourceCaches;
-use crate::app::model_preview::next::gpu::readback::{half_to_f32, read_back_rgba16f};
+use crate::app::model_preview::next::gpu::readback::half_to_f32;
+#[cfg(test)]
+use crate::app::model_preview::next::gpu::readback::read_back_rgba16f;
 use crate::app::model_preview::next::gpu::{Gpu, GpuTexture};
 use crate::app::model_preview::next::stages::FrameDesc;
 
@@ -35,6 +37,7 @@ pub fn exposure_texture(gpu: &Gpu, caches: &mut ResourceCaches, frame: &FrameDes
 
 /// The exposure surface `frame` last drew (its red: the metered log2
 /// intensity), read now, waiting for the GPU. For stills and tests.
+#[cfg(test)]
 pub fn read_exposure(gpu: &Gpu, caches: &mut ResourceCaches, frame: &FrameDesc, size: [u32; 2]) -> Option<f32> {
     let texture = exposure_texture(gpu, caches, frame, size)?;
     let halves = read_back_rgba16f(gpu, &texture);

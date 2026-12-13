@@ -38,6 +38,7 @@ use blam_sim::scenario::scenario_zone_state::Level;
 use blam_tags::math::{RealMatrix4x3, RealPoint3d};
 use blam_tags::render_model::GeometryPartType;
 
+#[cfg(test)]
 use crate::app::model_preview::next::scene::bounds::transform_point;
 use crate::app::model_preview::next::scene::{
     Aabb, DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry,
@@ -117,6 +118,10 @@ pub struct LevelScene {
     pub ce: Option<super::ce_compose::CePart>,
     /// The portal walk's door state and object partition (W12).
     pub walk: super::debug_frame::LevelWalk,
+    /// The placed objects' cloth, each in a mesh of its own, stepped on the
+    /// level's clock (`debug_frame::advance_level`) and written before each
+    /// frame (`effects::cloth`).
+    pub cloth: crate::app::model_preview::next::effects::cloth::LevelCloth,
 }
 
 /// What the Halo 3 frame adds to a level's scene.
@@ -127,13 +132,19 @@ pub struct Halo3Part {
     pub shaders: Vec<ShaderStage>,
     /// Per scene material: its BSP and its index among the BSP's materials.
     pub material_origin: Vec<(BspIndex, u16)>,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub stats: Halo3BuildStats,
     /// What did not read (tags, a lightmap block of the wrong size).
+    #[allow(dead_code)]
     pub warnings: Vec<String>,
     /// What the composed layers update each frame.
     pub frame: super::halo3_compose::Halo3Frame,
     /// What composing placed and left out.
+    #[allow(dead_code)]
     pub placed: crate::app::model_preview::next::games::halo3::objects::PlacedObjects,
+    #[allow(dead_code)]
     pub notes: Vec<String>,
     /// Layer names, in the order added.
     pub layers: Vec<&'static str>,
@@ -234,6 +245,7 @@ pub fn vertex_bytes(mesh: &LevelMesh) -> Vec<u8> {
 }
 
 /// Vertex `i`'s position in `vertices`, written by [`vertex_bytes`].
+#[cfg(test)]
 pub fn vertex_position(vertices: &[u8], i: usize) -> [f32; 3] {
     vertex_position_at(vertices, LEVEL_VERTEX_STRIDE, i)
 }
@@ -296,11 +308,6 @@ fn mesh_desc(mesh: &LevelMesh, material_base: u32) -> MeshDesc {
         streams: Vec::new(),
         bounds,
     }
-}
-
-/// The scene of `level`.
-pub fn build_scene(level: &Level) -> Scene {
-    build_level_scene(level).scene
 }
 
 /// The scene of `level`, with where each mesh and instance came from.
@@ -376,7 +383,11 @@ pub fn build_level_scene(level: &Level) -> LevelScene {
             .unwrap_or((0, 0));
         let mut scene_index_of: HashMap<u16, u32> = HashMap::new();
         for (i, instance) in bsp.structure.instances.iter().enumerate() {
-            if instance.flags.not_for_render {
+            // `cinema only` (Halo 4 family): the game's per-instance
+            // visibility skips it outside a cinematic, and the level view is
+            // never one (MCC H2AMP `halo2a_tag_test` 0x140775960; Halo 4 M
+            // 0x14077E7D0). Forge skyboxes' `tempcubeshape` is one.
+            if instance.flags.not_for_render || instance.flags.cinema_only {
                 continue;
             }
             let definition = instance.definition.and_then(|d| bsp.structure.definitions.get(usize::from(d)));
@@ -430,7 +441,7 @@ pub fn build_level_scene(level: &Level) -> LevelScene {
         }
     }
     scene.bounds = bounds;
-    LevelScene { scene, meshes, origins, material_base, cluster_counts, bucket_instances, halo3: None, reach: None, halo4: None, halo2: None, ce: None, walk: Default::default() }
+    LevelScene { scene, meshes, origins, material_base, cluster_counts, bucket_instances, halo3: None, reach: None, halo4: None, halo2: None, ce: None, walk: Default::default(), cloth: Default::default() }
 }
 
 /// The scene of `level`, with Halo 3's game frame when it is a Halo 3 level
@@ -469,8 +480,12 @@ pub struct OdstPart {
     /// stages when the frame is built.
     pub visible: RwLock<Option<VisibleSet>>,
     /// Opaque structure materials wrapped in `OdstEntries`.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub wrapped: usize,
     /// Wrapping or VISR that did not build, and why.
+    #[allow(dead_code)]
     pub notes: Vec<String>,
 }
 
@@ -780,9 +795,21 @@ fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assemb
         scene: std::mem::take(&mut out.scene),
         ..Default::default()
     };
-    let composed = super::halo3_compose::compose_halo3_layers(level, assembly, source, &state, &mut composed_scene);
+    let mut composed = super::halo3_compose::compose_halo3_layers(level, assembly, source, &state, &mut composed_scene);
     timings.extend(&composed.timings);
     out.scene = composed_scene.scene;
+    // The placed cloth, stepped on the level's clock (`effects::cloth`):
+    // Halo 3's records, the node indices 56 bytes in.
+    out.cloth = crate::app::model_preview::next::effects::cloth::LevelCloth::of_placed(
+        &source.tag_source(),
+        source.game,
+        &composed.placed.cloth,
+        &out.scene,
+        u64::from(crate::app::model_preview::next::games::halo3::materials::SKINNED_STRIDE),
+        56,
+        |spare, _| Box::new(move |vertices, _| crate::app::model_preview::next::games::halo3::object_frame::skinned_vertices(vertices, spare)),
+        &mut composed.notes,
+    );
     // Name every layer instance and mesh, so the origins cover the scene
     // (picking names layer drawables by them).
     name_layers(out, &composed_scene.spans);
@@ -905,11 +932,6 @@ pub fn aim_at_bounds(bounds: &Aabb) -> FreeCamera {
 /// A scene point as the engine's.
 pub fn point3d(p: [f32; 3]) -> RealPoint3d {
     RealPoint3d { x: p[0], y: p[1], z: p[2] }
-}
-
-/// The instance's mesh-local point `p` in the world.
-pub fn world_point(instance: &Instance, p: [f32; 3]) -> [f32; 3] {
-    transform_point(&instance.transform, p)
 }
 
 // ---------------------------------------------------------------------------

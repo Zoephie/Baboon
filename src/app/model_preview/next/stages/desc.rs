@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::gpu::{DEPTH_FORMAT, PassState, ShaderId, TargetSetId};
+use crate::app::model_preview::next::gpu::{PassState, ShaderId, TargetSetId};
+#[cfg(test)]
+use crate::app::model_preview::next::gpu::DEPTH_FORMAT;
 use crate::app::model_preview::next::scene::{DrawableTags, EntryName, PartKind, VisibleSet};
 
 /// A target a stage reads or writes: one of [`SceneTargets`](crate::app::model_preview::next::gpu::SceneTargets)'
@@ -109,6 +111,7 @@ pub struct TargetFormats {
 impl TargetFormats {
     /// The scene targets' formats (`SceneTargets`: `Rgba16Float`,
     /// `Rgba8Unorm`, [`DEPTH_FORMAT`]) and `frame`'s own.
+    #[cfg(test)]
     pub fn scene(frame: &FrameDesc) -> Self {
         Self {
             hdr: wgpu::TextureFormat::Rgba16Float,
@@ -227,6 +230,7 @@ impl StageKind {
     }
 
     /// The constants of a [`Self::FullScreenWith`] stage.
+    #[cfg(test)]
     pub fn full_screen_constants(&self) -> Option<&[[f32; 4]]> {
         match self {
             Self::FullScreenWith { constants, .. } => Some(constants),
@@ -356,6 +360,7 @@ impl FrameDesc {
     }
 
     /// Frame target `index`'s size at scene size `scene`.
+    #[cfg(test)]
     pub fn target_size(&self, index: u32, scene: [u32; 2]) -> Option<[u32; 2]> {
         self.targets.get(index as usize).map(|t| t.size_at(scene))
     }

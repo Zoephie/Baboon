@@ -68,11 +68,6 @@ impl NavigationHistory {
         !self.forward.is_empty()
     }
 
-    pub fn clear(&mut self) {
-        self.back.clear();
-        self.forward.clear();
-    }
-
     /// Every entry through an edit's remap (see
     /// [`SubjectRef::after_delete`]); an entry left empty is dropped.
     pub fn remap(&mut self, mut f: impl FnMut(SubjectRef) -> Option<SubjectRef>) {

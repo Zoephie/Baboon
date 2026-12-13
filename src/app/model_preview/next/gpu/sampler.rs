@@ -27,24 +27,29 @@ pub struct SamplerState {
     pub filter: Filter,
     pub anisotropy: u16,
     pub border: Option<[f32; 4]>,
+    /// The mip levels the level of detail is clamped to, finest first:
+    /// Direct3D 11's `MinLOD` and `MaxLOD` (`None`: unclamped, −FLT_MAX
+    /// and FLT_MAX). A Halo 4 or H2AMP material's `bitmap max mipmap` and
+    /// `bitmap min mipmap` (`h4::materials::options::h4_sampler`).
+    pub lod: [Option<u8>; 2],
 }
 
 impl SamplerState {
     /// Trilinear, wrapping on every axis: a bitmap's default.
     pub const fn wrap() -> Self {
-        Self { address: [wgpu::AddressMode::Repeat; 3], filter: Filter::Trilinear, anisotropy: 1, border: None }
+        Self { address: [wgpu::AddressMode::Repeat; 3], filter: Filter::Trilinear, anisotropy: 1, border: None, lod: [None; 2] }
     }
 
     /// Point-sampled, clamped: for fetching render targets.
     pub const fn point_clamp() -> Self {
-        Self { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Point, anisotropy: 1, border: None }
+        Self { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Point, anisotropy: 1, border: None, lod: [None; 2] }
     }
 
     /// Bilinear, clamped: the gen3 engines' extern frame textures, among
     /// them `scene_ldr_texture` (Ares `submit_extern_texture`, H3 MCC
     /// 0x180288510).
     pub const fn bilinear_clamp() -> Self {
-        Self { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None }
+        Self { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] }
     }
 }
 
@@ -56,6 +61,7 @@ struct SamplerKey {
     filter: Filter,
     anisotropy: u16,
     border: Option<wgpu::SamplerBorderColor>,
+    lod: [Option<u8>; 2],
 }
 
 impl SamplerKey {
@@ -76,7 +82,7 @@ impl SamplerKey {
             Filter::Anisotropic => state.anisotropy.clamp(1, 16),
             _ => 1,
         };
-        Self { address, filter: state.filter, anisotropy, border }
+        Self { address, filter: state.filter, anisotropy, border, lod: state.lod }
     }
 
     fn descriptor(self) -> wgpu::SamplerDescriptor<'static> {
@@ -87,6 +93,7 @@ impl SamplerKey {
                 (wgpu::FilterMode::Linear, wgpu::FilterMode::Linear, wgpu::MipmapFilterMode::Linear)
             }
         };
+        let (lod_min, lod_max) = lod_clamps(self.lod);
         wgpu::SamplerDescriptor {
             label: Some("shared sampler"),
             address_mode_u: self.address[0],
@@ -95,13 +102,22 @@ impl SamplerKey {
             mag_filter: mag,
             min_filter: min,
             mipmap_filter: mip,
-            lod_min_clamp: 0.0,
-            lod_max_clamp: 32.0,
+            lod_min_clamp: lod_min,
+            lod_max_clamp: lod_max,
             compare: None,
             anisotropy_clamp: self.anisotropy,
             border_color: self.border,
         }
     }
+}
+
+/// A state's `[MinLOD, MaxLOD]` as wgpu's clamps: unclamped is 0..32
+/// (wgpu refuses a negative minimum, and no mip sits below level 0); a
+/// maximum under the minimum is raised to it (wgpu refuses the reverse).
+fn lod_clamps(lod: [Option<u8>; 2]) -> (f32, f32) {
+    let min = lod[0].map_or(0.0, f32::from);
+    let max = lod[1].map_or(32.0, f32::from).max(min);
+    (min, max)
 }
 
 /// wgpu has four border colours, not any colour: the nearest of them.
@@ -133,19 +149,26 @@ impl SamplerCache {
     }
 
     /// Distinct samplers made so far.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.samplers.len()
     }
 
-    /// Whether none has been made.
-    pub fn is_empty(&self) -> bool {
-        self.samplers.is_empty()
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Mip clamps: none is wgpu's full range; either end alone; a maximum
+    /// under the minimum meets it.
+    #[test]
+    fn mip_clamps_become_wgpu_lod_clamps() {
+        assert_eq!(lod_clamps([None, None]), (0.0, 32.0));
+        assert_eq!(lod_clamps([None, Some(3)]), (0.0, 3.0));
+        assert_eq!(lod_clamps([Some(2), None]), (2.0, 32.0));
+        assert_eq!(lod_clamps([Some(4), Some(1)]), (4.0, 4.0));
+    }
 
     /// Border colours go to the nearest of wgpu's four.
     #[test]

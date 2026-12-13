@@ -50,7 +50,7 @@ use super::state::{host, with_tab_state};
 use super::toolbar::{TOOLBAR_HEIGHT, ToolMode, draw_toolbar};
 use super::input::{Focus, HistoryStep, Intent, Platform, Probe};
 use super::readouts::{StripValues, draw_status_strip as draw_readouts};
-use super::viewport::{LevelInput, add_level_callback, draw_viewport, level_input, level_response, size_px, view_rect};
+use super::viewport::{LevelInput, add_level_callback, level_input, level_response, size_px, view_rect};
 use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
 use crate::app::model_preview::next::editor::selection::{EditorTabState, ScreenRect, Selection, box_select};
 use crate::app::model_preview::next::editor::subjects::ObjectType;
@@ -75,7 +75,7 @@ const UNFOCUSED_REPAINT: std::time::Duration = std::time::Duration::from_millis(
 
 /// What a tab not yet on the new renderer shows.
 pub const NOT_YET_NOTE: &str = "This tag is not on the new renderer yet.";
-/// The caption over the synthetic scene while a level loads.
+/// The loading card's title while a level's tags load.
 pub const LOADING_NOTE: &str = "Loading the level…";
 /// The note when the tag's kit is not a loose folder.
 pub const LOOSE_ONLY_NOTE: &str = "The level view reads loose editing kits only.";
@@ -155,6 +155,15 @@ pub struct LevelViewInner {
     warm: Option<((u64, LevelLayers), Arc<crate::app::model_preview::next::scene::VisibleSet>)>,
     /// The view's gate as its last frame left it, by level (`present`).
     gate: (u64, Arc<Mutex<super::present::GateReport>>),
+}
+
+impl LevelViewInner {
+    /// The loaded level's gate as its last frame left it (`present`).
+    #[cfg(test)]
+    pub fn gate_report(&self) -> Option<super::present::GateReport> {
+        let loaded = self.loaded.as_ref()?;
+        (self.gate.0 == loaded.id).then(|| *self.gate.1.lock().unwrap_or_else(PoisonError::into_inner))
+    }
 }
 
 /// [`LevelViewInner`] shared, for egui memory.
@@ -384,12 +393,18 @@ fn draw_page(ui: &mut egui::Ui, page: egui::Rect, tag: &PanelTag<'_>, edit: Opti
         return;
     }
     let Some(loaded) = inner.loaded.clone() else {
-        draw_viewport(ui, view, tag.key);
-        let (text, colour) = match &inner.error {
-            Some(error) => (format!("The level did not load: {error}"), ui.visuals().error_fg_color),
-            None => (LOADING_NOTE.to_owned(), ui.visuals().strong_text_color()),
-        };
-        centre_note(ui, view, &text, colour);
+        // No scene behind the card while the level's tags load (POP-IN):
+        // the object preview's loading rings, or what went wrong.
+        match &inner.error {
+            Some(error) => {
+                ui.painter_at(view).rect_filled(view, 0.0, crate::app::ui_kit::style::editor_bg());
+                centre_note(ui, view, &format!("The level did not load: {error}"), ui.visuals().error_fg_color);
+            }
+            // No tag count yet: `predicted_tags` waits on tag prediction.
+            None => {
+                super::present::draw_loading_card(ui, view, LOADING_NOTE, &super::present::LoadingProgress::default());
+            }
+        }
         draw_status_strip(ui, strip, view, tag.key, tag.game, &inner, None);
         return;
     };
@@ -776,11 +791,9 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, key: &str, game: Option<
         inner.warm.as_ref().map(|(_, set)| Arc::clone(set))
     };
     if !report.shown {
-        // Under the view: its picture covers it once shown.
-        ui.painter().rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
-        let line = if report.frames == 0 { "Building the view…".to_owned() } else { report.line() };
-        centre_note(ui, rect, &line, ui.visuals().strong_text_color());
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        // Under the view: its picture covers it once shown. The rings
+        // repaint the panel while they turn.
+        super::present::draw_loading_card(ui, rect, super::present::BUILDING_NOTE, &report.progress());
     }
     let key = VisibleKey { level: loaded.id, camera, size, all_clusters: inner.all_clusters, layers: inner.layers, hidden };
     if inner.visible.as_ref().is_none_or(|(k, _)| *k != key) || inner.live.has_overrides() {

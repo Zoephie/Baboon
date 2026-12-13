@@ -56,6 +56,7 @@ pub struct OcclusionPatch {
 
 /// What the taps of one area found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub struct FlareTaps {
     /// Taps on screen the scene does not hide.
     pub passed: u32,
@@ -65,15 +66,18 @@ pub struct FlareTaps {
     pub total: u32,
 }
 
+#[cfg(test)]
 impl FlareTaps {
     /// The games' share: passed over the whole area, off-screen taps
     /// hidden (module doc).
+    #[cfg(test)]
     pub fn visible(&self) -> f32 {
         if self.total == 0 { 0.0 } else { self.passed as f32 / self.total as f32 }
     }
 
     /// The share of the taps on screen, none when no tap is (Halo CE's
     /// layer).
+    #[cfg(test)]
     pub fn visible_on_screen(&self) -> Option<f32> {
         (self.on_screen > 0).then(|| self.passed as f32 / self.on_screen as f32)
     }
@@ -121,6 +125,7 @@ pub fn camera_facing_patch(view: &View, center: [f32; 3], radius: f32) -> Option
 }
 
 /// Tap `(x, y)`'s texel over `patch` (`n` a side): the WGSL's rule.
+#[cfg(test)]
 fn tap_texel(patch: &OcclusionPatch, x: u32, y: u32, n: u32) -> [i32; 2] {
     std::array::from_fn(|k| {
         let i = if k == 0 { x } else { y };
@@ -131,6 +136,7 @@ fn tap_texel(patch: &OcclusionPatch, x: u32, y: u32, n: u32) -> [i32; 2] {
 
 /// [`flare_taps_wgsl`] on the CPU: `depth_at` reads the buffer at a texel of
 /// a `size` target.
+#[cfg(test)]
 pub fn flare_taps(depth_at: impl Fn([i32; 2]) -> f32, size: [u32; 2], patch: &OcclusionPatch, n: u32) -> FlareTaps {
     let mut taps = FlareTaps { passed: 0, on_screen: 0, total: n * n };
     for y in 0..n {

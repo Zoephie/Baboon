@@ -107,6 +107,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::app::model_preview::next::effects::cloth::ClothPatch;
+use crate::app::model_preview::next::games::halo3::materials::SKINNED_STRIDE;
 use super::materials::{
     FRAME_COPY_TARGET, H2_TARGET_FORMAT, H2PassMaterial, SHADOW_MAP_FORMAT, SHADOW_MAP_SIDE, SHADOW_MAP_TARGET, TEXACCUM_TARGET, h2_prt_stream, h2_skinned_layout,
     h2_vertices, object_pass_stages, stencil_equal, stencil_mark,
@@ -118,12 +120,12 @@ use crate::app::model_preview::common::camera::eye_position;
 use crate::app::model_preview::common::features::paths;
 use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::common::image::Image;
-use crate::app::model_preview::common::streams::VertexStreamKind;
-use crate::app::model_preview::dx9::draw::{posed_sort_point, sort_points};
+use crate::app::model_preview::common::stream_kind::VertexStreamKind;
+use crate::app::model_preview::dx9::sort::{posed_sort_point, sort_points};
 use crate::app::model_preview::dx9::passes::{DEFAULT_LIGHTS, Dx9Layer, Dx9Light, SHADOWED_LIGHT};
 use crate::app::model_preview::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::gen3::pipeline::gen3_lighting_constants;
+use crate::app::model_preview::gen3::probe::gen3_lighting_constants;
 use crate::app::model_preview::h2::lights::{has_specular, overbrighten};
 use crate::app::model_preview::load::has_vertex_stream;
 use crate::app::model_preview::materials::TextureSlot;
@@ -145,6 +147,7 @@ use crate::core::source::TagSource;
 
 /// The gate's objects: what the GL preview's Halo 2 snapshot shoots, and the
 /// warthog.
+#[cfg(test)]
 pub const GATE_OBJECTS: [(&str, &str); 2] =
     [("objects\\characters\\masterchief\\masterchief", "biped"), ("objects\\vehicles\\warthog\\warthog", "vehicle")];
 
@@ -198,7 +201,7 @@ pub const HOLOGRAM_BLOOM: EntryName = EntryName("h2 hologram bloom");
 /// on (`sub_6C18F0`; `object_overshield_amount` is the vitality past 1).
 pub const SHIELD_LAYERS: [(Dx9Layer, EntryName, &str); 2] = [
     (Dx9Layer::ShieldDamaged, EntryName("h2 shield damaged"), "current_shield_damage"),
-    (Dx9Layer::Overshield, EntryName("h2 overshield"), crate::app::model_preview::gen3::pipeline::OVERSHIELD),
+    (Dx9Layer::Overshield, EntryName("h2 overshield"), crate::app::model_preview::gen3::shield_quantities::OVERSHIELD),
 ];
 
 /// The object's own sphere lights the frame draws, at most: each has its
@@ -380,6 +383,7 @@ pub fn h2_object_targets_with(self_shadow: bool, bloom: Option<[u32; 2]>) -> Vec
 
 /// Halo 2's object frame (see the module doc) over `background`, with no
 /// camo, shield or object light.
+#[cfg(test)]
 pub fn h2_object_frame(background: [f32; 3], options: H2FrameOptions) -> FrameDesc {
     h2_object_frame_with(background, options, &H2FrameFeatures::default())
 }
@@ -548,6 +552,9 @@ pub struct H2ObjectScene {
     pub camouflaged: bool,
     /// What the build read beside the options: Active Camo asked for,
     /// Render Backfaces and Bloom ([`Self::built_for`]).
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     built: (bool, bool, bool),
     /// Each object sphere light slot.
     point_lights: Vec<PointLightSlot>,
@@ -570,11 +577,15 @@ pub struct H2ObjectScene {
     /// The object's particle systems attached to the scene (SW-H2CE), when
     /// some are shown and draw.
     pub particles: Option<EffectsLayer>,
-    /// Which of the preview's particle systems the build took (shown, not
-    /// a distortion): another set needs another build.
+    /// Which of the preview's particle systems the build took (not a
+    /// distortion, while the frame draws sprites), in the set's order; each
+    /// bake hides those on a permutation not shown ([`h2_shown_systems`]).
     particle_systems: Vec<bool>,
     /// The batches the slots draw themselves (F3-H2CE), when there are any.
     slots: Option<H2SlotBatches>,
+    /// The object's cloth in the mesh, stepped each bake (`effects::cloth`:
+    /// `H2Game::prepare`'s `cloth_update`).
+    pub(in crate::app::model_preview) cloth: Option<ClothPatch>,
 }
 
 /// The slots' own draw (F3-H2CE): a plain scene of the batches whose passes
@@ -749,6 +760,7 @@ fn drawn_layers(options: H2FrameOptions, camouflaged: bool, extras: DrawnExtras<
 
 /// The model `frame` shows as one skinned mesh placed once, tagged `OBJECT`
 /// (see the module doc), with no bloom chain (no kit library).
+#[cfg(test)]
 pub(in crate::app::model_preview) fn h2_object_scene(frame: &ModelGpuFrame) -> Result<H2ObjectScene, String> {
     h2_object_scene_with(frame, None)
 }
@@ -972,7 +984,8 @@ pub(in crate::app::model_preview) fn h2_object_scene_with(frame: &ModelGpuFrame,
     // its size), with no depth copy for the soft fade (Halo 2's GL draw has
     // none: `ParticleTargets::depth_copy`).
     let particle_systems = h2_particle_systems(frame);
-    let particles = h2_object_particles(frame, &particle_systems).map(|set| {
+    let particles = h2_object_particles(frame, &particle_systems).map(|mut set| {
+        set.set_shown(&h2_shown_systems(frame, &particle_systems));
         let view = View::from_model_camera(&frame.camera, PARTICLE_VIEW_SIZE);
         EffectsLayer::attach(vec![set], &mut scene, &view, None)
     });
@@ -999,6 +1012,7 @@ pub(in crate::app::model_preview) fn h2_object_scene_with(frame: &ModelGpuFrame,
         particles,
         particle_systems,
         slots,
+        cloth: ClothPatch::new(frame, None, u64::from(SKINNED_STRIDE), Box::new(|vertices, _| Ok(h2_vertices(vertices)))),
     })
 }
 
@@ -1007,13 +1021,21 @@ pub(in crate::app::model_preview) fn h2_object_scene_with(frame: &ModelGpuFrame,
 const PARTICLE_VIEW_SIZE: [u32; 2] = [1024, 768];
 
 /// Which of `frame`'s particle systems the GL preview's
-/// `draw_dx9_particles` draws: shown (`paths::PARTICLES`) and not a
-/// distortion ("what bends the scene draws only into gen3's distortion
-/// target, so none of it here").
+/// `draw_dx9_particles` can draw: not a distortion ("what bends the scene
+/// draws only into gen3's distortion target, so none of it here"). Whether
+/// each is shown (`paths::PARTICLES`) is decided each bake
+/// ([`h2_shown_systems`]), so a permutation picked in the panel needs no
+/// build.
 fn h2_particle_systems(frame: &ModelGpuFrame) -> Vec<bool> {
     // `finish` draws the sprite pass only when the frame draws sprites.
     let sprites = crate::app::model_preview::next::games::halo_ce::object_sprites::draws_object_sprites(frame);
-    frame.preview.particles.iter().enumerate().map(|(index, system)| sprites && system.look.shader.distortion.is_none() && frame.shown.is(paths::PARTICLES, index)).collect()
+    frame.preview.particles.iter().map(|system| sprites && system.look.shader.distortion.is_none()).collect()
+}
+
+/// For each system the set took (`taken`, by the preview's index), whether
+/// `frame` shows it (`paths::PARTICLES`): the set's own order.
+fn h2_shown_systems(frame: &ModelGpuFrame, taken: &[bool]) -> Vec<bool> {
+    taken.iter().enumerate().filter(|(_, taken)| **taken).map(|(index, _)| frame.shown.is(paths::PARTICLES, index)).collect()
 }
 
 /// The object's drawn particle systems (`taken`) as one set at the
@@ -1030,7 +1052,7 @@ fn h2_object_particles(frame: &ModelGpuFrame, taken: &[bool]) -> Option<Particle
     let values = systems.iter().filter_map(|system| frame.function_values_of_object(system.object).map(|values| (system.object, values.clone()))).collect();
     let mut set = ParticleSet::new("halo 2 object".to_owned(), systems, IDENTITY_TRANSFORM);
     set.values = values;
-    set.ground = crate::app::model_preview::renderer::particle_ground(&frame.preview);
+    set.ground = crate::app::model_preview::common::grid::particle_ground(&frame.preview);
     set.lighting = gen3_lighting_constants(frame);
     set.bones.clone_from(&frame.bones);
     set.load = frame.geometry_id;
@@ -1050,15 +1072,6 @@ impl H2ObjectScene {
         let particles = self.particles.iter().flat_map(EffectsLayer::instances);
         let slots = self.slots.iter().map(|slots| (slots.instance, 1.0));
         VisibleSet { instances: std::iter::once((0, 1.0)).chain(sprites).chain(particles).chain(slots).collect(), objects: Vec::new() }
-    }
-
-    /// Whether this scene draws `frame` (else build it again): the same
-    /// Default Lights, PRT, Self Shadow, Active Camo, Render Backfaces and
-    /// Bloom, which choose its parts and passes. Lights, shields, the pose
-    /// and the camera are the frame's own ([`Self::bake`],
-    /// [`Self::frame_desc_sized`]).
-    pub(in crate::app::model_preview) fn built_for(&self, frame: &ModelGpuFrame) -> bool {
-        H2FrameOptions::of(frame) == self.options && (frame.active_camo, frame.show_backfaces, frame.bloom) == self.built && h2_particle_systems(frame) == self.particle_systems
     }
 
     /// Each object sphere light slot's light this frame and its draws
@@ -1116,6 +1129,7 @@ impl H2ObjectScene {
     /// the bloom not among it (it needs the picture's size:
     /// [`Self::features_sized`]); the screen quad's stages drawn from a 1×1
     /// view (they read none of it).
+    #[cfg(test)]
     pub(in crate::app::model_preview) fn features(&self, frame: &ModelGpuFrame) -> H2FrameFeatures {
         self.features_at(frame, None)
     }
@@ -1161,9 +1175,15 @@ impl H2ObjectScene {
             let eye = eye_position(&frame.camera);
             for feed in &layer.feeds {
                 feed.with_set(|set| {
+                    // The frame's values (a play's pulse, a slider) and the
+                    // shown permutations, as the GL slot read them each frame.
+                    set.take_values(frame);
+                    set.set_shown(&h2_shown_systems(frame, &self.particle_systems));
                     set.bones.clone_from(&frame.bones);
-                    set.advance_to(frame.time, eye);
                 });
+                // Through the feed, which drops the quads it kept for the last
+                // view: a still camera would otherwise keep the first frame's.
+                feed.advance_to(frame.time, eye);
             }
         }
         for (slot, lit) in self.point_lights.iter().zip(self.lit_point_lights(frame)) {
@@ -1202,12 +1222,14 @@ impl H2ObjectScene {
 
     /// Why the last [`Self::bake`] could not set the bloom's values (its
     /// stages then draw with the last it could), if so.
+    #[cfg(test)]
     pub fn bloom_error(&self) -> Option<String> {
         self.bloom_error.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// The frame this scene draws `frame` in, with no bloom (it needs the
     /// picture's size: [`Self::frame_desc_sized`]).
+    #[cfg(test)]
     pub(in crate::app::model_preview) fn frame_desc(&self, frame: &ModelGpuFrame) -> FrameDesc {
         h2_object_frame_with(frame.background, self.options, &self.features(frame))
     }
@@ -1648,7 +1670,7 @@ pub(super) mod tests {
             use super::*;
             use crate::app::model_preview::harness::kit::kit_source;
             use crate::app::model_preview::harness::shot::shot_frame;
-            use crate::app::model_preview::next::harness::gl_oracle::gl_pixels;
+            use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
             use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
             use crate::app::model_preview::next::camera::View;
             use crate::app::model_preview::next::gpu::{Gpu, SceneTargets, read_back_rgba8};
@@ -1873,7 +1895,6 @@ pub(super) mod tests {
                 let mut failures = Vec::new();
                 for (model, kind) in GATE_OBJECTS {
                     let (shot, options) = shot(model, kind);
-                    let gl = gl_pixels(&source, &shot, &options);
                     let loaded = shot_frame(&source, &shot, &options);
                     let frame = &loaded.frame;
                     let built = match h2_object_scene(frame) {
@@ -1892,6 +1913,7 @@ pub(super) mod tests {
                     let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
                     let desc = built.frame_desc(frame);
                     let (ours, stats) = draw_scene(gpu, &mut caches, &desc, &built, &view);
+                    let gl = golden_pixels("halo2_objects", &shot, &options, &ours);
                     eprintln!(
                         "NOTE {model}: {} draws, {} waiting, {} failed, {} layout mismatches, {} missing textures, {} frame textures, errors {:?}",
                         stats.draws, stats.draws_waiting, stats.pipelines_failed, stats.layout_mismatches, stats.missing_textures, stats.frame_textures, stats.errors
@@ -1938,11 +1960,12 @@ pub(super) mod tests {
                 assert!(failures.is_empty(), "{}", failures.join("\n"));
             }
 
-            /// A feature's shot (SW-H2): the GL preview's picture of an
-            /// object with the gate's options changed by `set`, the frame it
-            /// drew, and the scene built from that frame.
+            /// A feature's shot (SW-H2): the shot and the gate's options
+            /// changed by `set` (which name its golden), the frame they
+            /// load, and the scene built from that frame.
             struct FeatureShot {
-                gl: Vec<u8>,
+                shot: Shot,
+                options: ShotOptions,
                 frame: ModelGpuFrame,
                 built: H2ObjectScene,
             }
@@ -1950,13 +1973,12 @@ pub(super) mod tests {
             fn feature_shot(source: &crate::core::source::TagSource, model: &str, kind: &str, set: &dyn Fn(&mut ShotOptions)) -> Result<FeatureShot, String> {
                 let (shot, mut options) = shot(model, kind);
                 set(&mut options);
-                let gl = gl_pixels(source, &shot, &options);
                 let frame = shot_frame(source, &shot, &options).frame;
                 let built = h2_object_scene_with(&frame, Some(source)).map_err(|why| format!("{model}: the scene did not build: {why}"))?;
                 for note in &built.notes {
                     eprintln!("NOTE {model}: {note}");
                 }
-                Ok(FeatureShot { gl, frame, built })
+                Ok(FeatureShot { shot, options, frame, built })
             }
 
             /// What a feature's control draws: another scene and the frame
@@ -2027,7 +2049,7 @@ pub(super) mod tests {
             /// turned 0.3 radians. Returns what failed.
             fn gate_feature(gpu: &Gpu, name: &str, shot: &FeatureShot, off: Off) -> Vec<String> {
                 let mut failures = Vec::new();
-                let FeatureShot { gl, frame, built } = shot;
+                let FeatureShot { shot: look, options, frame, built } = shot;
                 let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
                 let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
                 built.bake(frame, SHOT_SIZE);
@@ -2036,6 +2058,7 @@ pub(super) mod tests {
                     failures.push(format!("{name}: the bloom's values: {why}"));
                 }
                 let (ours, stats) = draw_feature(gpu, &mut caches, &desc, built, frame, &view);
+                let gl = &golden_pixels("halo2_features", look, options, &ours);
                 eprintln!(
                     "NOTE {name}: {} pass materials, {} parts, {} stages; {} draws, {} waiting, {} failed, {} layout mismatches, {} missing textures, errors {:?}",
                     built.materials.len(),
@@ -2924,9 +2947,9 @@ pub(super) mod tests {
                     bloom_misses(model, BloomMisses { gpu, caches: &mut caches, desc: &desc, built: &built, view: &view, input: &input, ours: &ours, changed: &changed, selfibloomination, stepped });
                 }
                 // The frame with the bloom off against the GL preview's.
-                let gl_off = gl_pixels(source, &look, &off_options);
                 let off_desc = h2_object_frame_with(frame.background, built.options, &H2FrameFeatures { bloom: None, ..features });
                 let (ours_off, _) = draw_scene(gpu, &mut caches, &off_desc, &built, &view);
+                let gl_off = golden_pixels("halo2_bloom_off", &look, &off_options, &ours_off);
                 let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
                 let (union, matched) = drawn_match(&gl_off, &ours_off, background);
                 let off_drawn = matched as f64 / union.max(1) as f64;

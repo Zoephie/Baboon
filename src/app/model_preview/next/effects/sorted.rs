@@ -62,6 +62,11 @@ pub struct SortedEffect {
 }
 
 impl MaterialPasses for SortedEffect {
+    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+        self.inner.lod_biases()
+    }
+
+
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         let mut pass = self.inner.pass(self.entry.map(entry)?, vertex)?;
         if entry == self.entry.sorted {
@@ -209,6 +214,11 @@ impl ViewSorted {
 }
 
 impl MaterialPasses for ViewSorted {
+    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+        self.inner.lod_biases()
+    }
+
+
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         self.inner.pass(self.map(entry)?, vertex)
     }

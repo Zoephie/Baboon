@@ -367,6 +367,7 @@ pub struct H4ForwardGlobals {
 
 impl H4ForwardGlobals {
     /// `inner` wrapped when the level has spots, else `inner` itself.
+    #[cfg(test)]
     pub fn wrap(inner: Arc<dyn H4LevelGlobals>, spots: &Arc<[H4ForwardSpot]>) -> Arc<dyn H4LevelGlobals> {
         Self::wrap_with_gobos(inner, spots, &Arc::from(Vec::new()))
     }
@@ -386,7 +387,7 @@ pub fn gobo_sampler(tile: Halo4GoboTile) -> crate::app::model_preview::next::gpu
         Halo4GoboTile::Repeat => wgpu::AddressMode::Repeat,
         Halo4GoboTile::Mirror => wgpu::AddressMode::MirrorRepeat,
     };
-    crate::app::model_preview::next::gpu::SamplerState { address: [address; 3], filter: crate::app::model_preview::next::gpu::Filter::Trilinear, anisotropy: 1, border: None }
+    crate::app::model_preview::next::gpu::SamplerState { address: [address; 3], filter: crate::app::model_preview::next::gpu::Filter::Trilinear, anisotropy: 1, border: None, lod: [None; 2] }
 }
 
 /// The spots with each gobo whose bitmap does not load (`exists` false)
@@ -440,6 +441,10 @@ impl H4LevelGlobals for H4ForwardGlobals {
             return Some(texture.clone());
         }
         self.inner.texture(name, instance)
+    }
+
+    fn object_change_colors(&self, instance: Option<&Instance>) -> Option<([[f32; 3]; 4], u8)> {
+        self.inner.object_change_colors(instance)
     }
 }
 

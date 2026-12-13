@@ -49,15 +49,17 @@ pub(in crate::app::model_preview) fn slerped([from, to]: [[f32; 3]; 2], t: f32) 
 }
 
 /// A point, a vector, or a radius and angles, whichever a property has.
+/// A radius and angles (`s_editable_vector3d`'s editing format) become the
+/// vector the tool's field proc makes of them, radius × the angles'
+/// direction (MCC Reach tool 0x140E64FE0, Halo 3 tool 0x140AA28F0:
+/// `vector3d_from_euler_angles2d` scaled by the radius), so a radius of 0 is
+/// no vector: forge_halo's falls mist, from pitch π to radius 0, was given
+/// two opposite unit ends and drew NaN.
 pub(in crate::app::model_preview) fn read_ends(property: TagStruct<'_>) -> [[f32; 3]; 2] {
     let end = |name: &str| -> [f32; 3] {
         if let Some(angled) = property.descend(name) {
             let angles = angled.read_euler2d("Euler angles");
-            let radius = angled.read_real("Radius").unwrap_or(0.0);
-            let radius = if radius == 0.0 { 1.0 } else { radius };
-            let (sin_yaw, cos_yaw) = angles.yaw.sin_cos();
-            let (sin_pitch, cos_pitch) = angles.pitch.sin_cos();
-            return [cos_yaw * cos_pitch, sin_yaw * cos_pitch, sin_pitch].map(|axis| axis * radius);
+            return editable_vector(angled.read_real("Radius").unwrap_or(0.0), angles.yaw, angles.pitch);
         }
         match property.field(name).and_then(|field| field.value()) {
             Some(TagFieldData::RealPoint3d(point)) => [point.x, point.y, point.z],
@@ -68,6 +70,14 @@ pub(in crate::app::model_preview) fn read_ends(property: TagStruct<'_>) -> [[f32
         }
     };
     [end("Starting interpolant"), end("Ending interpolant")]
+}
+
+/// `s_editable_vector3d`'s editing format as the tool's field proc turns it
+/// into the vector ([`read_ends`]): `radius` × `vector3d_from_euler_angles2d`.
+pub(in crate::app::model_preview) fn editable_vector(radius: f32, yaw: f32, pitch: f32) -> [f32; 3] {
+    let (sin_yaw, cos_yaw) = yaw.sin_cos();
+    let (sin_pitch, cos_pitch) = pitch.sin_cos();
+    [cos_yaw * cos_pitch, sin_yaw * cos_pitch, sin_pitch].map(|axis| axis * radius)
 }
 
 /// What particles, beams and contrails ask of a shader alike.
@@ -91,7 +101,7 @@ pub(crate) struct SpriteShader {
     /// Whether the pixel is lit, as `per_pixel_ravi_order_3` is.
     pub(crate) lit_pixels: bool,
     /// `sort layer`: `transparent_layer_and_z_sort_proc` goes by this first.
-    pub(crate) sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer,
+    pub(crate) sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer,
     /// `distortion_scale`, for what bends the scene instead of covering it.
     pub(crate) distortion: Option<f32>,
     pub(in crate::app::model_preview) lighting: ParticleLighting,
@@ -123,6 +133,12 @@ pub(crate) struct SpriteShader {
     /// level's fog table (`get_atmosphere_fog_optimized_LUT`), under
     /// `SCOPE_TRANSPARENTS`, which a particle draws in.
     pub(crate) reach_fog: bool,
+    /// The base, alpha, palette and second maps' sampler LOD bias: Reach's
+    /// particles submit through `render_method_submit` (Reach tool
+    /// 0x1411D40D0 → 0x14119AE20 → 0x14119C7E0, which packs each texture's
+    /// mode), mode 10 unless the shader sharpens the map; none for Halo 3
+    /// and ODST.
+    pub(crate) lod_bias: [crate::app::model_preview::common::image::LodBias; 4],
 }
 
 impl SpriteShader {
@@ -135,6 +151,9 @@ impl SpriteShader {
     pub(crate) fn add(&self, stops: f32) -> [f32; 3] {
         let exposure = if self.add_at_illum {
             stops_alt_exposure(stops)[1]
+        } else if cfg!(test) && std::env::var_os("BABOON_P2_ILLUM_UNSCALED").is_some() {
+            // GL-P2's toggle (tests only): the add as it was before H3-FX round 4.
+            1.0
         } else {
             FIXED_EXPOSURE
         };
@@ -168,7 +187,7 @@ impl SpriteShader {
             unit_particle_alpha: false,
             alpha_test: false,
             lit_pixels: false,
-            sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer::Normal,
+            sort_layer: crate::app::model_preview::common::quads::GlobalSortLayer::Normal,
             distortion: None,
             lighting: ParticleLighting::None,
             uv_scale: [1.0; 2],
@@ -184,6 +203,7 @@ impl SpriteShader {
             plasma_second_sprite: false,
             fog: false,
             reach_fog: false,
+            lod_bias: [crate::app::model_preview::common::image::LodBias::NONE; 4],
         }
     }
 
@@ -192,6 +212,7 @@ impl SpriteShader {
         let plate = Sampler {
             address: [BitmapAddressMode::Clamp; 2],
             filter: BitmapFilterMode::Bilinear,
+            mips: [None; 2],
         };
         Self {
             alpha_test: true,
@@ -208,11 +229,11 @@ impl SpriteShader {
 }
 
 /// `sort layer`, by option name: what is unset is `normal`.
-pub(in crate::app::model_preview) fn gen3_sort_layer(shader: TagStruct<'_>) -> crate::app::model_preview::common::sprites::GlobalSortLayer {
+pub(in crate::app::model_preview) fn gen3_sort_layer(shader: TagStruct<'_>) -> crate::app::model_preview::common::quads::GlobalSortLayer {
     match shader.read_enum_option("sort layer").as_deref() {
-        Some("pre-pass") => crate::app::model_preview::common::sprites::GlobalSortLayer::PrePass,
-        Some("post-pass") => crate::app::model_preview::common::sprites::GlobalSortLayer::PostPass,
-        _ => crate::app::model_preview::common::sprites::GlobalSortLayer::Normal,
+        Some("pre-pass") => crate::app::model_preview::common::quads::GlobalSortLayer::PrePass,
+        Some("post-pass") => crate::app::model_preview::common::quads::GlobalSortLayer::PostPass,
+        _ => crate::app::model_preview::common::quads::GlobalSortLayer::Normal,
     }
 }
 
@@ -336,7 +357,29 @@ pub(in crate::app::model_preview) fn read_sprite_shader(
         // Reach's particle `fog` was not read: only Halo 3's and ODST's.
         fog: !reach_method && chosen("fog") == "on",
         reach_fog: reach_method && chosen("fog") == "on",
+        lod_bias: if reach_method {
+            SPRITE_MAPS.map(|name| reach_sprite_lod_bias(reader, shader, resolved.as_ref(), name))
+        } else {
+            [crate::app::model_preview::common::image::LodBias::NONE; 4]
+        },
     })
+}
+
+/// The sprite's maps, in [`SpriteShader::samplers`]' order.
+const SPRITE_MAPS: [&str; 4] = ["base_map", "alpha_map", "palette", "base_map2"];
+
+/// Reach's LOD bias for the sprite map `name`: the shader's own parameter's
+/// flags and sharpen mode when it names a bitmap, the bound bitmap's usage
+/// (`reach_lod_bias_with`).
+fn reach_sprite_lod_bias(reader: &TagReader, shader: TagStruct<'_>, resolved: Option<&ResolvedRenderMethod>, name: &str) -> crate::app::model_preview::common::image::LodBias {
+    let own = parameter(shader, name).filter(|own| own.read_tag_ref_path("bitmap").is_some_and(|path| !path.is_empty())).map(|own| {
+        (own.read_int_any("bitmap flags").unwrap_or(0) as i16, own.read_int_any("bitmap sharpen mode").unwrap_or(0) as i16)
+    });
+    let bound = match resolved.and_then(|resolved| resolved.find(name)).map(|found| &found.source) {
+        Some(ParameterSource::Inline(ResolvedValue::Bitmap(binding))) => binding.bitmap_path.clone(),
+        _ => String::new(),
+    };
+    crate::app::model_preview::gen3::materials::reach_lod_bias_with(reader, own, &bound)
 }
 
 /// A resolved parameter's value, when the resolver bakes one in.
@@ -397,7 +440,7 @@ fn read_maps(
     shader: TagStruct<'_>,
     resolved: Option<&ResolvedRenderMethod>,
 ) -> ([Option<Gen3Bitmap>; 4], [Option<Sampler>; 4]) {
-    const MAPS: [&str; 4] = ["base_map", "alpha_map", "palette", "base_map2"];
+    const MAPS: [&str; 4] = SPRITE_MAPS;
     let Some(resolved) = resolved else {
         return (MAPS.map(|name| read_map(reader, shader, name)), [None; 4]);
     };

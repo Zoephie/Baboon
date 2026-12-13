@@ -90,6 +90,7 @@ pub const RED: [u8; 4] = [255, 0, 0, 255];
 pub const SALMON: [u8; 4] = [250, 128, 114, 255];
 
 impl Marker {
+    #[cfg(test)]
     pub const ALL: [Marker; 11] = [
         Marker::PlayerStart,
         Marker::NetgameFlag,
@@ -117,22 +118,6 @@ impl Marker {
             Marker::CameraPoint => SubjectBlockId::CutsceneCameraPoint,
             Marker::Decal => SubjectBlockId::Decal,
             Marker::Comment => SubjectBlockId::Comment,
-        }
-    }
-
-    /// The overlay kind that draws it.
-    pub fn key(self) -> OverlayKey {
-        match self {
-            Marker::PlayerStart => PLAYER_STARTS,
-            Marker::NetgameFlag => NETGAME_FLAGS,
-            Marker::NetgameEquipment => NETGAME_EQUIPMENT,
-            Marker::RespawnZone | Marker::InitialSpawnZone => SPAWN_ZONES,
-            Marker::TriggerVolume => TRIGGER_VOLUMES,
-            Marker::NamedVolume => NAMED_VOLUMES,
-            Marker::CutsceneFlag => CUTSCENE_FLAGS,
-            Marker::CameraPoint => CAMERA_POINTS,
-            Marker::Decal => DECALS,
-            Marker::Comment => COMMENTS,
         }
     }
 

@@ -40,7 +40,7 @@ use crate::app::model_preview::next::camera::FreeCamera;
 use crate::app::model_preview::next::level::debug_frame::scene_at;
 use crate::app::model_preview::next::level::scene_build::LevelScene;
 use crate::app::model_preview::next::scene::{Scene, VisibleSet};
-use crate::app::model_preview::next::stages::{FrameDesc, FrameStats, run_frame};
+use crate::app::model_preview::next::stages::{FrameDesc, FrameStats};
 use super::object_view::{ObjectFrame, draw_object};
 
 /// The HDR target's format.
@@ -242,8 +242,8 @@ pub struct ViewportResources {
     last_level_time: Option<f32>,
     /// The object views' draws whose stages are registered (SW-1).
     registered_draws: HashSet<u64>,
-    /// Object draws that met a validation error, and the error: they draw
-    /// no more.
+    /// Object draws that met a validation error or panicked, and what went
+    /// wrong: they draw no more.
     failed_draws: HashMap<u64, String>,
     /// What each object view's last frame did, by view.
     object_stats: HashMap<u64, FrameStats>,
@@ -494,11 +494,13 @@ impl ViewportResources {
 
     /// How many entries each shared cache holds (`None` before the first
     /// level or object frame made them).
+    #[cfg(test)]
     pub fn cache_sizes(&self) -> Option<crate::app::model_preview::next::cache::budget::CacheSizes> {
         self.caches.as_ref().map(ResourceCaches::sizes)
     }
 
     /// The views drawn for tab `owner`.
+    #[cfg(test)]
     pub fn views_of(&self, owner: u64) -> usize {
         self.views.values().filter(|view| view.owner == Some(owner)).count()
     }
@@ -673,11 +675,13 @@ impl ViewportResources {
 
     /// Pipelines B-2's caches are still building (a level draw skips what
     /// waits on one).
+    #[cfg(test)]
     pub fn pipelines_pending(&self) -> usize {
         self.caches.as_ref().map_or(0, |caches| caches.pipelines.pending())
     }
 
     /// What the last level frame did.
+    #[cfg(test)]
     pub fn last_stats(&self) -> Option<&FrameStats> {
         self.last_stats.as_ref()
     }
@@ -686,32 +690,38 @@ impl ViewportResources {
     /// waited on a pipeline and none is still being built. A frame drawn
     /// while pipelines build leaves those draws out (the picture is the
     /// clear colour until they land).
+    #[cfg(test)]
     pub fn level_settled(&self) -> bool {
         self.pipelines_pending() == 0 && self.last_stats.as_ref().is_some_and(|stats| stats.draws_waiting == 0)
     }
 
     /// The view time (`ViewConstants::time`) the last level frame drew its
     /// scene at: the moment the panel's clock handed it.
+    #[cfg(test)]
     pub fn last_level_time(&self) -> Option<f32> {
         self.last_level_time
     }
 
     /// Why a level could not be drawn in some view, if so.
+    #[cfg(test)]
     pub fn level_failure(&self) -> Option<&str> {
         self.level_failures.values().next().map(String::as_str)
     }
 
     /// Why view `view`'s level could not be drawn, if so.
+    #[cfg(test)]
     pub fn level_failure_of(&self, view: u64) -> Option<&str> {
         self.level_failures.get(&view).map(String::as_str)
     }
 
     /// Views with targets alive.
+    #[cfg(test)]
     pub fn view_count(&self) -> usize {
         self.views.len()
     }
 
     /// A view's targets, for read-back in tests.
+    #[cfg(test)]
     pub fn targets(&self, view: u64) -> Option<&SceneTargets> {
         self.views.get(&view).map(|view| &view.targets)
     }
@@ -848,12 +858,48 @@ impl ViewportResources {
                 // So what the encoder holds is submitted before this view's
                 // frame and its frame after (`object_view::submit_through`).
                 super::object_view::submit_through(gpu, encoder);
+                // The placed cloth as `advance_level` stepped it, over its
+                // meshes where the drawn scene holds them (`effects::cloth`:
+                // an edit's patched scene shares the loaded meshes).
+                level.scene.cloth.write(gpu, &mut caches.meshes, scene);
                 // Halo 3's auto exposure: what has come back of earlier
                 // frames' exposure surfaces steps the meter, then this
                 // frame's surface is copied for a later frame.
+                // Until the view is first shown (FIRST-FRAME), the meter
+                // snaps to the converged exposure instead, and the view
+                // waits for it: a still camera's first frame shows the
+                // settled exposure, not a ramp.
                 let halo3 = level.scene.halo3.as_ref().filter(|_| level.scene_override.is_none());
+                let mut exposure_settled = true;
                 if let Some(halo3) = halo3 {
-                    halo3.state.meter_exposure(&exposure.collect(gpu));
+                    let measured = exposure.collect(gpu);
+                    if *shown {
+                        halo3.state.meter_exposure(&measured);
+                    } else {
+                        exposure_settled = halo3.state.snap_exposure(&measured);
+                    }
+                }
+                // Reach's, the same meter over its own exposure surface
+                // (`reach::level_frame::exposure_shader`).
+                let reach = level.scene.reach.as_ref().filter(|_| level.scene_override.is_none());
+                if let Some(reach) = reach {
+                    let measured = exposure.collect(gpu);
+                    if *shown {
+                        reach.meter_exposure(&measured);
+                    } else {
+                        exposure_settled = reach.snap_exposure(&measured);
+                    }
+                }
+                // Halo 4's and H2AMP's (H4-EXPOSURE), over their own surface
+                // and `calculate_new_value` (`games::halo4::exposure`).
+                let halo4 = level.scene.halo4.as_ref().filter(|_| level.scene_override.is_none());
+                if let Some(halo4) = halo4 {
+                    let measured = exposure.collect(gpu);
+                    if *shown {
+                        halo4.meter_exposure(&measured);
+                    } else {
+                        exposure_settled = halo4.snap_exposure(&measured);
+                    }
                 }
                 // Shown only once a frame leaves nothing out (POP-IN): until
                 // then each frame also asks for every cluster's draws.
@@ -872,11 +918,11 @@ impl ViewportResources {
                     gate,
                     super::object_view::submit_through,
                 );
-                *shown = gate.shown();
+                *shown = gate.shown() && (*shown || exposure_settled);
                 if let Some(report) = &level.gate {
                     *report.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = gate.report();
                 }
-                if halo3.is_some()
+                if (halo3.is_some() || reach.is_some() || halo4.is_some_and(|h| h.exposure_stages.is_some()))
                     && let Some(texture) = crate::app::model_preview::next::games::halo3::exposure::exposure_texture(gpu, caches, &level.frame, targets.size)
                 {
                     exposure.copy(gpu, encoder, &texture);
@@ -1031,46 +1077,63 @@ impl ViewportResources {
                 draw.register(&mut caches.shaders);
             }
         }
+        // The loading card counts the model's shaders from what the cache
+        // held before its first frame (`present`).
+        if let Some(targets) = self.views.get_mut(&view) {
+            targets.gate.count_shaders_from(object.frame.geometry_id as usize, caches.pipelines.len());
+        }
         let Some(targets) = self.views.get(&view).map(|view| &view.targets) else {
             caches.set_owner(None);
             return;
         };
         caches.set_view(Some(view));
-        let drawn = with_error_scope(gpu, || draw_object(gpu, object, caches, encoder, targets));
+        // A draw that panics is caught, as the GL preview caught one
+        // (`model_gl_failure`): unwinding through egui's paint would take
+        // the app down. Its error scopes pop as they unwind; what it
+        // recorded on egui's encoder is dropped unsubmitted, a fresh
+        // encoder in its place; and its draws draw no more.
+        let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| with_error_scope(gpu, || draw_object(gpu, object, caches, encoder, targets))));
+        let drawn = match drawn {
+            Ok(drawn) => drawn.map_err(|error| error.to_string()),
+            Err(panic) => {
+                *encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("object view") });
+                Err(format!("drawing this panicked: {}", crate::app::shell::worker::panic_detail(panic.as_ref())))
+            }
+        };
         caches.set_view(None);
         caches.set_owner(None);
         // Shown once a frame of these draws leaves nothing out (POP-IN):
         // until then the view's loading card.
         if let (Ok(stats), Some(targets)) = (&drawn, self.views.get_mut(&view)) {
-            let report = targets.gate.note(object.frame.geometry_id as usize, stats, None, true, caches.pipelines.pending(), caches.textures.pending());
-            targets.shown = report.shown;
+            targets.gate.note(object.frame.geometry_id as usize, stats, None, true, caches.pipelines.pending(), caches.textures.pending());
+            targets.gate.note_shaders(caches.pipelines.len(), caches.pipelines.pending());
+            targets.shown = targets.gate.shown();
         }
         match drawn {
             Ok(stats) => {
                 caches.end_frame();
                 object.set_report(Some(stats.clone()), None, caches.pipelines.pending());
                 object.set_shown(self.views.get(&view).is_some_and(|v| v.shown));
+                if let Some(v) = self.views.get(&view) {
+                    object.set_shaders(v.gate.report().shaders);
+                }
                 self.object_stats.insert(view, stats);
             }
-            Err(error) => {
-                let failure = error.to_string();
+            Err(failure) => {
                 object.set_report(None, Some(failure.clone()), 0);
                 self.failed_draws.insert(object.draws_id, failure);
             }
         }
     }
 
-    /// What object view `view`'s last frame did.
-    pub fn object_stats(&self, view: u64) -> Option<&FrameStats> {
-        self.object_stats.get(&view)
-    }
-
     /// The views with targets alive.
+    #[cfg(test)]
     pub fn view_ids(&self) -> Vec<u64> {
         self.views.keys().copied().collect()
     }
 
     /// Whether the pipelines the caches were asked for are all built.
+    #[cfg(test)]
     pub fn pipelines_idle(&self) -> bool {
         self.pipelines_pending() == 0
     }
@@ -1127,6 +1190,7 @@ mod tests {
             halo2: None,
             ce: None,
             walk: LevelWalk::default(),
+            cloth: Default::default(),
         })
     }
 
@@ -1623,5 +1687,140 @@ mod panel_clock {
         assert_eq!(harness.resources().view_count(), 0);
         assert_eq!(harness.resources().cache_sizes(), Some(baseline), "the caches return to their baseline");
         assert_eq!(harness.resources().pipelines_pending(), 0);
+    }
+}
+
+/// A draw that panics in the object view, as the GL preview's
+/// `model_gl_failure` caught one: in the paint callback (its frame) and on
+/// the UI thread (its bake), reported, not drawn again, and egui's encoder
+/// left fit to submit.
+#[cfg(test)]
+mod draw_panics {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use super::ViewportResources;
+    use crate::app::model_preview::frame::ModelGpuFrame;
+    use crate::app::model_preview::next::cache::shaders::ShaderCache;
+    use crate::app::model_preview::next::camera::View;
+    use crate::app::model_preview::next::gpu::with_error_scope;
+    use crate::app::model_preview::next::host::object_view::{FrameReport, ObjectDraw, ObjectFrame, bake_draws};
+    use crate::app::model_preview::next::scene::{Scene, VisibleSet};
+    use crate::app::model_preview::next::stages::FrameDesc;
+
+    /// Where a test draw panics, if anywhere.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Panics {
+        Never,
+        /// In `frame_desc`, inside the paint callback's `prepare`.
+        InFrame,
+        /// In `bake`, on the UI thread.
+        InBake,
+    }
+
+    /// A draw with no stages that panics where `panics` says; how many
+    /// frames it described.
+    struct Panicky {
+        scene: Scene,
+        panics: Panics,
+        described: AtomicUsize,
+    }
+
+    impl Panicky {
+        fn new(panics: Panics) -> Arc<Self> {
+            Arc::new(Self { scene: Scene::default(), panics, described: AtomicUsize::new(0) })
+        }
+    }
+
+    impl ObjectDraw for Panicky {
+        fn name(&self) -> &'static str {
+            "panicky"
+        }
+        fn scene(&self) -> &Scene {
+            &self.scene
+        }
+        fn visible(&self) -> VisibleSet {
+            VisibleSet::default()
+        }
+        fn register(&self, _cache: &mut ShaderCache) {}
+        fn bake(&self, _frame: &ModelGpuFrame, _size: [u32; 2]) {
+            assert!(self.panics != Panics::InBake, "a test draw's bake panicked");
+        }
+        fn frame_desc(&self, _frame: &ModelGpuFrame, _size: [u32; 2]) -> FrameDesc {
+            self.described.fetch_add(1, Ordering::Relaxed);
+            assert!(self.panics != Panics::InFrame, "a test draw's frame panicked");
+            FrameDesc { targets: Vec::new(), stages: Vec::new(), shaders: Vec::new() }
+        }
+        fn notes(&self) -> &[String] {
+            &[]
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    fn test_frame() -> Arc<ModelGpuFrame> {
+        use crate::app::model_preview::data::{RenderModelPreview, model_preview_data};
+        use crate::app::model_preview::frame::build_frame;
+        use crate::app::model_preview::state::ModelPreviewState;
+        let data = model_preview_data("a.model".to_owned(), "a".to_owned(), RenderModelPreview::default(), Vec::new());
+        let rect = eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, eframe::egui::vec2(32.0, 32.0));
+        Arc::new(build_frame(&data, &ModelPreviewState::default(), rect, 0.0, [0.0; 3], &[]))
+    }
+
+    /// GPU: a draw whose frame panics in the paint callback reports
+    /// "drawing this panicked" with the panic's words, is described once
+    /// over two frames (not drawn again), and egui's encoder after it
+    /// submits with no validation error. The control: the same draw not
+    /// panicking reports no failure and is described each frame.
+    #[test]
+    fn a_draw_that_panics_is_reported_and_not_drawn_again() {
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("a_draw_that_panics_is_reported_and_not_drawn_again") else { return };
+        let size = [32u32, 32];
+        let frame = test_frame();
+        for (view, panics) in [(1u64, Panics::InFrame), (2, Panics::Never)] {
+            let mut resources = ViewportResources::new(gpu, wgpu::TextureFormat::Rgba8Unorm);
+            let draw = Panicky::new(panics);
+            let object = ObjectFrame {
+                draws: Arc::from(vec![Arc::clone(&draw) as Arc<dyn ObjectDraw>]),
+                draws_id: 0xd7a1_0000 + view,
+                frame: Arc::clone(&frame),
+                view: View { size, ..View::default() },
+                report: Arc::new(Mutex::new(FrameReport::default())),
+                snapshot: None,
+            };
+            for frame_nr in 1..=2 {
+                let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("egui's, in the test") });
+                resources.prepare_object(&object, view, size, frame_nr, None, &mut encoder);
+                let submitted = with_error_scope(gpu, || gpu.queue.submit([encoder.finish()]));
+                assert!(submitted.is_ok(), "egui's encoder submits after the draw ({panics:?}): {submitted:?}");
+            }
+            let failure = object.report.lock().unwrap_or_else(PoisonError::into_inner).failure.clone();
+            let described = draw.described.load(Ordering::Relaxed);
+            if panics == Panics::InFrame {
+                assert!(
+                    failure.as_deref().is_some_and(|failure| failure.starts_with("drawing this panicked") && failure.contains("a test draw's frame panicked")),
+                    "the panic is reported: {failure:?}"
+                );
+                assert_eq!(described, 1, "a draw that panicked is not drawn again");
+            } else {
+                assert_eq!(failure, None, "the control reports nothing");
+                assert_eq!(described, 2, "the control draws each frame");
+            }
+        }
+    }
+
+    /// A bake that panics on the UI thread is caught and said with the
+    /// panic's words; the control, a bake that does not, is `Ok`.
+    #[test]
+    fn a_bake_that_panics_is_caught() {
+        let frame = test_frame();
+        let draws = |panics| vec![Panicky::new(Panics::Never) as Arc<dyn ObjectDraw>, Panicky::new(panics)];
+        let failed = bake_draws(&draws(Panics::InBake), &frame, [32, 32]);
+        assert!(
+            failed.as_ref().is_err_and(|failure| failure.starts_with("drawing this panicked") && failure.contains("a test draw's bake panicked")),
+            "{failed:?}"
+        );
+        assert_eq!(bake_draws(&draws(Panics::Never), &frame, [32, 32]), Ok(()), "the control");
     }
 }

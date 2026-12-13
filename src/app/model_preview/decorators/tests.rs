@@ -191,8 +191,7 @@ fn strips_disagree(
 /// With `BLAM_TEST_HREK`: Reach's arid grass names three levels and
 /// decimates the nearest. Its later two ranges are empty in the tag, so
 /// the postprocess gives them their own: 8 past the end before, starting a
-/// quarter of the way from it. Its pattern is the 2 × 2 dither, its
-/// throttle the default one-player 1.
+/// quarter of the way from it. Its throttle is the default one-player 1.
 #[test]
 fn reach_levels_read_as_the_postprocess_leaves_them() {
     let Some(source) = kit_source(GameId::HaloReach) else {
@@ -213,14 +212,10 @@ fn reach_levels_read_as_the_postprocess_leaves_them() {
     for model in 0..3 {
         assert!(set.level_meshes(model).unwrap().iter().all(|mesh| mesh.strip.len() > 2), "level {model}");
     }
-    let stipple = set.stipple.as_ref().expect("default bitmaps[9]");
-    assert_eq!(stipple.size, [8, 8]);
-    assert_eq!(&stipple.values[..2], [0, 3]);
-    assert_eq!(&stipple.values[8..10], [2, 1]);
 }
 
 /// With `BLAM_TEST_H4EK`: Halo 4's juniper names all four levels, each
-/// range as the tag has it, and its pattern is the 4 × 4 Bayer dither.
+/// range as the tag has it.
 #[test]
 fn halo_4_levels_read_as_the_tag_has_them() {
     let Some(source) = kit_source(GameId::Halo4) else {
@@ -242,11 +237,6 @@ fn halo_4_levels_read_as_the_tag_has_them() {
     let ranges: Vec<[f32; 2]> = detail.slots.iter().map(|slot| [slot.start, slot.end]).collect();
     assert_eq!(ranges, [[4.0, 5.0], [8.0, 9.0], [12.0, 13.0], [15.0, 16.0]]);
     assert!(detail.decimation.on);
-    let stipple = set.stipple.as_ref().expect("default bitmaps[9]");
-    let mut values = stipple.values.clone();
-    values.sort_unstable();
-    values.dedup();
-    assert_eq!(values, (0..16).collect::<Vec<u8>>());
 }
 
 /// With `BLAM_TEST_H2AEK`: Halo 2 Anniversary's sets name their models in
@@ -274,7 +264,7 @@ fn a_halo_2_anniversary_set_opens_through_its_level_slots() {
         let mut notes = Vec::new();
         match super::read_decorator_set(&tag, Some(&reader), &mut notes) {
             Ok(set) => {
-                assert!(set.detail.is_none() && set.stipple.is_none(), "{reference}");
+                assert!(set.detail.is_none(), "{reference}");
                 assert!(set.level_count() >= 1, "{reference}");
                 opened += 1;
             }

@@ -120,7 +120,7 @@ use crate::app::model_preview::next::scene::{
     Aabb, DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId, RegionMask, Scene, SortPoint,
 };
 use crate::app::model_preview::next::stages::{FrameDesc, StageDesc};
-use crate::app::model_preview::gen3::pipeline::stops_exposure;
+use crate::app::model_preview::gen3::exposure::stops_exposure;
 use crate::app::model_preview::reach::lighting::{ReachObjectLighting, reach_object_lighting};
 
 /// The pick kind of the composed sky (B-8's kinds are 3–6, the rig's 10–12).
@@ -132,14 +132,19 @@ const SCREEN_FOG_PICK_KIND: u8 = 14;
 pub struct ReachPart {
     /// The placed objects' table, flocks appended (P3-F2: the seed of a
     /// single-object build, and the editor's object markers).
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub objects: Arc<crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects>,
     /// Every Reach material of the structure and objects (the gates' controls
     /// reach them: cubemaps off, exposure).
     pub materials: Vec<Arc<ReachMaterial>>,
     /// Instances on a placed cubemap whose shader samples a dynamic
     /// environment map (what the cubemap gate frames).
+    #[allow(dead_code)]
     pub cubemap_instances: Vec<u32>,
     /// The level's cubemaps by checksum, as every material binds them.
+    #[allow(dead_code)]
     pub cubemaps: Option<Arc<ReachCubemapTable>>,
     /// Stages layers added, by slot.
     pub stages: Vec<(ReachSlot, StageDesc)>,
@@ -147,15 +152,21 @@ pub struct ReachPart {
     pub shaders: Vec<ShaderStage>,
     /// Reach's composite at the level's screen settings.
     pub composite: ShaderStage,
+    #[allow(dead_code)]
     pub structure: StructureBuildStats,
+    #[allow(dead_code)]
     pub placed: PlacedObjects,
     /// The camera effects the frame's exposure comes from.
+    #[allow(dead_code)]
     pub camera_fx: CameraFxValues,
     /// Entries in the shared light table.
+    #[allow(dead_code)]
     pub lights: usize,
     /// Layer names, in the order added (`InstanceOrigin::Layer::layer`).
+    #[allow(dead_code)]
     pub layers: Vec<&'static str>,
     /// What was left out, and why.
+    #[allow(dead_code)]
     pub notes: Vec<String>,
     /// Wall time per step.
     pub timings: Vec<(&'static str, std::time::Duration)>,
@@ -178,11 +189,15 @@ pub struct ReachPart {
     pub frame_clusters: Mutex<Option<Vec<(u8, u16)>>>,
     /// The exposure the materials and fogs last took, in stops.
     pub applied_stops: Mutex<Option<f32>>,
+    /// The view's auto exposure (`c_exposure`), metered from the exposure
+    /// surface ([`Self::meter_exposure`]); `None` until a frame is metered.
+    pub exposure: Mutex<Option<crate::app::model_preview::next::games::halo3::camera_fx::ExposureMeter>>,
     /// The screen fog, whose atmosphere and exposure follow the view.
     pub screen_fog: Option<Arc<ReachScreenFog>>,
     /// The planar fogs, made per view.
     pub planar_fogs: Option<Arc<ReachPlanarFogs>>,
     /// Effect scenery's particle counts (W11).
+    #[allow(dead_code)]
     pub effect_scenery: crate::app::model_preview::next::effects::layer::LayerCounts,
     /// Effect scenery's sets, which the live view runs on its clock
     /// (`debug_frame::advance_level`); a still holds them at `STILL_TIME`.
@@ -198,14 +213,27 @@ pub struct ReachPart {
     /// The started effects' cheap particles (RH-FX), drawn in stage 14,
     /// whose exposure and clock follow the view.
     pub effect_cheap: Option<Arc<crate::app::model_preview::next::games::reach::level_cheap::ReachLevelCheap>>,
+    /// The scene instances of the started effects' particle systems, light
+    /// volumes and beams, each in its object's cluster: the view keeps them
+    /// by the game's effect rule, not the portal walk
+    /// ([`Self::keep_visible_effects`]).
+    pub effect_instances: Vec<u32>,
+    /// The Fog layer hidden: the blended parts' own fog off too
+    /// ([`Self::set_fog_hidden`]).
+    pub fog_hidden: std::sync::atomic::AtomicBool,
     /// The area screen effects (RH-FX), sampled per view into the exposure
     /// and the composite.
     pub screen_effects: Option<Arc<crate::app::model_preview::next::games::reach::level_screen::ReachLevelScreen>>,
     /// The instance imposters (W8), made per view.
     pub imposters: Option<Arc<crate::app::model_preview::next::games::reach::imposters::ReachImposters>>,
+    /// The instance groups' MOPPs: the static lighting's instanced geometry
+    /// in the game's collection order (`games::reach::instance_order`,
+    /// applied by `debug_frame::walk_level`).
+    pub instance_order: Option<Arc<crate::app::model_preview::next::games::reach::instance_order::ReachInstanceOrder>>,
     /// The patchy fog (explicit 56), made per view.
     pub patchy: Option<Arc<crate::app::model_preview::next::games::reach::patchy::ReachPatchyFog>>,
     /// The flocks' boids placed with the objects (W4).
+    #[allow(dead_code)]
     pub flocks: Option<crate::app::model_preview::next::effects::flocks::FlockPlacement>,
     /// The exposure every decorator block reads (stops, `f32` bits).
     pub decorator_stops: Option<Arc<AtomicU32>>,
@@ -302,6 +330,12 @@ impl ReachPart {
         }
     }
 
+    /// The Fog layer hidden (`host::layers`): the blended parts' own fog
+    /// off with the screen fog.
+    pub fn set_fog_hidden(&self, hidden: bool) {
+        self.fog_hidden.store(hidden, Ordering::Relaxed);
+    }
+
     /// The clusters the next frame's portal walk reached (`None`: every
     /// cluster, the all-clusters view).
     pub fn set_frame_clusters(&self, clusters: Option<Vec<(u8, u16)>>) {
@@ -316,6 +350,55 @@ impl ReachPart {
     pub fn add_frame_drawables(&self, visible: &mut crate::app::model_preview::next::scene::VisibleSet) {
         if let Some(patchy) = &self.patchy {
             patchy.add_visible(visible);
+        }
+    }
+
+    /// FALLS-3: keep in `visible` the started effects' instances
+    /// ([`Self::effect_instances`]) by the game's rule, not the portal walk's.
+    /// MCC Reach's `effect_update` (reach_tag_test `0x14036F080`) marks an
+    /// effect invisible unless its location's cluster is in the camera's
+    /// PVS (`scenario_location_potentially_visible_local`, `0x14008C090`;
+    /// in the editor the camera cluster's zone-set PVS row, Ares
+    /// `game_compute_pvs`), and an invisible effect's systems do not render
+    /// (`effect_should_render`). Each emitter is then tested against the
+    /// view's frustum alone (Ares `c_particle_emitter::submit`:
+    /// `projections[0].volume`) as the view's quads are made
+    /// (`particles::sim::emitter_drawn`), not here and not by the walk's
+    /// portal volumes. `start` is the camera cluster:
+    /// `None` keeps none; a level without a stored PVS keeps the walk's.
+    pub fn keep_visible_effects(&self, level: &Level, scene: &Scene, visible: &mut crate::app::model_preview::next::scene::VisibleSet, start: Option<ClusterReference>, view: &View) {
+        use crate::app::model_preview::next::scene::cull::instance_sphere;
+        if self.effect_instances.is_empty() {
+            return;
+        }
+        let effects: std::collections::HashSet<u32> = self.effect_instances.iter().copied().collect();
+        // A level without a stored PVS keeps the walk's pick.
+        let row = match start {
+            Some(start) => match level.portals.pvs_row(start) {
+                Some(row) => row,
+                None => return,
+            },
+            None => Vec::new(),
+        };
+        visible.instances.retain(|(i, _)| !effects.contains(i));
+        for &index in &self.effect_instances {
+            let Some(instance) = scene.instances.get(index as usize) else { continue };
+            let Some((bsp, cluster)) = instance.cluster else { continue };
+            if !row.contains(&ClusterReference { bsp, cluster }) {
+                continue;
+            }
+            // No instance-wide frustum test: an instance's bounds are its
+            // system's quads at the compose still, which a falls' streaks
+            // fall far past (the user's f15 shots 432–434: the right falls cut
+            // off as the camera only turned). The game tests each emitter as
+            // it submits (`c_particle_emitter::submit`, emitter + location
+            // bounding radius), which the particle field does as it makes
+            // the view's quads (`particles::sim::emitter_drawn`).
+            let Some(sphere) = instance_sphere(scene, index) else { continue };
+            let alpha = instance.fade.alpha(view, &sphere);
+            if alpha > 0.0 {
+                visible.instances.push((index, alpha));
+            }
         }
     }
 
@@ -338,9 +421,74 @@ impl ReachPart {
         Some(screen.settings(&view))
     }
 
+    /// A live view's exposure update, once a frame: one meter update for
+    /// each exposure surface read back since the last frame (`measured`,
+    /// oldest first), as Halo 3's (`Halo3LevelState::meter_exposure`): Reach
+    /// runs the same `s_real_exposure_parameter::calculate_new_value`
+    /// (X360 0x82732F20: target `prev + brightness − measured`, clamped into
+    /// `[min, max]`, the 60-entry history, `min(blend speed, |e − t| ×
+    /// 0.05)`). Nothing for a fixed level.
+    /// Before the view is first shown: [`ExposureMeter::snap`] instead of
+    /// the game's adaptation (FIRST-FRAME). Returns whether the view may
+    /// show (a fixed level always may).
+    ///
+    /// [`ExposureMeter::snap`]: crate::app::model_preview::next::games::halo3::camera_fx::ExposureMeter::snap
+    pub fn snap_exposure(&self, measured: &[f32]) -> bool {
+        let cluster = self.frame_cluster.lock().ok().and_then(|held| *held).or(self.view_table.start);
+        let exposure = self.view_table.camera_fx(cluster).exposure;
+        if !exposure.auto {
+            return true;
+        }
+        let Ok(mut meter) = self.exposure.lock() else { return true };
+        let meter = meter.get_or_insert_with(crate::app::model_preview::next::games::halo3::camera_fx::ExposureMeter::reach);
+        meter.snap(&exposure, measured);
+        meter.settled
+    }
+
+    pub fn meter_exposure(&self, measured: &[f32]) {
+        let cluster = self.frame_cluster.lock().ok().and_then(|held| *held).or(self.view_table.start);
+        let exposure = self.view_table.camera_fx(cluster).exposure;
+        if !exposure.auto {
+            return;
+        }
+        if let Ok(mut meter) = self.exposure.lock() {
+            meter.get_or_insert_with(crate::app::model_preview::next::games::halo3::camera_fx::ExposureMeter::reach).step(&exposure, measured);
+        }
+    }
+
+    /// Settle an auto level's exposure for a still view
+    /// (`ExposureMeter::settle`): `measure(e)` draws the view at `e` stops
+    /// and reads its exposure surface. Returns the settled stops; `None`
+    /// for a fixed level.
+    #[cfg(test)]
+    pub fn settle_exposure(&self, mut measure: impl FnMut(f32) -> Option<f32>) -> Option<f32> {
+        let cluster = self.frame_cluster.lock().ok().and_then(|held| *held).or(self.view_table.start);
+        let exposure = self.view_table.camera_fx(cluster).exposure;
+        if !exposure.auto {
+            return None;
+        }
+        let mut meter = self.exposure.lock().ok()?.take().unwrap_or_else(crate::app::model_preview::next::games::halo3::camera_fx::ExposureMeter::reach);
+        let settled = meter.settle(&exposure, |e| {
+            if let Ok(mut held) = self.exposure.lock() {
+                let mut at = crate::app::model_preview::next::games::halo3::camera_fx::ExposureMeter::reach();
+                at.exposure = e;
+                *held = Some(at);
+            }
+            measure(e)
+        });
+        if let Ok(mut held) = self.exposure.lock() {
+            *held = Some(meter);
+        }
+        Some(settled)
+    }
+
     pub fn view_camera_fx(&self) -> CameraFxValues {
         let cluster = self.frame_cluster.lock().ok().and_then(|held| *held).or(self.view_table.start);
-        let values = self.view_table.camera_fx(cluster);
+        let mut values = self.view_table.camera_fx(cluster);
+        // An auto level's metered exposure (`c_camera_fx_values::update` →
+        // `calculate_new_value`): what `stops` takes once the view has
+        // metered a frame.
+        values.metered = self.exposure.lock().ok().and_then(|meter| meter.as_ref().map(|m| m.exposure));
         // The area screen effects' stops expose every pass with the camera
         // effects' (RH-FX, `games::reach::level_screen`).
         let screen = self.screen_settings();
@@ -419,6 +567,12 @@ impl ReachPart {
             for feed in &self.effect_feeds {
                 feed.set_reach_fog(particle_fog);
             }
+            // FALLS-3: the blended structure and object parts' own vertex fog
+            // (`ReachMaterial::set_fog`), the same values.
+            let hidden = self.fog_hidden.load(Ordering::Relaxed);
+            for material in &self.materials {
+                material.set_fog((lit && !hidden).then_some(values));
+            }
             // The light volumes and beams at the view's exposure and fog.
             if let Some(parts) = &self.effect_parts {
                 parts.feed.set_view_terms(view_stops, particle_fog);
@@ -463,6 +617,11 @@ impl ReachPart {
             use crate::app::model_preview::next::games::reach::stipple::{StippleSets, insert_stipple_stages};
             let visible = self.frame_visible.lock().ok().and_then(|held| held.clone()).unwrap_or_default();
             insert_stipple_stages(&mut frame, view, &StippleSets::split(&visible));
+            // Far instances single-pass, the rest two-pass (IGORDER; MCC's
+            // visible entry bit 4).
+            if let Some(order) = &self.instance_order {
+                order.split_single_pass(&mut frame, view, &visible);
+            }
         }
         // The patchy surfaces sit after the lighting's targets, the ripple
         // surfaces after both (REACH-RIPPLE: listed with the ripples).
@@ -580,6 +739,41 @@ fn structure_parts(mesh: &blam_sim::geometry::geometry_definitions::LevelMesh, m
         .collect()
 }
 
+/// The sky light a structure draw reads (REACH-LM): MCC Reach's
+/// `render_cluster_mesh_part` (Sapien `0x140B65910`) and the fallback of
+/// `update_cluster_instance_stream_and_determine_lighting_attributes`
+/// (`0x140B67CA0`) set the analytical light by the sky's id (`sky |
+/// 0xFFBEEF00`, `set_lightmap_analytical_light_by_id` `0x140B7DAC0`), which
+/// takes the sky render model's sun as it is (`sky_analytical_light_and_dual_vmf_get`
+/// `0x140B7BD50`: direction at +548, colour at +560) and scales it by the
+/// view's weather (`set_lightmap_analytical_light_constants` `0x140B7C990`):
+/// [`level_analytical_light`], not the object rule's blend toward the vMF
+/// lobes ([`sky_light`], `reach_pass_light`), which turned forge_halo's sun
+/// blue. `base`'s dual vMF is kept. `sky` is the BSP's
+/// ([`structure_sky_index`]).
+fn structure_sky_light(assembly: &ReachLevelAssembly, sky: usize, base: &ReachObjectLighting, weather_sun_scale: f32) -> ReachObjectLighting {
+    ReachObjectLighting { gel_sky: u8::try_from(sky).ok(), ..level_analytical_light(base, assembly.skies.get(sky).and_then(|s| s.sun), weather_sun_scale) }
+}
+
+/// The sky whose sun a structure draw of `bsp` reads (CAVE-SUN): MCC Reach
+/// Sapien `render_cluster_mesh_part` (`0x140B65910`) and the fallback of
+/// `0x140B67CA0` pass `*(u16 *)(scenario structure bsps[bsp] + 82) |
+/// 0xFFBEEF00` (+82 is the reference's `default sky`, a short block index,
+/// −1 for none); `set_lightmap_analytical_light_by_id` (`0x140B7DAC0`)
+/// keeps its low byte and `sky_analytical_light_and_dual_vmf_get`
+/// (`0x140B7BD50`) takes skies[`byte % sky count`] (X360
+/// `update_current_gel_texture` reads the gel by the same rule). So a BSP
+/// with no default sky reads sky `255 % count`, not sky 0. `None` with no
+/// skies.
+pub(crate) fn structure_sky_index(level: &Level, bsp: u8) -> Option<usize> {
+    let count = level.scenario.skies.len();
+    if count == 0 {
+        return None;
+    }
+    let word = level.scenario.bsps.get(usize::from(bsp)).and_then(|b| b.default_sky).unwrap_or(u16::MAX);
+    Some(usize::from(word & 0xFF) % count)
+}
+
 /// The sky's pass light: its `default dual vmf` with its sun (1-reach
 /// §3.6–3.7, `get_0th_scenario_sky_light`), the preview's default sample
 /// where the sky has none.
@@ -659,7 +853,14 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
             }
         }
     };
-    let mut lights: Vec<ReachObjectLighting> = level_object_lights(&objects, assembly);
+    // The scenario's chocolate mountain (each object's type's adjustment).
+    let mountain = {
+        let mut warnings = Vec::new();
+        let m = crate::app::model_preview::next::games::halo3::chocolate_mountain::chocolate_mountain_load(&mut provider, level, &mut warnings);
+        notes.extend(warnings.iter().map(|w| format!("chocolate mountain: {w}")));
+        m
+    };
+    let mut lights: Vec<ReachObjectLighting> = level_object_lights(&objects, assembly, mountain.as_ref());
     let sky_index = lights.len() as u32;
     lights.push(sky_light(assembly));
     timings.step("reach objects placed, lights");
@@ -680,6 +881,20 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         let position = starting_camera(&out.scene).view([1280, 720]).position;
         blam_sim::effects::rain_reach::reach_weather_load(&mut provider, level, &mut Vec::new()).sample(position).dim_point_light
     };
+    crate::app::model_preview::next::games::reach::objects::set_object_weather(&mut lights[..sky_index as usize], weather_sun_scale);
+    // The light a structure draw lit by no record reads (cluster parts,
+    // the default-lit instances): [`structure_sky_light`].
+    // One per sky the BSPs read ([`structure_sky_index`]).
+    let mut structure_skies: Vec<(u8, u32)> = Vec::new();
+    let mut sky_entries: std::collections::HashMap<usize, u32> = std::collections::HashMap::new();
+    for b in &assembly.bsps {
+        let Some(sky) = structure_sky_index(level, b.index) else { continue };
+        let entry = *sky_entries.entry(sky).or_insert_with(|| {
+            lights.push(structure_sky_light(assembly, sky, &lights[sky_index as usize], weather_sun_scale));
+            lights.len() as u32 - 1
+        });
+        structure_skies.push((b.index, entry));
+    }
     let mut instances = std::mem::take(&mut out.scene.instances);
     // Each lightmapped instance's analytical light (`level_analytical_light`),
     // by its record's `analytical light index`, one light per index.
@@ -687,8 +902,13 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     let mut analytical_entries: std::collections::HashMap<i32, Option<u32>> = std::collections::HashMap::new();
     // Light table entries of omni uber lights (`is_uber_light_directional` 0).
     let mut omni_lights: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    // Each structure instance's index, its draws' `unique_id` context.
+    let mut unique_ids: std::collections::HashMap<u32, u16> = std::collections::HashMap::new();
     for (i, instance) in instances.iter_mut().enumerate() {
         let Some(origin) = out.origins.get(i).copied() else { continue };
+        if let InstanceOrigin::Instance { index, .. } = origin {
+            unique_ids.insert(i as u32, index);
+        }
         let (bsp_index, mesh_index) = match origin {
             InstanceOrigin::Layer { .. } => continue,
             InstanceOrigin::Cluster { bsp, cluster } => {
@@ -722,7 +942,8 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
             InstanceOrigin::Cluster { cluster, .. } => {
                 let mut per_vertex = None;
                 let parts = structure_parts(mesh, |part| {
-                    let lighting = cluster_part_lighting(part, &bsp.lighting, usize::from(cluster));
+                    let foliage = method(part.material).is_some_and(|m| m.group == "shader_foliage");
+                    let lighting = cluster_part_lighting(part, &bsp.lighting, usize::from(cluster), foliage);
                     if matches!(lighting, ReachPartLighting::PerVertex { .. }) {
                         per_vertex = bsp.lighting.clusters.get(usize::from(cluster)).copied().flatten();
                     }
@@ -760,7 +981,10 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
                 instance.lighting = match (lighting, record) {
                     (ReachPartLighting::Probe, Some(ReachInstanceLighting::Probe { terms, .. })) => {
                         let sun = assembly.analytical_light(analytical).map(|a| (a.vector, a.colour));
-                        lights.push(reach_pass_light(terms, sun));
+                        lights.push(ReachObjectLighting {
+                            gel_sky: crate::app::model_preview::next::games::reach::gel::gel_sky(analytical, assembly.skies.len()),
+                            ..reach_pass_light(terms, sun)
+                        });
                         InstanceLighting::Probe(lights.len() as u32 - 1)
                     }
                     (ReachPartLighting::PerVertex { .. }, _) => InstanceLighting::PerVertex { bsp: bsp_index, offset: 0 },
@@ -777,7 +1001,10 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
                             index => assembly.analytical_light(index).map(|a| (Some((a.vector, a.colour)), a.directional)),
                         };
                         light.map(|(light, directional)| {
-                            lights.push(level_analytical_light(&lights[sky_index as usize], light, weather_sun_scale));
+                            lights.push(ReachObjectLighting {
+                                gel_sky: crate::app::model_preview::next::games::reach::gel::gel_sky(analytical, assembly.skies.len()),
+                                ..level_analytical_light(&lights[sky_index as usize], light, weather_sun_scale)
+                            });
                             let at = lights.len() as u32 - 1;
                             if !directional {
                                 omni_lights.insert(at);
@@ -794,11 +1021,30 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     }
     timings.step("reach structure meshes and material requests");
     let bindings: Vec<BspBindings> = assembly.bsps.iter().map(|b| BspBindings { bsp: b.index, lighting: b.lighting.clone() }).collect();
-    let (built, structure) = builder.finish(&mut shaders, &bindings, Some(sky_index));
+    let (built, structure) = builder.finish(&mut shaders, &bindings, &structure_skies);
     // Scene materials whose passes sample a dynamic environment map.
     let mut dynamic_materials: std::collections::HashSet<u32> =
         built.iter().enumerate().filter(|(_, m)| m.game.as_ref().is_some_and(|g| g.reads_dynamic_cubemaps())).map(|(i, _)| i as u32).collect();
     let structure_materials: Vec<Arc<ReachMaterial>> = built.iter().filter_map(|m| m.game.clone()).collect();
+    // FALLS-3: a part whose render method blends draws among the sorted
+    // transparents, whatever its `transparent` part flag says (forge_halo's
+    // falls, `forge_halo_waterfall_lower_big`, blend mode alpha blend, carry
+    // no flag: no part of its BSP tag does). MCC Reach's z prepass leaves
+    // such parts out by their method
+    // (`c_render_method__get_is_transparent_for_rendering`, reach_tag_test
+    // `0x1407F1260`, called from `0x14080BF10`), and the albedo, single- and
+    // two-pass iterators assert no opaque part has one (`0x140807FA0`, …).
+    // Drawn among the opaque passes instead, blended without depth, the
+    // cliff drawn after them painted them out: a hard edge at a mesh seam,
+    // and none at all from cluster 3.
+    let blended: Vec<bool> = built.iter().map(|m| m.game.as_ref().is_some_and(|g| g.blended())).collect();
+    for entry in &mut meshes {
+        for part in &mut entry.desc.parts {
+            if blended.get(part.material.0 as usize).copied().unwrap_or(false) {
+                part.kind = PartKind::Transparent;
+            }
+        }
+    }
     out.scene.instances = instances;
     out.scene.meshes = meshes;
     out.meshes = mesh_origins;
@@ -828,6 +1074,18 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
             let mut build = |s: &mut Scene, m: &Halo3ObjectModel, r: &RegionMask, pose: Option<&[[f32; 4]]>| -> Vec<(MeshId, [f32; 12])> { builder.build_posed(s, m, r, pose) };
             placed = halo3_place_object_meshes(&mut out.scene, &objects, &mut build);
         }
+        // The placed cloth, stepped on the level's clock (`effects::cloth`):
+        // Reach's records, the node indices 48 bytes in.
+        out.cloth = crate::app::model_preview::next::effects::cloth::LevelCloth::of_placed(
+            &tag_source,
+            crate::core::game::GameId::HaloReach,
+            &placed.cloth,
+            &out.scene,
+            u64::from(crate::app::model_preview::next::games::reach::materials::REACH_SKINNED_STRIDE),
+            48,
+            |spare, _| Box::new(move |vertices, _| crate::app::model_preview::next::games::reach::object_frame::reach_skinned_vertices(vertices, spare)),
+            &mut notes,
+        );
         name_layer(out, layers.len() as u16, placed.instances.clone(), first_mesh);
         layers.push("reach objects");
         let first_instance = out.scene.instances.len() as u32;
@@ -856,10 +1114,27 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         let instance_lights = Arc::new(crate::app::model_preview::next::games::reach::materials::InstanceLights {
             by_instance: std::mem::take(&mut instance_lights),
             omni: std::mem::take(&mut omni_lights),
+            unique_ids: std::mem::take(&mut unique_ids),
         });
         for material in &structure_materials {
             material.set_lights(Arc::clone(&table));
             material.set_instance_lights(Arc::clone(&instance_lights));
+        }
+        // The skies' cloud gels, for every draw a sky light lights.
+        {
+            use blam_sim::tag_files::TagProvider;
+            let mut warnings = Vec::new();
+            match provider.read_tag("scenario", &level.scenario.path) {
+                Ok(tag) => {
+                    let gel = crate::app::model_preview::next::games::reach::gel::reach_gel_load(&tag_source, &tag, &mut warnings);
+                    notes.push(format!("gel: {gel:?}"));
+                    for material in structure_materials.iter().chain(&object_materials) {
+                        material.set_gel(Arc::clone(&gel));
+                    }
+                }
+                Err(error) => warnings.push(format!("scenario: {error:?}")),
+            }
+            notes.extend(warnings.iter().map(|w| format!("gel: {w}")));
         }
     }
     timings.step("reach objects and sky (meshed, shaded)");
@@ -1011,8 +1286,10 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     }
     timings.step("reach decorators");
 
-    // 5b. Instance imposters (stage 4, after the decorators): W8.
-    let imposters = {
+    // 5b. Instance imposters (stage 4, after the decorators): W8. Beside
+    // them the instance groups' MOPPs, which order the static lighting's
+    // instanced geometry as the game collects it (IGORDER).
+    let (imposters, instance_order) = {
         use blam_sim::structures::structure_instance_imposters_reach::instance_imposters_load;
         use crate::app::model_preview::next::games::reach::imposters::{apply_instance_fades, reach_imposters_layer};
         let found = instance_imposters_load(&mut provider, level);
@@ -1025,6 +1302,15 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
             mcc_instance_lod_modifier(blam_sim::structures::structure_instance_imposters_reach::ImposterRules::Reach, tag.unwrap_or(REACH_TAG_INSTANCE_LOD_MODIFIER))
         };
         let faded = apply_instance_fades(&mut out.scene, &out.origins, level, &found, lod);
+        let instance_order = {
+            use crate::app::model_preview::common::fields::{elements, has_flag};
+            use crate::app::model_preview::next::games::reach::instance_order::ReachInstanceOrder;
+            let reader = crate::app::model_preview::load::TagReader::new(&tag_source);
+            // Sapien `0x140A564E0`: the throttle's flag masks decorator-type groups.
+            let disable_decorator_type = crate::app::model_preview::next::effects::systems::level_throttles_tag(&reader, &level.scenario.path)
+                .is_some_and(|tag| elements(tag.root(), "Performance Throttles").into_iter().next().is_some_and(|first| has_flag(first, "flags", "disable decorator type instances")));
+            ReachInstanceOrder::load(&mut provider, level, &out.origins, &found, lod, disable_decorator_type)
+        };
         let (first_instance, first_mesh) = (out.scene.instances.len() as u32, out.scene.meshes.len() as u32);
         let (mut imposters, built) = reach_imposters_layer(&mut out.scene, &found, &tag_source, &mut shaders, stops);
         // Each imposter fades by its instance's own rule (the stipple's two
@@ -1040,7 +1326,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
                 layer_shaders.push(stage);
             }
         }
-        (built.placed.imposters > 0).then(|| Arc::new(imposters))
+        ((built.placed.imposters > 0).then(|| Arc::new(imposters)), Some(instance_order))
     };
     timings.step("reach instance imposters");
 
@@ -1102,7 +1388,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         let ripple_passes = ripples.as_ref().map(|_| {
             crate::app::model_preview::next::games::reach::ripples::ReachRipplePasses::build(&mut shaders, &frame, height, frame.setup.ripple_pattern.as_ref())
         });
-        let water_setup = ReachWaterSetup { source: tag_source.clone(), frame, cubemaps: Some(Arc::clone(&cubemaps)), sky_light: Some(sky_index), ripples: ripple_passes };
+        let water_setup = ReachWaterSetup { source: tag_source.clone(), frame, cubemaps: Some(Arc::clone(&cubemaps)), sky_light: Some(sky_index), ripples: ripple_passes, depth_copy: crate::app::model_preview::next::games::reach::water::reach_water_depth_copy() };
         // The underwater fog (explicit 58's `shadow_apply`, `render_water`'s
         // `render_underwater_fog`), drawn while the camera is in a volume.
         let fog = shaders.explicit(ReachExplicit::WaterRipple("shadow_apply"), &[]).and_then(|pass| {
@@ -1159,6 +1445,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     // start at rest, run to the still, each part in its object's cluster;
     // drawn by the sorted transparents (stage 13).
     let collision_heap;
+    let mut effect_instances: Vec<u32> = Vec::new();
     let (effect_scenery, effect_feeds, effect_parts, effect_cheap, screen_effects) = {
         use crate::app::model_preview::next::effects::layer::EffectsLayer;
         use crate::app::model_preview::next::effects::scenery::{EffectSceneryLoader, object_cluster, place_in_cluster};
@@ -1197,6 +1484,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         let layer = EffectsLayer::attach_with(sets, &mut out.scene, &view, (Some(TargetRef::Depth), None, Some(FOG_TABLE_TARGET)));
         for (set, cluster) in clusters.iter().enumerate() {
             place_in_cluster(&mut out.scene, layer.instances_of(set), *cluster);
+            effect_instances.extend_from_slice(layer.instances_of(set));
         }
         // RH-FX: the same started attachments' light volumes and beams
         // (`event_generate_part`'s `ltvl` and `beam` parts), each in its
@@ -1215,6 +1503,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
             ReachLevelParts::attach(parts, &mut out.scene, stops, FOG_TABLE_TARGET).map(|parts| {
                 for (&instance, &object) in parts.instances.iter().zip(&parts.objects) {
                     place_in_cluster(&mut out.scene, &[instance], object_cluster(level, Some(object as u32)));
+                    effect_instances.push(instance);
                 }
                 notes.extend(parts.notes.iter().map(|n| format!("effect scenery: {n}")));
                 Arc::new(parts)
@@ -1363,6 +1652,13 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         .filter(|(_, i)| out.scene.meshes[i.mesh.0 as usize].desc.parts.iter().any(|p| dynamic_materials.contains(&p.material.0)))
         .map(|(index, _)| index as u32)
         .collect();
+    // Only instances whose parts all have a built single-pass twin may draw
+    // single-pass (the materials are made by now).
+    let instance_order = instance_order.map(|mut order| {
+        let (kept, left) = order.keep_single_pass_capable(&out.scene);
+        notes.push(format!("single pass: {kept} instances may draw single-pass far away, {left} stay two-pass (a part without a built single-pass twin)"));
+        Arc::new(order)
+    });
     ReachPart {
         objects: kept_objects,
         materials,
@@ -1386,6 +1682,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         frame_visible: Mutex::new(None),
         frame_clusters: Mutex::new(None),
         applied_stops: Mutex::new(Some(stops)),
+        exposure: Mutex::new(None),
         screen_fog,
         planar_fogs,
         effect_scenery,
@@ -1393,8 +1690,11 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         collision_heap,
         effect_parts,
         effect_cheap,
+        effect_instances,
+        fog_hidden: Default::default(),
         screen_effects,
         imposters,
+        instance_order,
         patchy,
         flocks,
         decorator_stops,
@@ -1600,6 +1900,7 @@ mod tests {
             frame_visible: Mutex::new(None),
             frame_clusters: Mutex::new(None),
             applied_stops: Mutex::new(None),
+            exposure: Mutex::new(None),
             screen_fog: None,
             planar_fogs: None,
             effect_scenery: Default::default(),
@@ -1607,8 +1908,11 @@ mod tests {
             collision_heap: None,
             effect_parts: None,
             effect_cheap: None,
+            effect_instances: Vec::new(),
+            fog_hidden: Default::default(),
             screen_effects: None,
             imposters: None,
+            instance_order: None,
             patchy: None,
             flocks: None,
             decorator_stops: None,
@@ -1695,6 +1999,16 @@ mod tests {
         last.expect("at least one round")
     }
 
+    /// The Reach part's frame for `visible` from the view `visible_level`
+    /// last set: the stipple's instance passes draw the culled set they
+    /// are made with (`insert_stipple_stages`), so a picture of another
+    /// set or view needs its own frame, as the app makes one a frame.
+    fn refreshed_frame(scene: &LevelScene, visible: &VisibleSet) -> FrameDesc {
+        let part = scene.reach.as_ref().expect("a Reach part");
+        part.set_frame_visible(visible);
+        part.frame()
+    }
+
     fn differing(a: &[u8], b: &[u8]) -> usize {
         a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).filter(|(x, y)| x[..3] != y[..3]).count()
     }
@@ -1702,9 +2016,11 @@ mod tests {
     /// For each group of instances, a camera framing them alone
     /// (`aim_at_bounds`): prints how many are in the culled set and how many
     /// pixels leaving them out changes; returns how many groups changed
-    /// their own view (structure may hide some).
-    #[allow(clippy::too_many_arguments)]
-    fn own_views_change(level: &Level, scene: &LevelScene, frame: &FrameDesc, gpu: &Gpu, caches: &mut ResourceCaches, groups: &[Vec<u32>], what: &str) -> usize {
+    /// their own view (structure may hide some). Each picture's frame is
+    /// made for its own view and culled set, as the app makes it after
+    /// `visible_level`: Reach's stipple stages carry both
+    /// ([`refreshed_frame`]).
+    fn own_views_change(level: &Level, scene: &LevelScene, gpu: &Gpu, caches: &mut ResourceCaches, groups: &[Vec<u32>], what: &str) -> usize {
         let mut shown = 0;
         for own in groups {
             let bounds = group_bounds(scene, own);
@@ -1739,9 +2055,9 @@ mod tests {
                 let culled = super::super::debug_frame::visible_level(level, scene, near, SIZE, true, &mut state).visible;
                 let in_set = culled.instances.iter().filter(|(i, _)| own.contains(i)).count();
                 let near_view = near.view(SIZE);
-                let (with, _) = draw(gpu, caches, frame, &scene.scene, &culled, &near_view);
+                let (with, _) = draw(gpu, caches, &refreshed_frame(scene, &culled), &scene.scene, &culled, &near_view);
                 let rest = VisibleSet { instances: culled.instances.iter().copied().filter(|(i, _)| !own.contains(i)).collect(), objects: culled.objects.clone() };
-                let (without_it, _) = draw(gpu, caches, frame, &scene.scene, &rest, &near_view);
+                let (without_it, _) = draw(gpu, caches, &refreshed_frame(scene, &rest), &scene.scene, &rest, &near_view);
                 let changed = differing(&with, &without_it);
                 if changed >= best.1 {
                     best = (in_set, changed);
@@ -1932,7 +2248,9 @@ mod tests {
             instances: visible.instances.iter().copied().filter(|(i, _)| !scene.scene.instances[*i as usize].tags.intersects(tags)).collect(),
             objects: visible.objects.clone(),
         };
-        let (bare, _) = draw(&gpu, &mut caches, &frame, &scene.scene, &without(DrawableTags::STRUCTURE.union(DrawableTags::INSTANCE)), &view);
+        let bare_set = without(DrawableTags::STRUCTURE.union(DrawableTags::INSTANCE));
+        let (bare, _) = draw(&gpu, &mut caches, &refreshed_frame(&scene, &bare_set), &scene.scene, &bare_set, &view);
+        part.set_frame_visible(&visible);
         let structure = differing(&picture, &bare);
         println!("  control: {structure} px differ with the structure left out");
         assert!(structure > (SIZE[0] * SIZE[1] / 100) as usize, "{scenario}: the structure's control agrees: {structure} px");
@@ -1951,7 +2269,7 @@ mod tests {
                 }
             }
             let groups: Vec<Vec<u32>> = picks.iter().take(8).map(|pick| part.placed.instances.clone().filter(|&i| scene.scene.instances[i as usize].pick == *pick).collect()).collect();
-            let shown = own_views_change(&level, &scene, &frame, &gpu, &mut caches, &groups, "object");
+            let shown = own_views_change(&level, &scene, &gpu, &mut caches, &groups, "object");
             println!("  control: {shown} of {} objects tested change the picture", picks.len().min(8));
             assert!(shown > 0, "{scenario}: the objects' control agrees: no object changed its own view");
         }
@@ -1973,11 +2291,12 @@ mod tests {
                 let mut state = blam_sim::visibility::visibility_collection::CameraClusterState::default();
                 let culled = super::super::debug_frame::visible_level(&level, &scene, &near, SIZE, true, &mut state).visible;
                 let near_view = near.view(SIZE);
-                let (placed, _) = draw(&gpu, &mut caches, &frame, &scene.scene, &culled, &near_view);
+                let near_frame = refreshed_frame(&scene, &culled);
+                let (placed, _) = draw(&gpu, &mut caches, &near_frame, &scene.scene, &culled, &near_view);
                 for material in &part.materials {
                     material.set_cubemaps(None);
                 }
-                let (default_cubes, _) = draw(&gpu, &mut caches, &frame, &scene.scene, &culled, &near_view);
+                let (default_cubes, _) = draw(&gpu, &mut caches, &near_frame, &scene.scene, &culled, &near_view);
                 for material in &part.materials {
                     material.set_cubemaps(part.cubemaps.clone());
                 }
@@ -2024,7 +2343,7 @@ mod tests {
                     println!("  water {:?}: bounds {:?}..{:?}, first normal {:?}", group.first(), bounds.min, bounds.max, group.first().and_then(|&i| first_normal(&scene, i)));
                 }
             }
-            let shown = own_views_change(&level, &scene, &frame, &gpu, &mut caches, &groups, what);
+            let shown = own_views_change(&level, &scene, &gpu, &mut caches, &groups, what);
             println!("  control: {shown} of {} {what}s change their own view", groups.len());
             assert!(shown > 0, "{scenario}: the {what}s' control agrees: none changed its own view");
         }
@@ -2048,7 +2367,7 @@ mod tests {
             .collect();
         if expect_effects {
             assert!(part.effect_scenery.drawn > 0 && !effect_groups.is_empty(), "{scenario}: no effect scenery composed");
-            let shown = own_views_change(&level, &scene, &frame, &gpu, &mut caches, &effect_groups, "effect part");
+            let shown = own_views_change(&level, &scene, &gpu, &mut caches, &effect_groups, "effect part");
             println!("  control: {shown} of {} effect parts change their own view", effect_groups.len());
             assert!(shown > 0, "{scenario}: the effect scenery's control agrees: no part changed its own view");
         }
@@ -2686,6 +3005,7 @@ mod tests {
             frame_visible: Mutex::new(None),
             frame_clusters: Mutex::new(None),
             applied_stops: Mutex::new(None),
+            exposure: Mutex::new(None),
             screen_fog: None,
             planar_fogs: None,
             effect_scenery: Default::default(),
@@ -2693,8 +3013,11 @@ mod tests {
             collision_heap: None,
             effect_parts: None,
             effect_cheap: None,
+            effect_instances: Vec::new(),
+            fog_hidden: Default::default(),
             screen_effects: None,
             imposters: None,
+            instance_order: None,
             patchy: None,
             flocks: None,
             decorator_stops: Some(Arc::new(AtomicU32::new(0.0f32.to_bits()))),
@@ -3021,7 +3344,7 @@ mod tests {
             a_stats.draws, b_stats.draws, a_stats.draws_waiting, b_stats.draws_waiting, a_stats.pipelines_pending, b_stats.pipelines_pending, a_stats.missing_textures, b_stats.missing_textures
         );
         assert!(twice <= 4, "control: the same frame twice ({twice} px)");
-        let shown = own_views_change(&level, &scene, &part.frame(), &gpu, &mut caches, &groups, "boid");
+        let shown = own_views_change(&level, &scene, &gpu, &mut caches, &groups, "boid");
         assert!(shown > 0, "no boid changed its own view");
     }
 
@@ -3137,5 +3460,84 @@ mod tests {
         reach_decal_specular_writes(&mut systems);
         let reach: Vec<bool> = systems.systems["scorch"].decals.iter().map(|d| d.specular_modulate).collect();
         assert_eq!(reach, [false, true, true, false]);
+    }
+
+    /// CAVE-SUN: a structure draw reads its BSP's sky, MCC Reach's
+    /// `(u8)(default sky | 0xFFBEEF00) % sky count` (Sapien
+    /// `render_cluster_mesh_part` 0x140B65910, `0x140B7BD50`): ff45_corvette's
+    /// BSPs name no default sky (−1), so they read sky 255 % 8 = 7
+    /// (`sky_corvette_nosun`), not sky 0, which the structure read before.
+    /// The controls: m50's BSPs name their sky (0, 1 for BSP 12) and read it; forge_halo's one
+    /// sky is sky 0 whatever the BSP.
+    #[test]
+    fn reach_structure_reads_its_bsps_default_sky() {
+        let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let load = |scenario: &str| -> Option<Level> {
+            let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+            if !file.exists() {
+                crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &file);
+                return None;
+            }
+            let mut provider = SourceProvider::loose(&tags, GameId::HaloReach, &definitions);
+            Some(level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}")))
+        };
+        let Some(corvette) = load("levels\\firefight\\ff45_corvette\\ff45_corvette") else { return };
+        assert_eq!(corvette.scenario.skies.len(), 8);
+        assert!(!corvette.bsps.is_empty(), "ff45_corvette loads a BSP");
+        for bsp in &corvette.bsps {
+            let reference = &corvette.scenario.bsps[usize::from(bsp.index)];
+            assert_eq!(reference.default_sky, None, "ff45_corvette's BSP {} names no sky", bsp.index);
+            assert_eq!(structure_sky_index(&corvette, bsp.index), Some(7), "BSP {}: 255 % 8", bsp.index);
+        }
+        let seventh = corvette.scenario.skies[7].sky.as_ref().map(|r| r.path.to_ascii_lowercase()).unwrap_or_default();
+        assert!(seventh.ends_with("sky_corvette_nosun"), "{seventh}");
+        let Some(m50) = load("levels\\solo\\m50\\m50") else { return };
+        assert!(m50.scenario.skies.len() > 1 && !m50.bsps.is_empty());
+        for bsp in &m50.bsps {
+            // m50 names each BSP's sky (0, and 1 for BSP 12): it reads that sky.
+            let named = m50.scenario.bsps[usize::from(bsp.index)].default_sky.expect("m50 names a sky");
+            assert_eq!(structure_sky_index(&m50, bsp.index), Some(usize::from(named)), "control: m50 BSP {} names sky {named}", bsp.index);
+        }
+        let Some(forge) = load("levels\\multi\\forge_halo\\forge_halo") else { return };
+        for bsp in &forge.bsps {
+            assert_eq!(structure_sky_index(&forge, bsp.index), Some(0), "control: forge_halo's one sky");
+        }
+    }
+
+    /// REACH-LM: the light a forge_halo structure draw reads is the sky
+    /// render model's sun as it is, times the weather (MCC Reach
+    /// `set_lightmap_analytical_light_by_id` on the sky's id), and the
+    /// structure's bindings name it. The control: the sky's object light
+    /// (`sky_light`, the object rule's blend toward the vMF lobes) is
+    /// another colour, the blue sun the structure read before.
+    #[test]
+    fn forge_halo_structure_reads_the_skys_raw_sun() {
+        let scenario = "levels\\multi\\forge_halo\\forge_halo";
+        let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);
+        let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = SourceProvider::loose(&tags, GameId::HaloReach, &definitions);
+        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
+        let assembly = reach_level_assembly(&level, &mut provider);
+        let (direction, colour) = assembly.skies.first().and_then(|s| s.sun).expect("forge_halo's sky has a sun");
+        let weather = 0.5;
+        let object = sky_light(&assembly);
+        let structure = structure_sky_light(&assembly, 0, &object, weather);
+        println!("sun {direction:?} {colour:?}; structure {:?} {:?}; object {:?} {:?}", structure.direction, structure.intensity, object.direction, object.intensity);
+        assert_eq!(structure.direction, direction, "the sun's own direction");
+        assert_eq!(structure.intensity, colour.map(|c| c * weather), "the sun's colour times the weather");
+        assert_eq!(structure.dual_vmf, object.dual_vmf, "the sky's vMF kept");
+        let unscaled = structure_sky_light(&assembly, 0, &object, 1.0);
+        assert!(
+            (0..3).any(|c| (object.intensity[c] - unscaled.intensity[c]).abs() > 1e-3),
+            "control: the object rule blends the sun ({:?} against {:?})",
+            object.intensity,
+            unscaled.intensity
+        );
     }
 }

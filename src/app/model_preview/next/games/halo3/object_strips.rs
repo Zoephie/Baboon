@@ -48,7 +48,7 @@ use crate::app::model_preview::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::gen3::effects::strips::{Gen3StripAt, Gen3StripField};
-use crate::app::model_preview::gen3::pipeline::gen3_lighting_constants;
+use crate::app::model_preview::gen3::probe::gen3_lighting_constants;
 use crate::app::model_preview::h3::leaves::{H3LeafField, H3LeavesAt};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::effects::layer::{add_part, placeholder_mesh};
@@ -131,6 +131,7 @@ impl StripFeed {
     }
 
     /// The corners each part drew at its last view, in part order.
+    #[cfg(test)]
     pub fn drawn(&self) -> Vec<usize> {
         self.lock().cache.iter().map(|cached| cached.as_ref().map_or(0, |(_, _, corners)| *corners)).collect()
     }
@@ -256,6 +257,7 @@ impl Halo3ObjectStrips {
     }
 
     /// The parts, and the corners they drew at their last view.
+    #[cfg(test)]
     pub fn counts(&self) -> (usize, usize) {
         let drawn = self.feed.drawn();
         (drawn.len(), drawn.iter().sum())
@@ -341,10 +343,12 @@ mod gate {
 
     /// The constructor's beam is the `running` effect's `scan` event: a delay
     /// of 10..40 s, then 1..3 s (parallel with the volume's `light`, 3..5
-    /// s). The preview holds the bounds' middles (`EventTime::of`), so the
-    /// beam runs from 25 to 27 s of each 29 s cycle and never before; the
-    /// still at 0 s drew no beam in the game's rule, the GL or here (switch
-    /// failures 5). The still is at 26 s.
+    /// s). The game rolls both from the effect's seed (`effect_start_event`,
+    /// MCC halo3.dll 0x1803063E0; FX-AUDIT batch 3, `effects::rolls`): with
+    /// the preview's seed the beam runs from about 29.5 to 31.5 s, and again
+    /// near 52 s (a GL `shot` sweep, H3-GATES). The old still at 26 s, from
+    /// the bounds' middles, now draws no beam in either renderer. The still
+    /// is at 30.5 s.
     #[test]
     fn halo3_object_strips_match_the_gl_preview() {
         run_sprite_cases(
@@ -355,7 +359,7 @@ mod gate {
                 kind: "creature",
                 keep: &["gen3.strips"],
                 force: strip_scales,
-                time: 26.0,
+                time: 30.5,
                 yaw: 0.6,
                 aim: None,
             }],

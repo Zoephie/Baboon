@@ -15,12 +15,18 @@
 //! | 8–11 | `float4 quaternion : NORMAL1` (snorm bytes, `√(scale/2)` folded in), read `.wzyx` | four floats, `byte / 127` |
 //! | 12–15 | `float4 color : COLOR1` (RGBk light) | `Unorm8x4` |
 //!
-//! as the GL preview feeds them (`decorators::gpu::REACH_INPUTS`). The
-//! renderer has one vertex stream, so each block is expanded on the CPU:
-//! every instance repeats its type's subpart triangles (the model's mesh 0,
-//! `extract_decorator_subparts`), each vertex with the mesh's position,
-//! texcoord and normal (`s_decorator_vertex_input`) and the instance's
-//! inputs, B-8's way for Halo 3. The model's vertices are decompressed, so
+//! as the GL preview feeds them (`decorators::gpu::REACH_INPUTS`). Each
+//! block draws instanced, as the game does (`render_decorators` M
+//! `0x140831790` → `c_decorator_lod_renderer::render_with_decimation` M
+//! `0x140832580`: one instanced call per type, every block of every visible
+//! cluster, culled only by the LOD distance and the view; no budget): per
+//! level and type a mesh of that type's subpart triangles (the model's mesh
+//! 0, `extract_decorator_subparts`; position, texcoord and normal,
+//! `s_decorator_vertex_input`, shared by every block of the set) with the
+//! block's instances of that type beside it as a per-instance stream
+//! ([`block_type_streams`]). Until F15-TREES each block was expanded on the
+//! CPU under a 768 MiB cap, which left out 2300 of forge_halo's 2977
+//! blocks, its pine forest among them. The model's vertices are decompressed, so
 //! the vertex compression is `(×2, +0)` (the quaternion carries `√(scale/2)`)
 //! and the texture compression the identity.
 //!
@@ -96,16 +102,16 @@ use super::level_frame::reach_stencil_mode;
 use crate::app::model_preview::next::games::halo4::decorators::H4DecoratorWind;
 use super::shaders::{ReachExplicit, ReachShaders};
 use super::stipple::{FadeDraw, MODE_FADE, MODE_FADE_INVERTED, SINGLE_PASS_BITS, fade_byte, set_fade_byte};
-use crate::app::model_preview::gen3::pipeline::stops_exposure;
+use crate::app::model_preview::gen3::exposure::stops_exposure;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo3::level_frame::{BitmapSource, constant_texture};
 use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, patch_stage, write_member};
-use crate::app::model_preview::next::gpu::{CullKey, Filter, PassState, SamplerState, ShaderId};
+use crate::app::model_preview::next::gpu::{CullKey, Filter, PassState, SamplerState, ShaderId, VertexLayoutId};
 use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
-use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
+use crate::app::model_preview::next::scene::mesh::{StreamDesc, StreamStep, VertexAttribute, VertexFormat, VertexLayout, layout_id_with};
 use crate::app::model_preview::next::scene::{
     Aabb, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart,
     PartKind, PassRef, PickId, Scene, VertexKind,
@@ -124,9 +130,6 @@ pub const DECORATOR_STENCIL_REFERENCE: u32 = 0xA4;
 
 /// The pick kind of a decorator block.
 pub const DECORATOR_PICK_KIND: u8 = 15;
-
-/// Expanded bytes past which blocks are left out (and counted).
-pub const DECORATOR_BYTES_LIMIT: u64 = 768 << 20;
 
 /// Bytes of one expanded vertex.
 pub const DECORATOR_STRIDE: u32 = 88;
@@ -202,8 +205,74 @@ pub fn instance_inputs(instance: &[u8; 16]) -> Vec<u8> {
     out
 }
 
-/// A block's vertices: every instance's subpart triangles. `None` when an
-/// instance names a subpart the model lacks or reads past the buffer.
+/// Bytes of the instanced draw's mesh vertex: the model's position (w 1),
+/// texcoord and normal, [`DECORATOR_ATTRIBUTES`] below byte 36.
+pub const DECORATOR_MESH_STRIDE: u32 = 36;
+
+/// Bytes of one instance in the instanced draw's per-instance stream:
+/// [`instance_inputs`].
+pub const DECORATOR_INSTANCE_STRIDE: u32 = DECORATOR_STRIDE - DECORATOR_MESH_STRIDE;
+
+/// The instanced draw's mesh vertex: [`decorator_layout`]'s attributes
+/// below [`DECORATOR_MESH_STRIDE`].
+pub fn decorator_mesh_layout() -> VertexLayout {
+    let mut layout = decorator_layout();
+    layout.attributes.retain(|a| a.offset < DECORATOR_MESH_STRIDE);
+    layout.stride = DECORATOR_MESH_STRIDE;
+    layout
+}
+
+/// The instanced draw's per-instance stream: [`decorator_layout`]'s
+/// instance attributes, from byte 0 of each [`instance_inputs`] record.
+pub fn decorator_instance_layout() -> VertexLayout {
+    let mut layout = decorator_layout();
+    layout.attributes.retain(|a| a.offset >= DECORATOR_MESH_STRIDE);
+    for a in &mut layout.attributes {
+        a.offset -= DECORATOR_MESH_STRIDE;
+    }
+    layout.stride = DECORATOR_INSTANCE_STRIDE;
+    layout
+}
+
+/// The layout id Reach's decorator passes name: a type's subpart with the
+/// block's instances of that type beside it, per instance.
+pub fn decorator_instanced_layout_id() -> VertexLayoutId {
+    let stream = StreamDesc { layout: decorator_instance_layout(), step: Some(StreamStep::Instance), ..StreamDesc::default() };
+    layout_id_with(&decorator_mesh_layout(), [&stream])
+}
+
+/// A subpart's triangles as [`decorator_mesh_layout`] vertices; `None` when
+/// the model lacks the subpart or a vertex.
+pub fn subpart_vertices(geometry: &DecoratorSubpartGeometry, subpart: usize) -> Option<Vec<u8>> {
+    let triangles = geometry.subpart_indices.get(subpart)?;
+    let mut bytes = Vec::with_capacity(triangles.len() * DECORATOR_MESH_STRIDE as usize);
+    for &index in triangles {
+        let v = geometry.vertices.get(index as usize)?;
+        for x in [v.position.x, v.position.y, v.position.z, 1.0, v.texcoord.x, v.texcoord.y, v.normal.i, v.normal.j, v.normal.k] {
+            bytes.extend_from_slice(&x.to_le_bytes());
+        }
+    }
+    Some(bytes)
+}
+
+/// A block's instances by type (`auxilary_info.w`, byte 7), each type's
+/// [`instance_inputs`] in block order, types ascending: what
+/// `c_decorator_lod_renderer::render_with_decimation` (M `0x140832580`)
+/// draws, one instanced call per type. `None` when the block reads past
+/// its buffer.
+pub fn block_type_streams(block: &ReachDecoratorBlock, buffer: &[u8]) -> Option<Vec<(u8, Vec<u8>)>> {
+    let mut by_type: std::collections::BTreeMap<u8, Vec<u8>> = std::collections::BTreeMap::new();
+    for i in 0..usize::from(block.count) {
+        let at = block.byte_offset as usize + 16 * i;
+        let instance: [u8; 16] = buffer.get(at..at + 16)?.try_into().ok()?;
+        by_type.entry(instance[7]).or_default().extend_from_slice(&instance_inputs(&instance));
+    }
+    Some(by_type.into_iter().collect())
+}
+
+/// A block's vertices: every instance's subpart triangles (Halo 4's
+/// expanded draw; Reach's draws instanced). `None` when an instance names a
+/// subpart the model lacks or reads past the buffer.
 pub fn expand_block(block: &ReachDecoratorBlock, buffer: &[u8], geometry: &DecoratorSubpartGeometry) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     for i in 0..usize::from(block.count) {
@@ -311,6 +380,7 @@ pub const DECORATOR_FOV_FACTOR: f32 = 1.718_672_9;
 
 /// `rasterizer_camera_get_fov_pixel_linear_scale` for a whole-screen view:
 /// `tan(vfov/2)` (`1 / projection[1][1]`), at least 0.001.
+#[cfg(test)]
 pub fn reach_fov_scale(view: &View) -> f32 {
     (1.0 / view.projection[1][1].max(1e-6)).max(0.001)
 }
@@ -364,7 +434,10 @@ impl ReachDecoratorMaterial {
         if self.throttle <= 0.0 {
             return None;
         }
-        let lod = reach_lod_distance(distance, self.radius, reach_fov_scale(view), self.throttle);
+        // The object preview's lens where the draws have one (an object
+        // preview's view is no `1 / [1][1]` projection: `decorator_tan_half_fov`).
+        let fov = crate::app::model_preview::next::games::halo4::decorators::decorator_tan_half_fov(self.wind.lens, view).max(0.001);
+        let lod = reach_lod_distance(distance, self.radius, fov, self.throttle);
         reach_lod_draw(self.level, reach_lod_choice(&self.levels, lod))
     }
 
@@ -490,8 +563,10 @@ pub fn set_values(definition: &ReachDecoratorSetDefinition, sun: ([f32; 3], [f32
 
 /// A set's models (by level), texture, pass and constants, made once.
 struct SetDraw {
-    /// Each postprocessed level's model.
-    geometries: Vec<DecoratorSubpartGeometry>,
+    /// Each postprocessed level's subparts as instanced meshes
+    /// ([`subpart_vertices`], with their `0..n` indices); `None` where the
+    /// model lacks one or it is empty.
+    subparts: Vec<Vec<Option<(Arc<[u8]>, Arc<[u32]>)>>>,
     levels: Arc<[DecoratorLod]>,
     inverted: PassRef,
     pass: PassRef,
@@ -506,8 +581,8 @@ struct SetDraw {
 pub struct ReachDecoratorsBuilt {
     pub blocks: usize,
     pub instances: usize,
+    /// Bytes of the per-instance streams.
     pub bytes: u64,
-    pub left_out: usize,
     pub notes: Vec<String>,
     /// Stages the materials name.
     pub stages: Vec<ShaderStage>,
@@ -525,10 +600,6 @@ impl ReachDecoratorsBuilt {
         *self.view.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(*view);
     }
 
-    /// The exposure every block's `g_exposure` takes from the next draw on.
-    pub fn set_exposure_stops(&self, stops: f32) {
-        self.stops.store(stops.to_bits(), Ordering::Relaxed);
-    }
 }
 
 /// The set `definition`'s draw: its model's subparts, its shader translated
@@ -548,6 +619,18 @@ fn set_draw(p: &mut dyn TagProvider, source: &TagSource, shaders: &mut ReachShad
     let postprocessed = definition.postprocessed_levels(resolved);
     let levels: Arc<[DecoratorLod]> = postprocessed.iter().map(|level| level.lod).collect();
     let geometries: Vec<DecoratorSubpartGeometry> = postprocessed.iter().filter_map(|level| slots[level.model].take()).collect();
+    let subparts = geometries
+        .iter()
+        .map(|geometry| {
+            (0..geometry.subpart_indices.len())
+                .map(|k| {
+                    let bytes = subpart_vertices(geometry, k).filter(|b| !b.is_empty())?;
+                    let count = (bytes.len() / DECORATOR_MESH_STRIDE as usize) as u32;
+                    Some((Arc::from(bytes), Arc::from((0..count).collect::<Vec<u32>>())))
+                })
+                .collect()
+        })
+        .collect();
     let file = decorator_shader_file(definition.render_shader).ok_or_else(|| format!("render shader {} is no Reach option", definition.render_shader))?;
     let made = shaders.explicit(ReachExplicit::Decorator(file), &[])?;
     let interface = made.interface.clone().ok_or("a decorator pass without an interface")?;
@@ -562,14 +645,14 @@ fn set_draw(p: &mut dyn TagProvider, source: &TagSource, shaders: &mut ReachShad
     };
     let vertex = keep(made.vertex, Stage::Vertex)?;
     let fragment = made.fragment.map(|id| keep(id, Stage::Pixel)).transpose()?;
-    let pass = PassRef { vertex, fragment, layout: decorator_layout().id(), interface: Some(interface.clone()), state: decorator_state(definition.render_flags & 1 != 0) };
+    let pass = PassRef { vertex, fragment, layout: decorator_instanced_layout_id(), interface: Some(interface.clone()), state: decorator_state(definition.render_flags & 1 != 0) };
     let mut inverted_state = pass.state.clone();
     inverted_state.stencil = reach_stencil_mode(MODE_FADE_INVERTED);
     let inverted = PassRef { state: inverted_state, ..pass.clone() };
     let sampler = SamplerState { filter: Filter::Trilinear, ..SamplerState::wrap() };
     let texture = definition.texture.as_ref().map(|t| BitmapSource { source: source.clone(), path: t.path.clone(), image: 0, kind: InterfaceTextureKind::D2 }.texture(sampler));
     let values = set_values(definition, sun);
-    Ok(SetDraw { geometries, levels, pass, inverted, interface, stages: Arc::from(stages), texture, values })
+    Ok(SetDraw { subparts, levels, pass, inverted, interface, stages: Arc::from(stages), texture, values })
 }
 
 /// Every active BSP's decorator blocks into `scene`: a mesh and material per
@@ -590,7 +673,7 @@ pub fn reach_decorators_layer(
     let mut out = ReachDecoratorsBuilt { stops: Arc::new(AtomicU32::new(stops.to_bits())), ..ReachDecoratorsBuilt::default() };
     let mut sets: Vec<Option<Option<SetDraw>>> = (0..decorators.definitions.len()).map(|_| None).collect();
     let layout = match try_decorator_layout() {
-        Ok(layout) => layout,
+        Ok(_) => decorator_mesh_layout(),
         Err(why) => {
             out.notes.push(format!("decorators left out: {why}"));
             return out;
@@ -616,24 +699,28 @@ pub fn reach_decorators_layer(
                 }
                 let Some(Some(draw)) = slot.as_ref() else { continue };
                 let Some(buffer) = bsp.buffers.get(usize::from(block.buffer)) else { continue };
+                let Some(streams) = block_type_streams(block, buffer) else {
+                    out.notes.push(format!("BSP {} cluster {cluster}: a block reads past its instance buffer", bsp.bsp));
+                    continue;
+                };
+                // One stream per type, shared by every level of the block.
+                let streams: Vec<(usize, Arc<[u8]>)> = streams
+                    .into_iter()
+                    .map(|(kind, bytes)| {
+                        out.bytes += bytes.len() as u64;
+                        (usize::from(kind), Arc::from(bytes))
+                    })
+                    .collect();
+                let [x, y, z] = block.bounds_min;
+                let [sx, sy, sz] = block.bounds_size;
+                let bounds = Aabb { min: [x - 2.0, y - 2.0, z - 2.0], max: [x + sx + 2.0, y + sy + 2.0, z + sz + 2.0] };
                 let mut placed = false;
-                for (level, geometry) in draw.geometries.iter().enumerate() {
-                    let Some(vertices) = expand_block(block, buffer, geometry) else {
+                for (level, subparts) in draw.subparts.iter().enumerate() {
+                    if streams.iter().any(|(kind, _)| *kind >= subparts.len()) {
                         out.notes.push(format!("BSP {} cluster {cluster} level {level}: a block names a subpart its model lacks", bsp.bsp));
                         continue;
-                    };
-                    if vertices.is_empty() {
-                        continue;
                     }
-                    if out.bytes + vertices.len() as u64 > DECORATOR_BYTES_LIMIT {
-                        out.left_out += 1;
-                        continue;
-                    }
-                    out.bytes += vertices.len() as u64;
-                    let count = vertices.len() as u32 / DECORATOR_STRIDE;
                     let mut values = draw.values.clone();
-                    let [x, y, z] = block.bounds_min;
-                    let [sx, sy, sz] = block.bounds_size;
                     values.push(("instance_compression_offset".to_owned(), [x, y, z, 1.0]));
                     values.push(("instance_compression_scale".to_owned(), [sx, sy, sz, 1.0]));
                     let material = MaterialId(scene.materials.len() as u32);
@@ -655,32 +742,35 @@ pub fn reach_decorators_layer(
                             throttle,
                         }),
                     });
-                    let lo = [x, y, z];
-                    let hi = [x + sx, y + sy, z + sz];
-                    let bounds = Aabb { min: [lo[0] - 2.0, lo[1] - 2.0, lo[2] - 2.0], max: [hi[0] + 2.0, hi[1] + 2.0, hi[2] + 2.0] };
-                    scene.meshes.push(MeshEntry {
-                        desc: MeshDesc {
-                            layout: layout.clone(),
-                            vertices: Arc::from(vertices),
-                            indices: Arc::from((0..count).collect::<Vec<u32>>()),
-                            parts: vec![MeshPart { index_start: 0, index_count: count, material, kind: PartKind::Opaque, sort: None }],
-                            streams: Vec::new(),
-                            bounds,
-                        },
-                    });
-                    // Which level shows is the material's per view (module
-                    // doc): the instance itself never fades.
-                    scene.instances.push(Instance {
-                        mesh: MeshId(scene.meshes.len() as u32 - 1),
-                        transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
-                        lighting: InstanceLighting::None,
-                        cubemap: None,
-                        fade: FadeRange::default(),
-                        cluster: Some((bsp.bsp, cluster as u16)),
-                        tags: DrawableTags::DECORATOR,
-                        pick: PickId::new(DECORATOR_PICK_KIND, out.blocks as u32),
-                    });
-                    placed = true;
+                    // Per type: its subpart, drawn once per instance of that
+                    // type (the game's instanced call per type).
+                    for (kind, stream) in &streams {
+                        let Some((vertices, indices)) = &subparts[*kind] else { continue };
+                        let count = indices.len() as u32;
+                        scene.meshes.push(MeshEntry {
+                            desc: MeshDesc {
+                                layout: layout.clone(),
+                                vertices: Arc::clone(vertices),
+                                indices: Arc::clone(indices),
+                                parts: vec![MeshPart { index_start: 0, index_count: count, material, kind: PartKind::Opaque, sort: None }],
+                                streams: vec![StreamDesc::per_instance(decorator_instance_layout(), Arc::clone(stream))],
+                                bounds,
+                            },
+                        });
+                        // Which level shows is the material's per view
+                        // (module doc): the instance itself never fades.
+                        scene.instances.push(Instance {
+                            mesh: MeshId(scene.meshes.len() as u32 - 1),
+                            transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                            lighting: InstanceLighting::None,
+                            cubemap: None,
+                            fade: FadeRange::default(),
+                            cluster: Some((bsp.bsp, cluster as u16)),
+                            tags: DrawableTags::DECORATOR,
+                            pick: PickId::new(DECORATOR_PICK_KIND, out.blocks as u32),
+                        });
+                        placed = true;
+                    }
                 }
                 if !placed {
                     continue;
@@ -689,9 +779,6 @@ pub fn reach_decorators_layer(
                 out.instances += usize::from(block.count);
             }
         }
-    }
-    if out.left_out > 0 {
-        out.notes.push(format!("{} decorator blocks past {} MiB left out", out.left_out, DECORATOR_BYTES_LIMIT >> 20));
     }
     out
 }
@@ -742,6 +829,7 @@ mod tests {
             node_weights: [0.0; 4],
             lightmap_texcoord: uv,
             vert_color: zero,
+            texcoord1: blam_tags::math::RealPoint2d::ZERO,
         };
         let geometry = DecoratorSubpartGeometry { vertices: vec![v(0.0), v(1.0), v(2.0), v(3.0)], subpart_indices: vec![vec![0, 1, 2], vec![1, 2, 3]] };
         let mut buffer = vec![0u8; 32];
@@ -864,10 +952,10 @@ mod tests {
         let definition = ReachDecoratorSetDefinition { lods: [lod(2.0, 3.0), lod(28.0, 30.0), lod(0.0, 0.0), lod(0.0, 0.0)], ..Default::default() };
         let levels: Arc<[DecoratorLod]> = definition.postprocessed_levels([true, true, false, false]).iter().map(|l| l.lod).collect();
         // x at the middle of the first band (2.5) for a view whose fov
-        // factor is 1: 2.5 past a sphere of radius 1.
+        // factor is 1 at MCC's throttle (3): 7.5 past a sphere of radius 1.
         let mut view = View::default();
         view.projection[1][1] = DECORATOR_FOV_FACTOR;
-        let choice = reach_lod_choice(&levels, reach_lod_distance(3.5, 1.0, reach_fov_scale(&view), DECORATOR_THROTTLE));
+        let choice = reach_lod_choice(&levels, reach_lod_distance(8.5, 1.0, reach_fov_scale(&view), DECORATOR_THROTTLE));
         let (k, fade, next) = choice.unwrap();
         assert!(k == 0 && next && (fade - 0.5).abs() < 1e-4, "{choice:?}");
         assert_eq!(reach_lod_draw(1, choice).map(|d| d.mode), Some(MODE_FADE_INVERTED));
@@ -900,5 +988,432 @@ mod tests {
     fn reach_decorators_sway_in_the_levels_wind() {
         use crate::app::model_preview::next::games::halo4::decorators::{WindRule, wind_moves_decorators};
         let _ = wind_moves_decorators(crate::core::game::GameId::HaloReach, "levels\\multi\\forge_halo\\forge_halo", WindRule::Reach);
+    }
+
+    /// REACH-WIND: forge_halo's wind constants at a moment are MCC Reach's
+    /// `s_wind_definition::update` (haloreach.dll `0x18077EC2C`, Sapien
+    /// `0x14064D900`) stepped frame by frame, ported here from the
+    /// disassembly: the 16.16 clock (`+= (int)(dt·65536)`, carried past
+    /// 0x10000), direction and speed at it, `speed / 6.818182 / 200` into
+    /// bend, oscillation and frequency (every function at range 0.5), the
+    /// scrolls `(int)((2²⁰ − along·freq·dt·2²⁰) + scroll) & 0xFFFFF`.
+    /// Controls: a second view on an earlier clock (a split) leaves the
+    /// first's constants as they were, and Halo 3's scroll rule gives
+    /// other constants.
+    #[test]
+    fn forge_halo_wind_constants_follow_the_game() {
+        use crate::app::model_preview::next::games::halo4::decorators::{H4DecoratorWind, WIND_STEP, WindRule};
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use crate::core::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);
+        let scenario = "levels\\multi\\forge_halo\\forge_halo";
+        if !tags.join("levels/multi/forge_halo/forge_halo.scenario").is_file() {
+            crate::core::test_kits::skip_missing_kit_file("HaloReach", &tags.join("levels/multi/forge_halo/forge_halo.scenario"));
+            return;
+        }
+        let mut provider = SourceProvider::loose(&tags, GameId::HaloReach, &crate::core::bundled::locate_definitions_root());
+        let read = |rule| H4DecoratorWind::read_gen3(&mut SourceProvider::loose(&tags, GameId::HaloReach, &crate::core::bundled::locate_definitions_root()), scenario, rule, &mut |_| None);
+        let winds = H4DecoratorWind::read_gen3(&mut provider, scenario, WindRule::Reach, &mut |_| None);
+        let wind = std::sync::Arc::clone(&winds.by_bsp.iter().find(|(bsp, _)| *bsp == 0).expect("BSP 0 names forge_halo_wind").1);
+        assert_eq!(wind.gust_size, 25.0);
+        // The game's update, frame by frame at the preview's step.
+        let eval = |f: &Option<blam_tags::TagFunction>, x: f32| f.as_ref().map_or(0.0, |f| f.evaluate(x, 0.5));
+        let game = |frames: usize| -> [[f32; 4]; 2] {
+            let (mut whole, mut frac, mut scroll) = (0i32, 0i32, [0i32; 2]);
+            let mut out = [[0.0; 4]; 2];
+            for _ in 0..frames {
+                let dt = WIND_STEP.min(1024.0);
+                frac = (dt * 65536.0 + frac as f32) as i32;
+                if frac > 0x10000 {
+                    whole += frac / 0x10000;
+                    frac %= 0x10000;
+                }
+                let t = frac as f32 * (1.0 / 65536.0) + whole as f32;
+                let angle = eval(&wind.direction, t) * std::f32::consts::PI / 180.0;
+                let (sin, cos) = (angle.sin(), angle.cos());
+                let speed = eval(&wind.speed, t) / 6.818_182 / 200.0;
+                let (bend, oscillation, frequency) = (eval(&wind.bend, speed), eval(&wind.oscillation, speed), eval(&wind.frequency, speed));
+                for (s, along) in scroll.iter_mut().zip([sin, cos]) {
+                    *s = ((1_048_576.0 - along * frequency * dt * 1_048_576.0) + *s as f32) as i32 & 0xF_FFFF;
+                }
+                out = [
+                    [scroll[0] as f32 * (1.0 / 1_048_576.0), scroll[1] as f32 * (1.0 / 1_048_576.0), 1.0 / wind.gust_size, 0.0],
+                    [sin * bend, cos * bend, oscillation, t],
+                ];
+            }
+            out
+        };
+        let close = |a: [[f32; 4]; 2], b: [[f32; 4]; 2], what: &str| {
+            for (x, y) in a.iter().flatten().zip(b.iter().flatten()) {
+                assert!((x - y).abs() < 2e-3, "{what}: ours {a:?}, the game's {b:?}");
+            }
+        };
+        for frames in [30usize, 95, 900] {
+            let seconds = frames as f32 * WIND_STEP;
+            let ours = read(WindRule::Reach).constants_at(Some(0), seconds + 1e-4);
+            eprintln!("forge_halo wind at {seconds} s: ours {ours:?}, the game's {:?}", game(frames));
+            close(ours, game(frames), &format!("{seconds} s"));
+        }
+        // Control: a split's second view on its own, earlier clock.
+        let shared = read(WindRule::Reach);
+        let alone = read(WindRule::Reach);
+        let mut last = [[0.0; 4]; 2];
+        for frame in 1..=60 {
+            let first = frame as f32 * WIND_STEP + 10.0 + 1e-4;
+            let _ = shared.constants_at(Some(0), first - 7.5);
+            last = shared.constants_at(Some(0), first);
+            assert_eq!(last, alone.constants_at(Some(0), first), "frame {frame}: the other view moved this one's wind");
+        }
+        close(last, game(360), "the split's first view");
+        // Control: Halo 3's scroll runs the other way.
+        let halo3 = read(WindRule::Halo3).constants_at(Some(0), 95.0 * WIND_STEP + 1e-4);
+        assert!((halo3[0][0] - game(95)[0][0]).abs() > 1e-3 || (halo3[0][1] - game(95)[0][1]).abs() > 1e-3, "Halo 3's rule scrolls otherwise");
+    }
+
+
+    /// The instanced draw splits the expanded vertex at byte 36: the mesh
+    /// keeps position, texcoord and normal, the per-instance stream the
+    /// instance inputs from its byte 0, every attribute at its location;
+    /// a block's instances group by type (byte 7) in block order, types
+    /// ascending, and a subpart's vertices are the expanded vertex's first
+    /// 36 bytes. Control: a block reading past its buffer refuses.
+    #[test]
+    fn instanced_blocks_split_the_expanded_vertex_by_type() {
+        let expanded = decorator_layout();
+        let (mesh, instance) = (decorator_mesh_layout(), decorator_instance_layout());
+        assert_eq!(mesh.attributes.len() + instance.attributes.len(), expanded.attributes.len());
+        for a in &expanded.attributes {
+            let (layout, offset) = if a.offset < DECORATOR_MESH_STRIDE { (&mesh, a.offset) } else { (&instance, a.offset - DECORATOR_MESH_STRIDE) };
+            assert!(layout.attributes.iter().any(|b| b.location == a.location && b.format == a.format && b.offset == offset), "{a:?} kept");
+        }
+        assert_eq!((mesh.stride, instance.stride), (36, 52));
+        assert_ne!(decorator_instanced_layout_id(), expanded.id(), "control: the expanded layout's id");
+        let mut buffer = vec![0u8; 48];
+        for (i, kind) in [2u8, 0, 2].into_iter().enumerate() {
+            buffer[16 * i] = i as u8 + 1;
+            buffer[16 * i + 7] = kind;
+        }
+        let block = ReachDecoratorBlock { count: 3, byte_offset: 0, ..Default::default() };
+        let streams = block_type_streams(&block, &buffer).expect("in the buffer");
+        let firsts: Vec<(u8, Vec<u8>)> = streams.iter().map(|(k, b)| (*k, b.chunks(52).map(|r| r[0]).collect())).collect();
+        assert_eq!(firsts, vec![(0, vec![2]), (2, vec![1, 3])]);
+        assert!(block_type_streams(&ReachDecoratorBlock { count: 4, ..block }, &buffer).is_none(), "control: past the buffer");
+        let zero = RealVector3d { i: 0.0, j: 0.0, k: 0.0 };
+        let uv = RealPoint2d { x: 0.5, y: 0.25 };
+        let v = |x: f32| RenderVertex {
+            position: RealPoint3d { x, y: 0.0, z: 0.0 },
+            texcoord: uv,
+            normal: RealVector3d { i: 0.0, j: 0.0, k: 1.0 },
+            tangent: zero,
+            binormal: zero,
+            node_indices: [0; 4],
+            node_weights: [0.0; 4],
+            lightmap_texcoord: uv,
+            vert_color: zero,
+            texcoord1: blam_tags::math::RealPoint2d::ZERO,
+        };
+        let geometry = DecoratorSubpartGeometry { vertices: vec![v(0.0), v(1.0), v(2.0), v(3.0)], subpart_indices: vec![vec![0, 1, 2], vec![1, 2, 3]] };
+        let one = ReachDecoratorBlock { count: 1, byte_offset: 16, ..Default::default() };
+        let whole = expand_block(&one, &buffer, &geometry).expect("type 0");
+        let split = subpart_vertices(&geometry, 0).expect("subpart 0");
+        for k in 0..3 {
+            assert_eq!(&split[36 * k..36 * k + 36], &whole[88 * k..88 * k + 36]);
+            assert_eq!(&block_type_streams(&one, &buffer).unwrap()[0].1[..], &whole[88 * k + 36..88 * k + 88]);
+        }
+        assert!(subpart_vertices(&geometry, 2).is_none(), "control: no subpart 2");
+    }
+
+    /// F15-TREES, with the Reach kit: forge_halo's decorators at the user's
+    /// camera (status bar (−79.71, −206.64, 42.76), shot 453; MCC Sapien
+    /// shot 454).
+    #[cfg(target_os = "macos")]
+    mod forge_halo_trees {
+        use super::*;
+        use blam_sim::scenario::scenario_level_assembly_reach::reach_level_assembly;
+        use blam_sim::visibility::visibility_collection::CameraClusterState;
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::level::debug_frame::visible_level;
+        use crate::app::model_preview::next::level::load::{LevelRequest, LoadedLevel, load_level};
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use crate::core::game::GameId;
+
+        const SHOT: [u32; 2] = [1476, 946];
+        const PINES: &str = "forge_halo_tree_pine_3";
+
+        fn forge_halo() -> Option<(std::sync::Arc<LoadedLevel>, ReachDecorators, Vec<Vec<u8>>)> {
+            std::env::var("BLAM_TEST_HREK").ok()?;
+            let game = GameId::HaloReach;
+            let request = LevelRequest {
+                tags_root: crate::core::test_kits::kit_tags(game),
+                game,
+                definitions_root: crate::core::bundled::locate_definitions_root(),
+                scenario: "levels\\multi\\forge_halo\\forge_halo".to_owned(),
+                document: None,
+                selection: None,
+            };
+            let started = std::time::Instant::now();
+            let loaded = load_level(request).expect("forge_halo loads");
+            println!("forge_halo loaded in {:.2?}", started.elapsed());
+            let mut provider = SourceProvider::loose(&crate::core::test_kits::kit_tags(game), game, &crate::core::bundled::locate_definitions_root());
+            let decorators = reach_level_assembly(&loaded.level, &mut provider).decorators;
+            // The pine set's subparts as the layer meshes them.
+            let model = decorators
+                .definitions
+                .iter()
+                .flatten()
+                .filter_map(|d| d.render_model.as_ref())
+                .find(|m| m.path.contains(PINES))
+                .expect("forge_halo places the pine set")
+                .clone();
+            let tag = blam_sim::tag_files::TagProvider::read_tag(&mut provider, &model.group, &model.path).expect("the pine model reads");
+            let geometry = extract_decorator_subparts(&tag).expect("the pine model's subparts");
+            let subparts = (0..geometry.subpart_indices.len()).map(|k| subpart_vertices(&geometry, k).expect("a subpart")).collect();
+            Some((loaded, decorators, subparts))
+        }
+
+        /// The user's camera, at the game's field of view.
+        fn user_camera(loaded: &LoadedLevel) -> FreeCamera {
+            let mut camera = loaded.start_camera();
+            (camera.position.x, camera.position.y, camera.position.z) = (-79.71, -206.64, 42.76);
+            (camera.yaw, camera.pitch) = (USER_YAW, USER_PITCH);
+            camera.fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(GameId::HaloReach), None, SHOT);
+            camera
+        }
+
+        const USER_YAW: f32 = 1.75;
+        const USER_PITCH: f32 = -0.12;
+
+        /// The scene's decorator instances whose mesh is subpart `k` of the
+        /// pine set.
+        fn pine_instances(loaded: &LoadedLevel, subparts: &[Vec<u8>], k: usize) -> Vec<u32> {
+            let scene = &loaded.scene.scene;
+            (0..scene.instances.len() as u32)
+                .filter(|&i| {
+                    let placed = &scene.instances[i as usize];
+                    placed.tags.intersects(DrawableTags::DECORATOR) && *scene.meshes[placed.mesh.0 as usize].desc.vertices == *subparts[k]
+                })
+                .collect()
+        }
+
+        /// The LDR picture from `camera` (time 0), all clusters or the
+        /// camera's walk, with `hidden` left out of the visible set.
+        fn shoot(loaded: &LoadedLevel, gpu: &crate::app::model_preview::next::gpu::Gpu, caches: &mut crate::app::model_preview::next::cache::ResourceCaches, camera: &FreeCamera, all: bool, hidden: &[u32]) -> (Vec<u8>, Vec<u32>) {
+            use crate::app::model_preview::next::gpu::SceneTargets;
+            use crate::app::model_preview::next::gpu::readback::read_back_rgba8;
+            use crate::app::model_preview::next::host::layers::{LevelLayers, layered_frame};
+            use crate::app::model_preview::next::level::debug_frame::{DebugColour, LevelMoment, advance_level, draw_until_ready, scene_at};
+            let mut state = CameraClusterState::default();
+            let mut visible = visible_level(&loaded.level, &loaded.scene, camera, SHOT, all, &mut state);
+            let listed: Vec<u32> = visible.visible.instances.iter().map(|(i, _)| *i).collect();
+            visible.visible.instances.retain(|(i, _)| !hidden.contains(i));
+            if let Some(reach) = &loaded.scene.reach {
+                reach.set_frame_visible(&visible.visible);
+            }
+            advance_level(&loaded.scene, camera, SHOT, LevelMoment::still(0.0));
+            let timed = scene_at(&loaded.scene.scene, 0.0);
+            let frame = layered_frame(&loaded.scene, DebugColour::Game, LevelLayers::ALL_ON);
+            let targets = SceneTargets::new(gpu, SHOT);
+            let stats = draw_until_ready(gpu, &frame, &timed, &visible.visible, caches, &camera.view(SHOT), &targets);
+            assert_eq!(stats.draws_waiting, 0, "the frame drew whole");
+            (read_back_rgba8(gpu, &targets.ldr), listed)
+        }
+
+        fn differing(a: &[u8], b: &[u8]) -> usize {
+            a.chunks(4).zip(b.chunks(4)).filter(|(x, y)| x.iter().zip(y.iter()).any(|(p, q)| p.abs_diff(*q) > 2)).count()
+        }
+
+        /// Every block the bake made is placed, each instance once: the
+        /// per-type streams (one per block and type, shared by its levels)
+        /// hold every instance of every block (MCC draws every block of a
+        /// visible cluster: `render_decorators` M `0x140831790`, no
+        /// budget). Control: the old expanded draw would have needed far
+        /// past its 768 MiB cap (which left out 2300 blocks).
+        #[test]
+        fn forge_halo_places_every_decorator_block() {
+            let Some((loaded, decorators, _)) = forge_halo() else { return };
+            let blocks: usize = decorators.bsps.iter().flat_map(|b| b.clusters.iter()).map(Vec::len).sum();
+            let instances: usize = decorators.bsps.iter().flat_map(|b| b.clusters.iter().flatten()).map(|b| usize::from(b.count)).sum();
+            let placed: usize = decorators.bsps.iter().map(|b| b.placed).sum();
+            let scene = &loaded.scene.scene;
+            let mut streams: std::collections::HashMap<*const u8, u32> = std::collections::HashMap::new();
+            let mut picks = std::collections::HashSet::new();
+            let mut expanded: u64 = 0;
+            for placed in scene.instances.iter().filter(|i| i.tags.intersects(DrawableTags::DECORATOR)) {
+                let desc = &scene.meshes[placed.mesh.0 as usize].desc;
+                let stream = desc.streams.first().and_then(|s| s.bytes.as_ref()).expect("an instanced decorator");
+                let n = desc.stream_instances().expect("a per-instance stream");
+                streams.insert(stream.as_ptr(), n);
+                picks.insert(placed.pick);
+                expanded += u64::from(n) * u64::from(desc.parts[0].index_count) * u64::from(DECORATOR_STRIDE);
+            }
+            let drawn: u32 = streams.values().sum();
+            println!("forge_halo: {blocks} blocks, {instances} instances in blocks ({placed} placed by the bake); scene: {} blocks, {drawn} instances; expanded {} MiB", picks.len(), expanded >> 20);
+            assert_eq!(picks.len(), blocks, "every block placed");
+            assert_eq!(drawn as usize, instances, "every instance of every block in a stream, once");
+            assert!(instances > 130_000, "forge_halo's 134,543 decorators");
+            assert!(expanded > 768 << 20, "control: the expanded draw passes the old cap ({} MiB)", expanded >> 20);
+        }
+
+        /// The pine set's brown deciduous types (`dissiduous_a`,
+        /// `dissiduous_b`: subparts 0 and 1; `pine` 2) draw at the user's
+        /// camera: in the camera's visible set, and the picture changes
+        /// without them. Control: from 3000 units back and up (every
+        /// cluster, the pine blocks in view but past the set's LOD end,
+        /// 450 × MCC's throttle 3) they are listed yet change nothing.
+        #[test]
+        fn forge_halo_deciduous_pines_draw_at_the_users_camera() {
+            let Some((loaded, _, subparts)) = forge_halo() else { return };
+            assert_eq!(subparts.len(), 3, "dissiduous_a, dissiduous_b, pine");
+            let deciduous: Vec<u32> = [0, 1].iter().flat_map(|&k| pine_instances(&loaded, &subparts, k)).collect();
+            let pines = pine_instances(&loaded, &subparts, 2);
+            println!("pine set: {} deciduous meshes, {} pine meshes", deciduous.len(), pines.len());
+            assert!(!deciduous.is_empty() && !pines.is_empty(), "both kinds placed");
+            let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("forge_halo_trees") else { return };
+            let mut caches = crate::app::model_preview::next::cache::ResourceCaches::new(gpu, crate::app::model_preview::next::cache::Budget::default());
+            let camera = user_camera(&loaded);
+            let (all, listed) = shoot(&loaded, &gpu, &mut caches, &camera, false, &[]);
+            let seen: Vec<u32> = deciduous.iter().copied().filter(|i| listed.contains(i)).collect();
+            let (without, _) = shoot(&loaded, &gpu, &mut caches, &camera, false, &deciduous);
+            let changed = differing(&all, &without);
+            println!("user camera: {} deciduous meshes visible, {changed} px change without them", seen.len());
+            assert!(!seen.is_empty(), "deciduous pines in the user camera's visible set");
+            assert!(changed > 2000, "the deciduous pines draw at the user's camera ({changed} px)");
+            // Control: far back and up, looking at the same hill.
+            let mut far = camera;
+            let forward = [camera.yaw.cos(), camera.yaw.sin()];
+            far.position.x -= 3000.0 * forward[0];
+            far.position.y -= 3000.0 * forward[1];
+            far.position.z += 600.0;
+            far.pitch = -0.2;
+            let (far_all, far_listed) = shoot(&loaded, &gpu, &mut caches, &far, true, &[]);
+            let far_seen = deciduous.iter().filter(|i| far_listed.contains(i)).count();
+            let (far_without, _) = shoot(&loaded, &gpu, &mut caches, &far, true, &deciduous);
+            let far_changed = differing(&far_all, &far_without);
+            println!("far camera: {far_seen} deciduous meshes listed, {far_changed} px change without them");
+            assert!(far_seen > 0, "control: the pines are in view from far");
+            assert_eq!(far_changed, 0, "control: past the LOD end the pines cull");
+            if let Ok(out) = std::env::var("BABOON_TREES_OUT") {
+                image::save_buffer(format!("{out}/user.png"), &all, SHOT[0], SHOT[1], image::ExtendedColorType::Rgba8).expect("writes");
+                image::save_buffer(format!("{out}/user_without_deciduous.png"), &without, SHOT[0], SHOT[1], image::ExtendedColorType::Rgba8).expect("writes");
+                image::save_buffer(format!("{out}/far.png"), &far_all, SHOT[0], SHOT[1], image::ExtendedColorType::Rgba8).expect("writes");
+            }
+        }
+
+        /// F15-DECOLIGHT: the ledge's collision surfaces map onto the
+        /// lightmap's imported triangles. Reach remaps every
+        /// surface-to-triangle mapping through the lightmap's `per mesh
+        /// triangle mapping` when the BSP connects (`reach_tag_test`
+        /// `0x14016D900`, before the decorator build), because the sampler
+        /// reads the imported geometry, whose triangles are reordered.
+        /// Straight-down rays over the cliff ledge (−79…−80.5, −71…−75) hit
+        /// structure surfaces whose mapped triangles hold the hit point.
+        /// Control: the tag's unmapped triangles (the table inverted) are
+        /// 6–236 units off (the ledge's ground cover sampled the cliff
+        /// 120 units away, mask 0: black).
+        #[test]
+        fn forge_halo_ledge_hits_map_onto_their_imported_triangle() {
+            use blam_sim::geometry::geometry_sampling::{SamplingOptions, level_sampling_load, point_in_triangle3d};
+            use blam_sim::physics::collision_bsp::CollisionTestFlags;
+            use blam_tags::math::{RealPoint3d, RealVector3d};
+            let Some((loaded, _, _)) = forge_halo() else { return };
+            let level = &loaded.level;
+            let game = GameId::HaloReach;
+            let mut provider = SourceProvider::loose(&crate::core::test_kits::kit_tags(game), game, &crate::core::bundled::locate_definitions_root());
+            let mappings = level_sampling_load(&mut provider, level, SamplingOptions { albedo: false });
+            let flags = CollisionTestFlags::new(CollisionTestFlags::FRONT_FACING | CollisionTestFlags::IGNORE_INVISIBLE);
+            let (mut hits, mut contained, mut control_contained) = (0, 0, 0);
+            for x in [-79.0f32, -79.5, -80.0, -80.5] {
+                for y in [-71.0f32, -72.0, -73.0, -74.0, -75.0] {
+                    let Some(hit) = level.collision.test_vector(level.active, RealPoint3d { x, y, z: 31.0 }, RealVector3d { i: 0.0, j: 0.0, k: -4.0 }, flags) else { continue };
+                    if hit.instance.is_some() {
+                        continue;
+                    }
+                    let bsp = level.bsps.iter().find(|b| b.index == hit.bsp).expect("the hit's BSP");
+                    let table = &bsp.lightmap.as_ref().expect("forge_halo's lightmap").triangle_mapping;
+                    assert!(!table.is_empty(), "forge_halo's lightmap has a per mesh triangle mapping");
+                    let maps = mappings.bsp(hit.bsp).expect("the BSP's sampling");
+                    let pt = [hit.point.x, hit.point.y, hit.point.z];
+                    // The best error over the surface's triangles, at `last`.
+                    let best = |last_of: &dyn Fn(u32, usize) -> Option<u32>| {
+                        maps.structure
+                            .triangles(hit.surface)
+                            .iter()
+                            .filter_map(|&(last, section)| {
+                                let m = bsp.structure.clusters.get(usize::from(section))?.mesh?;
+                                let mesh = bsp.geometry.meshes.get(usize::from(m))?;
+                                let l = last_of(last, usize::from(m))? as usize;
+                                let ix = mesh.indices.get(l.checked_sub(2)?..=l)?;
+                                let p: Vec<[f32; 3]> = ix.iter().map(|&i| mesh.vertices.get(i as usize).map(|v| [v.position.x, v.position.y, v.position.z])).collect::<Option<_>>()?;
+                                Some(point_in_triangle3d(pt, p[0], p[1], p[2]).0)
+                            })
+                            .fold(f32::MIN, f32::max)
+                    };
+                    let mapped = best(&|last, _| Some(last));
+                    // The tag's own triangle: the remapped one's structure triangle.
+                    let unmapped = best(&|last, m| {
+                        let t = (last.checked_sub(2)? / 3) as u32;
+                        table.get(m)?.iter().position(|&x| x == t).map(|s| 3 * s as u32 + 2)
+                    });
+                    println!("ray at ({x}, {y}): surface {} at z {:.2}: mapped error {mapped:.5}, unmapped (control) {unmapped:.5}", hit.surface, hit.point.z);
+                    hits += 1;
+                    contained += usize::from(mapped > -1e-3);
+                    control_contained += usize::from(unmapped > -1e-3);
+                }
+            }
+            println!("{hits} structure hits: {contained} in their mapped triangle, {control_contained} in the unmapped (control)");
+            assert!(hits >= 15, "the ledge rays meet the structure ({hits})");
+            assert_eq!(contained, hits, "every hit lies in its remapped triangle");
+            assert_eq!(control_contained, 0, "control: the tag's unmapped triangles miss every hit");
+        }
+
+        /// F15-DECOLIGHT: the ledge's ground cover takes the sun: its rays
+        /// now sample the ledge itself. `forge_ground_cover` subparts 0
+        /// (`forge_grass_a`, scenario type 2) and 2 (`forge_ground_cover_a`,
+        /// scenario type 0: the user's black leafy clumps) between (−82.2,
+        /// −76.2) and (−78.9, −67.9), z 28.5–29.4. Before the remap 45 of the
+        /// 75 grass instances baked sun 0 and light about 0.05 (the cliff's
+        /// shadowed texel 120 units away), their neighbours on the same
+        /// ledge 250–255 and about 0.15.
+        #[test]
+        fn forge_halo_ledge_ground_cover_takes_the_sun() {
+            let Some((_, decorators, _)) = forge_halo() else { return };
+            let near = |p: [f32; 3]| (-82.2..-78.9).contains(&p[0]) && (-76.2..-67.9).contains(&p[1]) && (28.5..29.4).contains(&p[2]);
+            // Per subpart 0 and 2: instances, dark, sun 0.
+            let mut counts = [[0usize; 3]; 2];
+            for bsp in &decorators.bsps {
+                for block in bsp.clusters.iter().flatten() {
+                    let Some(&set) = bsp.sets.get(usize::from(block.set)) else { continue };
+                    if !decorators.definitions[set].as_ref().and_then(|d| d.render_model.as_ref()).is_some_and(|m| m.path.contains("forge_ground_cover")) {
+                        continue;
+                    }
+                    let buffer = &bsp.buffers[usize::from(block.buffer)];
+                    for i in 0..usize::from(block.count) {
+                        let at = block.byte_offset as usize + 16 * i;
+                        let b = &buffer[at..at + 16];
+                        let u = blam_sim::decorators::decorator_bake_reach::unpack_uhend3n(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                        let p: [f32; 3] = std::array::from_fn(|k| u[k] * block.bounds_size[k] + block.bounds_min[k]);
+                        let k = match b[7] {
+                            0 => 0,
+                            2 => 1,
+                            _ => continue,
+                        };
+                        if !near(p) {
+                            continue;
+                        }
+                        let light = f32::from(b[12].max(b[13]).max(b[14])) / 255.0 * 2f32.powf(f32::from(b[15]) / 4.0 - 31.75);
+                        counts[k][0] += 1;
+                        counts[k][1] += usize::from(light < 0.1);
+                        counts[k][2] += usize::from(b[4] == 0);
+                    }
+                }
+            }
+            for (name, [count, dark, sunless]) in ["grass (subpart 0)", "leafy cover (subpart 2)"].into_iter().zip(counts) {
+                println!("ledge {name}: {count}, {dark} with light below 0.1, {sunless} with sun 0");
+                assert!(count >= 10, "the ledge's {name} ({count})");
+                assert_eq!(sunless, 0, "every ledge {name} takes the sun");
+                assert_eq!(dark, 0, "no ledge {name} dark");
+            }
+            assert!(counts[0][0] >= 70, "the ledge's grass ({})", counts[0][0]);
+        }
     }
 }

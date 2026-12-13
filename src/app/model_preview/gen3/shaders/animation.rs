@@ -53,7 +53,7 @@ impl Gen3Clock {
     /// Seconds `unique_id` runs ahead for the object of `owner`, or none if
     /// `input` is not a clock here. The game uses the object's datum index;
     /// the preview's owner (0 the opened object) stands in for it.
-    fn phase(self, input: &str, owner: u8) -> Option<f32> {
+    fn phase(self, input: &str, owner: u16) -> Option<f32> {
         let owner = f32::from(owner);
         match (self, input) {
             (Self::IndexShift, "unique_id") => Some(owner),
@@ -73,7 +73,7 @@ impl Gen3Animation {
     pub(super) fn sample(
         &self,
         time: f32,
-        owner: u8,
+        owner: u16,
         values: Option<&FunctionValues>,
     ) -> (f32, f32) {
         // `object_get_function_value`: no name at all reads full, so a parameter
@@ -112,7 +112,7 @@ impl Gen3Animation {
         &self,
         value: &mut [f32; 4],
         time: f32,
-        owner: u8,
+        owner: u16,
         values: Option<&FunctionValues>,
     ) {
         let (input, range) = self.sample(time, owner, values);
@@ -138,7 +138,7 @@ impl Gen3Animation {
         &self,
         count: usize,
         time: f32,
-        owner: u8,
+        owner: u16,
         values: Option<&FunctionValues>,
     ) -> usize {
         // A bitmap with no images has only the first to name.
@@ -267,6 +267,19 @@ mod sample_tests {
             unique.sample(3.0, 2, None),
             "ODST's runs on"
         );
+    }
+
+    /// A Reach structure instance's draw reads its own index (masked to 12
+    /// bits by the caller), well past a byte: forge_halo's pine, instance
+    /// 1386, holds its tint at `frac(1386 × 1.37317)`.
+    #[test]
+    fn reachs_unique_id_reads_a_structure_instance_index() {
+        let mut unique = animation("unique_id", "");
+        unique.period = 4.0;
+        unique.clock = Gen3Clock::PeriodicIndexShift;
+        let held = (1386.0f32 * 1.37317).rem_euclid(1.0);
+        assert_eq!(unique.sample(1.0, 1386, None), (held, 0.0));
+        assert_ne!(unique.sample(1.0, 1386, None), unique.sample(1.0, 0, None), "instances differ");
     }
 
     /// Whatever `sample` runs on the clock moves, so the viewport keeps

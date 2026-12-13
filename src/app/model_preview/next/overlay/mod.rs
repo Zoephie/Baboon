@@ -129,6 +129,7 @@ pub const REGISTRY: &[&[OverlayKind]] = &[
 /// (`placements`, `opaque`), `all` and the kinds' keys: the ones a P2
 /// package's own `level_shot` block reads. Add yours here through the lead
 /// (notes-p2-a.md §1.10).
+#[cfg(test)]
 pub const EXTRA_SHOT_KEYS: &[&str] = &[];
 
 /// Every kind, in [`REGISTRY`] order.
@@ -196,6 +197,7 @@ impl OverlayState {
     }
 
     /// Every kind off but `keys` (the shot's choice).
+    #[cfg(test)]
     pub fn only(keys: &[OverlayKey]) -> OverlayState {
         let mut state = OverlayState::default();
         for kind in kinds() {
@@ -251,6 +253,9 @@ pub struct OverlayCx<'a> {
     pub document: Option<&'a TagFile>,
     pub index: &'a PlacementIndex,
     pub selection: &'a Selection,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub hover: Option<SubjectRef>,
     /// The hierarchy's hidden node keys (P1-D).
     pub hidden_nodes: &'a BTreeSet<&'static str>,
@@ -275,11 +280,6 @@ impl OverlayCx<'_> {
         self.subjects().and_then(|table| table.block(id)).map(|block| block.elements.as_slice()).unwrap_or_default()
     }
 
-    /// The subject an element of `id` is.
-    pub fn subject_of(&self, id: SubjectBlockId, element: &SubjectElement) -> SubjectRef {
-        SubjectRef::element(element.source.into(), id, element.index)
-    }
-
     /// Whether the hierarchy hides `subject` (its node or one above it).
     pub fn hides(&self, subject: &SubjectRef) -> bool {
         if self.hidden_nodes.is_empty() {
@@ -293,9 +293,6 @@ impl OverlayCx<'_> {
         kind(key.0).is_some_and(|kind| self.state.is_on(kind))
     }
 
-    pub fn is_selected(&self, subject: &SubjectRef) -> bool {
-        self.selection.contains(subject)
-    }
 }
 
 /// What a label is, for its style.
@@ -341,12 +338,14 @@ impl OverlayOut {
         self.labels.push(WorldLabel { at, text: text.into(), colour, role, subject });
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.lines.is_empty() && self.labels.is_empty() && self.markers.is_empty()
     }
 }
 
 /// Every kind that is on and that `cx.game` has, in [`REGISTRY`] order.
+#[cfg(test)]
 pub fn build(cx: &OverlayCx<'_>) -> OverlayOut {
     build_where(cx, |_| true)
 }

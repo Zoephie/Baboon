@@ -111,7 +111,6 @@ pub(super) struct Recording {
     pub(super) pixels_per_point: f32,
     /// The wgpu device a shooting harness paints with ([`Harness::shooting`]),
     /// the new renderer installed on it.
-    #[cfg(feature = "wgpu-preview")]
     pub(super) wgpu: Option<eframe::egui_wgpu::RenderState>,
 }
 

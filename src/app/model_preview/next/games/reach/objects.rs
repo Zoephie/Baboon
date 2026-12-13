@@ -16,11 +16,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use blam_sim::geometry::geometry_sampling::{LevelSampling, SamplingOptions, level_sampling_load};
-use blam_sim::geometry::geometry_sampling_reach::{ReachSampling, reach_sampling_load};
-use blam_sim::render::render_objects_static_lighting_reach::{ReachObjectLight, ReachObjectLightingInputs, reach_object_lighting, reach_object_lighting_inputs_load};
-use blam_sim::scenario::scenario_zone_state::Level;
-use blam_sim::tag_files::TagProvider;
+use blam_sim::render::render_objects_static_lighting_reach::ReachObjectLight;
 use blam_sim::scenario::scenario_level_assembly_reach::ReachLevelAssembly;
 use blam_sim::scenario::scenario_lightmap_reach::{VmfTerms, construct_analytical_light_from_dualvmf};
 use blam_tags::render_method::RenderMethod;
@@ -31,7 +27,7 @@ use super::shaders::ReachShaders;
 use crate::app::model_preview::data::{ModelPreviewLayer, RenderModelPreview, RenderModelPreviewMaterial, RenderModelPreviewVertex};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
-use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, Halo3ObjectModel, Halo3SingleObject};
+use crate::app::model_preview::next::games::halo3::objects::{Halo3LevelObjects, Halo3ObjectModel};
 use crate::app::model_preview::next::scene::bounds::Aabb;
 use crate::app::model_preview::next::scene::{MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, RegionMask, Scene, SortPoint};
 use crate::app::model_preview::reach::lighting::ReachObjectLighting;
@@ -53,7 +49,7 @@ pub(in crate::app::model_preview) fn reach_pass_light(terms: &VmfTerms, analytic
     let mut dual_vmf = *terms;
     dual_vmf[0][3] = 1.0;
     dual_vmf[2][3] = share;
-    ReachObjectLighting { dual_vmf, direction, intensity }
+    ReachObjectLighting { dual_vmf, direction, intensity, mountain: None, bounce: None, gel_sky: None }
 }
 
 /// A level instance's analytical light as the structure path sets it
@@ -72,8 +68,8 @@ pub(in crate::app::model_preview) fn reach_pass_light(terms: &VmfTerms, analytic
 /// (`convert_uber_light_to_analytical_light`).
 pub(in crate::app::model_preview) fn level_analytical_light(base: &ReachObjectLighting, light: Option<([f32; 3], [f32; 3])>, weather_sun_scale: f32) -> ReachObjectLighting {
     match light {
-        Some((direction, colour)) => ReachObjectLighting { dual_vmf: base.dual_vmf, direction, intensity: colour.map(|c| c * weather_sun_scale) },
-        None => ReachObjectLighting { dual_vmf: base.dual_vmf, direction: base.direction, intensity: [0.0; 3] },
+        Some((direction, colour)) => ReachObjectLighting { dual_vmf: base.dual_vmf, direction, intensity: colour.map(|c| c * weather_sun_scale), mountain: None, bounce: None, gel_sky: None },
+        None => ReachObjectLighting { dual_vmf: base.dual_vmf, direction: base.direction, intensity: [0.0; 3], mountain: None, bounce: None, gel_sky: None },
     }
 }
 
@@ -87,79 +83,58 @@ pub(in crate::app::model_preview) fn object_pass_light(assembly: &ReachLevelAsse
 /// Per placed object (by [`Halo3LevelObjects::objects`] index, which is each
 /// object's `light`), the light of its ultimate parent's creation
 /// (`assembly.object_lights` by `Level::objects` index); the default sample
-/// where R-E has none.
-pub(in crate::app::model_preview) fn level_object_lights(objects: &Halo3LevelObjects, assembly: &ReachLevelAssembly) -> Vec<ReachObjectLighting> {
+/// where R-E has none. Each carries the chocolate mountain inputs of its own
+/// type (`mountain`'s element, else `MountainData::REACH_NONE`: the game
+/// adjusts every object, a level with no tag included) with its root's
+/// record's analytical colour and bounce, weather 1
+/// ([`set_object_weather`] sets the view's).
+pub(in crate::app::model_preview) fn level_object_lights(
+    objects: &Halo3LevelObjects,
+    assembly: &ReachLevelAssembly,
+    mountain: Option<&crate::app::model_preview::next::games::halo3::chocolate_mountain::ChocolateMountain>,
+) -> Vec<ReachObjectLighting> {
+    use crate::app::model_preview::next::games::halo3::chocolate_mountain::MountainData;
+    use crate::app::model_preview::reach::lighting::ReachObjectMountain;
     let fallback = crate::app::model_preview::reach::lighting::reach_object_lighting(0.0);
     objects
         .objects
         .iter()
         .map(|object| {
             let root = objects.objects.get(object.root as usize).map_or(object.created, |root| root.created);
-            assembly.object_lights.get(root as usize).map_or(fallback, |light| object_pass_light(assembly, light))
+            let record = assembly.object_lights.get(root as usize);
+            let light = record.map_or(fallback, |light| object_pass_light(assembly, light));
+            let analytical = record.and_then(|r| assembly.analytical_light(r.analytical_light_index)).map_or([0.0; 3], |a| a.colour);
+            let (bounce_direction, bounce) = record.and_then(|r| r.bounce).unwrap_or(([0.0, 0.0, 1.0], [0.0; 3]));
+            let data = mountain.and_then(|m| m.for_type(blam_tags::game::GameId::HaloReach, object.kind)).unwrap_or(MountainData::REACH_NONE);
+            let gel_sky = record.and_then(|r| super::gel::gel_sky(r.analytical_light_index, assembly.skies.len()));
+            ReachObjectLighting { mountain: Some(ReachObjectMountain { data, analytical, bounce_direction, bounce, weather: 1.0 }), gel_sky, ..light }
         })
         .collect()
 }
 
-/// What Reach's object lighting reads, loaded once, so one moved object can
-/// be sampled again: the assembly's samplers and inputs
-/// (`reach_level_assembly_with` loads and drops them) and the rule it maps
-/// over `Level::objects` (`reach_object_lighting`, MCC
-/// `object_update_cached_render_lighting`).
-pub struct ReachObjectLightingContext {
-    mappings: LevelSampling,
-    sampling: ReachSampling,
-    inputs: ReachObjectLightingInputs,
-    /// What did not load.
-    pub warnings: Vec<String>,
-}
-
-impl ReachObjectLightingContext {
-    /// The samplers as the assembly loads them (`reach_sampling_load`, the
-    /// surface mappings without albedo) and the inputs of `level`.
-    pub fn load(level: &Level, p: &mut dyn TagProvider) -> Self {
-        let sampling = reach_sampling_load(p, level);
-        let mappings = level_sampling_load(p, level, SamplingOptions { albedo: false });
-        let inputs = reach_object_lighting_inputs_load(p, level);
-        let mut warnings = sampling.warnings.clone();
-        warnings.extend_from_slice(&mappings.warnings);
-        warnings.extend_from_slice(&inputs.warnings);
-        Self { mappings, sampling, inputs, warnings }
-    }
-
-    /// Read the inputs again (they are per placement: after a palette
-    /// change or an element added, removed or reordered).
-    pub fn reload_inputs(&mut self, level: &Level, p: &mut dyn TagProvider) {
-        self.inputs = reach_object_lighting_inputs_load(p, level);
-        self.warnings.extend_from_slice(&self.inputs.warnings);
-    }
-
-    /// Created object `created`'s sample, as the assembly gives it.
-    pub fn sample(&self, level: &Level, created: u32) -> Option<ReachObjectLight> {
-        let object = level.objects.get(created as usize)?;
-        Some(reach_object_lighting(level, &self.mappings, &self.sampling, &self.inputs, object))
+/// Every object light's bounce weather scale (the view's
+/// `dim_point_light`, `0x180292B0C`'s `dword_1829F55A4`).
+pub(in crate::app::model_preview) fn set_object_weather(lights: &mut [ReachObjectLighting], weather: f32) {
+    for light in lights {
+        if let Some(m) = light.mountain.as_mut() {
+            m.weather = weather;
+        }
     }
 }
 
-/// [`level_object_lights`] for a single-object build: per family object
-/// (its index), the pass light of its ultimate parent's creation, an entry
-/// of `resampled` (by `Level::objects` index) before the assembly's.
-pub(in crate::app::model_preview) fn single_object_lights(
-    single: &Halo3SingleObject,
-    assembly: &ReachLevelAssembly,
-    resampled: &[(u32, ReachObjectLight)],
-) -> Vec<(u32, ReachObjectLighting)> {
-    let fallback = crate::app::model_preview::reach::lighting::reach_object_lighting(0.0);
-    let objects = &single.objects.objects;
-    single
-        .family
-        .iter()
-        .filter_map(|&index| {
-            let object = objects.get(index as usize)?;
-            let root = objects.get(object.root as usize).map_or(object.created, |root| root.created);
-            let light = resampled.iter().find(|(created, _)| *created == root).map(|(_, light)| light).or_else(|| assembly.object_lights.get(root as usize));
-            Some((index, light.map_or(fallback, |light| object_pass_light(assembly, light))))
-        })
-        .collect()
+/// `light` as a draw of its object sets it from a view of render exposure
+/// `render_exposure` at LOD distance `distance`
+/// (haloreach.dll `0x180291FF8`): the chocolate mountain's adjustment
+/// (`reach_mountain`), the vMF colours × its scale, the bounce constants
+/// `(dir, 1/max(dir.z, 0.001))` and `scale × weather × colour`. A light
+/// without mountain inputs is returned as it is.
+pub(in crate::app::model_preview) fn reach_object_draw_light(light: &ReachObjectLighting, distance: f32, render_exposure: f32) -> ReachObjectLighting {
+    use crate::app::model_preview::next::games::halo3::chocolate_mountain::{reach_mountain, reach_scaled_vmf};
+    let Some(m) = light.mountain else { return *light };
+    let r = reach_mountain(m.data, distance, render_exposure, light.dual_vmf, m.analytical, m.bounce);
+    let [x, y, z] = m.bounce_direction;
+    let bounce = ([x, y, z, 1.0 / z.max(0.001)], r.bounce.map(|c| c * r.scale * m.weather));
+    ReachObjectLighting { dual_vmf: reach_scaled_vmf(r.dual_vmf, r.scale), bounce: Some(bounce), ..*light }
 }
 
 /// A render model as the object preview loads it.
@@ -256,6 +231,11 @@ impl<'a> ReachObjectMeshes<'a> {
 
     fn load_model(&mut self, path: &str) -> Result<Rc<LoadedModel>, String> {
         use crate::core::format::TagNameIndexExt as _;
+        // A placed object's cloth, as a model of its own (`effects::cloth`).
+        if let Some((group, object)) = crate::app::model_preview::next::effects::cloth::cloth_object_of(path) {
+            let preview = crate::app::model_preview::next::effects::cloth::load_cloth_preview(self.source, crate::core::game::GameId::HaloReach, group, object)?;
+            return Ok(Rc::new(LoadedModel { preview: Arc::new(preview) }));
+        }
         let root = self.source.loose_root().ok_or("only a loose kit's objects are read")?;
         if self.names.is_none() {
             let definitions = self.source.definitions_root().ok_or("the source names no definitions")?;

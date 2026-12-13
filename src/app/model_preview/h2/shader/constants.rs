@@ -104,13 +104,12 @@ pub(super) fn read_custom_channels(implementation: TagStruct<'_>) -> Option<[boo
 
 /// A pass's decoded map and the levels its bitmap stores past it: none for
 /// a bitmap built without mips; `None` where they are not known, so both
-/// renderers build `gl::texture::generated_mips`' chain.
+/// renderers build `materials::generated_mips`' chain.
 pub(in crate::app::model_preview) type H2Map = (std::sync::Arc<Image>, Option<std::sync::Arc<[Image]>>);
 
 /// Turn a resolved pass into what the renderer draws. `bitmap` decodes a map
 /// by path in the shape its sampler wants; `scale` gives a parameter's tiling.
 /// Its maps carry no stored levels: [`prepare_draw_pass_stored`] with them.
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app) fn prepare_draw_pass(
     pass: &Dx9Pass,
     psh: &str,
@@ -345,6 +344,7 @@ fn draw_textures(
                 kind: sampler.kind,
                 source,
                 mips,
+                address: pass.textures.get(sampler.slot as usize).and_then(|texture| texture.address),
             }
         })
         .collect()

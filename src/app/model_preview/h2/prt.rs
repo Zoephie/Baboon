@@ -3,23 +3,15 @@
 //! into per-vertex data and per-cluster constants at load; see
 //! `prt_project_cluster_basis` and `prt_setup_draw`.
 
-use crate::app::model_preview::data::RenderModelPreview;
-use crate::app::model_preview::common::streams::{VertexStream, VertexStreamKind, upload_float_stream};
-use crate::app::model_preview::renderer::{PRT_CLUSTER_ATTRIBUTE, PRT_WEIGHTS_ATTRIBUTE};
 use std::collections::HashMap;
 
 use blam_tags::{RenderMesh, RenderModel, TagFile, TagStruct};
 
-use crate::app::model_preview::frame::ModelGpuFrame;
-use crate::app::model_preview::dx9::binds::Dx9Binds;
 use crate::app::model_preview::dx9::passes::{
     DEFAULT_AMBIENT, DEFAULT_DIRECT_COLOR, DEFAULT_INDIRECT_COLOR, DEFAULT_INDIRECT_VECTOR,
-    DEFAULT_LIGHTS, Dx9DrawPass, Dx9Light, light_direction,
+    DEFAULT_LIGHTS, light_direction,
 };
-use crate::app::model_preview::dx9::stage::Dx9VertexStage;
-use crate::app::model_preview::gl::program::Linked;
 use crate::app::model_preview::load::preview_mesh_order;
-use eframe::glow::{self, HasContext as _};
 
 /// `info->m_sh_order` is asserted to be 3 in the game.
 const SH_ORDER: i128 = 3;
@@ -75,7 +67,6 @@ impl H2Prt {
     /// The constants of every cluster under lighting already in SH (F16
     /// H2-MAT, the level's probes): `prt_project_cluster_basis` of the
     /// coefficients as given, nothing added.
-    #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
     pub(crate) fn clusters_from_sh(&self, sh: &[[f32; SH_COEFFICIENTS]; 3]) -> Vec<[f32; 4]> {
         cluster_constants(&self.basis, sh)
     }
@@ -89,7 +80,6 @@ impl H2Prt {
 /// Each band rotates within itself, so its coefficients are solved from the
 /// band's values at fixed directions (least squares over more directions
 /// than the band has coefficients: exact for a rotation).
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(crate) fn sh_rotate(sh: &[[f32; SH_COEFFICIENTS]; 3], rotation: [[f32; 3]; 3]) -> [[f32; SH_COEFFICIENTS]; 3] {
     const DIRECTIONS: [[f32; 3]; 12] = [
         [1.0, 0.0, 0.0],
@@ -349,129 +339,6 @@ pub(crate) fn h2_prt_lights() -> [H2PrtLight; 2] {
         direction: light_direction(&light),
         color: light.color,
     })
-}
-
-/// Halo 2's own part of a dx9 pass's uniforms: the PRT clusters and the light
-/// they were projected for, where the model has them.
-pub(in crate::app::model_preview) struct H2Binds;
-
-impl Dx9Binds for H2Binds {
-    /// A Halo 2 decorator's vertex constants.
-    unsafe fn bind_own_stage(
-        &self,
-        gl: &glow::Context,
-        frame: &ModelGpuFrame,
-        program: &Linked,
-        pass: &Dx9DrawPass,
-    ) {
-        if matches!(pass.stage, Dx9VertexStage::Decorator(_)) {
-            let constants = crate::app::model_preview::decorators::halo_2_vertex_constants(frame);
-            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-            unsafe {
-                let location = program.location(gl, "c");
-                gl.uniform_4_f32_slice(location.as_ref(), constants.as_flattened());
-            }
-        }
-    }
-
-    /// A Halo 2 decorator's fade, with the Distance card's on
-    /// (`SCALE = clamp(3 − distance · k, 0, 1)`, `c53`), and a decorator
-    /// model's placement, its own constants.
-    unsafe fn bind_own_batch(
-        &self,
-        gl: &glow::Context,
-        frame: &ModelGpuFrame,
-        batch: usize,
-        program: &Linked,
-        pass: &Dx9DrawPass,
-    ) {
-        if !matches!(pass.stage, Dx9VertexStage::Decorator(_)) {
-            return;
-        }
-        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-        unsafe {
-            if let Some(rate) = frame.preview.h2.decorator_fade.get(&batch)
-                && frame.preview.decorators.as_ref().is_some_and(|set| set.layout.fade)
-            {
-                let location = program.location(gl, "c[53]");
-                gl.uniform_4_f32(location.as_ref(), *rate, 3.0, 0.0, 1.0);
-            }
-            if let Some(rigid) = frame.preview.h2.decorator_rigid.get(&batch) {
-                let at = crate::app::model_preview::decorators::HALO_2_RIGID_CONSTANTS;
-                let location = program.location(gl, &format!("c[{at}]"));
-                gl.uniform_4_f32_slice(location.as_ref(), rigid.as_flattened());
-            }
-        }
-    }
-
-    unsafe fn bind_own_vertex_lighting(
-        &self,
-        gl: &glow::Context,
-        frame: &ModelGpuFrame,
-        program: &Linked,
-        light: Option<&Dx9Light>,
-    ) {
-        let Some(prt) = &frame.preview.h2.prt else {
-            return;
-        };
-        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-        unsafe {
-            let location = program.location(gl, "u_prt");
-            if location.is_some() {
-                let clusters = match &frame.h2.prt_clusters {
-                    Some([lit, shadowed]) => {
-                        if light.is_some() {
-                            shadowed
-                        } else {
-                            lit
-                        }
-                    }
-                    None => &prt.clusters,
-                };
-                gl.uniform_4_f32_slice(location.as_ref(), clusters.as_flattened());
-                let direction = if frame.h2.prt_clusters.is_some() {
-                    frame.dx9_object_light()
-                } else {
-                    prt.light
-                };
-                let location = program.location(gl, "u_prt_light");
-                gl.uniform_3_f32_slice(location.as_ref(), &direction);
-            }
-        }
-    }
-}
-
-/// Halo 2's PRT clusters and weights, beside the model's vertices.
-pub(in crate::app::model_preview) struct H2PrtStream;
-
-impl VertexStream for H2PrtStream {
-    fn kind(&self) -> VertexStreamKind {
-        VertexStreamKind::Dx9Prt
-    }
-
-    fn present(&self, preview: &RenderModelPreview) -> bool {
-        preview.h2.prt.is_some()
-    }
-
-    unsafe fn upload(
-        &self,
-        gl: &glow::Context,
-        preview: &RenderModelPreview,
-        buffer: glow::NativeBuffer,
-    ) {
-        let stride = std::mem::size_of::<[f32; 5]>() as i32;
-        let attributes = [(PRT_CLUSTER_ATTRIBUTE, 1, 0), (PRT_WEIGHTS_ATTRIBUTE, 4, 4)];
-        let vertices = preview.h2.prt.as_ref().map(|prt| prt.vertices.as_slice());
-        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-        unsafe { upload_float_stream(gl, buffer, vertices, stride, &attributes) }
-    }
-
-    /// Halo 2 lights its PRT clusters model-wide: what is added has none.
-    fn pad(&self, preview: &mut RenderModelPreview, count: usize) {
-        if let Some(prt) = preview.h2.prt.as_mut() {
-            prt.pad(count);
-        }
-    }
 }
 
 #[cfg(test)]

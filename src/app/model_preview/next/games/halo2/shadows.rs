@@ -159,7 +159,7 @@ pub fn generate_source() -> String {
 /// The apply pass's vertex text (module doc, step 3) on the level passes'
 /// prelude: `u_shadow` holds c31, c33, c34, c35, c40, c41, c44, c45.
 pub fn apply_vertex_source() -> String {
-    let mut text = crate::app::model_preview::renderer::model_vertex_prelude(PASS_GLSL_VERSION);
+    let mut text = crate::app::model_preview::common::model_glsl::model_vertex_prelude(PASS_GLSL_VERSION);
     text.push_str("invariant gl_Position;\n");
     for name in ["v_color0", "v_color1", "v_tc0", "v_tc1", "v_tc2", "v_tc3", "v_tc4", "v_tc5", "v_tc6", "v_tc7"] {
         let _ = writeln!(text, "out vec4 {name};");
@@ -227,6 +227,9 @@ void main() { out_color = pixel_main(); }
 #[derive(Debug, Clone)]
 pub struct H2ShadowCaster {
     /// Its `Level::objects` index and its drawn instance.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub object: usize,
     pub instance: u32,
     pub light: Halo2LightmapShadow,
@@ -328,6 +331,7 @@ impl H2ShadowShared {
     }
 
     /// Whether a shadow is mid-fade (the view keeps drawing).
+    #[cfg(test)]
     pub fn fading(&self) -> bool {
         self.tracking.lock().unwrap_or_else(PoisonError::into_inner).tracker.fading()
     }
@@ -389,6 +393,7 @@ pub fn tracked_alphas(casters: &[H2ShadowCaster], collected: &[Halo2ShadowCandid
 
 /// Each caster's settled alpha from `view` (a still; module doc; 0 casts
 /// nothing).
+#[cfg(test)]
 pub fn caster_alphas(casters: &[H2ShadowCaster], view: &View) -> Vec<f32> {
     let mut tracker = Halo2ShadowTracker::default();
     let collected = caster_candidates(casters, view, None);

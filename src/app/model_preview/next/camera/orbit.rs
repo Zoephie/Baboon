@@ -3,14 +3,19 @@
 //! `PreviewCamera::gpu_uniforms`, so the object view's pixels match the GL
 //! preview's. Owned by B-2.
 
+#[cfg(test)]
 use eframe::egui;
 
+#[cfg(test)]
 use super::projection::View;
+#[cfg(test)]
 use crate::app::model_preview::common::camera::PreviewCamera;
+#[cfg(test)]
 use crate::app::model_preview::next::scene::bounds::Aabb;
 
 /// An orbit about a point.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg(test)]
 pub struct OrbitCamera {
     /// The orbit point.
     pub center: [f32; 3],
@@ -25,8 +30,10 @@ pub struct OrbitCamera {
     pub perspective: bool,
 }
 
+#[cfg(test)]
 impl OrbitCamera {
     /// An orbit framing `bounds` at scale 1, in perspective.
+    #[cfg(test)]
     pub fn fit(bounds: &Aabb) -> OrbitCamera {
         let radius = bounds.radius().max(0.001);
         OrbitCamera {
@@ -41,6 +48,7 @@ impl OrbitCamera {
     }
 
     /// The camera's view of a `size` pixel frame.
+    #[cfg(test)]
     pub fn view(&self, size: [u32; 2]) -> View {
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0].max(1) as f32, size[1].max(1) as f32));
         let camera = PreviewCamera {

@@ -24,7 +24,7 @@ impl H4TracerAt {
         &self.scale_by
     }
 
-    pub(crate) fn sort_layer(&self) -> crate::app::model_preview::common::sprites::GlobalSortLayer {
+    pub(crate) fn sort_layer(&self) -> crate::app::model_preview::common::quads::GlobalSortLayer {
         self.definition.sort_layer
     }
 
@@ -138,7 +138,6 @@ impl H4TracerAt {
 
     /// The strips its shape draws (`TracerDefinition::strips`): the trail
     /// mesh is laid out before any draw says it (OF-H4).
-    #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
     pub(crate) fn strips(&self) -> u32 {
         self.definition.tracer.strips()
     }

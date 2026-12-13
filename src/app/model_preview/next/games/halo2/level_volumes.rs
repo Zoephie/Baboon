@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::app::model_preview::antennas::Antenna;
 use crate::app::model_preview::common::image::{Image, ImageTexels};
-use crate::app::model_preview::common::sprites::AntennaQuad;
+use crate::app::model_preview::common::quads::AntennaQuad;
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use crate::app::model_preview::h2::light_volumes::H2LightVolume;
@@ -185,17 +185,14 @@ impl LevelSpriteFeed {
         }
     }
 
-    /// The corners each part drew at its last view.
-    pub fn drawn(&self) -> Vec<usize> {
-        self.lock().drawn.clone()
-    }
-
     /// Each part's object's origin in the world, in part order.
+    #[cfg(test)]
     pub fn origins(&self) -> Vec<[f32; 3]> {
         self.parts.iter().map(|part| transform_point(&part.source().to_world, [0.0; 3])).collect()
     }
 
     /// Each part's corners seen from `view` (worked now, for tests).
+    #[cfg(test)]
     pub fn corners_from(&self, view: &View) -> Vec<Vec<ParticleCorner>> {
         self.parts.iter().map(|part| part.corners(view, None)).collect()
     }
@@ -213,6 +210,9 @@ impl CornerFeed for LevelSpriteFeed {
 pub struct Halo2LevelSprites {
     pub feed: Arc<LevelSpriteFeed>,
     /// Each part's scene instance, in part order.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub instances: Vec<u32>,
     /// Volumes and liquid arcs drawn.
     pub volumes: usize,
@@ -299,7 +299,7 @@ mod tests {
         let mut scene = Scene::default();
         let placed = Halo2LevelSprites::attach(vec![(source(to_world), Vec::new(), Vec::new(), antennas.clone())], &mut scene).expect("the antenna draws");
         assert_eq!(placed.antennas, antennas.len());
-        let camera = |x: f32| FreeCamera { position: blam_tags::math::RealPoint3d { x, y: -6.0, z: 1.5 }, yaw: 1.5708, pitch: 0.0, fov_y: 1.2, speed: 1.0 };
+        let camera = |x: f32| FreeCamera { position: blam_tags::math::RealPoint3d { x, y: -6.0, z: 1.5 }, yaw: std::f32::consts::FRAC_PI_2, pitch: 0.0, fov_y: 1.2, speed: 1.0 };
         let moved = placed.feed.corners_from(&camera(100.0).view([640, 360]));
         let mut own_scene = Scene::default();
         let own = Halo2LevelSprites::attach(vec![(source(crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM), Vec::new(), Vec::new(), antennas)], &mut own_scene).expect("the antenna draws");
@@ -393,7 +393,7 @@ mod tests {
         // stage's entry, and no longer the particle stage's (the control: it
         // would draw twice).
         {
-            use crate::app::model_preview::next::scene::{MaterialPasses as _, VertexKind};
+            use crate::app::model_preview::next::scene::VertexKind;
             let instance = &scene.scene.instances[sprites.instances[at] as usize];
             let mesh = &scene.scene.meshes[instance.mesh.0 as usize];
             let material = &scene.scene.materials[mesh.desc.parts[0].material.0 as usize].passes;

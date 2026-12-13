@@ -104,6 +104,7 @@ impl Halo3ScreenEffects {
     /// The `shader_screen`s drawing at the frame's end that the last bake
     /// left undrawn: every one without screen shader materials, else those
     /// [`Self::bake_shaders`] placed none for.
+    #[cfg(test)]
     pub fn screen_shaders(&self) -> usize {
         let ends = self.lock().shaders.iter().filter(|shader| shader.at_frame_end()).count();
         self.shaders.as_ref().map_or(ends, |own| own.shaders.undrawn())
@@ -237,6 +238,7 @@ pub fn add_screen_stages(desc: &mut FrameDesc, blur: Option<([f32; 2], f32)>) {
 /// The blur on the CPU, at one pixel of a picture of encoded bytes (`at`
 /// reads a clamped texel), as `blur.frag` in light and the GL's blend give
 /// it: the shader's twin, for the tests.
+#[cfg(test)]
 pub fn blur_pixel(at: impl Fn([i32; 2]) -> [f32; 3], size: [u32; 2], pixel: [i32; 2], spread: [f32; 2], cover: f32) -> [f32; 3] {
     let decode = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
     let encode = |l: f32| {

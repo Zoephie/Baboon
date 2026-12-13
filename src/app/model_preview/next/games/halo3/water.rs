@@ -357,8 +357,11 @@ pub fn interpolated_position(vertex: &[u8]) -> [f32; 3] {
 
 /// The engine patch's rows, vertices and indices
 /// (`g_water_tessellation_level`, `_vertex_count`, `_index_count`).
+#[cfg(test)]
 pub const PATCH_LEVEL: u16 = 15;
+#[cfg(test)]
 pub const PATCH_VERTICES: usize = 136;
+#[cfg(test)]
 pub const PATCH_INDICES: usize = 675;
 
 /// A water part as the engine's patches (`render_water_part`'s
@@ -477,6 +480,7 @@ pub fn underwater_fog_state() -> PassState {
 /// The scene copy and water stages: the lit colour copied to
 /// [`LayerTargets::scene_copy`] (`render_water`'s head, 1-h3 B.2 row 4),
 /// then the water parts into the lit targets.
+#[cfg(test)]
 pub fn water_stages(targets: &LayerTargets) -> Vec<LayerStage> {
     water_stages_with(targets, false)
 }
@@ -597,6 +601,7 @@ impl WaterSwitches {
     /// default; Reach never tessellates (its part function issues no
     /// tessellated draw and its shading entries are the flat bodies,
     /// 3-reach §4.5), so its water draws as base triangles.
+    #[cfg(test)]
     pub fn for_game(game: blam_tags::game::GameId) -> Self {
         Self { tessellation: game != blam_tags::game::GameId::HaloReach, ..Self::default() }
     }
@@ -967,9 +972,21 @@ pub fn ripple_buffer_center(view: &View) -> [f32; 2] {
     [center[0] * distance, center[1] * distance]
 }
 
-/// Game ticks (30 a second) at scene time `seconds`.
+/// `game_tick_rate()` of MCC's Halo 3, ODST and Reach: game options take
+/// `(int)(get_vblank_rate() + 0.5) / 1`, and `get_vblank_rate` returns
+/// 60.0 (halo3_sapien `0x1404251F0` / `0x1403BEDB0` / `0x1407DE430`; ODST
+/// sapien `0x14040BE40` / `0x140867630`; Reach Sapien `0x1404BFAA0` /
+/// `0x14040BA70` / `0x140B042E0`); `game_time_initialize` makes
+/// `tick_length = 1 / rate`.
+pub const GAME_TICK_RATE: f32 = 60.0;
+
+/// Game ticks ([`GAME_TICK_RATE`] a second) at scene time `seconds`: what
+/// `game_time_get()` counts, which `is_active_ripple_exist` measures its
+/// 300 ticks in (halo3.dll `0x1802818CC`: `ticks − last add < 300`;
+/// Reach Sapien `0x140B559D0`: `≤ 300`), so the window is 5 s. It was
+/// counted at 30 a second, which held the water interacting 10 s.
 pub(super) fn game_ticks(seconds: f32) -> i64 {
-    (seconds * 30.0).floor() as i64
+    (seconds * GAME_TICK_RATE).floor() as i64
 }
 
 /// What water's materials share: the switches, the volumes, the level view
@@ -1178,11 +1195,6 @@ impl WaterMaterial {
         Self { inner, tessellated, lightprobe, frame, uniform_ps }
     }
 
-    /// Whether its meshes are the engine's patches and it displaces them.
-    pub fn tessellated(&self) -> bool {
-        self.tessellated
-    }
-
     /// Every constant it writes for a draw seen from `view`.
     pub fn values(&self, view: &View, seconds: f32) -> Vec<(&'static str, BlockValue)> {
         // A test's overrides come first (the first value named wins).
@@ -1201,6 +1213,11 @@ impl WaterMaterial {
 }
 
 impl MaterialPasses for WaterMaterial {
+    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+        self.inner.lod_biases()
+    }
+
+
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         let mut pass = self.inner.pass(entry, vertex)?;
         #[cfg(test)]
@@ -1690,13 +1707,6 @@ pub fn ripple_passes(
 
 // ---------------------------------------------------------------- the layer
 
-/// [`halo3_water`] as a layer for the level frame: the game's switches
-/// ([`WaterSwitches::for_game`]), no volumes, no level view.
-pub fn halo3_water_layer(level: &Level, inputs: &WaterInputs, materials: &mut dyn LayerMaterials, targets: &LayerTargets) -> Layer {
-    let setup = WaterSetup { switches: WaterSwitches::for_game(level.scenario.game), ..WaterSetup::default() };
-    halo3_water_layer_with(level, inputs, materials, targets, setup, None)
-}
-
 /// The water layer with `setup`: the water parts ([`halo3_water_with`]),
 /// and with `shaders` and any water volume, the underwater fog
 /// ([`underwater_fog`]); the stages draw when either is there (the engine
@@ -1753,18 +1763,6 @@ pub fn halo3_water_layer_with(
         output.stages = ripples;
     }
     Layer::from_output("halo3 water", scene, output, stages)
-}
-
-/// Add every active BSP's water parts to `scene` (the game's switches, no
-/// volumes) and return the stages that draw them.
-pub fn halo3_water(scene: &mut Scene, level: &Level, inputs: &WaterInputs, materials: &mut dyn LayerMaterials, targets: &LayerTargets) -> LayerOutput {
-    let setup = WaterSetup { switches: WaterSwitches::for_game(level.scenario.game), ..WaterSetup::default() };
-    let frame = Arc::new(WaterFrame::new(setup));
-    let mut out = halo3_water_with(scene, level, inputs, materials, targets, &frame);
-    if out.instances > 0 {
-        out.stages = water_stages(targets);
-    }
-    out
 }
 
 /// Add every active BSP's water parts to `scene`, one mesh per part placed
@@ -2144,6 +2142,7 @@ impl RippleParticle {
 
     /// `ripple_update_main` (`water_ripple_hlsl`) for one step of `ratio`
     /// frames.
+    #[cfg(test)]
     pub fn update(&mut self, ratio: f32) {
         self.update_alive_above(ratio, 0.0);
     }
@@ -2890,7 +2889,28 @@ mod tests {
         ripples.lock().unwrap().add(30, 1.0 / 30.0, &[(definition, InteractionEvent::default())], &mut |lo, _| lo);
         assert!(with(Some(TargetRef::Frame(2))).interacting(1.0), "tick 30, just added");
         assert!(!with(None).interacting(1.0), "no slope target to read");
-        assert!(!with(Some(TargetRef::Frame(2))).interacting(11.0), "tick 330: calm again");
+        assert!(!with(Some(TargetRef::Frame(2))).interacting(11.0), "11 s on: calm again");
+    }
+
+    /// The activity window counts MCC's 60 ticks a second (`game_ticks`):
+    /// a ripple added at 1 s keeps the water interacting through 5.98 s and
+    /// not at 6 s (300 ticks). Control: at the old 30 a second it would
+    /// still interact at 8 s.
+    #[test]
+    fn the_ripple_window_is_300_ticks_at_60_a_second() {
+        assert_eq!(GAME_TICK_RATE, 60.0);
+        assert_eq!(game_ticks(1.0), 60);
+        assert_eq!(game_ticks(0.999), 59);
+        let ripples = Arc::new(Mutex::new(RippleState::default()));
+        let frame = WaterFrame::new(WaterSetup { ripples: Some(Arc::clone(&ripples)), ripple_slope: Some(TargetRef::Frame(2)), ..WaterSetup::default() });
+        let definition = RippleDefinition { duration_max: 1.0, duration_min: 1.0, ..RippleDefinition::default() };
+        ripples.lock().unwrap().add(game_ticks(1.0), 1.0 / 60.0, &[(definition, InteractionEvent::default())], &mut |lo, _| lo);
+        assert!(frame.interacting(1.0) && frame.interacting(5.98), "within 300 ticks");
+        assert!(!frame.interacting(6.0), "300 ticks (5 s) on: calm");
+        assert!(!frame.interacting(8.0));
+        // Control: counted at 30 a second, tick 30 → 240 is inside the window.
+        let old = |seconds: f32| (seconds * 30.0).floor() as i64;
+        assert!(ripples.lock().unwrap().is_active(old(8.0)) , "the old count held it 10 s");
     }
 
     /// Jungle's designs read: water instances with planes and group names,

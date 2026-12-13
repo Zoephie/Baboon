@@ -23,6 +23,8 @@ mod caches;
 pub(in crate::app::model_preview) use caches::*;
 mod resolve;
 pub(in crate::app) use resolve::*;
+mod levels;
+pub(in crate::app::model_preview) use levels::*;
 mod binding;
 pub(in crate::app::model_preview) use binding::*;
 #[cfg(test)]

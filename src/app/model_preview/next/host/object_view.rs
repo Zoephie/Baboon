@@ -91,6 +91,12 @@ pub(in crate::app::model_preview) trait ObjectDraw: Send + Sync {
     }
     /// What was left out, and why.
     fn notes(&self) -> &[String];
+    /// Its cloth, stepped by its bake into its scene's first mesh and
+    /// written over that mesh's buffer before each of its frames
+    /// (`effects::cloth`). None by default.
+    fn cloth(&self) -> Option<&crate::app::model_preview::next::effects::cloth::ClothPatch> {
+        None
+    }
     /// Itself, for a builder that carries state over from the draw it
     /// replaces (Halo CE's simulations).
     fn as_any(&self) -> &dyn std::any::Any;
@@ -113,6 +119,9 @@ pub(in crate::app::model_preview) struct FramePassCx<'a> {
     pub encoder: &'a mut wgpu::CommandEncoder,
     pub targets: &'a SceneTargets,
     pub view: &'a View,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub frame: &'a ModelGpuFrame,
     desc: &'a FrameDesc,
     caches: &'a mut ResourceCaches,
@@ -136,6 +145,17 @@ impl FramePassCx<'_> {
             }
         }
     }
+
+    /// `desc` run over another draw's `scene` (its `visible` set) into the
+    /// view's targets from the frame's view, then submitted, so the frame's
+    /// next segment (which writes the uniform ring from its start again)
+    /// does not overwrite what this one wrote: the helpers' grid laid under
+    /// a game's composite (`object_draws::GridUnder`).
+    pub fn run_scene(&mut self, desc: &FrameDesc, scene: &Scene, visible: &VisibleSet) -> FrameStats {
+        let stats = run_frame(self.gpu, desc, scene, visible, self.caches, self.view, self.encoder, self.targets);
+        submit_through(self.gpu, self.encoder);
+        stats
+    }
 }
 
 /// What a snapshot hook (SW-2's `host::snapshot::paint_snapshot`) is given,
@@ -147,7 +167,11 @@ pub(in crate::app::model_preview) struct SnapshotCx<'a> {
     pub gpu: &'a Gpu,
     pub caches: &'a mut ResourceCaches,
     pub draws: &'a [Arc<dyn ObjectDraw>],
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub frame: &'a ModelGpuFrame,
+    #[allow(dead_code)]
     pub size: [u32; 2],
 }
 
@@ -256,6 +280,10 @@ fn run_draw_frame(
 ) -> FrameStats {
     let scene = draw.scene();
     let visible = draw.visible();
+    // The cloth as the bake stepped it, over the mesh's loaded sheet.
+    if let Some(cloth) = draw.cloth() {
+        cloth.write(gpu, &mut caches.meshes, scene);
+    }
     if passes.is_empty() {
         return run_frame(gpu, desc, scene, &visible, caches, view, encoder, targets);
     }
@@ -359,6 +387,11 @@ pub(in crate::app::model_preview) struct ObjectViewReport {
     pub building: bool,
     /// Draws were queued this frame.
     pub drawing: bool,
+    /// The view's picture is shown (POP-IN): its last frame left nothing out.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
+    pub shown: bool,
 }
 
 impl ObjectViewReport {
@@ -395,6 +428,9 @@ pub(in crate::app::model_preview) struct FrameReport {
     /// Whether the view's picture is shown: a frame of its model left
     /// nothing out (POP-IN, `present`).
     pub shown: bool,
+    /// The model's shaders built of those it asked for while it waits to
+    /// be shown: the loading card's count.
+    pub shaders: super::present::Count,
 }
 
 static NEXT_DRAWS_ID: AtomicU64 = AtomicU64::new(1);
@@ -446,6 +482,9 @@ struct ObjectViewInner {
     failed_key: Option<ObjectSceneKey>,
     report: Arc<Mutex<FrameReport>>,
     drawing: bool,
+    /// The draws whose bake panicked: they draw no more, and the report
+    /// keeps why (as the GL preview's `model_gl_failure` did).
+    panicked: Option<u64>,
 }
 
 /// [`ObjectViewInner`] shared, for egui memory.
@@ -528,6 +567,7 @@ impl ObjectViewInner {
             notes: self.built.as_ref().map(|built| built.notes.clone()).unwrap_or_default(),
             building: self.job.is_some(),
             drawing: self.drawing,
+            shown: frame.shown,
         }
     }
 }
@@ -558,17 +598,26 @@ pub(in crate::app::model_preview) fn draw_object_view(ui: &egui::Ui, rect: egui:
     }
     let size = size_px(ui, rect);
     let drawable = inner.built.as_ref().filter(|built| built.draws_model_of(frame)).map(|built| (built.id, Arc::clone(&built.draws)));
+    let drawable = drawable.filter(|(draws_id, _)| inner.panicked != Some(*draws_id));
     inner.drawing = drawable.is_some();
     if let Some((draws_id, draws)) = drawable {
-        for draw in draws.iter() {
-            draw.bake(frame, size);
+        if let Err(failure) = bake_draws(&draws, frame, size) {
+            *inner.report.lock().unwrap_or_else(PoisonError::into_inner) = FrameReport { failure: Some(failure), ..FrameReport::default() };
+            inner.panicked = Some(draws_id);
+            inner.drawing = false;
+            let report = inner.report();
+            keep_model_notes(&ctx, frame.geometry_id, &report);
+            return report;
         }
         // Until a frame of the model leaves nothing out, its loading card,
         // under the view (POP-IN): the callback shows nothing till then.
-        let shown = inner.report.lock().unwrap_or_else(PoisonError::into_inner).shown;
+        let (shown, shaders) = {
+            let report = inner.report.lock().unwrap_or_else(PoisonError::into_inner);
+            (report.shown, report.shaders)
+        };
         if !shown {
-            ui.painter_at(rect).rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
-            ui.painter_at(rect).text(rect.center(), egui::Align2::CENTER_CENTER, "Building the view…", egui::FontId::proportional(13.0), ui.visuals().strong_text_color());
+            let progress = super::present::LoadingProgress { predicted_tags: None, shaders: Some(shaders) };
+            super::present::draw_loading_card(ui, rect, super::present::BUILDING_NOTE, &progress);
             ctx.request_repaint_after(SETTLE_REPAINT);
         }
         let call = ObjectCallback {
@@ -593,6 +642,18 @@ pub(in crate::app::model_preview) fn draw_object_view(ui: &egui::Ui, rect: egui:
     }
     keep_model_notes(&ctx, frame.geometry_id, &report);
     report
+}
+
+/// Each of `draws` baked for `frame` at `size`; a bake that panics is
+/// caught and said, as the GL preview's paint caught one (a panic here, on
+/// the UI thread, would take the app down).
+pub(in crate::app::model_preview) fn bake_draws(draws: &[Arc<dyn ObjectDraw>], frame: &ModelGpuFrame, size: [u32; 2]) -> Result<(), String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        for draw in draws {
+            draw.bake(frame, size);
+        }
+    }))
+    .map_err(|panic| format!("drawing this panicked: {}", crate::app::shell::worker::panic_detail(panic.as_ref())))
 }
 
 fn model_notes_id(geometry_id: u64) -> egui::Id {
@@ -628,6 +689,7 @@ fn last_view_id() -> egui::Id {
 
 /// The view drawn last, for a caller that does not hold the viewport's id
 /// (the tests).
+#[cfg(test)]
 pub(in crate::app::model_preview) fn last_view(ctx: &egui::Context) -> Option<egui::Id> {
     ctx.data(|data| data.get_temp::<egui::Id>(last_view_id()))
 }
@@ -635,11 +697,13 @@ pub(in crate::app::model_preview) fn last_view(ctx: &egui::Context) -> Option<eg
 /// Whether the view drawn last has settled: its draws built and drawn with
 /// nothing waiting ([`ObjectViewReport::settling`]); true when none has
 /// drawn. What the app's shots wait for.
+#[cfg(test)]
 pub(in crate::app) fn last_view_settled(ctx: &egui::Context) -> bool {
     last_view(ctx).and_then(|view| report(ctx, view)).is_none_or(|report| !report.settling())
 }
 
 /// How view `view` stood after its last frame, if it has drawn.
+#[cfg(test)]
 pub(in crate::app::model_preview) fn report(ctx: &egui::Context, view: egui::Id) -> Option<ObjectViewReport> {
     let id = view.with("sw1-object-view");
     let state = ctx.data(|data| data.get_temp::<ObjectViewState>(id))?;
@@ -661,12 +725,17 @@ impl ObjectFrame {
     /// Write what the frame did, for the UI's next frame.
     pub(in crate::app::model_preview) fn set_report(&self, stats: Option<FrameStats>, failure: Option<String>, pipelines_pending: usize) {
         let mut report = self.report.lock().unwrap_or_else(PoisonError::into_inner);
-        *report = FrameReport { stats, failure, pipelines_pending, shown: false };
+        *report = FrameReport { stats, failure, pipelines_pending, ..FrameReport::default() };
     }
 
     /// Note whether the view's picture is shown (after [`Self::set_report`]).
     pub(in crate::app::model_preview) fn set_shown(&self, shown: bool) {
         self.report.lock().unwrap_or_else(PoisonError::into_inner).shown = shown;
+    }
+
+    /// Note the loading card's shader count (after [`Self::set_report`]).
+    pub(in crate::app::model_preview) fn set_shaders(&self, shaders: super::present::Count) {
+        self.report.lock().unwrap_or_else(PoisonError::into_inner).shaders = shaders;
     }
 }
 

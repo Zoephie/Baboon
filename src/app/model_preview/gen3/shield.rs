@@ -4,28 +4,18 @@
 //! which parts draw it. See `docs/reach-preview-research/shield.md`.
 
 use crate::app::model_preview::load::TagReader;
-use std::sync::Arc;
 
 use blam_tags::{TagFile, TagStruct};
 
-use super::render::{Gen3Batch, Gen3BatchRef};
 use crate::app::model_preview::common::fields::{elements, has_flag};
 use crate::app::model_preview::common::random::hashed_real;
-use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::gen3::shaders::Gen3Texture;
 use crate::app::model_preview::common::image::Sampler;
 use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
-use crate::app::model_preview::renderer::RenderCore;
-use super::pipeline::gen3_set_cull;
-use super::shaders::Gen3Pass;
-use super::state::Gen3State;
 use crate::app::model_preview::common::named_function::NamedFunction;
-use crate::app::model_preview::gl::blit::blit_depth;
-use crate::app::model_preview::gl::pass_state::PassState;
 use crate::core::shader_translate::SamplerKind;
-use eframe::glow::{self, HasContext as _};
 
 /// `shield_impact` `flags`.
 const PROCEDURAL_UV: &str = "use procedural uv generation";
@@ -55,9 +45,6 @@ pub(crate) const PLASMA: [&str; 2] = [
     "GlobalTexture_shield_impact_noise_texture1",
     "GlobalTexture_shield_impact_noise_texture2",
 ];
-/// What the preview's depth reads back as world distance with.
-pub(crate) const DEPTH_DECODE: &str = "reach_shield_depth_decode";
-pub(crate) const WORLD_SCALE: &str = "reach_shield_world_scale";
 
 /// The sampler every gen3 shield pass sets on its noise maps (SH-GAME):
 /// wrapped, `_sampler_filter_bilinear` (linear within a level, the nearest
@@ -80,6 +67,7 @@ pub(crate) const WORLD_SCALE: &str = "reach_shield_world_scale";
 pub(crate) const NOISE_SAMPLER: Sampler = Sampler {
     address: [BitmapAddressMode::Wrap; 2],
     filter: BitmapFilterMode::Bilinear,
+    mips: [None; 2],
 };
 
 /// A shield noise map as the game makes and samples it (SH-GAME): the
@@ -96,56 +84,6 @@ pub(crate) const NOISE_SAMPLER: Sampler = Sampler {
 pub(crate) fn noise_texture(reader: &TagReader, bitmap: &str, uniform: &str) -> Option<Gen3Texture> {
     let (image, texels, mips) = read_gen3_bitmap(reader, bitmap, 0, SamplerKind::Texture2D)?;
     Some(Gen3Texture::sampled(uniform, image, texels, mips, Some(NOISE_SAMPLER)))
-}
-
-/// A translated depth fade's decode of the game's reversed depth, as each
-/// game's translator spells it.
-#[derive(Clone, Copy)]
-pub(crate) struct DepthDecode<'a> {
-    /// The decode's line, replaced whole.
-    pub(crate) line: &'a str,
-    /// The sampled depth it reads (`.x` of it) and the scene depth it sets.
-    pub(crate) sampled: &'a str,
-    pub(crate) scene: &'a str,
-    /// The declaration the preview's two uniforms go after.
-    pub(crate) anchor: &'a str,
-}
-
-/// `decode` made to read the preview's window depth back as world distance
-/// from the eye, through [`DEPTH_DECODE`] and [`WORLD_SCALE`]. An error,
-/// and the pass untouched, when the translation no longer holds the line or
-/// its anchor.
-pub(crate) fn rewire_depth_decode(pass: &mut Gen3Pass, decode: DepthDecode<'_>) -> Result<(), String> {
-    use crate::core::hlsl::parse::{Scalar, Type};
-    let DepthDecode {
-        line,
-        sampled,
-        scene,
-        anchor,
-    } = decode;
-    if !pass.pixel.contains(line) {
-        return Err("the depth fade's decode is not where it was".to_owned());
-    }
-    if !pass.pixel.contains(anchor) {
-        return Err(format!("the depth fade's `{anchor}` is not where it was"));
-    }
-    pass.pixel = pass.pixel.replace(
-        line,
-        &format!(
-            "float l_window_ndc = {sampled}.x * 2.0 - 1.0;
-float {scene} = ((l_window_ndc - {DEPTH_DECODE}.y) / ({DEPTH_DECODE}.x - l_window_ndc * {DEPTH_DECODE}.z) + {DEPTH_DECODE}.w) / {WORLD_SCALE};"
-        ),
-    );
-    pass.pixel = pass.pixel.replacen(
-        anchor,
-        &format!("{anchor}\nuniform vec4 {DEPTH_DECODE};\nuniform float {WORLD_SCALE};"),
-        1,
-    );
-    pass.uniforms
-        .push((DEPTH_DECODE.to_owned(), Type::Vector(Scalar::Float, 4)));
-    pass.uniforms
-        .push((WORLD_SCALE.to_owned(), Type::Scalar(Scalar::Float)));
-    Ok(())
 }
 
 /// A `shield_impact` function: `shield_color_function_struct` and
@@ -550,131 +488,10 @@ pub(crate) fn draws_shield(shield_only: bool, never_shield: bool, decal: bool) -
     shield_only || (!never_shield && !decal)
 }
 
-/// The parts of `frame` that take the shield, with their materials.
-pub(in crate::app::model_preview) fn shield_parts(
-    core: &RenderCore,
-    frame: &ModelGpuFrame,
-) -> Vec<Gen3Batch> {
-    frame
-        .shield_batches
-        .iter()
-        .filter_map(|&index| Gen3BatchRef::new(&frame.preview, index))
-        .filter_map(|batch| {
-            let index = batch.material_index as usize;
-            let material = core.gen3_material(frame, index)?;
-            let textures = frame.textures.as_ref()?.get(index)?;
-            draws_shield(textures.shield_only, textures.never_shield, material.decal)
-                .then(|| (batch, Arc::clone(material)))
-        })
-        .collect()
-}
-
-/// A shield's draw: the `parts` it covers, the shield's `pass`, and the
-/// game's `values` for it.
-pub(in crate::app::model_preview) struct ShieldDraw<'a> {
-    pub(in crate::app::model_preview) parts: &'a [Gen3Batch],
-    pub(in crate::app::model_preview) pass: &'a Arc<Gen3Pass>,
-    pub(in crate::app::model_preview) values: ShieldValues,
-}
-
-impl Gen3State {
-    /// `c_render_shield::render_object_internal` for Reach and Halo 4: each
-    /// of `shield.parts` through the shield's pass, with the game's values,
-    /// added over what lies behind with no depth written and no face culled.
-    ///
-    /// # Safety
-    ///
-    /// The context must be current on this thread, and the GL names used made in it.
-    pub(in crate::app::model_preview) unsafe fn draw_shield_parts(
-        &mut self,
-        core: &mut RenderCore,
-        gl: &glow::Context,
-        frame: &ModelGpuFrame,
-        slot: usize,
-        shield: &ShieldDraw<'_>,
-    ) {
-        let ShieldDraw { parts, pass, values } = shield;
-        let camera = &frame.camera;
-        let eye = if camera.perspective > 0.0 {
-            1.0 / camera.perspective
-        } else {
-            1.0e5
-        };
-        let decode = [
-            camera.depth_scale * camera.depth_map[0],
-            camera.depth_map[1],
-            camera.perspective,
-            eye,
-        ];
-        unsafe {
-            // What the pass fades against: everything drawn so far.
-            if let Some(targets) = self.targets.as_ref() {
-                blit_depth(
-                    gl,
-                    targets.accumulation_framebuffer,
-                    targets.depth_copy_framebuffer,
-                    targets.size,
-                );
-                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(targets.accumulation_framebuffer));
-                self.depth_copy = Some(targets.depth_copy);
-            }
-            shield_pass_state(core.slots[slot].vertex_array).apply(gl);
-            self.pass_values.set(
-                values
-                    .iter()
-                    .copied()
-                    .chain([(DEPTH_DECODE, decode), (WORLD_SCALE, [camera.scale; 4])]),
-            );
-            for (batch, material) in parts.iter() {
-                self.draw_pass(core, crate::app::model_preview::gen3::pipeline::FrameSlot { gl, frame, slot }, batch, material, pass, None);
-            }
-            self.pass_values.clear();
-            gen3_set_cull(gl, frame);
-        }
-    }
-}
-
-/// What the shield impact draws with: the model's vertices, tested against
-/// the depth drawn so far without writing it, both faces, added in every
-/// channel (`_alpha_blend_additive`, Ares `render_objects.cpp` 1310).
-fn shield_pass_state(vertex_array: glow::NativeVertexArray) -> PassState {
-    PassState::new()
-        .bind_vertex_array(vertex_array)
-        .enable(glow::DEPTH_TEST)
-        .depth_func(glow::LEQUAL)
-        .depth_mask(false)
-        .disable(glow::CULL_FACE)
-        .enable(glow::BLEND)
-        .blend_equation(glow::FUNC_ADD)
-        .blend_func(glow::ONE, glow::ONE)
-        .color_mask([true, true, true, true])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// WP16b-28: the shield pass's state, as raw calls made it, now a named
-    /// `PassState`: the same calls, in the same order.
-    #[test]
-    fn the_shield_pass_adds_over_the_depth_without_writing_it() {
-        use crate::app::model_preview::gl::pass_state::StateCall::*;
-        let array = glow::NativeVertexArray(std::num::NonZeroU32::new(7).unwrap());
-        assert_eq!(
-            shield_pass_state(array).calls(),
-            [
-                BindVertexArray(Some(array)),
-                Enable(glow::DEPTH_TEST),
-                DepthFunc(glow::LEQUAL),
-                DepthMask(false),
-                Disable(glow::CULL_FACE),
-                Enable(glow::BLEND),
-                BlendEquation(glow::FUNC_ADD),
-                BlendFunc(glow::ONE, glow::ONE),
-                ColorMask([true, true, true, true]),
-            ]
-        );
-    }
     use crate::app::export::geometry::load_referenced_tag_from_source;
     use crate::core::source::TagSource;
 

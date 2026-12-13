@@ -81,6 +81,7 @@ pub const MODE_FADE_INVERTED: u8 = 20;
 
 /// The pattern at pixel `(x, y)` (MCC's `explicit\stipple_pattern`): 0–3
 /// over a 4×4 tile.
+#[cfg(test)]
 pub fn stipple_pattern(x: u32, y: u32) -> u32 {
     ((y & 2) >> 1) | ((x ^ y) & 2)
 }
@@ -124,6 +125,7 @@ pub fn set_fade_byte(byte: u8, bits: u32, inverted: bool) -> FadeDraw {
 
 /// Whether a draw at level `level` passes at pixel `(x, y)`: mode 16
 /// `level > pattern`, mode 20 (`inverted`) `level ≤ pattern`.
+#[cfg(test)]
 pub fn stipple_passes(x: u32, y: u32, level: u32, inverted: bool) -> bool {
     let pattern = stipple_pattern(x, y);
     if inverted { level <= pattern } else { level > pattern }
@@ -132,6 +134,7 @@ pub fn stipple_passes(x: u32, y: u32, level: u32, inverted: bool) -> bool {
 /// The stencil test of `key` (both faces alike) with `reference` against
 /// the stored `stencil`, as the device runs it: `(reference & read)
 /// compare (stencil & read)`.
+#[cfg(test)]
 pub fn stencil_test(key: StencilKey, reference: u32, stencil: u32) -> bool {
     let state = key.state();
     let mask = state.read_mask;
@@ -233,6 +236,7 @@ pub fn pattern_stages(name: &'static str) -> Vec<StageDesc> {
 /// The stencil the pattern stages leave at pixel `(x, y)` over `before`:
 /// each stage's replace under its write mask where its shader keeps the
 /// pixel (the CPU reference of [`pattern_stages`]).
+#[cfg(test)]
 pub fn pattern_after(x: u32, y: u32, before: u32) -> u32 {
     let pattern = stipple_pattern(x, y);
     let mut stencil = before;
@@ -283,11 +287,13 @@ impl StippleSets {
 /// The level frame's instance passes: the stage, its entry, the faded
 /// entry its faded instances' stages ask for, and the bits the pass sets
 /// the fade with.
-pub const FADED_PASSES: [(&str, EntryName, EntryName, u32); 4] = {
-    use super::level_frame::{ALBEDO, SINGLE_PASS, STATIC_LIGHTING, Z_PREPASS};
+pub const FADED_PASSES: [(&str, EntryName, EntryName, u32); 5] = {
+    use super::level_frame::{ALBEDO, SINGLE_PASS, SINGLE_PASS_FAR, STATIC_LIGHTING, Z_PREPASS};
     [
         ("z prepass", Z_PREPASS, EntryName("reach_stipple_z_prepass"), 0),
         ("single pass", SINGLE_PASS, EntryName("reach_stipple_single_pass"), SINGLE_PASS_BITS),
+        // Far instances' single-pass draws (IGORDER): the same pass, bits 160.
+        ("single pass far", SINGLE_PASS_FAR, EntryName("reach_stipple_single_pass_far"), SINGLE_PASS_BITS),
         ("albedo", ALBEDO, EntryName("reach_stipple_albedo"), 0),
         ("static lighting", STATIC_LIGHTING, EntryName("reach_stipple_static_lighting"), 0),
     ]
@@ -451,7 +457,7 @@ mod tests {
         let mut frame = reach_level_frame(ShaderId(1), layers.clone());
         let control = frame.stages.len();
         let added = insert_stipple_stages(&mut frame, &view(), &sets);
-        assert_eq!(added, 6 + 4 * 2);
+        assert_eq!(added, 6 + FADED_PASSES.len() * 2);
         let names: Vec<&str> = frame.stages.iter().map(|s| s.name).collect();
         let at = |name: &str| names.iter().position(|n| *n == name).unwrap();
         assert_eq!(names[at("z prepass") + 1], "reach stipple pattern");

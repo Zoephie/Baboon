@@ -133,6 +133,7 @@ impl CeLight {
     /// How much of its flare is seen: wholly for a flare marked `no
     /// occlusion test` (MCC tag_test `sub_839E40`), otherwise what `test`
     /// measures. `None` when the test could not run.
+    #[cfg(test)]
     pub(crate) fn flare_seen(&self, test: impl FnOnce() -> Option<f32>) -> Option<f32> {
         if self.flare.as_deref().is_some_and(|flare| flare.no_occlusion_test) {
             Some(1.0)

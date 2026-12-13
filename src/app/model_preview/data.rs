@@ -129,9 +129,8 @@ pub(crate) struct RenderModelPreviewVertex {
     pub node_weights: [f32; 4],
 }
 
-// SAFETY: `repr(C)`, twenty-two `f32`s at their natural alignment, nothing
+// Its layout: `repr(C)`, twenty-two `f32`s at their natural alignment, nothing
 // between or after them (the size is checked below).
-unsafe impl super::gl::buffer::GpuBytes for RenderModelPreviewVertex {}
 const _: () = assert!(std::mem::size_of::<RenderModelPreviewVertex>() == 22 * 4);
 
 /// The shader one material draws with, as named by the render_model.
@@ -305,6 +304,7 @@ pub(super) fn model_preview_data(
         change_colors: Default::default(),
         ce: Default::default(),
         object_functions: None,
+        shield: None,
         weapons: None,
         attached: Vec::new(),
         scenario_bsps: Vec::new(),
@@ -357,6 +357,9 @@ pub(in crate::app) struct ModelPreviewData {
     pub(in crate::app) ce: super::ce::object::CeObjectData,
     /// Halo 2 and later: the functions of an opened object.
     pub(in crate::app) object_functions: Option<super::functions::ObjectFunctions>,
+    /// Halo 3 and ODST: what the object's model says of its shield, which a
+    /// play of its shield effects runs (`functions::shield`).
+    pub(in crate::app) shield: Option<super::functions::ShieldRules>,
     /// Halo 2 and later units: what they can hold.
     pub(in crate::app) weapons: Option<super::weapons::UnitWeapons>,
     /// Halo 2 and later units: what they hold.

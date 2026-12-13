@@ -240,10 +240,6 @@ pub(crate) struct MaterialTextures {
     /// pass's `.psh` is missing or does not translate): the material then
     /// draws without that layer, which with Game Shaders on is worth saying.
     pub passes_dropped: Option<String>,
-    /// Its shader tag could not be loaded, so in Halo 3, ODST and Reach it
-    /// has no render method and the game draws none of its parts (Ares
-    /// `part_is_renderable`, H3 MCC 0x18069EB90).
-    pub missing_method: bool,
 }
 
 impl MaterialTextures {

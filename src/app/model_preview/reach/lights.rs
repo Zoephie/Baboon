@@ -30,9 +30,6 @@ const SMALLEST: f32 = 1e-4;
 const MOST_INLINE_LIGHTS: usize = 6;
 pub(crate) const SIMPLE_LIGHT_ROWS: usize = 8;
 
-/// `cheap_light_albedo_blend` in `rasterizer_globals`, `material_coeff.x`.
-pub(crate) const CHEAP_ALBEDO_BLEND: f32 = 1.0;
-
 /// How a `light` draws: its `light method`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReachLightMethod {

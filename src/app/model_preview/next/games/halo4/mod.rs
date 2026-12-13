@@ -12,9 +12,11 @@ pub mod bloom;
 pub mod decals;
 pub mod decorators;
 pub mod effects;
+pub mod exposure;
 pub mod flares;
 pub mod fog;
 pub mod forward_lights;
+pub mod h2a_water;
 pub mod imposters;
 pub mod level_cheap;
 pub mod level_frame;
@@ -45,3 +47,23 @@ pub mod shaders;
 pub mod shadows;
 pub mod volume_fog;
 pub mod water;
+
+/// Which Halo 4-engine game a kit is, for the readers that need its own
+/// definitions: Halo 2 Anniversary multiplayer (`halo2a_tag_test`, a direct
+/// descendant of Halo 4's engine, `docs/scenario-preview-research/
+/// 3-h2a-delta.md`) or Halo 4 itself. Every Halo 4 path is reached only for
+/// these two, so any other kit is Halo 4's.
+pub fn engine_game(kit: Option<crate::core::game::GameId>) -> crate::core::game::GameId {
+    use crate::core::game::GameId;
+    match kit {
+        Some(GameId::Halo2Amp) => GameId::Halo2Amp,
+        _ => GameId::Halo4,
+    }
+}
+
+/// Whether `game` draws through the Halo 4 paths: Halo 4 and Halo 2
+/// Anniversary multiplayer.
+pub fn is_halo4_engine(game: crate::core::game::GameId) -> bool {
+    use crate::core::game::GameId;
+    matches!(game, GameId::Halo4 | GameId::Halo2Amp)
+}

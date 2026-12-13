@@ -35,8 +35,15 @@ pub(crate) struct ClothAt {
 
 impl ClothAt {
     /// Which game's cloth the sheet is.
+    #[cfg(test)]
     pub(crate) fn game(&self) -> ClothGame {
         self.game
+    }
+
+    /// Where the sheet's vertices start in the model's, and how many there
+    /// are: both sides, each `places` long.
+    pub(crate) fn vertex_range(&self) -> (usize, usize) {
+        (self.first_vertex, self.places.len() * 2)
     }
 
     /// Each pin's vertex, in the order the markers sort.
@@ -297,3 +304,96 @@ pub(in crate::app::model_preview) fn read_cloth<
         preview.cloth.push(cloth);
     }
 }
+
+/// The cloth of `preview` alone, as a model of its own for a level's
+/// placements (each placement steps its own sheet in a mesh of its own):
+/// the sheets' vertices, settled at rest ([`super::ClothField::advance`]
+/// from a fresh field, unposed), their batches under one region `cloth`
+/// of one permutation `cloth`, their materials, and the sheets rebased.
+/// Two vertices no index draws close the bounds about where a sheet can
+/// swing (its rest place, a sheet's size each way), which a level culls
+/// and a posed build measures by. `None` without cloth.
+pub(crate) fn cloth_only_preview(preview: &RenderModelPreview) -> Option<RenderModelPreview> {
+    if preview.cloth.is_empty() {
+        return None;
+    }
+    let mut out = RenderModelPreview {
+        game: preview.game,
+        generation: preview.generation,
+        regions: vec![RenderModelPreviewRegion { name: CLOTH_ONLY_REGION.to_owned(), permutations: vec![CLOTH_ONLY_REGION.to_owned()] }],
+        ..Default::default()
+    };
+    for cloth in &preview.cloth {
+        let (first, count) = cloth.vertex_range();
+        let Some(sheet) = preview.vertices.get(first..first + count) else { continue };
+        let base = out.vertices.len();
+        out.vertices.extend_from_slice(sheet);
+        let on_sheet = |vertex: u32| (first..first + count).contains(&(vertex as usize));
+        for batch in &preview.batches {
+            let start = batch.index_start as usize;
+            let Some(indices) = preview.indices.get(start..start + batch.index_count as usize) else { continue };
+            if !indices.first().is_some_and(|&vertex| on_sheet(vertex)) {
+                continue;
+            }
+            let Some(material) = preview.materials.get(usize::from(batch.material_index)) else { continue };
+            let index_start = out.indices.len() as u32;
+            out.indices.extend(indices.iter().map(|&vertex| (vertex as usize - first + base) as u32));
+            out.materials.push(material.clone());
+            out.batches.push(RenderModelPreviewBatch {
+                region_name: CLOTH_ONLY_REGION.to_owned(),
+                permutation_name: CLOTH_ONLY_REGION.to_owned(),
+                material_index: (out.materials.len() - 1) as u16,
+                index_start,
+                index_count: indices.len() as u32,
+                ..batch.clone()
+            });
+        }
+        out.cloth.push(ClothAt { first_vertex: base, ..cloth.clone() });
+    }
+    if out.batches.is_empty() {
+        return None;
+    }
+    // At rest, as a new sheet settles before it is seen.
+    let mut field = super::ClothField::default();
+    for (first, moved) in field.advance(&out.cloth, None, 0.0, 0) {
+        for (vertex, (place, normal, binormal)) in out.vertices[first..].iter_mut().zip(moved) {
+            vertex.position = place;
+            vertex.normal = normal;
+            if let Some(binormal) = binormal {
+                vertex.binormal = binormal;
+            }
+        }
+    }
+    let mut low = [f32::MAX; 3];
+    let mut high = [f32::MIN; 3];
+    for vertex in &out.vertices {
+        for axis in 0..3 {
+            low[axis] = low[axis].min(vertex.position[axis]);
+            high[axis] = high[axis].max(vertex.position[axis]);
+        }
+    }
+    let reach = out
+        .cloth
+        .iter()
+        .map(|cloth| {
+            let (mut a, mut b) = ([f32::MAX; 3], [f32::MIN; 3]);
+            for place in &cloth.places {
+                for axis in 0..3 {
+                    a[axis] = a[axis].min(place[axis]);
+                    b[axis] = b[axis].max(place[axis]);
+                }
+            }
+            (0..3).map(|axis| (b[axis] - a[axis]).max(0.0)).fold(0.0, f32::max)
+        })
+        .fold(0.0, f32::max);
+    let low: [f32; 3] = std::array::from_fn(|axis| low[axis] - reach);
+    let high: [f32; 3] = std::array::from_fn(|axis| high[axis] + reach);
+    for corner in [low, high] {
+        out.vertices.push(RenderModelPreviewVertex { position: corner, ..Default::default() });
+    }
+    (out.bounds_min, out.bounds_max) = (low, high);
+    Some(out)
+}
+
+/// The one region and permutation of [`cloth_only_preview`]'s model.
+pub(crate) const CLOTH_ONLY_REGION: &str = "cloth";

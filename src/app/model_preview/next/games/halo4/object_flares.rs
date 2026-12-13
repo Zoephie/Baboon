@@ -109,7 +109,7 @@ const QUAD_VERTICES: u32 = 12;
 /// The map's sampler (`rasterizer_draw_screen_facing_lens_flare`: clamped,
 /// bilinear; `gen3_apply_sampler`'s `LINEAR_MIPMAP_NEAREST`).
 const FLARE_SAMPLER: crate::app::model_preview::common::image::Sampler =
-    crate::app::model_preview::common::image::Sampler { address: [BitmapAddressMode::Clamp; 2], filter: BitmapFilterMode::Bilinear };
+    crate::app::model_preview::common::image::Sampler { address: [BitmapAddressMode::Clamp; 2], filter: BitmapFilterMode::Bilinear, mips: [None; 2] };
 
 /// One reflection's block for a frame, as explicit 46 and the resolve read
 /// it.
@@ -538,7 +538,7 @@ impl H4ObjectFlares {
         let (vertex, fragment) = flare_stages();
         let pass = PassRef { vertex: vertex.id(), fragment: Some(fragment.id()), layout: particle_layout().id(), interface: Some(Arc::new(flare_interface())), state: flare_state() };
         let shared = Arc::new(FlarePass { vertex, fragment, pass });
-        let results = MaterialTexture::frame(result, SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Point, anisotropy: 1, border: None });
+        let results = MaterialTexture::frame(result, SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Point, anisotropy: 1, border: None, lod: [None; 2] });
         let mut rows: HashMap<u8, StorageData> = HashMap::new();
         let mut missing = 0;
         for (index, at) in frame.preview.h4.flares.iter().enumerate() {
@@ -822,7 +822,7 @@ mod kit {
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
-    use crate::app::model_preview::next::harness::gl_oracle::gl_pixels;
+    use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
     use crate::app::model_preview::next::games::halo4::shaders::H4Shaders;
     use crate::app::model_preview::next::gpu::{SceneTargets, read_back_rgba8};
     use crate::app::model_preview::next::harness::device;
@@ -998,7 +998,6 @@ mod kit {
         for (model, kind, yaw, variant) in CANDIDATES {
             let shot = shot(model, kind, yaw);
             let options = options(variant);
-            let gl = gl_pixels(&source, &shot, &options);
             let loaded = shot_frame(&source, &shot, &options);
             let frame = &loaded.frame;
             if let Some(name) = variant
@@ -1019,6 +1018,7 @@ mod kit {
                     continue;
                 }
             };
+            let gl = golden_pixels(NAME, &shot, &options, &ours);
             for note in &notes {
                 eprintln!("NOTE {NAME} {model}: {note}");
             }

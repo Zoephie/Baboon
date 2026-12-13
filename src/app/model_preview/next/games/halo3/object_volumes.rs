@@ -49,7 +49,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::app::model_preview::common::features::paths::GEN3_LIGHT_VOLUMES;
-use crate::app::model_preview::common::sprites::GlobalSortLayer;
+use crate::app::model_preview::common::quads::GlobalSortLayer;
 use crate::app::model_preview::common::view::camera_view_frame;
 use crate::app::model_preview::effects::EffectOnsets;
 use crate::app::model_preview::frame::ModelGpuFrame;
@@ -90,7 +90,7 @@ pub(in crate::app::model_preview) fn origin_sort_offset(forward: [f32; 3], origi
 
 /// A volume's quads as the shared quad records: each profile's corners and
 /// colour, under `blend`.
-pub(in crate::app::model_preview) fn volume_records(quads: &[crate::app::model_preview::common::sprites::AntennaQuad], image: &Arc<crate::app::model_preview::common::image::Image>, blend: Gen3Blend) -> Vec<u8> {
+pub(in crate::app::model_preview) fn volume_records(quads: &[crate::app::model_preview::common::quads::AntennaQuad], image: &Arc<crate::app::model_preview::common::image::Image>, blend: Gen3Blend) -> Vec<u8> {
     let mut floats = Vec::with_capacity(quads.len().min(QUADS_PER_SLOT) * 6 * 32);
     for quad in quads.iter().take(QUADS_PER_SLOT) {
         let sprite = QuadSprite { image: Arc::clone(image), look: QuadLook::Widget(blend), corners: quad.corners, colors: [quad.color; 4], flare: None };
@@ -263,6 +263,7 @@ impl Halo3ObjectVolumes {
     }
 
     /// The volumes drawing this bake, and the quads they hold.
+    #[cfg(test)]
     pub fn counts(&self) -> (usize, usize) {
         let state = self.feed.lock();
         (state.records.iter().flatten().count(), state.quads.iter().sum())
@@ -273,7 +274,7 @@ impl Halo3ObjectVolumes {
 mod tests {
     use super::*;
     use crate::app::model_preview::common::image::Image;
-    use crate::app::model_preview::common::sprites::AntennaQuad;
+    use crate::app::model_preview::common::quads::AntennaQuad;
     use crate::app::model_preview::materials::TextureImage;
     use crate::app::model_preview::next::games::halo_ce::sprite_quads::RECORD_FLOATS;
 
@@ -334,7 +335,7 @@ pub(in crate::app::model_preview) mod sprite_gate {
     use crate::app::model_preview::frame::ModelGpuFrame;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
-    use crate::app::model_preview::next::harness::gl_oracle::gl_pixels;
+    use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
     use crate::app::model_preview::next::camera::View;
     use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -510,7 +511,6 @@ pub(in crate::app::model_preview) mod sprite_gate {
             options.scale = Some(scale);
             notes_aim = Some(format!("looking at {focus:?}, {scale} times the fit"));
         }
-        let gl = gl_pixels(source, &shot, &options);
         let loaded = shot_frame(source, &shot, &options);
         let frame = &loaded.frame;
         let mut shaders = Halo3Shaders::new(source);
@@ -544,6 +544,7 @@ pub(in crate::app::model_preview) mod sprite_gate {
             between(gpu, &targets, &view);
         }
         let (ours, stats, _) = draw_visible(gpu, &mut caches, &desc, &built.scene, &visible, &view);
+        let gl = golden_pixels("halo3_object_sprites", &shot, &options, &ours);
         // After the draw: a feed that makes its corners for the view it is
         // drawn from (the strips' and leaves') has none until then.
         let things = (attached.drawn)();
@@ -557,7 +558,7 @@ pub(in crate::app::model_preview) mod sprite_gate {
         let changed = disagreeing(&ours, &off_picture);
         let misses = missed_box(&gl, &ours, background_bytes);
         if let Some(gl_off) = gl_off {
-            match gl_off(source, &shot, &options) {
+            match gl_off(&shot, &options, &off_picture) {
                 Some(gl_without) => notes.extend(split_lines(&gl, &gl_without, &ours, &off_picture, background_bytes)),
                 None => notes.push("no GL picture without the feature: no split".to_owned()),
             }
@@ -650,9 +651,10 @@ pub(in crate::app::model_preview) mod sprite_gate {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
-    /// A case's GL picture without its feature, from the shot and options
-    /// its GL picture was taken with (none: not taken).
-    pub(in crate::app::model_preview) type GlOff = dyn Fn(&TagSource, &Shot, &ShotOptions) -> Option<Vec<u8>>;
+    /// A case's golden without its feature, from the shot and options its
+    /// golden was taken with and our picture without the feature (which
+    /// blessing records); none: not taken.
+    pub(in crate::app::model_preview) type GlOff = dyn Fn(&Shot, &ShotOptions, &[u8]) -> Option<Vec<u8>>;
 
     /// Where ours misses the GL picture, told apart by the pixels the GL's
     /// feature changes (F7-DIST, after F6-RELV's Reach `miss_split`): the GL
@@ -972,12 +974,15 @@ pub(in crate::app::model_preview) mod sprite_gate {
 /// The constructor's volume is the `running` effect's `light` event, which
 /// waits out a delay of 10..40 s and then runs 3..5 s (the beam's `scan`
 /// event: the same delay, 1..3 s; the effect runs its events in parallel).
-/// The game rolls the bounds (`effect_compute_event_runtime_data`); the
-/// preview takes their middles to hold still (`EventTime::of`), so the
-/// volume shows from 25 to 29 s of each 29 s cycle and at no time before:
-/// the still at 0 s drew nothing in the game's rule, in the GL preview or
-/// here (switch failures 5). The case is a still at 26 s, inside both
-/// events.
+/// The game rolls each event's delay and duration from the effect's seed
+/// (`effect_start_event`, MCC halo3.dll 0x1803063E0; FX-AUDIT batch 3,
+/// `effects::rolls`), so the two events no longer share the bounds'
+/// middles. With the preview's seed for this effect the volume runs from
+/// about 18.5 to 22.5 s and the beam from 29.5 to 31.5 s (a GL `shot`
+/// sweep in half-second steps, H3-GATES); the old still at 26 s, inside
+/// both middles (25 to 29 s), now falls between them and drew nothing in
+/// either renderer. The case is a still at 20.5 s, the middle of the
+/// volume's run.
 ///
 /// The Master Chief's flashlight covered under 2% of the fitted picture
 /// (the off control matched 98.06%), so both pictures look at the volumes
@@ -1051,7 +1056,7 @@ mod gate {
                     kind: "creature",
                     keep: &["gen3.light_volumes"],
                     force: volume_scales,
-                    time: 26.0,
+                    time: 20.5,
                     yaw: 0.6,
                     aim: None,
                 },

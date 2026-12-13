@@ -26,8 +26,10 @@ use blam_sim::structures::structure_runtime_decals_halo1::Halo1DecalMesh;
 use super::level_view::CeLevelView;
 use super::materials::{image_texture, put_register, solid};
 use super::structure::{CeLinkedPass, CeStructureBuilder, put_view};
-use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage};
-use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey, DepthBiasKey};
+use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, DepthBiasKey};
+#[cfg(test)]
+use crate::app::model_preview::next::gpu::pipeline::CullKey;
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId};
 use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
 use crate::app::model_preview::next::scene::material::MaterialTexture;
@@ -181,14 +183,6 @@ pub struct CeDecalMaterial {
 }
 
 impl CeDecalMaterial {
-    pub fn register(&self, cache: &mut ShaderCache) {
-        cache.register(self.linked.vertex.clone());
-        cache.register(self.linked.pixel.clone());
-    }
-
-    pub fn entry(&self) -> EntryName {
-        self.entry
-    }
 
     fn block_for(&self, draw: &DrawContext<'_>) -> Vec<u8> {
         let mut bytes = self.block.clone();
@@ -233,7 +227,7 @@ impl CeStructureBuilder {
     pub fn decal(&mut self, mesh: &Halo1DecalMesh) -> Result<CeDecalMaterial, String> {
         let linked = self.shaders.pass(DECAL_VERTEX, DECAL_PIXEL)?;
         let image = mesh.map.as_ref().and_then(|map| self.image(&map.path, SamplerKind::Texture2D, mesh.bitmap_index));
-        let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Trilinear, anisotropy: 1, border: None };
+        let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Trilinear, anisotropy: 1, border: None, lod: [None; 2] };
         let texture = match &image {
             Some(image) => MaterialTexture { sampler, ..image_texture(image) },
             None => solid(InterfaceTextureKind::D2, None),

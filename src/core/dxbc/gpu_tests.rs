@@ -1,7 +1,7 @@
 //! The translated WGSL drawn by wgpu and compared with the reference
 //! interpreter and the engine formulas (research 6 section 5, ported from
-//! the prototype's `run` and the study's interp.py / formulas.py). Only with
-//! `wgpu-preview`; skipped, with a line, when no adapter answers.
+//! the prototype's `run` and the study's interp.py / formulas.py). Skipped,
+//! with a line, when no adapter answers.
 //!
 //! Each pixel shader draws one 32×32 `Rgba32Float` quad whose varyings are
 //! affine in the quad's (u, v), from 8×8 RGBA8 textures sampled clamp to

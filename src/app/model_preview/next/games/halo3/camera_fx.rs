@@ -224,11 +224,15 @@ impl ColorGrading {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SsaoConsole {
     /// `-1`: the tag decides.
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     Tag,
     /// `0`, the game's starting value.
     #[default]
     Off,
     /// `1`.
+    #[allow(dead_code)]
     On,
 }
 
@@ -714,6 +718,7 @@ impl CameraFxValues {
 
 /// The CPU twin of the threshold (`downsample_4x4_block_bloom`): `C`'s
 /// luminance `I`, and `C × max(I·inherent, I − T)/I`.
+#[cfg(test)]
 pub fn bloom_threshold(color: [f32; 3], threshold: f32, inherent: f32) -> [f32; 3] {
     let i = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2];
     if i <= 0.0 {
@@ -725,6 +730,7 @@ pub fn bloom_threshold(color: [f32; 3], threshold: f32, inherent: f32) -> [f32; 
 
 /// The CPU twin of the composite (`final_composite_base`): `c = min(LDR +
 /// bloom, 1)`, `1.5c − 0.5c³`, × 15/16. Linear in and out.
+#[cfg(test)]
 pub fn composite(ldr: [f32; 3], bloom: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|i| {
         let c = (ldr[i].clamp(0.0, 1.0) + bloom[i]).min(1.0);
@@ -735,6 +741,7 @@ pub fn composite(ldr: [f32; 3], bloom: [f32; 3]) -> [f32; 3] {
 /// The composite's screen colouring on the CPU, the shader's twin
 /// (`default_ps`): the added colour `blend` (LDR plus bloom) through the
 /// hue and saturation matrix and the contrast, before the tone curve.
+#[cfg(test)]
 pub fn screen_colour(screen: &ScreenFx, blend: [f32; 3]) -> [f32; 3] {
     let m = screen.hue_saturation;
     let row = [blend[0], blend[1], blend[2], 1.0];
@@ -757,6 +764,9 @@ pub const BLUR_WEIGHTS: [f32; 11] = [1.0, 10.0, 45.0, 120.0, 210.0, 252.0, 210.0
 /// One post stage's fragment shader.
 #[derive(Debug, Clone)]
 pub struct PostShader {
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub name: &'static str,
     pub stage: ShaderStage,
     /// The values the shader reads from its constants block
@@ -1107,6 +1117,12 @@ pub const EXPOSURE_WEIGHTS: [u8; 180] = [
 /// the weighted mean of `i)`, mixed by `sensitivity`
 /// (`ps_postprocess_scale.x` = `m_auto_exposure_sensitivity`): the value
 /// written to red, which the meter reads back ([`ExposureMeter`]).
+///
+/// The scene's targets hold the picture bottom row first (the renderer's
+/// y = −y), so the mini's row 0 is the screen's bottom, where D3D's
+/// texture coordinate 0 (the weight bitmap's row 0) is the top: the
+/// weights are read at `1 − v`, so the bitmap's heavy lower rows weight the
+/// lower screen, as in the game (CAVE-SUN).
 pub fn exposure_stage(sensitivity: f32) -> PostShader {
     // The mini level's texels and the pixels each takes in its target.
     let (count, mini_block) = if bloom_levels_own_size() {
@@ -1149,7 +1165,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     for (var x = -3; x <= 3; x += 2) {{
         for (var y = -7; y <= 7; y += 2) {{
             let uv = vec2<f32>(0.5) + vec2<f32>(f32(x), f32(y)) / n;
-            let weight = weight_at(uv);
+            // The bitmap's rows run top down, the mini's bottom up.
+            let weight = weight_at(vec2<f32>(uv.x, 1.0 - uv.y));
             let intensity = level0(uv * n, {mini_block}).a;
             average += weight * vec3<f32>(log2(0.00001 + intensity), intensity, 1.0);
         }}
@@ -1167,6 +1184,11 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
 
 /// `MAX_EXPOSURE_BUFFER`: the targets the adaptation remembers.
 const EXPOSURE_HISTORY: usize = 60;
+
+/// MCC Reach's `MAX_EXPOSURE_BUFFER`: 120 (Reach Sapien
+/// `calculate_new_value` `sub_140B30760` wraps at 120; the X360 build's is
+/// 60).
+pub const REACH_EXPOSURE_HISTORY: usize = 120;
 
 /// `c_exposure::m_render_target_queue`'s length: the exposure surface the
 /// meter reads is the one drawn three frames before (a measurement a frame
@@ -1203,16 +1225,34 @@ pub struct ExposureMeter {
     pub prev: f32,
     /// `m_exposure`, stops.
     pub exposure: f32,
-    history: [f32; EXPOSURE_HISTORY],
+    history: [f32; REACH_EXPOSURE_HISTORY],
+    /// The entries the history wraps at: [`EXPOSURE_HISTORY`], or
+    /// [`REACH_EXPOSURE_HISTORY`] ([`Self::reach`]).
+    capacity: usize,
     index: usize,
     /// Measurements drawn and not yet read, oldest first.
     queue: std::collections::VecDeque<f32>,
+    /// Before a view is first shown ([`Self::snap`]): measurements still to
+    /// come of frames drawn before the last snap.
+    snap_wait: usize,
+    /// Snaps taken; the view's first frame is shown once one moved less than
+    /// a hundredth of a stop, or after [`MAX_SNAPS`].
+    snaps: u8,
+    /// Whether the snapping has converged ([`Self::snap`]).
+    pub settled: bool,
 }
+
+/// The snaps [`ExposureMeter::snap`] takes at most before the view shows.
+const MAX_SNAPS: u8 = 8;
+
+/// Frames a snap waits out: read-backs of frames drawn before it may still
+/// be in flight (`exposure::ExposureReadback` keeps up to four).
+const SNAP_WAIT: usize = 4;
 
 impl Default for ExposureMeter {
     /// `initialize_for_new_map`'s 0 stops, an empty history and queue.
     fn default() -> Self {
-        Self { prev: 0.0, exposure: 0.0, history: [0.0; EXPOSURE_HISTORY], index: 0, queue: std::collections::VecDeque::new() }
+        Self { prev: 0.0, exposure: 0.0, history: [0.0; REACH_EXPOSURE_HISTORY], capacity: EXPOSURE_HISTORY, index: 0, queue: std::collections::VecDeque::new(), snap_wait: 0, snaps: 0, settled: false }
     }
 }
 
@@ -1229,6 +1269,14 @@ pub fn exposure_target(exposure: &Exposure, prev: f32, measured: Option<f32>) ->
 }
 
 impl ExposureMeter {
+    /// MCC Reach's meter (`sub_140B30760`): the same rule over a 120-entry
+    /// history. Its blend speed divides by `ticks / 30` and its search counts
+    /// game ticks; Reach runs 30 (its postprocess clamps the delay to 1/30),
+    /// so both are Halo 3's here.
+    pub fn reach() -> Self {
+        Self { capacity: REACH_EXPOSURE_HISTORY, ..Self::default() }
+    }
+
     /// The exposure surface just drawn (`update_sampled_exposure`): queued
     /// until [`EXPOSURE_QUEUE`] are in flight.
     pub fn sampled(&mut self, measured: f32) {
@@ -1246,9 +1294,10 @@ impl ExposureMeter {
         let target = exposure_target(exposure, self.prev, measured);
         self.prev = self.exposure;
         self.history[self.index] = target;
-        self.index = (self.index + 1) % EXPOSURE_HISTORY;
-        let search = ((exposure.delay * EXPOSURE_TICK_RATE) as usize).clamp(1, EXPOSURE_HISTORY);
-        let recent = (0..search).map(|k| self.history[(self.index + EXPOSURE_HISTORY - 1 - k) % EXPOSURE_HISTORY]);
+        let capacity = self.capacity;
+        self.index = (self.index + 1) % capacity;
+        let search = ((exposure.delay * EXPOSURE_TICK_RATE) as usize).clamp(1, capacity);
+        let recent = (0..search).map(|k| self.history[(self.index + capacity - 1 - k) % capacity]);
         let (least, most) = recent.fold((f32::MAX, f32::MIN), |(lo, hi), t| (lo.min(t), hi.max(t)));
         let e = self.exposure;
         if (e < target && e < least) || (e > target && e > most) {
@@ -1271,12 +1320,43 @@ impl ExposureMeter {
         }
     }
 
+    /// A view not yet shown (FIRST-FRAME: a still camera's first shown
+    /// frame holds the converged exposure, not a ramp up from 0): what
+    /// [`Self::settle`] does for a still, over live read-backs. Each
+    /// measurement of a frame drawn at the meter's exposure `e` sets `e` to
+    /// its target (`e + brightness − measured`, clamped), the fixed point
+    /// `calculate_new_value` converges to, then waits out the frames still
+    /// in flight; it has settled once a snap moves under a hundredth of a
+    /// stop, or after [`MAX_SNAPS`]. The history is filled with it, so the
+    /// game's adaptation continues from there once the view shows.
+    pub fn snap(&mut self, exposure: &Exposure, measured: &[f32]) {
+        for &m in measured {
+            if self.settled {
+                break;
+            }
+            if self.snap_wait > 0 {
+                self.snap_wait -= 1;
+                continue;
+            }
+            let target = exposure_target(exposure, self.exposure, Some(m));
+            let moved = (target - self.exposure).abs();
+            self.exposure = target;
+            self.prev = target;
+            self.history = [target; REACH_EXPOSURE_HISTORY];
+            self.queue.clear();
+            self.snaps += 1;
+            self.snap_wait = SNAP_WAIT;
+            self.settled = moved < 0.01 || self.snaps >= MAX_SNAPS;
+        }
+    }
+
     /// The exposure a still view settles at: from the meter's exposure,
     /// `measure(e)` the exposure surface of the view drawn at `e`; the
     /// target recomputed from each measurement until it moves less than a
     /// hundredth of a stop (at most eight draws). The meter is left there,
     /// its history and queue filled with it, so a live view continues from
     /// the settled exposure.
+    #[cfg(test)]
     pub fn settle(&mut self, exposure: &Exposure, mut measure: impl FnMut(f32) -> Option<f32>) -> f32 {
         let mut e = self.exposure;
         for _ in 0..8 {
@@ -1290,18 +1370,20 @@ impl ExposureMeter {
         }
         self.prev = e;
         self.exposure = e;
-        self.history = [e; EXPOSURE_HISTORY];
+        self.history = [e; REACH_EXPOSURE_HISTORY];
         self.queue.clear();
         e
     }
 }
 
-impl PostChain {
-    fn new(values: &CameraFxValues) -> Self {
-        let threshold = post_stage(
-            "halo3 bloom threshold",
-            &format!(
-                r#"{block}
+/// The bloom threshold (48 `downsample_4x4_block_bloom`) without its
+/// constants: Halo 3's, or with `odst` ODST's compiled shader's decode of
+/// the four taps' sum ([`ODST_THRESHOLD_DECODE`]).
+pub fn threshold_stage(odst: bool) -> PostShader {
+    post_stage(
+        "halo3 bloom threshold",
+        &format!(
+            r#"{block}
 // One pixel as the game's threshold reads it: `accum_HDR` ("dark", MCC
 // R8G8B8A8_UNORM_SRGB) holds E·L/128, so × DARK_COLOR_MULTIPLIER (2^7) each
 // channel is 0..128, and the UNORM write turns a NaN into 0 and an
@@ -1313,7 +1395,7 @@ fn dark_channel(x: f32) -> f32 {{
     }}
     return clamp(x, 0.0, {dark_max});
 }}
-fn dark(p: vec2<i32>) -> vec3<f32> {{
+{odst_fn}fn dark(p: vec2<i32>) -> vec3<f32> {{
     let v = load0(p).rgb;
     return vec3<f32>(dark_channel(v.x), dark_channel(v.y), dark_channel(v.z));
 }}
@@ -1328,7 +1410,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
             c += dark(base + vec2<i32>(x, y));
         }}
     }}
-    c = c / 16.0;
+    c = c / 16.0;{decode}
     let i = dot(c, vec3<f32>(0.299, 0.587, 0.114));
     // Black: no bloom, and the alpha is still the intensity (the kit's
     // shader returns `float4(bloom_color, intensity)` always, its 1e-8
@@ -1342,14 +1424,73 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     return vec4<f32>(c * luma / i, i);
 }}
 "#,
-                dark_max = lit(2f32.powf(HDR_TARGET_STOPS)),
-                block = constants_block(1, 1),
-                // The texel: the target's own pixel (`aux_small`), else the
-                // pixel's 4×4 block in a full-size target.
-                base = if bloom_levels_own_size() { "vec2<i32>(frag.xy) * vec2<i32>(4)" } else { "(vec2<i32>(frag.xy) / vec2<i32>(4)) * vec2<i32>(4)" },
-            ),
-        )
-        .with_constants(vec![[values.bloom_threshold(), values.bloom_inherent, 0.0, 0.0]]);
+            dark_max = lit(2f32.powf(HDR_TARGET_STOPS)),
+            block = constants_block(1, 1),
+            odst_fn = if odst { ODST_THRESHOLD_DECODE } else { "" },
+            decode = if odst { ODST_THRESHOLD_APPLY } else { "" },
+            // The texel: the target's own pixel (`aux_small`), else the
+            // pixel's 4×4 block in a full-size target.
+            base = if bloom_levels_own_size() { "vec2<i32>(frag.xy) * vec2<i32>(4)" } else { "(vec2<i32>(frag.xy) / vec2<i32>(4)) * vec2<i32>(4)" },
+        ),
+    )
+}
+
+/// ODST's threshold, from its compiled shader (MCC kit
+/// `rasterizer\shaders\downsample_4x4_block_bloom.pixel_shader`, both SM5
+/// blobs): the four bilinear taps' sum `S` (each the dark target's stored
+/// `[0, 1]`, so `S = 4 · mean`), per channel through a piecewise-linear map
+/// `f` (slopes 1023/1020 · 1, ½, ¼, ⅛ split at 256, 512 and 1024 / 1023,
+/// offsets 32, 64, 128 / 255), squared, × `DARK_COLOR_MULTIPLIER`, with no
+/// ¼; then Halo 3's intensity and curve. Halo 3's compiled shader (and the
+/// ODST kit's HLSL, which squares each tap instead) differ; Halo 3's takes
+/// `S · DARK_COLOR_MULTIPLIER / 4`. The dark target holds `E·L/128` in both
+/// (ODST's compiled `transparent` writes `color / DARK_COLOR_MULTIPLIER`,
+/// no gamma).
+const ODST_THRESHOLD_DECODE: &str = r#"fn odst_decode(s: f32) -> f32 {
+    var f = 0.12536764 * s + 0.5019608;
+    if (s < 1.0009775) {
+        f = 0.25073528 * s + 0.2509804;
+    }
+    if (s < 0.50048876) {
+        f = 0.50147057 * s + 0.1254902;
+    }
+    if (s < 0.25024438) {
+        f = 1.0029411 * s;
+    }
+    return f * f;
+}
+"#;
+
+/// Where [`threshold_stage`] applies ODST's decode: `c` (the 4×4 mean ×
+/// 128) back to the taps' stored sum `4·c/128`, decoded, × 128.
+const ODST_THRESHOLD_APPLY: &str = r#"
+    let sum = c * (4.0 / 128.0) + vec3<f32>(1e-8);
+    c = vec3<f32>(odst_decode(sum.x), odst_decode(sum.y), odst_decode(sum.z)) * 128.0;"#;
+
+/// ODST's threshold with `halo3`'s constants (the same threshold and
+/// inherent share): what `odst::frame::odst_frame` draws in Halo 3's place.
+pub fn odst_threshold(halo3: &PostShader) -> PostShader {
+    PostShader { constants: halo3.constants.clone(), ..threshold_stage(true) }
+}
+
+/// The CPU twin of ODST's per-channel decode ([`ODST_THRESHOLD_DECODE`]).
+#[cfg(test)]
+pub fn odst_threshold_decode(s: f32) -> f32 {
+    let f = if s < 0.250_244_38 {
+        1.002_941_1 * s
+    } else if s < 0.500_488_76 {
+        0.501_470_57 * s + 0.125_490_2
+    } else if s < 1.000_977_5 {
+        0.250_735_28 * s + 0.250_980_4
+    } else {
+        0.125_367_64 * s + 0.501_960_8
+    };
+    f * f
+}
+
+impl PostChain {
+    fn new(values: &CameraFxValues) -> Self {
+        let threshold = threshold_stage(false).with_constants(vec![[values.bloom_threshold(), values.bloom_inherent, 0.0, 0.0]]);
         let bloom = BloomChain::new(values);
         let exposure = exposure_stage(values.exposure_sensitivity);
         let shafts = values.view.as_ref().filter(|_| values.runs_lightshafts()).map(|v| LightshaftChain::new(&v.lightshafts));
@@ -1744,6 +1885,7 @@ pub fn grading_lut(grading: &ColorGrading) -> Vec<[u8; 3]> {
 /// The CPU twin of the composite's LUT read: the 16³ texture filtered
 /// trilinearly at `c·15/16 + 1/32` (`final_composite_base`), so lattice
 /// coordinate `c·15`.
+#[cfg(test)]
 pub fn grade(lut: &[[u8; 3]], c: [f32; 3]) -> [f32; 3] {
     let t = c.map(|v| v.clamp(0.0, 1.0) * 15.0);
     let i0 = t.map(|v| (v.floor() as usize).min(15));
@@ -1826,6 +1968,7 @@ impl LightshaftConstants {
 
 /// The CPU twin of `lightshafts.hlsl` at texture position `uv` with colour
 /// `color` and depth-buffer value `depth`.
+#[cfg(test)]
 pub fn lightshaft_mask(c: &LightshaftConstants, color: [f32; 3], depth: f32, uv: [f32; 2]) -> [f32; 3] {
     let offs = [uv[0] - c.sun_pos[0], uv[1] - c.sun_pos[1]];
     let inner = [offs[0] * c.inner_size[0], offs[1] * c.inner_size[1]];
@@ -2233,6 +2376,90 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
     }
 }
 
+/// Tests (CAVE-SUN): an exposure surface stage's fragment `fs` run over a
+/// `size` mini level whose alpha is `alpha(row)` in the target's storage
+/// rows (row 0 the screen's bottom, the renderer's y = −y), with
+/// `constants` bound after the input where the stage takes them; the
+/// surface's red.
+#[cfg(test)]
+pub(crate) fn meter_mini(gpu: &crate::app::model_preview::next::gpu::Gpu, fs: &str, constants: Option<&[[f32; 4]]>, size: [u32; 2], alpha: impl Fn(u32) -> f32) -> f32 {
+    use crate::app::model_preview::next::gpu::readback::read_back;
+    use wgpu::util::DeviceExt;
+    let source = format!(
+        "{fs}\n@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {{\n    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));\n    return vec4<f32>(p * 2.0 - 1.0, 0.5, 1.0);\n}}\n"
+    );
+    let [w, h] = size;
+    let texture = |format, usage, width: u32, height: u32| {
+        gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("meter test"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        })
+    };
+    let input = texture(wgpu::TextureFormat::Rgba32Float, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, w, h);
+    let bytes: Vec<u8> = (0..h).flat_map(|row| [0.0f32, 0.0, 0.0, alpha(row)].repeat(w as usize)).flat_map(f32::to_le_bytes).collect();
+    gpu.queue.write_texture(
+        input.as_image_copy(),
+        &bytes,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 16), rows_per_image: None },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+    );
+    let output = texture(wgpu::TextureFormat::Rgba32Float, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, 1, 1);
+    let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("meter"), source: wgpu::ShaderSource::Wgsl(source.into()) });
+    let pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("meter"),
+        layout: None,
+        vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba32Float, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let input_view = input.create_view(&wgpu::TextureViewDescriptor::default());
+    let block: Vec<u8> = constants.unwrap_or(&[]).iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+    let buffer = constants.map(|_| gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("meter constants"), contents: &block, usage: wgpu::BufferUsages::UNIFORM }));
+    let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&input_view) }];
+    if let Some(buffer) = &buffer {
+        entries.push(wgpu::BindGroupEntry { binding: 1, resource: buffer.as_entire_binding() });
+    }
+    let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("meter"), layout: &pipeline.get_bind_group_layout(0), entries: &entries });
+    let output_view = output.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("meter") });
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("meter"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &output_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
+    gpu.queue.submit([encoder.finish()]);
+    let out = read_back(gpu, &output, wgpu::TextureAspect::All, 0, 0);
+    f32::from_le_bytes(out[0..4].try_into().expect("a texel"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2351,10 +2578,15 @@ mod tests {
             let at = (w as usize + block * 4 + 1) * 4;
             texels[at..at + 3].fill(v);
         }
-        let texture = |format, usage| {
+        // The output: the quarter-size level (`aux_small`, one texel a block)
+        // where the levels take their own size, else full size with each
+        // block's first pixel its texel.
+        let own_size = bloom_levels_own_size();
+        let (out_w, out_h, stride) = if own_size { (w / 4, h / 4, 1) } else { (w, h, 4) };
+        let texture = |format, usage, width: u32, height: u32| {
             gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("threshold test"),
-                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -2363,7 +2595,7 @@ mod tests {
                 view_formats: &[],
             })
         };
-        let input = texture(wgpu::TextureFormat::Rgba16Float, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        let input = texture(wgpu::TextureFormat::Rgba16Float, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, w, h);
         let bytes: Vec<u8> = texels.iter().flat_map(|t| t.to_le_bytes()).collect();
         gpu.queue.write_texture(
             input.as_image_copy(),
@@ -2371,7 +2603,7 @@ mod tests {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: None },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
-        let output = texture(wgpu::TextureFormat::Rgba32Float, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        let output = texture(wgpu::TextureFormat::Rgba32Float, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, out_w, out_h);
         let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("threshold"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("threshold"),
@@ -2435,7 +2667,7 @@ mod tests {
             (bloom_threshold([c; 3], values.bloom_threshold(), values.bloom_inherent)[0], c)
         };
         for (block, (name, read_as)) in [("inf", 128.0), ("NaN", 0.0), ("200", 128.0), ("100 (control)", 100.0)].into_iter().enumerate() {
-            let got = texel(block * 4);
+            let got = texel(block * stride);
             let (bloom, intensity) = expect(read_as);
             println!("{name}: {got:?}, expected bloom {bloom} intensity {intensity}");
             assert!(got.iter().all(|v| v.is_finite()), "{name}: the block stays finite: {got:?}");
@@ -2885,6 +3117,32 @@ mod tests {
             meter.update(&auto);
         }
         assert!((meter.exposure - 1.0).abs() < 0.05, "converges to brightness − (surface − e) = 1 ({})", meter.exposure);
+    }
+
+    /// CAVE-SUN: the exposure surface weights the lower screen as the game
+    /// does. The bitmap's heavy rows (5–8 of 10) are the lower screen in
+    /// D3D (texture coordinate 0 the top), and the scene's targets hold the
+    /// bottom row first, so a mini bright in its bottom half meters
+    /// brighter than one bright in its top half. Read the other way (the
+    /// weights at `v`), the order flipped. The control: the bitmap's lower
+    /// rows outweigh its upper rows, the direction the game takes.
+    #[test]
+    fn the_exposure_surface_weights_the_lower_screen() {
+        let lower: u32 = EXPOSURE_WEIGHTS[90..].iter().map(|&w| u32::from(w)).sum();
+        let upper: u32 = EXPOSURE_WEIGHTS[..90].iter().map(|&w| u32::from(w)).sum();
+        assert!(lower > upper, "control: the bitmap's lower rows weigh more ({lower} against {upper})");
+        if !bloom_levels_own_size() {
+            return;
+        }
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("the_exposure_surface_weights_the_lower_screen") else { return };
+        let stage = exposure_stage(0.4);
+        let StageSource::Wgsl(fs) = &stage.stage.source else { panic!("wgsl") };
+        let constants = stage.constants.clone().expect("the sensitivity");
+        let size = [18, 10];
+        let bottom = meter_mini(gpu, fs, Some(&constants), size, |row| if row < 5 { 1.0 } else { 0.01 });
+        let top = meter_mini(gpu, fs, Some(&constants), size, |row| if row >= 5 { 1.0 } else { 0.01 });
+        println!("bottom bright {bottom}, top bright {top}");
+        assert!(bottom > top + 0.1, "the lower screen weighs more: bottom-bright {bottom} against top-bright {top}");
     }
 
     /// The exposure surface's weights are the kit's

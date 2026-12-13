@@ -8,9 +8,9 @@
 //! | 3 | clear depth, albedo, normal | [`h4_level_frame`]'s first stage |
 //! | 5 | single-pass lighting: decorators, imposters (packed RGBk into albedo) | [`H4Slot::Decorators`] |
 //! | 6 | albedo: structure, objects, sky pass 0, decals | `albedo` ([`ALBEDO`]) into albedo + normal, laying depth; decals at [`H4Slot::Albedo`] |
-//! | 9 | shadow mask | cleared to (0, 1, 1, 1): MCC's clear when nothing wrote it (ARGB 0xFF00FFFF, M 0x1408B8210); casters at [`H4Slot::ShadowMask`] |
+//! | 9 | shadow mask | cleared to (0, 1, 1, 1): MCC's clear when nothing wrote it (ARGB 0xFF00FFFF, M 0x1408B8210; H2AMP white, [`with_engine_clears`]); casters at [`H4Slot::ShadowMask`] |
 //! | 10 | fog volumes | [`H4Slot::FogVolumes`] |
-//! | 11 | static lighting: objects, structure, sky pass 1 | `static lighting` ([`STATIC_LIGHTING`]), depth read-only, cleared to the lit clear colour |
+//! | 11 | static lighting: objects, structure, sky pass 1 | `static lighting` ([`STATIC_LIGHTING`]), depth read-only, cleared to the lit clear colour ([`default_lit_clear`]) |
 //! | 12 | single-pass composite (explicit 144) | [`H4Slot::SinglePassComposite`] |
 //! | 13 | screen-space lights | [`H4Slot::Lights`] |
 //! | 14 | post-lighting decals, water | [`H4Slot::PostLighting`] |
@@ -73,6 +73,59 @@ pub const FOG_TABLE_SIDE: u32 = 256;
 /// The lit clear (`render_static_lighting`, M 0x1408B8930): ARGB 0x00010408
 /// with no zone-set override.
 pub const DEFAULT_LIT_CLEAR: [f64; 4] = [1.0 / 255.0, 4.0 / 255.0, 8.0 / 255.0, 0.0];
+
+/// Halo 2 Anniversary multiplayer's lit clear: ARGB 0x002080FF, (32, 128,
+/// 255)/255 (`render_static_lighting`, H2AMP MCC Sapien 0x140C71050 and
+/// halo2a_tag_test 0x1408B5770; the zone-set rule around it is Halo 4's).
+pub const HALO2AMP_LIT_CLEAR: [f64; 4] = [32.0 / 255.0, 128.0 / 255.0, 1.0, 0.0];
+
+/// The shadow mask's clear when nothing wrote it: Halo 4's ARGB 0xFF00FFFF
+/// (M 0x1408B8210).
+pub const SHADOW_MASK_CLEAR: [f64; 4] = [0.0, 1.0, 1.0, 1.0];
+
+/// Halo 2 Anniversary multiplayer's: ARGB 0xFFFFFFFF
+/// (`render_fullscreen_shadow_buffer`, H2AMP MCC Sapien 0x140C70950 and
+/// halo2a_tag_test 0x1408B5070). The shaders read `r` only outside the
+/// floating-shadow cascade (`apply_shadow_mask_to_vmf`, identical in both
+/// kits' `vmf.fxh`).
+pub const HALO2AMP_SHADOW_MASK_CLEAR: [f64; 4] = [1.0; 4];
+
+/// The game's default lit clear: Halo 4's or H2AMP's.
+pub fn default_lit_clear(game: crate::core::game::GameId) -> [f64; 4] {
+    match game {
+        crate::core::game::GameId::Halo2Amp => HALO2AMP_LIT_CLEAR,
+        _ => DEFAULT_LIT_CLEAR,
+    }
+}
+
+/// `render_static_lighting`'s zone-set rule (H2AMP MCC Sapien 0x140C71050,
+/// Halo 4's the same): the current zone set's `override sky clear color`
+/// (bit 4) clears to its `sky clear color` taken through
+/// `gamma_to_linear` (Sapien 0x1404F8880: each channel saturated, then
+/// `pow(x, 2.2)`), alpha 0; otherwise the default, or black on map ids
+/// 12000 and 12100. Bit 3 `disable sky clearing` skips the clear in the
+/// game; the frame here always clears (no H2AMP zone set sets it).
+pub fn zone_set_lit_clear(default: [f64; 4], override_sky: Option<[f32; 3]>, map_id: i32) -> [f64; 4] {
+    match override_sky {
+        Some(c) => {
+            let linear = |x: f32| f64::from(x.clamp(0.0, 1.0)).powf(2.2);
+            [linear(c[0]), linear(c[1]), linear(c[2]), 0.0]
+        }
+        None if map_id == 12000 || map_id == 12100 => [0.0; 4],
+        None => default,
+    }
+}
+
+/// `frame` with `game`'s shadow-mask clear (the table is Halo 4's).
+pub fn with_engine_clears(mut frame: FrameDesc, game: crate::core::game::GameId) -> FrameDesc {
+    if game == crate::core::game::GameId::Halo2Amp
+        && let Some(stage) = frame.stages.iter_mut().find(|s| s.name == "shadow mask")
+        && let Some(clear) = stage.clear.as_mut()
+    {
+        clear.color = Some(HALO2AMP_SHADOW_MASK_CLEAR);
+    }
+    frame
+}
 
 /// The frame's own targets, in [`TargetRef::Frame`] order.
 pub fn frame_targets() -> Vec<TargetDesc> {
@@ -143,7 +196,7 @@ pub fn h4_level_frame(screen: u32, lit_clear: [f64; 4], mut layers: Vec<(H4Slot,
         name: "shadow mask",
         kind: StageKind::Clear,
         targets: TargetSet { color: vec![SHADOW_MASK_TARGET], depth: None, inputs: Vec::new() },
-        clear: Some(ClearValues { color: Some([0.0, 1.0, 1.0, 1.0]), depth: None, stencil: None }),
+        clear: Some(ClearValues { color: Some(SHADOW_MASK_CLEAR), depth: None, stencil: None }),
         ..StageDesc::default()
     });
     stages.extend(take(H4Slot::ShadowMask));
@@ -234,8 +287,8 @@ pub fn cluster_entry(lightmapped: bool, per_vertex_part: bool) -> Halo4Entry {
 /// materials (`srf_blinn_detail_vertalpha`: z11_valhalla's waterfall) fade
 /// their edges by it.
 pub fn vertex_alpha(vertex: &blam_sim::geometry::geometry_definitions::LevelVertex) -> f32 {
-    if vertex_alpha_control::opaque() {
-        return 1.0;
+    if let Some(w) = vertex_alpha_control::forced() {
+        return w;
     }
     vertex.color.i.clamp(0.0, 1.0)
 }
@@ -246,28 +299,37 @@ pub fn vertex_alpha(vertex: &blam_sim::geometry::geometry_definitions::LevelVert
 pub mod vertex_alpha_control {
     #[cfg(test)]
     thread_local! {
-        static OPAQUE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static FORCED: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
     }
 
-    /// Whether this thread's level vertices take w 1.
-    pub fn opaque() -> bool {
+    /// The w this thread's level vertices are forced to, if any (a test's
+    /// control).
+    pub fn forced() -> Option<f32> {
         #[cfg(test)]
-        return OPAQUE.with(std::cell::Cell::get);
+        return FORCED.with(std::cell::Cell::get);
         #[cfg(not(test))]
-        false
+        None
     }
 
     /// Build (`true`) or stop building (`false`) this thread's level
     /// vertices with w 1.
     #[cfg(test)]
     pub fn set_opaque(opaque: bool) {
-        OPAQUE.with(|cell| cell.set(opaque));
+        set_forced(opaque.then_some(1.0));
+    }
+
+    /// Build this thread's level vertices with w `w` (`None`: their own).
+    #[cfg(test)]
+    pub fn set_forced(w: Option<f32>) {
+        FORCED.with(|cell| cell.set(w));
     }
 }
 
 /// `mesh`'s vertices as [`h4_level_layout`](super::materials::h4_level_layout)
 /// records: position with the vertex alpha in w ([`vertex_alpha`]), normal
-/// with w 1, the texcoord, the second UV zero, the tangent with the
+/// with w 1, the texcoord, the second UV (the raw `texcoord1`, at
+/// `TEXCOORD5`: materials read it as `texcoord.zw`; zero under the
+/// test control `object_frame::second_uv_control`), the tangent with the
 /// handedness in w, and the lightmap UV (`uvs` when an instance has its own,
 /// `per_instance_lightmap_texcoords[i]`, else the mesh's).
 pub fn level_vertices(mesh: &LevelMesh, uvs: Option<&[blam_tags::math::RealPoint2d]>) -> Vec<u8> {
@@ -277,6 +339,7 @@ pub fn level_vertices(mesh: &LevelMesh, uvs: Option<&[blam_tags::math::RealPoint
         let tangent = [v.tangent.i, v.tangent.j, v.tangent.k];
         let binormal = [v.binormal.i, v.binormal.j, v.binormal.k];
         let lightmap = uvs.and_then(|uvs| uvs.get(index)).map_or([v.lightmap_texcoord.x, v.lightmap_texcoord.y], |uv| [uv.x, uv.y]);
+        let second = if super::object_frame::second_uv_control::zero() { [0.0; 2] } else { [v.texcoord1.x, v.texcoord1.y] };
         let values = [
             v.position.x,
             v.position.y,
@@ -288,8 +351,8 @@ pub fn level_vertices(mesh: &LevelMesh, uvs: Option<&[blam_tags::math::RealPoint
             1.0,
             v.texcoord.x,
             v.texcoord.y,
-            0.0,
-            0.0,
+            second[0],
+            second[1],
             tangent[0],
             tangent[1],
             tangent[2],
@@ -408,6 +471,11 @@ impl H4Exposure {
         self.fog_hidden.store(hidden, Ordering::Relaxed);
     }
 
+    /// Whether the Fog layer is hidden.
+    pub fn fog_hidden(&self) -> bool {
+        self.fog_hidden.load(Ordering::Relaxed)
+    }
+
     /// The atmosphere the view's transparents draw with: the view's, unless
     /// the Fog layer is hidden (or a test's control turned it off).
     fn drawn_atmosphere(&self) -> Option<H4ViewAtmosphere> {
@@ -418,6 +486,7 @@ impl H4Exposure {
     /// Whether the view's fog is on for its transparents (the player
     /// view's `+384`, which `set_alpha_blend_mode` reads for the blend
     /// constant: `blend_constant_in_view`).
+    #[cfg(test)]
     pub fn atmosphere_on(&self) -> bool {
         self.drawn_atmosphere().is_some()
     }
@@ -511,6 +580,10 @@ impl H4LevelGlobals for H4ExposedGlobals {
             _ => self.inner.texture(name, instance),
         }
     }
+
+    fn object_change_colors(&self, instance: Option<&Instance>) -> Option<([[f32; 3]; 4], u8)> {
+        self.inner.object_change_colors(instance)
+    }
 }
 
 /// One BSP's lightmap as draws bind it: H4-A's constants and its textures by
@@ -571,7 +644,7 @@ impl TextureSource for H4Bitmap {
 
 /// A linear, clamped sampler (`ps_bsp_bilinear_sampler`).
 pub const BILINEAR_CLAMP: SamplerState =
-    SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: crate::app::model_preview::next::gpu::Filter::Bilinear, anisotropy: 1, border: None };
+    SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: crate::app::model_preview::next::gpu::Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] };
 
 /// A level's [`H4LevelGlobals`]: per BSP its lightmap bindings, per scene
 /// instance its lightmap record, the textures every draw shares.
@@ -753,7 +826,7 @@ mod tests {
     /// user's shot 314 (BSP instance 889, texels from 141632) reads sun 0
     /// there (before, `BitmapSource` answered the kind mismatch with white:
     /// sun 1). The control: the same image bound as a cube, still a
-    /// mismatch, is the 1 × 1 white stand-in, reported.
+    /// mismatch, is the 1 × 1 zero stand-in, reported.
     #[test]
     fn valhalla_per_vertex_ao_bitmap_uploads_as_an_array() {
         use crate::app::model_preview::harness::kit::kit_source;
@@ -770,12 +843,33 @@ mod tests {
         assert!((141_632..141_874).all(|i| texel(i) >> 11 == 0), "the shadowed boulder's vertices read sun 0");
         let control = BitmapSource { kind: Interface::Cube, ..bitmap() }.load().expect("the control loads");
         assert!(
-            matches!(control, OwnedTexture::Raw { width: 1, height: 1, ref bytes, .. } if bytes.iter().all(|b| *b == 255)),
-            "the control: a cube binding of a 2D image is the white stand-in"
+            matches!(control, OwnedTexture::Raw { width: 1, height: 1, ref bytes, .. } if bytes.iter().all(|b| *b == 0)),
+            "the control: a cube binding of a 2D image is the zero stand-in"
         );
         assert!(crate::app::model_preview::next::games::halo3::level_frame::kind_mismatches().iter().any(|(p, _, bound)| p == path && bound == "Cube"), "the control's mismatch is reported");
     }
     use crate::app::model_preview::next::stages::desc::TargetFormats;
+
+    /// A level vertex carries its raw second UV (`LevelVertex::texcoord1`) at
+    /// `TEXCOORD5`, offset 40, beside the texcoord at 32. The control: under
+    /// `second_uv_control`, zero there, as before.
+    #[test]
+    fn level_vertices_carry_the_raw_second_uv() {
+        use blam_sim::geometry::geometry_definitions::{LevelMesh, LevelVertex};
+        use blam_tags::math::RealPoint2d;
+        use crate::app::model_preview::next::games::halo4::object_frame::second_uv_control;
+        let vertex = LevelVertex { texcoord: RealPoint2d { x: 0.5, y: 0.25 }, texcoord1: RealPoint2d { x: 3.5, y: -0.75 }, ..LevelVertex::default() };
+        let mesh = LevelMesh { vertices: vec![vertex], ..LevelMesh::default() };
+        let float = |bytes: &[u8], at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let bytes = level_vertices(&mesh, None);
+        assert_eq!(bytes.len(), H4_LEVEL_STRIDE as usize);
+        assert_eq!((float(&bytes, 32), float(&bytes, 36)), (0.5, 0.25), "the texcoord");
+        assert_eq!((float(&bytes, 40), float(&bytes, 44)), (3.5, -0.75), "the raw second UV");
+        second_uv_control::set_zero(true);
+        let control = level_vertices(&mesh, None);
+        second_uv_control::set_zero(false);
+        assert_eq!((float(&control, 40), float(&control, 44)), (0.0, 0.0), "control: the zero second UV");
+    }
 
     fn names(frame: &FrameDesc) -> Vec<&'static str> {
         frame.stages.iter().map(|stage| stage.name).collect()
@@ -808,6 +902,31 @@ mod tests {
         let composite = stage("composite");
         assert_eq!((composite.entry, composite.select.tags), (COMPOSITE, DrawableTags::SCREEN));
         assert_eq!(composite.view.as_ref().and_then(|v| v.visible.as_ref()).map(|v| v.instances.clone()), Some(vec![(7, 1.0)]));
+    }
+
+    /// H2AMP's clears (lit (32, 128, 255)/255, shadow mask white) against
+    /// Halo 4's, the control: its table is unchanged.
+    #[test]
+    fn halo2amp_takes_its_own_clears() {
+        use crate::core::game::GameId;
+        let clear = |frame: &FrameDesc, name: &str| frame.stages.iter().find(|s| s.name == name).and_then(|s| s.clear.and_then(|c| c.color));
+        let h2a = with_engine_clears(h4_level_frame(7, default_lit_clear(GameId::Halo2Amp), Vec::new()), GameId::Halo2Amp);
+        assert_eq!(clear(&h2a, "static lighting"), Some([32.0 / 255.0, 128.0 / 255.0, 1.0, 0.0]));
+        assert_eq!(clear(&h2a, "shadow mask"), Some([1.0; 4]));
+        let h4 = with_engine_clears(h4_level_frame(7, default_lit_clear(GameId::Halo4), Vec::new()), GameId::Halo4);
+        assert_eq!(clear(&h4, "static lighting"), Some(DEFAULT_LIT_CLEAR), "control");
+        assert_eq!(clear(&h4, "shadow mask"), Some([0.0, 1.0, 1.0, 1.0]), "control");
+        assert_eq!(names(&h2a), names(&h4), "the same table");
+    }
+
+    /// The zone set's override colour, gamma to linear; the default without
+    /// it (the control); black on the two reserved map ids.
+    #[test]
+    fn the_zone_set_picks_the_lit_clear() {
+        let c = zone_set_lit_clear(HALO2AMP_LIT_CLEAR, Some([0.5, 1.5, -1.0]), 15030);
+        assert!((c[0] - 0.5f64.powf(2.2)).abs() < 1e-6 && c[1] == 1.0 && c[2] == 0.0 && c[3] == 0.0, "{c:?}");
+        assert_eq!(zone_set_lit_clear(HALO2AMP_LIT_CLEAR, None, 15030), HALO2AMP_LIT_CLEAR, "control");
+        assert_eq!(zone_set_lit_clear(HALO2AMP_LIT_CLEAR, None, 12000), [0.0; 4]);
     }
 
     /// Layers land after their stage and before the next.

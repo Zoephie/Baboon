@@ -15,8 +15,8 @@
 //! `D3D11_BLEND_SRC_ALPHA`). Samplers: the noise (`atgf.Fog Bitmap`, wrap,
 //! bilinear), the depth (clamp, point), the two buffers (clamp, bilinear).
 //! The vertex constants: `k_vs_z_epsilon` and `k_vs_proj_to_world_relative`
-//! (`get_projective_to_world_relative_to` the eye; here with the renderer's
-//! y turn folded in, as the screen fog's `ps_view_transform_inverse`).
+//! (`get_projective_to_world_relative_to` the eye: the view's clip inverse
+//! with no y turn, [`proj_to_world_relative`]).
 //!
 //! Where it draws: `queue_patchy_fog` (X `0x82B98498`) adds it to the sorted
 //! transparents at `atgf.Transparent sort distance` ahead (1,500 wu in the
@@ -34,7 +34,7 @@ use blam_sim::sky_atm::patchy_fog_halo4::{Halo4PatchyFogConstants, Halo4PatchyFo
 use blam_tags::math::RealPoint3d;
 
 use super::decorators::{TechniqueRef, share_slot_samplers, translated_pass_by};
-use super::fog::{fog_layout, view_transform_inverse};
+use super::fog::{fog_layout, view_inverse};
 use super::level_frame::{BILINEAR_CLAMP, H4Exposure, h4_level_frame_value};
 use super::shaders::H4Shaders;
 use crate::app::model_preview::gen3::shaders::Gen3Value;
@@ -115,9 +115,14 @@ pub fn patchy_view(view: &View) -> Halo4PatchyView {
 }
 
 /// `k_vs_proj_to_world_relative`: stored position and depth to the world
-/// less the eye (rows; the y turn folded in).
+/// less the eye (rows). `patchy_prepass_vs` takes `world_space` through it
+/// from the quad's stored `position` (the view's clip as it is, as the
+/// screen fog's apply: `fog::view_inverse`), not from `texcoord.zw`, so no
+/// y turn: the turned matrix rebuilt each pixel at its mirrored row, and
+/// the sheets' height fade took that row's height (the fog's density
+/// followed the camera's pitch; `the_prepass_world_is_its_own_row`).
 pub fn proj_to_world_relative(view: &View) -> Option<[f32; 16]> {
-    let mut m = view_transform_inverse(&view.view_projection())?;
+    let mut m = view_inverse(&view.view_projection())?;
     for row in 0..3 {
         for column in 0..4 {
             m[row * 4 + column] -= view.position[row] * m[12 + column];
@@ -173,10 +178,6 @@ impl H4PatchyPass {
     pub fn with_exposure(mut self, exposure: Arc<H4Exposure>) -> Self {
         self.exposure = exposure;
         self
-    }
-
-    pub fn entry(&self) -> EntryName {
-        self.entry
     }
 
     fn set(&self, constants: ViewConstants) {
@@ -354,12 +355,6 @@ impl H4PatchyFogLayer {
         stages
     }
 
-    /// Add the apply's quad to the frame's visible set.
-    pub fn add_visible(&self, visible: &mut VisibleSet) {
-        if !visible.instances.iter().any(|&(i, _)| i == self.sorted) {
-            visible.instances.push((self.sorted, 1.0));
-        }
-    }
 }
 
 /// Pass 1 and 2 over `quad` from `view`.
@@ -424,6 +419,108 @@ mod tests {
         let out: [f32; 4] = std::array::from_fn(|r| (0..4).map(|c| row[r * 4 + c] * stored[c]).sum());
         let ahead = [out[0] / out[3], out[1] / out[3], out[2] / out[3]];
         assert!((0..3).all(|k| (ahead[k] - f[k]).abs() < 1e-3), "{ahead:?} vs {f:?}");
+    }
+
+    /// `k_vs_proj_to_world_relative` takes a quad corner's stored position
+    /// (the view's clip: [`fog_quad`]'s corner at stored y lies on the row
+    /// holding clip y) at the epsilon depth to that pixel's own ray, above
+    /// and below the axis: the height fade reads the pixel's own height. The
+    /// control: the y-turned matrix the prepass had rebuilt the mirrored
+    /// row's ray (the other side of the eye's height).
+    #[test]
+    fn the_prepass_world_is_its_own_row() {
+        use super::super::fog::view_transform_inverse;
+        let view = crate::app::model_preview::next::camera::FreeCamera { fov_y: 1.0, ..Default::default() }.view([200, 100]);
+        let m = proj_to_world_relative(&view).expect("an invertible view");
+        let mut turned = view_transform_inverse(&view.view_projection()).expect("an invertible view");
+        for row in 0..3 {
+            for column in 0..4 {
+                turned[row * 4 + column] -= view.position[row] * turned[12 + column];
+            }
+        }
+        let back = |m: &[f32; 16], stored: [f32; 4]| -> [f32; 3] {
+            let out: [f32; 4] = std::array::from_fn(|r| (0..4).map(|c| m[r * 4 + c] * stored[c]).sum());
+            [out[0] / out[3], out[1] / out[3], out[2] / out[3]]
+        };
+        let (p, f) = (view.position, view.forward);
+        for up in [0.6f32, -0.6] {
+            let point = [p[0] + 4.0 * f[0] + 0.3, p[1] + 4.0 * f[1], p[2] + 4.0 * f[2] + up];
+            let clip = view.clip(point);
+            let stored = [clip[0] / clip[3], clip[1] / clip[3], z_epsilon(&view), 1.0];
+            let ray = back(&m, stored);
+            // One unit of view depth along the point's own ray.
+            let depth: f32 = (0..3).map(|k| (point[k] - p[k]) * f[k]).sum();
+            let wanted: [f32; 3] = std::array::from_fn(|k| (point[k] - p[k]) / depth);
+            assert!((0..3).all(|k| (ray[k] - wanted[k]).abs() < 1e-2), "{ray:?} vs {wanted:?}");
+            let mirrored = back(&turned, stored);
+            assert!(mirrored[2].signum() != wanted[2].signum(), "the control lands on the other side of the axis: {mirrored:?}");
+        }
+    }
+
+    /// The user's report (ca_sanctuary, H2AMP: the fog "moves wildly" as
+    /// the camera only turns): per sheet, the noise coordinate the prepass
+    /// gives a fixed world point (`patchy_prepass_ps`: the offsets and
+    /// scales at the point's window position plus `calc_warp_offset`) after
+    /// a turn in place (yaw, pitch, both) against before. The slip is that
+    /// change over a screen-locked fog's (the turn unseen: the state's last
+    /// view the new one); the engine damps the turn (0.87 sideways, 0.94 up)
+    /// against its warp, so the slip is small, not 0. The control: the
+    /// screen-locked fog's change is the point's own motion on the screen.
+    #[test]
+    fn turning_in_place_keeps_the_patchy_fog_on_the_world() {
+        use blam_sim::sky_atm::patchy_fog_halo4::{Halo4PatchyFogState, Halo4PatchyParameters};
+        let p = Halo4PatchyParameters {
+            sheets: 8,
+            inverse_repeat: 1.0 / 3.0,
+            distance_between_sheets: 20.0,
+            depth_fade_factor: 0.1,
+            density: 1.0,
+            tint: [1.0; 3],
+            tint_inner: [0.0; 3],
+            half_height: 100.0,
+            full_height: -100.0,
+            wind: [0.0; 3],
+            wind_strength: None,
+        };
+        let camera = |yaw: f32, pitch: f32| {
+            crate::app::model_preview::next::camera::FreeCamera { position: RealPoint3d { x: -8.82, y: 18.21, z: 8.4 }, yaw, pitch, fov_y: 1.0, speed: 1.0 }.view([1476, 946])
+        };
+        let uv = |c: &Halo4PatchyFogConstants, j: usize, ndc: [f32; 2]| -> [f32; 2] {
+            let t = [c.optical_depth_scale[2], c.optical_depth_scale[3]];
+            let delta = [ndc[0] * t[0], ndc[1] * t[1]];
+            let d2 = delta[0] * delta[0] + delta[1] * delta[1];
+            let offset = d2 * -0.185 + d2 * d2 * -0.023;
+            let s = [ndc[0] + delta[0] * offset / t[0], ndc[1] + delta[1] * offset / t[1]];
+            let (row, at) = (j / 2, (j & 1) * 2);
+            let lane = |k: usize| c.texcoord_offsets[row][at + k] + c.texcoord_x_scale[row][at + k] * s[0] + c.texcoord_y_scale[row][at + k] * s[1];
+            [lane(0), lane(1)]
+        };
+        let ndc = |view: &View, point: [f32; 3]| {
+            let c = view.clip(point);
+            [c[0] / c[3], c[1] / c[3]]
+        };
+        let distance = |a: [f32; 2], b: [f32; 2]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+        let start = (0.4f32, -0.1f32);
+        for (yaw, pitch) in [(0.55f32, -0.1f32), (0.4, 0.05), (0.52, 0.02)] {
+            let (va, vb) = (camera(start.0, start.1), camera(yaw, pitch));
+            let point: [f32; 3] = std::array::from_fn(|k| vb.position[k] + 60.0 * vb.forward[k]);
+            let mut state = Halo4PatchyFogState::default();
+            state.evaluate(&p, &patchy_view(&va), 0.0).expect("the fog draws");
+            let before = state.evaluate(&p, &patchy_view(&va), 0.0).expect("the fog draws");
+            let mut unseen = state.clone();
+            let after = state.evaluate(&p, &patchy_view(&vb), 0.0).expect("the fog draws");
+            let b = patchy_view(&vb);
+            (unseen.last_eye, unseen.last_forward, unseen.last_up) = (b.eye, b.forward, b.up);
+            let locked = unseen.evaluate(&p, &b, 0.0).expect("the fog draws");
+            for j in 0..8 {
+                let was = uv(&before, j, ndc(&va, point));
+                let riding = distance(uv(&locked, j, ndc(&vb, point)), was);
+                let slip = distance(uv(&after, j, ndc(&vb, point)), was) / riding;
+                println!("turn to ({yaw}, {pitch}) sheet {j}: slip {slip:.3} of the screen-locked change {riding:.4}");
+                assert!(riding > 1e-3, "the control: the turn moves the point on the screen");
+                assert!(slip < 0.25, "sheet {j}: the noise at the world point slipped {slip:.3} of a screen-locked fog's change");
+            }
+        }
     }
 
     /// Pass 1 writes both quarter buffers without depth; pass 2 blends onto

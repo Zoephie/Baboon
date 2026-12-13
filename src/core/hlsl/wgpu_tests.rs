@@ -116,6 +116,60 @@ fn checked(source: &str, entry: &str, stage: Stage) -> Translated {
     done
 }
 
+/// A loop test that converts to `bool` (an integer counter) still reaches
+/// naga: the test is parenthesised, so its opening type is not read as a
+/// declaration. The control: the unparenthesised header naga refuses.
+#[test]
+fn wgpu_a_loop_test_that_opens_with_a_type_validates() {
+    let source = "int count;\n\
+        float4 main_ps(float2 uv : TEXCOORD0) : SV_Target { float4 r = 0; int n = count; for (; n; --n) { r += uv.xyxy; } return r; }\n";
+    let done = checked(source, "main_ps", Stage::Pixel);
+    assert!(done.source.contains("for (; (bool("), "{}", done.source);
+    let bare = done.source.replacen("for (; (bool(l_n));", "for (; bool(l_n);", 1);
+    assert_ne!(bare, done.source, "control: the header names l_n");
+    assert!(naga_check(&bare, Stage::Pixel).is_err(), "control: naga refuses the bare test");
+}
+
+/// A pixel stage reading `float4 COLOR1` behind a vertex stage writing
+/// `float3 COLOR1` (ODST's `cortana_fx` `static_sh`) links with the output
+/// widened, its `w` 0, and both stages validate. The control: the stages'
+/// own interfaces disagree.
+#[test]
+fn wgpu_a_wider_read_widens_the_vertex_output() {
+    let vs = "void main_vs(float4 p : POSITION, out float4 o : SV_Position, out float3 c : COLOR1) { o = p; c = p.xyz; }\n";
+    let ps = "float4 main_ps(float4 c : COLOR1) : SV_Target { return float4(c.xyz, 1); }\n";
+    let vertex = wgpu(vs, "main_vs", Stage::Vertex);
+    let pixel = wgpu(ps, "main_ps", Stage::Pixel);
+    let (written, read) = (vertex.interface.as_ref().unwrap(), pixel.interface.as_ref().unwrap());
+    assert!(interface_mismatch(written, read).is_some(), "control: the stages disagree as translated");
+    let linked = link(&vertex, &pixel, &[]).unwrap();
+    assert!(linked.vertex.contains("out vec4 v_COLOR1;") && linked.vertex.contains("v_COLOR1 = vec4("), "{}", linked.vertex);
+    naga_check(&linked.vertex, Stage::Vertex).unwrap_or_else(|error| panic!("{error}\n{}", linked.vertex));
+    let widened = WgpuInterface { varyings: crate::core::hlsl::emit::widened_varyings(written, read), ..written.clone() };
+    assert_eq!(interface_mismatch(&widened, read), None);
+}
+
+/// A pixel stage reading `COLOR0` behind a vertex stage that never writes
+/// it (Reach MCC's `custom` `single_pass_per_pixel` pairing) links with the
+/// input a zero-valued global, its varying left out of the pass's
+/// interface, and both stages validate. The control: the stages' own
+/// interfaces disagree, and an input the vertex stage writes stays an input.
+#[test]
+fn wgpu_an_unwritten_input_reads_zero() {
+    let vs = "void main_vs(float4 p : POSITION, out float4 o : SV_Position, out float2 t : TEXCOORD0) { o = p; t = p.xy; }\n";
+    let ps = "float4 main_ps(float2 t : TEXCOORD0, float4 c : COLOR0) : SV_Target { return float4(t, 0, 1) + c; }\n";
+    let vertex = wgpu(vs, "main_vs", Stage::Vertex);
+    let pixel = wgpu(ps, "main_ps", Stage::Pixel);
+    let (written, read) = (vertex.interface.as_ref().unwrap(), pixel.interface.as_ref().unwrap());
+    assert_eq!(interface_mismatch(written, read).as_deref(), Some("COLOR0 is read and never written"), "control");
+    let linked = link(&vertex, &pixel, &[]).unwrap();
+    assert!(linked.pixel.contains("vec4 v_COLOR0 = vec4(0);"), "{}", linked.pixel);
+    assert!(linked.pixel.contains(" in vec2 v_TEXCOORD0;"), "control: the written input stays: {}", linked.pixel);
+    assert_eq!(linked.interface.varyings.iter().map(|v| v.semantic.as_str()).collect::<Vec<_>>(), ["TEXCOORD0"]);
+    naga_check(&linked.pixel, Stage::Pixel).unwrap_or_else(|error| panic!("{error}\n{}", linked.pixel));
+    assert_eq!(crate::core::hlsl::emit::unwritten_inputs(written, read), ["COLOR0"]);
+}
+
 /// The OpenGL text of every case here is refused by naga, so these checks
 /// can disagree: what passes passes because of the wgpu back end.
 #[test]
@@ -402,4 +456,100 @@ fn wgpu_a_struct_semantic_numbers_its_members() {
     // Control: the OpenGL back end is as it was, wiring no member.
     let gl = translated(source, "main_ps", Stage::Pixel, &TranslateOptions::default());
     assert!(gl.as_ref().map_or(true, |gl| !gl.source.contains("v_TEXCOORD6")), "{:?}", gl.map(|gl| gl.source));
+}
+
+/// GL removal P4: `reflect` reports what `translate` does (the same
+/// uniforms, textures and inputs, in order) without writing the stage, so a
+/// stage past the sampler limit still reflects. Control: `translate`
+/// refuses that stage.
+#[test]
+fn wgpu_reflect_reports_what_translate_does_past_the_sampler_limit() {
+    use super::emit::reflect;
+    let reflected = |source: &str, options: &TranslateOptions<'_>| {
+        let mut include = |_: &str, _: &str| None;
+        let tokens = Preprocessor::new(&[], &mut include).run(source).unwrap();
+        reflect(&parse(&tokens).unwrap(), "main_ps", Stage::Pixel, options).unwrap()
+    };
+    let wgpu = TranslateOptions { backend: Backend::Wgpu450, ..TranslateOptions::default() };
+    let source = "float4 tint; float unused; Texture2D a; TextureCube d; Texture2D b; SamplerState s;\n\
+        float4 main_ps(float2 uv : TEXCOORD0) : SV_Target { return a.Sample(s, uv) * tint + d.Sample(s, uv.xyx); }\n";
+    let full = translated(source, "main_ps", Stage::Pixel, &wgpu).unwrap();
+    let only = reflected(source, &wgpu);
+    assert!(only.source.is_empty() && only.interface.is_none());
+    assert_eq!((&only.uniforms, &only.textures, &only.attributes), (&full.uniforms, &full.textures, &full.attributes));
+    assert_eq!(only.textures.len(), 2, "what the entry reads: {:?}", only.textures);
+    let many: String = (0..17).map(|at| format!("Texture2D t{at}; ")).collect();
+    let reads: Vec<String> = (0..17).map(|at| format!("t{at}.Sample(s, uv)")).collect();
+    let source = format!("{many}SamplerState s;\nfloat4 main_ps(float2 uv : TEXCOORD0) : SV_Target {{ return {}; }}\n", reads.join(" + "));
+    assert!(translated(&source, "main_ps", Stage::Pixel, &wgpu).is_err(), "control: translate refuses 17 samplers");
+    let only = reflected(&source, &wgpu);
+    let gl = translated(&source, "main_ps", Stage::Pixel, &TranslateOptions::default()).unwrap();
+    assert_eq!(only.textures.len(), 17);
+    assert_eq!((&only.uniforms, &only.textures), (&gl.uniforms, &gl.textures));
+}
+
+/// An array of a matrix std140 cannot hold as is (`float3x2`, Halo 4's
+/// `player_emblem_registers.fxh` `foreground_xform[2]`) is stored as every
+/// element's rows in turn, one `vec4` array, and rebuilt when the globals
+/// start: naga takes it and the block agrees. Control: an array of a matrix
+/// the block holds as is (`float4x4`) keeps its own layout.
+#[test]
+fn wgpu_an_array_of_three_by_two_matrices_is_stored_row_by_row() {
+    let source = "float3x2 xf[2]; float4x4 whole[2];\n\
+        float4 main_ps(float2 uv : TEXCOORD0) : SV_Target {\n\
+            return float4(mul(float3(uv, 1.0f), xf[1]), 0, 1) + mul(float4(uv, 0, 1), whole[1]);\n\
+        }\n";
+    let done = checked(source, "main_ps", Stage::Pixel);
+    let text = &done.source;
+    assert!(text.contains("vec4 hlsl_u_xf[6];"), "{text}");
+    assert!(text.contains("xf[1][2] = hlsl_u_xf[5].xy;"), "{text}");
+    assert!(text.contains("xf[0][0] = hlsl_u_xf[0].xy;"), "{text}");
+    let block = done.interface.unwrap().block.unwrap();
+    let member = |name: &str| block.members.iter().find(|member| member.name == name).cloned().unwrap_or_else(|| panic!("{name}: {:?}", block.members));
+    let xf = member("xf");
+    assert_eq!((xf.ty, xf.stride, xf.count), (ValueType::Vec4, 16, 6));
+    assert!(!text.contains("hlsl_u_whole"), "control: a float4x4 array is declared as is\n{text}");
+    let gl = translated(source, "main_ps", Stage::Pixel, &TranslateOptions::default()).unwrap();
+    assert_eq!(gl.uniforms, done.uniforms, "the reflection is OpenGL's");
+}
+
+/// ZAN-FOAM: `TranslateOptions::lod_bias` in a pixel stage. Each texture
+/// gets a `<name>_lod_bias` block member; a texture passed to a function
+/// carries its bias in; `Sample` and `tex2D` sample with it, `SampleBias`
+/// adds it to its own, `SampleGrad` scales its gradients by `exp2`, and
+/// `SampleLevel` takes none. naga
+/// accepts the stage. The controls: the option off, and a vertex stage
+/// with it on, translate as before (no member, no bias).
+#[test]
+fn wgpu_lod_bias_travels_with_each_texture_into_its_samples() {
+    let source = "Texture2D a; Texture2D b; TextureCube cube; SamplerState s; sampler2D legacy;\n\
+        float4 look(Texture2D t, float2 uv) { return t.Sample(s, uv); }\n\
+        float4 main_ps(float2 uv : TEXCOORD0) : SV_Target {\n\
+            return look(a, uv) + b.SampleBias(s, uv, 0.5) + b.SampleGrad(s, uv, ddx(uv), ddy(uv)) + b.SampleLevel(s, uv, 2)\n\
+                 + cube.Sample(s, uv.xyx) + tex2D(legacy, uv);\n\
+        }\n";
+    let on = TranslateOptions { backend: Backend::Wgpu450, lod_bias: true, ..TranslateOptions::default() };
+    let done = translated(source, "main_ps", Stage::Pixel, &on).unwrap();
+    let text = &done.source;
+    naga_check(text, Stage::Pixel).unwrap();
+    let members: Vec<&str> = done.interface.as_ref().and_then(|i| i.block.as_ref()).map(|block| block.members.iter().map(|m| m.name.as_str()).collect()).unwrap_or_default();
+    for texture in ["a", "b", "cube", "legacy"] {
+        assert!(members.contains(&format!("{texture}_lod_bias").as_str()), "{texture}'s bias member: {members:?}");
+    }
+    assert!(text.contains("in texture2D l_t, in sampler l_t_s, in float l_t_lb"), "{text}");
+    assert!(text.contains("texture(sampler2D(l_t, l_t_s), l_uv, l_t_lb)"), "the parameter's bias: {text}");
+    assert!(text.contains("a, hlsl_s_a, a_lod_bias"), "the call passes a's bias: {text}");
+    assert!(text.contains("(0.5 + b_lod_bias)"), "SampleBias adds: {text}");
+    assert!(text.contains("* exp2(b_lod_bias))"), "SampleGrad scales: {text}");
+    assert!(text.contains(", cube_lod_bias)"), "{text}");
+    assert!(text.contains("legacy_lod_bias)"), "tex2D: {text}");
+    let call = "textureLod(sampler2D(b, hlsl_s_b), ";
+    let at = text.find(call).expect("the SampleLevel call") + call.len();
+    let level = &text[at..at + text[at..].find(')').unwrap_or(0)];
+    assert!(!level.contains("lod_bias"), "SampleLevel takes none: {level}");
+    let off = translated(source, "main_ps", Stage::Pixel, &TranslateOptions { backend: Backend::Wgpu450, ..TranslateOptions::default() }).unwrap();
+    assert!(!off.source.contains("lod_bias") && !off.source.contains("_lb"), "control: the option off: {}", off.source);
+    let vertex_source = "Texture2D a; SamplerState s;\nfloat4 main_vs(float2 uv : TEXCOORD0) : SV_Position { return a.SampleLevel(s, uv, 0); }\n";
+    let vertex = translated(vertex_source, "main_vs", Stage::Vertex, &on).unwrap();
+    assert!(!vertex.source.contains("lod_bias"), "control: a vertex stage takes none: {}", vertex.source);
 }

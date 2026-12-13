@@ -14,10 +14,12 @@
 pub mod attached_lights;
 pub mod decorators;
 pub mod flares;
+pub mod gel;
 pub mod level;
 pub mod level_cheap;
 pub mod level_effects;
 pub mod imposters;
+pub mod instance_order;
 pub mod level_frame;
 pub mod level_screen;
 pub mod level_shield;

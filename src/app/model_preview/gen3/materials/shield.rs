@@ -3,7 +3,7 @@
 use crate::app::model_preview::{materials::ResolveCaches, load::TagReader};
 use crate::app::model_preview::gen3::shield::noise_texture;
 use super::{
-    Gen3Shield, Gen3ShieldSettings, Gen3Sources, Gen3Texture, Gen3Value,
+    Gen3Shield, Gen3ShieldSettings, Gen3Texture, Gen3Value,
     has_flag,
 };
 use std::sync::Arc;
@@ -127,26 +127,17 @@ pub(in crate::app::model_preview) fn read_shield_settings(
     }))
 }
 
-/// The pass, on the global settings a model that names none of its own uses.
+/// The global settings a model that names none of its own uses (the wgpu
+/// draw translates `shield_impact.hlsl` itself).
 pub(super) fn gen3_shield(
     reader: &TagReader,
     caches: &mut ResolveCaches,
 ) -> Option<Arc<Gen3Shield>> {
-    let sources = &mut caches.gen3_sources;
     caches
         .gen3_shield
         .get_or_try(|| {
-            let settings = read_shield_settings(reader, "globals\\global_shield_impact_settings");
-            let sources = sources.get_or_insert_with(|| Gen3Sources::new(&reader.source));
-            settings.and_then(|settings| {
-                let pass = sources.explicit_pass("shield_impact").ok()?;
-                let procedural = sources.explicit_pass("shield_impact_procedural_uv").ok();
-                Some(Arc::new(Gen3Shield {
-                    pass,
-                    procedural,
-                    settings,
-                }))
-            })
+            read_shield_settings(reader, "globals\\global_shield_impact_settings")
+                .map(|settings| Arc::new(Gen3Shield { settings }))
         })
         .cloned()
 }

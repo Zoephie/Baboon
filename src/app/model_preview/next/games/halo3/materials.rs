@@ -197,6 +197,23 @@ impl Halo3MaterialExtras {
     pub const FEATURED: Self = Self { decals: true, dynamic_light: true, self_shadow: true, prt: true, camo: true, shield: true, vertex_color: false };
 }
 
+/// Game ticks a second for the tree animation timer (`game_tick_rate()`,
+/// the native 60 of Halo 3 and ODST, as `h3::leaves` reads it).
+const HALO3_TICK_RATE: f32 = 60.0;
+
+/// Halo 3's and ODST's `tree animation timer` extern at `time` seconds
+/// (REACH-WIND): `frac(game_time_get() · game_tick_length() · 0.6)`,
+/// worked out again only when the tick changes (MCC halo3_sapien
+/// `0x14081BA07`, case 49; halo3.dll `0x180289057`; ODST sapien
+/// `0x1408A5433`, case 48): a 0..1 saw that wraps every 1⅔ s, held for a
+/// tick. Unfilled, the foliage's `g_tree_animation_coeff` stayed 0 and
+/// the trees held still.
+pub fn halo3_tree_animation_timer(time: f32) -> f32 {
+    let ticks = (f64::from(time) * f64::from(HALO3_TICK_RATE)).floor();
+    let scaled = (ticks as f32) * (1.0 / HALO3_TICK_RATE) * 0.6;
+    scaled - scaled.floor()
+}
+
 /// The vertex colour stream beside the skinned vertex: `float3 vert_color :
 /// TEXCOORD3` of `static_per_vertex_color_vs` (Halo 3 `entry_points.fx`),
 /// three floats a vertex.
@@ -392,6 +409,7 @@ const PRT_SEMANTICS: [(&str, &[ValueType]); 3] = [
 
 /// Why a pass's attributes cannot be fed from [`skinned_layout`] (with the
 /// PRT stream beside it when `prt`), if they cannot.
+#[cfg(test)]
 fn attributes_fed(interface: &WgpuInterface, prt: bool) -> Result<(), String> {
     attributes_fed_with(interface, prt, false)
 }
@@ -627,7 +645,7 @@ pub fn sampler_state(texture: &Gen3Texture) -> SamplerState {
                 Image::Cube { .. } => [wgpu::AddressMode::ClampToEdge; 3],
                 Image::Volume { .. } => [wgpu::AddressMode::Repeat; 3],
             };
-            SamplerState { address, filter: Filter::Trilinear, anisotropy: 1, border: None }
+            SamplerState { address, filter: Filter::Trilinear, anisotropy: 1, border: None, lod: [None; 2] }
         }
     }
 }
@@ -652,7 +670,7 @@ pub(in crate::app::model_preview) fn baked_sampler(sampler: Sampler) -> SamplerS
     };
     let [u, v] = sampler.address.map(address);
     let border = [u, v].contains(&wgpu::AddressMode::ClampToBorder).then_some([0.0; 4]);
-    SamplerState { address: [u, v, u], filter, anisotropy, border }
+    SamplerState { address: [u, v, u], filter, anisotropy, border, lod: sampler.mips }
 }
 
 /// sRGB-encoded byte to linear light.
@@ -762,7 +780,7 @@ impl TextureSource for ImageSource {
         // MIP-RULE: the levels the bitmap stores (the loader's, else its
         // decode's), up to one cut short, as `upload_image_linear` takes
         // them; a generated chain only for an image no bitmap stores.
-        let levels = crate::app::model_preview::gl::texture::upload_levels(&self.image, self.mips.as_deref());
+        let levels = crate::app::model_preview::materials::upload_levels(&self.image, self.mips.as_deref());
         let stored = levels.as_deref();
         let format = texel_format(self.texels);
         match &*self.image {
@@ -910,7 +928,7 @@ pub fn material_texture(gen3: &Gen3Material, name: &str, kind: InterfaceTextureK
         return gen3_texture(texture, frame);
     }
     let key = TextureKey::new(&format!("<halo3 solid {kind:?}>"), 0);
-    let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Point, anisotropy: 1, border: None };
+    let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Point, anisotropy: 1, border: None, lod: [None; 2] };
     (key, Arc::new(SolidSource { kind }), sampler)
 }
 
@@ -1009,7 +1027,7 @@ fn gel_texture(gel: &Arc<Image>) -> BoundTexture {
         Image::Cube { .. } => [wgpu::AddressMode::ClampToEdge; 3],
         Image::Volume { .. } => [wgpu::AddressMode::Repeat; 3],
     };
-    let sampler = SamplerState { address, filter: Filter::Trilinear, anisotropy: 1, border: None };
+    let sampler = SamplerState { address, filter: Filter::Trilinear, anisotropy: 1, border: None, lod: [None; 2] };
     // A gel from a game bitmap goes up as its stored levels, as the game
     // creates every bitmap texture (MIP-RULE; H4-WARTHOG).
     if let Some((key, source)) = stored_blocks_texture(gel, ImageTexels::Srgb, true) {
@@ -1296,8 +1314,8 @@ pub fn level_global(name: &str, view: &View, light: Option<&Halo3ObjectLight>) -
             floats(light.map_or([1.0; 4], |l| [l.sample.dominant_intensity[0], l.sample.dominant_intensity[1], l.sample.dominant_intensity[2], 1.0]))
         }
         "Camera_Position_PS" => floats([eye[0], eye[1], eye[2], 0.0]),
-        "g_exposure" => floats([crate::app::model_preview::gen3::pipeline::H3_RENDER_EXPOSURE, 128.0, 1.0, 1.0]),
-        "g_alt_exposure" => floats([1.0, crate::app::model_preview::gen3::pipeline::H3_RENDER_EXPOSURE, 0.0, 0.0]),
+        "g_exposure" => floats([crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE, 128.0, 1.0, 1.0]),
+        "g_alt_exposure" => floats([1.0, crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE, 0.0, 0.0]),
         "v_atmosphere_constant_1" => floats([0.0, 0.0, 0.0, -1.0]),
         "dynamic_environment_blend" => floats([1.0, 0.0, 0.0, 0.0]),
         "sprite" => floats([0.0, 0.0, 1.0, 1.0]),
@@ -1360,6 +1378,10 @@ pub struct Halo3Material {
     entries: Vec<(EntryName, String)>,
     /// The self shadow's passes, if built ([`Halo3MaterialExtras::self_shadow`]).
     self_shadow: Option<super::self_shadow::SelfShadowPasses>,
+    /// The self shadow's caster through the method's own alpha-tested
+    /// `shadow_generate` ([`super::self_shadow::patch_self_shadow_generate`]),
+    /// in place of the self shadow's depth-only caster.
+    self_shadow_own: Option<EntryPass>,
     /// Why each PRT or camo pass asked for was left out.
     skipped: Vec<String>,
     /// The parts' node maps, by (mesh, part), where the object's skeleton
@@ -1390,6 +1412,11 @@ impl std::fmt::Debug for Halo3Material {
     }
 }
 
+/// Tests' before/after shots: set, materials built after it cast their self
+/// shadow through the depth-only caster, as before the own pass.
+#[cfg(test)]
+pub static SELF_SHADOW_OWN_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The entry the GL preview lights a method with (`compile_passes`): the
 /// first of `static_sh`, `static_per_vertex` and `default` the definition
 /// has, else `albedo`; `default` for a decal.
@@ -1408,20 +1435,6 @@ pub fn lit_entry(definition: &Gen3Definition) -> Option<&'static str> {
 }
 
 impl Halo3Material {
-    /// `method` (read from the kit) with `gen3`, the GL preview's material
-    /// for it: its albedo pass (opaque methods with one) and its lit pass,
-    /// translated on the skinned vertex, patched for `depth`, with their
-    /// stages kept for [`Self::register`]. `two_sided` draws both faces
-    /// (Render Backfaces). A decal is refused ([`Self::new_with`] builds it).
-    pub fn new(
-        shaders: &mut Halo3Shaders,
-        method: &RenderMethod,
-        gen3: Arc<Gen3Material>,
-        depth: DepthConvention,
-        two_sided: bool,
-    ) -> Result<Self, String> {
-        Self::new_with(shaders, method, gen3, depth, two_sided, Halo3MaterialExtras::default())
-    }
 
     /// [`Self::new`], with the passes `extras` asks for as `compile_passes`
     /// builds them: a decal's `default` entry (as [`DECAL`] before the
@@ -1492,6 +1505,15 @@ impl Halo3Material {
             // blended ones too (`draw_camo_batches` draws every part).
             wanted.push((ACTIVE_CAMO, "active_camo", camo_pass_state(two_sided)));
         }
+        // The method's own `shadow_generate` (entry 10), which
+        // `c_object_renderer::render_shadows_generate` (halo3.dll
+        // 0x1802B485C; ODST atlas_tag_test 0x140978700) draws every caster
+        // part with: built where it alpha-tests (its pixel stage clips), the
+        // rest drawing the same depth through the shared caster
+        // (`shadows::ShadowGenerateMaterial`).
+        if opaque && !decal && has("shadow_generate") && super::shadows::alpha_tested(&definition, &options) {
+            wanted.push((super::shadows::SHADOW_GENERATE, "shadow_generate", super::shadows::shadow_generate_state()));
+        }
         let groups = sampler_groups(&gen3);
         let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
         let layout = if extras.vertex_color {
@@ -1544,7 +1566,7 @@ impl Halo3Material {
                 // The PRT and camo passes are SW-H3c's additions: one that
                 // does not translate leaves the part to its lit pass (and the
                 // camo undrawn), noted, rather than the whole material out.
-                Err(why) if prt || entry == ACTIVE_CAMO => skipped.push(why),
+                Err(why) if prt || entry == ACTIVE_CAMO || entry == super::shadows::SHADOW_GENERATE => skipped.push(why),
                 Err(why) => return Err(why),
             }
         }
@@ -1591,6 +1613,42 @@ impl Halo3Material {
         if let Some(own) = &self_shadow {
             stages.extend(own.stages().into_iter().cloned());
         }
+        // The self shadow's caster is the object's shadow generate (entry
+        // 10, the method's own `shadow_generate`): where the method built
+        // its alpha-tested pass, the self shadow casts through it too.
+        let mut self_shadow_own = None;
+        #[cfg(test)]
+        let own_off = SELF_SHADOW_OWN_OFF.load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(test))]
+        let own_off = false;
+        if self_shadow.is_some() && !own_off && passes.iter().any(|pass: &EntryPass| pass.entry == super::shadows::SHADOW_GENERATE) {
+            let mut build = || -> Result<(EntryPass, Vec<ShaderStage>), String> {
+                let translated = shaders.method_pass(&definition, &options, "shadow_generate", Halo3Vertex::Skinned, &states)?;
+                let interface = translated.interface.clone().ok_or("shadow_generate: a pass without an interface")?;
+                let kept = shaders.stage(translated.vertex).ok_or("shadow_generate: a stage S-2 did not keep")?;
+                let vertex_text = super::self_shadow::patch_self_shadow_generate(&kept.source)?;
+                let fragment_id = translated.fragment.ok_or("shadow_generate: no pixel stage")?;
+                let kept = shaders.stage(fragment_id).ok_or("shadow_generate: a stage S-2 did not keep")?;
+                let fragment_text = patch_stage(&kept.source, Stage::Pixel, depth)?;
+                let stage = |text: String, fragment: bool| ShaderStage { label: "halo3 self shadow own", source: StageSource::Glsl { source: Arc::from(text), fragment }, entry: "main".to_owned() };
+                let (vertex, fragment) = (stage(vertex_text, false), stage(fragment_text, true));
+                let pass = PassRef {
+                    vertex: vertex.id(),
+                    fragment: Some(fragment.id()),
+                    layout,
+                    interface: Some(interface.clone()),
+                    state: super::self_shadow::self_shadow_generate_state(two_sided),
+                };
+                Ok((EntryPass { entry: super::self_shadow::SELF_SHADOW_GENERATE, pass, interface }, vec![vertex, fragment]))
+            };
+            match build() {
+                Ok((pass, own_stages)) => {
+                    stages.extend(own_stages);
+                    self_shadow_own = Some(pass);
+                }
+                Err(why) => skipped.push(format!("{} self shadow shadow_generate: {why}", definition.path)),
+            }
+        }
         Ok(Self {
             gen3,
             passes,
@@ -1600,6 +1658,7 @@ impl Halo3Material {
             objects: Mutex::new(None),
             entries,
             self_shadow,
+            self_shadow_own,
             skipped,
             node_maps: Mutex::new(None),
             fog: Fog::of(method),
@@ -1613,8 +1672,15 @@ impl Halo3Material {
     }
 
     /// Whether it draws the object's lights ([`DYNAMIC_LIGHTS`]).
+    #[cfg(test)]
     pub fn lights_dynamically(&self) -> bool {
         self.entry_pass(DYNAMIC_LIGHT).is_some()
+    }
+
+    /// Whether its self shadow casts through its own `shadow_generate`.
+    #[cfg(test)]
+    pub fn casts_own_self_shadow(&self) -> bool {
+        self.self_shadow_own.is_some()
     }
 
     /// Whether it draws the self shadow's passes.
@@ -1681,11 +1747,12 @@ impl Halo3Material {
 
     /// Its sort layer as the GL preview's blended sort reads it
     /// (`layered_distance(material.sort_layer, ..)`).
-    pub fn gl_sort_layer(&self) -> crate::app::model_preview::common::sprites::GlobalSortLayer {
+    pub fn gl_sort_layer(&self) -> crate::app::model_preview::common::quads::GlobalSortLayer {
         self.gen3.sort_layer
     }
 
     /// The entries it draws, with the render-method entry each translates.
+    #[cfg(test)]
     pub fn entries(&self) -> &[(EntryName, String)] {
         &self.entries
     }
@@ -1755,7 +1822,11 @@ impl Halo3Material {
             let [r, g, b] = values.change_colors.get(*channel).copied().unwrap_or([1.0; 3]);
             Gen3Value::Floats([r, g, b, 1.0])
         });
+        // The `tree animation timer` extern, from the draw's time.
+        let tree = (name == crate::app::model_preview::next::games::reach::materials::TREE_ANIMATION_COEFF)
+            .then(|| Gen3Value::Floats([halo3_tree_animation_timer(values.time), 0.0, 0.0, 0.0]));
         let mut value = change_color
+            .or(tree)
             .or_else(|| values.globals.get(name).cloned())
             .or_else(|| self.gen3.values.get(name).cloned())
             .or_else(|| crate::app::model_preview::gen3::materials::unbound_xform(name));
@@ -1764,7 +1835,7 @@ impl Halo3Material {
                 Some(Gen3Value::Floats(slot)) => slot,
                 _ => [0.0; 4],
             };
-            animation.apply(&mut slot, values.time, values.owner, values.functions.as_ref());
+            animation.apply(&mut slot, values.time, u16::from(values.owner), values.functions.as_ref());
             value = Some(Gen3Value::Floats(slot));
         }
         value.map(MemberValue::Value)
@@ -1858,6 +1929,13 @@ impl Halo3Material {
             let atmosphere = state.fog_constants(self.fog, &globals);
             (globals, atmosphere)
         });
+        // The chocolate mountain's scale follows the view's render exposure
+        // (`m_render_exposure`); a light without a minimum is unchanged.
+        let mountain_light = match (light, fogged.as_ref()) {
+            (Some(l), Some((globals, _))) if l.mountain_min_luminance > 0.0 => Some(Halo3ObjectLight { constants: l.constants_at(globals.camera_fx.render_exposure()), ..*l }),
+            _ => None,
+        };
+        let light = mountain_light.as_ref().or(light);
         let globals = self
             .uniform_names()
             .into_iter()
@@ -1948,7 +2026,7 @@ impl Halo3Material {
             .animations
             .iter()
             .find(|animation| animation.writes == Gen3Animated::Frame && animation.uniform == uniform)
-            .map(|animation| animation.frame(count, values.time, values.owner, values.functions.as_ref()))
+            .map(|animation| animation.frame(count, values.time, u16::from(values.owner), values.functions.as_ref()))
     }
 
     /// The pass `entry` draws (a [`DYNAMIC_LIGHTS`] entry: the
@@ -1969,6 +2047,11 @@ impl MaterialPasses for Halo3Material {
     /// executor names: an object's mesh is the skinned vertex.
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         let _ = vertex;
+        if entry == super::self_shadow::SELF_SHADOW_GENERATE
+            && let Some(own) = &self.self_shadow_own
+        {
+            return Some(own.pass.clone());
+        }
         if super::self_shadow::SelfShadowPasses::answers(entry) {
             return self.self_shadow.as_ref().and_then(|own| own.pass(entry));
         }
@@ -1986,6 +2069,11 @@ impl MaterialPasses for Halo3Material {
     }
 
     fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
+        if entry == super::self_shadow::SELF_SHADOW_GENERATE
+            && let Some(own) = &self.self_shadow_own
+        {
+            return self.pass_textures(&own.interface, &self.draw_values(draw), None, None);
+        }
         if super::self_shadow::SelfShadowPasses::answers(entry) {
             return super::self_shadow::SelfShadowPasses::textures(entry);
         }
@@ -2012,6 +2100,16 @@ impl MaterialPasses for Halo3Material {
     /// The pass's block after the executor's header (which the patched
     /// block declares first).
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+        if entry == super::self_shadow::SELF_SHADOW_GENERATE
+            && let Some(own) = &self.self_shadow_own
+        {
+            // Drawn from the light: the shadow matrix in the camera's place.
+            let values = self.mapped_values(draw);
+            let Some(block) = own.interface.block.as_ref() else { return Vec::new() };
+            let Some(matrix) = values.self_shadow.as_ref().map(|shadow| shadow.matrix) else { return Vec::new() };
+            let values = Halo3ObjectValues { view_projection: matrix, ..(*values).clone() };
+            return self.block_bytes(block, &values, None, None);
+        }
         if super::self_shadow::SelfShadowPasses::answers(entry) {
             return super::self_shadow::SelfShadowPasses::uniforms(&self.mapped_values(draw));
         }
@@ -2054,6 +2152,7 @@ pub struct Halo3PrtPart {
 
 impl Halo3PrtPart {
     /// What a part of PRT slot `slot` draws for `entry`.
+    #[cfg(test)]
     pub fn answers(entry: EntryName, slot: usize) -> EntryName {
         if entry == LIT { PRT_ENTRIES.get(slot).copied().unwrap_or(LIT) } else { entry }
     }
@@ -2393,10 +2492,10 @@ mod tests {
     /// The bake's sampler, as `gen3_apply_sampler` sets GL.
     #[test]
     fn baked_samplers_follow_gen3_apply_sampler() {
-        let state = baked_sampler(Sampler { address: [BitmapAddressMode::BlackBorder, BitmapAddressMode::Mirror], filter: BitmapFilterMode::Anisotropic4Expensive });
+        let state = baked_sampler(Sampler { address: [BitmapAddressMode::BlackBorder, BitmapAddressMode::Mirror], filter: BitmapFilterMode::Anisotropic4Expensive, mips: [None; 2] });
         assert_eq!(state.address, [wgpu::AddressMode::ClampToBorder, wgpu::AddressMode::MirrorRepeat, wgpu::AddressMode::ClampToBorder]);
         assert_eq!((state.filter, state.anisotropy, state.border), (Filter::Anisotropic, 4, Some([0.0; 4])));
-        let point = baked_sampler(Sampler { address: [BitmapAddressMode::Clamp; 2], filter: BitmapFilterMode::Point });
+        let point = baked_sampler(Sampler { address: [BitmapAddressMode::Clamp; 2], filter: BitmapFilterMode::Point, mips: [None; 2] });
         assert_eq!((point.filter, point.border), (Filter::Point, None));
     }
 

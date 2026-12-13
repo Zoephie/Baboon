@@ -53,7 +53,6 @@ use crate::core::shader_translate::h2::{PixelShaderOptions, translate};
 
 /// A part's lightmap mode: render layer 3's implementation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) enum H2LightmapMode {
     PerPixel,
     PerVertex,
@@ -63,7 +62,6 @@ pub(in crate::app::model_preview) enum H2LightmapMode {
     Default,
 }
 
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 impl H2LightmapMode {
     /// From the engine's mode number (`SectionPartDraw::lightmap_mode`).
     pub(in crate::app::model_preview) fn from_mode(mode: u8) -> Self {
@@ -88,7 +86,6 @@ impl H2LightmapMode {
 
 /// What a resolve is for: which layers it reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) enum H2LevelUse {
     /// A cluster's or an instance's part: the opaque layers with the
     /// lightmap layer at `Dx9Layer::Lightmap`, and the transparent layer.
@@ -112,7 +109,6 @@ pub(in crate::app::model_preview) enum H2LevelUse {
     Light { contrast: u8 },
 }
 
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 impl H2LevelUse {
     /// The layers drawn, in `render_scene`'s order.
     pub(in crate::app::model_preview) fn layers(self) -> &'static [Dx9Layer] {
@@ -157,7 +153,6 @@ impl H2LevelUse {
 
 /// One resolved pass of a level shader.
 #[derive(Clone)]
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) struct H2LevelPass {
     pub(in crate::app::model_preview) layer: Dx9Layer,
     pub(in crate::app::model_preview) pass: Dx9DrawPass,
@@ -175,6 +170,13 @@ pub(in crate::app::model_preview) struct H2LevelPass {
     /// Stages whose bitmap's image follows a `bitmap index` animation
     /// ([`H2LevelFlipbook`]).
     pub(in crate::app::model_preview) flipbooks: Vec<H2LevelFlipbook>,
+    /// The `bumpenv1..3` registers (c0–c2) the pass declares and never
+    /// fills (no parameter of its own feeds them): the draw reads what is
+    /// left in the pixel constant cache (`rasterizer_dx11.h`'s shadow bank,
+    /// halo2_mcc_tool `sub_8D9FF0`, which writes only what changes), by then
+    /// `render_water`'s bump turns (`sub_8D9FF0(0, …, 3)`). H2-TUNNEL: the
+    /// pylon pond's ripples.
+    pub(in crate::app::model_preview) carried_bumpenv: Vec<u32>,
 }
 
 /// A shader parameter's `bitmap index` animation, as MCC Sapien runs it
@@ -248,7 +250,6 @@ pub(in crate::app::model_preview) struct H2LevelFlipbook {
 
 /// A shader resolved for one use and lightmap mode.
 #[derive(Clone, Default)]
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) struct H2LevelShader {
     /// In layer order, each layer's passes in template order. A layer whose
     /// passes did not all prepare is left out whole (`dx9_material_ready`).
@@ -263,7 +264,6 @@ pub(in crate::app::model_preview) struct H2LevelShader {
 
 /// The texture externs the level binds; any other draws its unit's
 /// placeholder (noted).
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 const BOUND_EXTERNS: [&str; 12] = [
     "GLOBAL gradient separate",
     "GLOBAL gradient product",
@@ -280,7 +280,6 @@ const BOUND_EXTERNS: [&str; 12] = [
 ];
 
 /// The externs an object's lighting record fills (2-h2-placed §2.1).
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) fn is_object_lighting_extern(name: &str) -> bool {
     name.starts_with("LIGHTMAP object") || name == "GLOBAL lightmap shadow darkening"
 }
@@ -288,22 +287,19 @@ pub(in crate::app::model_preview) fn is_object_lighting_extern(name: &str) -> bo
 /// The value externs a level draw fills itself: an object's lighting record
 /// and the view's fog (`FOG …`, `rasterizer_get_color_extern` M `0x951B00`,
 /// `rasterizer_get_value_extern` M `0x9525F0`).
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) fn is_runtime_extern(name: &str) -> bool {
     is_object_lighting_extern(name) || name.starts_with("FOG ")
 }
 
 /// The per-geometry planar fog pass (1-h2-level §5.4 C, 3-h2-carryover §2.3).
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) const FOG_PLANAR_PASS: &str = "shaders\\shader_passes\\fog\\fog_planar";
 
 /// The fog pass's vertex stage, world classification (`fog_planar.vertex_
 /// shader` `[tag]`): `oT0 = (P·c12, P·c16)`, `oT1 = (P·c14, P·c13)` with
 /// `P = (position, 1)`; here `u_fog_rows` = c12, c16, c14, c13, and the
 /// position the draw's placement of the vertex (bone 0).
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) fn fog_planar_stage_source() -> String {
-    let prelude = crate::app::model_preview::renderer::model_vertex_prelude(PASS_GLSL_VERSION);
+    let prelude = crate::app::model_preview::common::model_glsl::model_vertex_prelude(PASS_GLSL_VERSION);
     let mut text = prelude;
     text.push_str("invariant gl_Position;\n");
     for name in ["v_color0", "v_color1", "v_tc0", "v_tc1", "v_tc2", "v_tc3", "v_tc4", "v_tc5", "v_tc6", "v_tc7"] {
@@ -344,14 +340,12 @@ void main() {
 /// the level draws their passes through its own stages
 /// (`next::games::halo2::shadows`), so no pass is resolved here.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) struct H2ShadowLayers {
     pub(in crate::app::model_preview) generate: bool,
     pub(in crate::app::model_preview) apply: bool,
 }
 
 /// Resolves level shaders, each (path, use, mode) once.
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) struct H2LevelResolver {
     reader: TagReader,
     /// Each pass map and its stored levels (`h2_stored_mips`), by path and shape.
@@ -361,7 +355,6 @@ pub(in crate::app::model_preview) struct H2LevelResolver {
     shadow_layers: HashMap<String, H2ShadowLayers>,
 }
 
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 impl H2LevelResolver {
     pub(in crate::app::model_preview) fn new(source: &crate::core::source::TagSource) -> Self {
         Self { reader: TagReader::new(source), images: HashMap::new(), shaders: HashMap::new(), shadow_layers: HashMap::new() }
@@ -479,7 +472,8 @@ impl H2LevelResolver {
             let mut prepared = Vec::with_capacity(passes.len());
             let mut failure = None;
             for pass in &passes {
-                match self.prepare(pass, layer, &directory, &cases, specular, &scales, None) {
+                let vertex = water_pool_static_stage(&self.reader, &pass.vertex_shader);
+                match self.prepare(pass, layer, &directory, &cases, specular, &scales, vertex) {
                     Ok(mut level_pass) => {
                         level_pass.flipbooks = self.flipbooks(pass, &level_pass.pass, root, template.as_ref().map(|t| t.root()));
                         prepared.push(level_pass);
@@ -600,7 +594,16 @@ impl H2LevelResolver {
         .map_err(|error| format!("{}: {error}", pass.path))?;
         fill_shader_value_externs(&mut drawn.constants, &bindings, &pass.parameters, specular_brightness);
         let named = named_constant_registers(&psh);
-        Ok(H2LevelPass { layer, pass: drawn, lightmap_slot, object_externs, extern_textures, named, flipbooks: Vec::new() })
+        let carried_bumpenv = named
+            .iter()
+            .filter(|(name, register)| {
+                matches!(name.as_str(), "bumpenv1" | "bumpenv2" | "bumpenv3")
+                    && *register < 3
+                    && !bindings.iter().any(|binding| binding.register == *register && pass.parameters.iter().any(|(parameter, _)| *parameter == binding.source))
+            })
+            .map(|(_, register)| *register)
+            .collect();
+        Ok(H2LevelPass { layer, pass: drawn, lightmap_slot, object_externs, extern_textures, named, flipbooks: Vec::new(), carried_bumpenv })
     }
 }
 
@@ -610,7 +613,6 @@ impl H2LevelResolver {
 /// the declared name as the uniform's, so a draw that fills registers by
 /// `cN` must route these by the table (F16 H2-MAT; the parse is
 /// `games::halo2::water::named_registers`').
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) fn named_constant_registers(psh: &str) -> Vec<(String, u32)> {
     let mut out: Vec<(String, u32)> = Vec::new();
     for line in psh.lines() {
@@ -647,7 +649,6 @@ pub(in crate::app::model_preview) const SHADER_LIGHTMAP_SPECULAR_BRIGHTNESS: &st
 
 /// Writes the shader's own value externs ([`SHADER_LIGHTMAP_SPECULAR_BRIGHTNESS`])
 /// into `constants` at the components `bindings` bind them to.
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) fn fill_shader_value_externs(
     constants: &mut Vec<(u32, [f32; 4])>,
     bindings: &[crate::core::shader_translate::h2::ConstantBinding],
@@ -680,7 +681,6 @@ pub(in crate::app::model_preview) fn fill_shader_value_externs(
 
 /// Each parameter's tiling: the shader's animation over the template's
 /// default (`h2_bitmap_scale`'s rule in `resolve.rs`).
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 struct BitmapScales {
     /// The shader's own per-axis values, by parameter name.
     authored: HashMap<String, [Option<f32>; 2]>,
@@ -688,7 +688,6 @@ struct BitmapScales {
     defaults: HashMap<String, f32>,
 }
 
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 impl BitmapScales {
     fn read(shader: TagStruct<'_>, template: Option<TagStruct<'_>>) -> Self {
         let mut authored = HashMap::new();
@@ -734,7 +733,6 @@ impl BitmapScales {
 /// A parameter's own tiling per axis from its animation properties, each
 /// function at rest (`h2_scale_animation`'s rule), of the property types
 /// `takes` lets through.
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 fn scale_animation(parameter: &TagStruct<'_>, takes: impl Fn(&str) -> bool) -> Option<[Option<f32>; 2]> {
     let block = parameter.field("animation properties")?.as_block()?;
     let value_of = |kind: &str| {
@@ -755,12 +753,10 @@ fn scale_animation(parameter: &TagStruct<'_>, takes: impl Fn(&str) -> bool) -> O
 /// The attributes a world stage reads beyond the object vertex: the
 /// lightmap UV (`secondary texcoord`), the incident radiosity direction and
 /// the per-vertex bucket colour.
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) const WORLD_ATTRIBUTES: [&str; 3] = ["a_lightmap_texcoord", "a_incident_radiosity", "a_lightmap_color"];
 
 /// Whether `vertex_shader` (a pass's reference) is a world lightmap stage,
 /// and which: per-vertex or per-pixel.
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 fn world_lightmap_kind(vertex_shader: &str) -> Option<(bool, String)> {
     let leaf = vertex_shader.rsplit(['\\', '/']).next()?.to_ascii_lowercase();
     if let Some(rest) = leaf.strip_prefix("lightmap_perpixel") {
@@ -772,11 +768,32 @@ fn world_lightmap_kind(vertex_shader: &str) -> Option<(bool, String)> {
 /// A world lightmap pass's stage (see the module doc): its dynamic twin's
 /// stage and GL text with the three world outputs written last; `None` for
 /// any other vertex shader.
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) fn world_lightmap_stage(vertex_shader: &str) -> Option<(Dx9VertexStage, String)> {
     let (per_vertex, twin) = world_lightmap_kind(vertex_shader)?;
     let stage = Dx9VertexStage::from_path(&twin).filter(|stage| stage.is_lightmap()).unwrap_or(Dx9VertexStage::Lightmap);
     Some((stage, world_stage_source(stage, per_vertex)))
+}
+
+/// A `water_pool` or `water_pool_static` pass's level stage (H2-TUNNEL,
+/// 03b's pylon pond `park_pond` and pools `nm_nonrefrac_water`): the kit's
+/// own vertex shader (classification 0, translated, reading the engine
+/// bank), not the written-out [`Dx9VertexStage::Water`], which reads the
+/// reflection at the screen position. Both kit shaders write `oT1 =
+/// n·(n·(c7 − p))·c6.w − (c7 − p)`: the eye vector reflected about the
+/// normal, in world units, so it moves with the eye, not with the view's
+/// turn, and with the reflection stage clamped (its address state) reads
+/// the map's edge. `water_pool`'s `oT2` is the screen projection of its
+/// clip position (the frame copy, extern 20), `water_pool_static`'s the
+/// mask over the surface's own texture coordinates (`c172`, `c18`). The
+/// stage links turned in its bank (`shaders::level_pass_stages`). `None`
+/// for any other vertex shader, or when the kit's cannot be read.
+pub(in crate::app::model_preview) fn water_pool_static_stage(reader: &TagReader, vertex_shader: &str) -> Option<(Dx9VertexStage, Arc<str>)> {
+    use super::decorator_stage::{DecoratorSlot, decorator_vertex_source};
+    let leaf = vertex_shader.rsplit(['\\', '/']).next()?.to_ascii_lowercase();
+    if !matches!(leaf.trim_end_matches(".vertex_shader"), "water_pool" | "water_pool_static") {
+        return None;
+    }
+    decorator_vertex_source(reader, vertex_shader, DecoratorSlot::World).ok().map(|source| (Dx9VertexStage::Water, source))
 }
 
 /// A PRT pass's level stage (F16 H2-MAT): the GL preview's `prt` /
@@ -786,7 +803,6 @@ pub(in crate::app::model_preview) fn world_lightmap_stage(vertex_shader: &str) -
 /// (`TEXCOORD1`), the other three in `a_incident_radiosity` (`TEXCOORD2`),
 /// as `level::model_vertex_bytes` packs them. `None` for any other vertex
 /// shader.
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) fn level_prt_stage(vertex_shader: &str) -> Option<(Dx9VertexStage, String)> {
     let leaf = vertex_shader.rsplit(['\\', '/']).next()?;
     let stage = Dx9VertexStage::from_path(leaf).filter(|s| matches!(s, Dx9VertexStage::Prt | Dx9VertexStage::PrtDetail))?;
@@ -805,7 +821,6 @@ pub(in crate::app::model_preview) fn level_prt_stage(vertex_shader: &str) -> Opt
 /// `stage`'s GL text with the world outputs: per-pixel (`oT3` the lightmap
 /// UV, `oD1` the incident radiosity) or per-vertex (`oT3` the incident
 /// radiosity, `oD1` the bucket colour); `oD0` from `c[6]` either way.
-#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) fn world_stage_source(stage: Dx9VertexStage, per_vertex: bool) -> String {
     let text = stage.source(PASS_GLSL_VERSION);
     let mut inputs = String::new();
@@ -1013,11 +1028,63 @@ mod tests {
         assert!(!prt.is_empty(), "no PRT pass: {:?}", object.notes);
         for pass in &prt {
             assert!(pass.pass.vertex_source.as_deref().is_some_and(|s| s.contains("vec4(a_lightmap_texcoord.y, a_incident_radiosity)")));
-            #[cfg(feature = "wgpu-preview")]
             crate::app::model_preview::next::games::halo2::shaders::level_pass_stages(&pass.pass).expect("the level PRT stage links");
         }
         let structure = resolver.shader(shader, H2LevelUse::Structure, H2LightmapMode::PerPixel);
         assert!(!structure.passes.iter().any(|p| p.layer == Dx9Layer::Prt));
+    }
+
+    /// H2-TUNNEL (03b's pylon pools, earthcity_4 cluster 195), the kit:
+    /// `nm_nonrefrac_water` (`water_pool_static`) draws through the kit's own
+    /// vertex shader, which reflects the eye vector about the normal in the
+    /// world (`c[7]` the eye, `c[6].w` the scale) and places the mask by the
+    /// texture coordinates (`c[172]`, `c[18]`), and that stage links on the
+    /// level path. The control: the written-out `Water` stage reads both at
+    /// the screen position (`gl_Position.xy / gl_Position.w`), so its
+    /// reflection turned with the view. The pass's address states come
+    /// through per stage: the reflection (stage 1) clamped, the bump, mask
+    /// and fresnel wrapped.
+    #[test]
+    fn kit_pool_water_reads_its_own_vertex_shader_and_address_states() {
+        use crate::app::model_preview::dx9::passes::Dx9Address;
+        use crate::app::model_preview::harness::kit::kit_source;
+        use crate::core::game::GameId;
+        let Some(source) = kit_source(GameId::Halo2) else {
+            eprintln!("kit_pool_water_reads_its_own_vertex_shader_and_address_states: kit skipped (no Halo 2 kit)");
+            return;
+        };
+        let written = Dx9VertexStage::Water.source("#version 330\n");
+        assert!(written.contains("gl_Position.xy / gl_Position.w"), "the control reads the screen position");
+        let mut resolver = H2LevelResolver::new(&source);
+        let shader = "scenarios\\shaders\\solo\\earthcity\\new_mombassa\\nm_nonrefrac_water";
+        let water = resolver.shader(shader, H2LevelUse::Structure, H2LightmapMode::PerPixel);
+        let pass = water.passes.iter().find(|p| p.layer == Dx9Layer::Transparent).unwrap_or_else(|| panic!("no transparent pass: {:?}", water.notes));
+        let vertex = "rasterizer\\vertex_shaders_dx9\\water_pool_static";
+        let direct = super::super::decorator_stage::decorator_vertex_source(&resolver.reader, vertex, super::super::decorator_stage::DecoratorSlot::World);
+        assert!(direct.is_ok(), "the kit's stage translates: {direct:?}");
+        let translated = pass.pass.vertex_source.as_deref().unwrap_or_else(|| panic!("the kit's stage is carried ({:?})", pass.pass.stage));
+        assert!(translated.contains("c[7]") && !translated.contains("gl_Position.xy / gl_Position.w"), "{translated}");
+        crate::app::model_preview::next::games::halo2::shaders::level_pass_stages(&pass.pass).expect("the pool's stage links");
+        let (wrap, clamp) = ([Dx9Address::Wrap; 3], [Dx9Address::Clamp; 3]);
+        let addresses: Vec<(u32, Option<[Dx9Address; 3]>)> = pass.pass.textures.iter().map(|unit| (unit.slot, unit.address)).collect();
+        assert_eq!(addresses, vec![(0, Some(wrap)), (1, Some(clamp)), (2, Some(wrap)), (3, Some(wrap))]);
+        // `park_pond` (`water_pool`, the pylons' pond): the same stage, its
+        // refraction the frame copy read at the screen projection, linked
+        // turned in its bank (the reflection read by the world reflect).
+        let pond = resolver.shader("scenarios\\shaders\\solo\\earthcity\\park_pond", H2LevelUse::Structure, H2LightmapMode::PerPixel);
+        let pond = pond.passes.iter().find(|p| p.layer == Dx9Layer::Transparent).unwrap_or_else(|| panic!("no transparent pass: {:?}", pond.notes));
+        assert!(pond.pass.vertex_source.as_deref().is_some_and(|s| s.contains("c[7]")), "park_pond carries the kit's stage");
+        // Its `bumpenv1..3` (c0–c2) have no parameter of the pass: the draw
+        // reads `render_water`'s turns from the constant cache. The control:
+        // a plain structure shader leaves none to it.
+        assert_eq!(pond.carried_bumpenv, vec![0, 1, 2]);
+        assert_eq!(pass.carried_bumpenv, vec![0, 1, 2], "nm_nonrefrac_water's too");
+        let stone = resolver.shader("scenarios\\shaders\\solo\\deltatemple\\temple_stone", H2LevelUse::Structure, H2LightmapMode::PerPixel);
+        assert!(!stone.passes.is_empty() && stone.passes.iter().all(|p| p.carried_bumpenv.is_empty()));
+        {
+            assert!(crate::app::model_preview::next::games::halo2::shaders::level_bank_is_turned(&pond.pass));
+            crate::app::model_preview::next::games::halo2::shaders::level_pass_stages(&pond.pass).expect("the pond's stage links");
+        }
     }
 
     /// F15 H2-BRIDGE (05a's bridge, "too bright"), the kit: what the game

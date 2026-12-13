@@ -40,6 +40,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::app::model_preview::next::effects::cloth::ClothPatch;
 use super::materials::{DECAL, LIT, NodeMaps, PRT_AMBIENT, REACH_SKINNED_STRIDE, ReachMaterial, ReachObjectValues, handedness_w, reach_prt_layout_id, reach_skinned_layout};
 use super::object_shield::{ObjectShield, shows_reach_shield};
 use super::shaders::ReachShaders;
@@ -47,7 +48,7 @@ use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vect
 use crate::app::model_preview::data::{RenderModelPreviewMaterial, RenderModelPreviewVertex};
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
-use crate::app::model_preview::gen3::pipeline::{HALF_LENS, camera_to_world, view_projection};
+use crate::app::model_preview::gen3::frame_values::{HALF_LENS, camera_to_world, view_projection};
 use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
@@ -59,11 +60,13 @@ use crate::app::model_preview::next::games::halo3::materials::prt_stream;
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::{
     DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PassRef, PickId,
-    Scene, SortPoint, StorageData, VertexKind, VisibleSet,
+    Scene, SortPoint, StorageData, VertexKind,
 };
+#[cfg(test)]
+use crate::app::model_preview::next::scene::VisibleSet;
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetSet};
-use crate::app::model_preview::reach::composite::{REACH_DARK_MULTIPLIER, reach_composite_gamma};
+use crate::app::model_preview::reach::screen_noise::{REACH_DARK_MULTIPLIER, reach_composite_gamma};
 use crate::app::model_preview::reach::lighting::reach_frame_values;
 use crate::core::source::TagSource;
 use blam_tags::render_method::RenderMethod;
@@ -430,11 +433,16 @@ pub struct ReachObjectScene {
     pub notes: Vec<String>,
     /// How many parts draw [`PRT_AMBIENT`] in place of their lit pass (0
     /// without the frame's PRT or with no PRT part).
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub prt_parts: usize,
     /// The shield impact's mesh and pass, when the frame shows the shield
     /// ([`super::object_shield`]); its instance is in the scene, drawn only
     /// by the shield's stage.
     pub shield: Option<ObjectShield>,
+    /// The object's cloth in the mesh, stepped each bake (`effects::cloth`).
+    pub(in crate::app::model_preview) cloth: Option<ClothPatch>,
 }
 
 /// One of a PRT mesh's scene materials: `material` with every pass on the
@@ -625,6 +633,7 @@ pub(in crate::app::model_preview) fn reach_object_scene(source: &TagSource, fram
         None => Vec::new(),
     };
     let with_stream = !streams.is_empty();
+    let cloth = ClothPatch::new(frame, origins.as_deref(), u64::from(REACH_SKINNED_STRIDE), Box::new(move |vertices, _| reach_skinned_vertices(vertices, spare)));
     let bounds = Aabb { min: frame.preview.bounds_min, max: frame.preview.bounds_max };
     let mesh = MeshDesc { layout: reach_skinned_layout(), vertices: Arc::from(vertices), indices: Arc::from(indices), parts, streams, bounds };
     let own: Vec<MaterialEntry> = if with_stream {
@@ -652,7 +661,7 @@ pub(in crate::app::model_preview) fn reach_object_scene(source: &TagSource, fram
         bounds,
     };
     let shield = if shows_reach_shield(frame) { ObjectShield::build(frame, shaders, depth, &mut scene, &mut notes) } else { None };
-    Ok(ReachObjectScene { scene, materials, notes, prt_parts, shield })
+    Ok(ReachObjectScene { scene, materials, notes, prt_parts, shield, cloth })
 }
 
 impl ReachObjectScene {
@@ -665,16 +674,13 @@ impl ReachObjectScene {
         }
     }
 
-    pub fn visible(&self) -> VisibleSet {
-        VisibleSet { instances: vec![(0, 1.0)], objects: Vec::new() }
-    }
-
     /// Every material's values for `frame` drawn at `size` with `screen`'s
     /// exposure stops, as `draw_pass` resolves them for Reach:
     /// `simple_light_count` 0 (no inline lights) ahead of the engine's
     /// globals (`reach_frame_values`), the camera's matrices, the pose, the
     /// owner's change colours and functions, and `bound_sphere` from the
     /// preview's bounds.
+    #[cfg(test)]
     pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2], screen: &Gen3ScreenSettings) {
         self.bake_with(frame, size, screen, &ObjectFrameGlobals::default());
     }
@@ -720,10 +726,12 @@ impl ReachObjectScene {
                 globals,
                 bound_sphere: [center[0], center[1], center[2], radius],
                 time: frame.time,
-                owner: frame.preview.materials.get(*index).map_or(0, |material| material.object),
+                owner: frame.preview.materials.get(*index).map_or(0, |material| u16::from(material.object)),
                 functions: frame.function_values_of(*index).cloned(),
                 shadow_view_projection: extra.shadow_view_projection,
                 camo_factor: extra.camo_factor,
+                view_height: size[1].max(1) as u32,
+                gel: None,
             });
         }
     }
@@ -857,7 +865,7 @@ mod gate {
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shot_frame};
-    use crate::app::model_preview::next::harness::gl_oracle::gl_pixels;
+    use crate::app::model_preview::next::harness::object_goldens::golden_pixels;
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
     use crate::app::model_preview::next::camera::View;
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
@@ -953,7 +961,6 @@ mod gate {
             let mut options = ShotOptions::new(GameId::HaloReach);
             options.no_prt = true;
             options.dropped = vec!["reach.lights".to_owned(), "reach.cheap_lights".to_owned()];
-            let gl = gl_pixels(&source, &shot, &options);
             let loaded = shot_frame(&source, &shot, &options);
             let frame = &loaded.frame;
             let mut shaders = ReachShaders::new(&source);
@@ -982,6 +989,7 @@ mod gate {
             let composite = caches.shaders.register(reach_composite_stage(&ReachCompositeSettings::from_screen(&screen)));
             let desc = reach_object_frame(composite, background);
             let (ours, stats) = draw_scene(gpu, &mut caches, &desc, &built.scene, &view);
+            let gl = golden_pixels("reach_objects", &shot, &options, &ours);
             eprintln!(
                 "NOTE {model}: {} draws, {} waiting, {} failed, {} without pass, {} layout mismatches, {} missing textures, errors {:?}",
                 stats.draws, stats.draws_waiting, stats.pipelines_failed, stats.parts_without_pass, stats.layout_mismatches, stats.missing_textures, stats.errors

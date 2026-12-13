@@ -86,6 +86,7 @@ thread_local! {
 }
 
 /// FRAME-PERF's optimisations, by the names [`frame_caches_off`] takes.
+#[cfg(test)]
 pub const FRAME_PARTS: [&str; 6] = ["groups", "lights", "globals", "bound", "lightshafts", "bloom"];
 
 /// Whether FRAME-PERF's optimisation `part` is off: all of them under
@@ -268,6 +269,7 @@ impl FramePlan {
     }
 
     /// Record `index`'s instance index (its third id).
+    #[cfg(test)]
     pub fn record_instance(&self, index: u32) -> u32 {
         let at = index as usize * RECORD_BYTES + 64 + 8;
         u32::from_le_bytes(self.records[at..at + 4].try_into().expect("four bytes"))
@@ -431,8 +433,19 @@ fn order(stage: &StageDesc, items: Vec<Item>, scene: &Scene, view: &View) -> Vec
             order = back_to_front_split(view, &keys, &centroids, &planes);
         }
         DrawOrder::ClusterTwoPass => {
+            // Within a group the visible set's order, not the pipelines':
+            // MCC Reach's `s_visible_structure_part_iterator_two_pass__iterate_all_parts`
+            // (reach_tag_test `0x140809250`) walks each visible cluster's
+            // instances in the visible instance list's order as collected
+            // (`collect_cluster_instanced_geometry_from_projections`), then
+            // each instance's parts in order. A clipped card's lit draw
+            // passes over what is behind it (its clip reads the albedo
+            // target's alpha, the far tree's), and what draws after it there
+            // relights the pixel: sorted by pipeline, a near pine card could
+            // come after the far pines it covers and darken them (FALLS-3,
+            // the user's f15 shots 442/443).
             let keys = cluster_two_pass_keys(scene, &items);
-            order.sort_by_key(|&i| (keys[i], state[i]));
+            order.sort_by_key(|&i| (keys[i], i));
         }
     }
     take_in_order(items, &order)
@@ -441,13 +454,27 @@ fn order(stage: &StageDesc, items: Vec<Item>, scene: &Scene, view: &View) -> Vec
 /// [`DrawOrder::ClusterTwoPass`]'s group of each item: (0 objects, 1
 /// structure and instanced geometry, 2 the rest), the cluster's rank in
 /// the order the items first reach it, then 0 for instanced geometry and
-/// 1 for structure. An instance or structure part without a cluster ranks
+/// 1 for structure. An instanced item takes the cluster of the next
+/// structure item after it (the visible set lists each cluster's collected
+/// instances, then its structure: Reach's `ReachInstanceOrder::arrange`),
+/// else its own. An instance or structure part without a cluster ranks
 /// after every cluster.
 fn cluster_two_pass_keys(scene: &Scene, items: &[Item]) -> Vec<(u8, u32, u8)> {
     let mut ranks: HashMap<(u8, u16), u32> = HashMap::new();
+    // The cluster of the next structure item after each item.
+    let mut next_structure: Vec<Option<(u8, u16)>> = vec![None; items.len()];
+    let mut following = None;
+    for (i, item) in items.iter().enumerate().rev() {
+        next_structure[i] = following;
+        let instance = &scene.instances[item.instance as usize];
+        if instance.tags.intersects(DrawableTags::STRUCTURE) && !instance.tags.intersects(DrawableTags::OBJECT) && instance.cluster.is_some() {
+            following = instance.cluster;
+        }
+    }
     items
         .iter()
-        .map(|item| {
+        .enumerate()
+        .map(|(i, item)| {
             let instance = &scene.instances[item.instance as usize];
             let tags = instance.tags;
             if tags.intersects(DrawableTags::OBJECT) {
@@ -457,13 +484,26 @@ fn cluster_two_pass_keys(scene: &Scene, items: &[Item]) -> Vec<(u8, u32, u8)> {
             if !instanced && !tags.intersects(DrawableTags::STRUCTURE) {
                 return (2, 0, 0);
             }
-            let rank = instance.cluster.map_or(u32::MAX, |cluster| {
+            #[cfg(test)]
+            let own = OWN_CLUSTER_KEYS.with(std::cell::Cell::get);
+            #[cfg(not(test))]
+            let own = false;
+            let cluster = if instanced && !own { next_structure[i].or(instance.cluster) } else { instance.cluster };
+            let rank = cluster.map_or(u32::MAX, |cluster| {
                 let next = ranks.len() as u32;
                 *ranks.entry(cluster).or_insert(next)
             });
             (1, rank, u8::from(!instanced))
         })
         .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test control: [`DrawOrder::ClusterTwoPass`] keys instanced items by
+    /// their own (first bucket) cluster, and the Reach walk leaves the cull's
+    /// order (`debug_frame::walk_level`): the order before IGORDER.
+    pub static OWN_CLUSTER_KEYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn take_in_order(items: Vec<Item>, order: &[usize]) -> Vec<Item> {
@@ -2398,12 +2438,15 @@ mod gpu_gates {
         }
     }
 
-    /// A cube texture on the plain pass's 2D binding (as a Halo 2 BSP
-    /// switch handed one): the box draws the white stand-in, the refusal
-    /// named, and wgpu sees no invalid bind group (the frame runs in an
-    /// error scope). The control, a 2D texture, draws red.
+    /// A texture of another shape on the plain pass's 2D binding: a cube (as
+    /// a Halo 2 BSP switch handed one) binds its face +X as a 2D view and
+    /// draws its red, the mismatch still named; a volume binds the zero
+    /// stand-in (`TextureCache::zero_of`: MCC binds the view unchanged, a
+    /// mismatched view reads 0) and the box draws black, named; wgpu sees no invalid bind group
+    /// either way (the frame runs in an error scope). The control, a 2D
+    /// texture, draws red with no error.
     #[test]
-    fn a_texture_of_another_shape_than_its_binding_draws_the_stand_in() {
+    fn a_texture_of_another_shape_than_its_binding_binds_layer_0_or_the_stand_in() {
         let Some(gpu) = gpu() else { return };
         let out = targets(&gpu);
         let frame = plain_frame(PlainColour::Material, false);
@@ -2424,11 +2467,16 @@ mod gpu_gates {
         println!("2D texture: {red:?}, errors {:?}", control.errors);
         assert_eq!((control.missing_textures, control.bind_groups_refused), (0, 0), "{:?}", control.errors);
         assert!(red[0] > 150 && red[1] < 60 && red[2] < 60, "control: the box samples its red texture: {red:?}");
-        let (white, stats) = run(TextureKind::Cube, 1);
-        println!("cube texture: {white:?}, errors {:?}", stats.errors);
-        assert_eq!((stats.missing_textures, stats.bind_groups_refused), (1, 0), "{:?}", stats.errors);
-        assert!(stats.errors.iter().any(|e| e.contains("test\\shaped #1") && e.contains("Cube")), "{:?}", stats.errors);
-        assert!(white.iter().take(3).all(|&c| c > 150), "the white stand-in: {white:?}");
+        let (face, stats) = run(TextureKind::Cube, 1);
+        println!("cube texture: {face:?}, errors {:?}", stats.errors);
+        assert_eq!((stats.missing_textures, stats.bind_groups_refused), (0, 0), "{:?}", stats.errors);
+        assert!(stats.errors.iter().any(|e| e.contains("test\\shaped #1") && e.contains("Cube") && e.contains("layer 0")), "{:?}", stats.errors);
+        assert!(face[0] > 150 && face[1] < 60 && face[2] < 60, "the cube's face 0 red: {face:?}");
+        let (zero, stats) = run(TextureKind::D3(2), 2);
+        println!("volume texture: {zero:?}, errors {:?}", stats.errors);
+        assert_eq!((stats.missing_textures, stats.bind_groups_refused), (0, 0), "{:?}", stats.errors);
+        assert!(stats.errors.iter().any(|e| e.contains("test\\shaped #2") && e.contains("D3") && e.contains("zero")), "{:?}", stats.errors);
+        assert!(zero.iter().take(3).all(|&c| c < 20), "the zero stand-in: {zero:?}");
     }
 
     /// One frame of `vis` from `view`, run until every pipeline is built,

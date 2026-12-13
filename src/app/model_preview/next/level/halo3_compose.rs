@@ -70,7 +70,7 @@ use super::provider::SourceProvider;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
-use crate::app::model_preview::next::games::halo3::decorators::{decorator_models_load, halo3_decorators_layer};
+use crate::app::model_preview::next::games::halo3::decorators::{decorator_models_load, decorator_sun, halo3_decorators_layer};
 use crate::app::model_preview::next::games::halo3::decals::halo3_decals_layer;
 use crate::app::model_preview::next::games::halo3::level_frame::{
     Halo3LayerMaterials, Halo3LevelState, Halo3Scene, Halo3Slot, LevelSource, SKY_TRANSPARENT, STATIC_LIGHTING, TRANSPARENT, halo3_view_projection,
@@ -115,11 +115,21 @@ use crate::app::model_preview::next::games::halo3::level_frame::SCENE_COPY;
 use crate::app::model_preview::next::stages::TargetRef;
 use blam_sim::render::render_objects_static_lighting::ravi_constants;
 
+#[cfg(test)]
+thread_local! {
+    /// ODST-PURPLE's control: the decorators get the sky's sun as
+    /// `sky::SkyLight::sun` stores it, `(intensity, direction)`, the order
+    /// they were given before the fix (its direction as their sun colour).
+    /// Per thread, so other tests loading levels at once keep the fix.
+    pub static DECORATOR_SUN_AS_STORED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The flocks' generator seed: the same level shows the same flocks.
 pub const FLOCK_SEED: u64 = 0x0F10_C4B0_1D5E_ED00;
 
 /// Drawables of each kind in a scene (instances by tag).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg(test)]
 pub struct LayerCounts {
     pub objects: usize,
     pub decals: usize,
@@ -128,9 +138,11 @@ pub struct LayerCounts {
     pub patchy_fog: usize,
 }
 
+#[cfg(test)]
 impl LayerCounts {
     /// The instances of `scene` whose tags are each kind's (`instances`:
     /// which to count; all when `None`).
+    #[cfg(test)]
     pub fn of(scene: &Scene, instances: Option<&[u32]>) -> Self {
         let mut out = Self::default();
         let mut count = |tags: DrawableTags| {
@@ -183,6 +195,11 @@ impl ObjectEntries {
 }
 
 impl MaterialPasses for ObjectEntries {
+    fn lod_biases(&self) -> Vec<(String, crate::app::model_preview::common::image::LodBias)> {
+        self.inner.lod_biases()
+    }
+
+
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         self.inner.pass(self.map(entry), vertex)
     }
@@ -345,6 +362,9 @@ pub struct LevelRig {
     pub rig: Halo3LightingRig,
     pub objects: Halo3LevelObjects,
     pub lights: Halo3Lights,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub flares: Halo3Flares,
     /// The scene index of the rig layer's first instance.
     pub base: u32,
@@ -659,7 +679,21 @@ pub fn compose_halo3_layers(
     let decorator_inputs = decorator_bake_inputs_load(&mut provider, level);
     let models = decorator_models_load(&mut provider, &decorator_inputs);
     out.notes.extend(models.warnings.iter().cloned());
-    let sun = |bsp: u8, _cluster: u16| sky::camera_bsp_sun(level, &state.skies, Some(bsp));
+    // ODST-PURPLE: each cluster's decorators take the sun of the cluster's
+    // zone-set visible sky as `(direction, colour)` (`decorator_sun`, as
+    // `render_decorators` binds it). The sky's sun is stored `(intensity,
+    // direction)` (`sky::SkyLight::sun`); passed as it was, the sun's
+    // direction became its colour: sc110's (−0.39, −0.59, 0.71) drew the
+    // `still + sun light only` decorators (tire, kelp, rocks) violet.
+    #[cfg(test)]
+    let as_stored = DECORATOR_SUN_AS_STORED.get();
+    #[cfg(not(test))]
+    let as_stored = false;
+    let sun = |bsp: u8, cluster: u16| {
+        let sky = level.portals.visible_sky(blam_sim::structures::structure_bsp_constants::ClusterReference { bsp, cluster });
+        let sun = decorator_sun(sky, &state.skies);
+        if as_stored { sun.map(|(direction, colour)| (colour, direction)) } else { sun }
+    };
     // The level's winds by Halo 3's rule (`games::halo3::decorators`, "Wind").
     let decorator_wind = {
         use crate::app::model_preview::next::games::halo4::decorators::{H4DecoratorWind, WindRule};
@@ -894,11 +928,6 @@ fn compose_effects(
         notes.extend(volumes.notes.iter().cloned());
     }
     Some(Halo3Effects { scenery, weather, feeds: layer.feeds.clone(), counts: layer.counts, volumes, screen })
-}
-
-/// The slots a composed scene's stages sit in, for reports.
-pub fn slot_names(stages: &[(Halo3Slot, StageDesc)]) -> Vec<(Halo3Slot, &'static str)> {
-    stages.iter().map(|(slot, stage)| (*slot, stage.name)).collect()
 }
 
 #[cfg(test)]
@@ -1933,6 +1962,103 @@ mod tests {
             assert!(covered.len() * 4 >= (SIZE[0] * SIZE[1]) as usize, "looking up, the sky fills the picture ({} px)", covered.len());
             assert!(with[2] >= BLUE_FLOOR && with[2] > with[0], "the fogged sky is bright blue: {with:?}");
             assert!(without[2] < BLUE_FLOOR, "the control: unfogged, the dome is the dark night sky: {without:?}");
+        }
+
+        /// H3-TOWERSHADOW: riverworld's antennae mast (a crate placed at
+        /// (55.22, −93.37), lightmap shadow mode `always`) casts its shadow
+        /// on the ground from the user's camera: ground points along its
+        /// shadow darken against the control without the rig's stages
+        /// (Shadows off). `BABOON_TOWER_OUT=<dir>` writes both pictures.
+        #[test]
+        fn riverworld_antennae_mast_casts_its_shadow() {
+            use crate::app::model_preview::next::games::halo3::shadows::{ShadowSettings, halo3_shadow_casters};
+            let Some((loaded, gpu)) = kit_level("levels\\multi\\riverworld\\riverworld", "riverworld_antennae_mast_casts_its_shadow") else { return };
+            let halo3 = loaded.scene.halo3.as_ref().expect("a Halo 3 frame");
+            let rig = halo3.rig.as_ref().expect("riverworld composes its rig");
+            let camera = FreeCamera { position: engine_point([56.72, -88.14, 8.78]), yaw: -1.5, pitch: -0.7, fov_y: 1.2, speed: 1.0 };
+            let view = camera.view(SIZE);
+            let objects = &rig.objects;
+            const MAST: [f32; 2] = [55.22, -93.37];
+            let mut mast = None;
+            for (i, o) in objects.objects.iter().enumerate() {
+                let c = o.sphere.center;
+                if (c[0] - 55.3).hypot(c[1] + 93.8) > 4.0 {
+                    continue;
+                }
+                let def = o.definition.and_then(|d| objects.definitions.get(d as usize));
+                let light = &objects.lights[o.light as usize];
+                let path = def.map(|d| format!("{:?}", d.tag)).unwrap_or_default();
+                println!(
+                    "object {i} {path} kind {:?} parent {:?} casts {} centre {c:?} r {} reduce {:?} mode {:?} contrast {} direction {:?} at {:?}",
+                    o.kind,
+                    o.parent,
+                    o.casts_shadow,
+                    o.sphere.radius,
+                    def.map(|d| d.reduce_to_l1),
+                    def.map(|d| d.lightmap_shadow_mode),
+                    light.sample.contrast,
+                    light.shadow_direction,
+                    &o.transform[9..12]
+                );
+                if path.contains("antennae_mast") && o.parent.is_none() && (o.transform[9] - MAST[0]).hypot(o.transform[10] - MAST[1]) < 0.1 {
+                    mast = Some(i);
+                }
+            }
+            let mast = mast.expect("the antennae mast is placed at (55.22, -93.37)");
+            let frame = halo3_shadow_casters(objects, &view, &ShadowSettings::default());
+            println!("fade scale {}", frame.fade_scale);
+            for c in &frame.casters {
+                println!("  caster {} alpha {} side {} box {:?}", c.object, c.alpha, c.map_side, c.bounds);
+            }
+            let o = &objects.objects[mast];
+            let direction = objects.lights[o.light as usize].shadow_direction;
+            let base = [o.transform[9], o.transform[10], o.transform[11]];
+            let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+            let with = shoot(&loaded, gpu, &mut caches, camera, None, &|_| true);
+            let without = shoot(&loaded, gpu, &mut caches, camera, Some(&|v: &View| frame_with(&loaded, v, &halo3.state.view().camera_fx.post_chain(), 1)), &|i| i < rig.base);
+            let control = shoot(&loaded, gpu, &mut caches, camera, Some(&|v: &View| frame_with(&loaded, v, &halo3.state.view().camera_fx.post_chain(), 1)), &|i| i < rig.base);
+            if let Ok(dir) = std::env::var("BABOON_TOWER_OUT") {
+                for (name, shot) in [("with", &with), ("without", &without)] {
+                    image::save_buffer(format!("{dir}/{name}.png"), shot, SIZE[0], SIZE[1], image::ExtendedColorType::Rgba8).expect("writes");
+                }
+            }
+            // Ground points the mast's upper half throws along its shadow
+            // direction (down to its base's height), each a 3×3 mean.
+            let luma = |shot: &[u8], p: [f32; 2]| -> f32 {
+                let pixels = shot.as_chunks::<4>().0;
+                let mut sum = 0.0;
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        let x = (p[0] as i32 + dx).clamp(0, SIZE[0] as i32 - 1) as usize;
+                        let y = (p[1] as i32 + dy).clamp(0, SIZE[1] as i32 - 1) as usize;
+                        let c = pixels[y * SIZE[0] as usize + x];
+                        sum += 0.299 * f32::from(c[0]) + 0.587 * f32::from(c[1]) + 0.114 * f32::from(c[2]);
+                    }
+                }
+                sum / 9.0
+            };
+            let top = o.sphere.radius * 1.6;
+            let (mut samples, mut darker, mut ratio_sum) = (0, 0, 0.0);
+            for k in 0..16 {
+                let t = top * (0.4 + 0.6 * k as f32 / 15.0);
+                let s = t / -direction[2];
+                let ground = [base[0] + direction[0] * s, base[1] + direction[1] * s, base[2]];
+                let Some((pixel, _)) = crate::app::model_preview::next::games::halo3::flares::project(&view, ground) else { continue };
+                if !(1.0..SIZE[0] as f32 - 1.0).contains(&pixel[0]) || !(1.0..SIZE[1] as f32 - 1.0).contains(&pixel[1]) {
+                    continue;
+                }
+                let (a, b) = (luma(&with, pixel), luma(&without, pixel));
+                samples += 1;
+                ratio_sum += a / b.max(1.0);
+                darker += usize::from(a < b * 0.9);
+                println!("  ground {ground:?} at {pixel:?}: with {a:.1}, without {b:.1}");
+            }
+            let changed_control = differing(&without, &control);
+            println!("mast {mast}: {darker} of {samples} ground points darker by 10%+, mean ratio {:.3}; control {changed_control} px", ratio_sum / samples.max(1) as f32);
+            assert!(changed_control <= 4, "the control frame is repeatable ({changed_control} px)");
+            assert!(frame.casters.iter().any(|c| c.object as usize == mast), "the mast is a caster this frame");
+            assert!(samples >= 8, "the shadow's ground points are on screen ({samples})");
+            assert!(darker * 2 >= samples, "the mast's shadow darkens the ground along its direction: {darker} of {samples}");
         }
     }
 

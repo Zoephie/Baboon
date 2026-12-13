@@ -316,7 +316,7 @@ pub fn reflection_target() -> crate::app::model_preview::next::stages::desc::Tar
 /// reflection`) sets U/V/W `clamp`, mag/min/mip `linear`; the target has one
 /// level, so the mip filter reads it as bilinear.
 pub fn reflection_texture() -> MaterialTexture {
-    let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
+    let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None, lod: [None; 2] };
     MaterialTexture::frame(WATER_REFLECTION_TARGET, sampler)
 }
 
@@ -438,6 +438,29 @@ pub(in crate::app::model_preview) struct WaterPass {
     pub signed: Vec<u32>,
     /// A signed stage's `bitmap index` animation ([`WaterFlipbook`]).
     pub flipbook: Option<Arc<WaterFlipbook>>,
+    /// Each texture stage's own `address state` ([`pass_address`]), by
+    /// stage. MCC sets the sampler's U/V/W from it for every stage of the
+    /// pass (`rasterizer_dx11_shader_submit_new.cpp`, halo2_mcc_tool
+    /// `sub_B1AB70` → `sub_B23320(stage, 1..3, …)`, the cached
+    /// `D3D11_SAMPLER_DESC`'s `AddressU/V/W`). The ocean's mask
+    /// (`ocean_static_opaque` stage 2, `refraction_map`) is `clamp`: past the
+    /// mask's edge it reads the edge (alpha 0, the alpha test kills the
+    /// water), not the far side (H2-TUNNEL: 03b's road tunnel).
+    pub address: Vec<(u32, [wgpu::AddressMode; 3])>,
+}
+
+/// A shader pass texture's `address state[0]` as the sampler's U/V/W.
+/// `border` is left out (`None`: the stage keeps its default) `[not read:
+/// the border colour's path]`.
+pub fn pass_address(texture: &TagStruct<'_>) -> Option<[wgpu::AddressMode; 3]> {
+    let state = texture.field("address state").and_then(|f| f.as_block()).and_then(|b| b.element(0))?;
+    let mode = |name: &str| match state.read_enum_option(name).as_deref() {
+        Some("wrap") => Some(wgpu::AddressMode::Repeat),
+        Some("mirror") => Some(wgpu::AddressMode::MirrorRepeat),
+        Some("clamp" | "clamp to edge") => Some(wgpu::AddressMode::ClampToEdge),
+        _ => None,
+    };
+    Some([mode("U address mode")?, mode("V address mode")?, mode("W address mode")?])
 }
 
 /// A stage's `bitmap index` flipbook: which image of its bitmap the draw
@@ -475,18 +498,30 @@ fn water_flipbook(reader: &TagReader, shader_path: &str, name: &str, bitmap: &st
 }
 
 impl WaterPass {
-    /// The bindings that replace the pass's own: the reflection target and
-    /// each signed stage's image as a signed texture.
+    /// The bindings that replace the pass's own: the reflection target,
+    /// each signed stage's image as a signed texture, and every other image
+    /// stage sampled with the pass's own address modes (`address`).
     pub fn replaced_textures(&self) -> Vec<(u32, MaterialTexture)> {
         use crate::app::model_preview::dx9::passes::Dx9TextureSource;
+        use crate::core::shader_interface::TextureKind as InterfaceTextureKind;
         let mut out: Vec<(u32, MaterialTexture)> = self.reflection.iter().map(|&slot| (slot, reflection_texture())).collect();
-        for &slot in &self.signed {
-            let image = self.pass.textures.iter().find(|unit| unit.slot == slot).and_then(|unit| match &unit.source {
-                Dx9TextureSource::Image(Some(image)) => Some(image.clone()),
-                _ => None,
-            });
-            if let Some(texture) = image.and_then(|image| signed_texture(&image)) {
-                out.push((slot, texture));
+        let addressed = |slot: u32, mut texture: MaterialTexture| {
+            if let Some((_, modes)) = self.address.iter().find(|(s, _)| *s == slot) {
+                texture.sampler.address = *modes;
+            }
+            texture
+        };
+        for unit in &self.pass.textures {
+            let Dx9TextureSource::Image(Some(image)) = &unit.source else { continue };
+            if self.reflection.contains(&unit.slot) {
+                continue;
+            }
+            if self.signed.contains(&unit.slot) {
+                if let Some(texture) = signed_texture(image) {
+                    out.push((unit.slot, addressed(unit.slot, texture)));
+                }
+            } else if self.address.iter().any(|(s, _)| *s == unit.slot) && matches!(&**image, crate::app::model_preview::common::image::Image::Flat(_)) {
+                out.push((unit.slot, addressed(unit.slot, super::materials::flipbook_texture(image, unit.mips.as_ref(), InterfaceTextureKind::D2))));
             }
         }
         out
@@ -503,12 +538,16 @@ pub(in crate::app::model_preview) fn water_pass(reader: &TagReader, shader_path:
     let mut signed = Vec::new();
     let mut flipbook = None;
     let mut cull = None;
+    let mut address = Vec::new();
     let bitmaps = shader_bitmaps(reader, shader_path);
     if let Ok(tag) = reader.load(&path, "shader_pass", *b"spas") {
         let element = tag.root().field("implementations").and_then(|f| f.as_block()).and_then(|b| b.element(implementation));
         cull = element.as_ref().and_then(|i| i.field("cull state")).and_then(|f| f.as_block()).and_then(|b| b.element(0)).and_then(|state| pass_cull(state.read_enum_option("mode").as_deref()));
         if let Some(textures) = element.as_ref().and_then(|i| i.field("textures")).and_then(|f| f.as_block()) {
             for (slot, texture) in textures.iter().enumerate() {
+                if let Some(modes) = pass_address(&texture) {
+                    address.push((slot as u32, modes));
+                }
                 if texture.read_enum_option("source extern").as_deref() == Some("GLOBAL water reflection") {
                     reflection.push(slot as u32);
                 }
@@ -524,7 +563,7 @@ pub(in crate::app::model_preview) fn water_pass(reader: &TagReader, shader_path:
             }
         }
     }
-    Ok(WaterPass { pass: drawn, reflection, cull, named, signed, flipbook })
+    Ok(WaterPass { pass: drawn, reflection, cull, named, signed, flipbook, address })
 }
 
 /// The bitmap formats MCC creates as `_SNORM` textures
@@ -1295,5 +1334,62 @@ mod tests {
             crate::core::hlsl::wgpu_tests::naga_check(source, kind).unwrap_or_else(|why| panic!("{kind:?}: {why}"));
         }
         assert!(water_pass(&reader, "shaders\\none\\such").is_err());
+    }
+
+    /// H2-TUNNEL (03b, zone set Initial, `earthcity_3b` cluster 44, camera
+    /// (171.52, 317.94, −10.88)): the ocean (`ec_ocean`, height −13) passes
+    /// over the road tunnel, whose road lies at about −15. `water_static`'s
+    /// oT2 places the mask (`refraction_map` = `ec_ocean_alpha`) over
+    /// `center ± extents`: `((x, −y) − (cx, −cy)) / extents · ½ + ½`. The
+    /// tunnel's far road (199.9, 315.2) falls past the mask's right edge
+    /// (u ≈ 1.02). Stage 2's address state is `clamp`, so it reads the
+    /// edge (alpha 0) and the alpha test (`greater` 0) kills the water; the
+    /// control, the bitmap's own wrap (the draw before), reads the far left
+    /// edge (opaque) and drew the ripples. The bay at the mask's centre
+    /// keeps its water under both.
+    #[test]
+    fn kit_the_ocean_mask_clamps_at_the_tunnel() {
+        use crate::app::model_preview::common::image::Image;
+        use crate::app::model_preview::dx9::passes::Dx9TextureSource;
+        use crate::core::game::GameId;
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(GameId::Halo2) else {
+            eprintln!("kit_the_ocean_mask_clamps_at_the_tunnel: kit skipped (no Halo 2 kit)");
+            return;
+        };
+        let reader = TagReader::new(&source);
+        let Ok(bsp) = reader.load("scenarios\\solo\\03a_oldmombasa\\earthcity_3b", "scenario_structure_bsp", *b"sbsp") else {
+            eprintln!("kit_the_ocean_mask_clamps_at_the_tunnel: no earthcity_3b");
+            return;
+        };
+        let water = Halo2Water::read(&bsp.root()).expect("earthcity_3b draws water definition 0");
+        let shader = water.shader.as_ref().expect("a water shader").path.clone();
+        let built = water_pass(&reader, &shader).unwrap_or_else(|why| panic!("{why}"));
+        let clamp = [wgpu::AddressMode::ClampToEdge; 3];
+        assert!(built.address.contains(&(2, clamp)), "ocean_static_opaque stage 2 is clamped: {:?}", built.address);
+        let replaced = built.replaced_textures();
+        let mask = replaced.iter().find(|(slot, _)| *slot == 2).expect("stage 2 is bound with its address state");
+        assert_eq!(mask.1.sampler.address, clamp);
+        // The mask's texels, and the bitmap's own wrap (the control).
+        let unit = built.pass.textures.iter().find(|unit| unit.slot == 2).expect("stage 2");
+        let Dx9TextureSource::Image(Some(image)) = &unit.source else { panic!("stage 2 has an image") };
+        let Image::Flat(flat) = &**image else { panic!("a 2D mask") };
+        assert!(flat.repeat_x, "the control: the bitmap alone wraps");
+        let rows = water_vertex_rows(&water, 1000.0);
+        let (c21, c22) = (rows[0], rows[1]);
+        let uv = |x: f32, y: f32| [(x * c21[0] - c22[0]) * c22[2] * 0.5 + 0.5, (y * c21[1] - c22[1]) * c22[3] * 0.5 + 0.5];
+        let alpha = |[u, v]: [f32; 2], wrap: bool| {
+            let texel = |t: f32, n: usize| {
+                let i = (t * n as f32).floor() as i64;
+                if wrap { i.rem_euclid(n as i64) as usize } else { i.clamp(0, n as i64 - 1) as usize }
+            };
+            let (x, y) = (texel(u, flat.width), texel(v, flat.height));
+            flat.rgba[(y * flat.width + x) * 4 + 3]
+        };
+        let tunnel = uv(199.9, 315.2);
+        assert!(tunnel[0] > 1.0, "the tunnel's far road lies past the mask's edge: {tunnel:?}");
+        assert_eq!(alpha(tunnel, false), 0, "clamped: the edge, no water in the tunnel");
+        assert!(alpha(tunnel, true) > 0, "the control (wrapped) drew water in the tunnel");
+        let bay = uv(-130.0, 360.0);
+        assert!(alpha(bay, false) > 0, "the bay keeps its water");
     }
 }

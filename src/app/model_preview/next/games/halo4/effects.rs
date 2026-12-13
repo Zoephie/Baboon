@@ -65,7 +65,9 @@ use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::effects::halo4_material::{H4Counts, H4ParticleParts};
-use crate::app::model_preview::next::effects::layer::{EffectsLayer, LayerCounts, particle_stage};
+use crate::app::model_preview::next::effects::layer::{EffectsLayer, LayerCounts};
+#[cfg(test)]
+use crate::app::model_preview::next::effects::layer::particle_stage;
 use crate::app::model_preview::next::effects::scenery::EffectSceneryLoader;
 use crate::app::model_preview::next::effects::systems::{ParticleSet, STILL_TIME};
 use crate::app::model_preview::next::effects::weather::stand_in_object;
@@ -74,8 +76,11 @@ use crate::app::model_preview::next::games::halo3::objects::frame;
 use crate::app::model_preview::next::games::halo4::materials::H4LevelGlobals;
 use crate::app::model_preview::next::games::halo4::shaders::H4Shaders;
 use crate::app::model_preview::next::scene::bounds::cross;
-use crate::app::model_preview::next::scene::{Scene, VisibleSet};
+use crate::app::model_preview::next::scene::Scene;
+#[cfg(test)]
+use crate::app::model_preview::next::scene::VisibleSet;
 use crate::app::model_preview::next::stages::desc::TargetRef;
+#[cfg(test)]
 use crate::app::model_preview::next::stages::{StageDesc, StageView};
 use crate::app::model_preview::particles::{ParticleSystem, ParticleThrottle, read_particles};
 use crate::core::game::GameId;
@@ -157,7 +162,7 @@ pub fn flag_markers(names: &[String]) -> Vec<RenderModelPreviewMarker> {
 /// `default_mp_big` entry 0 has scale 1 and `disable particles continue
 /// offscreen`.
 pub fn h4_particle_throttle(reader: &TagReader, scenario: &str) -> ParticleThrottle {
-    crate::app::model_preview::next::effects::systems::level_particle_throttle(reader, scenario, crate::core::game::GameId::Halo4)
+    crate::app::model_preview::next::effects::systems::level_particle_throttle(reader, scenario, crate::app::model_preview::next::games::halo4::engine_game(reader.source.game()))
 }
 
 /// The ten lighting constants a scenery set's gen3 quads read: the probe's
@@ -321,9 +326,14 @@ pub enum H4EffectSource {
 /// One set in the scene.
 #[derive(Debug, Clone)]
 pub struct H4EffectSet {
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub name: String,
+    #[allow(dead_code)]
     pub source: H4EffectSource,
     /// Its place in the world.
+    #[allow(dead_code)]
     pub place: [f32; 3],
     /// Its scene instances: the gen3 quads' and its own-material slots'.
     pub instances: Vec<u32>,
@@ -348,6 +358,9 @@ pub struct H4EffectCounts {
 pub struct H4Effects {
     pub sets: Vec<H4EffectSet>,
     pub layer: EffectsLayer,
+    // Unread outside its Debug report, or kept as the game lays it out
+    // (GL removal P5 dead-code sweep).
+    #[allow(dead_code)]
     pub parts: H4ParticleParts,
     /// The light volumes and point-to-point tracers of the same effects
     /// (RH-FX, `super::level_strips`).
@@ -369,6 +382,7 @@ impl H4Effects {
     /// The particle stage for `view`: FX's stage into the light, depth read
     /// only and sampled by the soft fade, over its own visible set (every
     /// set: effects carry no cluster). `None` with nothing to draw.
+    #[cfg(test)]
     pub fn stage(&self, view: View) -> Option<StageDesc> {
         let instances = self.instances();
         if instances.is_empty() {
@@ -1189,7 +1203,10 @@ mod tests {
         assert!(off * 50 <= changed, "{off} of {changed} changed pixels lie off the launch lines after the look away");
         let (changed, off) = stray(false);
         println!("z11_valhalla 342 watched for 92 s: {changed} px changed, {off} off the launch lines");
-        assert!(off * 10 > changed, "the control: 92 s on the screen drifts the streams off their lines ({off} of {changed})");
+        // Over 5% off (2.5× the look-away's 2% bound): the game's emitter
+        // draw cull (`submit`, MCC `sub_1407172F0`) leaves out an emitter
+        // whose sphere misses the view, and its drifted strays with it.
+        assert!(off * 20 > changed, "the control: 92 s on the screen drifts the streams off their lines ({off} of {changed})");
     }
 
     /// With the Halo 4 kit: the level as the app loads it (`load_level`, the
@@ -1329,7 +1346,10 @@ mod tests {
         };
         println!("main_falls culling radius {radius}");
         let mut pitch = 0.0f32;
-        while past(pitch, top) < radius + 0.5 {
+        // The emitters stand up to ≈1.03 off the flag (their translational
+        // offsets (1, −0.25, 0) and (1, 0.5, 0)), and `submit` tests the
+        // sphere at the emitter: past the radius by more than that.
+        while past(pitch, top) < radius + 1.5 {
             pitch -= 0.005;
             assert!(pitch > -1.5, "no pitch puts the top past its sphere");
         }
@@ -1340,7 +1360,25 @@ mod tests {
             set.set_drawn_view(planes.as_deref());
             let probe = ViewFrame { eye, forward: [0.7, 0.7, 0.0], right: [0.7, -0.7, 0.0], up: [0.0, 0.0, 1.0] };
             // Its own-material emitters and its gen3 quads, whichever it draws with.
-            let live: usize = (0..set.len()).map(|k| set.live_emitters(k, &probe).len()).sum();
+            let transform = set.transform;
+            let live: usize = (0..set.len())
+                .map(|k| {
+                    let emitters = set.live_emitters(k, &probe);
+                    for emitter in &emitters {
+                        // Where each drawn emitter's particles are, in the world, and how far past
+                        // the drawn view's planes the first one is (a world system's frame is the set's).
+                        let [f, l, u, o] = emitter.to_world;
+                        if let Some(particle) = emitter.particles.first() {
+                            let p = particle.position;
+                            let local: [f32; 3] = std::array::from_fn(|a| o[a] + f[a] * p[0] + l[a] * p[1] + u[a] * p[2]);
+                            let world = crate::app::model_preview::next::scene::bounds::transform_point(&transform, local);
+                            let outside = planes.as_ref().map(|planes| planes.iter().map(|q| q[0] * world[0] + q[1] * world[1] + q[2] * world[2] - q[3]).collect::<Vec<f32>>());
+                            println!("  system {k}: drawn, emitter at {:?} (world {:?}), a particle at {world:?}, past the planes {outside:?}", o, crate::app::model_preview::next::scene::bounds::transform_point(&transform, o));
+                        }
+                    }
+                    emitters.len()
+                })
+                .sum();
             let quads: usize = set.quads(&probe).iter().map(|q| q.corners.len()).sum();
             live + quads
         };

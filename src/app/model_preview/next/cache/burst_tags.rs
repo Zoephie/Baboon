@@ -40,11 +40,13 @@ impl BurstTags {
     }
 
     /// Tags read from their sources through this burst so far.
+    #[cfg(test)]
     pub fn reads(&self) -> usize {
         self.reads.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Tags held now.
+    #[cfg(test)]
     pub fn held(&self) -> usize {
         self.slots.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len()
     }

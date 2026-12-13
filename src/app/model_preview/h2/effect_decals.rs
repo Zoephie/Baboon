@@ -79,7 +79,7 @@ pub(crate) struct H2EffectDecal {
     /// The effect's A and B scales: names the object's functions answer.
     pub(crate) scale_by: String,
     pub(crate) secondary_by: String,
-    pub(crate) times: Arc<EffectTimes>,
+    pub(in crate::app::model_preview) times: Arc<EffectTimes>,
     pub(crate) event: usize,
     /// The part's own stream ([deviation], module doc).
     pub(crate) seed: u32,
@@ -110,11 +110,13 @@ pub(crate) fn decal_part_velocity(lower: f32, upper: f32) -> [f32; 2] {
 /// `colony_new` (`sub_8A9A50`): whether a `colony` part makes or grows a
 /// colony: the `colonies` global on, a definition, and an origin in a
 /// cluster. A level loads with the global off.
+#[cfg(test)]
 pub(crate) fn colony_new_makes(colonies: bool, definition: bool, in_cluster: bool) -> bool {
     colonies && definition && in_cluster
 }
 
 /// The `colonies` global as a level loads (module doc).
+#[cfg(test)]
 pub(crate) const COLONIES_AT_LOAD: bool = false;
 
 /// FNV-1a over `text`, letter case folded, from `hash`.

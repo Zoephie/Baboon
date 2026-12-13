@@ -9,7 +9,7 @@ use crate::app::model_preview::ce::animation::{
     ce_idle_beneath, ce_inverted_clip, ce_jma_kind, ce_rest_pose, load_object_animations,
 };
 use crate::app::{
-    model_preview::{renderer::MAX_PREVIEW_BONES, data::{ModelPreviewData, ModelVariantPreview, RenderModelPreview, RenderModelPreviewNode, model_preview_data}, state::ModelPreviewState, load::{build_render_preview, preview_skeleton_nodes}, selection::compute_variant_selection},
+    model_preview::{common::model_glsl::MAX_PREVIEW_BONES, data::{ModelPreviewData, ModelVariantPreview, RenderModelPreview, RenderModelPreviewNode, model_preview_data}, state::ModelPreviewState, load::{build_render_preview, preview_skeleton_nodes}, selection::compute_variant_selection},
     export::load_referenced_tag_from_source, editor::object_reference,
 };
 use super::decode::decode_model_animation;
