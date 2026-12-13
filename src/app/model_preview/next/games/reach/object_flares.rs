@@ -420,12 +420,14 @@ impl ReachObjectFlares {
 
     /// The last bake's patches, texel order.
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub fn patches(&self) -> Vec<FlarePatch> {
         self.pass.patches().to_vec()
     }
 
     /// The target the resolve writes.
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub fn result_target(&self) -> TargetRef {
         FLARE_RESULT
     }

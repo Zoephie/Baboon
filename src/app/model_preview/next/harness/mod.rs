@@ -7,7 +7,5 @@ pub mod device;
 pub mod gates;
 pub mod object_shot;
 pub mod shot;
-// The object gates that use it are macOS-only (their kits and goldens).
-#[cfg(target_os = "macos")]
 pub mod object_goldens;
 pub mod synthetic;

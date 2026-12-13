@@ -477,6 +477,7 @@ impl ReachPart {
     /// and reads its exposure surface. Returns the settled stops; `None`
     /// for a fixed level.
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub fn settle_exposure(&self, mut measure: impl FnMut(f32) -> Option<f32>) -> Option<f32> {
         let cluster = self.frame_cluster.lock().ok().and_then(|held| *held).or(self.view_table.start);
         let exposure = self.view_table.camera_fx(cluster).exposure;

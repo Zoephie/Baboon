@@ -809,6 +809,7 @@ impl H2PassMaterial {
     }
 
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub fn entry(&self) -> EntryName {
         self.entry
     }
@@ -851,6 +852,7 @@ impl H2PassMaterial {
     /// The pass in a line, for a gate's breakdown: its vertex stage, pixel
     /// shader key, blend and depth.
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub fn describe(&self) -> String {
         format!("{:?} psh {:x} blend {:?} depth {:?}", self.pass.stage, self.pass.fragment.key(), self.pass.blend, self.pass.depth)
     }

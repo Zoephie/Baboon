@@ -150,6 +150,7 @@ pub struct CeObjectScene {
 /// material whose passes do not all build is left out (the GL preview draws
 /// it through its slots then) and noted.
 #[cfg(test)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
 pub(in crate::app::model_preview) fn ce_object_scene(frame: &ModelGpuFrame) -> Result<CeObjectScene, String> {
     build_object_scene(frame, None)
 }
@@ -160,6 +161,7 @@ pub(in crate::app::model_preview) fn ce_object_scene(frame: &ModelGpuFrame) -> R
 /// batches carry sort points: `ce_sorts_transparents`). The flags' and the
 /// sprites' simulations run on in the slots' feed from frame to frame.
 #[cfg(test)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
 pub(in crate::app::model_preview) fn ce_object_scene_with_features(frame: &ModelGpuFrame) -> Result<CeObjectScene, String> {
     ce_object_scene_after(frame, None)
 }
@@ -398,6 +400,7 @@ impl CeObjectScene {
     /// the pose, outputs, change colours, functions and time, the camera's
     /// light where the light follows the camera, the owner's point lights.
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame) {
         self.bake_lit(frame, None);
     }

@@ -985,6 +985,7 @@ impl H4Feed {
 
     /// Particles past their slots' capacity at the last view drawn.
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub fn dropped(&self) -> usize {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).dropped
     }

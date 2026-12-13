@@ -48,5 +48,6 @@ pub mod weather;
 mod gate;
 
 #[cfg(test)]
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports, reason = "used only by the macOS-only tests"))]
 pub use layer::particle_stage;
 pub use shader::PARTICLE_ENTRY;

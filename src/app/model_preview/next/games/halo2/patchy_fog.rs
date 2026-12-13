@@ -160,6 +160,7 @@ impl H2PatchyShared {
     }
 
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub fn view(&self) -> Option<H2PatchyView> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner).view.clone()
     }

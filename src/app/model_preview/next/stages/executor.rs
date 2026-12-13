@@ -87,6 +87,7 @@ thread_local! {
 
 /// FRAME-PERF's optimisations, by the names [`frame_caches_off`] takes.
 #[cfg(test)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
 pub const FRAME_PARTS: [&str; 6] = ["groups", "lights", "globals", "bound", "lightshafts", "bloom"];
 
 /// Whether FRAME-PERF's optimisation `part` is off: all of them under

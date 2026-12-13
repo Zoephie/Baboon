@@ -514,6 +514,7 @@ impl Halo3ObjectFlares {
 
     /// The flares drawing this bake, and how many take a test.
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub fn counts(&self) -> (usize, usize) {
         let state = self.feed.lock();
         (state.draws.iter().flatten().count(), state.patches.len())
@@ -527,6 +528,7 @@ impl Halo3ObjectFlares {
     /// Fix each patch's share on the CPU (the gates' count of the drawn
     /// depth, FL-CORE's `count_patch`) in place of the resolve's.
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub fn fix_shares(&self, shares: Vec<Option<f32>>) {
         let mut state = self.feed.lock();
         state.fixed = Some(shares);

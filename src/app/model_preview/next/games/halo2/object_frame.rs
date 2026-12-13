@@ -1130,6 +1130,7 @@ impl H2ObjectScene {
     /// [`Self::features_sized`]); the screen quad's stages drawn from a 1×1
     /// view (they read none of it).
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub(in crate::app::model_preview) fn features(&self, frame: &ModelGpuFrame) -> H2FrameFeatures {
         self.features_at(frame, None)
     }
@@ -1223,6 +1224,7 @@ impl H2ObjectScene {
     /// Why the last [`Self::bake`] could not set the bloom's values (its
     /// stages then draw with the last it could), if so.
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub fn bloom_error(&self) -> Option<String> {
         self.bloom_error.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
@@ -1230,6 +1232,7 @@ impl H2ObjectScene {
     /// The frame this scene draws `frame` in, with no bloom (it needs the
     /// picture's size: [`Self::frame_desc_sized`]).
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub(in crate::app::model_preview) fn frame_desc(&self, frame: &ModelGpuFrame) -> FrameDesc {
         h2_object_frame_with(frame.background, self.options, &self.features(frame))
     }
@@ -1650,7 +1653,9 @@ pub(super) mod tests {
     /// radians.
     #[cfg(any(target_os = "macos", windows))]
     pub(in crate::app::model_preview) mod gate {
+        #[cfg_attr(not(target_os = "macos"), allow(unused_imports, reason = "used only by the macOS-only tests"))]
         use super::*;
+        #[cfg_attr(not(target_os = "macos"), allow(unused_imports, reason = "used only by the macOS-only tests"))]
         use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions};
         use crate::core::game::GameId;
 

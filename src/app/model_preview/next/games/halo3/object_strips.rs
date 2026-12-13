@@ -258,6 +258,7 @@ impl Halo3ObjectStrips {
 
     /// The parts, and the corners they drew at their last view.
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub fn counts(&self) -> (usize, usize) {
         let drawn = self.feed.drawn();
         (drawn.len(), drawn.iter().sum())

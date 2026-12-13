@@ -1293,6 +1293,7 @@ impl ReachMaterial {
     }
 
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub fn entries(&self) -> &[(EntryName, String)] {
         &self.entries
     }

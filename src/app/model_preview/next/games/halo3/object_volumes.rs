@@ -264,6 +264,7 @@ impl Halo3ObjectVolumes {
 
     /// The volumes drawing this bake, and the quads they hold.
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub fn counts(&self) -> (usize, usize) {
         let state = self.feed.lock();
         (state.records.iter().flatten().count(), state.quads.iter().sum())

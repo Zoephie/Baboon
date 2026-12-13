@@ -171,6 +171,7 @@ impl H4ObjectLightSlot {
 
     /// The light it draws this frame.
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub fn light(&self) -> Option<H4LitLight> {
         self.drawn.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|slot| slot.light.clone())
     }

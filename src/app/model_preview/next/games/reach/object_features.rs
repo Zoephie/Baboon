@@ -738,6 +738,7 @@ pub const BLOOM_TEMP: TargetRef = TargetRef::Frame(11);
 /// A frame size on the bloom's high resolution path, for a frame built
 /// without its size ([`ReachObjectFeatures::frame`]).
 #[cfg(test)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
 pub const HIGH_RESOLUTION_FRAME: [u32; 2] = [1920, 1080];
 
 /// The bloom of an object frame of one size: its chain (the level frame's,
@@ -1144,6 +1145,7 @@ impl ReachObjectFeatures {
     /// The frame at a high resolution size ([`Self::frame_at`] with
     /// [`HIGH_RESOLUTION_FRAME`]): right for any frame above 720 lines.
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub fn frame(&self, composite: ShaderId, background: [f32; 3]) -> FrameDesc {
         self.frame_at(composite, background, HIGH_RESOLUTION_FRAME)
     }

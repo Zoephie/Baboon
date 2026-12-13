@@ -63,6 +63,7 @@ use crate::app::model_preview::next::scene::{
     Scene, SortPoint, StorageData, VertexKind,
 };
 #[cfg(test)]
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports, reason = "used only by the macOS-only tests"))]
 use crate::app::model_preview::next::scene::VisibleSet;
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetSet};
@@ -681,6 +682,7 @@ impl ReachObjectScene {
     /// owner's change colours and functions, and `bound_sphere` from the
     /// preview's bounds.
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2], screen: &Gen3ScreenSettings) {
         self.bake_with(frame, size, screen, &ObjectFrameGlobals::default());
     }

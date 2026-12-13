@@ -130,6 +130,7 @@ pub const REGISTRY: &[&[OverlayKind]] = &[
 /// package's own `level_shot` block reads. Add yours here through the lead
 /// (notes-p2-a.md §1.10).
 #[cfg(test)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
 pub const EXTRA_SHOT_KEYS: &[&str] = &[];
 
 /// Every kind, in [`REGISTRY`] order.

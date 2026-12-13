@@ -43,6 +43,7 @@ const COPY_NAME: &str = "distortion scene copy";
 /// (`draws_object_sprites`, Game Shaders on), which the featured frame's
 /// particles feature already says.
 #[cfg(test)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
 pub(in crate::app::model_preview) fn halo3_object_distorts(frame: &ModelGpuFrame) -> bool {
     frame.preview.particles.iter().any(|system| system.look.shader.distortion.is_some())
 }

@@ -741,6 +741,7 @@ pub fn start_read(ctx: &egui::Context, tab_key: &str, loaded: &Arc<LoadedLevel>,
 
 /// Read `loaded`'s lighting now, on this thread, and keep it (a shot).
 #[cfg(test)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
 pub fn read_now(loaded: &LoadedLevel, request: &LevelRequest) -> Arc<LightingData> {
     LIGHTING.put(loaded.id, read_lighting_for(request, loaded))
 }

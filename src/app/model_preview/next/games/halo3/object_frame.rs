@@ -420,6 +420,7 @@ fn part_middle(vertices: &[RenderModelPreviewVertex], indices: &[u32], start: u3
 /// `depth`; a batch whose material has none, or whose material does not
 /// build, is left out and noted.
 #[cfg(test)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
 pub(in crate::app::model_preview) fn halo3_object_scene(source: &TagSource, frame: &ModelGpuFrame, shaders: &mut Halo3Shaders, depth: DepthConvention) -> Result<Halo3ObjectScene, String> {
     halo3_object_scene_with(source, frame, shaders, depth, Halo3MaterialExtras::default())
 }
@@ -609,6 +610,7 @@ impl Halo3ObjectScene {
     /// How many blended parts the camo sort splits (0 unless the materials
     /// were built with camo and one draws it).
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub fn camo_sorted_parts(&self) -> usize {
         self.camo_sorted.len()
     }
@@ -621,6 +623,7 @@ impl Halo3ObjectScene {
 
     /// How many of them draw ahead of the camo as last baked.
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub fn parts_behind_camo(&self) -> usize {
         self.camo_sorted.iter().filter(|sorted| sorted.part.behind()).count()
     }
@@ -637,6 +640,7 @@ impl Halo3ObjectScene {
     /// globals (`plain_frame_values`), and `bound_sphere` from the preview's
     /// bounds (the GL preview's fallback for an object with no sphere).
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
         self.bake_lit(frame, size, &Arc::from([]));
     }

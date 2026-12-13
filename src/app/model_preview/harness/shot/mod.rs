@@ -104,10 +104,12 @@ pub(in crate::app::model_preview) struct ShotOptions {
     pub(in crate::app::model_preview) decorator_layout: crate::app::model_preview::decorators::Layout,
     /// An `area_screen_effect` whose blurring definitions are laid over the model's centre,
     /// running from 0 s (`Gen3ScreenEffectAt::blurring_at`; tests only).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub(in crate::app::model_preview) screen_effect: Option<String>,
     /// The GL preview's frame painted without `apply_distortions`, the
     /// distortion gate's base (F7-DIST). It names its own object golden
     /// case; the frame (`shot_frame`) ignores it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub(in crate::app::model_preview) skip_distortion_apply: bool,
 }
 

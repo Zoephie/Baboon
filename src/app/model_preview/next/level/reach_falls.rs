@@ -121,6 +121,7 @@ mod tests {
     /// 1349) at `camera`: each sphere's bounding cube projected, the two
     /// rectangles intersected. Where the near card's cut-outs uncover the
     /// far pine's needles, the artefact shows.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     fn near_over_far_box(loaded: &LoadedLevel, mut camera: FreeCamera, near: &[u32]) -> (usize, usize, usize, usize) {
         use crate::app::model_preview::next::camera::projection::mat_vec;
         camera.fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(GameId::HaloReach), None, SHOT);
@@ -1000,6 +1001,7 @@ mod tests {
 
     /// The median of each channel over `[x0, x1) × [y0, y1)` of a 1124-wide
     /// picture, rows top first.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     fn median(pixels: &[u8], [x0, y0, x1, y1]: [usize; 4]) -> [u8; 3] {
         std::array::from_fn(|k| {
             let mut v: Vec<u8> = (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).map(|(x, y)| pixels[(y * 1124 + x) * 4 + k]).collect();

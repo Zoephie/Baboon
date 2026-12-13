@@ -285,6 +285,7 @@ impl ReachObjectPost {
     /// screen shader material drew (all of them without
     /// [`Self::set_screen_shaders`]).
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub fn frame_end_shaders(&self) -> usize {
         *self.frame_end.lock().unwrap_or_else(PoisonError::into_inner)
     }

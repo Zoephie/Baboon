@@ -151,6 +151,7 @@ pub fn world_bounds(structures: &[TagRef], provider: &mut dyn TagProvider) -> Op
 
 /// [`world_bounds`] of `level`'s active BSPs, read from `source`.
 #[cfg(test)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
 pub fn level_world_bounds(level: &Level, source: &LevelSource) -> Option<Aabb> {
     let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
     world_bounds(&active_structures(level), &mut provider)

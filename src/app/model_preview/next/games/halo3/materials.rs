@@ -1673,6 +1673,7 @@ impl Halo3Material {
 
     /// Whether it draws the object's lights ([`DYNAMIC_LIGHTS`]).
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
     pub fn lights_dynamically(&self) -> bool {
         self.entry_pass(DYNAMIC_LIGHT).is_some()
     }
