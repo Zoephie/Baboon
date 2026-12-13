@@ -339,6 +339,7 @@ impl ResourceCaches {
     /// How many entries each cache holds, for a test to compare against a
     /// baseline.
     #[cfg(test)]
+    #[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
     pub fn sizes(&self) -> CacheSizes {
         CacheSizes {
             textures: self.textures.store.len(),
@@ -364,6 +365,7 @@ pub struct Released {
 /// Entries held by each cache ([`ResourceCaches::sizes`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg(test)]
+#[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
 pub struct CacheSizes {
     pub textures: usize,
     pub failed_textures: usize,

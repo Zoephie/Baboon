@@ -102,6 +102,7 @@ pub enum TrailLayout {
     /// The frame's own count at attach, as GL draws it (the GPU test's
     /// twin; a tracer drawing nothing then is left out).
     #[cfg(test)]
+    #[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
     Exact,
 }
 
@@ -520,6 +521,7 @@ impl H4ObjectTrails {
 
     /// The simulation as it stands (a twin picks it up).
     #[cfg(test)]
+    #[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
     pub fn sim(&self) -> TrailSim {
         self.sim.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }

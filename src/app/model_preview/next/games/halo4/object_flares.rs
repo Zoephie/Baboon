@@ -463,6 +463,7 @@ pub struct H4FlareMaterial {
 impl H4FlareMaterial {
     /// Whether its last bake draws.
     #[cfg(test)]
+    #[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
     pub fn draws(&self) -> bool {
         self.block.lock().unwrap_or_else(PoisonError::into_inner).misc[2] > 0.5
     }
@@ -610,6 +611,7 @@ impl H4ObjectFlares {
 
     /// This frame's patches, in result texel order.
     #[cfg(test)]
+    #[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
     pub fn patches(&self) -> Arc<[FlarePatch]> {
         self.resolve.patches()
     }

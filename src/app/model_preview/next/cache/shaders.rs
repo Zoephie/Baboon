@@ -161,6 +161,7 @@ impl ShaderCache {
 
     /// Full-screen slots holding the pipeline they last drew with.
     #[cfg(test)]
+    #[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
     pub fn full_screen_drawn_len(&self) -> usize {
         self.full_screen_drawn.len()
     }

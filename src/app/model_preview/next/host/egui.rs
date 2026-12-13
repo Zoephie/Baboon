@@ -495,12 +495,14 @@ impl ViewportResources {
     /// How many entries each shared cache holds (`None` before the first
     /// level or object frame made them).
     #[cfg(test)]
+    #[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
     pub fn cache_sizes(&self) -> Option<crate::app::model_preview::next::cache::budget::CacheSizes> {
         self.caches.as_ref().map(ResourceCaches::sizes)
     }
 
     /// The views drawn for tab `owner`.
     #[cfg(test)]
+    #[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
     pub fn views_of(&self, owner: u64) -> usize {
         self.views.values().filter(|view| view.owner == Some(owner)).count()
     }
@@ -698,6 +700,7 @@ impl ViewportResources {
     /// The view time (`ViewConstants::time`) the last level frame drew its
     /// scene at: the moment the panel's clock handed it.
     #[cfg(test)]
+    #[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
     pub fn last_level_time(&self) -> Option<f32> {
         self.last_level_time
     }
@@ -716,6 +719,7 @@ impl ViewportResources {
 
     /// Views with targets alive.
     #[cfg(test)]
+    #[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
     pub fn view_count(&self) -> usize {
         self.views.len()
     }

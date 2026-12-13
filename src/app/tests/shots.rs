@@ -1,6 +1,7 @@
 use crate::core::format::TagNameIndexExt as _;
 use super::*;
 
+#[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
 impl Harness {
     /// A recording harness on a windowless wgpu device of its own, with the
     /// new renderer installed on it as the app installs it: what
@@ -62,6 +63,7 @@ impl Harness {
 }
 
 /// The longest [`Harness::shoot`] waits for a view to settle.
+#[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
 const SHOT_SETTLE: Duration = Duration::from_secs(120);
 
 /// Opens a kit's `subtree` as the active kit, from the kit at `root`.
@@ -1454,6 +1456,7 @@ fn app_shots_paint_the_model_view_through_wgpu() {
 
 /// Pixels of `a` and `b` inside `rect` (points at `pixels_per_point`) whose
 /// colours differ.
+#[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
 fn changed_pixels(a: &image::RgbaImage, b: &image::RgbaImage, rect: egui::Rect, pixels_per_point: f32) -> usize {
     let x0 = (rect.min.x * pixels_per_point).max(0.0) as u32;
     let y0 = (rect.min.y * pixels_per_point).max(0.0) as u32;

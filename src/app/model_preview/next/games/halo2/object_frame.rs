@@ -148,6 +148,7 @@ use crate::core::source::TagSource;
 /// The gate's objects: what the GL preview's Halo 2 snapshot shoots, and the
 /// warthog.
 #[cfg(test)]
+#[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
 pub const GATE_OBJECTS: [(&str, &str); 2] =
     [("objects\\characters\\masterchief\\masterchief", "biped"), ("objects\\vehicles\\warthog\\warthog", "vehicle")];
 
@@ -761,6 +762,7 @@ fn drawn_layers(options: H2FrameOptions, camouflaged: bool, extras: DrawnExtras<
 /// The model `frame` shows as one skinned mesh placed once, tagged `OBJECT`
 /// (see the module doc), with no bloom chain (no kit library).
 #[cfg(test)]
+#[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
 pub(in crate::app::model_preview) fn h2_object_scene(frame: &ModelGpuFrame) -> Result<H2ObjectScene, String> {
     h2_object_scene_with(frame, None)
 }

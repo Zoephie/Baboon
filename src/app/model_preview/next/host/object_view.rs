@@ -690,6 +690,7 @@ fn last_view_id() -> egui::Id {
 /// The view drawn last, for a caller that does not hold the viewport's id
 /// (the tests).
 #[cfg(test)]
+#[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
 pub(in crate::app::model_preview) fn last_view(ctx: &egui::Context) -> Option<egui::Id> {
     ctx.data(|data| data.get_temp::<egui::Id>(last_view_id()))
 }
@@ -698,12 +699,14 @@ pub(in crate::app::model_preview) fn last_view(ctx: &egui::Context) -> Option<eg
 /// nothing waiting ([`ObjectViewReport::settling`]); true when none has
 /// drawn. What the app's shots wait for.
 #[cfg(test)]
+#[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
 pub(in crate::app) fn last_view_settled(ctx: &egui::Context) -> bool {
     last_view(ctx).and_then(|view| report(ctx, view)).is_none_or(|report| !report.settling())
 }
 
 /// How view `view` stood after its last frame, if it has drawn.
 #[cfg(test)]
+#[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
 pub(in crate::app::model_preview) fn report(ctx: &egui::Context, view: egui::Id) -> Option<ObjectViewReport> {
     let id = view.with("sw1-object-view");
     let state = ctx.data(|data| data.get_temp::<ObjectViewState>(id))?;

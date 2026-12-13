@@ -203,6 +203,7 @@ pub fn tab_owner(ctx: &egui::Context, tag_key: &str) -> u64 {
 
 /// Whether the tab `tag_key` holds anything here.
 #[cfg(test)]
+#[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
 pub fn holds_tab(ctx: &egui::Context, tag_key: &str) -> bool {
     ctx.data(|data| data.get_temp::<TabRegistry>(registry_id()).is_some_and(|registry| registry.tabs.contains_key(tag_key)))
 }

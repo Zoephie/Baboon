@@ -111,6 +111,7 @@ pub(super) struct Recording {
     pub(super) pixels_per_point: f32,
     /// The wgpu device a shooting harness paints with ([`Harness::shooting`]),
     /// the new renderer installed on it.
+    #[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
     pub(super) wgpu: Option<eframe::egui_wgpu::RenderState>,
 }
 
