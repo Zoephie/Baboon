@@ -129,15 +129,17 @@ pub(crate) enum BlockOpKind {
         elements: std::sync::Arc<[blam_tags::TagBlockElement]>,
     },
     /// Append zero-filled elements until the block holds at least `len`,
-    /// then set `field` of element `index` to `input`. One op, so the new
-    /// slots and the value apply (and undo) together; field edits otherwise
-    /// apply before block ops and could not reach a slot added in the same
-    /// batch. Appending moves no index, so nothing is remapped.
+    /// set `field` of every other appended element to `fill` when there is
+    /// one, then set `field` of element `index` to `input`. One op, so the
+    /// new slots and the value apply (and undo) together; field edits
+    /// otherwise apply before block ops and could not reach a slot added in
+    /// the same batch. Appending moves no index, so nothing is remapped.
     GrowAndSet {
         len: usize,
         index: usize,
         field: String,
         input: String,
+        fill: Option<String>,
     },
 }
 

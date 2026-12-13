@@ -19,7 +19,7 @@ pub(super) enum ShaderThumb {
 /// read, a bitmap decode and a downscale per bitmap row) runs on a worker: in
 /// the draw it stalled the first frame of every shader shown, several rows
 /// each in Simplified, where at-default rows show their defaults.
-pub(super) fn shader_bitmap_thumbnail(
+pub(in crate::app::editor) fn shader_bitmap_thumbnail(
     ui: &Ui,
     edit: &FieldEditContext<'_>,
     group_tag: u32,
@@ -1041,6 +1041,30 @@ fn draw_h2_create_template_value(
     let H2TemplateParameter { parameters_block_path, parameter_name, parameter_type, field } = parameter;
     let label = cell.label;
     let create_buf_key = format!("{}|h2_create:{label}", edit.tag_key);
+    // A bitmap parameter the shader doesn't set yet is still a bitmap
+    // reference: the same cell as one it sets (thumbnail, Browse, Open, a drop
+    // target), whose commit adds the parameter, as the text box did.
+    if parameter_type == Halo2ShaderParameterType::Bitmap {
+        let create_cell = ShaderValueCell { buffer_key: &create_buf_key, ..*cell };
+        let reference = ShaderReferenceCell {
+            id: "h2_shader_create_bitmap",
+            group_tag: u32::from_be_bytes(*b"bitm"),
+            extension: "bitmap",
+            browse_extensions: &["bitmap"],
+            thumbnail: true,
+            drop_value: |payload| format!("{}.bitmap", payload.rel_path),
+            normalize: normalize_bitmap_browse_path,
+        };
+        let ops_for = |text: &str| h2_create_template_value_ops(parameters_block_path, parameter_name, parameter_type, field, text);
+        let commit_ops = |_: &FieldEditContext<'_>| -> ReferenceCommitOps {
+            let (block, name, field) = (parameters_block_path.to_owned(), parameter_name.to_owned(), field.to_owned());
+            Box::new(move |text| h2_create_template_value_ops(&block, &name, parameter_type, &field, text))
+        };
+        if let Some(input) = draw_shader_reference_cell(ui, edit, &create_cell, &reference, &commit_ops) {
+            push_shader_commit(edit, ops_for(&input));
+        }
+        return;
+    }
     let id = edit.widget_id(("h2_shader_create_value", label));
     draw_shader_commit_box(ui, cell, edit, id, &create_buf_key, true, || {
         let (block, name, kind, field) = (

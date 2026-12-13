@@ -322,7 +322,7 @@ pub fn new_object_name_ops(root: TagStruct<'_>, element: &str, text: &str) -> Re
         pending: vec![PendingFieldEdit { path: format!("{element}/name"), input: len.to_string() }],
         block_ops: vec![BlockOp {
             path: "object names".to_owned(),
-            kind: BlockOpKind::GrowAndSet { len: len + 1, index: len, field: "name".to_owned(), input: text.to_owned() },
+            kind: BlockOpKind::GrowAndSet { len: len + 1, index: len, field: "name".to_owned(), input: text.to_owned(), fill: None },
         }],
         ..DeferredOps::default()
     })

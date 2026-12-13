@@ -853,7 +853,7 @@ fn copy_fixups(env: &EditEnv<'_>, block: SubjectBlockId, ids: &mut IdAlloc<'_>, 
 /// after the copy that made the element).
 fn set_after(ops: &mut DeferredOps, path: &str, len: usize, index: usize, fields: Vec<(String, String)>) {
     for (field, input) in fields {
-        ops.block_ops.push(BlockOp { path: path.to_owned(), kind: BlockOpKind::GrowAndSet { len, index, field, input } });
+        ops.block_ops.push(BlockOp { path: path.to_owned(), kind: BlockOpKind::GrowAndSet { len, index, field, input, fill: None } });
     }
 }
 
@@ -1040,7 +1040,7 @@ fn build_rename(env: &EditEnv<'_>, targets: &[SubjectRef], scheme: &RenameScheme
                 }
                 let at = names_len + added;
                 added += 1;
-                ops.block_ops.push(BlockOp { path: names.to_owned(), kind: BlockOpKind::GrowAndSet { len: at + 1, index: at, field: "name".to_owned(), input: new_name } });
+                ops.block_ops.push(BlockOp { path: names.to_owned(), kind: BlockOpKind::GrowAndSet { len: at + 1, index: at, field: "name".to_owned(), input: new_name, fill: None } });
                 let (Some(block), Some(own)) = (subject.block_id(), subject.index()) else { continue };
                 let (Some(path), Some(Some(NameField::ObjectName(field)))) =
                     (subject.element_index().and_then(|i| block_path(env.game, block, &i)), row(env.game, block).map(|r| r.name))

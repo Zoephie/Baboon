@@ -237,7 +237,7 @@ pub fn palette_add_ops(
         let written = format_tag_reference_input(group, &path);
         out.ops.block_ops.push(BlockOp {
             path: palette.palette.block.to_owned(),
-            kind: BlockOpKind::GrowAndSet { len: len + 1, index: len, field: palette.palette.reference.to_owned(), input: written.clone() },
+            kind: BlockOpKind::GrowAndSet { len: len + 1, index: len, field: palette.palette.reference.to_owned(), input: written.clone(), fill: None },
         });
         held.push(key);
         len += 1;

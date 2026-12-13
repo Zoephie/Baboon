@@ -812,7 +812,7 @@ pub fn folder_add_ops(root: TagStruct<'_>, name: &str, parent: Option<usize>) ->
     // it there (`GrowAndSet` appends only up to `len`).
     let grow = |field: &str, input: String| BlockOp {
         path: FOLDERS_BLOCK.to_owned(),
-        kind: BlockOpKind::GrowAndSet { len: len + 1, index: len, field: field.to_owned(), input },
+        kind: BlockOpKind::GrowAndSet { len: len + 1, index: len, field: field.to_owned(), input, fill: None },
     };
     Ok(DeferredOps { block_ops: vec![grow("name", name.to_owned()), grow("parent folder", parent_input)], ..DeferredOps::default() })
 }

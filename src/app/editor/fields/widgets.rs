@@ -601,23 +601,32 @@ fn tag_reference_icon_footprint() -> f32 {
     3.0 + 16.0 + 3.0
 }
 
-fn paint_tag_reference_icon(ui: &Ui, rect: egui::Rect, icon: TagIcon) {
+fn paint_tag_reference_icon(ui: &Ui, rect: egui::Rect, icon: TagIcon, thumbnail: Option<egui::TextureId>) {
     let icon_rect = egui::Rect::from_center_size(
         egui::pos2(rect.left() + 3.0 + 8.0, rect.center().y),
         Vec2::splat(16.0),
     );
+    // A bitmap reference shows the bitmap itself, where it has decoded, in
+    // the icon's place, as the shader editors' bitmap rows do.
+    if let Some(texture) = thumbnail {
+        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        ui.painter().image(texture, icon_rect, uv, Color32::WHITE);
+        return;
+    }
     tag_icon_image(ui.ctx(), icon, icon_rect.width())
         .fit_to_exact_size(icon_rect.size())
         .paint_at(ui, icon_rect);
 }
 
-/// A tag reference's box: its width, its group's icon, and whether the tag
-/// it names is missing on disk.
+/// A tag reference's box: its width, its group's icon, whether the tag it
+/// names is missing on disk, and, for a bitmap, its thumbnail.
 #[derive(Clone, Copy)]
 pub(super) struct TagReferenceBox {
     pub(super) width: f32,
     pub(super) icon: TagIcon,
     pub(super) missing: bool,
+    /// The referenced bitmap, drawn in the icon's place once decoded.
+    pub(super) thumbnail: Option<egui::TextureId>,
 }
 
 pub(super) fn foundation_tag_reference_input_cell_colored(
@@ -628,7 +637,7 @@ pub(super) fn foundation_tag_reference_input_cell_colored(
     hover: Option<&str>,
     show_hover_text: bool,
 ) -> egui::Response {
-    let TagReferenceBox { width, icon, missing } = reference;
+    let TagReferenceBox { width, icon, missing, thumbnail } = reference;
     crate::app::ui_kit::read_only_input_scope(ui, true, |ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
         let response = foundation_value_text_box(
@@ -646,7 +655,7 @@ pub(super) fn foundation_tag_reference_input_cell_colored(
             },
             None,
         );
-        paint_tag_reference_icon(ui, rect, icon);
+        paint_tag_reference_icon(ui, rect, icon, thumbnail);
         if response.hovered() && show_hover_text {
             return response.on_hover_text(hover.unwrap_or(text));
         }
@@ -676,7 +685,7 @@ pub(super) fn foundation_tag_reference_text_edit_cell(
     rejected: Option<(&str, &str)>,
     completion: Option<LazyCompletion<'_, '_>>,
 ) -> (egui::Response, Option<Picked>) {
-    let TagReferenceBox { width, icon, missing } = reference;
+    let TagReferenceBox { width, icon, missing, thumbnail } = reference;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
     // The frame focus leaves is drawn with the list too, so it records the
     // list closed.
@@ -708,7 +717,7 @@ pub(super) fn foundation_tag_reference_text_edit_cell(
         },
         show.as_mut().map(|show| show as ShowTextEdit<'_>),
     );
-    paint_tag_reference_icon(ui, rect, icon);
+    paint_tag_reference_icon(ui, rect, icon, thumbnail);
     let response = if let Some((_, reason)) = rejected {
         response.on_hover_text(format!("{reason}\nThis text was not applied. Saving keeps the last accepted reference.\nCorrect the value, or press Esc in this field to restore the accepted value."))
     } else if missing {
@@ -1447,7 +1456,7 @@ mod tests {
                     let _ = foundation_tag_reference_text_edit_cell(
                         ui,
                         &mut value,
-                        TagReferenceBox { width: 320.0, icon: tag_icon(None, None), missing: false },
+                        TagReferenceBox { width: 320.0, icon: tag_icon(None, None), missing: false, thumbnail: None },
                         id,
                         None,
                         Some(LazyCompletion { changed: true, build: &build }),
@@ -1482,7 +1491,7 @@ mod tests {
                         rect = foundation_tag_reference_text_edit_cell(
                             ui,
                             &mut value,
-                            TagReferenceBox { width: 320.0, icon, missing: false },
+                            TagReferenceBox { width: 320.0, icon, missing: false, thumbnail: None },
                             egui::Id::unique("reference"),
                             None,
                             None,
