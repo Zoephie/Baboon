@@ -371,3 +371,48 @@ mod tests {
         assert_eq!(reader.read.borrow().len(), 1);
     }
 }
+
+/// The simulation's view of the reader (`blam_sim::tag_files::tag_loader`).
+impl blam_sim::tag_files::tag_loader::TagLoader for TagReader {
+    fn game(&self) -> Option<crate::core::game::GameId> {
+        self.source.game()
+    }
+
+    fn load(&self, reference: &str, extension: &str, group: [u8; 4]) -> anyhow::Result<Arc<TagFile>> {
+        TagReader::load(self, reference, extension, group)
+    }
+
+    fn rules(&self) -> &'static crate::app::model_preview::load::SimRules {
+        &TagReader::rules(self).sim
+    }
+
+    fn note(&self, note: String) {
+        TagReader::note(self, note);
+    }
+
+    fn decode_image(
+        &self,
+        path: &str,
+        kind: crate::core::shader_translate::SamplerKind,
+        index: usize,
+    ) -> Option<crate::app::model_preview::common::image::Image> {
+        crate::app::model_preview::materials::decode_image(self, path, kind, index)
+    }
+
+    fn read_gen3_bitmap(&self, path: &str, index: i16, kind: crate::core::shader_translate::SamplerKind) -> Option<Gen3Bitmap> {
+        crate::app::model_preview::gen3::materials::read_gen3_bitmap(self, path, index, kind)
+    }
+
+    fn read_sprite_shader(&self, shader: blam_tags::TagStruct<'_>) -> Option<crate::app::model_preview::particles::SpriteShader> {
+        crate::app::model_preview::gen3::materials::read_sprite_shader(self, shader)
+    }
+
+    fn group_is_a(&self, game: crate::core::game::GameId, group: u32, ancestor: u32) -> bool {
+        crate::core::group_hierarchy::bundled_group_hierarchy(Some(game)).is_a(group, ancestor)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+

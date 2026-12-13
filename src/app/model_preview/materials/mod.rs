@@ -17,12 +17,17 @@ use super::gen3::materials::{
 
 mod slots;
 pub(in crate::app) use slots::*;
+mod texels;
+pub(in crate::app) use texels::*;
 mod textures;
 pub(in crate::app) use textures::*;
 mod caches;
 pub(in crate::app::model_preview) use caches::*;
 mod resolve;
 pub(in crate::app) use resolve::*;
+mod glow;
+#[allow(unused_imports)]
+pub(in crate::app::model_preview) use glow::*;
 mod levels;
 pub(in crate::app::model_preview) use levels::*;
 mod binding;

@@ -6,6 +6,8 @@
 //! `rasterizer_model_draw_environment_shader_pp`; the lighting is
 //! `default_object_lighting`, what the game falls back on with no level.
 
+#[allow(unused_imports)]
+use crate::app::model_preview::common::random::{high16_times_inverse_65535, lcg_step};
 use crate::app::model_preview::load::TagReader;
 
 use crate::app::model_preview::common::fields::{argb, has_flag, has_flag_in_any};
@@ -17,7 +19,6 @@ use crate::app::model_preview::dx9::passes::{
 };
 use crate::app::model_preview::dx9::stage::{DX9_TEXTURE_ROWS, Dx9VertexStage};
 use crate::app::model_preview::ce::blend::FramebufferBlend;
-use crate::app::model_preview::common::random::{high16_times_inverse_65535, lcg_step};
 use crate::core::shader_translate::ce::{TranslatedFxShader, translate_fx};
 use crate::core::shader_translate::SamplerKind;
 
@@ -27,6 +28,7 @@ pub(in crate::app::model_preview) use base::*;
 mod periodic;
 pub(in crate::app::model_preview) use periodic::*;
 mod animation;
+#[allow(unused_imports)]
 pub(in crate::app::model_preview) use animation::*;
 mod model;
 pub(in crate::app::model_preview) use model::*;

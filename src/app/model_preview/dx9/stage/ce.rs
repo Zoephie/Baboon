@@ -3,9 +3,7 @@
 
 use super::Dx9VertexStage;
 
-/// Point lights a model takes: position and inverse radius squared, direction
-/// and spot A, color and spot B, for each of two.
-pub(crate) const CE_POINT_LIGHT_ROWS: usize = 6;
+pub(crate) use blam_sim::render::render_globals_dx9::CE_POINT_LIGHT_ROWS;
 
 /// The transparent stages' vertex fog (3-ce §A.2.2–§A.2.3; the kit's
 /// `transparent_generic*.vsh` fog block): `F = (1 − Af)(1 − Pf)` from the

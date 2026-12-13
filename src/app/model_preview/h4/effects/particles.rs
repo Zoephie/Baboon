@@ -194,10 +194,13 @@ impl H4ParticleRender {
 /// (X360 0x831F1FE0) for the particle at `root`.
 /// [`read_h4_particle_render`], as the particle reader's table holds it.
 pub(crate) fn read_h4_particle_material(
-    reader: &TagReader,
+    loader: &dyn blam_sim::tag_files::tag_loader::TagLoader,
     root: TagStruct<'_>,
     model: Option<&blam_tags::ParticleModelStrip>,
 ) -> Result<std::sync::Arc<dyn ParticleMaterial>, String> {
+    // The material resolves through the preview's own reader (its render
+    // method caches); the simulation hands it back as the loader it holds.
+    let reader = loader.as_any().downcast_ref::<TagReader>().ok_or("a particle material reads through the preview's reader")?;
     Ok(std::sync::Arc::new(read_h4_particle_render(
         reader, root, model,
     )?))

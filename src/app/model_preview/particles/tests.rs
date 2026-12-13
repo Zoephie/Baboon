@@ -1,3 +1,65 @@
+// The imports the module these tests were written in had.
+#[allow(unused_imports)]
+use crate::app::model_preview::common::fields::{elements, has_flag, has_flag_labelled};
+#[allow(unused_imports)]
+use crate::app::model_preview::common::image::Image;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::named_function::tag_function_at;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::view::ViewFrame;
+#[allow(unused_imports)]
+use crate::app::model_preview::effects::EffectOnsets;
+#[allow(unused_imports)]
+use crate::app::model_preview::effects::{
+    EffectTimes, OpenEffect, for_each_attached_effect, part_runs_by,
+};
+#[allow(unused_imports)]
+use crate::app::model_preview::functions::FunctionValues;
+#[allow(unused_imports)]
+use crate::app::model_preview::gen3::effects::strips::{Gen3StripAt, read_carried_strips};
+#[allow(unused_imports)]
+use crate::app::model_preview::gen3::materials::Gen3Bitmap;
+#[allow(unused_imports)]
+use crate::app::model_preview::gen3::exposure::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
+#[allow(unused_imports)]
+use crate::app::model_preview::gen3::exposure::{probe_of_lighting, stops_alt_exposure, stops_exposure};
+#[allow(unused_imports)]
+use crate::app::model_preview::gen3::shaders::Gen3Blend;
+#[allow(unused_imports)]
+use crate::app::model_preview::materials::TextureImage;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::attached::attached;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::image::Sampler;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::marker::MarkerFrame;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::math::{clamped_unit, cross, dot, minus};
+#[allow(unused_imports)]
+use crate::core::shader_translate::SamplerKind;
+#[allow(unused_imports)]
+use crate::app::model_preview::particles::rules::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::particles::property::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::particles::seeds::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::particles::shader::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::particles::look::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::particles::emitter::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::particles::movement::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::particles::system::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::particles::sim::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::particles::vertices::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::particles::live::*;
+
 use crate::app::export::load_referenced_tag_from_source;
 use super::*;
 use crate::app::model_preview::common::random::Random;
@@ -41,7 +103,7 @@ fn a_custom_shape_picks_its_point_by_radius_and_strays_by_angle() {
 
 #[test]
 fn only_odst_and_reach_let_a_particle_that_faces_nothing_stay_still() {
-    let rules = |game| ParticleRules::of(Some(game));
+    let rules = |game| crate::app::model_preview::load::rules(Some(game)).sim.particles;
     let (halo3, odst, reach) = (
         &rules(GameId::Halo3),
         &rules(GameId::Halo3Odst),

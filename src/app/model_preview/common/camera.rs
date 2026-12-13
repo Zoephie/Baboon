@@ -468,6 +468,17 @@ pub(in crate::app::model_preview) fn sprite_pixels(
     across + down
 }
 
+/// The frame sprites face from `camera`'s eye.
+pub(in crate::app::model_preview) fn camera_view_frame(camera: &ModelGpuCamera) -> super::view::ViewFrame {
+    let along = |vector| unrotate_view_vector(camera.yaw, camera.pitch, vector);
+    super::view::ViewFrame {
+        eye: eye_position(camera),
+        forward: along([0.0, 1.0, 0.0]),
+        right: along([1.0, 0.0, 0.0]),
+        up: along([0.0, 0.0, 1.0]),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::app::model_preview::data::RenderModelPreview;

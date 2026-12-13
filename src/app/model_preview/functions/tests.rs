@@ -1,3 +1,17 @@
+// The imports the module these tests were written in had.
+#[allow(unused_imports)]
+use crate::app::model_preview::functions::read::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::functions::change_colors::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::functions::shield::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::functions::halo3::{DeviceRestValues, RestGame, halo3_rest_inputs, read_gen3_object_functions};
+#[allow(unused_imports)]
+use crate::app::model_preview::functions::halo3::halo3_test_functions;
+#[allow(unused_imports)]
+use crate::app::model_preview::functions::controls::*;
+
 use crate::app::model_preview::h2::function_exports::{DEVICE_EXPORTS, OBJECT_EXPORTS, TypeExports};
 use super::*;
 use crate::app::model_preview::harness::kit::kit_root;

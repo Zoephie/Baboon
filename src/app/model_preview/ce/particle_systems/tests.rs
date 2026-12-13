@@ -1,3 +1,29 @@
+// The imports the module these tests were written in had.
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::random::CeRandom;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::fields::{
+    elements, function_slot_of, has_flag, has_flag_after,
+};
+#[allow(unused_imports)]
+use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::blend::FramebufferBlend;
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::sprite_sheet::{
+    CeSecondaryDraw, CeSecondaryMap, CeSpriteSheet, read_secondary_map, read_sprite_sheet,
+};
+#[allow(unused_imports)]
+use crate::app::model_preview::common::math::{cross, dot, unit_or_unchanged};
+#[allow(unused_imports)]
+use crate::app::model_preview::common::point_physics::PointPhysics;
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::particle_systems::read::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::particle_systems::sim::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::ce::particle_systems::draw::*;
+
 use super::*;
 
 #[test]

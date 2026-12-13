@@ -4,6 +4,8 @@
 //! Halo 4 draws them through their material from each profile's packed
 //! state (`h4_light_volume_pass`), which is worked out here the same way.
 
+#[allow(unused_imports)]
+use crate::app::model_preview::gen3::effects::light_volumes::property::VolumePropertyExt;
 use crate::app::model_preview::common::extension::Extension;
 use crate::app::model_preview::common::fields::{elements, has_flag};
 use crate::app::model_preview::common::view::{PartFollow, ViewFrame};
@@ -25,7 +27,7 @@ use crate::app::model_preview::common::random::{high16_over_65535, lcg_step};
 use crate::app::model_preview::common::quads::AntennaQuad;
 use crate::core::shader_translate::SamplerKind;
 
-mod property;
+pub(in crate::app::model_preview) mod property;
 pub(in crate::app::model_preview) use property::*;
 mod load;
 mod lod;

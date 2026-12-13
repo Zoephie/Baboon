@@ -560,7 +560,7 @@ pub(in crate::app::model_preview) fn read_reach_cheap_emitters(
                 definition: Arc::clone(&definition),
                 follow,
                 intensity: super::NO_PROBE_INTENSITY,
-                needs_duration: reader.rules().particles.cheap_needs_event_duration,
+                needs_duration: reader.rules().sim.particles.cheap_needs_event_duration,
                 objectless: false,
             });
         }

@@ -359,7 +359,7 @@ impl CheapLibrary {
         let textures = elements(root, "textures").len();
         let types = elements(root, "types");
         let map = |name: &str| root.read_tag_ref_path(name).filter(|path| !path.is_empty());
-        let per_type = reader.rules().particles.cheap_turbulence_types;
+        let per_type = reader.rules().sim.particles.cheap_turbulence_types;
         // Halo 4 binds `turbulenceTexture`, an array the tool builds from
         // these; the kit's is stale (8 layers for 4 types, none matching),
         // so each type's own map stands in [inferred].
@@ -386,7 +386,7 @@ impl CheapLibrary {
             turbulence,
             render: map("render_texture").and_then(|path| CheapRenderTexture::read(reader, &path)),
             turbulence_per_type: per_type,
-            type_offset: reader.rules().particles.cheap_type_offset,
+            type_offset: reader.rules().sim.particles.cheap_type_offset,
         })
     }
 

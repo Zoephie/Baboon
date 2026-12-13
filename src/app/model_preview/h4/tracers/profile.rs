@@ -1,5 +1,7 @@
 //! A tracer's packed profile states and its draw.
 
+#[allow(unused_imports)]
+use crate::app::model_preview::h4::tracers::properties::TracerPropertyExt;
 use super::definition::TracerDefinition;
 use super::properties::{MOST_PROFILES, STATE_COUNT, TracerState};
 use super::{pack_argb8, pack_half2, pack_ushort2n};

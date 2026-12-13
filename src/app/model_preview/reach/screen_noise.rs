@@ -5,8 +5,7 @@ use crate::app::model_preview::common::fields::elements;
 use crate::app::model_preview::load::TagReader;
 use crate::core::shader_translate::SamplerKind;
 
-/// `final_composite_base`'s factor on the lit target and on the bloom.
-pub(crate) const REACH_DARK_MULTIPLIER: f32 = 8.0;
+pub(crate) use crate::app::model_preview::gen3::exposure::REACH_DARK_MULTIPLIER;
 
 /// `rasterizer_globals`' `default bitmaps` element the final composite's
 /// noise reads: `monochrome noise for screen effect` (its element label).

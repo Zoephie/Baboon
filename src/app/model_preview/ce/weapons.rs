@@ -451,7 +451,7 @@ pub(in crate::app::model_preview) fn attach_ce_weapon(
         .and_then(|graph| reader.load(&graph, "model_animations", *b"antr").ok())
         .and_then(|graph| weapon_hold(&graph, &label))
         .unwrap_or_default();
-    let parent = MarkerFrame::find(preview, &hold.hand);
+    let parent = MarkerFrame::find(&preview.markers, &hold.hand);
     let origin = RenderModelPreviewMarker {
         axes: MarkerFrame::ORIGIN.axes,
         ..Default::default()
@@ -473,11 +473,11 @@ pub(in crate::app::model_preview) fn attach_ce_weapon(
             .iter_mut()
             .for_each(|material| material.ce.permutation = forced);
     }
-    let child = MarkerFrame::find(&attached, &hold.grip);
+    let child = MarkerFrame::find(&attached.markers, &hold.grip);
     for (marker, attach_to) in &hold.ik_points {
         preview.weapon_ik.extend(weapon_ik(
-            preview,
-            &attached,
+            (&preview.markers, &preview.nodes),
+            &attached.markers,
             &hold.class,
             parent,
             child,

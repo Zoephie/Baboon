@@ -117,7 +117,7 @@ fn read_flags<'a>(
 ) {
     preview.ce.flags.clear();
     for (object, owner, markers) in objects {
-        let flags = super::flags::read_ce_flags(reader, object, owner, markers, preview);
+        let flags = super::flag_geometry::read_ce_flags(reader, object, owner, markers, preview);
         preview.ce.flags.extend(flags);
     }
 }

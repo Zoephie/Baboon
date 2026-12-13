@@ -1,3 +1,25 @@
+// The imports the module these tests were written in had.
+#[allow(unused_imports)]
+use crate::app::model_preview::common::math::perpendicular;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::fields::{elements, function_slot_of, has_flag};
+#[allow(unused_imports)]
+use crate::app::model_preview::functions::FunctionValues;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::marker::MarkerFrame;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::math::{cross, dot, unit_by_reciprocal};
+#[allow(unused_imports)]
+use crate::app::model_preview::effects::times::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::effects::parts::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::effects::object::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::effects::events::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::effects::placement::*;
+
 use crate::app::model_preview::data::RenderModelPreviewMarker;
 use super::*;
 use blam_tags::{TagFieldData, TagFile};
@@ -457,9 +479,9 @@ fn an_events_effect_is_named_by_its_field_and_tag() {
 /// Halo 4's leaves it as authored.
 #[test]
 fn each_game_bakes_event_durations_as_its_postprocess_does() {
-    use crate::app::model_preview::particles::ParticleRules;
+    
     use crate::core::game::GameId;
-    let bakes = |game| ParticleRules::of(Some(game)).bakes_event_durations;
+    let bakes = |game| crate::app::model_preview::load::rules(Some(game)).sim.particles.bakes_event_durations;
     assert!(bakes(GameId::Halo3));
     assert!(bakes(GameId::Halo3Odst));
     assert!(bakes(GameId::Halo2Amp));
@@ -472,7 +494,7 @@ fn each_game_bakes_event_durations_as_its_postprocess_does() {
 #[test]
 fn a_kit_effects_durations_follow_its_games_bake() {
     use crate::app::export::geometry::load_referenced_tag_from_source;
-    use crate::app::model_preview::particles::ParticleRules;
+    
     use crate::core::game::GameId;
     for (game, path) in [
         (GameId::HaloReach, r"objects\equipment\armor_lockup\fx\looping"),
@@ -483,7 +505,7 @@ fn a_kit_effects_durations_follow_its_games_bake() {
             continue;
         };
         let effect = load_referenced_tag_from_source(&source, path, "effect", *b"effe").unwrap();
-        let baked = ParticleRules::of(Some(game)).bakes_event_durations;
+        let baked = crate::app::model_preview::load::rules(Some(game)).sim.particles.bakes_event_durations;
         let times = EffectTimes::read(effect.root(), baked);
         let events = elements(effect.root(), "events");
         assert_eq!(times.events.len(), events.len(), "{game:?}");
@@ -735,7 +757,7 @@ fn kit_reach_parallel_ceiling_dust_never_skips() {
     let root = tag.root();
     let seed = effect_seed(root, path);
     let scrub = Scrub { disabled: true, deterministic_parts: true, lights: true, relocates: true, ..Scrub::default() };
-    let rolled = EffectTimes::read(root, false).rolled_by(root, seed, false, scrub);
+    let rolled = EffectTimes::read(root, false).rolled_by(root, seed, false, scrub, &reach_is_a);
     let passes = rolled.rolls.as_ref().expect("rolled").passes_to(60.0);
     let count = |passes: &[RolledPass], event: usize| passes.iter().filter(|pass| pass.event == event).count();
     assert!(count(&passes, 0) > 10, "the dust loops");
@@ -770,9 +792,9 @@ fn kit_reach_scrubbed_systems_draw_no_seed() {
 fn kit_reach_deterministic_effects_and_location_draws() {
     let scrub = Scrub { disabled: true, deterministic_parts: true, lights: true, relocates: true, ..Scrub::default() };
     let Some(fire) = reach_effect("levels\\solo\\m10\\fx\\warthog_fire\\warthog_fire") else { return };
-    assert!(must_be_deterministic(fire.root(), scrub), "a light part");
+    assert!(must_be_deterministic(fire.root(), scrub, &reach_is_a), "a light part");
     let vent = reach_effect("objects\\levels\\multi\\35_island\\covy_heat_vent\\fx\\gravlift").expect("kit");
-    assert!(!must_be_deterministic(vent.root(), scrub), "a light volume part is not deterministic");
+    assert!(!must_be_deterministic(vent.root(), scrub, &reach_is_a), "a light volume part is not deterministic");
     let draws = event_draws(elements(vent.root(), "events")[0], vent.root(), false, scrub);
     assert_eq!(draws.part_draws, vec![super::rolls::PartDraw::Location { cone: false }]);
 }
@@ -786,7 +808,7 @@ fn kit_reach_deterministic_effects_and_location_draws() {
 fn kit_halo2_event_times_roll_each_pass() {
     use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
     use crate::core::game::GameId;
-    assert!(crate::app::model_preview::load::rules(Some(GameId::Halo2)).particles.rolls_event_times, "Halo 2 rolls");
+    assert!(crate::app::model_preview::load::rules(Some(GameId::Halo2)).sim.particles.rolls_event_times, "Halo 2 rolls");
     let Some(root) = kit_root(GameId::Halo2) else { return };
     let source = kit_source_at(&root, GameId::Halo2);
     let path = "effects\\scenery\\sparks\\sparking_light";
@@ -842,7 +864,7 @@ fn kit_reach_scrubbed_events_are_gone() {
 fn gen3_effect_draws_multiply_by_the_inverse_of_65535() {
     use super::rolls::DrawMap;
     use crate::core::game::GameId;
-    let map = |game| Scrub::of(&crate::app::model_preview::load::rules(Some(game)).particles).draws;
+    let map = |game| Scrub::of(&crate::app::model_preview::load::rules(Some(game)).sim.particles).draws;
     for game in [GameId::Halo3, GameId::Halo3Odst, GameId::HaloReach] {
         assert_eq!(map(game), DrawMap::Product, "{game:?}");
     }
@@ -860,11 +882,11 @@ fn gen3_effect_draws_multiply_by_the_inverse_of_65535() {
 fn kit_reach_tool_scrub_marks_object_parts_and_accelerations() {
     let scrub = Scrub { disabled: true, deterministic_parts: true, lights: true, relocates: true, ..Scrub::default() };
     let Some(tank) = reach_effect("objects\\scenery\\human\\industrial\\mine_tank_small\\fx\\destruction_tank") else { return };
-    assert!(must_be_deterministic(tank.root(), scrub), "a `bloc` part is an `obje`");
+    assert!(must_be_deterministic(tank.root(), scrub, &reach_is_a), "a `bloc` part is an `obje`");
     let ghost = reach_effect("objects\\vehicles\\covenant\\ghost\\fx\\weapon\\firing").expect("kit");
-    assert!(must_be_deterministic(ghost.root(), scrub), "an acceleration");
+    assert!(must_be_deterministic(ghost.root(), scrub, &reach_is_a), "an acceleration");
     let vent = reach_effect("objects\\levels\\multi\\35_island\\covy_heat_vent\\fx\\gravlift").expect("kit");
-    assert!(!must_be_deterministic(vent.root(), scrub), "the control: a light volume part");
+    assert!(!must_be_deterministic(vent.root(), scrub, &reach_is_a), "the control: a light volume part");
     let jet = reach_effect("objects\\equipment\\jet_pack\\feedback\\jet_pack_activate").expect("kit");
     let event = elements(jet.root(), "events")[0];
     assert!(event_draws(event, jet.root(), false, scrub).systems.is_empty(), "no location: deleted");
@@ -883,13 +905,13 @@ fn kit_halo3_tool_marks_object_parts_but_not_lights() {
     let Some(root) = kit_root(GameId::Halo3) else { return };
     let source = kit_source_at(&root, GameId::Halo3);
     let load = |path: &str| crate::app::export::load_referenced_tag_from_source(&source, path, "effect", *b"effe").expect(path);
-    let halo3 = Scrub::of(&crate::app::model_preview::load::rules(Some(GameId::Halo3)).particles);
+    let halo3 = Scrub::of(&crate::app::model_preview::load::rules(Some(GameId::Halo3)).sim.particles);
     assert!(halo3.deterministic_parts && !halo3.lights);
     let window = load("fx\\cinematics\\100lc_miranda\\01\\shot_2\\window_destroyed_topright");
-    assert!(must_be_deterministic(window.root(), halo3), "a `bloc` part");
+    assert!(must_be_deterministic(window.root(), halo3, &reach_is_a), "a `bloc` part");
     let cigar = load("fx\\cinematics\\010la_jungle_intro\\02\\light_cigar");
-    assert!(!must_be_deterministic(cigar.root(), halo3), "a light alone");
-    assert!(must_be_deterministic(cigar.root(), Scrub { lights: true, ..halo3 }), "the control: Reach's rule counts it");
+    assert!(!must_be_deterministic(cigar.root(), halo3, &reach_is_a), "a light alone");
+    assert!(must_be_deterministic(cigar.root(), Scrub { lights: true, ..halo3 }, &reach_is_a), "the control: Reach's rule counts it");
 }
 
 /// With `BLAM_TEST_HREK` (REACH-MCC): Reach's scrubber moves a part with no
@@ -924,11 +946,16 @@ fn kit_halo3_postprocess_deletes_disabled_systems() {
     let source = kit_source_at(&root, GameId::Halo3);
     let path = "fx\\cinematics\\040lb_cov_flee\\01\\secondary_explosion";
     let tag = crate::app::export::load_referenced_tag_from_source(&source, path, "effect", *b"effe").expect(path);
-    let halo3 = Scrub::of(&crate::app::model_preview::load::rules(Some(GameId::Halo3)).particles);
+    let halo3 = Scrub::of(&crate::app::model_preview::load::rules(Some(GameId::Halo3)).sim.particles);
     assert!(halo3.disabled && !halo3.relocates);
     let event = elements(tag.root(), "events")[0];
     let scrubbed = event_draws(event, tag.root(), false, halo3).systems;
     assert!(!scrubbed.contains(&2) && !scrubbed.contains(&3), "{scrubbed:?}");
     let old = event_draws(event, tag.root(), false, Scrub { disabled: false, ..halo3 }).systems;
     assert!(old.contains(&2) || old.contains(&3), "the control: the old rule draws for them: {old:?}");
+}
+
+/// Reach's group hierarchy, which both games' scrubs ask.
+fn reach_is_a(group: u32, ancestor: u32) -> bool {
+    crate::core::group_hierarchy::bundled_group_hierarchy(Some(crate::core::game::GameId::HaloReach)).is_a(group, ancestor)
 }

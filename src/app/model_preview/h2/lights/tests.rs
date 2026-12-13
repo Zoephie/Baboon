@@ -1,3 +1,51 @@
+// The imports the module these tests were written in had.
+#[allow(unused_imports)]
+use crate::app::model_preview::common::color::rgb_colors_interpolate;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::fields::{
+    elements, has_flag, has_flag_in_any,
+};
+#[allow(unused_imports)]
+use crate::app::model_preview::common::image::Image;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::named_function::tag_function_at;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+#[allow(unused_imports)]
+use crate::app::model_preview::dx9::passes::{Dx9Layer, Dx9Light};
+#[allow(unused_imports)]
+use crate::app::model_preview::effects::{for_each_attached_part, part_markers};
+#[allow(unused_imports)]
+use crate::app::model_preview::functions::FunctionValues;
+#[allow(unused_imports)]
+use crate::app::model_preview::functions::object_input;
+#[allow(unused_imports)]
+use crate::app::model_preview::materials::decode_image;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::attached::attached;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::color::RgbInterpolation;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::flares::FlareSprite;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::flares::OcclusionOffset;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::marker::MarkerFrame;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::math::{UNSET, cross, dot, lerp};
+#[allow(unused_imports)]
+use crate::app::model_preview::common::random::lcg_step;
+#[allow(unused_imports)]
+use crate::app::model_preview::h2::effect_part::{H2EffectLight, H2EffectPart};
+#[allow(unused_imports)]
+use crate::core::shader_translate::SamplerKind;
+#[allow(unused_imports)]
+use crate::app::model_preview::h2::lights::place::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::h2::lights::flares::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::h2::lights::light::*;
+
 use crate::app::model_preview::effects::EffectTimes;
 use super::*;
 use std::sync::Arc;

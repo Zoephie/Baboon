@@ -1,3 +1,33 @@
+// The imports the module these tests were written in had.
+#[allow(unused_imports)]
+use crate::app::model_preview::common::fields::{elements, has_flag};
+#[allow(unused_imports)]
+use crate::app::model_preview::gen3::materials::read_sprite_shader;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+#[allow(unused_imports)]
+use crate::app::model_preview::effects::{
+    EffectOnsets, EffectTimes, for_each_attached_part, part_frame, read_part_placement,
+};
+#[allow(unused_imports)]
+use crate::app::model_preview::functions::FunctionValues;
+#[allow(unused_imports)]
+use crate::app::model_preview::particles::{
+    ParticleCorner, SpriteShader, lightmap_tint, particle_exposure,
+};
+#[allow(unused_imports)]
+use crate::app::model_preview::common::attached::attached;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::marker::MarkerFrame;
+#[allow(unused_imports)]
+use crate::app::model_preview::common::math::{clamped_unit, cross, dot, minus};
+#[allow(unused_imports)]
+use crate::app::model_preview::common::random::{high24_over_2_24, lcg_step};
+#[allow(unused_imports)]
+use crate::app::model_preview::gen3::effects::strips::load::*;
+#[allow(unused_imports)]
+use crate::app::model_preview::gen3::effects::strips::field::*;
+
 use crate::app::model_preview::gen3::exposure::{stops_alt_exposure, stops_exposure};
 use crate::app::{TagSource, export::load_referenced_tag_from_source};
 use crate::app::model_preview::gen3::probe::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;

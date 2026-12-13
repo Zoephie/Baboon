@@ -2,9 +2,8 @@
 
 use crate::app::model_preview::{
     materials::MaterialTextures, data::{ModelPreviewLayer, RenderModelPreview},
-    state::{ModelPreviewState, ModelRegionSelection},
+    state::ModelPreviewState,
 };
-use std::collections::HashMap;
 
 /// Leave out what only a shield draws, once the materials are known.
 pub(in crate::app::model_preview) fn without_shield_parts(
@@ -117,13 +116,7 @@ fn visible_instances(preview: &RenderModelPreview, state: &ModelPreviewState) ->
     chosen.copied().unwrap_or(0) & allowed.fold(0, |mask, permutation| mask | permutation)
 }
 
-pub(in crate::app::model_preview) fn marker_active(
-    only: &(String, String),
-    selections: &HashMap<String, ModelRegionSelection>,
-) -> bool {
-    let selection = selections.get(&only.0);
-    selection.is_some_and(|selection| selection.enabled && selection.permutation == only.1)
-}
+pub(in crate::app::model_preview) use blam_sim::models::render_model_markers::marker_active;
 
 pub(in crate::app::model_preview) fn model_layer_visible(
     state: &ModelPreviewState,

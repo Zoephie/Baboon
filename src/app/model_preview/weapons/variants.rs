@@ -147,8 +147,8 @@ pub(in crate::app::model_preview) fn attach_variant_objects(
         else {
             continue;
         };
-        let parent = MarkerFrame::find(preview, &entry.parent_marker);
-        let child = MarkerFrame::find(&attached, &entry.child_marker);
+        let parent = MarkerFrame::find(&preview.markers, &entry.parent_marker);
+        let child = MarkerFrame::find(&attached.markers, &entry.child_marker);
         // Two children of one name (a tag on two markers, or two tags in
         // different folders) keep their regions and effects apart.
         let base = tag_path::name(&entry.path);

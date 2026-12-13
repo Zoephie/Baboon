@@ -1,5 +1,7 @@
 //! A tracer evaluated for a frame.
 
+#[allow(unused_imports)]
+use crate::app::model_preview::h4::tracers::properties::TracerPropertyExt;
 use super::definition::TracerPath;
 use super::profile::{H4TracerDraw, ProfileState, pack_profile, percentile_step, profile_count};
 use super::properties::{RANDOM_U_OFFSET, RANDOM_V_OFFSET, TracerState};

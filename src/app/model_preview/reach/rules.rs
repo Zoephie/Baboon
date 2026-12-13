@@ -1,5 +1,6 @@
 //! Reach's load rules.
 
+use crate::app::model_preview::load::SimRules;
 use crate::app::model_preview::gen3::rules::Gen3Rules;
 use crate::app::model_preview::gen3::shaders::{Gen3Clock, RenderMethodDialect};
 use crate::app::model_preview::load::GameRules;
@@ -9,10 +10,15 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
     unit_weapons: true,
     none_instance_takes_all: true,
     ik_markers_on_weapons: true,
-    particles: REACH_PARTICLES,
-    effect_vectors: true,
-    // `effect_new_looping` (X 0x82EA77B8) builds them at the object's origin.
-    effect_vectors_at_origin: true,
+    sim: SimRules {
+        particles: REACH_PARTICLES,
+        effect_vectors: true,
+        // `effect_new_looping` (X 0x82EA77B8) builds them at the object's origin.
+        effect_vectors_at_origin: true,
+        strip_terms: true,
+        screen_effect_terms: true,
+        ..SimRules::DEFAULT
+    },
     gen3: Gen3Rules {
         dialect: RenderMethodDialect::Reach,
         reference_shaders: true,
@@ -21,8 +27,6 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
         single_pass_entries: true,
         shadow_generate: true,
         environment_maps: true,
-        screen_effect_terms: true,
-        strip_terms: true,
         light_volume_terms: true,
         ..Gen3Rules::DEFAULT
     },

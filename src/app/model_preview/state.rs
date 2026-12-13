@@ -704,11 +704,7 @@ pub(in crate::app) enum ModelTagPanelTab {
     ModelPreview,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-pub(in crate::app) struct ModelRegionSelection {
-    pub(in crate::app) enabled: bool,
-    pub(in crate::app) permutation: String,
-}
+pub(in crate::app) use blam_sim::models::render_model_markers::ModelRegionSelection;
 
 #[cfg(test)]
 mod tests {

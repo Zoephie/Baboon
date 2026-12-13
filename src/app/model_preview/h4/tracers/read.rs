@@ -1,5 +1,7 @@
 //! A Halo 4 tracer on an object, and reading the tracers an object carries.
 
+#[allow(unused_imports)]
+use crate::app::model_preview::h4::tracers::properties::TracerPropertyExt;
 use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
 use super::definition::{H4TracerDefinition, TracerLod, TracerPath, read_tracer};
 use super::{

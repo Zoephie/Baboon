@@ -5,44 +5,8 @@ use super::animation::{
     Dx9AnimatedRow, Dx9Animation, Dx9Clock, PassAnimation, PassVisibility, animated_vector,
 };
 use super::globals::fill_components;
+use super::blend::Dx9Blend;
 use super::{DX9_TEXTURE_ROWS, Dx9VertexStage, Image, SamplerKind};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::app) enum Dx9BlendFactor {
-    Zero,
-    One,
-    SrcColor,
-    OneMinusSrcColor,
-    SrcAlpha,
-    OneMinusSrcAlpha,
-    DstColor,
-    OneMinusDstColor,
-    DstAlpha,
-    OneMinusDstAlpha,
-    SrcAlphaSaturate,
-    ConstantColor,
-    OneMinusConstantColor,
-    ConstantAlpha,
-    OneMinusConstantAlpha,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::app) enum Dx9BlendEquation {
-    Add,
-    Subtract,
-    ReverseSubtract,
-    Min,
-    Max,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(in crate::app) struct Dx9Blend {
-    pub(in crate::app) equation: Dx9BlendEquation,
-    pub(in crate::app) source: Dx9BlendFactor,
-    pub(in crate::app) destination: Dx9BlendFactor,
-    /// ARGB as stored, for the `constant` factors.
-    pub(in crate::app) constant: [u8; 4],
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum Dx9Compare {

@@ -34,30 +34,12 @@ pub(crate) struct Gen3Rules {
     /// Whether `y8` and `ay8` upload as R8_UNORM, read in red alone: Halo 4's
     /// (`halo4_tag_test` 0x141B7E080), whose DirectX 11 views have no swizzle.
     pub(crate) luminance_as_red: bool,
-    /// Reach's screen effects: shown by `is_visible` (the 360's 0x83033AB0)
-    /// to a viewer who is nobody's unit, with exposure deboost and bright and
-    /// dark noise, and strict on their delay.
-    pub(crate) screen_effect_terms: bool,
-    /// ODST's `screen_effect_evaluate_falloff`: on a live object, an effect
-    /// older than its `object falloff` field multiplies by a function nothing
-    /// fills in, so does not show.
-    pub(crate) screen_object_falloff: bool,
-    /// Reach's beams and contrails: their sort bias, clock, exposure and step
-    /// fade, and for a beam `effects__beam.hlsl`'s `sample_diffuse`
-    /// (l.373–458), one texcoord, a `particle_alpha` of 1 and no palette
-    /// shift, fading by its range.
-    pub(crate) strip_terms: bool,
     /// Reach's light volume postprocess: circular albedo, depth fade, LOD and
     /// precompiled profiles.
     pub(crate) light_volume_terms: bool,
     /// A light volume's definition read the game's own way: Halo 4's, through
     /// its `actual material`.
     pub(crate) light_volume_reader: Option<LightVolumeReader>,
-    /// Halo 3's and ODST's `submit_object_attachments` (Ares
-    /// `render_objects.cpp` 1793-1801): a lens flare attachment whose marker
-    /// is empty or `root` hangs once on node 0, whatever markers are named
-    /// `root`. Reach's keeps its markers named `root` first.
-    pub(crate) root_flare_on_node_zero: bool,
 }
 
 /// A light volume system's definition read from its element.
@@ -75,11 +57,7 @@ impl Gen3Rules {
         environment_maps: false,
         texels: None,
         luminance_as_red: false,
-        screen_effect_terms: false,
-        screen_object_falloff: false,
-        strip_terms: false,
         light_volume_terms: false,
         light_volume_reader: None,
-        root_flare_on_node_zero: false,
     };
 }

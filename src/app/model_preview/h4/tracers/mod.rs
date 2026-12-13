@@ -7,6 +7,8 @@
 //! location moves, so one on an object at rest draws nothing (the game's
 //! `TracerGpu::Render` skips one profile or fewer); those are not built.
 
+#[allow(unused_imports)]
+use crate::app::model_preview::h4::tracers::properties::TracerPropertyExt;
 use crate::app::model_preview::common::fields::{elements, has_flag};
 use crate::app::model_preview::common::view::{posed_on, posed_part};
 use crate::app::model_preview::effects::{
@@ -23,7 +25,7 @@ use crate::app::model_preview::common::random::{high16_over_65535, lcg_step};
 mod read;
 pub(in crate::app::model_preview) use read::*;
 mod definition;
-mod properties;
+pub(in crate::app::model_preview) mod properties;
 #[cfg(test)]
 pub(in crate::app::model_preview) use definition::*;
 mod profile;

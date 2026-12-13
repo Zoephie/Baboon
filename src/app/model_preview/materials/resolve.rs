@@ -2,7 +2,6 @@
 
 use crate::core::format::TagNameIndexExt as _;
 use crate::app::{TagNameIndex, TagSource};
-use crate::app::model_preview::common::fields::elements;
 use crate::app::{
     model_preview::{materials::{MaterialTextures, ResolveCaches, TextureImage, Values}, data::RenderModelPreviewMaterial, load::TagReader},
     editor::{cached_render_method_definition, cached_render_method_option},
@@ -302,17 +301,6 @@ fn resolve_one_material(
     textures
 }
 
-/// `globals`' `rasterizer data`, whose `glow` stands in for a Halo CE or
-/// Halo 2 light volume's bitmap.
-pub(in crate::app::model_preview) fn read_glow(reader: &TagReader) -> Option<Arc<Image>> {
-    let globals = reader.load("globals\\globals", "globals", *b"matg").ok()?;
-    let data = elements(globals.root(), "rasterizer data");
-    let path = data
-        .first()?
-        .read_tag_ref_path("glow")
-        .filter(|path| !path.is_empty())?;
-    decode_image(reader, &path, SamplerKind::Texture2D, 0).map(Arc::new)
-}
 
 /// `browser::decode_thumbnail`'s level for `max_edge`: the smallest that
 /// still covers it.

@@ -2,7 +2,8 @@
 
 use super::animation::Gen3Animation;
 use super::dialect::{Gen3Dialect, RenderMethodDialect};
-use super::pass::{Gen3Blend, Gen3Pass};
+use super::blend::Gen3Blend;
+use super::pass::Gen3Pass;
 use super::{Image, ImageTexels, Sampler};
 use crate::app::model_preview::common::extension::Extension;
 use std::sync::Arc;

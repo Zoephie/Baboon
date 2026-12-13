@@ -78,11 +78,7 @@ pub(crate) struct RenderModelPreview {
     pub ce: ce::CeFeatures,
 }
 
-#[derive(Debug, Clone, Default)]
-pub(crate) struct RenderModelPreviewRegion {
-    pub name: String,
-    pub permutations: Vec<String>,
-}
+pub(crate) use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
 
 /// A render model's instance placements: pieces the instance mesh draws one
 /// subpart at a time, which a variant chooses by group rather than by region.
@@ -253,33 +249,7 @@ pub(crate) enum ModelErrorShape {
     Face(Vec<ModelErrorPoint>),
 }
 
-#[derive(Debug, Clone, Default)]
-pub(crate) struct RenderModelPreviewMarker {
-    pub name: String,
-    pub node_index: i16,
-    pub position: [f32; 3],
-    pub axes: [[f32; 3]; 3],
-    pub scale: f32,
-    /// The region and permutation it belongs to, if it belongs to only one:
-    /// `render_model_get_markers_by_group_index` skips it under any other.
-    pub only_under: Option<(String, String)>,
-}
-
-/// One skeleton node, carried so animation playback can run forward
-/// kinematics and skinning without going back to the tag. Parent-before-child
-/// order (the tag's own), which the FK pass relies on.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct RenderModelPreviewNode {
-    pub name: String,
-    pub parent: i16,
-    /// Parent-local bind pose.
-    pub bind_rotation: [f32; 4],
-    pub bind_translation: [f32; 3],
-    /// Inverse of the accumulated bind-pose world transform, as three rows of
-    /// an affine matrix — what turns a bind-space vertex into node-local
-    /// space before the animated world transform takes it back out.
-    pub inverse_bind: [[f32; 4]; 3],
-}
+pub(crate) use blam_sim::models::render_model_markers::{RenderModelPreviewMarker, RenderModelPreviewNode};
 
 pub(super) static NEXT_MODEL_GEOMETRY_ID: AtomicU64 = AtomicU64::new(1);
 

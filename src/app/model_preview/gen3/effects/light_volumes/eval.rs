@@ -1,5 +1,7 @@
 //! A light volume evaluated for a frame: its profile layout, quads and draws.
 
+#[allow(unused_imports)]
+use crate::app::model_preview::gen3::effects::light_volumes::property::VolumePropertyExt;
 use super::load::{Gen3LightVolumeAt, MOST_PROFILES};
 use super::lod::lod_amount;
 use super::property::{Gen3VolumeInput, Gen3VolumeState};

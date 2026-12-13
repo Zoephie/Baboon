@@ -31,12 +31,7 @@ pub(crate) struct AlphaTest {
     pub(crate) reference: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum SamplerKind {
-    Texture2D,
-    Cube,
-    Volume,
-}
+pub(crate) use blam_sim::bitmaps::bitmap_images::SamplerKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SamplerBinding {

@@ -12,6 +12,10 @@ pub(super) mod ik;
 
 mod pose;
 pub(crate) use pose::*;
+#[cfg(test)]
+mod shot_pose;
+#[cfg(test)]
+pub(in crate::app::model_preview) use shot_pose::*;
 mod playback;
 pub(crate) use playback::*;
 mod skinning;

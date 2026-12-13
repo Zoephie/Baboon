@@ -2,12 +2,10 @@
 //! object, a model and a Halo CE object of its own.
 
 use crate::app::model_preview::animation::{DecodedAnimationPose, PreviewAnimationEntry};
-use crate::app::model_preview::cloth::{ClothGame, ClothRules};
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::stream_kind::VertexStreamKind;
 use crate::app::model_preview::common::streams::VertexStream;
 use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer};
-use crate::app::model_preview::functions::{FunctionRules, TypeExporter};
 use crate::app::{
     GameId, model_preview::data::{ModelPreviewData, RenderModelPreview}, TagEntry, TagSource,
     editor::is_object_family_group,
@@ -51,15 +49,6 @@ pub(super) fn game_of(
     }
 }
 
-/// What `object`'s type exports to its functions, where its game's
-/// exporters are known: Halo 2's.
-pub(in crate::app::model_preview) fn type_exports(
-    object: &TagFile,
-    model: Option<&TagFile>,
-) -> Option<Arc<dyn TypeExporter>> {
-    let exports = crate::app::model_preview::h2::function_exports::TypeExports::of(object, model)?;
-    Some(Arc::new(exports))
-}
 
 /// `object`'s functions as the kit's `game` reads them: Halo 3's and ODST's
 /// with their exporters at rest (`functions::RestGame`, as the level's
@@ -140,7 +129,7 @@ pub(in crate::app::model_preview) fn own_load_start(
 ) -> (Vec<RenderModelPreviewMarker>, [f32; 3]) {
     let own = |frame: &MarkerFrame| (frame.axes, frame.position);
     preview.gen3.ik_markers = crate::app::model_preview::animation::ik::solve::ik_markers(
-        preview,
+        &preview.markers,
         crate::app::model_preview::animation::ik::solve::IkHolder::Unit,
         own,
         None,
@@ -402,16 +391,6 @@ pub(super) fn read_render_prt(
             .filter(|prt| prt.vertices.len() == preview.vertices.len());
 }
 
-/// Whose `object_get_function_value` an object of `generation` answers by:
-/// Halo 2's, or the Halo 3 family's.
-pub(in crate::app::model_preview) fn function_rules(
-    generation: blam_tags::game::Game,
-) -> FunctionRules {
-    match generation {
-        blam_tags::game::Game::Halo2 => FunctionRules::LastOfNameStands,
-        _ => FunctionRules::FirstOfNameAnswers,
-    }
-}
 
 /// Every lit dx9 material's and gen3 material's shadow passes: dx9's own,
 /// then Halo 2's gel mask and Halo 3's shadow apply, which draw through the
@@ -502,13 +481,3 @@ pub(in crate::app::model_preview) fn resolve_own_shader(
     }
 }
 
-impl ClothGame {
-    /// The game's cloth rules, from its own folder.
-    pub(crate) const fn rules(self) -> ClothRules {
-        match self {
-            ClothGame::Halo2 => crate::app::model_preview::h2::cloth::CLOTH,
-            ClothGame::Halo3 => crate::app::model_preview::h3::cloth::CLOTH,
-            ClothGame::Reach => crate::app::model_preview::reach::cloth::CLOTH,
-        }
-    }
-}

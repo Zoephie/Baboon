@@ -23,10 +23,7 @@ use crate::app::model_preview::next::games::halo3::atmosphere::{AtmosphereConsta
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use crate::app::model_preview::particles::{FieldWorld, ParticleCorner, ParticleDraw, ParticleField, ParticleLook, ParticleSystem, particle_exposure, SimFrame, SpriteShader, lod_amount};
 
-/// The moment a still view holds, in seconds from the effects' start: past
-/// the GL preview's pre-roll, so looping systems are in flight, and the same
-/// for every load.
-pub const STILL_TIME: f32 = 2.0;
+pub use blam_sim::game::game_time::STILL_TIME;
 
 /// Where a still sees each set from, off its place, unless its systems'
 /// LOD bands want nearer ([`still_eye_for`]): a system's level of detail is

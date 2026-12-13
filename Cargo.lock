@@ -355,6 +355,7 @@ dependencies = [
 name = "blam-sim"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "blam-tags",
  "blam-tags-definitions",
  "serde_json",

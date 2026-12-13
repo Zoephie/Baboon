@@ -1,5 +1,7 @@
 //! Reading a light volume definition, and the volumes on an object's markers.
 
+#[allow(unused_imports)]
+use crate::app::model_preview::gen3::effects::light_volumes::property::VolumePropertyExt;
 use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
 use super::lod::{DistanceVolumeLod, max_profile_count, precompiles};
 use super::property::{Gen3VolumeProperty, Gen3VolumeState, SEEDS, VolumeProperties, volume_seeds};

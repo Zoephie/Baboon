@@ -9,7 +9,7 @@ use std::sync::Arc;
 /// One image of a bitmap, what its texels mean, and its stored mips: none
 /// for a bitmap built without them (MIP-RULE: uploaded as one level, as the
 /// game creates it). `None` only where the tag did not load.
-pub(in crate::app::model_preview) type Gen3Bitmap = (Arc<Image>, ImageTexels, Option<Arc<[Image]>>);
+pub(in crate::app::model_preview) use blam_sim::bitmaps::bitmap_images::Gen3Bitmap;
 
 /// Levels past the top, as the tag stores them (MIP-RULE: the game uploads
 /// these and generates none, `materials::bitmap_stored_levels`): the ones
