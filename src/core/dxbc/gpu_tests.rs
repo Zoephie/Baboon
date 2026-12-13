@@ -36,6 +36,10 @@ struct Gpu {
 }
 
 fn gpu() -> Option<Gpu> {
+    if std::env::var_os("BABOON_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty()) {
+        eprintln!("skip: BABOON_SKIP_GPU_TESTS");
+        return None;
+    }
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let Ok(adapter) = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
         eprintln!("skip: no wgpu adapter");

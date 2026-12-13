@@ -74,6 +74,13 @@ impl Gpu {
     /// adapter a test gets doesn't depend on `WGPU_BACKEND`.
     #[cfg(test)]
     pub fn windowless() -> Result<Gpu, GpuError> {
+        // CI skips the GPU tests (`BABOON_SKIP_GPU_TESTS`): its runners have
+        // a software or virtual adapter at best, so they take the no-adapter
+        // path Linux's runner already takes.
+        #[cfg(test)]
+        if gpu_tests_skipped() {
+            return Err(GpuError::NoAdapter);
+        }
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -176,6 +183,13 @@ pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
         }
         std::thread::yield_now();
     }
+}
+
+/// Whether the tests are told to run without a GPU (`BABOON_SKIP_GPU_TESTS`,
+/// set by CI).
+#[cfg(test)]
+pub(crate) fn gpu_tests_skipped() -> bool {
+    std::env::var_os("BABOON_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty())
 }
 
 #[cfg(test)]

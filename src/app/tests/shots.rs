@@ -1137,6 +1137,9 @@ fn app_shots_of_the_theme_editor() {
 /// no adapter.
 pub(super) fn wgpu_render_state() -> Option<eframe::egui_wgpu::RenderState> {
     use crate::app::model_preview::next::gpu::{Gpu, device::block_on};
+    if crate::app::model_preview::next::gpu::device::gpu_tests_skipped() {
+        return None;
+    }
     use eframe::egui_wgpu::{RenderState, RendererOptions, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
     let config = WgpuConfiguration {
         wgpu_setup: WgpuSetup::CreateNew(WgpuSetupCreateNew {

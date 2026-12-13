@@ -13,6 +13,10 @@ env:
   # into the binary — no runtime libopus needed). Its bundled CMakeLists targets
   # an old CMake; allow the runners' modern CMake (4.x) to configure it.
   CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+  # The GPU tests run on a developer's own GPU, not here: the runners have a
+  # software (WARP) or virtual adapter at best, where they hung for hours or
+  # tested the emulator. Linux's runner had no adapter and skipped them anyway.
+  BABOON_SKIP_GPU_TESTS: "1"
 
 jobs:
   build:
@@ -69,13 +73,9 @@ jobs:
         env:
           RUSTDOCFLAGS: -D rustdoc::broken_intra_doc_links
 
-      # One test at a time on Windows: the runner's adapter is WARP, and the
-      # wgpu tests sharing its device deadlock when run in parallel (four
-      # stuck for two hours, 2026-12-13). macOS has a real GPU; Linux has no
-      # adapter, so its GPU tests skip.
       - name: Test
         if: runner.os == 'Windows'
-        run: cargo test --locked --all-targets -- --test-threads=1
+        run: cargo test --locked --all-targets
         env:
           CMAKE_GENERATOR: Ninja
 
@@ -83,7 +83,7 @@ jobs:
       # assertions are off in release), and release is what ships.
       - name: Test (release)
         if: runner.os == 'Windows'
-        run: cargo test --locked --all-targets --release -- --test-threads=1
+        run: cargo test --locked --all-targets --release
         env:
           CMAKE_GENERATOR: Ninja
 
