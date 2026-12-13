@@ -372,6 +372,8 @@ pub fn visible_level(
         }
         // Patchy fog's apply, drawn in the sorted transparents.
         reach.add_frame_drawables(&mut visible.visible);
+        // Only the view's `skies[0]` draws (`expand_sky_object_into_real_object`).
+        reach.keep_visible_sky(level, &mut visible.visible, &visible.clusters);
         reach.set_frame_visible(&visible.visible);
         reach.set_frame_clusters((!all_clusters).then(|| visible.clusters.iter().map(|c| (c.bsp, c.cluster)).collect()));
     }
@@ -380,6 +382,8 @@ pub fn visible_level(
         halo4.set_frame_cluster(visible.start.map(|c| (c.bsp, c.cluster)));
         // The effects and patchy fog's apply, drawn in the sorted transparents.
         halo4.add_frame_drawables(&mut visible.visible);
+        // Only the camera BSP's `default sky` draws (`GetSkyObjectFromBspIndex`).
+        halo4.keep_visible_sky(level, &mut visible.visible, visible.start.map(|c| (c.bsp, c.cluster)));
     }
     // The game frame's per-view values follow the camera's cluster and the
     // sky its clusters see.

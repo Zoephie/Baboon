@@ -570,6 +570,9 @@ pub struct H4Material {
     level: Mutex<Option<Arc<dyn H4LevelGlobals>>>,
     /// Each part's node map, by (mesh, part) (R-B's `NodeMaps`).
     node_maps: Mutex<Option<Arc<crate::app::model_preview::next::games::reach::materials::NodeMaps>>>,
+    /// Sky instances that follow the camera (Reach's rule, Halo 4's
+    /// `adjust_sky_object_position` the same: the 360's 0x82b76ea0).
+    sky_follow: Mutex<Option<Arc<crate::app::model_preview::next::games::reach::materials::SkyFollow>>>,
     entries: Vec<(EntryName, String)>,
     /// Drawn through `RenderHolograms` ([`Self::hologram`]): it casts no
     /// self shadow (`H4Game::split` takes holograms out before the shadow).
@@ -691,7 +694,7 @@ impl H4Material {
                 }
             }
         }
-        Ok(Self { gen3, passes, stages, object: Mutex::new(None), level: Mutex::new(None), node_maps: Mutex::new(None), entries, hologram: false, bound: GenerationMemo::default() })
+        Ok(Self { gen3, passes, stages, object: Mutex::new(None), level: Mutex::new(None), node_maps: Mutex::new(None), sky_follow: Mutex::new(None), entries, hologram: false, bound: GenerationMemo::default() })
     }
 
     /// The object view's hologram (S4-H4): `shader`'s
@@ -863,6 +866,11 @@ impl H4Material {
         *self.node_maps.lock().unwrap_or_else(PoisonError::into_inner) = maps;
     }
 
+    /// The level's camera-attached sky instances.
+    pub fn set_sky_follow(&self, follow: Arc<crate::app::model_preview::next::games::reach::materials::SkyFollow>) {
+        *self.sky_follow.lock().unwrap_or_else(PoisonError::into_inner) = Some(follow);
+    }
+
     /// What one draw reads: the object view's values if set, else the
     /// level's from the draw's view and instance (the placed object's change
     /// colours, [`H4LevelGlobals::object_change_colors`]; no functions and the
@@ -919,7 +927,13 @@ impl H4Material {
             view_projection,
             camera_to_world,
             pose: Vec::new(),
-            transform: instance.map(|instance| instance.transform),
+            transform: instance.map(|instance| {
+                let follow = self.sky_follow.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                match follow.as_ref().and_then(|follow| follow.get(&draw.instance)) {
+                    Some(&(root, parallax)) => crate::app::model_preview::next::games::reach::materials::sky_follow_transform(instance.transform, root, parallax, view.position),
+                    None => instance.transform,
+                }
+            }),
             globals,
             change_colors,
             change_color_count,

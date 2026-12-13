@@ -325,6 +325,14 @@ impl<'a> H4ObjectMeshes<'a> {
         }
     }
 
+    /// Every material built moves the camera-attached sky instances of
+    /// `follow` with the camera.
+    pub fn set_sky_follow(&self, follow: &Arc<crate::app::model_preview::next::games::reach::materials::SkyFollow>) {
+        for (_, _, material) in self.materials.values().flatten() {
+            material.set_sky_follow(Arc::clone(follow));
+        }
+    }
+
     /// Materials built (and those that failed).
     pub fn counts(&self) -> (usize, usize) {
         let built = self.materials.values().filter(|m| m.is_some()).count();

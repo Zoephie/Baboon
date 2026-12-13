@@ -726,6 +726,23 @@ pub struct InstanceLights {
     pub unique_ids: HashMap<u32, u16>,
 }
 
+/// Sky instances whose model sets `If sky attaches to camera`: scene
+/// instance → (the sky's root node position, its `Sky parallax percent`).
+/// `adjust_sky_object_position` (MCC Reach Sapien `0x140BAE970`, the 360's
+/// `c_object_renderer::adjust_sky_object_position`; Halo 4's the same)
+/// moves every node of the frame's sky by `(camera − root) × (1 − parallax)`
+/// each frame: 0 keeps the sky on the camera, 1 leaves it in the world.
+pub type SkyFollow = HashMap<u32, ([f32; 3], f32)>;
+
+/// `transform` moved as [`SkyFollow`] moves a camera-attached sky instance
+/// for a camera at `camera`.
+pub fn sky_follow_transform(mut transform: [f32; 12], root: [f32; 3], parallax: f32, camera: [f32; 3]) -> [f32; 12] {
+    for k in 0..3 {
+        transform[9 + k] += (camera[k] - root[k]) * (1.0 - parallax);
+    }
+    transform
+}
+
 /// F17 R-MAT diagnostic (tests only): `BABOON_REACH_DIAG=<modes>` zeroes
 /// one input of a per-vertex lit level draw so a shot shows which term
 /// makes it: `sun0` the analytical light, `pv0` the per-vertex probes'
@@ -854,6 +871,8 @@ pub struct ReachMaterial {
     /// index ([`Self::set_instance_lights`]); instances not named read the
     /// sky's.
     instance_lights: Mutex<Option<Arc<InstanceLights>>>,
+    /// Sky instances that follow the camera ([`SkyFollow`]).
+    sky_follow: Mutex<Option<Arc<SkyFollow>>>,
     entries: Vec<(EntryName, String)>,
     /// A structure material's lightmap bindings; `None` for an object's.
     level: Option<Arc<ReachLevelBindings>>,
@@ -1191,7 +1210,7 @@ impl ReachMaterial {
             entries.push((entry, name.to_owned()));
         }
         let albedo_decal = decal && !gen3.after_lighting;
-        let mut made = Self { gen3, parameter_textures: Vec::new(), array_parameters: Vec::new(), passes, stages, object: Mutex::new(None), node_maps: Mutex::new(None), lights: Mutex::new(None), gel: Mutex::new(None), instance_lights: Mutex::new(None), entries, level, albedo_decal, stops: AtomicU32::new(0), dynamic: Vec::new(), cubemaps: Mutex::new(None), shadow_mask: Mutex::new(None), simple_lights: Mutex::new(SimpleLightBindings::default()), scene_behind: Mutex::new(None), fog: Mutex::new(None), fogged: takes_transparent_fog(method) };
+        let mut made = Self { gen3, parameter_textures: Vec::new(), array_parameters: Vec::new(), passes, stages, object: Mutex::new(None), node_maps: Mutex::new(None), lights: Mutex::new(None), gel: Mutex::new(None), instance_lights: Mutex::new(None), sky_follow: Mutex::new(None), entries, level, albedo_decal, stops: AtomicU32::new(0), dynamic: Vec::new(), cubemaps: Mutex::new(None), shadow_mask: Mutex::new(None), simple_lights: Mutex::new(SimpleLightBindings::default()), scene_behind: Mutex::new(None), fog: Mutex::new(None), fogged: takes_transparent_fog(method) };
         made.bind_parameter_textures(shaders, method);
         Ok(made)
     }
@@ -1450,6 +1469,11 @@ impl ReachMaterial {
         *self.instance_lights.lock().unwrap_or_else(PoisonError::into_inner) = Some(lights);
     }
 
+    /// The level's camera-attached sky instances ([`SkyFollow`]).
+    pub(in crate::app::model_preview) fn set_sky_follow(&self, follow: Arc<SkyFollow>) {
+        *self.sky_follow.lock().unwrap_or_else(PoisonError::into_inner) = Some(follow);
+    }
+
     /// What one draw reads: the object view's values if set, else the
     /// level's, its globals looked up for `names` alone, the members the
     /// caller reads (FRAME-PERF: every pass's names were looked up and
@@ -1565,7 +1589,13 @@ impl ReachMaterial {
             view: view_matrix,
             camera_to_world,
             pose: Vec::new(),
-            transform: instance.map(|instance| instance.transform),
+            transform: instance.map(|instance| {
+                let follow = self.sky_follow.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                match follow.as_ref().and_then(|follow| follow.get(&draw.instance)) {
+                    Some(&(root, parallax)) => sky_follow_transform(instance.transform, root, parallax, view.position),
+                    None => instance.transform,
+                }
+            }),
             change_colors: [[1.0; 3]; 4],
             globals,
             bound_sphere: [0.0, 0.0, 0.0, 1.0],

@@ -187,6 +187,9 @@ pub struct ReachPart {
     /// The clusters the next frame's walk reached ([`Self::set_frame_clusters`]):
     /// the imposters draw only theirs; `None` every cluster.
     pub frame_clusters: Mutex<Option<Vec<(u8, u16)>>>,
+    /// Each scenario sky's object instances, by sky index: a view draws only
+    /// its `skies[0]`'s ([`Self::keep_visible_sky`]).
+    pub skies: Vec<(u16, std::ops::Range<u32>)>,
     /// The exposure the materials and fogs last took, in stops.
     pub applied_stops: Mutex<Option<f32>>,
     /// The view's auto exposure (`c_exposure`), metered from the exposure
@@ -342,6 +345,19 @@ impl ReachPart {
         if let Ok(mut held) = self.frame_clusters.lock() {
             *held = clusters;
         }
+    }
+
+    /// Keep in `visible` only the view's `skies[0]`: the attached sky of the
+    /// first cluster, in the walk's order, that has one (`clusters`; Halo 3's
+    /// rule, [`crate::app::model_preview::next::games::halo3::sky::visible_sky`]).
+    /// MCC Reach: `calculate_sky_object_cluster_visibility` (the 360's
+    /// 0x8320cd00) lists a sky object only in the clusters whose zone-set
+    /// attached sky index is its own, `sky_object_try_and_add_to_collection`
+    /// (0x83037398) keeps the main view collection's first met, and
+    /// `expand_sky_object_into_real_object` (0x83036a18) draws that one.
+    pub fn keep_visible_sky(&self, level: &Level, visible: &mut crate::app::model_preview::next::scene::VisibleSet, clusters: &[ClusterReference]) {
+        use crate::app::model_preview::next::games::halo3::sky;
+        sky::keep_visible_sky(visible, &self.skies, sky::visible_sky(level, clusters));
     }
 
     /// Add to the culled set what the sorted transparents draw from it
@@ -778,7 +794,13 @@ pub(crate) fn structure_sky_index(level: &Level, bsp: u8) -> Option<usize> {
 /// §3.6–3.7, `get_0th_scenario_sky_light`), the preview's default sample
 /// where the sky has none.
 fn sky_light(assembly: &ReachLevelAssembly) -> ReachObjectLighting {
-    let sky = assembly.skies.first();
+    sky_light_at(assembly, 0)
+}
+
+/// [`sky_light`] for the scenario's sky `k`: each sky object is lit by its
+/// own render model's default dual vMF and sun.
+fn sky_light_at(assembly: &ReachLevelAssembly, k: usize) -> ReachObjectLighting {
+    let sky = assembly.skies.get(k);
     match sky.and_then(|s| s.dual_vmf) {
         Some(terms) => reach_pass_light(&terms, sky.and_then(|s| s.sun)),
         None => reach_object_lighting(0.0),
@@ -1065,6 +1087,9 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     // 2. Objects, 3. the sky.
     let mut layers: Vec<&'static str> = Vec::new();
     let mut object_materials: Vec<Arc<ReachMaterial>> = Vec::new();
+    // Every scenario sky's instances, and the camera-attached ones' follow.
+    let skies: Vec<(u16, std::ops::Range<u32>)>;
+    let sky_follow: crate::app::model_preview::next::games::reach::materials::SkyFollow;
     let placed;
     let level_shields;
     {
@@ -1090,7 +1115,18 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         layers.push("reach objects");
         let first_instance = out.scene.instances.len() as u32;
         let first_mesh = out.scene.meshes.len() as u32;
-        add_sky(level, &mut provider, &mut out.scene, &mut builder, sky_index, &mut notes);
+        let sky_lights: Vec<u32> = (0..level.scenario.skies.len())
+            .map(|k| {
+                if k == 0 {
+                    return sky_index;
+                }
+                lights.push(sky_light_at(assembly, k));
+                lights.len() as u32 - 1
+            })
+            .collect();
+        let added = add_skies(level, &mut provider, &mut out.scene, &mut builder, &sky_lights, &mut notes);
+        skies = added.ranges;
+        sky_follow = added.follow;
         name_layer(out, layers.len() as u16, first_instance..out.scene.instances.len() as u32, first_mesh);
         layers.push("reach sky");
         // The objects' started effects' shield parts (REACH-SHIELDCAMO), in
@@ -1642,6 +1678,12 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
     let lighting = Some(Arc::new(ReachLighting { shadows, lights: screen_lights, flares, inline, rerender }));
     notes.extend(structure.failures.iter().map(|f| format!("structure: {f}")));
     timings.step("reach camera fx");
+    if !sky_follow.is_empty() {
+        let follow = Arc::new(sky_follow);
+        for material in &object_materials {
+            material.set_sky_follow(Arc::clone(&follow));
+        }
+    }
     let materials: Vec<Arc<ReachMaterial>> = structure_materials.iter().chain(&object_materials).cloned().collect();
     let cubemap_instances: Vec<u32> = out
         .scene
@@ -1681,6 +1723,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         frame_cluster: Mutex::new(None),
         frame_visible: Mutex::new(None),
         frame_clusters: Mutex::new(None),
+        skies,
         applied_stops: Mutex::new(Some(stops)),
         exposure: Mutex::new(None),
         screen_fog,
@@ -1745,35 +1788,79 @@ fn name_layer(out: &mut LevelScene, layer: u16, instances: std::ops::Range<u32>,
     }
 }
 
-/// The scenario's `skies[0]` object at the origin, its default variant's
-/// regions, lit by the sky light `light` (the table's index), tagged `SKY`.
-fn add_sky(level: &Level, provider: &mut SourceProvider, scene: &mut Scene, meshes: &mut ReachObjectMeshes<'_>, light: u32, notes: &mut Vec<String>) {
-    let Some(reference) = level.scenario.skies.first().and_then(|s| s.sky.as_ref()) else {
+/// What [`add_skies`] placed.
+struct AddedSkies {
+    /// Each sky's instances, by scenario sky index.
+    ranges: Vec<(u16, std::ops::Range<u32>)>,
+    /// The camera-attached skies' instances (`SkyFollow`).
+    follow: crate::app::model_preview::next::games::reach::materials::SkyFollow,
+}
+
+/// Every scenario sky made an object at the origin (`create_sky_objects`),
+/// its default variant's regions, lit by its own sky light (`lights`, the
+/// table's index per sky), tagged `SKY`. A view keeps only its `skies[0]`
+/// ([`ReachPart::keep_visible_sky`]). A sky whose model sets `If sky
+/// attaches to camera` follows the camera by its `Sky parallax percent`
+/// ([`crate::app::model_preview::next::games::reach::materials::SkyFollow`]).
+fn add_skies(level: &Level, provider: &mut SourceProvider, scene: &mut Scene, meshes: &mut ReachObjectMeshes<'_>, lights: &[u32], notes: &mut Vec<String>) -> AddedSkies {
+    let mut out = AddedSkies { ranges: Vec::new(), follow: Default::default() };
+    if level.scenario.skies.is_empty() {
         notes.push("sky: the scenario has none".to_owned());
-        return;
-    };
-    let mut warnings = Vec::new();
-    let found = halo3_object_definition(provider, reference, &mut warnings);
-    notes.extend(warnings.into_iter().map(|w| format!("sky: {w}")));
-    let Some((definition, Some(model))) = found else {
-        notes.push(format!("sky: {} has no model", reference.path));
-        return;
-    };
-    let variant = definition.variant("");
-    let regions = model.region_mask(variant);
-    for (k, (mesh, node)) in meshes.build(scene, &model, &regions).into_iter().enumerate() {
-        let transform = crate::app::model_preview::next::games::halo3::objects::compose(&IDENTITY_TRANSFORM, &node);
-        scene.instances.push(Instance {
-            mesh,
-            transform,
-            lighting: InstanceLighting::Probe(light),
-            cubemap: None,
-            fade: FadeRange::default(),
-            cluster: None,
-            tags: DrawableTags::SKY,
-            pick: PickId::new(SKY_PICK_KIND, k as u32),
-        });
     }
+    for (k, sky) in level.scenario.skies.iter().enumerate() {
+        let (Ok(sky_index), Some(&light)) = (u16::try_from(k), lights.get(k)) else { break };
+        let Some(reference) = sky.sky.as_ref() else {
+            notes.push(format!("sky {k}: no reference"));
+            continue;
+        };
+        let mut warnings = Vec::new();
+        let found = halo3_object_definition(provider, reference, &mut warnings);
+        notes.extend(warnings.into_iter().map(|w| format!("sky {k}: {w}")));
+        let Some((definition, Some(model))) = found else {
+            notes.push(format!("sky {k}: {} has no model", reference.path));
+            continue;
+        };
+        let variant = definition.variant("");
+        let regions = model.region_mask(variant);
+        let first = scene.instances.len() as u32;
+        for (part, (mesh, node)) in meshes.build(scene, &model, &regions).into_iter().enumerate() {
+            let transform = crate::app::model_preview::next::games::halo3::objects::compose(&IDENTITY_TRANSFORM, &node);
+            scene.instances.push(Instance {
+                mesh,
+                transform,
+                lighting: InstanceLighting::Probe(light),
+                cubemap: None,
+                fade: FadeRange::default(),
+                cluster: None,
+                tags: DrawableTags::SKY,
+                pick: PickId::new(SKY_PICK_KIND, (k as u32) << 16 | part as u32),
+            });
+        }
+        let range = first..scene.instances.len() as u32;
+        if let Some(parallax) = sky_camera_parallax(provider, &reference.path) {
+            // The root node's place in the sky object at the origin.
+            let root = model.nodes.first().map_or([0.0; 3], |node| node.bind_translation);
+            out.follow.extend(range.clone().map(|i| (i, (root, parallax))));
+            notes.push(format!("sky {k}: follows the camera, parallax {parallax}"));
+        }
+        out.ranges.push((sky_index, range));
+    }
+    out
+}
+
+/// A sky's `Sky parallax percent` where its model sets `If sky attaches to
+/// camera` (by name, from the model tag's own layout), else `None`.
+/// `get_object_values` (the 360's 0x830701b8) sets the render value flag
+/// `adjust_sky_object_position` reads from that model flag and stores the
+/// parallax × 255 beside it.
+pub(crate) fn sky_camera_parallax(provider: &mut SourceProvider, scenery: &str) -> Option<f32> {
+    use blam_sim::tag_files::TagProvider;
+    let tag = provider.read_tag("scenery", scenery).ok()?;
+    let model = tag.root().field("object").and_then(|f| f.as_struct())?.read_tag_ref_path("model")?;
+    let model = provider.read_tag("model", &model).ok()?;
+    let root = model.root();
+    let attached = root.read_flag_names("flags")?.iter().any(|(_, name)| name.starts_with("If sky attaches to camera"));
+    attached.then(|| root.read_real("Sky parallax percent").unwrap_or(0.0))
 }
 
 /// Reach's frame targets as B-8's layer stages use them: albedo and normal
@@ -1899,6 +1986,7 @@ mod tests {
             frame_cluster: Mutex::new(None),
             frame_visible: Mutex::new(None),
             frame_clusters: Mutex::new(None),
+            skies: Vec::new(),
             applied_stops: Mutex::new(None),
             exposure: Mutex::new(None),
             screen_fog: None,
@@ -2428,6 +2516,73 @@ mod tests {
     ///   no gate) drew imposters there (the 00:14 shot's far city).
     /// - At z 160 (m52_000's air, a cluster) the towers draw, as instances
     ///   or imposters as the game's scale picks.
+    /// SKY-SELECT: every scenario sky is made an object, and a view keeps
+    /// only the attached sky of the first walked cluster that has one
+    /// (`calculate_sky_object_cluster_visibility`,
+    /// `sky_object_try_and_add_to_collection`). 45_aftship's clusters attach
+    /// only sky 5 (the preview drew sky 0 there before): a walk reaching a
+    /// cluster with no sky, then one attaching 5, keeps sky 5's instances,
+    /// all of them, and no other sky's. Control: a walk through clusters
+    /// attaching none keeps no sky.
+    #[test]
+    fn a_view_keeps_the_sky_its_first_walked_cluster_attaches() {
+        use crate::app::model_preview::next::scene::VisibleSet;
+        let Some((level, scene, _gpu)) = load_reach("levels\\multi\\45_aftship\\45_aftship") else { return };
+        let part = scene.reach.as_ref().expect("a Reach part");
+        println!("45_aftship skies: {:?}", part.skies);
+        let five = part.skies.iter().find(|(s, _)| *s == 5).map(|(_, r)| r.clone()).expect("sky 5 is made an object");
+        assert!(!five.is_empty());
+        let in_sky = |i: u32| part.skies.iter().any(|(_, r)| r.contains(&i));
+        let (mut attaching, mut none) = (Vec::new(), Vec::new());
+        for b in &level.portals.bsps {
+            for (c, cluster) in b.clusters.iter().enumerate() {
+                let at = ClusterReference { bsp: b.index, cluster: c as u16 };
+                match cluster.attached_sky {
+                    Some(5) => attaching.push(at),
+                    None => none.push(at),
+                    Some(other) => panic!("45_aftship attaches only sky 5, cluster {at:?} attaches {other}"),
+                }
+            }
+        }
+        assert!(!attaching.is_empty() && !none.is_empty(), "{attaching:?} {none:?}");
+        let all = VisibleSet { instances: (0..scene.scene.instances.len() as u32).map(|i| (i, 1.0)).collect(), objects: Vec::new() };
+        let mut walked = all.clone();
+        part.keep_visible_sky(&level, &mut walked, &[none[0], attaching[0]]);
+        let kept: Vec<u32> = walked.instances.iter().map(|(i, _)| *i).filter(|&i| in_sky(i)).collect();
+        assert_eq!(kept.len(), five.len(), "all of sky 5 and nothing else: {kept:?}");
+        assert!(kept.iter().all(|i| five.contains(i)));
+        let mut control = all;
+        part.keep_visible_sky(&level, &mut control, &none);
+        assert!(control.instances.iter().all(|(i, _)| !in_sky(*i)), "control: no attached sky, no sky");
+    }
+
+    /// SKY-FOLLOW: a sky follows the camera where its model sets `If sky
+    /// attaches to camera`, by name from the model's own layout (MCC's
+    /// layout has it at bit 5, the 360's at bit 6): m45's corvette sky at
+    /// its `Sky parallax percent` 0.6; control: forge_halo's sky does not.
+    /// The move is `(camera − root) × (1 − parallax)`: 0 rides the camera,
+    /// 1 stays put.
+    #[test]
+    fn a_camera_attached_sky_follows_by_its_parallax() {
+        use crate::app::model_preview::next::games::reach::materials::sky_follow_transform;
+        let tags = crate::core::test_kits::kit_tags(GameId::HaloReach);
+        let corvette = "levels\\solo\\m45\\sky_corvette\\sky_corvette";
+        if !tags.join(format!("{}.scenery", corvette.replace('\\', "/"))).exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_HREK", &tags);
+            return;
+        }
+        let mut provider = SourceProvider::loose(&tags, GameId::HaloReach, &crate::core::bundled::locate_definitions_root());
+        let parallax = sky_camera_parallax(&mut provider, corvette).expect("the corvette sky attaches to the camera");
+        assert!((parallax - 0.6).abs() < 1e-6, "{parallax}");
+        assert_eq!(sky_camera_parallax(&mut provider, "levels\\multi\\forge_halo\\sky_halo\\sky_halo"), None, "control: forge_halo's sky");
+        let start = crate::app::model_preview::next::scene::bounds::translation([1.0, 2.0, 3.0]);
+        let (root, camera) = ([1.0, 2.0, 3.0], [11.0, 2.0, -7.0]);
+        assert_eq!(&sky_follow_transform(start, root, 0.0, camera)[9..], &[11.0, 2.0, -7.0]);
+        assert_eq!(&sky_follow_transform(start, root, 1.0, camera)[9..], &[1.0, 2.0, 3.0]);
+        let part = sky_follow_transform(start, root, 0.6, camera);
+        assert!((part[9] - 5.0).abs() < 1e-5 && (part[11] + 1.0).abs() < 1e-5, "{:?}", &part[9..]);
+    }
+
     #[test]
     fn m52_towers_follow_the_games_walk_and_scale() {
         use crate::app::model_preview::next::camera::FreeCamera;
@@ -3004,6 +3159,7 @@ mod tests {
             frame_cluster: Mutex::new(None),
             frame_visible: Mutex::new(None),
             frame_clusters: Mutex::new(None),
+            skies: Vec::new(),
             applied_stops: Mutex::new(None),
             exposure: Mutex::new(None),
             screen_fog: None,

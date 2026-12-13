@@ -245,6 +245,9 @@ pub struct Halo4ComposeStats {
 
 /// A Halo 4 level's game part of its [`LevelScene`].
 pub struct Halo4Part {
+    /// Each scenario sky's object instances, by sky index: a view draws only
+    /// its camera BSP's `default sky` ([`Self::keep_visible_sky`]).
+    pub skies: Vec<(u16, std::ops::Range<u32>)>,
     /// The placed objects' table (P3-F2: the seed of a single-object build,
     /// and the editor's object markers); empty without an assembly.
     // Unread outside its Debug report, or kept as the game lays it out
@@ -734,6 +737,9 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     // camera fades (`games::halo4::attached_lights::h4_effect_cheap_lights`).
     let mut effect_cheap_lights = Vec::new();
     let mut object_shadows = None;
+    // Every scenario sky's instances (a view keeps its camera BSP's default
+    // sky's, [`Halo4Part::keep_visible_sky`]).
+    let mut skies: Vec<(u16, std::ops::Range<u32>)> = Vec::new();
     let mut object_imposters = None;
     let mut effect_cheap = None;
     let mut screen_effects = None;
@@ -811,7 +817,8 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
             &mut notes,
         );
         stats.objects = placed.instances.len();
-        add_sky(level, &mut provider, &mut scene.scene, &mut builder, sky_light, &mut notes);
+        let (added, follow) = add_skies(level, &mut provider, &mut scene.scene, &mut builder, sky_light, &mut notes);
+        skies = added;
         stats.sky = scene.scene.instances.len() - first_instance as usize - stats.objects;
         // SHIELD-CAMO: the objects' shields at rest (a started effect's
         // `shit` part, or the object's own `render always` one), in the
@@ -837,6 +844,9 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
             ),
         );
         builder.finish(&object_lighting);
+        if !follow.is_empty() {
+            builder.set_sky_follow(&Arc::new(follow));
+        }
         level_shields.set_level(&object_lighting);
         (stats.object_materials, stats.object_materials_failed) = builder.counts();
         stats.lit_objects = assembly.object_lights.iter().filter(|l| l.sample.is_some()).count();
@@ -1631,6 +1641,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         underwater,
         exposure_stages,
         exposure_meter: std::sync::Mutex::new(None),
+        skies,
         stats,
         notes,
         timings,
@@ -1638,6 +1649,21 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
 }
 
 impl Halo4Part {
+    /// Keep in `visible` only the sky Halo 4 draws from the camera's
+    /// cluster `start`: `collect_objects_and_lights_from_regions` (the 360's
+    /// 0x82b13b94) adds `ScenarioSkyObjectsHelper::GetSkyObjectFromBspIndex`
+    /// of the collection's cluster's BSP (0x83299688): a script override
+    /// (none run here), else the scenario's `structure bsps[bsp].default
+    /// sky` where it names a sky, else none.
+    pub fn keep_visible_sky(&self, level: &Level, visible: &mut crate::app::model_preview::next::scene::VisibleSet, start: Option<(u8, u16)>) {
+        let count = level.scenario.skies.len();
+        let sky = start
+            .and_then(|(bsp, _)| level.scenario.bsps.get(usize::from(bsp)))
+            .and_then(|bsp| bsp.default_sky)
+            .filter(|&sky| usize::from(sky) < count);
+        crate::app::model_preview::next::games::halo3::sky::keep_visible_sky(visible, &self.skies, sky);
+    }
+
     /// The view the next frame draws from (the lead calls it where the
     /// level's visible set is made each frame).
     pub fn set_frame_view(&self, view: crate::app::model_preview::next::camera::View) {
@@ -2364,36 +2390,63 @@ fn name_layer(out: &mut LevelScene, layer: u16, instances: std::ops::Range<u32>,
     }
 }
 
-/// The scenario's `skies[0]` object at the origin, its default variant's
+/// Every scenario sky made an object at the origin
+/// (`GetOrCreateSkyObjectFromScenarioSkyIndex`), its default variant's
 /// regions, lit by `light` (the cleared sample), tagged `SKY` (2-h4 §4: the
-/// ordinary object loop, no scale; per view the camera BSP's `default sky`
-/// picks among the skies, which a still view takes as the first).
-fn add_sky(level: &Level, provider: &mut super::provider::SourceProvider, scene: &mut Scene, meshes: &mut H4ObjectMeshes<'_>, light: u32, notes: &mut Vec<String>) {
-    let Some(reference) = level.scenario.skies.first().and_then(|s| s.sky.as_ref()) else {
+/// ordinary object loop, no scale). A view keeps its camera BSP's `default
+/// sky` ([`Halo4Part::keep_visible_sky`]). Returns each sky's instances, and
+/// the camera-attached ones' follow (`If sky attaches to camera`, by its
+/// `Sky parallax percent`, as Reach).
+fn add_skies(
+    level: &Level,
+    provider: &mut super::provider::SourceProvider,
+    scene: &mut Scene,
+    meshes: &mut H4ObjectMeshes<'_>,
+    light: u32,
+    notes: &mut Vec<String>,
+) -> (Vec<(u16, std::ops::Range<u32>)>, crate::app::model_preview::next::games::reach::materials::SkyFollow) {
+    let mut ranges = Vec::new();
+    let mut follow = crate::app::model_preview::next::games::reach::materials::SkyFollow::new();
+    if level.scenario.skies.is_empty() {
         notes.push("sky: the scenario has none".to_owned());
-        return;
-    };
-    let mut warnings = Vec::new();
-    let found = halo3_object_definition(provider, reference, &mut warnings);
-    notes.extend(warnings.into_iter().map(|w| format!("sky: {w}")));
-    let Some((definition, Some(model))) = found else {
-        notes.push(format!("sky: {} has no model", reference.path));
-        return;
-    };
-    let variant = definition.variant("");
-    let regions = model.region_mask(variant);
-    for (k, (mesh, node)) in meshes.build(scene, &model, &regions).into_iter().enumerate() {
-        scene.instances.push(Instance {
-            mesh,
-            transform: compose(&crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM, &node),
-            lighting: InstanceLighting::Probe(light),
-            cubemap: None,
-            fade: FadeRange::default(),
-            cluster: None,
-            tags: DrawableTags::SKY,
-            pick: PickId::new(H4_SKY_PICK_KIND, k as u32),
-        });
     }
+    for (k, sky) in level.scenario.skies.iter().enumerate() {
+        let Ok(sky_index) = u16::try_from(k) else { break };
+        let Some(reference) = sky.sky.as_ref() else {
+            notes.push(format!("sky {k}: no reference"));
+            continue;
+        };
+        let mut warnings = Vec::new();
+        let found = halo3_object_definition(provider, reference, &mut warnings);
+        notes.extend(warnings.into_iter().map(|w| format!("sky {k}: {w}")));
+        let Some((definition, Some(model))) = found else {
+            notes.push(format!("sky {k}: {} has no model", reference.path));
+            continue;
+        };
+        let variant = definition.variant("");
+        let regions = model.region_mask(variant);
+        let first = scene.instances.len() as u32;
+        for (part, (mesh, node)) in meshes.build(scene, &model, &regions).into_iter().enumerate() {
+            scene.instances.push(Instance {
+                mesh,
+                transform: compose(&crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM, &node),
+                lighting: InstanceLighting::Probe(light),
+                cubemap: None,
+                fade: FadeRange::default(),
+                cluster: None,
+                tags: DrawableTags::SKY,
+                pick: PickId::new(H4_SKY_PICK_KIND, (k as u32) << 16 | part as u32),
+            });
+        }
+        let range = first..scene.instances.len() as u32;
+        if let Some(parallax) = super::reach_compose::sky_camera_parallax(provider, &reference.path) {
+            let root = model.nodes.first().map_or([0.0; 3], |node| node.bind_translation);
+            follow.extend(range.clone().map(|i| (i, (root, parallax))));
+            notes.push(format!("sky {k}: follows the camera, parallax {parallax}"));
+        }
+        ranges.push((sky_index, range));
+    }
+    (ranges, follow)
 }
 
 #[cfg(test)]
@@ -2420,6 +2473,57 @@ mod tests {
     /// path and drew no Game Shaders. The control, the same level with its
     /// lightmaps taken away, must disagree: no BSP lightmapped, more parts on
     /// the `static_probe` deviation.
+    /// SKY-SELECT (Halo 2 Anniversary MP, the Halo 4 path): MCC
+    /// halo2a_tag_test's `GetSkyObjectFromBspIndex` (`0x14046ED90`) is Halo
+    /// 4's: the camera BSP's `default sky`. ca_relic has one sky, its BSP's
+    /// default: the sky is made an object, and a view from the start camera
+    /// (through the level view's own walk and per-view hook) draws all of it.
+    /// Control: no camera cluster keeps no sky.
+    #[test]
+    fn h2amp_draws_its_bsps_default_sky() {
+        use super::super::load::{LevelRequest, load_level};
+        use crate::app::model_preview::next::level::debug_frame::visible_level;
+        use crate::app::model_preview::next::scene::VisibleSet;
+        use blam_sim::visibility::visibility_collection::CameraClusterState;
+        use blam_tags::game::GameId;
+        let scenario = "levels\\sway\\ca_relic\\ca_relic";
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo2Amp);
+        let file = tags.join("levels/sway/ca_relic/ca_relic.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2AEK", &file);
+            return;
+        }
+        if crate::app::model_preview::next::harness::device::gpu_for("h2amp_draws_its_bsps_default_sky").is_none() {
+            return;
+        }
+        let loaded = load_level(LevelRequest {
+            tags_root: tags,
+            game: GameId::Halo2Amp,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: scenario.to_owned(),
+            document: None,
+            selection: None,
+        })
+        .expect("ca_relic loads");
+        let part = loaded.scene.halo4.as_ref().expect("ca_relic dresses for the Halo 4 frame");
+        println!("ca_relic skies: {:?}", part.skies);
+        assert_eq!(part.skies.len(), 1, "its one sky is made an object");
+        let (sky, range) = part.skies[0].clone();
+        assert_eq!((sky, range.is_empty()), (0, false));
+        let in_sky = |i: u32| range.contains(&i);
+        let camera = loaded.start_camera();
+        let mut walk = CameraClusterState::default();
+        let visible = visible_level(&loaded.level, &loaded.scene, &camera, [640, 360], false, &mut walk);
+        let seen = visible.visible.instances.iter().filter(|(i, _)| in_sky(*i)).count();
+        println!("ca_relic from the start camera: cluster {:?}, {seen} of {} sky instances", visible.start, range.len());
+        assert!(visible.start.is_some(), "the start camera stands in a cluster");
+        assert_eq!(seen, range.len(), "the view draws its BSP's default sky, all of it");
+        let all = VisibleSet { instances: (0..loaded.scene.scene.instances.len() as u32).map(|i| (i, 1.0)).collect(), objects: Vec::new() };
+        let mut control = all;
+        part.keep_visible_sky(&loaded.level, &mut control, None);
+        assert!(control.instances.iter().all(|(i, _)| !in_sky(*i)), "control: no cluster, no sky");
+    }
+
     #[test]
     fn ca_relic_draws_through_the_halo4_game_shaders() {
         use super::super::load::{LevelRequest, load_level};
@@ -3341,6 +3445,31 @@ mod tests {
             selection: None,
         };
         Some(load_level(request).expect("ca_relic loads"))
+    }
+
+    /// SKY-SELECT (Halo 4): every scenario sky is made an object and a view
+    /// keeps its camera BSP's `default sky` (`GetSkyObjectFromBspIndex`).
+    /// ca_rattler has two skies and both its BSPs name sky 1 (the preview
+    /// drew sky 0 before): a camera in BSP 0 keeps all of sky 1's instances
+    /// and none of sky 0's. Control: no camera cluster keeps no sky.
+    #[test]
+    fn a_view_keeps_its_camera_bsps_default_sky() {
+        use crate::app::model_preview::next::scene::VisibleSet;
+        let Some(loaded) = load_halo4("levels\\dlc\\ca_rattler\\ca_rattler", "a_view_keeps_its_camera_bsps_default_sky") else { return };
+        let part = loaded.scene.halo4.as_ref().expect("a Halo 4 part");
+        println!("ca_rattler skies: {:?}", part.skies);
+        assert_eq!(part.skies.iter().map(|(s, _)| *s).collect::<Vec<_>>(), vec![0, 1], "both skies are made objects");
+        assert_eq!(loaded.level.scenario.bsps[0].default_sky, Some(1));
+        let one = part.skies[1].1.clone();
+        let in_sky = |i: u32| part.skies.iter().any(|(_, r)| r.contains(&i));
+        let all = VisibleSet { instances: (0..loaded.scene.scene.instances.len() as u32).map(|i| (i, 1.0)).collect(), objects: Vec::new() };
+        let mut view = all.clone();
+        part.keep_visible_sky(&loaded.level, &mut view, Some((0, 0)));
+        let kept: Vec<u32> = view.instances.iter().map(|(i, _)| *i).filter(|&i| in_sky(i)).collect();
+        assert!(!one.is_empty() && kept.len() == one.len() && kept.iter().all(|i| one.contains(i)), "sky 1 alone: {kept:?}");
+        let mut control = all;
+        part.keep_visible_sky(&loaded.level, &mut control, None);
+        assert!(control.instances.iter().all(|(i, _)| !in_sky(*i)), "control: no cluster, no sky");
     }
 
     fn load_halo4(scenario: &str, test: &str) -> Option<Arc<super::super::load::LoadedLevel>> {
