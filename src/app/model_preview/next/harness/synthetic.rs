@@ -663,7 +663,16 @@ fn bc_uploads_match_the_cpu_decode() {
     ];
     for (format, tol, gpu_format) in cases {
         let (width, height, mips, kind) = (64, 64, 7, TextureKind::D2Array(3));
-        let bytes = rng.bytes(format.surface_bytes(width, height, mips) as usize * 3);
+        let mut bytes = rng.bytes(format.surface_bytes(width, height, mips) as usize * 3);
+        if format == BitmapFormat::Bc7 {
+            // A BC7 block whose first byte is 0 names no mode, and what a
+            // decoder makes of one is its own: bcdec gives transparent black,
+            // Apple's paravirtual GPU (the macOS CI runner) opaque black. No
+            // encoder writes one, so the random blocks keep to the eight modes.
+            for block in bytes.as_chunks_mut::<16>().0 {
+                block[0] |= (block[0] == 0) as u8;
+            }
+        }
         let up = TextureUpload { format, kind, width, height, mips, srgb: false, order: SubresourceOrder::ChainMajor, bytes: &bytes };
         let (differing, chosen) = bitmap_differences(gpu, &cache, &up, &bytes, tol);
         eprintln!("{format:?} 64×64×3, 7 levels as {chosen:?}: {differing} texels beyond {tol}");
