@@ -3091,7 +3091,12 @@ mod zz_docks_probe {
     #[test]
     fn zz_docks_probe() {
         let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
-        let request = LevelRequest { tags_root: tags, game: GameId::Halo3, definitions_root: crate::core::bundled::locate_definitions_root(), scenario: std::env::var("ZZ_SCEN").unwrap_or("levels\\dlc\\docks\\docks".into()), document: None, selection: None };
+        let scenario = std::env::var("ZZ_SCEN").unwrap_or("levels\\dlc\\docks\\docks".into());
+        if !tags.join(format!("{}.scenario", scenario.replace('\\', "/"))).is_file() {
+            eprintln!("skipping: set BLAM_TEST_H3EK to a Halo 3 kit's tags folder");
+            return;
+        }
+        let request = LevelRequest { tags_root: tags, game: GameId::Halo3, definitions_root: crate::core::bundled::locate_definitions_root(), scenario, document: None, selection: None };
         let loaded = load_level(request).expect("the level loads");
         let scene = &loaded.scene.scene;
         let cam: Vec<f32> = std::env::var("ZZ_CAM").unwrap_or("-20.74,-1.00,0.10,0.6,0.1".into()).split(',').map(|s| s.parse().unwrap()).collect();

@@ -328,9 +328,12 @@ mod tests {
                         ..Default::default()
                     };
                     let mut placed = None;
-                    let output = ctx.run_ui(input, |ui| {
+                    let mut output = ctx.run_ui(input, |ui| {
                         placed = Some(draw_loading_card(ui, rect, BUILDING_NOTE, &progress));
                     });
+                    // No renderer takes the frame's textures: drop them, as
+                    // egui asks (a debug build panics on deltas left over).
+                    output.textures_delta.clear();
                     (placed.expect("the card drew"), output.shapes)
                 };
                 let rect = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(600.0, 450.0));

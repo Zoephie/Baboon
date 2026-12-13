@@ -5174,7 +5174,12 @@ mod tests {
         // among its parts: 1,200 and 1,080).
         let mist_counts: Vec<u32> = {
             let tags = crate::core::test_kits::kit_tags(crate::core::game::GameId::Halo4);
-            let tag = blam_tags::TagFile::read(tags.join("levels/multi/ca_gore_valley/ca_gore_valley_sky/ca_gore_valley_sky.render_model")).expect("the sky's render model reads");
+            let sky = tags.join("levels/multi/ca_gore_valley/ca_gore_valley_sky/ca_gore_valley_sky.render_model");
+            if !sky.is_file() {
+                eprintln!("skipping: set BLAM_TEST_H4EK to a Halo 4 kit's tags folder");
+                return;
+            }
+            let tag = blam_tags::TagFile::read(sky).expect("the sky's render model reads");
             let root = tag.root();
             let materials: Vec<String> = root.field("materials").and_then(|f| f.as_block()).map(|b| b.iter().map(|m| m.read_tag_ref_path("render method").unwrap_or_default()).collect()).unwrap_or_default();
             let mut counts = Vec::new();

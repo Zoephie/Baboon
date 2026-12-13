@@ -1013,7 +1013,9 @@ mod tests {
         let other = reach_bloom_chain(&ReachBloomSettings { highlight: 0.5, ..settings });
         assert_ne!(shader_of(&other.stages[0]), shader_of(&chain.stages[0]), "another curve is another shader");
         let dark = reach_bloom_chain(&ReachBloomSettings { intensity: 0.0, ..settings });
-        assert_ne!(shader_of(&dark.stages[8]), shader_of(&chain.stages[8]), "the intensity reaches the small level");
+        // By name: the exposure pass moved the levels along the chain.
+        let small_add = |chain: &ReachBloomChain| shader_of(chain.stages.iter().find(|stage| stage.name == "reach bloom small add").expect("the small add"));
+        assert_ne!(small_add(&dark), small_add(&chain), "the intensity reaches the small level");
         let bare = reach_level_frame(ShaderId(3), Vec::new());
         assert!(bare.stages.iter().all(|s| !is_bloom_stage(s.name)));
         assert_eq!(bare.stages.last().map(|s| s.targets.inputs.len()), Some(2));
