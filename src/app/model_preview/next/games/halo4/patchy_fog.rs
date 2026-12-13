@@ -745,15 +745,17 @@ mod tests {
         let top_row = |rows: [u8; 2], y_scale: [[f32; 4]; 4], shaders: &mut H4Shaders| -> Vec<u8> {
             let noise = MaterialTexture { key: TextureKey::new(&format!("test\\rows {rows:?}"), 0), sampler: SamplerState::point_clamp(), source: Arc::new(Rows(rows)) };
             let pass = H4PatchyPass::new(shaders, &source, PATCHY_PREPASS, "albedo", noise, [TargetRef::Ldr, TargetRef::Frame(0)]).expect("the prepass translates");
-            let mut patchy = Halo4PatchyFogConstants::default();
-            patchy.texcoord_offsets = [[0.5; 4]; 4];
-            patchy.texcoord_y_scale = y_scale;
-            // The warp's tangents (`zw`): 0 would divide 0 by 0.
-            patchy.optical_depth_scale = [0.0, 1.0, 0.5, 0.5];
-            patchy.height_fade_offset = [[1.0; 4]; 2];
-            patchy.sheet_fade_factors = [[1.0; 4]; 2];
-            patchy.sheet_fade = [[1.0; 4]; 2];
-            patchy.depth_fade_offset = [[1.0; 4]; 2];
+            let patchy = Halo4PatchyFogConstants {
+                texcoord_offsets: [[0.5; 4]; 4],
+                texcoord_y_scale: y_scale,
+                // The warp's tangents (`zw`): 0 would divide 0 by 0.
+                optical_depth_scale: [0.0, 1.0, 0.5, 0.5],
+                height_fade_offset: [[1.0; 4]; 2],
+                sheet_fade_factors: [[1.0; 4]; 2],
+                sheet_fade: [[1.0; 4]; 2],
+                depth_fade_offset: [[1.0; 4]; 2],
+                ..Default::default()
+            };
             pass.set(ViewConstants { patchy, z_epsilon: z_epsilon(&view), proj_to_world: proj_to_world_relative(&view).expect("invertible") });
             let mut scene = Scene::default();
             scene.materials.push(MaterialEntry { passes: Arc::new(pass) });

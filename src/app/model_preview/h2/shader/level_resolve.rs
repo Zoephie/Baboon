@@ -232,6 +232,7 @@ impl IndexAnimation {
 
 /// `sub_A7F050`'s image of `count` for an index value: 0 below 1 (and for
 /// NaN), else `floor(fmod(value, count))`.
+#[allow(clippy::neg_cmp_op_on_partial_ord, reason = "the negated compare is meant: NaN takes the other branch")]
 pub(in crate::app::model_preview) fn index_frame(value: f32, count: usize) -> usize {
     if count == 0 || !(value >= 1.0) {
         return 0;
@@ -242,6 +243,7 @@ pub(in crate::app::model_preview) fn index_frame(value: f32, count: usize) -> us
 /// One stage's flipbook on the level path: every image of its bitmap (with
 /// its stored levels) and the animation choosing among them.
 #[derive(Clone)]
+#[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
 pub(in crate::app::model_preview) struct H2LevelFlipbook {
     pub(in crate::app::model_preview) slot: u32,
     pub(in crate::app::model_preview) frames: Vec<(Arc<Image>, Option<Arc<[Image]>>)>,
@@ -506,6 +508,7 @@ impl H2LevelResolver {
             if count < 2 {
                 continue;
             }
+            #[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
             let frames: Vec<(Arc<Image>, Option<Arc<[Image]>>)> = (0..count)
                 .filter_map(|index| {
                     let image = Arc::new(decode_image(&self.reader, path, kind, index)?);
@@ -1117,7 +1120,7 @@ mod tests {
                 Dx9TextureSource::Image(Some(image)) => match &**image {
                     crate::app::model_preview::common::image::Image::Cube { size, faces } => {
                         let texels = faces.iter().map(|f| f.len() / 4).sum::<usize>().max(1);
-                        let sum: [f32; 4] = std::array::from_fn(|c| faces.iter().flat_map(|f| f.chunks_exact(4).map(move |t| f32::from(t[c]))).sum::<f32>() / texels as f32 / 255.0);
+                        let sum: [f32; 4] = std::array::from_fn(|c| faces.iter().flat_map(|f| f.as_chunks::<4>().0.iter().map(move |t| f32::from(t[c]))).sum::<f32>() / texels as f32 / 255.0);
                         format!("cube {size} mean {sum:?}")
                     }
                     crate::app::model_preview::common::image::Image::Flat(flat) => format!("flat {}x{}", flat.width, flat.height),
@@ -1132,7 +1135,7 @@ mod tests {
         let mean = |image: &crate::app::model_preview::common::image::Image| -> [f32; 3] {
             let crate::app::model_preview::common::image::Image::Flat(flat) = image else { panic!("a 2D map") };
             let texels = flat.rgba.len() / 4;
-            std::array::from_fn(|c| flat.rgba.chunks_exact(4).map(|t| f32::from(t[c])).sum::<f32>() / texels as f32 / 255.0)
+            std::array::from_fn(|c| flat.rgba.as_chunks::<4>().0.iter().map(|t| f32::from(t[c])).sum::<f32>() / texels as f32 / 255.0)
         };
         let texaccum = object.passes.iter().find(|p| p.layer == Dx9Layer::Texaccum).expect("a texaccum pass");
         eprintln!("texaccum stage {:?} rows {:?} constants {:?}", texaccum.pass.stage, texaccum.pass.texture_rows, texaccum.pass.constants);

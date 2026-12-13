@@ -1352,12 +1352,14 @@ mod tests {
     /// there, as before.
     #[test]
     fn h4_vertices_carry_the_raw_second_uv() {
-        let mut preview = crate::app::model_preview::data::RenderModelPreview::default();
-        preview.vertices = vec![
-            vertex([0.0, 1.0, 0.0], [0.0; 4], [1.0, 0.0, 0.0, 0.0]),
-            vertex([0.0, 1.0, 0.0], [0.0; 4], [1.0, 0.0, 0.0, 0.0]),
-            vertex([0.0, 1.0, 0.0], [0.0; 4], [1.0, 0.0, 0.0, 0.0]),
-        ];
+        let mut preview = crate::app::model_preview::data::RenderModelPreview {
+            vertices: vec![
+                vertex([0.0, 1.0, 0.0], [0.0; 4], [1.0, 0.0, 0.0, 0.0]),
+                vertex([0.0, 1.0, 0.0], [0.0; 4], [1.0, 0.0, 0.0, 0.0]),
+                vertex([0.0, 1.0, 0.0], [0.0; 4], [1.0, 0.0, 0.0, 0.0]),
+            ],
+            ..Default::default()
+        };
         preview.h4.texcoord1 = vec![[0.125, 0.75], [2.5, -1.0]];
         let stride = H4_SKINNED_STRIDE as usize;
         let float = |bytes: &[u8], at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());

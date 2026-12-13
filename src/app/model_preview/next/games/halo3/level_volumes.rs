@@ -137,6 +137,7 @@ impl LevelBeam {
 
     /// Its triangles seen from `view`, at `exposure` and fogged through
     /// `atmosphere` where its look's `fog` is on (module doc).
+    #[allow(clippy::needless_range_loop, reason = "the index reads parallel arrays")]
     pub(in crate::app::model_preview) fn corners(&self, view: &View, atmosphere: Option<&AtmosphereConstants>, exposure: [f32; 2], time: f32) -> Vec<ParticleCorner> {
         let world = view_frame_of(view);
         let local = local_frame(&self.to_world, &world);

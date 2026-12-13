@@ -140,7 +140,7 @@ pub(in crate::app::model_preview) fn pack_blocks(set: &DecoratorSet, shown: &[bo
     let light = baked_light().map(|channel| channel * set.layout.light);
     let packed = pack(layout, &placements, |placement| placement_light(placement, light), set.types.len(), &block_of, cells.len());
     let mut buffer = packed.bytes.clone();
-    for instance in buffer.chunks_exact_mut(INSTANCE_BYTES) {
+    for instance in buffer.as_chunks_mut::<INSTANCE_BYTES>().0 {
         let mesh = type_meshes.get(usize::from(instance[7])).copied().unwrap_or(0);
         instance[7] = u8::try_from(mesh).unwrap_or(0);
     }
@@ -220,7 +220,7 @@ fn build(source: &TagSource, frame: &ModelGpuFrame, set: &DecoratorSet) -> Resul
     let clock = Arc::new(DecoratorClock::new(Some(Arc::clone(&wind)), set.layout.sway));
     let mut shaders = ReachShaders::new(source);
     let mut scene = Scene::default();
-    let built = reach_decorators_layer(&mut scene, &decorators, &mut provider, source, &mut shaders, SUN, Gen3ScreenSettings::default().stops(), wind, super::decorators::DECORATOR_THROTTLE);
+    let built = reach_decorators_layer(&mut scene, &decorators, &mut provider, source, &mut shaders, SUN, Gen3ScreenSettings::default().stops(), &wind, super::decorators::DECORATOR_THROTTLE);
     for entry in &mut scene.materials {
         let inner = Arc::clone(&entry.passes);
         entry.passes = Arc::new(ClockedDecorator { inner, clock: Arc::clone(&clock) });

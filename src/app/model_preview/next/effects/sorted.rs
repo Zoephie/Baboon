@@ -348,10 +348,12 @@ mod tests {
             let mut fog = ViewSorted::new(Arc::new(PlainMaterial::new([1.0; 4])), [0.0; 3], 100.0);
             fog.plane = plane;
             fog.follow(&view);
-            let mut scene = Scene::default();
-            scene.materials = vec![MaterialEntry { passes: Arc::new(fog) }, MaterialEntry { passes: Arc::new(Biased(-30.0)) }];
-            scene.meshes = vec![cube(MaterialId(0), PartKind::Transparent, 1.0), cube(MaterialId(1), PartKind::Transparent, 1.0)];
-            scene.instances = vec![place(0, scale_translation(1.0, [0.0; 3]), 0), place(1, scale_translation(1.0, [120.0, 0.0, 0.0]), 1)];
+            let scene = Scene {
+                materials: vec![MaterialEntry { passes: Arc::new(fog) }, MaterialEntry { passes: Arc::new(Biased(-30.0)) }],
+                meshes: vec![cube(MaterialId(0), PartKind::Transparent, 1.0), cube(MaterialId(1), PartKind::Transparent, 1.0)],
+                instances: vec![place(0, scale_translation(1.0, [0.0; 3]), 0), place(1, scale_translation(1.0, [120.0, 0.0, 0.0]), 1)],
+                ..Default::default()
+            };
             let stage = StageDesc {
                 name: "transparents",
                 kind: StageKind::Draw,

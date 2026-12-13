@@ -331,8 +331,8 @@ fn first_requests_build_before_the_rest() {
         for id in 21..=24 {
             assert!(matches!(cache.peek(&key(id, PassState::opaque())), Some(PipelineState::Ready(_))), "request {id}");
         }
-        let order = built.lock().unwrap().clone();
-        order
+        
+        built.lock().unwrap().clone()
     };
     assert_eq!(order(true), ["busy", "post", "draw a", "draw b"]);
     assert_eq!(order(false), ["busy", "draw a", "draw b", "post"], "control: the order asked");

@@ -442,6 +442,7 @@ fn user_names(stage: &Translated) -> (std::collections::BTreeSet<String>, std::c
 
 /// One gen3 kit: `limit` templates of every family, each entry point the
 /// template compiles, the routing's names against the translation's.
+#[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
 fn sweep_template_routing(game: GameId, limit: usize) -> Option<(usize, BTreeMap<String, (usize, String)>)> {
     use blam_tags::render_method::RenderMethodTemplate;
     let root = kit_root(game)?;

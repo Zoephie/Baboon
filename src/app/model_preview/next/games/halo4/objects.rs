@@ -705,7 +705,7 @@ mod tests {
         };
         let at = |cluster: Option<(u8, u16)>, cubemap: Option<u16>| Instance { cluster, cubemap, ..instance(InstanceLighting::Probe(0)) };
         let bound = cubemaps.texture(Some(&at(Some((0, 1)), None))).expect("the BSP's cube");
-        assert_eq!(bound.key, Halo3Cubemaps::texture_key(&source.tags_root, &CubemapChoice::Bitmap { path: cube.path.clone(), image: 0 }));
+        assert_eq!(bound.key, Halo3Cubemaps::texture_key(&source.tags_root, &CubemapChoice::Bitmap { path: cube.path, image: 0 }));
         assert_eq!(bound.sampler, cubemap_sampler());
         assert!(cubemaps.texture(Some(&at(None, None))).is_none(), "control: no cluster");
         assert!(cubemaps.texture(Some(&at(Some((1, 0)), None))).is_none(), "control: a BSP without a cubemap");

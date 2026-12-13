@@ -26,6 +26,7 @@ fn gen3_stored_mips(source: &crate::core::source::TagSource, path: &str, tag: &T
 /// Reach (`haloreach.dll` 0x180A32D70) upload it as `DXGI_FORMAT_A8_UNORM`,
 /// which reads black with its alpha. Reach's `color_black` change-color map is
 /// one, and two_change_color reads its red and green.
+#[allow(clippy::explicit_auto_deref, reason = "`Arc::make_mut` is generic: the `**` reaches the `Vec` inside the `Texels`, which auto-deref does not")]
 fn alpha_only(image: &mut Image) {
     let blacken = |rgba: &mut Vec<u8>| {
         rgba.as_chunks_mut::<4>().0.iter_mut()
@@ -39,6 +40,7 @@ fn alpha_only(image: &mut Image) {
 }
 
 /// What an R8_UNORM texel samples as: (r, 0, 0, 1).
+#[allow(clippy::explicit_auto_deref, reason = "`Arc::make_mut` is generic: the `**` reaches the `Vec` inside the `Texels`, which auto-deref does not")]
 fn red_only(image: &mut Image) {
     let keep_red = |rgba: &mut Vec<u8>| {
         rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|texel| {

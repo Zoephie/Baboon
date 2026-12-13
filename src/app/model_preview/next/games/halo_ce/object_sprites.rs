@@ -1221,7 +1221,7 @@ mod tests {
     /// `runs_on`) asks it under wgpu.
     #[test]
     fn a_load_noted_running_is_answered_until_it_stops() {
-        let (load, other) = (0x51_7e_0001_u64, 0x51_7e_0002_u64);
+        let (load, other) = (0x517e_0001_u64, 0x517e_0002_u64);
         assert!(!events_running(load));
         note_events_running(load, true);
         assert!(events_running(load));

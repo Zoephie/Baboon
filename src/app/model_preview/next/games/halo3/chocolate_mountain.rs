@@ -262,6 +262,7 @@ pub fn reach_mountain(data: MountainData, distance: f32, render_exposure: f32, d
 
 /// The dual vMF a Reach pass reads after the scale (`0x180292274`): the two
 /// lobes' colours (`[1].rgb`, `[3].rgb`) × `scale`, directions and w kept.
+#[allow(clippy::needless_range_loop, reason = "the index reads parallel arrays")]
 pub fn reach_scaled_vmf(v: [[f32; 4]; 4], scale: f32) -> [[f32; 4]; 4] {
     let mut out = v;
     for lobe in [1, 3] {
@@ -287,6 +288,7 @@ mod tests {
     /// Halo 3: a dim object under a positive minimum is raised to √(min/E)
     /// over its luminance; a bright one, or a type at 0, is left alone.
     #[test]
+    #[allow(clippy::needless_range_loop, reason = "the index reads parallel arrays")]
     fn halo3_raises_a_dim_object_to_the_minimum() {
         let mut dim = Sh9Light::default_sample();
         dim.sh.0 = [[0.0; 9]; 3];
@@ -369,6 +371,7 @@ mod level_tests {
     /// enum); a light under a positive minimum and a dim sample is scaled
     /// up at draw. Control: bunkerworld names no tag, so no object is.
     #[test]
+    #[allow(clippy::needless_range_loop, reason = "the index reads parallel arrays")]
     fn halo3_and_odst_objects_take_their_types_minimum() {
         for (game, scenario) in [(GameId::Halo3, "levels\\multi\\guardian\\guardian"), (GameId::Halo3Odst, "levels\\multi\\riverworld\\riverworld")] {
             let Some((level, mut provider)) = kit_level(game, scenario) else { return };

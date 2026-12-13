@@ -86,8 +86,8 @@ mod tests {
     ) -> usize {
         let with = shoot(loaded, gpu, caches, camera, true);
         let without = shoot(loaded, gpu, caches, camera, false);
-        with.chunks_exact(4)
-            .zip(without.chunks_exact(4))
+        with.as_chunks::<4>().0.iter()
+            .zip(without.as_chunks::<4>().0)
             .filter(|(a, b)| (0..3).map(|k| (i32::from(a[k]) - i32::from(b[k])).abs()).sum::<i32>() > 30)
             .count()
     }

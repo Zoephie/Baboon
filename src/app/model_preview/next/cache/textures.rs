@@ -138,13 +138,13 @@ struct DecodeJobs {
 }
 
 impl Decoder {
-    fn new(threads: usize, hook: Option<crate::app::model_preview::next::gpu::pipeline::DoneHook>) -> Self {
+    fn new(threads: usize, hook: Option<&crate::app::model_preview::next::gpu::pipeline::DoneHook>) -> Self {
         let jobs: Arc<(std::sync::Mutex<DecodeJobs>, std::sync::Condvar)> = Arc::default();
         let done: Arc<std::sync::Mutex<Vec<Decoded>>> = Arc::default();
         let burst: Arc<super::burst_tags::BurstTags> = Arc::default();
         let workers = (0..threads.max(1))
             .map(|n| {
-                let (jobs, done, hook, burst) = (Arc::clone(&jobs), Arc::clone(&done), hook.clone(), Arc::clone(&burst));
+                let (jobs, done, hook, burst) = (Arc::clone(&jobs), Arc::clone(&done), hook.cloned(), Arc::clone(&burst));
                 std::thread::Builder::new()
                     .name(format!("texture decoder {n}"))
                     .spawn(move || {
@@ -277,7 +277,7 @@ impl TextureCache {
     /// each finishes (the app asks egui for a repaint): a texture not yet
     /// decoded is [`Refusal::Pending`], and its draw waits. Decoded
     /// textures upload at the start of a frame ([`Self::upload_decoded`]).
-    pub fn decode_on_workers(&mut self, threads: usize, hook: Option<crate::app::model_preview::next::gpu::pipeline::DoneHook>) {
+    pub fn decode_on_workers(&mut self, threads: usize, hook: Option<&crate::app::model_preview::next::gpu::pipeline::DoneHook>) {
         self.decoder = Some(Decoder::new(threads, hook));
     }
 
@@ -794,9 +794,10 @@ mod tests {
         let (hooked, heard) = std::sync::mpsc::channel::<()>();
         let hooked = std::sync::Mutex::new(hooked);
         let mut workers = TextureCache::default();
-        workers.decode_on_workers(3, Some(Arc::new(move || {
+        let hook: crate::app::model_preview::next::gpu::pipeline::DoneHook = Arc::new(move || {
             let _ = hooked.lock().unwrap().send(());
-        })));
+        });
+        workers.decode_on_workers(3, Some(&hook));
         let start = std::time::Instant::now();
         for page in &pages {
             assert_eq!(workers.get_or_upload_as(&gpu, page, Declared::D2).err(), Some(Refusal::Pending));
@@ -832,9 +833,10 @@ mod tests {
         let (hooked, heard) = std::sync::mpsc::channel::<()>();
         let hooked = std::sync::Mutex::new(hooked);
         let mut workers = TextureCache::default();
-        workers.decode_on_workers(2, Some(Arc::new(move || {
+        let hook: crate::app::model_preview::next::gpu::pipeline::DoneHook = Arc::new(move || {
             let _ = hooked.lock().unwrap().send(());
-        })));
+        });
+        workers.decode_on_workers(2, Some(&hook));
         for texture in &textures {
             assert_eq!(workers.get_or_upload_as(&gpu, texture, Declared::D2).err(), Some(Refusal::Pending));
             assert_eq!(workers.get_or_upload_as(&gpu, texture, Declared::D2).err(), Some(Refusal::Pending), "asked again: still pending");

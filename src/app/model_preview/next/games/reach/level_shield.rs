@@ -91,7 +91,7 @@ pub(in crate::app::model_preview) fn effect_shield_parts(objects: &Halo3LevelObj
         let (place, _, _) = part.placed(place, node);
         let (offset, yaw, pitch) = read_part_placement(part.part);
         let place = part_frame(&place, offset, yaw, pitch);
-        out.push(EffectShieldPart { object: index, path: part.path.clone(), age, point: place.position });
+        out.push(EffectShieldPart { object: index, path: part.path, age, point: place.position });
     });
     out
 }
@@ -418,7 +418,7 @@ pub(in crate::app::model_preview) mod tests {
         level.objects = objects_create_from_scenario(&level.scenario, level.active, &options, &level.collision);
         let objects = halo3_level_objects(&level, &Halo3ObjectInputs::default(), &mut provider);
         let added: Vec<usize> = (0..objects.objects.len())
-            .filter(|&index| objects.definition_of(index).is_some_and(|definition| placed.iter().any(|(_, _, path)| definition.tag.path.eq_ignore_ascii_case(*path))))
+            .filter(|&index| objects.definition_of(index).is_some_and(|definition| placed.iter().any(|(_, _, path)| definition.tag.path.eq_ignore_ascii_case(path))))
             .collect();
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, game);
         Some((objects, source, added))

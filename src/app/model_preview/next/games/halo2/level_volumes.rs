@@ -224,6 +224,7 @@ impl Halo2LevelSprites {
     /// Every volume and liquid arc of `sources` (each with the object's
     /// volumes and liquids) that has a map, as its own part of `scene`;
     /// none when none draws.
+    #[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
     pub fn attach(sources: Vec<(Arc<LevelSpriteSource>, Vec<H2LightVolume>, Vec<H2LiquidAt>, Vec<Antenna>)>, scene: &mut Scene) -> Option<Self> {
         let mut parts = Vec::new();
         for (source, volumes, liquids, antennas) in sources {
@@ -257,6 +258,7 @@ impl Halo2LevelSprites {
         let volumes = kept.iter().filter(|part| matches!(part, LevelSprite::Volume { .. })).count();
         let antennas = kept.iter().filter(|part| matches!(part, LevelSprite::Antenna { .. })).count();
         let liquids = kept.len() - volumes - antennas;
+        #[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
         let places: Vec<([f32; 3], Option<(u8, u16)>)> = kept.iter().map(|part| (transform_point(&part.source().to_world, [0.0; 3]), part.source().cluster)).collect();
         let feed = Arc::new(LevelSpriteFeed { parts: kept, state: Mutex::new(FeedState::default()) });
         let mut instances = Vec::with_capacity(looks.len());

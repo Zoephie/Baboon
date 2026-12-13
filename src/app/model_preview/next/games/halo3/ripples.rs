@@ -282,7 +282,7 @@ mod tests {
         // (level time -2: `STILL_TIME`) to 1.
         assert!((7..=10).contains(&added), "one ripple a 0.35 s pass: {added}");
         assert!(ripples.state.lock().unwrap().is_active(game_ticks(1.0)));
-        let far = Halo3Ripples::new(ripples.sources.clone()).unwrap();
+        let far = Halo3Ripples::new(ripples.sources).unwrap();
         far.advance_to(1.0, [0.0, 41.0, 0.0]);
         assert_eq!(live(&far), 0, "control: 41 units off, no ripple");
         assert!(!far.state.lock().unwrap().is_active(game_ticks(1.0)));

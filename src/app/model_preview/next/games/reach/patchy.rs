@@ -1090,7 +1090,7 @@ mod tests {
         // Forward +x, up +z: right is −y.
         let b = patchy_constants(&inputs(), &turned(0.0, [eye[0], eye[1] - 1.0, eye[2]]), &mut history, 0.0).expect("drawn");
         let periodicity = inputs().repeat / std::f32::consts::TAU;
-        let want = periodicity * RIGHTWARD_DAMPING / inputs().spacing * -1.0;
+        let want = -(periodicity * RIGHTWARD_DAMPING / inputs().spacing);
         for j in 0..SHEETS {
             let shift = noise_at(&b, j, 0.0)[0] - noise_at(&a, j, 0.0)[0];
             assert!((shift - want).abs() < 1e-5, "sheet {j}: {shift} against {want}");

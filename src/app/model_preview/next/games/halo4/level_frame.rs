@@ -397,7 +397,7 @@ pub struct H4Exposure {
 /// M `0x1408B63C0`), so it is on with fog. The single-pass VS
 /// (`single_pass_lighting.fxh`) and the particle VS (`particle.fxh`) read
 /// them with the fog table (`vs_atmosphere_fog_table`, the screen fog's
-/// table target, drawn before the transparents).
+/// > table target, drawn before the transparents).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct H4ViewAtmosphere {
     /// `s_atmosphere_constant_0..6`: the LUT then the fog light rows (zero

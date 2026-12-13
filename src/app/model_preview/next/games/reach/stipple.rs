@@ -94,7 +94,7 @@ pub fn fade_byte(alpha: f32) -> u8 {
 
 /// The stipple level of `byte`: `((3·byte + 253) / 254) & 7`, 0–4.
 pub fn fade_level(byte: u8) -> u32 {
-    ((3 * u32::from(byte) + 253) / 254) & 7
+    (3 * u32::from(byte)).div_ceil(254) & 7
 }
 
 /// The stencil value `set_fade_byte` sets: `bits & 0xF8 | level`.

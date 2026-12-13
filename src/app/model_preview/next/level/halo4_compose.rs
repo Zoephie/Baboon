@@ -4275,6 +4275,7 @@ mod tests {
         };
         // (shot, eye, yaw, pitch, the boulders' scene instances: picked at
         // the shot's glowing boulders).
+        #[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
         let cameras: [(&str, [f32; 3], f32, f32, [u32; 2]); 2] =
             [("314", [166.97, 79.71, 6.42], -0.3754, 0.1074, [910, 599]), ("317", [137.74, 73.58, 6.64], 0.4565, -0.5401, [558, 660])];
         let scene = &loaded.scene.scene;
@@ -5219,7 +5220,7 @@ mod tests {
                     }
                     // Each edge's count and its triangle's third vertex.
                     let mut edges: HashMap<(u32, u32), (u32, u32)> = HashMap::new();
-                    for t in indices.chunks_exact(3) {
+                    for t in indices.as_chunks::<3>().0 {
                         for (a, b, c) in [(t[0], t[1], t[2]), (t[1], t[2], t[0]), (t[2], t[0], t[1])] {
                             let entry = edges.entry((a.min(b), a.max(b))).or_insert((0, c));
                             entry.0 += 1;
@@ -6714,7 +6715,7 @@ mod tests {
         let rule = fx.exposure_rule(None);
         println!("ca_gore_valley exposure {:?}, sensitivity {}, rule {rule:?}", values.exposure, values.exposure_sensitivity);
         assert!(values.exposure.auto && part.exposure_stages.is_some(), "an auto level with its exposure surface");
-        assert!((values.exposure.brightness - (0.5 - 7.965_784_1)).abs() < 1e-4, "Halo 4's postprocess: the stored brightness less 7.9657841, not log2 of it");
+        assert!((values.exposure.brightness - (0.5 - 7.965_784)).abs() < 1e-4, "Halo 4's postprocess: the stored brightness less 7.9657841, not log2 of it");
         assert_eq!(rule, crate::app::model_preview::next::games::halo4::exposure::H4ExposureRule { max_change: 0.5, relative: true });
         let (lo, hi) = (values.exposure.min, values.exposure.max);
         let fixed = values.stops();

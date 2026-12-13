@@ -2345,7 +2345,7 @@ mod tests {
             let placement = &placements[chosen as usize];
             let subject = SubjectRef::of_placement(placement);
             let (tag, role) = target(level, game, placement).expect("a target");
-            let mut docs = Documents { scenario: TagDocument::clean(original.clone()), resource: None };
+            let mut docs = Documents { scenario: TagDocument::clean(original), resource: None };
             if let (EditTag::Merged { group, path }, SubjectSource::Merged(m)) = (&tag, subject.source().expect("an element")) {
                 docs.resource = Some((m, group.clone(), path.clone(), TagDocument::clean(read(group, path))));
             }
@@ -2363,7 +2363,7 @@ mod tests {
             after.position[0] += 2.0;
             after.rotation = before.rotation.map(|r| RealEulerAngles3d { yaw: r.yaw + 0.5, ..r });
             let session = gizmo::session_edits(&[gizmo::TransformEdit { subject, before, after }]);
-            let action = EditAction::SetTransforms { label: "Move objects", edits: session.clone() };
+            let action = EditAction::SetTransforms { label: "Move objects", edits: session };
             let build_with = |docs: &Documents, merged: &[MergedDocument<'_>]| {
                 let env = EditEnv {
                     tag: docs.scenario.tag(),

@@ -585,8 +585,8 @@ mod tests {
             shot_frame(source, &shot, &ShotOptions::new(GameId::Halo3Odst)).frame
         }
 
-        fn pixels(ldr: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
-            ldr.chunks_exact(4).enumerate()
+        fn pixels(ldr: &[u8]) -> impl Iterator<Item = (usize, &[u8; 4])> {
+            ldr.as_chunks::<4>().0.iter().enumerate()
         }
 
         /// VISR over ODST's Rookie, toggled on as the View menu does, three

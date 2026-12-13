@@ -562,6 +562,7 @@ pub fn set_values(definition: &ReachDecoratorSetDefinition, sun: ([f32; 3], [f32
 }
 
 /// A set's models (by level), texture, pass and constants, made once.
+#[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
 struct SetDraw {
     /// Each postprocessed level's subparts as instanced meshes
     /// ([`subpart_vertices`], with their `0..n` indices); `None` where the
@@ -667,7 +668,7 @@ pub fn reach_decorators_layer(
     shaders: &mut ReachShaders,
     sun: ([f32; 3], [f32; 3]),
     stops: f32,
-    wind: Arc<H4DecoratorWind>,
+    wind: &Arc<H4DecoratorWind>,
     throttle: f32,
 ) -> ReachDecoratorsBuilt {
     let mut out = ReachDecoratorsBuilt { stops: Arc::new(AtomicU32::new(stops.to_bits())), ..ReachDecoratorsBuilt::default() };
@@ -738,7 +739,7 @@ pub fn reach_decorators_layer(
                             radius: block.radius,
                             inverted: draw.inverted.clone(),
                             frame_view: Arc::clone(&out.view),
-                            wind: Arc::clone(&wind),
+                            wind: Arc::clone(wind),
                             throttle,
                         }),
                     });
@@ -1271,9 +1272,9 @@ mod tests {
             let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("forge_halo_trees") else { return };
             let mut caches = crate::app::model_preview::next::cache::ResourceCaches::new(gpu, crate::app::model_preview::next::cache::Budget::default());
             let camera = user_camera(&loaded);
-            let (all, listed) = shoot(&loaded, &gpu, &mut caches, &camera, false, &[]);
+            let (all, listed) = shoot(&loaded, gpu, &mut caches, &camera, false, &[]);
             let seen: Vec<u32> = deciduous.iter().copied().filter(|i| listed.contains(i)).collect();
-            let (without, _) = shoot(&loaded, &gpu, &mut caches, &camera, false, &deciduous);
+            let (without, _) = shoot(&loaded, gpu, &mut caches, &camera, false, &deciduous);
             let changed = differing(&all, &without);
             println!("user camera: {} deciduous meshes visible, {changed} px change without them", seen.len());
             assert!(!seen.is_empty(), "deciduous pines in the user camera's visible set");
@@ -1285,9 +1286,9 @@ mod tests {
             far.position.y -= 3000.0 * forward[1];
             far.position.z += 600.0;
             far.pitch = -0.2;
-            let (far_all, far_listed) = shoot(&loaded, &gpu, &mut caches, &far, true, &[]);
+            let (far_all, far_listed) = shoot(&loaded, gpu, &mut caches, &far, true, &[]);
             let far_seen = deciduous.iter().filter(|i| far_listed.contains(i)).count();
-            let (far_without, _) = shoot(&loaded, &gpu, &mut caches, &far, true, &deciduous);
+            let (far_without, _) = shoot(&loaded, gpu, &mut caches, &far, true, &deciduous);
             let far_changed = differing(&far_all, &far_without);
             println!("far camera: {far_seen} deciduous meshes listed, {far_changed} px change without them");
             assert!(far_seen > 0, "control: the pines are in view from far");
@@ -1351,7 +1352,7 @@ mod tests {
                     let mapped = best(&|last, _| Some(last));
                     // The tag's own triangle: the remapped one's structure triangle.
                     let unmapped = best(&|last, m| {
-                        let t = (last.checked_sub(2)? / 3) as u32;
+                        let t = last.checked_sub(2)? / 3;
                         table.get(m)?.iter().position(|&x| x == t).map(|s| 3 * s as u32 + 2)
                     });
                     println!("ray at ({x}, {y}): surface {} at z {:.2}: mapped error {mapped:.5}, unmapped (control) {unmapped:.5}", hit.surface, hit.point.z);

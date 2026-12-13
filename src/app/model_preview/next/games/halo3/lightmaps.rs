@@ -189,11 +189,11 @@ pub fn per_pixel_lightmap(lightmap: &LightmapBsp) -> Option<PerPixelLightmap> {
 /// (`real_rgb_color_to_pixel32_RGBE(.., true)`, `0x1803ECAD0`) through the
 /// PC swizzle (`pixel32_RGBE_platform_swizzle`, `0x1803ECFD0`: every byte
 /// + 127), as `geometry_sampling.cpp`'s `convert_rgbe_vertex_to_real_rgb_signed`
-/// reads it back. A zero term is `(127, 127, 127, 0)`: the shader's unpack
-/// makes it `-1/255 · 2^-31.75`, tiny but not zero, so the dominant light
-/// direction it normalizes is never the zero vector (H3-RECT: fed exactly
-/// zero, Metal's fast `normalize` gave infinity, and those foliage
-/// vertices lit their triangles +inf).
+///   reads it back. A zero term is `(127, 127, 127, 0)`: the shader's unpack
+///   makes it `-1/255 · 2^-31.75`, tiny but not zero, so the dominant light
+///   direction it normalizes is never the zero vector (H3-RECT: fed exactly
+///   zero, Metal's fast `normalize` gave infinity, and those foliage
+///   vertices lit their triangles +inf).
 ///
 /// The block's words are the tag's `lightprobe data` element, channel by
 /// channel: intensity r, g, b, then the red terms 0..3, the green terms,

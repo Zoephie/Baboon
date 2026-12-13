@@ -2576,9 +2576,9 @@ fn a_media_collider_meets_the_water_and_dies_in_it() {
 #[test]
 fn a_collider_tests_every_particle_from_its_first_frame() {
     let start = |seed: u32, upper: u32| -> u32 { (upper * ((seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223) >> 16) & 0xFFFF)) >> 16 };
-    let seeds = (0..4096u32).map(|k| k.wrapping_mul(2_654_435_761));
+    let mut seeds = (0..4096u32).map(|k| k.wrapping_mul(2_654_435_761));
     assert!(seeds.clone().all(|seed| start(seed, 1) == 0), "local_random_range(0, 1) is always 0");
-    assert!(seeds.clone().any(|seed| start(seed, 2) == 1), "control: a range of 2 is not");
+    assert!(seeds.any(|seed| start(seed, 2) == 1), "control: a range of 2 is not");
     // And the collider meets a floor on a particle's first step.
     let collider = ParticleCollider::fixed(0.5, 0.25);
     let state = ParticleState { lod: 1.0, ..Default::default() };

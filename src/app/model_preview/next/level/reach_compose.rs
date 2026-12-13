@@ -1306,7 +1306,7 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
             let tag = crate::app::model_preview::next::effects::systems::level_throttle_real(&reader, &level.scenario.path, "decorator fade dist scale");
             mcc_decorator_throttle(tag.unwrap_or(TAG_DECORATOR_THROTTLE), MCC_VIDEO_SETTING)
         };
-        let built = reach_decorators_layer(&mut out.scene, &assembly.decorators, &mut provider, &tag_source, &mut shaders, sun, stops, wind, throttle);
+        let built = reach_decorators_layer(&mut out.scene, &assembly.decorators, &mut provider, &tag_source, &mut shaders, sun, stops, &wind, throttle);
         name_layer(out, layers.len() as u16, first_instance..out.scene.instances.len() as u32, first_mesh);
         layers.push("reach decorators");
         stages.push((ReachSlot::SinglePass, decorator_stage()));
@@ -1930,7 +1930,7 @@ fn merge_layer(
 /// leaves the specular mask alone. Without the rule such a decal
 /// (m10's `scorch_1`: multiply, `modulate`, its multiplier a constant
 /// 1) set the mask across its whole quad, a darker rectangle where the
-/// lit pass reads it.
+///    lit pass reads it.
 pub fn reach_decal_specular_writes(systems: &mut RuntimeDecalInputs) {
     for system in systems.systems.values_mut() {
         for decal in &mut system.decals {
@@ -2516,14 +2516,14 @@ mod tests {
     ///   no gate) drew imposters there (the 00:14 shot's far city).
     /// - At z 160 (m52_000's air, a cluster) the towers draw, as instances
     ///   or imposters as the game's scale picks.
-    /// SKY-SELECT: every scenario sky is made an object, and a view keeps
-    /// only the attached sky of the first walked cluster that has one
-    /// (`calculate_sky_object_cluster_visibility`,
-    /// `sky_object_try_and_add_to_collection`). 45_aftship's clusters attach
-    /// only sky 5 (the preview drew sky 0 there before): a walk reaching a
-    /// cluster with no sky, then one attaching 5, keeps sky 5's instances,
-    /// all of them, and no other sky's. Control: a walk through clusters
-    /// attaching none keeps no sky.
+    ///   SKY-SELECT: every scenario sky is made an object, and a view keeps
+    ///   only the attached sky of the first walked cluster that has one
+    ///   (`calculate_sky_object_cluster_visibility`,
+    ///   `sky_object_try_and_add_to_collection`). 45_aftship's clusters attach
+    ///   only sky 5 (the preview drew sky 0 there before): a walk reaching a
+    ///   cluster with no sky, then one attaching 5, keeps sky 5's instances,
+    ///   all of them, and no other sky's. Control: a walk through clusters
+    ///   attaching none keeps no sky.
     #[test]
     fn a_view_keeps_the_sky_its_first_walked_cluster_attaches() {
         use crate::app::model_preview::next::scene::VisibleSet;

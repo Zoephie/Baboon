@@ -416,7 +416,7 @@ impl LabelProbe {
 
 /// The first `count` texels' answers: red set is visible.
 fn answer_texels(row: &[u8], count: usize) -> Vec<bool> {
-    row.chunks_exact(4).take(count).map(|texel| texel[0] >= 128).collect()
+    row.as_chunks::<4>().0.iter().take(count).map(|texel| texel[0] >= 128).collect()
 }
 
 #[cfg(test)]

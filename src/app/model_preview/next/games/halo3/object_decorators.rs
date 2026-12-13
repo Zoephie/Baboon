@@ -167,7 +167,7 @@ pub(in crate::app::model_preview) fn set_groups(set: &DecoratorSet, shown: &[boo
     let packed = pack(InstanceLayout::Halo3, &placements, |placement| placement_light(placement, light), set.types.len(), &[], 1);
     let mut buffer = packed.bytes;
     if odst {
-        for instance in buffer.chunks_exact_mut(INSTANCE_BYTES) {
+        for instance in buffer.as_chunks_mut::<INSTANCE_BYTES>().0 {
             for byte in &mut instance[8..12] {
                 *byte = odst_quaternion_byte(*byte);
             }

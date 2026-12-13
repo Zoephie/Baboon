@@ -76,6 +76,7 @@ impl PlaneElement {
         }
         let plane = if plane_distance(&given, view.position) < 0.0 { given.map(|x| -x) } else { given };
         let area = sort.radius * sort.radius;
+        #[allow(clippy::manual_clamp, reason = "max then min sends NaN to the lower bound; clamp would keep it NaN")]
         let angle = (-dot(view.forward, [plane[0], plane[1], plane[2]])).max(0.0).min(1.0);
         let importance = angle * area / length(sub(centroid, view.position));
         // The camera's up and left (the view matrix's second row and its

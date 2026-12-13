@@ -605,7 +605,7 @@ mod tests {
         let assembly = blam_sim::scenario::scenario_level_assembly_reach::reach_level_assembly(&loaded.level, &mut provider);
         let bsp = assembly.bsps.iter().find(|b| b.index == 0).expect("BSP 0");
         let (direction, _, _) = bsp.lighting.per_pixel.as_ref().expect("BSP 0 is lit per pixel");
-        let source = crate::app::model_preview::harness::kit::kit_source_at(tags.clone(), GameId::HaloReach);
+        let source = crate::app::model_preview::harness::kit::kit_source_at(tags, GameId::HaloReach);
         let stored = BitmapSource { source, path: direction.path.clone(), image: 0, kind: InterfaceTextureKind::D2 };
         let top = |texture: OwnedTexture| -> (BitmapFormat, Vec<u8>) {
             let OwnedTexture::Bitmap { format, width, height, bytes, .. } = texture else { panic!("a bitmap") };
@@ -817,7 +817,7 @@ mod tests {
         let _ = shoot_from(&loaded, gpu, &mut caches, at, &[], true);
         let first = shoot_from(&loaded, gpu, &mut caches, at, &[], true);
         let differing: Vec<(usize, usize)> = (1..20)
-            .map(|k| (k, shoot_from(&loaded, gpu, &mut caches, at, &[], true).chunks_exact(4).zip(first.chunks_exact(4)).filter(|(a, b)| a != b).count()))
+            .map(|k| (k, shoot_from(&loaded, gpu, &mut caches, at, &[], true).as_chunks::<4>().0.iter().zip(first.as_chunks::<4>().0).filter(|(a, b)| a != b).count()))
             .filter(|&(_, n)| n > 0)
             .collect();
         println!("480 camera: frames differing from the first (frame, pixels): {differing:?}");

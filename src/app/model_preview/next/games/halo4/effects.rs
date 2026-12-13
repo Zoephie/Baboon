@@ -655,7 +655,7 @@ mod tests {
         // the glow disc's (none).
         let mut fades: Vec<[f32; 2]> = (0..beams.len()).map(|k| beams.system(k).far_fade).collect();
         fades.sort_by(|a, b| a[1].total_cmp(&b[1]));
-        assert_eq!(fades, [[12.0, 18.0], [25.0, 40.0], [25.0, 40.0], [25.0, 40.0], [25.0, 40.0], [0.000_099_999_997, 10_000.0]]);
+        assert_eq!(fades, [[12.0, 18.0], [25.0, 40.0], [25.0, 40.0], [25.0, 40.0], [25.0, 40.0], [0.000_1, 10_000.0]]);
         let origin = beams.origin();
         let probe = crate::app::model_preview::common::view::ViewFrame { eye: [origin[0] + 12.0, origin[1], origin[2] + 2.0], forward: [-1.0, 0.0, 0.0], right: [0.0, 1.0, 0.0], up: [0.0, 0.0, 1.0] };
         let streams: Vec<usize> = (0..beams.len()).filter(|&k| beams.system(k).far_fade == [25.0, 40.0]).collect();
@@ -667,7 +667,7 @@ mod tests {
             }
         }
         let impact = reader.set(&at("levels\\firefight\\ff92_valhalla\\fx\\waterfall\\main_impact"), 1).expect("the impact reads");
-        assert_eq!(impact.system(0).far_fade, [0.000_099_999_997, 10_000.0], "the control: no cutoff, no fade");
+        assert_eq!(impact.system(0).far_fade, [0.000_1, 10_000.0], "the control: no cutoff, no fade");
     }
 
     /// z11_valhalla's four launch pads as `EffectsSpawnScenarioEffects` (X
@@ -1643,7 +1643,7 @@ mod tests {
         assert!(close([unlit[2]; 4], [lit[2]; 4]), "the control: the analytic light leaves the dark colour");
         assert!((unlit[1][0] - lit[1][0]).abs() > 0.5, "the control: it moves the bright colour");
 
-        let mut air = surface.clone();
+        let mut air = surface;
         air.pure_air_probe = true;
         air.sh[0][0] = 0.7;
         air.sh[1][0] = 0.8;

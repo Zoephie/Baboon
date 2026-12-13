@@ -512,7 +512,7 @@ impl ViewportResources {
     pub fn decode_textures_on_workers(&mut self, threads: usize) {
         self.decoders = threads;
         if let Some(caches) = &mut self.caches {
-            caches.textures.decode_on_workers(threads, self.repaint.clone());
+            caches.textures.decode_on_workers(threads, self.repaint.as_ref());
         }
     }
 
@@ -536,7 +536,7 @@ fn new_caches(gpu: &Gpu, repaint: Option<&crate::app::model_preview::next::gpu::
         caches.pipelines.on_done(Arc::clone(hook));
     }
     if decoders > 0 {
-        caches.textures.decode_on_workers(decoders, repaint.cloned());
+        caches.textures.decode_on_workers(decoders, repaint);
     }
     caches
 }

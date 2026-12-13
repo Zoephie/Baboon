@@ -190,7 +190,7 @@ pub fn reach_explicit_material(
     };
     let vertex = keep(pass.vertex)?;
     let fragment = pass.fragment.map(&mut keep).transpose()?;
-    let pass = PassRef { vertex, fragment, layout, interface: pass.interface.clone(), state };
+    let pass = PassRef { vertex, fragment, layout, interface: pass.interface, state };
     let mut material = ExplicitMaterial::new(pass, entry, Vec::new(), SortLayer::NORMAL);
     material.stages = stages;
     Ok(material)
@@ -408,7 +408,7 @@ mod tests {
         assert!((under.murkiness - std::f32::consts::LOG2_E).abs() < 1e-5, "{under:?}");
         assert!((under.fog_color[0] - 0.2078).abs() < 1e-3 && (under.fog_color[1] - 0.2706).abs() < 1e-3, "{under:?}");
         assert!(volumes.underwater([116.97, 226.97, 38.7]).is_none(), "the control: above the water");
-        let halo3 = crate::app::model_preview::next::games::halo3::water::WaterVolumes { murkiness_scale: None, ..volumes.clone() };
+        let halo3 = crate::app::model_preview::next::games::halo3::water::WaterVolumes { murkiness_scale: None, ..volumes };
         assert!((halo3.underwater([116.97, 226.97, 37.2]).expect("the same pool").murkiness - 1.0).abs() < 1e-6, "the control: no scale");
     }
 

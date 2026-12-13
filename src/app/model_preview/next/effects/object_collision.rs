@@ -92,6 +92,7 @@ pub struct ObjectCollision {
 /// A definition's collision, read once: each region's permutations, each
 /// `(permutation name, [(node, bsp)])`, and its node's rest matrix.
 #[derive(Debug, Default)]
+#[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
 struct DefinitionCollision {
     regions: Vec<(String, Vec<(String, Vec<(usize, Arc<CollisionBspModel>)>)>)>,
     /// The rest matrix of each collision node.

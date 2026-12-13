@@ -3675,9 +3675,13 @@ fn function_is_pure(program: &Program, function: &Function, depth: usize) -> boo
         Expression::Assign(_, target, _) if root(target).is_none_or(global) => ok = false,
         Expression::Unary(op, target) | Expression::Postfix(op, target) if (&**op == "++" || &**op == "--") && root(target).is_none_or(global) => ok = false,
         Expression::Call(name, _) => {
-            if name.starts_with("Interlocked") || &**name == "clip" || &**name == "abort" || &**name == "printf" || &**name == "errorf" {
-                ok = false;
-            } else if program.functions.iter().filter(|f| f.name == *name).any(|f| !function_is_pure(program, f, depth - 1)) {
+            if name.starts_with("Interlocked")
+                || &**name == "clip"
+                || &**name == "abort"
+                || &**name == "printf"
+                || &**name == "errorf"
+                || program.functions.iter().filter(|f| f.name == *name).any(|f| !function_is_pure(program, f, depth - 1))
+            {
                 ok = false;
             }
         }

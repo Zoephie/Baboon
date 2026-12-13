@@ -1813,8 +1813,8 @@ mod tests {
         let scene = Scene {
             meshes: [triangle(skinned_layout(), 0), triangle(skinned_layout(), 1), triangle(base_layout(), 2), triangle(base_layout(), 3)].map(|desc| MeshEntry { desc }).into(),
             materials: vec![
-                MaterialEntry { passes: leaf_object.clone() },
-                MaterialEntry { passes: solid_object.clone() },
+                MaterialEntry { passes: leaf_object },
+                MaterialEntry { passes: solid_object },
                 MaterialEntry { passes: Arc::clone(&level[0].passes) },
                 MaterialEntry { passes: Arc::clone(&level[1].passes) },
             ],

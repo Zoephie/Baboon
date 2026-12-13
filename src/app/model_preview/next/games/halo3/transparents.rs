@@ -967,8 +967,8 @@ pub fn patch_patchy_fog_world(material: &mut ExplicitMaterial) -> Result<(), Str
         stages.push(patched);
     }
     let renamed = |id: ShaderId| ids.iter().find(|(old, _)| *old == id).map_or(id, |(_, new)| *new);
-    material.pass.vertex = renamed(material.pass.vertex);
     material.pass.fragment = material.pass.fragment.map(renamed);
+    material.pass.vertex = renamed(material.pass.vertex);
     material.pass.interface = Some(Arc::new(interface));
     material.stages = stages;
     Ok(())

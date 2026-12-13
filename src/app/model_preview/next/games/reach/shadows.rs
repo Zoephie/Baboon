@@ -2348,7 +2348,7 @@ mod tests {
         };
         let mut scene = Scene {
             meshes: vec![MeshEntry { desc: triangle(0) }, MeshEntry { desc: triangle(1) }],
-            materials: vec![MaterialEntry { passes: leaf.clone() }, MaterialEntry { passes: solid.clone() }],
+            materials: vec![MaterialEntry { passes: leaf }, MaterialEntry { passes: solid }],
             instances: vec![place(0, 0), place(1, 1)],
             ..Scene::default()
         };

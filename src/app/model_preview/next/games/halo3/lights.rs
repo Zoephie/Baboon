@@ -1442,6 +1442,7 @@ mod tests {
         // the brightest of the flash's moments as "on".
         let copy = &every_pass.lights[index];
         let copy_clock = copy.effect.as_ref().expect("the copy's clock");
+        #[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
         let samples: Vec<(f32, Option<f32>, Option<f32>, [f32; 3])> = (1..10)
             .map(|k| pass + destroy * k as f32 / 10.0)
             .map(|t| (t, copy_clock.age(OBJECT_FUNCTION_TIME + t, destroy), copy_clock.times.since_begun(copy_clock.event, OBJECT_FUNCTION_TIME + t), every_pass.color(copy, t)))
@@ -1593,7 +1594,7 @@ mod tests {
         assert!(still.simple.iter().all(|s| s.light != 6), "control: not the seventh");
         lights.tick_fades(&view, &caps);
         let (fade, pause) = lights.fades.lock().unwrap().of(6);
-        assert!(fade < u8::MAX && fade >= 100 && pause == 0, "fading out from 255: {fade}, {pause}");
+        assert!((100..u8::MAX).contains(&fade) && pause == 0, "fading out from 255: {fade}, {pause}");
         let drawn = lights.for_view(&view, &caps);
         assert_eq!(drawn.simple.len(), 7, "a light fading out still draws");
         assert_eq!(lights.fades.lock().unwrap().of(0), (u8::MAX, 0), "the top six stay full");

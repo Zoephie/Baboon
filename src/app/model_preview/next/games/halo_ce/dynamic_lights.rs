@@ -529,7 +529,7 @@ mod tests {
         fading.fixed = Some(0.5);
         assert_eq!(fading.value(3.0), 0.5);
         assert_eq!(fading.color(3.0), [0.5, 0.5, 0.5]);
-        let attached = CeDynamicLight { fixed: None, ..fading.clone() };
+        let attached = CeDynamicLight { fixed: None, ..fading };
         assert_eq!(attached.value(3.0), 0.0, "control: a primary scale with no functions reads 0");
     }
 

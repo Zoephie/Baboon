@@ -347,11 +347,10 @@ impl H2TranslatedMaterial {
     /// `textures` with the flipbook's stage bound to its image at `time`.
     pub(in crate::app::model_preview) fn bind_flipbook_frame(&self, textures: &mut [MaterialTexture], flipbook: &super::water::WaterFlipbook, time: f32) {
         let name = format!("s{}", flipbook.slot);
-        if let (Some(at), Some(frame)) = (self.stages.interface.textures.iter().position(|b| b.name == name), flipbook.frames.get(flipbook.frame_at(time))) {
-            if let Some(texture) = textures.get_mut(at) {
+        if let (Some(at), Some(frame)) = (self.stages.interface.textures.iter().position(|b| b.name == name), flipbook.frames.get(flipbook.frame_at(time)))
+            && let Some(texture) = textures.get_mut(at) {
                 *texture = frame.clone();
             }
-        }
     }
 
     /// The block past the header for one draw at `transform` (a decorator's
@@ -784,6 +783,7 @@ pub(in crate::app::model_preview) fn faded(set: &Halo2Set, fade: bool) -> Halo2S
 /// origin; each record's colour and a model's c203 as the GL preview's bake
 /// gives them at the Lighting card's `light` (no level lightmap), faded as
 /// [`faded`] says.
+#[allow(clippy::too_many_arguments, reason = "the call takes each of these as the engine does")]
 pub(in crate::app::model_preview) fn set_preview_drawables(
     set: &Halo2Set,
     light: f32,

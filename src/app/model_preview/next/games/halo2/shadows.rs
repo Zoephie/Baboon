@@ -802,7 +802,7 @@ mod tests {
         let mut visible: HashSet<u32> = HashSet::new();
         visible.insert(walker.instance);
         let lone = H2ShadowShared::default();
-        lone.set(vec![walker.clone()]);
+        lone.set(vec![walker]);
         lone.set_visible(Some(visible));
         lone.set_moment(1.0, step);
         assert!(lone.frame_alphas(&base)[0] > 0.9);

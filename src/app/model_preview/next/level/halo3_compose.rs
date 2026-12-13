@@ -713,7 +713,7 @@ pub fn compose_halo3_layers(
         &Some(Arc::clone(state)),
         &sun,
         source.game == crate::core::game::GameId::Halo3Odst,
-        Some(decorator_wind),
+        Some(&decorator_wind),
     );
     add(scene, layer, &mut out.notes);
     timings.step("decorators");

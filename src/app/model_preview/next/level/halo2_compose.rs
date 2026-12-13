@@ -2363,7 +2363,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
                     .read_tag("planar_fog", path)
                     .ok()
                     .and_then(|tag| tag.root().read_string_id("global material name"))
-                    .is_some_and(|name| !name.is_empty() && materials.iter().any(|m| *m == name))
+                    .is_some_and(|name| !name.is_empty() && materials.contains(&name))
             })
         };
         notes.push(format!("effect scenery: {} media planes", media.planes.len()));
@@ -2905,7 +2905,7 @@ fn h2_level_wind(level: &Level, source: &LevelSource, notes: &mut Vec<String>) -
         .iter()
         .map(|entry| {
             let path = entry.read_tag_ref_path("wind").filter(|p| !p.is_empty())?;
-            let definition = definitions
+            let definition = (*definitions
                 .entry(path.to_ascii_lowercase())
                 .or_insert_with(|| {
                     let tag = provider.read_tag("wind", &path).ok()?;
@@ -2919,8 +2919,7 @@ fn h2_level_wind(level: &Level, source: &LevelSource, notes: &mut Vec<String>) -
                         local_rate: root.read_real("local variation rate").unwrap_or(0.0),
                         damping: root.read_real("damping").unwrap_or(0.0),
                     })
-                })
-                .clone()?;
+                }))?;
             let direction = entry.read_vec3("wind direction");
             Some(WindEntry { definition, direction: [direction.i, direction.j, direction.k], magnitude: entry.read_real("wind magnitude").unwrap_or(0.0) })
         })
@@ -3540,7 +3539,7 @@ fn model_mesh(
             PREVIEW_READS.set(PREVIEW_READS.get() + 1);
             let tag = crate::app::export::load_referenced_tag_from_source(tag_source, path, request.extension, request.group).map_err(|e| format!("{e:#}"))?;
             let names = TagNameIndex::load_game(definitions_root, blam_tags::game::GameId::Halo2).map_err(|e| format!("tag names: {e:#}"))?;
-            let settings = PreviewLoadSettings { variant_children: variant_children.clone(), ..PreviewLoadSettings::default() };
+            let settings = PreviewLoadSettings { variant_children, ..PreviewLoadSettings::default() };
             let data = load_model_preview(&tag, &entry, &names, Some(tag_source), &settings)?;
             let geometry_id = data.geometry_id;
             let memo = Arc::new((tag, data));
@@ -3550,7 +3549,7 @@ fn model_mesh(
     };
     let (tag, data) = (&memo.0, &memo.1);
     let mut state = ModelPreviewState::default();
-    reset_model_preview_selection(&mut state, &data, level_variant_index(&data, request.variant, request.level_use == H2LevelUse::Object));
+    reset_model_preview_selection(&mut state, data, level_variant_index(data, request.variant, request.level_use == H2LevelUse::Object));
     // The pose an object rests in (G-H2c, `games::halo2::rest_pose`): the
     // clip sampled through the object preview's player, then the vertices
     // skinned there.
@@ -3558,9 +3557,9 @@ fn model_mesh(
     let pose = request.rest.map(|rest| match &request.vehicle {
         Some(vehicle) => {
             let mut ground = |start: [f32; 3], vector: [f32; 3]| vehicle_ground(vehicle.level, start, vector);
-            vehicle_rest_skinning(tag_source, &entry, &tag, &data, &mut state, rest, &vehicle.transform, &mut ground)
+            vehicle_rest_skinning(tag_source, &entry, tag, data, &mut state, rest, &vehicle.transform, &mut ground)
         }
-        None => rest_skinning(tag_source, &entry, &tag, &data, &mut state, rest),
+        None => rest_skinning(tag_source, &entry, tag, data, &mut state, rest),
     });
     let preview = &data.preview;
     let (posed_vertices, posed_bounds) = match &pose {
@@ -4028,7 +4027,7 @@ mod tests {
         let mut provider = SourceProvider::loose(&tags, blam_tags::game::GameId::Halo2, &definitions);
         let level = level_load(&mut provider, scenario, Some(BspSelection::SingleBsp(0)), &CreationOptions::default()).expect("05a loads");
         let assembly = halo2_level_assembly(&level, &mut provider);
-        let source = LevelSource { tags_root: tags.clone(), game: blam_tags::game::GameId::Halo2, definitions_root: definitions.clone() };
+        let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::Halo2, definitions_root: definitions };
         let scene = build_halo2_level_scene(&level, &source, &assembly);
         let part = scene.halo2.as_ref().expect("a Halo 2 part");
         let group = |name: &str| entries::HOLOGRAM_GROUP.iter().find(|(_, entry)| entry.0 == name).expect("a group entry").1;
@@ -4130,7 +4129,7 @@ mod tests {
         let mut provider = SourceProvider::loose(&tags, blam_tags::game::GameId::Halo2, &definitions);
         let level = level_load(&mut provider, scenario, Some(BspSelection::SingleBsp(1)), &CreationOptions::default()).expect("03a loads");
         let assembly = halo2_level_assembly(&level, &mut provider);
-        let source = LevelSource { tags_root: tags.clone(), game: blam_tags::game::GameId::Halo2, definitions_root: definitions.clone() };
+        let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::Halo2, definitions_root: definitions };
         let scene = build_halo2_level_scene(&level, &source, &assembly);
         let part = scene.halo2.as_ref().expect("a Halo 2 part");
         let data = part.instances.read().unwrap().clone();

@@ -517,10 +517,10 @@ impl ReachStructureBuilder {
         for (_, reference, _) in requests {
             let Some(reference) = reference else { continue };
             let id = format!("{}.{}", reference.path, reference.group).to_ascii_lowercase();
-            if !resolved.contains_key(&id) {
-                let made = self.method(reader, caches, reference).map(Arc::new);
-                resolved.insert(id, made);
-            }
+            resolved.entry(id).or_insert_with(|| {
+                
+                self.method(reader, caches, reference).map(Arc::new)
+            });
         }
         resolved
     }
@@ -791,7 +791,7 @@ mod tests {
             Some((group, blam_tags::paths::group_tag_to_extension(group)?.to_owned(), path))
         };
         let unique = |list: &mut Vec<Method>| {
-            list.sort_by(|a, b| a.2.to_ascii_lowercase().cmp(&b.2.to_ascii_lowercase()));
+            list.sort_by_key(|a| a.2.to_ascii_lowercase());
             list.dedup_by(|a, b| a.2.eq_ignore_ascii_case(&b.2));
         };
         // Structure: every BSP material on every lightmap path and vertex.

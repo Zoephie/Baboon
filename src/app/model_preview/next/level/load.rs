@@ -678,6 +678,7 @@ mod tests {
     /// the first drew with the second's, and the label read-back was mapped
     /// under the second view's copy.
     #[test]
+    #[allow(clippy::needless_range_loop, reason = "the index reads parallel arrays")]
     fn two_games_in_one_frame_draw_as_each_alone() {
         use crate::app::model_preview::next::camera::FreeCamera;
         use crate::app::model_preview::next::gpu::with_error_scope;

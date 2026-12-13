@@ -539,6 +539,58 @@ impl ReachLevelParts {
 
 }
 
+
+/// The lightprobe an object's attached effects light their particles by
+/// (REACH-FX-AUDIT), as a set's ten lighting constants
+/// ([`pack_probe_lighting`](crate::app::model_preview::gen3::exposure::pack_probe_lighting)).
+/// `effect_lightprobe_update_from_effect` (the 360's 0x82ED2688) takes an
+/// effect with an object, unless its definition is `force use own
+/// lightprobe` (none at rest in the census), to the object's cached render
+/// lighting (`object_update_cached_render_lighting`), whose sample
+/// `effect_lightprobe_setup_lighting_constants` (0x82ED2E90) turns into the
+/// particles' bright direction, bright, dark and ambient colours: here the
+/// object's ultimate parent's sample from the assembly (its raw dual vMF
+/// and analytical light; an omni light's "direction" is its position, taken
+/// toward the object), as the object's own lighting reads it
+/// (`games::reach::objects::level_object_lights`). `created` is the set's
+/// `Level::objects` index; none where it has no sample.
+pub fn effect_probe_lighting(
+    objects: &crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects,
+    assembly: &blam_sim::scenario::scenario_level_assembly_reach::ReachLevelAssembly,
+    level: &blam_sim::scenario::scenario_zone_state::Level,
+    created: Option<u32>,
+) -> Option<[[f32; 4]; 10]> {
+    let probe = effect_probe(objects, assembly, level, created?)?;
+    Some(crate::app::model_preview::gen3::exposure::pack_probe_lighting(&probe))
+}
+
+/// [`effect_probe_lighting`]'s light itself, for the object `created`
+/// (`Level::objects` index).
+pub(in crate::app::model_preview) fn effect_probe(
+    objects: &crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects,
+    assembly: &blam_sim::scenario::scenario_level_assembly_reach::ReachLevelAssembly,
+    level: &blam_sim::scenario::scenario_zone_state::Level,
+    created: u32,
+) -> Option<crate::app::model_preview::gen3::exposure::ProbeParticleLight> {
+    use crate::app::model_preview::gen3::exposure::ProbeParticleLight;
+    let object = objects.objects.iter().find(|object| object.created == created)?;
+    let root = objects.objects.get(object.root as usize).map_or(object.created, |root| root.created);
+    let sample = assembly.object_lights.get(root as usize)?;
+    let (direction, colour) = match assembly.analytical_light(sample.analytical_light_index) {
+        Some(light) if light.directional => (light.vector, light.colour),
+        Some(light) => {
+            let at = level
+                .objects
+                .get(root as usize)
+                .and_then(|root| level.scenario.placements.get(root.placement as usize))
+                .map_or([0.0; 3], |placement| [placement.position.x, placement.position.y, placement.position.z]);
+            (normalize(std::array::from_fn(|k| light.vector[k] - at[k])), light.colour)
+        }
+        None => ([0.0, 0.0, 1.0], [0.0; 3]),
+    };
+    Some(ProbeParticleLight::of_sample(&sample.terms, direction, colour))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -596,55 +648,4 @@ mod tests {
         let multiply = volume_constants(None, None, Gen3Blend::Multiply, true, None);
         assert_eq!(&multiply[..6], &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0], "a multiply, no fog without a view's");
     }
-}
-
-/// The lightprobe an object's attached effects light their particles by
-/// (REACH-FX-AUDIT), as a set's ten lighting constants
-/// ([`pack_probe_lighting`](crate::app::model_preview::gen3::exposure::pack_probe_lighting)).
-/// `effect_lightprobe_update_from_effect` (the 360's 0x82ED2688) takes an
-/// effect with an object, unless its definition is `force use own
-/// lightprobe` (none at rest in the census), to the object's cached render
-/// lighting (`object_update_cached_render_lighting`), whose sample
-/// `effect_lightprobe_setup_lighting_constants` (0x82ED2E90) turns into the
-/// particles' bright direction, bright, dark and ambient colours: here the
-/// object's ultimate parent's sample from the assembly (its raw dual vMF
-/// and analytical light; an omni light's "direction" is its position, taken
-/// toward the object), as the object's own lighting reads it
-/// (`games::reach::objects::level_object_lights`). `created` is the set's
-/// `Level::objects` index; none where it has no sample.
-pub fn effect_probe_lighting(
-    objects: &crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects,
-    assembly: &blam_sim::scenario::scenario_level_assembly_reach::ReachLevelAssembly,
-    level: &blam_sim::scenario::scenario_zone_state::Level,
-    created: Option<u32>,
-) -> Option<[[f32; 4]; 10]> {
-    let probe = effect_probe(objects, assembly, level, created?)?;
-    Some(crate::app::model_preview::gen3::exposure::pack_probe_lighting(&probe))
-}
-
-/// [`effect_probe_lighting`]'s light itself, for the object `created`
-/// (`Level::objects` index).
-pub(in crate::app::model_preview) fn effect_probe(
-    objects: &crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects,
-    assembly: &blam_sim::scenario::scenario_level_assembly_reach::ReachLevelAssembly,
-    level: &blam_sim::scenario::scenario_zone_state::Level,
-    created: u32,
-) -> Option<crate::app::model_preview::gen3::exposure::ProbeParticleLight> {
-    use crate::app::model_preview::gen3::exposure::ProbeParticleLight;
-    let object = objects.objects.iter().find(|object| object.created == created)?;
-    let root = objects.objects.get(object.root as usize).map_or(object.created, |root| root.created);
-    let sample = assembly.object_lights.get(root as usize)?;
-    let (direction, colour) = match assembly.analytical_light(sample.analytical_light_index) {
-        Some(light) if light.directional => (light.vector, light.colour),
-        Some(light) => {
-            let at = level
-                .objects
-                .get(root as usize)
-                .and_then(|root| level.scenario.placements.get(root.placement as usize))
-                .map_or([0.0; 3], |placement| [placement.position.x, placement.position.y, placement.position.z]);
-            (normalize(std::array::from_fn(|k| light.vector[k] - at[k])), light.colour)
-        }
-        None => ([0.0, 0.0, 1.0], [0.0; 3]),
-    };
-    Some(ProbeParticleLight::of_sample(&sample.terms, direction, colour))
 }

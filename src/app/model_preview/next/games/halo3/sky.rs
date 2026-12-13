@@ -311,6 +311,7 @@ pub type SkyInstances = Vec<(u16, std::ops::Range<u32>)>;
 /// each picked as its own object, in the sky's range.
 pub fn place_sky_objects(scene: &mut Scene, objects: &Halo3LevelObjects, skies: &[SkyObject], children: &[(u32, u16)], meshes: &mut ObjectMeshes<'_>) -> SkyInstances {
     let mut out = Vec::new();
+    #[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
     let mut built: HashMap<(u32, Vec<Option<u16>>), Vec<(MeshId, [f32; 12])>> = HashMap::new();
     for sky in skies {
         let Some(object) = objects.objects.get(sky.object as usize) else { continue };

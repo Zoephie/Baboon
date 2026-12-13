@@ -648,6 +648,7 @@ pub const MCC_EFFECTS_SETTING: u8 = 2;
 /// multiplayer: as the tag holds it (their MCC game DLLs are not on hand;
 /// Halo 4's tag_test copies the throttle unchanged, `sub_1408883E0`, and
 /// H2AMP's MCC Sapien the same way, `sub_140C098A0`).
+#[allow(clippy::manual_clamp, reason = "max then min sends NaN to the lower bound; clamp would keep it NaN")]
 pub fn mcc_effect_lod_distance_scale(game: crate::core::game::GameId, tag: f32) -> f32 {
     use crate::core::game::GameId;
     match game {

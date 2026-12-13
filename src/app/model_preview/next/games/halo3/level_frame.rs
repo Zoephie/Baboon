@@ -2966,11 +2966,10 @@ mod tests {
                 if !instance.tags.intersects(DrawableTags::STRUCTURE.union(DrawableTags::INSTANCE)) {
                     continue;
                 }
-                if let Some(index) = only {
-                    if !matches!(loaded.origins.get(i), Some(InstanceOrigin::Instance { index: at, .. }) if *at == index) {
+                if let Some(index) = only
+                    && !matches!(loaded.origins.get(i), Some(InstanceOrigin::Instance { index: at, .. }) if *at == index) {
                         continue;
                     }
-                }
                 let desc = &scene.meshes[instance.mesh.0 as usize].desc;
                 let key = |v: usize| mesh_vertex_position(desc, v).map(|c| (c * 1000.0).round() as i32);
                 let mut wound: std::collections::HashSet<[[i32; 3]; 3]> = std::collections::HashSet::new();

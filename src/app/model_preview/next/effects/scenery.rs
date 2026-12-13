@@ -689,6 +689,7 @@ impl<'a> EffectSceneryLoader<'a> {
     /// that starts any (RH-FX, `next::games::halo4::level_strips`), at
     /// `time`, each with its `Level::objects` index, its placement and the
     /// object's own function values.
+    #[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
     pub fn effect_tracers(&mut self, level: &Level, time: f32) -> Vec<(usize, crate::app::model_preview::h4::tracers::H4TracerAt, [f32; 12], Option<Arc<crate::app::model_preview::functions::FunctionValues>>)> {
         let game = self.game;
         let mut out = Vec::new();
@@ -1485,10 +1486,10 @@ impl CeScenerySet {
     fn fresh(&self) -> Self {
         let mut copy = Self::new(self.name.clone(), Arc::clone(&self.preview), self.transform, self.ground, self.load);
         copy.object = self.object;
-        copy.light = self.light.clone();
-        copy.surface = self.surface.clone();
-        copy.water = self.water.clone();
-        copy.decal_maker = self.decal_maker.clone();
+        copy.light.clone_from(&self.light);
+        copy.surface.clone_from(&self.surface);
+        copy.water.clone_from(&self.water);
+        copy.decal_maker.clone_from(&self.decal_maker);
         copy.lit_and_landed();
         copy
     }
@@ -1607,6 +1608,7 @@ pub struct CeSceneryFeed {
     state: Mutex<CeFeedState>,
 }
 
+#[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
 struct CeFeedState {
     sets: Vec<CeScenerySet>,
     /// (set, key) → part index.
@@ -1689,6 +1691,7 @@ impl CeSceneryFeed {
         }
         let fog = state.fog.as_ref().map(|level| level.fog(view).vertex_constants());
         let mut records: Vec<Vec<f32>> = (0..state.parts.len()).map(|_| Vec::new()).collect();
+        #[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
         let mut sums: HashMap<(usize, (u8, usize, usize, usize)), ([f64; 3], usize)> = HashMap::new();
         for (set, scenery) in state.sets.iter_mut().enumerate() {
             let mut quads = scenery.quads(view);
@@ -1720,6 +1723,7 @@ impl CeSceneryFeed {
 /// first); a group with one batch keeps its order. Stable, so quads of one
 /// batch keep theirs.
 pub(in crate::app::model_preview) fn ce_order_batches(quads: &mut [CeQuad], view: &View) {
+    #[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
     let mut centroids: HashMap<((u8, usize, usize, usize), usize), ([f32; 3], usize)> = HashMap::new();
     for quad in quads.iter().filter(|quad| quad.batch != 0) {
         let entry = centroids.entry((quad.key.group, quad.batch)).or_insert(([0.0; 3], 0));
@@ -2339,7 +2343,7 @@ mod tests {
             if !tags_file.exists() {
                 return;
             }
-            let Some((level, source)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kit_level_in(GameId::HaloCe, scenario, selection.clone()))).ok().flatten() else { continue };
+            let Some((level, source)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kit_level_in(GameId::HaloCe, scenario, selection))).ok().flatten() else { continue };
             let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::HaloCe, &definitions);
             let assembly = Arc::new(halo1_level_assembly(&level, &mut provider));
             let mut loader = EffectSceneryLoader::new(&source, GameId::HaloCe);
@@ -2830,12 +2834,13 @@ mod tests {
         let mut scene = Scene::default();
         let view = behind(origins[0]).view([1280, 720]);
         let layer = CeSceneryLayer::attach(sets, &mut scene, &view, None);
-        let feed = layer.feed.clone().expect("a feed");
+        let feed = layer.feed.expect("a feed");
         let parts = feed.state.lock().unwrap().parts.clone();
         // The feed's own records for the view, summed per group (six records
         // a sprite: strip corners 0, 1, 2 then 2, 1, 3).
         let any = *parts.values().next().expect("a part");
         let _ = feed.sort_point(any, &view);
+        #[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
         let mut expected: HashMap<(usize, (u8, usize, usize, usize)), ([f64; 3], usize)> = HashMap::new();
         {
             let state = feed.state.lock().unwrap();
@@ -2853,6 +2858,7 @@ mod tests {
                 }
             }
         }
+        #[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
         let mut points: Vec<((usize, (u8, usize, usize, usize)), [f32; 3])> = Vec::new();
         for (&(set, key), &part) in &parts {
             let Some(point) = feed.sort_point(part, &view) else { continue };

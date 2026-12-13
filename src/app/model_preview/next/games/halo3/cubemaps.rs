@@ -280,7 +280,7 @@ mod tests {
         let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, GameId::Halo3, &definitions);
         let tag = provider.read_tag("bitmap", PATH).expect("the cubemap bitmap reads");
         let bitmap = Bitmap::new(&tag).expect("a bitmap");
-        assert!(bitmap.len() > 0);
+        assert!(!bitmap.is_empty());
         for index in 0..bitmap.len() {
             let image = bitmap.image(index).expect("an image");
             assert_eq!(image.curve(), BitmapCurve::XrgbGamma2, "image {index}: the curve the old binding ignored");

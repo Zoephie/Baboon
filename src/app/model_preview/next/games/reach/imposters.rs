@@ -464,6 +464,7 @@ pub const HALO4_TAG_IO_FADE_MODIFIER: f32 = 1.0;
 ///   setting 2 on +8, +12, +20, +24, +32), but `sub_1408883E0` calls it only
 ///   when a check that returns 0 in tag_test passes, so the throttle stays
 ///   as the tag holds it; tag_test is Halo 4's game reference.
+#[allow(clippy::manual_clamp, reason = "max then min sends NaN to the lower bound; clamp would keep it NaN")]
 pub fn mcc_instance_lod_modifier(rules: ImposterRules, tag: f32) -> f32 {
     match rules {
         ImposterRules::Reach => {

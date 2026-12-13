@@ -411,7 +411,7 @@ mod behaviour {
         assert!(loaded.frame.preview.h4.color_grading.is_some(), "the kit's default camera fx names a lookup");
         let draw = |frame: &ModelGpuFrame| shoot_object(gpu, Some(&source), frame, SHOT_SIZE).unwrap_or_else(|why| panic!("{why}")).0.ldr;
         let graded = draw(&loaded.frame);
-        let mut bare = loaded.frame.clone();
+        let mut bare = loaded.frame;
         std::sync::Arc::make_mut(&mut bare.preview).h4.color_grading = None;
         let ungraded = draw(&bare);
         eprintln!("{test}: {} colours graded, {} without the lookup", colours(&graded), colours(&ungraded));

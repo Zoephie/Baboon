@@ -1261,7 +1261,7 @@ impl ReachMaterial {
         // map on an array binding keeps the GL rule's black array).
         for (uniform, path, index, sampler) in crate::app::model_preview::gen3::materials::parameter_bitmaps(reader, method, &arrays) {
             let Ok(tag) = reader.load(&path, "bitmap", *b"bitm") else { continue };
-            let is_array = blam_sim::bitmaps::bitmap_stored::stored_bitmap(&*tag, index.max(0) as usize)
+            let is_array = blam_sim::bitmaps::bitmap_stored::stored_bitmap(&tag, index.max(0) as usize)
                 .is_ok_and(|stored| stored.kind == blam_tags::bitmap::BitmapType::Array);
             if !is_array {
                 continue;
@@ -1991,7 +1991,7 @@ mod tests {
     fn level_textures_are_engine_textures_only() {
         let map = crate::app::model_preview::next::games::halo3::level_frame::constant_texture(InterfaceTextureKind::D2, [1, 2, 3, 4]);
         let level = ReachLevelBindings { direction: Some(map.clone()), ..Default::default() };
-        assert_eq!(level_texture("GlobalTexture_lightprobe_dir_and_bandwidth_ps", &level).map(|t| t.key), Some(map.key.clone()));
+        assert_eq!(level_texture("GlobalTexture_lightprobe_dir_and_bandwidth_ps", &level).map(|t| t.key), Some(map.key));
         assert!(level_texture("UserParameterTexture_lightprobe_dir_and_bandwidth_ps", &level).is_none(), "a parameter, not the engine's");
         assert!(level_texture("UserParameterTexture_g_direction_lut", &level).is_none());
         assert_eq!(engine_name("GlobalTexture_scene_ldr_texture"), "scene_ldr_texture");

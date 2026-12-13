@@ -303,7 +303,7 @@ mod tests {
 
     /// The pixels of `EDGE_COLOUR`, as (column, row).
     fn green_pixels(pixels: &[u8]) -> Vec<(u32, u32)> {
-        pixels.chunks_exact(4).enumerate().filter(|(_, p)| is_edge_green(p)).map(|(i, _)| (i as u32 % SIZE[0], i as u32 / SIZE[0])).collect()
+        pixels.as_chunks::<4>().0.iter().enumerate().filter(|(_, p)| is_edge_green(&p[..])).map(|(i, _)| (i as u32 % SIZE[0], i as u32 / SIZE[0])).collect()
     }
 
     /// The screen rectangle (columns, rows as read back) `b` projects to.

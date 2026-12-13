@@ -200,6 +200,7 @@ pub const MCC_DECORATOR_QUALITY: u8 = 2;
 /// `performance_throttles_apply_video_settings_mcc` (`0x1800D864A`):
 /// `f` = 0.5, 1 or 3 for setting 0, 1 or 2, applied twice, each time
 /// clamped to [0, 8]. The tags' 1 at setting 2 is 8.
+#[allow(clippy::manual_clamp, reason = "max then min sends NaN to the lower bound; clamp would keep it NaN")]
 pub fn mcc_decorator_throttle(tag: f32, setting: u8) -> f32 {
     let f = match setting {
         0 => 0.5,
@@ -386,7 +387,7 @@ pub fn halo3_decorators_layer(
     level: &Option<Arc<Halo3LevelState>>,
     sun: &dyn Fn(u8, u16) -> Option<([f32; 3], [f32; 3])>,
     odst: bool,
-    wind: Option<Arc<H4DecoratorWind>>,
+    wind: Option<&Arc<H4DecoratorWind>>,
 ) -> Layer {
     let mut scene = Scene::default();
     let decorators = halo3_decorators(&mut scene, groups, inputs, models, shaders, materials, targets, level, sun, odst, wind);
@@ -437,7 +438,7 @@ pub fn halo3_decorators(
     level: &Option<Arc<Halo3LevelState>>,
     sun: &dyn Fn(u8, u16) -> Option<([f32; 3], [f32; 3])>,
     odst: bool,
-    wind: Option<Arc<H4DecoratorWind>>,
+    wind: Option<&Arc<H4DecoratorWind>>,
 ) -> DecoratorLayer {
     let mut layer = DecoratorLayer { output: LayerOutput::default(), templates: Vec::new() };
     let layout = decorator_layout_for(odst);
@@ -472,7 +473,7 @@ pub fn halo3_decorators(
                                 })
                                 .collect();
                             material.globals.clone_from(level);
-                            material.wind.clone_from(&wind);
+                            material.wind = wind.cloned();
                             let material = Arc::new(material);
                             layer.templates.push(material.clone());
                             Some(material)

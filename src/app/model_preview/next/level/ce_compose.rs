@@ -635,7 +635,7 @@ pub fn build_halo1_level_scene_with(level: &Level, source: &LevelSource, assembl
                     notes.extend(inputs.warnings.iter().map(|w| format!("effect decals: {w}")));
                 }
             }
-            effect_scenery_feed = layer.feed.clone();
+            effect_scenery_feed.clone_from(&layer.feed);
             effect_instances = first_effects..part.scene.instances.len() as u32;
             timings.step("ce effect scenery");
             let placed = ce_place_fog_screen(&reader, Arc::clone(&view), &mut part.scene, &mut notes);
@@ -1047,7 +1047,7 @@ mod tests {
         // The streak's run: its own cluster and one that lists it.
         let owner = scene.scene.instances[streak_instance as usize].cluster.expect("a structure instance has a cluster");
         let other = *shared.iter().find(|(_, list)| list.contains(&streak_instance)).expect("listed").0;
-        let unrelated = (0..scene.cluster_counts.iter().map(|&(_, n)| n).max().unwrap_or(0) as u16)
+        let unrelated = (0..scene.cluster_counts.iter().map(|&(_, n)| n).max().unwrap_or(0))
             .map(|c| (owner.0, c))
             .find(|&c| c != owner && scene.bucket_instances.get(&c).is_none_or(|l| !l.contains(&streak_instance)))
             .expect("a cluster that does not name the streak");

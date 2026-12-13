@@ -72,7 +72,7 @@ impl TagProvider for SourceProvider {
         }
         let (reference, group_tag) = self.reference(group, path)?;
         crate::app::export::load_referenced_tag_from_source(&self.source, &reference, group, group_tag)
-            .map_err(|error| read_error(&reference, group, error))
+            .map_err(|error| read_error(&reference, group, &error))
     }
 
     /// The tag store's shared tag (TAG-LOAD step 2): read and parsed once
@@ -84,7 +84,7 @@ impl TagProvider for SourceProvider {
         }
         let (reference, group_tag) = self.reference(group, path)?;
         crate::app::export::load_referenced_tag_shared(&self.source, &reference, group, group_tag)
-            .map_err(|error| read_error(&reference, group, error))
+            .map_err(|error| read_error(&reference, group, &error))
     }
 }
 
@@ -103,7 +103,7 @@ impl SourceProvider {
 }
 
 /// A read's failure as the level readers take it.
-fn read_error(reference: &str, group: &str, error: anyhow::Error) -> TagLoadError {
+fn read_error(reference: &str, group: &str, error: &anyhow::Error) -> TagLoadError {
     let shown = std::path::PathBuf::from(format!("{reference}.{group}"));
     let text = format!("{error:#}");
     if text.contains("No such file") || text.contains("not found") || text.contains("cannot find") {

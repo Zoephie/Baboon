@@ -346,6 +346,7 @@ impl LevelCloth {
 
     /// Each sheet's mesh and its last step's records, for tests.
     #[cfg(test)]
+    #[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
     pub(in crate::app::model_preview) fn writes(&self) -> Vec<(MeshId, Vec<(u64, Vec<u8>)>)> {
         self.sheets.iter().map(|sheet| (sheet.mesh, sheet.patch.writes())).collect()
     }

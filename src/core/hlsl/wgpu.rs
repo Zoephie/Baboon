@@ -411,6 +411,19 @@ pub(crate) fn group_sampler_states<K: Eq + std::hash::Hash + Clone>(
     group(&coarser).0
 }
 
+
+/// The separate GLSL texture type a wgpu stage declares for a binding of
+/// `kind`: the emitter's `texture_type` for the source kind each binding
+/// kind comes from (a 1D texture and a buffer have no binding kind).
+pub(crate) fn glsl_texture_type(kind: TextureKind) -> &'static str {
+    match kind {
+        TextureKind::D2 => "texture2D",
+        TextureKind::D2Array => "texture2DArray",
+        TextureKind::D3 => "texture3D",
+        TextureKind::Cube => "textureCube",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -499,17 +512,5 @@ mod tests {
         assert_eq!(varying_location("TEXCOORD0"), Some(0));
         assert_eq!(varying_location("FOG0"), Some(15));
         assert_eq!(varying_location("SV_POSITION"), None);
-    }
-}
-
-/// The separate GLSL texture type a wgpu stage declares for a binding of
-/// `kind`: the emitter's `texture_type` for the source kind each binding
-/// kind comes from (a 1D texture and a buffer have no binding kind).
-pub(crate) fn glsl_texture_type(kind: TextureKind) -> &'static str {
-    match kind {
-        TextureKind::D2 => "texture2D",
-        TextureKind::D2Array => "texture2DArray",
-        TextureKind::D3 => "texture3D",
-        TextureKind::Cube => "textureCube",
     }
 }

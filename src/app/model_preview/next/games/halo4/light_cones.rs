@@ -510,6 +510,6 @@ mod tests {
         assert_eq!(&*quad.indices, CONE_FAN.as_slice());
         assert!(coverage(&quad.indices).iter().all(|&n| n == 1), "the fan covers each point once");
         let strip = coverage(&[0, 1, 2, 2, 1, 3]);
-        assert!(strip.iter().any(|&n| n == 2) && strip.iter().any(|&n| n == 0), "the control: the strip reading double-covers and misses");
+        assert!(strip.contains(&2) && strip.contains(&0), "the control: the strip reading double-covers and misses");
     }
 }

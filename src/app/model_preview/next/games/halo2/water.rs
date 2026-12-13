@@ -751,6 +751,7 @@ pub(in crate::app::model_preview) fn water_edge_blend_passes(reader: &TagReader,
 /// at most `limit` of them, each prepared with classification `slot`
 /// (0 for World/Decal, 1 for Rigid) of its vertex shader translated:
 /// `(pass, shader_pass path, implementation, named registers)`.
+#[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
 fn translated_layer_passes(
     reader: &TagReader,
     shader_path: &str,
@@ -953,6 +954,7 @@ mod tests {
     /// row negated, eye mirrored) agrees with the game only at pitch 0. The
     /// target follows the frame's own eight.
     #[test]
+    #[allow(clippy::needless_range_loop, reason = "the index reads parallel arrays")]
     fn the_reflection_view_is_render_waters_edit_of_world_to_view() {
         use crate::app::model_preview::next::camera::FreeCamera;
         use blam_tags::math::RealPoint3d;

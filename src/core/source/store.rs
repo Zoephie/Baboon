@@ -237,6 +237,7 @@ enum Found {
 /// The tag in the file at `path`: kept, or read and parsed by `parse` (given
 /// the file's bytes), then kept as [`Use`] and the module's rules say.
 pub(crate) fn read(path: &Path, how: Use, parse: impl FnOnce(&[u8]) -> anyhow::Result<TagFile>) -> anyhow::Result<Arc<TagFile>> {
+    #[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
     let fresh = |parse: Box<dyn FnOnce(&[u8]) -> anyhow::Result<TagFile> + '_>| -> anyhow::Result<Arc<TagFile>> {
         PARSED.fetch_add(1, Ordering::Relaxed);
         parse(&std::fs::read(path)?).map(Arc::new)

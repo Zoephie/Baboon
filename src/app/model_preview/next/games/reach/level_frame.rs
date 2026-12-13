@@ -855,7 +855,7 @@ mod tests {
         assert_eq!((image.width(), image.height()), (18, 10));
         let rgba = blam_tags::bitmap::decode::decode_to_rgba8(image.format().expect("a format"), 18, 10, image.pixel_bytes().expect("pixels"), bitmap.p8_palette())
             .expect("decodes");
-        let green: Vec<u8> = rgba.chunks_exact(4).map(|p| p[1]).collect();
+        let green: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|p| p[1]).collect();
         assert_eq!(green, REACH_EXPOSURE_WEIGHTS.to_vec());
         assert_ne!(green, crate::app::model_preview::next::games::halo3::camera_fx::EXPOSURE_WEIGHTS.to_vec(), "control: Halo 3's weights differ");
     }

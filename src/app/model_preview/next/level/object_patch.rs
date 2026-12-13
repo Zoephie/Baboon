@@ -258,6 +258,7 @@ impl ObjectBuilder for CeAdapter<'_> {
 }
 
 /// Halo 2's single-object builder over a loaded level.
+#[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
 struct H2Adapter<'l> {
     loaded: &'l LoadedLevel,
     tag_source: crate::core::source::TagSource,

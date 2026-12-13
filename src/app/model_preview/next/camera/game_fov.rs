@@ -31,9 +31,9 @@
 //!     `sub_14049B780`, 0.785 at `0x140EB72A0`;
 //!   - ODST Sapien: update `sub_1404EE8B0` (`[observer+0x58]`), observer
 //!     `sub_1404F0790`.
-//!   The user's forge_halo picture 464 (Sapien's 2249 × 1068 game window)
-//!   agrees: at 78° Reach's vertical is 49.10°, and two rocks 54° apart
-//!   land within a few pixels of where Sapien draws them.
+//!     The user's forge_halo picture 464 (Sapien's 2249 × 1068 game window)
+//!     agrees: at 78° Reach's vertical is 49.10°, and two rocks 54° apart
+//!     land within a few pixels of where Sapien draws them.
 //! - Halo 2 Classic (MCC tag_test observer `sub_444390`, camera
 //!   `sub_6A5FB0`, 0.785 at `0xE953D4`): its observer's aspect is not
 //!   read yet; it keeps the window's.

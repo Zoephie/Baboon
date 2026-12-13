@@ -176,6 +176,7 @@ static PENDING: AtomicU64 = AtomicU64::new(0);
 
 /// `job` on the one writer thread, in order.
 fn write_later(job: Box<dyn FnOnce() + Send>) {
+    #[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
     static WRITER: OnceLock<Mutex<std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>>> = OnceLock::new();
     let writer = WRITER.get_or_init(|| {
         let (send, receive) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
@@ -232,7 +233,7 @@ fn write<T: serde::Serialize>(folder: &Path, file: &Path, stored: &Stored<T>) {
     if std::fs::write(&temporary, packed).is_ok() && std::fs::rename(&temporary, file).is_err() {
         let _ = std::fs::remove_file(&temporary);
     }
-    if WRITES.fetch_add(1, Ordering::Relaxed) % 256 == 0 {
+    if WRITES.fetch_add(1, Ordering::Relaxed).is_multiple_of(256) {
         prune(folder, CACHE_BYTES);
     }
 }
@@ -301,7 +302,7 @@ mod tests {
         assert_eq!(back.key, "k");
         assert_eq!(format!("{:?}", back.translated), format!("{made:?}"), "every field comes back");
 
-        set_folder(folder.clone());
+        set_folder(folder);
         let (hits, misses) = stats();
         let first = get_or_make(Some("program a"), Some(&kit), translate).expect("made");
         flush();

@@ -672,6 +672,13 @@ impl H2ScreenMaterial {
     }
 }
 
+
+/// The transparent stage's entry (the object frame's `transparent` layer),
+/// which the level's particles answer (H2-FX-AUDIT).
+pub fn transparent_entry() -> EntryName {
+    super::object_frame::layer_entry(layer_named("transparent"), None).expect("an object frame layer")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -955,10 +962,4 @@ mod tests {
         let dark = control.ldr[0];
         assert!(dark.abs_diff(64) <= 2, "a gamma of 2 squares 0.5: {dark}");
     }
-}
-
-/// The transparent stage's entry (the object frame's `transparent` layer),
-/// which the level's particles answer (H2-FX-AUDIT).
-pub fn transparent_entry() -> EntryName {
-    super::object_frame::layer_entry(layer_named("transparent"), None).expect("an object frame layer")
 }

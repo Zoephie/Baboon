@@ -1789,7 +1789,7 @@ mod tests {
         assert_eq!(beams, [25.0, 40.0]);
         let members: HashMap<String, Vec<f32>> = render_state_members(&test_constants(), &draw, beams, 0.0, 4).into_iter().collect();
         assert_eq!(members["vsRenderState.fade.farRange_farCutoff"], vec![25.0, 40.0]);
-        assert_eq!(far_fade(0.0, 0.0), [0.000_099_999_997, 10_000.0]);
+        assert_eq!(far_fade(0.0, 0.0), [0.000_1, 10_000.0]);
         assert_eq!(far_fade(0.0, 0.0), NO_FAR_FADE, "the control: an unset system is the GL preview's constant");
         assert_ne!(beams, NO_FAR_FADE, "the control: a set system is not");
         // `saturate((cutoff − depth) / range)` at 20 and 50 units.

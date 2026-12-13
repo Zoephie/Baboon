@@ -727,6 +727,7 @@ type MadePass = Result<(PassRef, Arc<WgpuInterface>, Arc<[ShaderStage]>), String
 /// the instance imposters, a RIG bit, so only its stage draws it), and the
 /// Halo 4 fade on its model's instances (`model_instances` by pick). An
 /// object whose imposter does not draw takes the no-imposter fade.
+#[allow(clippy::too_many_arguments, reason = "the call takes each of these as the engine does")]
 pub fn h4_object_imposters_layer(
     scene: &mut Scene,
     objects: &[H4ObjectToImpose],

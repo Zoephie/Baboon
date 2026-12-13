@@ -706,6 +706,7 @@ fn kit_halo3_effect_parts_naming_effects_play_nothing() {
 /// its three systems draw their seeds after it, once, on the first pass.
 /// Control: the unrolled reading keeps every pass at the middle, 1.35 s.
 #[test]
+#[allow(clippy::neg_cmp_op_on_partial_ord, reason = "the negated compare is meant: NaN takes the other branch")]
 fn kit_halo3_event_durations_roll_from_the_effect_seed() {
     use crate::app::model_preview::common::random::Random;
     use crate::app::model_preview::harness::kit::{kit_root, kit_source_at};
@@ -727,8 +728,8 @@ fn kit_halo3_event_durations_roll_from_the_effect_seed() {
     assert_eq!((0..3).map(|system| rolled.system_seed(0, system)).collect::<Vec<_>>(), seeds.iter().map(|&seed| Some(seed)).collect::<Vec<_>>(), "then the systems' seeds");
     assert!(rolled.moves());
     // Control: the middle.
-    assert_eq!(plain.begins_within(0, 1.35 - 0.001, 1.35 + 0.001).is_some(), true, "unrolled: every 1.35 s");
-    assert_ne!((first - 1.35).abs() < 1e-3, true, "the roll is not the middle");
+    assert!(plain.begins_within(0, 1.35 - 0.001, 1.35 + 0.001).is_some(), "unrolled: every 1.35 s");
+    assert!(!((first - 1.35).abs() < 1e-3), "the roll is not the middle");
 }
 
 /// The Reach kit's `path` effect, with the kit's source.
@@ -817,11 +818,10 @@ fn kit_halo2_event_times_roll_each_pass() {
         let mut begins = Vec::new();
         let mut at = 0.0f32;
         while at < 20.0 {
-            if let Some(begin) = times.begins_within(0, at, at + 0.01) {
-                if begins.last().is_none_or(|last: &f32| begin - *last > 0.05) {
+            if let Some(begin) = times.begins_within(0, at, at + 0.01)
+                && begins.last().is_none_or(|last: &f32| begin - *last > 0.05) {
                     begins.push(begin);
                 }
-            }
             at += 0.01;
         }
         begins.windows(2).map(|pair| pair[1] - pair[0]).collect::<Vec<f32>>()

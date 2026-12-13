@@ -1589,20 +1589,18 @@ fn grade(c: vec3<f32>) -> vec3<f32> {{
     let rows = colour_rows + lut_rows.len();
     let block = if rows > 0 { constants_block(2, rows) } else { String::new() };
     let added = if colours.is_some() {
-        format!(
-            r#"
+        r#"
     // `default_ps`: `mul(float4(blend, 1), ps_postprocess_hue_saturation_matrix)`,
     // then the contrast about the mean (DX11's `luminance > 0` guard).
     let hue_saturation = mat4x4<f32>(constants.rows[0], constants.rows[1], constants.rows[2], constants.rows[3]);
     var blend = (vec4<f32>(ldr + max(bloom, vec3<f32>(0.0)), 1.0) * hue_saturation).xyz;
     let luminance = dot(blend, vec3<f32>(0.333));
-    if (luminance > 0.0) {{
+    if (luminance > 0.0) {
         blend = blend * (pow(luminance, constants.rows[4].x) / luminance);
-    }}
+    }
     // `min(blend, 1)`; below 0 the tone curve is below 0 too, which the LUT's
     // clamped read (and the UNORM write) takes as 0.
-    let c = clamp(blend, vec3<f32>(0.0), vec3<f32>(1.0));"#,
-        )
+    let c = clamp(blend, vec3<f32>(0.0), vec3<f32>(1.0));"#.to_string()
     } else {
         "\n    let c = min(ldr + max(bloom, vec3<f32>(0.0)), vec3<f32>(1.0));".to_owned()
     };
@@ -2702,7 +2700,7 @@ mod tests {
         let chains: Vec<PostChain> = (0..FRAMES)
             .map(|k| {
                 let camera = FreeCamera { yaw: 0.3 * k as f32, pitch: 0.4 - 0.05 * k as f32, ..FreeCamera::default() };
-                let values = CameraFxValues { metered: Some(3.0 - 0.013 * k as f32), ..base.clone() };
+                let values = CameraFxValues { metered: Some(3.0 - 0.013 * k as f32), ..base };
                 values.with_view(&camera.view([1280, 720])).post_chain()
             })
             .collect();
@@ -2712,6 +2710,7 @@ mod tests {
         let every: HashSet<ShaderId> = chains.iter().flat_map(ids).collect();
         println!("{FRAMES} frames: {} shaders in all, {} in the first", every.len(), first.len());
         assert_eq!(every, first.iter().copied().collect::<HashSet<_>>(), "every frame draws the first frame's shaders");
+        #[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
         let distinct = |f: &dyn Fn(&PostChain) -> Option<Arc<[[f32; 4]]>>| chains.iter().map(|c| format!("{:?}", f(c))).collect::<HashSet<_>>().len();
         let thresholds = distinct(&|c| c.threshold.constants.clone());
         let masks = distinct(&|c| c.lightshafts.as_ref().and_then(|l| l.mask.constants.clone()));
@@ -3162,7 +3161,7 @@ mod tests {
         assert_eq!((image.width(), image.height()), (18, 10));
         let rgba = blam_tags::bitmap::decode::decode_to_rgba8(image.format().expect("a format"), 18, 10, image.pixel_bytes().expect("pixels"), bitmap.p8_palette())
             .expect("decodes");
-        let green: Vec<u8> = rgba.chunks_exact(4).map(|p| p[1]).collect();
+        let green: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|p| p[1]).collect();
         assert_eq!(green, EXPOSURE_WEIGHTS.to_vec());
     }
 }

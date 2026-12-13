@@ -2635,7 +2635,7 @@ mod tests {
         let h4 = Halo3ObjectDefinition { unknown_variant_takes_default: true, ..def.clone() };
         assert_eq!(h4.variant("missing").map(|v| v.name.as_str()), Some("default"));
         assert_eq!(h4.variant("default").map(|v| v.name.as_str()), Some("default"));
-        let h4_bad_default = Halo3ObjectDefinition { default_variant: "gone".into(), ..h4.clone() };
+        let h4_bad_default = Halo3ObjectDefinition { default_variant: "gone".into(), ..h4 };
         assert!(h4_bad_default.variant("missing").is_none());
         assert!(h4_bad_default.variant("").is_none());
         // A `default model variant` the object names wins over the first.
@@ -3817,7 +3817,7 @@ mod stored_pose_tests {
         assert!(!takes_dead_rest_pose(GameId::Halo3, false, &object), "a live biped");
         let stored = Halo3LevelObject { pose: Some(Arc::from(turned_rows())), ..object.clone() };
         assert!(!takes_dead_rest_pose(GameId::Halo3, true, &stored), "a stored pose stands");
-        let crate_object = Halo3LevelObject { kind: ObjectType::Crate, ..object.clone() };
+        let crate_object = Halo3LevelObject { kind: ObjectType::Crate, ..object };
         assert!(!takes_dead_rest_pose(GameId::Halo3, true, &crate_object), "not a biped");
         let clip = halo3_dead_rest_clip();
         assert_eq!(clip.key(), halo3_dead_rest_clip().key());
@@ -3843,7 +3843,7 @@ mod stored_pose_tests {
         let names = TagNameIndex::load_game(&definitions, GameId::Halo3).expect("tag names");
         let marine = TagRef { group: "biped".into(), path: "objects\\characters\\marine\\marine".into() };
         let rows = dead_rest_rows(&source, &names, &marine, &halo3_dead_rest_clip()).unwrap_or_else(|why| panic!("the marine keeps its default pose: {why}"));
-        assert!(rows.len() >= 3 && rows.len() % 3 == 0, "{} rows", rows.len());
+        assert!(rows.len() >= 3 && rows.len().is_multiple_of(3), "{} rows", rows.len());
         let moved = rows.iter().enumerate().any(|(i, row)| (0..4).any(|c| (row[c] - if c == i % 3 { 1.0 } else { 0.0 }).abs() > 0.05));
         assert!(moved, "the idle frame is not the default pose");
         let nothing = Halo2RestPose {

@@ -450,6 +450,7 @@ fn shield_textures(interface: &crate::core::shader_interface::WgpuInterface, set
 /// vertex, split by node maps when a vertex names a node at or past the
 /// pass's spare slot (`slots − 1`), as the object's mesh is. The vertices,
 /// indices, parts and (when split) each part's node map.
+#[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
 pub(in crate::app::model_preview) fn shield_mesh(vertices: &[RenderModelPreviewVertex], indices: &[u32], parts: Vec<MeshPart>, slots: usize) -> Result<(Vec<u8>, Vec<u32>, Vec<MeshPart>, Option<Vec<Arc<[usize]>>>), String> {
     let spare = slots.saturating_sub(1);
     let past = vertices.iter().any(|vertex| vertex.node_indices.iter().zip(vertex.node_weights).any(|(index, weight)| weight > 0.0 && index.max(0.0) as usize >= spare));

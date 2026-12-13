@@ -409,12 +409,14 @@ mod tests {
             fog_colour: [0.1, 0.2, 0.3],
             murkiness: 0.8,
         };
-        let walls = H2aWaterVolume { planes: vec![[1.0, 0.0, 0.0, 10.0], [-1.0, 0.0, 0.0, 10.0]], ..water.clone() };
+        let walls = H2aWaterVolume { planes: vec![[1.0, 0.0, 0.0, 10.0], [-1.0, 0.0, 0.0, 10.0]], ..water };
         let volumes = [walls, water.clone()];
         assert_eq!(camera_volume(&volumes, [0.0, 5.0, -8.0]), Some(&water));
         assert_eq!(camera_volume(&volumes, [0.0, 5.0, -2.7]), None, "control: above the surface");
         assert_eq!(camera_volume(&volumes[..1], [0.0, 5.0, -8.0]), None, "control: a volume without a surface");
         let [m, r, g, b] = underwater_constants(&water);
-        assert!((m - 0.8 * 1.442695).abs() < 1e-5 && [r, g, b] == [0.1, 0.2, 0.3]);
+        #[allow(clippy::approx_constant, reason = "the shader's own literal for log2(e)")]
+        let shader_log2_e = 1.442695;
+        assert!((m - 0.8 * shader_log2_e).abs() < 1e-5 && [r, g, b] == [0.1, 0.2, 0.3]);
     }
 }

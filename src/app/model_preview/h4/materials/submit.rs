@@ -783,8 +783,7 @@ mod tests {
     /// the PS's was already written.
     #[test]
     fn the_draw_writes_both_blend_constants() {
-        let mut baked = BakedMaterial::default();
-        baked.alpha_blend_mode = MaterialAlphaBlendMode::AlphaBlend;
+        let baked = BakedMaterial { alpha_blend_mode: MaterialAlphaBlendMode::AlphaBlend, ..Default::default() };
         let submit = H4Submit::new(baked, 1, 23, None);
         let object = DrawnObject { values: None, time: 0.0, owner: 0 };
         let drawn = submit.draw_values(H4Draw::Lit, &object, IDENTITY);

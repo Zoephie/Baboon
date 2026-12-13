@@ -116,7 +116,7 @@ fn build(source: &TagSource, frame: &ModelGpuFrame, set: &DecoratorSet) -> Resul
         .map(|b| Halo4DecoratorBlock { count: b.count, set: 0, byte_offset: b.byte_offset, bounds_min: b.bounds_min, bounds_size: b.bounds_size, center: b.center, radius: b.radius })
         .collect();
     let bsps = vec![Halo4BspDecorators { bsp: 0, sets: vec![0], buffers: vec![buffer], clusters: vec![blocks], ..Halo4BspDecorators::default() }];
-    let definitions = vec![(Some(TagRef { group: "decorator_set".to_owned(), path: path.clone() }), Some(definition))];
+    let definitions = vec![(Some(TagRef { group: "decorator_set".to_owned(), path }), Some(definition))];
     let game = frame.preview.game.unwrap_or(GameId::Halo4);
     let definitions_root = match source {
         TagSource::LooseFolder { definitions_root, .. } => definitions_root.clone(),

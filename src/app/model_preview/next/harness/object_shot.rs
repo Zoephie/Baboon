@@ -649,6 +649,7 @@ mod tests {
     /// The control: the same frames with nothing played keep the shield
     /// whole, undamaged, and the recharge's function unset.
     #[test]
+    #[allow(clippy::neg_cmp_op_on_partial_ord, reason = "the negated compare is meant: NaN takes the other branch")]
     fn halo3_shield_collapse_runs_the_shield() {
         use crate::app::model_preview::functions::{CURRENT_SHIELD_DAMAGE, SHIELD_DEPLETED, SHIELD_VITALITY};
         use crate::app::model_preview::gen3::shield_quantities::{gen3_shield_showing, object_shield_of};
@@ -707,7 +708,7 @@ mod tests {
         let (collapse, recharge, precharge) = (rules.depleted_effect.clone().unwrap(), rules.recharging_effect.clone().unwrap(), rules.precharge_effect.clone().unwrap());
         let at = |loaded: &crate::app::model_preview::harness::shot::ShotFrame, time: f32| {
             let frame = crate::app::model_preview::frame::build_frame(&loaded.data, &loaded.state, loaded.rect, time, loaded.frame.background, &[]);
-            let values = frame.function_values.clone().unwrap_or_default();
+            let values = frame.function_values.unwrap_or_default();
             let read = |name: &str| values.get(name).copied().unwrap_or(f32::NAN);
             // The recharge's function as the frame's inputs hold it: nothing
             // this preview draws reads it (the effect's parts are not
@@ -755,7 +756,7 @@ mod tests {
         assert!(events.contains(&collapse) && events.contains(&recharge), "the card lists both: {events:?}");
         let at = |loaded: &crate::app::model_preview::harness::shot::ShotFrame, time: f32| {
             let frame = crate::app::model_preview::frame::build_frame(&loaded.data, &loaded.state, loaded.rect, time, loaded.frame.background, &[]);
-            let values = frame.function_values.clone().unwrap_or_default();
+            let values = frame.function_values.unwrap_or_default();
             let read = |name: &str| values.get(name).copied().unwrap_or(f32::NAN);
             (read(SHIELD_VITALITY), read(SHIELD_DEPLETED), read(&recharge))
         };

@@ -2258,7 +2258,7 @@ mod start_stills {
         assert_eq!(stats.draws_waiting, 0, "every draw ready");
         let raw = read_back_rgba8(gpu, &targets.ldr);
         // The read-back is bottom-up; turn it upright.
-        raw.chunks_exact(SIZE[0] as usize * 4).rev().flat_map(|row| row.as_chunks::<4>().0.iter().map(|p| [f32::from(p[0]), f32::from(p[1]), f32::from(p[2])])).collect()
+        raw.as_chunks::<{ SIZE[0] as usize * 4 }>().0.iter().rev().flat_map(|row| row.as_chunks::<4>().0.iter().map(|p| [f32::from(p[0]), f32::from(p[1]), f32::from(p[2])])).collect()
     }
 
     /// Mean RGB and luma spread of the rows `rows` (fractions of the height,
@@ -3142,15 +3142,13 @@ mod zz_docks_probe {
             }
             println!("HIT d {dist:.2} instance {i} tags {:?} pick {:?} origin {origin:?} part {pi} kind {:?} material {:?} lighting {:?} transparent {} static {}", inst.tags, inst.pick, part.kind, part.material, inst.lighting, passes.pass(TRANSPARENT, v).is_some(), passes.pass(STATIC_LIGHTING, v).is_some());
             for entry in [TRANSPARENT, STATIC_LIGHTING] {
-                if let Some(pass) = passes.pass(entry, v) {
-                    if let Some(stage) = pass.fragment.and_then(|id| passes.stage(id)) {
-                        if let StageSource::Glsl { source, .. } = &stage.source {
+                if let Some(pass) = passes.pass(entry, v)
+                    && let Some(stage) = pass.fragment.and_then(|id| passes.stage(id))
+                        && let StageSource::Glsl { source, .. } = &stage.source {
                             let out = format!("/private/tmp/claude-501/s/356252300144/scratchpad/docks/hit_{i}_{pi}_{}.glsl", entry.0);
                             std::fs::write(&out, source.as_bytes()).unwrap();
                             println!("  wrote {out}");
                         }
-                    }
-                }
             }
         }
     }
@@ -3577,6 +3575,7 @@ mod lod_bias_walk {
     /// Every instance part, over every entry the level's frame draws, whose
     /// pass reads bias members: their blocks as the material writes them
     /// for the start camera. `(label, members, block, biases)`.
+    #[allow(clippy::type_complexity, reason = "a one-off type, spelled where it is used")]
     fn blocks(loaded: &LoadedLevel) -> Vec<(String, Vec<UniformMember>, Vec<u8>, Vec<(String, LodBias)>)> {
         let scene = &loaded.scene.scene;
         let view = loaded.start_camera().view(SIZE);
