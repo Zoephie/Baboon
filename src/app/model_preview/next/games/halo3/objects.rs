@@ -3561,6 +3561,71 @@ mod single_object_tests {
         assert!(light.luminance0() * 2.0 < old.luminance0(), "control: the sky is far brighter than the corridor floor");
     }
 
+    /// riverworld's warthog (vehicles[3]) stands on its spawn pad
+    /// (scenery[119], same position). Halo 3's light rays meet objects:
+    /// `lights_distant_lighting_at_point_new` (halo3.dll 0x1803AEC3C) samples
+    /// with `ignore_all_objects` false and `geometry_test_vector`
+    /// (0x1802289E4) then tests scenery, machines and giants (`| 0x2181`), so
+    /// the warthog's one ray down meets the pad, which was lit first (the
+    /// game lights in reverse creation order), and takes the pad's stored
+    /// scenery probe: warm and sunlit. Controls: given no lit objects the
+    /// met pad fails the ray and the warthog falls to the sky; without the
+    /// objects the ray reaches the ground under the pad, in its baked shadow,
+    /// the old dark sample.
+    #[test]
+    fn a_light_ray_meets_the_scenery_under_a_vehicle() {
+        use crate::app::model_preview::next::effects::object_collision::ObjectCollision;
+        use blam_sim::geometry::geometry_sampling::{SamplingOptions, level_sampling_load};
+        use blam_sim::render::render_objects_static_lighting::{
+            LightingSource, object_lighting_inputs_load, object_lighting_sampled, object_lighting_sampled_after, objects_lighting_sampled, stored_object_probe,
+        };
+        let Some((level, mut provider)) = kit_level(GameId::Halo3, "levels\\multi\\riverworld\\riverworld") else { return };
+        let sampling = level_sampling_load(&mut provider, &level, SamplingOptions::default());
+        let mut inputs = object_lighting_inputs_load(&mut provider, &level);
+        let near = |kind: &str, x: f32, y: f32| {
+            level
+                .objects
+                .iter()
+                .position(|o| {
+                    let p = &level.scenario.placements[o.placement as usize];
+                    p.definition.as_ref().is_some_and(|d| d.path.ends_with(kind)) && (p.position.x - x).abs() < 0.05 && (p.position.y - y).abs() < 0.05
+                })
+                .unwrap_or_else(|| panic!("riverworld's {kind} at ({x}, {y})"))
+        };
+        let warthog = near("warthog", 85.704, -153.858);
+        let pad = level
+            .objects
+            .iter()
+            .position(|o| {
+                let p = &level.scenario.placements[o.placement as usize];
+                p.kind == blam_sim::objects::object_placement::ObjectType::Scenery && (p.position.x - 85.704).abs() < 0.01 && (p.position.y + 153.858).abs() < 0.01
+            })
+            .expect("the warthog's spawn pad");
+        assert!(pad > warthog, "scenery is created after the vehicles");
+        let object = &level.objects[warthog];
+
+        // Control: the structure alone (the old rule).
+        let (old, old_source, _) = object_lighting_sampled(&level, &sampling, &inputs, object);
+        assert_eq!(old_source, LightingSource::Ray);
+
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo3);
+        inputs.objects = Some(std::sync::Arc::new(ObjectCollision::build(&level, &source, GameId::Halo3)));
+        let all = objects_lighting_sampled(&level, &sampling, &inputs);
+        let pad_light = stored_object_probe(&level, &level.objects[pad]).expect("the pad's stored scenery probe");
+        assert_eq!(all[pad].1, LightingSource::SceneryProbe);
+        let (light, source, _) = all[warthog];
+        println!("warthog: {source:?} {:?} (old {:?}); pad {:?}", light.sh.0.map(|c| c[0]), old.sh.0.map(|c| c[0]), pad_light.sh.0.map(|c| c[0]));
+        assert_eq!(source, LightingSource::Ray);
+        assert_eq!(light, pad_light, "the warthog takes the pad's lighting");
+        assert!(light.luminance0() > 2.0 * old.luminance0(), "the pad is sunlit, the ground under it is not");
+
+        // Control: the pad not lit yet fails the ray; the sky follows.
+        let (unlit, unlit_source, _) = object_lighting_sampled_after(&level, &sampling, &inputs, object, &|_| None);
+        assert_eq!(unlit_source, LightingSource::Sky, "a met object without lighting fails the ray");
+        assert_ne!(unlit, light);
+    }
+
     /// The lighting context samples a created object as the assembly does
     /// (the same rule over the same sampler); some sample is not the
     /// default (must disagree: the sampler read the level).

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use blam_sim::objects::object_placement::CreationOptions;
 use blam_sim::scenario::scenario_zone_sets::BspSelection;
-use blam_sim::scenario::scenario_level_assembly::{AssemblyOptions, Halo3LevelAssembly, halo3_level_assembly_with};
+use blam_sim::scenario::scenario_level_assembly::{AssemblyOptions, Halo3LevelAssembly, halo3_level_assembly_with_objects};
 use blam_sim::scenario::scenario_zone_state::{Level, LevelError, level_load};
 use blam_tags::TagFile;
 use blam_tags::game::GameId;
@@ -261,8 +261,12 @@ fn load_level_memoized(request: LevelRequest, creation: &CreationOptions, cancel
         level.warnings.extend(scene.ce.as_ref().and_then(|ce| super::ce_compose::plain_warning(&ce.notes)));
         (None, scene, None)
     } else {
-        let assembly = (level.scenario.game == GameId::Halo3)
-            .then(|| halo3_level_assembly_with(&level, &mut provider, &AssemblyOptions::default()));
+        // The object lighting rays meet the placed objects (OBJLIGHT); the
+        // scene's effects reuse the same placement from the assembly.
+        let assembly = (level.scenario.game == GameId::Halo3).then(|| {
+            let objects = crate::app::model_preview::next::effects::object_collision::ObjectCollision::build(&level, &source.tag_source(), source.game);
+            halo3_level_assembly_with_objects(&level, &mut provider, &AssemblyOptions::default(), Some(Arc::new(objects)))
+        });
         timings.step("halo3 level assembly (engine)");
         let scene = build_level_scene_with(&level, assembly.as_ref().map(|a| (&source, a)));
         timings.step("scene build and dressing");

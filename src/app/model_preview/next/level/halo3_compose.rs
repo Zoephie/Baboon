@@ -671,12 +671,20 @@ pub fn compose_halo3_layers(
     // FX-AUDIT G.2: colliders that `collide with media` meet this water.
     // And placed objects, for colliders that `collide with scenery`,
     // `vehicles` or `bipeds` (CE-FX-AUDIT, `next::effects::object_collision`).
-    let placed_objects = crate::app::model_preview::next::effects::object_collision::ObjectCollision::build(level, &tag_source, source.game);
-    out.notes.push(format!("effect scenery: {} object collision BSPs placed", placed_objects.len()));
+    // The assembly's, when its object lighting placed them.
+    let placed_objects: Arc<dyn crate::app::model_preview::next::effects::object_collision::ObjectColliders> =
+        match &assembly.object_colliders {
+            Some(objects) => Arc::clone(objects),
+            None => {
+                let built = crate::app::model_preview::next::effects::object_collision::ObjectCollision::build(level, &tag_source, source.game);
+                out.notes.push(format!("effect scenery: {} object collision BSPs placed", built.len()));
+                Arc::new(built)
+            }
+        };
     let mut effect_loader = EffectSceneryLoader::new(&tag_source, source.game)
         .with_objects(HALO3_EFFECT_OBJECTS)
         .with_water(Arc::new(water_setup.volumes.clone()))
-        .with_object_collision(Arc::new(placed_objects));
+        .with_object_collision(placed_objects);
     let ripples = Halo3Ripples::load(&mut effect_loader, level, &mut provider, &water_setup.volumes, &mut out.notes);
     if let Some(ripples) = &ripples {
         let first = RigTargets::halo3().base + RigTargets::descs().len() as u32 + 1;

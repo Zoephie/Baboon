@@ -1,5 +1,6 @@
 //! Placed objects' collision for particles (H2-FX-AUDIT; shared with the
-//! Halo 3 and Reach effect audits, which consume it).
+//! Halo 3 and Reach effect audits, which consume it) and for Halo 3's object
+//! lighting rays (blam-sim `render_objects_static_lighting`).
 //!
 //! `collision_test_vector` with object bits tests the objects the ray
 //! passes (Halo 2 halo2_tag_test 0x503440 → `sub_504E50`: an object of type
@@ -49,24 +50,9 @@ use crate::core::source::TagSource;
 
 pub use blam_sim::objects::object_placement::ObjectKinds;
 
-/// Where a segment met a placed object.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ObjectHit {
-    /// Along the segment: `point = p + t·v`.
-    pub t: f32,
-    pub point: [f32; 3],
-    /// The surface's normal in the world, facing the segment.
-    pub normal: [f32; 3],
-    /// The object's `Level::objects` index.
-    pub object: u32,
-}
-
-/// What a level's particles meet among its objects (module doc).
-pub trait ObjectColliders: Send + Sync + std::fmt::Debug {
-    /// The nearest hit of `p + t·v` (`t` in `[0, 1]`, the world) on objects
-    /// of `kinds`.
-    fn test_vector(&self, p: [f32; 3], v: [f32; 3], kinds: ObjectKinds) -> Option<ObjectHit>;
-}
+/// What a level's particles and object lighting rays meet among its
+/// objects (module doc), and where.
+pub use blam_sim::physics::collisions::{ObjectColliders, ObjectHit};
 
 /// One collision BSP of one object, placed.
 #[derive(Debug)]
@@ -158,11 +144,11 @@ impl ObjectCollision {
 }
 
 impl ObjectColliders for ObjectCollision {
-    fn test_vector(&self, p: [f32; 3], v: [f32; 3], kinds: ObjectKinds) -> Option<ObjectHit> {
+    fn test_vector_ignoring(&self, p: [f32; 3], v: [f32; 3], kinds: ObjectKinds, ignore: Option<u32>) -> Option<ObjectHit> {
         let end: [f32; 3] = std::array::from_fn(|k| p[k] + v[k]);
         let flags = CollisionTestFlags::new(CollisionTestFlags::FRONT_FACING | CollisionTestFlags::IGNORE_INVISIBLE);
         let mut best: Option<ObjectHit> = None;
-        for placed in self.placed.iter().filter(|placed| kinds.contains(placed.kind)) {
+        for placed in self.placed.iter().filter(|placed| kinds.contains(placed.kind) && Some(placed.object) != ignore) {
             let outside = (0..3).any(|k| p[k].max(end[k]) < placed.min[k] || p[k].min(end[k]) > placed.max[k]);
             if outside {
                 continue;
