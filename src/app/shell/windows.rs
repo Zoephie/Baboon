@@ -451,6 +451,52 @@ impl Baboon {
         keys
     }
 
+    /// Take `kit` out of `window`: its workspace tab, its tag layout and its
+    /// browser view there. It stays open in the other windows that show it.
+    /// The window, if this was its last kit, closes on the next frame.
+    pub(in crate::app) fn remove_kit_from_window(&mut self, kit: KitId, window: WindowId) {
+        if let Some(open) = self.windows.get_mut(window) {
+            let tile = open.kit_tree.tiles.iter().find_map(|(tile, content)|
+                matches!(content, egui_tiles::Tile::Pane(shown) if *shown == kit).then_some(*tile));
+            if let Some(tile) = tile {
+                crate::app::shell::tab_selection::with_tab_neighbour_selection(&mut open.kit_tree,
+                    |tree| { tree.remove_recursively(tile); });
+            }
+        }
+        if let Some(home) = self.windows.showing(kit).filter(|shown| *shown != window) {
+            self.views[kit].tag_trees.set_home(home);
+            self.views[kit].browser.set_home(home);
+        }
+        self.views[kit].tag_trees.remove(window);
+        self.views[kit].browser.forget_window(window);
+        if let Some(index) = self.model.kit_index(kit) {
+            self.kit_and_view(index).sync_open_tabs();
+        }
+    }
+
+    /// Close every window left showing no kit (its last kit closed, or moved
+    /// to another window). It holds no tabs, so there is nothing to ask. The
+    /// only window stays, showing the welcome screen: a new empty workspace,
+    /// as Baboon starts with.
+    pub(in crate::app) fn close_empty_windows(&mut self) {
+        for window in self.windows.ids() {
+            if !self.windows.get(window).is_some_and(|open| open.kits().next().is_none()) {
+                continue;
+            }
+            if self.windows.len() > 1 {
+                self.close_window_now(window);
+            } else {
+                let kit = self.push_empty_kit();
+                if let Some(open) = self.windows.get_mut(window) {
+                    crate::app::shell::kit_tiles::lay_out_kit(&mut open.kit_tree, kit, None);
+                }
+                if let Some(index) = self.model.kit_index(kit) {
+                    self.focus_kit(index);
+                }
+            }
+        }
+    }
+
     /// Close `window` with nothing left to ask: its tabs close, each kit no
     /// other window shows closes, and the window goes. The last window is
     /// never closed here: the app quits instead.
@@ -541,19 +587,9 @@ impl Baboon {
             let moved = egui_tiles::Tree::new(crate::app::kits::tag_tree_id(kit, to), root, tree.tiles);
             self.views[kit].tag_trees.replace(to, moved);
         }
-        self.views[kit].tag_trees.remove(from);
-        if let Some(open) = self.windows.get_mut(from) {
-            let tile = open.kit_tree.tiles.iter().find_map(|(tile, content)|
-                matches!(content, egui_tiles::Tile::Pane(shown) if *shown == kit).then_some(*tile));
-            if let Some(tile) = tile {
-                crate::app::shell::tab_selection::with_tab_neighbour_selection(&mut open.kit_tree,
-                    |tree| { tree.remove_recursively(tile); });
-            }
-        }
         self.views[kit].tag_trees.set_home(to);
         self.views[kit].browser.set_home(to);
-        self.views[kit].browser.forget_window(from);
-        self.kit_and_view(index).sync_open_tabs();
+        self.remove_kit_from_window(kit, from);
         if self.windows.get(from).is_some_and(|open| open.kits().next().is_none()) {
             self.close_window_now(from);
         }
@@ -592,7 +628,7 @@ impl Baboon {
         const TAG_TAB_BAR: f32 = 24.0;
         let kit_bar = open.kit_tree.root().and_then(|root| open.kit_tree.tiles.rect(root))
             .map(|rect| egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), KIT_TAB_BAR)));
-        let target = match &drag.what {
+        match &drag.what {
             DraggedOut::Kit(_) => kit_bar,
             DraggedOut::Tab { kit, .. } if open.shows(*kit) => {
                 let view = &self.views[*kit];
@@ -609,8 +645,7 @@ impl Baboon {
                         .and_then(|tile| open.kit_tree.tiles.rect(tile)))
             }
             DraggedOut::Tab { .. } => kit_bar,
-        };
-        target
+        }
     }
 
     /// A tab dragged out of `from` and released at `at` on screen: it moves
@@ -645,7 +680,18 @@ impl Baboon {
         if let Some(open) = self.windows.get_mut(to) {
             crate::app::shell::kit_tiles::lay_out_kit(&mut open.kit_tree, kit, None);
         }
+        let from = self.views[kit].tag_trees.tile_for_key(key).map(|(window, _)| window);
         crate::app::kits::KitMut::new(&mut self.model.kits[index], &mut self.views[kit]).move_tag_pane(key, to);
+        // Its kit's last tab in the window it left: the kit leaves that window
+        // too (it shows in this one), and a window left with no kit closes.
+        if let Some(from) = from.filter(|from| *from != to)
+            && self.views[kit].tag_trees.get(from).is_none_or(|tree| {
+                // Removing a tab can leave its empty group behind.
+                !tree.tiles.tiles().any(|tile| matches!(tile, egui_tiles::Tile::Pane(_)))
+            })
+        {
+            self.remove_kit_from_window(kit, from);
+        }
         self.activate_window(to);
         if let Some(viewport) = self.windows.get(to).map(|open| open.viewport) {
             self.egui_ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
@@ -712,6 +758,8 @@ mod tests {
         kit.install(&mut app);
         // What every frame does first: lay the installed kit out in the window.
         app.sync_kit_tree();
+        // A tab stays behind, so the kit stays in the first window.
+        kit.open(&mut app, OTHER);
         let model = kit.open(&mut app, MODEL);
         let kit_id = app.model.kits[app.model.active].id;
         app.move_tab_to_window(kit_id, &model, None);
@@ -1001,6 +1049,91 @@ mod tests {
         assert_eq!(window_of(&app, &model), Some(second));
         let index = app.model.kit_index(kit_id).unwrap();
         assert_eq!(app.model.kits[index].open_tabs.len(), 2);
+    }
+
+    /// A window whose last kit closes goes with it; the only window stays.
+    #[test]
+    fn a_window_left_without_a_kit_closes() {
+        let kit = kit("empty-window");
+        let mut app = app();
+        kit.install(&mut app);
+        app.sync_kit_tree();
+        let kit_id = app.model.kits[app.model.active].id;
+        let second = app.open_new_window();
+        let empty = app.model.kits[app.model.active].id;
+        assert_ne!(empty, kit_id);
+
+        app.remove_kit(empty);
+        app.sync_kit_tree();
+        app.close_empty_windows();
+
+        assert!(app.windows.get(second).is_none(), "the emptied window closed");
+        assert_eq!(app.windows.len(), 1);
+        // The only window, left with no kit, shows the welcome screen.
+        let only = app.windows.active_id();
+        let tile = app.windows.get(only).unwrap().kit_tree.tiles.iter().find_map(|(id, tile)|
+            matches!(tile, egui_tiles::Tile::Pane(shown) if *shown == kit_id).then_some(*id)).unwrap();
+        app.windows.get_mut(only).unwrap().kit_tree.remove_recursively(tile);
+        app.close_empty_windows();
+        assert_eq!(app.windows.len(), 1, "the only window stays");
+        let shown: Vec<KitId> = app.windows.get(only).unwrap().kits().collect();
+        assert_eq!(shown.len(), 1);
+        let index = app.model.kit_index(shown[0]).unwrap();
+        assert!(app.model.kits[index].is_empty_workspace(), "a new empty workspace: the welcome screen");
+    }
+
+    /// Moving a kit's last tab out of a window takes the kit out of it too;
+    /// the window, left with no kit, then closes.
+    #[test]
+    fn moving_a_kits_last_tab_out_takes_the_kit_out_of_the_window() {
+        let kit = kit("last-tab");
+        let mut app = app();
+        kit.install(&mut app);
+        app.sync_kit_tree();
+        let model = kit.open(&mut app, MODEL);
+        let kit_id = app.model.kits[app.model.active].id;
+        let first = app.windows.active_id();
+        let second = app.open_new_window();
+        let empty = app.model.kits[app.model.active].id;
+
+        app.move_tab_to_window(kit_id, &model, Some(second));
+
+        assert!(!app.windows.get(first).unwrap().shows(kit_id), "no tab left there, so no kit");
+        assert!(app.windows.get(second).unwrap().shows(kit_id) && app.windows.get(second).unwrap().shows(empty));
+        app.close_empty_windows();
+        assert!(app.windows.get(first).is_none(), "the emptied window closed");
+    }
+
+    /// Closing a kit's workspace tab in one window while another shows it
+    /// closes it there only: its tabs there (asked about if unsaved), not the
+    /// kit. In the last window showing it, the kit itself closes.
+    #[test]
+    fn closing_a_kit_in_one_window_keeps_it_in_another() {
+        use crate::app::documents::SaveChangesPromptAction;
+        let kit = kit("close-kit-in-window");
+        let mut app = app();
+        kit.install(&mut app);
+        app.sync_kit_tree();
+        let other = kit.open(&mut app, OTHER);
+        let model = kit.open(&mut app, MODEL);
+        edit_field(&mut app, &model, "disappear distance", "12.5");
+        let kit_id = app.model.kits[app.model.active].id;
+        let first = app.windows.active_id();
+        app.move_tab_to_window(kit_id, &other, None);
+        let second = app.windows.active_id();
+        let ctx = egui::Context::default();
+
+        app.apply_app_action(crate::app::shell::AppAction::CloseKitIn { kit: kit_id, window: first }, &ctx);
+        assert_eq!(prompted(&app), vec![model.clone()], "its unsaved tab there is asked about");
+        app.apply_save_changes_prompt_action(SaveChangesPromptAction::DontSave, &ctx);
+
+        let index = app.model.kit_index(kit_id).expect("the kit stays open");
+        assert!(!app.windows.get(first).unwrap().shows(kit_id));
+        assert!(app.windows.get(second).unwrap().shows(kit_id));
+        assert_eq!(app.model.kits[index].open_tabs, vec![other.clone()]);
+
+        app.apply_app_action(crate::app::shell::AppAction::CloseKitIn { kit: kit_id, window: second }, &ctx);
+        assert!(app.model.kit_index(kit_id).is_none(), "closed in the last window showing it, the kit closes");
     }
 
     /// The last window never closes this way: quitting is the app's.

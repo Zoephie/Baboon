@@ -608,7 +608,7 @@ pub(in crate::app) fn draw_kit_tiles(
     } = behavior;
 
     for kit_id in close_requests {
-        cx.send(AppAction::Close(PendingCloseAction::Kit(kit_id)));
+        cx.send(AppAction::CloseKitIn { kit: kit_id, window: inputs.window });
     }
     if let Some(kit) = load_target { cx.send(AppAction::FocusKit(kit)); }
     if let Some(action) = recent_action {

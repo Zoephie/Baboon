@@ -352,6 +352,7 @@ impl Baboon {
         set_zoom_speed(ctx, self.model.prefs.zoom_speed);
         // Kits opened or closed since the last frame, in every window.
         self.sync_kit_tree();
+        self.close_empty_windows();
         // Last frame's drag off a window, for the window under it to show.
         self.shell.cross_drag_shown = self.shell.cross_drag.take();
     }

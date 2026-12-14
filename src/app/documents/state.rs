@@ -21,6 +21,9 @@ pub(in crate::app) enum PendingCloseAction {
     /// Close a window: the tabs it holds, by kit, as they were when the close
     /// was asked for; each kit no other window shows closes with it.
     Window { window: crate::app::shell::WindowId, tabs: Vec<(KitId, Vec<String>)> },
+    /// Close a kit in one window while another still shows it: its tabs
+    /// there (`keys`, as they were when asked) close, and it leaves the window.
+    KitInWindow { kit: KitId, window: crate::app::shell::WindowId, keys: Vec<String> },
 }
 
 pub(in crate::app) struct DirtyTagEntry {

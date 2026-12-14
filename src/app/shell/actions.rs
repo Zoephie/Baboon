@@ -110,6 +110,9 @@ pub(in crate::app) enum AppAction {
     FocusKit(KitId),
     /// Window › New Window.
     NewWindow,
+    /// A kit's workspace tab closed in `window`: there only, while another
+    /// window shows the kit; else the kit itself.
+    CloseKitIn { kit: KitId, window: WindowId },
     /// Bring the window to the front, as the one actions land on.
     FocusWindow(WindowId),
     /// Move the tab at `key` in `kit` to the window `to`, or a new one.
@@ -243,6 +246,19 @@ impl Baboon {
             AppAction::Defer(action) => self.defer_file_action(action, ctx),
             AppAction::NewWindow => {
                 self.open_new_window();
+            }
+            AppAction::CloseKitIn { kit, window } => {
+                let elsewhere = self.windows.iter().any(|open| open.id != window && open.shows(kit));
+                let action = if elsewhere {
+                    let keys = self.window_tabs(window).into_iter()
+                        .find(|(tabs_kit, _)| *tabs_kit == kit)
+                        .map(|(_, keys)| keys)
+                        .unwrap_or_default();
+                    PendingCloseAction::KitInWindow { kit, window, keys }
+                } else {
+                    PendingCloseAction::Kit(kit)
+                };
+                self.request_close_action(action, ctx);
             }
             AppAction::FocusWindow(window) => {
                 if let Some(viewport) = self.windows.get(window).map(|open| open.viewport) {

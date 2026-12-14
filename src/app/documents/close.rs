@@ -231,6 +231,13 @@ impl Baboon {
                     self.focus_kit(index);
                 }
             }
+            PendingCloseAction::KitInWindow { kit, window, .. } => {
+                if self.windows.get(*window).is_some() {
+                    self.activate_window(*window);
+                }
+                let Some(index) = self.model.kit_index(*kit) else { return };
+                self.focus_kit(index);
+            }
             // The window comes to the front, then each of its kits with
             // unsaved tabs there is asked about in turn: the prompt is about
             // one kit, and a Save or Don't Save asks again for the next.
@@ -333,14 +340,6 @@ impl Baboon {
         {
             return;
         }
-        // With other windows open, the root's close button closes the window
-        // drawn there, as any other window's does; the app quits with the last.
-        if self.windows.len() > 1
-            && let Some(window) = self.windows.root_window()
-        {
-            self.request_window_close(window, ctx);
-            return;
-        }
         self.defer_file_action(DeferredFileAction::Close(PendingCloseAction::App), ctx);
     }
 
@@ -395,6 +394,14 @@ impl Baboon {
                 self.model.info("Closed kit");
             }
             PendingCloseAction::Window { window, .. } => self.close_window_now(window),
+            PendingCloseAction::KitInWindow { kit, window, keys } => {
+                let Some(index) = self.model.kit_index(kit) else { return };
+                self.remember_closed_tag_keys(index, keys.clone());
+                for key in &keys {
+                    self.close_tab_without_history_in(index, key);
+                }
+                self.remove_kit_from_window(kit, window);
+            }
         }
     }
 
@@ -869,6 +876,13 @@ impl Model {
                 }
                 let held = tabless(kit.documents_held_only_by(|holder| holder == key));
                 ordered_unique_keys(std::iter::once(key).chain(held.iter()))
+            }
+            PendingCloseAction::KitInWindow { kit: window_kit, keys, .. } => {
+                if kit.id != *window_kit {
+                    return Vec::new();
+                }
+                let held = tabless(kit.documents_held_only_by(|holder| keys.iter().any(|key| key == holder)));
+                ordered_unique_keys(keys.iter().chain(held.iter()))
             }
             // This kit's tabs in the window, and what only they hold.
             PendingCloseAction::Window { tabs, .. } => {

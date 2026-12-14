@@ -324,8 +324,7 @@ mod tests {
         let app = Baboon::for_test();
         let ctx = egui::Context::default();
         let (first, second) = (WindowId(0), WindowId(1));
-        let mut host = DialogHost::default();
-        host.opening_window = second;
+        let mut host = DialogHost { opening_window: second, ..DialogHost::default() };
         host.open(Countdown { instance: 0, frames: 1 });
         host.opening_window = first;
         host.open(Countdown { instance: 1, frames: 1 });
