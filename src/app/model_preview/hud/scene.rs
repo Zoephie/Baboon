@@ -340,26 +340,31 @@ pub(crate) fn quad_mesh(transform: &Affine, virtual_size: [f32; 2], flat: bool, 
             return Vec::new();
         }
     }
-    // Cells per axis, by how long that side of the drawn part is on screen.
-    let cells = |axis: usize| {
-        if flat {
-            return 1;
-        }
+    // Where cells break along each axis: at the sprite's own edges where it
+    // stretches past them, so the stretched part holds its edge pixels
+    // (texture coordinates are held to the sprite per point, and would
+    // otherwise smear the sprite across a cell reaching past it), then in
+    // cells short enough to bend with the curvature.
+    let breaks = |axis: usize| {
         let along = if axis == 0 { [a, c] } else { [b, d] };
-        let length = along[0].hypot(along[1]) * (high[axis] - low[axis]);
-        ((length / MESH_CELL).ceil() as usize).clamp(1, 64)
+        let per_unit = along[0].hypot(along[1]);
+        let mut edges = vec![low[axis]];
+        edges.extend([0.0, 1.0].into_iter().filter(|&edge| edge > low[axis] && edge < high[axis]));
+        edges.push(high[axis]);
+        let mut points = vec![low[axis]];
+        for pair in edges.windows(2) {
+            let cells =
+                if flat { 1 } else { ((per_unit * (pair[1] - pair[0]) / MESH_CELL).ceil() as usize).clamp(1, 64) };
+            points.extend((1..=cells).map(|cell| pair[0] + (pair[1] - pair[0]) * cell as f32 / cells as f32));
+        }
+        points
     };
-    let (across, down) = (cells(0), cells(1));
-    let point = |column: usize, row: usize| {
-        [
-            low[0] + (high[0] - low[0]) * column as f32 / across as f32,
-            low[1] + (high[1] - low[1]) * row as f32 / down as f32,
-        ]
-    };
-    let mut triangles = Vec::with_capacity(across * down * 6);
-    for row in 0..down {
-        for column in 0..across {
-            let corners = [point(column, row), point(column + 1, row), point(column, row + 1), point(column + 1, row + 1)];
+    let (across, down) = (breaks(0), breaks(1));
+    let mut triangles = Vec::with_capacity((across.len() - 1) * (down.len() - 1) * 6);
+    for rows in down.windows(2) {
+        for columns in across.windows(2) {
+            let corners =
+                [[columns[0], rows[0]], [columns[1], rows[0]], [columns[0], rows[1]], [columns[1], rows[1]]];
             triangles.extend([corners[0], corners[1], corners[2], corners[2], corners[1], corners[3]]);
         }
     }
