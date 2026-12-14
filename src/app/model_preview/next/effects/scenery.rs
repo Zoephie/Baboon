@@ -179,6 +179,42 @@ fn placed_by<T>(parts: &[Arc<T>], turn: &PlacementTurn, place: impl Fn(&T, &Plac
     parts.iter().map(|part| place(part, turn).map_or_else(|| Arc::clone(part), Arc::new)).collect()
 }
 
+/// The space an object's particle `systems` run in, and the systems in it,
+/// for a placement `to_world`. Halo 3 drops a placement's scale from its
+/// particles: a location's matrix carries the object's scale only in its
+/// position (`node × marker`, Ares `render_models.cpp:237`), and MCC Sapien's
+/// `c_particle_emitter::calc_matrix` (0x1407A0410) copies it unscaled into
+/// the emitter, whose spawn turns offsets and velocities by its 3×3 alone
+/// (Ares `particle_emitter.cpp:652`) and whose draw uploads only its
+/// forward, left, up and position (0x1408313B5: `+4`, `+0x10`, `+0x1C`,
+/// `+0x28`, never the scale at `+0`). So a scale-2 altar's trails travel and
+/// size as a scale-1 one's, from twice as far off its origin. Reach's MCC
+/// Sapien does the same (`calc_matrix` 0x1409661E0, upload 0x140B8B4CE);
+/// ODST is taken as Halo 3's (its engine, not read). Halo 4's GPU draw
+/// uploads the same four rows (0x140C66372), but another of its draws reads
+/// the matrix whole (0x140C63391), so Halo 4, and Halo 2 and Halo CE, keep
+/// the scaled space.
+fn particle_space(game: GameId, to_world: [f32; 12], systems: Vec<Arc<ParticleSystem>>) -> ([f32; 12], Vec<Arc<ParticleSystem>>) {
+    let scale = max_axis_scale(&to_world);
+    if !matches!(game, GameId::Halo3 | GameId::Halo3Odst | GameId::HaloReach) || scale <= 0.0 || (scale - 1.0).abs() < 1e-6 {
+        return (to_world, systems);
+    }
+    let mut space = to_world;
+    for k in 0..3 {
+        let axis = normalize([to_world[3 * k], to_world[3 * k + 1], to_world[3 * k + 2]]);
+        space[3 * k..3 * k + 3].copy_from_slice(&axis);
+    }
+    let systems = systems
+        .into_iter()
+        .map(|system| {
+            let mut placed = (*system).clone();
+            placed.position = system.position.map(|v| v * scale);
+            Arc::new(placed)
+        })
+        .collect();
+    (space, systems)
+}
+
 /// Whether a created object's attachments run in the level at rest. Halo
 /// CE: not for a placement flagged `not placed / automatically`. The game
 /// does not create it at load (`object_new_from_scenario` MCC `0x804AE0`
@@ -732,7 +768,8 @@ impl<'a> EffectSceneryLoader<'a> {
             }
             if !loaded.systems.is_empty() {
                 let systems = placed_by(&loaded.systems, &turn, ParticleSystem::placed_by);
-                let mut set = ParticleSet::new(format!("{path} (object {index})"), systems, to_world);
+                let (space, systems) = particle_space(game, to_world, systems);
+                let mut set = ParticleSet::new(format!("{path} (object {index})"), systems, space);
                 set.ground = loaded.ground;
                 made.insert(0, (set, values));
             }
@@ -2452,6 +2489,34 @@ mod tests {
         }
         let a30_reader = crate::app::model_preview::load::TagReader::new(&a30_source);
         assert!(ce_effect_lights(&sets, &a30_reader, &mut CeLightLooks::default()).lights.is_empty(), "control: a30's effects make no lights");
+    }
+
+    /// F16 issue 15, with `BLAM_TEST_H3EK`: salvation's guardian hologram
+    /// (`altar_holo`, placed at scale 2) runs its trails in an unscaled space
+    /// ([`particle_space`]): unit axes, each location still at twice its
+    /// marker's offset (the `fx` markers sit 0.195 above the origin, so 0.39
+    /// above the placement's 5.058). Control: a scale-1 object's set keeps
+    /// its placement's matrix and its systems' places as they were.
+    #[test]
+    fn kit_halo3_scaled_placement_keeps_its_particles_unscaled() {
+        let Some((level, source)) = kit_level(GameId::Halo3, "levels\\multi\\salvation\\salvation") else { return };
+        // The level's loader takes every attaching object (`HALO3_EFFECT_OBJECTS`), not only effect scenery.
+        let sets = EffectSceneryLoader::new(&source, GameId::Halo3).with_objects(SceneryObjects::Attached).sets(&level, STILL_TIME, None);
+        let axis_length = |set: &ParticleSet, k: usize| crate::app::model_preview::next::scene::bounds::length([set.transform[3 * k], set.transform[3 * k + 1], set.transform[3 * k + 2]]);
+        let holo = sets.iter().find(|set| set.name.contains("altar_holo")).expect("salvation's guardian hologram has trails");
+        for k in 0..3 {
+            assert!((axis_length(holo, k) - 1.0).abs() < 1e-4, "the scale-2 altar's particles run unscaled (axis {k}: {})", axis_length(holo, k));
+        }
+        for system in holo.systems() {
+            let at = transform_point(&holo.transform, system.position);
+            assert!((at[2] - (5.058_373 + 2.0 * 0.195_3)).abs() < 2e-3, "the location keeps the object's scale in its place: {at:?}");
+        }
+        let plain = sets.iter().find(|set| !set.name.contains("altar_holo") && (axis_length(set, 0) - 1.0).abs() < 1e-4).expect("control: a scale-1 object has a set");
+        let object = &level.objects[plain.object.expect("an object's set") as usize];
+        let placement = &level.scenario.placements[object.placement as usize];
+        assert_eq!(plain.transform, placement_transform_of(GameId::Halo3, placement), "control: a scale-1 placement's matrix is kept");
+        let scaled = &level.scenario.placements[level.objects[holo.object.expect("an object's set") as usize].placement as usize];
+        assert!((max_axis_scale(&placement_transform_of(GameId::Halo3, scaled)) - 2.0).abs() < 1e-4, "the altar is placed at scale 2");
     }
 
     /// FX-AUDIT `tint from diffuse texture`, with `BLAM_TEST_H3EK`: guardian's
