@@ -362,19 +362,28 @@ mod tests {
         }
     }
 
-    /// A one-texel map pushing along `u` (unsigned: `(255, 128)` reads as
-    /// `(1, 0)`).
-    fn push_map() -> (Arc<Image>, ImageTexels, Option<Arc<[Image]>>) {
-        let image = TextureImage { rgba: Arc::new(vec![255, 128, 0, 255].into()), width: 1, height: 1, repeat_x: true, repeat_y: true, scale: [1.0; 2] };
+    /// A one-texel unsigned map of `texel`'s red and green. MCC's DX11
+    /// particle program reads an unsigned map as sampled, `0..1` (no
+    /// `× 255/127 − 128/127`: that is its DX9 build's): `(255, 0)` pushes
+    /// along `u` alone.
+    fn unsigned_map(texel: [u8; 2]) -> (Arc<Image>, ImageTexels, Option<Arc<[Image]>>) {
+        let rgba = vec![texel[0], texel[1], 0, 255];
+        let image = TextureImage { rgba: Arc::new(rgba.into()), width: 1, height: 1, repeat_x: true, repeat_y: true, scale: [1.0; 2] };
         (Arc::new(Image::Flat(image)), ImageTexels::Linear, None)
     }
 
-    /// A look that distorts by `scale` (or draws colour with `None`).
-    fn look(scale: Option<f32>) -> SpriteShader {
+    /// A look that distorts by `scale` (or draws colour with `None`) by the
+    /// unsigned map `texel`.
+    fn look_of(scale: Option<f32>, texel: [u8; 2]) -> SpriteShader {
         let mut look = SpriteShader::plain(Gen3Blend::Additive);
         look.distortion = scale;
-        look.base_map = Some(push_map());
+        look.base_map = Some(unsigned_map(texel));
         look
+    }
+
+    /// A look pushing along `u` by `scale` ([`look_of`] `(255, 0)`).
+    fn look(scale: Option<f32>) -> SpriteShader {
+        look_of(scale, [255, 0])
     }
 
     /// A one-unit square facing `view`, `distance` ahead, its sides the
@@ -423,9 +432,14 @@ mod tests {
     /// ahead) moves what the pixels at its centre show by the game's amount,
     /// `scale × side × screen_constants.z / depth × 1024 / 32767` pixels to
     /// the right (6.9 here) and none up or down; pixels away from it are
-    /// untouched. The game's half-size target gives the same move. Control
-    /// that must disagree: `distortion_scale` 0 moves nothing (the target
-    /// stays at rest and every pixel is clipped).
+    /// untouched. The game's half-size target gives the same move. The map
+    /// is unsigned `(255, 0)`, read as MCC's DX11 program reads it, `(1, 0)`
+    /// (F16-DISTORT: the DX9 unpack Baboon used read it `(1, −1.008)` and
+    /// moved it up too). Controls that must disagree: `distortion_scale` 0
+    /// moves nothing (the target stays at rest and every pixel is clipped),
+    /// nor does an unsigned map of 0 (the unpack read it `−1.008` each way,
+    /// a full push: Avalanche's `distortion_exhaust` on its mostly-black
+    /// `force_arc` drew the second rock pillar so).
     #[test]
     fn a_distortion_bends_a_synthetic_picture() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
@@ -490,6 +504,7 @@ mod tests {
         let at = |hdr: &[u16], x: usize, y: usize, channel: usize| half_to_f32(hdr[(y * SIZE[0] as usize + x) * 4 + channel]);
         let bending = one_part(look(Some(SCALE)), &corners);
         let still = one_part(look(Some(0.0)), &corners);
+        let black = one_part(look_of(Some(SCALE), [0, 0]), &corners);
         let base = draw(&bending, &frame(None));
         let (cx, cy) = (SIZE[0] as usize / 2, SIZE[1] as usize / 2);
         assert!((at(&base, cx, cy, 0) - (cx as f32 + 0.5)).abs() < 0.2, "the ramp holds each pixel's place");
@@ -524,6 +539,9 @@ mod tests {
             let unmoved = draw(&still, &frame(Some(resolution)));
             let changed = base.iter().zip(&unmoved).filter(|(a, b)| a != b).count();
             assert_eq!(changed, 0, "{resolution:?}: distortion scale 0 changes nothing ({changed} channels)");
+            let unpushed = draw(&black, &frame(Some(resolution)));
+            let changed = base.iter().zip(&unpushed).filter(|(a, b)| a != b).count();
+            assert_eq!(changed, 0, "{resolution:?}: an unsigned map of 0 pushes nothing ({changed} channels)");
         }
     }
 

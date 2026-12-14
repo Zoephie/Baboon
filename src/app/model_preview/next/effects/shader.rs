@@ -34,13 +34,18 @@
 //!   MCC's PC range `× 1024 / 32767`), drawn by the distortion stage into the
 //!   distortion target; its soft fade reads the depth at its pixel scaled to
 //!   the depth target (`screen_coords *= 2` under `DISTORTION_MULTISAMPLED`).
+//!   The map is read as sampled: the source's unsigned unpack
+//!   (`× 255/127 − 128/127`) is compiled for `pc && DX_VERSION == 9` only,
+//!   and MCC's DX11 template (`particle_templates/_0_8_1_0_0_1_0_0_0_0`)
+//!   holds `1024 / 32767` but none of its constants. MCC halo3.dll uploads
+//!   `a8r8g8b8` as `B8G8R8A8_UNORM` and `dxn` as `BC5_SNORM` (table
+//!   `0x180801D30`), so an unsigned map pushes `0..1` (F16-DISTORT).
 //! - Halo 2's frame distortion (`effect_shader_alphablend_distortion_0.psh`)
 //!   reads a copy of the frame (the palette slot) at its pixel moved by its
 //!   bump map, as the GL preview's `particle.frag` does.
 
 use std::sync::{Arc, LazyLock};
 
-use crate::app::model_preview::common::image::ImageTexels;
 use crate::app::model_preview::gen3::exposure::probe_of_lighting;
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
@@ -271,7 +276,6 @@ pub(in crate::app::model_preview) fn particle_block_with_fog(
     let flag = f32::from;
     let constants = look.constants;
     let fade = if depth_fade { look.depth_fade.unwrap_or(0.0) } else { 0.0 };
-    let unsigned = look.base_map.as_ref().is_some_and(|(_, texels, _)| *texels != ImageTexels::Signed);
     let contrast = look.smooth_contrast();
     let [add_r, add_g, add_b] = look.add_at(stops, illum);
     let [tint_r, tint_g, tint_b] = constants.tint;
@@ -284,7 +288,7 @@ pub(in crate::app::model_preview) fn particle_block_with_fog(
     let with = |v: [f32; 3], w: f32| [v[0], v[1], v[2], w];
     let vectors: [[f32; 4]; 16] = [
         [look.albedo as i32 as f32, flag(look.black_point), flag(look.blend == Gen3Blend::Multiply), flag(look.lit_pixels)],
-        [flag(look.blend == Gen3Blend::PreMultiplied), flag(look.alpha_test), flag(unsigned), flag(contrast.is_some())],
+        [flag(look.blend == Gen3Blend::PreMultiplied), flag(look.alpha_test), 0.0, flag(contrast.is_some())],
         [tint_r, tint_g, tint_b, look.distortion.unwrap_or(0.0)],
         [constants.modulation, constants.alpha_modulation, fade, look.sphere_warp.unwrap_or(0.0)],
         [add_r, add_g, add_b, look.palette_shift.unwrap_or(0.0)],
@@ -322,7 +326,7 @@ struct Draw {
     params: vec4<f32>,
     // albedo, black point, multiply, lit
     mode0: vec4<f32>,
-    // premultiplied, alpha test, unsigned base map, per-pixel smooth
+    // premultiplied, alpha test, (unused), per-pixel smooth
     mode1: vec4<f32>,
     // tint, distortion scale
     tint: vec4<f32>,
@@ -614,12 +618,11 @@ fn fs_particle(i: VsOut) -> @location(0) vec4<f32> {
         // `compute_normalized_distortion`: the map's push along the
         // particle's view-space sides, over its depth, in pixels
         // (`screen_constants.z`), times `distortion_scale` and MCC's PC range,
-        // then in frame widths and heights (`screen_constants.xy`). An
-        // unsigned map is read as the GL preview reads it.
-        var map = color.xy;
-        if (draw.mode1.z > 0.5) {
-            map = (color.xy * 255.0 - 128.0) / 127.0;
-        }
+        // then in frame widths and heights (`screen_constants.xy`). The
+        // map is read as sampled: MCC's DX11 build has no unsigned unpack
+        // (`× 255/127 − 128/127` is `pc && DX_VERSION == 9` only), so an
+        // unsigned map pushes 0..1 and a `dxn` (BC5_SNORM) −1..1.
+        let map = color.xy;
         let displacement = vec2<f32>(map.x, -map.y) * draw.distortion[0].w * i.color.a * depth_fade;
         let frame = vec2<f32>(dot(i.lean.xy, displacement), dot(i.lean.zw, displacement)) / i.depth;
         // "We now require pixel kill for correctness, because we don't use
