@@ -131,6 +131,12 @@ impl PresentGate {
         self.report
     }
 
+    /// Whether the gate is `level`'s (its scene's address): another level's
+    /// first frame starts it again.
+    pub fn is_for(&self, level: usize) -> bool {
+        self.level == level
+    }
+
     /// Start `level`'s frame: another level than the last starts the gate
     /// again.
     fn begin(&mut self, level: usize) {

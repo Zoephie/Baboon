@@ -211,6 +211,19 @@ struct ViewTargets {
     shown: bool,
     /// Where a waiting level's warm-up draws (`present::gated_level_frame`).
     warm: Option<SceneTargets>,
+    /// Whether a level's picture has been shown in these targets.
+    pictured: bool,
+    /// The last picture of the level shown before another level came to
+    /// this view (a reload: an edit the scene could not patch, another zone
+    /// set), painted in place of the loading card until the new level's
+    /// gate opens, so a reload never flashes the card (round 16b).
+    held: Option<HeldPicture>,
+}
+
+/// A copy of a view's last shown picture and the bind group that blits it.
+struct HeldPicture {
+    _texture: GpuTexture,
+    group: wgpu::BindGroup,
 }
 
 /// The viewport's shaders, layouts and pipelines.
@@ -799,7 +812,30 @@ impl ViewportResources {
             gate: Default::default(),
             shown: true,
             warm: None,
+            pictured: false,
+            held: None,
         }
+    }
+
+    /// A copy of `ldr` (a view's picture as its last frame left it), made on
+    /// `encoder` before this frame's draws, to blit while the next level waits.
+    fn hold_picture(&self, pipelines: &Pipelines, ldr: &GpuTexture, encoder: &mut wgpu::CommandEncoder) -> HeldPicture {
+        let size = [ldr.size[0], ldr.size[1]];
+        let texture = self.texture("next host held picture", size, ldr.format, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        encoder.copy_texture_to_texture(
+            ldr.texture.as_image_copy(),
+            texture.texture.as_image_copy(),
+            wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+        );
+        let group = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("next host held picture"),
+            layout: &pipelines.ldr_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&texture.view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&pipelines.sampler) },
+            ],
+        });
+        HeldPicture { _texture: texture, group }
     }
 
     /// Render `call`'s view into its targets on `encoder`: the scene into
@@ -844,6 +880,19 @@ impl ViewportResources {
                 report(Some(format!("the level could not be drawn: {failure}")));
                 return;
             }
+            // Another level than the one shown: its picture is held until
+            // the new one's gate opens (a second reload in that time keeps
+            // the first hold, the last picture shown).
+            if let Some(view) = self.views.get(&call.view)
+                && !view.gate.is_for(Arc::as_ptr(&level.scene) as usize)
+                && view.pictured
+                && view.shown
+            {
+                let held = self.hold_picture(pipelines, &view.targets.ldr, encoder);
+                if let Some(view) = self.views.get_mut(&call.view) {
+                    view.held = Some(held);
+                }
+            }
             let Some(view) = self.views.get_mut(&call.view) else {
                 return;
             };
@@ -863,6 +912,8 @@ impl ViewportResources {
             let label_probe = &mut view.label_probe;
             let gate = &mut view.gate;
             let shown = &mut view.shown;
+            let pictured = &mut view.pictured;
+            let held = &mut view.held;
             let warm_targets = view.warm.as_ref();
             let drawn = with_error_scope(gpu, || {
                 // The frame writes the uniform ring and the instance records
@@ -933,6 +984,10 @@ impl ViewportResources {
                     super::object_view::submit_through,
                 );
                 *shown = gate.shown() && (*shown || exposure_settled);
+                if *shown {
+                    *pictured = true;
+                    *held = None;
+                }
                 if let Some(report) = &level.gate {
                     *report.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = gate.report();
                 }
@@ -1163,13 +1218,16 @@ impl ViewportResources {
         let Some(view) = self.views.get(&view) else {
             return;
         };
-        // A level still building shows nothing of itself: the panel's
-        // loading card, painted under the view, stays (POP-IN).
-        if !view.shown {
-            return;
-        }
+        // A level still building shows nothing of itself (POP-IN): the
+        // picture held from the level before it, else the panel's loading
+        // card, painted under the view.
+        let group = match (&view.held, view.shown) {
+            (_, true) => &view.blit_group,
+            (Some(held), false) => &held.group,
+            (None, false) => return,
+        };
         render_pass.set_pipeline(&pipelines.blit);
-        render_pass.set_bind_group(0, &view.blit_group, &[]);
+        render_pass.set_bind_group(0, group, &[]);
         render_pass.draw(0..3, 0..1);
     }
 }
@@ -1585,6 +1643,103 @@ mod panel_clock {
         }
         assert!(best >= 100, "riverworld's picture does not move with the panel's clock (best {best} px)");
     }
+    /// Round 16b (the owner's report, riverworld): an edit the scene cannot
+    /// patch reloads the level, and on release the loading card flashed
+    /// before the edit showed. The reloaded level (another load of the same
+    /// scenario, a new level as the panel's poll takes it) is drawn in the
+    /// same view: until its gate opens the view keeps the last picture it
+    /// showed, so every pass's screen is the settled one's. Control: the
+    /// first load of a fresh view has nothing to hold and shows the card.
+    #[test]
+    fn a_reloaded_level_keeps_the_last_picture_till_it_is_whole() {
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("levels/multi/riverworld/riverworld.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("a_reloaded_level_keeps_the_last_picture_till_it_is_whole") else { return };
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let request = || LevelRequest {
+            tags_root: tags.clone(),
+            kit_root: None,
+            game: GameId::Halo3,
+            definitions_root: definitions.clone(),
+            scenario: SCENARIO.to_owned(),
+            document: None,
+            selection: None,
+        };
+        let document = blam_tags::TagFile::read(&file).expect("the scenario reads");
+        let tag = PanelTag {
+            key: KEY,
+            display_path: "levels/multi/riverworld/riverworld.scenario",
+            group_tag: u32::from_be_bytes(*b"scnr"),
+            group_name: Some("scenario"),
+            game: Some(GameId::Halo3),
+            tag: &document,
+            tags_root: Some(tags.as_path()),
+            kit_root: None,
+            definitions_root: Some(definitions.as_path()),
+        };
+        let first: Arc<LoadedLevel> = load_level(request()).expect("riverworld loads");
+        let camera = first.start_camera();
+        let show = |harness: &Harness, loaded: &Arc<LoadedLevel>| {
+            harness.inner(|inner| {
+                inner.started = true;
+                inner.paused = true;
+                inner.loaded = Some(Arc::clone(loaded));
+                inner.camera = Some((loaded.id, camera));
+            });
+        };
+        let screen = |harness: &Harness| read_back_rgba8(harness.gpu, &harness.screen);
+        let shown = |harness: &Harness| harness.inner(|inner| inner.gate_report().is_some_and(|r| r.shown));
+
+        let mut harness = Harness::new(gpu);
+        show(&harness, &first);
+        // Control: a fresh view's first pass shows the card, not a picture.
+        harness.pass(&tag, 0.0);
+        let card = screen(&harness);
+        assert!(!shown(&harness), "the first pass of a fresh view is not whole");
+        harness.settle(&tag);
+        let opened = Instant::now();
+        while !shown(&harness) {
+            harness.pass(&tag, 0.0);
+            assert!(opened.elapsed() < SETTLE, "the first level never opened its gate");
+        }
+        harness.pass(&tag, 0.0);
+        let settled = screen(&harness);
+        harness.pass(&tag, 0.0);
+        let again = differing(&settled, &screen(&harness));
+        let pixels = settled.len() / 4;
+        let card_px = differing(&card, &settled);
+        println!("riverworld: the card differs from the settled picture in {card_px} of {pixels} px; two settled passes in {again}");
+        assert!(card_px > pixels / 4, "control: the card is told from the picture ({card_px} of {pixels} px)");
+
+        // The reload, as the panel's poll takes it. The caches go with
+        // it, so its first passes are not whole (its pipelines and textures
+        // build again), as a reload's are when its draws are new: with
+        // everything cached, the reloaded level opens its gate on its first
+        // pass and nothing is held.
+        let reloaded: Arc<LoadedLevel> = load_level(request()).expect("riverworld loads again");
+        harness.resources_mut().caches = None;
+        assert_ne!(reloaded.id, first.id);
+        show(&harness, &reloaded);
+        let started = Instant::now();
+        let mut waited = 0;
+        loop {
+            harness.pass(&tag, 0.0);
+            let now = differing(&settled, &screen(&harness));
+            if shown(&harness) {
+                break;
+            }
+            waited += 1;
+            assert!(now <= again.max(pixels / 100), "pass {waited} of the reload: {now} of {pixels} px differ from the held picture (the card differs in {card_px})");
+            assert!(started.elapsed() < SETTLE, "the reloaded level never opened its gate");
+        }
+        println!("riverworld: the reloaded level waited {waited} passes behind the held picture");
+        assert!(waited > 0, "the reload's gate opened at once: nothing was held, the case is not tested");
+    }
+
     /// Closing a tab frees all it held. Two guardian tabs, each its own
     /// load, drawn side by side; closing the first (by the app's path, the
     /// tab gone from the open set) lets its level go (its `Arc`'s count is
