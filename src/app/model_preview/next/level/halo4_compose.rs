@@ -746,8 +746,12 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     let mut kept_objects = Arc::default();
     if let Some(assembly) = assembly {
         let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
-        let objects = halo3_level_objects(level, &Halo3ObjectInputs { lighting: &[], cubemaps: &[] }, &mut provider);
+        let mut objects = halo3_level_objects(level, &Halo3ObjectInputs { lighting: &[], cubemaps: &[] }, &mut provider);
         notes.extend(objects.warnings.iter().take(20).map(|w| format!("objects: {w}")));
+        // Devices at their position (built into their meshes), and the gear
+        // machines turning on the clock (`halo3::device_animation`).
+        let device_animations: crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations =
+            crate::app::model_preview::next::games::halo3::device_animation::halo3_device_poses(&tag_source, &mut provider, &mut objects, &mut notes).into();
         let (attached, attached_counts) = crate::app::model_preview::next::games::halo4::attached_lights::h4_attached_lights(&objects, &tag_source);
         notes.push(format!("attached lights: {}", attached_counts.summary()));
         attached_lights = attached;
@@ -844,6 +848,9 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
             ),
         );
         builder.finish(&object_lighting);
+        if device_animations.iter().any(Option::is_some) {
+            builder.set_device_animations(&device_animations);
+        }
         if !follow.is_empty() {
             builder.set_sky_follow(&Arc::new(follow));
         }

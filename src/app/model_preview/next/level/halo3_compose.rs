@@ -610,11 +610,15 @@ pub fn compose_halo3_layers(
     let first_material = scene.scene.materials.len();
     let (first_instance, first_mesh) = (scene.scene.instances.len() as u32, scene.scene.meshes.len() as u32);
     let mut shaders = Halo3Shaders::new(&tag_source);
+    // Devices at their position (built into their meshes), and the gear
+    // machines turning on the clock (the cyberdyne jump fans).
+    let device_animations = crate::app::model_preview::next::games::halo3::device_animation::halo3_device_poses(&tag_source, &mut provider, &mut objects, &mut out.notes);
     {
-        // Each object's change colours, sphere and device values reach its
-        // draws through its instance's pick id (B-5's shared materials).
+        // Each object's change colours, sphere, device values and turning
+        // pose reach its draws through its instance's pick id (B-5's shared
+        // materials).
         let mut meshes = Halo3ObjectMeshes::new(&tag_source, &mut shaders, DepthConvention::Direct, Some(Arc::from(objects.lights.clone())))
-            .with_objects(Halo3LevelObjectState::of(&objects))
+            .with_objects(Halo3LevelObjectState::of_animated(&objects, &device_animations))
             // Placed objects fog and expose as the level's view does, as the
             // sky does (every render method's fog, `render_method_submit`).
             .with_level(Arc::clone(state));

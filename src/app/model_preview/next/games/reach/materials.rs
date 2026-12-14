@@ -873,6 +873,9 @@ pub struct ReachMaterial {
     instance_lights: Mutex<Option<Arc<InstanceLights>>>,
     /// Sky instances that follow the camera ([`SkyFollow`]).
     sky_follow: Mutex<Option<Arc<SkyFollow>>>,
+    /// The level's turning devices, whose draws take their pose per draw
+    /// (`halo3::device_animation`).
+    devices: Mutex<Option<crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations>>,
     entries: Vec<(EntryName, String)>,
     /// A structure material's lightmap bindings; `None` for an object's.
     level: Option<Arc<ReachLevelBindings>>,
@@ -1210,7 +1213,7 @@ impl ReachMaterial {
             entries.push((entry, name.to_owned()));
         }
         let albedo_decal = decal && !gen3.after_lighting;
-        let mut made = Self { gen3, parameter_textures: Vec::new(), array_parameters: Vec::new(), passes, stages, object: Mutex::new(None), node_maps: Mutex::new(None), lights: Mutex::new(None), gel: Mutex::new(None), instance_lights: Mutex::new(None), sky_follow: Mutex::new(None), entries, level, albedo_decal, stops: AtomicU32::new(0), dynamic: Vec::new(), cubemaps: Mutex::new(None), shadow_mask: Mutex::new(None), simple_lights: Mutex::new(SimpleLightBindings::default()), scene_behind: Mutex::new(None), fog: Mutex::new(None), fogged: takes_transparent_fog(method) };
+        let mut made = Self { gen3, parameter_textures: Vec::new(), array_parameters: Vec::new(), passes, stages, object: Mutex::new(None), node_maps: Mutex::new(None), lights: Mutex::new(None), gel: Mutex::new(None), instance_lights: Mutex::new(None), sky_follow: Mutex::new(None), devices: Mutex::new(None), entries, level, albedo_decal, stops: AtomicU32::new(0), dynamic: Vec::new(), cubemaps: Mutex::new(None), shadow_mask: Mutex::new(None), simple_lights: Mutex::new(SimpleLightBindings::default()), scene_behind: Mutex::new(None), fog: Mutex::new(None), fogged: takes_transparent_fog(method) };
         made.bind_parameter_textures(shaders, method);
         Ok(made)
     }
@@ -1471,6 +1474,11 @@ impl ReachMaterial {
     }
 
     /// The level's camera-attached sky instances ([`SkyFollow`]).
+    /// The level's turning devices (by object index).
+    pub(in crate::app::model_preview) fn set_device_animations(&self, devices: crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations) {
+        *self.devices.lock().unwrap_or_else(PoisonError::into_inner) = Some(devices);
+    }
+
     pub(in crate::app::model_preview) fn set_sky_follow(&self, follow: Arc<SkyFollow>) {
         *self.sky_follow.lock().unwrap_or_else(PoisonError::into_inner) = Some(follow);
     }
@@ -1585,11 +1593,14 @@ impl ReachMaterial {
                 value.map(|value| (name.to_owned(), value))
             })
             .collect();
+        // A turning device's pose at the view's time; else the default.
+        let devices = self.devices.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let pose = crate::app::model_preview::next::games::halo3::device_animation::device_pose_for(devices.as_deref(), instance.map(|i| i.pick), draw.scene.constants.view.time);
         Arc::new(ReachObjectValues {
             view_projection,
             view: view_matrix,
             camera_to_world,
-            pose: Vec::new(),
+            pose,
             transform: instance.map(|instance| {
                 let follow = self.sky_follow.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 match follow.as_ref().and_then(|follow| follow.get(&draw.instance)) {

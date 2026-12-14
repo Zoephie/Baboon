@@ -1214,11 +1214,20 @@ pub struct Halo3LevelObjectState {
     pub change_colors: [[f32; 3]; 4],
     pub bound_sphere: [f32; 4],
     pub functions: Option<FunctionValues>,
+    /// A turning gear machine's pose on the scene clock
+    /// (`device_animation`); none draws the default pose.
+    pub animation: Option<Arc<super::device_animation::DeviceAnimation>>,
 }
 
 impl Halo3LevelObjectState {
     /// Each of `objects`' values, by object index.
     pub fn of(objects: &super::objects::Halo3LevelObjects) -> Arc<[Self]> {
+        Self::of_animated(objects, &[])
+    }
+
+    /// [`Self::of`], each object posed by its entry of `animations` (by
+    /// object index; past its end, none).
+    pub fn of_animated(objects: &super::objects::Halo3LevelObjects, animations: &[Option<Arc<super::device_animation::DeviceAnimation>>]) -> Arc<[Self]> {
         objects
             .objects
             .iter()
@@ -1238,6 +1247,7 @@ impl Halo3LevelObjectState {
                     change_colors: o.change_colors,
                     bound_sphere: [c[0], c[1], c[2], o.sphere.radius],
                     functions,
+                    animation: animations.get(index).cloned().flatten(),
                 }
             })
             .collect()
@@ -1259,7 +1269,7 @@ impl Default for Halo3LevelObjectState {
     /// White change colours, a unit sphere at the origin, no functions
     /// (what a draw with no object takes).
     fn default() -> Self {
-        Self { change_colors: [[1.0; 3]; 4], bound_sphere: [0.0, 0.0, 0.0, 1.0], functions: None }
+        Self { change_colors: [[1.0; 3]; 4], bound_sphere: [0.0, 0.0, 0.0, 1.0], functions: None, animation: None }
     }
 }
 
@@ -1947,11 +1957,13 @@ impl Halo3Material {
             .collect();
         let objects = self.objects.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let own = Halo3LevelObjectState::for_pick(objects.as_deref().unwrap_or(&[]), instance.map(|i| i.pick));
+        // A turning gear's pose at the view's time; else the default pose.
+        let pose = own.animation.as_ref().map(|a| a.rows_at(draw.scene.constants.view.time).to_vec()).unwrap_or_default();
         Arc::new(Halo3ObjectValues {
             view_projection,
             view: view_matrix,
             camera_to_world,
-            pose: Vec::new(),
+            pose,
             transform: instance.map(|instance| instance.transform),
             change_colors: own.change_colors,
             globals,

@@ -876,6 +876,10 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
             }
         }
     };
+    // Devices at their position (built into their meshes), and the gear
+    // machines turning on the clock (`halo3::device_animation`).
+    let device_animations: crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations =
+        crate::app::model_preview::next::games::halo3::device_animation::halo3_device_poses(&tag_source, &mut provider, &mut objects, &mut notes).into();
     // The scenario's chocolate mountain (each object's type's adjustment).
     let mountain = {
         let mut warnings = Vec::new();
@@ -1146,6 +1150,11 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         let table: Arc<[ReachObjectLighting]> = Arc::from(lights.as_slice());
         builder.finish(&table, Some(&cubemaps));
         object_materials.extend(builder.materials());
+        if device_animations.iter().any(Option::is_some) {
+            for material in &object_materials {
+                material.set_device_animations(Arc::clone(&device_animations));
+            }
+        }
         dynamic_materials.extend(builder.material_ids().into_iter().filter(|(_, m)| m.reads_dynamic_cubemaps()).map(|(id, _)| id.0));
         notes.extend(builder.notes.iter().cloned());
         let instance_lights = Arc::new(crate::app::model_preview::next::games::reach::materials::InstanceLights {

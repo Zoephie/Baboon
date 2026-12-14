@@ -325,6 +325,13 @@ impl<'a> H4ObjectMeshes<'a> {
         }
     }
 
+    /// Every material built poses the level's turning devices per draw.
+    pub fn set_device_animations(&self, devices: &crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations) {
+        for (_, _, material) in self.materials.values().flatten() {
+            material.set_device_animations(Arc::clone(devices));
+        }
+    }
+
     /// Every material built moves the camera-attached sky instances of
     /// `follow` with the camera.
     pub fn set_sky_follow(&self, follow: &Arc<crate::app::model_preview::next::games::reach::materials::SkyFollow>) {

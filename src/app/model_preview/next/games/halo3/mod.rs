@@ -6,6 +6,7 @@ pub mod chocolate_mountain;
 pub mod cubemaps;
 pub mod decals;
 pub mod decorators;
+pub mod device_animation;
 pub mod effects;
 pub mod exposure;
 pub mod flares;

@@ -573,6 +573,9 @@ pub struct H4Material {
     /// Sky instances that follow the camera (Reach's rule, Halo 4's
     /// `adjust_sky_object_position` the same: the 360's 0x82b76ea0).
     sky_follow: Mutex<Option<Arc<crate::app::model_preview::next::games::reach::materials::SkyFollow>>>,
+    /// The level's turning devices, whose draws take their pose per draw
+    /// (`halo3::device_animation`).
+    devices: Mutex<Option<crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations>>,
     entries: Vec<(EntryName, String)>,
     /// Drawn through `RenderHolograms` ([`Self::hologram`]): it casts no
     /// self shadow (`H4Game::split` takes holograms out before the shadow).
@@ -694,7 +697,7 @@ impl H4Material {
                 }
             }
         }
-        Ok(Self { gen3, passes, stages, object: Mutex::new(None), level: Mutex::new(None), node_maps: Mutex::new(None), sky_follow: Mutex::new(None), entries, hologram: false, bound: GenerationMemo::default() })
+        Ok(Self { gen3, passes, stages, object: Mutex::new(None), level: Mutex::new(None), node_maps: Mutex::new(None), sky_follow: Mutex::new(None), devices: Mutex::new(None), entries, hologram: false, bound: GenerationMemo::default() })
     }
 
     /// The object view's hologram (S4-H4): `shader`'s
@@ -868,14 +871,19 @@ impl H4Material {
     }
 
     /// The level's camera-attached sky instances.
+    /// The level's turning devices (by object index).
+    pub fn set_device_animations(&self, devices: crate::app::model_preview::next::games::halo3::device_animation::DeviceAnimations) {
+        *self.devices.lock().unwrap_or_else(PoisonError::into_inner) = Some(devices);
+    }
+
     pub fn set_sky_follow(&self, follow: Arc<crate::app::model_preview::next::games::reach::materials::SkyFollow>) {
         *self.sky_follow.lock().unwrap_or_else(PoisonError::into_inner) = Some(follow);
     }
 
     /// What one draw reads: the object view's values if set, else the
     /// level's from the draw's view and instance (the placed object's change
-    /// colours, [`H4LevelGlobals::object_change_colors`]; no functions and the
-    /// bind pose: a level object's own are not yet carried).
+    /// colours, [`H4LevelGlobals::object_change_colors`]; no functions; a turning
+    /// device's pose, else the default pose).
     /// The level's globals are looked up for `names` alone, the members the
     /// caller reads (FRAME-PERF: every pass's names were looked up and
     /// sorted per draw, twice, for the one block read).
@@ -924,10 +932,13 @@ impl H4Material {
             globals.insert(ATMOSPHERE_ON.to_owned(), Gen3Value::Integer(i32::from(fogged)));
         }
         let (change_colors, change_color_count) = level.as_ref().and_then(|level| level.object_change_colors(instance)).unwrap_or(([[1.0; 3]; 4], 0));
+        // A turning device's pose at the view's time; else the default.
+        let devices = self.devices.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let pose = crate::app::model_preview::next::games::halo3::device_animation::device_pose_for(devices.as_deref(), instance.map(|i| i.pick), draw.scene.constants.view.time);
         Arc::new(H4ObjectValues {
             view_projection,
             camera_to_world,
-            pose: Vec::new(),
+            pose,
             transform: instance.map(|instance| {
                 let follow = self.sky_follow.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 match follow.as_ref().and_then(|follow| follow.get(&draw.instance)) {
