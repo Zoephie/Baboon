@@ -653,36 +653,49 @@ impl Baboon {
             if self.windows.any_shows(kit_id) {
                 continue;
             }
-            let tree = &mut self.windows.active_mut().kit_tree;
-            let target = tree.tiles.iter().find_map(|(id, tile)|
-                matches!(tile, egui_tiles::Tile::Pane(kit) if *kit == active_kit).then_some(*id))
-                .or_else(|| tree.active_tiles().into_iter().find(|id|
-                    matches!(tree.tiles.get(*id), Some(egui_tiles::Tile::Pane(_)))));
-            let tile_id = tree.tiles.insert_pane(kit_id);
-            match target {
-                Some(target) => {
-                    let parent = tree.tiles.parent_of(target);
-                    if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs))) =
-                        parent.and_then(|id| tree.tiles.get_mut(id))
-                    {
-                        tabs.children.push(tile_id);
-                    } else {
-                        // Wrap a bare pane in place, preserving its split slot.
-                        let tabs = tree.tiles.insert_tab_tile(vec![target, tile_id]);
-                        if let Some(egui_tiles::Tile::Container(container)) =
-                            parent.and_then(|id| tree.tiles.get_mut(id))
-                        {
-                            let _ = container.replace_child(target, tabs);
-                        } else {
-                            tree.root = Some(tabs);
-                        }
-                    }
-                }
-                None => tree.root = Some(tile_id),
-            }
-            tree.make_active(|id, _| id == tile_id);
+            lay_out_kit(&mut self.windows.active_mut().kit_tree, kit_id, Some(active_kit));
         }
     }
+}
+
+/// Lay `kit` out in a window's kit layout, in front: as another tab beside
+/// `beside` when the window shows it, else beside the kit in front, else as
+/// the whole layout. A kit already laid out is only brought to the front.
+pub(in crate::app) fn lay_out_kit(tree: &mut egui_tiles::Tree<KitId>, kit: KitId, beside: Option<KitId>) {
+    let laid_out = tree.tiles.iter().find_map(|(id, tile)|
+        matches!(tile, egui_tiles::Tile::Pane(open) if *open == kit).then_some(*id));
+    if let Some(tile_id) = laid_out {
+        tree.make_active(|id, _| id == tile_id);
+        return;
+    }
+    let target = beside
+        .and_then(|beside| tree.tiles.iter().find_map(|(id, tile)|
+            matches!(tile, egui_tiles::Tile::Pane(open) if *open == beside).then_some(*id)))
+        .or_else(|| tree.active_tiles().into_iter().find(|id|
+            matches!(tree.tiles.get(*id), Some(egui_tiles::Tile::Pane(_)))));
+    let tile_id = tree.tiles.insert_pane(kit);
+    match target {
+        Some(target) => {
+            let parent = tree.tiles.parent_of(target);
+            if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs))) =
+                parent.and_then(|id| tree.tiles.get_mut(id))
+            {
+                tabs.children.push(tile_id);
+            } else {
+                // Wrap a bare pane in place, preserving its split slot.
+                let tabs = tree.tiles.insert_tab_tile(vec![target, tile_id]);
+                if let Some(egui_tiles::Tile::Container(container)) =
+                    parent.and_then(|id| tree.tiles.get_mut(id))
+                {
+                    let _ = container.replace_child(target, tabs);
+                } else {
+                    tree.root = Some(tabs);
+                }
+            }
+        }
+        None => tree.root = Some(tile_id),
+    }
+    tree.make_active(|id, _| id == tile_id);
 }
 
 #[cfg(test)]

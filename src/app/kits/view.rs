@@ -593,6 +593,24 @@ impl<'a> KitMut<'a> {
         self.sync_open_tabs();
     }
 
+    /// Move `key`'s pane to `window`'s layout of the kit, in front, keeping
+    /// its document (and any unsaved edits): taken out of the window it is in,
+    /// whose selection moves on as a close's does, and opened in `window` as
+    /// [`Self::open_tag_pane`] opens a tag there. `window` becomes the kit's
+    /// home.
+    pub(in crate::app) fn move_tag_pane(&mut self, key: &str, window: WindowId) {
+        if let Some((from, tile_id)) = self.view.tile_for_key(key)
+            && from != window
+        {
+            let tree = self.view.tag_trees.entry(from);
+            crate::app::shell::tab_selection::with_tab_neighbour_selection(tree,
+                |tree| { tree.remove_recursively(tile_id); });
+        }
+        self.view.tag_trees.set_home(window);
+        self.view.browser.set_home(window);
+        self.open_tag_pane(key);
+    }
+
     /// Remove `key`'s pane from the layout.
     pub(in crate::app) fn close_tag_pane(&mut self, key: &str) {
         let mut closed_from = None;

@@ -212,3 +212,166 @@ impl Baboon {
         self.activate_window(active);
     }
 }
+
+impl Baboon {
+    /// Window › New Window: a window of its own, showing a new empty
+    /// workspace (its welcome screen) to load a game into.
+    pub(in crate::app) fn open_new_window(&mut self) -> WindowId {
+        let window = self.windows.open_child();
+        let kit = self.push_empty_kit();
+        if let Some(open) = self.windows.get_mut(window) {
+            crate::app::shell::kit_tiles::lay_out_kit(&mut open.kit_tree, kit, None);
+        }
+        self.activate_window(window);
+        window
+    }
+
+    /// Move `key`'s tab of `kit` to `to`, or to a new window when `to` is
+    /// `None`. The window gets the kit laid out if it did not show it, and
+    /// comes to the front with the tab in front in it. The tag's document and
+    /// any unsaved edits go with the tab.
+    pub(in crate::app) fn move_tab_to_window(&mut self, kit: KitId, key: &str, to: Option<WindowId>) {
+        let Some(index) = self.model.kit_index(kit) else {
+            return;
+        };
+        let to = match to {
+            Some(to) if self.windows.get(to).is_some() => to,
+            Some(_) => return,
+            None => self.windows.open_child(),
+        };
+        if let Some(open) = self.windows.get_mut(to) {
+            crate::app::shell::kit_tiles::lay_out_kit(&mut open.kit_tree, kit, None);
+        }
+        crate::app::kits::KitMut::new(&mut self.model.kits[index], &mut self.views[kit]).move_tag_pane(key, to);
+        self.activate_window(to);
+        if let Some(viewport) = self.windows.get(to).map(|open| open.viewport) {
+            self.egui_ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::loose_fixture::*;
+
+    const MODEL: &str = "objects\\props\\crate.model";
+    const OTHER: &str = "objects\\props\\barrel.model";
+
+    fn kit(name: &str) -> LooseKit {
+        let kit = LooseKit::new(name, "halo3_mcc");
+        kit.write_mcc("objects\\props\\crate", "model", |_| {});
+        kit.write_mcc("objects\\props\\barrel", "model", |_| {});
+        kit
+    }
+
+    /// The window `key`'s tab is open in, if any.
+    fn window_of(app: &Baboon, key: &str) -> Option<WindowId> {
+        let kit = app.model.kits[app.model.active].id;
+        app.views[kit].tag_trees.tile_for_key(key).map(|(window, _)| window)
+    }
+
+    /// A tab moved to a new window takes its document and edits with it; the
+    /// kit shows in both windows and the tag stays open once, in the new one.
+    #[test]
+    fn a_tab_moved_to_a_new_window_keeps_its_edits_and_its_kit_shows_in_both() {
+        let kit = kit("move-tab");
+        let mut app = app();
+        kit.install(&mut app);
+        // What every frame does first: lay the installed kit out in the window.
+        app.sync_kit_tree();
+        let other = kit.open(&mut app, OTHER);
+        let model = kit.open(&mut app, MODEL);
+        edit_field(&mut app, &model, "disappear distance", "12.5");
+        let first = app.windows.active_id();
+        let kit_id = app.model.kits[app.model.active].id;
+
+        app.move_tab_to_window(kit_id, &model, None);
+
+        assert_eq!(app.windows.len(), 2);
+        let second = app.windows.active_id();
+        assert_ne!(second, first, "the new window is the active one");
+        assert_eq!(window_of(&app, &model), Some(second));
+        assert_eq!(window_of(&app, &other), Some(first));
+        assert!(app.windows.get(first).unwrap().shows(kit_id) && app.windows.get(second).unwrap().shows(kit_id));
+        let kit_state = &app.model.kits[app.model.active];
+        assert_eq!(kit_state.open_tabs.iter().filter(|key| **key == model).count(), 1, "open once");
+        assert!(kit_state.parsed_tags[&model].dirty.is_set(), "the edit moved with the tab");
+        assert_eq!(kit_state.selected_key.as_deref(), Some(model.as_str()));
+    }
+
+    /// Opening a tag that is open in another window focuses it there rather
+    /// than opening it again.
+    #[test]
+    fn opening_a_tag_open_in_another_window_focuses_it_there() {
+        let kit = kit("open-elsewhere");
+        let mut app = app();
+        kit.install(&mut app);
+        // What every frame does first: lay the installed kit out in the window.
+        app.sync_kit_tree();
+        let model = kit.open(&mut app, MODEL);
+        let kit_id = app.model.kits[app.model.active].id;
+        app.move_tab_to_window(kit_id, &model, None);
+        let second = app.windows.active_id();
+        app.activate_window(app.windows.ids()[0]);
+
+        app.kit_and_view(app.model.active).open_tag_pane(&model);
+
+        assert_eq!(window_of(&app, &model), Some(second));
+        assert_eq!(app.model.kits[app.model.active].open_tabs.iter().filter(|key| **key == model).count(), 1);
+    }
+
+    /// Closing a window closes its tabs; a kit another window still shows
+    /// stays open there, and its other tabs with it.
+    #[test]
+    fn closing_a_window_closes_its_tabs_and_keeps_a_kit_another_window_shows() {
+        let kit = kit("close-window");
+        let mut app = app();
+        kit.install(&mut app);
+        // What every frame does first: lay the installed kit out in the window.
+        app.sync_kit_tree();
+        let other = kit.open(&mut app, OTHER);
+        let model = kit.open(&mut app, MODEL);
+        let kit_id = app.model.kits[app.model.active].id;
+        app.move_tab_to_window(kit_id, &model, None);
+        let second = app.windows.active_id();
+
+        app.close_window_now(second);
+
+        assert_eq!(app.windows.len(), 1);
+        let index = app.model.kit_index(kit_id).expect("the kit stays open in the first window");
+        let open = &app.model.kits[index].open_tabs;
+        assert!(!open.contains(&model), "the closed window's tab closed");
+        assert!(open.contains(&other), "the first window's tab stays");
+        assert!(app.views[kit_id].tag_trees.get(second).is_none());
+    }
+
+    /// New Window shows a new empty workspace; closing the window closes it,
+    /// as no other window shows it.
+    #[test]
+    fn a_new_windows_workspace_closes_with_it() {
+        let mut app = app();
+        let kits_before = app.model.kits.len();
+
+        let window = app.open_new_window();
+
+        assert_eq!(app.windows.len(), 2);
+        assert_eq!(app.model.kits.len(), kits_before + 1);
+        let new_kit = app.model.kits[app.model.active].id;
+        assert!(app.windows.get(window).unwrap().shows(new_kit));
+
+        app.close_window_now(window);
+
+        assert_eq!(app.windows.len(), 1);
+        assert!(app.model.kit_index(new_kit).is_none(), "its workspace closed with it");
+    }
+
+    /// The last window never closes this way: quitting is the app's.
+    #[test]
+    fn the_last_window_is_not_closed_as_a_window() {
+        let mut app = app();
+        let only = app.windows.active_id();
+        app.close_window_now(only);
+        assert_eq!(app.windows.len(), 1);
+    }
+}

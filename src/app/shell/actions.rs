@@ -20,6 +20,8 @@ pub(in crate::app) type AppShortcutKey = (egui::Modifiers, egui::Key, fn() -> Ap
 /// a plain Ctrl+Z pattern — so Ctrl+Shift+Z has to come first; checked the
 /// other way round it was an undo.
 pub(in crate::app) const SHORTCUTS: &[AppShortcutKey] = &[
+    // Before Cmd+N, which egui would otherwise match with Shift held.
+    (egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT), egui::Key::N, || AppAction::NewWindow),
     (egui::Modifiers::COMMAND, egui::Key::N, || AppAction::NewTag),
     // macOS's standard app menu claims Cmd+H (Hide) before the window sees
     // the key, so Replace there is also Cmd+Option+F, the usual Mac binding.
@@ -106,6 +108,10 @@ fn is_text_undo_key(modifiers: egui::Modifiers, key: egui::Key) -> bool {
 pub(in crate::app) enum AppAction {
     /// Make `kit`'s workspace the active one, for the actions sent after it.
     FocusKit(KitId),
+    /// Window › New Window.
+    NewWindow,
+    /// Move the tab at `key` in `kit` to the window `to`, or a new one.
+    MoveTabToWindow { kit: KitId, key: String, to: Option<WindowId> },
     ShowHome { group: egui_tiles::TileId },
     /// Run a file action on the next frame, once any edit that was focused
     /// when the menu took focus has been committed.
@@ -227,6 +233,10 @@ impl Baboon {
                 ctx.request_repaint();
             }
             AppAction::Defer(action) => self.defer_file_action(action, ctx),
+            AppAction::NewWindow => {
+                self.open_new_window();
+            }
+            AppAction::MoveTabToWindow { kit, key, to } => self.move_tab_to_window(kit, &key, to),
             AppAction::NewTag => {
                 // An open New Tag window is kept, with what was typed in it
                 // and the kit it was opened for, rather than replaced.

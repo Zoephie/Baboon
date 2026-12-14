@@ -384,7 +384,7 @@ impl Baboon {
     /// Add an empty kit carrying a fresh id and the application defaults,
     /// with the view a new workspace opens in. Every kit is made here so no
     /// path can miss the seeding and open in the wrong view.
-    fn push_empty_kit(&mut self) -> KitId {
+    pub(in crate::app) fn push_empty_kit(&mut self) -> KitId {
         let id = self.next_kit_id();
         self.model.kits.push(Kit::empty(id, TagNameIndex::clone(&self.model.default_names)));
         self.views.insert(

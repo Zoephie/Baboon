@@ -167,6 +167,9 @@ pub(in crate::app) fn draw_menu_bar(cx: &Ctx, ui: &mut egui::Ui, menu: &MenuStat
                 aligned_menu_button(ui, "View", |ui| {
                     draw_view_menu(cx, ui, view, !menu.home && !menu.chimp_surface);
                 });
+                aligned_menu_button(ui, "Window", |ui| {
+                    draw_window_menu(cx, ui);
+                });
                 aligned_menu_button(ui, "Help", |ui| {
                     draw_help_menu(cx, ui, menu);
                 });
@@ -178,6 +181,19 @@ pub(in crate::app) fn draw_menu_bar(cx: &Ctx, ui: &mut egui::Ui, menu: &MenuStat
         });
     ui.painter().hline(bar.response.rect.x_range(), bar.response.rect.bottom() - 0.5,
         Stroke::new(1.0, chrome_edge()));
+}
+
+/// The Window menu: opening another window.
+fn draw_window_menu(cx: &Ctx, ui: &mut Ui) {
+    style_list_menu(ui);
+    if shortcut_menu_button(
+        ui, "New Window", None, egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT), egui::Key::N, true,
+    )
+        .clicked()
+    {
+        close_menu(ui);
+        cx.send(AppAction::NewWindow);
+    }
 }
 
 /// The File menu: loading sources, saving tags and projects, and closing.

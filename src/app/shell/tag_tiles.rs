@@ -114,6 +114,20 @@ impl TagPaneBehavior<'_, '_, '_> {
             ));
             close_menu(ui);
         }
+        ui.separator();
+        if crate::app::browser::context_menu_button(ui, "Move to New Window").clicked() {
+            self.cx.send(AppAction::MoveTabToWindow { kit: self.kit, key: key.to_owned(), to: None });
+            close_menu(ui);
+        }
+        for (number, window) in self.inputs.windows.iter().enumerate() {
+            if *window == self.inputs.window {
+                continue;
+            }
+            if crate::app::browser::context_menu_button(ui, &format!("Move to Window {}", number + 1)).clicked() {
+                self.cx.send(AppAction::MoveTabToWindow { kit: self.kit, key: key.to_owned(), to: Some(*window) });
+                close_menu(ui);
+            }
+        }
     }
 }
 
@@ -734,6 +748,8 @@ pub(in crate::app) struct TileInputs {
     tags: HashMap<(KitId, String), TagPaneCaches>,
     /// The window these tiles draw in: each kit draws its tag layout there.
     pub(in crate::app) window: WindowId,
+    /// Every open window, in opening order, for the tab menu's Move to Window.
+    pub(in crate::app) windows: Vec<WindowId>,
 }
 
 impl Baboon {
@@ -746,7 +762,7 @@ impl Baboon {
     /// frame draws this frame, and each of these is cached, so what is already
     /// current costs a lookup.
     pub(in crate::app) fn prepare_tiles(&mut self, ctx: &egui::Context, window: WindowId) -> TileInputs {
-        let mut inputs = TileInputs { tags: HashMap::new(), window };
+        let mut inputs = TileInputs { tags: HashMap::new(), window, windows: self.windows.ids() };
         for kit_index in 0..self.model.kits.len() {
             let kit = &self.model.kits[kit_index];
             let kit_id = kit.id;
