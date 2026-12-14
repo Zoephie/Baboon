@@ -543,3 +543,41 @@ fn switching_and_closing_tabs_preserve_browser_place_unless_explicitly_revealed(
     h.idle(4);
     assert_eq!(count(&h), 2, "explicit reveal still opens the requested folder");
 }
+
+/// A tag tab dragged out of its window and released where no window is
+/// opens in a window of its own; the kit stays in both.
+#[test]
+fn a_tab_dragged_out_of_the_window_opens_in_a_new_one() {
+    let (mut h, keys) = three_tabs();
+    let kit = h.app.model.kits[h.app.model.active].id;
+    let first = h.app.windows.active_id();
+    let key = &keys[2];
+    let tree_id = h.app.views[kit].tag_trees.home_tree().unwrap().id();
+    let tab = h.ctx.read_response(h.tag_tile(kit, key).egui_id(tree_id)).expect("the tab is drawn").rect;
+
+    // Well past the window's bottom edge: the OS keeps reporting the pointer
+    // to the window the press began in.
+    h.drag(tab.center(), egui::vec2(0.0, 2_000.0));
+
+    assert_eq!(h.app.windows.len(), 2, "the drop opened a window");
+    let second = h.app.windows.active_id();
+    assert_ne!(second, first);
+    let (window, _) = h.app.views[kit].tag_trees.tile_for_key(key).expect("still open");
+    assert_eq!(window, second, "the tab moved to the new window");
+    assert!(h.app.windows.get(first).unwrap().shows(kit) && h.app.windows.get(second).unwrap().shows(kit));
+    assert!(h.app.model.kits[h.app.model.active].open_tabs.contains(&keys[0]), "the others stay");
+}
+
+/// A tab dragged and dropped inside its window is egui_tiles' own move: no
+/// window opens.
+#[test]
+fn a_tab_dragged_within_its_window_stays_there() {
+    let (mut h, keys) = three_tabs();
+    let kit = h.app.model.kits[h.app.model.active].id;
+    let tree_id = h.app.views[kit].tag_trees.home_tree().unwrap().id();
+    let tab = h.ctx.read_response(h.tag_tile(kit, &keys[2]).egui_id(tree_id)).expect("the tab is drawn").rect;
+
+    h.drag(tab.center(), egui::vec2(-60.0, 0.0));
+
+    assert_eq!(h.app.windows.len(), 1);
+}

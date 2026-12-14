@@ -59,10 +59,13 @@ impl Baboon {
             if viewport == egui::ViewportId::ROOT {
                 continue;
             }
-            let builder = egui::ViewportBuilder::default()
+            let mut builder = egui::ViewportBuilder::default()
                 .with_title(self.window_title(window))
                 .with_inner_size(crate::app::shell::window_state::DEFAULT_INNER_SIZE)
                 .with_min_inner_size(crate::app::shell::window_state::MIN_INNER_SIZE);
+            if let Some(at) = self.windows.get(window).and_then(|open| open.open_at) {
+                builder = builder.with_position(at);
+            }
             ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
                 self.draw_window(ui, window);
             });
@@ -354,6 +357,10 @@ impl Baboon {
     /// terminal and kits. The active window also draws the app's dialogs.
     pub(in crate::app) fn draw_window(&mut self, ui: &mut egui::Ui, window: WindowId) {
         let ctx = &ui.ctx().clone();
+        let screen_rect = ctx.input(|input| input.viewport().inner_rect);
+        if let Some(open) = self.windows.get_mut(window) {
+            open.screen_rect = screen_rect;
+        }
         let focused = ctx.input(|input| input.viewport().focused) == Some(true);
         let pressed = ctx.input(|input| input.pointer.any_pressed());
         if (focused || pressed) && self.windows.active_id() != window {

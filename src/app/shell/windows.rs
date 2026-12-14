@@ -19,6 +19,11 @@ pub(in crate::app) struct AppWindow {
     pub(in crate::app) viewport: egui::ViewportId,
     /// The title last given to the OS window, so it is sent only on change.
     pub(in crate::app) title: String,
+    /// Where the window's content is on screen, in points, as of its last
+    /// frame: what a tab dropped from another window is tested against.
+    pub(in crate::app) screen_rect: Option<egui::Rect>,
+    /// Where a new window opens: under the cursor a tab was dropped at.
+    pub(in crate::app) open_at: Option<egui::Pos2>,
     /// Layout of the kits this window shows: which workspaces are visible and
     /// how they are split. References kits by [`KitId`]; `Model::kits` is the
     /// content store, so repairing the tree never creates or destroys a kit.
@@ -74,6 +79,8 @@ impl Windows {
             id,
             viewport,
             title: String::new(),
+            screen_rect: None,
+            open_at: None,
             kit_tree: egui_tiles::Tree::empty(egui::Id::unique(("kit_tree", id.0))),
         });
         id
@@ -130,6 +137,15 @@ impl Windows {
             return Some(self.active_id());
         }
         self.list.iter().find(|window| window.shows(kit)).map(|window| window.id)
+    }
+
+    /// The window whose content is under `point` on screen, if any but
+    /// `except`'s.
+    pub(in crate::app) fn at_screen_point(&self, point: egui::Pos2, except: WindowId) -> Option<WindowId> {
+        self.list.iter()
+            .filter(|window| window.id != except)
+            .find(|window| window.screen_rect.is_some_and(|rect| rect.contains(point)))
+            .map(|window| window.id)
     }
 
     /// Every open window's id, in opening order.
@@ -298,6 +314,22 @@ impl Baboon {
         }
         self.activate_window(window);
         window
+    }
+
+    /// A tab dragged out of `from` and released at `at` on screen: it moves
+    /// to the window there, or to a new window opened at that point.
+    pub(in crate::app) fn drop_tab_outside(&mut self, kit: KitId, key: &str, from: WindowId, at: Option<egui::Pos2>) {
+        let target = at.and_then(|point| self.windows.at_screen_point(point, from));
+        if target.is_none() {
+            let window = self.windows.open_child();
+            if let Some(open) = self.windows.get_mut(window) {
+                // Its title bar under the cursor rather than its content.
+                open.open_at = at.map(|point| point - egui::vec2(60.0, 12.0));
+            }
+            self.move_tab_to_window(kit, key, Some(window));
+            return;
+        }
+        self.move_tab_to_window(kit, key, target);
     }
 
     /// Move `key`'s tab of `kit` to `to`, or to a new window when `to` is
@@ -554,6 +586,33 @@ mod tests {
         assert_eq!(app.window_title(second), format!("Baboon — {kit_label} — {}", label(&app, &model)));
         assert_eq!(app.window_title(first), format!("Baboon — {kit_label} — {}", label(&app, &other)),
             "the kit's current tab is in the other window, so this one names its own");
+    }
+
+    /// A tab dragged out of its window and dropped on another moves there;
+    /// dropped where no window is, it opens a new window at the cursor.
+    #[test]
+    fn a_tab_dropped_outside_its_window_goes_to_the_window_under_it_or_a_new_one() {
+        let kit = kit("drop-outside");
+        let mut app = app();
+        kit.install(&mut app);
+        app.sync_kit_tree();
+        let other = kit.open(&mut app, OTHER);
+        let model = kit.open(&mut app, MODEL);
+        let kit_id = app.model.kits[app.model.active].id;
+        app.move_tab_to_window(kit_id, &other, None);
+        let first = app.windows.ids()[0];
+        let second = app.windows.ids()[1];
+        app.windows.get_mut(first).unwrap().screen_rect = Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0)));
+        app.windows.get_mut(second).unwrap().screen_rect = Some(egui::Rect::from_min_size(egui::pos2(900.0, 0.0), egui::vec2(800.0, 600.0)));
+
+        app.drop_tab_outside(kit_id, &model, first, Some(egui::pos2(1000.0, 300.0)));
+        assert_eq!(window_of(&app, &model), Some(second), "dropped on the second window");
+
+        app.drop_tab_outside(kit_id, &model, second, Some(egui::pos2(400.0, 900.0)));
+        assert_eq!(app.windows.len(), 3, "dropped where no window is");
+        let third = app.windows.active_id();
+        assert_eq!(window_of(&app, &model), Some(third));
+        assert!(app.windows.get(third).unwrap().open_at.is_some(), "the new window opens at the cursor");
     }
 
     /// The last window never closes this way: quitting is the app's.

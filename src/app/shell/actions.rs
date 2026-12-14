@@ -112,6 +112,9 @@ pub(in crate::app) enum AppAction {
     NewWindow,
     /// Move the tab at `key` in `kit` to the window `to`, or a new one.
     MoveTabToWindow { kit: KitId, key: String, to: Option<WindowId> },
+    /// The tab at `key` in `kit` was dragged out of window `from` and released
+    /// at `at` on screen (in points), outside it.
+    DropTabOutside { kit: KitId, key: String, from: WindowId, at: Option<egui::Pos2> },
     ShowHome { group: egui_tiles::TileId },
     /// Run a file action on the next frame, once any edit that was focused
     /// when the menu took focus has been committed.
@@ -237,6 +240,7 @@ impl Baboon {
                 self.open_new_window();
             }
             AppAction::MoveTabToWindow { kit, key, to } => self.move_tab_to_window(kit, &key, to),
+            AppAction::DropTabOutside { kit, key, from, at } => self.drop_tab_outside(kit, &key, from, at),
             AppAction::NewTag => {
                 // An open New Tag window is kept, with what was typed in it
                 // and the kit it was opened for, rather than replaced.

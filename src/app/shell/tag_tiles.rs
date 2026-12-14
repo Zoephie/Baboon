@@ -812,6 +812,32 @@ impl Baboon {
     }
 }
 
+/// A tab of `tree` dragged out of this window and released there: send it to
+/// the window under the pointer, or to a new one. A drop inside the window is
+/// egui_tiles' own. The pointer is still reported outside the window while a
+/// button is held (the OS keeps it with the window the press began in), so its
+/// position there, added to where this window is on screen, is the drop point.
+fn note_tab_dropped_outside(ctx: &egui::Context, cx: &Ctx, tree: &egui_tiles::Tree<String>, kit: KitId, window: WindowId) {
+    let Some(dragged) = tree.dragged_id(ctx) else {
+        return;
+    };
+    let Some(egui_tiles::Tile::Pane(key)) = tree.tiles.get(dragged) else {
+        return;
+    };
+    let (released, pointer, inner) = ctx.input(|input| {
+        (input.pointer.any_released(), input.pointer.latest_pos(), input.viewport().inner_rect)
+    });
+    if !released {
+        return;
+    }
+    let outside = pointer.is_none_or(|pos| !ctx.content_rect().contains(pos));
+    if !outside {
+        return;
+    }
+    let at = pointer.zip(inner).map(|(pos, inner)| inner.min + pos.to_vec2());
+    cx.send(AppAction::DropTabOutside { kit, key: key.clone(), from: window, at });
+}
+
 /// Draw one kit's open tags as a tiled layout.
 pub(in crate::app) fn draw_tag_tiles(
     ui: &mut Ui,
@@ -836,6 +862,7 @@ pub(in crate::app) fn draw_tag_tiles(
     // the tree lives in.
     let placeholder = egui_tiles::Tree::empty(tag_tree_id(kit, window));
     let mut tree = std::mem::replace(parts.views[kit].tag_trees.entry(window), placeholder);
+    note_tab_dropped_outside(ui.ctx(), cx, &tree, kit, window);
     let tab_labels = tab_labels_for_open_panes(&cx.model.kits[kit_index], &parts.views[kit], &tree);
     let mut behavior = TagPaneBehavior {
         cx,
