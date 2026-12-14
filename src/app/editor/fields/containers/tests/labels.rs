@@ -44,12 +44,17 @@ fn block_labels_come_from_the_games_editor() {
 #[test]
 fn joke_named_structs_show_their_fields_without_a_header() {
     let definitions = crate::core::bundled::locate_definitions_root();
-    for (game, rel) in [
-        ("halo2_mcc", "objects/characters/covenant/brute/brute.biped"),
-        ("halo3_mcc", "objects/characters/masterchief/masterchief.biped"),
+    // Halo 2 kits differ in where they keep the brute: `objects/characters/brute` in some,
+    // under `covenant` in others.
+    for (game, rels) in [
+        ("halo2_mcc", &["objects/characters/brute/brute.biped", "objects/characters/covenant/brute/brute.biped"][..]),
+        ("halo3_mcc", &["objects/characters/masterchief/masterchief.biped"][..]),
     ] {
-        let path = std::path::PathBuf::from(crate::core::test_kits::tag_path(game, rel));
-        if !path.exists() { crate::core::test_kits::skip_missing_kit_file(game, &path); continue; }
+        let mut paths = rels.iter().map(|rel| std::path::PathBuf::from(crate::core::test_kits::tag_path(game, rel)));
+        let Some(path) = paths.clone().find(|path| path.exists()) else {
+            crate::core::test_kits::skip_missing_kit_file(game, &paths.next_back().unwrap());
+            continue;
+        };
         let group = u32::from_be_bytes(*b"bipd");
         let tag = crate::core::source::read_tag_at_path(&path, GameId::from_id(game), Some(&definitions), group).unwrap();
         let mut sinks = crate::app::editor::state::EditSinks::default();
