@@ -201,14 +201,14 @@ const VISIBLE_ID: &str = "string row clipboard visible";
 /// user likes, and polling the OS clipboard on a timer with no list visible
 /// kept the whole app from ever going idle.
 pub(in crate::app) fn mark_visible(ctx: &egui::Context) {
-    let pass = crate::app::ui_kit::frame_pass(&ctx);
+    let pass = crate::app::ui_kit::frame_pass(ctx);
     ctx.data_mut(|data| data.insert_temp(egui::Id::unique(VISIBLE_ID), pass));
 }
 
 /// Whether a string list was drawn this pass or the one before. The check runs
 /// before the panes draw, so the previous pass is the one that says.
 fn list_visible(ctx: &egui::Context) -> bool {
-    let pass = crate::app::ui_kit::frame_pass(&ctx);
+    let pass = crate::app::ui_kit::frame_pass(ctx);
     ctx.data(|data| data.get_temp::<u64>(egui::Id::unique(VISIBLE_ID)))
         .is_some_and(|drawn| drawn + 1 >= pass)
 }

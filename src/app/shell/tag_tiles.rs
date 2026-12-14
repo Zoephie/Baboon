@@ -706,28 +706,33 @@ fn tab_labels_for_open_panes(
         if labels.contains_key(key) {
             continue;
         }
-        let kind = PaneKind::of(key);
-        if let Some(title) = kind.tool_title() {
-            // No group, so no icon: `group_tag_for_key` reads this map, and
-            // the bitmap group's icon would claim this is a bitmap tag.
-            labels.insert(key.clone(), (title.to_owned(), None));
-            continue;
-        }
-        if kind == PaneKind::Folder {
-            let label = view
-                .browser
-                .folder_browsers
-                .get(key)
-                .map(|folder| folder.label.clone())
-                .unwrap_or_else(|| "Folder".to_owned());
-            labels.insert(key.clone(), (label, None));
-            continue;
-        }
-        if let Some(entry) = kit.entry_for_key(key) {
-            labels.insert(key.clone(), (tag_tab_label(entry), Some(entry.group_tag)));
+        if let Some(label) = pane_label(kit, view, key) {
+            labels.insert(key.clone(), label);
         }
     }
     labels
+}
+
+/// What a pane's tab says, and the group of the tag it shows: a tool's
+/// title, a folder's name, or a tag's name. `None` for a tag whose entry is
+/// gone.
+pub(in crate::app) fn pane_label(kit: &Kit, view: &KitView, key: &str) -> Option<(String, Option<u32>)> {
+    let kind = PaneKind::of(key);
+    if let Some(title) = kind.tool_title() {
+        // No group, so no icon: `group_tag_for_key` reads this map, and
+        // the bitmap group's icon would claim this is a bitmap tag.
+        return Some((title.to_owned(), None));
+    }
+    if kind == PaneKind::Folder {
+        let label = view
+            .browser
+            .folder_browsers
+            .get(key)
+            .map(|folder| folder.label.clone())
+            .unwrap_or_else(|| "Folder".to_owned());
+        return Some((label, None));
+    }
+    kit.entry_for_key(key).map(|entry| (tag_tab_label(entry), Some(entry.group_tag)))
 }
 
 /// The entry a tag pane shows: from the kit's source, one of its favorites

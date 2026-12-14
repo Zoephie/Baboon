@@ -74,7 +74,7 @@ impl Baboon {
     pub(in crate::app) fn menu_state(&mut self, ctx: &egui::Context) -> MenuState {
         let open = ctx
             .data(|data| data.get_temp::<u64>(editing_kits_menu_drawn()))
-            .is_some_and(|drawn| drawn.saturating_add(1) >= crate::app::ui_kit::frame_pass(&ctx));
+            .is_some_and(|drawn| drawn.saturating_add(1) >= crate::app::ui_kit::frame_pass(ctx));
         let editing_kits = open.then(|| self.editing_kit_rows(ctx));
         MenuState {
             home: self.shell.home_open,

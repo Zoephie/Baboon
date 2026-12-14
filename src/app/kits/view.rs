@@ -256,6 +256,11 @@ impl KitView {
         self.first_shown_pane(window)
     }
 
+    /// The pane in front in `window`: the first tab on screen there.
+    pub(in crate::app) fn front_pane(&self, window: WindowId) -> Option<String> {
+        self.tag_trees.get(window).and_then(|tree| tree.root()).and_then(|root| self.front_of(window, root))
+    }
+
     /// The current pane when there is no better place for it: the first tab
     /// on screen in `window`, or else in any window.
     fn first_shown_pane(&self, window: WindowId) -> Option<String> {

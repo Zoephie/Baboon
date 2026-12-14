@@ -17,6 +17,8 @@ pub(in crate::app) struct AppWindow {
     pub(in crate::app) id: WindowId,
     /// The egui viewport the window draws into.
     pub(in crate::app) viewport: egui::ViewportId,
+    /// The title last given to the OS window, so it is sent only on change.
+    pub(in crate::app) title: String,
     /// Layout of the kits this window shows: which workspaces are visible and
     /// how they are split. References kits by [`KitId`]; `Model::kits` is the
     /// content store, so repairing the tree never creates or destroys a kit.
@@ -24,6 +26,14 @@ pub(in crate::app) struct AppWindow {
 }
 
 impl AppWindow {
+    /// The kit in front: the one its tab bar shows, or the first of a split.
+    pub(in crate::app) fn front_kit(&self) -> Option<KitId> {
+        self.kit_tree.active_tiles().into_iter().find_map(|tile| match self.kit_tree.tiles.get(tile) {
+            Some(egui_tiles::Tile::Pane(kit)) => Some(*kit),
+            _ => None,
+        })
+    }
+
     /// The kits this window lays out, in tree order.
     pub(in crate::app) fn kits(&self) -> impl Iterator<Item = KitId> + '_ {
         self.kit_tree.tiles.iter().filter_map(|(_, tile)| match tile {
@@ -63,6 +73,7 @@ impl Windows {
         self.list.push(AppWindow {
             id,
             viewport,
+            title: String::new(),
             kit_tree: egui_tiles::Tree::empty(egui::Id::unique(("kit_tree", id.0))),
         });
         id
@@ -154,6 +165,30 @@ impl Windows {
 }
 
 impl Baboon {
+    /// What `window`'s title bar says: `Baboon — <kit> — <tab>`, for its
+    /// front kit and that kit's current tab when it is in this window, else
+    /// the tab in front here. Just `Baboon` over an empty workspace.
+    pub(in crate::app) fn window_title(&self, window: WindowId) -> String {
+        let Some(index) = self.windows.get(window).and_then(AppWindow::front_kit).and_then(|kit| self.model.kit_index(kit)) else {
+            return "Baboon".to_owned();
+        };
+        let kit = &self.model.kits[index];
+        if kit.is_empty_workspace() {
+            return "Baboon".to_owned();
+        }
+        let view = &self.views[kit.id];
+        let current = kit.current_pane.clone()
+            .filter(|key| view.tag_trees.tile_for_key(key).is_some_and(|(at, _)| at == window));
+        let tab = current.or_else(|| view.front_pane(window))
+            .and_then(|key| crate::app::shell::tag_tiles::pane_label(kit, view, &key))
+            .map(|(label, _)| label);
+        let kit_label = crate::app::kits::kit_strip_label(kit);
+        match tab {
+            Some(tab) => format!("Baboon — {kit_label} — {tab}"),
+            None => format!("Baboon — {kit_label}"),
+        }
+    }
+
     /// The user asked to close `window`, by its title bar or the root's.
     ///
     /// As closing the app does, for one window: once any edit still focused
@@ -466,6 +501,34 @@ mod tests {
         let open = &app.model.kits[app.model.kit_index(kit_id).unwrap()].open_tabs;
         assert!(!open.contains(&other), "the first window's tab closed");
         assert!(open.contains(&model), "the other window's tab stays");
+    }
+
+    /// A window's title names its front kit and its tab in front there:
+    /// the kit's current tab when it is in this window, else this window's.
+    #[test]
+    fn a_window_is_titled_by_its_kit_and_tab() {
+        let mut app = app();
+        assert_eq!(app.window_title(app.windows.active_id()), "Baboon", "an empty workspace");
+        let kit = kit("titles");
+        kit.install(&mut app);
+        app.sync_kit_tree();
+        let other = kit.open(&mut app, OTHER);
+        let model = kit.open(&mut app, MODEL);
+        let first = app.windows.active_id();
+        let kit_id = app.model.kits[app.model.active].id;
+        let kit_label = crate::app::kits::kit_strip_label(&app.model.kits[app.model.active]);
+        let label = |app: &Baboon, key: &str| {
+            let index = app.model.kit_index(kit_id).unwrap();
+            crate::app::shell::tag_tiles::pane_label(&app.model.kits[index], &app.views[kit_id], key).unwrap().0
+        };
+        assert_eq!(app.window_title(first), format!("Baboon — {kit_label} — {}", label(&app, &model)));
+
+        app.move_tab_to_window(kit_id, &model, None);
+        let second = app.windows.active_id();
+
+        assert_eq!(app.window_title(second), format!("Baboon — {kit_label} — {}", label(&app, &model)));
+        assert_eq!(app.window_title(first), format!("Baboon — {kit_label} — {}", label(&app, &other)),
+            "the kit's current tab is in the other window, so this one names its own");
     }
 
     /// The last window never closes this way: quitting is the app's.

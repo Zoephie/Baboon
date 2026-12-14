@@ -35,7 +35,17 @@ impl Baboon {
         // closes with others still open, the root stays hidden and only hosts
         // them.
         match self.windows.root_window() {
-            Some(window) => self.draw_window(ui, window),
+            Some(window) => {
+                // The root's title is set by command, and only when it changes.
+                let title = self.window_title(window);
+                if let Some(open) = self.windows.get_mut(window)
+                    && open.title != title
+                {
+                    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Title(title.clone()));
+                    open.title = title;
+                }
+                self.draw_window(ui, window);
+            }
             None => {
                 egui::CentralPanel::default().show(ui, |_ui| {});
             }
@@ -50,7 +60,7 @@ impl Baboon {
                 continue;
             }
             let builder = egui::ViewportBuilder::default()
-                .with_title("Baboon")
+                .with_title(self.window_title(window))
                 .with_inner_size(crate::app::shell::window_state::DEFAULT_INNER_SIZE)
                 .with_min_inner_size(crate::app::shell::window_state::MIN_INNER_SIZE);
             ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
@@ -68,7 +78,7 @@ impl Baboon {
         // collapsed, its pane switched to another sub-tab or block element,
         // its tab closed or hidden -- never sees its box lose focus, so it
         // commits here instead of keeping the edit to itself.
-        if self.commit_drafts(DraftFlush::NotDrawnOn(crate::app::ui_kit::frame_pass(&ctx))) {
+        if self.commit_drafts(DraftFlush::NotDrawnOn(crate::app::ui_kit::frame_pass(ctx))) {
             ctx.request_repaint();
         }
     }
@@ -396,11 +406,7 @@ impl Baboon {
         let Some(open) = self.windows.get(window) else {
             return;
         };
-        let front = open.kit_tree.active_tiles().into_iter().find_map(|tile| match open.kit_tree.tiles.get(tile) {
-            Some(egui_tiles::Tile::Pane(kit)) => Some(*kit),
-            _ => None,
-        });
-        if let Some(index) = front.and_then(|kit| self.model.kit_index(kit)) {
+        if let Some(index) = open.front_kit().and_then(|kit| self.model.kit_index(kit)) {
             self.focus_kit(index);
         }
     }

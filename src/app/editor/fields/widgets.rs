@@ -61,7 +61,7 @@ pub(in crate::app) fn lost_focus_once(response: &egui::Response) -> bool {
     }
     let ctx = &response.ctx;
     let key = response.id.with("lost_focus_once");
-    let pass = crate::app::ui_kit::frame_pass(&ctx);
+    let pass = crate::app::ui_kit::frame_pass(ctx);
     // Focused when this pass began: lost during it, so new, even right after
     // an earlier loss (Find's query box takes focus back after each Enter).
     // Otherwise it was lost during the pass before; that pass reported it

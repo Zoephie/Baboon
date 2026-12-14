@@ -92,7 +92,7 @@ pub(in crate::app) fn install(ctx: &egui::Context) {
             || input.events.iter().any(|event| matches!(event,
                 egui::Event::MouseWheel { .. } | egui::Event::Key { pressed: true, .. } | egui::Event::Text(_))));
         if cancel {
-            let pass = crate::app::ui_kit::frame_pass(&ctx);
+            let pass = crate::app::ui_kit::frame_pass(ctx);
             ctx.data_mut(|data| data.remove::<Session>(session_id()));
             ctx.data_mut(|data| data.remove::<Pending>(pending_id()));
             ctx.data_mut(|data| data.insert_temp(cancelled_id(), pass));
@@ -114,7 +114,7 @@ fn speed(distance: f32) -> f32 {
 fn update(ctx: &egui::Context) {
     // What last frame asked for has been built; only a live session asks again.
     ctx.data_mut(|data| data.remove::<Pending>(pending_id()));
-    if ctx.data(|data| data.get_temp::<u64>(cancelled_id())) == Some(crate::app::ui_kit::frame_pass(&ctx)) { return; }
+    if ctx.data(|data| data.get_temp::<u64>(cancelled_id())) == Some(crate::app::ui_kit::frame_pass(ctx)) { return; }
     let targets = ctx.data(|data| data.get_temp::<Vec<Target>>(targets_id())).unwrap_or_default();
     let mut session = ctx.data(|data| data.get_temp::<Session>(session_id()));
     let (position, time, pressed, released, focused) = ctx.input(|input| (
@@ -123,7 +123,7 @@ fn update(ctx: &egui::Context) {
         input.pointer.button_released(egui::PointerButton::Middle), input.focused,
     ));
     if session.is_none() && pressed && focused
-        && ctx.data(|data| data.get_temp::<u64>(middle_drag_id())) != Some(crate::app::ui_kit::frame_pass(&ctx))
+        && ctx.data(|data| data.get_temp::<u64>(middle_drag_id())) != Some(crate::app::ui_kit::frame_pass(ctx))
         && let Some(origin) = position
         && let Some(target) = targets.iter().filter(|target| target.hovered)
             .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))

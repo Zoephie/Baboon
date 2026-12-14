@@ -51,7 +51,7 @@ pub(super) fn mark_player_on_screen(ctx: &egui::Context) {
 /// A tag pane has drawn: whether its sound player showed, for the mini
 /// player drawn after every pane this pass.
 pub(in crate::app) fn sound_player_drawn(ctx: &egui::Context, owner: &SoundOwner) {
-    let pass = crate::app::ui_kit::frame_pass(&ctx);
+    let pass = crate::app::ui_kit::frame_pass(ctx);
     ctx.data_mut(|data| {
         if data.remove_temp::<bool>(drawn_id()).unwrap_or(false) {
             data.insert_temp(on_screen_id(owner), pass);
@@ -76,7 +76,7 @@ pub(in crate::app) fn draw_sound_mini_player(cx: &Ctx<'_>, audio: &AudioState) {
         return;
     };
     let on_screen = ctx.data(|data| data.get_temp::<u64>(on_screen_id(&owner)))
-        == Some(crate::app::ui_kit::frame_pass(&ctx));
+        == Some(crate::app::ui_kit::frame_pass(ctx));
     if !shown(&playback, on_screen) {
         return;
     }

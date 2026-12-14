@@ -11,7 +11,7 @@ fn navigation_id() -> egui::Id { egui::Id::unique("singleline_tab_navigation") }
 pub(in crate::app) fn install_text_focus(ctx: &egui::Context) {
     ctx.on_begin_pass("baboon_text_tab_focus", Arc::new(|ui| {
         let ctx = ui.ctx();
-        let pass = crate::app::ui_kit::frame_pass(&ctx);
+        let pass = crate::app::ui_kit::frame_pass(ctx);
         let focus = ctx.memory(|memory| memory.focused());
         let (tab, pointer) = ctx.input(|input| (
             input.events.iter().any(|event| matches!(event, egui::Event::Key {

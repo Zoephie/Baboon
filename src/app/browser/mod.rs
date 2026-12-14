@@ -568,11 +568,6 @@ impl KitBrowser {
         browser
     }
 
-    /// The window an action without one of its own reads and changes.
-    pub(in crate::app) fn home(&self) -> WindowId {
-        self.home
-    }
-
     /// Make `window` the home, giving it a view (a copy of the current home's)
     /// if it has none.
     pub(in crate::app) fn set_home(&mut self, window: WindowId) {

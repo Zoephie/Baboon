@@ -79,7 +79,7 @@ impl Baboon {
         // pane's drag into one undo step per frame, whichever order the two
         // arrive in.
         let window_id = pane_undo_window_id(kit, &key);
-        let pass = crate::app::ui_kit::frame_pass(&ctx);
+        let pass = crate::app::ui_kit::frame_pass(ctx);
         let mut window: PaneUndoWindow = ctx.data(|data| data.get_temp(window_id)).unwrap_or_default();
         let skip = if let Some(doc) = self.model.kits[kit_index].parsed_tags.get_mut(&key) {
             window.before_batch(&mut doc.journal, pass, ops.is_empty())

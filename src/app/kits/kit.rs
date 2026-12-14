@@ -733,9 +733,6 @@ fn active_after_removal(active: usize, removed: usize, new_len: usize) -> usize 
     shifted.min(new_len.saturating_sub(1))
 }
 
-/// egui id for a kit's tag layout tree. Distinct per kit so two trees rendered
-/// in the same frame keep separate drag state.
-
 impl Kit {
     /// Rebuild [`Kit::favorite_keys`] after `active_favorite_entries` changed.
     pub(in crate::app) fn note_favorite_entries_changed(&mut self) {

@@ -816,16 +816,12 @@ impl Model {
         }
     }
 
-    /// The documents a close would drop, which the save prompt asks about:
-    /// the tabs it closes, then the documents those held (a model's Material
-    /// Editor shaders). Closing the app or the kit drops every document,
-    /// with a tab or without one: a dirty one left out of the prompt kept
-    /// the app from quitting, as `execute_close_action` still found it.
-    pub(in crate::app) fn close_action_tag_keys(&self, action: &PendingCloseAction) -> Vec<String> {
-        self.close_action_tag_keys_in(self.active, action)
-    }
-
-    /// [`Self::close_action_tag_keys`] for the kit at `index`.
+    /// The documents a close would drop in the kit at `index`, which the save
+    /// prompt asks about: the tabs it closes, then the documents those held
+    /// (a model's Material Editor shaders). Closing the app or the kit drops
+    /// every document, with a tab or without one: a dirty one left out of the
+    /// prompt kept the app from quitting, as `execute_close_action` still
+    /// found it.
     fn close_action_tag_keys_in(&self, index: usize, action: &PendingCloseAction) -> Vec<String> {
         let kit = &self.kits[index];
         let tabless = |held: Vec<String>| held.into_iter().filter(|key| !kit.open_tabs.contains(key)).collect::<Vec<_>>();
