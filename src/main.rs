@@ -17,7 +17,7 @@ fn main() -> anyhow::Result<()> {
 /// its output already redirected, change nothing.
 #[cfg(all(windows, not(debug_assertions)))]
 fn attach_parent_console() {
-    use windows::Win32::System::Console::{
+    use ::windows::Win32::System::Console::{
         ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE,
     };
     // SAFETY: both calls only read or set this process's console state.

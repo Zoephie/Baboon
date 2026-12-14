@@ -54,8 +54,8 @@ fn report_failure(message: &str, fatal: bool) {
 
 #[cfg(all(windows, not(debug_assertions)))]
 fn show_failure(message: &str, log: &std::path::Path) {
-    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
-    use windows::core::PCWSTR;
+    use ::windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    use ::windows::core::PCWSTR;
     let wide = |text: &str| text.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
     let text = wide(&format!("{message}\n\nThis was also written to {}.", log.display()));
     let caption = wide("Baboon");
