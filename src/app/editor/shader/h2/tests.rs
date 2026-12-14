@@ -1044,6 +1044,47 @@ fn an_uninstanced_h2_template_colour_overrides_with_its_own_default() {
     assert_eq!(format!("{}, {}, {}", rgba[0], rgba[1], rgba[2]), "0.25, 0.5, 0.75");
 }
 
+/// A template bitmap the shader doesn't set (one that never had it, or whose
+/// own was removed) is still a bitmap reference in the Simplified grid:
+/// Browse and Open, as on a bitmap the shader sets, not a bare text box.
+/// Browsing or dropping one in adds the parameter, as typing a path did.
+/// Classic asks for Override Default first, as for every template value.
+#[test]
+fn an_uninstanced_h2_template_bitmap_keeps_its_browse_button() {
+    let shader = h2_classic_shader_tag();
+    let template = h2_template("", &[("bump_map", &[("type", "0"), ("flags", "0")])]);
+    assert_eq!(h2_template_row_edit_kind_for_test(&shader, &template, "bump_map"), Some("h2_create_template_value"));
+    let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+    let row = rows.into_iter().find(|row| row.label == "bump_map").expect("the template bitmap has a row");
+
+    for classic in [true, false] {
+        let ctx = egui::Context::default();
+        crate::app::Baboon::configure_context(&ctx);
+        let mut driver = crate::app::test_support::HeadlessDriver::new()
+            .with_context(ctx)
+            .with_screen(Vec2::new(900.0, 300.0))
+            .with_time_step(1.0 / 60.0);
+        let mut color_popup = None;
+        let mut draw = |ui: &mut egui::Ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                with_test_shader_grid(classic, |edit| {
+                    edit.game = Some(GameId::Halo2);
+                    draw_shader_grid_row(ui, &row, 0, &mut color_popup, &mut None, edit);
+                });
+            });
+        };
+        driver.frame(Vec::new(), &mut draw);
+        driver.frame(Vec::new(), &mut draw);
+        let browses = driver.labels.iter().filter(|(text, _)| text == "Browse").count();
+        let overrides = driver.labels.iter().any(|(text, _)| text == "Override Default");
+        if classic {
+            assert!(overrides, "Classic asks for Override Default first: {:?}", driver.labels);
+            continue;
+        }
+        assert_eq!(browses, 1, "Simplified offers Browse straight away: {:?}", driver.labels);
+    }
+}
+
 /// The same uninstanced template colour in the Simplified grid: no
 /// Override Default (Classic's, drawn as the disagreeing case), the swatch
 /// clicked straight away, and the picker it opens starts from the

@@ -1129,14 +1129,41 @@ fn apply_block_op_reporting(
         Ok(remap) => remap,
         Err(error) => return (Err(error), false),
     };
+    let grown_from = matches!(op.kind, BlockOpKind::GrowAndSet { .. })
+        .then(|| {
+            tag.root()
+                .field_path(&op.path)?
+                .as_block()
+                .map(|block| block.len())
+        })
+        .flatten();
     let message = match apply_one_block_structure_op(tag, op) {
         Ok(message) => message,
         Err(error) => return (Err(error), true),
     };
-    if let BlockOpKind::GrowAndSet { index, field, input, .. } = &op.kind
-        && let Err(error) = apply_field_edit(tag, &format!("{}[{index}]/{field}", op.path), input)
+    if let BlockOpKind::GrowAndSet {
+        len,
+        index,
+        field,
+        input,
+        fill,
+    } = &op.kind
     {
-        return (Err(error), true);
+        if let Some(fill) = fill {
+            for slot in grown_from.unwrap_or(*len)..*len {
+                if slot == *index {
+                    continue;
+                }
+                if let Err(error) =
+                    apply_field_edit(tag, &format!("{}[{slot}]/{field}", op.path), fill)
+                {
+                    return (Err(error), true);
+                }
+            }
+        }
+        if let Err(error) = apply_field_edit(tag, &format!("{}[{index}]/{field}", op.path), input) {
+            return (Err(error), true);
+        }
     }
 
     // Repair index-based links only after the structural operation succeeds.
