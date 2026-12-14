@@ -67,7 +67,7 @@ pub const DEVICE_POSITION_ANIMATION: &str = "device:position";
 
 /// The magnitude a gear's velocity must pass before it moves
 /// (`k_real_epsilon`, 0.0001 in the MCC update).
-const GEAR_VELOCITY_EPSILON: f32 = 0.000_1;
+pub(crate) const GEAR_VELOCITY_EPSILON: f32 = 0.000_1;
 
 /// A device transition time (seconds) as the postprocess leaves it: the rate
 /// `1 / max(t, 1/30)`, or 0 for a time of 0 (MCC `0x1409E0EF0`).
@@ -82,14 +82,28 @@ pub fn gear_velocity(power: f32, powered: f32, depowered: f32) -> f32 {
 }
 
 /// A gear's position `time` seconds after it stood at `start`, moving at
-/// `velocity`: `fract(start + velocity · t)`; `start` when the velocity is
-/// within the update's epsilon.
-pub fn gear_position(start: f32, velocity: f32, time: f32) -> f32 {
-    if velocity.abs() <= GEAR_VELOCITY_EPSILON || !time.is_finite() {
+/// `velocity` and taking `wrap` off once it reaches it:
+/// `(start + velocity · t) mod wrap`; `start` when the velocity is within the
+/// update's epsilon. `wrap` is 1, or for Halo 2 Anniversary's machine flag
+/// `gears remove last from of repeating animation` `1 − 1/frame count`
+/// (H2A Sapien `0x1412CC4B9`, [`gear_wrap`]).
+pub fn gear_position(start: f32, velocity: f32, time: f32, wrap: f32) -> f32 {
+    if velocity.abs() <= GEAR_VELOCITY_EPSILON || !time.is_finite() || wrap <= 0.0 {
         return start;
     }
-    let position = (start + velocity * time).rem_euclid(1.0);
-    if position >= 1.0 { 0.0 } else { position }
+    let position = (start + velocity * time).rem_euclid(wrap);
+    if position >= wrap { 0.0 } else { position }
+}
+
+/// The machine flag that wraps a gear one frame short (H2A).
+pub const GEAR_DROPS_LAST_FRAME: &str = "gears remove last from of repeating animation";
+
+/// Where a gear's position wraps: 1, or `1 − 1/frame count` when it drops
+/// the repeating animation's last frame (H2A Sapien `0x1412CC4B9`: `test
+/// byte [def+286h], 80h`, then `1.0 − 1.0/frame count` from the position
+/// channel's animation).
+pub fn gear_wrap(drops_last_frame: bool, frame_count: usize) -> f32 {
+    if drops_last_frame && frame_count > 0 { 1.0 - 1.0 / frame_count as f32 } else { 1.0 }
 }
 
 /// The playback ratio a device at rest shows: its position, `1 − position`
@@ -116,6 +130,8 @@ pub struct DeviceAnimation {
     start: f32,
     /// Position per second.
     velocity: f32,
+    /// Where the position wraps ([`gear_wrap`]).
+    wrap: f32,
     /// The last time asked and its rows (all the object's draws ask at one
     /// time each frame).
     last: Mutex<Option<(u32, Arc<Vec<[f32; 4]>>)>>,
@@ -138,12 +154,18 @@ impl DeviceAnimation {
         let by_name: HashMap<&str, usize> = skeleton_names.iter().enumerate().map(|(i, name)| (name.as_str(), i)).collect();
         let sources: Vec<Option<usize>> = nodes.iter().map(|node| by_name.get(node.name.as_str()).copied()).collect();
         let frames = frames.iter().map(|frame| sources.iter().map(|at| at.and_then(|at| frame.get(at).copied())).collect()).collect();
-        Self { nodes: nodes.to_vec(), frames, start, velocity, last: Mutex::new(None) }
+        Self { nodes: nodes.to_vec(), frames, start, velocity, wrap: 1.0, last: Mutex::new(None) }
+    }
+
+    /// This animation wrapping at `wrap` ([`gear_wrap`]).
+    pub fn with_wrap(mut self, wrap: f32) -> Self {
+        self.wrap = wrap;
+        self
     }
 
     /// The position at scene time `time` ([`gear_position`]).
     pub fn position_at(&self, time: f32) -> f32 {
-        gear_position(self.start, self.velocity, time)
+        gear_position(self.start, self.velocity, time, self.wrap)
     }
 
     /// The model's skinning rows at scene time `time` (three a node,
@@ -185,9 +207,46 @@ pub fn device_pose_for(animations: Option<&[Option<Arc<DeviceAnimation>>]>, pick
     }
 }
 
-/// A machine definition's gear rates (powered, depowered), or none for a
-/// machine of another type.
-fn gear_rates(p: &mut dyn TagProvider, definition: &TagRef) -> Option<(f32, f32)> {
+/// A single-node gear whose rest pose is built into its vertices (Halo 2's
+/// level objects, `halo2_compose`), turned by moving its instance
+/// (`Scene::moving`): `placement ∘ S(t) ∘ S(rest)⁻¹`, `S` the node's
+/// skinning matrix. Exact only while every vertex rides the one node.
+pub struct BakedGearMotion {
+    placement: [f32; 12],
+    rest_inverse: [f32; 12],
+    animation: DeviceAnimation,
+}
+
+/// Node 0's skinning rows (`world × inverse bind`, three) as a column-major
+/// affine matrix; the identity without them.
+fn node0_columns(rows: &[[f32; 4]]) -> [f32; 12] {
+    match rows {
+        [r0, r1, r2, ..] => [r0[0], r1[0], r2[0], r0[1], r1[1], r2[1], r0[2], r1[2], r2[2], r0[3], r1[3], r2[3]],
+        _ => crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+    }
+}
+
+impl BakedGearMotion {
+    /// `animation` turning the instance placed at `placement`, whose vertices
+    /// hold the rest pose `rest_rows` (empty: the default pose).
+    pub fn new(placement: [f32; 12], rest_rows: &[[f32; 4]], animation: DeviceAnimation) -> Self {
+        Self { placement, rest_inverse: super::objects::inverse(&node0_columns(rest_rows)), animation }
+    }
+}
+
+impl crate::app::model_preview::next::scene::InstanceMotion for BakedGearMotion {
+    fn transform_at(&self, time: f32) -> Option<[f32; 12]> {
+        use super::objects::compose;
+        let turned = node0_columns(&self.animation.rows_at(time));
+        Some(compose(&self.placement, &compose(&turned, &self.rest_inverse)))
+    }
+}
+
+/// A machine definition's gear rates (powered, depowered) and whether it
+/// drops its repeating animation's last frame ([`GEAR_DROPS_LAST_FRAME`], by
+/// option name: only H2A's flags name it), or none for a machine of another
+/// type.
+pub(crate) fn gear_rates(p: &mut dyn TagProvider, definition: &TagRef) -> Option<(f32, f32, bool)> {
     let tag = p.read_tag(&definition.group, &definition.path).ok()?;
     let root = tag.root();
     if root.read_enum_option("type").as_deref() != Some("gear") {
@@ -195,11 +254,12 @@ fn gear_rates(p: &mut dyn TagProvider, definition: &TagRef) -> Option<(f32, f32)
     }
     let device = root.field("device")?.as_struct()?;
     let rate = |name: &str| device_position_velocity(device.read_real(name).unwrap_or(0.0));
-    Some((rate("position transition time"), rate("depowered position transition time")))
+    let drops = root.field("flags").and_then(|f| f.flag(GEAR_DROPS_LAST_FRAME)).is_some_and(|f| f.is_set());
+    Some((rate("position transition time"), rate("depowered position transition time"), drops))
 }
 
 /// A decoded `device:position`: its skeleton's node names and frames.
-type PositionClip = Arc<(Vec<String>, Vec<Vec<PreviewNodeTransform>>)>;
+pub(crate) type PositionClip = Arc<(Vec<String>, Vec<Vec<PreviewNodeTransform>>)>;
 
 /// The group tag of a device definition group, for the object preview's
 /// entry (`obje` for one not listed).
@@ -215,7 +275,7 @@ fn device_group_tag(group: &str) -> [u8; 4] {
 
 /// The decoded `device:position` clip of the device `definition`; `Ok(None)`
 /// when its graph has none (the game sets up no channel then).
-fn position_clip(source: &crate::core::source::TagSource, definition: &TagRef) -> Result<Option<PositionClip>, String> {
+pub(crate) fn position_clip(source: &crate::core::source::TagSource, definition: &TagRef) -> Result<Option<PositionClip>, String> {
     use crate::app::model_preview::animation::{decode_held_animation, list_model_animations};
     let entry = super::objects::loose_definition_entry(source, definition, device_group_tag(&definition.group))?;
     let Ok(clips) = list_model_animations(source, &entry) else { return Ok(None) };
@@ -233,7 +293,7 @@ fn position_clip(source: &crate::core::source::TagSource, definition: &TagRef) -
 /// index, to pose per draw. Each definition is read and decoded once; what
 /// cannot be decoded is noted and keeps the default pose.
 pub fn halo3_device_poses(source: &crate::core::source::TagSource, p: &mut dyn TagProvider, objects: &mut Halo3LevelObjects, notes: &mut Vec<String>) -> Vec<Option<Arc<DeviceAnimation>>> {
-    let mut rates: HashMap<TagRef, Option<(f32, f32)>> = HashMap::new();
+    let mut rates: HashMap<TagRef, Option<(f32, f32, bool)>> = HashMap::new();
     let mut clips: HashMap<TagRef, Option<PositionClip>> = HashMap::new();
     let mut out = vec![None; objects.objects.len()];
     for index in 0..objects.objects.len() {
@@ -256,9 +316,10 @@ pub fn halo3_device_poses(source: &crate::core::source::TagSource, p: &mut dyn T
         // A gear turns with the clock from its position (the machine update
         // reads the position as it is, never reversed).
         let gear = if object.kind == ObjectType::Machine { *rates.entry(tag.clone()).or_insert_with(|| gear_rates(p, &tag)) } else { None };
-        let velocity = gear.map_or(0.0, |(powered, depowered)| gear_velocity(device.power, powered, depowered));
+        let velocity = gear.map_or(0.0, |(powered, depowered, _)| gear_velocity(device.power, powered, depowered));
         if velocity.abs() > GEAR_VELOCITY_EPSILON {
-            out[index] = Some(Arc::new(DeviceAnimation::new(&model.nodes, &clip.0, &clip.1, device.position, velocity)));
+            let wrap = gear_wrap(gear.is_some_and(|(_, _, drops)| drops), clip.1.len());
+            out[index] = Some(Arc::new(DeviceAnimation::new(&model.nodes, &clip.0, &clip.1, device.position, velocity).with_wrap(wrap)));
             continue;
         }
         let rest = DeviceAnimation::new(&model.nodes, &clip.0, &clip.1, device_rest_ratio(&device), 0.0);
@@ -289,11 +350,11 @@ mod tests {
     #[test]
     fn a_gear_turns_round_and_frames_follow_the_ratio() {
         let v = device_position_velocity(0.6);
-        assert_eq!(gear_position(0.0, v, 0.0), 0.0);
-        assert!((gear_position(0.0, v, 0.3) - 0.5).abs() < 1e-5);
-        assert!((gear_position(0.0, v, 0.9) - 0.5).abs() < 1e-5, "wrapped once");
-        assert!((gear_position(0.25, v, 0.0) - 0.25).abs() < 1e-6);
-        assert_eq!(gear_position(0.25, 0.000_05, 100.0), 0.25, "too slow to move");
+        assert_eq!(gear_position(0.0, v, 0.0, 1.0), 0.0);
+        assert!((gear_position(0.0, v, 0.3, 1.0) - 0.5).abs() < 1e-5);
+        assert!((gear_position(0.0, v, 0.9, 1.0) - 0.5).abs() < 1e-5, "wrapped once");
+        assert!((gear_position(0.25, v, 0.0, 1.0) - 0.25).abs() < 1e-6);
+        assert_eq!(gear_position(0.25, 0.000_05, 100.0, 1.0), 0.25, "too slow to move");
         assert_eq!(device_frame_position(0.5, 100), 49.5);
         assert_eq!(device_frame_position(1.5, 100), 99.0);
         assert_eq!(device_frame_position(-1.0, 100), 0.0);
@@ -410,7 +471,7 @@ mod tests {
         let definitions = crate::core::bundled::locate_definitions_root();
         let mut provider = SourceProvider::loose(&tags, game, &definitions);
         let tag = TagRef { group: "device_machine".to_owned(), path: path.to_owned() };
-        let (powered, _) = gear_rates(&mut provider, &tag).expect("a gear");
+        let (powered, _, _) = gear_rates(&mut provider, &tag).expect("a gear");
         assert!((powered - 1.0 / seconds).abs() < 1e-6, "{powered}");
         let mut warnings = Vec::new();
         let (_, model) = super::super::objects::halo3_object_definition(&mut provider, &tag, &mut warnings).expect("the machine reads");
@@ -435,5 +496,79 @@ mod tests {
     #[test]
     fn a_halo4_gear_turns() {
         a_kit_gear_turns(crate::core::game::GameId::Halo4, "levels\\dlc\\ca_deadlycrossing\\objects\\ca_deadlycrossing_asteroidspin_a\\ca_deadlycrossing_asteroidspin_a", 350.0);
+    }
+
+    /// H2A's flag wraps a gear one frame short: a 4-frame clip wraps at
+    /// 3/4; the control, without the flag, at 1.
+    #[test]
+    fn a_gear_that_drops_its_last_frame_wraps_short() {
+        assert_eq!(gear_wrap(true, 4), 0.75);
+        assert_eq!(gear_wrap(false, 4), 1.0, "control");
+        assert!((gear_position(0.0, 1.0, 0.8, 0.75) - 0.05).abs() < 1e-5);
+        assert!((gear_position(0.0, 1.0, 0.8, 1.0) - 0.8).abs() < 1e-5);
+    }
+
+    /// A baked single-node gear's instance turns from its placement: at the
+    /// rest moment it stands where it was placed (its vertices hold the rest
+    /// pose), a quarter of the way on it has turned; the control, at
+    /// velocity 0, never moves.
+    #[test]
+    fn a_baked_gear_moves_its_instance() {
+        use crate::app::model_preview::next::scene::InstanceMotion;
+        use blam_tags::math::RealQuaternion;
+        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let nodes = vec![RenderModelPreviewNode { name: "wheel".to_owned(), parent: -1, bind_rotation: [0.0, 0.0, 0.0, 1.0], bind_translation: [0.0; 3], inverse_bind: identity }];
+        let names = vec!["wheel".to_owned()];
+        let turn = |k: f32| {
+            let half = k * std::f32::consts::FRAC_PI_4;
+            PreviewNodeTransform { rotation: RealQuaternion { i: 0.0, j: 0.0, k: half.sin(), w: half.cos() }.to_array(), translation: [0.0; 3], scale: 1.0 }
+        };
+        let frames: Vec<Vec<PreviewNodeTransform>> = (0..5).map(|f| vec![turn(f as f32)]).collect();
+        let placement = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 10.0, 20.0, 30.0];
+        let rest = DeviceAnimation::new(&nodes, &names, &frames, 0.0, 0.0).rows_at(0.0);
+        let motion = BakedGearMotion::new(placement, &rest, DeviceAnimation::new(&nodes, &names, &frames, 0.0, 1.0));
+        let at_rest = motion.transform_at(0.0).expect("placed");
+        assert!(at_rest.iter().zip(&placement).all(|(a, b)| (a - b).abs() < 1e-5), "{at_rest:?}");
+        let turned = motion.transform_at(0.25).expect("placed");
+        assert!(turned[0].abs() < 1e-5 && (turned[1] - 1.0).abs() < 1e-5, "a quarter turn: {turned:?}");
+        assert_eq!(&turned[9..], &placement[9..], "it turns in place");
+        let still = BakedGearMotion::new(placement, &rest, DeviceAnimation::new(&nodes, &names, &frames, 0.0, 0.0));
+        assert_eq!(still.transform_at(0.25), still.transform_at(0.0), "control: no velocity");
+    }
+
+    /// With `BLAM_TEST_H2EK`: zanzibar's big wheel is a gear at 30 s a turn
+    /// whose `device:position` decodes over one node (what `halo2_compose`
+    /// turns by its instance); the control: the house gate, a door, is no
+    /// gear.
+    #[test]
+    fn zanzibar_big_wheel_is_a_one_node_gear() {
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use crate::core::game::GameId;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo2);
+        let wheel = "scenarios\\objects\\multi\\zanzibar\\big_wheel\\big_wheel";
+        let file = tags.join(format!("{}.device_machine", wheel.replace('\\', "/")));
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+        let tag = |path: &str| TagRef { group: "device_machine".to_owned(), path: path.to_owned() };
+        let (powered, depowered, drops) = gear_rates(&mut provider, &tag(wheel)).expect("a gear");
+        assert!((powered - 1.0 / 30.0).abs() < 1e-6 && depowered == 0.0 && !drops, "{powered} {depowered} {drops}");
+        let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, GameId::Halo2);
+        let clip = position_clip(&source, &tag(wheel)).expect("decodes").expect("a `device:position`");
+        assert_eq!((clip.0.len(), clip.1.len()), (1, 5), "one node, five frames");
+        assert_ne!(clip.1[0][0].rotation, clip.1[2][0].rotation, "the wheel turns over the clip");
+        let gate = "scenarios\\objects\\multi\\zanzibar\\house_gate\\house_gate";
+        assert!(gear_rates(&mut provider, &tag(gate)).is_none(), "control: the gate is no gear");
+    }
+
+    /// Halo 2 Anniversary (Sapien `0x1412F16C0`, gear branch `0x1412CC40A`):
+    /// ca_zanzibar's centre wheel, a gear at 25 s a turn (its flags drop no
+    /// frame).
+    #[test]
+    fn ca_zanzibar_center_wheel_turns() {
+        a_kit_gear_turns(crate::core::game::GameId::Halo2Amp, "levels\\sway\\ca_zanzibar\\objects\\h2a_center_wheel\\h2a_center_wheel", 25.0);
     }
 }

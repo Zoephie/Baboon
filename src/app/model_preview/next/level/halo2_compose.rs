@@ -1306,6 +1306,47 @@ fn push_mesh(out: &mut LevelScene, layer: u16, local: &mut u16, desc: MeshDesc) 
 }
 
 /// Push `instance` as a layer instance of `layer`, named in `out.origins`.
+/// Turn each powered gear machine of `machines` (`(instance, object,
+/// posed)`) on the level's clock, as Halo 2's machine update does (MCC
+/// Sapien: device postprocess `0xA522F0`, `1/max(t, 1/30)`; gear branch at
+/// `0xA3F5CF`, `position += tick · ((1 − power) · depowered + power ·
+/// powered)`, wrapped at 1; `halo3::device_animation`): its instance moves
+/// (`Scene::moving`) by its single node's `device:position` from the rest
+/// pose its vertices hold. A gear of more than one node stays at rest,
+/// noted.
+fn h2_turn_gears(b: &mut H2ObjectBuilder<'_>, level: &Level, machines: &[(u32, usize, bool)], out: &mut LevelScene) {
+    use crate::app::model_preview::next::games::halo3::device_animation::{BakedGearMotion, DeviceAnimation, GEAR_VELOCITY_EPSILON, device_rest_ratio, gear_rates, gear_velocity, gear_wrap, position_clip};
+    for &(at, i, posed) in machines {
+        let Some(object) = level.objects.get(i) else { continue };
+        let Some(placement) = level.scenario.placements.get(object.placement as usize) else { continue };
+        let Some(definition) = placement.definition.as_ref() else { continue };
+        let Some(rest) = crate::app::model_preview::next::games::halo3::objects::device_rest(&level.scenario, placement, object.device_position) else { continue };
+        let Some((powered, depowered, drops)) = gear_rates(&mut b.change_provider, definition) else { continue };
+        let velocity = gear_velocity(rest.power, powered, depowered);
+        if velocity.abs() <= GEAR_VELOCITY_EPSILON {
+            continue;
+        }
+        let clip = match position_clip(b.tag_source, definition) {
+            Ok(Some(clip)) => clip,
+            Ok(None) => continue,
+            Err(why) => {
+                b.notes.push(format!("gear {}: {why}", definition.path));
+                continue;
+            }
+        };
+        let prefix = format!("{}.{}|", definition.path, definition.group).to_ascii_lowercase();
+        let Some(nodes) = b.materials.previews.iter().find(|(key, _)| key.starts_with(&prefix)).map(|(_, memo)| memo.1.preview.nodes.clone()) else { continue };
+        if nodes.len() != 1 {
+            b.notes.push(format!("gear {}: {} nodes; only a single-node gear turns its instance", definition.path, nodes.len()));
+            continue;
+        }
+        let rest_rows = if posed { DeviceAnimation::new(&nodes, &clip.0, &clip.1, device_rest_ratio(&rest), 0.0).rows_at(0.0).to_vec() } else { Vec::new() };
+        let turning = DeviceAnimation::new(&nodes, &clip.0, &clip.1, rest.position, velocity).with_wrap(gear_wrap(drops, clip.1.len()));
+        let placed = out.scene.instances[at as usize].transform;
+        out.scene.moving.insert(at, Arc::new(BakedGearMotion::new(placed, &rest_rows, turning)));
+    }
+}
+
 fn push_instance(out: &mut LevelScene, layer: u16, instance: Instance) -> u32 {
     let pick = instance.pick;
     out.scene.instances.push(instance);
@@ -1783,6 +1824,9 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     object_builder.local_mesh = local_mesh;
     object_builder.counts = counts;
     object_builder.notes = std::mem::take(&mut notes);
+    // The machines placed: `(instance, object, posed)`, for the gears
+    // turned below.
+    let mut machines: Vec<(u32, usize, bool)> = Vec::new();
     for (i, object) in level.objects.iter().enumerate() {
         let Some(placement) = level.scenario.placements.get(object.placement as usize) else { continue };
         let built = build_object(&mut object_builder, level, i, placement, object, assembly.object_lights.get(i), out, &mut scene_materials);
@@ -1790,6 +1834,9 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         let at = push_instance(out, OBJECT_LAYER, instance);
         if built.posed {
             posed_objects.push((at, i));
+        }
+        if placement.kind == ObjectType::Machine {
+            machines.push((at, i, built.posed));
         }
         if let Some(mut record) = built.record {
             record.instance = at;
@@ -1800,6 +1847,8 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         }
         data.insert(at, built.data);
     }
+    // The gear machines turning on the level's clock (zanzibar's wheels).
+    h2_turn_gears(&mut object_builder, level, &machines, out);
     // The placed cloth, stepped on the level's clock (`effects::cloth`).
     out.cloth = h2_level_cloth(placed_cloth, &out.scene);
     if !out.cloth.is_empty() {
@@ -3995,6 +4044,48 @@ mod tests {
         assert_eq!(hologram_shader_on(&preview(Some("invincibility"), true), None), None);
         assert_eq!(hologram_shader_on(&preview(Some("one"), false), None), None);
         assert_eq!(hologram_shader_on(&preview(None, true), None), None);
+    }
+
+    /// With `BLAM_TEST_H2EK`: zanzibar's gear machines (`big_wheel`,
+    /// `flywheel`, `blades`) move their instances on the level's clock
+    /// (`h2_turn_gears`): each standing where it was placed at 0 s and
+    /// turned a moment on. The control: an instance no motion moves (the
+    /// house gate, a door) keeps its placement.
+    #[test]
+    fn zanzibar_gears_turn_their_instances() {
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::scenario::scenario_level_assembly_halo2::halo2_level_assembly;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        use crate::app::model_preview::next::level::provider::SourceProvider;
+        use crate::app::model_preview::next::scene::instance::Picked;
+        let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::Halo2);
+        let scenario = "scenarios\\multi\\zanzibar\\zanzibar";
+        let file = tags.join("scenarios/multi/zanzibar/zanzibar.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H2EK", &file);
+            return;
+        }
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut provider = SourceProvider::loose(&tags, blam_tags::game::GameId::Halo2, &definitions);
+        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("zanzibar loads");
+        let assembly = halo2_level_assembly(&level, &mut provider);
+        let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::Halo2, definitions_root: definitions, kit_root: None };
+        let scene = build_halo2_level_scene(&level, &source, &assembly);
+        let path_of = |instance: u32| -> String {
+            let Some(Picked::Object(object)) = scene.scene.instances.get(instance as usize).map(|i| i.pick.decode()) else { return String::new() };
+            let placement = &level.scenario.placements[level.objects[object as usize].placement as usize];
+            placement.definition.as_ref().map_or(String::new(), |d| d.path.clone())
+        };
+        let turning: Vec<String> = scene.scene.moving.keys().map(|&i| path_of(i)).collect();
+        assert!(turning.iter().any(|p| p.ends_with("big_wheel")), "the big wheel turns: {turning:?}");
+        for (&instance, motion) in &scene.scene.moving {
+            let placed = scene.scene.instances[instance as usize].transform;
+            let at_rest = motion.transform_at(0.0).expect("placed");
+            assert!(at_rest.iter().zip(&placed).all(|(a, b)| (a - b).abs() < 1e-3), "{} at 0 s: {at_rest:?} vs {placed:?}", path_of(instance));
+            assert_ne!(motion.transform_at(1.0), Some(placed), "{} turns", path_of(instance));
+        }
+        let gate = (0..scene.scene.instances.len() as u32).find(|&i| path_of(i).ends_with("house_gate")).expect("the house gate is drawn");
+        assert!(!scene.scene.moving.contains_key(&gate), "control: the gate does not turn");
     }
 
     /// H2-HOLO, the user's case: 05a BSP 0's courtyard hologram. The
