@@ -604,9 +604,9 @@ impl Baboon {
         self.sync_kit_tree();
         let inputs = self.prepare_tiles(ctx);
         let placeholder = egui_tiles::Tree::empty(egui::Id::unique("kit_tree_placeholder"));
-        let mut tree = std::mem::replace(&mut self.kit_tree, placeholder);
+        let mut tree = std::mem::replace(&mut self.windows.active_mut().kit_tree, placeholder);
         draw_kit_tiles(ui, &cx!(self, ctx), tile_parts!(self), &inputs, &mut tree);
-        self.kit_tree = tree;
+        self.windows.active_mut().kit_tree = tree;
     }
 
     /// Whether the kit at `kit_index` is showing Chimp's surface rather than
@@ -618,60 +618,63 @@ impl Baboon {
             && self.views[kit.id].surface == KitSurface::Chimp
     }
 
-    /// Reconcile the layout tree with the kit list: add panes for kits opened
-    /// since the last frame, drop panes for kits that have closed.
+    /// Reconcile the windows' layout trees with the kit list: drop panes for
+    /// kits that have closed, from every window, and lay out each kit opened
+    /// since the last frame, one that no window shows yet, in the active
+    /// window beside its active kit.
     ///
-    /// The kit list is the content store and the tree only references it, so
-    /// this only ever repairs the tree — it never creates or removes a kit.
+    /// The kit list is the content store and the trees only reference it, so
+    /// this only ever repairs trees — it never creates or removes a kit.
     pub(in crate::app) fn sync_kit_tree(&mut self) {
         let live: Vec<KitId> = self.model.kits.iter().map(|kit| kit.id).collect();
-        let laid_out: Vec<(egui_tiles::TileId, KitId)> = self
-            .kit_tree
-            .tiles
-            .iter()
-            .filter_map(|(id, tile)| match tile {
-                egui_tiles::Tile::Pane(kit_id) => Some((*id, *kit_id)),
-                _ => None,
-            })
-            .collect();
-        for (tile_id, kit_id) in &laid_out {
-            if !live.contains(kit_id) {
-                super::tab_selection::with_tab_neighbour_selection(&mut self.kit_tree,
-                    |tree| { tree.remove_recursively(*tile_id); });
+        for window in self.windows.iter_mut() {
+            let gone: Vec<egui_tiles::TileId> = window
+                .kit_tree
+                .tiles
+                .iter()
+                .filter_map(|(id, tile)| match tile {
+                    egui_tiles::Tile::Pane(kit_id) if !live.contains(kit_id) => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            for tile_id in gone {
+                super::tab_selection::with_tab_neighbour_selection(&mut window.kit_tree,
+                    |tree| { tree.remove_recursively(tile_id); });
             }
         }
+        let active_kit = self.model.kits[self.model.active].id;
         for kit_id in live {
-            if laid_out.iter().any(|(_, laid)| *laid == kit_id) {
+            if self.windows.any_shows(kit_id) {
                 continue;
             }
-            let active_kit = self.model.kits[self.model.active].id;
-            let target = self.kit_tree.tiles.iter().find_map(|(id, tile)|
+            let tree = &mut self.windows.active_mut().kit_tree;
+            let target = tree.tiles.iter().find_map(|(id, tile)|
                 matches!(tile, egui_tiles::Tile::Pane(kit) if *kit == active_kit).then_some(*id))
-                .or_else(|| self.kit_tree.active_tiles().into_iter().find(|id|
-                    matches!(self.kit_tree.tiles.get(*id), Some(egui_tiles::Tile::Pane(_)))));
-            let tile_id = self.kit_tree.tiles.insert_pane(kit_id);
+                .or_else(|| tree.active_tiles().into_iter().find(|id|
+                    matches!(tree.tiles.get(*id), Some(egui_tiles::Tile::Pane(_)))));
+            let tile_id = tree.tiles.insert_pane(kit_id);
             match target {
                 Some(target) => {
-                    let parent = self.kit_tree.tiles.parent_of(target);
+                    let parent = tree.tiles.parent_of(target);
                     if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs))) =
-                        parent.and_then(|id| self.kit_tree.tiles.get_mut(id))
+                        parent.and_then(|id| tree.tiles.get_mut(id))
                     {
                         tabs.children.push(tile_id);
                     } else {
                         // Wrap a bare pane in place, preserving its split slot.
-                        let tabs = self.kit_tree.tiles.insert_tab_tile(vec![target, tile_id]);
+                        let tabs = tree.tiles.insert_tab_tile(vec![target, tile_id]);
                         if let Some(egui_tiles::Tile::Container(container)) =
-                            parent.and_then(|id| self.kit_tree.tiles.get_mut(id))
+                            parent.and_then(|id| tree.tiles.get_mut(id))
                         {
                             let _ = container.replace_child(target, tabs);
                         } else {
-                            self.kit_tree.root = Some(tabs);
+                            tree.root = Some(tabs);
                         }
                     }
                 }
-                None => self.kit_tree.root = Some(tile_id),
+                None => tree.root = Some(tile_id),
             }
-            self.kit_tree.make_active(|id, _| id == tile_id);
+            tree.make_active(|id, _| id == tile_id);
         }
     }
 }
@@ -690,7 +693,7 @@ mod tests {
             for active_close in [false, true] {
                 let (mut app, kits) = tabbed_kits(4);
                 let order = [kits[2], kits[0], kits[3], kits[1]];
-                app.kit_tree = egui_tiles::Tree::new_tabs(egui::Id::unique("workspace_close_neighbours"), order.to_vec());
+                app.windows.active_mut().kit_tree = egui_tiles::Tree::new_tabs(egui::Id::unique("workspace_close_neighbours"), order.to_vec());
                 let active = if active_close { closing } else { (closing + 2) % 4 };
                 app.focus_kit(app.model.kit_index(order[active]).unwrap());
                 app.remove_kit(order[closing]);
@@ -706,15 +709,15 @@ mod tests {
         for wrapped in [false, true] {
             for focused in [0, 1] {
                 let (mut app, kits) = tabbed_kits(2);
-                app.kit_tree = egui_tiles::Tree::new_horizontal(egui::Id::unique("kit_open_regression"), kits.clone());
-                let pane = |app: &Baboon, kit| app.kit_tree.tiles.iter().find_map(|(id, tile)|
+                app.windows.active_mut().kit_tree = egui_tiles::Tree::new_horizontal(egui::Id::unique("kit_open_regression"), kits.clone());
+                let pane = |app: &Baboon, kit| app.windows.active().kit_tree.tiles.iter().find_map(|(id, tile)|
                     matches!(tile, egui_tiles::Tile::Pane(open) if *open == kit).then_some(*id)).unwrap();
-                let root = app.kit_tree.root().unwrap();
+                let root = app.windows.active().kit_tree.root().unwrap();
                 if wrapped {
                     for kit in &kits {
                         let child = pane(&app, *kit);
-                        let tabs = app.kit_tree.tiles.insert_tab_tile(vec![child]);
-                        if let Some(egui_tiles::Tile::Container(container)) = app.kit_tree.tiles.get_mut(root) {
+                        let tabs = app.windows.active_mut().kit_tree.tiles.insert_tab_tile(vec![child]);
+                        if let Some(egui_tiles::Tile::Container(container)) = app.windows.active_mut().kit_tree.tiles.get_mut(root) {
                             let _ = container.replace_child(child, tabs);
                         }
                     }
@@ -722,11 +725,11 @@ mod tests {
                 app.focus_kit(focused);
                 let added = app.add_kit();
                 app.sync_kit_tree();
-                assert_eq!(app.kit_tree.root(), Some(root));
-                let Some(egui_tiles::Tile::Container(container)) = app.kit_tree.tiles.get(root) else { panic!("split disappeared") };
+                assert_eq!(app.windows.active().kit_tree.root(), Some(root));
+                let Some(egui_tiles::Tile::Container(container)) = app.windows.active().kit_tree.tiles.get(root) else { panic!("split disappeared") };
                 assert_eq!(container.children().count(), 2, "opening a kit must not add a third split");
-                assert_eq!(app.kit_tree.tiles.parent_of(pane(&app, added)),
-                    app.kit_tree.tiles.parent_of(pane(&app, kits[focused])),
+                assert_eq!(app.windows.active().kit_tree.tiles.parent_of(pane(&app, added)),
+                    app.windows.active().kit_tree.tiles.parent_of(pane(&app, kits[focused])),
                     "the new kit belongs to the last active pane's tab group");
                 assert!(visible_kits(&app).contains(&added));
             }
@@ -751,7 +754,7 @@ mod tests {
         app.add_kit();
         assert_eq!(app.model.kits.len(), 2);
         let (left, right) = (app.model.kits[0].id, app.model.kits[1].id);
-        app.kit_tree = egui_tiles::Tree::new_horizontal(egui::Id::unique("kit_activation_test"), vec![left, right]);
+        app.windows.active_mut().kit_tree = egui_tiles::Tree::new_horizontal(egui::Id::unique("kit_activation_test"), vec![left, right]);
         app.model.active = 1;
 
         let ctx = egui::Context::default();
@@ -791,10 +794,10 @@ mod tests {
 
     /// The kits whose workspaces are on screen.
     fn visible_kits(app: &Baboon) -> Vec<KitId> {
-        app.kit_tree
+        app.windows.active().kit_tree
             .active_tiles()
             .into_iter()
-            .filter_map(|id| match app.kit_tree.tiles.get(id) {
+            .filter_map(|id| match app.windows.active().kit_tree.tiles.get(id) {
                 Some(egui_tiles::Tile::Pane(kit)) => Some(*kit),
                 _ => None,
             })
@@ -891,7 +894,7 @@ mod tests {
     fn closing_a_kit_preserves_the_home_group() {
         for home in [false, true] {
             let (mut app, kits) = tabbed_kits(2);
-            let group = app.kit_tree.tiles.iter().find_map(|(id, tile)|
+            let group = app.windows.active().kit_tree.tiles.iter().find_map(|(id, tile)|
                 matches!(tile, egui_tiles::Tile::Container(egui_tiles::Container::Tabs(_))).then_some(*id)).unwrap();
             if home { app.shell.home_groups.insert(group); }
             app.shell.home_open = home;

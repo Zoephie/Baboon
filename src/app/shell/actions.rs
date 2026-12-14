@@ -214,8 +214,8 @@ impl Baboon {
                 }
             }
             AppAction::ShowHome { group } => {
-                if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs))) = self.kit_tree.tiles.get(group)
-                    && let Some(egui_tiles::Tile::Pane(kit)) = tabs.active.and_then(|id| self.kit_tree.tiles.get(id))
+                if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs))) = self.windows.active().kit_tree.tiles.get(group)
+                    && let Some(egui_tiles::Tile::Pane(kit)) = tabs.active.and_then(|id| self.windows.active().kit_tree.tiles.get(id))
                     && let Some(index) = self.model.kit_index(*kit)
                 {
                     self.focus_kit(index);

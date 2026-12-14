@@ -353,13 +353,13 @@ impl Baboon {
         self.shell.home_open = false;
         self.model.active = index;
         let kit = self.model.kits[index].id;
-        if let Some(group) = self.kit_tree.tiles.iter().find_map(|(id, tile)| {
+        if let Some(group) = self.windows.active().kit_tree.tiles.iter().find_map(|(id, tile)| {
             matches!(tile, egui_tiles::Tile::Pane(open) if *open == kit)
-                .then(|| self.kit_tree.tiles.parent_of(*id)).flatten()
+                .then(|| self.windows.active().kit_tree.tiles.parent_of(*id)).flatten()
         }) {
             self.shell.home_groups.remove(&group);
         }
-        self.kit_tree
+        self.windows.active_mut().kit_tree
             .make_active(|_, tile| matches!(tile, egui_tiles::Tile::Pane(id) if *id == kit));
     }
 
@@ -429,14 +429,14 @@ impl Baboon {
         if closing_campaign_evolved {
             self.reset_runtime_poke_source_state();
         }
-        let pane = self.kit_tree.tiles.iter().find_map(|(tile, content)|
+        let pane = self.windows.active().kit_tree.tiles.iter().find_map(|(tile, content)|
             matches!(content, egui_tiles::Tile::Pane(kit) if *kit == id).then_some(*tile));
         let neighbour = pane.and_then(|pane| {
-            let group = self.kit_tree.tiles.parent_of(pane);
-            crate::app::shell::tab_selection::with_tab_neighbour_selection(&mut self.kit_tree,
+            let group = self.windows.active().kit_tree.tiles.parent_of(pane);
+            crate::app::shell::tab_selection::with_tab_neighbour_selection(&mut self.windows.active_mut().kit_tree,
                 |tree| { tree.remove_recursively(pane); });
-            match self.kit_tree.tiles.get_container(group?)? {
-                egui_tiles::Container::Tabs(tabs) => self.kit_tree.tiles.get_pane(&tabs.active?).copied(),
+            match self.windows.active().kit_tree.tiles.get_container(group?)? {
+                egui_tiles::Container::Tabs(tabs) => self.windows.active().kit_tree.tiles.get_pane(&tabs.active?).copied(),
                 _ => None,
             }
         });

@@ -153,7 +153,7 @@ fn tag_content_keeps_the_shared_bottom_gutter() {
 
 pub(super) fn home_group(h: &Harness) -> egui_tiles::TileId {
     let kit = h.app.model.kits[h.app.model.active].id;
-    h.app.kit_tree.tiles.parent_of(h.kit_tile(kit)).unwrap()
+    h.app.windows.active().kit_tree.tiles.parent_of(h.kit_tile(kit)).unwrap()
 }
 #[test]
 fn regression_home_only_appears_in_the_primary_split() {
@@ -162,14 +162,14 @@ fn regression_home_only_appears_in_the_primary_split() {
     let right = h.app.add_kit();
     fixture::install_kit(&mut h.app, fixture::synthetic_entries(1, 1, 4));
     fixture::open_document(&mut h.app, "folder_00\\sub_00\\tag_003.biped", fixture::new_tag("biped"));
-    h.app.kit_tree = egui_tiles::Tree::new_horizontal(egui::Id::unique("home_split_regression"), vec![left, right]);
+    h.app.windows.active_mut().kit_tree = egui_tiles::Tree::new_horizontal(egui::Id::unique("home_split_regression"), vec![left, right]);
     h.idle(4);
     let left_pane = h.kit_tile(left);
     let right_pane = h.kit_tile(right);
-    let left_group = h.app.kit_tree.tiles.parent_of(left_pane).unwrap();
-    let right_group = h.app.kit_tree.tiles.parent_of(right_pane).unwrap();
-    let left_rect = h.app.kit_tree.tiles.rect(left_group).unwrap();
-    let right_rect = h.app.kit_tree.tiles.rect(right_group).unwrap();
+    let left_group = h.app.windows.active().kit_tree.tiles.parent_of(left_pane).unwrap();
+    let right_group = h.app.windows.active().kit_tree.tiles.parent_of(right_pane).unwrap();
+    let left_rect = h.app.windows.active().kit_tree.tiles.rect(left_group).unwrap();
+    let right_rect = h.app.windows.active().kit_tree.tiles.rect(right_group).unwrap();
     assert!(h.ctx.read_response(egui::Id::unique("workspace_home_tab").with(left_group)).is_some());
     assert!(h.ctx.read_response(egui::Id::unique("workspace_home_tab").with(right_group)).is_none(),
         "only the top-left Editing Kit split has a Home tab");
@@ -179,8 +179,8 @@ fn regression_home_only_appears_in_the_primary_split() {
         "opening Home on the left must keep the right-hand tag page visible");
     let right_tab = h.kit_tab_rect(right);
     assert!(right_tab.left() >= right_rect.left(), "the other split's kit tabs must not move into the left tab bar");
-    assert_eq!(h.app.kit_tree.tiles.rect(left_group), Some(left_rect));
-    assert_eq!(h.app.kit_tree.tiles.rect(right_group), Some(right_rect));
+    assert_eq!(h.app.windows.active().kit_tree.tiles.rect(left_group), Some(left_rect));
+    assert_eq!(h.app.windows.active().kit_tree.tiles.rect(right_group), Some(right_rect));
 }
 
 #[test]
@@ -233,7 +233,7 @@ fn add_workspace_tab_follows_the_last_kit_and_opens_the_load_menu() {
     let shapes = h.frame_shapes();
     let group = home_group(&h);
     let add = h.ctx.read_response(egui::Id::unique("workspace_add_tab").with(group)).unwrap().rect;
-    let tree = &h.app.kit_tree;
+    let tree = &h.app.windows.active().kit_tree;
     let last = match tree.tiles.get(group).unwrap() {
         egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs)) => *tabs.children.last().unwrap(),
         _ => panic!("expected tabs"),

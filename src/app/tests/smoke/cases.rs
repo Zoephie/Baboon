@@ -249,7 +249,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
                 let mut tree = egui_tiles::Tree::empty(egui::Id::unique("smoke_kit_tree"));
                 let panes = ids.iter().map(|id| tree.tiles.insert_pane(*id)).collect();
                 tree.root = Some(tree.tiles.insert_horizontal_tile(panes));
-                h.app.kit_tree = tree;
+                h.app.windows.active_mut().kit_tree = tree;
             },
             &["folder_00", "second_00"],
         ),

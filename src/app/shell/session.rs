@@ -453,9 +453,9 @@ impl Baboon {
     /// load order. A restore loads them in this order, and each load adds
     /// its tab after the last.
     fn kits_in_tab_order(&self) -> Vec<usize> {
-        let tiles = &self.kit_tree.tiles;
+        let tiles = &self.windows.active().kit_tree.tiles;
         let mut order = Vec::new();
-        let mut stack: Vec<egui_tiles::TileId> = self.kit_tree.root().into_iter().collect();
+        let mut stack: Vec<egui_tiles::TileId> = self.windows.active().kit_tree.root().into_iter().collect();
         while let Some(id) = stack.pop() {
             match tiles.get(id) {
                 Some(egui_tiles::Tile::Pane(kit)) => {

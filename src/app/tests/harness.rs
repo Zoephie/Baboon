@@ -314,6 +314,8 @@ impl Harness {
     /// The tile of the workspace tree holding `kit`.
     pub(super) fn kit_tile(&self, kit: KitId) -> egui_tiles::TileId {
         self.app
+            .windows
+            .active()
             .kit_tree
             .tiles
             .iter()
@@ -323,7 +325,7 @@ impl Harness {
 
     /// The workspace tab of `kit`, as last drawn.
     pub(super) fn kit_tab_rect(&self, kit: KitId) -> egui::Rect {
-        let id = self.kit_tile(kit).egui_id(self.app.kit_tree.id());
+        let id = self.kit_tile(kit).egui_id(self.app.windows.active().kit_tree.id());
         self.ctx.read_response(id).expect("the kit's tab is drawn").rect
     }
 

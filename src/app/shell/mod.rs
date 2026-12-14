@@ -54,6 +54,8 @@ use std::cell::RefCell;
 pub(in crate::app) mod startup;
 pub(in crate::app) mod updates;
 pub(in crate::app) mod window_state;
+pub(in crate::app) mod windows;
+pub(in crate::app) use windows::{AppWindow, WindowId, Windows};
 pub(in crate::app) mod actions;
 pub(in crate::app) use actions::AppAction;
 pub(in crate::app) mod menus;

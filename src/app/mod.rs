@@ -180,10 +180,9 @@ pub struct Baboon {
     /// code that has no frame's context to hand: it wakes the UI when the
     /// job answers.
     egui_ctx: egui::Context,
-    /// Layout of the open kits: which workspaces are visible and how they are
-    /// split. References kits by [`KitId`]; `kits` remains the content store,
-    /// so repairing the tree never creates or destroys a kit.
-    kit_tree: egui_tiles::Tree<KitId>,
+    /// Every open window, each laying out the kits it shows. The kits
+    /// themselves are shared, in `model.kits`.
+    windows: crate::app::shell::Windows,
     /// What was last written to disk, so an unchanged frame writes nothing.
     saved_prefs: GuiPrefs,
     /// Mirror of `status` as of the last frame, and when it changed. `status`
@@ -424,7 +423,7 @@ impl Baboon {
             tx,
             rx,
             egui_ctx: ctx.clone(),
-            kit_tree: egui_tiles::Tree::empty(egui::Id::unique("kit_tree")),
+            windows: crate::app::shell::Windows::new(egui::ViewportId::ROOT),
             saved_prefs: prefs.clone(),
             status_shown: Status::default(),
             status_changed_at: 0.0,
