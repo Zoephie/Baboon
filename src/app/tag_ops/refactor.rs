@@ -2486,7 +2486,9 @@ mod tests {
         let kit_id = app.model.active_kit_id();
         let stamp = app.model.kit_stamp();
         let pane = app.views[kit_id]
-            .tag_tree
+            .tag_trees
+            .home_tree()
+            .unwrap()
             .tiles
             .iter()
             .find_map(|(id, tile)| {
@@ -2549,7 +2551,7 @@ mod tests {
             &ctx(),
         );
         assert!(
-            matches!(app.views[kit_id].tag_tree.tiles.get(pane), Some(egui_tiles::Tile::Pane(key)) if key == &new_key),
+            matches!(app.views[kit_id].tag_trees.home_tree().unwrap().tiles.get(pane), Some(egui_tiles::Tile::Pane(key)) if key == &new_key),
             "the open HUD pane must follow the move even when the index refresh finishes first"
         );
         assert!(app.model.entry_for_key(&new_key).is_some());
@@ -2590,7 +2592,9 @@ mod tests {
             let old_key = kit.open(&mut app, &source_rel);
             let kit_id = app.model.active_kit_id();
             let pane = app.views[kit_id]
-                .tag_tree
+                .tag_trees
+                .home_tree()
+                .unwrap()
                 .tiles
                 .iter()
                 .find_map(|(id, tile)| {
@@ -2649,7 +2653,7 @@ mod tests {
                 matches!(&new_entry.location, TagEntryLocation::LooseFile(path) if path == &kit.path(&destination_rel))
             );
             assert!(
-                matches!(app.views[kit_id].tag_tree.tiles.get(pane), Some(egui_tiles::Tile::Pane(key)) if key == &new_key),
+                matches!(app.views[kit_id].tag_trees.home_tree().unwrap().tiles.get(pane), Some(egui_tiles::Tile::Pane(key)) if key == &new_key),
                 "the existing open pane must follow the moved file"
             );
             assert_eq!(

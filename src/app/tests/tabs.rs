@@ -37,7 +37,7 @@ fn press(h: &mut Harness, text: &str, button: egui::PointerButton) {
 /// using the native tab response bounds rather than browser indentation.
 fn press_tab(h: &mut Harness, text: &str, button: egui::PointerButton) {
     let kit = h.app.model.kits[h.app.model.active].id;
-    let tree = &h.app.views[kit].tag_tree;
+    let tree = h.app.views[kit].tag_trees.home_tree().unwrap();
     let tabs: Vec<_> = tree.tiles.iter().filter_map(|(id, tile)| {
         matches!(tile, egui_tiles::Tile::Pane(_))
             .then(|| h.ctx.read_response(id.egui_id(tree.id())).map(|response| response.rect)).flatten()
@@ -77,7 +77,7 @@ fn tab_geometry_stays_fixed_when_a_document_becomes_dirty_and_clean_again() {
     let (mut h, keys) = three_tabs();
     let kit = h.app.model.kits[h.app.model.active].id;
     let ids: Vec<_> = keys.iter()
-        .map(|key| h.tag_tile(kit, key).egui_id(crate::app::kits::tag_tree_id(kit)))
+        .map(|key| h.tag_tile(kit, key).egui_id(crate::app::kits::tag_tree_id(kit, crate::app::shell::WindowId(0))))
         .collect();
     let rects = |h: &Harness| ids.iter().map(|id| h.ctx.read_response(*id).expect("tab response").rect).collect::<Vec<_>>();
     let clean = rects(&h);
@@ -95,8 +95,8 @@ fn tab_geometry_stays_fixed_when_a_document_becomes_dirty_and_clean_again() {
 fn split_page_gaps_and_browser_edges_remain_resizable() {
     let (mut h, keys) = three_tabs();
     let kit = h.app.model.kits[0].id;
-    h.app.views[kit].tag_tree = egui_tiles::Tree::new_horizontal(
-        crate::app::kits::tag_tree_id(kit), keys[..2].to_vec());
+    *h.app.views[kit].tag_trees.home_tree_mut() = egui_tiles::Tree::new_horizontal(
+        crate::app::kits::tag_tree_id(kit, crate::app::shell::WindowId(0)), keys[..2].to_vec());
     h.idle(4);
     let page = |h: &Harness, key: &str| h.tag_page_rect(kit, key);
     let left = page(&h, &keys[0]);
@@ -187,14 +187,14 @@ fn regression_home_only_appears_in_the_primary_split() {
 fn home_tab_preserves_dirty_documents_and_split_layout_and_returns_to_the_kit() {
     let (mut h, keys) = three_tabs();
     let kit = h.app.model.kits[h.app.model.active].id;
-    h.app.views[kit].tag_tree = egui_tiles::Tree::new_horizontal(crate::app::kits::tag_tree_id(kit), keys.clone());
+    *h.app.views[kit].tag_trees.home_tree_mut() = egui_tiles::Tree::new_horizontal(crate::app::kits::tag_tree_id(kit, crate::app::shell::WindowId(0)), keys.clone());
     h.app.model.kits[0].parsed_tags.get_mut(&keys[0]).unwrap().dirty.touch();
     h.idle(4);
-    let layout = |h: &Harness| h.app.views[kit].tag_tree.tiles.iter().filter_map(|(id, tile)| {
+    let layout = |h: &Harness| h.app.views[kit].tag_trees.home_tree().unwrap().tiles.iter().filter_map(|(id, tile)| {
         match tile { egui_tiles::Tile::Container(container) => Some((*id, container.children_vec())), _ => None }
     }).collect::<HashMap<_, _>>();
     let before = layout(&h);
-    let root = h.app.views[kit].tag_tree.root();
+    let root = h.app.views[kit].tag_trees.home_tree().unwrap().root();
     let home = h.ctx.read_response(egui::Id::unique("workspace_home_tab").with(home_group(&h))).unwrap().rect.center();
     h.press_at(home, egui::PointerButton::Primary);
     h.idle(4);
@@ -216,7 +216,7 @@ fn home_tab_preserves_dirty_documents_and_split_layout_and_returns_to_the_kit() 
     h.press_at(tab, egui::PointerButton::Primary);
     h.idle(4);
     assert!(!h.app.shell.home_open);
-    assert_eq!(h.app.views[kit].tag_tree.root(), root);
+    assert_eq!(h.app.views[kit].tag_trees.home_tree().unwrap().root(), root);
     assert_eq!(layout(&h), before);
     assert_eq!(open_tabs(&h), keys);
     assert!(h.app.model.kits[0].parsed_tags[&keys[0]].dirty.is_set());
@@ -448,7 +448,7 @@ fn tab_menu_closes_only_the_clicked_split_in_its_workspace() {
         let left = tiles.insert_tab_tile(panes[..2].to_vec());
         let right = tiles.insert_tab_tile(vec![panes[2]]);
         let root = tiles.insert_horizontal_tile(vec![left, right]);
-        h.app.views[kit].tag_tree =
+        *h.app.views[kit].tag_trees.home_tree_mut() =
             egui_tiles::Tree::new(egui::Id::unique(("group-close", action)), root, tiles);
         let other = h.app.add_kit();
         h.app.kit_and_view(1).open_tag_pane(&keys[0]);

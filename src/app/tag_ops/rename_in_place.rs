@@ -438,18 +438,14 @@ fn carry_tag_state(kit: &mut Kit, view: &mut KitView, old: &str, new: &str) -> O
     // The pane payload *is* the key, so the tiles are edited in place. Closing
     // and reopening the tab would work and would also throw away wherever the
     // user had split or dragged it to.
-    let panes: Vec<egui_tiles::TileId> = view
-        .tag_tree
-        .tiles
-        .iter()
-        .filter_map(|(id, tile)| match tile {
-            egui_tiles::Tile::Pane(key) if key == old => Some(*id),
-            _ => None,
-        })
-        .collect();
-    for id in panes {
-        if let Some(egui_tiles::Tile::Pane(key)) = view.tag_tree.tiles.get_mut(id) {
-            new.clone_into(key);
+    // In whichever window it is open.
+    for (_, tree) in view.tag_trees.iter_mut() {
+        for (_, tile) in tree.tiles.iter_mut() {
+            if let egui_tiles::Tile::Pane(key) = tile
+                && key == old
+            {
+                new.clone_into(key);
+            }
         }
     }
     for staged in &mut kit.restore.pending_restore_tags {
@@ -1250,8 +1246,8 @@ mod tests {
                 .insert_clean(format!("{key}|name"), "typed".to_owned());
         }
         kit.selected_key = Some(OLD.to_owned());
-        view.tag_tree = egui_tiles::Tree::new_tabs(
-            tag_tree_id(kit.id),
+        *view.tag_trees.home_tree_mut() = egui_tiles::Tree::new_tabs(
+            tag_tree_id(kit.id, crate::app::shell::WindowId(0)),
             vec![OLD.to_owned(), BYSTANDER.to_owned()],
         );
         view.caches.render_methods.rmdf.insert("shaders\\foo".to_owned(), None);
@@ -1264,7 +1260,9 @@ mod tests {
     /// which keys the panes carry, not where they sit.
     fn panes(view: &KitView) -> Vec<String> {
         let mut keys: Vec<String> = view
-            .tag_tree
+            .tag_trees
+            .home_tree()
+            .unwrap()
             .tiles
             .iter()
             .filter_map(|(_, tile)| match tile {
@@ -1529,7 +1527,7 @@ mod tests {
         } = kit;
         let KitView {
             // Carried by `rekey_tag_in_kit`.
-            tag_tree: _,
+            tag_trees: _,
             pending_expand: _,
             find_filter_applied: _,
 

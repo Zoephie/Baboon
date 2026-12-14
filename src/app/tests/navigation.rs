@@ -48,7 +48,7 @@ fn navigation_toggle_restores_width_and_survives_closing_all_tags() {
     assert!((page(&h).width() - before.width()).abs() < 1.0);
     assert!((navigation_panel_rect(&mut h).width() - width).abs() < 1.0);
 
-    h.app.views[kit].tag_tree =
+    *h.app.views[kit].tag_trees.home_tree_mut() =
         egui_tiles::Tree::new_horizontal(egui::Id::unique("navigation_split"), keys.clone());
     h.idle(4);
     navigation_button_rect(&mut h); // The primary split keeps the toggle reachable.

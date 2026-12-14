@@ -68,7 +68,7 @@ fn an_open_tag_left_alone_lets_the_window_sleep() {
     kit.install(&mut app);
     let key = kit.open(&mut app, "weapons\\rifle.weapon");
     assert!(
-        app.views[app.model.kits[0].id].tag_tree.tiles.iter().any(
+        app.views[app.model.kits[0].id].tag_trees.home_tree().unwrap().tiles.iter().any(
             |(_, tile)| matches!(tile, egui_tiles::Tile::Pane(pane) if *pane == key)
         ),
         "the tag is laid out as a pane, so its frames send the commands"

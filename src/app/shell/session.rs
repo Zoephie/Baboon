@@ -554,7 +554,7 @@ impl Baboon {
         }
         // The tree's layout, its leaves renamed to those panes: the order,
         // the splits and the tab in front of each group.
-        let layout = SessionLayout::from_tree(&view.tag_tree)
+        let layout = view.tag_trees.home_tree().and_then(SessionLayout::from_tree)
             .and_then(|layout| layout.filter_map(&mut |key: &String| panes.get(key).copied()));
         let layout = SessionLayout::complete(layout.as_ref(), &in_tab_order);
         let selected = kit.current_pane.as_ref().and_then(|key| panes.get(key).copied());
@@ -829,7 +829,7 @@ impl Baboon {
         // Whether something already had a tab here (a tag named on the command
         // line, say): its layout is then left as it is and the restored tabs
         // only join it, in order.
-        let laid_out_before = !self.views[kit_id].tag_tree.is_empty();
+        let laid_out_before = !self.views[kit_id].tag_trees.is_empty();
         let tags_root = self.model.loaded_tags_root_for(kit_index);
         let mut opened_keys: HashMap<SessionPaneRef, String> = HashMap::new();
         let mut opened = 0usize;
@@ -923,7 +923,9 @@ impl Baboon {
         if open != laid_out {
             return;
         }
-        self.views[kit_id].tag_tree = layout.to_tree(tag_tree_id(kit_id));
+        // One window for now: the layout goes to the kit's home window.
+        let home = self.views[kit_id].tag_trees.home();
+        self.views[kit_id].tag_trees.replace(home, layout.to_tree(tag_tree_id(kit_id, home)));
         let mut both = self.kit_and_view(kit_index);
         match selected.and_then(|pane| opened_keys.get(&pane)) {
             // Focusing an open tab brings it to the front of its group.
@@ -3168,7 +3170,7 @@ mod tests {
         let folder_key = crate::app::browser::folder_pane_key(Path::new("objects"));
         let kit_id = app.model.kits[active].id;
         assert_eq!(
-            SessionLayout::from_tree(&app.views[kit_id].tag_tree),
+            SessionLayout::from_tree(app.views[kit_id].tag_trees.home_tree().unwrap()),
             Some(SessionLayout::Split {
                 dir: crate::app::shell::session_layout::SessionSplit::Horizontal,
                 children: vec![
@@ -3222,7 +3224,7 @@ mod tests {
         app.finish_pending_session_restore(restored, &ctx());
 
         assert_eq!(app.model.active, focused, "the restore moved the focus");
-        assert!(app.views[focused_id].tag_tree.is_empty(), "the restore opened panes in the focused kit");
+        assert!(app.views[focused_id].tag_trees.is_empty(), "the restore opened panes in the focused kit");
         assert_eq!(app.model.kits[restored].selected_key.as_deref(), Some(crate_key.as_str()));
         let open = app.views[app.model.kits[restored].id].tabs_from_tree();
         let folder_key = crate::app::browser::folder_pane_key(Path::new("objects"));

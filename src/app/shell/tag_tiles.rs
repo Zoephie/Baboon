@@ -730,9 +730,10 @@ struct TagPaneCaches {
 
 /// What the kits' tiles draw from that only the application can work out:
 /// caches the draws read but cannot fill. See [`Baboon::prepare_tiles`].
-#[derive(Default)]
 pub(in crate::app) struct TileInputs {
     tags: HashMap<(KitId, String), TagPaneCaches>,
+    /// The window these tiles draw in: each kit draws its tag layout there.
+    pub(in crate::app) window: WindowId,
 }
 
 impl Baboon {
@@ -744,8 +745,8 @@ impl Baboon {
     /// Every pane in every tree, not only the visible ones: a tab clicked this
     /// frame draws this frame, and each of these is cached, so what is already
     /// current costs a lookup.
-    pub(in crate::app) fn prepare_tiles(&mut self, ctx: &egui::Context) -> TileInputs {
-        let mut inputs = TileInputs::default();
+    pub(in crate::app) fn prepare_tiles(&mut self, ctx: &egui::Context, window: WindowId) -> TileInputs {
+        let mut inputs = TileInputs { tags: HashMap::new(), window };
         for kit_index in 0..self.model.kits.len() {
             let kit = &self.model.kits[kit_index];
             let kit_id = kit.id;
@@ -755,9 +756,9 @@ impl Baboon {
             self.refresh_modified_tags(kit_index);
             self.refresh_deletable_keys(kit_index);
             let keys: Vec<String> = self.views[kit_id]
-                .tag_tree
-                .tiles
-                .tiles()
+                .tag_trees
+                .iter()
+                .flat_map(|(_, tree)| tree.tiles.tiles())
                 .filter_map(|tile| match tile {
                     egui_tiles::Tile::Pane(key) => Some(key.clone()),
                     _ => None,
@@ -799,7 +800,8 @@ pub(in crate::app) fn draw_tag_tiles(
     kit_index: usize,
 ) {
     let kit = cx.model.kits[kit_index].id;
-    if parts.views[kit].tag_tree.is_empty() {
+    let window = inputs.window;
+    if parts.views[kit].tag_trees.get(window).is_none_or(egui_tiles::Tree::is_empty) {
         // An unloaded workspace never reaches here — it shows the welcome
         // screen instead — so this is only ever "loaded, nothing open yet".
         centered_empty_state(
@@ -811,8 +813,8 @@ pub(in crate::app) fn draw_tag_tiles(
 
     // Move the tree out for the duration: the behavior draws into the view
     // the tree lives in.
-    let placeholder = egui_tiles::Tree::empty(tag_tree_id(kit));
-    let mut tree = std::mem::replace(&mut parts.views[kit].tag_tree, placeholder);
+    let placeholder = egui_tiles::Tree::empty(tag_tree_id(kit, window));
+    let mut tree = std::mem::replace(parts.views[kit].tag_trees.entry(window), placeholder);
     let tab_labels = tab_labels_for_open_panes(&cx.model.kits[kit_index], &parts.views[kit], &tree);
     let mut behavior = TagPaneBehavior {
         cx,
@@ -855,7 +857,7 @@ pub(in crate::app) fn draw_tag_tiles(
         close_group,
         ..
     } = behavior;
-    parts.views[kit].tag_tree = tree;
+    parts.views[kit].tag_trees.replace(window, tree);
 
     // The tree owns the layout, so a drag or split there is what changes the
     // open set — re-derive it rather than the other way round.

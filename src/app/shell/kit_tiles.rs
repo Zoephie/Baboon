@@ -179,7 +179,7 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
         // retargets as focus moves.
         let browser_salt = ("kit_browser_panel", kit_id.0);
         let browser_id = ui.scope_id().with(browser_salt);
-        let has_tabs = !parts.views[kit_id].tag_tree.is_empty();
+        let has_tabs = parts.views[kit_id].tag_trees.get(self.inputs.window).is_some_and(|tree| !tree.is_empty());
         let mut navigation_visible = !parts.views[kit_id].navigation_hidden || !has_tabs;
         // Empty workspaces always show navigation immediately. Seed the slide
         // state too, so opening their first tag does not replay an old collapse.
@@ -602,7 +602,7 @@ impl Baboon {
     /// [`Ctx`] with the kit tree moved off the application for the walk.
     pub(in crate::app) fn draw_workspace_tiles(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         self.sync_kit_tree();
-        let inputs = self.prepare_tiles(ctx);
+        let inputs = self.prepare_tiles(ctx, self.windows.active_id());
         let placeholder = egui_tiles::Tree::empty(egui::Id::unique("kit_tree_placeholder"));
         let mut tree = std::mem::replace(&mut self.windows.active_mut().kit_tree, placeholder);
         draw_kit_tiles(ui, &cx!(self, ctx), tile_parts!(self), &inputs, &mut tree);

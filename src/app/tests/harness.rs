@@ -291,7 +291,9 @@ impl Harness {
     /// The tile of `kit`'s tag tree holding the tag `key`.
     pub(super) fn tag_tile(&self, kit: KitId, key: &str) -> egui_tiles::TileId {
         self.app.views[kit]
-            .tag_tree
+            .tag_trees
+            .home_tree()
+            .unwrap()
             .tiles
             .iter()
             .find_map(|(id, tile)| matches!(tile, egui_tiles::Tile::Pane(open) if open == key).then_some(*id))
@@ -301,12 +303,12 @@ impl Harness {
     /// The page `key` fills in `kit`'s tag tree, as last laid out.
     pub(super) fn tag_page_rect(&self, kit: KitId, key: &str) -> egui::Rect {
         let tile = self.tag_tile(kit, key);
-        self.app.views[kit].tag_tree.tiles.rect(tile).expect("the tag's page is laid out")
+        self.app.views[kit].tag_trees.home_tree().unwrap().tiles.rect(tile).expect("the tag's page is laid out")
     }
 
     /// The tab of `key` in `kit`'s tag tree, as last drawn.
     pub(super) fn tag_tab_rect(&self, kit: KitId, key: &str) -> egui::Rect {
-        let tree = &self.app.views[kit].tag_tree;
+        let tree = self.app.views[kit].tag_trees.home_tree().unwrap();
         let id = self.tag_tile(kit, key).egui_id(tree.id());
         self.ctx.read_response(id).expect("the tag's tab is drawn").rect
     }

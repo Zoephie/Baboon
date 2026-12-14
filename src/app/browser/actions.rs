@@ -1508,7 +1508,7 @@ mod tests {
             assert_eq!(crate::app::copied_text(&output.platform_output), MODEL);
             frame(&mut app, vec![key_event(egui::Key::Enter)]);
             assert_eq!(app.model.kits[0].selected_key, Some(model.clone()));
-            let tree = &app.views[id].tag_tree;
+            let tree = app.views[id].tag_trees.home_tree().unwrap();
             let tile = |key: &str| tree.tiles.iter().find_map(|(id, tile)|
                 matches!(tile, egui_tiles::Tile::Pane(open) if open == key).then_some(*id)).unwrap();
             assert_eq!(tree.tiles.parent_of(tile(&model)), tree.tiles.parent_of(tile(&render)));

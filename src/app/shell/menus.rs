@@ -692,7 +692,7 @@ fn draw_tools_menu(cx: &Ctx, ui: &mut Ui) {
 fn draw_view_menu(cx: &Ctx, ui: &mut Ui, view: &mut KitView, navigation_enabled: bool) {
     style_list_menu(ui);
     let mut navigation_visible = !view.navigation_hidden;
-    if ui.add_enabled_ui(navigation_enabled && !view.tag_tree.is_empty(), |ui| {
+    if ui.add_enabled_ui(navigation_enabled && !view.tag_trees.is_empty(), |ui| {
         ui.baboon_checkbox(&mut navigation_visible, "Navigation Pane")
     }).inner.changed() {
         view.navigation_hidden = !navigation_visible;

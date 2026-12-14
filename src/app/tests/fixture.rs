@@ -99,7 +99,7 @@ pub(in crate::app) fn open_document(
 pub(in crate::app) fn expand_all(app: &mut Baboon, key: &str) {
     let kit = app.model.kits[app.model.active].id;
     let view = &mut app.views[kit];
-    let tile = view.tag_tree.tiles.find_pane(&key.to_owned()).expect("the tag has a tab");
+    let tile = view.tag_trees.home_tree().unwrap().tiles.find_pane(&key.to_owned()).expect("the tag has a tab");
     let pane = crate::app::shell::tag_tiles::tag_pane_scope(kit, tile);
     view.pending_expand.insert(key.to_owned(), crate::app::editor::PendingExpand { open: true, pane });
 }
