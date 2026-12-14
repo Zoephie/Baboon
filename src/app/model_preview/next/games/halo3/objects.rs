@@ -2534,6 +2534,7 @@ mod tests {
     /// - world-oriented at `fx`: the marker's place, the world's axes:
     ///   forward (0.42, 0, 0.91);
     /// - `replace` is the attachment's marker.
+    ///
     /// Control: at `fx` it turns with the object: forward (−0.42, 0, −0.91),
     /// at the marker's world place (8, 19, 27).
     #[test]

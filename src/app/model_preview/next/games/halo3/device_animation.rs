@@ -131,6 +131,9 @@ pub fn device_frame_position(ratio: f32, frame_count: usize) -> f32 {
     (ratio * last).max(0.0).min(last)
 }
 
+/// The last time a [`DeviceAnimation`] was asked and its rows.
+type CachedRows = Option<(u32, Arc<Vec<[f32; 4]>>)>;
+
 /// A gear machine's turning pose.
 pub struct DeviceAnimation {
     /// The model's nodes (the vertices' node indices name these).
@@ -146,7 +149,7 @@ pub struct DeviceAnimation {
     wrap: f32,
     /// The last time asked and its rows (all the object's draws ask at one
     /// time each frame).
-    last: Mutex<Option<(u32, Arc<Vec<[f32; 4]>>)>>,
+    last: Mutex<CachedRows>,
 }
 
 impl std::fmt::Debug for DeviceAnimation {

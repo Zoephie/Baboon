@@ -95,7 +95,7 @@ impl Gpu {
         // than that adapter's limits, so wgpu refuses here what it refuses
         // there (issue 18).
         if std::env::var("BABOON_GPU_LIMITS").is_ok_and(|v| v == "gtx860m-vulkan") {
-            descriptor.required_limits = gtx_860m_vulkan_limits(descriptor.required_limits);
+            descriptor.required_limits = gtx_860m_vulkan_limits(&descriptor.required_limits);
         }
         let (device, queue) =
             block_on(adapter.request_device(&descriptor)).map_err(|error| GpuError::Device(error.to_string()))?;
@@ -166,7 +166,7 @@ impl Gpu {
 /// `maxUniformBufferRange`, 64 KiB on every NVIDIA Vulkan driver, where
 /// Metal reports its largest buffer.
 #[cfg(test)]
-pub fn gtx_860m_vulkan_limits(limits: wgpu::Limits) -> wgpu::Limits {
+pub fn gtx_860m_vulkan_limits(limits: &wgpu::Limits) -> wgpu::Limits {
     wgpu::Limits {
         max_texture_dimension_1d: limits.max_texture_dimension_1d.min(16384),
         max_texture_dimension_2d: limits.max_texture_dimension_2d.min(16384),
@@ -181,7 +181,7 @@ pub fn gtx_860m_vulkan_limits(limits: wgpu::Limits) -> wgpu::Limits {
         max_color_attachments: limits.max_color_attachments.min(8),
         min_uniform_buffer_offset_alignment: limits.min_uniform_buffer_offset_alignment.max(256),
         min_storage_buffer_offset_alignment: limits.min_storage_buffer_offset_alignment.max(32),
-        ..limits
+        ..*limits
     }
 }
 

@@ -60,6 +60,10 @@ impl Default for ShadowSettings {
     }
 }
 
+/// A caster's listing for [`halo3_shadow_collection`]: its attached sphere
+/// and the `(BSP, cluster)` keys the object partition lists it in.
+pub type CasterListing = (BoundingSphere, Vec<(u8, u16)>);
+
 /// The root casters the camera's visibility collection keeps for the
 /// shadow pass (`c_visibility_collection::collect_objects_and_lights_from_
 /// regions`, Ares `visibility_collection_objects.cpp:123`, MCC halo3.dll
@@ -75,7 +79,7 @@ impl Default for ShadowSettings {
 pub fn halo3_shadow_collection(
     objects: &Halo3LevelObjects,
     region: &[RegionCluster],
-    listed: &dyn Fn(u32) -> Option<(BoundingSphere, Vec<(u8, u16)>)>,
+    listed: &dyn Fn(u32) -> Option<CasterListing>,
 ) -> Vec<u32> {
     let seen = |volumes: &[ClusterVolume], s: &BoundingSphere| {
         volumes.is_empty() || volumes.iter().any(|v| sphere_test(&v.planes, s) != SphereTest::Outside)

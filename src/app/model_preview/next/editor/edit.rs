@@ -2583,8 +2583,8 @@ mod tests {
                     p.kind == ObjectType::Weapon
                         && matches!(p.source, PlacementSource::Merged(_))
                         && p.parent.is_none()
-                        && target(level, game, *p).is_some()
-                        && root_of(*p).is_some()
+                        && target(level, game, p).is_some()
+                        && root_of(p).is_some()
                 })
                 .unwrap_or_else(|| panic!("{scenario}: no weapon of a resource tag to move"));
             let subject = SubjectRef::of_placement(chosen);

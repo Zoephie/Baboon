@@ -645,7 +645,7 @@ impl<'a> EffectSceneryLoader<'a> {
             };
             projectiles = blam_sim::effects::effects::projectiles::read_projectile_parts(&reader, &tag, 0, &data.preview.markers, own);
             if let Some(functions) = &functions {
-                projectiles.retain(|part| functions.scales.iter().any(|scale| *scale == part.scale_by));
+                projectiles.retain(|part| functions.scales.contains(&part.scale_by));
             }
         }
         let projectiles = projectiles.into_iter().map(Arc::new).collect();
@@ -3400,6 +3400,7 @@ mod tests {
     ///   (`effect_get_node_matrix`: the node's origin, no turn, scale 1): the
     ///   anchor goes with the placement, the offset from it stays as laid out;
     /// - one without an anchor keeps its place, its directions the world's.
+    ///
     /// Controls: a part at a marker turns with its object (none); the vector
     /// frame built on the world's axes (up the world's +y) would land the
     /// point at (0, 1.812, 0.846) off; carried as loaded, elsewhere again.

@@ -274,7 +274,7 @@ impl SetFlight {
     /// The flight this slot shows at `time` (the last of its own fired by then).
     fn at(&self, time: f32) -> Option<(usize, blam_sim::effects::effects::projectiles::Flight)> {
         use blam_sim::effects::particles::PRE_ROLL;
-        self.part.flights(-PRE_ROLL, time).into_iter().enumerate().filter(|(index, _)| index % self.slots == self.slot).last()
+        self.part.flights(-PRE_ROLL, time).into_iter().enumerate().rfind(|(index, _)| index % self.slots == self.slot)
     }
 }
 

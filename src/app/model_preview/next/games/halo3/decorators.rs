@@ -225,7 +225,7 @@ pub const SINGLE_WIDE_FOV_SCALE: f32 = 0.785;
 pub fn camera_fov_scale(view: &View) -> f32 {
     use crate::app::model_preview::next::camera::game_fov::observer_fov_scale;
     let py = view.projection[1][1].abs();
-    if !(py > 0.0) {
+    if py.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         return 1.0;
     }
     let vfov = (2.0 * (1.0 / py).atan()).min((std::f32::consts::PI - 1e-3) * SINGLE_WIDE_FOV_SCALE);

@@ -209,7 +209,7 @@ impl LevelFlights {
     /// every `slots`-th flight fired by then, from `slot`), while it is
     /// alive: when it was fired, and its space to the world.
     pub fn slot_at(&self, time: f32, slot: usize, slots: usize) -> Option<(f32, [f32; 12])> {
-        let (_, flight) = self.flights(time).into_iter().enumerate().filter(|(index, _)| index % slots.max(1) == slot).last()?;
+        let (_, flight) = self.flights(time).into_iter().enumerate().rfind(|(index, _)| index % slots.max(1) == slot)?;
         let at = flight.frame_at(time)?;
         Some((flight.fired, compose(&self.to_world, &frame(at.axes, at.position, 1.0))))
     }
@@ -266,8 +266,8 @@ impl LevelContrail {
             corner.place = transform_point(to_world, corner.place);
             corner.normal = normalize(transform_vector(to_world, corner.normal));
             corner.lean = corner.lean.map(|side| transform_vector(to_world, side));
-            for k in 0..3 {
-                corner.color[k] *= rescale;
+            for channel in &mut corner.color[..3] {
+                *channel *= rescale;
             }
             if let Some(atmosphere) = fog {
                 fog_corner(atmosphere, world.eye, exposure[0], corner);

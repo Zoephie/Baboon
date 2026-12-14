@@ -358,7 +358,7 @@ mod tests {
         let (lights, _) = read_h4_lights(&reader, &machine, 0, &[marker], crate::app::model_preview::next::games::reach::attached_lights::world_frame, false);
         let light = lights.iter().find(|l| l.scale_by == "light_a").expect("the `light_a` light");
         let inputs = halo3_rest_inputs(0, None, Some(DeviceRestValues { position: 0.0, power: 1.0 }));
-        let device = DeviceFunctions::new(definition.functions.clone(), inputs, 1.0, 0);
+        let device = DeviceFunctions::new(definition.functions, inputs, 1.0, 0);
         let colors = |velocity: f32| {
             let animation = std::sync::Arc::new(DeviceAnimation::new(&model.nodes, &[], &[Vec::new()], 0.0, velocity));
             let turning = turning_light(light, [[1.0; 3]; 4], animation, device.clone()).expect("lit at its scale's full value");

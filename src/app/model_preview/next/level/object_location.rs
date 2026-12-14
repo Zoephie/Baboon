@@ -230,13 +230,15 @@ mod tests {
     /// 0.1 wider.
     #[test]
     fn attached_spheres_hold_the_children_about_the_parents_centre() {
-        let mut scene = Scene::default();
-        scene.objects = vec![
-            object([0.0; 3], 1.0, vec![1], 10),
-            object([3.0, 0.0, 0.0], 0.5, vec![2], 11),
-            object([0.0, 4.0, 0.0], 2.0, Vec::new(), 12),
-            object([9.0, 9.0, 9.0], 0.25, Vec::new(), 13),
-        ];
+        let scene = Scene {
+            objects: vec![
+                object([0.0; 3], 1.0, vec![1], 10),
+                object([3.0, 0.0, 0.0], 0.5, vec![2], 11),
+                object([0.0, 4.0, 0.0], 2.0, Vec::new(), 12),
+                object([9.0, 9.0, 9.0], 0.25, Vec::new(), 13),
+            ],
+            ..Default::default()
+        };
         let parent = attached_sphere(&scene, 0).expect("a sphere");
         assert_eq!(parent.center, [0.0; 3]);
         assert!((parent.radius - (6.0 + OBJECT_BOUNDING_SPHERE_MOTION_DISTANCE)).abs() < 1e-5, "{parent:?}");
