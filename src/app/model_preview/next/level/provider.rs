@@ -20,8 +20,9 @@ pub struct SourceProvider {
     game: GameId,
     /// Group name to group tag, from the game's `_meta.json`.
     names: TagNameIndex,
-    /// The editor's copies of tags, by group name and `\` path (lower case).
-    documents: Vec<(String, String, TagFile)>,
+    /// The editor's copies of tags, by group name and `\` path (lower case),
+    /// each held once and shared with every reader that only looks.
+    documents: Vec<(String, String, std::sync::Arc<TagFile>)>,
     /// Every tag read, in order, as `group:path`: the load's record, for
     /// notes and tests.
     pub reads: Vec<String>,
@@ -36,7 +37,10 @@ impl SourceProvider {
     /// A provider over `source` for `game`, naming groups from the game's
     /// definitions under `definitions_root`.
     pub fn new(source: TagSource, game: GameId, definitions_root: &std::path::Path) -> Self {
-        let names = TagNameIndex::load_game_folder(definitions_root, game.as_str()).unwrap_or_default();
+        // The kept index (`TagNameIndexExt::load_game`): a provider is made
+        // for every edit the view follows, which parsed `_meta.json` again.
+        use crate::core::format::TagNameIndexExt as _;
+        let names = TagNameIndex::load_game(definitions_root, game).unwrap_or_default();
         SourceProvider { source, game, names, documents: Vec::new(), reads: Vec::new() }
     }
 
@@ -55,7 +59,7 @@ impl SourceProvider {
     pub fn with_document(mut self, group: &str, path: &str, tag: TagFile) -> Self {
         let path = normalize_tag_path(path);
         self.documents.retain(|(g, p, _)| !(g == group && *p == path));
-        self.documents.push((group.to_owned(), path, tag));
+        self.documents.push((group.to_owned(), path, std::sync::Arc::new(tag)));
         self
     }
 }
@@ -76,11 +80,13 @@ impl TagProvider for SourceProvider {
     }
 
     /// The tag store's shared tag (TAG-LOAD step 2): read and parsed once
-    /// per load however many readers ask, never copied.
+    /// per load however many readers ask, never copied; an editor's copy is
+    /// shared too (the edit sync reads the scenario and its resources twice
+    /// an edit).
     fn read_tag_shared(&mut self, group: &str, path: &str) -> Result<std::sync::Arc<TagFile>, TagLoadError> {
         self.reads.push(format!("{group}:{path}"));
-        if let Some(tag) = self.document(group, path) {
-            return Ok(std::sync::Arc::new(tag.clone()));
+        if let Some(tag) = self.document_shared(group, path) {
+            return Ok(tag);
         }
         let (reference, group_tag) = self.reference(group, path)?;
         crate::app::export::load_referenced_tag_shared(&self.source, &reference, group, group_tag)
@@ -92,7 +98,13 @@ impl SourceProvider {
     /// The editor's copy of `group:path`, if it was given one.
     fn document(&self, group: &str, path: &str) -> Option<&TagFile> {
         let normalized = normalize_tag_path(path);
-        self.documents.iter().find(|(g, p, _)| g == group && *p == normalized).map(|(_, _, tag)| tag)
+        self.documents.iter().find(|(g, p, _)| g == group && *p == normalized).map(|(_, _, tag)| &**tag)
+    }
+
+    /// [`Self::document`], shared.
+    fn document_shared(&self, group: &str, path: &str) -> Option<std::sync::Arc<TagFile>> {
+        let normalized = normalize_tag_path(path);
+        self.documents.iter().find(|(g, p, _)| g == group && *p == normalized).map(|(_, _, tag)| std::sync::Arc::clone(tag))
     }
 
     /// `path` as a `\\` reference, and `group`'s tag.

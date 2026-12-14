@@ -119,8 +119,8 @@ pub struct ObjectBuildRequest<'a> {
     /// Every placement with the document's values (the loaded list's order).
     #[allow(dead_code)]
     pub placements: &'a [Placement],
-    /// `objects_create_from_scenario` over the document (the same set and
-    /// order as `Level::objects`, or there would be no patch).
+    /// `objects_create_from_scenario` over the document: `Level::objects`
+    /// in its order, less any the edit no longer creates (retired).
     #[allow(dead_code)]
     pub objects: &'a [CreatedObject],
 }
@@ -159,16 +159,21 @@ pub trait ObjectBuilder {
 ///   (`ce_build_level_object`, `h2_build_level_object`, the very function
 ///   the level build loops over) with a fresh object-lighting sample of the
 ///   document's placement.
-/// - Halo 3, ODST, Reach and Halo 4 (P3-F2): `halo3_single_object` builds
-///   against an edited `Level` (its `objects` created over the document),
-///   which a loaded level cannot lend (`Level` is not `Clone`), so these
-///   rebuild through the fallback reload; their moves patch.
+/// - Halo 3 and ODST (round 16b): `halo3_single_object`, the level's own
+///   object pass run over the edited placement's family against the
+///   loaded table, meshed as the level meshes its objects ([`H3Adapter`]).
+/// - Reach and Halo 4 place their objects through the same table but mesh
+///   and light them through their own composers: none yet (a rebuild
+///   reloads; their moves patch).
 pub fn object_builder(loaded: &LoadedLevel) -> Option<Box<dyn ObjectBuilder + '_>> {
     if loaded.scene.ce.is_some() {
         return Some(Box::new(CeAdapter::new(loaded)));
     }
     if loaded.scene.halo2.is_some() {
         return Some(Box::new(H2Adapter::new(loaded)));
+    }
+    if loaded.scene.halo3.as_ref().is_some_and(|part| part.rig.is_some()) && loaded.assembly.is_some() {
+        return Some(Box::new(H3Adapter::new(loaded)));
     }
     None
 }
@@ -355,6 +360,140 @@ impl ObjectBuilder for H2Adapter<'_> {
     }
 }
 
+/// Halo 3's and ODST's single-object builder over a loaded level.
+struct H3Adapter<'l> {
+    loaded: &'l LoadedLevel,
+    tag_source: crate::core::source::TagSource,
+    provider: super::provider::SourceProvider,
+    /// The last build's object table (the loaded one with the family
+    /// spliced in) and the family's slots in it, for [`ObjectBuilder::commit`].
+    pending: Option<(crate::app::model_preview::next::games::halo3::objects::Halo3LevelObjects, Vec<u32>)>,
+}
+
+impl<'l> H3Adapter<'l> {
+    fn new(loaded: &'l LoadedLevel) -> Self {
+        let source = &loaded.source;
+        H3Adapter {
+            loaded,
+            tag_source: source.tag_source(),
+            provider: super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root),
+            pending: None,
+        }
+    }
+}
+
+impl ObjectBuilder for H3Adapter<'_> {
+    /// The placement's family (it, its model variant children) built by the
+    /// level's object pass over the document's placements and creation
+    /// (`halo3_single_object`, refused when indices would move), its dead
+    /// and device rest poses as the level takes them, then meshed as
+    /// `compose_halo3_layers` meshes the placed objects: one
+    /// `Halo3ObjectMeshes` lit by the table's lights and reading the
+    /// table's per-object values, its materials wrapped as the level's
+    /// object entries. Its lighting is the load's sample of the object:
+    /// blam-sim's sampler reads the placement from the loaded `Level`.
+    fn build(&mut self, request: &ObjectBuildRequest<'_>) -> Result<SceneParts, String> {
+        use crate::app::model_preview::next::camera::projection::DepthConvention;
+        use crate::app::model_preview::next::games::halo3::device_animation::halo3_device_poses;
+        use crate::app::model_preview::next::games::halo3::materials::Halo3LevelObjectState;
+        use crate::app::model_preview::next::games::halo3::object_frame::Halo3ObjectMeshes;
+        use crate::app::model_preview::next::games::halo3::objects::{
+            Halo3ObjectInputs, ObjectsLevel, halo3_dead_rest_poses, halo3_place_object_meshes, halo3_single_object,
+        };
+        use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
+        use crate::app::model_preview::next::games::halo3::sky::sky_children;
+        let level = &self.loaded.level;
+        let part = self.loaded.scene.halo3.as_ref().ok_or("not a Halo 3 level")?;
+        let rig = part.rig.as_ref().ok_or("the level has no object table")?;
+        let assembly = self.loaded.assembly.as_ref().ok_or("the level has no assembly")?;
+        let mut scenario = level.scenario.clone();
+        scenario.placements = request.placements.to_vec();
+        let mut created = level.objects.clone();
+        if let Some(slot) = created.get_mut(request.created as usize) {
+            *slot = *request.object;
+        }
+        let lighting: Vec<_> = assembly.object_lights.iter().map(|l| l.light).collect();
+        let cubemaps: Vec<_> = assembly.bsps.iter().map(|b| b.cubemaps.clone()).collect();
+        let inputs = Halo3ObjectInputs { lighting: &lighting, cubemaps: &cubemaps };
+        let edited = ObjectsLevel { level, scenario: &scenario, objects: &created };
+        let mut single = halo3_single_object(edited, &inputs, request.placement_index, &rig.objects, &mut self.provider).map_err(|why| why.to_string())?;
+        // A sky's children are meshed with their sky (`sky::place_sky_objects`).
+        let under_sky = sky_children(level, &rig.objects);
+        if single.family.iter().any(|object| under_sky.iter().any(|&(child, _)| child == *object)) {
+            return Err("it hangs from a sky".to_owned());
+        }
+        let mut notes = Vec::new();
+        halo3_dead_rest_poses(&self.tag_source, self.loaded.source.game, &scenario, &mut single.objects, &mut notes);
+        let animations = halo3_device_poses(&self.tag_source, &mut self.provider, &mut single.objects, &mut notes);
+        let mut table = rig.objects.clone();
+        single.splice_into(&mut table);
+        let slots = single.instance_slots(&rig.objects);
+        let mut shaders = Halo3Shaders::new(&self.tag_source);
+        let mut meshes = Halo3ObjectMeshes::new(&self.tag_source, &mut shaders, DepthConvention::Direct, Some(std::sync::Arc::from(table.lights.clone())))
+            .with_objects(Halo3LevelObjectState::of_animated(&table, &animations))
+            .with_level(std::sync::Arc::clone(&part.state));
+        let mut scratch = Scene::default();
+        let mut build = |s: &mut Scene, m: &_, r: &_, pose: Option<&[[f32; 4]]>| meshes.build_posed(s, m, r, pose);
+        halo3_place_object_meshes(&mut scratch, &single.objects, &mut build);
+        notes.extend(meshes.notes.iter().cloned());
+        // A family with no model draws nothing, as the level drew it; a
+        // model that would not build says why.
+        if scratch.instances.is_empty() && !notes.is_empty() {
+            return Err(notes.join("; "));
+        }
+        for entry in &mut scratch.materials {
+            entry.passes = std::sync::Arc::new(super::halo3_compose::ObjectEntries { inner: std::sync::Arc::clone(&entry.passes), sort_bias: 0.0, sky: false });
+        }
+        self.pending = Some((table, slots));
+        Ok(SceneParts { meshes: scratch.meshes, materials: scratch.materials, instances: scratch.instances })
+    }
+
+    /// The family's objects (`Scene::objects`, by the loaded table's slots
+    /// after the level's first placed object) take the rebuilt values.
+    ///
+    /// The rig's casters are listed by the loaded mirrors (its per-view
+    /// shadow stages draw those), so when the object keeps its model and
+    /// regions (its type, variant and device are the loaded ones: a scale,
+    /// colours or flags), its retired mirrors cast again, moved by the
+    /// placement's delta as a transform patch moves them. Another model
+    /// casts nothing until a reload; the rig's lights and flares keep the
+    /// loaded object.
+    fn commit(&mut self, request: &ObjectBuildRequest<'_>, replaced: &ReplacedInstances, scene: &mut Scene) -> Result<(), String> {
+        use crate::app::model_preview::next::games::halo3::shadows::SHADOW_CASTER;
+        let Some((table, slots)) = self.pending.take() else { return Ok(()) };
+        let part = self.loaded.scene.halo3.as_ref().ok_or("not a Halo 3 level")?;
+        let loaded = self.loaded.level.scenario.placements.get(request.placement_index as usize).ok_or("not in the loaded placements")?;
+        let document = request.placement;
+        if loaded.definition == document.definition && loaded.variant == document.variant && same_device(loaded, document) {
+            let delta = placement_delta(self.loaded.level.scenario.game, loaded, document);
+            let base = &self.loaded.scene.scene;
+            for &i in &replaced.retired {
+                let (Some(from), Some(to)) = (base.instances.get(i as usize), scene.instances.get_mut(i as usize)) else { continue };
+                if from.tags == SHADOW_CASTER {
+                    to.tags = SHADOW_CASTER;
+                    to.transform = compose(&delta, &from.transform);
+                }
+            }
+        }
+        let first = part.placed.first_object;
+        for slot in slots.into_iter().filter(|&slot| slot != u32::MAX) {
+            let (Some(object), Some(to)) = (table.instances.get(slot as usize), scene.objects.get_mut((first + slot) as usize)) else { continue };
+            let mut object = object.clone();
+            for attachment in &mut object.attachments {
+                attachment.0 += first;
+            }
+            *to = object;
+        }
+        Ok(())
+    }
+}
+
+/// Whether two placements' device values are the same (the engine's
+/// device type has no `PartialEq`).
+fn same_device(a: &Placement, b: &Placement) -> bool {
+    format!("{:?}", a.device) == format!("{:?}", b.device)
+}
+
 // ---------------------------------------------------------------------------
 // Patching
 
@@ -365,6 +504,9 @@ pub enum PatchKind {
     Transform,
     /// Anything that changes what is drawn: the builder builds it again.
     Rebuild,
+    /// The edit leaves it on no active BSP: Sapien deletes the object
+    /// (`editor::sync::creation_change`), so its instances retire.
+    Retire,
 }
 
 /// One placement the document changed.
@@ -415,6 +557,8 @@ pub struct PatchedScene {
     pub clusters: HashMap<u32, Vec<(u8, u16)>>,
     /// What did not apply (a relight that failed).
     pub notes: Vec<String>,
+    /// Wall time per step, in order.
+    pub timings: Vec<(&'static str, std::time::Duration)>,
 }
 
 /// The patch of `loaded` for `changes`.
@@ -530,7 +674,7 @@ fn build_request<'a>(input: &PatchInput<'a>, placements: &'a [Placement], placem
     let p = placements.get(placement as usize).ok_or_else(|| format!("{}: not in the placements", label()))?;
     let created = input.created.iter().position(|o| o.placement == placement).ok_or_else(|| format!("{}: not created", label()))?;
     let objects = if input.edited_created.is_empty() { input.created } else { input.edited_created };
-    let object = objects.get(created).ok_or_else(|| format!("{}: not created", label()))?;
+    let object = objects.iter().find(|o| o.placement == placement).ok_or_else(|| format!("{}: not created", label()))?;
     // The object it made (a Halo 3 variant child, listed after the placed
     // objects, names the same placement: the first is its root), else the
     // object pick its drawn instances carry.
@@ -635,12 +779,20 @@ fn touched_clusters(
 /// changed together with the object it is attached to, or when a rebuilt
 /// object has objects attached to it.
 pub fn patch_scene(input: &PatchInput<'_>, changes: &[PlacedChange], mut builder: Option<&mut (dyn ObjectBuilder + '_)>) -> Result<PatchedScene, String> {
+    let mut timings = Vec::new();
+    let mut since = std::time::Instant::now();
+    let mut step = |timings: &mut Vec<(&'static str, std::time::Duration)>, name: &'static str| {
+        timings.push((name, since.elapsed()));
+        since = std::time::Instant::now();
+    };
     let mut scene = scene_at(input.base, input.base.constants.view.time);
+    step(&mut timings, "scene copied");
     let mut placements = input.placements.to_vec();
     let changed: HashSet<u32> = changes.iter().map(|c| c.placement).collect();
     let children = children_of(input.placements);
     let mut deltas: HashMap<u32, [f32; 12]> = HashMap::new();
     let mut rebuilds = Vec::new();
+    let mut gone = Vec::new();
     for change in changes {
         let i = change.placement as usize;
         let loaded = input.placements.get(i).ok_or_else(|| format!("placement {i} is past the loaded level's"))?;
@@ -661,18 +813,30 @@ pub fn patch_scene(input: &PatchInput<'_>, changes: &[PlacedChange], mut builder
                 }
                 rebuilds.push(change.placement);
             }
+            PatchKind::Retire => gone.push(change.placement),
         }
         placements[i] = document;
     }
     spread_to_children(&mut deltas, &children, &changed, input.placements)?;
     let mut touched = apply_deltas(&mut scene, input.base, input.index, input.placements, &deltas);
+    step(&mut timings, "instances moved");
     let mut retired = Vec::new();
+    for &placement in &gone {
+        let old = input.index.instances_of(&SubjectRef::of_placement(&input.placements[placement as usize])).to_vec();
+        retired.extend(replace_instances(&mut scene, &old, SceneParts::default()).retired);
+    }
     if !rebuilds.is_empty() {
         let Some(builder) = builder.as_mut() else {
             return Err(format!("no single-object builder for {} yet", input.game.as_str()));
         };
         for &placement in &rebuilds {
             let old = input.index.instances_of(&SubjectRef::of_placement(&input.placements[placement as usize])).to_vec();
+            // Nothing of it drew (sound scenery, a model-less object) and it
+            // keeps its type and variant: nothing draws now either.
+            let (loaded, edited) = (&input.placements[placement as usize], &placements[placement as usize]);
+            if old.is_empty() && loaded.definition == edited.definition && loaded.variant == edited.variant {
+                continue;
+            }
             let request = build_request(input, &placements, placement)?;
             let label = || placement_label(&placements, placement);
             let parts = builder.build(&request).map_err(|why| format!("{}: {why}", label()))?;
@@ -682,6 +846,7 @@ pub fn patch_scene(input: &PatchInput<'_>, changes: &[PlacedChange], mut builder
             retired.extend(replaced.retired);
         }
     }
+    step(&mut timings, "objects rebuilt");
     let mut notes = Vec::new();
     if let Some(builder) = builder.as_mut() {
         let mut moved: Vec<u32> = deltas.keys().copied().collect();
@@ -698,9 +863,12 @@ pub fn patch_scene(input: &PatchInput<'_>, changes: &[PlacedChange], mut builder
     touched.sort_unstable();
     touched.dedup();
     retired.sort_unstable();
+    step(&mut timings, "objects relit");
     let clusters = touched_clusters(&mut scene, &touched, ObjectLocationRetry::for_game(input.game), input.locate, input.reach);
+    step(&mut timings, "clusters located");
     let index = PlacementIndex::from_parts(input.created, &placements, input.by_placement, &scene);
-    Ok(PatchedScene { scene, placements, index, touched, retired, clusters, notes })
+    step(&mut timings, "placement index");
+    Ok(PatchedScene { scene, placements, index, touched, retired, clusters, notes, timings })
 }
 
 /// `base` with each subject in `overrides` (and the placements attached to

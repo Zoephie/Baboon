@@ -486,7 +486,6 @@ impl Tables {
     /// The tables of a level already built: its definitions and models
     /// keep their indices (the first of a tag listed twice answers, as the
     /// first read did), and only a tag it lacks is read.
-    #[cfg(test)]
     fn seeded(seed: &Halo3LevelObjects) -> Self {
         let mut by_definition = HashMap::new();
         for (index, definition) in seed.definitions.iter().enumerate() {
@@ -2194,7 +2193,6 @@ pub fn halo3_place_object_meshes_except(scene: &mut Scene, objects: &Halo3LevelO
 /// ([`halo3_level_objects_cached`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(clippy::enum_variant_names)] // each names what changed
-#[cfg(test)]
 pub enum SingleObjectRefusal {
     /// The created objects differ from the loaded table's (one created or
     /// no longer created: off every active BSP, palette NONE, an element
@@ -2207,7 +2205,6 @@ pub enum SingleObjectRefusal {
     DrawnSetChanged { object: u32 },
 }
 
-#[cfg(test)]
 impl std::fmt::Display for SingleObjectRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -2220,7 +2217,6 @@ impl std::fmt::Display for SingleObjectRefusal {
 
 /// One placement's objects, built alone ([`halo3_single_object`]).
 #[derive(Clone)]
-#[cfg(test)]
 pub struct Halo3SingleObject {
     /// Shaped as the loaded table: the same object count and indices, so
     /// pick ids, light indices, `root` / `parent` and the functions' object
@@ -2234,6 +2230,8 @@ pub struct Halo3SingleObject {
     pub objects: Halo3LevelObjects,
     /// The placement's own object, `None` when it is not created (then the
     /// family is empty).
+    // Read by the tests (the editor's builder takes the family).
+    #[allow(dead_code)]
     pub object: Option<u32>,
     /// The rebuilt objects, ascending: the placement's object, every placed
     /// object whose parent chain reaches it (in the edited level or the
@@ -2241,12 +2239,10 @@ pub struct Halo3SingleObject {
     pub family: Vec<u32>,
 }
 
-#[cfg(test)]
 impl Halo3SingleObject {
     /// For each of `self.objects.instances`: the slot of `full.instances`
     /// its object already holds (`u32::MAX` where it holds none).
-    #[cfg(test)]
-    pub fn instance_slots(&self, full: &Halo3LevelObjects) -> Vec<u32> {
+        pub fn instance_slots(&self, full: &Halo3LevelObjects) -> Vec<u32> {
         let mut slots = vec![u32::MAX; self.objects.instances.len()];
         for &index in &self.family {
             if let Some(local) = self.objects.objects.get(index as usize).and_then(|o| o.instance)
@@ -2267,8 +2263,7 @@ impl Halo3SingleObject {
     /// children, and any definition or model read for the first time.
     /// `full` then holds what [`halo3_level_objects`] gives for the edited
     /// level (warnings aside).
-    #[cfg(test)]
-    pub fn splice_into(&self, full: &mut Halo3LevelObjects) {
+        pub fn splice_into(&self, full: &mut Halo3LevelObjects) {
         let slots = self.instance_slots(full);
         let family_slots: std::collections::HashSet<u32> = slots.iter().copied().filter(|&s| s != u32::MAX).collect();
         if self.objects.definitions.len() > full.definitions.len() {
@@ -2322,7 +2317,6 @@ impl Halo3SingleObject {
 
 /// Whether `index`'s chain of parents reaches `target` (itself counts),
 /// over at most [`ultimate_parent`]'s 16 links.
-#[cfg(test)]
 fn chain_reaches(parent: impl Fn(usize) -> Option<usize>, index: usize, target: usize) -> bool {
     let mut at = index;
     for _ in 0..=16 {
@@ -2339,7 +2333,6 @@ fn chain_reaches(parent: impl Fn(usize) -> Option<usize>, index: usize, target: 
 
 /// An object outside the family: its indices kept, nothing drawn or
 /// attached.
-#[cfg(test)]
 fn inert(object: &Halo3LevelObject) -> Halo3LevelObject {
     Halo3LevelObject { definition: None, model: None, instance: None, ..object.clone() }
 }
@@ -2357,7 +2350,7 @@ pub fn halo3_object_family(objects: &Halo3LevelObjects, index: u32) -> Vec<u32> 
 /// a tag `cache` holds keeps its index.
 #[cfg(test)]
 pub fn halo3_level_objects_cached(level: &Level, inputs: &Halo3ObjectInputs<'_>, cache: &Halo3LevelObjects, p: &mut dyn TagProvider) -> Halo3LevelObjects {
-    build_objects(level, inputs, p, Tables::seeded(cache), None)
+    build_objects(ObjectsLevel::of(level), inputs, p, Tables::seeded(cache), None)
 }
 
 /// Placement `placement`'s objects built alone against `seed`, the level's
@@ -2372,17 +2365,16 @@ pub fn halo3_level_objects_cached(level: &Level, inputs: &Halo3ObjectInputs<'_>,
 /// in `seed`: a placed one by its created index, a variant child by its
 /// parent and `objects` element. Refused when those indices would move
 /// ([`SingleObjectRefusal`]).
-#[cfg(test)]
 pub fn halo3_single_object(
-    level: &Level,
+    edited: ObjectsLevel<'_>,
     inputs: &Halo3ObjectInputs<'_>,
     placement: u32,
     seed: &Halo3LevelObjects,
     p: &mut dyn TagProvider,
 ) -> Result<Halo3SingleObject, SingleObjectRefusal> {
-    let m = &level.scenario;
+    let m = edited.scenario;
     // The placed objects as the full pass meets them: position = object index.
-    let placed: Vec<(u32, u32)> = level
+    let placed: Vec<(u32, u32)> = edited
         .objects
         .iter()
         .enumerate()
@@ -2421,7 +2413,7 @@ pub fn halo3_single_object(
     let members: Vec<bool> =
         (0..placed.len()).map(|k| chain_reaches(|i| parent_of[i], k, target) || chain_reaches(seed_parent, k, target)).collect();
     // The members and their ancestors, by created index.
-    let mut keep = vec![false; level.objects.len()];
+    let mut keep = vec![false; edited.objects.len()];
     for k in (0..placed.len()).filter(|&k| members[k]) {
         let mut at = k;
         loop {
@@ -2436,7 +2428,7 @@ pub fn halo3_single_object(
             }
         }
     }
-    let built = build_objects(level, inputs, p, Tables::seeded(seed), Some(&keep));
+    let built = build_objects(edited, inputs, p, Tables::seeded(seed), Some(&keep));
 
     // Each built object's index in `seed`, and whether it is the family's.
     let mut full_of: Vec<Option<u32>> = vec![None; built.objects.len()];
@@ -3385,7 +3377,7 @@ mod single_object_tests {
         chosen.dedup();
         let (mut families, mut members) = (0, 0);
         for &i in &chosen {
-            let single = halo3_single_object(&level, &inputs, full.objects[i].placement, &full, &mut provider).unwrap_or_else(|e| panic!("{scenario} object {i}: {e}"));
+            let single = halo3_single_object(ObjectsLevel::of(&level), &inputs, full.objects[i].placement, &full, &mut provider).unwrap_or_else(|e| panic!("{scenario} object {i}: {e}"));
             assert_eq!(single.object, Some(i as u32));
             assert_eq!(single.family, halo3_object_family(&full, i as u32), "object {i}: the family is what moves with it");
             members += check_family(&single, &full);
@@ -3402,7 +3394,7 @@ mod single_object_tests {
             .copied()
             .find(|&b| !halo3_object_family(&full, b as u32).contains(&(a as u32)) && full.objects[b].transform != full.objects[a].transform)
             .expect("two drawn objects apart");
-        let theirs = halo3_single_object(&level, &inputs, full.objects[b].placement, &full, &mut provider).expect("builds");
+        let theirs = halo3_single_object(ObjectsLevel::of(&level), &inputs, full.objects[b].placement, &full, &mut provider).expect("builds");
         assert!(theirs.objects.objects[a].instance.is_none() && theirs.objects.objects[a].definition.is_none(), "another placement's build leaves this one inert");
         let k = theirs.objects.objects[b].instance.expect("b draws");
         assert_ne!(theirs.objects.instances[k as usize].transform, a_transform, "another placement's build draws elsewhere");
@@ -3452,7 +3444,7 @@ mod single_object_tests {
         let placement = seed.objects[hog].placement;
         level.scenario.placements[placement as usize].position.x += 2.0;
         let edited = halo3_level_objects(&level, &inputs, &mut provider);
-        let single = halo3_single_object(&level, &inputs, placement, &seed, &mut provider).expect("builds");
+        let single = halo3_single_object(ObjectsLevel::of(&level), &inputs, placement, &seed, &mut provider).expect("builds");
         let turret = seed.variant_children.iter().find(|c| c.parent as usize == hog).expect("a turret").object;
         assert!(single.family.contains(&turret), "the turret is in the warthog's family");
         check_family(&single, &edited);
@@ -3499,17 +3491,17 @@ mod single_object_tests {
         let linked = halo3_level_objects(&level, &inputs, &mut provider);
         assert_eq!(linked.objects[b].parent, Some(a as u32), "the full build links them");
 
-        let single = halo3_single_object(&level, &inputs, pa as u32, &original, &mut provider).expect("builds");
+        let single = halo3_single_object(ObjectsLevel::of(&level), &inputs, pa as u32, &original, &mut provider).expect("builds");
         assert_eq!(single.family, vec![a.min(b) as u32, a.max(b) as u32], "the new child joins the family");
         check_family(&single, &linked);
         assert_ne!(single.objects.objects[b].transform, original.objects[b].transform, "the child moved onto its parent");
-        let child = halo3_single_object(&level, &inputs, pb as u32, &original, &mut provider).expect("builds");
+        let child = halo3_single_object(ObjectsLevel::of(&level), &inputs, pb as u32, &original, &mut provider).expect("builds");
         assert_eq!(child.family, vec![b as u32], "the parent is an ancestor, not family");
         check_family(&child, &linked);
 
         level.scenario.placements[pa].name = old_name;
         level.scenario.placements[pb].parent = old_parent;
-        let back = halo3_single_object(&level, &inputs, pa as u32, &linked, &mut provider).expect("builds");
+        let back = halo3_single_object(ObjectsLevel::of(&level), &inputs, pa as u32, &linked, &mut provider).expect("builds");
         assert!(back.family.contains(&(b as u32)), "the former child rebuilds with its former parent");
         check_family(&back, &original);
         let mut spliced = linked.clone();
@@ -3532,12 +3524,12 @@ mod single_object_tests {
         let seed = halo3_level_objects(&level, &inputs, &mut provider);
         let hog = warthog(&seed);
         let placement = seed.objects[hog].placement;
-        assert!(halo3_single_object(&level, &inputs, placement, &seed, &mut provider).is_ok(), "control: unedited, it builds");
+        assert!(halo3_single_object(ObjectsLevel::of(&level), &inputs, placement, &seed, &mut provider).is_ok(), "control: unedited, it builds");
 
         let seed_variant = level.scenario.placements[placement as usize].variant.clone();
         level.scenario.placements[placement as usize].variant = Some("no such variant".into());
         assert_eq!(
-            halo3_single_object(&level, &inputs, placement, &seed, &mut provider).err(),
+            halo3_single_object(ObjectsLevel::of(&level), &inputs, placement, &seed, &mut provider).err(),
             Some(SingleObjectRefusal::VariantChildrenChanged { object: hog as u32 })
         );
         let fresh = halo3_level_objects(&level, &inputs, &mut provider);
@@ -3563,10 +3555,10 @@ mod single_object_tests {
             .expect("riverworld creates objects");
         let removed = level.objects.remove(at);
         let other = seed.objects.iter().find(|o| o.created != u32::MAX && o.created as usize != at).expect("another object").placement;
-        assert_eq!(halo3_single_object(&level, &inputs, other, &seed, &mut provider).err(), Some(SingleObjectRefusal::CreatedSetChanged));
+        assert_eq!(halo3_single_object(ObjectsLevel::of(&level), &inputs, other, &seed, &mut provider).err(), Some(SingleObjectRefusal::CreatedSetChanged));
         level.objects.insert(at, removed);
         level.scenario.placements[placement as usize].variant = seed_variant;
-        assert!(halo3_single_object(&level, &inputs, placement, &seed, &mut provider).is_ok(), "control: restored, it builds");
+        assert!(halo3_single_object(ObjectsLevel::of(&level), &inputs, placement, &seed, &mut provider).is_ok(), "control: restored, it builds");
     }
 
     /// zanzibar's territory marker on the grating platform (crate,

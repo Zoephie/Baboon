@@ -2745,5 +2745,217 @@ mod tests {
         fn cyberdyne_weapon_release_never_draws_the_old_place() {
             release_frames(GameId::Halo3, "BLAM_TEST_H3EK", "levels\\multi\\cyberdyne\\cyberdyne");
         }
+
+        /// One gizmo edit of the sweep: the subject, the edit, what the sync
+        /// answered and its steps' wall time.
+        struct SweepEdit {
+            subject: String,
+            label: &'static str,
+            response: SyncResponse,
+            /// The patch left the subject drawn by nothing: every instance
+            /// the patched index gives it is retired (it drew before).
+            gone: bool,
+            /// Whether the edited placement passes the BSP tests (any of
+            /// the three).
+            in_bsp: bool,
+            /// Its BSP tests as loaded and as edited.
+            tests: String,
+            timings: Vec<(&'static str, std::time::Duration)>,
+        }
+
+        /// `p`'s BSP tests (`scenario_object_in_active_bsp`'s three, as the
+        /// engine's creation makes them) at `position`, `rotation`, `scale`.
+        fn bsp_tests(level: &Level, p: &Placement, position: [f32; 3], rotation: RealEulerAngles3d, scale: f32) -> (String, bool) {
+            use blam_sim::physics::collisions::BspPointQuery as _;
+            let at = blam_tags::math::RealPoint3d { x: position[0], y: position[1], z: position[2] };
+            let scale = if scale > 0.0 { scale } else { 1.0 };
+            let (centre, radius) = blam_sim::render::render_objects_static_lighting::bounding_sphere(at, rotation, scale, p.bounds);
+            let q = &level.collision;
+            let (own, middle, touches) =
+                (q.bsp_containing(level.active, at), q.bsp_containing(level.active, centre), q.bsps_touching_sphere(level.active, centre, radius));
+            let line = format!("at {position:?} scale {scale}: position {own:?}, centre {:?} {middle:?}, sphere r {radius} touches {touches:?}", [centre.x, centre.y, centre.z]);
+            (line, own.is_some() || middle.is_some() || !touches.is_empty())
+        }
+
+        /// Round 16b (the owner's report, Halo 3 riverworld): releasing a
+        /// gizmo flashed the loading card before the edit showed. Every
+        /// created object of the level, each moved, turned and scaled alone
+        /// by the gizmo's own commit: what the view's sync answers, with the
+        /// level's single-object builder as the panel hands it.
+        fn gizmo_sweep(game: GameId, var: &str, scenario: &'static str) -> Vec<SweepEdit> {
+            let tags = crate::core::test_kits::kit_tags(game);
+            let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+            if !file.exists() {
+                crate::core::test_kits::skip_missing(var, &file);
+                return Vec::new();
+            }
+            let definitions = locate_definitions_root();
+            let read = |group: &str, path: &str| {
+                SourceProvider::loose(&tags, game, &definitions).read_tag(group, path).unwrap_or_else(|e| panic!("{path}.{group} reads: {e:?}"))
+            };
+            let original = read("scenario", scenario);
+            let request = LevelRequest {
+                tags_root: tags.clone(),
+                kit_root: None,
+                game,
+                definitions_root: definitions.clone(),
+                scenario: scenario.to_owned(),
+                document: Some(original.clone()),
+                selection: None,
+            };
+            let loaded = load_level(request).unwrap_or_else(|e| panic!("{scenario} loads: {e}"));
+            let level = &loaded.level;
+            let placements = &level.scenario.placements;
+            let merged_names: Vec<String> = level.scenario.merges.sources.iter().map(|s| format!("{}.{}", s.path, s.group)).collect();
+            let creation = CreationOptions::default();
+            let base = PlacementIndex::build(level, &loaded.scene);
+            let mut out = Vec::new();
+            for object in &level.objects {
+                let placement = &placements[object.placement as usize];
+                let Some((tag, _)) = target(level, game, placement) else { continue };
+                let subject = SubjectRef::of_placement(placement);
+                let mut probe = LiveSync::default();
+                probe.load_started(Some((0, 0)));
+                probe.adopt(loaded.id);
+                let Some(pose) = probe.pose_of(&loaded, &subject) else { continue };
+                let before = gizmo::pose_transform(level.scenario.family, pose);
+                let mut moved = before;
+                moved.position[0] += 0.5;
+                let mut turned = before;
+                turned.rotation = before.rotation.map(|r| RealEulerAngles3d { yaw: r.yaw + 0.3, ..r });
+                let scaled = gizmo::scaled(&before, 1.5);
+                for (label, after) in [("Move objects", moved), ("Rotate objects", turned), ("Scale objects", scaled)] {
+                    let session = gizmo::session_edits(&[gizmo::TransformEdit { subject, before, after }]);
+                    if session.is_empty() {
+                        continue;
+                    }
+                    let mut docs = Documents { scenario: TagDocument::clean(original.clone()), resource: None };
+                    if let (EditTag::Merged { group, path }, Some(SubjectSource::Merged(m))) = (&tag, subject.source()) {
+                        docs.resource = Some((m, group.clone(), path.clone(), TagDocument::clean(read(group, path))));
+                    }
+                    let mut live = LiveSync::default();
+                    live.load_started(Some(docs.stamp()));
+                    live.adopt(loaded.id);
+                    let batch = {
+                        let merged = docs.merged();
+                        let env = EditEnv {
+                            tag: docs.scenario.tag(),
+                            game,
+                            structure_locked: None,
+                            merged: &merged_names,
+                            document_id: docs.scenario.id,
+                            clipboard: None,
+                            copied: None,
+                            markers: &[],
+                            scenario_path: scenario,
+                            merged_docs: &merged,
+                        };
+                        build(&env, &EditAction::SetTransforms { label, edits: session })
+                    };
+                    let Ok(batch) = batch else { continue };
+                    let ops = batch.elsewhere.into_iter().next().map_or(batch.ops, |(_, _, ops)| ops);
+                    let applied = apply_deferred_ops(docs.target(), ops, label, Some(game));
+                    assert!(applied.outcomes.iter().all(|o| o.result.is_ok()), "{scenario}: {:?}", applied.status);
+                    let started = std::time::Instant::now();
+                    let mut builder = crate::app::model_preview::next::level::object_patch::object_builder(&loaded);
+                    let provider = || Some(docs.provider(&tags, game, &definitions, scenario));
+                    let response = live.sync(&loaded, docs.stamp(), &creation, provider, builder.as_deref_mut());
+                    let mut timings = vec![("builder made", started.elapsed().saturating_sub(live.timings.iter().map(|(_, t)| *t).sum()))];
+                    timings.extend(live.timings.iter().copied());
+                    timings.push(("sync (all)", started.elapsed()));
+                    let drew = !base.instances_of(&subject).is_empty();
+                    let patched = live.index(&loaded);
+                    let gone = drew
+                        && live.patch(&loaded).is_some_and(|patch| {
+                            patched.instances_of(&subject).iter().all(|&i| patch.scene.instances.get(i as usize).is_none_or(|x| x.tags == crate::app::model_preview::next::scene::DrawableTags(0)))
+                        });
+                    let (loaded_tests, _) = bsp_tests(level, placement, before.position, placement.rotation, placement.scale);
+                    let rotation = after.rotation.unwrap_or(placement.rotation);
+                    let (edited_tests, in_bsp) = bsp_tests(level, placement, after.position, rotation, after.scale.unwrap_or(placement.scale));
+                    let tests = format!("loaded {loaded_tests}; edited {edited_tests}");
+                    out.push(SweepEdit { subject: subject.label(), label, response, gone, in_bsp, tests, timings });
+                }
+            }
+            out
+        }
+
+        /// Every gizmo edit of riverworld's objects patches the view: none
+        /// reloads (a reload gives the level a new id, so the view's gates
+        /// start again and the loading card showed). An edit that leaves an
+        /// object on no active BSP (a move that sinks its origin into the
+        /// ground; a turn or scale that carries its bounding centre there
+        /// when its origin is not in a leaf) takes it away, as Sapien's
+        /// re-creation of every edited object deletes it
+        /// (`sync::creation_change`): its instances all retire.
+        /// Before: 57 moves reloaded ("no longer created") and every scale
+        /// ("no single-object builder for halo3_mcc yet"). Control: a zone
+        /// set change still reloads.
+        #[test]
+        fn riverworld_gizmo_edits_patch() {
+            let scenario = "levels\\multi\\riverworld\\riverworld";
+            let results = gizmo_sweep(GameId::Halo3, "BLAM_TEST_H3EK", scenario);
+            if results.is_empty() {
+                return;
+            }
+            let mut tally: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+            // By edit, each step's slowest wall time.
+            let mut slowest: std::collections::BTreeMap<&str, Vec<(&str, std::time::Duration)>> = std::collections::BTreeMap::new();
+            let mut gone = 0;
+            for edit in &results {
+                let key = match &edit.response {
+                    SyncResponse::Reload { why } => format!("{}: reload: {why}", edit.label),
+                    SyncResponse::Patched { .. } => format!("{}: patched", edit.label),
+                    other => format!("{}: {other:?}", edit.label),
+                };
+                if !matches!(edit.response, SyncResponse::Patched { .. }) {
+                    println!("{}: {key}", edit.subject);
+                }
+                *tally.entry(key).or_default() += 1;
+                let steps = slowest.entry(edit.label).or_default();
+                for &(name, took) in &edit.timings {
+                    match steps.iter_mut().find(|(n, _)| *n == name) {
+                        Some((_, worst)) => *worst = (*worst).max(took),
+                        None => steps.push((name, took)),
+                    }
+                }
+                if edit.gone {
+                    println!("{}: {} retired it: {}", edit.subject, edit.label, edit.tests);
+                    gone += 1;
+                }
+                // An object that passes the game's tests where the edit left
+                // it stays (one that fails them may stay too: a startup
+                // object, a child of a live parent).
+                assert!(!(edit.gone && edit.in_bsp), "{}: {}: retired, yet {}", edit.subject, edit.label, edit.tests);
+            }
+            for (key, n) in &tally {
+                println!("{n:5} {key}");
+            }
+            println!("riverworld: {gone} edits retired their object");
+            for (label, steps) in &slowest {
+                let steps: Vec<String> = steps.iter().map(|(name, took)| format!("{name} {took:.1?}")).collect();
+                println!("riverworld: slowest {label}: {}", steps.join(", "));
+            }
+            let patched = results.iter().filter(|e| matches!(e.response, SyncResponse::Patched { .. })).count();
+            assert_eq!(patched, results.len(), "every gizmo edit patches");
+            assert!(gone > 0, "the sweep's moves include objects sunk off the BSP (the case is tested)");
+
+            // Control: a zone set change reloads.
+            let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+            let request = LevelRequest {
+                tags_root: tags,
+                kit_root: None,
+                game: GameId::Halo3,
+                definitions_root: locate_definitions_root(),
+                scenario: scenario.to_owned(),
+                document: None,
+                selection: None,
+            };
+            let loaded = load_level(request).expect("riverworld loads");
+            let mut document = loaded.level.scenario.clone();
+            assert!(!document.zone_sets.is_empty(), "riverworld has zone sets");
+            document.zone_sets.clear();
+            let plan = crate::app::model_preview::next::editor::sync::plan_sync(&loaded.level, &document, &CreationOptions::default());
+            assert_eq!(plan.reload.as_deref(), Some("the scenario's zone sets changed"), "control: a zone set change reloads");
+        }
     }
 }

@@ -14,11 +14,13 @@
 //! | Change | Response |
 //! |---|---|
 //! | position / rotation | transform patch (`object_patch`) |
-//! | scale, type, variant, change colours, device, flags | single-object rebuild (P3-F's builder; none yet: reload) |
+//! | scale (Halo 3 on: a transform, `scale_patches_as_a_transform`) | transform patch, else single-object rebuild |
+//! | type, variant, change colours, device, flags | single-object rebuild (the game's builder; none: reload) |
 //! | name, folder, unique id, origin BSP, id source, multiplayer | nothing drawn changes |
 //! | parent; a child changed with its parent; a name while parents exist | reload |
 //! | element added / removed / reordered | reload |
-//! | the engine's creation rules create another set | reload |
+//! | an edited object is no longer created (Sapien deletes it) | its instances retire |
+//! | the engine's creation rules create another object, or another order | reload |
 //! | any other level field (BSPs, zone sets, PVS, skies, decals, decorators, light volumes, cubemaps, cluster data, palettes, lightmap, cutscene flags, device groups, Halo 4's structure metadata) | reload, naming it |
 //! | markers, volumes, AI, comments | the subject table re-read ([`LiveSync::subjects`]) |
 //!
@@ -45,7 +47,7 @@ use std::sync::Arc;
 
 use blam_sim::objects::object_placement::{CreatedObject, CreationOptions, object_placement_attach, objects_create_from_scenario};
 use blam_sim::scenario::scenario::{Placement, ScenarioModel, scenario_load};
-use blam_sim::scenario::scenario_constants::BspIndex;
+use blam_sim::scenario::scenario_constants::{BspIndex, LevelFamily};
 use blam_sim::scenario::scenario_subjects::{SubjectTable, read_subjects_merged};
 use blam_sim::scenario::scenario_zone_sets::{ZoneSetMode, scenario_postprocess_zone_sets};
 use blam_sim::scenario::scenario_zone_state::Level;
@@ -80,6 +82,9 @@ pub enum ChangeClass {
     /// Nothing drawn changes; `name` when the object name did.
     Metadata { name: bool },
     Transform,
+    /// The scale (and maybe the position or rotation), nothing else:
+    /// [`scale_patches_as_a_transform`] says how it shows.
+    Scale,
     /// What changed, for the log.
     Rebuild(&'static str),
     /// Why it needs a reload.
@@ -99,9 +104,7 @@ pub fn classify_placement(loaded: &Placement, document: &Placement) -> ChangeCla
     if !same_debug(&loaded.parent, &document.parent) {
         return ChangeClass::Reload("its parent changed");
     }
-    let rebuild = if loaded.scale != document.scale {
-        Some("scale")
-    } else if loaded.definition != document.definition {
+    let rebuild = if loaded.definition != document.definition {
         Some("type")
     } else if loaded.variant != document.variant {
         Some("variant")
@@ -117,6 +120,9 @@ pub fn classify_placement(loaded: &Placement, document: &Placement) -> ChangeCla
     if let Some(what) = rebuild {
         return ChangeClass::Rebuild(what);
     }
+    if loaded.scale != document.scale {
+        return ChangeClass::Scale;
+    }
     if loaded.position != document.position || loaded.rotation != document.rotation {
         return ChangeClass::Transform;
     }
@@ -130,6 +136,19 @@ pub fn classify_placement(loaded: &Placement, document: &Placement) -> ChangeCla
         || loaded.bsp_policy != document.bsp_policy
         || !same_debug(&loaded.multiplayer, &document.multiplayer);
     if metadata { ChangeClass::Metadata { name } } else { ChangeClass::Same }
+}
+
+/// Whether a scale change in `family` patches as a transform: the placement
+/// transform carries the scale (`placement_transform`: `frame(axes,
+/// position, scale)`), so the object at its new scale is its loaded
+/// instances under `T(new) ∘ T(loaded)⁻¹`, its casters, attachments and
+/// children with them. Halo 3, ODST, Reach and Halo 4: their object lighting
+/// is the load's sample either way (blam-sim's sampler reads the loaded
+/// placement), so a rebuild would draw the same, in seconds instead of
+/// microseconds. Halo 2's builder samples the object's lighting again
+/// (`H2ObjectLighting`), so its scale rebuilds; Halo CE has no scale.
+pub fn scale_patches_as_a_transform(family: LevelFamily) -> bool {
+    matches!(family, LevelFamily::Halo3 | LevelFamily::Reach | LevelFamily::Halo4)
 }
 
 /// The first level field outside the placements that differs between two
@@ -171,6 +190,8 @@ pub struct SyncPlan {
     /// The engine's creation over the document (the loaded set, when there
     /// are changes and no reload): what a rebuild's builder is handed.
     pub created: Vec<CreatedObject>,
+    /// Wall time per step, in order.
+    pub timings: Vec<(&'static str, std::time::Duration)>,
 }
 
 /// A placement's label for a reason.
@@ -182,12 +203,20 @@ fn label_of(placements: &[Placement], i: u32) -> String {
 /// of `level`, the tab loading with `creation`.
 pub fn plan_sync(level: &Level, document: &ScenarioModel, creation: &CreationOptions) -> SyncPlan {
     let mut plan = SyncPlan::default();
+    let mut since = std::time::Instant::now();
+    let mut step = |plan: &mut SyncPlan, name: &'static str| {
+        plan.timings.push((name, since.elapsed()));
+        since = std::time::Instant::now();
+    };
     // The load ran the attach pass over its model, which fills the skies'
     // `active on bsps` from the BSPs' clusters (Halo 3); the document is
     // compared after the same pass, so only what the document says counts.
     let mut attached = document.clone();
     object_placement_attach(&mut attached, level.active, &cluster_skies_of(level), &level.collision);
-    if let Some(field) = level_data_change(&level.scenario, &attached) {
+    step(&mut plan, "attach pass");
+    let changed = level_data_change(&level.scenario, &attached);
+    step(&mut plan, "level fields compared");
+    if let Some(field) = changed {
         plan.reload = Some(format!("the scenario's {field} changed"));
         return plan;
     }
@@ -216,6 +245,10 @@ pub fn plan_sync(level: &Level, document: &ScenarioModel, creation: &CreationOpt
                 plan.metadata += 1;
             }
             ChangeClass::Transform => plan.changes.push(PlacedChange { placement: i, document: d.clone(), kind: PatchKind::Transform }),
+            ChangeClass::Scale => {
+                let kind = if scale_patches_as_a_transform(level.scenario.family) { PatchKind::Transform } else { PatchKind::Rebuild };
+                plan.changes.push(PlacedChange { placement: i, document: d.clone(), kind });
+            }
             ChangeClass::Rebuild(_) => plan.changes.push(PlacedChange { placement: i, document: d.clone(), kind: PatchKind::Rebuild }),
             ChangeClass::Reload(why) => {
                 plan.reload = Some(format!("{}: {why}", label_of(loaded, i)));
@@ -223,9 +256,23 @@ pub fn plan_sync(level: &Level, document: &ScenarioModel, creation: &CreationOpt
             }
         }
     }
+    step(&mut plan, "placements classified");
     if !plan.changes.is_empty() || plan.metadata > 0 {
-        match creation_change(level, document, creation) {
-            Ok(created) => plan.created = created,
+        let created = creation_change(level, document, creation);
+        step(&mut plan, "creation run again");
+        match created {
+            Ok((created, gone)) => {
+                plan.created = created;
+                // Sapien deletes an object an edit leaves on no active BSP
+                // (`creation_change`): its instances retire.
+                for placement in gone {
+                    let document = edited[placement as usize].clone();
+                    match plan.changes.iter_mut().find(|c| c.placement == placement) {
+                        Some(change) => change.kind = PatchKind::Retire,
+                        None => plan.changes.push(PlacedChange { placement, document, kind: PatchKind::Retire }),
+                    }
+                }
+            }
             Err(why) => plan.reload = Some(why),
         }
     }
@@ -239,11 +286,20 @@ fn cluster_skies_of(level: &Level) -> Vec<(BspIndex, Vec<Option<i16>>)> {
 
 /// The engine's creation (`object_placement_attach`, then
 /// `objects_create_from_scenario`) over `document` on `level`'s BSPs and
-/// collision; refused, naming the placement, when it creates another
-/// ordered set of placements than the load did. The definitions' bounding spheres the load read are carried
-/// over by definition (a type no loaded placement uses has none: the point
-/// test).
-fn creation_change(level: &Level, document: &ScenarioModel, creation: &CreationOptions) -> Result<Vec<CreatedObject>, String> {
+/// collision, and the loaded objects' placements it no longer creates.
+///
+/// Sapien runs that test again on every edit of an existing object
+/// (`object_new_from_scenario_editor_mcc`, MCC halo3_sapien `0x14095F890`,
+/// from the scenario blocks' field-change handler `0x1400BF620`): one that
+/// is no longer in an active BSP (`scenario_object_in_active_bsp_mcc`
+/// `0x1409618B0`: its position, its bounding centre, its sphere against the
+/// collision) is deleted, so a move that sinks a placement's origin into
+/// the ground takes it away. Refused, naming the placement, when the
+/// document creates an object the load did not, or another order (pick
+/// ids are the creation order). The definitions' bounding spheres the load
+/// read are carried over by definition (a type no loaded placement uses has
+/// none: the point test).
+fn creation_change(level: &Level, document: &ScenarioModel, creation: &CreationOptions) -> Result<(Vec<CreatedObject>, Vec<u32>), String> {
     let bounds: HashMap<&TagRef, (blam_tags::math::RealPoint3d, f32)> =
         level.scenario.placements.iter().filter_map(|p| Some((p.definition.as_ref()?, p.bounds?))).collect();
     let mut model = document.clone();
@@ -254,15 +310,29 @@ fn creation_change(level: &Level, document: &ScenarioModel, creation: &CreationO
     let created = objects_create_from_scenario(&model, level.active, creation, &level.collision);
     let before: Vec<u32> = level.objects.iter().map(|o| o.placement).collect();
     let after: Vec<u32> = created.iter().map(|o| o.placement).collect();
-    if before == after {
-        return Ok(created);
-    }
     let placements = &level.scenario.placements;
-    Err(match (before.iter().find(|p| !after.contains(p)), after.iter().find(|p| !before.contains(p))) {
-        (Some(&gone), _) => format!("{} is no longer created (on no active BSP, never placed, or no type)", label_of(placements, gone)),
-        (None, Some(&new)) => format!("{} is now created", label_of(placements, new)),
-        (None, None) => "the objects are created in another order".to_owned(),
-    })
+    if let Some(&new) = after.iter().find(|p| !before.contains(p)) {
+        return Err(format!("{} is now created", label_of(placements, new)));
+    }
+    let gone: Vec<u32> = before.iter().copied().filter(|p| !after.contains(p)).collect();
+    let kept: Vec<u32> = before.iter().copied().filter(|p| !gone.contains(p)).collect();
+    if kept != after {
+        return Err("the objects are created in another order".to_owned());
+    }
+    Ok((created, gone))
+}
+
+/// Whether two subject tables hold the same: their elements compared as
+/// values (they are `PartialEq`), the rest (rows, merges, misses: small) by
+/// their debug text. The same answer as comparing the whole tables' debug
+/// text, without writing out every element of both each edit.
+fn same_subjects(a: &SubjectTable, b: &SubjectTable) -> bool {
+    a.game == b.game
+        && a.blocks.len() == b.blocks.len()
+        && a.blocks.iter().zip(&b.blocks).all(|(x, y)| (std::ptr::eq(x.row, y.row) || same_debug(x.row, y.row)) && x.elements == y.elements)
+        && same_debug(&a.merges, &b.merges)
+        && same_debug(&a.unresolved, &b.unresolved)
+        && same_debug(&a.absent_in_layout, &b.absent_in_layout)
 }
 
 /// What a sync did.
@@ -344,6 +414,9 @@ pub struct LiveSync {
     drag: Option<DragFrame>,
     /// What the last sync could not apply, for the log.
     pub notes: Vec<String>,
+    /// The last sync's wall time per step, in order (none when the stamp
+    /// had not moved).
+    pub timings: Vec<(&'static str, std::time::Duration)>,
 }
 
 impl LiveSync {
@@ -430,6 +503,12 @@ impl LiveSync {
         // copy is made again over what this sync draws.
         self.drag = None;
         self.notes.clear();
+        self.timings.clear();
+        let mut since = std::time::Instant::now();
+        let mut step = |timings: &mut Vec<(&'static str, std::time::Duration)>, name: &'static str| {
+            timings.push((name, since.elapsed()));
+            since = std::time::Instant::now();
+        };
         self.reflected = Some((loaded.id, stamp));
         let Some(mut provider) = provider() else {
             return SyncResponse::Failed("no tag provider for the scenario's kit".to_owned());
@@ -442,8 +521,11 @@ impl LiveSync {
                 return SyncResponse::Failed(why);
             }
         };
-        let overlays = self.refresh_subjects(loaded, provider.as_mut());
+        step(&mut self.timings, "document read");
+        let overlays = self.refresh_subjects(loaded, provider.as_mut(), &mut step);
         let plan = plan_sync(level, &document, creation);
+        self.timings.extend(plan.timings.iter().copied());
+        step(&mut self.timings, "plan_sync (all)");
         if let Some(why) = plan.reload {
             return SyncResponse::Reload { why };
         }
@@ -454,7 +536,13 @@ impl LiveSync {
             return if overlays { SyncResponse::Overlays } else { SyncResponse::Unchanged };
         }
         let (index, by_placement) = self.base(loaded);
-        match patch_level(loaded, &index, &by_placement, &plan.changes, &plan.created, builder) {
+        step(&mut self.timings, "base index (once a level)");
+        let patched = patch_level(loaded, &index, &by_placement, &plan.changes, &plan.created, builder);
+        if let Ok(patched) = &patched {
+            self.timings.extend(patched.timings.iter().copied());
+        }
+        step(&mut self.timings, "patch_level (all)");
+        match patched {
             Ok(patched) => {
                 self.notes.extend(patched.notes);
                 let subjects = plan.changes.len();
@@ -475,11 +563,20 @@ impl LiveSync {
     }
 
     /// Re-read the merged subject table; whether it changed from the one
-    /// shown.
-    fn refresh_subjects(&mut self, loaded: &LoadedLevel, provider: &mut dyn TagProvider) -> bool {
-        let Ok(table) = read_subjects_merged(provider, &loaded.level.scenario.path) else { return false };
+    /// shown. `step` records the read's and the comparison's time.
+    fn refresh_subjects(
+        &mut self,
+        loaded: &LoadedLevel,
+        provider: &mut dyn TagProvider,
+        step: &mut impl FnMut(&mut Vec<(&'static str, std::time::Duration)>, &'static str),
+    ) -> bool {
+        let read = read_subjects_merged(provider, &loaded.level.scenario.path);
+        step(&mut self.timings, "subjects read");
+        let Ok(table) = read else { return false };
         let shown = self.subjects(loaded);
-        if shown.as_deref().is_some_and(|shown| same_debug(shown, &table)) {
+        let same = shown.as_deref().is_some_and(|shown| same_subjects(shown, &table));
+        step(&mut self.timings, "subjects compared");
+        if same {
             return false;
         }
         self.subjects = Some((loaded.id, Arc::new(table)));
@@ -638,17 +735,24 @@ mod tests {
         assert_eq!(classify_placement(&loaded, &loaded), ChangeClass::Same);
         assert_eq!(with(|p| p.position.x += 2.0), ChangeClass::Transform);
         assert_eq!(with(|p| p.rotation.yaw = 1.0), ChangeClass::Transform);
-        assert_eq!(with(|p| p.scale = 2.0), ChangeClass::Rebuild("scale"));
+        assert_eq!(with(|p| p.scale = 2.0), ChangeClass::Scale);
         assert_eq!(with(|p| p.definition = None), ChangeClass::Rebuild("type"));
         assert_eq!(with(|p| p.variant = Some("blue".to_owned())), ChangeClass::Rebuild("variant"));
         assert_eq!(with(|p| p.flags.dead = true), ChangeClass::Rebuild("flags"));
-        // A rebuild moved too is a rebuild: the builder places it.
+        // A scale moved too is a scale; a scale with a rebuild is the rebuild.
         assert_eq!(
             with(|p| {
                 p.scale = 2.0;
                 p.position.x = 9.0;
             }),
-            ChangeClass::Rebuild("scale")
+            ChangeClass::Scale
+        );
+        assert_eq!(
+            with(|p| {
+                p.scale = 2.0;
+                p.variant = Some("blue".to_owned());
+            }),
+            ChangeClass::Rebuild("variant")
         );
         assert_eq!(with(|p| p.name = Some(4)), ChangeClass::Metadata { name: true });
         assert_eq!(with(|p| p.unique_id = 8), ChangeClass::Metadata { name: false });
