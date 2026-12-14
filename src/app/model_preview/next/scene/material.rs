@@ -223,6 +223,15 @@ pub trait MaterialPasses: Send + Sync {
         None
     }
 
+    /// The bones (three rows a node, bind-relative) scene instance
+    /// `instance`'s vertices drawn by this material are skinned by now (the
+    /// scene's view time), for CPU readers of the drawn shape (picking);
+    /// `None` for the bind pose.
+    fn pose(&self, scene: &super::Scene, instance: u32) -> Option<std::sync::Arc<Vec<[f32; 4]>>> {
+        let _ = (scene, instance);
+        None
+    }
+
     /// The layer its transparent parts sort in.
     fn sort_layer(&self) -> SortLayer {
         SortLayer::NORMAL

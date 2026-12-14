@@ -45,6 +45,21 @@
 //! animation at frame `(object handle + game time) mod frame count` (ticks,
 //! 30 a second; whole frames, no interpolation) through
 //! `animation_get_node_orientations` (MCC `0x7D7360`) over nothing else.
+//! `object_update` (MCC `0x8072E0`, renamed), run each tick by
+//! `objects_update` (`0x809920`, renamed) for every active object, recomputes
+//! the nodes (and the bounding centre at object + 92, node 0 × the
+//! definition's `bounding offset`) each tick: the pose is per frame, and so
+//! are the CPU readers of it here (picking, [`CeSkyAnimation::bones_at`]).
+//!
+//! **Which animation** ([`scenery_permutation`]): `scenery_new` (MCC
+//! `0x80A790`) takes `animation_choose_random_permutation_internal(1, graph,
+//! 0)` (MCC `0x7D67E0`): a draw `r` of the game-state random seed (MCC
+//! `dword_5544534`, the network game's seed, so not reproducible here), then
+//! from animation 0 along `next animation` the first whose cumulative weight
+//! (+68, written by `animation_graph_build_permutation_weights`, MCC
+//! `0x7D5BE0`, renamed) is at least `r`. The preview draws `r` from the
+//! game's generator seeded by the object's index ([`scenery_draw`]): a
+//! deterministic stand-in, not the game's value.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -94,6 +109,8 @@ const TICKS_PER_SECOND: f32 = 30.0;
 struct LoopedClip {
     frames: Arc<Vec<Vec<NodeTransform>>>,
     offset: u64,
+    /// The graph's animation it is.
+    animation: usize,
 }
 
 impl LoopedClip {
@@ -192,13 +209,13 @@ impl CeSkyAnimation {
     /// `object_compute_node_matrices` run it (module doc). `offset` stands in for the object's
     /// datum handle, which the game adds to the clock: a preview cannot know
     /// the handle's salt, so the caller passes the object's index (the
-    /// order the game creates them in). Of animation 0's permutations the
-    /// game picks one at random; animation 0 itself is taken.
-    pub(in crate::app::model_preview) fn read_scenery(reader: &TagReader, model: &str, graph: &str, nodes: &[RenderModelPreviewNode], offset: u64) -> Result<SkyAnimationRead, String> {
+    /// order the game creates them in). `index` is the permutation of
+    /// animation 0 the object runs ([`scenery_permutation`]).
+    pub(in crate::app::model_preview) fn read_scenery(reader: &TagReader, model: &str, graph: &str, nodes: &[RenderModelPreviewNode], offset: u64, index: usize) -> Result<SkyAnimationRead, String> {
         let antr = reader.load(graph, "model_animations", *b"antr").map_err(|error| error.to_string())?;
         let gbxmodel = reader.load(model, "gbxmodel", *b"mod2").ok();
         let animations = CeAnimations::new(&antr);
-        let Some(animation) = animations.get(0) else { return Ok(SkyAnimationRead::Still("the graph has no animations".to_owned())) };
+        let Some(animation) = animations.get(index) else { return Ok(SkyAnimationRead::Still(format!("the graph has no animation {index}"))) };
         if animation.frame_count == 0 {
             return Ok(SkyAnimationRead::Still(format!("animation `{}` has no frames", animation.name.as_deref().unwrap_or("?"))));
         }
@@ -215,7 +232,7 @@ impl CeSkyAnimation {
             _ => clip.pose(&skeleton, Some(&rest)).frames,
         };
         let map = nodes.iter().map(|node| skeleton.nodes.iter().position(|s| s.name == node.name)).collect();
-        let looped = Some(LoopedClip { frames: Arc::new(frames), offset });
+        let looped = Some(LoopedClip { frames: Arc::new(frames), offset, animation: index });
         Ok(SkyAnimationRead::Animated(Box::new(Self { skeleton, rest, tracks: Vec::new(), looped, nodes: nodes.to_vec(), map, last: Mutex::new(None) })))
     }
 
@@ -227,11 +244,55 @@ impl CeSkyAnimation {
             skeleton: self.skeleton.clone(),
             rest: self.rest.clone(),
             tracks: Vec::new(),
-            looped: Some(LoopedClip { frames: Arc::clone(&looped.frames), offset }),
+            looped: Some(LoopedClip { frames: Arc::clone(&looped.frames), offset, animation: looped.animation }),
             nodes: self.nodes.clone(),
             map: self.map.clone(),
             last: Mutex::new(None),
         })
+    }
+
+    /// Model node 0's parent-local `(rotation, translation)` at scene time
+    /// `time`, and at rest: what `object_compute_node_matrices` composes the
+    /// object's root matrix with (the bounding centre's node).
+    pub fn root_now_and_at_rest(&self, time: f32) -> Option<((RealQuaternion, RealVector3d), (RealQuaternion, RealVector3d))> {
+        let node = self.nodes.first()?;
+        let rest = bind_local(node);
+        let now = match self.map[0].and_then(|s| self.locals_at(time).get(s).copied()) {
+            Some(t) => (finite_rotation(t.rotation), RealVector3d { i: t.translation.x, j: t.translation.y, k: t.translation.z }),
+            None => (rest.0, rest.1),
+        };
+        Some((now, (rest.0, rest.1)))
+    }
+
+    /// How far node 0 at scene time `time` carries `offset` (a point in
+    /// node 0, the definition's `bounding offset`) from where the rest pose
+    /// carries it, in the object's frame: the bounding centre's move.
+    pub fn root_shift(&self, offset: [f32; 3], time: f32) -> [f32; 3] {
+        let Some(((qa, ta), (qr, tr))) = self.root_now_and_at_rest(time) else { return [0.0; 3] };
+        let v = RealVector3d { i: offset[0], j: offset[1], k: offset[2] };
+        let a = (qa * v) + ta;
+        let r = (qr * v) + tr;
+        [a.i - r.i, a.j - r.j, a.k - r.k]
+    }
+
+    /// The skinning rows of every frame of a scenery's loop (none for a
+    /// sky's): what bounds the pose over the whole loop.
+    pub fn every_frame_bones(&self) -> Vec<Vec<[f32; 4]>> {
+        let Some(looped) = &self.looped else { return Vec::new() };
+        looped.frames.iter().map(|locals| self.rows_of(locals)).collect()
+    }
+
+    /// The skinning rows of skeleton-order parent-local `locals`.
+    fn rows_of(&self, locals: &[NodeTransform]) -> Vec<[f32; 4]> {
+        skin_rows(&self.nodes, |index, node| match self.map[index].and_then(|s| locals.get(s)) {
+            Some(transform) => (finite_rotation(transform.rotation), RealVector3d { i: transform.translation.x, j: transform.translation.y, k: transform.translation.z }, if transform.scale.is_finite() { transform.scale } else { 1.0 }),
+            None => bind_local(node),
+        })
+    }
+
+    /// The graph's animation a scenery loops (0 for a sky).
+    pub fn animation_index(&self) -> usize {
+        self.looped.as_ref().map_or(0, |looped| looped.animation)
     }
 
     /// The entries applied.
@@ -266,14 +327,60 @@ impl CeSkyAnimation {
         {
             return Arc::clone(bones);
         }
-        let locals = self.locals_at(time);
-        let bones = Arc::new(skin_rows(&self.nodes, |index, node| match self.map[index].and_then(|s| locals.get(s)) {
-            Some(transform) => (finite_rotation(transform.rotation), RealVector3d { i: transform.translation.x, j: transform.translation.y, k: transform.translation.z }, if transform.scale.is_finite() { transform.scale } else { 1.0 }),
-            None => bind_local(node),
-        }));
+        let bones = Arc::new(self.rows_of(&self.locals_at(time)));
         *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some((key, Arc::clone(&bones)));
         bones
     }
+}
+
+/// The game's random draw (`real_random` in
+/// `animation_choose_random_permutation_internal`, MCC `0x7D67E0`): the seed
+/// stepped by `1664525 × seed + 1013904223`, its high 16 bits ÷ 65535. Seeded
+/// here by the object's index ([`scenery_permutation`]'s stand-in for the
+/// game-state seed).
+pub fn scenery_draw(object: u64) -> f32 {
+    let seed = (object as u32).wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    f32::from((seed >> 16) as u16) * 0.000_015_259_022
+}
+
+/// The permutation of animation 0 a scenery runs for the draw `r` (module
+/// doc): `animation_graph_build_permutation_weights` (MCC `0x7D5BE0`) walks
+/// animation 0's `next animation` chain summing each `|weight|` (1 where it
+/// is under 0.0001) and stores each member's running sum ÷ the total; a
+/// chain that comes back to a member already counted is cut after its head,
+/// which then stands alone (its own `|weight|` the total). The pick is the
+/// first member whose share is at least `r`, else the chain's end (`NONE`
+/// in the game, which leaves the object unanimated: `None` here). `weights`
+/// is each animation's (`weight`, `next animation`).
+pub fn scenery_permutation(weights: &[(f32, i16)], r: f32) -> Option<usize> {
+    let share = |w: f32| if (w - 0.0).abs() >= 0.000_1 { w.abs() } else { 1.0 };
+    let mut chain = vec![0usize];
+    let mut total = share(weights.first()?.0);
+    let mut cut = false;
+    while let Some(next) = usize::try_from(weights[*chain.last()?].1).ok().filter(|&n| n < weights.len()) {
+        if chain.contains(&next) {
+            cut = true;
+            break;
+        }
+        total += share(weights[next].0);
+        chain.push(next);
+    }
+    if cut {
+        chain.truncate(1);
+        total = weights[0].0.abs();
+    }
+    let mut sum = 0.0;
+    chain.into_iter().find(|&k| {
+        sum += share(weights[k].0);
+        sum / total >= r
+    })
+}
+
+/// Each animation's (`weight`, `next animation`) of a model_animations tag
+/// (what [`scenery_permutation`] walks).
+pub fn animation_weights(antr: &blam_tags::TagFile) -> Vec<(f32, i16)> {
+    let Some(block) = antr.root().field("animations").and_then(|f| f.as_block()) else { return Vec::new() };
+    block.iter().map(|a| (a.read_real("weight").unwrap_or(0.0), a.read_block_index("next animation"))).collect()
 }
 
 /// A rotation the matrices can take: a non-finite one stands as identity
@@ -349,6 +456,30 @@ mod tests {
         // The control: a clip of one frame interpolates frame 0 with itself.
         assert_eq!(sky_frames(1, 0.5).0, 0);
         assert_eq!(sky_frames(1, 0.5).1, 0);
+    }
+
+    /// The permutation walk (`animation_graph_build_permutation_weights`,
+    /// `animation_choose_random_permutation_internal`): animation 0 → 2 → 3
+    /// weighing 1, 2 and 1 (a weight of 0 counts 1) splits the draw at
+    /// 0.25 and 0.75; a chain that comes back on itself stands as its head
+    /// alone. The control: the old rule (always animation 0) is right only
+    /// for a draw under 0.25. The draw is the game's generator, seeded per
+    /// object: the same object draws the same, two objects differ.
+    #[test]
+    fn a_scenery_picks_its_permutation_by_weight() {
+        let chain = [(1.0, 2), (5.0, -1), (2.0, 3), (0.0, -1)];
+        assert_eq!(scenery_permutation(&chain, 0.1), Some(0));
+        assert_eq!(scenery_permutation(&chain, 0.25), Some(0));
+        assert_eq!(scenery_permutation(&chain, 0.3), Some(2), "the control: not animation 0");
+        assert_eq!(scenery_permutation(&chain, 0.8), Some(3));
+        assert_eq!(scenery_permutation(&chain, 1.0), Some(3));
+        assert_eq!(scenery_permutation(&[(1.0, -1)], 0.99), Some(0), "one animation is always taken");
+        let looped = [(2.0, 1), (1.0, 0)];
+        assert_eq!(scenery_permutation(&looped, 0.9), Some(0), "a looping chain is its head alone");
+        assert_eq!(scenery_permutation(&[], 0.5), None);
+        assert_eq!(scenery_draw(7), scenery_draw(7));
+        assert_ne!(scenery_draw(7), scenery_draw(8));
+        assert!((0..1000).map(scenery_draw).all(|r| (0.0..=1.0).contains(&r)));
     }
 
     fn node(name: &str, parent: i16, translation: [f32; 3]) -> RenderModelPreviewNode {

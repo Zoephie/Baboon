@@ -15,7 +15,7 @@ use super::scene_build::{InstanceOrigin, LevelScene, MeshOrigin, mesh_vertex_pos
 use crate::app::model_preview::next::editor::placement_index::PlacementIndex;
 use crate::app::model_preview::next::editor::subjects::SubjectRef;
 use crate::app::model_preview::next::scene::Aabb;
-use crate::app::model_preview::next::scene::{DrawableTags, MaterialId, Scene};
+use crate::app::model_preview::next::scene::{DrawableTags, MaterialId, MeshDesc, Scene};
 use crate::app::model_preview::next::scene::bounds::{max_axis_scale, transform_point};
 
 /// What is under the cursor.
@@ -123,8 +123,14 @@ pub fn pick_in(scene: &LevelScene, instances: &Scene, visible: &[u32], origin: [
         for (p, part) in desc.parts.iter().enumerate() {
             let start = part.index_start as usize;
             let end = (start + part.index_count as usize).min(desc.indices.len());
+            // A posed instance (an animated scenery) is picked as it stands
+            // now: its vertices skinned by its material's bones.
+            let bones = instances.materials.get(part.material.0 as usize).and_then(|m| m.passes.pose(instances, i));
             for tri in desc.indices.get(start..end).unwrap_or(&[]).as_chunks::<3>().0 {
-                let corner = |k: usize| transform_point(&placed, mesh_vertex_position(desc, tri[k] as usize));
+                let corner = |k: usize| {
+                    let at = tri[k] as usize;
+                    transform_point(&placed, bones.as_deref().map_or_else(|| mesh_vertex_position(desc, at), |b| skinned_vertex_position(desc, at, b)))
+                };
                 let Some(distance) = ray_triangle(origin, direction, [corner(0), corner(1), corner(2)]) else { continue };
                 if best.is_some_and(|b| b.distance <= distance) {
                     continue;
@@ -145,6 +151,45 @@ pub fn pick_in(scene: &LevelScene, instances: &Scene, visible: &[u32], origin: [
         }
     }
     best
+}
+
+/// Vertex `i` of `desc` skinned by `bones` (three rows a node,
+/// bind-relative): each influence's node (`BLENDINDICES0`) and weight
+/// (`BLENDWEIGHT0`), the weighted sum ÷ the weights' total, as the CE object
+/// stages' `ce_skinned_pose`; the bind position where the layout has no
+/// influences, they weigh nothing, or a node lies past `bones`.
+pub fn skinned_vertex_position(desc: &MeshDesc, i: usize, bones: &[[f32; 4]]) -> [f32; 3] {
+    let position = mesh_vertex_position(desc, i);
+    let read = |semantic: &str| -> Option<[f32; 4]> {
+        let location = crate::core::hlsl::wgpu::attribute_location(semantic)?;
+        let attribute = desc.layout.attributes.iter().find(|a| a.location == location && a.format == crate::app::model_preview::next::scene::mesh::VertexFormat::Float32x4)?;
+        let at = i * desc.layout.stride as usize + attribute.offset as usize;
+        let bytes = desc.vertices.get(at..at + 16)?;
+        Some(std::array::from_fn(|k| f32::from_le_bytes([bytes[4 * k], bytes[4 * k + 1], bytes[4 * k + 2], bytes[4 * k + 3]])))
+    };
+    let (Some(nodes), Some(weights)) = (read("BLENDINDICES0"), read("BLENDWEIGHT0")) else { return position };
+    skin_point(bones, position, nodes, weights)
+}
+
+/// `p` skinned by `bones` through four (node, weight) influences (see
+/// [`skinned_vertex_position`]).
+pub fn skin_point(bones: &[[f32; 4]], p: [f32; 3], nodes: [f32; 4], weights: [f32; 4]) -> [f32; 3] {
+    let total: f32 = weights.iter().sum();
+    if total <= 0.0001 {
+        return p;
+    }
+    let mut sum = [0.0f32; 3];
+    for (node, weight) in nodes.into_iter().zip(weights) {
+        if weight <= 0.0 {
+            continue;
+        }
+        let base = (node.max(0.0) + 0.5) as usize * 3;
+        let Some(rows) = bones.get(base..base + 3) else { return p };
+        for (k, row) in rows.iter().enumerate() {
+            sum[k] += weight * (row[0] * p[0] + row[1] * p[1] + row[2] * p[2] + row[3]);
+        }
+    }
+    sum.map(|v| v / total)
 }
 
 /// The shape an element that is not a mesh is picked and boxed by (a

@@ -411,6 +411,10 @@ impl MaterialPasses for CeDebugEntries {
         if is_plain(entry) { None } else { self.inner.blend_constant(entry) }
     }
 
+    fn pose(&self, scene: &crate::app::model_preview::next::scene::Scene, instance: u32) -> Option<Arc<Vec<[f32; 4]>>> {
+        self.inner.pose(scene, instance)
+    }
+
     fn sort_layer(&self) -> SortLayer {
         self.inner.sort_layer()
     }

@@ -66,7 +66,9 @@ use blam_sim::tag_files::TagProvider;
 use super::dynamic_lights::{CeDynamicLight, CeLightLooks, ce_object_lights, ce_object_point_lights};
 use super::flares::{CeLightFlare, ce_object_light_flares};
 use super::materials::CeObjectFunctionState;
-use super::sky_animation::{CeSkyAnimation, SkyAnimationRead};
+use super::sky_animation::{CeSkyAnimation, SkyAnimationRead, animation_weights, scenery_draw, scenery_permutation};
+use crate::app::model_preview::next::level::picking::skinned_vertex_position;
+use blam_tags::math::RealPoint3d;
 use super::shadows::{CasterInput, CeShadowMapMaterial, object_may_cast_shadow, shadow_map_source};
 use crate::app::model_preview::ce::functions::{CeObjectFunctions, read_ce_modifier_shader, read_ce_object_functions};
 use crate::app::model_preview::ce::markers::{CeMarker, CeObjectMarkers};
@@ -157,6 +159,9 @@ pub(in crate::app::model_preview) struct CeObjectBuilder<'a> {
     meshes: HashMap<MeshKey, Option<MeshId>>,
     /// (model, variant) → its shadow mirror (`shader_model` parts' map pass).
     shadow_meshes: HashMap<(String, Option<i32>), Option<MeshId>>,
+    /// The mirrors' map passes by material, for an animated caster's posed
+    /// copies ([`Self::posed_shadow_mesh`]).
+    shadow_materials: HashMap<MaterialId, Arc<CeShadowMapMaterial>>,
     shadow_source: Option<Arc<str>>,
     pub materials: Vec<Arc<CePassMaterial>>,
     /// The level's view fog: object passes built with it take their fog
@@ -190,6 +195,7 @@ impl<'a> CeObjectBuilder<'a> {
             models: HashMap::new(),
             meshes: HashMap::new(),
             shadow_meshes: HashMap::new(),
+            shadow_materials: HashMap::new(),
             shadow_source: None,
             materials: Vec::new(),
             fog: None,
@@ -405,6 +411,23 @@ impl<'a> CeObjectBuilder<'a> {
         made
     }
 
+    /// [`Self::shadow_mesh`] for one animated caster: the same vertices and
+    /// parts (no new GPU buffers: the mesh cache keys on the data), each part
+    /// on its own copy of the map pass skinned by `animation`.
+    pub fn posed_shadow_mesh(&mut self, scene: &mut Scene, path: &str, variant: Option<i32>, animation: &Arc<CeSkyAnimation>) -> Option<MeshId> {
+        let still = self.shadow_mesh(scene, path, variant)?;
+        let mut desc = scene.meshes[still.0 as usize].desc.clone();
+        for part in &mut desc.parts {
+            let plain = self.shadow_materials.get(&part.material)?;
+            let id = MaterialId(scene.materials.len() as u32);
+            scene.materials.push(MaterialEntry { passes: Arc::new(plain.posed(Arc::clone(animation))) });
+            part.material = id;
+        }
+        let id = MeshId(scene.meshes.len() as u32);
+        scene.meshes.push(MeshEntry { desc });
+        Some(id)
+    }
+
     fn make_shadow_mesh(&mut self, scene: &mut Scene, path: &str, variant: Option<i32>) -> Option<MeshId> {
         use crate::app::model_preview::common::fields::has_flag_in_any;
         let loaded = self.model(path)?;
@@ -442,7 +465,8 @@ impl<'a> CeObjectBuilder<'a> {
                     has_flag_in_any(root, "flags", "two-sided"),
                 ));
                 let id = MaterialId(scene.materials.len() as u32);
-                scene.materials.push(MaterialEntry { passes: made });
+                scene.materials.push(MaterialEntry { passes: made.clone() });
+                self.shadow_materials.insert(id, made);
                 Some(id)
             });
             if let Some(material) = material {
@@ -554,6 +578,8 @@ struct DefinitionFacts {
     attachments: Vec<Halo1Attachment>,
     /// Its `animation graph` (model_animations path).
     animation_graph: Option<String>,
+    /// Its `bounding offset` (a point in node 0).
+    bounding_offset: [f32; 3],
 }
 
 /// The `A in`…`D in` names of an object definition, its parent structs'
@@ -589,6 +615,9 @@ fn definition_facts(tag: &blam_tags::TagFile) -> DefinitionFacts {
         modifier: read_ce_modifier_shader(tag),
         attachments: blam_sim::geometry::geometry_sampling::object_struct(tag.root(), 0).map(|o| halo1_attachments_read(&o)).unwrap_or_default(),
         animation_graph: crate::app::editor::object_reference(tag, "animation graph").filter(|path| !path.is_empty()),
+        bounding_offset: blam_sim::geometry::geometry_sampling::object_struct(tag.root(), 0)
+            .map(|o| o.read_point3d("bounding offset"))
+            .map_or([0.0; 3], |p| [p.x, p.y, p.z]),
     }
 }
 
@@ -623,7 +652,78 @@ pub(in crate::app::model_preview) struct CeObjectCaches {
     /// Per (model, animation graph): the scenery loop, decoded once
     /// ([`CeSkyAnimation::read_scenery`] at offset 0), `None` when it applies
     /// nothing.
-    scenery_animations: HashMap<(String, String), Option<Arc<CeSkyAnimation>>>,
+    scenery_animations: HashMap<(String, String, usize), Option<Arc<CeSkyAnimation>>>,
+    /// Per graph: each animation's (`weight`, `next animation`).
+    animation_weights: HashMap<String, Vec<(f32, i16)>>,
+    /// Per (mesh, graph, animation): the mesh with its bounds over every
+    /// frame of the loop ([`posed_mesh`]).
+    posed_meshes: HashMap<(MeshId, String, usize), MeshId>,
+}
+
+/// Object `index`'s looping animation, a scenery of `model` whose definition
+/// names `graph`: the permutation of animation 0 it runs
+/// ([`scenery_permutation`] at the stand-in draw [`scenery_draw`]), decoded
+/// once per (model, graph, animation), at the object's clock offset.
+fn scenery_animation(builder: &mut CeObjectBuilder<'_>, caches: &mut CeObjectCaches, model: &str, graph: &str, index: usize, notes: &mut Vec<String>) -> Option<Arc<CeSkyAnimation>> {
+    let key = graph.to_ascii_lowercase();
+    if !caches.animation_weights.contains_key(&key) {
+        let weights = builder.reader.load(graph, "model_animations", *b"antr").map(|antr| animation_weights(&antr)).unwrap_or_default();
+        caches.animation_weights.insert(key.clone(), weights);
+    }
+    let Some(chosen) = scenery_permutation(&caches.animation_weights[&key], scenery_draw(index as u64)) else {
+        notes.push(format!("{model}: animation graph {graph}: no permutation of animation 0 chosen"));
+        return None;
+    };
+    let shared = caches
+        .scenery_animations
+        .entry((model.to_ascii_lowercase(), key, chosen))
+        .or_insert_with(|| {
+            let nodes = builder.nodes(model)?;
+            match CeSkyAnimation::read_scenery(&builder.reader, model, graph, &nodes, 0, chosen) {
+                Ok(SkyAnimationRead::Animated(animation)) => Some(Arc::from(animation)),
+                Ok(SkyAnimationRead::Still(why)) => {
+                    notes.push(format!("{model}: its animation graph {graph} loops nothing ({why})"));
+                    None
+                }
+                Err(why) => {
+                    notes.push(format!("{model}: animation graph {graph}: {why}"));
+                    None
+                }
+            }
+        })
+        .clone()?;
+    shared.with_offset(index as u64).map(Arc::new)
+}
+
+/// `mesh` for an object posed by `animation`: a copy (the same vertex and
+/// index data, so no new GPU buffers) whose bounds hold every frame of the
+/// loop, so the partition and the cull, which read the mesh's sphere, keep
+/// the object wherever the loop takes it. Made once per (mesh, graph,
+/// animation).
+fn posed_mesh(scene: &mut Scene, caches: &mut CeObjectCaches, mesh: MeshId, graph: &str, animation: &CeSkyAnimation) -> MeshId {
+    let key = (mesh, graph.to_ascii_lowercase(), animation.animation_index());
+    if let Some(&known) = caches.posed_meshes.get(&key) {
+        return known;
+    }
+    let mut desc = scene.meshes[mesh.0 as usize].desc.clone();
+    let used: std::collections::BTreeSet<usize> = desc
+        .parts
+        .iter()
+        .flat_map(|part| {
+            let start = part.index_start as usize;
+            desc.indices.get(start..(start + part.index_count as usize).min(desc.indices.len())).unwrap_or(&[]).iter().map(|&i| i as usize)
+        })
+        .collect();
+    let frames = animation.every_frame_bones();
+    let mut bounds = desc.bounds;
+    for bones in &frames {
+        bounds = bounds.union(Aabb::from_points(used.iter().map(|&i| skinned_vertex_position(&desc, i, bones))));
+    }
+    desc.bounds = bounds;
+    let id = MeshId(scene.meshes.len() as u32);
+    scene.meshes.push(MeshEntry { desc });
+    caches.posed_meshes.insert(key, id);
+    id
 }
 
 /// What the level build makes for one level object
@@ -713,32 +813,38 @@ pub(in crate::app::model_preview) fn ce_build_level_object(
     let variant = placement.variant.as_deref().and_then(|v| v.trim().parse::<i32>().ok());
     let Some(mesh) = builder.mesh_of_variant(scene, &model, false, variant, facts.modifier.as_ref()) else { return out };
     out.modified = facts.modifier.is_some();
-    // Scenery with an animation graph loops its animation 0 on the level
-    // clock (`scenery_new`, `sky_animation` module doc), offset by the
-    // object's index as its functions' clock is.
+    // Scenery with an animation graph loops a permutation of its animation
+    // 0 on the level clock (`scenery_new`, `sky_animation` module doc),
+    // offset by the object's index as its functions' clock is.
+    let mut mesh = mesh;
+    let mut posed_light = None;
     if placement.kind == blam_sim::objects::object_placement::ObjectType::Scenery
         && let Some(graph) = facts.animation_graph.as_ref()
+        && let Some(animation) = scenery_animation(builder, caches, &model, graph, index, notes)
     {
-        let shared = caches
-            .scenery_animations
-            .entry((model.to_ascii_lowercase(), graph.to_ascii_lowercase()))
-            .or_insert_with(|| {
-                let nodes = builder.nodes(&model)?;
-                match CeSkyAnimation::read_scenery(&builder.reader, &model, graph, &nodes, 0) {
-                    Ok(SkyAnimationRead::Animated(animation)) => Some(Arc::from(animation)),
-                    Ok(SkyAnimationRead::Still(why)) => {
-                        notes.push(format!("{}: its animation graph {graph} loops nothing ({why})", model));
-                        None
-                    }
-                    Err(why) => {
-                        notes.push(format!("{}: animation graph {graph}: {why}", model));
-                        None
-                    }
-                }
-            })
-            .clone();
-        out.value.animation = shared.and_then(|animation| animation.with_offset(index as u64)).map(Arc::new);
+        mesh = posed_mesh(scene, caches, mesh, graph, &animation);
+        // The bounding centre follows node 0 (`object_compute_node_matrices`);
+        // the static lighting is sampled once, when the object first takes a
+        // render-state slot (`object_render_state_refresh` MCC `0x82F860`):
+        // here at the level's start.
+        let shift = animation.root_shift(facts.bounding_offset, 0.0);
+        if shift.iter().any(|v| v.abs() > 1e-4)
+            && let Some(definition) = placement.definition.as_ref()
+        {
+            let mut warnings = Vec::new();
+            let mut flags = halo1_definition_flags_read(provider, definition, &mut warnings);
+            notes.extend(warnings);
+            flags.bounds = flags.bounds.map(|(p, r)| (RealPoint3d { x: p.x + shift[0], y: p.y + shift[1], z: p.z + shift[2] }, r));
+            let samplers: Vec<&Halo1LightingBsp> = assembly.bsps.iter().map(|b| &b.lighting).collect();
+            let posed = halo1_object_light_at(level, &samplers, &HashMap::from([(definition.path.to_ascii_lowercase(), flags)]), placement, object);
+            out.value.lighting = Some(CeLighting::of(&posed.lighting));
+            out.sphere = posed.sphere;
+            posed_light = Some(posed);
+        }
+        out.value.animation = Some(animation);
     }
+    let light = posed_light.as_ref().or(light);
+    let sphere = out.sphere;
     let transform = placement_transform(placement);
     let origin = [transform[9], transform[10], transform[11]];
     let cluster = halo1_camera_cluster(level, origin).map(|c| (c.bsp, c.cluster));
@@ -766,7 +872,10 @@ pub(in crate::app::model_preview) fn ce_build_level_object(
     // and is hidden only when its definition has no model (`object_new`).
     if let Some(light) = light.filter(|l| object_may_cast_shadow(l.casts_shadow, facts.model.is_none(), false))
         && sphere.1 > 0.0
-        && let Some(mirror_mesh) = builder.shadow_mesh(scene, &model, variant)
+        && let Some(mirror_mesh) = match out.value.animation.as_ref() {
+            Some(animation) => builder.posed_shadow_mesh(scene, &model, variant, animation),
+            None => builder.shadow_mesh(scene, &model, variant),
+        }
     {
         out.caster = Some(CasterInput {
             object: index,
@@ -1276,6 +1385,90 @@ mod tests {
         let barricades = of("scenery\\h_barricade_large\\h_barricade_large");
         assert!(!barricades.is_empty(), "a10 places large barricades");
         assert!(barricades.iter().all(|&i| ce.objects.values[i].animation.is_none()), "no graph: no animation");
+    }
+
+    /// What reads an animated scenery's shape follows its pose, not the
+    /// bind pose (`object_update` recomputes the nodes each tick, and the
+    /// render, the shadow and the picking all read them): a10's tubewires'
+    /// meshes are bounded over every frame of the loop (the partition and the
+    /// cull read that sphere), their materials hand picking the bones of now,
+    /// a pick at a posed triangle hits the wire there, and a caster's mirror
+    /// pass carries the pose. Controls: some posed vertex lies outside the
+    /// bind-pose bounds (the old sphere missed it), the pick's triangle in
+    /// the bind pose lies elsewhere, a barricade has no pose, and the still
+    /// mirror pass carries none. Tubewires themselves cast no shadow
+    /// (`scenery_new` MCC `0x80A790` sets object flag `0x40000`; the tag sets
+    /// no `cast shadow by default`).
+    #[test]
+    fn animated_scenery_is_bounded_picked_and_shadowed_posed() {
+        use crate::app::model_preview::next::level::picking::{pick, skinned_vertex_position};
+        use crate::app::model_preview::next::level::scene_build::mesh_vertex_position;
+        use crate::app::model_preview::next::scene::bounds::transform_point;
+        let Some((level, _source, built)) = a10() else { return };
+        let ce = built.ce.as_ref().expect("a CE part");
+        let scene = &built.scene;
+        let instance_of = |object: usize| scene.instances.iter().position(|i| i.pick == PickId::object(object as u32) && i.tags.intersects(DrawableTags::OBJECT)).map(|i| i as u32);
+        let of = |path: &str| -> Vec<usize> {
+            (0..level.objects.len())
+                .filter(|&i| level.scenario.placements[level.objects[i].placement as usize].definition.as_ref().is_some_and(|d| d.path == path))
+                .collect()
+        };
+        let wire = of("scenery\\tubewire\\tubewire")[0];
+        let at = instance_of(wire).expect("the wire's instance");
+        let instance = &scene.instances[at as usize];
+        let desc = &scene.meshes[instance.mesh.0 as usize].desc;
+        let animation = ce.objects.values[wire].animation.clone().expect("the wire animates");
+        // Bounds over the loop.
+        let used: Vec<usize> = desc.indices.iter().map(|&i| i as usize).collect();
+        let bind = Aabb::from_points(used.iter().map(|&i| mesh_vertex_position(desc, i)));
+        let inside = |b: &Aabb, p: [f32; 3]| (0..3).all(|k| p[k] >= b.min[k] - 1e-4 && p[k] <= b.max[k] + 1e-4);
+        let frames = animation.every_frame_bones();
+        let posed: Vec<[f32; 3]> = frames.iter().flat_map(|bones| used.iter().map(|&i| skinned_vertex_position(desc, i, bones))).collect();
+        assert!(posed.iter().all(|&p| inside(&desc.bounds, p)), "the mesh's bounds hold every frame");
+        assert!(posed.iter().any(|&p| !inside(&bind, p)), "the control: the bind pose's bounds miss some frame");
+        // The pose picking reads.
+        let material = |i: u32| &scene.materials[scene.meshes[scene.instances[i as usize].mesh.0 as usize].desc.parts[0].material.0 as usize].passes;
+        let bones = material(at).pose(scene, at).expect("the wire's material hands out its pose");
+        let largest = |x: &[[f32; 4]], y: &[[f32; 4]]| x.iter().zip(y).flat_map(|(p, q)| p.iter().zip(q).map(|(u, v)| (u - v).abs())).fold(0.0f32, f32::max);
+        assert!(largest(&bones, &animation.bones_at(scene.constants.view.time)) < 1e-6, "the pose is the draw's");
+        let barricade = instance_of(of("scenery\\h_barricade_large\\h_barricade_large")[0]).expect("a barricade instance");
+        assert!(material(barricade).pose(scene, barricade).is_none(), "the control: a still object has no pose");
+        // A pick at the posed centre of the triangle that moved the most.
+        let placed = instance.transform;
+        let tri = desc.indices.as_chunks::<3>().0.iter().max_by(|a, b| {
+            let moved = |t: &[u32; 3]| (0..3).map(|k| {
+                let (p, q) = (skinned_vertex_position(desc, t[k] as usize, &bones), mesh_vertex_position(desc, t[k] as usize));
+                (0..3).map(|n| (p[n] - q[n]).powi(2)).sum::<f32>()
+            }).sum::<f32>();
+            moved(a).total_cmp(&moved(b))
+        }).expect("a triangle");
+        let centre = |f: &dyn Fn(usize) -> [f32; 3]| {
+            let c: Vec<[f32; 3]> = tri.iter().map(|&i| transform_point(&placed, f(i as usize))).collect();
+            std::array::from_fn::<f32, 3, _>(|k| (c[0][k] + c[1][k] + c[2][k]) / 3.0)
+        };
+        let now = centre(&|i| skinned_vertex_position(desc, i, &bones));
+        let rest = centre(&|i| mesh_vertex_position(desc, i));
+        let gap = (0..3).map(|k| (now[k] - rest[k]).powi(2)).sum::<f32>().sqrt();
+        assert!(gap > 0.01, "the control: the triangle's bind-pose centre is elsewhere ({gap})");
+        // Along the posed triangle's normal, from 2 units off.
+        let corners: Vec<[f32; 3]> = tri.iter().map(|&i| transform_point(&placed, skinned_vertex_position(desc, i as usize, &bones))).collect();
+        let (e1, e2) = (std::array::from_fn::<f32, 3, _>(|k| corners[1][k] - corners[0][k]), std::array::from_fn::<f32, 3, _>(|k| corners[2][k] - corners[0][k]));
+        let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+        let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        let n = n.map(|v| v / length);
+        let origin = std::array::from_fn(|k| now[k] + 2.0 * n[k]);
+        let hit = pick(&built, &[at], origin, n.map(|v| -v)).expect("a pick at the posed triangle hits the wire");
+        assert_eq!(hit.instance, at);
+        assert!(hit.distance <= 2.0 + 1e-3, "it hits at (or before) the posed triangle: {}", hit.distance);
+        // A caster's mirror pass carries the pose; a still one does not.
+        let still = CeShadowMapMaterial::new(&Arc::from(shadow_map_source()), None, [1.0, 1.0], false, false);
+        let posed_pass = still.posed(Arc::clone(&animation));
+        let flag = |block: &[u8]| f32::from_le_bytes(block[16..20].try_into().expect("4 bytes"));
+        let (a, b) = (posed_pass.block_at(0.0), posed_pass.block_at(1.0));
+        assert_eq!(flag(&a), 1.0);
+        assert_ne!(a, b, "a second on, the mirror's pose has moved");
+        assert_eq!(flag(&still.block_at(0.0)), 0.0, "the control: a still mirror is the bind pose");
+        assert_eq!(still.block_at(0.0), still.block_at(1.0));
     }
 
     /// P3-F1: the lighting context's sample is the assembly's record for

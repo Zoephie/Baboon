@@ -32,7 +32,10 @@
 //! Here each caster's map is drawn from a mirror of its object (the same
 //! vertex bytes, one part per `shader_model` part) whose instance transform
 //! is the shadow projection composed with the placement, so the map's clip
-//! x and y are the transform's first two rows ([`shadow_projection`]). Not
+//! x and y are the transform's first two rows ([`shadow_projection`]). An
+//! animated caster's mirror is skinned by its pose at the scene's time, as
+//! the game redraws the object's current nodes into the map
+//! ([`CeShadowMapMaterial::posed`]); a still one keeps the bind pose. Not
 //! ported: stencil mode 2 (nothing in the level frame writes the stencil),
 //! the base map's texture animation in the map (its scale is applied), a
 //! camouflaged unit's fade (no unit is camouflaged at rest).
@@ -45,6 +48,7 @@ use blam_sim::render::render_objects_static_lighting_halo1::{brightness, halo1_s
 
 use super::materials::{clamp_bilinear, image_texture, put, put_register, solid};
 use super::receivers::{gather, meets_box, place};
+use super::sky_animation::CeSkyAnimation;
 use super::structure::{CeLinkedPass, CeStructureBuilder, SHADOW_BLUR, SHADOW_MAP, STRUCTURE_CULL, by_slot, put_view, structure_layout};
 use crate::app::model_preview::common::image::Image;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
@@ -103,26 +107,47 @@ fn to_clip(c: vec4<f32>) -> vec4<f32> {
 }
 ";
 
+/// Bones a mirror's block holds: the object stages' (`stages::OBJECT_BONES`).
+const MIRROR_BONES: usize = super::stages::OBJECT_BONES;
+
 /// The map pass: the mirror's records already hold the projection, so a
 /// vertex's map position is its placed x and y; `model_shadow.psh` writes
-/// the base map's alpha, cut at the reference when `uv_scale.z` is 1.
+/// the base map's alpha, cut at the reference when `uv_scale.z` is 1. With
+/// `animated.x` 1 the vertex is first skinned by `bones` (three rows a node,
+/// bind-relative), as the object stages' `ce_skinned_pose` does.
 pub fn shadow_map_source() -> String {
     let at = |semantic: &str| crate::core::hlsl::wgpu::attribute_location(semantic).unwrap_or(0);
+    let rows = MIRROR_BONES * 3;
     format!(
-        "struct Draw {{\n    view_proj: mat4x4<f32>,\n    eye: vec4<f32>,\n    params: vec4<f32>,\n    uv_scale: vec4<f32>,\n}};\n\
+        "struct Draw {{\n    view_proj: mat4x4<f32>,\n    eye: vec4<f32>,\n    params: vec4<f32>,\n    uv_scale: vec4<f32>,\n    animated: vec4<f32>,\n    bones: array<vec4<f32>, {rows}>,\n}};\n\
 @group(0) @binding(0) var<uniform> draw: Draw;\n\
 @group(1) @binding(0) var base_map: texture_2d<f32>;\n\
 @group(1) @binding(1) var base_sampler: sampler;\n\
 {RECORDS_WGSL}\n\
 struct VsOut {{\n    @builtin(position) clip: vec4<f32>,\n    @location(0) uv: vec2<f32>,\n}};\n\
-@vertex\nfn vs_shadow_map(@location({position}) position: vec3<f32>, @location({texcoord}) uv: vec2<f32>, @builtin(instance_index) i: u32) -> VsOut {{\n\
-    let p = place(records[i], position);\n    var out: VsOut;\n    out.clip = to_clip(vec4<f32>(p.x, p.y, 0.5, 1.0));\n    out.uv = uv * draw.uv_scale.xy;\n    return out;\n}}\n\
+fn bone_point(index: f32, p: vec4<f32>) -> vec3<f32> {{\n\
+    let base = u32(index + 0.5) * 3u;\n\
+    return vec3<f32>(dot(draw.bones[base], p), dot(draw.bones[base + 1u], p), dot(draw.bones[base + 2u], p));\n}}\n\
+fn skinned(position: vec3<f32>, nodes: vec4<f32>, weights: vec4<f32>) -> vec3<f32> {{\n\
+    let total = weights.x + weights.y + weights.z + weights.w;\n\
+    if (draw.animated.x < 0.5 || total <= 0.0001) {{\n        return position;\n    }}\n\
+    let p = vec4<f32>(position, 1.0);\n    var sum = vec3<f32>(0.0);\n\
+    if (weights.x > 0.0) {{ sum += weights.x * bone_point(nodes.x, p); }}\n\
+    if (weights.y > 0.0) {{ sum += weights.y * bone_point(nodes.y, p); }}\n\
+    if (weights.z > 0.0) {{ sum += weights.z * bone_point(nodes.z, p); }}\n\
+    if (weights.w > 0.0) {{ sum += weights.w * bone_point(nodes.w, p); }}\n\
+    return sum / total;\n}}\n\
+@vertex\nfn vs_shadow_map(@location({position}) position: vec3<f32>, @location({texcoord}) uv: vec2<f32>, \
+@location({nodes}) nodes: vec4<f32>, @location({weights}) weights: vec4<f32>, @builtin(instance_index) i: u32) -> VsOut {{\n\
+    let p = place(records[i], skinned(position, nodes, weights));\n    var out: VsOut;\n    out.clip = to_clip(vec4<f32>(p.x, p.y, 0.5, 1.0));\n    out.uv = uv * draw.uv_scale.xy;\n    return out;\n}}\n\
 @fragment\nfn fs_shadow_map(i: VsOut) -> @location(0) vec4<f32> {{\n\
     let a = textureSample(base_map, base_sampler, i.uv).a;\n\
     if (draw.uv_scale.z > 0.5 && a <= {ALPHA_REFERENCE}) {{\n        discard;\n    }}\n\
     return vec4<f32>(a, a, a, a);\n}}\n",
         position = at("POSITION0"),
         texcoord = at("TEXCOORD0"),
+        nodes = at("BLENDINDICES0"),
+        weights = at("BLENDWEIGHT0"),
     )
 }
 
@@ -180,7 +205,9 @@ pub fn shadow_projection(matrix: &Halo1ShadowMatrix, placement: &[f32; 12]) -> [
 }
 
 /// One `shader_model` part's map pass: its base map, the map scale, and
-/// whether it is alpha-tested and two-sided.
+/// whether it is alpha-tested and two-sided; an animated caster's own copy
+/// also holds its pose ([`Self::posed`]).
+#[derive(Clone)]
 pub struct CeShadowMapMaterial {
     vertex: ShaderStage,
     fragment: ShaderStage,
@@ -189,6 +216,8 @@ pub struct CeShadowMapMaterial {
     uv_scale: [f32; 2],
     alpha_tested: bool,
     two_sided: bool,
+    /// The caster's pose, skinning the mirror at the scene's time.
+    animation: Option<Arc<CeSkyAnimation>>,
 }
 
 impl CeShadowMapMaterial {
@@ -201,7 +230,34 @@ impl CeShadowMapMaterial {
             uv_scale,
             alpha_tested,
             two_sided,
+            animation: None,
         }
+    }
+
+    /// This part's pass for one animated caster: the same map, skinned by
+    /// `animation` at each draw's scene time.
+    pub fn posed(&self, animation: Arc<CeSkyAnimation>) -> Self {
+        Self { animation: Some(animation), ..self.clone() }
+    }
+
+    /// The block one draw at scene time `time` writes: the pose's bones
+    /// then, or the bind pose.
+    pub fn block_at(&self, time: f32) -> Vec<u8> {
+        let bones = self.animation.as_ref().map(|animation| animation.bones_at(time));
+        self.block(bones.as_deref().map(Vec::as_slice))
+    }
+
+    /// The block after the header: `uv_scale` (scale, alpha-tested),
+    /// `animated` and the bones (`bones`: none, the bind pose).
+    fn block(&self, bones: Option<&[[f32; 4]]>) -> Vec<u8> {
+        let mut values = vec![self.uv_scale[0], self.uv_scale[1], if self.alpha_tested { 1.0 } else { 0.0 }, 0.0];
+        values.extend([if bones.is_some() { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0]);
+        let mut rows = vec![[0.0f32; 4]; MIRROR_BONES * 3];
+        for (row, value) in rows.iter_mut().zip(bones.unwrap_or(&[])) {
+            *row = *value;
+        }
+        values.extend(rows.iter().flatten());
+        values.iter().flat_map(|v| v.to_le_bytes()).collect()
     }
 
     /// The map pass's state: no blend, depth off, RGB written, culled CCW
@@ -240,7 +296,18 @@ impl MaterialPasses for CeShadowMapMaterial {
         if entry != SHADOW_MAP_ENTRY {
             return Vec::new();
         }
-        [self.uv_scale[0], self.uv_scale[1], if self.alpha_tested { 1.0 } else { 0.0 }, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect()
+        self.block(None)
+    }
+
+    fn merges_instances(&self, _entry: EntryName) -> bool {
+        self.animation.is_none()
+    }
+
+    fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+        if entry != SHADOW_MAP_ENTRY {
+            return Vec::new();
+        }
+        self.block_at(draw.scene.constants.view.time)
     }
 
     fn stage(&self, id: ShaderId) -> Option<ShaderStage> {

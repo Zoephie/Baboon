@@ -883,9 +883,15 @@ impl CePassMaterial {
 
     /// The values `draw` reads: its level object's, else the material's own.
     fn values_for(&self, draw: &DrawContext<'_>) -> Arc<CeObjectValues> {
+        self.values_of(draw.scene, draw.instance)
+    }
+
+    /// The values a draw of scene instance `instance` reads (see
+    /// [`Self::values_for`]).
+    fn values_of(&self, scene: &crate::app::model_preview::next::scene::Scene, instance: u32) -> Arc<CeObjectValues> {
         let table = self.objects.lock().unwrap_or_else(PoisonError::into_inner).clone();
         if let Some(table) = table.as_ref()
-            && let Some(instance) = draw.scene.instances.get(draw.instance as usize)
+            && let Some(instance) = scene.instances.get(instance as usize)
             && let Picked::Object(index) = instance.pick.decode()
             && let Some(values) = table.get(index as usize)
         {
@@ -1042,6 +1048,15 @@ impl CePassMaterial {
 impl MaterialPasses for CePassMaterial {
     fn pass(&self, entry: EntryName, _vertex: VertexKind) -> Option<PassRef> {
         (entry == self.entry).then(|| self.pass.clone())
+    }
+
+    /// The bones [`Self::block_for`] skins the instance by at the scene's
+    /// time: its animation's (a sky's or a scenery's loop), else the fixed
+    /// bones.
+    fn pose(&self, scene: &crate::app::model_preview::next::scene::Scene, instance: u32) -> Option<Arc<Vec<[f32; 4]>>> {
+        let values = self.values_of(scene, instance);
+        let time = values.time.unwrap_or(scene.constants.view.time);
+        values.animation.as_ref().map(|animation| animation.bones_at(time)).or_else(|| values.bones.clone())
     }
 
     fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
