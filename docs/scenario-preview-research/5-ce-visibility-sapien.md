@@ -242,7 +242,7 @@ So "as Sapien shows it" = `structure bsps[0]`, a user choice to change it, and o
 |---|---|---|
 | Placements flagged `not placed automatically` | Not created | **Created** |
 | Scenery and light fixtures outside the current BSP's leaves | Not created (2-ce §1.2) | Created; the sync has no BSP test `[read S:0x4DC800]` |
-| Child-scenario placements | Merged at load | Merged by the same scenario postprocess `[inferred]`, not read in S |
+| Child-scenario placements | Merged at load | **Not merged** `[read S:0x53F2B0]`: Sapien's scenario postprocess (the `scnr` group proc) fills object names, AI conversations and BSP switch volumes, and has no merge call (2-ce §1.8) |
 | AI encounters and actors | `game_initialize_for_new_map` calls `ai_place()` only `if (!game_in_editor())` `[read M:0x54D000]`. So with the editor flag set, **no actors exist at load**. Sapien's own copy of this function was not read | None at load `[inferred from M]` |
 | Netgame flags, netgame equipment, starting locations | No objects (2-ce §1.7) | Markers only: editor marker models `ui\editor\markers\{normal,fire,move}` `[read S strings; 0x430560]` |
 | Cutscene and cinematic placements | Created by scripts | Scripts off (below) |
