@@ -712,6 +712,7 @@ static LIGHTING: ReadStore<LightingData> = ReadStore::new();
 pub fn request_for(loaded: &LoadedLevel, tags_root: Option<&std::path::Path>, definitions_root: Option<&std::path::Path>, document: &TagFile) -> Option<LevelRequest> {
     Some(LevelRequest {
         tags_root: tags_root?.to_path_buf(),
+        kit_root: loaded.source.kit_root.clone(),
         game: loaded.level.scenario.game,
         definitions_root: definitions_root.map_or_else(crate::core::bundled::locate_definitions_root, PathBuf::from),
         scenario: loaded.level.scenario.path.clone(),
@@ -1152,6 +1153,7 @@ mod tests {
             }
             let request = LevelRequest {
                 tags_root: tags.clone(),
+                kit_root: None,
                 game,
                 definitions_root: crate::core::bundled::locate_definitions_root(),
                 scenario: scenario.to_owned(),

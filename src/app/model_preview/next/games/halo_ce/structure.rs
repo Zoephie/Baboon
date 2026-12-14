@@ -62,6 +62,7 @@ use super::decals::{DECAL_EARLY, DECAL_LATE, DECAL_WATER};
 use super::level_view::CeLevelView;
 use super::materials::{CeLighting, CeObjectValues, CePassMaterial, CeWaterFrame, CeWaterTint, TRANSPARENT, clamp_bilinear, image_texture, put, put_register, solid};
 use super::object_frame::object_vertices;
+use super::plain_fallback::{CePlainFallback, DRAWN_PLAINLY, SHADER_GROUPS, fallback_map};
 use super::stages::{LinkedStages, kit_vertex_stage, link, read_source};
 use crate::app::model_preview::ce::options::{CeOption, PeriodicFunction};
 use crate::app::model_preview::ce::shaders::ShaderFlags;
@@ -722,6 +723,11 @@ pub fn transparent_slot(facts: Option<&Halo1ShaderFacts>) -> (EntryName, SortLay
     }
 }
 
+/// The tag group of a structure shader's group name, if the structure draws it.
+fn structure_shader_group(group: &str) -> Option<[u8; 4]> {
+    SHADER_GROUPS.iter().find(|(name, _)| *name == group && *name != "shader_model").map(|&(_, tag)| tag)
+}
+
 /// Every structure material of one BSP, built.
 pub struct CeStructureBuilder {
     pub(super) reader: TagReader,
@@ -744,7 +750,12 @@ impl CeStructureBuilder {
     /// A builder reading `source`'s tags and its kit's shader source; `None`
     /// for a source with no kit root (a packed map).
     pub(in crate::app::model_preview) fn new(source: &TagSource) -> Option<Self> {
-        let reader = TagReader::new(source);
+        Self::with_reader(TagReader::new(source))
+    }
+
+    /// [`Self::new`] over `reader`, whose kit root
+    /// ([`TagReader::kit_root`]) names where the shader source is.
+    pub(in crate::app::model_preview) fn with_reader(reader: TagReader) -> Option<Self> {
         let root = reader.kit_root()?;
         Some(Self {
             reader,
@@ -779,6 +790,29 @@ impl CeStructureBuilder {
     pub(super) fn image(&mut self, path: &str, kind: SamplerKind, index: usize) -> Option<Arc<Image>> {
         let reader = &self.reader;
         self.images.entry((path.to_owned(), kind, index)).or_insert_with(|| decode_game_image(reader, path, kind, index)).clone()
+    }
+
+    /// What an environment whose passes could not be made draws: the plain
+    /// fill of its `base map` on the structure's vertices, in the lightmap
+    /// stage ([`CePlainFallback`]).
+    pub fn plain_fallback(&mut self, shader: &str) -> CePlainFallback {
+        let base = self.fallback_base("shader_environment", shader);
+        CePlainFallback::new(LIGHTMAP, structure_layout().id(), base.as_ref())
+    }
+
+    /// What a transparent shader whose passes could not be made draws: its
+    /// map's plain fill alpha-blended in the shader's slot
+    /// ([`transparent_slot`]), on the transparent parts' vertices.
+    pub fn plain_transparent_fallback(&mut self, group: &str, shader: &str, material: Option<&Halo1Material>) -> CePlainFallback {
+        let base = self.fallback_base(group, shader);
+        let (entry, layer) = transparent_slot(material.map(|m| &m.shader_facts));
+        CePlainFallback::new(entry, skinned_layout().id(), base.as_ref()).blended(layer)
+    }
+
+    /// The decoded [`fallback_map`] of `shader`.
+    fn fallback_base(&mut self, group: &str, shader: &str) -> Option<Arc<Image>> {
+        let path = fallback_map(&self.reader, structure_shader_group(group)?, shader)?;
+        self.image(&path, SamplerKind::Texture2D, 0)
     }
 
     /// [`Self::environment`]; with `mirror` (the material's shader is a
@@ -1153,16 +1187,7 @@ impl CeStructureBuilder {
     /// ([`transparent_slot`]), and its baked lighting for the lit stages
     /// (`render_lighting` copied for transparent surfaces, 1-ce §8.1).
     pub fn transparent_as(&mut self, group: &str, shader: &str, material: Option<&Halo1Material>) -> Result<Vec<CePassMaterial>, String> {
-        let tag_group: [u8; 4] = match group {
-            "shader_transparent_generic" => *b"sotr",
-            "shader_transparent_chicago" => *b"schi",
-            "shader_transparent_chicago_extended" => *b"scex",
-            "shader_transparent_glass" => *b"sgla",
-            "shader_transparent_water" => *b"swat",
-            "shader_transparent_meter" => *b"smet",
-            "shader_transparent_plasma" => *b"spla",
-            other => return Err(format!("a structure shader of group {other}")),
-        };
+        let tag_group = structure_shader_group(group).filter(|_| group != "shader_environment").ok_or_else(|| format!("a structure shader of group {group}"))?;
         let tag = self.reader.load(shader, group, tag_group).map_err(|error| error.to_string())?;
         let permutation = material.map_or(0, |m| usize::try_from(m.shader_permutation).unwrap_or(0));
         let resolved = resolve_ce_shader(&self.reader, &tag, tag_group, permutation, &mut self.resolve);
@@ -1581,8 +1606,12 @@ pub(in crate::app::model_preview) fn ce_bsp_structure(
                     built.push(Built::Opaque(id));
                 }
                 Err(why) => {
-                    builder.notes.push(format!("{}: {why}", shader.path));
-                    built.push(Built::Nothing);
+                    // Drawn plainly rather than not at all (issue 18).
+                    builder.notes.push(format!("{}: {why}{DRAWN_PLAINLY}", shader.path));
+                    let id = MaterialId(part.scene.materials.len() as u32);
+                    let fallback = builder.plain_fallback(&shader.path);
+                    part.scene.materials.push(MaterialEntry { passes: Arc::new(fallback) });
+                    built.push(Built::Opaque(id));
                 }
             }
             continue;
@@ -1625,8 +1654,12 @@ pub(in crate::app::model_preview) fn ce_bsp_structure(
                 built.push(Built::Transparent(ids));
             }
             Err(why) => {
-                builder.notes.push(format!("{}: {why}", shader.path));
-                built.push(Built::Nothing);
+                // Drawn plainly rather than not at all (issue 18).
+                builder.notes.push(format!("{}: {why}{DRAWN_PLAINLY}", shader.path));
+                let id = MaterialId(part.scene.materials.len() as u32);
+                let fallback = builder.plain_transparent_fallback(&shader.group, &shader.path, assembled);
+                part.scene.materials.push(MaterialEntry { passes: Arc::new(fallback) });
+                built.push(Built::Transparent(vec![id]));
             }
         }
     }

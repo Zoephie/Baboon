@@ -352,6 +352,7 @@ fn build_object_scene(frame: &ModelGpuFrame, features: Option<&CeSpriteSlots>) -
         materials: materials.iter().map(|(_, material)| MaterialEntry { passes: material.clone() }).collect(),
         constants: Default::default(),
         bounds,
+        moving: Default::default(),
     };
     Ok(CeObjectScene { scene, materials, notes, sprites: None, flares: None })
 }

@@ -33,6 +33,9 @@ use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 pub struct LevelRequest {
     /// The kit's tags folder.
     pub tags_root: PathBuf,
+    /// The kit's root folder as the kit names it (`KitLayout::root`). None:
+    /// the tags folder's parent, as a kit is laid out by default.
+    pub kit_root: Option<PathBuf>,
     pub game: GameId,
     pub definitions_root: PathBuf,
     /// The scenario's tag path, `\`-separated, without its extension.
@@ -189,7 +192,7 @@ fn load_level_memoized(request: LevelRequest, creation: &CreationOptions, cancel
     };
     stopped()?;
     let started = Instant::now();
-    let LevelRequest { tags_root, game, definitions_root, scenario, document, selection } = request;
+    let LevelRequest { tags_root, kit_root, game, definitions_root, scenario, document, selection } = request;
     let mut provider = SourceProvider::loose(&tags_root, game, &definitions_root);
     for (group, path, tag) in documents {
         provider = provider.with_document(&group, &path, tag);
@@ -224,7 +227,7 @@ fn load_level_memoized(request: LevelRequest, creation: &CreationOptions, cancel
     // The game frame's assembly (every builder: object lighting, decals,
     // decorators), materials and layers are read and translated here, on
     // the worker.
-    let source = LevelSource { tags_root, game, definitions_root };
+    let source = LevelSource { tags_root, game, definitions_root, kit_root };
     let (assembly, mut scene, odst) = if level.scenario.game == GameId::Halo3Odst {
         // ODST (O-E): ODST's assembly over what the scenario places.
         let warnings = Vec::new();
@@ -255,6 +258,7 @@ fn load_level_memoized(request: LevelRequest, creation: &CreationOptions, cancel
         timings.step("halo1 level assembly (engine)");
         let scene = super::ce_compose::build_halo1_level_scene(&level, &source, assembly);
         timings.step("scene build and dressing");
+        level.warnings.extend(scene.ce.as_ref().and_then(|ce| super::ce_compose::plain_warning(&ce.notes)));
         (None, scene, None)
     } else {
         let assembly = (level.scenario.game == GameId::Halo3)
@@ -364,6 +368,7 @@ mod tests {
     fn a_cancelled_load_stops_before_it_reads() {
         let request = LevelRequest {
             tags_root: PathBuf::from("/nonexistent-kit/tags"),
+            kit_root: None,
             game: GameId::Halo3,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: "levels\\multi\\nowhere\\nowhere".to_owned(),
@@ -390,6 +395,7 @@ mod tests {
         }
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo3,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: "levels\\multi\\guardian\\guardian".to_owned(),
@@ -425,6 +431,7 @@ mod tests {
         // A scenario that is not there fails, rather than loading nothing.
         let missing = LevelRequest {
             tags_root: crate::core::test_kits::kit_tags(GameId::Halo3),
+            kit_root: None,
             game: GameId::Halo3,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: "levels\\multi\\guardian\\no_such_level".to_owned(),
@@ -530,6 +537,7 @@ mod tests {
                 label_probe: None,
                 warm: None,
                 gate: None,
+                problems: None,
             }),
             owner: None,
         };
@@ -589,6 +597,7 @@ mod tests {
         };
         let request = |selection| LevelRequest {
             tags_root: tags.clone(),
+            kit_root: None,
             game,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: scenario.to_owned(),
@@ -697,6 +706,7 @@ mod tests {
             }
             let request = LevelRequest {
                 tags_root: tags,
+                kit_root: None,
                 game,
                 definitions_root: crate::core::bundled::locate_definitions_root(),
                 scenario: scenario.to_owned(),
@@ -767,6 +777,7 @@ mod tests {
                     label_probe: label_probe.clone(),
                     warm: None,
                     gate: None,
+                    problems: None,
                 }),
                 owner: Some(1 + i as u64),
             }
@@ -857,6 +868,7 @@ mod tests {
         }
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo3,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: "levels\\multi\\guardian\\guardian".to_owned(),
@@ -900,6 +912,7 @@ mod tests {
             }
             let request = || LevelRequest {
                 tags_root: tags.clone(),
+                kit_root: None,
                 game,
                 definitions_root: crate::core::bundled::locate_definitions_root(),
                 scenario: scenario.to_owned(),
@@ -1161,6 +1174,7 @@ mod tests {
         };
         let request = |selection| LevelRequest {
             tags_root: tags.clone(),
+            kit_root: None,
             game: GameId::Halo3,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: scenario.to_owned(),
@@ -1293,6 +1307,7 @@ mod tests {
         }
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo3Odst,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: scenario.to_owned(),
@@ -1443,6 +1458,7 @@ mod tag_store_tests {
                 let started = Instant::now();
                 let loaded = load_level(LevelRequest {
                     tags_root: tags.clone(),
+                    kit_root: None,
                     game,
                     definitions_root: crate::core::bundled::locate_definitions_root(),
                     scenario: scenario.to_owned(),
@@ -1511,6 +1527,7 @@ mod tag_store_tests {
                 let started = Instant::now();
                 let loaded = load_level(LevelRequest {
                     tags_root: tags.clone(),
+                    kit_root: None,
                     game,
                     definitions_root: crate::core::bundled::locate_definitions_root(),
                     scenario: scenario.to_owned(),

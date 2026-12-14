@@ -6,7 +6,7 @@ use crate::app::ui_kit::style::{
 };
 use crate::app::model_preview::{
     materials::MaterialTextures,
-    data::{ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewMaterial},
+    data::{ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial},
     state::ModelPreviewState, viewport::draw_model_viewport,
 };
 use super::section::MODEL_PREVIEW_STATS_FOOTER_HEIGHT;
@@ -109,7 +109,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport_with_stats(
     if state.render_mode.uses_textures()
         && let Some(textures) = data.textures.as_deref()
         && let Some((summary, detail)) =
-            texture_resolve_note(textures, &data.preview.materials, state.game_shaders)
+            texture_resolve_note(textures, &data.preview.materials, &data.preview.batches, state.game_shaders)
     {
         footer
             .label(RichText::new(summary).small().color(subtle_dark()))
@@ -251,8 +251,16 @@ pub(in crate::app::model_preview) fn game_shaders_note(
 pub(in crate::app::model_preview) fn texture_resolve_note(
     textures: &[MaterialTextures],
     materials: &[RenderModelPreviewMaterial],
+    batches: &[RenderModelPreviewBatch],
     game_shaders: bool,
 ) -> Option<(String, String)> {
+    // A material only flat-coloured batches draw (a collision face set, a
+    // portal) is never textured, so it is no material's failure.
+    let drawn_flat = |index: usize| {
+        let mut drawing = batches.iter().filter(|batch| usize::from(batch.material_index) == index);
+        drawing.clone().next().is_some() && drawing.all(|batch| batch.flat_color.is_some())
+    };
+    let counted = textures.len() - (0..textures.len()).filter(|&index| drawn_flat(index)).count();
     let name = |index: usize| {
         materials
             .get(index)
@@ -264,6 +272,7 @@ pub(in crate::app::model_preview) fn texture_resolve_note(
     let failed: Vec<String> = textures
         .iter()
         .enumerate()
+        .filter(|(index, _)| !drawn_flat(*index))
         .filter_map(|(index, texture)| {
             let bare = texture
                 .bare_without_passes
@@ -288,7 +297,7 @@ pub(in crate::app::model_preview) fn texture_resolve_note(
         summary.push(format!(
             "{} of {} materials untextured",
             failed.len(),
-            textures.len()
+            counted
         ));
         detail.extend(failed);
     }

@@ -26,6 +26,7 @@ pub mod object_detail_objects;
 pub mod object_flares;
 pub mod object_frame;
 pub mod object_sprites;
+pub mod plain_fallback;
 pub mod receivers;
 pub mod shadows;
 pub mod sky_animation;

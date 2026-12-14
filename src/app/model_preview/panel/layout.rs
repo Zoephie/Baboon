@@ -119,6 +119,7 @@ pub(in crate::app) fn draw_model_preview_panel(
                 game: source_game,
                 tag,
                 tags_root: edit.tags_root,
+                kit_root: edit.kit_layout.map(|layout| layout.root.as_path()),
                 definitions_root: edit.definitions_root,
             }, Some(&mut *edit));
         }

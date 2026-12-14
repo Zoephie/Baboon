@@ -11,6 +11,7 @@
 //! `_rasterizer_window_begin` (MCC `0x83F2A0`) clears to the atmospheric fog
 //! colour.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -43,13 +44,16 @@ pub struct CeViewValues {
 pub struct CeLevelView {
     pub assembly: Arc<Halo1LevelAssembly>,
     current: RwLock<Option<CeViewValues>>,
+    /// The `Level::objects` indices the view rendered this frame (the
+    /// walk's culled set); `None` until a walk sets it.
+    rendered: RwLock<Option<Arc<HashSet<u32>>>>,
     /// Objects take their fog constants (on unless a control turns it off).
     object_fog: AtomicBool,
 }
 
 impl CeLevelView {
     pub fn new(assembly: Arc<Halo1LevelAssembly>) -> Self {
-        Self { assembly, current: RwLock::new(None), object_fog: AtomicBool::new(true) }
+        Self { assembly, current: RwLock::new(None), rendered: RwLock::new(None), object_fog: AtomicBool::new(true) }
     }
 
     /// The camera of this frame: its cluster found in `level` (the last
@@ -65,6 +69,20 @@ impl CeLevelView {
     #[cfg(test)]
     pub fn set(&self, cluster: Option<ClusterReference>, view: &View) {
         *self.current.write().unwrap_or_else(PoisonError::into_inner) = Some(CeViewValues { cluster, view: *view });
+    }
+
+    /// The objects the view renders this frame (`render_objects` MCC
+    /// `0x830B60`: `structure_visibility_find_objects` `0x896430` over the
+    /// visible clusters' object partitions, each object's sphere in that
+    /// cluster's frustum), which the object shadows also iterate
+    /// (`render_object_shadows` `0x830AD0` → `render_object` `0x82FDE0`).
+    /// `None`: no walk ran, every object counts as rendered.
+    pub fn set_rendered_objects(&self, rendered: Option<Arc<HashSet<u32>>>) {
+        *self.rendered.write().unwrap_or_else(PoisonError::into_inner) = rendered;
+    }
+
+    pub fn rendered_objects(&self) -> Option<Arc<HashSet<u32>>> {
+        self.rendered.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Turn the objects' fog on or off (the gate's control).

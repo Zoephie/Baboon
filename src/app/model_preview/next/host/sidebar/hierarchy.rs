@@ -13,7 +13,7 @@
 //!   out: a Halo 3 level's scenery runs to thousands). A placement row's name
 //!   is its object name, an element's its `name` field, else the label the
 //!   game's editor gives the element. Placements come from the loaded level
-//!   (resource tags and child scenarios merged, as Sapien loads them), every
+//!   (resource tags and Halo 4 child scenarios merged, as Sapien loads them), every
 //!   other block from the document; before the level loads, placements come
 //!   from the document too.
 //! - **Selection, both ways.** A click selects the row's subject in the

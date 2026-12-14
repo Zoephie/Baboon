@@ -210,7 +210,7 @@ impl ObjectBuilder for CeAdapter<'_> {
         let lighting = self.lighting.get_or_insert_with(|| CeObjectLighting::new(level, &mut self.provider));
         let light = lighting.sample(level, assembly, &mut self.provider, request.placement, request.object);
         // A fresh builder: the object built alone, as the level build builds it.
-        let mut builder = CeObjectBuilder::new(&self.tag_source);
+        let mut builder = CeObjectBuilder::in_kit(&self.tag_source, self.loaded.source.kit_root.clone());
         builder.fog = Some(std::sync::Arc::clone(&ce.view));
         let mut caches = CeObjectCaches::default();
         let mut scratch = Scene::default();

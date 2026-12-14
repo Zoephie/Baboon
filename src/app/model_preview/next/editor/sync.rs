@@ -757,6 +757,7 @@ mod tests {
             };
             let request = LevelRequest {
                 tags_root: kit.tags.clone(),
+                kit_root: None,
                 game,
                 definitions_root: kit.definitions.clone(),
                 scenario: scenario.to_owned(),

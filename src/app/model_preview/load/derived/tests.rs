@@ -173,48 +173,6 @@ fn jms_vertex(x: f32, y: f32, z: f32) -> JmsVertex {
     }
 }
 
-/// A JMS mesh lands ÷100 in world units, in its named region, with the flat
-/// overlay color — and with a *recomputed* face normal, because the collision
-/// JMS writer emits a constant `(0,0,1)` that would shade every wall flat.
-#[test]
-fn a_jms_collision_mesh_scales_down_and_recomputes_its_normals() {
-    let jms = JmsFile {
-        // A wall in the XZ plane: its face normal is ±Y, nothing like the
-        // constant +Z the vertices claim.
-        vertices: vec![
-            jms_vertex(0.0, 0.0, 0.0),
-            jms_vertex(100.0, 0.0, 0.0),
-            jms_vertex(0.0, 0.0, 100.0),
-        ],
-        triangles: vec![JmsTriangle {
-            material: 0,
-            v: [0, 1, 2],
-            region: 0,
-        }],
-        ..Default::default()
-    };
-    let mut preview = empty_preview();
-    append_jms_triangles(
-        &mut preview,
-        &jms,
-        COLLISION_REGION,
-        Some(COLLISION_COLOR),
-        false,
-    );
-
-    assert_eq!(preview.vertices.len(), 3);
-    assert_eq!(preview.vertices[1].position, [1.0, 0.0, 0.0], "÷100");
-    let normal = preview.vertices[0].normal;
-    assert!(
-        normal[1].abs() > 0.99 && normal[0].abs() < 0.01 && normal[2].abs() < 0.01,
-        "the face normal must be recomputed, not the writer's constant +Z: {normal:?}"
-    );
-    assert_eq!(preview.batches.len(), 1);
-    assert_eq!(preview.batches[0].region_name, COLLISION_REGION);
-    assert_eq!(preview.batches[0].flat_color, Some(COLLISION_COLOR));
-    assert_eq!(preview.regions.len(), 1, "the region doubles as the toggle");
-}
-
 /// A Halo CE structure BSP's collision JMS lands as a batch per collision
 /// material, each named and coloured by it, faces of one material together
 /// though they come apart; a face naming no material takes no name and
@@ -430,29 +388,6 @@ fn physics_shapes_are_placed_and_weighted_by_their_parent_bone() {
     assert_eq!(vertices[0].position, [1.25, 0.0, 0.0]);
     assert_eq!(vertices[0].node_indices[0], 1.0);
     assert_eq!(vertices[0].node_weights[0], 1.0);
-}
-
-/// Authored normals survive when asked for — H1 BSP render geometry carries
-/// real ones worth keeping.
-#[test]
-fn authored_normals_are_kept_when_the_source_has_real_ones() {
-    let jms = JmsFile {
-        vertices: vec![
-            jms_vertex(0.0, 0.0, 0.0),
-            jms_vertex(100.0, 0.0, 0.0),
-            jms_vertex(0.0, 0.0, 100.0),
-        ],
-        triangles: vec![JmsTriangle {
-            material: 0,
-            v: [0, 1, 2],
-            region: 0,
-        }],
-        ..Default::default()
-    };
-    let mut preview = empty_preview();
-    append_jms_triangles(&mut preview, &jms, "render", None, true);
-    assert_eq!(preview.vertices[0].normal, [0.0, 0.0, 1.0]);
-    assert_eq!(preview.batches[0].flat_color, None);
 }
 
 #[test]
@@ -756,46 +691,11 @@ fn ass_collision_faces_are_coloured_and_named_by_collision_material() {
 /// the render model's buffer.
 #[test]
 fn merging_an_overlay_offsets_every_reference() {
+    let triangle = |z: f32| [([0.0, 0.0, z], [0.0, 0.0, 1.0]), ([1.0, 0.0, z], [0.0, 0.0, 1.0]), ([0.0, 1.0, z], [0.0, 0.0, 1.0])];
     let mut dst = empty_preview();
-    append_jms_triangles(
-        &mut dst,
-        &JmsFile {
-            vertices: vec![
-                jms_vertex(0.0, 0.0, 0.0),
-                jms_vertex(100.0, 0.0, 0.0),
-                jms_vertex(0.0, 100.0, 0.0),
-            ],
-            triangles: vec![JmsTriangle {
-                material: 0,
-                v: [0, 1, 2],
-                region: 0,
-            }],
-            ..Default::default()
-        },
-        "render",
-        None,
-        false,
-    );
+    push_derived_batch(&mut dst, "render", None, &triangle(0.0));
     let mut src = empty_preview();
-    append_jms_triangles(
-        &mut src,
-        &JmsFile {
-            vertices: vec![
-                jms_vertex(0.0, 0.0, 200.0),
-                jms_vertex(100.0, 0.0, 200.0),
-                jms_vertex(0.0, 100.0, 200.0),
-            ],
-            triangles: vec![JmsTriangle {
-                material: 0,
-                v: [0, 1, 2],
-                region: 0,
-            }],
-            ..Default::default()
-        },
-        COLLISION_REGION,
-        Some(COLLISION_COLOR),
-        false,
-    );
+    push_derived_batch(&mut src, COLLISION_REGION, Some(COLLISION_COLOR), &triangle(2.0));
 
     merge_preview_append(&mut dst, &src);
 
@@ -1258,6 +1158,81 @@ fn a_real_bsps_render_layer_keeps_uvs_tangents_and_shader_paths() {
         candidates.len(),
         tags_root.display()
     );
+}
+
+/// With `BLAM_TEST_HCEEK` (issue 17): a Halo CE structure BSP opened on its
+/// own previews its render geometry a batch per lightmap material, each
+/// naming that material's `shader` with the vertices' UVs, so every shader
+/// resolves to CE passes and none is reported untextured. The JMS path drew
+/// one shaderless batch: "1 of 1 materials untextured", and the CE game frame
+/// had no passes to build. The control: the collision layer's materials name
+/// no shader and resolve to none, and the note leaves them out.
+#[test]
+fn a_halo_ce_bsp_draws_its_lightmap_materials_shaders() {
+    use crate::app::model_preview::harness::kit::{kit_entry, kit_names, kit_source};
+    use crate::app::model_preview::panel::texture_resolve_note;
+    let Some(source) = kit_source(GameId::HaloCe) else {
+        return;
+    };
+    let names = kit_names(source.definitions_root().unwrap(), GameId::HaloCe).unwrap();
+    let root = source.loose_root().unwrap().to_path_buf();
+    for path in [r"levels\test\bloodgulch\bloodgulch", r"levels\a10\a10a", r"levels\c40\c40_a"] {
+        let entry = kit_entry(&root, path, "scenario_structure_bsp", *b"sbsp");
+        let tag = crate::app::export::load_referenced_tag_from_source(&source, path, "scenario_structure_bsp", *b"sbsp")
+            .unwrap_or_else(|error| panic!("{path}: {error}"));
+        let data = crate::app::model_preview::load::load_model_preview(
+            &tag,
+            &entry,
+            &names,
+            Some(&source),
+            &crate::app::model_preview::load::PreviewLoadSettings::default(),
+        )
+        .unwrap_or_else(|error| panic!("{path}: {error}"));
+        let preview = &data.preview;
+        let render: Vec<usize> = preview
+            .batches
+            .iter()
+            .filter(|batch| batch.layer == ModelPreviewLayer::Render)
+            .map(|batch| usize::from(batch.material_index))
+            .collect();
+        assert!(render.len() > 1, "{path}: one render batch per lightmap material, not {}", render.len());
+        assert!(
+            render.iter().all(|&material| !preview.materials[material].shader_path.is_empty()),
+            "{path}: a render batch names no shader"
+        );
+        // The render layer's corners only: the collision layer's carry none.
+        let corners: Vec<u32> = preview
+            .batches
+            .iter()
+            .filter(|batch| batch.layer == ModelPreviewLayer::Render)
+            .flat_map(|batch| &preview.indices[batch.index_start as usize..][..batch.index_count as usize])
+            .copied()
+            .collect();
+        let textured =
+            corners.iter().filter(|&&index| preview.vertices[index as usize].texcoord != [0.0, 0.0]).count();
+        assert!(textured > corners.len() / 2, "{path}: the UVs did not survive");
+
+        let textures = resolve_model_textures(&source, None, &preview.materials, true);
+        for &material in &render {
+            let resolved = &textures[material];
+            let path_of = &preview.materials[material].shader_path;
+            assert_eq!(resolved.error, None, "{path}: {path_of}");
+            assert!(resolved.dx9_layers.iter().any(|layer| !layer.is_empty()), "{path}: {path_of} has no CE passes");
+        }
+        // The control: collision materials name no shader and resolve to
+        // none — and are no textured material's failure.
+        let collision: Vec<usize> = preview
+            .batches
+            .iter()
+            .filter(|batch| batch.layer == ModelPreviewLayer::Collision)
+            .map(|batch| usize::from(batch.material_index))
+            .collect();
+        assert!(!collision.is_empty(), "{path}: the collision layer is there");
+        assert!(collision.iter().all(|&material| textures[material].error.is_some()));
+        let note = texture_resolve_note(&textures, &preview.materials, &preview.batches, true);
+        assert_eq!(note, None, "{path}: {note:?}");
+        eprintln!("{path}: {} render batches, {} collision", render.len(), collision.len());
+    }
 }
 
 /// A pentagonal prism outlines its fifteen edges: its end caps' chords lie

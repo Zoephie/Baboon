@@ -2311,6 +2311,7 @@ mod tests {
             let original = read("scenario", scenario);
             let request = LevelRequest {
                 tags_root: tags.clone(),
+                kit_root: None,
                 game,
                 definitions_root: definitions.clone(),
                 scenario: scenario.to_owned(),

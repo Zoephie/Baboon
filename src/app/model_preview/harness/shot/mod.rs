@@ -244,7 +244,7 @@ pub(in crate::app::model_preview) struct Shot {
 
 /// `H2_SHOT_OBJECT`'s kinds: each kind's name, its object tag's extension
 /// and group, and whether `h4_kit_sweep`'s `H4_KIT_OBJECTS` takes it.
-pub(super) const OBJECT_KINDS: [(&str, &str, &[u8; 4], bool); 15] = [
+pub(super) const OBJECT_KINDS: [(&str, &str, &[u8; 4], bool); 16] = [
     ("biped", "biped", b"bipd", true),
     ("scenery", "scenery", b"scen", true),
     ("machine", "device_machine", b"mach", true),
@@ -260,6 +260,7 @@ pub(super) const OBJECT_KINDS: [(&str, &str, &[u8; 4], bool); 15] = [
     ("imposter", "imposter_model", b"impo", false),
     ("decorator_set", "decorator_set", b"dctr", false),
     ("detail_object_collection", "detail_object_collection", b"dobc", false),
+    ("structure_bsp", "scenario_structure_bsp", b"sbsp", false),
 ];
 
 /// One of [`OBJECT_KINDS`]: an object tag's extension and group.
@@ -516,6 +517,13 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
     }
     if let Some(material) = pick(&options.only_material) {
         frame.visible_batches.retain(|&batch| material.indices.contains(&preview.batches[batch].material_index));
+    }
+    // `H2_SHOT_RENDER_ONLY`: the render layer alone, as with a structure
+    // BSP's collision toggled off. Read here, not kept in `ShotOptions`,
+    // whose text keys the recorded object goldens (a new field there renames
+    // every recorded case).
+    if std::env::var_os("H2_SHOT_RENDER_ONLY").is_some() {
+        frame.visible_batches.retain(|&batch| preview.batches[batch].layer == crate::app::model_preview::data::ModelPreviewLayer::Render);
     }
     frame.visible_batches.retain(|&batch| {
         let material = preview.batches[batch].material_index as usize;

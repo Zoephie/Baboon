@@ -595,8 +595,8 @@ fn a_material_of_passes_alone_is_bare_only_without_game_shaders() {
         bare_without_passes: Some("no maps".to_owned()),
         ..Default::default()
     }];
-    assert_eq!(texture_resolve_note(&textures, &materials, true), None);
-    let (summary, detail) = texture_resolve_note(&textures, &materials, false).unwrap();
+    assert_eq!(texture_resolve_note(&textures, &materials, &[], true), None);
+    let (summary, detail) = texture_resolve_note(&textures, &materials, &[], false).unwrap();
     assert!(
         summary.starts_with("1 of 1 materials untextured"),
         "{summary}"
@@ -627,7 +627,7 @@ fn untextured_materials_say_why() {
         },
         MaterialTextures::default(),
     ];
-    let (summary, detail) = texture_resolve_note(&textures, &materials, true).unwrap();
+    let (summary, detail) = texture_resolve_note(&textures, &materials, &[], true).unwrap();
     assert_eq!(
         summary,
         "1 of 3 materials untextured; 1 read without their definition or template defaults \
@@ -637,7 +637,7 @@ fn untextured_materials_say_why() {
     assert!(detail.contains("shaders/b"));
     assert!(!detail.contains("shaders/c"));
     assert_eq!(
-        texture_resolve_note(&textures[2..], &materials[2..], true),
+        texture_resolve_note(&textures[2..], &materials[2..], &[], true),
         None
     );
 }

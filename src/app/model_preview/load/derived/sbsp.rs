@@ -8,7 +8,7 @@ use blam_tags::{TagFieldData, TagFile, TagStruct};
 use crate::app::model_preview::load::errors::append_model_errors;
 use super::ass::ass_to_preview;
 use super::{
-    Overflow, PORTAL_COLOR, append_jms_collision_by_material, append_jms_triangles, empty_preview,
+    Overflow, PORTAL_COLOR, append_jms_collision_by_material, empty_preview,
     ensure_preview_region, face_normal, finish_preview, point, push_collision_surface_batches,
     push_derived_batch,
 };
@@ -32,11 +32,7 @@ pub(in crate::app::model_preview) fn build_sbsp_preview(
 ) -> Result<RenderModelPreview, String> {
     let mut preview = match blam_tags::game::Game::of(tag) {
         blam_tags::game::Game::Halo1 => {
-            let mut preview = empty_preview();
-            match JmsFile::from_scenario_structure_bsp_ce(tag) {
-                Ok(jms) => append_jms_triangles(&mut preview, &jms, "render", None, true),
-                Err(error) => return Err(error.to_string()),
-            }
+            let mut preview = build_sbsp_preview_halo1(tag)?;
             if !render_only {
                 match JmsFile::from_scenario_structure_bsp_ce_collision(tag) {
                     Ok(jms) => append_jms_collision_by_material(&mut preview, &jms),
@@ -177,6 +173,19 @@ fn build_sbsp_preview_gen3(tag: &TagFile, render_only: bool) -> Result<RenderMod
         }
     }
     preview.materials = materials;
+    push_render_batches(&mut preview, render_indices);
+
+    if !render_only {
+        append_sbsp_portals(&root, &mut preview);
+        append_sbsp_collision(&root, &mut preview);
+    }
+    Ok(preview)
+}
+
+/// Each material's triangles as one `render` batch, in material order: a
+/// level is thousands of cluster parts, and one draw call per part would be
+/// the slow way to spend a frame.
+fn push_render_batches(preview: &mut RenderModelPreview, render_indices: Vec<Vec<u32>>) {
     for (material_index, indices) in render_indices.into_iter().enumerate() {
         if indices.is_empty() {
             continue;
@@ -197,13 +206,77 @@ fn build_sbsp_preview_gen3(tag: &TagFile, render_only: bool) -> Result<RenderMod
         });
     }
     if !preview.batches.is_empty() {
-        ensure_preview_region(&mut preview, "render");
+        ensure_preview_region(preview, "render");
     }
+}
 
-    if !render_only {
-        append_sbsp_portals(&root, &mut preview);
-        append_sbsp_collision(&root, &mut preview);
+/// The Halo CE structure BSP's render geometry as the level view reads it
+/// (`structure_bsp_read_halo1`: each `lightmaps[]/materials[]` entry's
+/// vertices, the surfaces its clusters name, a surface two clusters share
+/// once), batched per material with the material's `shader` reference, its
+/// UVs and authored tangent frame kept — what the CE shader passes draw
+/// with. The JMS reconstruction this replaced kept neither: one shaderless
+/// batch, which drew untextured and left the CE game frame nothing to build.
+fn build_sbsp_preview_halo1(tag: &TagFile) -> Result<RenderModelPreview, String> {
+    let (_, geometry, _) = blam_sim::structures::structures_halo1::structure_bsp_read_halo1(tag)
+        .map_err(|error| error.to_string())?;
+    let mut preview = empty_preview();
+    // The materials in the reader's order: every lightmap's, in turn.
+    let root = tag.root();
+    preview.materials = root
+        .field_path("lightmaps")
+        .and_then(|field| field.as_block())
+        .into_iter()
+        .flat_map(|lightmaps| lightmaps.iter().collect::<Vec<_>>())
+        .flat_map(|lightmap| {
+            lightmap
+                .field("materials")
+                .and_then(|field| field.as_block())
+                .map(|block| block.iter().collect::<Vec<_>>())
+                .unwrap_or_default()
+        })
+        .map(|material| {
+            material
+                .read_tag_ref_with_group("shader")
+                .filter(|(_, path)| !path.trim().is_empty())
+                .map(|(shader_group, shader_path)| RenderModelPreviewMaterial {
+                    shader_path,
+                    shader_group,
+                    ..Default::default()
+                })
+                .unwrap_or_default()
+        })
+        .collect();
+    let mut render_indices: Vec<Vec<u32>> = vec![Vec::new(); preview.materials.len()];
+    for mesh in &geometry.meshes {
+        let vertices = mesh.vertices.iter().map(|vertex| RenderModelPreviewVertex {
+            position: point(&vertex.position),
+            normal: vector(&vertex.normal),
+            texcoord: [vertex.texcoord.x, vertex.texcoord.y],
+            tangent: vector(&vertex.tangent),
+            binormal: vector(&vertex.binormal),
+            // BSPs are static; zero weights keep the skinning path inert.
+            ..Default::default()
+        });
+        let Some(vertex_base) = push_vertices(&mut preview, vertices, Overflow::RefusesAppend) else {
+            continue;
+        };
+        for part in &mesh.parts {
+            // A material naming no shader draws nothing, as in the game.
+            let material = usize::from(part.material);
+            if preview.materials.get(material).is_none_or(|material| material.shader_path.is_empty()) {
+                continue;
+            }
+            let Some(indices) = render_indices.get_mut(material) else {
+                continue;
+            };
+            let source = part_indices(&mesh.indices, part.index_start as usize, part.index_count as usize);
+            for triangle in valid_triangles(source, mesh.vertices.len()) {
+                indices.extend(triangle.map(|index| vertex_base.offset(index)));
+            }
+        }
     }
+    push_render_batches(&mut preview, render_indices);
     Ok(preview)
 }
 

@@ -67,7 +67,7 @@ use super::dynamic_lights::{CeDynamicLight, CeLightLooks, ce_object_lights, ce_o
 use super::flares::{CeLightFlare, ce_object_light_flares};
 use super::materials::CeObjectFunctionState;
 use super::sky_animation::{CeSkyAnimation, SkyAnimationRead};
-use super::shadows::{CasterInput, CeShadowMapMaterial, shadow_map_source};
+use super::shadows::{CasterInput, CeShadowMapMaterial, object_may_cast_shadow, shadow_map_source};
 use crate::app::model_preview::ce::functions::{CeObjectFunctions, read_ce_modifier_shader, read_ce_object_functions};
 use crate::app::model_preview::ce::markers::{CeMarker, CeObjectMarkers};
 use crate::app::model_preview::data::RenderModelPreviewMaterial;
@@ -76,6 +76,9 @@ use super::level_view::CeLevelView;
 use super::materials::{CeLighting, CeObjectValues, CePassMaterial, DECAL, OPAQUE, TRANSPARENT, complex_fog};
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use super::object_frame::object_vertices;
+use super::plain_fallback::{CePlainFallback, DRAWN_PLAINLY, fallback_map};
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::materials::TextureSlot;
 use crate::app::model_preview::data::{ModelPreviewLayer, RenderModelPreview};
 use crate::app::model_preview::dx9::sort::sort_points;
 use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Fragment, Dx9Layer};
@@ -169,11 +172,20 @@ pub(in crate::app::model_preview) struct CeObjectBuilder<'a> {
 }
 
 impl<'a> CeObjectBuilder<'a> {
+    /// [`Self::in_kit`] for a kit laid out by default.
+    #[cfg(test)]
     pub fn new(source: &'a TagSource) -> Self {
+        Self::in_kit(source, None)
+    }
+
+    /// A builder reading `source`, for a kit whose root folder is `kit_root`
+    /// (`None`: the tags folder's parent), where Game Shaders find Halo CE's
+    /// shader source.
+    pub fn in_kit(source: &'a TagSource, kit_root: Option<std::path::PathBuf>) -> Self {
         Self {
             source,
             names: None,
-            reader: TagReader::with_game_shaders(source, true),
+            reader: TagReader::with_game_shaders(source, true).with_kit_root(kit_root),
             caches: crate::app::model_preview::materials::resolve_caches(source),
             models: HashMap::new(),
             meshes: HashMap::new(),
@@ -219,7 +231,7 @@ impl<'a> CeObjectBuilder<'a> {
             location: crate::core::source::TagEntryLocation::LooseFile(root.join(key.replace('\\', "/"))),
             key,
         };
-        let settings = crate::app::model_preview::load::PreviewLoadSettings { game_shaders: true, ..Default::default() };
+        let settings = crate::app::model_preview::load::PreviewLoadSettings { game_shaders: true, kit_root: self.reader.kit_root(), ..Default::default() };
         let data = crate::app::model_preview::load::load_model_preview(&tag, &entry, &names, Some(self.source), &settings)?;
         let vertices = object_vertices(&data.preview.vertices)?;
         Ok(LoadedModel { vertices: Arc::from(vertices), indices: Arc::from(data.preview.indices.as_slice()), preview: data.preview })
@@ -286,8 +298,30 @@ impl<'a> CeObjectBuilder<'a> {
                     }
                 }
             }
-            if let Some(why) = failed {
-                self.notes.push(format!("{}: {why}", material.shader_path));
+            // A material whose passes could not be made (one failed, or Game
+            // Shaders could not translate its shader at all) is drawn
+            // plainly rather than not at all (issue 18).
+            let untranslated = textures.dx9_layers.iter().all(Vec::is_empty).then(|| textures.game_shaders_error.clone()).flatten();
+            if let Some(why) = failed.or(untranslated) {
+                self.notes.push(format!("{}: {why}{DRAWN_PLAINLY}", material.shader_path));
+                // Its resolved base map, else the shader's first map (a sky's
+                // generic shader has no base slot).
+                let base = textures.slots[TextureSlot::Base as usize].as_ref().map(|image| Arc::new(Image::Flat(image.clone()))).or_else(|| {
+                    let path = fallback_map(&self.reader, material.shader_group.to_be_bytes(), &material.shader_path)?;
+                    crate::app::model_preview::materials::decode_game_image(&self.reader, &path, crate::core::shader_translate::SamplerKind::Texture2D, 0)
+                });
+                let entry = if sky { TRANSPARENT } else { OPAQUE };
+                let mut fallback = CePlainFallback::new(entry, layout, base.as_ref());
+                if sky {
+                    // As the sky's own passes: no depth test, no write.
+                    fallback = fallback.with_state(|state| {
+                        state.depth_compare = CompareKey::new(wgpu::CompareFunction::Always);
+                        state.depth_write = false;
+                    });
+                }
+                let id = MaterialId(scene.materials.len() as u32);
+                scene.materials.push(MaterialEntry { passes: Arc::new(fallback) });
+                built.insert(index, vec![(id, PartKind::Opaque)]);
                 continue;
             }
             if made.is_empty() {
@@ -695,8 +729,9 @@ pub(in crate::app::model_preview) fn ce_build_level_object(
         out.lights = ce_object_lights(index, &facts.attachments, assembly, &markers, &transform, change, functions.as_ref(), &builder.reader, &mut caches.looks);
         out.light_flares = ce_object_light_flares(index, &facts.attachments, assembly, &markers, &transform, change, functions.as_ref(), &builder.reader, &mut caches.looks);
     }
-    // A shadow caster's mirror for its map.
-    if let Some(light) = light.filter(|l| l.casts_shadow)
+    // A shadow caster's mirror for its map. A placed object has no parent,
+    // and is hidden only when its definition has no model (`object_new`).
+    if let Some(light) = light.filter(|l| object_may_cast_shadow(l.casts_shadow, facts.model.is_none(), false))
         && sphere.1 > 0.0
         && let Some(mirror_mesh) = builder.shadow_mesh(scene, &model, variant)
     {
@@ -1011,7 +1046,7 @@ mod tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_HCEEK", &file);
             return None;
         }
-        let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root() };
+        let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
         let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("a10 loads");
         let assembly = halo1_level_assembly(&level, &mut provider);
@@ -1037,7 +1072,7 @@ mod tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_HCEEK", &file);
             return;
         }
-        let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root() };
+        let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
         let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("a10 loads");
         let assembly = halo1_level_assembly(&level, &mut provider);

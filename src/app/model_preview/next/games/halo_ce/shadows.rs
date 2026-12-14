@@ -3,7 +3,8 @@
 //! The game (MCC `haloce_mcc_tag_test.exe`, 2-ce §3), once per caster:
 //!
 //! 1. **Who** (`render_object` MCC `0x82FDE0`): a rendered object whose
-//!    object flag `0x40000` is clear (CE-E's `casts_shadow`), more than 30
+//!    object flag `0x40000` is clear (CE-E's `casts_shadow`), not hidden
+//!    without a parent ([`object_may_cast_shadow`]), more than 30
 //!    pixels tall (`object_get_level_of_detail_pixels`), whose lighting's
 //!    `1 − brightness(shadow colour)` is above 0.19; fade `clamp01((px −
 //!    30)/15) × clamp01((darkness − 0.19)/0.11)`, colour sent `shadow colour
@@ -36,6 +37,7 @@
 //! the base map's texture animation in the map (its scale is applied), a
 //! camouflaged unit's fade (no unit is camouflaged at rest).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use blam_sim::objects::object_attachments_halo1::{HALO1_SHADOW_MAP_SIZE, Halo1ShadowMatrix, halo1_level_of_detail_pixels, halo1_shadow_color_sent};
@@ -368,6 +370,18 @@ pub struct CeShadows {
     pub notes: Vec<String>,
 }
 
+/// Whether an object may cast a shadow by its object flags, as `render_object`
+/// (MCC `0x82FDE0`) tests them before its size and darkness: `0x40000` clear
+/// (`casts_shadow`, `halo1_casts_shadow`), and not hidden (flag bit 0,
+/// which `object_set_visibility`, X360 `HCEX_Release` `0x836EF1F0`, sets
+/// while the object is not visible; `object_new` hides an object whose
+/// definition has no model) unless it has a parent (object + 212 in MCC
+/// is not NONE). Not ported: the first-person player unit's skip (the
+/// preview has no player).
+pub fn object_may_cast_shadow(casts_shadow: bool, hidden: bool, has_parent: bool) -> bool {
+    casts_shadow && (!hidden || has_parent)
+}
+
 /// Whether a caster may ever cast: its shadow colour is dark enough
 /// (`1 − brightness > 0.19`).
 pub fn dark_enough(shadow_color: [f32; 3]) -> bool {
@@ -463,9 +477,16 @@ pub fn ce_shadow_stages(caster: &CeShadowCaster, view: &View, blur: &ShaderStage
     [map, blurred, receive]
 }
 
-/// Whether a caster casts in `view`: its sphere is not wholly outside the
-/// view (the game shadows rendered objects) and its fade is above 0.
-pub fn casts_in(caster: &CeShadowCaster, view: &View) -> bool {
+/// Whether a caster casts in `view`: the view rendered its object this
+/// frame (`rendered`, the walk's objects: `render_object_shadows` MCC
+/// `0x830AD0` runs `render_object` `0x82FDE0` over the list
+/// `render_objects` `0x830B60` found through the visible clusters; `None`
+/// takes every object), its sphere is not wholly outside the view, and its
+/// fade is above 0.
+pub fn casts_in(caster: &CeShadowCaster, view: &View, rendered: Option<&HashSet<u32>>) -> bool {
+    if rendered.is_some_and(|rendered| !u32::try_from(caster.object).is_ok_and(|object| rendered.contains(&object))) {
+        return false;
+    }
     let m = &caster.material.matrix;
     let outside = view.frustum().iter().any(|p| p[0] * m.position[0] + p[1] * m.position[1] + p[2] * m.position[2] - p[3] > m.radius);
     !outside && caster.material.fade(view) > 0.0
@@ -511,6 +532,17 @@ mod tests {
     }
 
     /// Bright lighting under an object never casts; a dark one does.
+    /// `render_object`'s flag gate: a hidden object with no parent casts
+    /// nothing; the control, the same object attached to a parent, or
+    /// shown, casts; flag `0x40000` stops either.
+    #[test]
+    fn a_hidden_object_without_a_parent_casts_no_shadow() {
+        assert!(!object_may_cast_shadow(true, true, false), "hidden, no parent");
+        assert!(object_may_cast_shadow(true, true, true), "control: hidden with a parent casts");
+        assert!(object_may_cast_shadow(true, false, false), "control: shown casts");
+        assert!(!object_may_cast_shadow(false, false, true), "flag 0x40000 set");
+    }
+
     #[test]
     fn only_dark_shadow_colours_cast() {
         assert!(!dark_enough([1.0; 3]));

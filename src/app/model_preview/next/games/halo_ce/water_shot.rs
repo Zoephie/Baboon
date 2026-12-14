@@ -35,6 +35,7 @@ mod tests {
         }
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::HaloCe,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: "levels\\b30\\b30".to_owned(),

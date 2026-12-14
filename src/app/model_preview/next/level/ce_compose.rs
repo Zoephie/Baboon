@@ -210,7 +210,8 @@ impl CePart {
         // blur and its receivers; then every light's receivers, added.
         let mut lit = Vec::new();
         if let Some(blur) = &self.shadows.blur {
-            for caster in self.shadows.casters.iter().filter(|caster| casts_in(caster, &values.view)) {
+            let rendered = self.view.rendered_objects();
+            for caster in self.shadows.casters.iter().filter(|caster| casts_in(caster, &values.view, rendered.as_deref())) {
                 lit.extend(ce_shadow_stages(caster, &values.view, blur));
             }
             if !lit.is_empty() {
@@ -519,6 +520,18 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
     build_halo1_level_scene_with(level, source, assembly, CeComposeOptions::default())
 }
 
+/// The level's one warning for its materials drawn plainly (each has its
+/// note): how many, and why the first was.
+pub fn plain_warning(notes: &[String]) -> Option<String> {
+    let mut plain = notes.iter().filter_map(|note| note.strip_suffix(crate::app::model_preview::next::games::halo_ce::plain_fallback::DRAWN_PLAINLY));
+    let first = plain.next()?;
+    Some(format!(
+        "{} Halo CE materials are drawn plainly, without Game Shaders: their passes could not be made (the first, {first}). \
+         Game Shaders read the kit's shaders\\fx from the editing kit's root folder.",
+        plain.count() + 1
+    ))
+}
+
 /// The game state a CE level is composed in beyond what the scenario places.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CeComposeOptions {
@@ -554,7 +567,7 @@ pub fn build_halo1_level_scene_with(level: &Level, source: &LevelSource, assembl
     let mut shadow_instances = 0u32..0;
     let mut light_instances = 0u32..0;
     let mut structure_instances = 0;
-    match CeStructureBuilder::new(&tag_source) {
+    match CeStructureBuilder::with_reader(source.reader()) {
         None => notes.push("the structure's passes read the kit's shader source, and this source has no kit".to_owned()),
         Some(builder) => {
             let mut builder = builder.with_fog(Arc::clone(&view));
@@ -565,7 +578,7 @@ pub fn build_halo1_level_scene_with(level: &Level, source: &LevelSource, assembl
             structure_instances = part.scene.instances.len() as u32;
             timings.step("ce structure (lightmap, diffuse, fog, transparents)");
             let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
-            let mut object_builder = CeObjectBuilder::new(&tag_source);
+            let mut object_builder = CeObjectBuilder::in_kit(&tag_source, source.kit_root.clone());
             object_builder.fog = Some(Arc::clone(&view));
             object_builder.integrated_lights_on = options.integrated_lights_on;
             objects = ce_place_level_objects(level, &assembly, &mut object_builder, &mut provider, &mut part.scene);
@@ -573,13 +586,13 @@ pub fn build_halo1_level_scene_with(level: &Level, source: &LevelSource, assembl
             // Effect scenery's sets run to the still first (CE-FX-AUDIT): the
             // lights their effects hold join the dynamic lights, and the
             // decals they made (`decal` parts) join the structure's.
-            let mut loader = crate::app::model_preview::next::effects::scenery::EffectSceneryLoader::new(&tag_source, source.game);
+            let mut loader = crate::app::model_preview::next::effects::scenery::EffectSceneryLoader::new(&tag_source, source.game).with_kit_root(source.kit_root.clone());
             let sets = loader.ce_sets(level, crate::app::model_preview::next::effects::systems::STILL_TIME, Some(&assembly));
             let effect_light_slots;
             // The clusters the effects' decals land in (copies run on).
             let mut decal_cells = crate::app::model_preview::next::effects::scenery::ce_probe_decal_cells(&sets);
             {
-                let reader = TagReader::new(&tag_source);
+                let reader = source.reader();
                 let mut looks = crate::app::model_preview::next::games::halo_ce::dynamic_lights::CeLightLooks::default();
                 let effect_lights = crate::app::model_preview::next::effects::scenery::ce_effect_lights(&sets, &reader, &mut looks);
                 notes.push(format!("effect lights: {} places on the level clock", effect_lights.lights.len()));
@@ -606,7 +619,7 @@ pub fn build_halo1_level_scene_with(level: &Level, source: &LevelSource, assembl
             details = ce_place_detail_objects(&mut builder, &assembly, &mut part.scene);
             timings.step("ce detail objects");
             let first_weather = part.scene.instances.len() as u32;
-            let reader = TagReader::new(&tag_source);
+            let reader = source.reader();
             weather = build_weather(&assembly, &reader, &mut part, structure_instances, &mut notes, &view);
             weather_instances = first_weather..part.scene.instances.len() as u32;
             timings.step("ce weather");
@@ -875,7 +888,7 @@ mod tests {
             crate::core::test_kits::skip_missing("BLAM_TEST_HCEEK", &file);
             return None;
         }
-        let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root() };
+        let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
         let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("the level loads");
         let assembly = halo1_level_assembly(&level, &mut provider);
@@ -1349,6 +1362,7 @@ mod tests {
                             materials: scene.scene.materials.iter().map(|m| MaterialEntry { passes: Arc::clone(&m.passes) }).collect(),
                             constants: scene.scene.constants.clone(),
                             bounds: scene.scene.bounds,
+                            moving: Default::default(),
                         };
                         cut.meshes[mesh.0 as usize].desc.parts = vec![only];
                         let mut cut_caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
@@ -1586,6 +1600,7 @@ mod tests {
                 materials: scene.scene.materials.iter().map(|m| MaterialEntry { passes: Arc::clone(&m.passes) }).collect(),
                 constants: scene.scene.constants.clone(),
                 bounds: scene.scene.bounds,
+                moving: Default::default(),
             };
             let part = MeshPart { index_start: 0, index_count: 3, ..desc.parts[part_index].clone() };
             cut.meshes[mesh].desc.indices = Arc::from(tri.to_vec());
@@ -2453,7 +2468,7 @@ mod tests {
             let Some((level, scene)) = compose(scenario) else { continue };
             levels += 1;
             let ce = scene.ce.as_ref().expect("a CE part");
-            let source = LevelSource { tags_root: crate::core::test_kits::kit_tags(blam_tags::game::GameId::HaloCe), game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root() };
+            let source = LevelSource { tags_root: crate::core::test_kits::kit_tags(blam_tags::game::GameId::HaloCe), game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root: None };
             let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
             let mut with_functions = 0;
             for (index, object) in level.objects.iter().enumerate() {
@@ -2587,6 +2602,65 @@ mod tests {
         }
         assert!(casters > 0, "no kit level has a shadow caster (bloodgulch's vehicles cast)");
         assert!(drawn, "{casters} casters, and none darkened a level's pixels");
+    }
+
+    /// F16 issue 19 (CE kit, no GPU): a caster the view does not render cast
+    /// a huge soft shadow (a10b's corridor at (−36.59, −12.40, 0.90)). The
+    /// game shadows only the objects `render_objects` found through the
+    /// visible clusters (`CeLevelView::set_rendered_objects`). From the
+    /// corridor no caster casts. Over a10's own casters, from a camera
+    /// beside a caster aimed at another's sphere, some caster in the
+    /// frustum that the walk does not render casts nothing (the control: the
+    /// old frustum rule casts it). A caster in plain view keeps its shadow:
+    /// bloodgulch's warthog by the red base, seen from (22, −95, 4).
+    #[test]
+    fn a10_casts_no_shadow_of_an_object_it_does_not_render() {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::games::halo_ce::shadows::casts_in;
+        use blam_sim::visibility::visibility_collection::CameraClusterState;
+        /// From `camera`: the casters that cast by the walk, and by the frustum alone.
+        fn casting(level: &Level, scene: &LevelScene, camera: &FreeCamera) -> (Vec<usize>, Vec<usize>) {
+            let ce = scene.ce.as_ref().expect("a CE part");
+            let mut state = CameraClusterState::default();
+            super::super::debug_frame::visible_level(level, scene, camera, SIZE, false, &mut state);
+            let view = camera.view(SIZE);
+            let rendered = ce.view.rendered_objects().expect("the walk sets the rendered objects");
+            let by_walk = ce.shadows.casters.iter().filter(|c| casts_in(c, &view, Some(&rendered))).map(|c| c.object).collect();
+            let by_frustum = ce.shadows.casters.iter().filter(|c| casts_in(c, &view, None)).map(|c| c.object).collect();
+            (by_walk, by_frustum)
+        }
+        let fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(crate::core::game::GameId::HaloCe), None, SIZE);
+        let at = |x: f32, y: f32, z: f32, yaw: f32, pitch: f32| FreeCamera { position: blam_tags::math::RealPoint3d { x, y, z }, yaw, pitch, fov_y, speed: 1.0 };
+        let Some((level, scene)) = compose("levels\\a10\\a10") else { return };
+        let ce = scene.ce.as_ref().expect("a CE part");
+        let (by_walk, _) = casting(&level, &scene, &at(-36.59, -12.40, 0.90, 4.71, -0.3));
+        assert!(by_walk.is_empty(), "the corridor renders no caster, yet {by_walk:?} cast");
+        let casters: Vec<([f32; 3], f32, usize)> =
+            ce.shadows.casters.iter().take(16).map(|c| (c.material.matrix.position, c.material.matrix.radius, c.object)).collect();
+        assert!(casters.len() > 1, "a10 has {} casters", casters.len());
+        let dropped = casters.iter().find_map(|&(from, from_radius, _)| {
+            casters.iter().find_map(|&(to, _, object)| {
+                let d = [0, 1, 2].map(|k| from[k] - to[k]);
+                let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                if length < 1e-3 {
+                    return None;
+                }
+                // Just outside the first caster's sphere, looking at the other's.
+                let camera = FreeCamera { fov_y, ..camera_at(to, d.map(|c| c / length), (length - from_radius - 0.5).max(1.0)) };
+                let (by_walk, by_frustum) = casting(&level, &scene, &camera);
+                (by_frustum.contains(&object) && !by_walk.contains(&object)).then_some((object, camera.position))
+            })
+        });
+        eprintln!("NOTE a10: dropped {dropped:?}");
+        assert!(dropped.is_some(), "control: no caster in a camera's frustum went unrendered, so the rule was never exercised");
+        // A caster in plain view keeps its shadow.
+        let Some((level, scene)) = compose("levels\\test\\bloodgulch\\bloodgulch") else { return };
+        let (by_walk, _) = casting(&level, &scene, &at(22.0, -95.0, 4.0, 0.9, -0.45));
+        let warthog = by_walk.iter().any(|&object| {
+            let placement = level.objects.get(object).and_then(|o| level.scenario.placements.get(o.placement as usize));
+            placement.and_then(|p| p.definition.as_ref()).is_some_and(|d| d.path.contains("warthog"))
+        });
+        assert!(warthog, "bloodgulch's warthog in plain view keeps its shadow (casters by the walk: {by_walk:?})");
     }
 
     /// The dynamic light gate (CE kit and a GPU): on the first kit level
@@ -2791,5 +2865,70 @@ mod tests {
         // their functions read).
         assert!(reaching > 0, "with integrated lights on, no kit light reaching a specular environment is lit");
         assert!(drawn, "{reaching} lit lights reach specular environments, and none highlighted a level's pixels");
+    }
+
+    /// Issue 18: a kit whose tags folder is not its root's own `tags` (the
+    /// reporter's `haloce_mcc\test\tags`) finds its shader source in the
+    /// root the kit names, and every environment translates. Control: the
+    /// same tags with no root named look beside the tags folder, find no
+    /// `shaders\fx`, and translate nothing (what drew the level blank),
+    /// and then the structure and the sky still draw, plainly, with one
+    /// warning saying so.
+    #[cfg(unix)]
+    #[test]
+    fn ce_level_reads_its_shaders_from_the_named_kit_root() {
+        use blam_sim::objects::object_placement::CreationOptions;
+        use blam_sim::scenario::scenario_level_assembly_halo1::halo1_level_assembly;
+        use blam_sim::scenario::scenario_zone_state::level_load;
+        use crate::app::model_preview::next::games::halo_ce::structure::LIGHTMAP;
+        use crate::app::model_preview::next::scene::VertexKind;
+        let scenario = LEVELS[4].0;
+        let tags = crate::core::test_kits::kit_tags(blam_tags::game::GameId::HaloCe);
+        let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+        let root = tags.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+        let fx = root.join("shaders").join("fx");
+        if !file.exists() || !fx.is_dir() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_HCEEK", if file.exists() { &fx } else { &file });
+            return;
+        }
+        // The tags, moved under a folder with no shader source beside them.
+        let elsewhere = std::env::temp_dir().join(format!("baboon-ce-kit-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&elsewhere);
+        std::fs::create_dir_all(&elsewhere).expect("a scratch folder");
+        let moved = elsewhere.join("tags");
+        std::os::unix::fs::symlink(&tags, &moved).expect("the tags linked");
+        let build = |kit_root: Option<std::path::PathBuf>| {
+            let source = LevelSource { tags_root: moved.clone(), game: blam_tags::game::GameId::HaloCe, definitions_root: crate::core::bundled::locate_definitions_root(), kit_root };
+            let mut provider = SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+            let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).expect("the level loads");
+            let assembly = halo1_level_assembly(&level, &mut provider);
+            build_halo1_level_scene_with(&level, &source, assembly, CeComposeOptions::default())
+        };
+        let named = build(Some(root));
+        let unnamed = build(None);
+        let _ = std::fs::remove_dir_all(&elsewhere);
+        let (named_ce, unnamed_ce) = (named.ce.as_ref().expect("a CE part"), unnamed.ce.as_ref().expect("a CE part"));
+        assert!(named_ce.environments > 0 && named_ce.structure_instances > 0, "the named root's shader source translates the environments");
+        assert_eq!(plain_warning(&named_ce.notes), None, "with the named root nothing is drawn plainly");
+        // Control: no root named, nothing translates ...
+        assert_eq!(unnamed_ce.environments, 0, "beside the moved tags there is no shader source");
+        let warning = plain_warning(&unnamed_ce.notes).expect("a warning that materials are drawn plainly");
+        // ... and the level is drawn plainly, not left blank.
+        assert_eq!(unnamed_ce.structure_instances, named_ce.structure_instances, "every structure instance drawn plainly: {warning}");
+        let skies = |ce: &CePart| ce.objects.skies.iter().map(|(_, instances)| instances.len()).sum::<usize>();
+        assert!(skies(unnamed_ce) > 0 && skies(unnamed_ce) == skies(named_ce), "the sky drawn plainly");
+        // Every structure part answers its stage: an opaque one the lightmap
+        // stage, a transparent one its shader's slot.
+        use crate::app::model_preview::next::scene::PartKind;
+        let scene = &unnamed.scene;
+        let slots = [IMMEDIATE, TRANSPARENT_WATER, TRANSPARENT, MIRROR_GLASS];
+        for instance in scene.instances.iter().take(unnamed_ce.structure_instances as usize) {
+            for part in &scene.meshes[instance.mesh.0 as usize].desc.parts {
+                let passes = &scene.materials[part.material.0 as usize].passes;
+                let answers = |entry| passes.pass(entry, VertexKind::World).is_some();
+                let drawn = if part.kind == PartKind::Opaque { answers(LIGHTMAP) } else { slots.into_iter().any(answers) };
+                assert!(drawn, "a plain structure part ({:?}) answers no stage", part.kind);
+            }
+        }
     }
 }

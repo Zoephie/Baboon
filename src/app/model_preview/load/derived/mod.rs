@@ -206,48 +206,6 @@ fn finish_preview(
     Ok(preview)
 }
 
-/// Append a JMS triangle mesh (÷100 into world units) as one region.
-///
-/// `authored_normals` keeps the vertex normals the source carried (H1 BSP
-/// render geometry has real ones); off recomputes flat face normals, which is
-/// what collision meshes need — their JMS writer emits a constant `(0,0,1)`.
-fn append_jms_triangles(
-    preview: &mut RenderModelPreview,
-    jms: &JmsFile,
-    region_name: &str,
-    color: Option<[u8; 3]>,
-    authored_normals: bool,
-) {
-    let mut triples: Vec<([f32; 3], [f32; 3])> = Vec::with_capacity(jms.triangles.len() * 3);
-    for triangle in &jms.triangles {
-        let corners = [
-            jms.vertices.get(triangle.v[0] as usize),
-            jms.vertices.get(triangle.v[1] as usize),
-            jms.vertices.get(triangle.v[2] as usize),
-        ];
-        let (Some(a), Some(b), Some(c)) = (corners[0], corners[1], corners[2]) else {
-            continue;
-        };
-        let positions = [a, b, c].map(|vertex| to_world(point(&vertex.position)));
-        let flat = face_normal(positions[0], positions[1], positions[2]);
-        for (vertex, position) in [a, b, c].into_iter().zip(positions) {
-            let normal = if authored_normals {
-                let n = [vertex.normal.i, vertex.normal.j, vertex.normal.k];
-                let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-                if length > 0.0001 {
-                    [n[0] / length, n[1] / length, n[2] / length]
-                } else {
-                    flat
-                }
-            } else {
-                flat
-            };
-            triples.push((position, normal));
-        }
-    }
-    push_derived_batch(preview, region_name, color, &triples);
-}
-
 /// A Halo CE structure BSP's collision JMS as the `collision` layer, a batch
 /// per collision material ([`push_collision_surface_batches`]), in the
 /// order each material is first met. A face whose material index names none

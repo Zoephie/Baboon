@@ -1909,7 +1909,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     // Decals: H2-E's meshes, each its own material (layer, bitmap, colour)
     // from the kit's decal blobs, in its cluster (a cluster in the PVS
     // creates its runtime decals, `structure_runtime_decals_update_for_pvs`).
-    let kit_root = source.tags_root.parent().map(std::path::Path::to_path_buf);
+    let kit_root = source.kit_root();
     let library = kit_root.as_ref().map(|root| crate::core::dxbc::scan::cached(root));
     let first_decal = out.scene.instances.len() as u32;
     let mut decal_sources = Vec::new();
@@ -4027,7 +4027,7 @@ mod tests {
         let mut provider = SourceProvider::loose(&tags, blam_tags::game::GameId::Halo2, &definitions);
         let level = level_load(&mut provider, scenario, Some(BspSelection::SingleBsp(0)), &CreationOptions::default()).expect("05a loads");
         let assembly = halo2_level_assembly(&level, &mut provider);
-        let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::Halo2, definitions_root: definitions };
+        let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::Halo2, definitions_root: definitions, kit_root: None };
         let scene = build_halo2_level_scene(&level, &source, &assembly);
         let part = scene.halo2.as_ref().expect("a Halo 2 part");
         let group = |name: &str| entries::HOLOGRAM_GROUP.iter().find(|(_, entry)| entry.0 == name).expect("a group entry").1;
@@ -4129,7 +4129,7 @@ mod tests {
         let mut provider = SourceProvider::loose(&tags, blam_tags::game::GameId::Halo2, &definitions);
         let level = level_load(&mut provider, scenario, Some(BspSelection::SingleBsp(1)), &CreationOptions::default()).expect("03a loads");
         let assembly = halo2_level_assembly(&level, &mut provider);
-        let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::Halo2, definitions_root: definitions };
+        let source = LevelSource { tags_root: tags, game: blam_tags::game::GameId::Halo2, definitions_root: definitions, kit_root: None };
         let scene = build_halo2_level_scene(&level, &source, &assembly);
         let part = scene.halo2.as_ref().expect("a Halo 2 part");
         let data = part.instances.read().unwrap().clone();
@@ -4513,7 +4513,7 @@ mod tests {
             let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
-            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions };
+            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
             let built = std::time::Instant::now();
             let scene = build_halo2_level_scene(&level, &source, &assembly);
             let part = scene.halo2.as_ref().expect("a Halo 2 part");
@@ -4692,7 +4692,7 @@ mod tests {
                 .iter()
                 .map(|b| b.clusters.iter().filter(|c| c.atmospheric_fog >= 0 && assembly.fog.palette.get(c.atmospheric_fog as usize).is_some_and(|e| e.patchy.tag.is_some() && e.patchy.density.1 > 0.0)).count())
                 .sum();
-            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions };
+            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
             let scene = build_halo2_level_scene(&level, &source, &assembly);
             let part = scene.halo2.as_ref().expect("a Halo 2 part");
             println!("{scenario} (bsp {bsp:?}): {} patchy fog tags, {} patchy passes, {patchy_clusters} clusters name patchy fog", part.counts.patchy_definitions, part.counts.patchy_passes);
@@ -4796,7 +4796,7 @@ mod tests {
             let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, Some(BspSelection::SingleBsp(2)), &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
-            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions };
+            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
             let mut scene = build_halo2_level_scene(&level, &source, &assembly);
             let camera = FreeCamera { position: point3d([413.66, -3.63, -189.63]), yaw: -1.527, pitch: -0.05, fov_y: 70f32.to_radians(), speed: 1.0 };
             let mut state = CameraClusterState::default();
@@ -4881,7 +4881,7 @@ mod tests {
             let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
-            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions };
+            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
             let scene = build_halo2_level_scene(&level, &source, &assembly);
             let part = scene.halo2.as_ref().expect("a Halo 2 part");
             println!("{scenario}: {} weather entries, {} systems, {} clusters with weather", part.counts.weather_entries, part.counts.weather_systems, part.cluster_weather.len());
@@ -5009,7 +5009,7 @@ mod tests {
             let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
-            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions };
+            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
             let scene = build_halo2_level_scene(&level, &source, &assembly);
             let part = scene.halo2.as_ref().expect("a Halo 2 part");
             println!(
@@ -5220,7 +5220,7 @@ mod tests {
                 let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
                 let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
                 let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
-                let source = LevelSource { tags_root: tags.clone(), game: GameId::Halo2, definitions_root: definitions };
+                let source = LevelSource { tags_root: tags.clone(), game: GameId::Halo2, definitions_root: definitions, kit_root: None };
                 let scene = build_halo2_level_scene(&level, &source, &assembly);
                 let part = scene.halo2.as_ref().expect("a Halo 2 part");
                 let mut warnings = Vec::new();
@@ -5343,7 +5343,7 @@ mod tests {
             let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
-            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions };
+            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
             let scene = build_halo2_level_scene(&level, &source, &assembly);
             let part = scene.halo2.as_ref().expect("a Halo 2 part");
             let c = part.counts;
@@ -5461,7 +5461,7 @@ mod tests {
             let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
-            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions };
+            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
             let scene = build_halo2_level_scene(&level, &source, &assembly);
             let part = scene.halo2.as_ref().expect("a Halo 2 part");
             let placed = halo2_scenario_lights(&level);
@@ -5505,7 +5505,7 @@ mod tests {
             let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
-            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions };
+            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
             let scene = build_halo2_level_scene(&level, &source, &assembly);
             let part = scene.halo2.as_ref().expect("a Halo 2 part");
             let c = part.counts;
@@ -5617,7 +5617,7 @@ mod tests {
             let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
-            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions };
+            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
             let posed_scene = build_halo2_level_scene_posed(&level, &source, &assembly, true);
             let bind_scene = build_halo2_level_scene_posed(&level, &source, &assembly, false);
             let posed = posed_scene.halo2.as_ref().expect("a Halo 2 part");
@@ -5735,7 +5735,7 @@ mod tests {
             let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, Some(BspSelection::SingleBsp(1)), &CreationOptions::default()).expect("03a loads");
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
-            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions };
+            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
             let scene = build_halo2_level_scene(&level, &source, &assembly);
             let part = scene.halo2.as_ref().expect("a Halo 2 part");
             let table = part.sun_glow.table.as_ref().expect("03a's skies carry a sun flare");
@@ -5916,7 +5916,7 @@ mod tests {
             let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
             let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
-            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions };
+            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
             let scene = build_halo2_level_scene(&level, &source, &assembly);
             let part = scene.halo2.as_ref().expect("a Halo 2 part");
             let water = level.bsps.iter().find_map(|b| assembly.bsp(b.index).and_then(|a| a.water.clone())).expect("a drawn water definition");
@@ -6062,7 +6062,7 @@ mod object_builder_tests {
         let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
         let level = level_load(&mut provider, SCENARIO, None, &CreationOptions::default()).expect("07a loads");
         let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
-        let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions };
+        let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
         let scene = build_halo2_level_scene(&level, &source, &assembly);
         Some((level, source, assembly, scene))
     }
@@ -6222,7 +6222,7 @@ mod shadow_selection_tests {
         let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
         let mut warnings = Vec::new();
         let castings = halo2_shadow_castings_load(&mut provider, &level, &mut warnings);
-        let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions };
+        let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions, kit_root: None };
         let scene = build_halo2_level_scene(&level, &source, &assembly);
         let part = scene.halo2.as_ref().expect("a Halo 2 part");
         let casters = part.shadows.casters();
@@ -6307,6 +6307,7 @@ mod preview_memo {
             let started = std::time::Instant::now();
             let loaded = load_level(LevelRequest {
                 tags_root: tags.clone(),
+                kit_root: None,
                 game: blam_tags::game::GameId::Halo2,
                 definitions_root: crate::core::bundled::locate_definitions_root(),
                 scenario: "scenarios\\solo\\05a_deltaapproach\\05a_deltaapproach".to_owned(),
