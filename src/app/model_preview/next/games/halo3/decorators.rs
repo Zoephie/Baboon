@@ -220,15 +220,16 @@ pub const SINGLE_WIDE_FOV_SCALE: f32 = 0.785;
 /// view: `field_of_view_scale = 0.785 · observer hfov / 70°`
 /// (`observer_result_compute_parameters`, MCC `0x1801815F4`), the
 /// observer's vertical field of view being the view's over 0.785 and its
-/// horizontal one that at the view's aspect; at least 0.001.
+/// horizontal one that at the observer's aspect, MCC Sapien's constant 4/3
+/// (`camera::game_fov`), not the view's; at least 0.001.
 pub fn camera_fov_scale(view: &View) -> f32 {
-    let (px, py) = (view.projection[0][0].abs(), view.projection[1][1].abs());
-    if !(px > 0.0 && py > 0.0) {
+    use crate::app::model_preview::next::camera::game_fov::observer_fov_scale;
+    let py = view.projection[1][1].abs();
+    if !(py > 0.0) {
         return 1.0;
     }
-    let observer_vfov = (2.0 * (1.0 / py).atan() / SINGLE_WIDE_FOV_SCALE).min(std::f32::consts::PI - 1e-3);
-    let observer_hfov = 2.0 * ((observer_vfov * 0.5).tan() * (py / px)).atan();
-    (SINGLE_WIDE_FOV_SCALE * observer_hfov / (70f32).to_radians()).max(0.001)
+    let vfov = (2.0 * (1.0 / py).atan()).min((std::f32::consts::PI - 1e-3) * SINGLE_WIDE_FOV_SCALE);
+    (SINGLE_WIDE_FOV_SCALE * observer_fov_scale(vfov, (70f32).to_radians())).max(0.001)
 }
 
 /// What `render_decorators` (MCC `0x18027F8B4`) multiplies a set's start
@@ -792,11 +793,12 @@ mod tests {
 
     /// A view whose observer (the game's camera before the 0.785) has a
     /// 70° horizontal field of view, at `size`.
+    /// The level view's camera at Halo 3's 70° on a `size` view, as the app
+    /// builds it (`host::input::level_fov_y`).
     fn observer_70(size: [u32; 2]) -> View {
         use crate::app::model_preview::next::camera::FreeCamera;
-        let aspect = size[0] as f32 / size[1] as f32;
-        let observer_vfov = 2.0 * ((35f32).to_radians().tan() / aspect).atan();
-        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: observer_vfov * SINGLE_WIDE_FOV_SCALE, speed: 1.0 };
+        let fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(crate::core::game::GameId::Halo3), None, size);
+        let camera = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y, speed: 1.0 };
         camera.view(size)
     }
 
@@ -821,6 +823,19 @@ mod tests {
         assert!((camera_fov_scale(&view) - 0.785).abs() < 1e-4, "{}", camera_fov_scale(&view));
         let wide = observer_70([1920, 1080]);
         assert!((camera_fov_scale(&wide) - 0.785).abs() < 1e-4, "the fov scale is the observer's, not the size's");
+        // The app's 2460 × 1568 view and the owner's Sapien 2556 × 1182 one
+        // keep 0.785. The control: the horizontal taken at the view's
+        // aspect (the rule this replaced) gives ≈ 0.886 on the app's view,
+        // its decorators fading 11% nearer than the game's.
+        for size in [[2460, 1568], [2556, 1182]] {
+            assert!((camera_fov_scale(&observer_70(size)) - 0.785).abs() < 1e-4, "{size:?}");
+        }
+        let app = observer_70([2460, 1568]);
+        let (px, py) = (app.projection[0][0].abs(), app.projection[1][1].abs());
+        let observer_vfov = 2.0 * (1.0 / py).atan() / SINGLE_WIDE_FOV_SCALE;
+        let window_hfov = 2.0 * ((observer_vfov * 0.5).tan() * (py / px)).atan();
+        let control = SINGLE_WIDE_FOV_SCALE * window_hfov / (70f32).to_radians();
+        assert!((control - 0.886).abs() < 0.005, "control: at the view's aspect {control}");
         let s = decorator_distance_scale(&view);
         assert!((s - 8.0 / 0.785).abs() < 1e-3, "{s}");
         assert!((decorator_distance_scale(&wide) - 1.5 * s).abs() < 1e-3, "× 1.5 at 1080p");

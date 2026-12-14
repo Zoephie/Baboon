@@ -540,9 +540,7 @@ pub fn advance_level(scene: &LevelScene, camera: &FreeCamera, size: [u32; 2], mo
                 // (Halo 4's reference, `FieldOfViewScale`).
                 {
                     use crate::app::model_preview::particles::FieldOfViewScale;
-                    let fov_y = if camera.fov_y > 0.0 { camera.fov_y } else { crate::app::model_preview::next::camera::free::FREE_CAMERA_FOV_Y };
-                    let aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
-                    let field_of_view = FieldOfViewScale::of_view(fov_y, aspect, FieldOfViewScale::HALO4_REFERENCE);
+                    let field_of_view = FieldOfViewScale(observer_lod_scale(camera, FieldOfViewScale::HALO4_REFERENCE));
                     for feed in &effects.layer.feeds {
                         feed.with_set(|set| set.set_field_of_view(field_of_view));
                     }
@@ -628,17 +626,12 @@ pub fn advance_level(scene: &LevelScene, camera: &FreeCamera, size: [u32; 2], mo
     // game's reference (`FieldOfViewScale`): Halo 3 and ODST 70°, Reach
     // and Halo 4 78° (MCC's suggested field of view).
     use crate::app::model_preview::particles::FieldOfViewScale;
-    let fov_y = if camera.fov_y > 0.0 { camera.fov_y } else { crate::app::model_preview::next::camera::free::FREE_CAMERA_FOV_Y };
-    let aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
-    // The observer's vertical field of view behind the render camera's
-    // (`camera::game_fov`: the render camera is 0.785 of the observer's).
-    let observer_fov_y = fov_y / crate::app::model_preview::next::camera::game_fov::SINGLE_WIDE_FOV_SCALE;
     let field_of_view = if scene.halo4.is_some() {
-        FieldOfViewScale::of_view(observer_fov_y, aspect, FieldOfViewScale::HALO4_REFERENCE)
+        FieldOfViewScale(observer_lod_scale(camera, FieldOfViewScale::HALO4_REFERENCE))
     } else if scene.reach.is_some() {
-        FieldOfViewScale::of_view(observer_fov_y, aspect, FieldOfViewScale::REACH_REFERENCE)
+        FieldOfViewScale(observer_lod_scale(camera, FieldOfViewScale::REACH_REFERENCE))
     } else if scene.halo3.is_some() {
-        FieldOfViewScale::of_view(observer_fov_y, aspect, FieldOfViewScale::HALO3_REFERENCE)
+        FieldOfViewScale(observer_lod_scale(camera, FieldOfViewScale::HALO3_REFERENCE))
     } else {
         FieldOfViewScale::default()
     };
@@ -647,6 +640,16 @@ pub fn advance_level(scene: &LevelScene, camera: &FreeCamera, size: [u32; 2], mo
         feed.advance_to(particles, eye);
         feed.with_set(|set| set.set_drawn_view(Some(&planes)));
     }
+}
+
+/// The observer's `field_of_view_scale` behind `camera` against `reference`
+/// (radians), which the particle LOD distance is multiplied by: the
+/// observer's horizontal field of view over the reference, whatever the
+/// view's shape (`camera::game_fov::observer_fov_scale`). It had been taken
+/// at the window's aspect, about 1.13 at the app's usual 1.57 for Halo 3's
+/// 70°, where the game has 1.
+fn observer_lod_scale(camera: &FreeCamera, reference: f32) -> f32 {
+    crate::app::model_preview::next::camera::game_fov::observer_fov_scale(fov_y(camera), reference)
 }
 
 fn walk_level(

@@ -86,10 +86,19 @@ pub fn game_vertical_fov(game: GameId, horizontal_degrees: f32, aspect: f32) -> 
 /// The observer's horizontal field of view (radians) behind a render camera
 /// `vertical` radians tall, the observer's aspect `aspect`: the inverse of
 /// [`game_vertical_fov`] (the observer's `field_of_view_scale` reads it).
-#[cfg(test)]
 pub fn observer_horizontal_fov(vertical: f32, aspect: f32) -> f32 {
     let observer_vertical = vertical / SINGLE_WIDE_FOV_SCALE;
     2.0 * ((observer_vertical * 0.5).tan() * aspect).atan()
+}
+
+/// The observer's `field_of_view_scale` behind an MCC render camera
+/// `vertical` radians tall: the observer's horizontal field of view over
+/// `reference` (radians; Ares `observer_result_compute_parameters`,
+/// `observer.cpp:2380`). The horizontal is the observer's own (the Camera
+/// card's, else the game's default), taken at [`OBSERVER_ASPECT`]: the
+/// window's shape does not change it (CAMERA, round 16b).
+pub fn observer_fov_scale(vertical: f32, reference: f32) -> f32 {
+    observer_horizontal_fov(vertical, OBSERVER_ASPECT) / reference
 }
 
 #[cfg(test)]
@@ -119,6 +128,29 @@ mod tests {
         assert_eq!(default_horizontal_fov_degrees(GameId::Halo2), 70.0, "control: Halo 2 Classic's 70");
         let back = observer_horizontal_fov(game_vertical_fov(GameId::Halo4, 78.0, wide), OBSERVER_ASPECT).to_degrees();
         assert!((back - 78.0).abs() < 1e-3, "{back}");
+    }
+
+    /// The observer's `field_of_view_scale` (the particle LOD distance's
+    /// factor) is its horizontal over the reference, whatever the window:
+    /// 1 for Halo 3's 70° on the app's 2460 × 1568 view and on the owner's
+    /// Sapien 2556 × 1182 one, and for Halo 4's 78°. A Camera card 90°
+    /// gives 90/70. The control: the horizontal taken at the window's
+    /// aspect (the rule this replaced) gives ≈ 1.13 on the app's view.
+    #[test]
+    fn the_observer_fov_scale_ignores_the_window() {
+        let reference = 70f32.to_radians();
+        for size in [[2460.0, 1568.0], [2556.0, 1182.0], [1230.0, 784.0]] {
+            let aspect = size[0] / size[1];
+            let h3 = observer_fov_scale(game_vertical_fov(GameId::Halo3, 70.0, aspect), reference);
+            assert!((h3 - 1.0).abs() < 1e-4, "{size:?}: {h3}");
+            let h4 = observer_fov_scale(game_vertical_fov(GameId::Halo4, 78.0, aspect), 78f32.to_radians());
+            assert!((h4 - 1.0).abs() < 1e-4, "{size:?}: {h4}");
+        }
+        let card = observer_fov_scale(game_vertical_fov(GameId::Halo3, 90.0, 1.5), reference);
+        assert!((card - 90.0 / 70.0).abs() < 1e-4, "{card}");
+        let aspect = 2460.0 / 1568.0;
+        let control = observer_horizontal_fov(game_vertical_fov(GameId::Halo3, 70.0, aspect), aspect) / reference;
+        assert!((control - 1.128).abs() < 0.005, "control: at the window's aspect {control}");
     }
 
     /// The user's forge_halo picture 464: MCC Reach Sapien's 2249 × 1068
