@@ -797,6 +797,10 @@ pub struct Halo3LevelState {
     simple_lights: RwLock<super::lights::SimpleLightRows>,
     /// The level view's last camera view.
     frame_view: RwLock<Option<View>>,
+    /// The root objects the view's visibility collection keeps for the
+    /// shadow pass (`shadows::halo3_shadow_collection`), set with each walk;
+    /// `None`: every caster in the frustum (every cluster shown).
+    shadow_collection: RwLock<Option<Arc<[u32]>>>,
     /// The level view's moment, seconds (`f32` bits): what per-view stages
     /// made from the state animate by (the expensive lights' colour
     /// functions). 0 in a still.
@@ -823,6 +827,18 @@ impl Halo3LevelState {
             view.simple_lights = *simple;
         }
         view
+    }
+
+    /// Set the root objects the view's collection keeps for the shadow pass.
+    pub fn set_shadow_collection(&self, collected: Option<Arc<[u32]>>) {
+        if let Ok(mut held) = self.shadow_collection.write() {
+            *held = collected;
+        }
+    }
+
+    /// The root objects the view's collection keeps for the shadow pass.
+    pub fn shadow_collection(&self) -> Option<Arc<[u32]>> {
+        self.shadow_collection.read().ok().and_then(|held| held.clone())
     }
 
     /// The simple lights the view's lit passes read (`simple_light_count`,
@@ -2756,11 +2772,26 @@ pub struct LevelSource {
     pub tags_root: PathBuf,
     pub game: blam_tags::game::GameId,
     pub definitions_root: PathBuf,
+    /// The editing kit's root folder as the kit names it (where Halo CE's
+    /// Game Shaders find `shaders\fx`, Halo 2 its DXBC library). `None`:
+    /// the tags folder's parent, as a kit is laid out by default.
+    pub kit_root: Option<PathBuf>,
 }
 
 impl LevelSource {
     pub fn tag_source(&self) -> TagSource {
         TagSource::LooseFolder { root: self.tags_root.clone(), game: Some(self.game), definitions_root: self.definitions_root.clone() }
+    }
+
+    /// A reader of the level's tags that knows the kit's root
+    /// ([`TagReader::kit_root`](crate::app::model_preview::load::TagReader::kit_root)).
+    pub(in crate::app::model_preview) fn reader(&self) -> crate::app::model_preview::load::TagReader {
+        crate::app::model_preview::load::TagReader::new(&self.tag_source()).with_kit_root(self.kit_root.clone())
+    }
+
+    /// The kit's root folder: the one it names, else the tags folder's parent.
+    pub fn kit_root(&self) -> Option<PathBuf> {
+        self.kit_root.clone().or_else(|| self.tags_root.parent().map(std::path::Path::to_path_buf))
     }
 }
 
@@ -2949,6 +2980,7 @@ mod tests {
         let load = |name: &str| {
             load_level(LevelRequest {
                 tags_root: tags.clone(),
+                kit_root: None,
                 game: GameId::Halo3,
                 definitions_root: crate::core::bundled::locate_definitions_root(),
                 scenario: format!("levels\\multi\\{name}\\{name}"),
@@ -3418,7 +3450,7 @@ mod tests {
             cubemaps: Halo3Cubemaps {
                 bsps: vec![BspCubemaps { bsp: 0, bitmap: Some(TagRef { group: "bitmap".into(), path: "a\\cubes".into() }), images: Some(3) }],
             },
-            source: Some(LevelSource { tags_root: PathBuf::from("/nowhere"), game: blam_tags::game::GameId::Halo3, definitions_root: PathBuf::from("/nowhere") }),
+            source: Some(LevelSource { tags_root: PathBuf::from("/nowhere"), game: blam_tags::game::GameId::Halo3, definitions_root: PathBuf::from("/nowhere"), kit_root: None }),
             ..Default::default()
         };
         let instance = |cluster: Option<(u8, u16)>, cubemap: Option<u16>| Instance {

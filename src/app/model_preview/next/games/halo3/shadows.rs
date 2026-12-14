@@ -13,11 +13,13 @@
 //! (`shadow_apply.hlsl`, read from the kit's `shaders\shadow_apply_hlsl`).
 //! [`Halo3LightingRig`] draws both through `StageDesc::view` (B-9).
 
+use super::atmosphere::AtmosphereConstants;
 use super::objects::{Halo3LevelObjects, cross3, dot3, length3, normalize3};
 use super::shaders::ShadowApplyQuality;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::{DepthConvention, Mat4, look_along};
 use crate::app::model_preview::next::scene::bounds::{BoundingSphere, SphereTest, sphere_test};
+use crate::app::model_preview::next::scene::cull::{ClusterVolume, RegionCluster};
 
 /// `k_shadow_resolution`: the shadow target's side (constant in MCC).
 pub const SHADOW_RESOLUTION: u32 = 512;
@@ -37,7 +39,7 @@ pub const GENERATE_SLOPE_BIAS: f32 = 1.414;
 
 /// The throttles' shadow settings (the default tag for one window: 5
 /// casters, `shadow quality lod` 0.7).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ShadowSettings {
     /// `shadow generate count`; 0 turns shadows off.
     pub max_casters: usize,
@@ -46,12 +48,53 @@ pub struct ShadowSettings {
     pub cinematic: bool,
     /// The camera's `field_of_view_scale`.
     pub fov_scale: f32,
+    /// The root objects the camera's visibility collection keeps
+    /// ([`halo3_shadow_collection`]), sorted; `None` (every cluster shown,
+    /// or no walk) keeps every caster whose 3× sphere is in the frustum.
+    pub collected: Option<Arc<[u32]>>,
 }
 
 impl Default for ShadowSettings {
     fn default() -> Self {
-        Self { max_casters: 5, quality_lod: 0.7, cinematic: false, fov_scale: 1.0 }
+        Self { max_casters: 5, quality_lod: 0.7, cinematic: false, fov_scale: 1.0, collected: None }
     }
+}
+
+/// The root casters the camera's visibility collection keeps for the
+/// shadow pass (`c_visibility_collection::collect_objects_and_lights_from_
+/// regions`, Ares `visibility_collection_objects.cpp:123`, MCC halo3.dll
+/// `0x180252100`): an object is found only through the walk's `region`
+/// clusters that list it (`listed`: its attached sphere, the payload
+/// `cluster_build_object_payload` carries, and the clusters the object
+/// partition lists it in), and kept there when that sphere
+/// (`object_is_visible`, `0x180252734`) or the shadow's potential bounds,
+/// 3× the radius (`object_shadow_get_potential_bounds`), meet one of that
+/// cluster's volumes. A caster on the floor above a room the camera's walk
+/// does not reach is never collected, so its box does not darken the room
+/// under it.
+pub fn halo3_shadow_collection(
+    objects: &Halo3LevelObjects,
+    region: &[RegionCluster],
+    listed: &dyn Fn(u32) -> Option<(BoundingSphere, Vec<(u8, u16)>)>,
+) -> Vec<u32> {
+    let seen = |volumes: &[ClusterVolume], s: &BoundingSphere| {
+        volumes.is_empty() || volumes.iter().any(|v| sphere_test(&v.planes, s) != SphereTest::Outside)
+    };
+    let mut out = Vec::new();
+    for (index, o) in objects.objects.iter().enumerate() {
+        if !o.casts_shadow || o.parent.is_some() || o.instance.is_none() {
+            continue;
+        }
+        let Some((sphere, clusters)) = listed(index as u32) else { continue };
+        let potential = BoundingSphere { center: sphere.center, radius: sphere.radius * 3.0 };
+        let kept = clusters.iter().any(|key| {
+            region.iter().any(|c| c.cluster == *key && (seen(&c.volumes, &sphere) || seen(&c.volumes, &potential)))
+        });
+        if kept {
+            out.push(index as u32);
+        }
+    }
+    out
 }
 
 /// The box a caster's shadow fills (`object_shadow_visible`, Ares `:266`,
@@ -280,10 +323,13 @@ pub fn halo3_shadow_casters(objects: &Halo3LevelObjects, view: &View, settings: 
         .enumerate()
         .filter(|(_, o)| o.casts_shadow && o.parent.is_none() && o.instance.is_some())
         .filter(|(_, o)| o.fade.alpha(view, &o.sphere) > 0.0)
-        .filter(|(_, o)| {
-            // An off-screen caster stays while its 3× sphere is in view.
-            let potential = BoundingSphere { center: o.sphere.center, radius: o.sphere.radius * 3.0 };
-            sphere_test(&planes, &potential) != SphereTest::Outside
+        .filter(|&(i, o)| match &settings.collected {
+            Some(collected) => collected.binary_search(&(i as u32)).is_ok(),
+            None => {
+                // An off-screen caster stays while its 3× sphere is in view.
+                let potential = BoundingSphere { center: o.sphere.center, radius: o.sphere.radius * 3.0 };
+                sphere_test(&planes, &potential) != SphereTest::Outside
+            }
         })
         .map(|(i, _)| i)
         .collect();
@@ -641,7 +687,7 @@ impl MaterialPasses for OwnShadowGenerate {
 /// The apply pass's source, writing `targets` lit targets (1 or 2).
 pub fn shadow_apply_source(targets: usize) -> String {
     let (outputs, second) = if targets > 1 {
-        ("    @location(0) c0: vec4<f32>,\n    @location(1) c1: vec4<f32>,\n", "    out.c1 = out.c0;\n")
+        ("    @location(0) c0: vec4<f32>,\n    @location(1) c1: vec4<f32>,\n", "    out.c1 = vec4<f32>(out.c0.rgb * draw.settings.z, out.c0.a);\n")
     } else {
         ("    @location(0) c0: vec4<f32>,\n", "")
     };
@@ -654,8 +700,14 @@ pub fn shadow_apply_source(targets: usize) -> String {
     box_forward: vec4<f32>,
     box_left: vec4<f32>,
     box_up: vec4<f32>,
-    // x: a normal target is bound; y: the shadow target's side (512).
+    // x: a normal target is bound; y: the shadow target's side (512);
+    // z: 1 / `g_exposure.y` (the dark target's `DARK_COLOR_MULTIPLIER`).
     settings: vec4<f32>,
+    // `INSCATTER_SCALE` / `INSCATTER_OFFSET` (× `g_exposure.x`) per metre of
+    // view depth, and the camera's forward.
+    inscatter_scale: vec4<f32>,
+    inscatter_offset: vec4<f32>,
+    view_forward: vec4<f32>,
 }};
 @group(0) @binding(0) var<uniform> draw: Draw;
 @group(1) @binding(0) var zbuffer: texture_2d<f32>;
@@ -762,12 +814,54 @@ fn fs_apply(i: VsOut) -> Lit {{
     let pc = pcf(p, receiver, bias, side);
     var darken = clamp(1.01 - darkness + pc * darkness, 0.0, 1.0);
     darken = darken * darken;
+    // The target holds `pixel·extinction + inscatter`; the blend leaves
+    // `pixel·darken·extinction + inscatter` (`inscatter·(1 − darken)` added).
+    let depth = dot(w - draw.eye.xyz, draw.view_forward.xyz);
+    let inscatter = depth * draw.inscatter_scale.xyz + draw.inscatter_offset.xyz;
     var out: Lit;
-    out.c0 = vec4<f32>(0.0, 0.0, 0.0, darken);
+    out.c0 = vec4<f32>(inscatter, darken);
 {second}    return out;
 }}
 "
     )
+}
+
+/// The view's fog for the apply's inscatter: the atmosphere constants
+/// (`restore_default_atmosphere_constants`: the view's blend) and
+/// `g_exposure`, set for each view the rig draws
+/// ([`Halo3LightingRig::set_view_fog`]); unset, no inscatter.
+#[derive(Debug, Default)]
+pub struct ShadowApplyFog(std::sync::RwLock<Option<(AtmosphereConstants, [f32; 4])>>);
+
+impl ShadowApplyFog {
+    fn get(&self) -> Option<(AtmosphereConstants, [f32; 4])> {
+        self.0.read().ok().and_then(|f| *f)
+    }
+}
+
+/// The apply's inscatter as a line in the pixel's view depth `t`:
+/// `inscatter(t) = t·scale + offset` (`submit_visibility_and_render`, Ares
+/// `render_lightmap_shadows.cpp:738–775`; the shader's `−pixel_depth ·
+/// INSCATTER_SCALE + INSCATTER_OFFSET` with the view-space z negative ahead).
+/// `compute_scattering` from `eye` to the box's `shadow_center` (the
+/// projection's near face moved along the shadow direction by the box's
+/// `up` half extent, as the engine writes it) with the distance biased by
+/// ∓|extents|: the near value at `max(d − r, 0)`, the far one at `d + r`.
+pub fn apply_inscatter(c: &AtmosphereConstants, eye: [f32; 3], b: &ShadowBox) -> ([f32; 3], [f32; 3]) {
+    let near_face: [f32; 3] = std::array::from_fn(|i| b.center[i] - b.forward[i] * b.extents[0]);
+    let shadow_center: [f32; 3] = std::array::from_fn(|i| near_face[i] + b.forward[i] * b.extents[2]);
+    let radius = length3(b.extents);
+    let distance = length3(std::array::from_fn(|i| shadow_center[i] - eye[i]));
+    let biased = |bias: f32| {
+        let mut constants = *c;
+        constants[0][3] += bias;
+        super::atmosphere::compute_scattering(&constants, eye, shadow_center).1
+    };
+    let (near, far) = (biased(-radius), biased(radius));
+    let start = (distance - radius).max(0.0);
+    let span = 1.0 / (distance + radius - start).max(0.0001);
+    let scale: [f32; 3] = std::array::from_fn(|i| (far[i] - near[i]) * span);
+    (scale, std::array::from_fn(|i| near[i] - scale[i] * start))
 }
 
 /// One caster's apply: its box and the shadow camera's matrix.
@@ -775,16 +869,18 @@ pub struct ShadowApplyMaterial {
     pub bounds: ShadowBox,
     shadow_view_proj: Mat4,
     targets: RigTargets,
+    fog: Arc<ShadowApplyFog>,
     vertex: ShaderStage,
     fragment: ShaderStage,
 }
 
 impl ShadowApplyMaterial {
-    pub fn new(bounds: ShadowBox, source: &Arc<str>, targets: &RigTargets) -> Self {
+    pub fn new(bounds: ShadowBox, source: &Arc<str>, targets: &RigTargets, fog: &Arc<ShadowApplyFog>) -> Self {
         Self {
             bounds,
             shadow_view_proj: shadow_view(&bounds, SHADOW_RESOLUTION).view_projection(),
             targets: targets.clone(),
+            fog: Arc::clone(fog),
             vertex: wgsl_stage("halo3 shadow apply", source, "vs_apply"),
             fragment: wgsl_stage("halo3 shadow apply", source, "fs_apply"),
         }
@@ -827,7 +923,15 @@ impl MaterialPasses for ShadowApplyMaterial {
         for v in [v4(b.center, 1.0), v4(b.forward, b.extents[0]), v4(b.left, b.extents[1]), v4(b.up, b.extents[2])] {
             values.extend(v);
         }
-        values.extend([if self.targets.normal.is_some() { 1.0 } else { 0.0 }, SHADOW_RESOLUTION as f32, 0.0, 0.0]);
+        let ((scale, offset), exposure) = match self.fog.get() {
+            Some((constants, exposure)) => (apply_inscatter(&constants, draw.view.position, b), exposure),
+            None => (([0.0; 3], [0.0; 3]), [1.0; 4]),
+        };
+        let dark = if exposure[1] != 0.0 { 1.0 / exposure[1] } else { 1.0 };
+        values.extend([if self.targets.normal.is_some() { 1.0 } else { 0.0 }, SHADOW_RESOLUTION as f32, dark, 0.0]);
+        values.extend(v4(scale.map(|v| v * exposure[0]), 0.0));
+        values.extend(v4(offset.map(|v| v * exposure[0]), 0.0));
+        values.extend(v4(draw.view.forward, 0.0));
         block(&values)
     }
 }
@@ -926,6 +1030,8 @@ pub struct Halo3LightingRig {
     pub(super) light_volumes: HashMap<u32, u32>,
     /// Flare quad instances (layer-local), by source index.
     pub(super) flare_quads: Vec<u32>,
+    /// The view's fog every shadow apply reads.
+    apply_fog: Arc<ShadowApplyFog>,
     pub stats: RigStats,
 }
 
@@ -1078,6 +1184,7 @@ impl Halo3LightingRig {
         // Shadow boxes: one per object that may cast (its box is fixed: its
         // lighting does not move).
         let apply_source: Arc<str> = Arc::from(shadow_apply_source(targets.lit.len()));
+        let apply_fog = Arc::new(ShadowApplyFog::default());
         let prism = prism_mesh(MaterialId(0));
         let mut boxes = HashMap::new();
         for (index, object) in objects.objects.iter().enumerate() {
@@ -1085,7 +1192,7 @@ impl Halo3LightingRig {
                 continue;
             }
             let bounds = caster_box(objects, index);
-            layer.materials.push(MaterialEntry { passes: Arc::new(ShadowApplyMaterial::new(bounds, &apply_source, &targets)) });
+            layer.materials.push(MaterialEntry { passes: Arc::new(ShadowApplyMaterial::new(bounds, &apply_source, &targets, &apply_fog)) });
             let material = MaterialId((layer.materials.len() - 1) as u32);
             let mut desc = prism.clone();
             desc.parts[0].material = material;
@@ -1105,11 +1212,19 @@ impl Halo3LightingRig {
         }
         stats.shadow_boxes = boxes.len();
 
-        let mut rig = Self { targets, layer: None, object_mirrors, mirrors, boxes, light_volumes: HashMap::new(), flare_quads: Vec::new(), stats };
+        let mut rig = Self { targets, layer: None, object_mirrors, mirrors, boxes, light_volumes: HashMap::new(), flare_quads: Vec::new(), apply_fog, stats };
         super::lights::add_light_volumes(&mut rig, &mut layer, lights);
         super::flares::add_flare_quads(&mut rig, &mut layer, flares, source);
         rig.layer = Some(layer);
         rig
+    }
+
+    /// The view's atmosphere constants and `g_exposure`, which every shadow
+    /// apply's inscatter reads ([`apply_inscatter`]) until the next view.
+    pub fn set_view_fog(&self, atmosphere: AtmosphereConstants, exposure: [f32; 4]) {
+        if let Ok(mut fog) = self.apply_fog.0.write() {
+            *fog = Some((atmosphere, exposure));
+        }
     }
 
     /// The layer to add to the level once (`Halo3Scene::add_layer`). Its
@@ -1234,6 +1349,60 @@ mod tests {
         // Flat lighting casts nothing; contrast 5 halves it.
         assert_eq!(shadow_alpha(5.0, 1.0, 10.0, 1.0, 2.0), 0);
         assert_eq!(shadow_alpha(5.0, 1.0, 10.0, 1.0, 5.0), 127);
+    }
+
+    /// The apply's inscatter (`submit_visibility_and_render`): a line in
+    /// view depth from `compute_scattering` at the box's near distance to
+    /// its far one, nothing without fog. Thicker fog further away; the line
+    /// passes through both ends.
+    #[test]
+    fn the_apply_inscatter_runs_from_the_boxs_near_to_its_far_scattering() {
+        let b = shadow_box([20.0, 0.0, 1.0], [0.0, 0.0, -1.0], 1.0, 1.0);
+        let eye = [0.0, 0.0, 2.0];
+        assert_eq!(apply_inscatter(&super::super::atmosphere::DISABLED, eye, &b), ([0.0; 3], [0.0; 3]), "the control: unfogged");
+        let mut c: AtmosphereConstants = [[0.0; 4]; 7];
+        c[0] = [0.0, 0.0, -1.0, 0.0];
+        c[1] = [2.0, 1.0, 0.5, 1000.0];
+        c[2] = [0.02, 0.02, 0.02, 1.0];
+        c[3] = [0.01, 0.01, 0.01, -100.0];
+        c[4] = [0.3, 0.3, 0.3, 50.0];
+        c[5] = [0.2, 0.2, 0.2, 50.0];
+        let (scale, offset) = apply_inscatter(&c, eye, &b);
+        let near_face: [f32; 3] = std::array::from_fn(|i| b.center[i] - b.forward[i] * b.extents[0]);
+        let center: [f32; 3] = std::array::from_fn(|i| near_face[i] + b.forward[i] * b.extents[2]);
+        let (r, d) = (length3(b.extents), length3(std::array::from_fn(|i| center[i] - eye[i])));
+        let at = |bias: f32| {
+            let mut k = c;
+            k[0][3] += bias;
+            super::super::atmosphere::compute_scattering(&k, eye, center).1
+        };
+        for (t, want) in [(d - r, at(-r)), (d + r, at(r))] {
+            for i in 0..3 {
+                assert!((t * scale[i] + offset[i] - want[i]).abs() < 1e-4, "{t}: {scale:?} {offset:?} vs {want:?}");
+            }
+        }
+        assert!(scale.iter().all(|&v| v > 0.0), "more inscatter further in: {scale:?}");
+    }
+
+    /// The collection keeps a caster only through a walked cluster that
+    /// lists it and sees its sphere or 3× sphere: listed nowhere the walk
+    /// reached, it casts no shadow; the casters then follow the collection.
+    #[test]
+    fn a_caster_the_walk_does_not_reach_is_not_collected() {
+        let objects = cube_object(10.0);
+        let sphere = objects.objects[0].sphere;
+        let region = [RegionCluster { cluster: (0, 1), ..RegionCluster::default() }];
+        assert_eq!(halo3_shadow_collection(&objects, &region, &|_| Some((sphere, vec![(0, 1)]))), vec![0], "listed in a walked cluster seen whole");
+        assert!(halo3_shadow_collection(&objects, &region, &|_| Some((sphere, vec![(0, 2)]))).is_empty(), "listed only in a cluster the walk left out");
+        // A volume that sees neither sphere: everything 100 m past x = −100.
+        let far = ClusterVolume { planes: vec![[-1.0, 0.0, 0.0, -100.0]] };
+        let unseen = [RegionCluster { cluster: (0, 1), volumes: vec![far], ..RegionCluster::default() }];
+        assert!(halo3_shadow_collection(&objects, &unseen, &|_| Some((sphere, vec![(0, 1)]))).is_empty(), "outside its cluster's volumes");
+        let view = gate_view();
+        let all = halo3_shadow_casters(&objects, &view, &ShadowSettings::default());
+        assert_eq!(all.casters.len(), 1, "the control: without a collection the cube casts");
+        let none = ShadowSettings { collected: Some(Arc::from(Vec::new())), ..ShadowSettings::default() };
+        assert!(halo3_shadow_casters(&objects, &view, &none).casters.is_empty(), "not collected, no caster");
     }
 
     #[test]

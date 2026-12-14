@@ -13,6 +13,8 @@
 //! - An object is reached through a visible cluster's partition, sphere
 //!   against that cluster's volumes, then faded by its (ultimate parent's)
 //!   model fade. An object in no visible cluster is not drawn.
+//! - An instance a visible cluster lists `whole` (Halo 3's decal systems)
+//!   is drawn with no volume test, then faded.
 //! - The sky draws when any cluster is visible (the engine collects it
 //!   through the clusters' attached sky; the region given here is already
 //!   the active BSPs').
@@ -50,6 +52,10 @@ pub struct RegionCluster {
     pub instances: Vec<u32>,
     /// The scene objects in its partition.
     pub objects: Vec<u32>,
+    /// Scene instances drawn whenever the cluster is visible, with no
+    /// volume test: Halo 3's decal systems (`c_decal_system::submit`, MCC
+    /// halo3.dll `0x1801C0DEC`: any of the system's clusters visible).
+    pub whole: Vec<u32>,
 }
 
 /// The portal walk's result as culling reads it: the visible clusters in
@@ -80,7 +86,7 @@ fn seen_through(volumes: &[ClusterVolume], sphere: &BoundingSphere) -> bool {
 }
 
 /// Each object's ultimate parent, through the attachment lists.
-fn ultimate_parents(scene: &Scene) -> Vec<u32> {
+pub(crate) fn ultimate_parents(scene: &Scene) -> Vec<u32> {
     let mut parent: Vec<u32> = (0..scene.objects.len() as u32).collect();
     for (index, object) in scene.objects.iter().enumerate() {
         for child in &object.attachments {
@@ -175,6 +181,9 @@ pub fn cull(scene: &Scene, view: &View, region: Option<&VisibilityRegionView>) -
         }
         for &index in &cluster.instances {
             add(&mut visible, index, &cluster.volumes);
+        }
+        for &index in &cluster.whole {
+            add(&mut visible, index, &[]);
         }
         for &index in &cluster.objects {
             let i = index as usize;
@@ -293,7 +302,7 @@ mod tests {
         ];
         assert_eq!(ids(&cull(&scene, &view(), None)), vec![0]);
         let region = VisibilityRegionView {
-            clusters: vec![RegionCluster { cluster: (0, 1), volumes: Vec::new(), instances: vec![1, 2], objects: Vec::new() }],
+            clusters: vec![RegionCluster { cluster: (0, 1), volumes: Vec::new(), instances: vec![1, 2], ..RegionCluster::default() }],
         };
         assert_eq!(ids(&cull(&scene, &view(), Some(&region))), vec![0]);
         scene.instances[1].tags = DrawableTags::OBJECT;
@@ -321,6 +330,27 @@ mod tests {
         assert_eq!(visible.objects, vec![0, 2], "the attachment fades with its parent; the loose object stays");
     }
 
+    /// Halo 3's decal systems draw when a cluster lists them, whatever the
+    /// cluster's volumes (`c_decal_system::submit`); the same instance in
+    /// the cluster's buckets is held to the volume (the control).
+    #[test]
+    fn whole_listed_instances_skip_the_volume_test() {
+        let mut scene = Scene { meshes: vec![unit_mesh()], ..Scene::default() };
+        scene.instances = vec![instance([10.0, 8.0, 0.0], DrawableTags::DECAL, None)];
+        let narrow = ClusterVolume { planes: vec![[0.0, 1.0, 0.0, 2.0], [0.0, -1.0, 0.0, 2.0]] };
+        let listed = |whole: bool| VisibilityRegionView {
+            clusters: vec![RegionCluster {
+                cluster: (0, 0),
+                volumes: vec![narrow.clone()],
+                instances: if whole { Vec::new() } else { vec![0] },
+                whole: if whole { vec![0] } else { Vec::new() },
+                ..RegionCluster::default()
+            }],
+        };
+        assert_eq!(ids(&cull(&scene, &view(), Some(&listed(true)))), vec![0]);
+        assert!(ids(&cull(&scene, &view(), Some(&listed(false)))).is_empty(), "the control: a bucket instance outside the volume");
+    }
+
     #[test]
     fn region_cull_follows_clusters_buckets_and_volumes() {
         let mut scene = Scene { meshes: vec![unit_mesh()], ..Scene::default() };
@@ -343,8 +373,8 @@ mod tests {
         ];
         let region = VisibilityRegionView {
             clusters: vec![
-                RegionCluster { cluster: (0, 0), volumes: vec![narrow], instances: vec![2, 3, 4], objects: vec![0, 1] },
-                RegionCluster { cluster: (0, 2), volumes: Vec::new(), instances: vec![4, 2], objects: Vec::new() },
+                RegionCluster { cluster: (0, 0), volumes: vec![narrow], instances: vec![2, 3, 4], objects: vec![0, 1], ..RegionCluster::default() },
+                RegionCluster { cluster: (0, 2), volumes: Vec::new(), instances: vec![4, 2], ..RegionCluster::default() },
             ],
         };
         let visible = cull(&scene, &view(), Some(&region));

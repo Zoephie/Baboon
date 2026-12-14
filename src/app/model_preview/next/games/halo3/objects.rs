@@ -3444,6 +3444,51 @@ mod single_object_tests {
         assert!(old.light.luminance0() < game.light.luminance0(), "control: the old rule is darker");
     }
 
+    /// s3d_avalanche sets MCC Halo 3's `use eldo-like objects lighting
+    /// sampling`, and its instance definitions leave their surface to
+    /// triangle mappings empty: the teleporter by the north base (crates[7],
+    /// `teleporter_2way` at (23.11, −36.45, −2.21)) casts its
+    /// one ray down onto floor instance 435, whose triangle the game finds by
+    /// searching the instance mesh (`geometry_sampling::eldo_instance_triangle`,
+    /// halo3.dll `0x18022910B`), so it takes the floor's lightmap. Control:
+    /// without the search the hit finds no triangle, the ray fails and the
+    /// object falls back to the sky's probe, far brighter in that corridor.
+    #[test]
+    fn an_eldo_level_lights_an_object_from_the_instance_under_it() {
+        use blam_sim::geometry::geometry_sampling::{SampleOutcome, SamplingOptions, level_sampling_load, sample};
+        use blam_sim::render::render_objects_static_lighting::{LightingSource, object_light_rays, object_lighting_inputs_load, object_lighting_sampled};
+        let Some((level, mut provider)) = kit_level(GameId::Halo3, "levels\\multi\\s3d_avalanche\\s3d_avalanche") else { return };
+        let mut sampling = level_sampling_load(&mut provider, &level, SamplingOptions::default());
+        let inputs = object_lighting_inputs_load(&mut provider, &level);
+        assert!(sampling.eldo_instance_triangles, "avalanche sets `use eldo-like objects lighting sampling`");
+        let object = level
+            .objects
+            .iter()
+            .find(|o| {
+                let p = &level.scenario.placements[o.placement as usize];
+                p.definition.as_ref().is_some_and(|d| d.path.ends_with("teleporter_2way"))
+                    && (p.position.x - 23.109).abs() < 0.05
+                    && (p.position.y + 36.451).abs() < 0.05
+            })
+            .expect("the teleporter by the north base");
+        let rays = object_light_rays(&level, &inputs, object);
+        assert_eq!(rays.len(), 1, "a crate casts one ray down");
+        let (start, v) = rays[0];
+        let (outcome, game) = sample(&level, &sampling, start, v, true, true);
+        let test = game.test.expect("a hit");
+        assert_eq!(outcome, SampleOutcome::Success);
+        assert_eq!(test.instance, Some(435), "the corridor floor");
+        let (light, source, _) = object_lighting_sampled(&level, &sampling, &inputs, object);
+        assert_eq!(source, LightingSource::Ray);
+
+        sampling.eldo_instance_triangles = false;
+        let (old_outcome, _) = sample(&level, &sampling, start, v, true, true);
+        assert_eq!(old_outcome, SampleOutcome::HitButFailure, "control: the empty mapping finds no triangle");
+        let (old, old_source, _) = object_lighting_sampled(&level, &sampling, &inputs, object);
+        assert_eq!(old_source, LightingSource::Sky, "control: the object falls back to the sky");
+        assert!(light.luminance0() * 2.0 < old.luminance0(), "control: the sky is far brighter than the corridor floor");
+    }
+
     /// The lighting context samples a created object as the assembly does
     /// (the same rule over the same sampler); some sample is not the
     /// default (must disagree: the sampler read the level).

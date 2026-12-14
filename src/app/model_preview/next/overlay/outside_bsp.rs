@@ -240,6 +240,7 @@ mod tests {
         }
         let request = LevelRequest {
             tags_root: crate::core::test_kits::kit_tags(game),
+            kit_root: None,
             game,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: scenario.to_owned(),
@@ -292,7 +293,7 @@ mod tests {
         if let Some(out) = overlay {
             let renderer = OverlayRenderer::new(gpu, targets.depth.format);
             let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("outside bsp test overlay") });
-            renderer.draw(gpu, &mut encoder, &targets, &view, &OverlayInput { lines: out.lines.clone(), see_through: false });
+            renderer.draw(gpu, &mut encoder, &targets, &view, &OverlayInput { lines: out.lines.clone(), see_through: false, ..OverlayInput::default() });
             gpu.queue.submit([encoder.finish()]);
         }
         read_back_rgba8(gpu, &targets.ldr)
@@ -416,6 +417,7 @@ mod tests {
         }
         let request = LevelRequest {
             tags_root: crate::core::test_kits::kit_tags(game),
+            kit_root: None,
             game,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: scenario.to_owned(),
@@ -453,5 +455,25 @@ mod tests {
             assert!(camera_lost(&settlement.level, p(111.0, 226.97, 40.5)), "30_settlement: under the ground");
             assert!(!camera_lost(&settlement.level, p(111.0, 226.97, 52.0)), "30_settlement: above the ground");
         }
+    }
+
+    /// The user's 35_island camera (issue 16), 4.7 above the ground in
+    /// cluster 1 of `35_island`, whose collision BSP keeps 43541 planes in
+    /// the packed node: the walk reads a node's plane as an unsigned word
+    /// (Reach MCC Sapien `0x140532F60`, `movzx` at `0x140532FB1`), so a
+    /// plane past 0x7FFF is a plane and the camera is in the level.
+    /// Control: above the world bounds (z 626.4) it is lost.
+    #[test]
+    fn reach_planes_past_0x7fff_are_planes() {
+        let Some(island) = load(GameId::HaloReach, "levels\\multi\\35_island\\35_island") else { return };
+        let level = &island.level;
+        let planes = level.collision.bsp(0).map_or(0, |b| b.structure.planes.len());
+        assert!(planes > 0x8000, "35_island's collision BSP has {planes} planes, past a signed word");
+        let eye = [-138.88, -369.43, -52.27];
+        let at = RealPoint3d { x: eye[0], y: eye[1], z: eye[2] };
+        let cluster = level.collision.cluster_at(level.active, at);
+        assert_eq!(cluster.map(|c| (c.bsp, c.cluster)), Some((0, 1)), "the user's camera is in 35_island's cluster 1");
+        assert!(!camera_lost(level, eye), "the user's camera is in the level");
+        assert!(camera_lost(level, [eye[0], eye[1], 700.0]), "control: above the world");
     }
 }

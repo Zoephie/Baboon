@@ -26,8 +26,12 @@
 //!   with read mask 32, the same predicate as the engine's `NotEqual` 32).
 //! - **Fade.** `get_distance_fade` (MCC `0x1801C1B54`): `clamp((end − d) /
 //!   (end − start))` over the system's `distance fade range` (0/0 → 10/15,
-//!   `end ≥ start + 0.0001` at cache build) is [`DistanceFade::Linear`],
-//!   measured from the decal mesh's centre. A decal faded to 0 is not drawn.
+//!   `end ≥ start + 0.0001` at cache build) is [`DistanceFade::LinearFrom`],
+//!   `d` measured from the system's collision point ([`decal_fade`]). A
+//!   decal faded to 0 is not drawn.
+//! - **Clusters.** A system is drawn when any of the clusters its
+//!   collision point's sphere reaches is visible ([`decal_system_clusters`],
+//!   [`place_decal_clusters`]).
 //!
 //! - **Bump** (`c_decal::render`, Ares `decals.cpp:3244-3343`): a
 //!   bump-modulating post-albedo decal draws twice: first with the normal
@@ -50,13 +54,22 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use blam_sim::structures::structure_runtime_decals::{DecalMesh, DecalPass, DecalSystemDefinition, RuntimeDecalInputs};
+use blam_sim::geometry::geometry_sampling::quaternion_basis;
+use blam_sim::physics::collision_bsp::CollisionTestFlags;
+use blam_sim::physics::collisions::LeafLocator;
+use blam_sim::scenario::scenario_zone_state::Level;
+use blam_sim::structures::cluster_partitions::structure_clusters_in_sphere;
+use blam_sim::structures::structure_bsp_constants::ClusterReference;
+use blam_sim::structures::structure_runtime_decals::{
+    DecalMesh, DecalPass, DecalSystemDefinition, RuntimeDecalInputs, runtime_decal_test_point,
+};
+use blam_tags::math::{RealPoint3d, RealVector3d};
 
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey, DepthBiasKey, StencilKey};
 use crate::app::model_preview::next::gpu::PassState;
 use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
-use crate::app::model_preview::next::scene::instance::DistanceFade;
+use crate::app::model_preview::next::scene::instance::{DistanceFade, Picked};
 use crate::app::model_preview::next::scene::mesh::VertexFormat;
 use crate::app::model_preview::next::scene::{
     DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId,
@@ -238,12 +251,97 @@ pub fn specular_blend_constant(multiplier: f32) -> [f64; 4] {
     [k; 4]
 }
 
-/// A system's distance fade as a scene fade: `(0, 0)` is already E-G's
-/// `(10, 15)`; the end is kept past the start.
-pub fn decal_fade(system: &DecalSystemDefinition) -> FadeRange {
+/// A system's distance fade as a scene fade, measured from `center`, the
+/// system's primary collision point (E-G's `hit_point`): `(0, 0)` is
+/// already E-G's `(10, 15)`; the end is kept past the start. MCC scales the
+/// distance by `1 / decal fade distance scale` (throttle +0x1C, MCC
+/// `0x1801C0E19`), which `performance_throttles_apply_video_settings_mcc`
+/// (`0x1800D862C`) leaves at the tags' 1, so no scale is taken.
+pub fn decal_fade(system: &DecalSystemDefinition, center: [f32; 3]) -> FadeRange {
     let (start, end) = system.distance_fade_range;
     let end = end.max(start + 0.0001);
-    FadeRange { distance: Some(DistanceFade::Linear { begin: start, disappear: end }), ..FadeRange::default() }
+    FadeRange { distance: Some(DistanceFade::LinearFrom { center, begin: start, disappear: end }), ..FadeRange::default() }
+}
+
+/// The most clusters a decal system is listed in: MCC halo3.dll's
+/// `c_decal_system::collide` asks `structure_clusters_in_sphere` for 6
+/// (`0x1801C13DC`); the 360's (Ares `decals.h:56` `k_max_cluster_count`) 4.
+pub const DECAL_SYSTEM_MAX_CLUSTERS: usize = 6;
+
+/// The cluster of a decal system's primary collision, as
+/// `collision_test_vector` locates it: a structure hit at the last leaf the
+/// ray was in (Ares `collisions.cpp:930`), an instance hit at its point
+/// (`scenario_location_from_point`, `collisions.cpp:1136`). The ray is
+/// E-G's (`origin − 0.01·forward`, one unit along `forward = −M.up`).
+fn decal_hit_location(level: &Level, decal: &DecalMesh) -> Option<ClusterReference> {
+    if decal.instance.is_some() {
+        return level.collision.cluster_at(level.active, decal.hit_point);
+    }
+    let placed = level.scenario.decals.get(decal.scenario_decal as usize)?;
+    let rotation = placed.rotation?;
+    let origin = runtime_decal_test_point(placed.position, rotation);
+    let up = quaternion_basis(rotation)[2];
+    let length = (up[0] * up[0] + up[1] * up[1] + up[2] * up[2]).sqrt();
+    let forward = if length > 0.0 { up.map(|v| -v / length) } else { [1.0, 0.0, 0.0] };
+    let start = RealPoint3d { x: origin.x - 0.01 * forward[0], y: origin.y - 0.01 * forward[1], z: origin.z - 0.01 * forward[2] };
+    let v = RealVector3d { i: forward[0], j: forward[1], k: forward[2] };
+    let flags = CollisionTestFlags::new(CollisionTestFlags::FRONT_FACING | CollisionTestFlags::IGNORE_INVISIBLE);
+    let (bsp, hit) = level
+        .collision
+        .bsps
+        .iter()
+        .filter(|b| level.active.contains(b.index))
+        .filter_map(|b| b.structure.test_vector(start, v, 1.0, flags).map(|hit| (b, hit)))
+        .min_by(|a, b| a.1.t.total_cmp(&b.1.t))?;
+    let cluster = bsp.cluster_of_leaf(hit.leaf)?;
+    Some(ClusterReference { bsp: bsp.index, cluster })
+}
+
+/// The clusters `decal`'s system is listed in (`c_decal_system::collide`,
+/// MCC `0x1801C13C6`–`0x1801C1442`): the primary collision's cluster, then
+/// every cluster the sphere at the collision point of radius
+/// `max(r, r/2)` reaches through the portals, `r` the system's `runtime max
+/// radius`, at most [`DECAL_SYSTEM_MAX_CLUSTERS`]. `c_decal_system::submit`
+/// (MCC `0x1801C0DEC`, Ares `decals.cpp:2701`) draws the system's decals
+/// when any of them is visible, with no frustum test.
+pub fn decal_system_clusters(level: &Level, decal: &DecalMesh, radius: f32) -> Vec<(u8, u16)> {
+    let fallback = ClusterReference { bsp: decal.bsp, cluster: decal.hit_cluster.unwrap_or(decal.cluster) };
+    let start = decal_hit_location(level, decal).unwrap_or(fallback);
+    let reached = structure_clusters_in_sphere(&level.portals, start, decal.hit_point, radius.max(0.5 * radius), DECAL_SYSTEM_MAX_CLUSTERS);
+    let clusters: Vec<(u8, u16)> = reached.into_iter().map(|c| (c.bsp, c.cluster)).collect();
+    if clusters.is_empty() { vec![(start.bsp, start.cluster)] } else { clusters }
+}
+
+/// Put the decal instances of `scene` in `span` (the decal layer's, as
+/// added) in their systems' clusters ([`decal_system_clusters`]): each
+/// instance's own cluster becomes the first, and every cluster is returned
+/// as a `(cluster, instance)` listing for the walk's `RegionCluster::whole`,
+/// so a decal is drawn when any of its clusters is visible, with no volume
+/// test, as `c_decal_system::submit` draws it.
+pub fn place_decal_clusters(
+    level: &Level,
+    decals: &[DecalMesh],
+    systems: &RuntimeDecalInputs,
+    scene: &mut Scene,
+    span: std::ops::Range<u32>,
+) -> Vec<((u8, u16), u32)> {
+    let mut by_decal: HashMap<u32, Vec<(u8, u16)>> = HashMap::new();
+    for decal in decals {
+        if by_decal.contains_key(&decal.scenario_decal) {
+            continue;
+        }
+        let Some(system) = systems.system(&decal.definition) else { continue };
+        by_decal.insert(decal.scenario_decal, decal_system_clusters(level, decal, system.runtime_max_radius));
+    }
+    let mut listings = Vec::new();
+    for index in span {
+        let Some(instance) = scene.instances.get_mut(index as usize) else { continue };
+        let Picked::Other(pick_kind::DECAL, scenario_decal) = instance.pick.decode() else { continue };
+        let Some(clusters) = by_decal.get(&scenario_decal).filter(|c| !c.is_empty()) else { continue };
+        instance.cluster = Some(clusters[0]);
+        listings.extend(clusters.iter().map(|&cluster| (cluster, index)));
+    }
+    listings
 }
 
 /// The decal stages: post-albedo decals into the albedo targets, the bump
@@ -377,7 +475,7 @@ pub fn halo3_decals(
             transform: IDENTITY_TRANSFORM,
             lighting: InstanceLighting::None,
             cubemap: None,
-            fade: decal_fade(system),
+            fade: decal_fade(system, [decal.hit_point.x, decal.hit_point.y, decal.hit_point.z]),
             cluster: Some((decal.bsp, decal.hit_cluster.unwrap_or(decal.cluster))),
             tags,
             pick: PickId::new(pick_kind::DECAL, decal.scenario_decal),
@@ -468,16 +566,19 @@ mod tests {
     #[test]
     fn the_distance_fade_is_the_engines() {
         let system = DecalSystemDefinition { distance_fade_range: (10.0, 15.0), ..Default::default() };
-        let fade = decal_fade(&system);
         let view = FreeCamera { fov_y: 1.2, speed: 1.0, ..FreeCamera::default() }.view([100, 100]);
-        let at = |d: f32| BoundingSphere { center: [d, 0.0, 0.0], radius: 0.1 };
-        assert_eq!(fade.alpha(&view, &at(5.0)), 1.0);
-        assert!((fade.alpha(&view, &at(12.5)) - 0.5).abs() < 1e-5);
-        assert_eq!(fade.alpha(&view, &at(15.0)), 0.0);
+        // Measured from the system's collision point, wherever the drawn
+        // mesh's sphere is (`c_decal_system::get_distance_fade`): the old
+        // rule took the sphere's centre, 1 here, and drew every case whole.
+        let sphere = BoundingSphere { center: [1.0, 0.0, 0.0], radius: 0.1 };
+        let at = |d: f32| decal_fade(&system, [d, 0.0, 0.0]).alpha(&view, &sphere);
+        assert_eq!(at(5.0), 1.0);
+        assert!((at(12.5) - 0.5).abs() < 1e-5);
+        assert_eq!(at(15.0), 0.0);
         // A degenerate range still fades, over 0.0001.
-        let step = decal_fade(&DecalSystemDefinition { distance_fade_range: (20.0, 20.0), ..Default::default() });
-        assert_eq!(step.alpha(&view, &at(19.0)), 1.0);
-        assert_eq!(step.alpha(&view, &at(20.001)), 0.0);
+        let step = |d: f32| decal_fade(&DecalSystemDefinition { distance_fade_range: (20.0, 20.0), ..Default::default() }, [d, 0.0, 0.0]);
+        assert_eq!(step(19.0).alpha(&view, &sphere), 1.0);
+        assert_eq!(step(20.001).alpha(&view, &sphere), 0.0);
     }
 
     /// A material that answers one entry, for the layer's tests.
@@ -864,5 +965,50 @@ mod tests {
         assert!(bump > 200, "the second draw writes the normal target ({bump})");
         assert_eq!(flat, 0, "a decal that does not bump-modulate leaves it");
         assert_eq!(no_stage, 0, "the bump stage is what draws it");
+    }
+
+    /// F16 issue 2, the user's s3d_avalanche view (camera 43.19, 28.06, 2.59
+    /// in cluster 6, turned to yaw −0.16): scenario decal 251
+    /// (`avalanche_granite_large_decal`) lies over cluster 6's rock, but the
+    /// point of its hit is in cluster 9, which the walk does not reach from
+    /// here. Listed in cluster 9 alone (the old rule, the control) it was
+    /// culled and the stained rock under it showed; the game draws a system
+    /// when any cluster its collision sphere reaches is visible.
+    #[test]
+    fn a_decal_draws_through_any_cluster_its_system_reaches() {
+        use crate::app::model_preview::next::level::debug_frame::{engine_point, visible_level};
+        use crate::app::model_preview::next::level::load::{LevelRequest, load_level};
+        use crate::core::game::GameId;
+        use blam_sim::visibility::visibility_collection::CameraClusterState;
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("levels/multi/s3d_avalanche/s3d_avalanche.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let request = LevelRequest {
+            tags_root: tags,
+            kit_root: None,
+            game: GameId::Halo3,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: r"levels\multi\s3d_avalanche\s3d_avalanche".to_owned(),
+            document: None,
+            selection: None,
+        };
+        let loaded = load_level(request).expect("s3d_avalanche loads");
+        let scene = &loaded.scene.scene;
+        let pick = PickId::new(pick_kind::DECAL, 251);
+        let decal = scene.instances.iter().position(|i| i.pick == pick).expect("decal 251 is drawn") as u32;
+        let whole = &loaded.scene.halo3.as_ref().expect("a Halo 3 level").whole_instances;
+        let clusters: Vec<(u8, u16)> = whole.iter().filter(|(_, list)| list.contains(&decal)).map(|(&key, _)| key).collect();
+        println!("decal 251 in clusters {clusters:?}");
+        assert!(clusters.contains(&(0, 6)) && clusters.contains(&(0, 9)), "its sphere reaches clusters 6 and 9: {clusters:?}");
+        let size = [1230, 784];
+        let fov_y = crate::app::model_preview::next::host::input::level_fov_y(Some(GameId::Halo3), None, size);
+        let camera = FreeCamera { position: engine_point([43.19, 28.06, 2.59]), yaw: -0.16, pitch: 0.05, fov_y, speed: 1.0 };
+        let visible = visible_level(&loaded.level, &loaded.scene, &camera, size, false, &mut CameraClusterState::default());
+        let reached = |c: u16| visible.clusters.iter().any(|r| r.bsp == 0 && r.cluster == c);
+        assert!(reached(6) && !reached(9), "the control: the walk reaches cluster 6, not 9");
+        assert!(visible.visible.instances.iter().any(|&(i, _)| i == decal), "decal 251 is drawn through cluster 6");
     }
 }

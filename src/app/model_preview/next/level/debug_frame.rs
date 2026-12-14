@@ -362,6 +362,12 @@ pub fn visible_level(
     }
     if let Some(ce) = &scene.ce {
         ce.update(level, &camera.view(size));
+        // The objects rendered, which alone cast shadows (`CeLevelView::set_rendered_objects`).
+        let rendered = visible.visible.instances.iter().filter_map(|&(i, _)| match scene.scene.instances[i as usize].pick.decode() {
+            PickedKind::Object(object) => Some(object),
+            _ => None,
+        });
+        ce.view.set_rendered_objects(Some(Arc::new(rendered.collect())));
     }
     if let Some(reach) = &scene.reach {
         reach.set_frame_view(camera.view(size));
@@ -480,6 +486,7 @@ pub fn scene_at(scene: &Scene, time: f32) -> Scene {
         materials: scene.materials.iter().map(|m| MaterialEntry { passes: Arc::clone(&m.passes) }).collect(),
         constants,
         bounds: scene.bounds,
+        moving: scene.moving.clone(),
     }
 }
 
@@ -666,13 +673,16 @@ fn walk_level(
             let order: Vec<(u8, u16)> = scene.cluster_counts.iter().flat_map(|&(bsp, count)| (0..count).map(move |c| (bsp, c))).collect();
             crate::app::model_preview::next::games::reach::instance_order::ReachInstanceOrder::arrange(&scene.scene, &mut visible, &own, &order);
         }
+        halo3_shadow_collection_of(level, scene, None);
         return VisibleLevel { visible, clusters, start, overflowed: false };
     }
     let Some(start) = start else {
+        halo3_shadow_collection_of(level, scene, Some(&VisibilityRegionView::default()));
         return VisibleLevel::default();
     };
     let region = walk_region(level, scene, camera, size, start);
     let region_view = region_view(&region, scene, scene.walk.objects(level, &scene.scene));
+    halo3_shadow_collection_of(level, scene, Some(&region_view));
     let mut visible = cull(&scene.scene, &view, Some(&region_view));
     // Reach: instanced geometry in the order the game collects it (the
     // static lighting's `ClusterTwoPass` keeps it; `games::reach::instance_order`).
@@ -691,6 +701,38 @@ fn walk_level(
         start: Some(start),
         overflowed: region.overflowed,
     }
+}
+
+/// Halo 3 and ODST: hand the level state the root casters the camera's
+/// visibility collection keeps in `region` (`None`: every cluster shown,
+/// no collection), each found through the clusters the object partition
+/// lists it in, by its attached sphere
+/// ([`super::object_location::AttachedBounds`]).
+fn halo3_shadow_collection_of(level: &Level, scene: &LevelScene, region: Option<&VisibilityRegionView>) {
+    use crate::app::model_preview::next::games::halo3::shadows::halo3_shadow_collection;
+    use crate::app::model_preview::next::scene::instance::PickId;
+    let Some(halo3) = &scene.halo3 else { return };
+    let Some(rig) = &halo3.rig else { return };
+    let collected = region.map(|region| {
+        let mut by_object: HashMap<u32, Vec<(u8, u16)>> = HashMap::new();
+        for (&key, instances) in &scene.walk.objects(level, &scene.scene).clusters {
+            for &i in instances {
+                if let PickedKind::Object(object) = scene.scene.instances[i as usize].pick.decode() {
+                    let clusters = by_object.entry(object).or_default();
+                    if !clusters.contains(&key) {
+                        clusters.push(key);
+                    }
+                }
+            }
+        }
+        let bounds = super::object_location::AttachedBounds::of(&scene.scene);
+        let listed = |object: u32| {
+            let (_, sphere, _) = bounds.root_of(&scene.scene, PickId::object(object))?;
+            Some((sphere, by_object.get(&object).cloned().unwrap_or_default()))
+        };
+        Arc::from(halo3_shadow_collection(&rig.objects, &region.clusters, &listed))
+    });
+    halo3.state.set_shadow_collection(collected);
 }
 
 /// The portal walk's region from `camera` in a `size` pixel view, starting
@@ -727,6 +769,9 @@ pub fn region_view(region: &VisibilityRegion, scene: &LevelScene, objects: &Obje
                     // The scene's own object list is unused: objects are
                     // drawn as instances tagged `OBJECT` (above).
                     objects: Vec::new(),
+                    // Halo 3's decal systems, drawn whole when any of their
+                    // clusters is visible (`games::halo3::decals`).
+                    whole: scene.halo3.as_ref().and_then(|h| h.whole_instances.get(&key).cloned()).unwrap_or_default(),
                 }
             })
             .collect(),
@@ -850,9 +895,15 @@ fn merge_spheres(a: BoundingSphere, b: BoundingSphere) -> BoundingSphere {
 
 /// [`partition_objects`] over the level's leaves and portals.
 pub fn level_object_partition(level: &Level, scene: &Scene) -> ObjectPartition {
+    let contact = |centre: [f32; 3], radius: f32| {
+        super::object_location::sphere_contact_cluster(&level.collision, level.active, centre, radius)
+    };
     partition_objects(
         scene,
         ObjectLocationRetry::for_game(level.scenario.game),
+        // Halo 3's `object_new` (MCC Sapien `0x14094F080`) looks for the
+        // first location before the reconnect's retry; other games unread.
+        (level.scenario.game == GameId::Halo3).then_some(&contact as &dyn Fn([f32; 3], f32) -> Option<ClusterReference>),
         &|p| level.collision.cluster_at(level.active, engine_point(p)),
         &|start, centre, radius, max| structure_clusters_in_sphere(&level.portals, start, engine_point(centre), radius, max),
     )
@@ -865,14 +916,27 @@ pub fn level_object_partition(level: &Level, scene: &Scene) -> ObjectPartition {
 /// `locate` gives the cluster holding a point (retried as `retry` says),
 /// and `reach(start, centre, radius, max)` the clusters the sphere reaches
 /// from there.
+///
+/// With `contact` (a sphere's contact cluster,
+/// [`super::object_location::sphere_contact_cluster`]), Halo 3's rule: an
+/// instance of a scene object goes with its ultimate parent, whose
+/// [`super::object_location::attached_sphere`] locates and lists the group
+/// (`object_reconnect_to_map`, MCC Sapien `0x140951580`), and the group is
+/// first located as `object_find_initial_location` (`0x14094B5E0`) does,
+/// before `retry`: the sphere's centre, else where the sphere touches the
+/// structure, else the parent's position. A cannon whose centre is buried
+/// in the ground is so found from the ground it stands on.
 pub fn partition_objects(
     scene: &Scene,
     retry: ObjectLocationRetry,
+    contact: Option<&dyn Fn([f32; 3], f32) -> Option<ClusterReference>>,
     locate: &dyn Fn([f32; 3]) -> Option<ClusterReference>,
     reach: &dyn Fn(ClusterReference, [f32; 3], f32, usize) -> Vec<ClusterReference>,
 ) -> ObjectPartition {
     let mut groups: Vec<(BoundingSphere, [f32; 3], Vec<u32>)> = Vec::new();
-    let mut by_object: HashMap<u32, usize> = HashMap::new();
+    // Keyed by the object pick, or (Halo 3) by the ultimate parent.
+    let mut by_object: HashMap<(bool, u32), usize> = HashMap::new();
+    let attached = contact.map(|_| super::object_location::AttachedBounds::of(scene));
     for (index, instance) in scene.instances.iter().enumerate() {
         // An object's cluster (Halo 3's location cluster, which its
         // lighting and cubemap read) does not confine it: the game lists an
@@ -882,9 +946,19 @@ pub fn partition_objects(
         if !instance.tags.intersects(DrawableTags::OBJECT) || instance.tags.intersects(DrawableTags::RIG.union(DrawableTags::SKY)) {
             continue;
         }
+        if let Some((root, sphere, position)) = attached.as_ref().and_then(|a| a.root_of(scene, instance.pick)) {
+            match by_object.get(&(true, root)) {
+                Some(&g) => groups[g].2.push(index as u32),
+                None => {
+                    by_object.insert((true, root), groups.len());
+                    groups.push((sphere, position, vec![index as u32]));
+                }
+            }
+            continue;
+        }
         let Some(sphere) = instance_sphere(scene, index as u32) else { continue };
         let group = match instance.pick.decode() {
-            PickedKind::Object(object) => by_object.get(&object).copied(),
+            PickedKind::Object(object) => by_object.get(&(false, object)).copied(),
             _ => None,
         };
         match group {
@@ -894,7 +968,7 @@ pub fn partition_objects(
             }
             None => {
                 if let PickedKind::Object(object) = instance.pick.decode() {
-                    by_object.insert(object, groups.len());
+                    by_object.insert((false, object), groups.len());
                 }
                 let t = &instance.transform;
                 groups.push((sphere, [t[9], t[10], t[11]], vec![index as u32]));
@@ -903,7 +977,10 @@ pub fn partition_objects(
     }
     let mut out = ObjectPartition { objects: groups.len(), ..ObjectPartition::default() };
     for (sphere, position, instances) in groups {
-        let Some(start) = retry.locate(locate, sphere.center, position) else {
+        let initial = contact.and_then(|contact| {
+            locate(sphere.center).or_else(|| contact(sphere.center, sphere.radius)).or_else(|| locate(position))
+        });
+        let Some(start) = initial.or_else(|| retry.locate(locate, sphere.center, position)) else {
             out.outside += 1;
             continue;
         };
@@ -998,12 +1075,16 @@ mod level_shot {
     const SIZE: [u32; 2] = [1280, 720];
 
     /// F18 diagnostic (see `level_shot`'s `BABOON_LEVEL_PICK`): part `part`
-    /// of `instance`'s Halo 4 lit and albedo passes as the executor draws
-    /// them.
-    fn pick_lit_pass(scene: &crate::app::model_preview::next::scene::Scene, view: &crate::app::model_preview::next::camera::View, instance: u32, part: u32) {
+    /// of `instance`'s passes `entries` (entry, stage name) as the executor
+    /// draws them.
+    fn pick_lit_pass(
+        scene: &crate::app::model_preview::next::scene::Scene,
+        view: &crate::app::model_preview::next::camera::View,
+        instance: u32,
+        part: u32,
+        entries: &[(crate::app::model_preview::next::scene::EntryName, &'static str)],
+    ) {
         use crate::app::model_preview::next::cache::shaders::StageSource;
-        use crate::app::model_preview::next::games::halo4::decals::{H4_DECAL_ALBEDO, H4_DECAL_LIT};
-        use crate::app::model_preview::next::games::halo4::level_frame::{ALBEDO, STATIC_LIGHTING, TRANSPARENT};
         use crate::app::model_preview::next::scene::DrawContext;
         use crate::app::model_preview::next::stages::executor::vertex_kind;
         let dump = std::env::var("BABOON_LEVEL_PICK_DUMP").ok();
@@ -1015,7 +1096,7 @@ mod level_shot {
         println!("pick: mesh {:?}: {} vertices, {} indices", placed.mesh, scene.meshes[placed.mesh.0 as usize].desc.vertices.len() / stride, scene.meshes[placed.mesh.0 as usize].desc.indices.len());
         // H4-VALHALLA: a decal's two calls (`games::halo4::decals`) list
         // too, so a decal's pass and block print as a structure part's do.
-        for (entry, stage) in [(ALBEDO, "albedo"), (STATIC_LIGHTING, "static lighting"), (TRANSPARENT, "transparents"), (H4_DECAL_ALBEDO, "decals"), (H4_DECAL_LIT, "decals post lighting")] {
+        for &(entry, stage) in entries {
             let Some(pass) = passes.pass(entry, vertex_kind(placed.tags)) else {
                 println!("pick: {entry:?}: no pass");
                 continue;
@@ -1252,6 +1333,7 @@ mod level_shot {
             let first_game = GameId::ALL.iter().copied().find(|g| format!("{g:?}") == first_game).expect("a game id such as Halo2");
             let request = LevelRequest {
                 tags_root: crate::core::test_kits::kit_tags(first_game),
+                kit_root: None,
                 game: first_game,
                 definitions_root: crate::core::bundled::locate_definitions_root(),
                 scenario: first_scenario.to_owned(),
@@ -1272,6 +1354,7 @@ mod level_shot {
         }
         let request = LevelRequest {
             tags_root: crate::core::test_kits::kit_tags(game),
+            kit_root: None,
             game,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: scenario.to_owned(),
@@ -1468,10 +1551,27 @@ mod level_shot {
         // draws it: the instance's lighting, each texture binding's key, the
         // block's lighting members; `BABOON_LEVEL_PICK_DUMP=<dir>` writes the
         // pass's stages there.
-        if let Some((_, instance, part, _)) = picked_nearest
-            && loaded.scene.halo4.is_some()
-        {
-            pick_lit_pass(&loaded.scene.scene, &view, instance, part);
+        if let Some((_, instance, part, _)) = picked_nearest {
+            use crate::app::model_preview::next::games::{halo3, halo4};
+            use halo4::decals::{H4_DECAL_ALBEDO, H4_DECAL_LIT};
+            if loaded.scene.halo4.is_some() {
+                let entries = [
+                    (halo4::level_frame::ALBEDO, "albedo"),
+                    (halo4::level_frame::STATIC_LIGHTING, "static lighting"),
+                    (halo4::level_frame::TRANSPARENT, "transparents"),
+                    (H4_DECAL_ALBEDO, "decals"),
+                    (H4_DECAL_LIT, "decals post lighting"),
+                ];
+                pick_lit_pass(&loaded.scene.scene, &view, instance, part, &entries);
+            } else if loaded.scene.halo3.is_some() {
+                // BRIGHT (f16): a Halo 3 part's albedo and lit passes.
+                let entries = [
+                    (halo3::level_frame::ALBEDO, "halo3 albedo"),
+                    (halo3::level_frame::STATIC_LIGHTING, "halo3 static lighting"),
+                    (halo3::level_frame::TRANSPARENT, halo3::level_frame::TRANSPARENTS_STAGE),
+                ];
+                pick_lit_pass(&loaded.scene.scene, &view, instance, part, &entries);
+            }
         }
         let targets = SceneTargets::new(gpu, size);
         // Halo 3's auto exposure, settled as an unchanging view converges
@@ -1535,6 +1635,16 @@ mod level_shot {
             caches.pipelines.wait_idle();
         }
         println!("{} draws, {} waiting, {} failed, {} without pass, {} missing textures, errors {:?}", stats.draws, stats.draws_waiting, stats.pipelines_failed, stats.parts_without_pass, stats.missing_textures, stats.errors);
+        // Issue 18: what the frame binds against the device's buffer limits.
+        println!(
+            "uniforms: binding {} bytes (device {}), {} bytes a frame; records {} bytes (storage binding {}); {} bind groups refused",
+            caches.meshes.frame.uniforms.binding_size(),
+            gpu.limits.max_uniform_buffer_binding_size,
+            stats.uniform_bytes,
+            stats.record_bytes,
+            gpu.limits.max_storage_buffer_binding_size,
+            stats.bind_groups_refused
+        );
         // H4-VALHALLA diagnostic: `BABOON_LEVEL_PICK_TERMS=1` with
         // `BABOON_LEVEL_PICK=px,py`: the picked pixel's value in the scene's
         // HDR target and in every frame target (albedo, normal, shadow
@@ -1748,6 +1858,7 @@ mod level_shot {
             if want_lights || want_sound {
                 let request = LevelRequest {
                     tags_root: crate::core::test_kits::kit_tags(game),
+                    kit_root: None,
                     game,
                     definitions_root: crate::core::bundled::locate_definitions_root(),
                     scenario: scenario.to_owned(),
@@ -1869,7 +1980,7 @@ mod level_shot {
                 ruler::draw_ruler(&mut out, &state, loaded.id, None);
                 println!("ruler length {} (label {:?})", state.length(loaded.id).map_or("–".to_owned(), ruler::length_text), out.labels.last().map(|l| l.text.as_str()));
             }
-            let input = OverlayInput { lines: out.lines, see_through: !keys.contains(&"opaque") };
+            let input = OverlayInput { lines: out.lines, see_through: !keys.contains(&"opaque"), ..OverlayInput::default() };
             let renderer = OverlayRenderer::new(gpu, targets.depth.format);
             let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("level shot P2-E overlay") });
             renderer.draw(gpu, &mut encoder, &targets, &view, &input);
@@ -1933,7 +2044,7 @@ mod level_shot {
                 for label in placed.iter().take(12) {
                     println!("  label {:?} at pixel {:?} ({:.1} wu)", label.label.text, label.pixel, label.distance);
                 }
-                let input = OverlayInput { lines: out.lines, see_through: state.see_through };
+                let input = OverlayInput { lines: out.lines, see_through: state.see_through, ..OverlayInput::default() };
                 let renderer = OverlayRenderer::new(gpu, targets.depth.format);
                 let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("level shot P2-A overlay") });
                 renderer.draw(gpu, &mut encoder, &targets, &view, &input);
@@ -1953,7 +2064,7 @@ mod level_shot {
                 let bounds = outside_bsp::level_world_bounds(&loaded.level, &loaded.source);
                 let out = outside_bsp::compose(&outside_bsp::geometry_out(&loaded.level), bounds.as_ref());
                 println!("outside BSP: {} edges, {} invisible-surface triangles, world bounds {bounds:?}", out.lines.len(), out.lines.triangles.len() / 3);
-                let input = OverlayInput { lines: out.lines, see_through: false };
+                let input = OverlayInput { lines: out.lines, see_through: false, ..OverlayInput::default() };
                 let renderer = OverlayRenderer::new(gpu, targets.depth.format);
                 let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("level shot outside BSP") });
                 renderer.draw(gpu, &mut encoder, &targets, &view, &input);
@@ -2024,6 +2135,7 @@ mod level_time {
         let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("riverworld_water_moves_with_the_level_clock") else { return };
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo3,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: SCENARIO.to_owned(),
@@ -2100,6 +2212,7 @@ mod level_time {
             second_uv_control::set_zero(zero);
             let loaded = load_level(LevelRequest {
                 tags_root: tags.clone(),
+                kit_root: None,
                 game: GameId::Halo2Amp,
                 definitions_root: crate::core::bundled::locate_definitions_root(),
                 scenario: "levels\\sway\\ca_sanctuary\\ca_sanctuary".to_owned(),
@@ -2179,6 +2292,7 @@ mod start_stills {
     fn start_still(game: GameId, scenario: &str, gpu: &crate::app::model_preview::next::gpu::Gpu) -> Vec<u8> {
         let request = LevelRequest {
             tags_root: crate::core::test_kits::kit_tags(game),
+            kit_root: None,
             game,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: scenario.to_owned(),
@@ -2296,6 +2410,7 @@ mod start_stills {
         let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("ca_zanzibar_sky_reads_blue_away_from_the_sun") else { return };
         let loaded = load_level(LevelRequest {
             tags_root: crate::core::test_kits::kit_tags(GameId::Halo2Amp),
+            kit_root: None,
             game: GameId::Halo2Amp,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: scenario.to_owned(),
@@ -2470,7 +2585,7 @@ mod tests {
             ],
             ..Scene::default()
         };
-        let p = partition_objects(&build(PickId::object(1)), ObjectLocationRetry::SoftSurfaceSink, &strip_locate, &strip_reach);
+        let p = partition_objects(&build(PickId::object(1)), ObjectLocationRetry::SoftSurfaceSink, None, &strip_locate, &strip_reach);
         assert_eq!((p.objects, p.outside, p.overflowed), (5, 1, 0));
         // Object 1's sphere holds both boxes: centre 4.5, radius 2 + √3.
         for cluster in 0..=8 {
@@ -2492,7 +2607,7 @@ mod tests {
         assert!(listed(&p, 9).is_empty() && listed(&p, 15).is_empty());
         // Disagreeing twin: as two objects, the first box no longer reaches
         // cluster 8.
-        let q = partition_objects(&build(PickId::object(9)), ObjectLocationRetry::SoftSurfaceSink, &strip_locate, &strip_reach);
+        let q = partition_objects(&build(PickId::object(9)), ObjectLocationRetry::SoftSurfaceSink, None, &strip_locate, &strip_reach);
         assert_eq!(q.objects, 6);
         assert_eq!(listed(&q, 8), vec![1]);
         assert_eq!(listed(&q, 0), vec![0]);
@@ -2519,13 +2634,13 @@ mod tests {
         };
         let scene = Scene { meshes: vec![sunk], instances: vec![placed([30.5, 0.0, 0.5], DrawableTags::OBJECT, PickId::object(0), None)], ..Scene::default() };
         assert!(strip_locate([30.5, 0.0, -1.5]).is_none() && strip_locate([30.5, 0.0, -1.3]).is_none(), "the centre and 0.2 above it are outside");
-        let p = partition_objects(&scene, ObjectLocationRetry::Position, &strip_locate, &strip_reach);
+        let p = partition_objects(&scene, ObjectLocationRetry::Position, None, &strip_locate, &strip_reach);
         assert_eq!((p.objects, p.outside), (1, 0));
         assert_eq!(p.location.get(&0), Some(&ClusterReference { bsp: 0, cluster: 30 }));
         for cluster in 28..=32 {
             assert_eq!(listed(&p, cluster), vec![0], "cluster {cluster}");
         }
-        let control = partition_objects(&scene, ObjectLocationRetry::SoftSurfaceSink, &strip_locate, &strip_reach);
+        let control = partition_objects(&scene, ObjectLocationRetry::SoftSurfaceSink, None, &strip_locate, &strip_reach);
         assert_eq!((control.objects, control.outside), (1, 1));
         assert!(control.clusters.is_empty());
         assert_eq!(ObjectLocationRetry::for_game(GameId::Halo2), ObjectLocationRetry::Position);
@@ -2539,10 +2654,10 @@ mod tests {
         let wide = |_: ClusterReference, _: [f32; 3], _: f32, max: usize| -> Vec<ClusterReference> {
             (0..1000u16).map(|cluster| ClusterReference { bsp: 0, cluster }).take(max).collect()
         };
-        let p = partition_objects(&scene, ObjectLocationRetry::SoftSurfaceSink, &strip_locate, &wide);
+        let p = partition_objects(&scene, ObjectLocationRetry::SoftSurfaceSink, None, &strip_locate, &wide);
         assert_eq!(p.overflowed, 1);
         assert_eq!(p.clusters.len(), MAXIMUM_CLUSTERS_PER_OBJECT);
-        let narrow = partition_objects(&scene, ObjectLocationRetry::SoftSurfaceSink, &strip_locate, &strip_reach);
+        let narrow = partition_objects(&scene, ObjectLocationRetry::SoftSurfaceSink, None, &strip_locate, &strip_reach);
         assert_eq!(narrow.overflowed, 0, "control");
     }
 
@@ -2611,7 +2726,7 @@ mod tests {
             ..Scene::default()
         });
         let locate = |p: [f32; 3]| (p[0] >= 0.0 && p[0] < 6.0).then(|| ClusterReference { bsp: 0, cluster: p[0].floor() as u16 });
-        let partition = partition_objects(&scene.scene, ObjectLocationRetry::SoftSurfaceSink, &locate, &|start, c, r, max| structure_clusters_in_sphere(&g, start, engine_point(c), r, max));
+        let partition = partition_objects(&scene.scene, ObjectLocationRetry::SoftSurfaceSink, None, &locate, &|start, c, r, max| structure_clusters_in_sphere(&g, start, engine_point(c), r, max));
         assert!(!listed(&partition, 5).is_empty() && listed(&partition, 2).is_empty(), "{:?}", partition.clusters);
         let camera = FreeCamera { position: engine_point([0.5, 0.0, 0.0]), yaw: 0.0, pitch: 0.0, fov_y: std::f32::consts::FRAC_PI_2, speed: 1.0 };
         let size = [1280, 720];
@@ -2788,6 +2903,7 @@ mod glass_floor {
         }
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo3,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: SCENARIO.to_owned(),
@@ -2886,6 +3002,7 @@ mod glass_floor {
         }
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo3,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: SCENARIO.to_owned(),
@@ -3005,6 +3122,7 @@ mod sky_transparents {
         }
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo3,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: "levels\\multi\\cyberdyne\\cyberdyne".to_owned(),
@@ -3096,7 +3214,7 @@ mod zz_docks_probe {
             eprintln!("skipping: set BLAM_TEST_H3EK to a Halo 3 kit's tags folder");
             return;
         }
-        let request = LevelRequest { tags_root: tags, game: GameId::Halo3, definitions_root: crate::core::bundled::locate_definitions_root(), scenario, document: None, selection: None };
+        let request = LevelRequest { tags_root: tags, kit_root: None, game: GameId::Halo3, definitions_root: crate::core::bundled::locate_definitions_root(), scenario, document: None, selection: None };
         let loaded = load_level(request).expect("the level loads");
         let scene = &loaded.scene.scene;
         let cam: Vec<f32> = std::env::var("ZZ_CAM").unwrap_or("-20.74,-1.00,0.10,0.6,0.1".into()).split(',').map(|s| s.parse().unwrap()).collect();
@@ -3189,6 +3307,7 @@ mod auto_exposure {
         let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("construct_settles_at_the_games_fixed_point") else { return };
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo3,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: "levels\\multi\\construct\\construct".to_owned(),
@@ -3279,6 +3398,7 @@ mod bsp_switch {
         for bsp in [0u8, 1, 0, 1, 0] {
             let request = LevelRequest {
                 tags_root: crate::core::test_kits::kit_tags(GameId::Halo2),
+                kit_root: None,
                 game: GameId::Halo2,
                 definitions_root: crate::core::bundled::locate_definitions_root(),
                 scenario: scenario.clone(),
@@ -3346,6 +3466,7 @@ mod halo2_object_location {
         }
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo2,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: "scenarios\\multi\\cyclotron\\cyclotron".to_owned(),
@@ -3430,6 +3551,7 @@ mod live_post {
         let Some(gpu) = crate::app::model_preview::next::harness::device::gpu_for("a_turning_live_view_asks_for_no_new_pipelines_as_its_exposure_moves") else { return };
         let loaded = load_level(LevelRequest {
             tags_root: root,
+            kit_root: None,
             game: GameId::Halo3,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: "levels\\solo\\040_voi\\040_voi".to_owned(),
@@ -3547,6 +3669,7 @@ mod lod_bias_walk {
         device::gpu_for(test)?;
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: scenario.to_owned(),

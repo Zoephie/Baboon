@@ -154,6 +154,10 @@ pub struct Halo3Part {
     pub odst: Option<OdstPart>,
     /// Wall time per step of the dressing, in order.
     pub timings: Vec<(&'static str, std::time::Duration)>,
+    /// Scene instances each cluster draws whole when visible (the walk's
+    /// `RegionCluster::whole`): the decal systems in every cluster they
+    /// reach (`games::halo3::decals::place_decal_clusters`).
+    pub whole_instances: HashMap<(BspIndex, u16), Vec<u32>>,
 }
 
 impl LevelScene {
@@ -798,6 +802,10 @@ fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assemb
     let mut composed = super::halo3_compose::compose_halo3_layers(level, assembly, source, &state, &mut composed_scene);
     timings.extend(&composed.timings);
     out.scene = composed_scene.scene;
+    let mut whole_instances: HashMap<(BspIndex, u16), Vec<u32>> = HashMap::new();
+    for &(cluster, instance) in &composed.whole {
+        whole_instances.entry(cluster).or_default().push(instance);
+    }
     // The placed cloth, stepped on the level's clock (`effects::cloth`):
     // Halo 3's records, the node indices 56 bytes in.
     out.cloth = crate::app::model_preview::next::effects::cloth::LevelCloth::of_placed(
@@ -834,6 +842,7 @@ fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assemb
         rig: composed.rig,
         odst,
         timings: timings.done(),
+        whole_instances,
     });
 }
 
@@ -1180,6 +1189,7 @@ mod tests {
         }
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo2,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: scenario.into(),

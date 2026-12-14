@@ -207,6 +207,13 @@ pub enum DistanceFade {
     /// (`visibility_render_objects_compute_lod_transparency`, Ares
     /// `visibility/visibility_render_objects.cpp:299`, 2-h3-placed §11).
     Linear { begin: f32, disappear: f32 },
+    /// The [`Self::Linear`] rule over the distance from `center` rather than
+    /// from the drawn sphere's centre: Halo 3's decal systems, measured from
+    /// the system's centre, its primary collision's point
+    /// (`c_decal_system::get_distance_fade`, MCC halo3.dll `0x1801C1B54`
+    /// reading the point `c_decal_system::collide` stores at +0x44,
+    /// `0x1801C13E2`; Ares `decals.cpp:2931`).
+    LinearFrom { center: [f32; 3], begin: f32, disappear: f32 },
     /// Halo 3 decorator blocks: whole up to
     /// `(1 − early_cull)(S·end + radius)` from the eye, nothing past it,
     /// `S` the view's decorator distance scale (throttle, fov and
@@ -323,6 +330,7 @@ impl FadeRange {
                     if d > cull { 0.0 } else { 1.0 }
                 }
                 DistanceFade::Linear { begin, disappear } => linear_fade(d, begin, disappear),
+                DistanceFade::LinearFrom { center, begin, disappear } => linear_fade(length(sub(center, view.position)), begin, disappear),
                 DistanceFade::SphereLod { begin, disappear } => {
                     let lod = (d - sphere.radius).max(0.0) * collection_lod_scale(view);
                     linear_fade(lod, begin, disappear)
@@ -425,7 +433,7 @@ pub(crate) fn fade_band(fade: &FadeRange, view: &View) -> Option<f32> {
     let lod = collection_lod_scale(view);
     match fade.distance? {
         DistanceFade::Transition { complete, lod: m } => Some((0.15 * complete * m.map_or(1.0, |m| instance_lod_scale(view, m))).min(3.0)),
-        DistanceFade::Linear { begin, disappear } => Some(disappear - begin),
+        DistanceFade::Linear { begin, disappear } | DistanceFade::LinearFrom { begin, disappear, .. } => Some(disappear - begin),
         DistanceFade::ObjectLod { begin, disappear, .. } | DistanceFade::SphereLod { begin, disappear } => Some((disappear - begin) / lod),
         DistanceFade::Halo3Decorator { .. } => Some(0.0),
     }

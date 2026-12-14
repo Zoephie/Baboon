@@ -71,7 +71,7 @@ use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo3::decorators::{decorator_models_load, decorator_sun, halo3_decorators_layer};
-use crate::app::model_preview::next::games::halo3::decals::halo3_decals_layer;
+use crate::app::model_preview::next::games::halo3::decals::{halo3_decals_layer, place_decal_clusters};
 use crate::app::model_preview::next::games::halo3::level_frame::{
     Halo3LayerMaterials, Halo3LevelState, Halo3Scene, Halo3Slot, LevelSource, SKY_TRANSPARENT, STATIC_LIGHTING, TRANSPARENT, halo3_view_projection,
     layer_targets,
@@ -400,7 +400,12 @@ impl LevelRig {
         // The simple lights every lit pass of this view reads
         // (`simple_lights.fx`), the expensive ones drawn by the rig below.
         state.set_simple_lights(view_simple_lights(&self.lights, view, &caps));
-        let shadows = ShadowSettings::default();
+        // The shadows: the casters the walk's collection keeps, and the
+        // view's fog for the apply's inscatter.
+        let shadows = ShadowSettings { collected: state.shadow_collection(), ..ShadowSettings::default() };
+        let globals = state.view();
+        let fog = state.fog_constants(crate::app::model_preview::next::games::halo3::level_frame::Fog::View, &globals);
+        self.rig.set_view_fog(fog, globals.camera_fx.g_exposure());
         let frame = RigFrame { objects: &self.objects, lights: &self.lights, view, shadows: &shadows, caps: &caps, flares: true };
         self.rig.frame_stages(self.base, &frame)
     }
@@ -554,6 +559,9 @@ pub struct Halo3Composed {
     pub rig: Option<Arc<LevelRig>>,
     /// Wall time per step.
     pub timings: Vec<(&'static str, std::time::Duration)>,
+    /// `(cluster, instance)` listings of instances a visible cluster draws
+    /// whole: the decal systems in every cluster they reach.
+    pub whole: Vec<((u8, u16), u32)>,
 }
 
 fn add(scene: &mut Halo3Scene, layer: Layer, notes: &mut Vec<String>) {
@@ -675,6 +683,11 @@ pub fn compose_halo3_layers(
     timings.step("water");
     let systems = runtime_decal_inputs_load(&mut provider, level);
     add(scene, halo3_decals_layer(&assembly.decals, &systems, &mut materials, &targets), &mut out.notes);
+    // Each decal system in every cluster its collision point's sphere
+    // reaches, drawn when any is visible (`decals::place_decal_clusters`).
+    if let Some(span) = scene.spans.last().map(|span| span.instances.clone()) {
+        out.whole = place_decal_clusters(level, &assembly.decals, &systems, &mut scene.scene, span);
+    }
     timings.step("decals");
     let decorator_inputs = decorator_bake_inputs_load(&mut provider, level);
     let models = decorator_models_load(&mut provider, &decorator_inputs);
@@ -797,13 +810,17 @@ pub fn compose_halo3_layers(
     out.notes.extend(palette_warnings);
     let lights = halo3_level_lights(level, &palettes, Some(&objects), &mut provider);
     out.notes.extend(lights.warnings.iter().cloned());
-    let flares = halo3_flare_sources(level, &objects, &lights, 0.0, &mut provider);
+    let mut flares = halo3_flare_sources(level, &objects, &lights, 0.0, &mut provider);
+    // PROJ: the flares of projectiles' own effects, which ride their flights.
+    let projectile_flares = effect_loader.projectile_flares(level, crate::app::model_preview::next::effects::systems::STILL_TIME);
+    let moving_flares = crate::app::model_preview::next::games::halo3::flares::add_projectile_flares(&mut flares, &projectile_flares, &mut provider);
     out.notes.extend(flares.warnings.iter().cloned());
     let targets = RigTargets::halo3();
     let base_targets = targets.base;
     let mut rig = Halo3LightingRig::new(&scene.scene, &objects, &lights, &flares, &tag_source, targets);
     let base = scene.scene.instances.len() as u32;
     scene.add_layer(rig.take_layer());
+    hang_moving_flares(&mut scene.scene, base, moving_flares);
     let rig = Arc::new(LevelRig { rig, objects, lights, flares, base, ticked: std::sync::Mutex::new(None) });
     let mut descs = RigTargets::descs();
     descs.push(distortion_target());
@@ -818,6 +835,19 @@ pub fn compose_halo3_layers(
     timings.step("lights, flares and the lighting rig");
     out.timings = timings.done();
     out
+}
+
+/// Hang each moving flare's motion on its quad ([`Scene::moving`]): the
+/// rig layer from `base` picks its quads by their source's index
+/// (`add_flare_quads`' `PickId::new(10, source)`).
+fn hang_moving_flares(scene: &mut Scene, base: u32, moving: Vec<(u32, Arc<dyn crate::app::model_preview::next::scene::InstanceMotion>)>) {
+    for (source, motion) in moving {
+        let pick = crate::app::model_preview::next::scene::PickId::new(10, source);
+        let quad = scene.instances.iter().enumerate().skip(base as usize).find(|(_, instance)| instance.pick == pick && instance.tags.intersects(DrawableTags::FLARE));
+        if let Some((index, _)) = quad {
+            scene.moving.insert(index as u32, motion);
+        }
+    }
 }
 
 /// Which created objects start their attached effects in a Halo 3 or ODST
@@ -1307,6 +1337,7 @@ mod tests {
         };
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo3,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: "levels\\dlc\\spacecamp\\spacecamp".to_owned(),
@@ -1408,6 +1439,7 @@ mod tests {
             let gpu = device::gpu_for(test)?;
             let request = LevelRequest {
                 tags_root: tags,
+                kit_root: None,
                 game: GameId::Halo3,
                 definitions_root: crate::core::bundled::locate_definitions_root(),
                 scenario: scenario.to_owned(),
@@ -2060,6 +2092,124 @@ mod tests {
             assert!(samples >= 8, "the shadow's ground points are on screen ({samples})");
             assert!(darker * 2 >= samples, "the mast's shadow darkens the ground along its direction: {darker} of {samples}");
         }
+
+        /// F16 issue 13, the user's case: deadlock's territory stand
+        /// (`objects\multi\territories\territory_static`, crates[69])
+        /// (radius 1.1) on the grate floor of cluster 9 threw its X-shaped
+        /// shadow through that floor onto the concrete 1.8 m below, seen from
+        /// cluster 25. The game finds casters only through the clusters the
+        /// camera's walk reaches that list them
+        /// (`collect_objects_and_lights_from_regions`): from below the stand is
+        /// not collected, from the grate floor it is. The control, the frustum
+        /// rule alone (no collection), casts it from below. From above, that
+        /// rule takes every caster in view, clusters the walk never reaches
+        /// included, and more casters than the throttle's cap push the fade
+        /// scale up (`settle_fade_scale`) until the stand fades out: there the
+        /// control must show a larger fade scale than the collection's.
+        #[test]
+        fn deadlock_flag_stand_casts_no_shadow_into_the_room_below() {
+            use crate::app::model_preview::next::games::halo3::shadows::{ShadowFrame, ShadowSettings, halo3_shadow_casters};
+            let Some((loaded, _gpu)) = kit_level("levels\\multi\\deadlock\\deadlock", "deadlock_flag_stand_casts_no_shadow_into_the_room_below") else { return };
+            let halo3 = loaded.scene.halo3.as_ref().expect("a Halo 3 frame");
+            let objects = &halo3.rig.as_ref().expect("deadlock composes its rig").objects;
+            let stand = objects
+                .objects
+                .iter()
+                .enumerate()
+                .filter(|(i, o)| o.parent.is_none() && format!("{:?}", objects.definition_of(*i).map(|d| &d.tag)).contains("territory_static"))
+                .find(|(_, o)| (o.transform[9] + 12.87).hypot(o.transform[10] - 7.84) < 0.5)
+                .map(|(i, o)| (i as u32, o.sphere))
+                .expect("the X-shaped stand stands on the grate at (-12.87, 7.84)");
+            let tag = objects.definition_of(stand.0 as usize).map(|d| format!("{:?}", d.tag)).unwrap_or_default();
+            println!("stand: object {} {tag} sphere {:?}", stand.0, stand.1);
+            // Per rule (the walk's collection, then the frustum alone): whether
+            // the stand casts, and the settled fade scale.
+            let casts_from = |camera: FreeCamera| -> [(bool, f32); 2] {
+                let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
+                let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, false, &mut walk);
+                let collected = halo3.state.shadow_collection();
+                let view = camera.view(SIZE);
+                println!("from {:?}: start {:?}, clusters {:?}, collected {:?}", camera.position, visible.start, visible.clusters, collected);
+                let rules = [ShadowSettings { collected, ..ShadowSettings::default() }, ShadowSettings::default()];
+                rules.map(|settings| {
+                    let frame: ShadowFrame = halo3_shadow_casters(objects, &view, &settings);
+                    let casts = frame.casters.iter().any(|c| c.object == stand.0);
+                    let listed: Vec<u32> = frame.casters.iter().map(|c| c.object).collect();
+                    println!("  collection {}: fade scale {}, casters {listed:?}, stand casts {casts}", settings.collected.is_some(), frame.fade_scale);
+                    (casts, frame.fade_scale)
+                })
+            };
+            let below = FreeCamera { position: engine_point([-15.17, 7.43, 12.54]), yaw: 0.35, pitch: -0.45, fov_y: 1.2, speed: 1.0 };
+            let above = FreeCamera { position: engine_point([-15.5, 7.5, 14.9]), yaw: 0.0, pitch: -0.6, fov_y: 1.2, speed: 1.0 };
+            let [walked, frustum] = casts_from(below);
+            assert!(!walked.0, "from the room below the walk does not collect the stand");
+            assert!(frustum.0, "the control: the frustum rule alone casts it from below");
+            let [walked, frustum] = casts_from(above);
+            assert!(walked.0, "from the grate floor it stands on, it casts");
+            assert!(frustum.0 || frustum.1 > walked.1, "the frustum rule drops it only by a larger fade scale: {frustum:?} vs {walked:?}");
+        }
+
+        /// F16 issue 10, the user's case: isolation's ghost in the thick green
+        /// fog showed hard black regions and speckles where its shadow fell.
+        /// The target holds `pixel·extinction + inscatter`; `shadow_apply.hlsl`
+        /// writes the box's inscatter with `darken` as alpha, so the blend
+        /// leaves `pixel·darken·extinction + inscatter` and a shadow in fog
+        /// keeps the fog's colour. Pixels round the ghost darkened below 40%
+        /// of the shadowless frame: few with the inscatter, many in the
+        /// control (the same rig, the apply's fog cleared: no inscatter).
+        #[test]
+        fn isolation_ghost_shadow_keeps_the_fog_colour() {
+            let Some((loaded, gpu)) = kit_level("levels\\multi\\isolation\\isolation", "isolation_ghost_shadow_keeps_the_fog_colour") else { return };
+            let halo3 = loaded.scene.halo3.as_ref().expect("a Halo 3 frame");
+            let rig = halo3.rig.as_ref().expect("isolation composes its rig");
+            let camera = FreeCamera { position: engine_point([4.74, -7.44, -9.80]), yaw: 3.27, pitch: -0.3, fov_y: 1.2, speed: 1.0 };
+            let view = camera.view(SIZE);
+            let ghost = rig
+                .objects
+                .objects
+                .iter()
+                .enumerate()
+                .filter(|(i, o)| o.parent.is_none() && format!("{:?}", rig.objects.definition_of(*i).map(|d| &d.tag)).contains("ghost"))
+                .map(|(_, o)| o.sphere)
+                .min_by(|a, b| (a.center[0] + 1.35).hypot(a.center[1] + 1.95).total_cmp(&(b.center[0] + 1.35).hypot(b.center[1] + 1.95)))
+                .expect("isolation places a ghost");
+            let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+            let post = halo3.state.view().camera_fx.post_chain();
+            let with = shoot(&loaded, gpu, &mut caches, camera, None, &|_| true);
+            let cleared = |v: &View| {
+                let frame = frame_with(&loaded, v, &post, 0);
+                rig.rig.set_view_fog(crate::app::model_preview::next::games::halo3::atmosphere::DISABLED, [1.0; 4]);
+                frame
+            };
+            let control = shoot(&loaded, gpu, &mut caches, camera, Some(&cleared), &|_| true);
+            let without = shoot(&loaded, gpu, &mut caches, camera, Some(&|v: &View| frame_with(&loaded, v, &post, 1)), &|i| i < rig.base);
+            if let Ok(dir) = std::env::var("BABOON_GHOST_OUT") {
+                for (name, shot) in [("with", &with), ("control", &control), ("without", &without)] {
+                    image::save_buffer(format!("{dir}/{name}.png"), shot, SIZE[0], SIZE[1], image::ExtendedColorType::Rgba8).expect("writes");
+                }
+            }
+            // The ghost's sphere on screen, doubled (its shadow lies round it).
+            let (centre, _) = crate::app::model_preview::next::games::halo3::flares::project(&view, ghost.center).expect("the ghost is ahead");
+            let reach = view.sphere_pixels(&ghost).max(8.0);
+            let luma = |c: &[u8; 4]| 0.299 * f32::from(c[0]) + 0.587 * f32::from(c[1]) + 0.114 * f32::from(c[2]);
+            let blackened = |shot: &[u8]| -> usize {
+                let (a, b) = (shot.as_chunks::<4>().0, without.as_chunks::<4>().0);
+                let mut n = 0;
+                for y in 0..SIZE[1] as usize {
+                    for x in 0..SIZE[0] as usize {
+                        if (x as f32 - centre[0]).hypot(y as f32 - centre[1]) <= reach {
+                            let k = y * SIZE[0] as usize + x;
+                            n += usize::from(luma(&a[k]) < 0.4 * luma(&b[k]) && luma(&b[k]) > 8.0);
+                        }
+                    }
+                }
+                n
+            };
+            let (fixed, old) = (blackened(&with), blackened(&control));
+            println!("ghost at {centre:?} reach {reach}: blackened pixels with inscatter {fixed}, control {old}");
+            assert!(old >= 50, "the control reproduces the black shadow in the fog ({old} px)");
+            assert!(fixed * 5 <= old, "the inscatter keeps the fog's colour over the shadow: {fixed} vs {old} px");
+        }
     }
 
     /// H3-SPLASH, the user's case: 010_jungle (BSP 010_bsp_030), from
@@ -2096,6 +2246,7 @@ mod tests {
         }
         let request = LevelRequest {
             tags_root: tags,
+            kit_root: None,
             game: GameId::Halo3,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             scenario: scenario.to_owned(),

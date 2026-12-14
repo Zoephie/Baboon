@@ -90,8 +90,15 @@ impl Gpu {
             apply_limit_buckets: false,
         }))
         .map_err(|_| GpuError::NoAdapter)?;
-        let (device, queue) = block_on(adapter.request_device(&Self::device_descriptor(&adapter)))
-            .map_err(|error| GpuError::Device(error.to_string()))?;
+        let mut descriptor = Self::device_descriptor(&adapter);
+        // `BABOON_GPU_LIMITS=gtx860m-vulkan`: the device asks for no more
+        // than that adapter's limits, so wgpu refuses here what it refuses
+        // there (issue 18).
+        if std::env::var("BABOON_GPU_LIMITS").is_ok_and(|v| v == "gtx860m-vulkan") {
+            descriptor.required_limits = gtx_860m_vulkan_limits(descriptor.required_limits);
+        }
+        let (device, queue) =
+            block_on(adapter.request_device(&descriptor)).map_err(|error| GpuError::Device(error.to_string()))?;
         Ok(Self::from_parts(device, queue, &adapter))
     }
 
@@ -150,6 +157,31 @@ impl Gpu {
         let _ = self
             .device
             .poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(std::time::Duration::from_secs(30)) });
+    }
+}
+
+/// `limits` no better than an NVIDIA GeForce GTX 860M's (Maxwell) on Vulkan
+/// as wgpu-hal reports them (`vulkan/adapter.rs` `to_wgpu_limits`): the
+/// device limits a user's Windows machine had (issue 18). Above all
+/// `maxUniformBufferRange`, 64 KiB on every NVIDIA Vulkan driver, where
+/// Metal reports its largest buffer.
+#[cfg(test)]
+pub fn gtx_860m_vulkan_limits(limits: wgpu::Limits) -> wgpu::Limits {
+    wgpu::Limits {
+        max_texture_dimension_1d: limits.max_texture_dimension_1d.min(16384),
+        max_texture_dimension_2d: limits.max_texture_dimension_2d.min(16384),
+        max_texture_array_layers: limits.max_texture_array_layers.min(2048),
+        max_uniform_buffer_binding_size: limits.max_uniform_buffer_binding_size.min(64 << 10),
+        max_storage_buffer_binding_size: limits.max_storage_buffer_binding_size.min(i32::MAX as u64),
+        max_dynamic_uniform_buffers_per_pipeline_layout: limits.max_dynamic_uniform_buffers_per_pipeline_layout.min(15),
+        max_dynamic_storage_buffers_per_pipeline_layout: limits.max_dynamic_storage_buffers_per_pipeline_layout.min(16),
+        max_vertex_buffers: limits.max_vertex_buffers.min(32),
+        max_vertex_attributes: limits.max_vertex_attributes.min(32),
+        max_inter_stage_shader_variables: limits.max_inter_stage_shader_variables.min(31),
+        max_color_attachments: limits.max_color_attachments.min(8),
+        min_uniform_buffer_offset_alignment: limits.min_uniform_buffer_offset_alignment.max(256),
+        min_storage_buffer_offset_alignment: limits.min_storage_buffer_offset_alignment.max(32),
+        ..limits
     }
 }
 
