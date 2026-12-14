@@ -74,7 +74,7 @@ impl Baboon {
     pub(in crate::app) fn menu_state(&mut self, ctx: &egui::Context) -> MenuState {
         let open = ctx
             .data(|data| data.get_temp::<u64>(editing_kits_menu_drawn()))
-            .is_some_and(|drawn| drawn.saturating_add(1) >= ctx.cumulative_pass_nr());
+            .is_some_and(|drawn| drawn.saturating_add(1) >= crate::app::ui_kit::frame_pass(&ctx));
         let editing_kits = open.then(|| self.editing_kit_rows(ctx));
         MenuState {
             home: self.shell.home_open,
@@ -783,7 +783,7 @@ fn draw_help_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
 /// The Editing Kits menu: one entry per configured editing kit.
 fn draw_editing_kits_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
     ui.set_min_width(EDITING_KIT_MENU_MIN_WIDTH);
-    let pass = ui.ctx().cumulative_pass_nr();
+    let pass = crate::app::ui_kit::frame_pass(ui.ctx());
     ui.ctx().data_mut(|data| data.insert_temp(editing_kits_menu_drawn(), pass));
     let Some(rows) = menu.editing_kits.as_ref() else {
         // Opened this pass, before its rows were built: run the pass again
@@ -938,7 +938,7 @@ mod tests {
         assert!(app.menu_state(&ctx).editing_kits.is_none(), "closed: nothing built");
         // Read before taking the context's data lock: asking the context inside
         // its own closure deadlocks.
-        let pass = ctx.cumulative_pass_nr();
+        let pass = crate::app::ui_kit::frame_pass(&ctx);
         ctx.data_mut(|data| data.insert_temp(editing_kits_menu_drawn(), pass));
         assert!(app.menu_state(&ctx).editing_kits.is_some(), "drawn last pass: built");
     }

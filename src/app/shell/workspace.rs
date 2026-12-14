@@ -72,7 +72,7 @@ impl Baboon {
         // collapsed, its pane switched to another sub-tab or block element,
         // its tab closed or hidden -- never sees its box lose focus, so it
         // commits here instead of keeping the edit to itself.
-        if self.commit_drafts(DraftFlush::NotDrawnOn(ctx.cumulative_pass_nr())) {
+        if self.commit_drafts(DraftFlush::NotDrawnOn(crate::app::ui_kit::frame_pass(&ctx))) {
             ctx.request_repaint();
         }
     }

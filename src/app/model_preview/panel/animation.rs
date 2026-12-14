@@ -425,7 +425,7 @@ pub(in crate::app::model_preview) fn draw_animation_scrubber(
             state.animation.stopped = false;
         }
         if controls_enabled && state.animation.playing {
-            let pass = ui.ctx().cumulative_pass_nr();
+            let pass = crate::app::ui_kit::frame_pass(ui.ctx());
             let dt = ui.input(|input| input.stable_dt).min(0.1);
             advance_playback_clock(&mut state.animation, pass, dt, pose_frames, last_frame);
             ui.ctx().request_repaint();

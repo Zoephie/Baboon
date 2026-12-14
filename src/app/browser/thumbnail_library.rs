@@ -842,7 +842,7 @@ fn draw_thumbnail_entry<S: ThumbnailSource>(
     // Borrowed: every visible cell runs this every frame.
     let (key, display_path) = (entry.key.as_str(), entry.display_path.as_str());
 
-    let frame = ui.ctx().cumulative_pass_nr();
+    let frame = crate::app::ui_kit::frame_pass(ui.ctx());
     let (cached, covered) = library
         .thumbnails
         .lock()

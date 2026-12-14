@@ -24,7 +24,7 @@ pub(super) fn popup_element_labels(
     selected_index: usize,
     element_label: &impl Fn(usize) -> String,
 ) -> std::sync::Arc<Vec<(String, String)>> {
-    let now = ui.ctx().cumulative_pass_nr();
+    let now = crate::app::ui_kit::frame_pass(ui.ctx());
     let cached = ui.data(|data| data.get_temp::<PopupElementLabels>(cache_id));
     let still_open = |cached: &PopupElementLabels| cached.last_pass + 1 >= now;
     let labels = match cached {

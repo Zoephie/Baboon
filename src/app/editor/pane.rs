@@ -79,7 +79,7 @@ impl Baboon {
         // pane's drag into one undo step per frame, whichever order the two
         // arrive in.
         let window_id = pane_undo_window_id(kit, &key);
-        let pass = ctx.cumulative_pass_nr();
+        let pass = crate::app::ui_kit::frame_pass(&ctx);
         let mut window: PaneUndoWindow = ctx.data(|data| data.get_temp(window_id)).unwrap_or_default();
         let skip = if let Some(doc) = self.model.kits[kit_index].parsed_tags.get_mut(&key) {
             window.before_batch(&mut doc.journal, pass, ops.is_empty())
@@ -464,7 +464,7 @@ pub(in crate::app) fn draw_tag_body(
     let kit_layout = source.and_then(LoadedSourceData::kit_layout);
     // Drafts the rows below touch are stamped as drawn this pass; the sweep
     // after the UI commits the changed ones that weren't.
-    view.edit_buffers.begin_pass(ui.ctx().cumulative_pass_nr());
+    view.edit_buffers.begin_pass(crate::app::ui_kit::frame_pass(ui.ctx()));
     // Rows out of view are skipped. While a text box or popup of the pane has
     // focus, the rows drawn the frame before are drawn again (a row scrolled
     // away mid-edit would end the edit). None are skipped while a jump is heading

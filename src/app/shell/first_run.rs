@@ -440,7 +440,7 @@ mod tests {
         assert!(app.kit_tools.editing_kit_validation.custom_status(&id).0.is_some());
 
         let ctx = egui::Context::default();
-        let pass = ctx.cumulative_pass_nr();
+        let pass = crate::app::ui_kit::frame_pass(&ctx);
         ctx.data_mut(|data| data.insert_temp(crate::app::shell::menus::editing_kits_menu_drawn(), pass));
         assert_eq!(app.menu_state(&ctx).editing_kit_ids(), [id]);
         let _ = std::fs::remove_dir_all(&root);

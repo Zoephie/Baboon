@@ -1204,7 +1204,7 @@ mod tests {
         // The rows are only built while the menu is open; open it.
         // The pass is read first: asking the context inside its own data
         // closure deadlocks.
-        let pass = ctx.cumulative_pass_nr();
+        let pass = crate::app::ui_kit::frame_pass(&ctx);
         ctx.data_mut(|data| data.insert_temp(crate::app::shell::menus::editing_kits_menu_drawn(), pass));
 
         let mut app = Baboon::for_test();

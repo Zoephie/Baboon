@@ -390,7 +390,7 @@ pub(in crate::app) fn draw_layout_diff_window(
     }
     // Each pane showing the tag asks for the window; it is one window, drawn
     // by the first of them each pass, or egui would see its id twice.
-    let pass = ctx.cumulative_pass_nr();
+    let pass = crate::app::ui_kit::frame_pass(&ctx);
     let drawn_id = id.with("drawn_pass");
     if ctx.data(|data| data.get_temp::<u64>(drawn_id)) == Some(pass) {
         return;

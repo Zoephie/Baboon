@@ -16,7 +16,7 @@ fn keyboard_scroll(ui: &Ui, id: egui::Id, viewport: egui::Rect, content_height: 
     let limit = (content_height - viewport.height()).max(0.0);
     if limit < 0.5 { return; }
     let owner_id = egui::Id::unique("keyboard_scroll_owner");
-    let pass = ui.ctx().cumulative_pass_nr();
+    let pass = crate::app::ui_kit::frame_pass(ui.ctx());
     if ui.input(|input| input.pointer.any_pressed()) && ui.rect_contains_pointer(rect) {
         ui.data_mut(|data| {
             let previous = data.get_temp::<ScrollOwner>(owner_id);

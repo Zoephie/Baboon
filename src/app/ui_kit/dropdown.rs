@@ -146,7 +146,7 @@ pub(in crate::app) fn value_dropdown_contents<R>(
     let limit = max_height.min((ui.ctx().content_rect().height() - 80.0).max(32.0));
 
     let state_id = ui.scope_id().with("value_dropdown_search");
-    let pass = ui.ctx().cumulative_pass_nr();
+    let pass = crate::app::ui_kit::frame_pass(ui.ctx());
     let mut state = ui
         .data(|data| data.get_temp::<SearchState>(state_id))
         .unwrap_or_default();
