@@ -34,6 +34,10 @@ thread_local! {
 const POSITION: u32 = 0;
 const TEXCOORD: u32 = 1;
 
+/// The field of view, in radians, of the sphere Halo 3's shaders are given
+/// to draw a widget flat.
+const FLAT_SPHERE_FOV: f32 = 0.05;
+
 /// What [`Look::Bitmaps`] programs are kept under: no shader file has it.
 const BITMAPS: &str = "<bitmaps>";
 
@@ -210,10 +214,13 @@ pub(crate) fn paint_hud(info: &egui::PaintCallbackInfo, painter: &eframe::egui_g
     let [area_left, area_top, area_width, area_height] = safe_area(screen, &scene.curvature);
     let bent = curvature_basis(&scene.curvature.points);
     let flat = curvature_basis(&super::read::Curvature::flat().points);
-    // Halo 3's shaders bend by its sphere; flat, by one so narrow it bends
-    // nothing.
+    // Halo 3's shaders bend by its sphere; flat, by one narrow enough that
+    // it bends under a fifth of a pixel at the screen's edges. Not much
+    // narrower: the shaders turn between its corners by `acos` of their dot
+    // product about their cross product, and corners a thousandth of a
+    // radian apart left both to rounding, turning sprites askew.
     let sphere = scene.curvature.sphere;
-    let flat_sphere = super::read::Sphere::of(0.001, 1.0, 0.0, [1.0, 1.0]);
+    let flat_sphere = super::read::Sphere::of(FLAT_SPHERE_FOV, 1.0, 0.0, [1.0, 1.0]);
     HUD_GL.with(|cell| {
         let mut cached = cell.borrow_mut();
         if cached.as_ref().is_none_or(|cached| cached.context_id != context_id) {
